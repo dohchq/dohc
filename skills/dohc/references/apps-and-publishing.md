@@ -29,7 +29,7 @@ Rules:
 - Only one of `dataset`, `datasets`, or `collection` may appear.
 - For typed rows, run `dohc dataset types '{"workspaceId":"...","datasetPath":"..."}'`. It writes `.dohc/types/<name>-<datasetId>.d.ts` from the approved revision and returns the exact `path`. Import it with `import type { FieldIds, Row, Operations } from "<relative path>/.dohc/types/<name>-<datasetId>"` and run it again after each approved change. Give a custom `action` a `contract` in `dataset.json` to type it with `Input<"name">` and `Output<"name">`. A contract is `{ "input": type, "output": type }`. A type is `"string"`, `"number"`, `"boolean"`, `"unknown"`, `{ "enum": [...] }`, `{ "array": type }`, `{ "nullable": type }`, or `{ "object": { "key": type }, "optional": ["key"] }`. dohc does not check values against it, so the action still checks its input.
 - For public share-link apps, list only `access: "link"` operations. Never include owner-only reads in a public app manifest.
-- Don't put the app's icon or title here: `app.publish.json` refuses unknown keys. They go in the app folder's `dohc.json`, as `{ "title": "Signups", "icon": "🎟️" }`, which stays outside the app's approval unless this file lists it among its inputs.
+- Don't put the app's icon, title, or summary here: `app.publish.json` refuses unknown keys. They go in the app folder's `dohc.json`, as `{ "title": "Signups", "icon": "🎟️", "summary": "Collect event RSVPs and meal choices" }` (`icon` is a single emoji; `summary` is a short single-line tagline up to 140 characters), which stays outside the app's approval unless this file lists it among its inputs.
 
 ## Built-in app kit and TypeScript/JSX
 

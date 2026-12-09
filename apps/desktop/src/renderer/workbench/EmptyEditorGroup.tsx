@@ -8,6 +8,7 @@ import { EmptyState, ROW_PRESS, SecondaryButton } from "../ui/controls";
 import { middleClick } from "../ui/middleClick";
 import { FileGlyph, KindGlyph, listedFileKind, ObjectGlyph } from "../ui/KindGlyph";
 import { fileName } from "./EditorTabs";
+import { AppIconTile } from "./SidebarSections";
 import { START_TILE_ART, type StartKind } from "./StartTileArt";
 
 // A kind's create action. One that returns a promise holds every tile until
@@ -74,7 +75,7 @@ function recentFiles(recent: readonly string[], files: readonly ListedFile[]): L
 }
 
 export type HomeItem = { tabPath: string; name: string; icon?: string | undefined };
-export type HomeApp = HomeItem;
+export type HomeApp = HomeItem & { root?: string | undefined; summary?: string | undefined };
 export type HomeCollection = HomeItem;
 export type HomeAttention = {
   proposalCount: number;
@@ -320,17 +321,44 @@ export function EmptyEditorGroup(props: {
                 <button
                   key={object.tabPath}
                   type="button"
+                  title={
+                    object.kind === "app" && object.summary
+                      ? `${object.name}\n${object.summary}`
+                      : undefined
+                  }
                   onClick={() => props.onOpen(object.tabPath)}
                   {...middleClick(() => props.onOpen(object.tabPath))}
-                  className={`flex h-12 w-full min-w-0 items-center gap-2 rounded-md border border-line px-3 text-left text-[13px] text-ink transition-colors hover:border-ink/30 hover:bg-hover ${ROW_PRESS}`}
+                  className={`flex min-h-12 w-full min-w-0 items-center gap-2.5 rounded-md border border-line px-2.5 py-2 text-left text-[13px] text-ink transition-colors hover:border-ink/30 hover:bg-hover ${ROW_PRESS}`}
                 >
-                  <ObjectGlyph
-                    kind={object.kind}
-                    icon={object.icon}
-                    size={16}
-                    className={KIND_TONE[object.kind]}
-                  />
-                  <span className="min-w-0 flex-1 truncate">{object.name}</span>
+                  {object.kind === "app" ? (
+                    <>
+                      <AppIconTile
+                        root={object.root ?? object.tabPath}
+                        label={object.name}
+                        icon={object.icon}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-medium leading-4 text-ink">
+                          {object.name}
+                        </span>
+                        {object.summary ? (
+                          <span className="mt-0.5 block truncate text-[11px] leading-4 text-subtle">
+                            {object.summary}
+                          </span>
+                        ) : null}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <ObjectGlyph
+                        kind={object.kind}
+                        icon={object.icon}
+                        size={16}
+                        className={KIND_TONE[object.kind]}
+                      />
+                      <span className="min-w-0 flex-1 truncate">{object.name}</span>
+                    </>
+                  )}
                 </button>
               ))}
             </div>

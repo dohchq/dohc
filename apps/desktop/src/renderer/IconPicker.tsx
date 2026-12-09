@@ -1,14 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { isSingleEmoji } from "@dohc/workspace-contracts/names";
 import { EMOJI_DATA } from "./editor/emojiData";
 import { modalFocusableElements, switchModalRegion, trapModalTabKey } from "./modalFocus";
 import { announceOverlayOpen } from "./overlayStack";
 import { useFocusReturn } from "./ui/focusReturn";
 import { isComposingKey } from "./ui/keys";
 
-const HAS_EMOJI = /(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3)/u;
-
 function isEmojiText(value: string): boolean {
-  return HAS_EMOJI.test(value);
+  return isSingleEmoji(value, ICON_MAX_LENGTH);
 }
 
 function searchIconChoices(query: string): readonly string[] {

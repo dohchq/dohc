@@ -135,6 +135,9 @@ const TAB_LABELS: ReadonlyMap<string, string> = new Map([
   [GRAPH_TAB_PATH, "Graph"],
   [CHATS_TAB_PATH, "Chats"],
 ]);
+const TAB_ICONS: ReadonlyMap<string, string> = new Map(
+  DEMO_APPS.flatMap((app) => (app.icon ? [[appTab(app), app.icon] as const] : [])),
+);
 // Files the visitor reads but does not edit, with their text. A Collection's
 // dataset.json opens as the Collection.
 const FIXED_FILES: ReadonlyMap<string, string> = new Map([
@@ -1443,6 +1446,7 @@ function ProductDemoWindow() {
                       activeTabDirty={pageOpen && saveState === "saving"}
                       files={fileEntries}
                       tabLabels={TAB_LABELS}
+                      tabIcons={TAB_ICONS}
                       recoveryPaths={NO_PATHS}
                       onActivate={(_groupId, path) => openDocument(path)}
                       onClose={(_groupId, path) => closeTab(path)}

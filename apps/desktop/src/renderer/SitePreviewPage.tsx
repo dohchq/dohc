@@ -198,6 +198,10 @@ export function SitePreviewPage(props: {
   focusRequest?: number;
   onTitle?: (title: string) => void;
   title?: string | undefined;
+  // Live icon and summary from the workspace's App list; `null` clears a removed
+  // value immediately while `undefined` keeps whatever `getSitePackage` returned.
+  icon?: string | null | undefined;
+  summary?: string | null | undefined;
   onCollectionsChange?: () => void;
   onRunsAppView?: (runsAppView: boolean) => void;
   // The workspace's server connection, for Review app's Share links.
@@ -353,11 +357,18 @@ export function SitePreviewPage(props: {
   // before sharing.
   const loaded = load.status === "ready" && load.site.root === props.siteRoot ? load.site : null;
   const liveTitle = props.title;
-  const site = useMemo(
-    () =>
-      loaded && liveTitle && liveTitle !== loaded.title ? { ...loaded, title: liveTitle } : loaded,
-    [loaded, liveTitle],
-  );
+  const liveIcon = props.icon;
+  const liveSummary = props.summary;
+  const site = useMemo(() => {
+    if (!loaded) return null;
+    const nextTitle = liveTitle ?? loaded.title;
+    const nextIcon = liveIcon === undefined ? loaded.icon : (liveIcon ?? undefined);
+    const nextSummary = liveSummary === undefined ? loaded.summary : (liveSummary ?? undefined);
+    if (nextTitle === loaded.title && nextIcon === loaded.icon && nextSummary === loaded.summary) {
+      return loaded;
+    }
+    return { ...loaded, title: nextTitle, icon: nextIcon, summary: nextSummary };
+  }, [loaded, liveTitle, liveIcon, liveSummary]);
   const declaresApp =
     props.siteRoot !== "" &&
     props.siteRoot !== "." &&
@@ -1035,7 +1046,7 @@ export function SitePreviewPage(props: {
     >
       <header
         data-testid="site-preview-header"
-        className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-3 py-0.5"
+        className="@container flex min-h-9 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-3 py-0.5"
       >
         {needsPublication ? (
           <div className="flex shrink-0 items-center gap-1">
@@ -1072,14 +1083,27 @@ export function SitePreviewPage(props: {
             </IconButton>
           </div>
         ) : null}
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <div
+          className="flex min-w-0 flex-1 items-center gap-1.5"
+          title={site?.summary ? `${site.title}\n${site.summary}` : (site?.title ?? props.siteRoot)}
+        >
           <ObjectGlyph kind="app" icon={site?.icon} size={14} className="text-subtle" />
-          <span
-            className="min-w-0 truncate text-[13px] font-medium text-ink"
-            title={site?.title ?? props.siteRoot}
-          >
+          <span className="min-w-0 truncate text-[13px] font-medium text-ink">
             {site?.title ?? props.siteRoot}
           </span>
+          {site?.summary ? (
+            <>
+              <span aria-hidden className="hidden shrink-0 text-[12px] text-subtle @[540px]:inline">
+                ·
+              </span>
+              <span
+                data-testid="site-preview-summary"
+                className="hidden min-w-0 shrink-[2] truncate text-[12px] text-subtle @[540px]:inline"
+              >
+                {site.summary}
+              </span>
+            </>
+          ) : null}
         </div>
         {site?.authority.kind === "share" ? (
           <span

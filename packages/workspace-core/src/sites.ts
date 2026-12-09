@@ -2,6 +2,7 @@ import { appTitleFromRoot } from "./appSource";
 import { stripWindowsAliasSuffix } from "./paths";
 import { isRecord } from "./records";
 import { fileVersionError, fileVersionReason } from "@dohc/workspace-contracts/file-version";
+import { HIDDEN_IN_NAMES, isSingleEmoji } from "@dohc/workspace-contracts/names";
 export type SiteKind = "static" | "package" | "configured";
 export type SiteConfidence = "high" | "medium" | "low";
 export type SitePackageManager = "pnpm" | "npm" | "yarn" | "bun";
@@ -74,6 +75,7 @@ export interface WorkspaceSite {
   buildOutputs: string[];
   configPath?: string;
   icon?: string;
+  summary?: string;
   diagnostics: SiteDiagnostic[];
 }
 
@@ -91,6 +93,7 @@ export interface DohcSiteConfig {
   type?: "app";
   title?: string;
   icon?: string;
+  summary?: string;
   preview?: {
     mode?: "static" | "dev" | "build";
     command?: string;
@@ -160,6 +163,18 @@ export const BUILD_OUTPUT_DIRS = ["dist", "build", "out"];
 // whole listSites response fails to parse over one site's config value.
 const SITE_TITLE_MAX_LENGTH = 200;
 const SITE_ICON_MAX_LENGTH = 64;
+const SITE_SUMMARY_MAX_LENGTH = 140;
+
+function truncateUtf16Safe(value: string, maxLength: number): string {
+  if (value.length <= maxLength) return value;
+  const end =
+    maxLength > 0 &&
+    value.charCodeAt(maxLength - 1) >= 0xd800 &&
+    value.charCodeAt(maxLength - 1) <= 0xdbff
+      ? maxLength - 1
+      : maxLength;
+  return value.slice(0, end);
+}
 
 // Framework/package signals are intentionally limited to mainstream web stacks
 // with recognizable package dependencies or official CLI/build tooling. Refresh
@@ -536,16 +551,58 @@ export function parseDohcSiteConfig(json: string, path = "dohc.json"): ParsedDoh
 
   if (parsed.icon !== undefined) {
     const icon = typeof parsed.icon === "string" ? parsed.icon.trim() : "";
-    if (icon !== "" && icon.length <= SITE_ICON_MAX_LENGTH) config.icon = icon;
+    if (isSingleEmoji(icon, SITE_ICON_MAX_LENGTH)) config.icon = icon;
     else
       diagnostics.push(
         diagnostic(
           path,
           "warning",
           "invalid-icon",
-          `dohc.json icon must be an emoji of at most ${SITE_ICON_MAX_LENGTH} characters.`,
+          `dohc.json icon must be a single emoji of at most ${SITE_ICON_MAX_LENGTH} characters.`,
         ),
       );
+  }
+
+  if (parsed.summary !== undefined) {
+    if (typeof parsed.summary === "string") {
+      const cleaned = parsed.summary
+        .replace(/[\r\n\t\p{Zl}\p{Zp}]+/gu, " ")
+        .replace(HIDDEN_IN_NAMES, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (cleaned === "") {
+        diagnostics.push(
+          diagnostic(
+            path,
+            "warning",
+            "invalid-summary",
+            "dohc.json summary must be a non-empty string.",
+          ),
+        );
+      } else if (cleaned.length > SITE_SUMMARY_MAX_LENGTH) {
+        const truncated = truncateUtf16Safe(cleaned, SITE_SUMMARY_MAX_LENGTH).trimEnd();
+        diagnostics.push(
+          diagnostic(
+            path,
+            "warning",
+            "summary-too-long",
+            `dohc.json summary is ${cleaned.length} characters, over the ${SITE_SUMMARY_MAX_LENGTH}-character limit, and was truncated.`,
+          ),
+        );
+        if (truncated !== "") config.summary = truncated;
+      } else {
+        config.summary = cleaned;
+      }
+    } else {
+      diagnostics.push(
+        diagnostic(
+          path,
+          "warning",
+          "invalid-summary",
+          "dohc.json summary must be a non-empty string.",
+        ),
+      );
+    }
   }
 
   const preview = parsePreview(parsed.preview, path, diagnostics);
@@ -796,6 +853,7 @@ function finalizeSite(candidate: Candidate): WorkspaceSite {
     buildOutputs: [...candidate.buildOutputs].sort(),
     ...(configPath ? { configPath } : {}),
     ...(config?.icon ? { icon: config.icon } : {}),
+    ...(config?.summary ? { summary: config.summary } : {}),
     diagnostics,
   };
 }

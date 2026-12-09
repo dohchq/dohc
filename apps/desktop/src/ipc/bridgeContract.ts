@@ -32,7 +32,7 @@ import { accessOperations } from "./accessOperations";
 import { memberOperations } from "./memberOperations";
 import { directMessageOperations } from "./directMessageOperations";
 import { SaveStateSchema } from "@dohc/workspace-contracts/save-state-schema";
-import { nameByteLength } from "@dohc/workspace-contracts/names";
+import { EMOJI_GRAPHEME_PATTERN, nameByteLength } from "@dohc/workspace-contracts/names";
 import { LIVE_UPDATE_IDENTIFIER_MAX_BYTES } from "@dohc/live-session-contract/live-update-admission";
 import { MAX_SHARE_PROPOSAL_OPS } from "@dohc/security-contract/share-proposal-bound";
 import { WORKSPACE_POLICY_PATHS } from "@dohc/security-contract/effective-policy";
@@ -3109,9 +3109,6 @@ export type ChatRunRecordsForThreadResult = z.infer<typeof ChatRunRecordsForThre
 // Unicode property escapes (\p{…}) with the `u` flag are ES2018 and supported by
 // every Node/Electron runtime this repo targets (tsconfig `target`/`lib` are
 // ES2022), so `\p{Extended_Pictographic}` is safe here.
-const EMOJI_ATOM =
-  "(?:[#*0-9]\\uFE0F?\\u20E3|\\u{1F3F4}\\u{E0067}\\u{E0062}(?:\\u{E0065}\\u{E006E}\\u{E0067}|\\u{E0073}\\u{E0063}\\u{E0074}|\\u{E0077}\\u{E006C}\\u{E0073})\\u{E007F}|\\p{Regional_Indicator}\\p{Regional_Indicator}|\\p{Extended_Pictographic}[\\p{Emoji_Modifier}\\uFE0F\\u20E3]*)";
-const EMOJI_GRAPHEME_PATTERN = new RegExp(`^${EMOJI_ATOM}(?:\\u200D${EMOJI_ATOM})*$`, "u");
 const CHAT_EMOJI = z
   .string()
   .min(1)
@@ -4202,6 +4199,7 @@ const SitePackageInfo = z
     root: PATH_STRING,
     title: z.string().min(1).max(200),
     icon: z.string().min(1).max(64).optional(),
+    summary: z.string().min(1).max(140).optional(),
     kind: z.enum(["static", "package", "configured"]),
     confidence: z.enum(["high", "medium", "low"]),
     entryPath: PATH_STRING.nullable(),

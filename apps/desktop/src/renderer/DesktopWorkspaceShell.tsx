@@ -3058,20 +3058,23 @@ function WorkspaceShell(props: {
       [...appFolders].some((root) => root === "." || root === "" || path.startsWith(`${root}/`)),
     [appFolders],
   );
+  const listedAppsByRoot = useMemo(() => {
+    const listed = workspaceApps.state;
+    if (listed.status !== "ready" || listed.workspaceId !== workspaceId) return null;
+    return new Map(listed.apps.map((app) => [app.root, app]));
+  }, [workspaceApps.state, workspaceId]);
   const folderIcons = useMemo(() => {
     const icons = new Map<string, string>();
-    const listed = workspaceApps.state;
-    if (listed.status === "ready" && listed.workspaceId === workspaceId)
-      for (const app of listed.apps) if (app.icon) icons.set(app.root, app.icon);
+    if (listedAppsByRoot)
+      for (const app of listedAppsByRoot.values()) if (app.icon) icons.set(app.root, app.icon);
     return icons;
-  }, [workspaceApps.state, workspaceId]);
+  }, [listedAppsByRoot]);
   const appTitles = useMemo(() => {
     const titles = new Map<string, string>();
-    const listed = workspaceApps.state;
-    if (listed.status === "ready" && listed.workspaceId === workspaceId)
-      for (const app of listed.apps) titles.set(app.root, app.title);
+    if (listedAppsByRoot)
+      for (const app of listedAppsByRoot.values()) titles.set(app.root, app.title);
     return titles;
-  }, [workspaceApps.state, workspaceId]);
+  }, [listedAppsByRoot]);
   const pinnedApps = usePinnedApps(workspaceId, pinnedRoots, appTitles);
   const sidePanelTitle =
     shownWb.activeView === "explorer" ? "Workspace" : VIEW_IDENTITY[shownWb.activeView].label;
@@ -5717,6 +5720,7 @@ function WorkspaceShell(props: {
   );
   const tabIcons = useMemo(() => {
     const icons = new Map<string, string>();
+    for (const [root, icon] of folderIcons) icons.set(siteTabPath(root), icon);
     for (const folder of collectionFolders) {
       const icon = fileEntries.get(`${folder}/collection.yaml`)?.icon;
       if (icon) icons.set(collectionTabPath(folder), icon);
@@ -5727,7 +5731,7 @@ function WorkspaceShell(props: {
       }
     }
     return icons;
-  }, [collectionFolders, fileEntries, dataCollections]);
+  }, [folderIcons, collectionFolders, fileEntries, dataCollections]);
   const onChatsThreadRead = useCallback(() => {
     setChatsReadRevision((current) => current + 1);
     chatUnreadTriggerRef.current();
@@ -8821,10 +8825,12 @@ function WorkspaceShell(props: {
   );
   const renderHomeCanvas = () => {
     const homeApps: HomeApp[] =
-      workspaceApps.state.status === "ready" && workspaceApps.state.workspaceId === workspaceId
-        ? workspaceApps.state.apps.map((app) => ({
+      listedAppsByRoot !== null
+        ? [...listedAppsByRoot.values()].map((app) => ({
+            root: app.root,
             name: app.title,
             icon: app.icon,
+            summary: app.summary,
             tabPath: siteTabPath(app.root),
           }))
         : [];
@@ -11949,6 +11955,16 @@ function WorkspaceShell(props: {
                                         }
                                         onTitle={(title) => resolveAppTitle(siteRoot, title)}
                                         title={appTitles.get(siteRoot)}
+                                        icon={
+                                          listedAppsByRoot?.has(siteRoot)
+                                            ? (listedAppsByRoot.get(siteRoot)?.icon ?? null)
+                                            : undefined
+                                        }
+                                        summary={
+                                          listedAppsByRoot?.has(siteRoot)
+                                            ? (listedAppsByRoot.get(siteRoot)?.summary ?? null)
+                                            : undefined
+                                        }
                                         onOpenApp={openAppTab}
                                         siteRoot={siteRoot}
                                         onShowSource={() => showPathInExplorer(siteRoot, true)}
