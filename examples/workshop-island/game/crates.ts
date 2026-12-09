@@ -330,20 +330,14 @@ export const CRATES: readonly Crate[] = [
     ],
   },
   {
-    text: "Sink the crab in the bay as an anchor. Bring the shell to the shelf as a map.",
-    par: 3,
-    pieces: [
-      ["crab", "strait-floor-1", ["heavy"]],
-      ["shell", "strait-floor-2", ["heavy"]],
-    ],
+    text: "Sink the crab in the bay as an anchor.",
+    par: 2,
+    pieces: [["crab", "strait-floor-1", ["heavy"]]],
     gull: "",
-    goal: [
-      [0, "anchor", "bay-floor"],
-      [1, "map", "shelf"],
-    ],
+    goal: [[0, "anchor", "bay-floor"]],
   },
   {
-    text: "The lantern Wren asked for, and the map home the way Wren packed it. Keep the nest.",
+    text: "A light for the boat's mast. Everything else as Wren packed it.",
     par: 2,
     pieces: [
       ["map", "nest", ["burns"]],
@@ -539,7 +533,16 @@ export function crates(
       }
   } else if (out && crate) {
     const box = island.line(out.line);
-    if (box && (LAND as readonly string[]).includes(box.where)) {
+    // An unpack's things can read back before its row. A nest holding just the crate's own pieces has unpacked: an
+    // unpack needs the nest empty, so only the unpack fills it that way.
+    const words = (pieces: readonly { readonly word: string }[]) =>
+      pieces
+        .map((piece) => piece.word)
+        .sort()
+        .join();
+    const own = crate.pieces.filter(([, where]) => where === "nest").map(([word]) => ({ word }));
+    const unpacked = own.length > 0 && words(island.at("nest")) === words(own);
+    if (box && !unpacked && (LAND as readonly string[]).includes(box.where)) {
       stop = blocked(island, crate, box);
       if (!stop) next = { op: "unpack", crate: out.crate, line: out.line, world };
     }

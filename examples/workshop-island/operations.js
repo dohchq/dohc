@@ -1369,10 +1369,7 @@
       ["nest", "nest"],
       ["anchor", "bay-floor"],
     ],
-    [
-      ["crab", "strait-floor-1"],
-      ["shell", "strait-floor-2"],
-    ],
+    [["crab", "strait-floor-1"]],
     [
       ["map", "nest"],
       ["nest", "nest"],
@@ -1445,10 +1442,7 @@
       [2, "map", "shore"],
       [1, "nest", ""],
     ],
-    [
-      [0, "anchor", "bay-floor"],
-      [1, "map", "shelf"],
-    ],
+    [[0, "anchor", "bay-floor"]],
     [
       [2, "lantern", ""],
       [0, "map", "shore"],

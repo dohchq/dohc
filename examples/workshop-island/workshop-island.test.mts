@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { runInNewContext } from "node:vm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { bakedWaterLights, pennant, waterBase } from "./game/art.ts";
+import { bakedWaterLights, pennant, waterBase, wren } from "./game/art.ts";
 import { makeNoise } from "./game/audio.ts";
 import { ANSWERED, EMPTY, MESSAGES, bottles, type Logged } from "./game/bottles.ts";
 import {
@@ -1514,17 +1514,8 @@ describe("Workshop Island crates", () => {
     // rises home as a map.
     (play, [map, nest, anchor]) =>
       play.rewrite(map!, "anchor").rewrite(nest!, "nest").rewrite(anchor!, "map"),
-    // Food, the crab goes up to Gull Rock from the strait; heavy, it falls in the bay and sinks. The shell rises to the
-    // islet as a map, and goes in through the open gate to the shelf.
-    (play, [crab, shell]) =>
-      play
-        .rewrite(crab!, "fish")
-        .rewrite(crab!, "anchor")
-        .rewrite(shell!, "map")
-        .move(LINES.key, "pack")
-        .move(LINES.key, "gate")
-        .move(shell!, "pack")
-        .move(shell!, "shelf"),
+    // Food, the crab goes up to Gull Rock from the strait; heavy, it falls in the bay and sinks.
+    (play, [crab]) => play.rewrite(crab!, "fish").rewrite(crab!, "anchor"),
     // The helper's lens, a map again, rises and floats home, and the nest it broke is a nest again: two Undo edits in
     // History, or the words typed.
     (play, [map, nest]) => play.rewrite(map!, "map").rewrite(nest!, "nest"),
@@ -2085,19 +2076,11 @@ describe("Workshop Island crates", () => {
       first(
         20,
         (play, [crab]) => play.rewrite(crab!, "anchor"),
-        ["anchor@strait-floor-1", "shell@strait-floor-2"],
-        (play, [crab, shell]) =>
-          play
-            .rewrite(crab!, "fish")
-            .rewrite(crab!, "anchor")
-            .rewrite(shell!, "map")
-            .move(LINES.key, "pack")
-            .move(LINES.key, "gate")
-            .move(shell!, "pack")
-            .move(shell!, "shelf"),
+        ["anchor@strait-floor-1"],
+        (play, [crab]) => play.rewrite(crab!, "fish").rewrite(crab!, "anchor"),
         1,
       );
-      // Undo edit on the wrong Repack: the lantern Wren asked for is a bottle again, and has to be written back.
+      // Undo edit on the wrong Repack: the lantern, the light that floats, is a bottle again, and has to be written back.
       first(
         21,
         (play, [, , bottle]) => play.rewrite(bottle!, "bottle"),
@@ -2228,7 +2211,7 @@ describe("Workshop Island crates", () => {
     expect(four.flatMap((crate, index) => (crate.gull ? [index + 19] : []))).toEqual([23, 24]);
     expect([four[0]!, four[2]!].map((crate) => crate.goal.map(([, , where]) => where))).toEqual([
       ["hearth", "hearth"],
-      ["bay-floor", "shelf"],
+      ["bay-floor"],
     ]);
   });
 
@@ -2517,14 +2500,17 @@ describe("Workshop Island crates", () => {
         expect(first).toBe(keeperSays(play, index, pieces).hints[0]);
         play.rewrite(pieces[0]!, "ash");
         ui.told.clear();
-        const hints = keeperSays(play, index, pieces).hints;
+        const { hints, stuck } = keeperSays(play, index, pieces);
         const said = Array.from({ length: hints.length + 2 }, () =>
           crateHint(open, play.island, ui),
         );
+        // H that leads back in steps says them in place of the plan, as crate 21's crab ashore does.
         expect({
           crate: index + 1,
           raft,
-          missed: hints.filter((hint) => hint !== first && !said.includes(hint)),
+          missed: Array.isArray(stuck)
+            ? stuck.filter((step) => !said.includes(step))
+            : hints.filter((hint) => hint !== first && !said.includes(hint)),
         }).toEqual({
           crate: index + 1,
           raft,
@@ -2896,6 +2882,166 @@ describe("Workshop Island crates", () => {
     expect(ending(CRATES.length, "kept")).toBeNull();
     expect(blocked(play.island, CRATES[10]!)).toBeNull();
     expect(blocked(hungry, CRATES[10]!)).toBeNull();
+  });
+
+  // Round 3: each of these failed on 8d7dd8401.
+  it("leads crate 21's crab back from land, raised as a plank, at the fewest changes", () => {
+    for (const raft of [false, true]) {
+      const play = afterBottles(raft);
+      const { pieces, holds, changes } = unpack(play, 20);
+      const [crab] = pieces;
+      play.rewrite(crab!, "plank");
+      expect(play.thing(crab!).where).toBe("islet-shore");
+      expect(askH(play, 20, pieces)(4)).toEqual([
+        "Look at the plank, on the islet's shore. It's out of the water.",
+        "Anything heavy sinks where it goes in the water.",
+        "Write the plank as an anchor. Carry it to the beach, and throw it in the bay.",
+        "Write the plank as an anchor. Carry it to the beach, and throw it in the bay.",
+      ]);
+      play.rewrite(crab!, "anchor").move(crab!, "pack").move(crab!, "bay");
+      expect({ raft, where: play.thing(crab!).where, holds: holds(), changes: changes() }).toEqual({
+        raft,
+        where: "bay-floor",
+        holds: true,
+        changes: 2,
+      });
+    }
+  });
+
+  it("plays no new line for crate 22's two right Undo edits in either order, and none is left at the keep", () => {
+    for (const raft of [false, true])
+      for (const nestFirst of [true, false]) {
+        const play = afterBottles(raft);
+        const { pieces, holds, changes } = unpack(play, 21);
+        const [map, nest] = pieces;
+        // The helper's lens already broke the nest, so its line is what the app holds as the wrong.
+        let wrong = keeperSays(play, 21, pieces).wrong;
+        const said: string[] = [];
+        for (const [line, word] of nestFirst
+          ? ([
+              [nest!, "nest"],
+              [map!, "map"],
+            ] as const)
+          : ([
+              [map!, "map"],
+              [nest!, "nest"],
+            ] as const)) {
+          said.push(
+            ...causes(play, 21, pieces, () => play.rewrite(line, word)).filter(
+              (cause) => cause !== wrong,
+            ),
+          );
+          wrong = keeperSays(play, 21, pieces).wrong;
+        }
+        expect({ raft, nestFirst, said, wrong, holds: holds(), changes: changes() }).toEqual({
+          raft,
+          nestFirst,
+          said: [],
+          wrong: null,
+          holds: true,
+          changes: 2,
+        });
+      }
+  });
+
+  it("says why crate 19's embers went out on the shelf, and H says embers keep only in the hearth", () => {
+    for (const raft of [false, true]) {
+      const play = afterBottles(raft);
+      const { pieces, holds, changes } = unpack(play, 18);
+      const [crab, embers] = pieces;
+      play
+        .rewrite(crab!, "plank")
+        .move(LINES.key, "pack")
+        .move(LINES.key, "gate")
+        .move(crab!, "pack")
+        .move(crab!, "hearth")
+        .rewrite(crab!, "fish");
+      expect(play.thing(embers!).where).toBe("shelf");
+      expect(causes(play, 18, pieces, () => play.rewrite(embers!, "embers"))).toEqual([
+        "Embers keep only in the hearth. On the shelf, they went out.",
+      ]);
+      expect(askH(play, 18, pieces)(3)).toEqual([
+        expect.stringMatching(/^Look at the ash on the shelf\. The embers went out\.$/),
+        "Embers keep only in the hearth, and the draught blows them out of it while the key's on the gate.",
+        "Carry the ash to the hearth. Take the key off the gate, then write the ash as embers.",
+      ]);
+      play
+        .move(embers!, "pack")
+        .move(embers!, "hearth")
+        .move(LINES.key, "pack")
+        .move(LINES.key, "north-shore")
+        .rewrite(embers!, "embers");
+      expect({ raft, holds: holds(), changes: changes() }).toEqual({
+        raft,
+        holds: true,
+        changes: 4,
+      });
+    }
+  });
+
+  it("gives crate 19's H a step for the fish once it's home from Gull Rock", () => {
+    const play = afterBottles();
+    const { pieces } = unpack(play, 18, false, true);
+    const [crab] = pieces;
+    play.rewrite(crab!, "fish").rewrite(crab!, "feather");
+    expect(play.thing(crab!).where).toBe("beach");
+    expect(askH(play, 18, pieces)(1)).toEqual([
+      "Write the feather as a fish. Carry it in to the hearth. The key on the gate opens the way.",
+    ]);
+  });
+
+  it("says when crate 20's nest breaks, and H never repeats a step already taken", () => {
+    const play = afterBottles();
+    const { pieces } = unpack(play, 19);
+    const [map, nest] = pieces;
+    expect(causes(play, 19, pieces, () => play.rewrite(map!, "anchor"))).toEqual([
+      "Heavy in the nest: it broke, and the sticks floated home.",
+    ]);
+    expect(play.thing(nest!).word).toBe("sticks");
+    for (const said of askH(play, 19, pieces)(4)) expect(said).not.toMatch(/map as an anchor/);
+  });
+
+  it("opens a nest crate whose unpack reads back before its row, with no line about the nest", () => {
+    for (const index of [19, 21, 23]) {
+      const play = afterBottles();
+      const crate = CRATES[index]!;
+      if (crate.gull === "hungry") play.rewrite(gullsFish(play), "ash");
+      const box = { line: 990, word: "crate", where: "beacon", version: 1 };
+      const landed = crate.pieces.map(([word, where], offset) => ({
+        line: 991 + offset,
+        word,
+        where,
+        version: 1,
+      }));
+      const row: Opened = {
+        crate: index + 1,
+        line: 990,
+        since: null,
+        pieces: [],
+        lines: null,
+        fair: true,
+        world: "w",
+      };
+      const at = (things: readonly Thing[]) =>
+        crates(new Island(things, play.rules), [row], true, "w");
+      expect(at([...play.things, box]).next).toEqual({
+        op: "unpack",
+        crate: index + 1,
+        line: 990,
+        world: "w",
+      });
+      const { blocked: line, next } = at([...play.things, box, ...landed]);
+      expect({ crate: index + 1, line, next }).toEqual({
+        crate: index + 1,
+        line: null,
+        next: null,
+      });
+      // Something else in the nest still holds it shut.
+      const stray = { line: 999, word: "feather", where: "nest", version: 1 };
+      expect(at([...play.things, box, stray]).blocked).toBe(
+        "The crate wants the nest. Something's in it.",
+      );
+    }
   });
 });
 
@@ -3590,6 +3736,36 @@ describe("Workshop Island on a slow machine", () => {
     };
     expect(copies.some((call) => whole(call) && call.args.length === 9)).toBe(true);
     expect(copies.some((call) => call.args.length === 5 && call.args[3] === 704)).toBe(false);
+  });
+
+  it("draws chapter four's moored boat and Wren in the art, and only Wren's name over it", () => {
+    for (const [width, height, scale] of [
+      [1280, 800, 4],
+      [360, 640, 2],
+    ] as const) {
+      const scene = openingScene(world);
+      const canvas = recordingCanvas(width, height);
+      restLight();
+      // A later load: the boat is already in, and Wren is ashore.
+      draw(canvas.getContext() as unknown as CanvasRenderingContext2D, {
+        ...scene,
+        scale,
+        reducedMotion: false,
+        westLight: 4,
+        westFrom: 0,
+      });
+      const copies = canvas.calls.filter((call) => call.name === "drawImage");
+      expect(copies).toHaveLength(1);
+      const art = copies[0]!.args[0] as Recorded;
+      expect(
+        art.calls.some((call) => call.name === "drawImage" && call.args[0] === wren("night")),
+      ).toBe(true);
+      expect(art.calls.some((call) => call.name === "fillText")).toBe(false);
+      expect(
+        canvas.calls.filter((call) => call.name === "fillText").map((call) => call.args[0]),
+      ).toEqual(["Wren"]);
+      art.calls.length = 0;
+    }
   });
 
   it("holds the pennants still with reduced motion", () => {

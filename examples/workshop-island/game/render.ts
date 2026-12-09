@@ -11,6 +11,7 @@ import {
   tuftSpots,
   visitor,
   waterBase,
+  wren,
   type Facing,
   type TerrainState,
 } from "./art.ts";
@@ -338,9 +339,11 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   drawFog(art, light, now, frame.reducedMotion);
   drawLight(art, island, game.shown, light, now, frame.reducedMotion, { left, top, width, height });
   drawBeam(art, island, light, now, frame.reducedMotion);
-  if (frame.westLight)
+  const ashore =
+    !!frame.westLight &&
     drawWestLight(
       art,
+      light,
       now - frame.westFrom,
       frame.reducedMotion,
       frame.westLight,
@@ -363,6 +366,7 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   // Carrying, where E would put it down wears its name, as a pile wears its line.
   const drop = held && !frame.ending && focus === null ? game.dropAt() : null;
   if (all || named !== null || drop) drawLabels(ctx, game, all, named, light, now, drop);
+  if (ashore) nameWren(ctx, light);
 
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
   drawOffscreen(ctx, game.shown, left, top, width, height, now);
@@ -666,18 +670,24 @@ const REPLY = [
 ] as const;
 function drawWestLight(
   ctx: CanvasRenderingContext2D,
+  light: Light,
   now: number,
   still: boolean,
   stage: 1 | 2 | 3 | 4,
   view: { left: number; top: number; width: number; height: number },
   // The last leg sails only when the view turns to watch it; on a later load the boat is already in.
   watched: boolean,
-): void {
+): boolean {
   // Once chapter four is kept, the west light has done its work: only the boat shows, in from the strait and moored
-  // under the beacon.
+  // under the beacon. Moored, Wren is ashore on the islet beside it, and stays. Whether Wren is there comes back, for
+  // the name drawn over the art.
   if (stage === 4) {
-    const [bx, by] = boatAt(LANDFALL, MOORING, still || !watched ? BOAT_SAILS : now);
-    return drawBoat(ctx, bx, by);
+    const sailed = still || !watched ? BOAT_SAILS : now;
+    const [bx, by] = boatAt(LANDFALL, MOORING, sailed);
+    drawBoat(ctx, bx, by);
+    if (sailed < BOAT_SAILS) return false;
+    blit(ctx, wren(light), WREN_ASHORE.x, WREN_ASHORE.y);
+    return true;
   }
   const reply = stage > 1;
   // Out of view to the west, it still shows as a glint on the horizon, at the edge of the view.
@@ -756,6 +766,17 @@ function drawWestLight(
     ctx.fillStyle = "rgba(255,214,150,0.9)";
     ctx.fillRect(bx, by, 2, 1);
   }
+  return false;
+}
+
+// Wren's name over Wren ashore, the way the island names things, in text at the device's resolution.
+function nameWren(ctx: CanvasRenderingContext2D, light: Light): void {
+  ctx.font = "6px monospace";
+  ctx.textAlign = "center";
+  ctx.fillStyle = light === "night" ? "rgba(10,18,34,0.85)" : "rgba(30,24,16,0.8)";
+  ctx.fillRect(WREN_ASHORE.x - 12, WREN_ASHORE.y - 26, 24, 9);
+  ctx.fillStyle = "#f4efe4";
+  ctx.fillText("Wren", WREN_ASHORE.x, WREN_ASHORE.y - 19);
 }
 
 // Sheet three's course, from under the west light to just south of Gull Rock, clear of the list's card at the west edge.
@@ -765,6 +786,7 @@ const BOAT_TO = { x: SPOT_TILES.ledge.x * TILE + 8, y: SPOT_TILES.ledge.y * TILE
 // waits for it. Low enough on the map to stay clear of the list's card, which sits over the top-left.
 const LANDFALL = { x: 12 * TILE, y: 8 * TILE + 10 };
 export const MOORING = { x: 26 * TILE + 4, y: 8 * TILE + 10 };
+const WREN_ASHORE = { x: 26 * TILE + 6, y: 7 * TILE + 8 };
 const BOAT_SAILS = 9000;
 // Where the boat is a time into a leg: still, it's where the leg ends.
 function boatAt(from: Tile, to: Tile, sailed: number): readonly [number, number] {
