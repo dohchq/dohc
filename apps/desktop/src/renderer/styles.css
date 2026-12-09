@@ -627,12 +627,15 @@ body {
   }
 }
 
-/* Contrast themes drop the fills and shadows that mark these states. */
+/* Contrast themes drop the fills and shadows that mark these states. An item
+ * with a keyboard focus ring keeps it, which this unlayered outline would hide. */
 @media (forced-colors: active) {
-  [aria-selected="true"],
-  [aria-pressed="true"],
-  [aria-checked="true"],
-  [aria-current]:not([aria-current="false"]) {
+  :is(
+      [aria-selected="true"],
+      [aria-pressed="true"],
+      [aria-checked="true"],
+      [aria-current]:not([aria-current="false"])
+    ):not([data-keyboard-nav] :focus-visible) {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
