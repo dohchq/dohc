@@ -3,6 +3,7 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { splitName } from "../ui/MiddleCutName";
+import { NameLine } from "../ui/NameLine";
 import { Explorer, type ExplorerProps } from "./Explorer";
 import { createPathMarks, PendingShareMarks } from "./pendingShareMarks";
 
@@ -101,6 +102,11 @@ describe("splitName", () => {
     expect(splitName(".gitignore").end).toBe("gnore");
     expect(splitName("Meeting with Ana re. the-venue").end).toBe("venue");
     expect(splitName("notes.abcdefghijklmnop").end).toBe("lmnop");
+  });
+
+  it("lets a name with no start to cut shrink as one", () => {
+    render(<NameLine name="notes.code-workspace" />);
+    expect(screen.getByText("notes.code-workspace").className).toBe("truncate");
   });
 
   it("takes an extension from a path's last part only", () => {

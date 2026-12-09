@@ -6,9 +6,9 @@ import { splitName } from "./MiddleCutName";
 export function NameLine(props: { name: string; title?: string; className?: string }) {
   const { start, end } = splitName(props.name);
   return (
-    <span className={`flex min-w-0 ${props.className ?? ""}`} title={props.title}>
-      <span className="truncate">{start}</span>
-      <span className="shrink-0 whitespace-pre">{end}</span>
+    <span className={`flex min-w-0 overflow-hidden ${props.className ?? ""}`} title={props.title}>
+      <span className="truncate">{start || props.name}</span>
+      {start && <span className="shrink-0 whitespace-pre">{end}</span>}
     </span>
   );
 }

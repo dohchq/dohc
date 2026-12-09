@@ -1152,6 +1152,7 @@ function ItemRow(props: {
               type="button"
               data-sharing-row-focus
               data-testid="sharing-item-toggle"
+              aria-label={item.name}
               title={rowTitle}
               aria-expanded={props.open}
               aria-controls={props.open ? panelId : undefined}

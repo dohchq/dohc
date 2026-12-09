@@ -382,6 +382,10 @@ describe("the Sharing view's two lists", () => {
       expect.arrayContaining(["line-clamp-2", "text-balance"]),
     );
     expect(grantedRows[1]!.textContent).toBe("product-plan.md2 people");
+    // The cut name is two boxes, which read as two words, so the toggle carries the whole name.
+    expect(
+      within(grantedRows[1]!).getByTestId("sharing-item-toggle").getAttribute("aria-label"),
+    ).toBe("product-plan.md");
     expect(within(grantedRows[1]!).getByText("product").parentElement!.className).toContain(
       "text-ink",
     );
