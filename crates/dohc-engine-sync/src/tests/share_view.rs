@@ -5774,3 +5774,116 @@ fn share_view_pull_retains_cached_blobs_across_batches_within_budget() {
     );
     assert_eq!(note_text(&mut engine3), Some(big[0].clone()));
 }
+
+#[test]
+fn share_view_pull_retains_oversized_and_over_budget_prefetched_batches_without_redownload() {
+    // Case 1: 2 small files followed by 2 large (>8 MiB, under 10 MiB ceiling)
+    // files in a single batch. Each >8 MiB blob must stay in the active
+    // prefetched batch until consumed so it is downloaded exactly once.
+    let (_scratch, _path, mut engine) = open_store();
+    seed_replication_version(&mut engine, "main", "main");
+
+    let small0 = b"small file zero\n".to_vec();
+    let small1 = b"small file one\n".to_vec();
+    let large0 = vec![b'x'; 8 * 1024 * 1024 + 512 * 1024];
+    let large1 = vec![b'y'; 8 * 1024 * 1024 + 512 * 1024];
+    let sha_s0 = dohc_engine_storage::hex_sha256(&small0);
+    let sha_s1 = dohc_engine_storage::hex_sha256(&small1);
+    let sha_l0 = dohc_engine_storage::hex_sha256(&large0);
+    let sha_l1 = dohc_engine_storage::hex_sha256(&large1);
+
+    let relay = PagedShareRelay::new(
+        [],
+        [(
+            0,
+            ShareViewResponse {
+                reach_signatures: None,
+                work_references: Vec::new(),
+                next_reference_after: None,
+                reference_has_more: false,
+                ops: vec![
+                    share_view_write_op(0, "docs/s0.md", &sha_s0),
+                    share_view_write_op(1, "docs/s1.md", &sha_s1),
+                    share_view_binary_write_op(2, "docs/large0.bin", &sha_l0),
+                    share_view_binary_write_op(3, "docs/large1.bin", &sha_l1),
+                ],
+                next_cursor: 4,
+                has_more: false,
+            },
+        )],
+    )
+    .with_view_blobs([
+        (sha_s0.clone(), small0),
+        (sha_s1.clone(), small1),
+        (sha_l0.clone(), large0.clone()),
+        (sha_l1.clone(), large1.clone()),
+    ]);
+    let client = RelaySyncClient::new(relay);
+    let outcome = client
+        .pull_share_view(
+            &mut engine,
+            "ws",
+            "share",
+            &tracked_grant(["docs"]),
+            &NoFaults,
+        )
+        .expect("pull with >8 MiB prefetched blobs");
+    assert_eq!(
+        (outcome.fetched, outcome.applied, outcome.skipped),
+        (4, 4, 0)
+    );
+    assert_eq!(
+        *client.transport().share_blob_calls.lock().unwrap(),
+        [sha_s0, sha_s1, sha_l0, sha_l1],
+        "prefetched >8 MiB blobs must be downloaded exactly once"
+    );
+    assert_eq!(*client.transport().share_blob_batches.lock().unwrap(), [4]);
+    let store = VersionedTextStore::new(&mut engine);
+    assert_eq!(
+        store
+            .read_binary("ws", "main", "docs/large0.bin")
+            .unwrap()
+            .map(|s| s.bytes),
+        Some(large0)
+    );
+    assert_eq!(
+        store
+            .read_binary("ws", "main", "docs/large1.bin")
+            .unwrap()
+            .map(|s| s.bytes),
+        Some(large1)
+    );
+
+    // Case 2: 5 x 3 MiB files (15 MiB > 8 MiB cache budget) in one batch.
+    // Later siblings in the active batch must not be evicted before consumption.
+    let (_scratch2, _path2, mut engine2) = open_store();
+    seed_replication_version(&mut engine2, "main", "main");
+    let five: Vec<Vec<u8>> = (0_u8..5)
+        .map(|tag| vec![b'a' + tag; 3 * 1024 * 1024])
+        .collect();
+    let expected_shas: Vec<String> = five
+        .iter()
+        .map(|bytes| dohc_engine_storage::hex_sha256(bytes))
+        .collect();
+    let client2 = RelaySyncClient::new(note_share_relay(&five));
+    let outcome2 = client2
+        .pull_share_view(
+            &mut engine2,
+            "ws",
+            "share",
+            &tracked_grant(["docs"]),
+            &NoFaults,
+        )
+        .expect("pull with 5 x 3 MiB prefetched batch");
+    assert_eq!(
+        (outcome2.fetched, outcome2.applied, outcome2.skipped),
+        (5, 5, 0)
+    );
+    assert_eq!(
+        *client2.transport().share_blob_calls.lock().unwrap(),
+        expected_shas,
+        "siblings in an over-8 MiB prefetched batch must be downloaded exactly once"
+    );
+    assert_eq!(*client2.transport().share_blob_batches.lock().unwrap(), [5]);
+    assert_eq!(note_text(&mut engine2), Some(five[4].clone()));
+}

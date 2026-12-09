@@ -60,6 +60,52 @@ const MAX_IDLE_CONNECTIONS_PER_HOST: usize = MAX_SHARE_BLOB_BATCH;
 /// that each blob alone would meet.
 const MAX_SHARE_BLOB_BATCH_BYTES: usize = 1024 * 1024;
 const REQUEST_GZIP_MIN_BYTES: usize = 1024;
+const MAX_GZIP_CAPABILITY_ENTRIES: usize = 64;
+
+type GzipCapabilityCache =
+    std::sync::Mutex<std::collections::VecDeque<(String, std::sync::Arc<AtomicBool>)>>;
+
+static RELAY_GZIP_CAPABILITY: std::sync::LazyLock<GzipCapabilityCache> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::VecDeque::new()));
+
+fn normalize_http_endpoint_key(base_url: &str) -> String {
+    let Ok(uri) = base_url.parse::<Uri>() else {
+        return base_url.to_owned();
+    };
+    let scheme = uri.scheme_str().unwrap_or_default().to_ascii_lowercase();
+    let authority = uri
+        .authority()
+        .map(|a| a.as_str().to_ascii_lowercase())
+        .unwrap_or_default();
+    let path = uri.path().trim_end_matches('/');
+    format!("{scheme}://{authority}{path}")
+}
+
+fn touch_relay_gzip_flag(endpoint_key: &str, value: Option<bool>) -> std::sync::Arc<AtomicBool> {
+    let mut entries = RELAY_GZIP_CAPABILITY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let flag = if let Some(pos) = entries.iter().position(|(key, _)| key == endpoint_key)
+        && let Some((_, flag)) = entries.remove(pos)
+    {
+        flag
+    } else {
+        if entries.len() >= MAX_GZIP_CAPABILITY_ENTRIES {
+            entries.pop_front();
+        }
+        std::sync::Arc::new(AtomicBool::new(value.unwrap_or(false)))
+    };
+    if let Some(value) = value {
+        flag.store(value, Ordering::Relaxed);
+    }
+    entries.push_back((endpoint_key.to_owned(), std::sync::Arc::clone(&flag)));
+    flag
+}
+
+fn record_relay_accepts_gzip(endpoint_key: &str, accepts_gzip: &AtomicBool, value: bool) {
+    accepts_gzip.store(value, Ordering::Relaxed);
+    touch_relay_gzip_flag(endpoint_key, Some(value));
+}
 
 /// Bounds decompressed response bytes after `ureq`'s `GzipDecoder`;
 /// `ureq`'s own `.limit()` caps compressed wire bytes before decompression.
@@ -132,7 +178,7 @@ fn response_accepts_gzip(headers: &ureq::http::HeaderMap) -> bool {
                 && !parts.any(|p| {
                     p.split_once('=').is_some_and(|(k, v)| {
                         k.trim().eq_ignore_ascii_case("q")
-                            && v.trim().parse::<f32>().is_ok_and(|q| q <= 0.0)
+                            && !v.trim().parse::<f32>().is_ok_and(|q| q > 0.0 && q <= 1.0)
                     })
                 })
         })
@@ -226,6 +272,7 @@ enum BodyReadWorkerMessage {
 
 pub struct HttpRelayTransport {
     base_url: String,
+    endpoint_key: String,
     token: String,
     agent: Agent,
     /// Serves a hosted replica through the session host's scoped feed.
@@ -257,17 +304,19 @@ impl HttpRelayTransport {
         }
         #[cfg(unix)]
         {
-            let relay_accepts_gzip_request = std::sync::Arc::new(AtomicBool::new(false));
+            let endpoint_key = format!("unix:{}", socket_path.to_string_lossy());
+            let relay_accepts_gzip_request = touch_relay_gzip_flag(&endpoint_key, None);
             let config = Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(30)))
                 .http_status_as_error(false)
                 .https_only(false)
                 .max_redirects(0)
                 .proxy(None)
-                .middleware(relay_middleware(&relay_accepts_gzip_request))
+                .middleware(relay_middleware(&endpoint_key, &relay_accepts_gzip_request))
                 .build();
             Ok(Self {
                 base_url: "http://127.0.0.1".into(),
+                endpoint_key,
                 token,
                 hosted: false,
                 next_share_blobs_width: AtomicUsize::new(1),
@@ -332,6 +381,7 @@ impl HttpRelayTransport {
             Duration::from_secs(30),
             false,
             Some(tls_config),
+            &transport.endpoint_key,
             &transport.relay_accepts_gzip_request,
         );
         Ok(transport)
@@ -359,7 +409,8 @@ impl HttpRelayTransport {
                 RelayError::HttpsRequired
             });
         }
-        let relay_accepts_gzip_request = std::sync::Arc::new(AtomicBool::new(false));
+        let endpoint_key = normalize_http_endpoint_key(&base_url);
+        let relay_accepts_gzip_request = touch_relay_gzip_flag(&endpoint_key, None);
         Ok(Self {
             base_url,
             token,
@@ -367,8 +418,10 @@ impl HttpRelayTransport {
                 Duration::from_secs(30),
                 allow_insecure_loopback,
                 None,
+                &endpoint_key,
                 &relay_accepts_gzip_request,
             ),
+            endpoint_key,
             hosted: false,
             next_share_blobs_width: AtomicUsize::new(1),
             relay_accepts_gzip_request,
@@ -633,33 +686,40 @@ impl HttpRelayTransport {
 
     fn send_maybe_gzip(
         &self,
-        request: ureq::RequestBuilder<ureq::typestate::WithBody>,
+        build_request: impl Fn() -> ureq::RequestBuilder<ureq::typestate::WithBody>,
         content_type: &str,
         bytes: &[u8],
         compress: bool,
     ) -> Result<Response<Body>, ureq::Error> {
-        let request = request
-            .header("authorization", &self.authorization())
-            .header("content-type", content_type);
+        let auth = self.authorization();
         if compress
             && self.relay_accepts_gzip_request.load(Ordering::Relaxed)
             && let Some(gzipped) = gzip_if_smaller(bytes)
         {
-            return request
+            let response = build_request()
+                .header("authorization", &auth)
+                .header("content-type", content_type)
                 .header("content-encoding", "gzip")
-                .send(gzipped.as_slice());
+                .send(gzipped.as_slice())?;
+            if response.status().as_u16() != 415 {
+                return Ok(response);
+            }
+            record_relay_accepts_gzip(&self.endpoint_key, &self.relay_accepts_gzip_request, false);
         }
-        request.send(bytes)
+        build_request()
+            .header("authorization", &auth)
+            .header("content-type", content_type)
+            .send(bytes)
     }
 
     fn post_json<B: Serialize>(&self, url: &str, body: &B) -> Result<Response<Body>, ureq::Error> {
         let raw = serde_json::to_vec(body).map_err(ureq::Error::Json)?;
-        self.send_maybe_gzip(self.agent.post(url), "application/json", &raw, true)
+        self.send_maybe_gzip(|| self.agent.post(url), "application/json", &raw, true)
     }
 
     fn put_blob(&self, url: &str, bytes: &[u8], context: RequestContext) -> Result<(), RelayError> {
         let response = self.send_maybe_gzip(
-            self.agent.put(url),
+            || self.agent.put(url),
             "application/octet-stream",
             bytes,
             !is_already_compressed_blob(bytes),
@@ -896,6 +956,7 @@ fn configured_agent(
     timeout: Duration,
     allow_insecure_loopback: bool,
     tls_config: Option<ureq::tls::TlsConfig>,
+    endpoint_key: &str,
     relay_accepts_gzip_request: &std::sync::Arc<AtomicBool>,
 ) -> Agent {
     let builder = Agent::config_builder()
@@ -904,7 +965,7 @@ fn configured_agent(
         .https_only(!allow_insecure_loopback)
         .max_redirects(0)
         .max_idle_connections_per_host(MAX_IDLE_CONNECTIONS_PER_HOST)
-        .middleware(relay_middleware(relay_accepts_gzip_request));
+        .middleware(relay_middleware(endpoint_key, relay_accepts_gzip_request));
     let builder = if let Some(tls_config) = tls_config {
         builder.tls_config(tls_config)
     } else {
@@ -914,8 +975,10 @@ fn configured_agent(
 }
 
 fn relay_middleware(
+    endpoint_key: &str,
     accepts_gzip: &std::sync::Arc<AtomicBool>,
 ) -> impl ureq::middleware::Middleware {
+    let endpoint_key = endpoint_key.to_owned();
     let accepts_gzip = std::sync::Arc::clone(accepts_gzip);
     move |mut request: ureq::http::Request<ureq::SendBody>,
           next: ureq::middleware::MiddlewareNext| {
@@ -924,8 +987,13 @@ fn relay_middleware(
             ureq::http::HeaderValue::from_static(RELAY_API_VERSION),
         );
         let response = next.handle(request)?;
-        if response_accepts_gzip(response.headers()) {
-            accepts_gzip.store(true, Ordering::Relaxed);
+        let status = response.status();
+        if status.as_u16() == 415 {
+            record_relay_accepts_gzip(&endpoint_key, &accepts_gzip, false);
+        } else if response_accepts_gzip(response.headers()) {
+            record_relay_accepts_gzip(&endpoint_key, &accepts_gzip, true);
+        } else if status.is_success() {
+            record_relay_accepts_gzip(&endpoint_key, &accepts_gzip, false);
         }
         Ok(response)
     }
@@ -2607,16 +2675,20 @@ mod tests {
             .provider(ureq::tls::TlsProvider::Rustls)
             .disable_verification(true)
             .build();
-        let relay_accepts_gzip_request = Arc::new(AtomicBool::new(false));
+        let base_url = format!("https://localhost:{port}");
+        let endpoint_key = normalize_http_endpoint_key(&base_url);
+        let relay_accepts_gzip_request = touch_relay_gzip_flag(&endpoint_key, None);
         HttpRelayTransport {
-            base_url: format!("https://localhost:{port}"),
+            base_url,
             token: "token".to_owned(),
             agent: configured_agent(
                 Duration::from_secs(5),
                 false,
                 Some(tls_config),
+                &endpoint_key,
                 &relay_accepts_gzip_request,
             ),
+            endpoint_key,
             hosted: false,
             next_share_blobs_width: AtomicUsize::new(1),
             relay_accepts_gzip_request,

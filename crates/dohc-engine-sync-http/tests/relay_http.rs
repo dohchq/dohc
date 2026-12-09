@@ -235,6 +235,7 @@ fn write_response(stream: &mut TcpStream, response: TestResponse) -> std::io::Re
         405 => "Method Not Allowed",
         409 => "Conflict",
         413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
         422 => "Unprocessable Content",
         429 => "Too Many Requests",
         _ => "Internal Server Error",
@@ -2583,4 +2584,217 @@ fn outbound_request_gzip_is_negotiated_and_skips_small_and_incompressible_bodies
         "incompressible high-entropy blob must stay uncompressed"
     );
     assert_eq!(entropy_entry.body, high_entropy);
+}
+
+#[test]
+fn outbound_gzip_capability_persists_across_transports_and_falls_back_on_415() {
+    use dohc_engine_sync::PushRequest;
+
+    #[derive(Clone)]
+    enum Mode {
+        Advertise(String),
+        RejectGzip415,
+        NoAcceptHeader,
+    }
+
+    struct Seen {
+        route: String,
+        encoding: Option<String>,
+        body: Vec<u8>,
+    }
+
+    let mode = Arc::new(Mutex::new(Mode::NoAcceptHeader));
+    let server_mode = Arc::clone(&mode);
+    let seen = Arc::new(Mutex::new(Vec::<Seen>::new()));
+    let recorded = Arc::clone(&seen);
+    let server = FakeServer::start(move |request| {
+        let encoding = request.header("content-encoding").map(str::to_owned);
+        recorded.lock().unwrap().push(Seen {
+            route: format!("{} {}", request.method, request.path()),
+            encoding: encoding.clone(),
+            body: request.body.clone(),
+        });
+        let current = server_mode.lock().unwrap().clone();
+        if matches!(current, Mode::RejectGzip415) && encoding.as_deref() == Some("gzip") {
+            return TestResponse::json(415, json!({"ok": false, "code": "bad_request"}));
+        }
+        let mut response = match (request.method.as_str(), request.path()) {
+            ("GET", "/sync/ws/log") => log_page(Vec::new(), 0, false),
+            ("POST", "/sync/ws/log") => TestResponse::json(
+                200,
+                json!({"ok": true, "accepted": 1, "inserted": 1, "skipped": 0, "currentMaxOriginSeq": 0}),
+            ),
+            ("PUT", path) if path.starts_with("/sync/ws/blobs/") => {
+                TestResponse::json(200, json!({"ok": true}))
+            }
+            other => panic!("unexpected request {other:?}"),
+        };
+        if let Mode::Advertise(header) = current {
+            response = response.with_header("accept-encoding", &header);
+        }
+        response
+    });
+
+    let big_text = "cross-transport gzip negotiation body\n".repeat(120);
+    let big_blob = big_text.as_bytes().to_vec();
+    let push_req = || PushRequest {
+        work_references: Vec::new(),
+        workspace_id: "ws".into(),
+        replication_epoch: "epoch".into(),
+        stream_identity: "stream".into(),
+        origin_id: "local".into(),
+        after_seq: -1,
+        ops: vec![ReplicationEnvelope {
+            settlement_admission: None,
+            admitted_author_snapshot: None,
+            workspace_id: "ws".into(),
+            origin_id: "local".into(),
+            origin_seq: 0,
+            relay_seq: None,
+            op_kind: "probe".into(),
+            payload: json!({"text": big_text}),
+            recorded_at_ms: 1,
+        }],
+    };
+    let blob_req = || BlobUploadRequest {
+        workspace_id: "ws".into(),
+        replication_epoch: "epoch".into(),
+        stream_identity: "stream".into(),
+        sha256: hex_sha256(&big_blob),
+        bytes: big_blob.clone(),
+    };
+
+    // Malformed, NaN, zero, and out-of-range q-values must never opt into gzip.
+    for header in [
+        "gzip;q=0",
+        "gzip;q=NaN",
+        "gzip;q=bogus",
+        "gzip;q=inf",
+        "gzip;q=2.0",
+    ] {
+        *mode.lock().unwrap() = Mode::Advertise(header.to_owned());
+        probe(&transport(&server)).expect("probe malformed q header");
+        seen.lock().unwrap().clear();
+        transport(&server)
+            .push(push_req())
+            .expect("uncompressed push after malformed q header");
+        let log = seen.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(
+            log[0].encoding, None,
+            "Accept-Encoding: {header} must not opt into outbound gzip"
+        );
+    }
+
+    // Transport #1 learns gzip from pull; a brand-new Transport #2 to the same
+    // URL immediately compresses its very first push without a warm-up request.
+    *mode.lock().unwrap() = Mode::Advertise("gzip;q=0.5, zstd".to_owned());
+    let first_transport = transport(&server);
+    first_transport
+        .pull(PullRequest {
+            include_work_references: false,
+            reference_after: None,
+            workspace_id: "ws".into(),
+            replication_epoch: "epoch".into(),
+            stream_identity: "stream".into(),
+            cursor: 0,
+            limit: 10,
+        })
+        .expect("pull learns gzip capability");
+    drop(first_transport);
+    seen.lock().unwrap().clear();
+
+    transport(&server)
+        .push(push_req())
+        .expect("fresh transport compresses first push");
+    {
+        let log = seen.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].route, "POST /sync/ws/log");
+        assert_eq!(
+            log[0].encoding.as_deref(),
+            Some("gzip"),
+            "brand-new transport must reuse cached endpoint gzip capability"
+        );
+        let decoded: Value = serde_json::from_slice(&gunzip_bytes(&log[0].body)).unwrap();
+        assert_eq!(decoded["ops"][0]["payload"]["text"], big_text);
+    }
+
+    // 415 fallback on JSON POST: retries once uncompressed and clears cache so
+    // the next fresh transport sends raw on its first attempt.
+    *mode.lock().unwrap() = Mode::RejectGzip415;
+    seen.lock().unwrap().clear();
+    transport(&server)
+        .push(push_req())
+        .expect("push succeeds via uncompressed retry after 415");
+    {
+        let log = seen.lock().unwrap();
+        assert_eq!(
+            log.len(),
+            2,
+            "415 must trigger exactly one uncompressed retry"
+        );
+        assert_eq!(log[0].encoding.as_deref(), Some("gzip"));
+        assert_eq!(log[1].encoding, None);
+        let decoded: Value = serde_json::from_slice(&log[1].body).unwrap();
+        assert_eq!(decoded["ops"][0]["payload"]["text"], big_text);
+    }
+    seen.lock().unwrap().clear();
+    transport(&server)
+        .push(push_req())
+        .expect("subsequent fresh transport sends uncompressed immediately");
+    {
+        let log = seen.lock().unwrap();
+        assert_eq!(
+            log.len(),
+            1,
+            "cached capability must be cleared after 415 so no second 415 occurs"
+        );
+        assert_eq!(log[0].encoding, None);
+    }
+
+    // 415 fallback on blob PUT works identically and clears cache.
+    *mode.lock().unwrap() = Mode::Advertise("gzip, zstd".to_owned());
+    probe(&transport(&server)).expect("re-learn gzip");
+    *mode.lock().unwrap() = Mode::RejectGzip415;
+    seen.lock().unwrap().clear();
+    transport(&server)
+        .upload_blob(blob_req())
+        .expect("blob PUT succeeds via uncompressed retry after 415");
+    {
+        let log = seen.lock().unwrap();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].encoding.as_deref(), Some("gzip"));
+        assert_eq!(log[1].encoding, None);
+        assert_eq!(log[1].body, big_blob);
+    }
+    seen.lock().unwrap().clear();
+    transport(&server)
+        .upload_blob(blob_req())
+        .expect("next fresh blob PUT sends uncompressed immediately");
+    {
+        let log = seen.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].encoding, None);
+        assert_eq!(log[0].body, big_blob);
+    }
+
+    // A 2xx response without Accept-Encoding: gzip (rolled-back relay) clears
+    // cached capability for subsequent fresh transports.
+    *mode.lock().unwrap() = Mode::Advertise("gzip, zstd".to_owned());
+    probe(&transport(&server)).expect("re-learn gzip before rollback");
+    *mode.lock().unwrap() = Mode::NoAcceptHeader;
+    probe(&transport(&server)).expect("2xx without Accept-Encoding clears capability");
+    seen.lock().unwrap().clear();
+    transport(&server)
+        .push(push_req())
+        .expect("fresh transport after rollback stays uncompressed");
+    {
+        let log = seen.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(
+            log[0].encoding, None,
+            "2xx without Accept-Encoding must clear cached gzip capability"
+        );
+    }
 }

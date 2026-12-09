@@ -8376,6 +8376,7 @@ fn has_local_share_blob(store: &EngineStore, sha256: &str) -> Result<bool, Relay
 
 struct ShareBlobBatches {
     planned: Vec<PlannedShareBlob>,
+    prefetched: BTreeMap<String, Vec<u8>>,
     cached: VecDeque<(String, Vec<u8>)>,
     cached_bytes: usize,
     fetched_errors: BTreeMap<String, RelayError>,
@@ -8411,6 +8412,7 @@ impl ShareBlobBatches {
         }
         Self {
             planned,
+            prefetched: BTreeMap::new(),
             cached: VecDeque::new(),
             cached_bytes: 0,
             fetched_errors: BTreeMap::new(),
@@ -8425,11 +8427,11 @@ impl ShareBlobBatches {
         Some(bytes)
     }
 
-    fn cache_insert(&mut self, sha256: String, bytes: Vec<u8>) {
+    fn cache_insert(&mut self, sha256: &str, bytes: &[u8]) {
         if bytes.len() > SHARE_BLOB_CACHE_MAX_BYTES {
             return;
         }
-        if let Some(pos) = self.cached.iter().position(|(key, _)| key == &sha256)
+        if let Some(pos) = self.cached.iter().position(|(key, _)| key == sha256)
             && let Some((_, old)) = self.cached.remove(pos)
         {
             self.cached_bytes -= old.len();
@@ -8443,7 +8445,7 @@ impl ShareBlobBatches {
             self.cached_bytes -= evicted.len();
         }
         self.cached_bytes += bytes.len();
-        self.cached.push_back((sha256, bytes));
+        self.cached.push_back((sha256.to_owned(), bytes.to_vec()));
     }
 
     fn bytes<T: RelayTransport>(
@@ -8455,6 +8457,10 @@ impl ShareBlobBatches {
         write: &ShareWrite<'_>,
         refused: &BTreeMap<(String, &'static str), RelayError>,
     ) -> Result<Vec<u8>, RelayError> {
+        if let Some(bytes) = self.prefetched.remove(write.sha256) {
+            self.cache_insert(write.sha256, &bytes);
+            return Ok(bytes);
+        }
         if let Some(bytes) = self.cache_get(write.sha256) {
             return Ok(bytes);
         }
@@ -8462,9 +8468,7 @@ impl ShareBlobBatches {
             return Err(error);
         }
         if let Some(bytes) = local_share_blob_bytes(store, write.sha256, write.content_kind)? {
-            if bytes.len() <= SHARE_BLOB_CACHE_MAX_BYTES {
-                self.cache_insert(write.sha256.to_owned(), bytes.clone());
-            }
+            self.cache_insert(write.sha256, &bytes);
             return Ok(bytes);
         }
         let mut wanted = vec![write.sha256.to_owned()];
@@ -8480,6 +8484,7 @@ impl ShareBlobBatches {
             {
                 if wanted.len() < MAX_SHARE_BLOB_BATCH
                     && !wanted.contains(&blob.sha256)
+                    && !self.prefetched.contains_key(&blob.sha256)
                     && !self.cached.iter().any(|(key, _)| key == &blob.sha256)
                     && !self.fetched_errors.contains_key(&blob.sha256)
                     && !refused.contains_key(&blob_refusal_key(&blob.sha256, blob.content_kind))
@@ -8502,21 +8507,22 @@ impl ShareBlobBatches {
         if results.is_empty() || results.len() > wanted.len() {
             return Err(RelayError::InvalidResponse);
         }
+        self.prefetched.clear();
+        self.fetched_errors.clear();
         let mut pairs = wanted.into_iter().zip(results);
         let (first_sha, first_result) = pairs.next().ok_or(RelayError::InvalidResponse)?;
-        let rest: Vec<_> = pairs.collect();
-        let bytes = first_result?.bytes;
-        if bytes.len() <= SHARE_BLOB_CACHE_MAX_BYTES {
-            self.cache_insert(first_sha, bytes.clone());
-        }
-        for (blob_sha, result) in rest.into_iter().rev() {
+        for (blob_sha, result) in pairs {
             match result {
-                Ok(blob) => self.cache_insert(blob_sha, blob.bytes),
+                Ok(blob) => {
+                    self.prefetched.insert(blob_sha, blob.bytes);
+                }
                 Err(error) => {
                     self.fetched_errors.insert(blob_sha, error);
                 }
             }
         }
+        let bytes = first_result?.bytes;
+        self.cache_insert(&first_sha, &bytes);
         Ok(bytes)
     }
 }
