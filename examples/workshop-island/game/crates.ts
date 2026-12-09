@@ -33,22 +33,31 @@ export interface Crate {
   readonly lit?: boolean;
   // Pieces its lid doesn't tell apart: any of them fills another's goal entry. Keep in step with LOOSE in operations.js.
   readonly loose?: readonly number[];
-  // Wren's helper repacks one piece as it opens: the app writes this word on it through Pack, which adds the change to
-  // Since, as a law's is. Keep in step with PACKED_WRONG in operations.js.
-  readonly packed?: readonly [piece: number, word: string];
+  // Wren's helper repacks pieces as it opens, in order: the app writes each word on its piece through Pack, which adds
+  // the change to Since, as a law's is. Keep in step with REPACKED in operations.js.
+  readonly packed?: readonly (readonly [piece: number, word: string])[];
 }
 
 export type Gull = "fed" | "hungry" | "";
 export const CHAPTER = 6;
 export const chapterEnd = (kept: number) => kept > 0 && kept % CHAPTER === 0;
 
-export type Area = "shore" | "ledge" | "hearth" | "shelf" | "strait-floor" | "floor" | "";
+export type Area =
+  | "shore"
+  | "ledge"
+  | "hearth"
+  | "shelf"
+  | "strait-floor"
+  | "bay-floor"
+  | "floor"
+  | "";
 export const AREAS: Readonly<Record<Area, readonly string[] | null>> = {
   shore: SHORES,
   ledge: ["ledge"],
   hearth: ["hearth"],
   shelf: ["shelf"],
   "strait-floor": FLOORS.filter((floor) => floor !== "bay-floor"),
+  "bay-floor": ["bay-floor"],
   floor: FLOORS,
   "": null,
 };
@@ -293,16 +302,16 @@ export const CRATES: readonly Crate[] = [
   },
   // Chapter four: the crossing. Each crate's trap is an earlier crate's answer.
   {
-    text: "Feed the gull the crab, as a fish. Bring the coin home.",
+    text: "Bring the crab up from the strait as a fish, and cook it in the hearth. Keep the hearth lit.",
     par: 3,
     pieces: [
-      ["coin", "ledge", ["shiny"]],
-      ["crab", "bay-floor", ["heavy"]],
+      ["crab", "strait-floor-1", ["heavy"]],
+      ["embers", "hearth", ["hot", "brief"]],
     ],
-    gull: "hungry",
+    gull: "",
     goal: [
-      [0, "coin", "shore"],
-      [1, "fish", "ledge"],
+      [0, "fish", "hearth"],
+      [1, "embers", "hearth"],
     ],
   },
   {
@@ -321,28 +330,36 @@ export const CRATES: readonly Crate[] = [
     ],
   },
   {
-    text: "Bring the bread home. Pay the gull the lens, as a coin.",
+    text: "Sink the crab in the bay as an anchor. Bring the shell to the shelf as a map.",
     par: 3,
     pieces: [
-      ["bread", "ledge", ["burns", "tasty"]],
-      ["lens", "bay-floor", ["heavy", "shiny"]],
+      ["crab", "strait-floor-1", ["heavy"]],
+      ["shell", "strait-floor-2", ["heavy"]],
     ],
-    gull: "hungry",
+    gull: "",
     goal: [
-      [0, "bread", "shore"],
-      [1, "coin", "ledge"],
+      [0, "anchor", "bay-floor"],
+      [1, "map", "shelf"],
     ],
   },
   {
-    text: "Bring the map home, the way Wren packed it.",
-    par: 1,
+    text: "The lantern Wren asked for, and the map home the way Wren packed it. Keep the nest.",
+    par: 2,
     pieces: [
       ["map", "nest", ["burns"]],
       ["nest", "nest", ["burns"]],
+      ["bottle", "nest", []],
     ],
     gull: "",
-    goal: [[0, "map", "shore"]],
-    packed: [0, "lens"],
+    goal: [
+      [2, "lantern", ""],
+      [0, "map", "shore"],
+      [1, "nest", ""],
+    ],
+    packed: [
+      [2, "lantern"],
+      [0, "lens"],
+    ],
   },
   {
     text: "Raise all three. Pay the gull a lens as a coin, and the crab as a fish. Bring the other lens home as a coin.",
@@ -444,6 +461,8 @@ function repacked(island: Island, crate: Crate): string | null {
   return null;
 }
 
+export const DRAUGHT_LANDS =
+  "The crate brings embers for the hearth, and the key's on the gate. The draught would take them. Take the key off first.";
 export function blocked(island: Island, crate: Crate, box?: Thing): string | null {
   if (box && kindOf(island.world, box.word).name !== CRATE)
     return "That's not a crate any more. Write it back to crate, and it opens.";
@@ -460,13 +479,6 @@ export function blocked(island: Island, crate: Crate, box?: Thing): string | nul
   const lit = island.at("ledge").some((thing) => kindOf(island.world, thing.word).flags.hot);
   if (crate.lit && !lit)
     return "Gull Rock's fire is out, and this one needs it. Light it again first.";
-  if (
-    lit &&
-    crate.pieces.some(
-      ([word, where]) => where === "ledge" && kindOf(island.world, word).flags.burns,
-    )
-  )
-    return "Gull Rock's fire is lit, and this crate packs something that burns up there. Put the fire out first.";
   // Each crate lands settled: nothing where it unpacks may act on what it brings.
   const landed = crate.pieces.map(([word, where], index) => ({
     line: 100_000 + index,
@@ -478,6 +490,7 @@ export function blocked(island: Island, crate: Crate, box?: Thing): string | nul
   if (write) {
     const where = landed.find((thing) => thing.line === write.line)?.where;
     const spot = where ?? island.line(write.line)?.where ?? "there";
+    if (write.law === "draught") return DRAUGHT_LANDS;
     return `The crate unpacks onto the ${spot}, and something there would act on it. Clear it first.`;
   }
   return null;
@@ -510,11 +523,11 @@ export function crates(
       )
     )
       next = { op: "keep", crate: out.crate };
-    else if (crate.packed && !changesSince(island.things, out)) {
-      const [piece, word] = crate.packed;
-      const thing = island.line(out.pieces[piece]!);
-      const [was, where] = crate.pieces[piece]!;
-      if (thing?.where === where && kindOf(island.world, thing.word).name === was)
+    else if (crate.packed && !changesSince(island.things, out))
+      for (const [piece, word] of crate.packed) {
+        const thing = island.line(out.pieces[piece]!);
+        const [was, where] = crate.pieces[piece]!;
+        if (thing?.where !== where || kindOf(island.world, thing.word).name !== was) continue;
         next = {
           op: "pack",
           crate: out.crate,
@@ -522,7 +535,8 @@ export function crates(
           expectedVersion: thing.version,
           word,
         };
-    }
+        break;
+      }
   } else if (out && crate) {
     const box = island.line(out.line);
     if (box && (LAND as readonly string[]).includes(box.where)) {

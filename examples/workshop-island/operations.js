@@ -1361,8 +1361,8 @@
     ],
     [["map", "barrel"]],
     [
-      ["coin", "ledge"],
-      ["crab", "bay-floor"],
+      ["crab", "strait-floor-1"],
+      ["embers", "hearth"],
     ],
     [
       ["map", "nest"],
@@ -1370,12 +1370,13 @@
       ["anchor", "bay-floor"],
     ],
     [
-      ["bread", "ledge"],
-      ["lens", "bay-floor"],
+      ["crab", "strait-floor-1"],
+      ["shell", "strait-floor-2"],
     ],
     [
       ["map", "nest"],
       ["nest", "nest"],
+      ["bottle", "nest"],
     ],
     [
       ["lens", "bay-floor"],
@@ -1436,8 +1437,8 @@
     ],
     [[0, "map", "ledge"]],
     [
-      [0, "coin", "shore"],
-      [1, "fish", "ledge"],
+      [0, "fish", "hearth"],
+      [1, "embers", "hearth"],
     ],
     [
       [0, "anchor", "floor"],
@@ -1445,10 +1446,14 @@
       [1, "nest", ""],
     ],
     [
-      [0, "bread", "shore"],
-      [1, "coin", "ledge"],
+      [0, "anchor", "bay-floor"],
+      [1, "map", "shelf"],
     ],
-    [[0, "map", "shore"]],
+    [
+      [2, "lantern", ""],
+      [0, "map", "shore"],
+      [1, "nest", ""],
+    ],
     [
       [0, "coin", "ledge"],
       [1, "fish", "ledge"],
@@ -1468,11 +1473,12 @@
     hearth: ["hearth"],
     shelf: ["shelf"],
     "strait-floor": ["strait-floor-1", "strait-floor-2", "strait-floor-3"],
+    "bay-floor": ["bay-floor"],
     floor: ["bay-floor", "strait-floor-1", "strait-floor-2", "strait-floor-3"],
   };
   // The crates that wait for a fed gull, which would take what they bring, or a hungry one, which takes what they give
   // it. Keep in step with CRATES too.
-  const GULL = { fed: [2, 3, 4], hungry: [8, 9, 10, 15, 19, 21, 23, 24] };
+  const GULL = { fed: [2, 3, 4], hungry: [8, 9, 10, 15, 23, 24] };
   // The crates that wait for Gull Rock's fire, which their par counts on. Keep in step with CRATES too.
   const LIT = [15];
   // The pieces a crate's lid doesn't tell apart, so any of them fills another's goal entry. Keep in step with CRATES too.
@@ -1545,15 +1551,15 @@
     const lit = things.some((thing) => thing.place === "ledge" && flags(thing.word).includes("t"));
     if (LIT.includes(crate) && !lit)
       return ["fire_out", "Gull Rock's fire is out, and this one needs it. Light it again first."];
-    if (lit && pieces.some(([word, where]) => where === "ledge" && flags(word).includes("b")))
-      return [
-        "fire_lit",
-        "Gull Rock's fire is lit, and this crate packs something that burns up there. Put the fire out first.",
-      ];
     // Each crate lands settled: fire, the wind off the ledge, a heavy thing in the nest, or the draught would act.
     const gateOpen = things.some(
       (thing) => thing.line === KEY && thing.place === "gate" && named(thing.word) === "key",
     );
+    if (gateOpen && pieces.some(([word, where]) => where === "hearth" && flags(word).includes("r")))
+      return [
+        "landing_acts",
+        "The crate brings embers for the hearth, and the key's on the gate. The draught would take them. Take the key off first.",
+      ];
     for (const [word, where] of pieces) {
       const is = flags(word);
       const here = at(where);
@@ -1561,8 +1567,7 @@
         (BURNS_AT.includes(where) &&
           ((is.includes("b") && here.some((other) => other.includes("t"))) ||
             (is.includes("t") && here.some((other) => other.includes("b"))))) ||
-        (is.includes("h") && (where === "ledge" || where === "nest")) ||
-        (is.includes("r") && where === "hearth" && gateOpen);
+        (is.includes("h") && (where === "ledge" || where === "nest"));
       if (acts)
         return [
           "landing_acts",
@@ -1707,9 +1712,14 @@
     return { crate: input.crate };
   };
 
-  // Wren's helper repacks a crate's piece as it opens: which piece, what it was packed as, and what it's repacked as.
+  // Wren's helper repacks a crate's pieces as it opens: which piece, what it was packed as, and what it's repacked as.
   // Keep in step with packed in game/crates.ts.
-  const PACKED_WRONG = { 22: [0, "map", "lens"] };
+  const REPACKED = {
+    22: [
+      [2, "bottle", "lantern"],
+      [0, "map", "lens"],
+    ],
+  };
   const generatedPack = globalThis.operations.pack;
   // Pack is the app writing the helper's word on the open crate's piece before the person has changed anything, and
   // it isn't the person's change, so Since takes it. Its Undo in History puts the packed word back, and counts.
@@ -1721,12 +1731,15 @@
       'SELECT "since","pieces","crate" FROM "crates" WHERE "since" IS NOT NULL AND "lines" IS NULL',
       [],
     )[0];
-    const wrong = open && own(PACKED_WRONG, open.crate) ? PACKED_WRONG[open.crate] : null;
-    const line = wrong && Number(open.pieces.split(" ")[wrong[0]]);
-    const thing = ctx.db.query('SELECT "word" FROM "things" WHERE "line"=?', [line])[0];
+    const lines = open ? open.pieces.split(" ").map(Number) : [];
+    const repack = (open && own(REPACKED, open.crate) ? REPACKED[open.crate] : []).find(
+      ([piece]) => lines[piece] === input.id,
+    );
+    const thing =
+      repack && ctx.db.query('SELECT "word" FROM "things" WHERE "line"=?', [input.id])[0];
     const was = thing && named(thing.word);
-    const packing = !!wrong && was === wrong[1] && word === wrong[2];
-    if (!thing || input.id !== line || !(packing || (was === wrong[2] && word === wrong[1])))
+    const packing = !!thing && was === repack[1] && word === repack[2];
+    if (!thing || !(packing || (was === repack[2] && word === repack[1])))
       ctx.refuse("invalid_input", "Only a crate's own repacked piece can be packed.");
     if (packing && changeCount(ctx) !== open.since)
       ctx.refuse("stale_record", "The crate's count has started. Refresh the table.");

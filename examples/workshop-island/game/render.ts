@@ -339,12 +339,14 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   drawLight(art, island, game.shown, light, now, frame.reducedMotion, { left, top, width, height });
   drawBeam(art, island, light, now, frame.reducedMotion);
   if (frame.westLight)
-    drawWestLight(art, now - frame.westFrom, frame.reducedMotion, frame.westLight, {
-      left,
-      top,
-      width,
-      height,
-    });
+    drawWestLight(
+      art,
+      now - frame.westFrom,
+      frame.reducedMotion,
+      frame.westLight,
+      { left, top, width, height },
+      frame.westFrom > 0,
+    );
   art.setTransform(1, 0, 0, 1, 0, 0);
   drawSky(art, game.world, island, light, width, now, frame.reducedMotion);
 
@@ -668,7 +670,15 @@ function drawWestLight(
   still: boolean,
   stage: 1 | 2 | 3 | 4,
   view: { left: number; top: number; width: number; height: number },
+  // The last leg sails only when the view turns to watch it; on a later load the boat is already in.
+  watched: boolean,
 ): void {
+  // Once chapter four is kept, the west light has done its work: only the boat shows, in from the strait and moored
+  // under the beacon.
+  if (stage === 4) {
+    const [bx, by] = boatAt(LANDFALL, MOORING, still || !watched ? BOAT_SAILS : now);
+    return drawBoat(ctx, bx, by);
+  }
   const reply = stage > 1;
   // Out of view to the west, it still shows as a glint on the horizon, at the edge of the view.
   const x = Math.max(WEST_LIGHT.x, view.left + 3);
@@ -735,11 +745,8 @@ function drawWestLight(
   const core = reply && lit ? 3 : 2;
   ctx.fillRect(x - 1, y - 1, core, core);
   // Once chapter three is kept, the second light is a boat's lantern, sailing sheet three's course to wait off Gull Rock.
-  // Once chapter four is kept, it comes in round the north of the island and moors at the beacon.
-  if (stage >= 3) {
-    const sailed = still ? BOAT_SAILS : now;
-    const [bx, by] =
-      stage === 3 ? boatAt(BOAT_FROM, BOAT_TO, sailed) : boatAt(LANDFALL, MOORING, sailed);
+  if (stage === 3) {
+    const [bx, by] = boatAt(BOAT_FROM, BOAT_TO, still ? BOAT_SAILS : now);
     if (bx + 12 >= view.left && bx - 12 <= view.left + view.width) drawBoat(ctx, bx, by);
   }
   // Under the reply, a second light, low on the water and moving: what chapter three brings.
@@ -754,9 +761,10 @@ function drawWestLight(
 // Sheet three's course, from under the west light to just south of Gull Rock, clear of the list's card at the west edge.
 const BOAT_FROM = { x: WEST_LIGHT.x + 10, y: WEST_LIGHT.y + 18 };
 const BOAT_TO = { x: SPOT_TILES.ledge.x * TILE + 8, y: SPOT_TILES.ledge.y * TILE + 44 };
-// The last leg, past the island's north-west to the beacon's west shore, where the view waits for it.
-const LANDFALL = { x: 12 * TILE, y: 5 * TILE + 10 };
-export const MOORING = { x: 22 * TILE + 4, y: 4 * TILE + 10 };
+// The last leg, east along the strait, north of the island, to the islet's shore under the beacon, where the view
+// waits for it. Low enough on the map to stay clear of the list's card, which sits over the top-left.
+const LANDFALL = { x: 12 * TILE, y: 8 * TILE + 10 };
+export const MOORING = { x: 26 * TILE + 4, y: 8 * TILE + 10 };
 const BOAT_SAILS = 9000;
 // Where the boat is a time into a leg: still, it's where the leg ends.
 function boatAt(from: Tile, to: Tile, sailed: number): readonly [number, number] {

@@ -1352,7 +1352,9 @@ function App() {
     // The pieces stay out for a keep's beat, the last one's turn west included; the first crate waits for the bottles'
     // list to be put away.
     const beat = performance.now() >= state.tideAfter && !state.lookWest && !state.listAfter;
+    // Wren's helper repacks once the crate's read line is done, so the change is seen to happen.
     const wait =
+      (now.next?.op === "pack" && (state.showing !== null || state.queue.length > 0)) ||
       (now.next?.op === "stow" && !beat) ||
       (now.next?.op === "tide" &&
         !(
@@ -1446,7 +1448,8 @@ function App() {
     const kept = ui.current.crates?.kept.length ?? 0;
     ui.current.westFrom = g.now;
     ui.current.focus = { ...westView(kept), until: g.now + westLook(kept), full: true };
-    if (kept > CHAPTER) audio.current?.sfx("west-reply", { pan: -0.65 });
+    // Wren's reply sounds only while the west light answers; the last look is at the boat coming in.
+    if (kept > CHAPTER && kept < CRATES.length) audio.current?.sfx("west-reply", { pan: -0.65 });
   }
 
   // The island opens and empties its bottles, and brings, opens and keeps its crates, through the ledger, one write
