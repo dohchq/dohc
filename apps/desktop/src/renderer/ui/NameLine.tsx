@@ -1,13 +1,14 @@
-// A name cut in its middle, so a short extension stays: "product-pl….md".
-// Only the last part of a path has an extension: "v1.2/README" has none.
+import { splitName } from "./MiddleCutName";
+
+// A name cut in its middle as Files cuts it, so its end stays. The two parts
+// read as two words, so the caller names its row or heading with the whole
+// name in `aria-label`.
 export function NameLine(props: { name: string; title?: string; className?: string }) {
-  const dot = props.name.lastIndexOf(".");
-  const base = props.name.lastIndexOf("/") + 1;
-  const cut = dot > base && props.name.length - dot <= 12 ? dot : props.name.length;
+  const { start, end } = splitName(props.name);
   return (
     <span className={`flex min-w-0 ${props.className ?? ""}`} title={props.title}>
-      <span className="truncate">{props.name.slice(0, cut)}</span>
-      <span className="shrink-0 whitespace-pre">{props.name.slice(cut)}</span>
+      <span className="truncate">{start}</span>
+      <span className="shrink-0 whitespace-pre">{end}</span>
     </span>
   );
 }

@@ -103,6 +103,12 @@ describe("splitName", () => {
     expect(splitName("notes.abcdefghijklmnop").end).toBe("lmnop");
   });
 
+  it("takes an extension from a path's last part only", () => {
+    expect(splitName("v1.2/README").end).toBe("EADME");
+    expect(splitName("docs/.env").end).toBe("/.env");
+    expect(splitName("docs/plan (2).md").end).toBe("n (2).md");
+  });
+
   it("keeps a whole extension of 15 characters", () => {
     expect(splitName("quarterly-report.fifteen-chars-x")).toEqual({
       start: "quarterly-r",

@@ -382,7 +382,7 @@ describe("the Sharing view's two lists", () => {
       expect.arrayContaining(["line-clamp-2", "text-balance"]),
     );
     expect(grantedRows[1]!.textContent).toBe("product-plan.md2 people");
-    expect(within(grantedRows[1]!).getByText("product-plan").parentElement!.className).toContain(
+    expect(within(grantedRows[1]!).getByText("product").parentElement!.className).toContain(
       "text-ink",
     );
     expect(within(grantedRows[1]!).getByTestId("sharing-row-who").getAttribute("title")).toBe(
@@ -397,7 +397,7 @@ describe("the Sharing view's two lists", () => {
       "for this workspace",
     );
     const row = await receivedRow();
-    expect(within(row).getByText("funnel").parentElement!.className).toContain("text-ink");
+    expect(within(row).getByText("unnel.csv").parentElement!.className).toContain("text-ink");
     expect(within(row).getByTestId("sharing-row-level").textContent).toBe("Can view");
     expect(screen.getByTestId("sharing-received-freshness-scope").textContent).toBe(
       "for your account",
@@ -746,7 +746,7 @@ describe("the actions Settings offers on a share", () => {
     render(<View />);
     await showLane("received");
     const [member, admin] = await screen.findAllByTestId("sharing-received-row");
-    expect(within(member!).getByText("Community")).toBeTruthy();
+    expect(within(member!).getByRole("group", { name: /^Community,/ })).toBeTruthy();
     expect(within(member!).getByTestId("sharing-row-who").textContent).toBe(
       "Member · Sam lets members comment",
     );
@@ -3164,7 +3164,7 @@ describe("Shared with me, by who shared", () => {
       );
       await Promise.resolve();
     });
-    expect(await screen.findByText("account-b-brief")).toBeTruthy();
+    expect(await screen.findByRole("group", { name: /^account-b-brief\.md,/ })).toBeTruthy();
   });
 
   it("shows a copy's level from the list its actions go by, and from the copy's record only without one", async () => {
