@@ -146,3 +146,104 @@ it("names a live document's collaborator without offering Stop and restore", asy
     cleanup();
   }
 });
+
+it("offers Undo run and Undo restore batch in diff header, and hides both when readOnly or mounted-share path", async () => {
+  const onUndoAgentRun = vi.fn();
+  const onUndoRestoreBatch = vi.fn();
+  const agentMoment = engineMomentDetailForIpc(
+    {
+      protected: false,
+      moment: {
+        ...base,
+        metadata: { origin: "api" },
+        authors: [
+          {
+            kind: "agent",
+            agentId: "rover",
+            agentName: "Rover",
+            onBehalfOf: "user-1",
+            agentRunId: "run-diff-1",
+          },
+        ],
+        payload: { before: null, after: text },
+      },
+    },
+    {
+      named: () => "Someone",
+      agent: () => "Rover",
+      person: () => undefined,
+      automation: (id) => ({ name: id }),
+      presentations: neutralHistoryPresentations,
+    },
+  );
+  vi.stubGlobal("dohcDesktop", {
+    readEngineMoment: vi.fn().mockResolvedValue({ moment: agentMoment }),
+  });
+
+  const renderDiff = (extra: Partial<Parameters<typeof EngineMomentDiffPage>[0]> = {}) =>
+    render(
+      <EngineMomentDiffPage
+        workspaceId="workspace"
+        tabPath={momentDiffTabPath(agentMoment.id)}
+        onBeforeRestore={async () => noop}
+        onOpenFile={noop}
+        onOpenRulesFile={noop}
+        onPathResolved={noop}
+        registerActiveUndo={noop}
+        onRestored={noop}
+        onStopAndRestore={stopAndRestore}
+        onError={noop}
+        onSettled={noop}
+        historyAnswer={null}
+        onReopenRestore={noop}
+        restoreRequested={false}
+        onRestoreRequestTaken={noop}
+        onUndoAgentRun={onUndoAgentRun}
+        onUndoRestoreBatch={onUndoRestoreBatch}
+        {...extra}
+      />,
+    );
+
+  renderDiff();
+  const undoRun = await screen.findByTestId("engine-diff-undo-run");
+  fireEvent.click(undoRun);
+  expect(onUndoAgentRun).toHaveBeenCalledWith("run-diff-1", "Rover");
+  cleanup();
+
+  // Read-only (received share view) and mounted share paths never expose Undo run.
+  renderDiff({ readOnly: true });
+  await screen.findByTestId("engine-moment-diff-page");
+  expect(screen.queryByTestId("engine-diff-undo-run")).toBeNull();
+  cleanup();
+
+  renderDiff({ isPathReadOnly: (path) => path === "docs/a.md" });
+  await screen.findByTestId("engine-moment-diff-page");
+  expect(screen.queryByTestId("engine-diff-undo-run")).toBeNull();
+  cleanup();
+
+  // Restore batch moment shows Undo restore batch…
+  const batchMoment = engineMomentDetailForIpc(
+    {
+      protected: false,
+      moment: {
+        ...base,
+        metadata: { origin: "restore", correlationId: "restore-agent-run-xyz" },
+        payload: { before: { ...text, text: "Rover" }, after: text },
+      },
+    },
+    {
+      named: () => "Someone",
+      agent: () => "Rover",
+      person: () => "You",
+      automation: (id) => ({ name: id }),
+      presentations: neutralHistoryPresentations,
+    },
+  );
+  vi.stubGlobal("dohcDesktop", {
+    readEngineMoment: vi.fn().mockResolvedValue({ moment: batchMoment }),
+  });
+  renderDiff();
+  const undoBatch = await screen.findByTestId("engine-diff-undo-restore-batch");
+  fireEvent.click(undoBatch);
+  expect(onUndoRestoreBatch).toHaveBeenCalledWith("restore-agent-run-xyz");
+});

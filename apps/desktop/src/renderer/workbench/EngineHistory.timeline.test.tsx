@@ -1098,4 +1098,71 @@ describe("History timeline sources", () => {
     fireEvent.click(screen.getByTestId("engine-moment-undo-run"));
     expect(onUndoAgentRun).toHaveBeenCalledWith("run-mixed", "Rover");
   });
+
+  it("offers Undo restore batch on expanded multi-file Undid agent run and Undid restore groups, and hides it when omitted", () => {
+    const onUndoRestoreBatch = vi.fn();
+    view({
+      onUndoRestoreBatch,
+      entries: [
+        file("rev-2", {
+          path: "notes/b.md",
+          origin: "restore",
+          correlationId: "reverse-agent-run-undo-batch-1",
+          recordedAtMs: DAY,
+        }),
+        file("rev-1", {
+          path: "notes/a.md",
+          origin: "restore",
+          correlationId: "reverse-agent-run-undo-batch-1",
+          recordedAtMs: DAY - 500,
+        }),
+        file("undo-2", {
+          path: "notes/b.md",
+          origin: "restore",
+          correlationId: "restore-agent-run-batch-1",
+          recordedAtMs: DAY - 5_000,
+        }),
+        file("undo-1", {
+          path: "notes/a.md",
+          origin: "restore",
+          correlationId: "restore-agent-run-batch-1",
+          recordedAtMs: DAY - 5_500,
+        }),
+      ],
+    });
+    const toggles = screen.getAllByTestId("engine-moment-group-toggle");
+    expect(toggles).toHaveLength(2);
+    expect(toggles[0]!.textContent).toContain("Undid restore");
+    expect(toggles[1]!.textContent).toContain("Undid agent run");
+
+    fireEvent.click(toggles[0]!);
+    fireEvent.click(screen.getByTestId("engine-moment-undo-restore-batch"));
+    expect(onUndoRestoreBatch).toHaveBeenCalledWith("reverse-agent-run-undo-batch-1");
+
+    fireEvent.click(toggles[1]!);
+    const reverseButtons = screen.getAllByTestId("engine-moment-undo-restore-batch");
+    fireEvent.click(reverseButtons[1]!);
+    expect(onUndoRestoreBatch).toHaveBeenLastCalledWith("restore-agent-run-batch-1");
+    cleanup();
+
+    // Omitting onUndoRestoreBatch (e.g. received share) hides the button.
+    view({
+      entries: [
+        file("undo-2", {
+          path: "notes/b.md",
+          origin: "restore",
+          correlationId: "restore-agent-run-batch-1",
+          recordedAtMs: DAY,
+        }),
+        file("undo-1", {
+          path: "notes/a.md",
+          origin: "restore",
+          correlationId: "restore-agent-run-batch-1",
+          recordedAtMs: DAY - 500,
+        }),
+      ],
+    });
+    fireEvent.click(screen.getByTestId("engine-moment-group-toggle"));
+    expect(screen.queryByTestId("engine-moment-undo-restore-batch")).toBeNull();
+  });
 });

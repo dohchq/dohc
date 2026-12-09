@@ -1189,4 +1189,145 @@ describe("planUndoAgentRun and undoAgentRun", () => {
       await engine.stop();
     }
   });
+
+  it("reverses a whole agent-run undo batch, supports repeatable undo <-> reapply cycles, and reports honest skip on original run after redo", async () => {
+    const root = await createTestScratch("dohc-agent-run-reverse-batch-");
+    const loopback = new VersionedLoopbackEngine();
+    const engine = createCapture(root, loopback);
+    try {
+      await writeDisk(root, "notes/plan.md", "Initial plan\n");
+      await writeDisk(root, "notes/budget.md", "Initial budget\n");
+      await engine.flush();
+
+      const run = agentAuthor("run-rev-1");
+      await engine.writeAuthoredFile(join(root, "notes/plan.md"), "Rover plan\n", run);
+      await engine.writeAuthoredFile(join(root, "notes/budget.md"), "Rover budget\n", run);
+      await engine.writeAuthoredFile(join(root, "notes/checklist.md"), "Rover checklist\n", run);
+
+      const undoPlan = await engine.planUndoAgentRun("run-rev-1");
+      expect(undoPlan.restorable.map((item) => item.path)).toEqual([
+        "notes/budget.md",
+        "notes/checklist.md",
+        "notes/plan.md",
+      ]);
+      // Agent-run token must not be accepted as a restore-batch token.
+      const wrongKind = await engine.undoAgentRun("run-rev-1", RESTORER, {
+        kind: "restore-batch",
+        expectedPlanToken: undoPlan.planToken,
+      });
+      expect(wrongKind.restored).toEqual([]);
+
+      const undone = await engine.undoAgentRun("run-rev-1", RESTORER, {
+        expectedPlanToken: undoPlan.planToken,
+      });
+      expect(undone.failed).toEqual([]);
+      expect(undone.correlationId).toMatch(/^restore-agent-run-/);
+      expect(await readDisk(root, "notes/plan.md")).toBe("Initial plan\n");
+      expect(await readDisk(root, "notes/budget.md")).toBe("Initial budget\n");
+      expect(existsSync(join(root, "notes/checklist.md"))).toBe(false);
+
+      // Reverse the entire undo batch (undo of the undo).
+      const reversePlan = await engine.planUndoAgentRun(undone.correlationId!, {
+        kind: "restore-batch",
+      });
+      expect(reversePlan.skipped).toEqual([]);
+      expect(reversePlan.restorable.map((item) => [item.path, item.action])).toEqual([
+        ["notes/budget.md", "restore"],
+        ["notes/checklist.md", "restore"],
+        ["notes/plan.md", "restore"],
+      ]);
+
+      const reversed = await engine.undoAgentRun(undone.correlationId!, RESTORER, {
+        kind: "restore-batch",
+        expectedPlanToken: reversePlan.planToken,
+      });
+      expect(reversed.failed).toEqual([]);
+      expect(reversed.skipped).toEqual([]);
+      expect(reversed.correlationId).toMatch(/^reverse-agent-run-undo-/);
+      expect(await readDisk(root, "notes/plan.md")).toBe("Rover plan\n");
+      expect(await readDisk(root, "notes/budget.md")).toBe("Rover budget\n");
+      expect(await readDisk(root, "notes/checklist.md")).toBe("Rover checklist\n");
+
+      // Planning the original run after undo + redo explains honestly to undo the latest restore pass.
+      const originalAfterRedo = await engine.planUndoAgentRun("run-rev-1");
+      expect(originalAfterRedo.restorable).toEqual([]);
+      expect(originalAfterRedo.skipped).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: "notes/plan.md",
+            reason: "later-edits",
+            detail:
+              "Already undone and restored again. Undo the latest restore pass in History instead.",
+          }),
+        ]),
+      );
+
+      // Reversing the reversal returns cleanly to the pre-run state (including removing recreated file).
+      const undoAgainPlan = await engine.planUndoAgentRun(reversed.correlationId!, {
+        kind: "restore-batch",
+      });
+      expect(undoAgainPlan.skipped).toEqual([]);
+      expect(undoAgainPlan.restorable.map((item) => [item.path, item.action])).toEqual([
+        ["notes/budget.md", "restore"],
+        ["notes/checklist.md", "delete"],
+        ["notes/plan.md", "restore"],
+      ]);
+      const undoneAgain = await engine.undoAgentRun(reversed.correlationId!, RESTORER, {
+        kind: "restore-batch",
+        expectedPlanToken: undoAgainPlan.planToken,
+      });
+      expect(undoneAgain.failed).toEqual([]);
+      expect(undoneAgain.restored).toHaveLength(3);
+      expect(await readDisk(root, "notes/plan.md")).toBe("Initial plan\n");
+      expect(await readDisk(root, "notes/budget.md")).toBe("Initial budget\n");
+      expect(existsSync(join(root, "notes/checklist.md"))).toBe(false);
+    } finally {
+      await engine.stop();
+    }
+  });
+
+  it("skips files edited after an undo when reversing a restore batch and rejects non-batch correlationIds", async () => {
+    const root = await createTestScratch("dohc-agent-run-reverse-conflict-");
+    const loopback = new VersionedLoopbackEngine();
+    const engine = createCapture(root, loopback);
+    try {
+      await writeDisk(root, "notes/safe.md", "Initial safe\n");
+      await writeDisk(root, "notes/edited.md", "Initial edited\n");
+      await engine.flush();
+
+      const run = agentAuthor("run-rev-2");
+      await engine.writeAuthoredFile(join(root, "notes/safe.md"), "Agent safe\n", run);
+      await engine.writeAuthoredFile(join(root, "notes/edited.md"), "Agent edited\n", run);
+
+      const undoPlan = await engine.planUndoAgentRun("run-rev-2");
+      const undone = await engine.undoAgentRun("run-rev-2", RESTORER, {
+        expectedPlanToken: undoPlan.planToken,
+      });
+      expect(undone.restored).toHaveLength(2);
+
+      // User edits one file after the undo.
+      await writeDisk(root, "notes/edited.md", "User edit after undo\n");
+      await engine.flush();
+
+      const reversePlan = await engine.planUndoAgentRun(undone.correlationId!, {
+        kind: "restore-batch",
+      });
+      expect(reversePlan.restorable.map((item) => item.path)).toEqual(["notes/safe.md"]);
+      expect(reversePlan.skipped).toEqual([
+        {
+          path: "notes/edited.md",
+          reason: "later-edits",
+          detail: "Changed again after this undo.",
+        },
+      ]);
+
+      const invalidPlan = await engine.planUndoAgentRun("restore-ordinary-123", {
+        kind: "restore-batch",
+      });
+      expect(invalidPlan.restorable).toEqual([]);
+      expect(invalidPlan.skipped).toEqual([]);
+    } finally {
+      await engine.stop();
+    }
+  });
 });

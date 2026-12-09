@@ -29,10 +29,16 @@ export const AGENT_RUN_UNDO_WRITE_DECLARATIONS = {
     },
     cli: {
       command: ["history", "undo-agent-run"],
-      summary: "Undo safe file changes saved during an agent run.",
+      summary: "Undo safe file changes saved during an agent run or restore batch.",
       operands: "<agent-run-id> <plan-token>",
+      flags: [
+        {
+          name: "--restore-batch",
+          text: "Reverse an earlier agent-run undo batch by its correlation ID.",
+        },
+      ],
       notes: [
-        "Pass the planToken returned by `dohc history agent-run-plan <agent-run-id>`.",
+        "Pass the planToken returned by `dohc history agent-run-plan <agent-run-id>` (with `--restore-batch` to reverse an undo batch).",
         "Recorded in History as an agent undo on behalf of the local owner; refused for connected agents, dohc-managed or active runs, automation chains, received shares, and read-only workspaces.",
         "Skips files with later edits, renames, path collisions, live editors, open desktop windows, Collections, created drawings, or protection.",
       ],

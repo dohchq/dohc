@@ -3838,3 +3838,42 @@ describe("a window left from before Forget", () => {
     await r.ipc.shutdown();
   });
 });
+
+describe("isCleanWindowSession", () => {
+  it("returns true only for a clean unshared session owned by the asking window, and false while unsaved edits or errors exist", async () => {
+    const h = harness();
+    const sender = new FakeSender(11);
+    const otherSender = new FakeSender(12);
+    const opened = await h.ipc.open(sender, openPayload);
+    expect(opened.available).toBe(true);
+
+    // Clean newly-opened session owned by sender.
+    expect(h.ipc.isCleanWindowSession(sender, AUTHORITY_ID, "notes/a.md")).toBe(true);
+    // Different window does not own it.
+    expect(h.ipc.isCleanWindowSession(otherSender, AUTHORITY_ID, "notes/a.md")).toBe(false);
+
+    // Once a local edit arrives, the session is immediately dirty until settled.
+    const updateDoc = new Y.Doc();
+    updateDoc.getText("plainText").insert(0, "edit");
+    await h.ipc.applyUpdate(sender, {
+      sessionId: openPayload.sessionId,
+      seq: 1,
+      requestId: "11111111-1111-4111-8111-111111111111",
+      update: Y.encodeStateAsUpdate(updateDoc),
+      lineageGeneration: (opened.available ? opened.lineageGeneration : undefined) ?? 1,
+    });
+    expect(h.ipc.isCleanWindowSession(sender, AUTHORITY_ID, "notes/a.md")).toBe(false);
+
+    // Settling cleanly restores clean state.
+    h.capturedOpen()?.onSaveState?.("settling", 1, "start");
+    expect(h.ipc.isCleanWindowSession(sender, AUTHORITY_ID, "notes/a.md")).toBe(false);
+    h.capturedOpen()?.onSaveState?.("saved", 1, "outcome");
+    expect(h.ipc.isCleanWindowSession(sender, AUTHORITY_ID, "notes/a.md")).toBe(true);
+
+    // Save error marks session unclean.
+    h.capturedOpen()?.onSaveState?.("error", 2, "outcome");
+    expect(h.ipc.isCleanWindowSession(sender, AUTHORITY_ID, "notes/a.md")).toBe(false);
+
+    await h.ipc.shutdown();
+  });
+});

@@ -4774,7 +4774,7 @@
     },
     {
       "name": "dohc_plan_agent_run_undo",
-      "description": "Inspect which files saved during one agent run can be safely restored to before the run, and which files would be skipped because of later edits, renames, path collisions, live editing, or protection.",
+      "description": "Inspect which files saved during one agent run (or one agent-run undo batch when kind is \"restore-batch\") can be safely restored to before it, and which files would be skipped because of later edits, renames, path collisions, live editing, or protection.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -4782,6 +4782,13 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 200
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "agent-run",
+              "restore-batch"
+            ]
           }
         },
         "required": [

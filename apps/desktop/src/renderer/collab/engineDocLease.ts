@@ -376,7 +376,10 @@ export type EngineDocLease = Omit<EngineDocSession, "start"> & {
   release: () => void;
   disposeIfReleased: () => void;
   reopenForRetry: (input: EngineDocInput, requestKey: string) => void;
-  withClosedSession: (work: () => Promise<void>) => Promise<void>;
+  withClosedSession: (
+    work: () => Promise<void>,
+    options?: { shouldReopen?: () => boolean },
+  ) => Promise<void>;
 };
 
 export const SAVE_SLOW_MS = 3_000;
@@ -1615,7 +1618,7 @@ function createEngineDocLease(
   lease = {
     workspaceId: input.workspaceId,
     documentKey: stableDocumentKey,
-    withClosedSession(work) {
+    withClosedSession(work, options) {
       const generation = ++transitionGeneration;
       const previous = activeSession;
       activeSession = null;
@@ -1630,7 +1633,11 @@ function createEngineDocLease(
             throw new Error("dohc could not stop live editing. Try again.");
           await work();
         } finally {
-          if (!disposed && generation === transitionGeneration)
+          if (
+            !disposed &&
+            generation === transitionGeneration &&
+            (options?.shouldReopen?.() ?? true)
+          )
             attach(createEngineDocSession(input, requestKey));
         }
       });
@@ -1754,6 +1761,20 @@ export async function disposeEngineDocLeasesForTests(): Promise<void> {
   await Promise.all(leases.map((lease) => lease.dispose()));
 }
 
+function isEngineDocLeaseClean(lease: EngineDocLease): boolean {
+  const snapshot = lease.getSnapshot();
+  return (
+    snapshot.outcome?.kind === "bound" &&
+    !lease.unsavedEditsPending() &&
+    (snapshot.saveState.kind === "saved-here" || snapshot.saveState.kind === "unknown") &&
+    snapshot.saveError === null &&
+    snapshot.deletion === null &&
+    snapshot.readOnlyTransition === null &&
+    snapshot.permanentFailure === null &&
+    snapshot.changedOutside === null
+  );
+}
+
 /**
  * Flush and close every pane for this document before changing its live mode:
  * the panes at its path, or with its object id, the panes bound to it at
@@ -1763,6 +1784,7 @@ export async function withClosedEngineDocSession(
   workspaceId: string,
   document: { path: string } | { objectId: string },
   work: () => Promise<void>,
+  options?: { onlyIfClean?: boolean; shouldReopen?: () => boolean },
 ): Promise<void> {
   const held = (lease: EngineDocLease) => {
     if ("path" in document) return lease.documentKey === documentKey(workspaceId, document.path);
@@ -1773,10 +1795,38 @@ export async function withClosedEngineDocSession(
       outcome.objectId === document.objectId
     );
   };
-  const leases = [...engineDocLeases.values()].filter(held);
+  const leases = [...engineDocLeases.values()].filter(
+    (lease) => held(lease) && (!options?.onlyIfClean || isEngineDocLeaseClean(lease)),
+  );
   const close = (index: number): Promise<void> =>
-    index === leases.length ? work() : leases[index]!.withClosedSession(() => close(index + 1));
+    index === leases.length
+      ? work()
+      : leases[index]!.withClosedSession(() => close(index + 1), {
+          shouldReopen: options?.shouldReopen,
+        });
   await close(0);
+}
+
+/**
+ * Temporarily close clean open editor sessions for `paths` in this window around a batch restore,
+ * leaving any dirty or errored session open so main skips it instead of discarding edits.
+ */
+export async function withClosedCleanEngineDocSessions(
+  workspaceId: string,
+  paths: readonly string[],
+  work: () => Promise<void>,
+  shouldReopen: (path: string) => boolean = () => true,
+): Promise<void> {
+  const uniquePaths = [...new Set(paths)];
+  const closeAt = (index: number): Promise<void> => {
+    if (index === uniquePaths.length) return work();
+    const path = uniquePaths[index]!;
+    return withClosedEngineDocSession(workspaceId, { path }, () => closeAt(index + 1), {
+      onlyIfClean: true,
+      shouldReopen: () => shouldReopen(path),
+    });
+  };
+  await closeAt(0);
 }
 
 export function retainEngineDocLease(

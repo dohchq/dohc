@@ -913,11 +913,12 @@ Returns `{ ok: false, reason, refusal: { code: "old-path-occupied", path } | { c
 
 ### `dohc_plan_agent_run_undo`
 
-Inspect which files saved during one agent run can be safely restored to before the run, and which files would be skipped because of later edits, renames, path collisions, live editing, or protection.
+Inspect which files saved during one agent run (or one agent-run undo batch when kind is "restore-batch") can be safely restored to before it, and which files would be skipped because of later edits, renames, path collisions, live editing, or protection.
 
 Only the original workspace plans an agent run undo. Shared profiles do not offer this read.
 
 - `agentRunId`: `string`. Required.
+- `kind`: `"agent-run" | "restore-batch"`
 
 Returns `{ agentRunId, agentName, planToken, truncated, scannedChanges, restorable: { action, objectId, path, earliestMomentId, latestMomentId, momentCount }[], skipped: { path, reason, detail }[], policyUnreadable? }`.
 
@@ -3374,9 +3375,11 @@ With `--json`, prints `{ schemaVersion, ok: true, change: { operationId?, id, re
 dohc history undo-agent-run <agent-run-id> <plan-token> [options]
 ```
 
-Undo safe file changes saved during an agent run.
+Undo safe file changes saved during an agent run or restore batch.
 
-Pass the planToken returned by `dohc history agent-run-plan <agent-run-id>`. Recorded in History as an agent undo on behalf of the local owner; refused for connected agents, dohc-managed or active runs, automation chains, received shares, and read-only workspaces. Skips files with later edits, renames, path collisions, live editors, open desktop windows, Collections, created drawings, or protection.
+Pass the planToken returned by `dohc history agent-run-plan <agent-run-id>` (with `--restore-batch` to reverse an undo batch). Recorded in History as an agent undo on behalf of the local owner; refused for connected agents, dohc-managed or active runs, automation chains, received shares, and read-only workspaces. Skips files with later edits, renames, path collisions, live editors, open desktop windows, Collections, created drawings, or protection.
+
+- `--restore-batch`: Reverse an earlier agent-run undo batch by its correlation ID.
 
 With `--json`, prints `{ schemaVersion, ok: true, agentRunId, correlationId, truncated, restored: { path, restored, restoredMomentId }[], skipped: { path, reason, detail }[], failed: { path, detail }[], policyUnreadable? }` or `{ schemaVersion, ok: false, reason }`.
 
@@ -3386,7 +3389,9 @@ With `--json`, prints `{ schemaVersion, ok: true, agentRunId, correlationId, tru
 dohc history agent-run-plan <agent-run-id> [options]
 ```
 
-List which files saved during an agent run can be safely undone.
+List which files saved during an agent run or restore batch can be safely undone.
+
+- `--restore-batch`: Plan reversing an earlier agent-run undo batch by its correlation ID.
 
 With `--json`, prints `{ schemaVersion, agentRunId, agentName, planToken, truncated, scannedChanges, restorable: { action, objectId, path, earliestMomentId, latestMomentId, momentCount }[], skipped: { path, reason, detail }[], policyUnreadable? }`.
 
