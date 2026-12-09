@@ -425,6 +425,8 @@ describe("styles.css mirrors tokens.ts", () => {
       "animation: dohc-target-flash 900ms ease-out",
       "animation-duration: 0.001ms !important",
       "animation-duration: 0.001ms !important",
+      // The lite tier ends motion as reduced motion does.
+      "animation-duration: 0.001ms !important",
       "animation: dohc-island-drift 8s ease-in-out forwards",
       "animation: dohc-arrive 450ms linear -150ms",
       "animation: dohc-arrive 200ms var(--dohc-ease-exit) reverse forwards",

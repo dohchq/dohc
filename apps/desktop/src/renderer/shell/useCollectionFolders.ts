@@ -116,11 +116,16 @@ export function useCollectionFolders(
       failed(Error("dohc could not read the Collections list."));
       return;
     }
-    setDataState({
-      workspaceId,
-      datasets: result.datasets,
-      nextCursor: result.nextCursor,
-    });
+    // An unchanged list keeps the shown state, so the Explorer and the tab
+    // labels built from it keep their identity.
+    setDataState((current) =>
+      current?.workspaceId === workspaceId &&
+      current.unknown === undefined &&
+      current.nextCursor === result.nextCursor &&
+      JSON.stringify(current.datasets) === JSON.stringify(result.datasets)
+        ? current
+        : { workspaceId, datasets: result.datasets, nextCursor: result.nextCursor },
+    );
     setRefusalState(null);
     listed.current?.();
   }, [workspaceId, includeArchived]);
@@ -152,11 +157,17 @@ export function useCollectionFolders(
     try {
       const result = await bridge().listCollections({ workspaceId });
       if (request !== collectionsRequest.current) return;
-      setCollectionFolders(new Set(result.collections.map((collection) => collection.path)));
-      setUnclaimedDatasetFolders(
-        result.unclaimedDatasetFolders.length
-          ? new Set(result.unclaimedDatasetFolders)
-          : EMPTY_COLLECTION_FOLDERS,
+      // Each activity refresh answers with new sets. Keep the shown one when
+      // it names the same folders, so the Explorer does not render again.
+      const folders = new Set(result.collections.map((collection) => collection.path));
+      setCollectionFolders((current) => (sameFolders(current, folders) ? current : folders));
+      const unclaimed = new Set(result.unclaimedDatasetFolders);
+      setUnclaimedDatasetFolders((current) =>
+        sameFolders(current, unclaimed)
+          ? current
+          : unclaimed.size
+            ? unclaimed
+            : EMPTY_COLLECTION_FOLDERS,
       );
     } catch {
       // Collections are an engine capability; without it the explorer keeps
@@ -203,4 +214,10 @@ export function useCollectionFolders(
     collectionsListed,
     collectionsUnknown,
   };
+}
+
+function sameFolders(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  if (left.size !== right.size) return false;
+  for (const folder of right) if (!left.has(folder)) return false;
+  return true;
 }

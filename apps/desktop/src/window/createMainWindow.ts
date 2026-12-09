@@ -1,5 +1,6 @@
 import { app, BrowserWindow, nativeTheme, screen, type Input, type WebContents } from "electron";
 import { readFileSync, writeFileSync } from "node:fs";
+import { cpus, totalmem } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { CHANNELS } from "../ipc/channels";
@@ -18,6 +19,7 @@ import { stateDir } from "../workspaces/WorkspaceRegistry";
 import { installRendererCrashRecovery } from "./rendererCrashRecovery";
 import { installTextContextMenu } from "./textContextMenu";
 import { installAppViewEmbedder } from "./appViews";
+import { machineProfileFor, machineProfilePreloadArguments } from "./machineProfile";
 import {
   createDebouncedSaver,
   DEFAULT_WINDOW_SIZE,
@@ -322,7 +324,17 @@ export function createMainWindow(options?: {
           titleBarOverlay: titleBarOverlayOptions(theme),
         }),
     webPreferences: {
-      ...createMainWindowWebPreferences(preloadPath, options?.preloadArguments),
+      ...createMainWindowWebPreferences(preloadPath, [
+        ...(options?.preloadArguments ?? []),
+        ...machineProfilePreloadArguments(
+          machineProfileFor({
+            requestedTier: process.env.DOHC_RENDER_TIER,
+            gpuCompositing: app.getGPUFeatureStatus().gpu_compositing,
+            cpuCount: cpus().length,
+            totalMemoryBytes: totalmem(),
+          }),
+        ),
+      ]),
       webviewTag: role === "workspace",
     },
   });

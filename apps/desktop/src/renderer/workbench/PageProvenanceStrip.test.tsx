@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { AccessAnswer } from "@dohc/workspace-contracts/access";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { PageProvenanceStrip } from "./PageProvenanceStrip";
@@ -176,6 +176,30 @@ it("retries History after an updating response and reports read failures with Tr
       expect(screen.getByTestId("page-provenance-change").textContent).toContain("Sam"),
     );
   } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("waits to ask History again while the window is hidden", async () => {
+  vi.useFakeTimers();
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  try {
+    const listEngineMoments = vi.fn().mockResolvedValue({ status: "updating" });
+    stubBridge({ listEngineMoments });
+    render(<Strip path="docs/hidden.md" engineObjectId="object-4" isActiveDocument />);
+    await vi.waitFor(() => expect(listEngineMoments).toHaveBeenCalledTimes(1));
+    for (let second = 0; second < 5; second += 1) await vi.advanceTimersByTimeAsync(1_000);
+    expect(listEngineMoments).toHaveBeenCalledTimes(1);
+
+    // Showing the window asks again a second later.
+    visibility.mockReturnValue("visible");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(listEngineMoments).toHaveBeenCalledTimes(2));
+  } finally {
+    visibility.mockRestore();
     vi.useRealTimers();
   }
 });

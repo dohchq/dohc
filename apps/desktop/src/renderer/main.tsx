@@ -21,6 +21,8 @@ performance.mark("dohc:boot:bundle-evaluated");
 
 // styles.css scopes platform chrome (scrollbars, cursors) by this attribute.
 if (window.dohcDesktop) document.documentElement.dataset.platform = window.dohcDesktop.platform;
+// styles.css trims looping motion and costly paint effects under "lite".
+if (window.dohcDesktop?.renderTier === "lite") document.documentElement.dataset.renderTier = "lite";
 initTheme();
 const stopReducedMotion = initReducedMotion();
 window.addEventListener("pagehide", stopReducedMotion, { once: true });

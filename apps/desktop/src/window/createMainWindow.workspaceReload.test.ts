@@ -9,7 +9,7 @@ import {
 } from "./rendererWorkspaceSessionOwner";
 
 vi.mock("electron", () => ({
-  app: { isPackaged: false },
+  app: { isPackaged: false, getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }) },
   BrowserWindow: vi.fn(),
   nativeTheme: { shouldUseDarkColors: false },
   screen: { getAllDisplays: () => [] },

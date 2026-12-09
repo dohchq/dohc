@@ -2,7 +2,10 @@ import { EventEmitter } from "node:events";
 import { BrowserWindow } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const electronApp = vi.hoisted(() => ({ isPackaged: false }));
+const electronApp = vi.hoisted(() => ({
+  isPackaged: false,
+  getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+}));
 
 vi.mock("electron", () => ({
   app: electronApp,

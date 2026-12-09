@@ -131,8 +131,23 @@ describe("Explorer render cost", () => {
         { indexes: 0, trees: 0 },
         { indexes: 0, trees: 0 },
       ]);
-      expect(listing.fileListingCommit?.request).toBe(4);
+      // The last answer matched the shown cached listing, so the commit the
+      // Explorer settles on stays at the third request.
+      expect(listing.fileListingCommit?.request).toBe(3);
       expect(listing.listingsSettled).toBe(4);
+      // A request the Explorer waits on commits even when nothing changed.
+      listWorkspaceFiles.mockResolvedValueOnce({
+        visibility: { status: "ready", rules: [] },
+        files: LARGE_FILE_PATHS.map((path) => ({ path, kind: "file" })),
+        folders: [],
+        cached: true,
+      });
+      await act(async () => {
+        const answered = listing.refreshFiles({ allowCached: true });
+        expect(listing.newestFilesRequest()).toBe(5);
+        await answered;
+      });
+      expect(listing.fileListingCommit?.request).toBe(5);
       expect(screen.getAllByTestId("tree-row").length).toBeGreaterThan(0);
     } finally {
       window.dohcDesktop = previousBridge;

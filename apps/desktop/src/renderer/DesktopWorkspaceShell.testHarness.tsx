@@ -87,6 +87,7 @@ import type {
   PersonalAgentsEvent,
   CloudStatusResult,
 } from "../ipc/bridgeContract";
+import { APP_VIEWS_PER_WINDOW } from "../ipc/bridgeContract";
 import { DEFAULT_USER_SETTINGS } from "../settings/userSettings";
 import {
   DEFAULT_WORKSPACE_SETTINGS,
@@ -325,6 +326,8 @@ function makeBaseBridge(
   const activatedCallbacks = new Set<(workspace: Workspace, file?: string) => void>();
   return {
     platform,
+    renderTier: "full" as const,
+    keptAppViews: APP_VIEWS_PER_WINDOW,
     ...draftFilesForTests().calls,
     typingRecovery: vi.fn(async () => ({ failures: [] })),
     emitWorkspaceActivity: (event: WorkspaceActivityEvent = {}) => {

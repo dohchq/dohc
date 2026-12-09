@@ -164,6 +164,7 @@ import {
   type CurrentTabReference,
   type MentionComposerHandle,
 } from "./MentionComposer";
+import { createTextDraft, TextDraftValue, useTextDraft, type TextDraft } from "./textDraft";
 import { channelFileCandidates, channelFileFolder } from "./chatFileMentionScope";
 import { addChatFiles } from "./chatAttachments";
 import { openPollChoices, pollChoicesToSend, type ComposerPollDraft } from "./chatPoll";
@@ -899,7 +900,9 @@ export function ChatsView(props: {
     ),
   );
   const [dispatchActionBusy, setDispatchActionBusy] = useState(false);
-  const [composer, setComposer] = useState("");
+  // The thread composer's text. A keystroke renders only the composer.
+  const composerDraft = useTextDraft();
+  const setComposer = composerDraft.set;
   const [poll, setPoll] = useState<ThreadPollDraft | null>(null);
   const [replyTarget, setReplyTarget] = useState<ComposerReplyTarget | null>(null);
   const [resolveTargetMessageId, setResolveTargetMessageId] = useState<string | null>(null);
@@ -911,27 +914,51 @@ export function ChatsView(props: {
   );
   const [flashMessageId, setFlashMessageId] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const [newThreadBody, setNewThreadBody] = useState("");
-  const [groupLaneDraft, setGroupLaneDraft] = useState<ChatsDrafts["groupLane"]>();
-  const groupLaneChannelId = nav.level === "channel" ? nav.channel.id : null;
-  const updateGroupLaneDraft = useCallback(
-    (patch: Partial<Pick<NonNullable<ChatsDrafts["groupLane"]>, "composer" | "poll">>) => {
-      if (groupLaneChannelId === null) return;
-      setGroupLaneDraft((current) => ({
-        ...(current?.channelId === groupLaneChannelId ? current : { composer: "", poll: null }),
-        ...patch,
-        channelId: groupLaneChannelId,
-      }));
+  // A new post's text, and an agent DM's message. A keystroke renders only the composer.
+  const newThreadDraft = useTextDraft();
+  const setNewThreadBody = newThreadDraft.set;
+  // The conversation surface keeps one Group's unsent message and poll: the
+  // Group last typed in. Each Group's text is a store, so a keystroke renders
+  // only the composer. Typing in another Group moves the kept draft there.
+  const [groupLaneSlot, setGroupLaneSlot] = useState<{
+    channelId: string;
+    poll: ComposerPollDraft | null;
+  }>();
+  const groupLaneSlotRef = useRef(groupLaneSlot);
+  groupLaneSlotRef.current = groupLaneSlot;
+  const groupLaneTexts = useRef(new Map<string, TextDraft>());
+  const claimGroupLane = useCallback((channelId: string, poll: ComposerPollDraft | null) => {
+    const slot = { channelId, poll };
+    groupLaneSlotRef.current = slot;
+    setGroupLaneSlot(slot);
+    for (const [other, text] of groupLaneTexts.current) if (other !== channelId) text.set("");
+  }, []);
+  const groupLaneText = useCallback(
+    (channelId: string) => {
+      const known = groupLaneTexts.current.get(channelId);
+      if (known) return known;
+      const text = createTextDraft();
+      text.subscribe(() => {
+        if (text.get() !== "" && groupLaneSlotRef.current?.channelId !== channelId)
+          claimGroupLane(channelId, null);
+        reportDrafts.current();
+      });
+      groupLaneTexts.current.set(channelId, text);
+      return text;
     },
-    [groupLaneChannelId],
+    [claimGroupLane],
   );
-  const setGroupLaneComposer = useCallback(
-    (composer: string) => updateGroupLaneDraft({ composer }),
-    [updateGroupLaneDraft],
-  );
+  const groupLaneChannelId = nav.level === "channel" ? nav.channel.id : null;
   const setGroupLanePoll = useCallback(
-    (poll: ComposerPollDraft | null) => updateGroupLaneDraft({ poll }),
-    [updateGroupLaneDraft],
+    (poll: ComposerPollDraft | null) => {
+      if (groupLaneChannelId === null) return;
+      if (groupLaneSlotRef.current?.channelId === groupLaneChannelId) {
+        const slot = { channelId: groupLaneChannelId, poll };
+        groupLaneSlotRef.current = slot;
+        setGroupLaneSlot(slot);
+      } else claimGroupLane(groupLaneChannelId, poll);
+    },
+    [claimGroupLane, groupLaneChannelId],
   );
   const [newThreadPoll, setNewThreadPoll] = useState<PostPollDraft | null>(null);
   // Opening another thread or group drops a poll drafted in a different one,
@@ -1080,13 +1107,11 @@ export function ChatsView(props: {
   const activeSendContext = useRef(sendContextKey);
   activeSendContext.current = sendContextKey;
   const latestComposerState = useRef({
-    composer,
     poll,
     replyMessageId: replyTarget?.messageId,
     resolveTargetMessageId,
   });
   latestComposerState.current = {
-    composer,
     poll,
     replyMessageId: replyTarget?.messageId,
     resolveTargetMessageId,
@@ -1700,7 +1725,9 @@ export function ChatsView(props: {
     setFlashMessageId(null);
     messageNodes.current.clear();
     setNewThreadBody("");
-    setGroupLaneDraft(undefined);
+    groupLaneSlotRef.current = undefined;
+    setGroupLaneSlot(undefined);
+    for (const text of groupLaneTexts.current.values()) text.set("");
     setNewThreadPoll(null);
     resetGroupForm();
     const cached =
@@ -2600,7 +2627,7 @@ export function ChatsView(props: {
   const pending = usePendingSends();
   const startThread = useCallback(() => {
     if (nav.level !== "channel") return;
-    const body = newThreadBody.trim();
+    const body = newThreadDraft.get().trim();
     if (body.length === 0) return;
     const asked = openPollChoices(newThreadPoll);
     const options = asked ? pollChoicesToSend(asked) : null;
@@ -2616,7 +2643,7 @@ export function ChatsView(props: {
     });
     setNewThreadBody("");
     setNewThreadPoll(null);
-  }, [nav, newThreadBody, newThreadPoll, pending]);
+  }, [nav, newThreadDraft, newThreadPoll, pending]);
   usePendingSaved((saved) => {
     const thread = nav.level === "thread" ? nav.thread.id : null;
     if (saved.conversation === `thread:${thread}`) {
@@ -2644,7 +2671,7 @@ export function ChatsView(props: {
       nav.level !== "channel" ||
       shownLane !== null ||
       `posts:${nav.channel.id}` !== saved.conversation ||
-      newThreadBody.trim().length > 0 ||
+      newThreadDraft.get().trim().length > 0 ||
       newThreadPoll !== null ||
       pending
         .rows()
@@ -2680,6 +2707,7 @@ export function ChatsView(props: {
 
   const sendMessage = useCallback(async () => {
     if (nav.level !== "thread") return;
+    const composer = composerDraft.get();
     const trimmedBody = composer.trim();
     const resolvingMessageId = resolveTargetMessageId;
     // An answer with no words of its own records the fact.
@@ -2724,10 +2752,7 @@ export function ChatsView(props: {
     const clearMatchingComposer = () => {
       const latest = latestComposerState.current;
       const next = { ...latest };
-      if (latest.composer === composer) {
-        next.composer = "";
-        setComposer("");
-      }
+      if (composerDraft.get() === composer) setComposer("");
       if (latest.poll === poll) {
         next.poll = null;
         setPoll(null);
@@ -2820,7 +2845,7 @@ export function ChatsView(props: {
       }
     }
   }, [
-    composer,
+    composerDraft,
     nav,
     poll,
     props.onAgentWaitsForTrust,
@@ -3080,23 +3105,37 @@ export function ChatsView(props: {
     if (handoffReportBlocked.current) return;
     onNavChange?.(nav);
   }, [nav, onNavChange]);
-  useEffect(() => {
+  // The composer's text reports as it changes, without a render; the rest
+  // reports after the render that changed it.
+  const reportDrafts = useRef(() => {});
+  reportDrafts.current = () => {
     if (handoffReportBlocked.current) return;
     onDraftsChange?.({
-      composer,
-      newThreadBody,
+      composer: composerDraft.get(),
+      newThreadBody: newThreadDraft.get(),
       replyTarget,
       resolveTargetMessageId,
       poll,
       newThreadPoll,
-      ...(groupLaneDraft ? { groupLane: groupLaneDraft } : {}),
+      ...(groupLaneSlot
+        ? {
+            groupLane: {
+              channelId: groupLaneSlot.channelId,
+              composer: groupLaneText(groupLaneSlot.channelId).get(),
+              poll: groupLaneSlot.poll,
+            },
+          }
+        : {}),
       ...(pollOptionsSelected.size > 0 ? { pollOptionsSelected: [...pollOptionsSelected] } : {}),
       ...(pollOtherDrafts.size > 0 ? { pollOtherDrafts: [...pollOtherDrafts] } : {}),
     });
+  };
+  useEffect(() => composerDraft.subscribe(() => reportDrafts.current()), [composerDraft]);
+  useEffect(() => newThreadDraft.subscribe(() => reportDrafts.current()), [newThreadDraft]);
+  useEffect(() => {
+    reportDrafts.current();
   }, [
-    composer,
-    groupLaneDraft,
-    newThreadBody,
+    groupLaneSlot,
     newThreadPoll,
     onDraftsChange,
     poll,
@@ -3180,7 +3219,10 @@ export function ChatsView(props: {
     if (drafts) {
       setComposer(drafts.composer);
       setNewThreadBody(drafts.newThreadBody);
-      setGroupLaneDraft(drafts.groupLane);
+      const lane = drafts.groupLane;
+      groupLaneSlotRef.current = lane && { channelId: lane.channelId, poll: lane.poll };
+      setGroupLaneSlot(groupLaneSlotRef.current);
+      if (lane) groupLaneText(lane.channelId).set(lane.composer);
       // After the open* call above: navigation resets these, and restoring
       // the composer text without its mode would post a drafted reply (or
       // decision resolution) as a plain top-level comment.
@@ -5771,69 +5813,73 @@ export function ChatsView(props: {
                 testIdPrefix="chats"
                 className="mx-3 mb-2"
               />
-              <MentionComposer
-                inset="thread"
-                above={
-                  <>
-                    {resolveTargetMessageId ? (
-                      <ComposerModeBar
-                        testId="chats-resolving-mode"
-                        cancelTestId="chats-resolving-cancel"
-                        cancelLabel="Cancel answer"
-                        onCancel={() => {
-                          if (replyTarget?.messageId === resolveTargetMessageId) {
-                            setReplyTarget(null);
-                          }
-                          setResolveTargetMessageId(null);
-                        }}
-                      >
-                        {answeringWords(answeringMessage)}
-                      </ComposerModeBar>
-                    ) : null}
-                    {/* An answer is also a reply to its question, so that reply needs no bar of its own. */}
-                    {replyTarget && replyTarget.messageId !== resolveTargetMessageId ? (
-                      <ComposerModeBar
-                        testId="chats-replying-mode"
-                        cancelTestId="chats-replying-cancel"
-                        cancelLabel="Cancel reply"
-                        onCancel={() => setReplyTarget(null)}
-                      >
-                        Replying to {replyTarget.authorLabel}
-                      </ComposerModeBar>
-                    ) : null}
-                  </>
-                }
-                testIdPrefix="chats"
-                composerId="chats-composer"
-                handle={commentComposer}
-                value={composer}
-                sending={sending}
-                allowEmptySend={resolveTargetMessageId !== null}
-                pinned
-                placeholder="Write a comment"
-                sendLabel="Send message"
-                candidates={mentionCandidates}
-                fileCandidates={channelFiles}
-                loadFileHeadings={loadFileHeadings}
-                onAddFiles={addMessageFiles}
-                onChange={(value) => {
-                  setComposer(value);
-                  presence.setTyping(value.trim().length > 0);
-                }}
-                poll={poll}
-                onPollChange={(next) => setPoll(next && { ...next, threadId: nav.thread.id })}
-                onEscape={() => {
-                  setReplyTarget(null);
-                  setResolveTargetMessageId(null);
-                }}
-                onSend={() => {
-                  presence.setTyping(false);
-                  void sendMessage();
-                }}
-                onRosterPick={agentOffer.onRosterPick}
-                rosterScope={agentOffer.scope}
-                agentOffer={agentOffer.offer}
-              />
+              <TextDraftValue draft={composerDraft}>
+                {(composer) => (
+                  <MentionComposer
+                    inset="thread"
+                    above={
+                      <>
+                        {resolveTargetMessageId ? (
+                          <ComposerModeBar
+                            testId="chats-resolving-mode"
+                            cancelTestId="chats-resolving-cancel"
+                            cancelLabel="Cancel answer"
+                            onCancel={() => {
+                              if (replyTarget?.messageId === resolveTargetMessageId) {
+                                setReplyTarget(null);
+                              }
+                              setResolveTargetMessageId(null);
+                            }}
+                          >
+                            {answeringWords(answeringMessage)}
+                          </ComposerModeBar>
+                        ) : null}
+                        {/* An answer is also a reply to its question, so that reply needs no bar of its own. */}
+                        {replyTarget && replyTarget.messageId !== resolveTargetMessageId ? (
+                          <ComposerModeBar
+                            testId="chats-replying-mode"
+                            cancelTestId="chats-replying-cancel"
+                            cancelLabel="Cancel reply"
+                            onCancel={() => setReplyTarget(null)}
+                          >
+                            Replying to {replyTarget.authorLabel}
+                          </ComposerModeBar>
+                        ) : null}
+                      </>
+                    }
+                    testIdPrefix="chats"
+                    composerId="chats-composer"
+                    handle={commentComposer}
+                    value={composer}
+                    sending={sending}
+                    allowEmptySend={resolveTargetMessageId !== null}
+                    pinned
+                    placeholder="Write a comment"
+                    sendLabel="Send message"
+                    candidates={mentionCandidates}
+                    fileCandidates={channelFiles}
+                    loadFileHeadings={loadFileHeadings}
+                    onAddFiles={addMessageFiles}
+                    onChange={(value) => {
+                      setComposer(value);
+                      presence.setTyping(value.trim().length > 0);
+                    }}
+                    poll={poll}
+                    onPollChange={(next) => setPoll(next && { ...next, threadId: nav.thread.id })}
+                    onEscape={() => {
+                      setReplyTarget(null);
+                      setResolveTargetMessageId(null);
+                    }}
+                    onSend={() => {
+                      presence.setTyping(false);
+                      void sendMessage();
+                    }}
+                    onRosterPick={agentOffer.onRosterPick}
+                    rosterScope={agentOffer.scope}
+                    agentOffer={agentOffer.offer}
+                  />
+                )}
+              </TextDraftValue>
             </div>
           )}
         </div>
@@ -6163,8 +6209,7 @@ export function ChatsView(props: {
                   agentName: channelAgent?.label ?? channelSettingsAgent?.name ?? "Your agent",
                   ...(channelAgent ? { agentPresentation: channelAgent.presentation } : {}),
                   draft: {
-                    value: newThreadBody,
-                    onChange: setNewThreadBody,
+                    text: newThreadDraft,
                     poll: newThreadPoll,
                     onPollChange: (next) =>
                       setNewThreadPoll(next && { ...next, channelId: nav.channel.id }),
@@ -6173,11 +6218,8 @@ export function ChatsView(props: {
               : conversationSurface
                 ? {
                     draft: {
-                      value:
-                        groupLaneDraft?.channelId === nav.channel.id ? groupLaneDraft.composer : "",
-                      onChange: setGroupLaneComposer,
-                      poll:
-                        groupLaneDraft?.channelId === nav.channel.id ? groupLaneDraft.poll : null,
+                      text: groupLaneText(nav.channel.id),
+                      poll: groupLaneSlot?.channelId === nav.channel.id ? groupLaneSlot.poll : null,
                       onPollChange: setGroupLanePoll,
                     },
                   }
@@ -6289,29 +6331,33 @@ export function ChatsView(props: {
                   testIdPrefix="chats-new-thread"
                   className="mx-3 mb-2"
                 />
-                <MentionComposer
-                  inset="thread"
-                  pinned
-                  testIdPrefix="chats-new-thread"
-                  composerId="chats-new-thread-composer"
-                  value={newThreadBody}
-                  sending={false}
-                  placeholder={`Post to #${nav.channel.name}`}
-                  sendLabel="Start post"
-                  candidates={mentionCandidates}
-                  fileCandidates={channelFiles}
-                  loadFileHeadings={loadFileHeadings}
-                  onAddFiles={addMessageFiles}
-                  onChange={setNewThreadBody}
-                  poll={newThreadPoll}
-                  onPollChange={(next) =>
-                    setNewThreadPoll(next && { ...next, channelId: nav.channel.id })
-                  }
-                  onSend={startThread}
-                  onRosterPick={agentOffer.onRosterPick}
-                  rosterScope={agentOffer.scope}
-                  agentOffer={agentOffer.offer}
-                />
+                <TextDraftValue draft={newThreadDraft}>
+                  {(value) => (
+                    <MentionComposer
+                      inset="thread"
+                      pinned
+                      testIdPrefix="chats-new-thread"
+                      composerId="chats-new-thread-composer"
+                      value={value}
+                      sending={false}
+                      placeholder={`Post to #${nav.channel.name}`}
+                      sendLabel="Start post"
+                      candidates={mentionCandidates}
+                      fileCandidates={channelFiles}
+                      loadFileHeadings={loadFileHeadings}
+                      onAddFiles={addMessageFiles}
+                      onChange={setNewThreadBody}
+                      poll={newThreadPoll}
+                      onPollChange={(next) =>
+                        setNewThreadPoll(next && { ...next, channelId: nav.channel.id })
+                      }
+                      onSend={startThread}
+                      onRosterPick={agentOffer.onRosterPick}
+                      rosterScope={agentOffer.scope}
+                      agentOffer={agentOffer.offer}
+                    />
+                  )}
+                </TextDraftValue>
               </div>
             )}
           </>
