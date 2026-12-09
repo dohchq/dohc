@@ -54,7 +54,9 @@ test("@signed-out-copy a Collection reads read-only signed out, and goes when a 
   };
   const openCollection = async (page: Page) => {
     await openExplorerView(page);
-    await page.getByRole("treeitem", { name: "Registrations", exact: true }).click();
+    const row = page.getByRole("treeitem", { name: "Registrations", exact: true });
+    await expect(row).toHaveAttribute("data-collection", "true");
+    await row.click();
     return page.getByRole("region", { name: "Registrations", exact: true });
   };
   const cli = (request: Record<string, unknown>) =>

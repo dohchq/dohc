@@ -974,6 +974,15 @@ describe("Accordion App cards and Files Collections", () => {
     expect(moneyToggle.getAttribute("aria-expanded")).toBe("false");
     expect(within(appCard("money")).queryByRole("button", { name: "Currencies" })).toBeNull();
 
+    // Leaving to a non-Collection tab and returning to Currencies auto-opens Money again.
+    view.rerender(<Explorer {...groupedWorkspaceProps(activeTab("notes.md"))} />);
+    view.rerender(<Explorer {...groupedWorkspaceProps(activeTab(openCur))} />);
+    expect(
+      within(appCard("money"))
+        .getByTestId("sidebar-app-collections-toggle")
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+
     // Switching active tab to Sets auto-opens Workouts.
     view.rerender(<Explorer {...groupedWorkspaceProps(activeTab(openSets))} />);
     expect(

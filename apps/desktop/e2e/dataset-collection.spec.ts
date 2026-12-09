@@ -383,7 +383,7 @@ test("@dataset-collection a deleted Collection leaves every list, and its files 
     expect(await cliListed()).toContain(dataset.datasetId);
     const row = explorerRow(page, folder);
     await openExplorerView(page);
-    await expect(row).toBeVisible();
+    await expect(row).toHaveAttribute("data-collection", "true");
     await expect(row).toContainText("Registration");
 
     const saved = new Map<string, Buffer>();
@@ -416,6 +416,7 @@ test("@dataset-collection a deleted Collection leaves every list, and its files 
     await expect
       .poll(async () => (await listed()).map((entry) => entry.datasetPath))
       .toEqual([dataset.datasetPath]);
+    await expect(row).toHaveAttribute("data-collection", "true");
     await expect(row).toContainText("Registration");
     expect(await cliListed()).toContain(dataset.datasetId);
     const operationId = dataset.operations.find(

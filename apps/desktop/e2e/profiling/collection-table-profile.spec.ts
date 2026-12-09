@@ -106,7 +106,9 @@ async function tableSample(page: Page, initial: boolean) {
         const region = () => document.querySelector<HTMLElement>(`section[aria-label="${title}"]`);
         const previous = region();
         const target = initial
-          ? document.querySelector<HTMLElement>('[data-testid="tree-row"][data-path="performance"]')
+          ? document.querySelector<HTMLElement>(
+              '[data-testid="tree-row"][data-path="performance"][data-collection="true"]',
+            )
           : [...(previous?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
               (button) => button.textContent?.trim() === "Refresh",
             );
@@ -342,7 +344,10 @@ globalThis.operations.count=(ctx)=>{if(ctx.caller.kind!=='owner')ctx.refuse('for
     page = desktop.page;
     await openWorkspaceFromFirstRun(page, workspace);
     await openExplorerView(page);
-    await expect(page.getByRole("treeitem", { name: "performance", exact: true })).toBeVisible();
+    await expect(page.getByRole("treeitem", { name: "performance", exact: true })).toHaveAttribute(
+      "data-collection",
+      "true",
+    );
     const coldMs = await tableSample(page, true);
     const warm: number[] = [],
       input: number[] = [];

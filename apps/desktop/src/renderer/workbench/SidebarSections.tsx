@@ -763,7 +763,10 @@ export function AppsSection(props: {
     activeCollectionOwner ? `${props.activeTab ?? ""}|${activeCollectionOwner}` : null,
   );
   useEffect(() => {
-    if (!activeCollectionOwner || !props.activeTab) return;
+    if (!activeCollectionOwner || !props.activeTab) {
+      lastAutoOpened.current = null;
+      return;
+    }
     const token = `${props.activeTab}|${activeCollectionOwner}`;
     if (lastAutoOpened.current === token) return;
     lastAutoOpened.current = token;

@@ -186,7 +186,7 @@ test("Set icon… gives document and data Collections an emoji from Explorer and
     await expect(nameInput).toHaveCount(0, { timeout: 20_000 });
 
     const expensesRow = explorerRow(page, "Expenses");
-    await expect(expensesRow).toBeVisible({ timeout: 20_000 });
+    await expect(expensesRow).toHaveAttribute("data-collection", "true", { timeout: 20_000 });
     await expensesRow.click({ button: "right" });
     await menu.getByRole("menuitem", { name: "Set icon…" }).click();
     await expect(picker).toBeVisible();

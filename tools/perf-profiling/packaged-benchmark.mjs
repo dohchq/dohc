@@ -2296,7 +2296,9 @@ try {
       join(workspace.rootPath, DATASET_FOLDER, "automations.yaml"),
       automationsYaml(cases, "dataset"),
     );
-    const opener = page.locator(`[data-testid="tree-row"][data-path="${DATASET_FOLDER}"]`);
+    const opener = page.locator(
+      `[data-testid="tree-row"][data-path="${DATASET_FOLDER}"][data-collection="true"]`,
+    );
     const datasets = {
       label: TRIGGER.dataset.label,
       setup,
