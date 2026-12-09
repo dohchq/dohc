@@ -1,5 +1,5 @@
 import { collectionWords } from "@dohc/interface-words/collections";
-import { parseTypedNumber } from "@dohc/workspace-contracts/typed-number";
+import { parseTypedNumber, typedNumberText } from "@dohc/workspace-contracts/typed-number";
 import {
   isRelationKey,
   type CollectionField,
@@ -220,6 +220,7 @@ export function draftOf(
           ? [value]
           : [];
     default:
+      if (field.type === "number" && typeof value === "number") return typedNumberText(value);
       return typeof value === "string" || typeof value === "number" ? String(value) : "";
   }
 }

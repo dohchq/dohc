@@ -8,7 +8,7 @@ import type {
   OptionColor,
   RelationFieldDefinition,
 } from "@dohc/workspace-contracts";
-import { parseTypedNumber } from "@dohc/workspace-contracts/typed-number";
+import { parseTypedNumber, typedNumberText } from "@dohc/workspace-contracts/typed-number";
 import type { CollectionQueryExecutor } from "../store";
 import type { CarriedSelection } from "../useAcknowledgedSelection";
 import { RelationPicker } from "../relation/RelationPicker";
@@ -379,6 +379,9 @@ export function CellEditor({
       return (
         <CellInput
           {...textInput}
+          defaultValue={
+            typed ?? (typeof value === "number" ? typedNumberText(value) : asText(value))
+          }
           parse={(raw) => (raw.trim() === "" ? null : (parseTypedNumber(raw) ?? undefined))}
           invalid="Enter a number."
         />

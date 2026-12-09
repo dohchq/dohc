@@ -13,7 +13,7 @@ export function parseTypedNumber(text: string, marks = LOCALE_MARKS): number | n
   const typed = text.trim();
   const group = `[${marks.group} \u00a0\u202f]`;
   const grouped = new RegExp(
-    `^[+-]?\\d{1,3}(?:${group}\\d{3})+(?:[${marks.decimal}]\\d*)?(?:e[+-]?\\d+)?$`,
+    `^[+-]?[1-9]\\d{0,2}(?:${group}\\d{3})+(?:[${marks.decimal}]\\d*)?(?:e[+-]?\\d+)?$`,
     "i",
   );
   const plain = grouped.test(typed)
@@ -21,4 +21,9 @@ export function parseTypedNumber(text: string, marks = LOCALE_MARKS): number | n
     : typed.replace(/^([^,.]*)[,.]([^,.]*)$/, "$1.$2");
   const value = Number(plain);
   return NUMBER.test(plain) && Number.isFinite(value) ? value : null;
+}
+
+/** A stored number as an editor starts from it: in the locale's decimal mark, so it reads back as the same number. */
+export function typedNumberText(value: number, marks = LOCALE_MARKS): string {
+  return String(value).replace(".", marks.decimal);
 }

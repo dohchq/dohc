@@ -1,4 +1,4 @@
-import { parseTypedNumber } from "@dohc/workspace-contracts/typed-number";
+import { parseTypedNumber, typedNumberText } from "@dohc/workspace-contracts/typed-number";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Icon } from "./icons";
 import { namedRequest } from "./namedRecipient";
@@ -64,7 +64,9 @@ function shown(value: unknown): string {
 }
 
 function toDraft(field: Field, value: unknown): string | boolean {
-  return field.type === "checkbox" ? value === true : shown(value);
+  if (field.type === "checkbox") return value === true;
+  if (field.type === "number" && typeof value === "number") return typedNumberText(value);
+  return shown(value);
 }
 
 function fromDraft(field: Field, draft: string | boolean): unknown {
@@ -368,8 +370,8 @@ export function CollectionTable(props: {
           <input
             aria-label={label}
             autoFocus
-            type={field.type}
-            step="any"
+            // Text, not a number input, which empties "1,234" and hides what was typed from the parser.
+            type={field.type === "number" ? "text" : field.type}
             value={String(edit.draft)}
             onChange={(event) => set(event.target.value)}
           />

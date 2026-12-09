@@ -387,7 +387,7 @@ test("a teammate invited by name edits a Collection's records in the browser, an
     const hotel = table.getByRole("button", { name: "Edit Amount: 960" });
     await hotel.focus();
     await page.keyboard.press("Enter");
-    const input = table.getByRole("spinbutton", { name: "Amount, Hotel" });
+    const input = table.getByRole("textbox", { name: "Amount, Hotel" });
     await expect(input).toBeFocused();
     await input.fill("1010");
     await shoot(page, "collection-editing");
@@ -422,7 +422,7 @@ test("a teammate invited by name edits a Collection's records in the browser, an
     await page.keyboard.press("Escape");
 
     await table.getByRole("button", { name: "Edit Amount: 2560" }).click();
-    await table.getByRole("spinbutton", { name: "Amount, Flights" }).fill("2400");
+    await table.getByRole("textbox", { name: "Amount, Flights" }).fill("2400");
     const flights = (await ownerRows()).find((row) => row.values[ITEM] === "Flights")!;
     await host.invoke(owner, {
       ...stamp,
@@ -432,12 +432,12 @@ test("a teammate invited by name edits a Collection's records in the browser, an
     });
     await page.keyboard.press("Enter");
     await expect(table.getByRole("alert")).toHaveText(/This row changed since it loaded/);
-    await expect(table.getByRole("spinbutton", { name: "Amount, Flights" })).toHaveValue("2400");
+    await expect(table.getByRole("textbox", { name: "Amount, Flights" })).toHaveValue("2400");
     expect(await amountOf("Flights")).toBe(2600);
     await shoot(page, "collection-stale");
     await table.getByRole("button", { name: "Load current row" }).click();
     await expect(table.getByRole("alert")).toHaveCount(0);
-    await table.getByRole("spinbutton", { name: "Amount, Flights" }).press("Enter");
+    await table.getByRole("textbox", { name: "Amount, Flights" }).press("Enter");
     await expect(table.getByRole("button", { name: "Edit Amount: 2400" })).toBeVisible();
     expect(await amountOf("Flights")).toBe(2400);
 
