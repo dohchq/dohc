@@ -23,7 +23,12 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { LINK_SECRET_PATTERN, SHA256_HEX_PATTERN } from "@dohc/security-contract/wire-patterns";
-import { TokenBucketLimiter, readBoundedJson } from "@dohc/service-http";
+import {
+  negotiateEncoding,
+  precompressStaticAsset,
+  TokenBucketLimiter,
+  readBoundedJson,
+} from "@dohc/service-http";
 import type { ServiceAnalyticsClient } from "@dohc/service-http/telemetry";
 import { asRecord } from "@dohc/workspace-core";
 import {
@@ -842,7 +847,8 @@ function boundedRelayRequest(
 }
 
 async function completeRelayResponse(relayResponse: Response): Promise<Response> {
-  const declaredLength = relayResponse.headers.get("content-length");
+  const encoded = relayResponse.headers.has("content-encoding");
+  const declaredLength = encoded ? null : relayResponse.headers.get("content-length");
   if (
     declaredLength !== null &&
     /^[0-9]+$/u.test(declaredLength) &&
@@ -883,10 +889,13 @@ async function completeRelayResponse(relayResponse: Response): Promise<Response>
             chunks.length = 0;
           },
         });
+  const headers = new Headers(relayResponse.headers);
+  if (encoded) headers.delete("content-encoding");
+  if (encoded) headers.delete("content-length");
   return new Response(body, {
     status: relayResponse.status,
     statusText: relayResponse.statusText,
-    headers: relayResponse.headers,
+    headers,
   });
 }
 
@@ -963,6 +972,8 @@ function contentTypeForAsset(path: string): string {
       return "text/javascript; charset=utf-8";
     case ".map":
       return "application/json";
+    case ".svg":
+      return "image/svg+xml";
     case ".woff2":
       return "font/woff2";
     default:
@@ -1421,15 +1432,35 @@ export function createShareWebApplication({
     );
   }
 
-  async function serveViewer(pathname: string): Promise<Response> {
+  const viewerAssetCache = new Map<
+    string,
+    { raw: Buffer; variants: Partial<Record<string, Buffer>> }
+  >();
+
+  async function serveViewer(pathname: string, request: Request): Promise<Response> {
     if (!viewerAssetsDir) return refused();
     const page = !pathname.startsWith("/s/assets/");
     const relative = page ? viewerPage(pathname) : pathname.slice("/s/".length);
     if (relative.includes("..") || relative.includes("\\")) return refused();
+    const filePath = join(viewerAssetsDir, relative);
+    const compressible = /\.(?:js|css|html|svg|map)$/iu.test(relative);
     try {
-      const bytes = await readFile(join(viewerAssetsDir, relative));
-      const result = response(bodyBuffer(bytes), {
-        headers: { "content-type": contentTypeForAsset(relative) },
+      let asset = viewerAssetCache.get(filePath);
+      if (!asset) {
+        const raw = await readFile(filePath);
+        asset = { raw, variants: compressible ? await precompressStaticAsset(raw) : {} };
+        if (raw.byteLength <= 4 * 1024 * 1024 && viewerAssetCache.size < 128)
+          viewerAssetCache.set(filePath, asset);
+      }
+      const enc = compressible ? negotiateEncoding(request.headers.get("accept-encoding")) : null;
+      const payload = (enc && asset.variants[enc]) || asset.raw;
+      const result = response(bodyBuffer(payload), {
+        headers: {
+          "content-type": contentTypeForAsset(relative),
+          "content-length": String(payload.byteLength),
+          ...(compressible ? { vary: "Accept-Encoding" } : {}),
+          ...(enc && asset.variants[enc] ? { "content-encoding": enc } : {}),
+        },
       });
       if (page && appLaunchConfig)
         result.headers.set(
@@ -2162,7 +2193,7 @@ export function createShareWebApplication({
     if (request.method === "GET" && (pathname === JOIN_PATH || pathname === WORKSPACES_PATH)) {
       mark(pathname);
       if (!workspaceJoin) return refused();
-      return serveViewer(pathname);
+      return serveViewer(pathname, request);
     }
 
     if (pathname.startsWith("/api/push/")) {
@@ -2191,7 +2222,7 @@ export function createShareWebApplication({
             ? "/s/assets/*"
             : "/s/*",
       );
-      const viewer = await serveViewer(pathname);
+      const viewer = await serveViewer(pathname, request);
       if (!pathname.startsWith("/s/assets/"))
         viewer.headers.set("link", '</api/mcp>; rel="service-desc"; type="application/json"');
       return viewer;
@@ -2648,6 +2679,23 @@ export function createShareWebApplication({
 }
 
 export const shareWebRefusalBody = REFUSAL_BODY;
+
+const SHARE_WEB_GET_PATH = /^\/(?:s(?:\/|$)|join$|workspaces$|l(?:\/|$))/u;
+const SHARE_WEB_API_PATH =
+  /^\/(?:mcp\/(?:s|agent)\/|api\/(?:view\/(?:meta$|current$|log$|discussion(?:\/|$)|chat\/)|named-chat\/|named\/collections$|live\/named-documents$|apps(?:\/source)?$)|(?:backend|collection)$)/u;
+
+/** BREACH-safe allowlist of share-web responses safe to compress (excludes auth/cookies/tokens/launches/tickets). */
+export function isCompressibleShareWebResponse(
+  url: URL,
+  request: Request,
+  response?: Response,
+): boolean {
+  if (response?.headers.has("set-cookie")) return false;
+  if (request.method === "GET" && SHARE_WEB_GET_PATH.test(url.pathname)) return true;
+  return (
+    (request.method === "GET" || request.method === "POST") && SHARE_WEB_API_PATH.test(url.pathname)
+  );
+}
 
 /**
  * The routes that authenticate before they read, then bound the body and its

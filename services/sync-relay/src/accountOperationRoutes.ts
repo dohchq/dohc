@@ -124,7 +124,7 @@ const COMPRESSIBLE_READ_OPS: ReadonlySet<string> = new Set([
   "show",
   "documentRead",
   "chatContext",
-  "search",
+  "searchWorkspace",
   "apps",
   "memberApps",
   "appReview",
@@ -138,28 +138,43 @@ const COMPRESSIBLE_READ_OPS: ReadonlySet<string> = new Set([
   "readSketch",
 ]);
 
-/** Explicit allowlist of Bearer-only read routes safe to gzip-compress (excludes auth/tickets/shares). */
-export function isCompressibleRelayRead(url: URL, request: Request): boolean {
+const NON_WS_PREFIX =
+  /^(?:internal|link|live|named-chat|account|notices|direct|shares|workspaces|wakes|hooks|personal-agents|members|push|work-references)$/u;
+const LINK_GET_PATH =
+  /^\/sync\/(?:link\/(?:share|current|log|discussion(?:\/activity)?|chat\/(?:channels|messages))|named-chat\/.+)$/u;
+const LINK_ANY_PATH =
+  /^\/sync\/(?:link\/app-publications(?:\/.+)?|live\/named-(?:documents|collections))$/u;
+const BEARER_GLOBAL_GET =
+  /^\/sync\/(?:account\/workspaces|notices|shares|direct\/conversations(?:\/[^/]+\/messages)?|shares\/[^/]+\/(?:log|discussion(?:\/activity)?|blobs\/(?!have$)[^/]+))$/u;
+const WS_GET_SUBPATH =
+  /^(?:log|live-pauses|proposals|blobs\/(?!have$)[^/]+|hosted\/(?:log|blobs\/(?!have$)[^/]+)|live-host(?:\/(?:kept-edits|journal))?|ops\/(?:changes|wakeChanges)|app-publications(?:\/.+)?)$/u;
+
+/** Explicit BREACH-safe allowlist of relay reads safe to compress (excludes auth/secrets/tickets/link URLs/guarded streams). */
+export function isCompressibleRelayRead(url: URL, request: Request, response?: Response): boolean {
+  const method = request.method;
+  if (response?.headers.has("set-cookie") || (method !== "GET" && method !== "POST")) return false;
+  let parts: string[];
+  try {
+    parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  } catch {
+    return false;
+  }
+  if (parts[0] !== "sync" || parts.length < 2 || parts.at(-1) === "redeem") return false;
+  if (parts.some((p) => p.includes("/"))) return false;
+  const path = `/${parts.join("/")}`;
+  if (LINK_ANY_PATH.test(path) || (method === "GET" && LINK_GET_PATH.test(path))) return true;
   if (!request.headers.get("authorization")?.startsWith("Bearer ") || request.headers.has("cookie"))
     return false;
-  if (request.method === "GET") {
-    if (url.pathname === "/sync/account/workspaces" || url.pathname === "/sync/notices")
-      return true;
-    const parts = url.pathname.split("/").filter(Boolean);
-    return (
-      parts.length === 4 &&
-      parts[0] === "sync" &&
-      parts[2] === "ops" &&
-      (parts[3] === "changes" || parts[3] === "wakeChanges")
-    );
-  }
-  if (request.method !== "POST") return false;
-  const parts = url.pathname.split("/").filter(Boolean);
+  if (method === "GET" && BEARER_GLOBAL_GET.test(path)) return true;
+  if (parts[1] === "shares") return parts.length === 4 && parts[3] === "presence";
+  if (NON_WS_PREFIX.test(parts[1]!) || parts.length < 3) return false;
+  const sub = parts.slice(2).join("/");
   return (
-    parts.length === 4 &&
-    parts[0] === "sync" &&
-    parts[2] === "ops" &&
-    COMPRESSIBLE_READ_OPS.has(parts[3]!)
+    sub === "presence" ||
+    parts[2] === "datasets" ||
+    (method === "GET"
+      ? WS_GET_SUBPATH.test(sub)
+      : parts.length === 4 && parts[2] === "ops" && COMPRESSIBLE_READ_OPS.has(parts[3]!))
   );
 }
 

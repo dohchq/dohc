@@ -1,8 +1,9 @@
 import { request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
+import { gzipSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { serveFetchHandler } from "@dohc/service-http";
 import { isCompressibleRelayRead } from "./accountOperationRoutes";
-import { streamsRequestBody } from "./server";
+import { maxRequestBodyBytes, streamsRequestBody } from "./server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { TokenBucketLimiter } from "@dohc/service-http";
@@ -1330,24 +1331,252 @@ describe("an account's change feed", () => {
     expect(syncs).toEqual([]);
   });
 
-  it("compresses allowlisted Bearer read endpoints only", () => {
+  it("compresses allowlisted relay reads only and excludes every secret, credential, and guarded stream route", () => {
     const bearer = { authorization: "Bearer tok" };
-    const req = (method: string, path: string, headers: Record<string, string> = bearer) => {
+    const link = { authorization: "LinkCapability cap" };
+    const req = (
+      method: string,
+      path: string,
+      headers: Record<string, string> = bearer,
+      response?: Response,
+    ) => {
       const url = new URL(`https://relay.test${path}`);
-      return isCompressibleRelayRead(url, new Request(url, { method, headers }));
+      return isCompressibleRelayRead(url, new Request(url, { method, headers }), response);
     };
-    expect(req("POST", "/sync/trip/ops/groupsFull")).toBe(true);
-    expect(req("POST", "/sync/trip/ops/documentRead")).toBe(true);
-    expect(req("POST", "/sync/trip/ops/chatContext")).toBe(true);
-    expect(req("GET", "/sync/notices?scope=phone")).toBe(true);
-    expect(req("GET", "/sync/account/workspaces")).toBe(true);
-    expect(req("GET", "/sync/trip/ops/changes?since=0.0.0&hold=0")).toBe(true);
-    expect(req("POST", "/sync/trip/ops/appLaunch")).toBe(false);
-    expect(req("GET", "/sync/account/sessions")).toBe(false);
-    expect(req("POST", "/sync/live/named-tickets")).toBe(false);
-    expect(req("GET", "/sync/trip/ops/fileBytes?path=a.png")).toBe(false);
-    expect(req("POST", "/sync/trip/ops/documentRead", { ...bearer, cookie: "s=1" })).toBe(false);
-    expect(req("POST", "/sync/trip/ops/documentRead", {})).toBe(false);
+    const sha = "a".repeat(64);
+
+    // Positive Bearer reads (including fixed searchWorkspace typo)
+    for (const [method, path] of [
+      ["POST", "/sync/trip/ops/groupsFull"],
+      ["POST", "/sync/trip/ops/documentRead"],
+      ["POST", "/sync/trip/ops/chatContext"],
+      ["POST", "/sync/trip/ops/searchWorkspace"],
+      ["GET", "/sync/notices?scope=phone"],
+      ["GET", "/sync/account/workspaces"],
+      ["GET", "/sync/trip/ops/changes?since=0.0.0&hold=0"],
+      ["GET", "/sync/trip/ops/wakeChanges?since=0"],
+      ["GET", "/sync/trip/log?since=0"],
+      ["GET", "/sync/trip/hosted/log?since=0"],
+      ["GET", "/sync/shares/s1/log?since=0"],
+      ["GET", `/sync/trip/blobs/${sha}`],
+      ["GET", `/sync/trip/hosted/blobs/${sha}`],
+      ["GET", `/sync/shares/s1/blobs/${sha}`],
+      ["GET", "/sync/trip/presence"],
+      ["POST", "/sync/trip/presence"],
+      ["GET", "/sync/shares/s1/presence"],
+      ["POST", "/sync/shares/s1/presence"],
+      ["GET", "/sync/trip/live-host"],
+      ["GET", "/sync/trip/live-pauses"],
+      ["GET", "/sync/trip/live-host/kept-edits"],
+      ["GET", "/sync/trip/live-host/journal"],
+      ["GET", "/sync/direct/conversations"],
+      ["GET", "/sync/direct/conversations/conv1/messages"],
+      ["GET", "/sync/trip/datasets"],
+      ["POST", "/sync/trip/datasets/00000000-0000-4000-8000-000000000001/invoke"],
+      ["GET", "/sync/trip/proposals"],
+      ["GET", "/sync/shares"],
+      ["GET", "/sync/shares/s1/discussion"],
+      ["GET", "/sync/shares/s1/discussion/activity"],
+      ["GET", `/sync/trip/app-publications/${sha}`],
+    ] as const) {
+      expect(req(method, path), `${method} ${path}`).toBe(true);
+    }
+
+    // Positive link/share-web reads (LinkCapability / DohcMember / DohcOwner / DohcAgent)
+    for (const [method, path] of [
+      ["GET", "/sync/link/share"],
+      ["GET", "/sync/link/current"],
+      ["GET", "/sync/link/log"],
+      ["GET", "/sync/link/chat/channels"],
+      ["GET", "/sync/link/chat/messages"],
+      ["GET", "/sync/link/discussion"],
+      ["GET", "/sync/link/discussion/activity"],
+      ["GET", "/sync/named-chat/channels"],
+      ["GET", "/sync/named-chat/messages"],
+      ["GET", "/sync/live/named-documents"],
+      ["POST", "/sync/live/named-documents"],
+      ["GET", "/sync/live/named-collections"],
+      ["POST", "/sync/live/named-collections"],
+      ["GET", `/sync/link/app-publications/${sha}/blobs/${sha}`],
+      ["POST", `/sync/link/app-publications/${sha}/backend/invoke`],
+      ["GET", `/sync/link/app-publications/${sha}/backend/events`],
+    ] as const) {
+      expect(req(method, path, link), `${method} ${path}`).toBe(true);
+    }
+
+    // Negative BREACH / secret / credential / guarded stream routes
+    for (const [method, path, hdrs] of [
+      ["POST", "/sync/link-exchange", {}],
+      ["POST", "/sync/link-refresh", link],
+      ["POST", "/sync/link-handoff", link],
+      ["POST", "/sync/link-redeem", bearer],
+      ["POST", "/sync/link/agent-token", {}],
+      ["GET", "/sync/link/agent-authorizations", {}],
+      ["POST", "/sync/live/named-tickets", bearer],
+      ["POST", "/sync/live/personal-tickets", bearer],
+      ["POST", "/sync/live/desktop-open", bearer],
+      ["POST", "/sync/live/member-open", bearer],
+      ["POST", "/sync/trip/ops/openPage", bearer],
+      ["POST", "/sync/trip/ops/appLaunch", bearer],
+      ["POST", "/sync/trip/ops/search", bearer],
+      ["GET", "/sync/trip/ops/fileBytes?path=a.png", bearer],
+      ["GET", `/sync/link/blobs/${sha}`, link],
+      ["POST", `/sync/trip/app-publications/${sha}/backend/redeem`, bearer],
+      ["GET", `/sync/trip/app-publications/${sha}/backend/redeem`, bearer],
+      ["GET", `/sync/trip/app-publications/${sha}/backend/%72edeem`, bearer],
+      ["GET", "/sync/trip/shares/links", bearer],
+      ["POST", "/sync/trip/shares/s1/links", bearer],
+      ["GET", "/sync/trip/members", bearer],
+      ["GET", "/sync/trip/webhooks", bearer],
+      ["GET", "/sync/trip/keys", bearer],
+      ["GET", "/sync/trip/secrets", bearer],
+      ["GET", "/sync/trip/secrets/API_KEY", bearer],
+      ["POST", "/internal/account-deletion", bearer],
+      ["GET", "/sync/internal/work-references", bearer],
+      ["GET", "/sync/account/sessions", bearer],
+      ["POST", "/sync/trip/ops/documentRead", { ...bearer, cookie: "s=1" }],
+      ["POST", "/sync/trip/ops/documentRead", {}],
+      ["POST", "/sync/trip/log", bearer],
+      ["GET", "/sync/direct/conversations/c1/attachments/a1", bearer],
+    ] as const) {
+      expect(req(method, path, hdrs), `DENY ${method} ${path}`).toBe(false);
+    }
+
+    // Set-Cookie on response ALWAYS disables compression
+    expect(
+      req(
+        "GET",
+        "/sync/trip/log",
+        bearer,
+        new Response("{}", { headers: { "set-cookie": "a=1" } }),
+      ),
+    ).toBe(false);
+  });
+
+  it("handles compressed POST /sync/:ws/log and PUT /sync/:ws/blobs/:sha256 and compresses responses over HTTP", async () => {
+    const storage = await testStorage();
+    const handler = testHandler(storage);
+    const server = serveFetchHandler({
+      handler,
+      compress: isCompressibleRelayRead,
+      decompressRequest: true,
+      streamBody: streamsRequestBody,
+      maxBodyBytes: maxRequestBodyBytes,
+      oversized: () => new Response(null, { status: 413 }),
+      failure: () => new Response(null, { status: 500 }),
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanup.push(
+      () =>
+        new Promise<void>((resolve) => {
+          server.closeAllConnections();
+          server.close(() => resolve());
+        }),
+    );
+    const { port } = server.address() as AddressInfo;
+    const auth = { authorization: "Bearer user:ana" };
+
+    // Register workspace
+    const reg = await fetch(`http://127.0.0.1:${port}/sync/workspaces`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({ workspaceId: "ws-comp" }),
+    });
+    expect(reg.status).toBe(200);
+    expect(reg.headers.get("accept-encoding")).toBe("gzip, zstd");
+
+    // PUT gzip-compressed text blob -> decompressed bytes hashed against :sha256
+    const textBlob = Buffer.from("# Shared Notes\n\n" + "Repeatable markdown line.\n".repeat(120));
+    const textSha = sha256Hex(textBlob);
+    const putText = await fetch(`http://127.0.0.1:${port}/sync/ws-comp/blobs/${textSha}`, {
+      method: "PUT",
+      headers: { ...auth, "content-encoding": "gzip" },
+      body: gzipSync(textBlob),
+    });
+    expect(putText.status).toBe(200);
+    expect(await putText.json()).toMatchObject({
+      ok: true,
+      sha256: textSha,
+      byteLength: textBlob.byteLength,
+    });
+
+    // PUT PNG blob -> GET stays raw (magic-byte guard) while text blob compresses with zstd!
+    const pngBlob = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.alloc(2048, 0x42),
+    ]);
+    const pngSha = sha256Hex(pngBlob);
+    expect(
+      (
+        await fetch(`http://127.0.0.1:${port}/sync/ws-comp/blobs/${pngSha}`, {
+          method: "PUT",
+          headers: auth,
+          body: pngBlob,
+        })
+      ).status,
+    ).toBe(200);
+
+    const rawGet = (path: string) =>
+      new Promise<{
+        status: number;
+        headers: Record<string, string | string[] | undefined>;
+        body: Buffer;
+      }>((resolve, reject) => {
+        httpRequest(
+          `http://127.0.0.1:${port}${path}`,
+          { headers: { ...auth, "accept-encoding": "zstd, br, gzip" } },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                headers: res.headers,
+                body: Buffer.concat(chunks),
+              }),
+            );
+          },
+        )
+          .on("error", reject)
+          .end();
+      });
+
+    const gotText = await rawGet(`/sync/ws-comp/blobs/${textSha}`);
+    expect(gotText.status).toBe(200);
+    expect(gotText.headers["content-encoding"]).toBe("zstd");
+    expect(zstdDecompressSync(gotText.body)).toEqual(textBlob);
+
+    const gotPng = await rawGet(`/sync/ws-comp/blobs/${pngSha}`);
+    expect(gotPng.status).toBe(200);
+    expect(gotPng.headers["content-encoding"]).toBeUndefined();
+    expect(gotPng.body).toEqual(pngBlob);
+
+    // POST zstd-compressed log batch -> GET /sync/:ws/log returns zstd-compressed JSON
+    const logPayload = JSON.stringify({
+      originId: "desk-1",
+      ops: Array.from({ length: 12 }, (_, i) => ({
+        originSeq: i,
+        opKind: "opaque.test",
+        recordedAtMs: 1000 + i,
+        payload: {
+          momentId: `m-${i}`,
+          path: `docs/note-${i}.md`,
+          blobSha256: textSha,
+          summary: "Repeated workspace replication log payload for zstd compression test.",
+        },
+      })),
+    });
+    const pushLog = await fetch(`http://127.0.0.1:${port}/sync/ws-comp/log`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json", "content-encoding": "zstd" },
+      body: zstdCompressSync(Buffer.from(logPayload)),
+    });
+    expect(pushLog.status).toBe(200);
+
+    const gotLog = await rawGet("/sync/ws-comp/log?since=0&limit=50");
+    expect(gotLog.status).toBe(200);
+    expect(gotLog.headers["content-encoding"]).toBe("zstd");
+    expect(JSON.parse(zstdDecompressSync(gotLog.body).toString("utf8")).ops).toHaveLength(12);
   });
 
   it("leaves out changes on secret files, and keeps waiting through them", async () => {

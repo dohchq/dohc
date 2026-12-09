@@ -3,6 +3,10 @@
 // sync-relay, share-web, and workspace-api import from here instead of carrying copies.
 export {
   ClientClosedRequest,
+  type ContentEncoding,
+  matchesIfNoneMatch,
+  negotiateEncoding,
+  precompressStaticAsset,
   RefusedRequest,
   serveFetchHandler,
   type ServeFetchHandlerOptions,

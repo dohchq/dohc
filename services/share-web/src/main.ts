@@ -20,6 +20,7 @@ import { ownerLiveSession } from "./liveGatewayRequest";
 import { NAMED_COLLECTIONS_API, NAMED_COLLECTIONS_REQUEST_BYTES } from "./namedCollections";
 import {
   createShareWebApplication,
+  isCompressibleShareWebResponse,
   SHARE_WEB_REQUEST_LOG,
   SHARE_WEB_SECURITY_HEADERS,
   shareWebRefusalBody,
@@ -82,6 +83,7 @@ const application = createShareWebApplication({
 
 const server = serveFetchHandler({
   handler: application.handle,
+  compress: isCompressibleShareWebResponse,
   requestLog: SHARE_WEB_REQUEST_LOG,
   maxBodyBytes: (url) =>
     signInBodyLimit(url.pathname) ??

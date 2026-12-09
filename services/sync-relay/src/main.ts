@@ -1203,7 +1203,8 @@ setInterval(() => {
 
 const server = serveFetchHandler({
   handler: fetchHandler,
-  compress: (url, request) => isCompressibleRelayRead(url, request),
+  compress: isCompressibleRelayRead,
+  decompressRequest: true,
   streamBody: streamsRequestBody,
   // Reads kept open to hear of a change. `hold`: a page's log, chat and comment activity, sent on by the share
   // service, presence, and a session's operation changes. `wait`: a computer's chat wakes and a session's notices.
