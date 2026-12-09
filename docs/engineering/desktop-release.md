@@ -130,14 +130,13 @@ The job never cancels a run, because that could interrupt a publish. It leaves a
 If the newest nightly published without its macOS files, the next night's job adds them first.
 [`scripts/release-nightly.mjs`](../../scripts/release-nightly.mjs) holds the full sequence.
 
-The job comments on #2281 after each published nightly and each failure.
-It also comments on every other skip that leaves `main` unpublished.
-When launchd cannot update its clone, the LaunchAgent comments and runs no code from the clone.
-A night with nothing new posts nothing.
 The LaunchAgent writes the job's output to `~/dohc-release/nightly.log`.
+The log says what each night's job published, why it skipped, or why it failed.
+When launchd cannot update its clone, the LaunchAgent writes why to that log and runs no code from the clone.
+GitHub Releases lists the published nightlies, and GitHub Actions lists the `Desktop Release` runs.
 
 The job and every run of `release-desktop-macos.mjs` on the Mac take one lock, `~/dohc-release/release.lock`, so only one release command runs at a time.
-A command that finds the lock held stops at once, and the job reports that night.
+A command that finds the lock held stops at once, and the job logs that it did not run that night.
 A crash leaves no stale lock.
 `install` and `uninstall` also run under the lock, so stopping the job through them never interrupts the macOS command.
 A logout, a shutdown, a forced kill, or stopping the LaunchAgent by hand with `launchctl bootout` still can.
@@ -147,7 +146,7 @@ The job needs all of these:
 
 - The Mac's verification queue, installed with `pnpm verify:queue install`.
 - A [saved release keychain password](#let-releases-run-unattended).
-- `gh` signed in with write access to `dohchq/dohc` for dispatch, uploads, and issue comments.
+- `gh` signed in with write access to `dohchq/dohc` for dispatch and uploads.
 - A signed-in session. launchd runs the job only there, where the login keychain is open.
 
 Each night the job runs `main`'s code, and the release commit's dependency install scripts, with nobody watching.

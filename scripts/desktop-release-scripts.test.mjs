@@ -3424,7 +3424,7 @@ setInterval(() => {}, 1000);
   },
 );
 
-test("the nightly LaunchAgent runs at 04:00 in the login session from a clean checkout of main, and reports when it cannot update it", () => {
+test("the nightly LaunchAgent runs at 04:00 in the login session from a clean checkout of main", () => {
   const definition = nightlyAgentDefinition({
     checkout: "/Users/maker/dohc-release/driver",
     source: "git@github.com:dohchq/dohc.git",
@@ -3441,19 +3441,7 @@ test("the nightly LaunchAgent runs at 04:00 in the login session from a clean ch
     definition,
     /<key>Hour<\/key><integer>4<\/integer><key>Minute<\/key><integer>0<\/integer>/,
   );
-  assert.match(
-    definition,
-    /git checkout --quiet --force --detach FETCH_HEAD &amp;&amp; git clean -ffdxq \|\| exec gh issue comment 2281 -R dohchq\/dohc --body "\$3"/,
-  );
-  assert.match(
-    definition,
-    /if \[ "\$attempt" = 3 \]; then exec gh issue comment 2281 -R dohchq\/dohc --body "\$2"; fi/,
-  );
-  assert.doesNotMatch(definition, /release-nightly\.mjs report/);
-  assert.match(
-    definition,
-    /exec node scripts\/release-nightly\.mjs run<\/string><string>\/Users\/maker\/dohc-release\/driver<\/string><string>git@github\.com:dohchq\/dohc\.git<\/string><string>&gt; \[!NOTE\]\n&gt; Posted by the nightly release job.+could not fetch main in \/Users\/maker\/dohc-release\/driver, so nothing ran tonight\. See \/Users\/maker\/dohc-release\/nightly\.log\.<\/string><string>.+could not check out main in .+<\/string><\/array>/s,
-  );
+  assert.doesNotMatch(definition, /\bgh\b/);
   assert.match(
     definition,
     /git fetch --quiet "\$1" refs\/heads\/main/,
@@ -3467,7 +3455,75 @@ test("the nightly LaunchAgent runs at 04:00 in the login session from a clean ch
     definition,
     /<key>StandardOutPath<\/key><string>\/Users\/maker\/dohc-release\/nightly\.log<\/string>/,
   );
+  assert.match(
+    definition,
+    /<key>StandardErrorPath<\/key><string>\/Users\/maker\/dohc-release\/nightly\.log<\/string>/,
+  );
 });
+
+// The launcher is a POSIX shell script. launchd runs it only on macOS.
+test(
+  "the nightly launcher writes why to its log and runs nothing from the checkout when it cannot update it",
+  { skip: process.platform === "win32" },
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "dohc-nightly-launcher-"));
+    const bin = join(dir, "bin");
+    const checkout = join(dir, "driver");
+    await mkdir(bin);
+    await mkdir(checkout);
+    const ran = join(dir, "ran");
+    // git fails the step named in FAIL. Every other command the launcher could reach records that it ran.
+    await writeFile(join(bin, "git"), `#!/bin/sh\ncase "$1" in "$FAIL") exit 1;; esac\nexit 0\n`, {
+      mode: 0o755,
+    });
+    for (const name of ["node", "gh"])
+      await writeFile(join(bin, name), `#!/bin/sh\necho \${0##*/} "$*" >> "${ran}"\n`, {
+        mode: 0o755,
+      });
+    await writeFile(join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const definition = nightlyAgentDefinition({
+      checkout,
+      source: "git@github.com:dohchq/dohc.git",
+      queue: join(dir, "queue"),
+      logPath: join(dir, "nightly.log"),
+      path: bin,
+    });
+    const args = [
+      ...definition
+        .match(/<key>ProgramArguments<\/key><array>(.*?)<\/array>/s)[1]
+        .matchAll(/<string>(.*?)<\/string>/gs),
+    ].map(([, text]) =>
+      text.replace(/&(amp|lt|gt);/g, (_, entity) => ({ amp: "&", lt: "<", gt: ">" })[entity]),
+    );
+    const launch = (fail) =>
+      new Promise((resolve) => {
+        execFile(
+          args[0],
+          args.slice(1),
+          { env: { PATH: `${bin}:/usr/bin:/bin`, FAIL: fail } },
+          (error, stdout, stderr) => resolve({ code: error?.code ?? 0, stderr }),
+        );
+      });
+
+    for (const [fail, step] of [
+      ["fetch", "fetch main"],
+      ["checkout", "check out main"],
+    ]) {
+      await rm(ran, { force: true });
+      const { code, stderr } = await launch(fail);
+      assert.equal(code, 1, fail);
+      assert.equal(
+        stderr,
+        `The nightly job could not ${step} in ${checkout}, so nothing ran tonight.\n`,
+      );
+      assert.equal(existsSync(ran), false, `nothing else ran after the failed ${fail}`);
+    }
+
+    const { code } = await launch("none");
+    assert.equal(code, 0);
+    assert.equal(readFileSync(ran, "utf8"), "node scripts/release-nightly.mjs run\n");
+  },
+);
 
 test("Desktop Release names the requested commit in its run title and builds nothing when main is elsewhere", async () => {
   assert.equal(runTitle(NIGHTLY_HEAD, false), `Desktop Release nightly for ${NIGHTLY_HEAD}`);

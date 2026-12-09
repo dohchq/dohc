@@ -27,8 +27,6 @@ import {
 } from "./verification/queue.mjs";
 
 export const NIGHTLY_AGENT_LABEL = "app.dohc.release-nightly";
-// The issue that tracks the alpha. The job reports there, as the release owners do.
-export const TRACKER_ISSUE = 2281;
 // The clean checkout of main that launchd runs the job from.
 export const DRIVER_CHECKOUT = join(WORK_ROOT, "driver");
 export const NIGHTLY_LOG = join(WORK_ROOT, "nightly.log");
@@ -39,8 +37,6 @@ const QUEUE_WAIT_MS = 3 * 60 * 60_000;
 // The longest the job follows a run. A run still going then is left to finish:
 // cancelling one could interrupt a publish and leave a release with only some of its files.
 const RUN_WAIT_MS = 6 * 60 * 60_000;
-const NOTE =
-  "> [!NOTE]\n> Posted by the nightly release job on the Mac mini (`scripts/release-nightly.mjs`).\n\n";
 
 const USAGE = "Usage: node scripts/release-nightly.mjs run [--dry-run] | install | uninstall";
 
@@ -435,8 +431,8 @@ async function publishTonight({
  * login keychain is open. Each night starts from main's reviewed code: the
  * launcher fetches main from the repository install checked, whatever the
  * clone's origin says, into a checkout nothing else uses, and discards
- * anything else in it. When that fails, gh reports it, so no code from the
- * checkout runs.
+ * anything else in it. When that fails, the launcher writes why to the log
+ * and exits, so no code from the checkout runs.
  */
 export function nightlyAgentDefinition({
   checkout = DRIVER_CHECKOUT,
@@ -446,12 +442,11 @@ export function nightlyAgentDefinition({
   path = launchPath(),
 }) {
   const report = (message) =>
-    `${NOTE}The nightly job could not ${message} in ${checkout}, so nothing ran tonight. See ${logPath}.`;
-  const post = `exec gh issue comment ${TRACKER_ISSUE} -R ${RELEASE_REPOSITORY} --body`;
+    `The nightly job could not ${message} in ${checkout}, so nothing ran tonight.`;
   const script = [
     'cd "$0" || exit 1',
-    `for attempt in 1 2 3; do git fetch --quiet "$1" refs/heads/main && break; if [ "$attempt" = 3 ]; then ${post} "$2"; fi; sleep 300; done`,
-    `git checkout --quiet --force --detach FETCH_HEAD && git clean -ffdxq || ${post} "$3"`,
+    `for attempt in 1 2 3; do git fetch --quiet "$1" refs/heads/main && break; if [ "$attempt" = 3 ]; then printf '%s\\n' "$2" >&2; exit 1; fi; sleep 300; done`,
+    `git checkout --quiet --force --detach FETCH_HEAD && git clean -ffdxq || { printf '%s\\n' "$3" >&2; exit 1; }`,
     "exec node scripts/release-nightly.mjs run",
   ].join("\n");
   const args = [
@@ -517,21 +512,6 @@ async function uninstall() {
   );
 }
 
-function post(report) {
-  console.log(report);
-  const posted = capture("gh", [
-    "issue",
-    "comment",
-    String(TRACKER_ISSUE),
-    "-R",
-    RELEASE_REPOSITORY,
-    "--body",
-    `${NOTE}${report}`,
-  ]);
-  if (posted.status !== 0)
-    console.error(`Could not post the report on #${TRACKER_ISSUE}: ${posted.stderr.trim()}`);
-}
-
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
   const valid = ["install", "uninstall"].includes(command)
@@ -541,7 +521,7 @@ async function main() {
   // A run holds the release lock throughout, including the macOS command it starts.
   const locked = await underReleaseLock(RELEASE_LOCK);
   if (locked === LOCK_BUSY && command === "run")
-    post(
+    console.log(
       "Another release command on the Mac mini was running, so the nightly job did not run tonight.",
     );
   if (locked !== null) {
@@ -557,7 +537,7 @@ async function main() {
   const report = await runNightly({ dryRun }).catch(
     (error) => `The nightly job stopped: ${error instanceof Error ? error.message : String(error)}`,
   );
-  if (report !== null) post(report);
+  if (report !== null) console.log(report);
 }
 
 if (import.meta.main) {
