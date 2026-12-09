@@ -627,6 +627,21 @@ body {
   }
 }
 
+/* Contrast themes drop the fills and shadows that mark these states. */
+@media (forced-colors: active) {
+  [aria-selected="true"],
+  [aria-pressed="true"],
+  [aria-checked="true"],
+  [aria-current]:not([aria-current="false"]) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  [role="switch"] > span {
+    border: 1px solid;
+  }
+}
+
 /* Native feel: chrome icons and images never produce browser drag ghosts. */
 .app-chrome img,
 .app-chrome svg {
