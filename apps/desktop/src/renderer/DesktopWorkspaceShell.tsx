@@ -5598,6 +5598,10 @@ function WorkspaceShell(props: {
     [mutateWb, workspaceId],
   );
   const clearHistoryScope = useCallback(() => setHistoryScope(null), []);
+  const onExplorerOpenFolderHistory = useCallback(
+    (folderPath: string) => openFolderHistory(folderPath, appTitles.get(folderPath)),
+    [openFolderHistory, appTitles],
+  );
   const openHomeTab = useCallback(() => {
     openVirtualTab(HOME_TAB_PATH, false, openTabOnce);
   }, [openVirtualTab]);
@@ -9057,9 +9061,7 @@ function WorkspaceShell(props: {
           onRefreshShareMounts={onExplorerRefreshShareMounts}
           onUnmountShare={unmountShare}
           onShare={onSharePath}
-          onOpenFolderHistory={(folderPath) =>
-            openFolderHistory(folderPath, appTitles.get(folderPath))
-          }
+          onOpenFolderHistory={onExplorerOpenFolderHistory}
           onRefresh={onExplorerRefresh}
           onError={explorerReports.onError}
           onNotice={explorerReports.onNotice}
