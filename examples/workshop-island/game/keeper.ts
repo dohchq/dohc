@@ -667,10 +667,10 @@ export const CRATE_LINES: readonly CrateLines[] = [
   {
     read: "A map in a nest. Wren's note: the boat will feel its way up the strait tonight. Sink the map there as a lens, to catch its lantern.",
     embers: true,
-    hints: (island, [map, nest]) => [
+    hints: (_, [map]) => [
       "Look at what holds the map up, and what a heavy thing does to a nest.",
       "Heavy in a nest breaks it, and drops into the bay. Make the map a lens at the strait, not in the nest.",
-      named(island, nest) === "nest"
+      map?.where === "nest"
         ? "Make the nest something else, and the map falls out."
         : `A lens sinks wherever it's written. Bring line ${map?.line} to the north shore, write it as a lens in hand, and throw it into the strait.`,
     ],

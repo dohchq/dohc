@@ -2241,7 +2241,7 @@ describe("Workshop Island crates", () => {
       }
   });
 
-  it("has crate 14's H stop asking for the nest to change once it's sticks", () => {
+  it("has crate 14's H stop asking for the nest to change once the map is out of it", () => {
     for (const raft of [false, true]) {
       const play = afterBottles(raft);
       const { pieces } = unpack(play, 13);
@@ -2249,6 +2249,10 @@ describe("Workshop Island crates", () => {
       play.rewrite(map!, "lens");
       expect(play.thing(nest!).word).toBe("sticks");
       const said = pressH(play, 13, pieces, 5);
+      // Floated home, and the sticks made a nest again: the map still isn't in it.
+      play.rewrite(map!, "plank").rewrite(nest!, "nest");
+      expect(play.thing(map!).where).not.toBe("nest");
+      said.push(...pressH(play, 13, pieces, 5));
       expect({ raft, stale: said.filter((line) => /Make the nest/.test(line)) }).toEqual({
         raft,
         stale: [],
