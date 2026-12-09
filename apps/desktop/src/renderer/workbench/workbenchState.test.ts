@@ -122,6 +122,12 @@ function withTabs(...paths: string[]): WorkbenchState {
   return paths.reduce((state, path) => openTab(state, path), defaultWorkbenchState());
 }
 
+// The tabs each group showed before are not saved, so a restored state has none.
+function unsaved(state: WorkbenchState): WorkbenchState {
+  const editorGroups = state.editorGroups.map(({ previous: _previous, ...group }) => group);
+  return { ...state, editorGroups: editorGroups as WorkbenchState["editorGroups"] };
+}
+
 describe("openTabBeside", () => {
   const app = siteTabPath("apps/trip");
 
@@ -493,7 +499,7 @@ describe("tabs", () => {
         reopened,
       ).editorGroups[0].tabs,
     ).toEqual([]);
-    expect(parseUiState(serializeUiState(reopened))).toEqual(reopened);
+    expect(parseUiState(serializeUiState(reopened))).toEqual(unsaved(reopened));
   });
 
   it("keeps Chats in its existing editor group", () => {
@@ -887,6 +893,18 @@ describe("tabs", () => {
     expect(next.editorGroups[0].activeTab).toBe("c.md");
   });
 
+  it("closing the active tab returns to the tab the group showed before it", () => {
+    let state = withTabs("a.md", "b.md", "c.md", "d.md");
+    state = activateTab(state, DEFAULT_EDITOR_GROUP_ID, "b.md");
+    state = activateTab(state, DEFAULT_EDITOR_GROUP_ID, "a.md");
+    const followed = openTab(state, "e.md");
+    expect(activeTabPath(closeTab(followed, DEFAULT_EDITOR_GROUP_ID, "e.md"))).toBe("a.md");
+    // A tab closed since is skipped for the one shown before it.
+    const skipped = closeTab(followed, DEFAULT_EDITOR_GROUP_ID, "a.md");
+    expect(activeTabPath(closeTab(skipped, DEFAULT_EDITOR_GROUP_ID, "e.md"))).toBe("b.md");
+    expect(serializeUiState(followed).editorGroups[0]).not.toHaveProperty("previous");
+  });
+
   it("closing the last active tab falls back to the new last tab, then null", () => {
     const last = withTabs("a.md", "b.md"); // active: b.md
     const afterLast = closeTab(last, DEFAULT_EDITOR_GROUP_ID, "b.md");
@@ -1151,7 +1169,7 @@ describe("ui-state persistence round-trip", () => {
     state = setSidebarWidth(state, 333);
     state = setAboutWidth(state, 444);
     state = toggleAbout(state);
-    expect(parseUiState(serializeUiState(state))).toEqual(state);
+    expect(parseUiState(serializeUiState(state))).toEqual(unsaved(state));
   });
 
   it("keeps Search open across a restart, through the stored file's schema", () => {

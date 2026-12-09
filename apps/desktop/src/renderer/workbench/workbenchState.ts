@@ -374,6 +374,9 @@ export interface EditorGroup {
   activeTab: string | null;
   // Normalized flex weight. All group sizes are positive and sum to one.
   size: number;
+  // Tabs this group showed before, most recent first, so closing a tab returns
+  // to the one the person came from. Not saved.
+  previous?: string[];
 }
 
 export interface WorkbenchState {
@@ -520,8 +523,16 @@ function replaceGroup(
   const next = replace(group);
   if (next === group) return state;
   const editorGroups = [...state.editorGroups];
-  editorGroups[index] = next;
+  editorGroups[index] = withPrevious(group, next);
   return { ...state, editorGroups };
+}
+
+function withPrevious(before: EditorGroup, after: EditorGroup): EditorGroup {
+  if (before.activeTab === null || before.activeTab === after.activeTab) return after;
+  const open = new Set(after.tabs.map((tab) => tab.path));
+  const previous = new Set([before.activeTab, ...(before.previous ?? [])]);
+  const kept = (path: string) => path !== after.activeTab && open.has(path);
+  return { ...after, previous: [...previous].filter(kept) };
 }
 
 function detachTabFromGroup(
@@ -532,8 +543,11 @@ function detachTabFromGroup(
   if (index === -1) return null;
   const tab = group.tabs[index];
   const tabs = group.tabs.filter((candidate) => candidate !== tab);
+  const back = group.previous?.find((previous) => tabs.some((open) => open.path === previous));
   const activeTab =
-    group.activeTab === path ? ((tabs[index] ?? tabs[index - 1])?.path ?? null) : group.activeTab;
+    group.activeTab === path
+      ? (back ?? (tabs[index] ?? tabs[index - 1])?.path ?? null)
+      : group.activeTab;
   return { group: { ...group, tabs, activeTab }, tab };
 }
 
@@ -966,8 +980,8 @@ export function adjacentTabPath(group: EditorGroup, step: 1 | -1): string | null
   return tabs[(from + step + tabs.length) % tabs.length]?.path ?? null;
 }
 
-// Close a tab. When the group's active tab closes, the tab that enters its
-// slot takes over, or the new last tab does.
+// Close a tab. When the group's active tab closes, the tab the group showed
+// before it takes over, else the tab that enters its slot, else the new last tab.
 export function closeTab(state: WorkbenchState, groupId: string, path: string): WorkbenchState {
   return dropClosedTabRecords(
     replaceGroup(state, groupId, (group) => detachTabFromGroup(group, path)?.group ?? group),
