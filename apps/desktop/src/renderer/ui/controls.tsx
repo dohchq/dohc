@@ -122,6 +122,26 @@ export const IconButton = forwardRef<HTMLButtonElement, NativeButtonProps>(funct
   );
 });
 
+/**
+ * The action a section header offers on the right, always visible so a new
+ * user can find it. It brightens while the pointer is over its `group` header.
+ */
+export const SectionActionButton = forwardRef<
+  HTMLButtonElement,
+  NativeButtonProps & { label: string; testId?: string }
+>(function SectionActionButton({ label, testId, className, ...rest }, ref) {
+  return (
+    <IconButton
+      ref={ref}
+      data-testid={testId}
+      aria-label={label}
+      title={label}
+      className={cx("shrink-0 group-hover:text-muted focus-visible:-outline-offset-2", className)}
+      {...rest}
+    />
+  );
+});
+
 const pillToneClass = {
   muted: "text-muted",
   success: "text-success",

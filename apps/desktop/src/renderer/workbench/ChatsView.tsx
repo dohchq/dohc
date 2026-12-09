@@ -76,9 +76,17 @@ import {
   type JoinedLaneOrder,
   type ShareListing,
 } from "./chatShareLanes";
-import { EmptyState, GhostButton, RetryRow, SecondaryButton, SectionLabel } from "../ui/controls";
+import {
+  EmptyState,
+  GhostButton,
+  RetryRow,
+  SecondaryButton,
+  SectionActionButton,
+  SectionLabel,
+} from "../ui/controls";
 import { useDirectConversations } from "./directConversations";
 import { PendingState } from "../ui/PendingState";
+import { SEGMENT_TRACK, segmentOption } from "../ui/SegmentedControl";
 import { chatViews, keepChatView, type ChatViewCache, type GroupLane } from "./chatViewCache";
 import { JoinedWorkspaceMark, workspaceName } from "../Titlebar";
 import type { NoticeTarget } from "../../notices/noticeTarget";
@@ -86,7 +94,6 @@ import {
   clearWorkspaceChatsCache,
   getWorkspaceChats,
   isWorkspaceChatsEligible,
-import { SEGMENT_TRACK, segmentOption } from "../ui/SegmentedControl";
   pruneWorkspaceChatsCache,
   recordWorkspaceChats,
   workspaceAccessFingerprint,
@@ -180,7 +187,7 @@ import {
 } from "../../settings/userSettings";
 import { archivedChatsFor, hiddenChatsFor } from "../../settings/archivedChats";
 import { Menu } from "../ui/Menu";
-import { NavRow, SectionActionButton } from "./ChatNavRow";
+import { NavRow } from "./ChatNavRow";
 import { chatRowMenuItems, type ChatRowMenuTarget } from "./chatRowMenu";
 import { chatReadHeld, chatReadHolds, nextChatRead, useChatReadHolds } from "./chatReadHolds";
 import { removeAgentWithUndo } from "../settings/agentRemoval";
