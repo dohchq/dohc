@@ -133,8 +133,11 @@ test("@app-ask-agent the window approves an app that messages the agent, and its
     await expect(dialog).toBeHidden();
 
     const id = await guestId(electronApp);
+    // The guest can start before the app's frame loads, and expect.poll fails at once on a throw.
     await expect
-      .poll(() => inFrame(electronApp, id, "Boolean(document.getElementById('ask'))"))
+      .poll(() =>
+        inFrame(electronApp, id, "Boolean(document.getElementById('ask'))").catch(() => false),
+      )
       .toBe(true);
     const answer = () => inFrame(electronApp, id, "document.getElementById('out').textContent");
 

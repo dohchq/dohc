@@ -583,6 +583,9 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         partitionEntries(entry.partition);
         const focusedPress = () =>
           !entry.closed && window.isFocused() && entry.guest?.isFocused() && recentlyPressed(entry);
+        // A press comes after this open's operation ends, when its workspace can no longer be read. Main checks
+        // this one is still attached before it writes.
+        const workspace = operation.workspace;
         const launch = await dependencies.launch(operation, publicationId, {
           onNotice: (notice) =>
             emit(entry, { kind: "app-notice", viewId: entry.viewId, ...notice }),
@@ -614,10 +617,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
                 entry.lastPress = entry.lastAskPress = undefined;
                 return async (path) => {
                   const file = appFilePath(input.appRoot, path);
-                  if (
-                    !file ||
-                    !(await dependencies.appFile?.(operation.workspace, input.appRoot, file))
-                  )
+                  if (!file || !(await dependencies.appFile?.(workspace, input.appRoot, file)))
                     return false;
                   emit(entry, { kind: "app-open-file", viewId: entry.viewId, path: file });
                   return true;
@@ -629,7 +629,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
                     if (!focusedPress() || entry.lastAskPress !== entry.lastPress) return;
                     entry.lastPress = entry.lastAskPress = undefined;
                     return async (text) => {
-                      const answer = await dependencies.askAgent!(operation.workspace, {
+                      const answer = await dependencies.askAgent!(workspace, {
                         appRoot: input.appRoot,
                         text,
                       });

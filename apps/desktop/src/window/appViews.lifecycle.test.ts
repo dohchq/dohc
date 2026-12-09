@@ -59,10 +59,13 @@ function fixture(extra: Pick<Parameters<typeof registerAppViews>[0], "askAgent" 
     window as unknown as Electron.BrowserWindow,
   );
   const lifetime = new AbortController();
-  // Like main's workspace lease, an operation ends when its call returns.
+  // Like main's workspace lease, an operation ends when its call returns, and then its workspace can't be read.
   let operationEnded = false;
   const operation = {
-    workspace: { workspaceId: "w" },
+    get workspace() {
+      if (operationEnded) throw Error("This operation ended. Try again.");
+      return { workspaceId: "w" };
+    },
     signal: lifetime.signal,
     assertCurrent: () => {
       if (operationEnded) throw Error("This operation ended. Try again.");
@@ -416,9 +419,9 @@ it("asks the agent on one click, Enter or Space in a focused app, never on an ar
   guest.emit("before-mouse-event", {}, { type: "mouseDown" });
   expect(await begin()!(undefined)).toBe("setup");
   expect(askAgent.mock.calls).toEqual([
-    [expect.anything(), { appRoot: "app", text: "Tock is stuck." }],
-    [expect.anything(), { appRoot: "app", text: undefined }],
-    [expect.anything(), { appRoot: "app", text: undefined }],
+    [{ workspaceId: "w" }, { appRoot: "app", text: "Tock is stuck." }],
+    [{ workspaceId: "w" }, { appRoot: "app", text: undefined }],
+    [{ workspaceId: "w" }, { appRoot: "app", text: undefined }],
   ]);
   expect(f.owner.send.mock.calls).toEqual([
     [CHANNELS.appViewEvent, { kind: "app-open-chat", viewId: "one", channelId: "dm-1" }],
