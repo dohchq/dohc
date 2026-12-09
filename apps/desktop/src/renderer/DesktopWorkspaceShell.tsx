@@ -7974,6 +7974,31 @@ function WorkspaceShell(props: {
         runCommand("toggle-markdown-source");
         return;
       }
+      // Ctrl+F that no view took: the active page's find, even from its title
+      // or the tab strip, else the view's own search field, else Search.
+      if (
+        !event.repeat &&
+        !event.isComposing &&
+        !event.defaultPrevented &&
+        matchesShortcut(event, "editor-find", platform)
+      ) {
+        if (hasBlockingModal()) return;
+        event.preventDefault();
+        const group = document.querySelector(
+          `[data-editor-group-id="${CSS.escape(wbRef.current.activeEditorGroup)}"]`,
+        );
+        const page =
+          commandContext.activeDocumentKind === "markdown"
+            ? group?.querySelector(".dohc-tiptap-editor")
+            : null;
+        const field = group?.querySelector<HTMLInputElement>('[role="search"] input');
+        if (page) sendToFocusedEditor("editor-find", page);
+        else if (field) {
+          field.focus();
+          field.select();
+        } else runCommand("show-search");
+        return;
+      }
       // Typing matches no chord, so a keystroke never pays for the page-wide
       // modal query, which grows with a long note's elements.
       const chord = matchShellShortcutChord(event, platform);
