@@ -76,7 +76,7 @@ export interface Frame {
   readonly landing: number;
   // Every crate kept: a light shows west of Gull Rock.
   // 0 dark, 1 lit, 2 answering Gull Rock, 3 answering with a boat sighted under it.
-  readonly westLight: 0 | 1 | 2 | 3;
+  readonly westLight: 0 | 1 | 2 | 3 | 4;
   // When the view turned west, so Wren's reply starts a whole cycle as it arrives.
   readonly westFrom: number;
   // Dusk falls while Wren's reply plays, so the west light is the brightest thing on the sea.
@@ -530,6 +530,32 @@ const CHART_THREE: readonly string[] = [
   "                                 ",
   "                        ~        ",
 ];
+// The fourth sheet, over the third: the boat that set out from its corner is in, moored at the beacon, and the course
+// it came by runs back round Gull Rock. Where its anchor holds, the soundings, and a margin note crossed out.  w anchor
+const CHART_FOUR: readonly string[] = [
+  "           ~                    ~",
+  "  l           .    .             ",
+  " #B#   l    .    .      ... .... ",
+  "#+B+#  |s       w   .            ",
+  "#+++#  |ss     www      .. ..... ",
+  "#++++# |sss .   w       -------- ",
+  " #+++# |       w w  ~   .... ..  ",
+  "  ##hhhhhh   .     .             ",
+  "     hhhh        .      ... ..   ",
+  "      -      ~              *    ",
+  "  ~   -            ~  ~          ",
+  "      -      ~        ~          ",
+  "     -   ~        .        .   ~ ",
+  "  .  -        .         .        ",
+  "     -             ~             ",
+  " ~    -  .   .    .       ###    ",
+  "      -                  #+L+#   ",
+  "   .   -       ~          ###  ~ ",
+  "        --          .   .    -   ",
+  "  ~       -----------   ~    -   ",
+  "     .               --------    ",
+  "~            ~     .         ~  ~",
+];
 const CHART_INK: Readonly<Record<string, string>> = {
   " ": "#e9dcb4",
   "#": "#3a5a78",
@@ -547,7 +573,7 @@ const CHART_INK: Readonly<Record<string, string>> = {
   "|": "#3e2915",
   l: "#ffe2a0",
 };
-const SHEETS = [CHART_PICTURE, CHART_TWO, CHART_THREE];
+const SHEETS = [CHART_PICTURE, CHART_TWO, CHART_THREE, CHART_FOUR];
 // Which piece each crate leaves, as a column and row of the picture: this island, the strait, the workshop end, the
 // sea past the islet, Gull Rock, and last the island west of the rock.
 const CHART_CELLS: readonly Tile[] = [
@@ -640,7 +666,7 @@ function drawWestLight(
   ctx: CanvasRenderingContext2D,
   now: number,
   still: boolean,
-  stage: 1 | 2 | 3,
+  stage: 1 | 2 | 3 | 4,
   view: { left: number; top: number; width: number; height: number },
 ): void {
   const reply = stage > 1;
@@ -709,8 +735,11 @@ function drawWestLight(
   const core = reply && lit ? 3 : 2;
   ctx.fillRect(x - 1, y - 1, core, core);
   // Once chapter three is kept, the second light is a boat's lantern, sailing sheet three's course to wait off Gull Rock.
-  if (stage === 3) {
-    const [bx, by] = boatAt(still ? BOAT_SAILS : now);
+  // Once chapter four is kept, it comes in round the north of the island and moors at the beacon.
+  if (stage >= 3) {
+    const sailed = still ? BOAT_SAILS : now;
+    const [bx, by] =
+      stage === 3 ? boatAt(BOAT_FROM, BOAT_TO, sailed) : boatAt(LANDFALL, MOORING, sailed);
     if (bx + 12 >= view.left && bx - 12 <= view.left + view.width) drawBoat(ctx, bx, by);
   }
   // Under the reply, a second light, low on the water and moving: what chapter three brings.
@@ -725,13 +754,17 @@ function drawWestLight(
 // Sheet three's course, from under the west light to just south of Gull Rock, clear of the list's card at the west edge.
 const BOAT_FROM = { x: WEST_LIGHT.x + 10, y: WEST_LIGHT.y + 18 };
 const BOAT_TO = { x: SPOT_TILES.ledge.x * TILE + 8, y: SPOT_TILES.ledge.y * TILE + 44 };
+// The last leg, past the island's north-west to the beacon's west shore, where the view waits for it.
+const LANDFALL = { x: 12 * TILE, y: 5 * TILE + 10 };
+export const MOORING = { x: 22 * TILE + 4, y: 4 * TILE + 10 };
 const BOAT_SAILS = 9000;
-function boatAt(sailed: number): readonly [number, number] {
+// Where the boat is a time into a leg: still, it's where the leg ends.
+function boatAt(from: Tile, to: Tile, sailed: number): readonly [number, number] {
   const p = Math.min(1, Math.max(0, sailed / BOAT_SAILS));
   const eased = p * p * (3 - 2 * p);
   return [
-    Math.round(BOAT_FROM.x + (BOAT_TO.x - BOAT_FROM.x) * eased),
-    Math.round(BOAT_FROM.y + (BOAT_TO.y - BOAT_FROM.y) * eased),
+    Math.round(from.x + (to.x - from.x) * eased),
+    Math.round(from.y + (to.y - from.y) * eased),
   ];
 }
 // A boat with a lantern on its mast, its keel at x, y, in sheet three's inks.

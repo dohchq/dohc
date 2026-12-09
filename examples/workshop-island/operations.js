@@ -335,6 +335,17 @@
           output: { object: { crate: "number" } },
         },
       },
+      {
+        operationId: "accad81b-ed9a-5ea4-a1de-dabb8d084537",
+        name: "pack",
+        label: "Repack a crate's piece",
+        tableId: "6f11c623-23f3-56f0-a2fa-9ec7f9c83a1c",
+        kind: "edit",
+        access: "owner",
+        readOnly: false,
+        fieldIds: ["2257a409-09a6-54f4-88a0-74069dae9a13"],
+        reversible: true,
+      },
     ],
   };
 
@@ -1349,6 +1360,34 @@
       ["nest", "nest"],
     ],
     [["map", "barrel"]],
+    [
+      ["coin", "ledge"],
+      ["crab", "bay-floor"],
+    ],
+    [
+      ["map", "nest"],
+      ["nest", "nest"],
+      ["anchor", "bay-floor"],
+    ],
+    [
+      ["bread", "ledge"],
+      ["lens", "bay-floor"],
+    ],
+    [
+      ["map", "nest"],
+      ["nest", "nest"],
+    ],
+    [
+      ["lens", "bay-floor"],
+      ["crab", "bay-floor"],
+      ["lens", "bay-floor"],
+    ],
+    [
+      ["bottle", "nest"],
+      ["coin", "nest"],
+      ["map", "nest"],
+      ["nest", "nest"],
+    ],
   ];
   // What each crate's goal asks of its pieces: which piece, what it must be called, and the area it must be in, if
   // any. Keep in step with CRATES and AREAS in game/crates.ts; the example's test checks both.
@@ -1396,6 +1435,31 @@
       [1, "embers", "hearth"],
     ],
     [[0, "map", "ledge"]],
+    [
+      [0, "coin", "shore"],
+      [1, "fish", "ledge"],
+    ],
+    [
+      [0, "anchor", "floor"],
+      [2, "map", "shore"],
+      [1, "nest", ""],
+    ],
+    [
+      [0, "bread", "shore"],
+      [1, "coin", "ledge"],
+    ],
+    [[0, "map", "shore"]],
+    [
+      [0, "coin", "ledge"],
+      [1, "fish", "ledge"],
+      [2, "coin", "shore"],
+    ],
+    [
+      [0, "fish", "ledge"],
+      [1, "coin", "shore"],
+      [2, "lens", "floor"],
+      [3, "nest", ""],
+    ],
   ];
   const SHORES = ["beach", "cove", "north-shore", "islet-shore"];
   const AREAS = {
@@ -1404,10 +1468,11 @@
     hearth: ["hearth"],
     shelf: ["shelf"],
     "strait-floor": ["strait-floor-1", "strait-floor-2", "strait-floor-3"],
+    floor: ["bay-floor", "strait-floor-1", "strait-floor-2", "strait-floor-3"],
   };
   // The crates that wait for a fed gull, which would take what they bring, or a hungry one, which takes what they give
   // it. Keep in step with CRATES too.
-  const GULL = { fed: [2, 3, 4], hungry: [8, 9, 10, 15] };
+  const GULL = { fed: [2, 3, 4], hungry: [8, 9, 10, 15, 19, 21, 23, 24] };
   // The crates that wait for Gull Rock's fire, which their par counts on. Keep in step with CRATES too.
   const LIT = [15];
   // The pieces a crate's lid doesn't tell apart, so any of them fills another's goal entry. Keep in step with CRATES too.
@@ -1480,6 +1545,11 @@
     const lit = things.some((thing) => thing.place === "ledge" && flags(thing.word).includes("t"));
     if (LIT.includes(crate) && !lit)
       return ["fire_out", "Gull Rock's fire is out, and this one needs it. Light it again first."];
+    if (lit && pieces.some(([word, where]) => where === "ledge" && flags(word).includes("b")))
+      return [
+        "fire_lit",
+        "Gull Rock's fire is lit, and this crate packs something that burns up there. Put the fire out first.",
+      ];
     // Each crate lands settled: fire, the wind off the ledge, a heavy thing in the nest, or the draught would act.
     const gateOpen = things.some(
       (thing) => thing.line === KEY && thing.place === "gate" && named(thing.word) === "key",
@@ -1635,5 +1705,38 @@
       ctx.refuse("stale_record", "That's not the last crate kept. Refresh the table.");
     stowLast(ctx);
     return { crate: input.crate };
+  };
+
+  // Wren's helper repacks a crate's piece as it opens: which piece, what it was packed as, and what it's repacked as.
+  // Keep in step with packed in game/crates.ts.
+  const PACKED_WRONG = { 22: [0, "map", "lens"] };
+  const generatedPack = globalThis.operations.pack;
+  // Pack is the app writing the helper's word on the open crate's piece before the person has changed anything, and
+  // it isn't the person's change, so Since takes it. Its Undo in History puts the packed word back, and counts.
+  globalThis.operations.pack = (ctx, input) => {
+    ownerOnly(ctx);
+    if (!object(input) || !object(input.values)) invalid(ctx);
+    const word = named(cleanWord(ctx, input.values[WORD]));
+    const open = ctx.db.query(
+      'SELECT "since","pieces","crate" FROM "crates" WHERE "since" IS NOT NULL AND "lines" IS NULL',
+      [],
+    )[0];
+    const wrong = open && own(PACKED_WRONG, open.crate) ? PACKED_WRONG[open.crate] : null;
+    const line = wrong && Number(open.pieces.split(" ")[wrong[0]]);
+    const thing = ctx.db.query('SELECT "word" FROM "things" WHERE "line"=?', [line])[0];
+    const was = thing && named(thing.word);
+    const packing = !!wrong && was === wrong[1] && word === wrong[2];
+    if (!thing || input.id !== line || !(packing || (was === wrong[2] && word === wrong[1])))
+      ctx.refuse("invalid_input", "Only a crate's own repacked piece can be packed.");
+    if (packing && changeCount(ctx) !== open.since)
+      ctx.refuse("stale_record", "The crate's count has started. Refresh the table.");
+    const result = generatedPack(ctx, input);
+    if (packing)
+      ctx.db.execute(
+        `UPDATE "crates" SET "since"="since"+1,"_record_version"="_record_version"+1
+          WHERE "since" IS NOT NULL AND "lines" IS NULL`,
+        [],
+      );
+    return result;
   };
 })();

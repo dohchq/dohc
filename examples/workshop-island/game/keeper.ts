@@ -4,7 +4,7 @@ import type { Tile } from "./map.ts";
 import type { Island } from "./progress.ts";
 import type { Motion } from "./scene.ts";
 import type { Thing, Write } from "./types.ts";
-import { LAND, LINES, STRAIT, has, isShore, kindOf, type World } from "./world.ts";
+import { FLOORS, LAND, LINES, STRAIT, has, isShore, kindOf, type World } from "./world.ts";
 
 // The keeper: where they wait in each beat, what they say, and the hints H climbs through. Dry and warm, under
 // 90 characters a line, and a dohc control is always named the way dohc names it.
@@ -198,7 +198,8 @@ export function hintsFor(crate: number, pieces: Pieces, island: Island): readonl
   const all = typeof hints === "function" ? hints(island, pieces) : hints;
   const packed = CRATES[crate - 1]!.pieces;
   const moved = pieces.some((piece, index) => !piece || !untouched(island, piece, packed[index]));
-  return crate > 2 * CHAPTER && moved ? all.slice(1) : all;
+  // A crate its helper repacked has moved before anyone touched it.
+  return crate > 2 * CHAPTER && moved && !CRATES[crate - 1]!.packed ? all.slice(1) : all;
 }
 // H in an open crate: what the table shows, then the next hint, skipping none but a first one a moved piece made stale.
 // In chapter three a line already heard gives way.
@@ -250,6 +251,7 @@ export const CHAPTER_DONE = [
   "That's the last crate. For now. West of the rock, Wren says.",
   "That's the second sheet. Look west. The light's doing something.",
   "That's the third sheet. Look west, past the rock.",
+  "That's the fourth sheet, and the last. Look at the beacon.",
 ];
 // H, once a chapter's crates are kept: Wren's last words, and the light they point at. Then Wren's reply.
 export const WREN_LAST = [
@@ -264,6 +266,10 @@ export const WREN_LAST = [
   [
     "West of Gull Rock, the second light again. It's a lantern, on a mast.",
     "A boat, sighted west. Wren's map on Gull Rock shows it the course: round the rock, then in to the beacon.",
+  ],
+  [
+    "A lantern on a mast, round the north of the island, slow, in to the beacon.",
+    "Wren's boat, moored at the beacon, under its light. That's every crate.",
   ],
 ];
 // From crate 7, crates come for work: the card and H say why none has come yet, and the keeper says what brought one.
@@ -297,6 +303,7 @@ const SHEETS = [
   ["first", "The last piece is west of the rock."],
   ["second", "A line runs from Gull Rock to the west light."],
   ["third", "A boat's course runs round Gull Rock to the beacon."],
+  ["fourth", "Wren's boat is in, moored at the beacon."],
 ] as const;
 export const chartRead = (pieces: number) => {
   const sheet = Math.max(Math.ceil(pieces / CHAPTER) - 1, 0);
@@ -392,6 +399,16 @@ const lensDown = (island: Island, lens: Thing | undefined, nest: Thing | undefin
       : "Down on the bay floor. A lens shines, but it's heavy."
     : null;
 
+// Crate 23's gull ate before it was paid: a coin came home, and none is on Gull Rock.
+function fedTooSoon(island: Island, [first, crab, second]: Pieces) {
+  const coins = [first, second].filter((piece) => named(island, piece) === "coin");
+  return (
+    crab?.where === "ledge" &&
+    named(island, crab) === "fish" &&
+    !coins.some((coin) => coin!.where === "ledge") &&
+    coins.some((coin) => isShore(coin!.where))
+  );
+}
 // A chapter three goal entry met by a piece its lid doesn't mean: the keeper names the one it does, by its line.
 export function meant(crate: number, pieces: Pieces, island: Island): string | null {
   const packed = CRATES[crate - 1]!;
@@ -402,7 +419,8 @@ export function meant(crate: number, pieces: Pieces, island: Island): string | n
       named(island, thing) === name && (!places || places.includes(thing!.where));
     if (pieces.some((thing, piece) => alike(packed, piece, index) && fits(thing))) continue;
     const other = pieces.findIndex(fits);
-    if (other < 0) continue;
+    // A piece still as it was packed is one the lid named itself.
+    if (other < 0 || untouched(island, pieces[other]!, packed.pieces[other])) continue;
     const was = name === "embers" ? "Those embers were" : `That ${name} was`;
     return `${was} the ${packed.pieces[other]![0]}. The crate counts line ${pieces[index]?.line} as its ${name}.`;
   }
@@ -799,6 +817,138 @@ export const CRATE_LINES: readonly CrateLines[] = [
     solved: () =>
       "The map on Gull Rock, and the false fire out. The last piece was rolled inside it.",
     chart: "A boat with a lantern on its mast, west of Gull Rock, setting out.",
+  },
+  // Chapter four: the crossing, on the boat's own night. Each crate's first idea is an earlier crate's answer.
+  {
+    read: "A coin on Gull Rock, a crab on the bay floor. Wren's note: the gull takes a toll off every boat. Pay it in fish, and send my coin home.",
+    hints: [
+      "Look at the gull. It's hungry, and the coin's up there with it.",
+      "A hungry gull takes shiny things off the water. A fed one leaves them.",
+      "Write the crab as a fish: the sea sends it up. Then drop the coin as an anchor, and write it back as a coin.",
+    ],
+    stuck: ([coin], island) => wayHome(island, coin, "coin", ["coin", "ledge"]),
+    wrong: ([coin], island, laws) =>
+      coin?.where === "ledge" &&
+      named(island, coin) === "coin" &&
+      laws?.has("water") &&
+      !gullFed(island)
+        ? "Back on Gull Rock. The gull's hungry, and the sea sends it shiny things. Feed it first."
+        : null,
+    solved: () => "The gull's paid in fish, and the coin's home. A chart piece was under the coin.",
+    chart: "The course, leaving Gull Rock behind.",
+  },
+  {
+    read: "A map in a nest, an anchor on the bay floor. Wren's note: the boat needs a mooring, and I want my map back. Trade them.",
+    hints: [
+      "Look at the nest, and think what something heavy does to one.",
+      "Heavy in a nest breaks it, and all of it falls. Sticks float home, and a nest is a nest anywhere.",
+      "Write the map as an anchor where it sits. Then the sticks as a nest, and the old anchor as a map.",
+    ],
+    stuck: ([map, nest, anchor], island) => {
+      if (named(island, nest) !== "nest") return wayHome(island, nest, "nest", ["nest", "nest"]);
+      if (
+        map &&
+        !untouched(island, map, ["map", "nest"]) &&
+        !(FLOORS as readonly string[]).includes(map.where)
+      )
+        return named(island, map) === "anchor"
+          ? "The crate wants the anchor on the sea floor. Throw it in the bay: it sinks."
+          : `The crate wants the ${named(island, map)} on the sea floor as an anchor. Write it as one, and throw it in.`;
+      return wayHome(island, anchor, "map", ["anchor", "bay-floor"]);
+    },
+    wrong: ([map, nest], island) =>
+      map && isShore(map.where) && named(island, map) === "map" && named(island, nest) !== "nest"
+        ? "The map floated home, but this crate wants it on the sea floor as an anchor, and the nest kept."
+        : null,
+    solved: () =>
+      "The mooring's down for the boat, and the map's home. A chart piece was tied to the ring.",
+    chart: "Soundings off the beacon, and an anchor marked where it holds.",
+  },
+  {
+    read: "Bread on Gull Rock, a lens on the bay floor. Wren's note: the crew eat tonight. Bring the bread down, and pay the gull the lens as a coin.",
+    hints: [
+      "Look at Gull Rock. The fire's out, and the bread is feeding the gull.",
+      "Bread is food, and the sea sends food up to the gull. With the fire out, a thing that flies leaves the rock.",
+      "Write the bread as a feather: it flies home. Write it back as bread. Then raise the lens as a coin for the hungry gull.",
+    ],
+    stuck: ([bread], island) => {
+      const word = named(island, bread);
+      if (bread?.where === "bay-floor")
+        return `The ${word}'s on the bay floor. Bread rises to the gull, so write it as a plank: it floats home. Then bread.`;
+      return bread && isShore(bread.where) && word !== "bread"
+        ? `It's home. Write the ${word} as bread.`
+        : null;
+    },
+    wrong: ([bread], island, laws) =>
+      bread?.where === "ledge" && named(island, bread) === "bread" && laws?.has("water")
+        ? "Back on Gull Rock. Bread's food, and the sea sends food up to the gull."
+        : null,
+    solved: () =>
+      "Bread for the crew, and the gull paid. A chart piece was wrapped round the loaf.",
+    chart: "Gull Rock, dark but for its lantern, and the course passing south of it.",
+  },
+  {
+    read: "A map in a nest. Wren's note: I packed you a map. My helper repacks the crates after me. Anything it changed is in History.",
+    hints: [
+      "Look in History, for Repack a crate's piece. That change is the helper's, not yours.",
+      "Undo edit puts a word back the way it was. It counts as a change, the same as writing it.",
+      "Undo edit on the helper's Repack. The lens is a map again: it rises and floats home.",
+    ],
+    stuck: ([map], island) => wayHome(island, map, "map", ["lens", "bay-floor"]),
+    wrong: ([map], island) =>
+      map?.where === "bay-floor" && named(island, map) === "lens"
+        ? "The map's a lens now, down on the bay floor. History says who wrote that."
+        : null,
+    solved: () => "The map's home, the way Wren packed it. A chart piece was folded inside.",
+    chart: "A note in the margin, in another hand, crossed out.",
+  },
+  {
+    read: "Two lenses and a crab, all on the bay floor. Wren's note: the crew's fare. A coin and a fish for the gull, and a coin for us.",
+    hints: [
+      "Look at the order. What the gull takes depends on whether it's eaten.",
+      "A hungry gull takes the first shiny thing off the water. Fed, it leaves the next.",
+      "Raise one lens as a coin while the gull's hungry. Then the crab as a fish, then the other lens as a coin.",
+    ],
+    stuck: (pieces, island) =>
+      fedTooSoon(island, pieces)
+        ? "Write the gull's fish as a lantern, and it's hungry. Get a coin in the water, then write the lantern as a fish."
+        : null,
+    wrong: (pieces, island) =>
+      fedTooSoon(island, pieces)
+        ? "A coin came home. The gull ate first, and a fed gull leaves shiny things."
+        : null,
+    solved: () =>
+      "The gull's paid, coin and fish, and the crew's coin is home. A chart piece was in the crab's claw.",
+    chart: "Soundings where the course turns north, past the island.",
+  },
+  {
+    read: "A bottle, a coin and a map in a nest. Wren's note: the boat's in sight. Feed the gull, bring the coin ashore, and sink the map as a lens.",
+    hints: [
+      "Look at the order they'd fall in: bottle, coin, map. And at the gull.",
+      "A lens breaks the nest, and all of it falls, lowest line first. What falls before the coin can feed the gull.",
+      "Write the bottle as a fish where it sits. Then the map as a lens. Then the sticks, at home, as a nest.",
+    ],
+    stuck: ([bottle, coin, , nest], island) => {
+      const word = named(island, bottle);
+      if (bottle && bottle.where !== "nest" && !gullFed(island))
+        return bottle.where === "ledge"
+          ? `It's up. Write the ${word} as a fish.`
+          : `${word === "fish" ? "Throw the fish in" : `Write the ${word} as a fish and throw it in`}: the sea sends food up.`;
+      if (coin?.where !== "nest") {
+        const home = wayHome(island, coin, "coin", ["coin", "nest"]);
+        if (home) return home;
+      }
+      return named(island, nest) === "nest"
+        ? null
+        : wayHome(island, nest, "nest", ["nest", "nest"]);
+    },
+    wrong: ([, coin], island, laws) =>
+      coin?.where === "ledge" && named(island, coin) === "coin" && laws?.has("water")
+        ? "The coin went up to Gull Rock. It fell before anything fed the gull."
+        : null,
+    solved: () =>
+      "Fish for the gull, the coin ashore, and the lens down to light the mooring. The last piece was in the bottle.",
+    chart: "Wren's boat, moored at the beacon, its lantern lit.",
   },
 ];
 

@@ -90,6 +90,7 @@ import {
 import { Island } from "./game/progress.ts";
 import {
   CHART_AT,
+  MOORING,
   REPLY_CYCLE,
   WEST_LIGHT,
   chartCell,
@@ -697,6 +698,9 @@ function App() {
             state.focus = { ...step.to, until: g.now + readMs(cause), full: true, said: true };
           }
           if (cause) state.told.add(cause);
+          // A wrong not said yet that the island no longer shows, as when an Undo edit lands behind a long line, is dropped.
+          else if (state.wrong)
+            state.queue = state.queue.filter((line) => line.text !== state.wrong);
           state.wrong = cause;
         }
         break;
@@ -1453,7 +1457,12 @@ function App() {
     if (!call || state.asking || key === state.asked) return false;
     state.asking = true;
     const { op, ...input } = call;
-    client.invoke(op, input, `${op}:${crypto.randomUUID()}`).then(
+    // Pack is an edit: it writes the helper's word on a thing the way a rewrite does.
+    const sent =
+      call.op === "pack"
+        ? { id: call.id, expectedVersion: call.expectedVersion, values: { [WORD]: call.word } }
+        : input;
+    client.invoke(op, sent, `${op}:${crypto.randomUUID()}`).then(
       () => {
         state.asked = key;
         state.asking = false;
@@ -1969,13 +1978,17 @@ const KEEP_BEAT = 4200;
 const westLook = (kept: number) => (kept === CHAPTER ? 3500 : 3 * REPLY_CYCLE + 400);
 // What the light west of the rock shows with this many crates kept, once the last one's beat has played or not.
 const westStage = (kept: number, done: boolean) =>
-  Math.min(Math.floor(kept / CHAPTER) - +(chapterEnd(kept) && !done), 3) as Frame["westLight"];
+  Math.min(Math.floor(kept / CHAPTER) - +(chapterEnd(kept) && !done), 4) as Frame["westLight"];
 // Wren's reply frames the light and Gull Rock together, so both, and the boat, are on screen at any width.
-const westView = (kept: number) => ({
-  x: kept > CHAPTER ? (WEST_LIGHT.x + SPOT_TILES.ledge.x * TILE + 8) / 2 : WEST_LIGHT.x,
-  y: WEST_LIGHT.y + (kept > 2 * CHAPTER ? 8 : 0),
-});
-const SHEET_NAMES = ["one", "two", "three"];
+// The last one looks at the beacon instead, where the boat comes in.
+const westView = (kept: number) =>
+  kept >= CRATES.length
+    ? MOORING
+    : {
+        x: kept > CHAPTER ? (WEST_LIGHT.x + SPOT_TILES.ledge.x * TILE + 8) / 2 : WEST_LIGHT.x,
+        y: WEST_LIGHT.y + (kept > 2 * CHAPTER ? 8 : 0),
+      };
+const SHEET_NAMES = ["one", "two", "three", "four"];
 
 // After a look finds nothing, the island looks once more, in case the desktop was still counting; in view, it looks
 // every few minutes. After Turn on Work summary, it looks a few times while the owner flips the switch.

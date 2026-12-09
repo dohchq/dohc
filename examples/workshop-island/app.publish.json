@@ -17,7 +17,8 @@
       "unpack",
       "keep",
       "forfeit",
-      "stow"
+      "stow",
+      "pack"
     ]
   }
 }
