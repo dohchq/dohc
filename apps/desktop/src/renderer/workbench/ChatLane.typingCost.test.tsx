@@ -1,6 +1,7 @@
+import "../../testing/legendListMock";
 // @vitest-environment jsdom
 import { appendFileSync } from "node:fs";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { useAgentOffer } from "./AgentOffer";
@@ -44,10 +45,8 @@ describe("Group chat lane typing", () => {
       </ReactionStoreProvider>,
     );
     const composer = (await screen.findByTestId("chats-lane-composer")) as HTMLTextAreaElement;
-    await waitFor(() => expect(bridgeMock.listChatMessages).toHaveBeenCalled());
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    });
+    await screen.findByText("Old message");
+    await waitFor(() => expect(bridgeMock.markChatThreadRead).toHaveBeenCalled());
     const before = vi.mocked(useAgentOffer).mock.calls.length;
     await user.type(composer, "a".repeat(50));
     expect(composer.value).toBe("a".repeat(50));

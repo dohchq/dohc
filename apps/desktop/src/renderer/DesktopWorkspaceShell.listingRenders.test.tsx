@@ -49,6 +49,24 @@ describe("an activity refresh whose listing changed nothing", () => {
       files: LISTING.files.map((file) => ({ ...file })),
       folders: [...LISTING.folders],
     }));
+    let inFlight = 0;
+    for (const value of Object.values(bridge)) {
+      if (typeof value === "function" && "getMockImplementation" in value) {
+        const fn = value as ReturnType<typeof vi.fn<(...args: unknown[]) => unknown>>;
+        const original = fn.getMockImplementation();
+        if (!original) continue;
+        fn.mockImplementation((...args: unknown[]) => {
+          const result = original(...args);
+          if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+            inFlight += 1;
+            return Promise.resolve(result).finally(() => {
+              inFlight -= 1;
+            });
+          }
+          return result;
+        });
+      }
+    }
     vi.stubGlobal("dohcDesktop", bridge);
     render(
       <Profiler id="shell" onRender={() => (renders.shell += 1)}>
@@ -64,14 +82,21 @@ describe("an activity refresh whose listing changed nothing", () => {
     const shell = await screen.findByTestId("workspace-shell");
     await waitFor(() => expect(shell.dataset.ready).toBe("true"));
     await screen.findAllByTestId("tree-row");
-    // Let the open's own listings and reads settle.
+    // Wait for every initial workspace query to resolve and commit.
+    await waitFor(() => {
+      expect(bridge.listWorkspaceFiles).toHaveBeenCalled();
+      expect(bridge.listSites).toHaveBeenCalled();
+      expect(bridge.listCollections).toHaveBeenCalled();
+      expect(inFlight).toBe(0);
+    });
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      await Promise.resolve();
     });
 
     const before = renders.explorer;
     const shellBefore = renders.shell;
     const listings = bridge.listWorkspaceFiles.mock.calls.length;
+    const sites = bridge.listSites.mock.calls.length;
     // A note being typed in settles into its file about once a second.
     for (let tick = 1; tick <= 5; tick += 1) {
       act(() =>
@@ -81,9 +106,13 @@ describe("an activity refresh whose listing changed nothing", () => {
           pathSetChanged: false,
         }),
       );
-      await waitFor(() => expect(bridge.listWorkspaceFiles).toHaveBeenCalledTimes(listings + tick));
+      await waitFor(() => {
+        expect(bridge.listWorkspaceFiles).toHaveBeenCalledTimes(listings + tick);
+        expect(bridge.listSites).toHaveBeenCalledTimes(sites + tick);
+        expect(inFlight).toBe(0);
+      });
       await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await Promise.resolve();
       });
     }
     const perTick = (renders.explorer - before) / 5;
