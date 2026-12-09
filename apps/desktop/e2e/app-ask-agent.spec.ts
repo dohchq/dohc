@@ -1,21 +1,29 @@
 import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
 import { sendCliRequest } from "@dohc/cli/client";
 import { CLI_PROTOCOL_VERSION } from "@dohc/cli/protocol";
+import { resolve } from "node:path";
 import { editorTabTestId } from "../src/testPins";
-import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
+import { seedNova } from "./helpers/agentTools";
+import { desktopRoot, launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   explorerAppRow,
   openExplorerView,
   openWorkspaceFromFirstRun,
+  trustOpenWorkspace,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
+  type TempWorkspace,
 } from "./helpers/workspace";
 
-// The app asks through its channel on a press: once with no text, and once to open a file from its folder.
+const fakeRunner = resolve(desktopRoot, "e2e/fixtures/fakeChatRunner.mjs");
+const ASK = "Tock asks: is the lamp lit?";
+const REPORT = "done: checked the exports";
+
+// The app asks through its channel on a press: with no text, with a message, and to open a file from its folder.
 const main = `
-document.body.innerHTML = '<button id="ask">Ask Tock</button> <button id="file">Open notes</button> <button id="outside">Open outside</button> <output id="out"></output>';
+document.body.innerHTML = '<button id="ask">Ask Tock</button> <button id="send">Send Tock</button> <button id="file">Open notes</button> <button id="outside">Open outside</button> <output id="out"></output>';
 let port;
 addEventListener('message', (event) => {
   if (event.data?.kind !== 'dohc-app-channel' || !event.ports[0]) return;
@@ -25,6 +33,7 @@ addEventListener('message', (event) => {
 let next = 0;
 const send = (body) => port.postMessage({ id: String(++next), ...body });
 document.getElementById('ask').addEventListener('click', () => send({ op: 'host.askAgent' }));
+document.getElementById('send').addEventListener('click', () => send({ op: 'host.askAgent', text: ${JSON.stringify(ASK)} }));
 document.getElementById('file').addEventListener('click', () => send({ op: 'host.openFile', path: 'notes.md' }));
 document.getElementById('outside').addEventListener('click', () => send({ op: 'host.openFile', path: '../secret.md' }));
 `;
@@ -81,25 +90,57 @@ async function pressApp(page: Page, app: ElectronApplication, id: number, select
   await page.mouse.click(view.x + frameX + x, view.y + frameY + y);
 }
 
+function writeIsland(workspace: TempWorkspace) {
+  return writeWorkspaceFiles(workspace, [
+    {
+      path: "island/app.publish.json",
+      contents: JSON.stringify({
+        entryPath: "main.ts",
+        inputs: ["main.ts"],
+        packageMap: {},
+        agent: true,
+      }),
+    },
+    { path: "island/main.ts", contents: main },
+    { path: "island/notes.md", contents: "# Day 1\n" },
+    { path: "secret.md", contents: "# Not the app's\n" },
+  ]);
+}
+
+// Approves the island in the window and waits for its buttons. `answer` reads the app's last reply.
+async function approveIsland(page: Page, electronApp: ElectronApplication) {
+  await openExplorerView(page);
+  await explorerAppRow(page, "island").click();
+  await page
+    .getByTestId("site-preview-page")
+    .getByRole("button", { name: "Review and open app", exact: true })
+    .click();
+  const dialog = page.getByTestId("app-publication-dialog");
+  await expect(dialog.getByTestId("app-access-agent")).toContainText(
+    "Can send your agent a message that this app writes, when you press its buttons.",
+  );
+  await dialog.getByTestId("app-publication-approve").click();
+  await expect(dialog).toBeHidden();
+
+  const id = await guestId(electronApp);
+  // The guest can start before the app's frame loads, and expect.poll fails at once on a throw.
+  await expect
+    .poll(() =>
+      inFrame(electronApp, id, "Boolean(document.getElementById('ask'))").catch(() => false),
+    )
+    .toBe(true);
+  return {
+    id,
+    answer: () => inFrame(electronApp, id, "document.getElementById('out').textContent"),
+  };
+}
+
 test("@app-ask-agent the window approves an app that messages the agent, and its press opens Add agent or a file beside it", async () => {
   test.setTimeout(240_000);
   const workspace = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
   try {
-    await writeWorkspaceFiles(workspace, [
-      {
-        path: "island/app.publish.json",
-        contents: JSON.stringify({
-          entryPath: "main.ts",
-          inputs: ["main.ts"],
-          packageMap: {},
-          agent: true,
-        }),
-      },
-      { path: "island/main.ts", contents: main },
-      { path: "island/notes.md", contents: "# Day 1\n" },
-      { path: "secret.md", contents: "# Not the app's\n" },
-    ]);
+    await writeIsland(workspace);
     desktop = await launchDesktopApp({ workspace });
     const { page, app: electronApp } = desktop;
     const { workspaceId } = await openWorkspaceFromFirstRun(page, workspace);
@@ -118,28 +159,7 @@ test("@app-ask-agent the window approves an app that messages the agent, and its
       { stateDir: workspace.homeDir },
     );
     await expect(agent).rejects.toThrow("Approve it in the dohc window");
-
-    await openExplorerView(page);
-    await explorerAppRow(page, "island").click();
-    await page
-      .getByTestId("site-preview-page")
-      .getByRole("button", { name: "Review and open app", exact: true })
-      .click();
-    const dialog = page.getByTestId("app-publication-dialog");
-    await expect(dialog.getByTestId("app-access-agent")).toContainText(
-      "Can send your agent a message that this app writes, when you press its buttons.",
-    );
-    await dialog.getByTestId("app-publication-approve").click();
-    await expect(dialog).toBeHidden();
-
-    const id = await guestId(electronApp);
-    // The guest can start before the app's frame loads, and expect.poll fails at once on a throw.
-    await expect
-      .poll(() =>
-        inFrame(electronApp, id, "Boolean(document.getElementById('ask'))").catch(() => false),
-      )
-      .toBe(true);
-    const answer = () => inFrame(electronApp, id, "document.getElementById('out').textContent");
+    const { id, answer } = await approveIsland(page, electronApp);
 
     // No agent is set up, so the press opens Add agent in Settings.
     await pressApp(page, electronApp, id, "#ask");
@@ -155,6 +175,35 @@ test("@app-ask-agent the window approves an app that messages the agent, and its
     await pressApp(page, electronApp, id, "#file");
     await expect.poll(answer).toBe("true");
     await expect(page.getByTestId(editorTabTestId("island/notes.md"))).toBeVisible();
+    expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("@app-ask-agent an app's press sends its message to the agent, which wakes and answers in the chat beside the app", async () => {
+  test.setTimeout(240_000);
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    await writeIsland(workspace);
+    await seedNova(workspace, `node "${fakeRunner.replaceAll('"', '\\"')}" report`);
+    desktop = await launchDesktopApp({ workspace });
+    const { page, app: electronApp } = desktop;
+    const { workspaceId } = await openWorkspaceFromFirstRun(page, workspace);
+    await trustOpenWorkspace(desktop);
+    await waitForWorkspaceFile(page, workspaceId, "island/app.publish.json");
+    const { id, answer } = await approveIsland(page, electronApp);
+
+    await pressApp(page, electronApp, id, "#send");
+    await expect.poll(answer).toBe("sent");
+    // Nova's chat opens beside the app, with the message under the app's name, not yours.
+    const messages = page.getByTestId("chats-lane-message");
+    await expect(
+      messages.filter({ hasText: ASK }).getByTestId("chats-lane-message-author"),
+    ).toHaveText("island");
+    // The fake agent answers only when dohc wakes it with the app's message.
+    await expect(messages.filter({ hasText: REPORT })).toHaveCount(1);
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
