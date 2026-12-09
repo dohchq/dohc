@@ -1028,6 +1028,11 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             fileOpenStartMark={props.fileOpenStartMark ?? "file-open-start"}
             truncated={truncated}
             truncatedNotice={truncatedNotice}
+            historyEnabled={props.historyEnabled ?? false}
+            receivedShare={props.receivedShare ?? false}
+            changeMarksRefreshKey={props.refreshKey}
+            provenanceNotices={props.provenanceNotices}
+            onOpenMomentDiff={props.onOpenMomentDiff}
             provenanceStrip={
               props.onOpenMomentDiff && props.onOpenAboutSection && !props.recordBody ? (
                 <PageProvenanceStrip

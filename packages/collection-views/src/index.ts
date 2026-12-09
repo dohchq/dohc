@@ -23,8 +23,11 @@ export {
   type CollectionCellChange,
   type CollectionOptionCreate,
   type TableAbandonedDraft,
+  type TableChangeMark,
+  type TableChangeMarks,
   type TableFieldMark,
   type TableNewRecord,
+  type TableRowChangeMark,
   type TableViewProps,
 } from "./table/TableView";
 export { BoardView, type BoardViewProps } from "./board/BoardView";

@@ -11724,6 +11724,11 @@ function WorkspaceShell(props: {
                                                             ? undefined
                                                             : recordHistory.open
                                                         }
+                                                        onOpenMomentDiff={
+                                                          isMountedSharePath(groupCollectionPath)
+                                                            ? undefined
+                                                            : openMomentDiffTab
+                                                        }
                                                         onOpenFile={(path) => openFile(path)}
                                                         onOpenScheduleSettings={() =>
                                                           openSettings("advanced")
