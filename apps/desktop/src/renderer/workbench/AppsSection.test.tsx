@@ -331,6 +331,7 @@ describe("Apps in the sidebar", () => {
     const onOpenPath = vi.fn();
     const user = userEvent.setup();
     render(<Harness onOpenPath={onOpenPath} />);
+    await vi.waitFor(() => expect(appRow("client-portal")).toBeDefined());
     await user.click(treeRow("client-portal"));
     expect(onOpenPath).toHaveBeenCalledExactlyOnceWith(siteTabPath("client-portal"));
   });

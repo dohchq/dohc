@@ -23,12 +23,6 @@ const rows = [
     ["Graph", "Workspace graph", "Graph"],
   ],
   [
-    "sharing",
-    "tab://sharing",
-    ["Sharing", "Workspace sharing", "Sharing"],
-    ["Sharing", "Workspace sharing", "Sharing"],
-  ],
-  [
     "history",
     "tab://history",
     ["History", "Workspace history", "History"],

@@ -331,31 +331,26 @@ describe("SearchView", () => {
     expect(marks[1]?.className).toContain("bg-match/22 text-ink");
   });
 
-  it("goes back to the tree from its back button, and from Escape with no result selected", async () => {
-    const onBack = vi.fn();
+  it("leaves Search on Escape once no result is selected", async () => {
+    const onEscape = vi.fn();
     const user = userEvent.setup();
     render(
       <SearchView
         search={searchOver(found("s1", "kyoto", ["a.md"]))}
         onOpenResult={vi.fn()}
-        onBack={onBack}
+        onEscape={onEscape}
       />,
     );
-    const back = screen.getByTestId("search-back-to-files");
-    expect(back.textContent).toBe("Back to files");
-    await user.click(back);
-    expect(onBack).toHaveBeenCalledTimes(1);
 
     // Escape first lets go of a selected result, then leaves.
     await user.type(screen.getByTestId("search-input"), "{ArrowDown}{Escape}");
-    expect(onBack).toHaveBeenCalledTimes(1);
+    expect(onEscape).toHaveBeenCalledTimes(0);
     await user.type(screen.getByTestId("search-input"), "{Escape}");
-    expect(onBack).toHaveBeenCalledTimes(2);
+    expect(onEscape).toHaveBeenCalledTimes(1);
   });
 
-  it("shows no back button where nothing hosts the tree", async () => {
+  it("handles Escape cleanly when no onEscape handler is provided", async () => {
     render(<SearchView search={searchOver(found("s1", "kyoto", []))} onOpenResult={vi.fn()} />);
-    expect(screen.queryByTestId("search-back-to-files")).toBeNull();
     await userEvent.setup().type(screen.getByTestId("search-input"), "{Escape}");
   });
 

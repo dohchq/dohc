@@ -2986,6 +2986,23 @@ describe("appLinkUrl and Copy app link", () => {
       );
       await user.click(copyButtons[0]!);
       expect(writeText).toHaveBeenCalledWith(`https://share.example/s/secret?app=${pubId}#frag`);
+
+      // In a named version preview, a Main-only link must never be published to onActiveShareUrl.
+      cleanup();
+      onActiveShareUrl.mockClear();
+      render(
+        <OwnerAppPublication
+          workspaceId="ws-trip"
+          appRoot="trip"
+          version={{ id: "v-draft", name: "Draft" }}
+          onActiveShareUrl={onActiveShareUrl}
+        />,
+      );
+      await user.click(screen.getByRole("button", { name: "Review app" }));
+      await waitFor(() => expect(onActiveShareUrl).toHaveBeenCalledWith(null));
+      expect(onActiveShareUrl).not.toHaveBeenCalledWith(
+        `https://share.example/s/secret?app=${pubId}#frag`,
+      );
     } finally {
       cleanup();
       vi.unstubAllGlobals();

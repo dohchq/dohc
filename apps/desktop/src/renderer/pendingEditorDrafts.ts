@@ -17,7 +17,7 @@ type PendingEditorDraft = {
 const editors = new Set<PendingEditorDraft>();
 const settleListeners = new Set<() => void>();
 
-function notifyPendingEditorDraftSettled(): void {
+export function notifyPendingEditorDraftSettled(): void {
   for (const listener of settleListeners) listener();
 }
 

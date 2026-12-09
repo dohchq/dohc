@@ -480,11 +480,10 @@ export function aggregateByKind(snapshot, appPid) {
   return { completedAtMs: snapshot.completedAtMs, processCount: snapshot.processes.length, kinds };
 }
 
-// The unified sidebar shows Collections and the workspace tree together. If inline
-// Search is open, return to Files; otherwise this is a no-op once the sidebar is visible.
+// Select Files on the activity rail if it is not already active and visible.
 export async function showExplorer(page) {
-  const back = page.getByTestId("search-back-to-files");
-  if (await back.count()) {
-    await back.click();
+  const explorer = page.getByTestId("activity-explorer");
+  if ((await explorer.getAttribute("aria-pressed")) !== "true") {
+    await explorer.click();
   }
 }

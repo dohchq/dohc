@@ -94,6 +94,21 @@ describe("an ordinary workspace", () => {
     expect(commands({ pinned: true })).toContain("unpin");
     expect(commands({ pinned: true })).not.toContain("pin");
   });
+
+  it("omits folder creation items for a data Collection folder in Files", () => {
+    expect(commands({ kind: "folder", object: "data-collection", iconable: true })).toEqual([
+      "rename",
+      "set-icon",
+      "pin",
+      "export-zip",
+      "open-externally",
+      "delete",
+    ]);
+    // Document Collection folders still allow creating pages inside them.
+    expect(commands({ kind: "folder", object: "collection", iconable: true })).toContain(
+      "new-file",
+    );
+  });
 });
 
 describe("a share view", () => {

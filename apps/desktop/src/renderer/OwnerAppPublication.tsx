@@ -1682,7 +1682,8 @@ function PublicationDialog(
   // Share links show once the server returns this app's publications. It stays hidden when the workspace is not synced,
   // the server does not publish apps here, or the sync status reports the server unreachable. Any other failure keeps
   // the label with one line and Try again, which stays while it reloads. Publishing on a link never needs approval here.
-  const publicationAppUrl = (publication: Publication): string | null => {
+  const activeVersionId = props.version?.id ?? "main";
+  const publicationAppUrl = (publication: Publication, matchVersionId?: string): string | null => {
     if (
       publication.manifestUnavailable ||
       publication.appRoot !== props.appRoot ||
@@ -1692,9 +1693,16 @@ function PublicationDialog(
     )
       return null;
     const match = links.find(
-      (link) => link.shareId === publication.shareId && link.grantId === publication.grantId,
+      (link) =>
+        link.shareId === publication.shareId &&
+        link.grantId === publication.grantId &&
+        (matchVersionId === undefined || (link.selector.versionId ?? "main") === matchVersionId),
     );
-    const created = createdLink?.grantId === publication.grantId ? createdLink.url : null;
+    const created =
+      createdLink?.grantId === publication.grantId &&
+      (matchVersionId === undefined || matchVersionId === "main")
+        ? createdLink.url
+        : null;
     return appLinkUrl(match?.url ?? created, publication.publicationId);
   };
   const showLinks =
@@ -1722,7 +1730,7 @@ function PublicationDialog(
     !linksFailed &&
     !linksHidden
       ? (live(false)
-          .map((publication) => publicationAppUrl(publication))
+          .map((publication) => publicationAppUrl(publication, activeVersionId))
           .find((url): url is string => url !== null) ?? null)
       : undefined;
   useEffect(() => {

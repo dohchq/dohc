@@ -68,9 +68,6 @@ export function preloadViewForTab(tabPath: string): void {
     case "graph":
       void LazyGraphView.preload();
       return;
-    case "sharing":
-      void LazySharingView.preload();
-      return;
     default:
       return;
   }
@@ -89,6 +86,10 @@ export function preloadAboutPanels(): void {
 
 export function preloadShareDialog(): void {
   void LazyRelayShareDialog.preload();
+}
+
+export function preloadSharingView(): void {
+  void LazySharingView.preload();
 }
 
 export function preloadSourceEditor(): void {

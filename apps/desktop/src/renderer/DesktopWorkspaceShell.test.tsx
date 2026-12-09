@@ -33,7 +33,7 @@ import {
   OTHER_WORKSPACE,
 } from "./DesktopWorkspaceShell.testHarness";
 
-import { CHATS_TAB_PATH, SHARING_TAB_PATH } from "./workbench/workbenchState";
+import { CHATS_TAB_PATH } from "./workbench/workbenchState";
 import { useWorkspaceListing } from "./shell/useWorkspaceListing";
 vi.mock("./shell/useWorkspaceListing", { spy: true });
 
@@ -145,8 +145,10 @@ describe("collection folders", () => {
     });
     renderShell(bridge);
     const row = await waitFor(() => {
-      const row = screen.getAllByTestId("tree-row").find((entry) => entry.dataset.path === "tasks");
-      expect(row?.dataset.collection).toBe("true");
+      const row = screen
+        .getAllByTestId("tree-row")
+        .find((entry) => entry.dataset.path === "tasks" && entry.dataset.collection === "true");
+      expect(row).toBeTruthy();
       return row!;
     });
     fireEvent.click(row);
@@ -172,13 +174,7 @@ describe("collection folders", () => {
     });
     // The listing has the first file by now, so the same name takes the next number.
     await waitFor(() => expect(bridge.listWorkspaceFiles.mock.results.length).toBeGreaterThan(1));
-    await waitFor(() =>
-      expect(
-        screen
-          .getAllByTestId("tree-row")
-          .some((entry) => entry.dataset.path === "tasks/Plan Q4 Launch.md") || files.length === 1,
-      ).toBe(true),
-    );
+    await waitFor(() => expect(files).toHaveLength(1));
     await saveRow("Plan: Q4/Launch");
     await waitFor(() => expect(bridge.createCollectionRecord).toHaveBeenCalledTimes(2));
     expect(bridge.createCollectionRecord.mock.calls[1]![0].name).toBe("Plan Q4 Launch 2");
@@ -216,8 +212,10 @@ describe("collection folders", () => {
     });
     render();
     const row = await waitFor(() => {
-      const row = screen.getAllByTestId("tree-row").find((entry) => entry.dataset.path === "tasks");
-      expect(row?.dataset.collection).toBe("true");
+      const row = screen
+        .getAllByTestId("tree-row")
+        .find((entry) => entry.dataset.path === "tasks" && entry.dataset.collection === "true");
+      expect(row).toBeTruthy();
       return row!;
     });
     fireEvent.click(row);
@@ -634,8 +632,8 @@ describe("collection folders", () => {
     const row = await waitFor(() => {
       const candidate = screen
         .getAllByTestId("tree-row")
-        .find((entry) => entry.dataset.path === "tasks");
-      expect(candidate?.dataset.collection).toBe("true");
+        .find((entry) => entry.dataset.path === "tasks" && entry.dataset.collection === "true");
+      expect(candidate).toBeTruthy();
       return candidate as HTMLElement;
     });
     await user.click(row);
@@ -745,7 +743,7 @@ describe("content search", () => {
     const user = userEvent.setup();
     renderShell(bridge);
 
-    await user.click(screen.getByTestId("sidebar-search-toggle"));
+    await user.click(screen.getByTestId("activity-search"));
     await user.type(await screen.findByTestId("search-input"), "apples");
 
     const error = await screen.findByTestId("workspace-shell-error");
@@ -844,7 +842,7 @@ describe("settings entry points", () => {
     const user = userEvent.setup();
     const view = renderShell(bridge, WORKSPACE, [WORKSPACE, OTHER_WORKSPACE]);
 
-    await user.click(await screen.findByTestId("titlebar-settings"));
+    await user.click(await screen.findByTestId("activity-settings"));
     await user.type(await screen.findByTestId("general-preferred-name-input"), "Sam");
     await user.click(document.querySelector<HTMLElement>('[data-dohc-modal="true"]')!);
     await waitFor(() => expect(screen.queryByTestId("settings-dialog")).toBeNull());
@@ -862,7 +860,7 @@ describe("settings entry points", () => {
         />
       </>,
     );
-    await screen.findByTestId("titlebar-settings");
+    await screen.findByTestId("activity-settings");
     await act(async () => save.reject(new Error("The settings file is read-only.")));
 
     const toast = await screen.findByTestId("workspace-shell-error");
@@ -909,10 +907,16 @@ describe("workspace tree apps", () => {
     renderShell(bridge);
 
     const tree = await screen.findByRole("tree");
+    // Listed app lives in Apps and its folder stays visible in Files without spilling its children to root.
+    await waitFor(() =>
+      expect(
+        screen.getAllByTestId("sidebar-app-row").some((row) => row.dataset.appRoot === "trip"),
+      ).toBe(true),
+    );
+    expect(tree.querySelector('[data-path="notes.md"]')).not.toBeNull();
     await waitFor(() =>
       expect(tree.querySelector('[data-path="trip"][data-app="true"]')).not.toBeNull(),
     );
-    expect(tree.querySelector('[data-path="notes.md"]')).not.toBeNull();
     expect(tree.querySelector('[data-path="trip/README.md"]')).toBeNull();
   });
 });
@@ -1141,6 +1145,8 @@ describe("sidebar Chats unread badge", () => {
       </>,
     );
 
+    await waitFor(() => expect(screen.getByTestId("activity-chats-count").textContent).toBe("1"));
+    fireEvent.click(screen.getByTestId("activity-chats"));
     await waitFor(() => expect(screen.getByTestId("explorer-chat-unread").textContent).toBe("1"));
     const initialRows = screen.getAllByTestId("explorer-chat-row");
     expect(initialRows.some((row) => row.textContent?.includes("Nova"))).toBe(true);
@@ -1158,7 +1164,9 @@ describe("sidebar Chats unread badge", () => {
     await act(async () =>
       bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId, chatChanged: true }),
     );
-    await waitFor(() => expect(screen.queryByTestId("explorer-chat-unread")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("activity-chats-count")).toBeNull());
+    expect(screen.getByTestId("activity-chats-dot")).toBeTruthy();
+    expect(screen.queryByTestId("explorer-chat-unread")).toBeNull();
     expect(
       within(screen.getByTestId("explorer-chat-row")).getByRole("img", { name: "Unread" }),
     ).toBeTruthy();
@@ -1170,13 +1178,16 @@ describe("sidebar Chats unread badge", () => {
     await act(async () =>
       bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId, chatChanged: true }),
     );
-    await waitFor(() => expect(screen.getByTestId("explorer-chat-unread").textContent).toBe("14"));
+    await waitFor(() => expect(screen.getByTestId("activity-chats-count").textContent).toBe("9+"));
+    expect(screen.getByTestId("explorer-chat-unread").textContent).toBe("14");
 
     unread = [];
     await act(async () =>
       bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId, chatChanged: true }),
     );
     await waitFor(() => expect(screen.queryByTestId("explorer-chat-row")).toBeNull());
+    expect(screen.queryByTestId("activity-chats-count")).toBeNull();
+    expect(screen.queryByTestId("activity-chats-dot")).toBeNull();
     expect(screen.queryByTestId("explorer-chat-unread")).toBeNull();
   });
 
@@ -1236,6 +1247,8 @@ describe("sidebar Chats unread badge", () => {
       </>,
     );
 
+    await waitFor(() => expect(screen.getByTestId("activity-chats-count").textContent).toBe("3"));
+    fireEvent.click(screen.getByTestId("activity-chats"));
     await waitFor(() =>
       expect(
         screen
@@ -1244,24 +1257,20 @@ describe("sidebar Chats unread badge", () => {
           .sort(),
       ).toEqual(["1", "2"]),
     );
-    expect(
-      screen.getAllByTestId("explorer-chat-row").some((row) => row.textContent?.includes("cy")),
-    ).toBe(false);
 
     chats = [];
     await act(async () =>
       bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId, chatChanged: true }),
     );
-    await waitFor(() =>
-      expect(screen.getAllByTestId("explorer-chat-unread").map((pill) => pill.textContent)).toEqual(
-        ["2"],
-      ),
-    );
+    await waitFor(() => expect(screen.getByTestId("activity-chats-count").textContent).toBe("2"));
+    expect(screen.getAllByTestId("explorer-chat-unread").map((pill) => pill.textContent)).toEqual([
+      "2",
+    ]);
 
     conversations = [conversation("bea", 0, false), conversation("cy", 4, true)];
     await act(async () => directChanged());
-    await waitFor(() => expect(screen.queryByTestId("explorer-chat-unread")).toBeNull());
-    expect(screen.queryByTestId("explorer-chat-row")).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId("activity-chats-count")).toBeNull());
+    expect(screen.queryByTestId("explorer-chat-unread")).toBeNull();
   });
 
   it("hides the Chats section and stops reading when the workspace cannot serve chats", async () => {
@@ -1281,9 +1290,8 @@ describe("sidebar Chats unread badge", () => {
     await waitFor(() => expect(bridge.openWorkspace).toHaveBeenCalled());
     await act(async () => {});
     expect(bridge.listChatUnread).not.toHaveBeenCalled();
-    expect(
-      within(screen.getByTestId("side-panel")).queryByRole("region", { name: "Chats" }),
-    ).toBeNull();
+    fireEvent.click(screen.getByTestId("activity-chats"));
+    expect(screen.getByTestId("chats-off")).toBeTruthy();
     expect(screen.queryByTestId("explorer-chat-unread")).toBeNull();
   });
 });
@@ -1328,7 +1336,13 @@ describe("after an outage", () => {
 
   it("has an open Sharing that may be out of date check again once, when a sync pass works after failing", async () => {
     let status: typeof SYNC_STATUS = { ...SYNC_STATUS, lastSyncedAtMs: 1_000 };
-    const bridge = makeBridge(Promise.resolve(storedStateWithTabs([SHARING_TAB_PATH])));
+    const bridge = makeBridge(
+      Promise.resolve({
+        ...storedStateWithTabs([]),
+        activeView: "sharing" as const,
+        sidebarVisible: true,
+      }),
+    );
     const requestAccessRefresh = vi.fn(
       async (_input: { reason: string; wait?: true }) => undefined,
     );

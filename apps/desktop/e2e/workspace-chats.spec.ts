@@ -174,8 +174,46 @@ test("a sidebar Chats click opens the conversation in its own tab and the sideba
     await explorerRow(page, "notes.md").click();
     await expect(page.getByTestId(editorTabTestId("notes.md"))).toBeVisible();
 
-    // The sidebar's Chats lists conversations; each opens in its own tab.
+    // Switch Settings -> Open chats in to Side pane to verify the side-pane flow beside work.
+    const settingsDialog = await openSettings(page);
+    await settingsDialog.getByTestId("settings-search").fill("Open chats in");
+    const openInRow = settingsDialog.getByTestId("settings-row-chats-open-in");
+    await expect(openInRow.getByRole("radio", { name: "Tab", exact: true })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    await openInRow.getByRole("radio", { name: "Side pane", exact: true }).click();
+    await expect(openInRow.getByRole("radio", { name: "Side pane", exact: true })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    await expect(settingsDialog.getByText("Saved", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Close settings" }).click();
+
     const general = await sidebarChat(page, "general");
+    await general.click();
+    const aboutRail = page.getByTestId("about-rail");
+    await expect(aboutRail).toBeVisible();
+    await expect(aboutRail.getByTestId("chats-channel-view")).toBeVisible();
+    await expect(page.getByTestId(editorTabTestId("notes.md"))).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+    await expect(general).toHaveAttribute("aria-current", "page");
+    await aboutRail.getByRole("button", { name: "Close conversation" }).click();
+
+    // Switch Settings -> Open chats in back to Tab (default) to exercise the full-tab flow.
+    await openSettings(page);
+    await settingsDialog.getByTestId("settings-search").fill("Open chats in");
+    await openInRow.getByRole("radio", { name: "Tab", exact: true }).click();
+    await expect(openInRow.getByRole("radio", { name: "Tab", exact: true })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    await expect(settingsDialog.getByText("Saved", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Close settings" }).click();
+
+    // With Open chats in = Tab, clicking the sidebar row opens a full editor tab.
     await general.click();
     const chatsTab = page.getByTestId(editorTabPrefixPattern("tab://chats/channel/", true));
     await expect(chatsTab).toBeVisible();
@@ -247,7 +285,7 @@ test("a sidebar Chats click opens the conversation in its own tab and the sideba
     await page.emulateMedia({ reducedMotion: "reduce" });
     const allChats = page
       .getByRole("region", { name: "Chats", exact: true })
-      .getByRole("button", { name: "All", exact: true });
+      .getByTestId("chats-open-tab");
     for (const theme of ["Light", "Dark"] as const) {
       await openSettings(page);
       await page.getByTestId(settingsNavPin("appearance")).click();
@@ -651,12 +689,11 @@ test("performance: channel-list first paint and composer send latency", async ()
     // page (rAF-polled), so harness polling/CDP overhead does not count
     // against the budget. Includes the lazy view chunk + the IPC round trip.
     // The sidebar's Chats All opens the Chats tab and its directory.
+    await page.getByTestId("activity-chats").click();
     await expect(page.getByRole("region", { name: "Chats", exact: true })).toBeVisible();
     const firstPaintMs = await page.evaluate(async () => {
-      const all = [
-        ...document.querySelectorAll<HTMLButtonElement>('section[aria-label="Chats"] button'),
-      ].find((button) => button.textContent?.trim() === "All");
-      if (!all) throw new Error("the sidebar's Chats All is missing");
+      const all = document.querySelector<HTMLButtonElement>('[data-testid="chats-open-tab"]');
+      if (!all) throw new Error("the sidebar's All chats button is missing");
       const start = performance.now();
       all.click();
       await new Promise<void>((resolve) => {
