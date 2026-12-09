@@ -26,7 +26,7 @@ import { ActionPill } from "../notices/ActionPill";
 import { OfflineBand } from "../notices/OfflineBand";
 import { directInitials, directPersonName } from "../server/directStore";
 import { phoneWrites, writesIn } from "../server/phoneWrites";
-import { launchTimings } from "../startup";
+import { markLaunch } from "../startup";
 import { views } from "../server/workspaceData";
 import type { ChatGroup } from "../server/workspaceReads";
 import { markColor, useTheme } from "../theme";
@@ -213,7 +213,7 @@ export function ServerChats() {
     );
   }, [data, direct]);
   useEffect(() => {
-    if (current && sections) launchTimings?.mark("chats", state.fromCache ? "cache" : "server");
+    if (current && sections) markLaunch("chats", state.fromCache ? "cache" : "server");
     if (current && sections && data) {
       warmUnread(data, sections);
       void apps?.warm();

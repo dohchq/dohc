@@ -227,8 +227,53 @@ describe("alerts", () => {
       `GET ${PATH}`,
       `PUT ${PATH}`,
       `GET ${PATH}`,
-      `PUT ${PATH}`,
     ]);
+  });
+
+  it("bind again only when the token, the generation or the server's binding changed", async () => {
+    const { server, device, store, alerts } = setup({ permission: "granted" });
+    await saveRegistration(store, OWNER, true, 1);
+    const binds = () => server.paths().filter((p) => p === `PUT ${PATH}`).length;
+    server.on("GET", PATH, on(1));
+    server.on("PUT", PATH, on(1));
+    await alerts.sync();
+    expect(binds()).toBe(1);
+
+    // The same token, and the server still lists it at the saved generation: nothing to send.
+    await alerts.sync();
+    expect(binds()).toBe(1);
+    expect(alerts.state()).toMatchObject({ on: true, confirmed: true, problem: null });
+
+    // The server lists this device's binding as gone.
+    server.on("GET", PATH, off);
+    server.on("PUT", PATH, on(2));
+    await alerts.sync();
+    expect(binds()).toBe(2);
+    expect(alerts.generation()).toBe(2);
+
+    // The server moved the binding to another generation.
+    server.on("GET", PATH, on(3));
+    server.on("PUT", PATH, on(3));
+    await alerts.sync();
+    expect(binds()).toBe(3);
+    expect(alerts.generation()).toBe(3);
+
+    // The system replaced the token.
+    device.newToken("cd".repeat(32));
+    await vi.waitFor(() => expect(binds()).toBe(4));
+    expect(server.calls.filter((c) => c.path === PATH).at(-1)!.body).toEqual({
+      token: "cd".repeat(32),
+      environment: "production",
+    });
+  });
+
+  it("bind at launch though the saved generation matches, since a new run hasn't bound its token yet", async () => {
+    const { server, store, alerts } = setup({ permission: "granted" });
+    await saveRegistration(store, OWNER, true, 1);
+    server.on("GET", PATH, on(1));
+    server.on("PUT", PATH, on(1));
+    await alerts.sync();
+    expect(server.paths().filter((p) => p.endsWith(PATH))).toEqual([`GET ${PATH}`, `PUT ${PATH}`]);
   });
 
   it("bind a new token when the system replaces it, without fetching it again", async () => {

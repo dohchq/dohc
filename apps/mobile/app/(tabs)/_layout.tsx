@@ -1,15 +1,14 @@
 import { NativeTabs } from "expo-router/native-tabs";
 import { File, Paths } from "expo-file-system";
-import { useEffect } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { Platform, View } from "react-native";
-import { useDirectState } from "../../src/account/AccountProvider";
+import { useAccount } from "../../src/account/AccountProvider";
 import { useWorkspaces, WorkspacesProvider } from "../../src/chats/Workspaces";
 import { demoMode } from "../../src/demo";
 import { useNoticesUnread } from "../../src/notices/NoticesState";
 import { sampleBuild } from "../../src/sampleBuild";
 import { views } from "../../src/server/workspaceData";
 import { FeedNotice } from "../../src/workspace/FeedNotice";
-import { useView } from "../../src/workspace/useView";
 import { useTheme } from "../../src/theme";
 
 // The platform's own tab bar: Liquid Glass on iOS 26, Material on Android.
@@ -21,16 +20,33 @@ export default function TabsLayout() {
   );
 }
 
+const noUnsubscribe = () => undefined;
+// The badge's number alone: a change to the chats or direct messages that keeps it renders nothing here.
 const useServerChatsUnread = () => {
-  const workspaceUnread = (useView(views.chats).state.value ?? []).reduce(
-    (sum, group) => sum + group.unreadCount,
-    0,
+  const { data, direct } = useAccount();
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const chats = data ? data.subscribe(views.chats, listener) : noUnsubscribe;
+      const directs = direct ? direct.subscribe(listener) : noUnsubscribe;
+      return () => {
+        chats();
+        directs();
+      };
+    },
+    [data, direct],
   );
-  const { state: directState } = useDirectState();
-  const directUnread = directState.live
-    ? directState.conversations.reduce((sum, c) => (c.person.blocked ? sum : sum + c.unread), 0)
-    : 0;
-  return workspaceUnread + directUnread;
+  const count = useCallback(() => {
+    const workspaceUnread = (data?.state(views.chats).value ?? []).reduce(
+      (sum, group) => sum + group.unreadCount,
+      0,
+    );
+    const directState = direct?.state();
+    const directUnread = directState?.live
+      ? directState.conversations.reduce((sum, c) => (c.person.blocked ? sum : sum + c.unread), 0)
+      : 0;
+    return workspaceUnread + directUnread;
+  }, [data, direct]);
+  return useSyncExternalStore(subscribe, count);
 };
 const useChatsUnread = sampleBuild ? () => 0 : useServerChatsUnread;
 
@@ -49,9 +65,10 @@ function Tabs() {
     (current?.sections ?? [])
       .flatMap((section) => section.rows)
       .reduce((sum, row) => sum + (row.count ?? 0), 0) + useChatsUnread();
-  return (
-    <View style={{ flex: 1 }}>
-      {/* Android's Material bar takes dohc's paper and ink, not the system's own palette; iOS draws Liquid Glass. */}
+  // The bar renders again only for a new theme or badge number. Android's Material bar takes dohc's paper and ink, not
+  // the system's own palette; iOS draws Liquid Glass.
+  const tabs = useMemo(
+    () => (
       <NativeTabs
         tintColor={theme.accent}
         backgroundColor={Platform.OS === "android" ? theme.panel : undefined}
@@ -90,6 +107,12 @@ function Tabs() {
           ) : null}
         </NativeTabs.Trigger>
       </NativeTabs>
+    ),
+    [theme, unreadCount, unread],
+  );
+  return (
+    <View style={{ flex: 1 }}>
+      {tabs}
       {sampleBuild ? null : <FeedNotice />}
     </View>
   );

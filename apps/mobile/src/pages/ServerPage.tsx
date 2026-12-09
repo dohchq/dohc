@@ -20,7 +20,7 @@ import {
   useSyncExternalStore,
   type ComponentRef,
 } from "react";
-import { Check, EllipsisVertical, MessageSquare } from "lucide-react-native";
+import { Check, EllipsisVertical, MessageSquare } from "../icons";
 import { Alert, PixelRatio, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
 import { WebView } from "react-native-webview";

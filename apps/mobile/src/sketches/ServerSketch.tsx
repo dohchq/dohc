@@ -4,7 +4,7 @@ import { documentWords } from "@dohc/interface-words/documents";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import * as Crypto from "expo-crypto";
 import { Stack, useLocalSearchParams, usePreventRemove, useRouter } from "expo-router";
-import { EllipsisVertical } from "lucide-react-native";
+import { EllipsisVertical } from "../icons";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Alert, Platform, StyleSheet, useColorScheme, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";

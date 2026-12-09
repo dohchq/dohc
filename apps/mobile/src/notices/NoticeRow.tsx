@@ -1,6 +1,6 @@
 import { noticesWords } from "@dohc/interface-words/notices";
 import { haptics } from "../haptics";
-import { CheckCircle2, Mail, X } from "lucide-react-native";
+import { CircleCheck, Mail, X } from "../icons";
 import { memo, useEffect, useRef, useState } from "react";
 import { demoMode } from "../demo";
 import {
@@ -247,7 +247,7 @@ export const NoticeRow = memo(function NoticeRow({
         <View style={[styles.swipe, { backgroundColor: theme.panel2 }]}>
           {swipeOpen ? null : <SwipeBeat translation={translation} />}
           {done ? (
-            <CheckCircle2 size={22} color={theme.ink} strokeWidth={2} />
+            <CircleCheck size={22} color={theme.ink} strokeWidth={2} />
           ) : (
             <X size={22} color={theme.ink} strokeWidth={2} />
           )}

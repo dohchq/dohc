@@ -2,9 +2,14 @@ import { Stack } from "expo-router";
 import { useEffect, useState } from "react";
 import { FlatList, StyleSheet, Text, View, useColorScheme } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { runProbes, type ProbeResult } from "../src/probes";
+import type { ProbeResult } from "../src/probes";
 import { msSinceStartup } from "../src/startup";
 import { sampleOnly } from "../src/sampleOnly";
+
+// The probes bring Yjs, so only a sample build carries them: a production build folds this test to false and drops
+// the require (src/sampleBuild.ts).
+// oxfmt-ignore
+const probes = __DEV__ || process.env.EXPO_PUBLIC_DOHC_SAMPLE === "1" ? (require("../src/probes") as typeof import("../src/probes")) : null;
 
 // Phase 0 only: shows whether each shared package works on this phone.
 function ProbeScreen() {
@@ -17,8 +22,9 @@ function ProbeScreen() {
   const muted = dark ? "#a39d94" : "#6b665e";
 
   useEffect(() => {
+    if (!probes) return;
     let live = true;
-    void runProbes().then((next) => {
+    void probes.runProbes().then((next) => {
       if (live) setResults(next);
     });
     return () => {
@@ -84,4 +90,4 @@ const styles = StyleSheet.create({
   footer: { fontSize: 13, paddingHorizontal: 48, paddingVertical: 16 },
 });
 
-export default sampleOnly(ProbeScreen);
+export default sampleOnly(probes ? ProbeScreen : null);

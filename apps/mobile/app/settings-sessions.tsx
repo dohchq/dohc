@@ -1,5 +1,5 @@
 import { accountWords } from "@dohc/interface-words/account";
-import { Globe, Laptop, Smartphone, Tablet, type LucideIcon } from "lucide-react-native";
+import { Globe, Laptop, Smartphone, Tablet, type LucideIcon } from "../src/icons";
 import { ScrollView } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSignIn } from "../src/account/AccountProvider";

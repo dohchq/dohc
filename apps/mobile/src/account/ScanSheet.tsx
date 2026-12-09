@@ -2,7 +2,7 @@ import { accountWords } from "@dohc/interface-words/account";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import type { BarcodeScanningResult } from "expo-camera";
 import { haptics } from "../haptics";
-import { CameraOff } from "lucide-react-native";
+import { CameraOff } from "../icons";
 import { useEffect, useState } from "react";
 import {
   AppState,

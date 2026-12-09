@@ -1,5 +1,5 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
-import { FileText, X } from "lucide-react-native";
+import { FileText, X } from "../icons";
 import {
   ActivityIndicator,
   Image,

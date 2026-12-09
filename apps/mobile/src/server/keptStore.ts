@@ -191,33 +191,54 @@ function createStore(
   format: number | null,
 ): KeptStore {
   let connection: SqlConnection | null = null;
+  /** kept.db opened since its last checkpoint: the call that opened it answers first, and the checkpoint runs next. */
+  let unswept = false;
   let queue: Promise<unknown> = Promise.resolve();
   function serial<T>(run: () => Promise<T>): Promise<T> {
     const result = queue.then(run);
-    queue = result.catch(() => undefined);
+    queue = result.catch(() => undefined).then(sweep);
     return result;
+  }
+
+  /**
+   * A Sign out whose own checkpoint failed, or the app closing after it, can leave deleted text in kept.db's WAL. It's
+   * emptied after the call that opened the file, ahead of every call queued behind that one.
+   */
+  async function sweep() {
+    if (!unswept || !connection) return;
+    unswept = false;
+    await connection.all(CHECKPOINT, []).catch(() => undefined);
   }
 
   async function setUp(): Promise<SqlConnection> {
     let opened: SqlConnection | null = null;
     try {
       opened = await file.open();
-      for (const [setting, value] of settings) await opened.exec(`PRAGMA ${setting} = ${value}`);
-      for (const [setting, value, expected] of settings) {
-        const [row] = await opened.all(`PRAGMA ${setting}`, []);
+      // One round trip sets every setting, and the reads back go together; the first setting not taken is reported.
+      await opened.exec(
+        settings.map(([setting, value]) => `PRAGMA ${setting} = ${value};`).join("\n"),
+      );
+      const reads = settings.map(([setting]) => `PRAGMA ${setting}`);
+      if (format !== null) reads.push("PRAGMA user_version");
+      const open = opened;
+      const settled = await Promise.allSettled(reads.map((source) => open.all(source, [])));
+      const failed = settled.find((entry) => entry.status === "rejected");
+      if (failed?.status === "rejected") throw failed.reason;
+      const rows = settled.map((entry) => (entry.status === "fulfilled" ? entry.value : []));
+      settings.forEach(([setting, value, expected], index) => {
+        const row = rows[index]?.[0];
         if (!row || Object.values(row)[0] !== expected)
           throw new StoreError("refused", `${name} didn't take ${setting} = ${value}.`);
-      }
-      if (format !== null) {
-        const [row] = await opened.all("PRAGMA user_version", []);
-        const found = row?.user_version;
+      });
+      if (format === null) await opened.exec(schema);
+      else {
+        const found = rows[settings.length]?.[0]?.user_version;
         if (found !== 0 && found !== format)
           throw new StoreError("damaged", `${name} is of another format.`);
-        await opened.exec(`PRAGMA user_version = ${format}`);
+        await opened.exec(
+          found === format ? schema : `PRAGMA user_version = ${format};\n${schema}`,
+        );
       }
-      await opened.exec(schema);
-      // A Sign out whose own checkpoint failed, or the app closing after it, can leave deleted text in the WAL.
-      await opened.all(CHECKPOINT, []).catch(() => undefined);
     } catch (error) {
       await opened?.close().catch(() => undefined);
       throw classify(error);
@@ -235,6 +256,8 @@ function createStore(
       await file.remove().catch(() => undefined);
       connection = await setUp();
     }
+    // Only kept.db needs a startup WAL scrub; cache.db holds nothing Sign out deletes.
+    if (format === null) unswept = true;
     return connection;
   }
 
@@ -297,6 +320,7 @@ function createStore(
         });
         // SQLite reports a checkpoint it couldn't finish in its answer, not as an error.
         if (row?.busy !== 0) throw new StoreError("failed", `${name}'s WAL wasn't emptied.`);
+        unswept = false;
       }),
 
     destroy: () =>

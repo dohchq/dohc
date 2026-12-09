@@ -1,6 +1,6 @@
 import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import type { PhoneChatWake } from "@dohc/workspace-contracts/chat-wakes";
-import { CircleAlert, CircleX, Clock, Play } from "lucide-react-native";
+import { CircleAlert, CircleX, Clock, Play } from "../icons";
 import { StyleSheet, Text, View } from "react-native";
 import { ActionPill } from "../notices/ActionPill";
 import { useTheme, type Theme } from "../theme";

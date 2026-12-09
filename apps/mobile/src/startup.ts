@@ -26,3 +26,42 @@ export function createLaunchTimings(since: () => number | null = msSinceStartup)
 
 export const launchTimings =
   process.env.EXPO_PUBLIC_DOHC_TIMINGS === "1" ? createLaunchTimings() : null;
+
+const reached = new Set<LaunchStep>();
+const waiting = new Map<LaunchStep, Set<() => void>>();
+
+/** Records that launch reached `step`: its time when timings are on, and it runs the work waiting for it. */
+export function markLaunch(step: LaunchStep, from?: string) {
+  launchTimings?.mark(step, from);
+  if (reached.has(step)) return;
+  reached.add(step);
+  const runs = waiting.get(step);
+  waiting.delete(step);
+  for (const run of runs ?? []) run();
+}
+
+/**
+ * Runs `run` once launch reaches `step`, or after `fallbackMs` if it doesn't, as when a link opens a screen other
+ * than Chats. Runs it at once when launch reached `step` already. Returns a cancel.
+ */
+export function afterLaunch(step: LaunchStep, run: () => void, fallbackMs = 800): () => void {
+  if (reached.has(step)) {
+    run();
+    return () => undefined;
+  }
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const cancel = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    waiting.get(step)?.delete(once);
+  };
+  const once = () => {
+    cancel();
+    run();
+  };
+  timer = setTimeout(once, fallbackMs);
+  let runs = waiting.get(step);
+  if (!runs) waiting.set(step, (runs = new Set()));
+  runs.add(once);
+  return cancel;
+}

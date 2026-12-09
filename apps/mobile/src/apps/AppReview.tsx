@@ -3,13 +3,7 @@ import { documentWords } from "@dohc/interface-words/documents";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import type { ServerProblemKind } from "@dohc/interface-words/account";
 import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
-import {
-  ChevronRight,
-  FileCode,
-  ShieldAlert,
-  ShieldCheck,
-  ShieldQuestion,
-} from "lucide-react-native";
+import { ChevronRight, FileCode, ShieldAlert, ShieldCheck, ShieldQuestion } from "../icons";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";

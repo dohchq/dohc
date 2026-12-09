@@ -1,6 +1,6 @@
 import { chatWords as messageWords } from "@dohc/interface-words/notices";
 import { SymbolView } from "expo-symbols";
-import { Ban, CircleAlert } from "lucide-react-native";
+import { Ban, CircleAlert } from "../icons";
 import { memo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { AgentMark } from "../AgentMark";

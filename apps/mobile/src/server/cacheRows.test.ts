@@ -15,7 +15,7 @@ import {
   type SavedView,
 } from "./cacheRows";
 import { createServerClient } from "./client";
-import { CACHE_FORMAT, openNow } from "./keptStore";
+import { CACHE_FORMAT, openNow, type CacheStore } from "./keptStore";
 import { createOpenWorkspace } from "./openWorkspace";
 import { pendingSignOuts } from "./pushRegistration";
 import { A, memberPage, page, version } from "./testApps";
@@ -391,6 +391,61 @@ describe("saving views", () => {
     second.write(scope(5), () => ({ views }));
     await second.flush();
     expect(stored(disk)).toEqual([1, 4, 5].map(scope).sort());
+  });
+});
+
+describe("a save's statements", () => {
+  it("read the newest order and a scope's rows once a run, and a scope over its cap loses its oldest views in one delete", async () => {
+    const disk = keptDisk();
+    const store = disk.cache.launch();
+    const statements: string[] = [];
+    const recorded: CacheStore = {
+      ...store,
+      transaction: (body) =>
+        store.transaction((sql) =>
+          body({
+            run: (source, params) => {
+              statements.push(source);
+              return sql.run(source, params);
+            },
+            all: (source, params) => {
+              statements.push(source);
+              return sql.all(source, params);
+            },
+          }),
+        ),
+    };
+    const page = (n: number) =>
+      saved(`page:${n}.md`, { kind: "page", markdown: `${n}`.repeat(500) });
+    const pageBytes = Buffer.byteLength(JSON.stringify(page(1).value));
+    const files = createCacheRows(recorded, { now: () => ++clock, scopeMaxBytes: pageBytes * 3 });
+    made.push(files);
+    const ran = (pattern: RegExp) => statements.filter((source) => pattern.test(source)).length;
+    const scans = /MAX\(updated_at\)|FROM view_rows WHERE scope = \?(?! AND)/;
+    const deletes = /^DELETE FROM view_rows/;
+
+    for (const n of [1, 2, 3]) {
+      files.write(SCOPE_A, () => ({ views: [page(n)] }));
+      await files.flush();
+    }
+    // One read of the newest order and one of the scope's rows, both at the first save.
+    expect(ran(scans)).toBe(2);
+    expect(ran(deletes)).toBe(0);
+    expect(sizeOf(disk, SCOPE_A)).toBe(pageBytes * 3);
+
+    // Saved again, page 1 is the newest, so page 2 is the oldest and goes when page 4 passes the cap.
+    files.write(SCOPE_A, () => ({ views: [page(1)] }));
+    await files.flush();
+    files.write(SCOPE_A, () => ({ views: [page(4)] }));
+    await files.flush();
+    expect(ran(scans)).toBe(2);
+    expect(ran(deletes)).toBe(1);
+    expect(sizeOf(disk, SCOPE_A)).toBe(pageBytes * 3);
+    expect((await readAll(launch(disk).files, SCOPE_A)).map((view) => view.id)).toEqual([
+      "page:4.md",
+      "page:1.md",
+      "page:3.md",
+    ]);
   });
 });
 

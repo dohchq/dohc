@@ -1,6 +1,6 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import { SymbolView } from "expo-symbols";
-import { X } from "lucide-react-native";
+import { X } from "../icons";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";

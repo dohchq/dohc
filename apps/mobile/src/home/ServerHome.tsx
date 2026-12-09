@@ -17,7 +17,7 @@ import {
   Plus,
   Search,
   Table2,
-} from "lucide-react-native";
+} from "../icons";
 import {
   memo,
   useCallback,

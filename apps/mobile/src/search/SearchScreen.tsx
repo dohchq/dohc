@@ -2,7 +2,7 @@ import type { ServerProblemKind } from "@dohc/interface-words/account";
 import { noticesWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { Stack, useRouter } from "expo-router";
-import { FileText, Search, X } from "lucide-react-native";
+import { FileText, Search, X } from "../icons";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,

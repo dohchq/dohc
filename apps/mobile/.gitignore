@@ -5,6 +5,8 @@
 *.aab
 *.ipa
 src/*.generated.ts
+src/pages/*.generated.ts
 src/sketches/*.generated.ts
+assets/editor/
 assets/sketch/
 /modules/*/android/build/

@@ -1,4 +1,6 @@
 import { documentWords } from "@dohc/interface-words/documents";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createEditorToolbar,
@@ -377,8 +379,11 @@ describe("the page formatting toolbar", () => {
     expect(bar.hidden).toBe(true);
   });
 
-  it("styles checked tasks on direct paragraphs only and falls back to 48 px targets when touchSize is omitted", async () => {
-    const { pageHtml } = await import("../editorHtml.generated");
+  it("styles checked tasks on direct paragraphs only and falls back to 48 px targets when touchSize is omitted", () => {
+    const pageHtml = readFileSync(
+      resolve(import.meta.dirname, "../../assets/editor/index.html"),
+      "utf8",
+    );
     expect(pageHtml).toContain(
       '.markdown li[data-type="taskItem"][data-checked="true"] > div > p {',
     );

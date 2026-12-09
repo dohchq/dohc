@@ -2,7 +2,7 @@ import { accountWords } from "@dohc/interface-words/account";
 import { chatWords } from "@dohc/interface-words/notices";
 import { accountDisplayNameOf } from "@dohc/security-contract/share-discussion";
 import { useRouter } from "expo-router";
-import { Bell, BellOff, Bot, Globe, Inbox, Smartphone } from "lucide-react-native";
+import { Bell, BellOff, Bot, Globe, Inbox, Smartphone } from "../src/icons";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";

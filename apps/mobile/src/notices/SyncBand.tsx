@@ -1,5 +1,5 @@
 import { noticesWords, phoneSyncBody, syncStatusWords } from "@dohc/interface-words/notices";
-import { AlertTriangle } from "lucide-react-native";
+import { TriangleAlert } from "../icons";
 import { useRef, useState, type ReactNode } from "react";
 import { ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from "react-native";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
@@ -77,7 +77,7 @@ export function SyncBand({
         onLinesLayout ? (event) => report("total", event.nativeEvent.layout.height) : undefined
       }
     >
-      <AlertTriangle size={18} color={theme.danger} strokeWidth={2} />
+      <TriangleAlert size={18} color={theme.danger} strokeWidth={2} />
       <View style={styles.main}>
         {!capped ? (
           <>

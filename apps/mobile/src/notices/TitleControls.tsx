@@ -1,4 +1,4 @@
-import { Check, CheckCircle2, Copy, X } from "lucide-react-native";
+import { Check, CircleCheck, Copy, X } from "../icons";
 import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import { useTheme } from "../theme";
@@ -74,7 +74,7 @@ export function TitleControls({
           style={pressedBox}
         >
           {done ? (
-            <CheckCircle2 size={17} color={theme.subtle} strokeWidth={2} />
+            <CircleCheck size={17} color={theme.subtle} strokeWidth={2} />
           ) : (
             <X size={17} color={theme.subtle} strokeWidth={2} />
           )}

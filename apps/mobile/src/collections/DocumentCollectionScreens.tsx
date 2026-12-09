@@ -4,7 +4,7 @@ import { documentWords } from "@dohc/interface-words/documents";
 import type { FieldDefinition } from "@dohc/workspace-contracts/collection";
 import { haptics } from "../haptics";
 import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
-import { Ellipsis, Plus } from "lucide-react-native";
+import { Ellipsis, Plus } from "../icons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,

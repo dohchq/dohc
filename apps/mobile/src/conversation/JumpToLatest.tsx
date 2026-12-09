@@ -1,6 +1,6 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import type { LegendListRef } from "@legendapp/list/react-native";
-import { ArrowDown } from "lucide-react-native";
+import { ArrowDown } from "../icons";
 import { useEffect, useState, type RefObject } from "react";
 import { Pressable, StyleSheet } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";

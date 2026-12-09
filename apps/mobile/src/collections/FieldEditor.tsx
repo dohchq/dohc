@@ -2,7 +2,7 @@ import { collectionWords } from "@dohc/interface-words/collections";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { haptics } from "../haptics";
 import { Stack, useLocalSearchParams, usePreventRemove, useRouter } from "expo-router";
-import { X } from "lucide-react-native";
+import { X } from "../icons";
 import { useCallback, useEffect, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";

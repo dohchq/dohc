@@ -1,6 +1,6 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { isSafeRasterImage, type DirectAttachment } from "@dohc/security-contract/direct-messages";
-import { ExternalLink, FileText, Share as ShareIcon, Trash2, X } from "lucide-react-native";
+import { ExternalLink, FileText, Share as ShareIcon, Trash2, X } from "../icons";
 import { useEffect, useRef, useState } from "react";
 import {
   Image,

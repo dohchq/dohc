@@ -1,5 +1,5 @@
 import { documentWords } from "@dohc/interface-words/documents";
-import { AlertTriangle, Lock, LoaderCircle } from "lucide-react-native";
+import { LoaderCircle, Lock, TriangleAlert } from "../icons";
 import type { ReactNode } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import { ActionPill } from "../notices/ActionPill";
@@ -38,7 +38,7 @@ export function Mark({ markKey, theme }: { markKey: MarkKey; theme: Theme }) {
     shape === "held" ? (
       <Lock size={11} color={color} strokeWidth={2.5} />
     ) : shape === "attention" ? (
-      <AlertTriangle size={11} color={color} strokeWidth={2.5} />
+      <TriangleAlert size={11} color={color} strokeWidth={2.5} />
     ) : (
       <LoaderCircle size={11} color={color} strokeWidth={2.5} />
     );
@@ -82,7 +82,7 @@ export function Strip({
         {icon === "lock" ? (
           <Lock size={16} color={color} strokeWidth={2} />
         ) : (
-          <AlertTriangle size={16} color={color} strokeWidth={2} />
+          <TriangleAlert size={16} color={color} strokeWidth={2} />
         )}
       </View>
       <View style={pageStyles.stripMain}>

@@ -160,6 +160,87 @@ describe("a read again", () => {
     await vi.waitFor(() => expect(told).toHaveBeenCalledOnce());
     expect(list.state()).toMatchObject({ workspaces: [A, { ...B, name: "Costs" }] });
   });
+
+  it("saves the list once while the server answers the same list, and again when it changes", async () => {
+    const server = testServer();
+    server.on("GET", "/sync/account/workspaces", listed(A, B));
+    const saves: (readonly AccountWorkspace[])[] = [];
+    const list = createWorkspaceList(
+      {
+        client: createServerClient({
+          origin: server.origin,
+          token: "tok",
+          fetch: server.fetch,
+          signal: new AbortController().signal,
+        }),
+        isCurrent: () => true,
+      },
+      {
+        // The list saved by an earlier run is the same: the first server answer still saves it.
+        load: async () => [A, B],
+        listed: (workspaces) => void saves.push(workspaces),
+        loadChosen: async () => null,
+        chose: () => {},
+      },
+    );
+    list.reload();
+    await vi.waitFor(() => expect(saves).toEqual([[A, B]]));
+    for (const reads of [2, 3]) {
+      list.reload();
+      await vi.waitFor(() => expect(server.paths()).toHaveLength(reads));
+      await settled();
+    }
+    expect(saves).toEqual([[A, B]]);
+
+    server.on("GET", "/sync/account/workspaces", listed(A, { ...B, name: "Costs" }));
+    list.reload();
+    await vi.waitFor(() =>
+      expect(saves).toEqual([
+        [A, B],
+        [A, { ...B, name: "Costs" }],
+      ]),
+    );
+  });
+
+  it("retries saving an unchanged list after a failed cache write", async () => {
+    const server = testServer();
+    server.on("GET", "/sync/account/workspaces", listed(A, B));
+    let attempts = 0;
+    const list = createWorkspaceList(
+      {
+        client: createServerClient({
+          origin: server.origin,
+          token: "tok",
+          fetch: server.fetch,
+          signal: new AbortController().signal,
+        }),
+        isCurrent: () => true,
+      },
+      {
+        load: async () => null,
+        listed: async () => {
+          attempts += 1;
+          return attempts > 1;
+        },
+        loadChosen: async () => null,
+        chose: () => {},
+      },
+    );
+    list.reload();
+    await vi.waitFor(() => expect(attempts).toBe(1));
+    await settled();
+
+    // First write returned false, so the next identical server answer retries saving.
+    list.reload();
+    await vi.waitFor(() => expect(attempts).toBe(2));
+    await settled();
+
+    // Second write succeeded, so a third identical server answer skips saving.
+    list.reload();
+    await vi.waitFor(() => expect(server.paths()).toHaveLength(3));
+    await settled();
+    expect(attempts).toBe(2);
+  });
 });
 
 describe("the list's groups", () => {

@@ -614,6 +614,7 @@ export function createOutbox(options: {
     const scopes = new Set(
       [observed?.scope, observedThreads?.scope].filter((s): s is string => s !== undefined),
     );
+    const groups: (readonly number[])[] = [];
     for (const scope of scopes) {
       const messages = observed?.scope === scope ? observed.messages : null;
       const threadIds = observedThreads?.scope === scope ? observedThreads.ids : null;
@@ -624,33 +625,35 @@ export function createOutbox(options: {
       for (const record of saved) {
         if (!shows(record, messages, threadIds)) continue;
         const key = reactionKey(record);
-        if (key === null) retire([record.sequence]);
+        if (key === null) groups.push([record.sequence]);
         else newest.set(key, record.sequence);
       }
       for (const [key, last] of newest)
-        retire(
+        groups.push(
           saved
             .filter((record) => record.sequence <= last && reactionKey(record) === key)
             .map((record) => record.sequence),
         );
     }
+    if (groups.length > 0) retire(groups);
   }
 
   /**
-   * Deletes saved records in one commit, up to the first that can't go yet, so a record is never deleted without the
-   * ones listed ahead of it.
+   * Deletes saved records in one commit. Each group goes up to its first record that can't go yet, so a record is never
+   * deleted without the ones listed ahead of it in its group; the other groups still go.
    */
-  function retire(sequences: readonly number[]) {
+  function retire(groups: readonly (readonly number[])[]) {
     const at = epoch;
     void serial(async () => {
       const going: number[] = [];
-      for (const sequence of sequences) {
-        const record = records.get(sequence);
-        if (record === undefined) continue;
-        // Checked here, after every change queued before it, such as a reply accepted meanwhile that needs its thread.
-        if (record.stage !== "saved" || needed(record)) break;
-        going.push(sequence);
-      }
+      for (const sequences of groups)
+        for (const sequence of sequences) {
+          const record = records.get(sequence);
+          if (record === undefined) continue;
+          // Checked here, after every change queued before it, such as a reply accepted since that needs its thread.
+          if (record.stage !== "saved" || needed(record)) break;
+          going.push(sequence);
+        }
       if (epoch !== at || going.length === 0) return;
       await transact(async (sql) => {
         for (const sequence of going) await sql.run(DELETE_ROW, [sequence]);

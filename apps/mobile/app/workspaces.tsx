@@ -1,7 +1,7 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { haptics } from "../src/haptics";
 import { useRouter } from "expo-router";
-import { Check } from "lucide-react-native";
+import { Check } from "../src/icons";
 import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { PhoneWorkspace } from "../src/chats/types";

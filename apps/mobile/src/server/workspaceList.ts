@@ -56,7 +56,7 @@ export interface SavedList {
   /** The list last saved, or null. It never rejects. */
   load(): Promise<readonly AccountWorkspace[] | null>;
   /** The list as the server answered it, or as a change on this phone left it: it's saved, and decides what the cache keeps. */
-  listed(workspaces: readonly AccountWorkspace[]): void;
+  listed(workspaces: readonly AccountWorkspace[]): void | Promise<boolean | void>;
   /** The workspace the person chose last, or null. It never rejects. */
   loadChosen(): Promise<string | null>;
   chose(workspaceId: string): void;
@@ -74,14 +74,14 @@ export interface WorkspaceListStore {
 
 const unchanged = (
   shown: Extract<WorkspaceList, { status: "ready" }>,
-  workspaces: readonly AccountWorkspace[],
+  workspacesJson: string,
   problem: ServerProblemKind | null,
   pending: ReadonlySet<string>,
 ) =>
   shown.problem === problem &&
   shown.pending.size === pending.size &&
   [...pending].every((workspaceId) => shown.pending.has(workspaceId)) &&
-  JSON.stringify(shown.workspaces) === JSON.stringify(workspaces);
+  JSON.stringify(shown.workspaces) === workspacesJson;
 
 export function createWorkspaceList(
   signIn: Pick<SignIn, "client" | "isCurrent">,
@@ -91,6 +91,8 @@ export function createWorkspaceList(
   const listeners = new Set<() => void>();
   const reads = requestGenerations();
   const pending = new Set<string>();
+  /** The list this store last handed to `saved`, as JSON: the same list again rewrites nothing. */
+  let savedJson: string | null = null;
 
   function set(next: WorkspaceList) {
     if (!signIn.isCurrent()) return;
@@ -101,8 +103,22 @@ export function createWorkspaceList(
   /** The list as the server or this phone has it now. */
   function settle(workspaces: readonly AccountWorkspace[], problem: ServerProblemKind | null) {
     if (!signIn.isCurrent()) return;
-    saved?.listed(workspaces);
-    if (state.status === "ready" && unchanged(state, workspaces, problem, pending)) return;
+    const json = JSON.stringify(workspaces);
+    if (json !== savedJson) {
+      savedJson = json;
+      const write = saved?.listed(workspaces);
+      if (write) {
+        void write.then(
+          (ok) => {
+            if (ok === false && savedJson === json) savedJson = null;
+          },
+          () => {
+            if (savedJson === json) savedJson = null;
+          },
+        );
+      }
+    }
+    if (state.status === "ready" && unchanged(state, json, problem, pending)) return;
     set({ status: "ready", workspaces, problem, pending: new Set(pending) });
   }
 

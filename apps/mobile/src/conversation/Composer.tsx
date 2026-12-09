@@ -6,7 +6,7 @@ import { SymbolView } from "expo-symbols";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { joinComposerDraft } from "@dohc/workspace-contracts/chat-draft";
 import { formatChatFileReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
-import { ArrowUp, Plus, SquarePen, X } from "lucide-react-native";
+import { ArrowUp, Plus, SquarePen, X } from "../icons";
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useIsFocused } from "expo-router";
 import {

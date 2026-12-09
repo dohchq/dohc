@@ -88,6 +88,23 @@ describe("mobile architectural invariants", () => {
     expect(missing).toEqual([]);
   });
 
+  it("imports lucide icons through src/icons.ts so the bundle skips the package's every-icon index", () => {
+    const offenders: string[] = [];
+    for (const file of allSources()) {
+      const rel = slashed(relative(ROOT, file));
+      if (rel === "src/icons.ts") continue;
+      const source = readFileSync(file, "utf8");
+      for (const match of source.matchAll(
+        /^(import|export)\s+(type\s+)?[^;]*?from\s+["']lucide-react-native(?:\/icons)?["']|require\(\s*["']lucide-react-native(?:\/icons)?["']\s*\)/gms,
+      )) {
+        if (match[2]) continue;
+        const line = source.slice(0, match.index).split("\n").length;
+        offenders.push(`${rel}:${line}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
   it("routes every chat write through the outbox rather than calling sendWrite from UI controls", () => {
     const allowed = new Set(["src/server/chatWrites.ts", "src/server/outbox.ts"]);
     const callers: string[] = [];

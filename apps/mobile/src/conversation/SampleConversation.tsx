@@ -7,7 +7,7 @@ import { SymbolView } from "expo-symbols";
 import { documentWords } from "@dohc/interface-words/documents";
 import type { PhoneChatWake } from "@dohc/workspace-contracts/chat-wakes";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { FileText } from "lucide-react-native";
+import { FileText } from "../icons";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";

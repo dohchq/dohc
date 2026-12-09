@@ -1,7 +1,7 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { documentWords } from "@dohc/interface-words/documents";
 import { noticesWords } from "@dohc/interface-words/notices";
-import { AlertTriangle } from "lucide-react-native";
+import { TriangleAlert } from "../icons";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { useAccount, useSignIn } from "../account/AccountProvider";
@@ -29,7 +29,7 @@ export function RetryRow({ label, onRetry }: { label: string; onRetry(): void })
       accessibilityActions={[{ name: "activate", label: noticesWords.tryAgain }]}
       onAccessibilityAction={onRetry}
     >
-      <AlertTriangle size={16} color={theme.danger} strokeWidth={2} />
+      <TriangleAlert size={16} color={theme.danger} strokeWidth={2} />
       <ActionPill label={noticesWords.tryAgain} onPress={onRetry} />
     </View>
   );
@@ -132,7 +132,7 @@ export function ScreenFailure({
   return (
     <View style={styles.failure}>
       {onRetry ? (
-        <AlertTriangle size={22} color={theme.danger} strokeWidth={1.9} />
+        <TriangleAlert size={22} color={theme.danger} strokeWidth={1.9} />
       ) : (
         <DohcMark size={30} color={theme.line} />
       )}

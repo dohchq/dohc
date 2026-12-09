@@ -15,7 +15,7 @@ import {
   type LucideIcon,
   Search,
   UserPlus,
-} from "lucide-react-native";
+} from "./icons";
 
 // SF Symbols draw only on iOS. Elsewhere a SymbolView shows its fallback: the lucide icon for the same symbol.
 const LUCIDE: Record<string, LucideIcon> = {

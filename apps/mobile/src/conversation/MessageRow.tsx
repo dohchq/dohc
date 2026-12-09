@@ -1,6 +1,6 @@
 import { SymbolView } from "expo-symbols";
 import { useRouter } from "expo-router";
-import { Check, Copy, MessageSquare, Reply, SmilePlus, X } from "lucide-react-native";
+import { Check, Copy, MessageSquare, Reply, SmilePlus, X } from "../icons";
 import { memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
