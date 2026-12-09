@@ -873,12 +873,13 @@ Returns `{ ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersi
 
 ### `dohc_list_changes`
 
-List workspace history, newest first: workspace-engine moments (the recorder for this workspace). Each entry carries path/operation/versionId. Pass path, relative to the MCP server folder, to list only that file's changes across its renames.
+List workspace history, newest first: workspace-engine moments (the recorder for this workspace). Each entry carries path/operation/versionId. Pass path, relative to the MCP server folder, to list only that file's changes across its renames, or pass pathPrefix, relative to the workspace root, to list changes inside a folder or App.
 
 - `sinceMs`: `integer`
 - `limit`: `integer`
 - `includeFiles`: `boolean`
 - `path`: `string`
+- `pathPrefix`: `string`
 
 Returns `{ changes: { operationId?, id, recordedAtMs, source: "workspace-engine", operation, path, versionId, authors?, fileCount: 1, files? }[], count, totalAvailable, hasMore, cursorMs } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
 
@@ -3349,8 +3350,9 @@ dohc history list [<path>] [options]
 
 List changes to files, newest first.
 
-With a path, list that file's own changes, across its renames. Each line starts with the change's ID.
+With a path, list that file's own changes, across its renames. With --path-prefix, list changes inside that folder or App. Each line starts with the change's ID.
 
+- `--path-prefix <folder>`: List only changes inside this workspace-relative folder or App.
 - `--limit <count>`: List at most this many changes. The default is 50, the most 500.
 
 With `--json`, prints `{ schemaVersion, changes: { operationId?, id, recordedAtMs, source: "workspace-engine", operation, path, versionId, authors?, fileCount: 1, files? }[], count, totalAvailable, hasMore, cursorMs }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.

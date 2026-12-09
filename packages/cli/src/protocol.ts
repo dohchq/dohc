@@ -299,6 +299,7 @@ const momentsArgsSchema = z
     limit: z.number().int().positive().max(500).optional(),
     includeFiles: z.boolean().optional(),
     path: z.string().min(1).max(4096).optional(),
+    pathPrefix: z.string().min(1).max(4096).optional(),
   })
   .strict();
 const momentArgsSchema = z.object({ ...argsBase, id: z.string().min(1).max(500) }).strict();

@@ -256,6 +256,7 @@ async fn a_stop_before_the_relay_history_arrives_lists_the_words_once_under_thei
             None,
             Some("object".into()),
             None,
+            None,
             50,
             None,
         )

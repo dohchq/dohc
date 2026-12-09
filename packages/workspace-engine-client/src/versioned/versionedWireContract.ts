@@ -341,6 +341,7 @@ type HistoryPageParams = JsonObject & {
   operationId?: string;
   versionId?: string;
   objectId?: string;
+  pathPrefix?: string;
   limit?: number;
   cursor?: HistoryCursor;
 };
@@ -1043,6 +1044,7 @@ const HistoryCursorSchema = mutableStruct({
   versionId: Schema.String,
   objectId: NullableString,
   operationId: NullableString,
+  pathPrefix: NullableString,
   textFence: Schema.Int,
   protectedFence: Schema.Int,
   markerFence: Schema.Int,

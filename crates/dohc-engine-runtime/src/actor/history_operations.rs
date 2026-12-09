@@ -1031,7 +1031,7 @@ mod tests {
             );
         }
         let first = VersionedTextStore::new(&mut store)
-            .history_page(WS, None, None, Some(OP), 1, None)
+            .history_page(WS, None, None, Some(OP), None, 1, None)
             .unwrap();
         let mut cursor = first.cursor.clone();
         let m = &first.moments[0];
@@ -1049,7 +1049,7 @@ mod tests {
             OP,
         );
         let rest = VersionedTextStore::new(&mut store)
-            .history_page(WS, None, None, Some(OP), 50, Some(cursor.clone()))
+            .history_page(WS, None, None, Some(OP), None, 50, Some(cursor.clone()))
             .unwrap();
         assert_eq!(rest.moments.len(), 2);
         assert!(rest.protected_moments.is_empty());
@@ -1061,6 +1061,7 @@ mod tests {
                 None,
                 None,
                 Some("dohc-operation:another"),
+                None,
                 50,
                 Some(cursor)
             ),

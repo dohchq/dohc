@@ -57,6 +57,7 @@ describe("an ordinary workspace", () => {
       "import-files",
       "rename",
       "pin",
+      "show-history",
       "export-zip",
       "open-externally",
       "delete",
@@ -95,7 +96,7 @@ describe("an ordinary workspace", () => {
     expect(commands({ pinned: true })).not.toContain("pin");
   });
 
-  it("omits folder creation items for a data Collection folder in Files", () => {
+  it("omits folder creation items and Show history for a data Collection folder in Files", () => {
     expect(commands({ kind: "folder", object: "data-collection", iconable: true })).toEqual([
       "rename",
       "set-icon",
@@ -104,10 +105,17 @@ describe("an ordinary workspace", () => {
       "open-externally",
       "delete",
     ]);
-    // Document Collection folders still allow creating pages inside them.
+    // Document Collection folders still allow creating pages inside them and viewing folder history.
     expect(commands({ kind: "folder", object: "collection", iconable: true })).toContain(
       "new-file",
     );
+    expect(commands({ kind: "folder", object: "collection", iconable: true })).toContain(
+      "show-history",
+    );
+    expect(commands({ kind: "folder", object: "app", iconable: true })).toContain("show-history");
+    expect(commands({ kind: "file" })).not.toContain("show-history");
+    expect(commands({ kind: "root" })).not.toContain("show-history");
+    expect(commands({ kind: "folder", count: 2 })).not.toContain("show-history");
   });
 });
 
@@ -119,6 +127,7 @@ describe("a share view", () => {
       "import-files",
       "rename",
       "pin",
+      "show-history",
       "export-zip",
       "open-externally",
       "delete",
@@ -344,6 +353,7 @@ describe("Home sidebar menus", () => {
       "-",
       "Rename",
       "Pin",
+      "Show history",
       "-",
       "Export as zip…",
       "Show in file manager",
@@ -355,6 +365,7 @@ describe("Home sidebar menus", () => {
       "-",
       "Rename",
       "Pin",
+      "Show history",
       "-",
       "Export as zip…",
       "Show in file manager",

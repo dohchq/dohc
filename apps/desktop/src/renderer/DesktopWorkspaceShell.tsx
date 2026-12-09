@@ -3139,6 +3139,19 @@ function WorkspaceShell(props: {
   // The history page owns its admission rules: version staleness, a
   // pagination that may hold a refresh, and the updating retry ladder. The
   // shell issues its tokens and reports its failures.
+  const [historyScope, setHistoryScope] = useState<{
+    workspaceId: string;
+    pathPrefix: string;
+    label?: string;
+  } | null>(null);
+  const activeHistoryScope =
+    historyScope !== null && historyScope.workspaceId === workspaceId
+      ? {
+          pathPrefix: historyScope.pathPrefix,
+          ...(historyScope.label ? { label: historyScope.label } : {}),
+        }
+      : null;
+  const activeHistoryPathPrefix = activeHistoryScope?.pathPrefix ?? null;
   const {
     page: engineHistory,
     loadingMore: engineHistoryLoadingMore,
@@ -3148,7 +3161,13 @@ function WorkspaceShell(props: {
     supersede: supersedeHistoryPage,
     loadMore: loadMoreEngineHistory,
     observeVersion: observeEngineVersion,
-  } = useHistoryPage(engineHistoryToken, workspaceId, markHistoryReady, !!shareView);
+  } = useHistoryPage(
+    engineHistoryToken,
+    workspaceId,
+    markHistoryReady,
+    !!shareView,
+    activeHistoryPathPrefix,
+  );
   // Each loaded change's older and newer change to the same file, for the
   // diff page's steps. One pass per History answer.
   const momentSteps = useMemo(() => fileMomentSteps(engineHistory?.entries ?? []), [engineHistory]);
@@ -3163,6 +3182,20 @@ function WorkspaceShell(props: {
     engineHistoryToken,
     null,
   );
+  const syncStatusRef = useRef(syncStatus);
+  syncStatusRef.current = syncStatus;
+  const lastFetchedHistoryScope = useRef<string | null>(activeHistoryPathPrefix);
+  useEffect(() => {
+    lastFetchedHistoryScope.current = null;
+  }, [workspaceId]);
+  useEffect(() => {
+    if (lastFetchedHistoryScope.current === activeHistoryPathPrefix) return;
+    lastFetchedHistoryScope.current = activeHistoryPathPrefix;
+    if (!historyReadable(syncStatusRef.current)) return;
+    void refreshHistoryPage(++engineHistoryToken.current).catch((error) =>
+      reportShellError("dohc could not refresh History.", error),
+    );
+  }, [activeHistoryPathPrefix, refreshHistoryPage, reportShellError]);
   // Delete reads the role again when the workspace reaches its server again,
   // or the relay names a new membership role. Before the first status, the
   // server counts as reached, so an opening online reads once.
@@ -5540,10 +5573,27 @@ function WorkspaceShell(props: {
   const openGraphTab = useCallback(() => {
     openVirtualTab(GRAPH_TAB_PATH, false, openTabOnce);
   }, [openVirtualTab]);
-  const openHistoryView = useCallback(
-    () => mutateWb((state) => showView(state, "history")),
-    [mutateWb],
+  const openHistoryView = useCallback(() => {
+    setHistoryScope(null);
+    mutateWb((state) => showView(state, "history"));
+  }, [mutateWb]);
+  const openFolderHistory = useCallback(
+    (pathPrefix: string | null, label?: string) => {
+      const normalized = pathPrefix && pathPrefix !== "." ? pathPrefix.replace(/\/+$/u, "") : null;
+      setHistoryScope(
+        normalized
+          ? {
+              workspaceId,
+              pathPrefix: normalized,
+              ...(label ? { label } : {}),
+            }
+          : null,
+      );
+      mutateWb((state) => showView(state, "history"));
+    },
+    [mutateWb, workspaceId],
   );
+  const clearHistoryScope = useCallback(() => setHistoryScope(null), []);
   const openHomeTab = useCallback(() => {
     openVirtualTab(HOME_TAB_PATH, false, openTabOnce);
   }, [openVirtualTab]);
@@ -8739,6 +8789,8 @@ function WorkspaceShell(props: {
         onUndoAgentRun={canUndoAgentRun ? openAgentRunUndo : undefined}
         onUndoRestoreBatch={canUndoAgentRun ? openRestoreBatchUndo : undefined}
         paused={historyPaused}
+        scope={activeHistoryScope}
+        onClearScope={clearHistoryScope}
       />
     ) : engineHistoryReadState === "failed" && engineHistoryPolicyError ? (
       <HistoryHiddenState
@@ -8984,6 +9036,9 @@ function WorkspaceShell(props: {
           onRefreshShareMounts={onExplorerRefreshShareMounts}
           onUnmountShare={unmountShare}
           onShare={onSharePath}
+          onOpenFolderHistory={(folderPath) =>
+            openFolderHistory(folderPath, appTitles.get(folderPath))
+          }
           onRefresh={onExplorerRefresh}
           onError={explorerReports.onError}
           onNotice={explorerReports.onNotice}
@@ -10821,7 +10876,8 @@ function WorkspaceShell(props: {
                             hasConflict={syncStatus?.state === "conflict"}
                             chatsUnreadCount={chatRailUnread.count}
                             chatsActivity={chatRailUnread.activity}
-                            onSelectView={(view) =>
+                            onSelectView={(view) => {
+                              if (view === "history") setHistoryScope(null);
                               mutateWb((state) =>
                                 setView(
                                   !showWorkspaceRailViews &&
@@ -10830,8 +10886,8 @@ function WorkspaceShell(props: {
                                     : state,
                                   view,
                                 ),
-                              )
-                            }
+                              );
+                            }}
                             onViewPointed={(view) => {
                               if (view === "sharing") preloadSharingView();
                             }}
@@ -12050,6 +12106,15 @@ function WorkspaceShell(props: {
                                           seededApp?.root === siteRoot && seededApp.approving
                                         }
                                         onArrivalShown={arrivalShown}
+                                        historyEnabled={
+                                          captureDecided &&
+                                          historyReadable(syncStatus) &&
+                                          !historyPaused
+                                        }
+                                        historyRefreshKey={
+                                          shareView ? shareContentEpoch : historyRefreshCounter
+                                        }
+                                        onOpenAppHistory={openFolderHistory}
                                         onReviewOnOpenShown={() =>
                                           setSeededApp(
                                             (seeded) => seeded && { ...seeded, review: false },

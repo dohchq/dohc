@@ -237,7 +237,7 @@ async fn history_and_the_secret_list_leave_out_an_older_builds_env_template() {
     let actor = supervisor.open(&database, 3).expect("reopen").actor;
 
     let history = actor
-        .history_page(WORKSPACE.to_owned(), None, None, None, 10, None)
+        .history_page(WORKSPACE.to_owned(), None, None, None, None, 10, None)
         .await
         .expect("history");
     let listed = actor

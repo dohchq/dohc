@@ -13,6 +13,7 @@ export function historyCursor(momentOrder = 0): HistoryCursor {
     versionId: "main",
     objectId: null,
     operationId: null,
+    pathPrefix: null,
     textFence: 10000,
     protectedFence: 10000,
     markerFence: 10000,

@@ -2975,25 +2975,39 @@ export class VersionedLoopbackEngine implements EngineTransport {
     if (!state.versioned || versionId === undefined) throw new Error("workspace-not-found");
     const objectId = optionalString(params, "objectId") ?? null;
     const operationId = optionalString(params, "operationId") ?? null;
-    if (objectId === "") throw new Error("invalid-input");
+    const pathPrefix = optionalString(params, "pathPrefix") ?? null;
+    if (
+      objectId === "" ||
+      pathPrefix === "" ||
+      (pathPrefix !== null && (objectId !== null || operationId !== null))
+    )
+      throw new Error("invalid-input");
+    const matchesPrefix = (path: string | null | undefined) =>
+      pathPrefix === null ||
+      (typeof path === "string" && (path === pathPrefix || path.startsWith(`${pathPrefix}/`)));
     const limit = Math.max(1, Math.min(50, optionalNumber(params, "limit") ?? 50));
-    const text = [...state.moments.values()]
+    const versionText = [...state.moments.values()]
       .map((m) => m.wire)
-      .filter(
-        (m) =>
-          m.versionId === versionId &&
-          (objectId === null || m.objectId === objectId) &&
-          (operationId === null || m.metadataCorrelationId === operationId),
-      );
-    const protectedRows =
-      objectId === null && operationId === null
-        ? [...state.secretMoments.values()]
-            .map((m) => m.wire)
-            .filter((m) => m.versionId === versionId)
-        : [];
+      .filter((m) => m.versionId === versionId);
+    const text = versionText.filter(
+      (m) =>
+        (objectId === null || m.objectId === objectId) &&
+        (operationId === null || m.metadataCorrelationId === operationId) &&
+        (pathPrefix === null || matchesPrefix(m.path) || matchesPrefix(m.beforePath)),
+    );
+    const versionProtected = [...state.secretMoments.values()]
+      .map((m) => m.wire)
+      .filter((m) => m.versionId === versionId);
+    const scopedNoProtected = objectId !== null || operationId !== null;
+    const scopedNoMarkers = scopedNoProtected || pathPrefix !== null;
+    const protectedRows = scopedNoProtected
+      ? []
+      : versionProtected.filter((m) => matchesPrefix(m.path));
     const versions = [...state.versions.values()].map(
       (v) => this.versionJson(v) as unknown as VersionRecord,
     );
+    const textFenceRows =
+      objectId !== null ? versionText.filter((m) => m.objectId === objectId) : versionText;
     const startCursor: HistoryCursor = (params.cursor as HistoryCursor | undefined) ?? {
       format: 1,
       engineUuid: this.engineUuid,
@@ -3001,21 +3015,22 @@ export class VersionedLoopbackEngine implements EngineTransport {
       versionId,
       objectId,
       operationId,
-      textFence: Math.max(-1, ...text.map((m) => m.momentOrder)),
-      protectedFence: Math.max(-1, ...protectedRows.map((m) => m.momentOrder)),
-      markerFence: objectId === null && operationId === null ? versions.length : -1,
+      pathPrefix,
+      textFence: Math.max(-1, ...textFenceRows.map((m) => m.momentOrder)),
+      protectedFence: scopedNoProtected
+        ? -1
+        : Math.max(-1, ...versionProtected.map((m) => m.momentOrder)),
+      markerFence: scopedNoMarkers ? -1 : versions.length,
       text: null,
       protected: null,
       marker: null,
     };
     const validPosition = (position: HistoryCursor["text"], fence: number) =>
       position === null || (position.momentOrder >= 0 && position.momentOrder <= fence);
-    const objectStreamsEmpty =
-      (objectId === null && operationId === null) ||
-      (startCursor.protectedFence === -1 &&
-        startCursor.markerFence === -1 &&
-        startCursor.protected === null &&
-        startCursor.marker === null);
+    const protectedStreamsEmpty =
+      !scopedNoProtected || (startCursor.protectedFence === -1 && startCursor.protected === null);
+    const markerStreamsEmpty =
+      !scopedNoMarkers || (startCursor.markerFence === -1 && startCursor.marker === null);
     if (
       startCursor.format !== 1 ||
       startCursor.engineUuid !== this.engineUuid ||
@@ -3023,12 +3038,14 @@ export class VersionedLoopbackEngine implements EngineTransport {
       startCursor.versionId !== versionId ||
       startCursor.objectId !== objectId ||
       startCursor.operationId !== operationId ||
+      startCursor.pathPrefix !== pathPrefix ||
       startCursor.textFence < -1 ||
       startCursor.protectedFence < -1 ||
       startCursor.markerFence < -1 ||
       !validPosition(startCursor.text, startCursor.textFence) ||
       !validPosition(startCursor.protected, startCursor.protectedFence) ||
-      !objectStreamsEmpty
+      !protectedStreamsEmpty ||
+      !markerStreamsEmpty
     )
       throw new Error("invalid-input");
     const cursor = structuredClone(startCursor);

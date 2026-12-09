@@ -629,6 +629,7 @@ describe("a server that runs a workspace's automations", () => {
           versionId: "main",
           objectId: "object",
           operationId: null,
+          pathPrefix: null,
           textFence: 1,
           protectedFence: -1,
           markerFence: -1,

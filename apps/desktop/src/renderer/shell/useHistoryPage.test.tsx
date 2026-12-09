@@ -1435,3 +1435,67 @@ it("ends a names rescan when the file timeline ends, even with Collections left"
   );
   expect(reads).toHaveLength(2);
 });
+
+it("passes pathPrefix, drops prior rows on scope change, and ignores stale loadMore across scopes", async () => {
+  const issue = { current: 0 };
+  const markReady = vi.fn();
+  const view = renderHook(
+    ({ pathPrefix }: { pathPrefix: string | null }) =>
+      useHistoryPage(issue, "ws-1", markReady, false, pathPrefix),
+    { initialProps: { pathPrefix: "apps/a" as string | null } },
+  );
+  const hook = () => view.result.current;
+
+  let first!: Promise<void>;
+  act(() => {
+    first = hook().refresh(++issue.current);
+  });
+  expect(listHistory).toHaveBeenLastCalledWith({
+    workspaceId: "ws-1",
+    limit: 50,
+    pathPrefix: "apps/a",
+  });
+  const cursorA = cursorAt({ ...historyCursor(10), pathPrefix: "apps/a" });
+  await settle(reads[0]!, page("a-1", { nextCursor: cursorA }));
+  await first;
+  expect(hook().page?.entries).toHaveLength(1);
+
+  // Start loadMore on apps/a, then switch scope to apps/b before loadMore settles.
+  let more!: Promise<void>;
+  act(() => {
+    more = hook().loadMore();
+  });
+  expect(listHistory).toHaveBeenLastCalledWith({
+    workspaceId: "ws-1",
+    limit: 50,
+    pathPrefix: "apps/a",
+    cursor: cursorA,
+  });
+
+  view.rerender({ pathPrefix: "apps/b" });
+  expect(hook().page).toBeNull();
+  expect(hook().loadingMore).toBe(false);
+  expect(hook().readState).toBe("loading");
+
+  // Refresh apps/b while apps/a's loadMore is still pending.
+  let second!: Promise<void>;
+  act(() => {
+    second = hook().refresh(++issue.current);
+  });
+  expect(listHistory).toHaveBeenLastCalledWith({
+    workspaceId: "ws-1",
+    limit: 50,
+    pathPrefix: "apps/b",
+  });
+
+  // apps/a's late loadMore must NOT overwrite or block apps/b.
+  await settle(reads[1]!, page("a-older"));
+  await more;
+  expect(hook().page).toBeNull();
+
+  await settle(reads[2]!, page("b-1"));
+  await second;
+  expect(
+    hook().page?.entries.map((entry) => (entry.kind === "file" ? entry.moment.id : entry.kind)),
+  ).toEqual(["b-1"]);
+});

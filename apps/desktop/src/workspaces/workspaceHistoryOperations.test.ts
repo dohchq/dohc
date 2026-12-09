@@ -71,6 +71,7 @@ async function fixture(trackedPaths = ["folder/tracked.txt"]) {
               versionId: "main",
               objectId: null,
               operationId: input.operationId,
+              pathPrefix: null,
               textFence: trackedPaths.length,
               protectedFence: -1,
               markerFence: -1,
@@ -188,7 +189,13 @@ it("restores a person's link and node_modules while the agent refuses their save
 it("checks beforePath on later History pages before Undo", async () => {
   const f = await fixture();
   const id = await f.remove();
-  const cursor = { workspaceId: "owner", operationId: id, objectId: null, versionId: "main" };
+  const cursor = {
+    workspaceId: "owner",
+    operationId: id,
+    objectId: null,
+    pathPrefix: null,
+    versionId: "main",
+  };
   f.history.readHistoryPage
     .mockResolvedValueOnce({ moments: [], protectedMoments: [], nextCursor: cursor } as never)
     .mockResolvedValueOnce({
@@ -398,6 +405,7 @@ it("lets the engine reject a cursor from an inactive version", async () => {
     workspaceId: "owner",
     operationId: otherId,
     objectId: null,
+    pathPrefix: null,
     versionId: "inactive",
   };
   f.history.readHistoryPage.mockImplementation(async (input) => {
@@ -568,7 +576,13 @@ it("checks recovery only on the first read page and still checks later members",
   const f = await fixture(),
     id = await f.remove();
   const cursor = Buffer.from(
-    JSON.stringify({ workspaceId: "owner", operationId: id, objectId: null, versionId: "main" }),
+    JSON.stringify({
+      workspaceId: "owner",
+      operationId: id,
+      objectId: null,
+      pathPrefix: null,
+      versionId: "main",
+    }),
   ).toString("base64url");
   expect(
     await readWorkspaceHistoryOperation(f.operation, { operationId: id }, f.history, {
@@ -705,7 +719,13 @@ it("stops a person missing-record lookup at the first delete page", async () => 
   const f = await fixture();
   f.history.readHistoryPage.mockResolvedValueOnce({
     moments: [{ operation: "delete", path: "folder/tracked.txt" }],
-    nextCursor: { workspaceId: "owner", operationId: otherId, objectId: null, versionId: "main" },
+    nextCursor: {
+      workspaceId: "owner",
+      operationId: otherId,
+      objectId: null,
+      pathPrefix: null,
+      versionId: "main",
+    },
   } as never);
   expect(await f.undo(otherId)).toEqual(
     refused(

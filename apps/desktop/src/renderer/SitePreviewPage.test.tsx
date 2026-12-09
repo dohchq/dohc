@@ -13,7 +13,9 @@ import type {
   StartSitePreviewResult,
 } from "../ipc/bridgeContract";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
-import { shareTargetForSite, SitePreviewPage } from "./SitePreviewPage";
+import { shareTargetForSite, pickAppProvenanceMoment, SitePreviewPage } from "./SitePreviewPage";
+import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
+import { historyPageFields } from "../testing/historyPageFixture";
 import { deferred } from "../testing/deferred";
 
 // These wait on async bridge answers and userEvent settles. On a loaded
@@ -1641,6 +1643,160 @@ describe("SitePreviewPage", () => {
       expect(header.textContent).not.toContain("✈️");
       expect(screen.queryByTestId("site-preview-summary")).toBeNull();
       bridgeMock.getSitePackage.mockResolvedValue(site);
+    });
+  });
+
+  describe("App provenance cue", () => {
+    it("shows the newest non-build-output change inside the header and opens filtered App history on click", async () => {
+      const user = userEvent.setup();
+      const onOpenAppHistory = vi.fn();
+      const listEngineMoments = vi.fn(async () => ({
+        ...historyPageFields,
+        latestMomentOrder: 2,
+        activeVersionId: "main",
+        nextCursor: null,
+        moments: [
+          {
+            id: "m-dist",
+            versionId: "main",
+            path: "report/dist/index-abc.js",
+            recordedAtMs: Date.now() - 10_000,
+            operation: "write" as const,
+            origin: "local-file" as const,
+            momentOrder: 2,
+          },
+          {
+            id: "m-src",
+            versionId: "main",
+            path: "report/index.html",
+            recordedAtMs: Date.now() - 60_000,
+            operation: "write" as const,
+            origin: "api" as const,
+            liveAuthorName: "Ada",
+            authors: [{ kind: "human" as const, humanId: "u-1", humanName: "Ada" }],
+            authorPresentations: [{ group: "", hue: null, self: false }],
+            momentOrder: 1,
+          },
+        ],
+      }));
+      (
+        window.dohcDesktop as unknown as { listEngineMoments: typeof listEngineMoments }
+      ).listEngineMoments = listEngineMoments;
+
+      render(
+        <WorkspaceSessionProvider workspaceId="ws-sites">
+          <SitePreviewPage
+            workspaceId="ws-sites"
+            siteRoot="report"
+            historyEnabled
+            onOpenAppHistory={onOpenAppHistory}
+          />
+        </WorkspaceSessionProvider>,
+      );
+
+      const cue = await screen.findByTestId("app-provenance-change");
+      expect(screen.getByTestId("site-preview-header").contains(cue)).toBe(true);
+      expect(cue.textContent).toContain("Ada");
+      expect(cue.getAttribute("title")).toContain("index.html");
+      expect(listEngineMoments).toHaveBeenCalledWith({
+        workspaceId: "ws-sites",
+        pathPrefix: "report",
+        limit: 10,
+      });
+
+      await user.click(cue);
+      expect(onOpenAppHistory).toHaveBeenCalledWith("report", "Report");
+    });
+
+    it("hides the provenance cue on version preview tabs, panel variants, approving tabs, and mounted share apps", async () => {
+      const listEngineMoments = vi.fn(async () => ({
+        ...historyPageFields,
+        latestMomentOrder: 1,
+        activeVersionId: "main",
+        nextCursor: null,
+        moments: [
+          {
+            id: "m-1",
+            versionId: "main",
+            path: "report/index.html",
+            recordedAtMs: Date.now() - 60_000,
+            operation: "write" as const,
+            origin: "api" as const,
+            momentOrder: 1,
+          },
+        ],
+      }));
+      (
+        window.dohcDesktop as unknown as { listEngineMoments: typeof listEngineMoments }
+      ).listEngineMoments = listEngineMoments;
+
+      // Version preview tab
+      const r1 = render(
+        <WorkspaceSessionProvider workspaceId="ws-sites">
+          <SitePreviewPage
+            workspaceId="ws-sites"
+            siteRoot="report"
+            historyEnabled
+            version={{ id: "v-1", name: "Draft" }}
+          />
+        </WorkspaceSessionProvider>,
+      );
+      await screen.findByTestId("site-preview-version");
+      expect(screen.queryByTestId("app-provenance-change")).toBeNull();
+      expect(listEngineMoments).not.toHaveBeenCalled();
+      r1.unmount();
+
+      // Mounted share app (authority.kind === "share")
+      bridgeMock.getSitePackage.mockResolvedValueOnce({
+        ...site,
+        authority: { kind: "share", mountRoot: "shared-with-me/Team" },
+      });
+      const r2 = render(
+        <WorkspaceSessionProvider workspaceId="ws-sites">
+          <SitePreviewPage workspaceId="ws-sites" siteRoot="report" historyEnabled />
+        </WorkspaceSessionProvider>,
+      );
+      await screen.findByTestId("site-preview-shared-label");
+      expect(screen.queryByTestId("app-provenance-change")).toBeNull();
+      expect(listEngineMoments).not.toHaveBeenCalled();
+      r2.unmount();
+
+      // Hidden tab defers fetching until visible
+      const r3 = render(
+        <WorkspaceSessionProvider workspaceId="ws-sites">
+          <SitePreviewPage
+            workspaceId="ws-sites"
+            siteRoot="report"
+            historyEnabled
+            visible={false}
+          />
+        </WorkspaceSessionProvider>,
+      );
+      await screen.findByTestId("site-preview-header");
+      expect(listEngineMoments).not.toHaveBeenCalled();
+      r3.rerender(
+        <WorkspaceSessionProvider workspaceId="ws-sites">
+          <SitePreviewPage workspaceId="ws-sites" siteRoot="report" historyEnabled visible />
+        </WorkspaceSessionProvider>,
+      );
+      await screen.findByTestId("app-provenance-change");
+      expect(listEngineMoments).toHaveBeenCalledTimes(1);
+      r3.unmount();
+    });
+
+    it("falls back to build output when every returned change is under dist/", () => {
+      const distOnly = [
+        {
+          id: "m-dist",
+          versionId: "main",
+          path: "report/dist/app.js",
+          recordedAtMs: 100,
+          operation: "write" as const,
+          origin: "local-file" as const,
+          momentOrder: 1,
+        },
+      ];
+      expect(pickAppProvenanceMoment(distOnly, "report")?.id).toBe("m-dist");
     });
   });
 });

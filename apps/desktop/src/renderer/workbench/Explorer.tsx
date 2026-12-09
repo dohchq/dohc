@@ -41,6 +41,7 @@ import {
   FolderInput,
   FolderPlus,
   FolderOpen,
+  History,
   PenLine,
   Pencil,
   Pin,
@@ -247,6 +248,7 @@ export interface ExplorerProps {
   // "Share…": offered by the main-owned context menu on synced,
   // non-shared-view workspaces; opens the shell's share dialog for the path.
   onShare: (path: string) => void;
+  onOpenFolderHistory?: (path: string) => void;
   onRefresh: () => number;
   // Failed tree operations go to the shell's error toast and Notices row,
   // with Try again when asking again can succeed. `change` is the tree
@@ -747,6 +749,7 @@ const MENU_ICONS: Record<ExplorerMenuCommand, ReactNode> = {
   "set-icon": <Smile size={14} aria-hidden />,
   pin: <Pin size={14} aria-hidden />,
   unpin: <PinOff size={14} aria-hidden />,
+  "show-history": <History size={14} aria-hidden />,
   delete: <Trash2 size={14} aria-hidden />,
   "unmount-share": <Unlink size={14} aria-hidden />,
 };
@@ -2594,6 +2597,9 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         case "share":
           if (path) props.onShare(path);
           break;
+        case "show-history":
+          if (path) props.onOpenFolderHistory?.(path);
+          break;
         case "refresh-share-mount":
           props.onRefreshShareMounts();
           break;
@@ -2617,6 +2623,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       exportZip,
       props.onImportFiles,
       props.onShare,
+      props.onOpenFolderHistory,
       props.onRefreshShareMounts,
       props.onUnmountShare,
       props.onNewCollection,

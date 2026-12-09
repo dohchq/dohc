@@ -138,6 +138,7 @@ import type {
   PressWaitReason,
 } from "@dohc/automation-executor/collection-automations";
 import type { NamedPress, NamedPressResult } from "../ipc/automationButtonsIpc";
+import { isDohcMetadataPath, isSafeRelativePath } from "@dohc/workspace-contracts/workspace-paths";
 import {
   createLocalChangeAuthor,
   isSharedWithMePath,
@@ -639,6 +640,7 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   listMoments(input: {
     limit: number;
     objectId?: string;
+    pathPrefix?: string;
   }): Promise<VersionedTextMomentSummary[] | HistoryPolicyRefusal>;
   // A refusal says why History hides a change, never its path or contents:
   // its rules no longer track a file it touched, or dohc can't read them.
@@ -4344,6 +4346,9 @@ async function dispatchWorkspace(
         LIST_MOMENTS_HARD_LIMIT,
         Math.max(1, Math.floor(request.args.limit ?? 50)),
       );
+      if (request.args.path !== undefined && request.args.pathPrefix !== undefined) {
+        throw new CliCommandError("pass either path or pathPrefix, not both");
+      }
       // A path narrows the list to that file's own history, across renames.
       let objectId: string | undefined;
       if (request.args.path !== undefined) {
@@ -4357,9 +4362,27 @@ async function dispatchWorkspace(
         if (!objectId)
           throw new CliCommandError(`file is not a tracked workspace file: ${request.args.path}`);
       }
+      let pathPrefix: string | undefined;
+      if (request.args.pathPrefix !== undefined) {
+        const normalized = request.args.pathPrefix.trim().replace(/\/+$/u, "");
+        if (
+          normalized.length === 0 ||
+          !isSafeRelativePath(normalized) ||
+          isDohcMetadataPath(normalized)
+        ) {
+          throw new CliCommandError(`invalid pathPrefix: ${request.args.pathPrefix}`);
+        }
+        if (isSharedWithMePath(normalized)) {
+          throw new CliCommandError(
+            "mounted shared folders under shared-with-me/ do not have local workspace history",
+          );
+        }
+        pathPrefix = normalized;
+      }
       const moments = await context.listMoments({
         limit: LIST_MOMENTS_HARD_LIMIT,
         ...(objectId ? { objectId } : {}),
+        ...(pathPrefix ? { pathPrefix } : {}),
       });
       // An empty list would say this workspace has no History.
       if (!Array.isArray(moments)) return historyPolicyUnreadable(moments);

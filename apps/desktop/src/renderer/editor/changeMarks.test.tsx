@@ -339,6 +339,7 @@ describe("useMarkdownChangeMarks error routing", () => {
           versionId: "main",
           operationId: null,
           objectId: "obj-1",
+          pathPrefix: null,
           textFence: 0,
           protectedFence: 0,
           markerFence: 0,

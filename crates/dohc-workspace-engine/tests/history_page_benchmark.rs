@@ -49,7 +49,7 @@ async fn history_page_benchmark() {
     let scratch = ScratchDir::new().expect("scratch");
     write_root_binding(scratch.path(), TOKEN).unwrap();
     write_file(scratch.path(), "bench.md", b"benchmark body");
-    write_file(scratch.path(), "sparse.md", b"third");
+    write_file(scratch.path(), "sparse/app.md", b"third");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let handle = open(&transport, &scratch, 1, false).await;
     call(
@@ -62,7 +62,7 @@ async fn history_page_benchmark() {
     .await;
     call(&transport,&handle,3,"versionedText.write",json!({"versionId":"main","path":"bench.md","text":"benchmark body","origin":"api","momentId":"template","nowMs":1})).await;
     for i in 0..3 {
-        call(&transport, &handle, 1000+i, "versionedText.write", json!({"versionId":"main","path":"sparse.md","text":(["first","second","third"][i as usize]),"origin":"api","momentId":format!("sparse-{i}"),"nowMs":i+2})).await;
+        call(&transport, &handle, 1000+i, "versionedText.write", json!({"versionId":"main","path":"sparse/app.md","text":(["first","second","third"][i as usize]),"origin":"api","momentId":format!("sparse-{i}"),"nowMs":i+2})).await;
     }
     call(&transport, &handle, 4, "workspace.close", json!({})).await;
     let mut conn =
@@ -93,7 +93,7 @@ async fn history_page_benchmark() {
     conn.execute("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<100) INSERT INTO versions(workspace_id,version_id,kind,name,created_at_ms,fork_version_id) SELECT 'history-benchmark','marker-'||n,'named','Marker '||n,?1+n,'main' FROM seq", [entries+1000]).unwrap();
     let object_id: String = conn
         .query_row(
-            "SELECT object_id FROM moments WHERE path='sparse.md' LIMIT 1",
+            "SELECT object_id FROM moments WHERE path='sparse/app.md' LIMIT 1",
             [],
             |r| r.get(0),
         )
@@ -108,6 +108,7 @@ async fn history_page_benchmark() {
     let mut first = Vec::new();
     let mut later = Vec::new();
     let mut object = Vec::new();
+    let mut sparse_prefix = Vec::new();
     let mut later_text = Vec::new();
     let mut id = 10;
     let later_text_params = if mode == "baseline" {
@@ -174,6 +175,20 @@ async fn history_page_benchmark() {
             &object_page["moments"]
         };
         assert_eq!(count.as_array().unwrap().len(), 3);
+        let start = Instant::now();
+        let prefix_page = call(
+            &transport,
+            &handle,
+            id,
+            "history.page",
+            json!({"workspaceId":"history-benchmark","pathPrefix":"sparse","limit":50}),
+        )
+        .await;
+        id += 1;
+        if iteration >= 10 {
+            sparse_prefix.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        assert_eq!(prefix_page["moments"].as_array().unwrap().len(), 3);
         let start = Instant::now();
         let page = call(
             &transport,
@@ -298,7 +313,7 @@ async fn history_page_benchmark() {
     drop(store);
     println!(
         "HISTORY_BENCH {}",
-        json!({"mode":mode,"entries":entries,"limit":50,"build":if cfg!(debug_assertions) {"debug"} else {"release"},"protectedRows":1000,"versionMarkers":100,"objectFirst":stats(object),"settledLaterText":stats(later_text),"firstLaunchMs":first_launch_ms,"settledFirst":stats(first),"settledLater":stats(later),"captureEnabledSettled":stats(flush_inclusive),"settledFlush":stats(flush_only),"save":stats(saves),"importPerMoment":stats(import_per_moment),"importBatchSize":import_batch_size,"importTransactions":"one per moment"})
+        json!({"mode":mode,"entries":entries,"limit":50,"build":if cfg!(debug_assertions) {"debug"} else {"release"},"protectedRows":1000,"versionMarkers":100,"objectFirst":stats(object),"sparsePathPrefix":stats(sparse_prefix),"settledLaterText":stats(later_text),"firstLaunchMs":first_launch_ms,"settledFirst":stats(first),"settledLater":stats(later),"captureEnabledSettled":stats(flush_inclusive),"settledFlush":stats(flush_only),"save":stats(saves),"importPerMoment":stats(import_per_moment),"importBatchSize":import_batch_size,"importTransactions":"one per moment"})
     );
 }
 

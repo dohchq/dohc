@@ -631,7 +631,7 @@ fn history_pages_skip_unchanged_writes_after_creation_and_resume() {
         .expect("delete");
 
     let workspace = vt
-        .history_page(WS, None, None, None, 50, None)
+        .history_page(WS, None, None, None, None, 50, None)
         .expect("workspace page");
     assert_eq!(
         workspace
@@ -643,13 +643,13 @@ fn history_pages_skip_unchanged_writes_after_creation_and_resume() {
     );
 
     let mut cursor = vt
-        .history_page(WS, None, Some("note"), None, 1, None)
+        .history_page(WS, None, Some("note"), None, None, 1, None)
         .expect("file page")
         .cursor;
     let mut listed = Vec::new();
     loop {
         let page = vt
-            .history_page(WS, None, Some("note"), None, 1, Some(cursor.clone()))
+            .history_page(WS, None, Some("note"), None, None, 1, Some(cursor.clone()))
             .expect("file page");
         let Some(row) = page.moments.first() else {
             break;
@@ -723,7 +723,7 @@ fn history_lists_a_relay_record_of_the_change_a_local_save_just_made_once_under_
         .expect("relay records");
     let mut vt = VersionedTextStore::new(&mut store);
     fn listed(vt: &mut VersionedTextStore<'_>, object: &str) -> Vec<(String, Option<String>)> {
-        vt.history_page(WS, None, Some(object), None, 50, None)
+        vt.history_page(WS, None, Some(object), None, None, 50, None)
             .expect("page")
             .moments
             .into_iter()

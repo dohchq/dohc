@@ -3485,3 +3485,147 @@ it("keys timeline prefetches by the lazily resolved workspace attachment scope",
   await h.invoke(historyOperations.listHistory.channel, input);
   await vi.waitFor(() => expect(calls).toBe(4));
 });
+
+it("scopes listEngineMoments and listHistory by pathPrefix, enforces policy and mount refusals, and skips Collections", async () => {
+  const h = await harness();
+  const basePage = {
+    moments: [
+      {
+        id: "m-ok",
+        versionId: "main",
+        objectId: "obj-1",
+        path: "apps/island/index.html",
+        recordedAtMs: 200,
+        operation: "write" as const,
+        metadata: { origin: "api" as const },
+        momentOrder: 2,
+        protected: false,
+      },
+      {
+        id: "m-hidden-before",
+        versionId: "main",
+        objectId: "obj-2",
+        path: "apps/island/moved.md",
+        beforePath: "private/secret.md",
+        recordedAtMs: 150,
+        operation: "rename" as const,
+        metadata: { origin: "api" as const },
+        momentOrder: 1,
+        protected: false,
+      },
+    ],
+    startCursor: {
+      format: 1 as const,
+      engineUuid: "test",
+      workspaceId: "workspace",
+      versionId: "main",
+      objectId: null,
+      operationId: null,
+      pathPrefix: "apps/island",
+      textFence: 2,
+      protectedFence: -1,
+      markerFence: -1,
+      text: null,
+      protected: null,
+      marker: null,
+    },
+    nextCursor: null,
+    versionMarkers: [],
+    latestMomentOrder: 2,
+    activeVersionId: "main",
+  };
+  h.capture.listMoments.mockResolvedValue(basePage);
+  h.readPolicy.mockResolvedValue({
+    filesPolicy: [{ path: "private/**", tracked: false }],
+    visibilityPolicy: null,
+    errors: [],
+    unreadable: [],
+  });
+
+  // listEngineMoments forwards pathPrefix and filters moments whose beforePath is excluded.
+  const momentsResult = (await h.invoke(CHANNELS.listEngineMoments, {
+    workspaceId: "workspace",
+    pathPrefix: "apps/island",
+    limit: 10,
+  })) as { moments: Array<{ id: string }> };
+  expect(h.capture.listMoments).toHaveBeenCalledWith({ pathPrefix: "apps/island", limit: 10 });
+  expect(momentsResult.moments.map((m) => m.id)).toEqual(["m-ok"]);
+
+  // listHistory forwards pathPrefix, skips Collections, and filters hidden beforePath.
+  const timelineResult = (await h.invoke(historyOperations.listHistory.channel, {
+    workspaceId: "workspace",
+    pathPrefix: "apps/island",
+  })) as { status: string; entries: Array<{ kind: string; moment?: { id: string } }> };
+  expect(timelineResult.status).toBe("ready");
+  expect(timelineResult.entries.map((e) => e.moment?.id)).toEqual(["m-ok"]);
+  expect(h.historyCollections).not.toHaveBeenCalled();
+
+  // Owner workspace refuses mounted shared-with-me/ prefixes.
+  await expect(
+    h.invoke(CHANNELS.listEngineMoments, {
+      workspaceId: "workspace",
+      pathPrefix: "shared-with-me/team",
+      limit: 10,
+    }),
+  ).rejects.toThrow("shared-with-me/");
+  await expect(
+    h.invoke(historyOperations.listHistory.channel, {
+      workspaceId: "workspace",
+      pathPrefix: "shared-with-me/team",
+    }),
+  ).rejects.toThrow("shared-with-me/");
+
+  // Excluded subtree short-circuits after a single engine call instead of scanning 40 pages.
+  h.capture.listMoments.mockClear();
+  h.capture.listMoments.mockResolvedValue({
+    ...basePage,
+    moments: [
+      {
+        id: "m-private",
+        versionId: "main",
+        path: "private/sub/secret.md",
+        recordedAtMs: 250,
+        momentOrder: 3,
+        operation: "write" as const,
+        metadata: { origin: "api" as const },
+        protected: false,
+      },
+    ],
+    startCursor: { ...basePage.startCursor, pathPrefix: "private/sub" },
+    nextCursor: { ...basePage.startCursor, pathPrefix: "private/sub" },
+  });
+  const excluded = (await h.invoke(CHANNELS.listEngineMoments, {
+    workspaceId: "workspace",
+    pathPrefix: "private/sub",
+    limit: 1,
+  })) as { moments: unknown[]; nextCursor: unknown };
+  expect(excluded.moments).toEqual([]);
+  expect(excluded.nextCursor).toBeNull();
+  expect(h.capture.listMoments).toHaveBeenCalledTimes(1);
+
+  // Protected rows (.env) under an excluded subtree are still preserved.
+  h.capture.listMoments.mockClear();
+  h.capture.listMoments.mockResolvedValue({
+    ...basePage,
+    moments: [
+      {
+        id: "m-private-env",
+        versionId: "main",
+        path: "private/sub/.env",
+        recordedAtMs: 260,
+        momentOrder: 4,
+        operation: "write" as const,
+        metadata: { origin: "api" as const },
+        protected: true,
+      },
+    ],
+    startCursor: { ...basePage.startCursor, pathPrefix: "private/sub" },
+    nextCursor: null,
+  });
+  const excludedProtected = (await h.invoke(CHANNELS.listEngineMoments, {
+    workspaceId: "workspace",
+    pathPrefix: "private/sub",
+    limit: 1,
+  })) as { moments: Array<{ id: string }>; nextCursor: unknown };
+  expect(excludedProtected.moments.map((m) => m.id)).toEqual(["m-private-env"]);
+});

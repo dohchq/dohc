@@ -694,6 +694,7 @@ function buildCliRequest(
           actor: common.actor,
           limit: command.limit,
           ...(command.path ? { path: command.path } : {}),
+          ...(command.pathPrefix !== undefined ? { pathPrefix: command.pathPrefix } : {}),
         },
       };
     case "moment":

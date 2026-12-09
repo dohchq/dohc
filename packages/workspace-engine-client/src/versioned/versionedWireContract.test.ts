@@ -333,6 +333,7 @@ describe("metadata-only History pages", () => {
     versionId: "main",
     objectId: null,
     operationId: null,
+    pathPrefix: null,
     textFence: 1,
     protectedFence: -1,
     markerFence: 1,
