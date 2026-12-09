@@ -1,9 +1,10 @@
 import type { ToPage } from "./liveBridge";
 import type { PageLive } from "./pageLive";
 
-// A page's web view and the live session that belongs to it. A session opens only for the mounted web view once it
-// has drawn, and posts only to it. `end`, from the account's teardown, works before any session exists: the page stays
-// read-only from then on.
+// A page's web view and the live session that belongs to it. A session opens for the mounted web view as soon as the
+// page asks, so the page's open and socket handshake overlap the web view's load, and posts only to it. Its messages
+// wait, in order, until that web view has drawn. `end`, from the account's teardown, works before any session exists:
+// the page stays read-only from then on.
 
 interface PageHostState {
   /** The mounted web view, as its key. */
@@ -53,10 +54,14 @@ export function createPageHost(options: {
 }) {
   const listeners = new Set<() => void>();
   let state: PageHostState = { mount: 0, painted: false, live: null, stopped: false };
+  // The session's messages to the mounted web view before it has drawn.
+  let queued: ToPage[] = [];
   const set = (next: Partial<PageHostState>) => {
     state = { ...state, ...next };
     for (const listener of listeners) listener();
   };
+  const inject = (message: ToPage) =>
+    options.inject(`window.__dohcLive?.(${JSON.stringify(message)}); true;`);
 
   return {
     state: () => state,
@@ -66,11 +71,17 @@ export function createPageHost(options: {
     },
     /** The web view mounted as `mount` has drawn. A late report from an earlier one changes nothing. */
     painted(mount: number) {
-      if (mount === state.mount && !state.painted) set({ painted: true });
+      if (mount !== state.mount || state.painted) return;
+      set({ painted: true });
+      const live = state.live;
+      // A listener may have replaced the web view or ended the session; then nothing more reaches this one.
+      while (queued.length > 0 && state.mount === mount && state.live === live && state.painted)
+        inject(queued.shift()!);
     },
     /** The mounted web view failed, left the screen, or is replaced. The next one is a new mount. */
     gone(): Promise<void> {
       const closed = state.live?.end() ?? Promise.resolve();
+      queued = [];
       set({ mount: state.mount + 1, painted: false, live: null });
       return closed;
     },
@@ -78,15 +89,17 @@ export function createPageHost(options: {
     end() {
       if (state.stopped) return;
       void state.live?.end();
+      queued = [];
       set({ mount: state.mount + 1, painted: false, live: null, stopped: true });
     },
-    /** Opens the mounted web view's session once it has drawn. */
+    /** Opens the mounted web view's session, before it has drawn if need be. */
     open(make: (post: (message: ToPage) => void) => PageLive) {
-      if (!state.painted || state.live || state.stopped) return;
+      if (state.live || state.stopped) return;
       const mount = state.mount;
       const live = make((message) => {
-        if (state.mount === mount && state.live === live)
-          options.inject(`window.__dohcLive?.(${JSON.stringify(message)}); true;`);
+        if (state.mount !== mount || state.live !== live) return;
+        if (state.painted && queued.length === 0) inject(message);
+        else queued.push(message);
       });
       set({ live });
       live.start();

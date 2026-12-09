@@ -68,6 +68,8 @@ export function followLive(input: {
   readonly toolbar?: EditorToolbar;
   readonly onPropertiesDoc?: (doc: Y.Doc | null) => void;
   readonly getPropertyField?: (key: string) => FieldDefinition | undefined;
+  /** An edit the live editor took, for keystroke-to-paint timing. */
+  readonly onEdit?: () => void;
   endEditing(): void;
 }) {
   let shown: LiveProvider | null = null;
@@ -122,6 +124,7 @@ export function followLive(input: {
       edit(change) {
         if (!takesEdits()) return false;
         change();
+        input.onEdit?.();
         return true;
       },
       unwritten: (why) => why !== "guarded" && post("unwritten", { why }),
@@ -155,11 +158,21 @@ export function followLive(input: {
         failPending("refused");
       }
     };
+    // Each keystroke and each server ACK reports here. The editor, toolbar and properties change only when editing
+    // starts or stops or the status moves; the frontmatter and meta observers cover property edits.
+    let lastTakesEdits = takesEdits();
+    let lastStatus = made.state().status;
     made.subscribe(() => {
       if (shown !== made) return;
-      editor?.refresh();
-      input.toolbar?.refresh();
-      refreshProps();
+      const nextTakesEdits = takesEdits();
+      const nextStatus = made.state().status;
+      if (nextTakesEdits !== lastTakesEdits) {
+        editor?.refresh();
+        input.toolbar?.refresh();
+      }
+      if (nextTakesEdits !== lastTakesEdits || nextStatus !== lastStatus) refreshProps();
+      lastTakesEdits = nextTakesEdits;
+      lastStatus = nextStatus;
       settlePending();
     });
     (window as Window & { __dohcCopyMarkdown?: () => void }).__dohcCopyMarkdown = () =>

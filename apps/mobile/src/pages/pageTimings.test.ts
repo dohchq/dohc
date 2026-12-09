@@ -21,6 +21,21 @@ describe("page open timings", () => {
     ]);
   });
 
+  it("counts the live document taking over once, after the page drew", () => {
+    let now = 1000;
+    const timings = createPageTimings(() => now);
+    const mark = timings.open("Packing list", owner, 1000);
+    now = 1200;
+    mark("painted");
+    now = 1450;
+    mark("live");
+    now = 3000;
+    mark("live");
+    expect(timings.opens(owner)).toEqual([
+      { name: "Packing list", tap: 1000, painted: 200, live: 450 },
+    ]);
+  });
+
   it("counts from the open without a tap", () => {
     let now = 500;
     const timings = createPageTimings(() => now);

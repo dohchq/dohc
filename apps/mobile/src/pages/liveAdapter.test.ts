@@ -23,9 +23,30 @@ import {
   isHiddenPropertyKey,
 } from "../../editor/document";
 import { applyCheckedFrontmatterPatch } from "../../editor/live";
-import { createLiveAdapter } from "../../editor/liveAdapter";
-import { fromBase64, outgoing, toBase64, type FromPage, type ToPage } from "./liveBridge";
+import { createLiveAdapter, type LiveProvider } from "../../editor/liveAdapter";
+import {
+  fromBase64,
+  outgoing,
+  toBase64,
+  type FromPage,
+  type LiveFacts,
+  type ToPage,
+} from "./liveBridge";
 import { liveLimits } from "./liveFixtures";
+
+// A test can hand the page a provider it drives by hand; every other test runs the real one.
+const providers = vi.hoisted(() => ({ next: null as null | (() => LiveProvider) }));
+vi.mock("@dohc/ydoc-projection/named-live-provider", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@dohc/ydoc-projection/named-live-provider")>();
+  return {
+    ...actual,
+    createNamedLiveProvider: (...args: Parameters<typeof actual.createNamedLiveProvider>) => {
+      const make = providers.next;
+      providers.next = null;
+      return make ? make() : actual.createNamedLiveProvider(...args);
+    },
+  };
+});
 
 // The page's side of a live connection (editor/liveAdapter.ts), run against the relay's side of the protocol through
 // the bridge, as the app passes it.
@@ -465,5 +486,125 @@ describe("the page's live connection", () => {
     app.ack(app.submissions[2]!);
     await vi.waitFor(() => expect(t.provider().state().pendingUpdates).toBe(0));
     expect(body.toString()).toContain("shared start + member");
+  });
+});
+
+/** A provider whose state the test sets, and whose listeners it wakes. */
+function handProvider() {
+  type State = Pick<ReturnType<LiveProvider["state"]>, "status" | "reason" | "pendingUpdates">;
+  let state: State = { status: "connecting", reason: null, pendingUpdates: 0 };
+  let unsentText = false;
+  const listeners = new Set<() => void>();
+  const made = {
+    doc: new Y.Doc(),
+    state: () => state,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    connect() {
+      if (state.status === "quarantined" || state.status === "closed")
+        throw new Error("The provider cannot reconnect.");
+      return { receive: async () => undefined, disconnect: () => undefined };
+    },
+    close: () => undefined,
+    replacement: () => null,
+    unsentText: () => (unsentText ? { text: "typed" } : null),
+  };
+  const wake = () => {
+    for (const listener of listeners) listener();
+  };
+  return {
+    provider: made as unknown as LiveProvider,
+    set(next: Partial<State>) {
+      state = { ...state, ...next };
+      wake();
+    },
+    holdUnsentText() {
+      unsentText = true;
+      wake();
+    },
+  };
+}
+
+describe("the page's reports to the app", () => {
+  function reports() {
+    const hand = handProvider();
+    providers.next = () => hand.provider;
+    const posted: FromPage[] = [];
+    const adapter = createLiveAdapter({
+      post: (message) => posted.push(message),
+      changed: () => undefined,
+    });
+    const connect = (gen: number) =>
+      outgoing<ToPage>(
+        gen,
+        adapter.receive,
+      )({
+        type: "connect",
+        limits: liveLimits(),
+        workspaceId: "ws-1",
+        objectId: "obj-1",
+      });
+    const states = (gen: number) =>
+      posted.flatMap((message) =>
+        message.gen === gen && message.type === "state" ? [message.facts] : [],
+      );
+    return { hand, posted, connect, states };
+  }
+  const reported = (
+    status: LiveFacts["status"],
+    pendingUpdates: number,
+    unsent = pendingUpdates > 0,
+    reason: string | null = null,
+  ): LiveFacts => ({ status, reason, pendingUpdates, unsent });
+
+  it("says nothing while typing only changes how many updates wait, and reports none-to-some and back at once", () => {
+    const t = reports();
+    t.connect(1);
+    t.hand.set({ status: "live" });
+    t.hand.set({ pendingUpdates: 1 });
+    for (const pendingUpdates of [2, 3, 2, 1]) t.hand.set({ pendingUpdates });
+    expect(t.states(1)).toEqual([reported("live", 0), reported("live", 1)]);
+    t.hand.set({ pendingUpdates: 0 });
+    t.hand.set({ pendingUpdates: 0 });
+    expect(t.states(1)).toEqual([reported("live", 0), reported("live", 1), reported("live", 0)]);
+  });
+
+  it("reports every change of status, reason and unsent text, with the waiting count as it is", () => {
+    const t = reports();
+    t.connect(1);
+    t.hand.set({ status: "live", pendingUpdates: 3 });
+    t.hand.set({ status: "disconnected", reason: "transport-closed" });
+    t.hand.set({ pendingUpdates: 2 });
+    t.hand.set({ status: "quarantined", reason: "lineage-replaced", pendingUpdates: 0 });
+    t.hand.holdUnsentText();
+    t.hand.holdUnsentText();
+    expect(t.states(1)).toEqual([
+      reported("live", 3),
+      reported("disconnected", 3, true, "transport-closed"),
+      reported("quarantined", 0, false, "lineage-replaced"),
+      reported("quarantined", 0, true, "lineage-replaced"),
+    ]);
+  });
+
+  it("reports at the start of each connection, even when nothing changed", () => {
+    const t = reports();
+    t.connect(1);
+    t.hand.set({ status: "live", pendingUpdates: 2 });
+    t.hand.set({ status: "disconnected" });
+    t.connect(2);
+    t.hand.set({});
+    t.hand.set({ pendingUpdates: 1 });
+    expect(t.states(2)).toEqual([reported("disconnected", 2)]);
+
+    // A provider that can't reconnect says why on the new connection, then closes it.
+    t.hand.set({ status: "quarantined", reason: "route-fenced" });
+    t.connect(3);
+    expect(t.posted.filter((message) => message.gen === 3).map(({ type }) => type)).toEqual([
+      "state",
+      "close",
+    ]);
+    expect(t.states(3)).toEqual([reported("quarantined", 1, true, "route-fenced")]);
   });
 });
