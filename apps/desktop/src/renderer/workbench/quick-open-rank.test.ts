@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  foldWithOrigins,
   prepareQuickOpenPaths,
   queryMatcher,
   rankPreparedQuickOpenPaths,
@@ -41,6 +42,27 @@ describe("quick-open match tiers", () => {
 
   it("drops a non-match (not even a subsequence)", () => {
     expect(rank("zzz", ["docs/notes.md"])).toEqual([]);
+  });
+
+  it("leaves accents out, whether é is one character or two", () => {
+    const composed = "cv/Résumé.md";
+    const decomposed = "cv/Re\u0301sume\u0301.md";
+    expect(rank("resume", [decomposed, "notes.md", composed])).toEqual([composed, decomposed]);
+    // An accent ties with its plain letter, and the shorter path leads as in any tie.
+    expect(rank("résumé", ["cv/resume-2.md", composed])).toEqual([composed, "cv/resume-2.md"]);
+    expect(rank("cafe", ["Café.md"])).toEqual(["Café.md"]);
+    // Kana voicing is a different letter, not an accent.
+    expect(rank("か", ["が.md"])).toEqual([]);
+  });
+
+  it("maps a folded match back to the characters it came from", () => {
+    const decomposed = "Re\u0301sume\u0301";
+    const { folded, origins } = foldWithOrigins(decomposed);
+    expect(folded).toBe("resume");
+    // "sum" is 2..5 folded and 3..6 in the name.
+    expect(decomposed.slice(origins[2], origins[5])).toBe("sum");
+    // The last "e" takes its accent with it.
+    expect(decomposed.slice(origins[5], origins[6])).toBe("e\u0301");
   });
 });
 

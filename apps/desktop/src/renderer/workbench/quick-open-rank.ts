@@ -20,7 +20,7 @@ import { basenameOf } from "../path";
 // prefix > word-boundary > substring > one typo in a name word > fuzzy
 // subsequence; pinned paths lead their tier, recent files are boosted within a
 // tier (most recent wins), then shorter paths, then alphabetical.
-// Case-insensitive throughout.
+// Case- and accent-insensitive throughout.
 
 const TIER_BASENAME_PREFIX = 0;
 const TIER_WORD_BOUNDARY = 1;
@@ -28,6 +28,33 @@ const TIER_SUBSTRING = 2;
 const TIER_TYPO = 3;
 const TIER_FUZZY = 4;
 const TYPO_MIN_LENGTH = 5;
+
+// Lowercase with accents left out, so "resume" finds "Résumé" whether its é is
+// one character or e and a combining accent, as macOS often names files.
+// Other marks, such as kana voicing, stay.
+export function foldCase(text: string): string {
+  const lower = text.toLowerCase();
+  if (!/[^\x00-\x7f]/.test(lower)) return lower;
+  return lower
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .normalize("NFC");
+}
+
+// `text` folded, with where in `text` each folded character comes from, so a
+// match in the folded text marks the right characters. The last entry is the end.
+const GRAPHEMES = new Intl.Segmenter();
+export function foldWithOrigins(text: string): { folded: string; origins: number[] } {
+  let folded = "";
+  const origins: number[] = [];
+  for (const { segment, index } of GRAPHEMES.segment(text)) {
+    const part = foldCase(segment);
+    folded += part;
+    for (let i = 0; i < part.length; i++) origins.push(index);
+  }
+  origins.push(text.length);
+  return { folded, origins };
+}
 
 // Word boundaries: the string start and any position after a separator
 // (slash, dash, underscore, dot, space).
@@ -183,7 +210,7 @@ export function prepareQuickOpenPaths(
   const pinned = new Set(context.pinned);
   const recentRank = new Map(context.recent.map((path, index) => [path, index]));
   return paths.map((path, sourceIndex) => {
-    const lowercasePath = path.toLowerCase();
+    const lowercasePath = foldCase(path);
     return {
       path,
       lowercasePath,
@@ -250,7 +277,7 @@ export function rankPreparedQuickOpenPaths(
   const boundedLimit = Math.max(0, Math.floor(limit));
   if (boundedLimit === 0) return [];
 
-  const match = queryMatcher(query, options);
+  const match = queryMatcher(foldCase(query), options);
   const selected: ScoredQuickOpenPath[] = [];
   for (const path of paths) {
     const cutoff = selected.length === boundedLimit ? selected[boundedLimit - 1].tier : TIER_FUZZY;
@@ -800,8 +827,8 @@ export class GoToIndex {
         }
         const isNew = !row || row.path !== entry.path || row.label !== entry.label;
         if (!row || row.path !== entry.path || row.label !== entry.label) {
-          const lowercasePath = entry.path.toLowerCase();
-          const lowercaseBasename = entry.label.toLowerCase();
+          const lowercasePath = foldCase(entry.path);
+          const lowercaseBasename = foldCase(entry.label);
           const masks = characterMasks(lowercasePath + (kind === "app" ? lowercaseBasename : ""));
           const boundaries = boundaryCharacters(lowercasePath);
           const boundaryMasks = characterMasks(boundaries);
@@ -1131,7 +1158,7 @@ export class GoToIndex {
       this.lastScanCount = 0;
       return [];
     }
-    const q = query.toLowerCase();
+    const q = foldCase(query);
     const rows = this.orderedRows;
     const metadata = this.queryMetadata;
     const [mask, maskHigh] = characterMasks(q);
