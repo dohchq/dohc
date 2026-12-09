@@ -4,7 +4,7 @@ import { PRESENCE_STATE_MAX_BYTES, type PresenceScopeInput } from "../../ipc/bri
 import { bindDocPresence, type DocPresenceBinding } from "./docPresence";
 import type { PresenceTransport } from "./presenceChannel";
 
-const CURSOR_PUBLISH_MS = 33;
+const CURSOR_PUBLISH_MS = 66;
 const MAX_POINTER_COORDINATE = 10_000_000;
 const SELECTION_HEADROOM_BYTES = 4096;
 const MAX_SELECTION_ID_BYTES_TOTAL = Math.floor(
@@ -182,6 +182,7 @@ export function bindExcalidrawPresence(options: {
       name: cleanName(options.displayName),
     },
     onPeers: () => undefined,
+    throttleMs: 0,
   });
 
   const renderCollaborators = (): void => {

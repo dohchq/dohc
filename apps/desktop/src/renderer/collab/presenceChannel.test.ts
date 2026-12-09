@@ -397,6 +397,54 @@ describe("createPresenceChannel", () => {
     releases[1]!({ version: 2, peers: [] });
     await channel.stop();
   });
+
+  it("resets the heartbeat timer on setState and clears timers on stop", async () => {
+    vi.useFakeTimers();
+    try {
+      const published: unknown[] = [];
+      const transport: PresenceTransport = {
+        async publish(input) {
+          published.push(input.state);
+          return { version: published.length, peers: [] };
+        },
+        async leave() {},
+        poll: (input) =>
+          new Promise((resolve) => {
+            input.signal.addEventListener("abort", () => resolve({ version: 0, peers: [] }), {
+              once: true,
+            });
+          }),
+      };
+      const channel = createPresenceChannel({
+        transport,
+        topic: "general",
+        clientId: "c1",
+        initialState: { n: 0 },
+        onPeers: vi.fn(),
+        heartbeatMs: 10_000,
+      });
+      await flush();
+      expect(published).toEqual([{ n: 0 }]);
+
+      await vi.advanceTimersByTimeAsync(7_000);
+      channel.setState({ n: 1 });
+      await flush();
+      expect(published).toEqual([{ n: 0 }, { n: 1 }]);
+
+      // Past the original 10s deadline (t=12s), no overlapping heartbeat fires.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(published).toEqual([{ n: 0 }, { n: 1 }]);
+
+      // At 10s after setState (t=17s), the rescheduled heartbeat fires.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(published).toEqual([{ n: 0 }, { n: 1 }, { n: 1 }]);
+
+      await channel.stop();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("createRelayPresenceTransport", () => {

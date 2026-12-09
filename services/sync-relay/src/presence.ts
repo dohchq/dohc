@@ -134,6 +134,20 @@ function entryKey(userId: string, clientId: string): string {
   return `${userId}\u0000${clientId}`;
 }
 
+function samePresenceState(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((v, i) => samePresenceState(v, b[i]));
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  return keys.every((k) => Object.hasOwn(right, k) && samePresenceState(left[k], right[k]));
+}
+
 export class PresenceHub {
   private readonly scopes = new Map<string, Scope>();
   private readonly groups = new Map<string, GroupStats>();
@@ -181,11 +195,12 @@ export class PresenceHub {
     shareId?: string,
   ): PresenceSnapshot {
     const existing = this.scopes.get(scopeKey);
-    if (existing) this.prune(existing, nowMs);
+    const pruned = existing ? this.prune(existing, nowMs) : false;
     const key = entryKey(userId, clientId);
+    const prev = existing?.entries.get(key);
     // Enforce every entry cap before creating anything, so a refused publish
     // allocates nothing. Updates to existing entries are always allowed.
-    if (!existing?.entries.has(key)) {
+    if (!prev) {
       if ((existing?.entries.size ?? 0) >= this.maxEntriesPerScope) {
         throw new PresenceCapacityError();
       }
@@ -204,9 +219,11 @@ export class PresenceHub {
       state,
       updatedAtMs: nowMs,
       shareId,
-      sessionId: scope.entries.get(key)?.sessionId ?? randomUUID(),
+      sessionId: prev?.sessionId ?? randomUUID(),
     });
-    this.bump(scopeKey, scope);
+    if (!prev || pruned || prev.shareId !== shareId || !samePresenceState(prev.state, state)) {
+      this.bump(scopeKey, scope);
+    }
     return this.snapshotOf(scope);
   }
 
