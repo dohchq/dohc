@@ -160,7 +160,7 @@ describe("sync status surface", () => {
     const status = screen.getByTestId("sync-status");
     expect(dotOf()).toBe("saved");
     expect(status.getAttribute("title")).toBe("Saved on this computer");
-    expect(status.querySelector(".bg-success")).toBeNull();
+    expect(status.querySelector(".text-success")).toBeNull();
 
     const syncedAtMs = Date.UTC(2026, 11, 4, 6, 45);
     rerender(
@@ -170,7 +170,7 @@ describe("sync status surface", () => {
       />,
     );
     expect(dotOf()).toBe("synced");
-    expect(status.querySelector(".bg-success")).not.toBeNull();
+    expect(status.querySelector(".text-success")).not.toBeNull();
     expect(status.getAttribute("data-state")).toBe("synced");
     expect(status.getAttribute("title")).toBe(`Synced as of ${formatChatTime(syncedAtMs).label}.`);
     expect(status.textContent).toBe("Synced");
