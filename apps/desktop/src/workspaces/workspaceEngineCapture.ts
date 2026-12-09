@@ -8600,7 +8600,9 @@ export function createWorkspaceEngineCapture(
         pushSkipped(
           path,
           "later-edits",
-          "History for this file changed before the run could be verified.",
+          isRestoreBatch
+            ? "History for this file changed before the undo could be verified."
+            : "History for this file changed before the run could be verified.",
         );
         continue;
       }
@@ -8698,7 +8700,7 @@ export function createWorkspaceEngineCapture(
             : current !== null &&
               (before.contentKind === "binary" || current.objectId === entry.objectId);
         if (!currentOk) {
-          pushSkipped(path, "later-edits", "Changed after this agent run.");
+          pushSkipped(path, "later-edits", `Changed ${afterLabel}.`);
           continue;
         }
       } else if (
@@ -8707,7 +8709,7 @@ export function createWorkspaceEngineCapture(
         if (current !== null && current.objectId !== entry.objectId) {
           pushSkipped(path, "path-collision", "A different file now exists at this path.");
         } else {
-          pushSkipped(path, "later-edits", "Changed after this agent run.");
+          pushSkipped(path, "later-edits", `Changed ${afterLabel}.`);
         }
         continue;
       }
@@ -8823,7 +8825,7 @@ export function createWorkspaceEngineCapture(
     if (restorable.length > MAX_AGENT_RUN_UNDO_FILES) {
       const totalRestorable = restorable.length;
       const overflow = restorable.splice(MAX_AGENT_RUN_UNDO_FILES);
-      const detail = `At most ${MAX_AGENT_RUN_UNDO_FILES.toLocaleString()} files can be undone at once (${totalRestorable.toLocaleString()} files can be undone in this run). Undo this batch, then run Undo again for the rest.`;
+      const detail = `At most ${MAX_AGENT_RUN_UNDO_FILES.toLocaleString()} files can be undone at once (${totalRestorable.toLocaleString()} files can be undone in ${isRestoreBatch ? "this undo" : "this run"}). Undo this batch, then run Undo again for the rest.`;
       for (const item of overflow) {
         pushSkipped(item.path, "batch-limit", detail);
       }
@@ -10322,7 +10324,10 @@ export function createWorkspaceEngineCapture(
               skipped.push({
                 path: item.path,
                 reason: "later-edits",
-                detail: "Changed again after this agent run.",
+                detail:
+                  (undoOptions.kind ?? "agent-run") === "restore-batch"
+                    ? "Changed again after this undo."
+                    : "Changed again after this agent run.",
               });
               dynamicSkipAdded = true;
             } else {

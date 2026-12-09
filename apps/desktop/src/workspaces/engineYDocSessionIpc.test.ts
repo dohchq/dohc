@@ -3856,12 +3856,11 @@ describe("isCleanWindowSession", () => {
     const updateDoc = new Y.Doc();
     updateDoc.getText("plainText").insert(0, "edit");
     await h.ipc.applyUpdate(sender, {
-      workspaceId: openPayload.workspaceId,
       sessionId: openPayload.sessionId,
       seq: 1,
       requestId: "11111111-1111-4111-8111-111111111111",
       update: Y.encodeStateAsUpdate(updateDoc),
-      lineageGeneration: opened.available ? opened.lineageGeneration : 1,
+      lineageGeneration: (opened.available ? opened.lineageGeneration : undefined) ?? 1,
     });
     expect(h.ipc.isCleanWindowSession(sender, AUTHORITY_ID, "notes/a.md")).toBe(false);
 

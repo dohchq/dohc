@@ -3879,19 +3879,12 @@ const DECLARED_WRITERS: {
       return { ok: false as const, reason: "Agent run undo is unavailable." };
     }
     try {
-      const result =
-        request.args.kind !== undefined
-          ? await context.agentRunUndo(
-              request.args.agentRunId,
-              request.args.planToken,
-              documentEditOrigin(context, options, undefined),
-              request.args.kind,
-            )
-          : await context.agentRunUndo(
-              request.args.agentRunId,
-              request.args.planToken,
-              documentEditOrigin(context, options, undefined),
-            );
+      const result = await context.agentRunUndo(
+        request.args.agentRunId,
+        request.args.planToken,
+        documentEditOrigin(context, options, undefined),
+        ...(request.args.kind !== undefined ? ([request.args.kind] as const) : []),
+      );
       if (result.restored.length > 0) await notifyWrite(options, context);
       return { ok: true as const, ...result };
     } catch (error) {

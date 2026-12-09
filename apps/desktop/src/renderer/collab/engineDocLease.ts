@@ -1766,9 +1766,7 @@ function isEngineDocLeaseClean(lease: EngineDocLease): boolean {
   return (
     snapshot.outcome?.kind === "bound" &&
     !lease.unsavedEditsPending() &&
-    (snapshot.saveState.kind === "saved-here" ||
-      snapshot.saveState.kind === "saved-to-host" ||
-      snapshot.saveState.kind === "unknown") &&
+    (snapshot.saveState.kind === "saved-here" || snapshot.saveState.kind === "unknown") &&
     snapshot.saveError === null &&
     snapshot.deletion === null &&
     snapshot.readOnlyTransition === null &&

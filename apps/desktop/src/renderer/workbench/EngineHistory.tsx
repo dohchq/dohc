@@ -541,21 +541,13 @@ export function groupTimeline(loaded: readonly TimelineEntry[]): TimelineItem[] 
       previous.key = previous.group.key = moment.id;
       continue;
     }
-    const initialSummary =
-      moment.origin === "restore" &&
-      moment.correlationId?.startsWith(AGENT_RUN_UNDO_CORRELATION_PREFIX)
-        ? "Undid agent run"
-        : moment.origin === "restore" &&
-            moment.correlationId?.startsWith(REVERSE_AGENT_RUN_UNDO_CORRELATION_PREFIX)
-          ? "Undid restore"
-          : engineMomentSummary(moment);
     items.push({
       kind: "files",
       key: moment.id,
       group: {
         key: moment.id,
         run: false,
-        summary: initialSummary,
+        summary: engineMomentSummary(moment),
         recordedAtMs: moment.recordedAtMs,
         ...(moment.correlationId !== undefined ? { correlationId: moment.correlationId } : {}),
         ...(runId !== undefined ? { agentRunId: runId } : {}),
@@ -1229,7 +1221,6 @@ function RunRow(props: {
   openMomentId: string | null;
   onOpenMoment: (momentId: string, filePath: string) => void;
   onUndoAgentRun?: (agentRunId: string, agentName: string | null) => void;
-  onUndoRestoreBatch?: (correlationId: string) => void;
 }) {
   const [newest, ...earlier] = props.group.moments;
   const holdsOpen = !props.expanded && earlier.some((moment) => moment.id === props.openMomentId);

@@ -23,12 +23,13 @@ import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 
-function unreadablePolicyMessage(paths: readonly string[]): string {
+function unreadablePolicyMessage(paths: readonly string[], isRestoreBatch: boolean): string {
+  const subject = isRestoreBatch ? "this undo" : "this agent run";
   const files = paths.filter((path) => path !== ".dohc");
   if (files.length === 0) {
-    return "dohc cannot undo this agent run because it cannot read this workspace's .dohc folder. Fix the folder and try again.";
+    return `dohc cannot undo ${subject} because it cannot read this workspace's .dohc folder. Fix the folder and try again.`;
   }
-  return `dohc cannot undo this agent run because it cannot read ${files.join(" and ")}. Fix ${files.length > 1 ? "the files" : "the file"} and try again.`;
+  return `dohc cannot undo ${subject} because it cannot read ${files.join(" and ")}. Fix ${files.length > 1 ? "the files" : "the file"} and try again.`;
 }
 
 export interface AgentRunUndoDialogProps {
@@ -201,13 +202,15 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
           for (const item of result.restored) {
             if (item.restored === "deleted") deletedPaths.add(item.path);
           }
-          if (deletedPaths.size > 0) onPathsDeleted?.([...deletedPaths]);
+          if (deletedPaths.size > 0 && request.isCurrent(token)) {
+            onPathsDeleted?.([...deletedPaths]);
+          }
         },
         (path) => !deletedPaths.has(path),
       );
       if (!request.isCurrent(token)) return;
       if (result.policyUnreadable?.length) {
-        const message = unreadablePolicyMessage(result.policyUnreadable);
+        const message = unreadablePolicyMessage(result.policyUnreadable, isRestoreBatch);
         onError(message, new Error(message), () => void planQuery.retry(), errorIdentity);
         void planQuery.retry();
         return;
@@ -310,7 +313,7 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
           <p className="m-0 mt-1 text-[12px] text-muted">{subtitle}</p>
         </div>
         <IconButton
-          aria-label="Close undo agent run dialog"
+          aria-label={isRestoreBatch ? "Close undo restore dialog" : "Close undo agent run dialog"}
           title="Close"
           disabled={running}
           onClick={onClose}
@@ -356,7 +359,9 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
             data-testid="agent-run-undo-loading"
             className="m-0 py-6 text-center text-[13px] text-muted"
           >
-            Checking files from this agent run…
+            {isRestoreBatch
+              ? "Checking files from this undo…"
+              : "Checking files from this agent run…"}
           </p>
         ) : planQuery.error ? (
           <div
@@ -369,7 +374,9 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
               <span>
                 {planQuery.error instanceof Error
                   ? planQuery.error.message
-                  : "dohc could not check the files for this agent run."}
+                  : isRestoreBatch
+                    ? "dohc could not check the files for this undo."
+                    : "dohc could not check the files for this agent run."}
               </span>
             </div>
             <SecondaryButton size="compact" onClick={() => void planQuery.retry()}>
@@ -383,7 +390,7 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
             className="flex items-start gap-2 rounded-lg border border-danger-border bg-panel-2 px-3.5 py-3 text-[13px] text-ink"
           >
             <TriangleAlert size={15} aria-hidden className="mt-0.5 shrink-0 text-danger" />
-            <span>{unreadablePolicyMessage(plan.policyUnreadable)}</span>
+            <span>{unreadablePolicyMessage(plan.policyUnreadable, isRestoreBatch)}</span>
           </div>
         ) : (
           <>
@@ -408,7 +415,8 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
                   Checked the latest {AGENT_RUN_SCAN_MAX_PAGES} History pages (
                   {plan.scannedChanges.toLocaleString()}{" "}
                   {plan.scannedChanges === 1 ? "change" : "changes"} on this version). Older history
-                  was not checked, so earlier files from this run may not be listed.
+                  was not checked, so earlier files from {isRestoreBatch ? "this undo" : "this run"}{" "}
+                  may not be listed.
                 </span>
               </div>
             ) : null}
