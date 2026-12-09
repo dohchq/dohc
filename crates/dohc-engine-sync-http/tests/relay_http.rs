@@ -2057,3 +2057,530 @@ fn share_blobs_widens_after_small_blobs_and_narrows_after_a_large_blob_or_a_fail
         "the transport asked the relay for a blob it did not answer"
     );
 }
+
+fn gzip_bytes(bytes: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(5));
+    encoder.write_all(bytes).expect("gzip write");
+    encoder.finish().expect("gzip finish")
+}
+
+fn gunzip_bytes(bytes: &[u8]) -> Vec<u8> {
+    let mut decoder = flate2::read::GzDecoder::new(bytes);
+    let mut out = Vec::new();
+    decoder.read_to_end(&mut out).expect("gunzip read");
+    out
+}
+
+#[test]
+fn gzip_response_is_requested_and_decompressed_for_json_and_blobs() {
+    let tiny_blob = b"tinyblob".to_vec();
+    let shared_blob = "shared markdown line\n".repeat(200).into_bytes();
+    let tiny_gz = gzip_bytes(&tiny_blob);
+    let shared_gz = gzip_bytes(&shared_blob);
+    assert!(
+        tiny_gz.len() > tiny_blob.len(),
+        "tiny gzipped blob should exceed uncompressed limit_bytes to prove wire overhead is allowed"
+    );
+    let log_json = serde_json::to_vec(&json!({
+        "ok": true,
+        "ops": [remote_row("peer", 0, "workspace.init", json!({"note": "a".repeat(2048)}))],
+        "nextCursor": 1,
+        "hasMore": false
+    }))
+    .unwrap();
+    let log_gz = gzip_bytes(&log_json);
+    let seen_accept = Arc::new(Mutex::new(Vec::new()));
+    let recorded_accept = Arc::clone(&seen_accept);
+    let server = FakeServer::start(move |request| {
+        recorded_accept
+            .lock()
+            .unwrap()
+            .push(request.header("accept-encoding").map(str::to_owned));
+        match request.path() {
+            "/sync/ws/log" => TestResponse {
+                status: 200,
+                headers: vec![
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("content-encoding".to_owned(), "gzip".to_owned()),
+                ],
+                body: log_gz.clone(),
+            },
+            path if path.starts_with("/sync/ws/blobs/") => {
+                TestResponse::bytes(tiny_gz.clone()).with_header("content-encoding", "gzip")
+            }
+            path if path.starts_with("/sync/shares/share-1/blobs/") => {
+                TestResponse::bytes(shared_gz.clone()).with_header("content-encoding", "gzip")
+            }
+            other => panic!("unexpected path {other}"),
+        }
+    });
+    let relay = transport(&server);
+    let page = relay
+        .pull(PullRequest {
+            include_work_references: false,
+            reference_after: None,
+            workspace_id: "ws".into(),
+            replication_epoch: "epoch".into(),
+            stream_identity: "stream".into(),
+            cursor: 0,
+            limit: 10,
+        })
+        .expect("gzipped JSON pull");
+    assert_eq!(page.ops.len(), 1);
+    assert_eq!(page.ops[0].payload["note"], "a".repeat(2048));
+
+    let batch = relay
+        .download_blobs(BlobDownloadBatchRequest {
+            workspace_id: "ws".into(),
+            replication_epoch: "epoch".into(),
+            stream_identity: "stream".into(),
+            blobs: vec![BlobDownloadSpec {
+                sha256: hex_sha256(&tiny_blob),
+                limit_bytes: tiny_blob.len(),
+            }],
+        })
+        .expect("gzipped tiny blob download");
+    assert_eq!(
+        batch.results[0].as_ref().map(|blob| blob.bytes.as_slice()),
+        Ok(tiny_blob.as_slice())
+    );
+
+    let shared = relay
+        .share_blob(ShareBlobRequest {
+            share_id: "share-1".into(),
+            sha256: hex_sha256(&shared_blob),
+        })
+        .expect("gzipped share blob");
+    assert_eq!(shared.bytes, shared_blob);
+
+    let accepts = seen_accept.lock().unwrap();
+    assert_eq!(accepts.len(), 3);
+    assert!(
+        accepts
+            .iter()
+            .all(|header| header.as_deref().is_some_and(|v| v.contains("gzip"))),
+        "every request must advertise gzip in Accept-Encoding: {accepts:?}"
+    );
+}
+
+#[test]
+fn gzip_zip_bomb_exceeding_response_limits_is_rejected() {
+    let bomb = gzip_bytes(&vec![0_u8; 256 * 1024]);
+    assert!(
+        bomb.len() < 1024,
+        "test bomb must compress below the smallest response limit"
+    );
+    let oversized_error_gz = gzip_bytes(
+        format!(
+            r#"{{"code":"blob_not_found","padding":"{}"}}"#,
+            "x".repeat(128 * 1024)
+        )
+        .as_bytes(),
+    );
+    assert!(oversized_error_gz.len() < 1024);
+    let etag = "a".repeat(64);
+    let server =
+        FakeServer::start(
+            move |request| match (request.method.as_str(), request.path()) {
+                ("GET", path) if path.starts_with("/sync/ws/blobs/") => {
+                    TestResponse::bytes(bomb.clone()).with_header("content-encoding", "gzip")
+                }
+                ("GET", "/sync/ws/keys") => TestResponse::bytes(bomb.clone())
+                    .with_header("content-type", "application/json")
+                    .with_header("content-encoding", "gzip")
+                    .with_header("etag", &format!("\"{etag}\"")),
+                ("PUT", "/sync/ws/keys") => TestResponse::bytes(bomb.clone())
+                    .with_header("content-encoding", "gzip")
+                    .with_header("etag", &format!("\"{etag}\"")),
+                ("GET", "/sync/ws/log") => TestResponse {
+                    status: 500,
+                    headers: vec![
+                        ("content-type".to_owned(), "application/json".to_owned()),
+                        ("content-encoding".to_owned(), "gzip".to_owned()),
+                    ],
+                    body: oversized_error_gz.clone(),
+                },
+                other => panic!("unexpected request {other:?}"),
+            },
+        );
+    let relay = transport(&server);
+    let batch = relay
+        .download_blobs(BlobDownloadBatchRequest {
+            workspace_id: "ws".into(),
+            replication_epoch: "epoch".into(),
+            stream_identity: "stream".into(),
+            blobs: vec![BlobDownloadSpec {
+                sha256: "b".repeat(64),
+                limit_bytes: 1024,
+            }],
+        })
+        .expect("batch returns per-blob result");
+    assert_eq!(
+        batch.results,
+        vec![Err(RelayError::BlobTooLarge {
+            constraint: "MAX_INGEST_BLOB_BYTES",
+            limit_bytes: 1024,
+            observed: ObservedBytes::AtLeast(1025),
+        })]
+    );
+    assert_eq!(
+        relay.download_key_envelope(KeyEnvelopeDownloadRequest {
+            workspace_id: "ws".into(),
+            replication_epoch: "epoch".into(),
+            stream_identity: "stream".into(),
+        }),
+        Err(RelayError::InvalidResponse)
+    );
+    assert_eq!(
+        relay.upload_key_envelope(KeyEnvelopeRequest {
+            workspace_id: "ws".into(),
+            replication_epoch: "epoch".into(),
+            stream_identity: "stream".into(),
+            envelope_json: "{}".into(),
+            if_match: None,
+        }),
+        Err(RelayError::InvalidResponse)
+    );
+    assert_eq!(
+        probe(&relay),
+        Err(RelayError::ServerInternal),
+        "gzipped error body expanding past 64 KiB must be discarded rather than parsed"
+    );
+}
+
+#[test]
+fn outbound_request_gzip_is_negotiated_and_skips_small_and_incompressible_bodies() {
+    use dohc_engine_sync::{
+        PushRequest, ShareBlobUploadRequest, ShareCollectionWriteRequest, ShareProposalChange,
+        ShareProposalSubmitRequest,
+    };
+
+    struct Captured {
+        route: String,
+        encoding: Option<String>,
+        content_type: Option<String>,
+        body: Vec<u8>,
+    }
+
+    let advertise_gzip = Arc::new(AtomicBool::new(false));
+    let server_advertise = Arc::clone(&advertise_gzip);
+    let captured = Arc::new(Mutex::new(Vec::<Captured>::new()));
+    let recorded = Arc::clone(&captured);
+    let server = FakeServer::start(move |request| {
+        recorded.lock().unwrap().push(Captured {
+            route: format!("{} {}", request.method, request.path()),
+            encoding: request.header("content-encoding").map(str::to_owned),
+            content_type: request.header("content-type").map(str::to_owned),
+            body: request.body.clone(),
+        });
+        let mut response = match (request.method.as_str(), request.path()) {
+            ("GET", "/sync/ws/log") => log_page(Vec::new(), 0, false),
+            ("GET", "/sync/ws/hosted/log") => TestResponse::json(
+                200,
+                json!({"ok": true, "scope": hosted_scope(), "ops": [], "nextCursor": 0, "hasMore": false}),
+            ),
+            ("POST", "/sync/ws/log")
+            | ("POST", "/sync/ws/hosted/log")
+            | ("POST", "/sync/shares/share-1/log") => TestResponse::json(
+                200,
+                json!({"ok": true, "accepted": 1, "inserted": 1, "skipped": 0, "currentMaxOriginSeq": 0}),
+            ),
+            ("POST", "/sync/ws/blobs/have") => {
+                TestResponse::json(200, json!({"ok": true, "missing": []}))
+            }
+            ("POST", "/sync/shares/share-1/proposals") => {
+                TestResponse::json(200, json!({"ok": true, "proposalId": "p1", "ops": 1}))
+            }
+            ("POST", "/sync/shares/share-1/collection-writes") => {
+                TestResponse::json(200, json!({"ok": true, "paths": ["docs/a.md"]}))
+            }
+            ("PUT", path) if path.contains("/blobs/") => {
+                TestResponse::json(200, json!({"ok": true}))
+            }
+            other => panic!("unexpected request {other:?}"),
+        };
+        if server_advertise.load(Ordering::SeqCst) {
+            response = response.with_header("accept-encoding", "gzip, zstd");
+        } else {
+            response = response.with_header("accept-encoding", "gzip;q=0, deflate");
+        }
+        response
+    });
+
+    let big_text = "compressible markdown content line\n".repeat(120);
+    let big_blob = big_text.as_bytes().to_vec();
+    let big_op = |payload: Value| ReplicationEnvelope {
+        settlement_admission: None,
+        admitted_author_snapshot: None,
+        workspace_id: "ws".into(),
+        origin_id: "local".into(),
+        origin_seq: 0,
+        relay_seq: None,
+        op_kind: "probe".into(),
+        payload,
+        recorded_at_ms: 1,
+    };
+
+    // Before the relay advertises Accept-Encoding: gzip, uploads stay uncompressed.
+    let relay = transport(&server);
+    probe(&relay).expect("probe with q=0 header");
+    relay
+        .push(PushRequest {
+            work_references: Vec::new(),
+            workspace_id: "ws".into(),
+            replication_epoch: "epoch".into(),
+            stream_identity: "stream".into(),
+            origin_id: "local".into(),
+            after_seq: -1,
+            ops: vec![big_op(json!({"text": big_text}))],
+        })
+        .expect("uncompressed push");
+    relay
+        .upload_blob(BlobUploadRequest {
+            workspace_id: "ws".into(),
+            replication_epoch: "epoch".into(),
+            stream_identity: "stream".into(),
+            sha256: hex_sha256(&big_blob),
+            bytes: big_blob.clone(),
+        })
+        .expect("uncompressed blob");
+    {
+        let log = captured.lock().unwrap();
+        assert_eq!(
+            log[1].encoding, None,
+            "push must stay raw before negotiation"
+        );
+        assert_eq!(
+            log[2].encoding, None,
+            "blob PUT must stay raw before negotiation"
+        );
+        assert_eq!(log[2].body, big_blob);
+    }
+
+    // Relay starts advertising Accept-Encoding: gzip, zstd.
+    advertise_gzip.store(true, Ordering::SeqCst);
+    probe(&relay).expect("learn relay accepts gzip");
+    captured.lock().unwrap().clear();
+
+    // Large JSON POSTs compress with Content-Encoding: gzip.
+    relay
+        .push(PushRequest {
+            work_references: Vec::new(),
+            workspace_id: "ws".into(),
+            replication_epoch: "epoch".into(),
+            stream_identity: "stream".into(),
+            origin_id: "local".into(),
+            after_seq: -1,
+            ops: vec![big_op(json!({"text": big_text}))],
+        })
+        .expect("gzipped push");
+    relay
+        .share_log_push(ShareLogPushRequest {
+            share_id: "share-1".into(),
+            origin_id: "member".into(),
+            ops: vec![ShareReplicationEnvelope {
+                origin_id: "member".into(),
+                origin_seq: 0,
+                op_kind: "probe".into(),
+                payload: json!({"text": big_text}),
+                recorded_at_ms: 1,
+            }],
+        })
+        .expect("gzipped share log push");
+    let big_change = ShareProposalChange {
+        based_on_path: Some(format!("docs/{}.md", "a".repeat(600))),
+        based_on_blob_sha256: Some("a".repeat(64)),
+        operation: "write".into(),
+        after_path: Some(format!("docs/{}.md", "b".repeat(600))),
+        after_blob_sha256: Some("b".repeat(64)),
+        after_content_kind: Some("text".into()),
+        after_byte_length: Some(42),
+        recorded_at_ms: 1,
+    };
+    relay
+        .share_proposal_submit(ShareProposalSubmitRequest {
+            share_id: "share-1".into(),
+            submit_id: "sub-1".into(),
+            ops: vec![big_change.clone()],
+        })
+        .expect("gzipped proposal submit");
+    relay
+        .share_collection_write(ShareCollectionWriteRequest {
+            share_id: "share-1".into(),
+            submit_id: "sub-2".into(),
+            changes: vec![big_change],
+        })
+        .expect("gzipped collection write");
+    relay
+        .blobs_have(BlobHaveRequest {
+            workspace_id: "ws".into(),
+            replication_epoch: "epoch".into(),
+            stream_identity: "stream".into(),
+            sha256s: (0..25).map(|i| format!("{i:064x}")).collect(),
+        })
+        .expect("gzipped blobs_have");
+
+    // Hosted transport learns gzip from pull_hosted and compresses push_hosted.
+    let hosted = transport(&server).hosted();
+    hosted
+        .pull_hosted(hosted_pull(None, None))
+        .expect("hosted pull learns gzip");
+    hosted
+        .push_hosted(PushRequest {
+            work_references: Vec::new(),
+            workspace_id: "ws".into(),
+            replication_epoch: "epoch".into(),
+            stream_identity: "stream".into(),
+            origin_id: "service-host:host".into(),
+            after_seq: -1,
+            ops: vec![big_op(json!({"text": big_text}))],
+        })
+        .expect("gzipped hosted push");
+
+    // Small JSON stays uncompressed.
+    relay
+        .push(PushRequest {
+            work_references: Vec::new(),
+            workspace_id: "ws".into(),
+            replication_epoch: "epoch".into(),
+            stream_identity: "stream".into(),
+            origin_id: "local".into(),
+            after_seq: -1,
+            ops: Vec::new(),
+        })
+        .expect("small push");
+
+    // Large compressible blobs compress; magic-header & high-entropy blobs stay raw.
+    relay
+        .upload_blob(BlobUploadRequest {
+            workspace_id: "ws".into(),
+            replication_epoch: "epoch".into(),
+            stream_identity: "stream".into(),
+            sha256: hex_sha256(&big_blob),
+            bytes: big_blob.clone(),
+        })
+        .expect("gzipped workspace blob");
+    relay
+        .share_blob_upload(ShareBlobUploadRequest {
+            share_id: "share-1".into(),
+            sha256: hex_sha256(&big_blob),
+            bytes: big_blob.clone(),
+        })
+        .expect("gzipped share blob");
+
+    let magic_samples: Vec<Vec<u8>> = [
+        b"\x89PNG\r\n\x1a\n".as_slice(),
+        b"\xFF\xD8\xFF\xE0",
+        b"GIF89a",
+        b"RIFF\x00\x00\x00\x00WEBP",
+        b"\x1F\x8B\x08\x00",
+        b"\x28\xB5\x2F\xFD",
+        b"PK\x03\x04",
+        b"%PDF-1.7",
+        b"wOF2",
+        b"\x00\x00\x00\x18ftypmp42",
+        b"OggS",
+        b"fLaC",
+    ]
+    .into_iter()
+    .map(|prefix| {
+        let mut bytes = prefix.to_vec();
+        bytes.resize(4096, 0);
+        bytes
+    })
+    .collect();
+    for sample in &magic_samples {
+        relay
+            .upload_blob(BlobUploadRequest {
+                workspace_id: "ws".into(),
+                replication_epoch: "epoch".into(),
+                stream_identity: "stream".into(),
+                sha256: hex_sha256(sample),
+                bytes: sample.clone(),
+            })
+            .expect("magic-header blob");
+    }
+
+    // Deterministic high-entropy incompressible bytes (chained SHA-256).
+    let mut high_entropy = b"DATA".to_vec();
+    let mut seed = b"entropy-seed".to_vec();
+    while high_entropy.len() < 4096 {
+        let digest = hex_sha256(&seed);
+        for pair in digest.as_bytes().chunks_exact(2) {
+            high_entropy.push(u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap());
+        }
+        seed = digest.into_bytes();
+    }
+    relay
+        .upload_blob(BlobUploadRequest {
+            workspace_id: "ws".into(),
+            replication_epoch: "epoch".into(),
+            stream_identity: "stream".into(),
+            sha256: hex_sha256(&high_entropy),
+            bytes: high_entropy.clone(),
+        })
+        .expect("high-entropy blob");
+
+    let log = captured.lock().unwrap();
+    // Indices: 0..5 = 5 JSON POSTs, 5 = hosted pull, 6 = hosted push, 7 = small push,
+    // 8 = workspace blob, 9 = share blob, 10..22 = 12 magic blobs, 22 = high-entropy blob.
+    for index in [0_usize, 1, 2, 3, 4, 6] {
+        let entry = &log[index];
+        assert_eq!(
+            entry.encoding.as_deref(),
+            Some("gzip"),
+            "{} should gzip",
+            entry.route
+        );
+        assert_eq!(
+            entry.content_type.as_deref(),
+            Some("application/json"),
+            "{}",
+            entry.route
+        );
+        let decoded = gunzip_bytes(&entry.body);
+        assert!(
+            entry.body.len() < decoded.len(),
+            "{} compressed must shrink",
+            entry.route
+        );
+        let parsed: Value = serde_json::from_slice(&decoded).expect("decompressed valid JSON");
+        assert!(parsed.is_object(), "{}", entry.route);
+    }
+    assert_eq!(
+        log[7].encoding, None,
+        "small JSON push must stay uncompressed"
+    );
+    for index in [8_usize, 9] {
+        let entry = &log[index];
+        assert_eq!(
+            entry.encoding.as_deref(),
+            Some("gzip"),
+            "{} should gzip",
+            entry.route
+        );
+        assert_eq!(
+            entry.content_type.as_deref(),
+            Some("application/octet-stream"),
+            "{}",
+            entry.route
+        );
+        assert!(entry.body.len() < big_blob.len(), "{}", entry.route);
+        assert_eq!(gunzip_bytes(&entry.body), big_blob, "{}", entry.route);
+    }
+    for (offset, sample) in magic_samples.iter().enumerate() {
+        let entry = &log[10 + offset];
+        assert_eq!(
+            entry.encoding, None,
+            "magic sample {offset} on {} must skip gzip",
+            entry.route
+        );
+        assert_eq!(&entry.body, sample);
+    }
+    let entropy_entry = &log[10 + magic_samples.len()];
+    assert_eq!(
+        entropy_entry.encoding, None,
+        "incompressible high-entropy blob must stay uncompressed"
+    );
+    assert_eq!(entropy_entry.body, high_entropy);
+}

@@ -5538,3 +5538,239 @@ fn share_view_pull_reads_every_page_an_earlier_pass_decided_whatever_the_clock_s
         (0, true, 30)
     );
 }
+
+#[test]
+fn share_view_pull_reuses_local_sqlite_blobs_without_fetching_from_relay() {
+    let (_scratch, _path, mut engine) = open_store();
+    seed_replication_version(&mut engine, "main", "main");
+
+    let local_text = b"already in local text blobs\n".to_vec();
+    let local_text_sha = dohc_engine_storage::hex_sha256(&local_text);
+    let local_bin = vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4];
+    let local_bin_sha = dohc_engine_storage::hex_sha256(&local_bin);
+    let remote_text = b"needs download from relay\n".to_vec();
+    let remote_text_sha = dohc_engine_storage::hex_sha256(&remote_text);
+
+    crate::hydrate_blob_content(
+        &mut engine,
+        &crate::BlobHydration {
+            sha256: local_text_sha.clone(),
+            content: crate::BlobContent::Text(String::from_utf8(local_text.clone()).unwrap()),
+        },
+        &NoFaults,
+    )
+    .expect("seed local text blob");
+    crate::hydrate_blob_content(
+        &mut engine,
+        &crate::BlobHydration {
+            sha256: local_bin_sha.clone(),
+            content: crate::BlobContent::Binary(local_bin.clone()),
+        },
+        &NoFaults,
+    )
+    .expect("seed local binary blob");
+
+    // Deliberately omit the two local blobs from the relay's blob map: any HTTP
+    // fetch for them would fail with InvalidResponse.
+    let relay = PagedShareRelay::new(
+        [],
+        [(
+            0,
+            ShareViewResponse {
+                reach_signatures: None,
+                work_references: Vec::new(),
+                next_reference_after: None,
+                reference_has_more: false,
+                ops: vec![
+                    share_view_write_op(0, "docs/remote.md", &remote_text_sha),
+                    share_view_write_op(1, "docs/local.md", &local_text_sha),
+                    share_view_binary_write_op(2, "docs/local.png", &local_bin_sha),
+                ],
+                next_cursor: 3,
+                has_more: false,
+            },
+        )],
+    )
+    .with_view_blobs([(remote_text_sha.clone(), remote_text.clone())]);
+    let client = RelaySyncClient::new(relay);
+
+    let outcome = client
+        .pull_share_view(
+            &mut engine,
+            "ws",
+            "share",
+            &tracked_grant(["docs"]),
+            &NoFaults,
+        )
+        .expect("pull reuses local blobs");
+
+    assert_eq!(
+        (outcome.fetched, outcome.applied, outcome.skipped),
+        (3, 3, 0)
+    );
+    assert_eq!(
+        *client.transport().share_blob_calls.lock().unwrap(),
+        [remote_text_sha],
+        "blobs already in local SQLite must not be requested over HTTP"
+    );
+    assert_eq!(
+        *client.transport().share_blob_batches.lock().unwrap(),
+        [1],
+        "batch prefetch must skip blobs already present in local SQLite"
+    );
+    let store = VersionedTextStore::new(&mut engine);
+    assert_eq!(
+        store
+            .read_text("ws", "main", "docs/local.md")
+            .unwrap()
+            .map(|s| s.text.into_bytes()),
+        Some(local_text)
+    );
+    assert_eq!(
+        store
+            .read_text("ws", "main", "docs/remote.md")
+            .unwrap()
+            .map(|s| s.text.into_bytes()),
+        Some(remote_text)
+    );
+    assert_eq!(
+        store
+            .read_binary("ws", "main", "docs/local.png")
+            .unwrap()
+            .map(|s| s.bytes),
+        Some(local_bin)
+    );
+}
+
+#[test]
+fn share_view_pull_retains_cached_blobs_across_batches_within_budget() {
+    let (_scratch, _path, mut engine) = open_store();
+    seed_replication_version(&mut engine, "main", "main");
+
+    // 9 distinct blobs + 2 repeats of batch-1 blobs in batch 2 (index 9 and 10).
+    let distinct: Vec<Vec<u8>> = (0..9)
+        .map(|i| format!("Version payload {i}.\n").into_bytes())
+        .collect();
+    let mut sequence = distinct.clone();
+    sequence.push(distinct[0].clone());
+    sequence.push(distinct[1].clone());
+
+    let client = RelaySyncClient::new(note_share_relay(&sequence));
+    let _ = crate::relay::take_local_blob_bytes_call_count();
+    let outcome = client
+        .pull_share_view(
+            &mut engine,
+            "ws",
+            "share",
+            &tracked_grant(["docs"]),
+            &NoFaults,
+        )
+        .expect("pull with repeats across >8-blob batch boundary");
+
+    assert_eq!(
+        (outcome.fetched, outcome.applied, outcome.skipped),
+        (11, 11, 0)
+    );
+    assert_eq!(
+        *client.transport().share_blob_calls.lock().unwrap(),
+        distinct
+            .iter()
+            .map(|b| dohc_engine_storage::hex_sha256(b))
+            .collect::<Vec<_>>(),
+        "blobs fetched in batch 1 must not be re-downloaded in batch 2"
+    );
+    assert_eq!(
+        *client.transport().share_blob_batches.lock().unwrap(),
+        [8, 1],
+        "batch 2 must skip blobs already retained in the bounded cache"
+    );
+    // Only the 2 cold batch-start misses (index 0 and index 8) probe SQLite via
+    // local_blob_bytes (2 kinds each = 4); the repeated batch-1 blobs at indices
+    // 9 and 10 are answered straight from the in-memory LRU cache without SQLite.
+    assert_eq!(
+        crate::relay::take_local_blob_bytes_call_count(),
+        4,
+        "repeated blobs across batches should hit the in-memory LRU cache"
+    );
+    assert_eq!(note_text(&mut engine), Some(distinct[1].clone()));
+
+    // Exceed both the 128-entry cap and the 8 MiB byte budget: evicted entries
+    // stay bounded in RAM and still fall back to SQLite without HTTP re-download.
+    let (_scratch2, _path2, mut engine2) = open_store();
+    seed_replication_version(&mut engine2, "main", "main");
+    let many: Vec<Vec<u8>> = (0..136)
+        .map(|i| format!("Entry {i}.\n").into_bytes())
+        .collect();
+    let mut many_seq = many.clone();
+    many_seq.push(many[0].clone());
+    let many_client = RelaySyncClient::new(note_share_relay(&many_seq));
+    let _ = crate::relay::take_local_blob_bytes_call_count();
+    let many_outcome = many_client
+        .pull_share_view(
+            &mut engine2,
+            "ws",
+            "share",
+            &tracked_grant(["docs"]),
+            &NoFaults,
+        )
+        .expect("pull exceeding 128-entry LRU cap");
+    assert_eq!((many_outcome.fetched, many_outcome.applied), (137, 137));
+    assert_eq!(
+        many_client
+            .transport()
+            .share_blob_calls
+            .lock()
+            .unwrap()
+            .len(),
+        136,
+        "evicted blob must fall back to local SQLite without HTTP re-download"
+    );
+    // 17 cold batch starts (136 / 8) * 2 + 1 local SQLite fallback for evicted many[0] = 35.
+    assert_eq!(
+        crate::relay::take_local_blob_bytes_call_count(),
+        35,
+        "oldest blob must be evicted once >128 entries pass and fall back to SQLite"
+    );
+    assert_eq!(note_text(&mut engine2), Some(many[0].clone()));
+
+    // Byte-budget eviction: 3 distinct 3 MiB blobs (9 MiB > 8 MiB) then repeat blob 0.
+    let (_scratch3, _path3, mut engine3) = open_store();
+    seed_replication_version(&mut engine3, "main", "main");
+    let big: Vec<Vec<u8>> = (0_u8..3)
+        .map(|tag| vec![b'a' + tag; 3 * 1024 * 1024])
+        .collect();
+    let big_seq = vec![
+        big[0].clone(),
+        big[1].clone(),
+        big[2].clone(),
+        big[0].clone(),
+    ];
+    let big_client = RelaySyncClient::new(note_share_relay(&big_seq));
+    let _ = crate::relay::take_local_blob_bytes_call_count();
+    let big_outcome = big_client
+        .pull_share_view(
+            &mut engine3,
+            "ws",
+            "share",
+            &tracked_grant(["docs"]),
+            &NoFaults,
+        )
+        .expect("pull exceeding 8 MiB cache budget");
+    assert_eq!((big_outcome.fetched, big_outcome.applied), (4, 4));
+    assert_eq!(
+        big_client
+            .transport()
+            .share_blob_calls
+            .lock()
+            .unwrap()
+            .len(),
+        3,
+        "evicted 3 MiB blob must fall back to local SQLite without HTTP re-download"
+    );
+    assert_eq!(
+        crate::relay::take_local_blob_bytes_call_count(),
+        3,
+        "blob evicted by 8 MiB budget must fall back to SQLite (2 cold miss + 1 fallback)"
+    );
+    assert_eq!(note_text(&mut engine3), Some(big[0].clone()));
+}
