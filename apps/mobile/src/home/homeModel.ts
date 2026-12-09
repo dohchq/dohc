@@ -57,15 +57,15 @@ type Folder = {
   readonly pages: WorkspaceFile[];
 };
 
+type FolderRow = Extract<HomeRow, { kind: "folder" }>;
+
+/** A folder with its rows built once, so a folder toggle hands the same row objects back to Home's memoized rows. */
 type SortedFolder = {
   readonly path: string;
-  readonly name: string;
+  readonly closed: FolderRow;
+  readonly opened: FolderRow;
   readonly folders: readonly SortedFolder[];
-  readonly pages: readonly {
-    readonly path: string;
-    readonly objectId: string;
-    readonly name: string;
-  }[];
+  readonly pages: readonly HomeRow[];
 };
 
 export interface HomeTree {
@@ -143,16 +143,33 @@ export function revealedPages(rows: readonly HomeRow[], passed: Set<string>): st
   return fresh;
 }
 
-function sortFolder(name: string, folder: Folder): SortedFolder {
-  return {
+function sortFolder(name: string, folder: Folder, depth: number): SortedFolder {
+  const closed: FolderRow = {
+    kind: "folder",
+    key: `folder:${folder.path}`,
     path: folder.path,
     name,
+    depth,
+    open: false,
+  };
+  return {
+    path: folder.path,
+    closed,
+    opened: { ...closed, open: true },
     folders: [...folder.folders]
       .sort(([a], [b]) => collator.compare(a, b))
-      .map(([childName, child]) => sortFolder(childName, child)),
+      .map(([childName, child]) => sortFolder(childName, child, depth + 1)),
     pages: folder.pages
       .map((page) => ({ path: page.path, objectId: page.objectId, name: pageTitle(page.path) }))
-      .sort((a, b) => collator.compare(a.name, b.name) || collator.compare(a.path, b.path)),
+      .sort((a, b) => collator.compare(a.name, b.name) || collator.compare(a.path, b.path))
+      .map((page): HomeRow => ({
+        kind: "page",
+        key: `page:${page.path}`,
+        path: page.path,
+        objectId: page.objectId,
+        name: page.name,
+        depth: depth + 1,
+      })),
   };
 }
 
@@ -219,7 +236,8 @@ export function buildHomeTree(
       }));
   const sketchesAll = sortedRows("sketch", sketches);
   return {
-    root: sortFolder("", root),
+    // The root has no row of its own; its children sit at depth 0.
+    root: sortFolder("", root, -1),
     sketches: { shown: sketchesAll.slice(0, FILES_SHOWN), count: sketchesAll.length },
     othersSorted: sortedRows("other", others),
   };
@@ -232,31 +250,15 @@ export function flattenHomeTree(
   showAllOthers = false,
 ): { pages: HomeRow[]; sketches: FirstFiles; others: FirstFiles } {
   const pages: HomeRow[] = [];
-  const walk = (folder: SortedFolder, depth: number) => {
+  const walk = (folder: SortedFolder) => {
     for (const child of folder.folders) {
       const open = expanded.has(child.path);
-      pages.push({
-        kind: "folder",
-        key: `folder:${child.path}`,
-        path: child.path,
-        name: child.name,
-        depth,
-        open,
-      });
-      if (open) walk(child, depth + 1);
+      pages.push(open ? child.opened : child.closed);
+      if (open) walk(child);
     }
-    for (const page of folder.pages) {
-      pages.push({
-        kind: "page",
-        key: `page:${page.path}`,
-        path: page.path,
-        objectId: page.objectId,
-        name: page.name,
-        depth,
-      });
-    }
+    for (const page of folder.pages) pages.push(page);
   };
-  walk(tree.root, 0);
+  walk(tree.root);
   return {
     pages,
     sketches: tree.sketches,

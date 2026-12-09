@@ -27,16 +27,26 @@ export type ConversationItem =
 let formatOffset = Number.NaN;
 let timeFormat: Intl.DateTimeFormat;
 let dayFormat: Intl.DateTimeFormat;
+// A time shows hours and minutes, so every moment in one minute formats the same. Cleared with the formats.
+const TIMES_KEPT = 512;
+const times = new Map<number, string>();
 function ensureFormats() {
   const offset = new Date().getTimezoneOffset();
   if (offset === formatOffset) return;
   formatOffset = offset;
   timeFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
   dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+  times.clear();
 }
 export const timeOf = (ms: number) => {
   ensureFormats();
-  return timeFormat.format(ms);
+  const minute = Math.floor(ms / 60_000);
+  const kept = times.get(minute);
+  if (kept !== undefined) return kept;
+  if (times.size >= TIMES_KEPT) times.clear();
+  const made = timeFormat.format(ms);
+  times.set(minute, made);
+  return made;
 };
 
 /**
@@ -78,8 +88,31 @@ export const localAuthor = (
     fills,
   );
 
+// A read that keeps an unchanged message's object keeps its drawn message too, so its row doesn't draw again. A
+// question or poll is drawn again each time: its card shows the replies the read has.
+const plainMessages = new WeakMap<
+  ChatMessage,
+  { readonly key: string; readonly fills: readonly string[]; readonly message: Message }
+>();
+
 /** A message from the server, with its question or poll as the server has it. */
 export function serverMessage(
+  entry: ChatMessage,
+  replies: { count: number; lastMs: number } | null,
+  fills: readonly string[],
+  shown?: Shown,
+): Message {
+  if (entry.decisionState !== null) return drawnMessage(entry, replies, fills, shown);
+  ensureFormats();
+  const key = `${formatOffset}:${replies ? `${replies.count}:${replies.lastMs}` : ""}`;
+  const kept = plainMessages.get(entry);
+  if (kept && kept.key === key && kept.fills === fills) return kept.message;
+  const message = drawnMessage(entry, replies, fills, shown);
+  plainMessages.set(entry, { key, fills, message });
+  return message;
+}
+
+function drawnMessage(
   entry: ChatMessage,
   replies: { count: number; lastMs: number } | null,
   fills: readonly string[],

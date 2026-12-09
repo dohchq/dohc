@@ -5,6 +5,7 @@ import type { SubmitOutcome } from "../conversation/conversationWrites";
 import type { Decision, LocalMark } from "../conversation/types";
 import type { LocalActions } from "../conversation/useOutbox";
 import type { NoticeRecord } from "../server/notices";
+import type { AccountWorkspace } from "../server/api";
 import type { WorkspaceList } from "../server/workspaceList";
 import type { NoticeAction } from "./noticeWrites";
 
@@ -120,6 +121,27 @@ export type PhoneTarget =
   | { readonly kind: "page"; readonly workspaceId: string; readonly path: string }
   | { readonly kind: "agents" };
 
+const indexes = new WeakMap<readonly AccountWorkspace[], ReadonlyMap<string, AccountWorkspace>>();
+
+/**
+ * The list's entry for a workspace, from an index built once per list, so each Notice looks its workspace up at once.
+ * The first entry wins, as `find` would.
+ */
+export function listedWorkspace(
+  workspaces: readonly AccountWorkspace[],
+  workspaceId: string,
+): AccountWorkspace | undefined {
+  let index = indexes.get(workspaces);
+  if (!index) {
+    const byId = new Map<string, AccountWorkspace>();
+    for (const entry of workspaces)
+      if (!byId.has(entry.workspaceId)) byId.set(entry.workspaceId, entry);
+    indexes.set(workspaces, byId);
+    index = byId;
+  }
+  return index.get(workspaceId);
+}
+
 /**
  * Where the phone can open a Notice's target, or null when only a computer can. A thread or page opens only in a
  * workspace the account's list, as the server last confirmed it, shows on this phone and can open. The Notice's
@@ -131,7 +153,7 @@ export function phoneTarget(record: NoticeRecord, list: WorkspaceList): PhoneTar
   if (target.settings === "agents") return { kind: "agents" };
   const workspaceId = record.workspaceId;
   if (workspaceId === null || list.status !== "ready" || list.pending.has(workspaceId)) return null;
-  const entry = list.workspaces.find((item) => item.workspaceId === workspaceId);
+  const entry = listedWorkspace(list.workspaces, workspaceId);
   if (!entry?.showOnPhone || !entry.canOpen) return null;
   if (target.thread !== undefined)
     return {
@@ -190,8 +212,10 @@ export function presentNotice(
       ? openAction(record, context.list)
       : given;
   const workspace =
-    context.list.status === "ready" && record.workspaceId !== context.currentWorkspaceId
-      ? context.list.workspaces.find((item) => item.workspaceId === record.workspaceId)
+    context.list.status === "ready" &&
+    record.workspaceId !== null &&
+    record.workspaceId !== context.currentWorkspaceId
+      ? listedWorkspace(context.list.workspaces, record.workspaceId)
       : undefined;
   return {
     id: `relay:${record.noticeId}`,

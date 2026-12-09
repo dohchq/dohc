@@ -11,6 +11,7 @@ const deletedDirs: string[] = [];
 let beforeFileWrite: ((uri: string, bytes: Uint8Array) => void) | null = null;
 let mockFileSizeOverride: number | undefined;
 let bytesReadCount = 0;
+let headerReads: number[] = [];
 
 vi.mock("expo-file-system", () => {
   class MockFile {
@@ -34,6 +35,26 @@ vi.mock("expo-file-system", () => {
       const data = files.get(this.uri);
       if (!data) throw new Error("missing");
       return new Uint8Array(data);
+    }
+    async base64() {
+      bytesReadCount += 1;
+      const data = files.get(this.uri);
+      if (!data) throw new Error("missing");
+      return Buffer.from(data).toString("base64");
+    }
+    open(mode: string) {
+      const data = files.get(this.uri);
+      if (!data || mode !== "r") throw new Error("cannot open");
+      let offset = 0;
+      return {
+        async readBytes(length: number) {
+          headerReads.push(length);
+          const chunk = data.slice(offset, offset + length);
+          offset += chunk.byteLength;
+          return chunk;
+        },
+        close() {},
+      };
     }
     delete() {
       files.delete(this.uri);
@@ -61,6 +82,7 @@ vi.mock("expo-file-system", () => {
   return {
     Directory: MockDirectory,
     File: MockFile,
+    FileMode: { ReadOnly: "r", ReadWrite: "rw" },
     Paths: { cache: { uri: "file:///cache" } },
   };
 });
@@ -80,6 +102,7 @@ import {
   pickChatDocuments,
   pickChatMedia,
   BINARY_CACHE_DIR,
+  base64ByteLength,
   classifyFilePreview,
   clearBinaryCacheOnSignInChange,
   clearBinaryFileCache,
@@ -102,6 +125,7 @@ beforeEach(() => {
   beforeFileWrite = null;
   mockFileSizeOverride = undefined;
   bytesReadCount = 0;
+  headerReads = [];
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -154,6 +178,13 @@ describe("binary preview classification and safety", () => {
     expect(classifyFilePreview("notes.txt", over)).toEqual({ kind: "other", reason: "too-large" });
     expect(classifyFilePreview("notes.txt", withNul)).toEqual({ kind: "other" });
     expect(classifyFilePreview("notes.txt", badUtf8)).toEqual({ kind: "other" });
+  });
+
+  it("counts the bytes a padded base64 string holds", () => {
+    for (const length of [0, 1, 2, 3, 4, 5, 1000]) {
+      const bytes = new Uint8Array(length).fill(7);
+      expect(base64ByteLength(encodeBase64(bytes))).toBe(length);
+    }
   });
 
   it("sanitizes upload names and falls back to octet-stream when signature mismatches", () => {
@@ -329,6 +360,66 @@ describe("binary cache hygiene on Sign out and sign-in changes", () => {
     });
     expect(bytesReadCount).toBe(0);
     expect(files.has("file:///cache/picked.bin")).toBe(false);
+  });
+
+  it("reads a picked file as base64 natively, takes its type from its first bytes, and deletes the copy", async () => {
+    const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    files.set("file:///cache/photo.png", png);
+    vi.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({
+      canceled: false,
+      assets: [
+        {
+          name: "photo.png",
+          uri: "file:///cache/photo.png",
+          mimeType: "image/png",
+          lastModified: 1,
+        },
+      ],
+    });
+    await expect(pickDocument(1024)).resolves.toEqual({
+      ok: true,
+      name: "photo.png",
+      mimeType: "image/png",
+      bytesBase64: encodeBase64(png),
+    });
+    expect(headerReads).toEqual([16]);
+    expect(files.has("file:///cache/photo.png")).toBe(false);
+
+    files.set("file:///cache/fake.png", new TextEncoder().encode("<html>not a png</html>"));
+    vi.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({
+      canceled: false,
+      assets: [
+        { name: "fake.png", uri: "file:///cache/fake.png", mimeType: "image/png", lastModified: 1 },
+      ],
+    });
+    await expect(pickDocument(1024)).resolves.toMatchObject({
+      ok: true,
+      mimeType: "application/octet-stream",
+    });
+    expect(files.has("file:///cache/fake.png")).toBe(false);
+  });
+
+  it("refuses a picked file that reads empty or larger than its listed size allowed", async () => {
+    files.set("file:///cache/empty.txt", new Uint8Array());
+    vi.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({
+      canceled: false,
+      assets: [{ name: "empty.txt", uri: "file:///cache/empty.txt", size: 1, lastModified: 1 }],
+    });
+    await expect(pickDocument(1024)).resolves.toEqual({ ok: false, reason: "empty" });
+    expect(files.has("file:///cache/empty.txt")).toBe(false);
+
+    files.set("file:///cache/grew.bin", new Uint8Array(2000));
+    vi.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({
+      canceled: false,
+      assets: [{ name: "grew.bin", uri: "file:///cache/grew.bin", size: 10, lastModified: 1 }],
+    });
+    await expect(pickDocument(1024)).resolves.toEqual({
+      ok: false,
+      reason: "too-large",
+      name: "grew.bin",
+      size: 2000,
+    });
+    expect(files.has("file:///cache/grew.bin")).toBe(false);
   });
 });
 

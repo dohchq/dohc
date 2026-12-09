@@ -4,7 +4,7 @@ import { createServerClient } from "../server/client";
 import { deferred, testServer, type Answer } from "../server/testServer";
 import { answerReply } from "../notices/noticeAnswers";
 import type { ShownQuestion } from "../notices/noticeWrites";
-import type { ChatMessage } from "../server/workspaceReads";
+import { readStreamLanes, type ChatMessage } from "../server/workspaceReads";
 import { createChatWakes, wakeLine, wakeLines, wakeWords, type ChatWakes } from "./chatWakeState";
 
 // The wakes of the conversations on screen: each wanted conversation reads its context, then one wait per workspace
@@ -79,6 +79,7 @@ function setup() {
   stopping = wakes;
   return {
     server,
+    client,
     wakes,
     endSignIn() {
       current = false;
@@ -110,6 +111,44 @@ describe("createChatWakes", () => {
     );
     await vi.waitFor(() => expect(callsTo(waitPath("8"))).toHaveLength(1));
     expect(callsTo(CONTEXT)).toHaveLength(2);
+  });
+
+  it("joins a stream's lanes read on its way when a wake change reads its context, and reads anew when none is", async () => {
+    const { server, client, wakes, callsTo } = setup();
+    const first = deferred<Answer>();
+    const second = deferred<Answer>();
+    const lanesAnswer = deferred<Answer>();
+    server.on(
+      "POST",
+      CONTEXT,
+      context(stream, [wake(1)], "7"),
+      () => lanesAnswer.promise,
+      context(stream, [wake(1, { state: "unclaimed", canRetry: true })], "9"),
+    );
+    server.on("GET", waitPath("7"), () => first.promise);
+    server.on("GET", waitPath("8"), () => second.promise);
+    server.on("GET", waitPath("9"), never);
+    wakes.want("w1", STREAM, SHOWN);
+    await vi.waitFor(() => expect(callsTo(waitPath("7"))).toHaveLength(1));
+    // A new message: the stream's lanes read again, and the wake change arrives while that read is on its way.
+    const lanes = readStreamLanes(client, "w1", "g-1", new AbortController().signal);
+    await vi.waitFor(() => expect(callsTo(CONTEXT)).toHaveLength(2));
+    first.resolve(changes({ cursor: "8", threads: ["thread-1"] }));
+    await vi.waitFor(() => expect(callsTo(waitPath("8"))).toHaveLength(1));
+    lanesAnswer.resolve(
+      context(stream, [wake(1, { state: "claimed", winnerLabel: "Ice's Mac" })], "8"),
+    );
+    await expect(lanes).resolves.toMatchObject({ value: { kind: "lanes", canSend: true } });
+    await vi.waitFor(() =>
+      expect(wakes.view("w1", STREAM)?.byMessage.get("m-1")?.[0]?.state).toBe("claimed"),
+    );
+    expect(callsTo(CONTEXT)).toHaveLength(2);
+    // With nothing on its way, a wake change reads the context anew.
+    second.resolve(changes({ cursor: "9", threads: ["thread-1"] }));
+    await vi.waitFor(() =>
+      expect(wakes.view("w1", STREAM)?.byMessage.get("m-1")?.[0]?.state).toBe("unclaimed"),
+    );
+    expect(callsTo(CONTEXT)).toHaveLength(3);
   });
 
   it("takes the name only from the latest read", async () => {

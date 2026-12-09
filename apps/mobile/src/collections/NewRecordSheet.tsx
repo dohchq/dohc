@@ -2,7 +2,7 @@ import { collectionWords } from "@dohc/interface-words/collections";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { haptics } from "../haptics";
 import { askDiscardEdits } from "../confirm";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Modal,
@@ -47,6 +47,14 @@ const initialDrafts = (
     ]),
   );
 
+type FieldHandlers = {
+  readonly change: (next: Draft) => void;
+  readonly clear: () => void;
+  readonly pickRelation: () => void;
+  readonly pickAttachment: () => void;
+  readonly clearAttachment: () => void;
+};
+
 export function NewRecordSheet(props: {
   readonly open: boolean;
   readonly table: CollectionTable;
@@ -90,6 +98,27 @@ export function NewRecordSheet(props: {
   );
   const upload = useAttachmentUpload({ store: collections, tableId: table.tableId, onUploaded });
   const locked = saving || failed || upload.uploadingField !== null;
+  const { pick: pickAttachment, clearField: clearAttachment } = upload;
+  // One set of handlers per field, kept across renders, so typing in one field leaves the others' memoized inputs be.
+  const handlers = useMemo(
+    () =>
+      new Map(
+        table.createFields.map((field): [string, FieldHandlers] => [
+          field.fieldId,
+          {
+            change: (next: Draft) => setField(field.fieldId, next),
+            clear: () => setField(field.fieldId, ""),
+            pickRelation: () => setPickingId(field.fieldId),
+            pickAttachment: () => void pickAttachment(field.fieldId),
+            clearAttachment: () => {
+              clearAttachment(field.fieldId);
+              setField(field.fieldId, "");
+            },
+          },
+        ]),
+      ),
+    [table.createFields, setField, pickAttachment, clearAttachment],
+  );
   useEffect(() => {
     upload.reset();
     if (!open) return;
@@ -286,63 +315,56 @@ export function NewRecordSheet(props: {
                       onDiscard: () => collections.discardAction(actionKey),
                     })
                   : null}
-                {table.createFields.map((field) => (
-                  <View key={field.fieldId} style={styles.field}>
-                    {field.type === "checkbox" ? null : (
-                      <Text
-                        style={[styles.label, { color: theme.muted }]}
-                        accessibilityLabel={
-                          field.required ? `${field.name}, ${collectionWords.required}` : field.name
+                {table.createFields.map((field) => {
+                  const on = handlers.get(field.fieldId)!;
+                  return (
+                    <View key={field.fieldId} style={styles.field}>
+                      {field.type === "checkbox" ? null : (
+                        <Text
+                          style={[styles.label, { color: theme.muted }]}
+                          accessibilityLabel={
+                            field.required
+                              ? `${field.name}, ${collectionWords.required}`
+                              : field.name
+                          }
+                        >
+                          {field.name}
+                          {field.required ? " *" : ""}
+                        </Text>
+                      )}
+                      <FieldInput
+                        field={field}
+                        draft={
+                          drafts[field.fieldId] ??
+                          draftOf(field, field.default, { emptyDate: true })
                         }
-                      >
-                        {field.name}
-                        {field.required ? " *" : ""}
-                      </Text>
-                    )}
-                    <FieldInput
-                      field={field}
-                      draft={
-                        drafts[field.fieldId] ?? draftOf(field, field.default, { emptyDate: true })
-                      }
-                      onChange={(next) => setField(field.fieldId, next)}
-                      disabled={locked}
-                      error={errors[field.fieldId] ?? upload.errors[field.fieldId] ?? null}
-                      onClearDate={
-                        field.type === "date" && !field.required
-                          ? () => setField(field.fieldId, "")
-                          : null
-                      }
-                      relationLabels={labels[field.fieldId]}
-                      onPickRelation={
-                        field.type === "relation" && !locked
-                          ? () => setPickingId(field.fieldId)
-                          : undefined
-                      }
-                      attachmentName={
-                        field.type === "attachment" && typeof drafts[field.fieldId] === "string"
-                          ? (fileNames[drafts[field.fieldId] as string] ?? null)
-                          : null
-                      }
-                      uploadingAttachment={upload.uploadingField === field.fieldId}
-                      onPickAttachment={
-                        field.type === "attachment" && !locked
-                          ? () => void upload.pick(field.fieldId)
-                          : undefined
-                      }
-                      onClearAttachment={
-                        field.type === "attachment" && !field.required
-                          ? () => {
-                              upload.clearField(field.fieldId);
-                              setField(field.fieldId, "");
-                            }
-                          : null
-                      }
-                      onRetryAttachment={
-                        upload.retryable?.fieldId === field.fieldId ? upload.retry : null
-                      }
-                    />
-                  </View>
-                ))}
+                        onChange={on.change}
+                        disabled={locked}
+                        error={errors[field.fieldId] ?? upload.errors[field.fieldId] ?? null}
+                        onClearDate={field.type === "date" && !field.required ? on.clear : null}
+                        relationLabels={labels[field.fieldId]}
+                        onPickRelation={
+                          field.type === "relation" && !locked ? on.pickRelation : undefined
+                        }
+                        attachmentName={
+                          field.type === "attachment" && typeof drafts[field.fieldId] === "string"
+                            ? (fileNames[drafts[field.fieldId] as string] ?? null)
+                            : null
+                        }
+                        uploadingAttachment={upload.uploadingField === field.fieldId}
+                        onPickAttachment={
+                          field.type === "attachment" && !locked ? on.pickAttachment : undefined
+                        }
+                        onClearAttachment={
+                          field.type === "attachment" && !field.required ? on.clearAttachment : null
+                        }
+                        onRetryAttachment={
+                          upload.retryable?.fieldId === field.fieldId ? upload.retry : null
+                        }
+                      />
+                    </View>
+                  );
+                })}
               </ScrollView>
             </KeyboardAvoidingView>
           )}

@@ -61,6 +61,7 @@ import {
   canUndo,
   newRecordKey,
   recordKey,
+  recordRowKey,
   type RecordAction,
   type RecordChange,
   type WorkspaceCollections,
@@ -428,9 +429,6 @@ function Records({
   );
 }
 
-const recordRowKey = (record: CollectionRecord) =>
-  typeof record.id === "number" ? `n:${record.id}` : `s:${record.id}`;
-
 /** A record's row: the field that names it, then up to two more that have a value. */
 const RecordRow = memo(function RecordRow(props: {
   record: CollectionRecord;
@@ -443,16 +441,17 @@ const RecordRow = memo(function RecordRow(props: {
   const theme = useTheme();
   const lead = leadField(table);
   const name = recordName(lead, record.values, files, relations);
-  const details = table.fields
-    .filter((field) => field !== lead)
-    .flatMap(
-      (field) =>
-        rowText(
-          shownValue(field, record.values[field.fieldId], files, relations[field.fieldId]),
-          field.name,
-        ) ?? [],
-    )
-    .slice(0, 2);
+  // Stops at the two details shown, so a wide table formats no dates or relations it would drop.
+  const details: string[] = [];
+  for (const field of table.fields) {
+    if (details.length === 2) break;
+    if (field === lead) continue;
+    const text = rowText(
+      shownValue(field, record.values[field.fieldId], files, relations[field.fieldId]),
+      field.name,
+    );
+    if (text !== null) details.push(text);
+  }
   return (
     <RowPressable
       onPress={() => props.onPress(record)}

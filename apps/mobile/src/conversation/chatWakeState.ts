@@ -106,8 +106,8 @@ export const wakeKey = (target: WakeTarget) =>
   target.kind === "stream" ? `stream:${target.groupId}` : `thread:${target.threadId}`;
 
 /**
- * A screen's one want of its conversation's wakes. Each `want` takes the new want before it lets the last go, so a new
- * content read of the same conversation reads the wakes again without leaving them unwanted, and a Try again on its
+ * A screen's one want of its conversation's wakes. Each `want` takes the new want before it lets the last go, so a want
+ * of new threads in the same conversation reads the wakes again without leaving them unwanted, and a Try again on its
  * way survives. `release` lets go, as when the screen hides or closes.
  */
 export function screenWant() {
@@ -395,8 +395,10 @@ export function createChatWakes(options: {
       if (entry.wanted === 0 || entry.cursor === null) continue;
       // `replace` may move the cursor back, past a reset head.
       entry.cursor = answer.replace ? answer.cursor : laterWakeCursor(entry.cursor, answer.cursor);
+      // A stream's read may join a context read already on its way, as its lanes' read after the same message. One
+      // that answers from before the change gives an older wake cursor, so the wait reports the change again.
       if (named === null || [...entry.threads].some((thread) => named.has(thread)))
-        read(workspaceId, entry, true);
+        read(workspaceId, entry);
     }
     hold(workspaceId);
   }

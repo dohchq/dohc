@@ -449,6 +449,33 @@ describe("the catalog", () => {
     expect(apps.state().apps).toEqual([version(B)]);
   });
 
+  it("neither saves nor tells anyone of a check that answers the same catalog, and shows a revoke at once", async () => {
+    const cache = createReadCache();
+    const saves = vi.spyOn(cache, "set");
+    const { server, runner, apps } = setup({ cache });
+    server.on("POST", "/sync/ws-1/ops/apps", page([version(A, true), version(B)]));
+    await apps.check();
+    const shown = apps.state();
+    expect(shown).toMatchObject({ apps: [version(A, true), version(B)], serverReads: 1 });
+    const writes = saves.mock.calls.length;
+    const changed = vi.fn();
+    apps.subscribe(changed);
+    for (let check = 0; check < 3; check += 1) await apps.check();
+    expect(server.paths().filter((entry) => entry === "POST /sync/ws-1/ops/apps")).toHaveLength(4);
+    expect(changed).not.toHaveBeenCalled();
+    expect(saves).toHaveBeenCalledTimes(writes);
+    expect(apps.state()).toBe(shown);
+    // Revoked on another phone: the next check shows it, saves it, and ends the running app.
+    answerLaunch(server);
+    expect(await apps.open(app, still)).toBe(true);
+    server.on("POST", "/sync/ws-1/ops/apps", page([version(A), version(B)]));
+    await apps.check();
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(apps.state()).toMatchObject({ apps: [version(A), version(B)], serverReads: 2 });
+    expect(saves).toHaveBeenCalledTimes(writes + 1);
+    expect(runner.state()).toBeNull();
+  });
+
   it("shows the catalog read last at once in the workspace's next store", async () => {
     const cache = createReadCache();
     const { server, apps } = setup({ cache });

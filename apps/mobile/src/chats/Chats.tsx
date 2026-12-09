@@ -1,7 +1,7 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { haptics } from "../haptics";
-import { Stack, useRouter, useScrollToTop } from "expo-router";
+import { Stack, useIsFocused, useRouter, useScrollToTop } from "expo-router";
 import {
   useCallback,
   useEffect,
@@ -51,6 +51,46 @@ const EMPTY_OTHER_CHATS: ReadonlyMap<string, readonly ChatGroup[]> = new Map();
 
 const keyOf = (item: ChatsListItem) => item.key;
 const typeOf = (item: ChatsListItem) => item.type;
+/** How long the chat list's cache writes settle before other workspaces' chats are read again. */
+const OTHER_READ_SETTLE_MS = 500;
+
+/** Whether two rows draw the same: every field they hold is the same. */
+function sameRow(a: ChatRowData, b: ChatRowData): boolean {
+  const keys = Object.keys(a) as (keyof ChatRowData)[];
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
+}
+
+/**
+ * Keeps each row's object while it draws the same, so a read that changes one chat makes no new object for another,
+ * and its row skips drawing again.
+ */
+function useKeptRows(): (row: ChatRowData) => ChatRowData {
+  const [kept] = useState(() => new Map<string, ChatRowData>());
+  return useCallback(
+    (row: ChatRowData) => {
+      const key = `${row.direct ? "direct" : (row.workspaceId ?? "")}:${row.id}`;
+      const known = kept.get(key);
+      if (known && sameRow(known, row)) return known;
+      kept.set(key, row);
+      return row;
+    },
+    [kept],
+  );
+}
+
+/** Whether two cached chat lists draw the same other-workspace rows: those show each chat's name and kind only. */
+const sameOtherChats = (a: readonly ChatGroup[], b: readonly ChatGroup[]) =>
+  a.length === b.length &&
+  a.every((group, index) => {
+    const other = b[index];
+    return (
+      other !== undefined &&
+      group.id === other.id &&
+      group.name === other.name &&
+      group.kind === other.kind &&
+      group.archived === other.archived
+    );
+  });
 
 function directRow(conversation: DirectConversation, live: boolean): ChatRowData {
   const name = directPersonName(conversation.person);
@@ -88,10 +128,35 @@ export function ServerChats() {
   const router = useRouter();
   const [otherChats, setOtherChats] = useState(EMPTY_OTHER_CHATS);
   const [cacheVersion, setCacheVersion] = useState(0);
-  useEffect(
-    () => cacheRows.onViewWritten?.(views.chats.id, () => setCacheVersion((v) => v + 1)),
-    [cacheRows],
-  );
+  // Any workspace's chat list written to the cache may be another's. While Chats is hidden, as when a chat is open and
+  // its own list keeps changing, the other workspaces are read once when Chats shows again; while it shows, once a
+  // burst of writes settles.
+  const focused = useIsFocused();
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
+  const writtenRef = useRef(false);
+  useEffect(() => {
+    let settle: ReturnType<typeof setTimeout> | null = null;
+    const stop = cacheRows.onViewWritten?.(views.chats.id, () => {
+      writtenRef.current = true;
+      if (!focusedRef.current || settle !== null) return;
+      settle = setTimeout(() => {
+        settle = null;
+        if (!focusedRef.current) return;
+        writtenRef.current = false;
+        setCacheVersion((v) => v + 1);
+      }, OTHER_READ_SETTLE_MS);
+    });
+    return () => {
+      if (settle !== null) clearTimeout(settle);
+      stop?.();
+    };
+  }, [cacheRows]);
+  useEffect(() => {
+    if (!focused || !writtenRef.current) return;
+    writtenRef.current = false;
+    setCacheVersion((v) => v + 1);
+  }, [focused]);
   const currentId = current?.id ?? null;
   useEffect(() => {
     if (!currentId || choosingWorkspace || workspaces.status !== "ready") return;
@@ -102,7 +167,17 @@ export function ServerChats() {
       currentWorkspaceId: currentId,
       cacheRows,
     }).then((byScope) => {
-      if (!cancelled && byScope !== null && signIn.isCurrent()) setOtherChats(byScope);
+      if (cancelled || byScope === null || !signIn.isCurrent()) return;
+      // A read that draws the same rows keeps the map, so no other workspace's row draws again.
+      setOtherChats((previous) =>
+        previous.size === byScope.size &&
+        [...byScope].every(([scope, groups]) => {
+          const known = previous.get(scope);
+          return known !== undefined && sameOtherChats(known, groups);
+        })
+          ? previous
+          : byScope,
+      );
     });
     return () => {
       cancelled = true;
@@ -150,21 +225,23 @@ export function ServerChats() {
           .sort()
           .join("\n")
       : "";
+  const keepRow = useKeptRows();
   const { sections, activeState } = useMemo(() => {
     const directSection: ChatSection | null =
       directState.conversations.length > 0
         ? {
             key: "direct-people",
             title: workspaceWords.people,
-            rows: directState.conversations.map((c) => directRow(c, directState.live)),
+            rows: directState.conversations.map((c) => keepRow(directRow(c, directState.live))),
           }
         : null;
     if (!current) return { sections: directSection ? [directSection] : [], activeState: undefined };
     const marked = new Set(unsent ? unsent.split("\n") : []);
-    const row = (group: ChatGroup) => ({
-      ...chatRow(group),
-      ...(marked.has(group.id) && { unsent: true }),
-    });
+    const row = (group: ChatGroup) =>
+      keepRow({
+        ...chatRow(group),
+        ...(marked.has(group.id) && { unsent: true }),
+      });
     const workspaceSections = groups
       ? SECTIONS.map((section) => ({
           ...section,
@@ -181,7 +258,7 @@ export function ServerChats() {
       sections: directSection ? [directSection, ...workspaceSections] : workspaceSections,
       activeState: workspaceSections.length === 0 ? ("empty" as const) : undefined,
     };
-  }, [current, groups, unsent, directState.conversations, directState.live]);
+  }, [current, groups, unsent, directState.conversations, directState.live, keepRow]);
   const otherSections = useMemo(
     () =>
       !current || choosingWorkspace || workspaces.status !== "ready" || !signIn.isCurrent()
@@ -191,9 +268,9 @@ export function ServerChats() {
             workspaces.workspaces,
             current.id,
             otherChats,
-            (group, workspaceId) => ({ ...chatRow(group), workspaceId }),
+            (group, workspaceId) => keepRow({ ...chatRow(group), workspaceId }),
           ),
-    [current, choosingWorkspace, workspaces, otherChats, signIn],
+    [current, choosingWorkspace, workspaces, otherChats, signIn, keepRow],
   );
   const prefetch = useCallback(
     (row: ChatRowData) => {
@@ -352,14 +429,26 @@ export function ChatsScreen({
       }),
     [sections, otherSections, activeState, toggled],
   );
-  const toggle = useCallback((key: string) => {
-    haptics.tick();
-    setToggled((previous) => {
-      const next = new Set(previous);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
-  }, []);
+  // One toggle per section, kept across renders, so a section's header draws again only when it changes.
+  const [toggles] = useState(() => new Map<string, () => void>());
+  const toggleOf = useCallback(
+    (key: string) => {
+      let toggle = toggles.get(key);
+      if (!toggle) {
+        toggle = () => {
+          haptics.tick();
+          setToggled((previous) => {
+            const next = new Set(previous);
+            if (!next.delete(key)) next.add(key);
+            return next;
+          });
+        };
+        toggles.set(key, toggle);
+      }
+      return toggle;
+    },
+    [toggles],
+  );
   const open = useCallback(
     (row: ChatRowData) => {
       if (row.workspaceId) onSwitchWorkspace?.(row.workspaceId);
@@ -403,7 +492,7 @@ export function ChatsScreen({
           collapsed={item.collapsed}
           unread={item.unread}
           first={item.first}
-          onToggle={() => toggle(item.key.slice(2))}
+          onToggle={toggleOf(item.key.slice(2))}
         />
       ) : item.type === "groupLabel" ? (
         <Text style={[styles.groupLabel, { color: theme.subtle }]}>{item.title}</Text>
@@ -421,7 +510,7 @@ export function ChatsScreen({
       ) : (
         placeholder
       ),
-    [toggle, open, onPressIn, switchWorkspace, placeholder, theme.subtle],
+    [toggleOf, open, onPressIn, switchWorkspace, placeholder, theme.subtle],
   );
   const showList =
     current !== null ||

@@ -5,7 +5,7 @@ import type { FieldDefinition } from "@dohc/workspace-contracts/collection";
 import { haptics } from "../haptics";
 import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { Ellipsis, Plus } from "../icons";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -107,6 +107,8 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const loadedRef = useRef(false);
   const mounted = useMounted();
   const jsonLabels = useMemo(() => toJsonKeyLabels(relationLabels), [relationLabels]);
+  const recordsRef = useRef(records);
+  recordsRef.current = records;
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const load = useCallback(
@@ -118,32 +120,63 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       abortRef.current = abort;
       setReading(mode);
       setProblem(null);
+      const lands = () =>
+        mounted.current && !abort.signal.aborted && signIn.isCurrent() && active.isOpen();
+      const read = async (afterPath: string | undefined) =>
+        (
+          await readDocumentCollectionRecords(
+            signIn.client,
+            active.workspaceId,
+            { collectionPath, ...(afterPath ? { afterPath } : {}) },
+            abort.signal,
+          )
+        ).value;
       try {
-        const { value } = await readDocumentCollectionRecords(
-          signIn.client,
-          active.workspaceId,
-          { collectionPath, ...(after ? { afterPath: after } : {}) },
-          abort.signal,
-        );
-        if (!mounted.current || abort.signal.aborted || !signIn.isCurrent() || !active.isOpen())
-          return;
+        const value = await read(after);
+        if (!lands()) return;
         if (value.kind === "missing") {
           setMissing(true);
           setReading(null);
           return;
         }
+        // A refresh reads again as many records as show, so coming back from a record on page 5 keeps pages 1 to 5
+        // and shows that record's edits.
+        const shown = mode === "refresh" ? recordsRef.current.length : 0;
+        const found = [...value.records];
+        const seen = new Set(found.map((r) => r.path));
+        let labels = value.relationLabels;
+        let next = value.nextPath;
+        while (next !== null && found.length < shown) {
+          const page = await read(next);
+          if (!lands()) return;
+          if (page.kind === "missing") {
+            setMissing(true);
+            setReading(null);
+            return;
+          }
+          for (const record of page.records) {
+            if (!seen.has(record.path)) {
+              seen.add(record.path);
+              found.push(record);
+            }
+          }
+          labels = { ...labels, ...page.relationLabels };
+          if (page.records.length === 0 || page.nextPath === next) {
+            next = page.nextPath === next ? null : page.nextPath;
+            break;
+          }
+          next = page.nextPath;
+        }
         loadedRef.current = true;
         setMissing(false);
         setCollection(value.collection);
-        setNextPath(value.nextPath);
-        setRelationLabels((cur) =>
-          after ? { ...cur, ...value.relationLabels } : value.relationLabels,
-        );
-        setRecords((cur) =>
-          after
-            ? [...cur, ...value.records.filter((r) => !cur.some((e) => e.path === r.path))]
-            : value.records,
-        );
+        setNextPath(next);
+        setRelationLabels((cur) => (after ? { ...cur, ...labels } : labels));
+        setRecords((cur) => {
+          if (!after) return found;
+          const held = new Set(cur.map((r) => r.path));
+          return [...cur, ...found.filter((r) => !held.has(r.path))];
+        });
         setReading(null);
       } catch (error) {
         if (!mounted.current || abort.signal.aborted || !signIn.isCurrent() || !active.isOpen())
@@ -193,6 +226,46 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       onRestored: () => void load("refresh"),
     });
   };
+  // The rows' callbacks keep one identity, so a read or a delete re-renders only the rows it changes.
+  const removeRef = useRef(removeRecord);
+  removeRef.current = removeRecord;
+  const openRecord = useCallback(
+    (record: DocumentCollectionRecord) =>
+      router.push({ pathname: "/page", params: { path: record.path, t0: String(Date.now()) } }),
+    [router],
+  );
+  const openRecordActions = useCallback(
+    (record: DocumentCollectionRecord) =>
+      void choose({
+        title: record.title,
+        options: [{ label: confirmWords.delete, destructive: true }],
+      }).then((idx) => {
+        if (idx === 0) removeRef.current(record);
+      }),
+    [],
+  );
+  const rowFields = useMemo<readonly RowField[]>(
+    () =>
+      (collection?.fields ?? [])
+        .filter((f) => f.type !== "button")
+        .map((f) => ({ name: f.name, type: fieldSpec(f).type, relation: f.type === "relation" })),
+    [collection],
+  );
+  const deletingPath = lifecycle.deletingPath;
+  const renderItem = useCallback(
+    ({ item }: { item: DocumentCollectionRecord }) => (
+      <DocumentRecordRow
+        record={item}
+        fields={rowFields}
+        labels={jsonLabels}
+        canEdit={canEdit}
+        deleting={deletingPath === item.path}
+        onOpen={openRecord}
+        onActions={openRecordActions}
+      />
+    ),
+    [canEdit, deletingPath, jsonLabels, openRecord, openRecordActions, rowFields],
+  );
 
   const displayName = collection?.name ?? collectionPath.split("/").pop() ?? collectionPath;
   const header = (
@@ -228,8 +301,6 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       </>
     );
 
-  const visibleFields = (collection?.fields ?? []).filter((f) => f.type !== "button");
-
   return (
     <View style={[styles.flex, { backgroundColor: theme.bg }]}>
       {header}
@@ -251,72 +322,8 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
         contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
         keyboardShouldPersistTaps="handled"
         data={records}
-        keyExtractor={(item) => item.path}
-        renderItem={({ item }) => {
-          const details = visibleFields
-            .flatMap(
-              (field) =>
-                rowText(
-                  shownValue(
-                    { type: fieldSpec(field).type },
-                    item.values[field.name],
-                    {},
-                    field.type === "relation" ? jsonLabels : undefined,
-                  ),
-                  field.name,
-                ) ?? [],
-            )
-            .slice(0, 2);
-          return (
-            <View style={[styles.rowWrap, { borderColor: theme.line }]}>
-              <RowPressable
-                onPress={() =>
-                  router.push({
-                    pathname: "/page",
-                    params: { path: item.path, t0: String(Date.now()) },
-                  })
-                }
-                android_ripple={ripple(theme)}
-                style={({ pressed }) => [styles.recordRow, pressFill(theme, pressed)]}
-                accessibilityRole="button"
-                accessibilityLabel={[item.title, ...details].join(", ")}
-              >
-                <Text style={[styles.recordTitle, { color: theme.ink }]} numberOfLines={1}>
-                  {item.title}
-                </Text>
-                {details.length > 0 ? (
-                  <Text style={[styles.recordDetail, { color: theme.muted }]} numberOfLines={1}>
-                    {details.join(" · ")}
-                  </Text>
-                ) : null}
-              </RowPressable>
-              {canEdit ? (
-                lifecycle.deletingPath === item.path ? (
-                  <View style={styles.iconBtn}>
-                    <ActivityIndicator size="small" accessibilityLabel={documentWords.deleting} />
-                  </View>
-                ) : (
-                  <Pressable
-                    onPress={() =>
-                      void choose({
-                        title: item.title,
-                        options: [{ label: confirmWords.delete, destructive: true }],
-                      }).then((idx) => {
-                        if (idx === 0) removeRecord(item);
-                      })
-                    }
-                    android_ripple={ripple(theme, true)}
-                    style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.7)]}
-                    accessibilityRole="button"
-                    accessibilityLabel={collectionWords.actionsFor(item.title)}
-                  >
-                    <Ellipsis size={18} color={theme.muted} strokeWidth={2} />
-                  </Pressable>
-                )
-              ) : null}
-            </View>
-          );
-        }}
+        keyExtractor={recordPath}
+        renderItem={renderItem}
         ListEmptyComponent={
           reading === "first" ? (
             <HoldRow />
@@ -377,6 +384,80 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     </View>
   );
 }
+
+const recordPath = (record: DocumentCollectionRecord) => record.path;
+
+type RowField = {
+  readonly name: string;
+  readonly type: FieldInputSpec["type"];
+  readonly relation: boolean;
+};
+
+/** A record's row: its title, then up to two fields that have a value. */
+const DocumentRecordRow = memo(function DocumentRecordRow(props: {
+  record: DocumentCollectionRecord;
+  fields: readonly RowField[];
+  labels: Readonly<Record<string, string>>;
+  canEdit: boolean;
+  deleting: boolean;
+  onOpen(record: DocumentCollectionRecord): void;
+  onActions(record: DocumentCollectionRecord): void;
+}) {
+  const { record, fields, labels } = props;
+  const theme = useTheme();
+  // Stops at the two details shown, so a wide Collection formats no fields it would drop.
+  const details: string[] = [];
+  for (const field of fields) {
+    if (details.length === 2) break;
+    const text = rowText(
+      shownValue(
+        { type: field.type },
+        record.values[field.name],
+        {},
+        field.relation ? labels : undefined,
+      ),
+      field.name,
+    );
+    if (text !== null) details.push(text);
+  }
+  return (
+    <View style={[styles.rowWrap, { borderColor: theme.line }]}>
+      <RowPressable
+        onPress={() => props.onOpen(record)}
+        android_ripple={ripple(theme)}
+        style={({ pressed }) => [styles.recordRow, pressFill(theme, pressed)]}
+        accessibilityRole="button"
+        accessibilityLabel={[record.title, ...details].join(", ")}
+      >
+        <Text style={[styles.recordTitle, { color: theme.ink }]} numberOfLines={1}>
+          {record.title}
+        </Text>
+        {details.length > 0 ? (
+          <Text style={[styles.recordDetail, { color: theme.muted }]} numberOfLines={1}>
+            {details.join(" · ")}
+          </Text>
+        ) : null}
+      </RowPressable>
+      {props.canEdit ? (
+        props.deleting ? (
+          <View style={styles.iconBtn}>
+            <ActivityIndicator size="small" accessibilityLabel={documentWords.deleting} />
+          </View>
+        ) : (
+          <Pressable
+            onPress={() => props.onActions(record)}
+            android_ripple={ripple(theme, true)}
+            style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.7)]}
+            accessibilityRole="button"
+            accessibilityLabel={collectionWords.actionsFor(record.title)}
+          >
+            <Ellipsis size={18} color={theme.muted} strokeWidth={2} />
+          </Pressable>
+        )
+      ) : null}
+    </View>
+  );
+});
 
 export function NewDocumentCollectionSheet(props: {
   readonly open: boolean;

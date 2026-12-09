@@ -53,7 +53,6 @@ import { defaultInboxCaptureTitle } from "@dohc/workspace-contracts/inbox";
 import { OfflineBand } from "../notices/OfflineBand";
 import { useShowToast } from "../notices/Toast";
 import {
-  encodeBase64,
   MAX_WORKSPACE_UPLOAD_BYTES,
   pickDocument,
   sanitizeUploadFileName,
@@ -132,11 +131,11 @@ export function ServerHome() {
     problem: ReadProblem | null;
     body?: string;
     failures: number;
-  }>({
-    instance: 0,
+  }>(() => ({
+    instance: data?.instance ?? 0,
     problem: null,
     failures: 0,
-  });
+  }));
   const uploadAbort = useRef<AbortController | null>(null);
   const pickingFile = useRef(false);
   const uploadAttempt = useRef<{ path: string; requestId: string; bytesBase64: string } | null>(
@@ -148,7 +147,13 @@ export function ServerHome() {
     uploadAbort.current?.abort();
     uploadAttempt.current = null;
     setUploadingFile(false);
-    setUploadFailure({ instance: data?.instance ?? 0, problem: null, failures: 0 });
+    // Keep the state object when it is already clear, so the mount run renders nothing again.
+    const instance = data?.instance ?? 0;
+    setUploadFailure((prev) =>
+      prev.instance === instance && prev.problem === null && prev.failures === 0 && !prev.body
+        ? prev
+        : { instance, problem: null, failures: 0 },
+    );
   }, [data?.workspaceId, data?.instance]);
   const openCreate = () =>
     lifecycle.openCreate((path) =>
@@ -233,7 +238,7 @@ export function ServerHome() {
       uploadAttempt.current = {
         path: safePath,
         requestId: newFileRequestId(),
-        bytesBase64: encodeBase64(picked.bytes),
+        bytesBase64: picked.bytesBase64,
       };
       await sendUpload();
     } finally {

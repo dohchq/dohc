@@ -5,7 +5,7 @@ import DateTimePicker, { DateTimePickerAndroid } from "@react-native-community/d
 import * as Crypto from "expo-crypto";
 import { haptics } from "../haptics";
 import { Check, ChevronRight, Paperclip } from "../icons";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -17,7 +17,7 @@ import {
   View,
 } from "react-native";
 import { ActionPill } from "../notices/ActionPill";
-import { encodeBase64, MAX_ATTACHMENT_UPLOAD_BYTES, pickDocument } from "../server/binaryFiles";
+import { MAX_ATTACHMENT_UPLOAD_BYTES, pickDocument } from "../server/binaryFiles";
 import { shownProblem } from "../server/client";
 import type { CollectionRelation, RecordId } from "../server/phoneCollections";
 import { useTheme } from "../theme";
@@ -147,7 +147,7 @@ export function useAttachmentUpload(options: {
             idempotencyKey: Crypto.randomUUID(),
             name: picked.name,
             contentType: picked.mimeType,
-            bytesBase64: encodeBase64(picked.bytes),
+            bytesBase64: picked.bytesBase64,
           },
           gen,
         );
@@ -157,32 +157,27 @@ export function useAttachmentUpload(options: {
     },
     [send, uploadingField],
   );
-  return {
-    uploadingField,
-    errors,
-    retryable,
-    pick,
-    retry: () => {
-      if (retryable && uploadingField === null && !pickingRef.current)
-        void send(retryable, genRef.current);
-    },
-    clearField: (fieldId: string) => {
-      setRetryable((cur) => (cur?.fieldId === fieldId ? null : cur));
-      setErrors((cur) => {
-        if (!Object.hasOwn(cur, fieldId)) return cur;
-        const next = { ...cur };
-        delete next[fieldId];
-        return next;
-      });
-    },
-    reset: () => {
-      genRef.current += 1;
-      abortRef.current?.abort();
-      setUploadingField(null);
-      setErrors({});
-      setRetryable(null);
-    },
-  };
+  const retry = useCallback(() => {
+    if (retryable && uploadingField === null && !pickingRef.current)
+      void send(retryable, genRef.current);
+  }, [retryable, send, uploadingField]);
+  const clearField = useCallback((fieldId: string) => {
+    setRetryable((cur) => (cur?.fieldId === fieldId ? null : cur));
+    setErrors((cur) => {
+      if (!Object.hasOwn(cur, fieldId)) return cur;
+      const next = { ...cur };
+      delete next[fieldId];
+      return next;
+    });
+  }, []);
+  const reset = useCallback(() => {
+    genRef.current += 1;
+    abortRef.current?.abort();
+    setUploadingField(null);
+    setErrors({});
+    setRetryable(null);
+  }, []);
+  return { uploadingField, errors, retryable, pick, retry, clearField, reset };
 }
 
 export interface FieldInputSpec {
@@ -215,7 +210,8 @@ export interface FieldInputProps {
   readonly onRetryAttachment?: (() => void) | null;
 }
 
-export function FieldInput(props: FieldInputProps) {
+/** Memoized, so typing in one field of a form re-renders only that field when its handlers keep their identity. */
+export const FieldInput = memo(function FieldInput(props: FieldInputProps) {
   const { field, draft, onChange, error, disabled = false } = props;
   const theme = useTheme();
   let control;
@@ -427,7 +423,7 @@ export function FieldInput(props: FieldInputProps) {
       ) : null}
     </View>
   );
-}
+});
 
 function DateInput(props: {
   name: string;

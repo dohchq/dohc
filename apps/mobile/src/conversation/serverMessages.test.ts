@@ -1,3 +1,4 @@
+import { chatWords } from "@dohc/interface-words/notices";
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "../server/workspaceReads";
 import {
@@ -10,6 +11,7 @@ import {
   localAuthor,
   segmentWords,
   serverMessage,
+  timeOf,
   withLinks,
 } from "./serverMessages";
 
@@ -327,5 +329,48 @@ describe("a posts Group's feed", () => {
       ["p2", false],
       ["p1", false],
     ]);
+  });
+});
+
+describe("a message's time", () => {
+  it("formats every moment of a minute as the clock does, past the times it keeps", () => {
+    const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+    for (let minute = 0; minute < 700; minute += 1) {
+      const start = at + minute * 60_000;
+      expect(timeOf(start)).toBe(clock.format(start));
+      expect(timeOf(start + 59_999)).toBe(clock.format(start + 59_999));
+    }
+    expect(timeOf(at + 30_000)).toBe(clock.format(at + 30_000));
+  });
+});
+
+describe("a server message drawn again", () => {
+  it("keeps its object while the read keeps the message's and its replies", () => {
+    const message = entry("m1", "human", "Maya", 0);
+    const fills = ["#000000"];
+    const first = serverMessage(message, { count: 2, lastMs: at }, fills);
+    expect(serverMessage(message, { count: 2, lastMs: at }, fills)).toBe(first);
+    expect(serverMessage(message, { count: 3, lastMs: at }, fills)).not.toBe(first);
+    expect(serverMessage({ ...message }, { count: 3, lastMs: at }, fills)).toEqual(
+      serverMessage(message, { count: 3, lastMs: at }, fills),
+    );
+  });
+
+  it("draws a question's card again with the replies a read shows", () => {
+    const question: ChatMessage = {
+      ...entry("q1", "agent", "Scout", 0),
+      needsDecision: true,
+      decisionState: "resolved",
+      options: ["Yes", "No"],
+      optionDetails: [null, null],
+      chosenOption: null,
+      resolvedByMessageId: "r1",
+    };
+    const before = serverMessage(question, null, ["#000000"], () => undefined);
+    const after = serverMessage(question, null, ["#000000"], (id) =>
+      id === "r1" ? { authorName: "Maya", body: chatWords.declineBody } : undefined,
+    );
+    expect(before.decision?.state).toEqual({ kind: "answered", chosen: null });
+    expect(after.decision?.state).toEqual({ kind: "answered", chosen: null, declined: true });
   });
 });

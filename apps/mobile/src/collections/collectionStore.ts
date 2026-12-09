@@ -70,6 +70,9 @@ export const recordKey = (datasetId: string, tableId: string, id: RecordId): str
   JSON.stringify([datasetId, tableId, id]);
 export const newRecordKey = (datasetId: string, tableId: string): string =>
   JSON.stringify([datasetId, tableId]);
+/** A record's key within its table: the number 1 and the string "1" are different records. */
+export const recordRowKey = (record: { readonly id: RecordId }): string =>
+  typeof record.id === "number" ? `n:${record.id}` : `s:${record.id}`;
 
 export const canUndo = (last: RecordChange | undefined): boolean =>
   last?.state.kind === "saved" && last.reversible && "priorValue" in last.state;
@@ -532,12 +535,10 @@ export function createWorkspaceCollections(
       const ready = page?.status === "ready" ? page : null;
       const { opened } = view;
       const held = new Map(
-        view.tableId === table?.tableId
-          ? view.rows.map((row) => [JSON.stringify(row.id), row])
-          : [],
+        view.tableId === table?.tableId ? view.rows.map((row) => [recordRowKey(row), row]) : [],
       );
-      const rows = (ready?.rows ?? []).map((row) => newest(row, held.get(JSON.stringify(row.id))));
-      const pageRows = new Map(rows.map((row) => [JSON.stringify(row.id), row]));
+      const rows = (ready?.rows ?? []).map((row) => newest(row, held.get(recordRowKey(row))));
+      const pageRows = new Map(rows.map((row) => [recordRowKey(row), row]));
       const fresh =
         opened?.tableId === table?.tableId
           ? rows.find((row) => row.id === opened?.record.id)
@@ -550,11 +551,17 @@ export function createWorkspaceCollections(
         rows:
           more && sameSort && ready
             ? [
-                ...view.rows.map((row) => pageRows.get(JSON.stringify(row.id)) ?? row),
-                ...rows.filter((row) => !held.has(JSON.stringify(row.id))),
+                ...view.rows.map((row) => pageRows.get(recordRowKey(row)) ?? row),
+                ...rows.filter((row) => !held.has(recordRowKey(row))),
               ]
             : rows,
-        files: !ready ? {} : more && sameSort ? { ...view.files, ...ready.files } : ready.files,
+        files: !ready
+          ? {}
+          : !(more && sameSort)
+            ? ready.files
+            : Object.keys(ready.files).length
+              ? { ...view.files, ...ready.files }
+              : view.files,
         relations: !ready
           ? {}
           : more && sameSort
