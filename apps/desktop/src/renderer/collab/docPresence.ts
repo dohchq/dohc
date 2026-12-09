@@ -204,6 +204,11 @@ export function bindDocPresence(options: DocPresenceOptions): DocPresenceBinding
             sessionToken: peer.sessionToken,
             paletteSlot: peer.paletteSlot,
           };
+          // Relay snapshots keep stationary peers alive without clock bumps, so
+          // restore a locally timed-out live slot and refresh its awareness timestamp.
+          if (remoteClients.has(state.yc) && !awareness.getStates().has(state.yc)) {
+            awareness.meta.delete(state.yc);
+          }
           applyAwarenessUpdate(
             awareness,
             modifyAwarenessUpdate(update, (state) =>
@@ -213,6 +218,8 @@ export function bindDocPresence(options: DocPresenceOptions): DocPresenceBinding
             ),
             "presence-remote",
           );
+          const meta = awareness.meta.get(state.yc);
+          if (meta && awareness.getStates().has(state.yc)) meta.lastUpdated = Date.now();
           // Yjs ignores a frame at the clock it holds, but the relay's name and colour can change.
           const remote = awareness.getStates().get(state.yc);
           if (
