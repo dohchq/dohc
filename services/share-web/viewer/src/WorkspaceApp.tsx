@@ -40,6 +40,7 @@ import {
   MAX_LOG_PAGES,
   StatePage,
   TooManyFilesError,
+  useBlobPreviewCache,
   useNarrow,
   VersionMismatchError,
   VIEW_LOG_HOLD_MS,
@@ -773,6 +774,9 @@ function MemberWorkspace({
   const [sideNode, setSideNode] = useState<HTMLDivElement | null>(null);
   useCornerAboveComposer(narrow ? sideNode : null, toastSlot?.parentElement ?? null);
   const files = view.status === "ready" ? view.files : null;
+  const blobCache = useBlobPreviewCache(
+    files ? `${session}:${files.meta.access}:${files.meta.reach ?? ""}` : null,
+  );
   const name = files?.meta.subjectName ?? (owner ? "Unnamed workspace" : "Shared workspace");
   // An ended membership reads nothing more, so its page names the workspace as it was last read.
   const lastName = useRef<string | null>(null);
@@ -973,6 +977,7 @@ function MemberWorkspace({
       session={session}
       file={selected}
       files={files.files}
+      cache={blobCache}
       onSelect={choose}
       onStaleBlob={refreshStale}
     />

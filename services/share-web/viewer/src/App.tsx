@@ -46,6 +46,7 @@ import {
   loadCurrentState,
   loadLog,
   loadMeta,
+  useBlobPreviewCache,
   useNarrow,
   versionMismatch,
   waitForRetry,
@@ -451,6 +452,9 @@ function OpenInDohc(props: { session: string }) {
 
 export function App() {
   const [state, setState] = useState<ViewerState>({ status: "loading" });
+  const blobCache = useBlobPreviewCache(
+    state.status === "ready" ? `${state.session}:${state.meta.access}` : null,
+  );
   const [loadAttempt, setLoadAttempt] = useState(0);
   const pendingExchange = useRef<{ secret: string | null }>({ secret: null });
   const agentLink = useRef<{ secret: string | null }>({ secret: null });
@@ -1245,6 +1249,7 @@ export function App() {
                       session={ready.session}
                       file={selected}
                       files={files}
+                      cache={blobCache}
                       onSelect={selectFile}
                       onStaleBlob={refreshStaleBlob}
                     />

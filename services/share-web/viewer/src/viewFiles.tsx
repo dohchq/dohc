@@ -139,6 +139,43 @@ export class EpochFloorChangedError extends Error {
 
 export type TextPreview = { status: "ready"; text: string } | { status: "download" };
 
+/** Bounded in-session LRU cache for text previews keyed by `${session}:${sha256}`. */
+export class BlobPreviewCache {
+  private readonly entries = new Map<string, { value: TextPreview; bytes: number }>();
+  private totalBytes = 0;
+  constructor(private readonly maxBytes = 16 * 1024 * 1024) {}
+  get(key: string): TextPreview | undefined {
+    const hit = this.entries.get(key);
+    if (!hit) return undefined;
+    this.entries.delete(key);
+    this.entries.set(key, hit);
+    return hit.value;
+  }
+  set(key: string, value: TextPreview): void {
+    const bytes = value.status === "ready" ? value.text.length * 2 : 64;
+    if (bytes > this.maxBytes) return;
+    this.totalBytes -= this.entries.get(key)?.bytes ?? 0;
+    this.entries.delete(key);
+    for (const [oldest, entry] of this.entries) {
+      if (this.totalBytes + bytes <= this.maxBytes) break;
+      this.entries.delete(oldest);
+      this.totalBytes -= entry.bytes;
+    }
+    this.entries.set(key, { value, bytes });
+    this.totalBytes += bytes;
+  }
+  clear(): void {
+    this.entries.clear();
+    this.totalBytes = 0;
+  }
+}
+
+export function useBlobPreviewCache(scopeKey: string | null): BlobPreviewCache {
+  const cache = useMemo(() => new BlobPreviewCache(), [scopeKey]);
+  useEffect(() => () => cache.clear(), [cache]);
+  return cache;
+}
+
 export async function api(session: string, path: string, signal?: AbortSignal): Promise<Response> {
   return fetchShareWeb(path, {
     credentials: "same-origin",
@@ -692,11 +729,16 @@ export function FileView(props: {
   session: string;
   file: SharedFile;
   files: SharedFile[];
+  cache?: BlobPreviewCache;
   onSelect: (path: string) => void;
   onStaleBlob: (path: string, blobSha256: string) => Promise<boolean>;
 }) {
-  const [previewText, setPreviewText] = useState<string | null>(null);
-  const [previewIsDownload, setPreviewIsDownload] = useState(false);
+  const cacheKey = `${props.session}:${props.file.blobSha256}`;
+  const initial = props.cache?.get(cacheKey);
+  const [previewText, setPreviewText] = useState<string | null>(
+    initial?.status === "ready" ? initial.text : null,
+  );
+  const [previewIsDownload, setPreviewIsDownload] = useState(initial?.status === "download");
   const [fileStatus, setFileStatus] = useState<"ready" | "refreshing" | "unavailable">("ready");
   const [readAttempt, setReadAttempt] = useState(0);
   const rendersMarkdown = props.file.contentKind === "text" && isMarkdown(props.file.path);
@@ -714,10 +756,11 @@ export function FileView(props: {
   );
   useEffect(() => {
     let current = true;
-    setPreviewText(null);
-    setPreviewIsDownload(false);
+    const cached = readAttempt === 0 && rendersTextPreview ? props.cache?.get(cacheKey) : undefined;
+    setPreviewText(cached?.status === "ready" ? cached.text : null);
+    setPreviewIsDownload(cached?.status === "download");
     setFileStatus("ready");
-    if (!rendersTextPreview)
+    if (!rendersTextPreview || cached)
       return () => {
         current = false;
       };
@@ -731,14 +774,13 @@ export function FileView(props: {
         if (!response.ok) throw new ViewResponseError(response.status);
         const preview = await readTextPreview(response);
         if (!current) return;
-        if (preview.status === "download") {
-          setPreviewIsDownload(true);
-        } else {
-          setPreviewText(preview.text);
-        }
+        props.cache?.set(cacheKey, preview);
+        if (preview.status === "download") setPreviewIsDownload(true);
+        else setPreviewText(preview.text);
       })
       .catch(async (error: unknown) => {
         if (!current || abortController.signal.aborted) return;
+        props.cache?.clear();
         if (!(error instanceof ViewResponseError) || error.status !== 404) {
           setFileStatus("unavailable");
           return;
@@ -753,14 +795,7 @@ export function FileView(props: {
       current = false;
       abortController.abort();
     };
-  }, [
-    props.file.blobSha256,
-    props.file.path,
-    props.onStaleBlob,
-    props.session,
-    readAttempt,
-    rendersTextPreview,
-  ]);
+  }, [cacheKey, props.cache, props.file.path, props.onStaleBlob, readAttempt, rendersTextPreview]);
 
   if (fileStatus === "refreshing") {
     return <p className="file-status muted">This file changed. Refreshing.</p>;

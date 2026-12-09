@@ -1813,6 +1813,139 @@ describe("relay capability reads", () => {
     expect(limiterCalls.map((spy) => spy.mock.calls.length)).toEqual(callsAfterPublicExhaustion);
   });
 
+  it("supports weak-aware ETag/304 on link share, current, and blob reads and fails closed after revoke or change", async () => {
+    const storage = await newStorage();
+    const h = handler(storage);
+    const seeded = await seed(h, "comment");
+    const blobPath = `/sync/link/blobs/${seeded.sharedSha}`;
+
+    const share200 = await h(linkRequest(seeded.capability, "/sync/link/share"));
+    expect(share200.status).toBe(200);
+    expect(share200.headers.get("cache-control")).toBe("private, no-cache");
+    const shareEtag = share200.headers.get("etag")!;
+    expect(shareEtag).toMatch(/^"[0-9a-f]{64}"$/u);
+
+    const current200 = await h(linkRequest(seeded.capability, "/sync/link/current"));
+    expect(current200.status).toBe(200);
+    expect(current200.headers.get("cache-control")).toBe("private, no-cache");
+    const currentEtag = current200.headers.get("etag")!;
+    expect(currentEtag).toMatch(/^"[0-9a-f]{64}"$/u);
+
+    const blob200 = await h(linkRequest(seeded.capability, blobPath));
+    expect(blob200.status).toBe(200);
+    expect(blob200.headers.get("cache-control")).toBe("private, no-cache");
+    const blobEtag = blob200.headers.get("etag")!;
+    expect(blobEtag).toBe(`"${seeded.sharedSha}"`);
+    expect(await blob200.text()).toBe("# shared\n");
+
+    // Both strong and weak If-None-Match match per RFC 9110 weak comparison.
+    for (const [path, etag] of [
+      ["/sync/link/share", shareEtag],
+      ["/sync/link/current", currentEtag],
+      [blobPath, blobEtag],
+    ] as const) {
+      for (const inm of [etag, `W/${etag}`]) {
+        const res304 = await h(
+          linkRequest(seeded.capability, path, { headers: { "if-none-match": inm } }),
+        );
+        expect(res304.status, `${path} ${inm}`).toBe(304);
+        expect(res304.headers.get("etag")).toBe(etag);
+        expect(res304.headers.get("cache-control")).toBe("private, no-cache");
+        expect(await res304.text()).toBe("");
+      }
+    }
+
+    // Access downgrade invalidates both /sync/link/share and /sync/link/current ETags.
+    expect(
+      (
+        await h(
+          request(
+            OWNER,
+            `/sync/shares/share-0/links/${seeded.grantId}/retune`,
+            jsonBody({ workspaceId: WORKSPACE, access: "view", expectedDependentGrantIds: [] }),
+          ),
+        )
+      ).status,
+    ).toBe(200);
+    const shareAfterDowngrade = await h(
+      linkRequest(seeded.capability, "/sync/link/share", {
+        headers: { "if-none-match": shareEtag },
+      }),
+    );
+    expect(shareAfterDowngrade.status).toBe(200);
+    const downgradedShareEtag = shareAfterDowngrade.headers.get("etag")!;
+    expect(downgradedShareEtag).not.toBe(shareEtag);
+    expect((await json(shareAfterDowngrade)).access).toBe("view");
+
+    const currentAfterDowngrade = await h(
+      linkRequest(seeded.capability, "/sync/link/current", {
+        headers: { "if-none-match": currentEtag },
+      }),
+    );
+    expect(currentAfterDowngrade.status).toBe(200);
+    const downgradedCurrentEtag = currentAfterDowngrade.headers.get("etag")!;
+    expect(downgradedCurrentEtag).not.toBe(currentEtag);
+    expect((await json(currentAfterDowngrade)).access).toBe("view");
+
+    // File edit changes /sync/link/current and /sync/link/share ETags.
+    const editedBody = "# edited\n";
+    const editedSha = await putBlob(h, editedBody);
+    await appendMoments(h, [
+      moment(3, "docs/shared.md", editedBody, 3_000, {
+        objectId: "object-shared",
+        beforePath: "docs/shared.md",
+        beforeContent: "# shared\n",
+      }),
+    ]);
+    const currentAfterEdit = await h(
+      linkRequest(seeded.capability, "/sync/link/current", {
+        headers: { "if-none-match": downgradedCurrentEtag },
+      }),
+    );
+    expect(currentAfterEdit.status).toBe(200);
+    const editedCurrentEtag = currentAfterEdit.headers.get("etag")!;
+    expect(editedCurrentEtag).not.toBe(downgradedCurrentEtag);
+    expect((await json(currentAfterEdit)).files).toEqual([
+      expect.objectContaining({ blobSha256: editedSha }),
+    ]);
+
+    const shareAfterEdit = await h(
+      linkRequest(seeded.capability, "/sync/link/share", {
+        headers: { "if-none-match": downgradedShareEtag },
+      }),
+    );
+    expect(shareAfterEdit.status).toBe(200);
+    const editedShareEtag = shareAfterEdit.headers.get("etag")!;
+    expect(editedShareEtag).not.toBe(downgradedShareEtag);
+
+    // Revoking the share fails closed with 404 even when If-None-Match matches the latest ETag.
+    expect(
+      (
+        await h(
+          request(
+            OWNER,
+            "/sync/shares/share-0/revoke",
+            jsonBody({
+              grantId: seeded.grantId,
+              workspaceId: WORKSPACE,
+              expectedDependentGrantIds: [],
+            }),
+          ),
+        )
+      ).status,
+    ).toBe(200);
+    for (const [path, etag] of [
+      ["/sync/link/share", editedShareEtag],
+      ["/sync/link/current", editedCurrentEtag],
+      [`/sync/link/blobs/${editedSha}`, `"${editedSha}"`],
+    ] as const) {
+      const revoked = await h(
+        linkRequest(seeded.capability, path, { headers: { "if-none-match": etag } }),
+      );
+      expect(revoked.status, `revoked ${path}`).toBe(404);
+    }
+  });
+
   it("sets x-dohc-content-kind on link blob reads for text, binary, and earlier revisions", async () => {
     const storage = await newStorage();
     const h = editHandler(storage);

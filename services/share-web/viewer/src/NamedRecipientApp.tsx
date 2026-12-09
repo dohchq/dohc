@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import {
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import type {
   createNamedLiveBrowserTransport,
-  type NamedLiveBrowserState,
-  type NamedLiveSelection,
+  NamedLiveBrowserState,
+  NamedLiveSelection,
 } from "@dohc/ydoc-projection/named-live-browser-transport";
 import { fetchShareWeb } from "./apiVersion";
 import {
@@ -12,16 +12,13 @@ import {
   ShareAccessRemovedError,
   type NamedRecipientFiles,
 } from "./namedRecipient";
-import {
-  draftNeedsReview,
-  DraftReview,
-  NamedDocumentEditor,
-  type NamedDocumentSession,
-} from "./NamedDocumentEditor";
+import type { NamedDocumentSession } from "./NamedDocumentEditor";
 import { DiscardDraft } from "./DiscardDraft";
 import { DohcMark, Icon, fileIcon } from "./icons";
 import { NamedSignIn, signInErrorMessage } from "./NamedSignIn";
 import { CollectionList, CollectionTable, type Collection } from "./NamedCollections";
+
+const NamedDocumentEditor = lazy(() => import("./NamedDocumentEditor"));
 
 type Account = { id: string; name: string };
 type Selection = { session: NamedDocumentSession; path: string; objectId: string };
@@ -46,7 +43,7 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
   const [busy, setBusy] = useState(true),
     [error, setError] = useState<string | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null),
-    [sessionState, setSessionState] = useState<NamedLiveBrowserState | null>(null),
+    [opening, setOpening] = useState(false),
     [synced, setSynced] = useState<Selection | null>(null);
   const [filesOpen, setFilesOpen] = useState(true);
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
@@ -57,20 +54,21 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
     transport = useRef<ReturnType<
       typeof createNamedLiveBrowserTransport<NamedLiveSelection>
     > | null>(null);
+  const openSeq = useRef(0);
   const currentSelection = useRef<Selection | null>(null);
   const hadAccount = useRef(false);
   const filesToggleRef = useRef<HTMLButtonElement | null>(null);
   const focusFilesToggle = useRef(false);
   const receiveState = useCallback((state: NamedLiveBrowserState) => {
-    setSessionState(state);
     if (state.status === "live") setSynced(currentSelection.current);
   }, []);
   const clearSelection = () => {
+    openSeq.current += 1;
+    setOpening(false);
     transport.current?.close();
     transport.current = null;
     currentSelection.current = null;
     setSelection(null);
-    setSessionState(null);
     setCollection(null);
     setFilesOpen(true);
   };
@@ -123,6 +121,7 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
   useEffect(() => {
     refresh();
     return () => {
+      openSeq.current += 1;
       request.current?.abort();
       transport.current?.close();
       transport.current = null;
@@ -171,27 +170,43 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
   const open = (objectId: string, path: string) => {
     if (!files || !account) return;
     leave(() => {
-      transport.current ??= createNamedLiveBrowserTransport({
-        publicOrigin: location.origin,
-        limits: files.limits,
-        fetch: fetchShareWeb,
-        reopenOnLineage: true,
-        recordingContext: (selection) => ({ kind: "account", accountId: selection.accountId }),
-      });
-      const session = transport.current.select({
-        accountId: account.id,
-        workspaceId: files.workspaceId,
-        grantId: files.grantId,
-        objectId,
-      });
-      const value = { session, path, objectId };
-      setCollection(null);
-      currentSelection.current = value;
-      setSelection(value);
-      setSessionState(session.state());
-      if (narrow) focusFilesToggle.current = true;
-      setFilesOpen(false);
-      void session.reconnect();
+      const seq = ++openSeq.current;
+      void (async () => {
+        if (!transport.current) {
+          setOpening(true);
+          try {
+            const { createNamedLiveBrowserTransport } =
+              await import("@dohc/ydoc-projection/named-live-browser-transport");
+            if (openSeq.current !== seq) return;
+            transport.current = createNamedLiveBrowserTransport({
+              publicOrigin: location.origin,
+              limits: files.limits,
+              fetch: fetchShareWeb,
+              reopenOnLineage: true,
+              recordingContext: (s) => ({ kind: "account", accountId: s.accountId }),
+            });
+          } catch {
+            if (openSeq.current !== seq) return;
+            setOpening(false);
+            setError("dohc could not open this file. Check your connection and try again.");
+            return;
+          }
+        }
+        setOpening(false);
+        const session = transport.current.select({
+          accountId: account.id,
+          workspaceId: files.workspaceId,
+          grantId: files.grantId,
+          objectId,
+        });
+        const value = { session, path, objectId };
+        setCollection(null);
+        currentSelection.current = value;
+        setSelection(value);
+        if (narrow) focusFilesToggle.current = true;
+        setFilesOpen(false);
+        void session.reconnect();
+      })();
     });
   };
   const openCollection = (value: Collection) =>
@@ -246,6 +261,11 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
           if (!controller.signal.aborted) setBusy(false);
         });
     });
+  const loadingEditor = (
+    <section className="content">
+      <p role="status">Opening shared files…</p>
+    </section>
+  );
   return (
     <div className="viewer named-recipient">
       <header>
@@ -335,13 +355,18 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
             {error && <p role="alert">{error}</p>}
           </nav>
           {selection ? (
-            <NamedDocumentEditor
-              key={selection.session.id}
-              session={selection.session}
-              path={selection.path}
-              bodyHidden={synced !== selection}
-              onState={receiveState}
-            />
+            <Suspense fallback={loadingEditor}>
+              <NamedDocumentEditor
+                key={selection.session.id}
+                session={selection.session}
+                path={selection.path}
+                bodyHidden={synced !== selection}
+                onState={receiveState}
+                onReopen={() => open(selection.objectId, selection.path)}
+              />
+            </Suspense>
+          ) : opening ? (
+            loadingEditor
           ) : collection && files ? (
             <CollectionTable
               key={collection.datasetId}
@@ -356,19 +381,6 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
               <p>Choose a Markdown file to open it.</p>
             </section>
           )}
-          {selection && sessionState && draftNeedsReview(sessionState) ? (
-            <DraftReview
-              session={selection.session}
-              className="comments-panel named-draft-recovery"
-            >
-              <button
-                className="handoff-button secondary"
-                onClick={() => open(selection.objectId, selection.path)}
-              >
-                Open current file
-              </button>
-            </DraftReview>
-          ) : null}
         </main>
       )}
       {leaving && (
