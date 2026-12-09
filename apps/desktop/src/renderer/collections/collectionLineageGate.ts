@@ -28,7 +28,7 @@ export async function beginCollectionLineageOperation(
     await flushDrafts?.();
     const settled = await operation.settled;
     if (settled.stalled) {
-      throw new Error("dohc could not finish saving a collection change. Try again.");
+      throw new Error("dohc could not finish saving a Collection change. Try again.");
     }
     const failed = collectionWriteFailures().filter(
       (failure) => failure.workspaceId === workspaceId,
@@ -36,8 +36,8 @@ export async function beginCollectionLineageOperation(
     if (failed > 0) {
       throw new Error(
         failed === 1
-          ? "A collection change did not save. Retry or discard it, then try again."
-          : `${failed} collection changes did not save. Retry or discard them, then try again.`,
+          ? "A Collection change did not save. Retry or discard it, then try again."
+          : `${failed} Collection changes did not save. Retry or discard them, then try again.`,
       );
     }
   } catch (error) {

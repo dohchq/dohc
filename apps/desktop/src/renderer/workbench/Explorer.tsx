@@ -47,7 +47,6 @@ import {
   PinOff,
   RefreshCw,
   Smile,
-  Table2,
   Trash2,
   Unlink,
   X,
@@ -3519,7 +3518,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                     label="New Collection"
                     onClick={() => props.onNewCollection(creationParentPath())}
                   >
-                    <Table2 size={13} aria-hidden />
+                    <ObjectGlyph kind="collection" size={13} />
                   </SectionActionButton>
                 ) : null}
                 {collectionActions.length > 0 ? (

@@ -1188,7 +1188,7 @@ describe("beginCollectionWriteOperation", () => {
     const beginning = beginCollectionLineageOperation("ws-1", () => flush);
     expect(enqueue()).toBe(false);
     finishFlush();
-    await expect(beginning).rejects.toThrow("A collection change did not save");
+    await expect(beginning).rejects.toThrow("A Collection change did not save");
     expect(collectionWriteFailures()[0]?.change).toEqual(CHANGE);
   });
 

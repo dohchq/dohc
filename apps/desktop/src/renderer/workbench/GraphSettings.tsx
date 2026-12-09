@@ -1,6 +1,5 @@
 import {
   ChevronRight,
-  Database,
   File,
   FileText,
   Heading,
@@ -50,7 +49,7 @@ export const GRAPH_KINDS: readonly {
   { kind: "chat", name: "Chat", shape: "bubble", glyph: OBJECT_GLYPHS.chat },
   { kind: "heading", name: "Heading", shape: "pill", glyph: Heading },
   { kind: "collection", name: "Collection", shape: "square", glyph: OBJECT_GLYPHS.collection },
-  { kind: "dataset", name: "Dataset", shape: "square", glyph: Database },
+  { kind: "dataset", name: "Dataset", shape: "square", glyph: OBJECT_GLYPHS.collection },
   { kind: "app", name: "App", shape: "hexagon", glyph: OBJECT_GLYPHS.app },
   { kind: "automation", name: "Automation", shape: "triangle", glyph: Zap },
   { kind: "group", name: "Group", shape: "bubble", glyph: OBJECT_GLYPHS.group },

@@ -1,5 +1,5 @@
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
-import { CloudOff, CloudUpload, Database, LogIn, X, type LucideIcon } from "lucide-react";
+import { CloudOff, CloudUpload, LogIn, X, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { withErrorWords } from "../ipc/errorWords";
 import { appShareNotices, type AppShareNotice } from "./appShareNotice";
@@ -23,6 +23,7 @@ import {
 } from "./sharePerson";
 import type { ShareRemovalNotices } from "./shell/useShareRemovalNotices";
 import { IconButton, PrimaryButton, RetryRow, SectionLabel } from "./ui/controls";
+import { ObjectGlyph } from "./ui/KindGlyph";
 import { useCopy } from "./ui/CopyButton";
 import { PendingState } from "./ui/PendingState";
 import { NameLine } from "./ui/NameLine";
@@ -349,7 +350,7 @@ export function RelayShareDialog(props: {
               data-testid="share-app-notice"
               className="flex gap-2 rounded-lg bg-panel-2 p-2 text-[12px] leading-4 text-ink"
             >
-              <Database size={14} aria-hidden className="mt-0.5 shrink-0 text-muted" />
+              <ObjectGlyph kind="collection" size={14} className="mt-0.5 text-muted" />
               <div className="flex min-w-0 flex-1 flex-col gap-1">
                 {notices.map((notice) => (
                   <p
