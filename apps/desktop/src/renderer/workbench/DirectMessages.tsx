@@ -1147,7 +1147,7 @@ function ConversationForAccount(props: ConversationProps) {
         <JumpToLatest
           testId="chats-dm-scroll-to-end"
           shown={scrolledUp}
-          count={arrivals}
+          arrivals={arrivals}
           onJump={() => listRef.current?.scrollToEnd()}
         />
         {footer}
