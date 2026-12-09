@@ -49,7 +49,8 @@ import {
   type TableHostCell,
   type TableNewRecord,
 } from "@dohc/collection-views/table";
-import { useTransactionalChangeMarks } from "./collections/collectionChangeMarks";
+import { TransactionalChangeMarksReader } from "./collections/collectionChangeMarks";
+import { useShownWorkspaceId } from "./workspace/workspaceSession";
 import { CellStatusNote, RecordProperties } from "@dohc/collection-views/record";
 import type {
   CollectionQuerySort,
@@ -1705,19 +1706,30 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     }
     return map;
   }, [page]);
-  const transactionalChangeMarks: TableChangeMarks | undefined = useTransactionalChangeMarks({
-    workspaceId,
-    datasetPath: props.datasetPath ?? "",
-    datasetId: dataset.datasetId,
-    tableId,
-    operations: dataset.operations,
-    enabled: Boolean(props.owner && !offline && props.datasetPath),
-    refreshKey: props.historyVersion ?? (props.recordsVersion ?? 0) + (props.recordsChanged ?? 0),
-    currentValuesByRecord,
-    onOpenHistory: props.history?.onOpen,
-    onError,
-    onSettled: props.onSettled,
-  });
+  const hasWorkspaceSession = useShownWorkspaceId() !== null;
+  const changeMarksEnabled = Boolean(
+    hasWorkspaceSession && props.owner && !offline && props.datasetPath,
+  );
+  const [changeMarksStore, setChangeMarksStore] = useState<TableChangeMarks | undefined>(undefined);
+  const transactionalChangeMarks = changeMarksEnabled ? changeMarksStore : undefined;
+  const changeMarksReader =
+    changeMarksEnabled && props.datasetPath ? (
+      <TransactionalChangeMarksReader
+        workspaceId={workspaceId}
+        datasetPath={props.datasetPath}
+        datasetId={dataset.datasetId}
+        tableId={tableId}
+        operations={dataset.operations}
+        refreshKey={
+          props.historyVersion ?? (props.recordsVersion ?? 0) + (props.recordsChanged ?? 0)
+        }
+        currentValuesByRecord={currentValuesByRecord}
+        onOpenHistory={props.history?.onOpen}
+        onError={onError}
+        onSettled={props.onSettled}
+        onStore={setChangeMarksStore}
+      />
+    ) : null;
   // The records new rows made that no row on screen shows get one notice, once a read that started after the
   // last of them shows its records. The queue reads when it has nothing more to send, so a burst of rows gets one.
   useEffect(() => {
@@ -3040,6 +3052,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       panelHidden={props.suppressRightPanel}
       // The table starts at the tabs' line, as a document Collection's does. What stands above or in place of it keeps 12px under the tabs.
     >
+      {changeMarksReader}
       <div ref={pageAnchorRef} className="flex min-h-0 flex-1 flex-col gap-3">
         {props.rulesNotice ? (
           <div className="shrink-0 px-5 first:pt-3">{props.rulesNotice}</div>

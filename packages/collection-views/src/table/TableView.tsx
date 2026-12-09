@@ -1837,7 +1837,7 @@ export function TableView({
 
   const onGridKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (composing(event)) return;
-    if (event.key === "Escape" && inspectedChange !== null) {
+    if (event.key === "Escape" && changeOverlay?.explicit) {
       event.preventDefault();
       event.stopPropagation();
       setInspectedChange(null);
@@ -1898,10 +1898,6 @@ export function TableView({
       return select(...to);
     }
     if (key === "Escape") {
-      if (inspectedChange !== null) {
-        setInspectedChange(null);
-        return;
-      }
       // While the host shows a record open, Escape closes that record first. The next one clears the selection.
       if (openRecordId !== null && openRecordId !== undefined) return;
       return setSelected(null);
@@ -2481,7 +2477,7 @@ export function TableView({
                   );
                 })()
               : null}
-            {invalid && at
+            {invalid && at && !changeOverlay?.explicit
               ? (() => {
                   const pinned = at.column === 0;
                   const noteEl = (

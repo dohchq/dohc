@@ -76,7 +76,12 @@ import type { ExcalidrawPresenceFactory } from "./collab/excalidrawPresence";
 import { NoteFaces } from "./collab/PresenceIndicators";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
 import type { LossyNoteCheck } from "./editor/lossyNote";
-import { useMarkdownChangeMarks } from "./editor/useMarkdownChangeMarks";
+import type { BlockChangeMark } from "./editor/changeMarksModel";
+import {
+  EMPTY_BLOCK_CHANGE_MARKS,
+  MarkdownChangeMarksReader,
+} from "./editor/useMarkdownChangeMarks";
+import { useShownWorkspaceId } from "./workspace/workspaceSession";
 import {
   applyFrontmatter,
   markdownEditorBody,
@@ -1207,21 +1212,32 @@ export function MarkdownView(props: {
     () => lossy && exceedsUtf8Bytes(props.body, WORKSPACE_TEXT_EDITOR_MAX_BYTES),
     [lossy, props.body],
   );
-  const inlineChangeMarks = useMarkdownChangeMarks({
-    workspaceId: props.workspaceId,
-    path: props.path,
-    engineObjectId: engine.objectId,
-    enabled: Boolean(
-      props.historyEnabled &&
-      !props.recordBody &&
-      !props.truncated &&
-      !largeForRichEditor &&
-      props.lossyNote === "clear" &&
-      engine.objectId !== null,
-    ),
-    receivedShare: props.receivedShare,
-    refreshKey: props.changeMarksRefreshKey,
-  });
+  const hasWorkspaceSession = useShownWorkspaceId() !== null;
+  const changeMarksEnabled = Boolean(
+    hasWorkspaceSession &&
+    props.historyEnabled &&
+    !props.recordBody &&
+    !props.truncated &&
+    !largeForRichEditor &&
+    props.lossyNote === "clear" &&
+    engine.objectId !== null,
+  );
+  const [inlineChangeMarks, setInlineChangeMarks] = useState<{
+    marks: readonly BlockChangeMark[];
+    dismiss: () => void;
+  }>(() => ({ marks: EMPTY_BLOCK_CHANGE_MARKS, dismiss: () => undefined }));
+  const changeMarksReader =
+    changeMarksEnabled && engine.objectId !== null ? (
+      <MarkdownChangeMarksReader
+        workspaceId={props.workspaceId}
+        path={props.path}
+        engineObjectId={engine.objectId}
+        receivedShare={props.receivedShare}
+        refreshKey={props.changeMarksRefreshKey}
+        onUpdate={setInlineChangeMarks}
+      />
+    ) : null;
+  const activeChangeMarks = changeMarksEnabled ? inlineChangeMarks.marks : EMPTY_BLOCK_CHANGE_MARKS;
   // A disabled Edit says why: the chip's words, or else the restriction its
   // notice states. Never the chip's save state: a set-aside edit doesn't stop
   // editing.
@@ -2520,6 +2536,7 @@ export function MarkdownView(props: {
   if (displayDoc) {
     return (
       <div ref={viewRef} className="flex min-h-0 flex-1 flex-col">
+        {changeMarksReader}
         <ViewActions
           onShare={onShareCurrentPath}
           status={
@@ -2711,7 +2728,7 @@ export function MarkdownView(props: {
               onBlockTargetConsumed={retireJump}
               pendingUndo={editorPendingUndo}
               onPendingUndoConsumed={props.onPendingUndoConsumed}
-              changeMarks={inlineChangeMarks.marks}
+              changeMarks={activeChangeMarks}
               onOpenMomentDiff={props.onOpenMomentDiff}
               onDismissChangeMarks={inlineChangeMarks.dismiss}
               readOnly={readOnly}
@@ -2732,6 +2749,7 @@ export function MarkdownView(props: {
 
   return (
     <div ref={viewRef} className="flex min-h-0 flex-1 flex-col">
+      {changeMarksReader}
       <ViewActions
         onShare={onShareCurrentPath}
         status={
@@ -2991,7 +3009,7 @@ export function MarkdownView(props: {
               headingTarget={props.headingTarget}
               pendingUndo={editorPendingUndo}
               onPendingUndoConsumed={props.onPendingUndoConsumed}
-              changeMarks={inlineChangeMarks.marks}
+              changeMarks={activeChangeMarks}
               onOpenMomentDiff={props.onOpenMomentDiff}
               onDismissChangeMarks={inlineChangeMarks.dismiss}
               readOnly={readOnly}

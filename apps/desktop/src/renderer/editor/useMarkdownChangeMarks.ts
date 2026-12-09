@@ -8,7 +8,8 @@ import {
   type BlockChangeMark,
 } from "./changeMarksModel";
 
-const EMPTY_MARKS: readonly BlockChangeMark[] = [];
+export const EMPTY_BLOCK_CHANGE_MARKS: readonly BlockChangeMark[] = [];
+const EMPTY_MARKS = EMPTY_BLOCK_CHANGE_MARKS;
 const MAX_UPDATING_RETRIES = 5;
 const UPDATING_RETRY_MS = 1_000;
 
@@ -187,4 +188,25 @@ export function useMarkdownChangeMarks(options: {
   void dismissEpoch;
 
   return { marks, dismiss };
+}
+
+/**
+ * Headless reader that mounts `useMarkdownChangeMarks` only when a
+ * WorkspaceSessionProvider is present and change marks are enabled.
+ */
+export function MarkdownChangeMarksReader(props: {
+  workspaceId: string;
+  path: string;
+  engineObjectId: string;
+  receivedShare?: boolean;
+  refreshKey?: number;
+  seenUpToMs?: number | null;
+  onUpdate: (next: { marks: readonly BlockChangeMark[]; dismiss: () => void }) => void;
+}): null {
+  const { onUpdate, ...options } = props;
+  const { marks, dismiss } = useMarkdownChangeMarks({ ...options, enabled: true });
+  useEffect(() => {
+    onUpdate({ marks, dismiss });
+  }, [marks, dismiss, onUpdate]);
+  return null;
 }

@@ -1216,7 +1216,7 @@ body {
   position: relative;
 }
 
-/* The hover +/⋮ cluster ends 10px left of the text edge, or 6px left of
+/* The hover +/⋮ cluster ends 12px left of the text edge, or 10px left of
  * --dohc-block-hang, how far the next block reaches left of its text into
  * the gutter. Where the gutter has no room for both buttons side by side
  * and 8px beside the pane's edge, + stacks above ⋮. Where it has no room
@@ -1345,7 +1345,7 @@ body {
 .dohc-change-mark[data-change-hue="plum"] { --dohc-change-color: var(--dohc-hue-plum); }
 .dohc-change-mark[data-change-hue="rose"] { --dohc-change-color: var(--dohc-hue-rose); }
 .dohc-change-mark:hover,
-.dohc-change-mark:focus-visible {
+[data-keyboard-nav] .dohc-change-mark:focus-visible {
   z-index: 5;
   opacity: 1;
   background: var(--dohc-hover);

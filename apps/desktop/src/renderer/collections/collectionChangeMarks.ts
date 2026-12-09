@@ -435,6 +435,23 @@ export function useTransactionalChangeMarks(options: {
   return enabled ? store : undefined;
 }
 
+/**
+ * Headless reader that mounts `useTransactionalChangeMarks` only when a
+ * WorkspaceSessionProvider is present and history marks are enabled.
+ */
+export function TransactionalChangeMarksReader(
+  props: Omit<Parameters<typeof useTransactionalChangeMarks>[0], "enabled"> & {
+    onStore: (store: TableChangeMarks | undefined) => void;
+  },
+): null {
+  const { onStore, ...options } = props;
+  const store = useTransactionalChangeMarks({ ...options, enabled: true });
+  useEffect(() => {
+    onStore(store);
+  }, [store, onStore]);
+  return null;
+}
+
 export function useDocumentCollectionChangeMarks(options: {
   workspaceId: string;
   collectionPath: string;
