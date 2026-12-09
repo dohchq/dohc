@@ -1423,8 +1423,8 @@ describe("EditorTabs overlay scrollbar", () => {
       Array.from(menu.children, (row) =>
         row.getAttribute("role") === "separator" ? "---" : row.textContent,
       ),
-    ).toEqual(["a", "b", "c", "---", `Split right${SPLIT_KEYS}`, "Close group"]);
-    const close = screen.getByRole("menuitem", { name: "Close group" });
+    ).toEqual(["a", "b", "c", "---", `Split right${SPLIT_KEYS}`, "Close editor group"]);
+    const close = screen.getByRole("menuitem", { name: "Close editor group" });
     expect(close.getAttribute("aria-current")).toBeNull();
     fireEvent.click(close);
     expect(onCloseGroup).toHaveBeenCalledOnce();
@@ -1491,7 +1491,7 @@ describe("EditorTabs overlay scrollbar", () => {
     expect(screen.queryByRole("button", { name: "Close editor group" })).toBeNull();
     if (groupTabs.length === 0) return;
     fireEvent.click(screen.getByTestId("tabs-overflow"));
-    expect(screen.queryByRole("menuitem", { name: "Close group" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Close editor group" })).toBeNull();
     expect(screen.getAllByRole("menuitem").map((row) => row.textContent)).toEqual([
       "a",
       "b",
@@ -1503,7 +1503,7 @@ describe("EditorTabs overlay scrollbar", () => {
   // A narrow group hides Share file and Split right with a
   // container query, which jsdom can't evaluate, so this checks the class and
   // the rows that stand in for the buttons.
-  it("offers Share file and Split right in the tab list, where a narrow group moves them", async () => {
+  it("offers Share… and Split right in the tab list, where a narrow group moves them", async () => {
     const user = userEvent.setup();
     const onShare = vi.fn();
     const onCreateGroupRight = vi.fn();
@@ -1531,7 +1531,7 @@ describe("EditorTabs overlay scrollbar", () => {
 
     screen.getByTestId("tabs-overflow").focus();
     await user.keyboard("{Enter}");
-    const share = screen.getByRole("menuitem", { name: "Share file" });
+    const share = screen.getByRole("menuitem", { name: "Share…" });
     const split = screen.getByRole("menuitem", { name: "Split right" });
     expect(share.querySelector("svg")?.getAttribute("class")).toContain("lucide-share-2");
     expect(split.querySelector("svg")?.getAttribute("class")).toContain("lucide-columns-2");

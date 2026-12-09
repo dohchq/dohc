@@ -9,6 +9,7 @@ import { registerNativeMenusIpcHandlers } from "./nativeMenusIpc";
 import { createExplorerMenuIpc } from "./explorerMenuIpc";
 import { explorerMenuOperations } from "./explorerMenuOperations";
 import { CHANNELS } from "./channels";
+import { COMMAND_ROWS } from "../renderer/commands/commandRows";
 import * as visibilityReads from "../workspaces/workspaceListingVisibility";
 import { ExplorerMenuEntries, type WorkspaceListingVisibility } from "./bridgeContract";
 import type { RegistryEntry } from "../workspaces/registryStore";
@@ -1046,6 +1047,9 @@ describe("registered native menu handlers", () => {
     expect(h.buildMenu.mock.calls[0]![0]).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ label: "Restart to update", enabled: true }),
+        // The palette's names, so a command learned here is found there.
+        expect.objectContaining({ label: COMMAND_ROWS["toggle-theme"].label }),
+        expect.objectContaining({ label: COMMAND_ROWS["check-updates"].label }),
       ]),
     );
   });
