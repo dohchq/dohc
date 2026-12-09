@@ -869,9 +869,7 @@ function CellContent(props: {
       <span className="relative z-[1] flex min-w-0 flex-1 items-center overflow-hidden">
         {content}
       </span>
-      {status ? (
-        <StatusMark status={status} />
-      ) : changeMark ? (
+      {changeMark && status?.state !== "pending" ? (
         <button
           type="button"
           tabIndex={-1}
@@ -895,6 +893,7 @@ function CellContent(props: {
           />
         </button>
       ) : null}
+      {status ? <StatusMark status={status} /> : null}
     </>
   );
 }

@@ -461,6 +461,7 @@ export function useDocumentCollectionChangeMarks(options: {
   receivedShare?: boolean;
   onOpenRecordHistory?: (target: RecordHistoryTarget) => void;
   onOpenMomentDiff?: (momentId: string, path: string) => void;
+  onError?: (fallback: string, error: unknown, retry?: (() => void) | null) => void;
   seenUpToMs?: number | null;
 }): TableChangeMarks | undefined {
   const {
@@ -472,6 +473,7 @@ export function useDocumentCollectionChangeMarks(options: {
     receivedShare,
     onOpenRecordHistory,
     onOpenMomentDiff,
+    onError,
     seenUpToMs,
   } = options;
   const session = useWorkspaceSession();
@@ -486,6 +488,9 @@ export function useDocumentCollectionChangeMarks(options: {
   openHistoryRef.current = onOpenRecordHistory;
   const openDiffRef = useRef(onOpenMomentDiff);
   openDiffRef.current = onOpenMomentDiff;
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+  const reportedErrorRef = useRef<unknown>(null);
 
   const query = useWorkspaceQuery<
     | { status: "updating" }
@@ -561,6 +566,20 @@ export function useDocumentCollectionChangeMarks(options: {
     }, UPDATING_RETRY_MS);
     return () => clearTimeout(timer);
   }, [updating, retries, retry]);
+
+  useEffect(() => {
+    if (!enabled || !query.error) {
+      reportedErrorRef.current = null;
+      return;
+    }
+    if (reportedErrorRef.current === query.error) return;
+    reportedErrorRef.current = query.error;
+    onErrorRef.current?.(
+      "dohc could not check recent changes in this Collection.",
+      query.error,
+      () => void retry(),
+    );
+  }, [enabled, query.error, retry]);
 
   const dismiss = useCallback(() => {
     if (latestMomentRef.current !== null) dismissedDocument.set(scopeKey, latestMomentRef.current);

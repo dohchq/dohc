@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { bridge } from "../bridge";
+import type { AboutNotices } from "../workbench/About";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import {
@@ -41,14 +42,23 @@ export function useMarkdownChangeMarks(options: {
   enabled: boolean;
   receivedShare?: boolean;
   refreshKey?: number;
+  notices?: AboutNotices | undefined;
   /** Optional seam for synced last-seen cursors. */
   seenUpToMs?: number | null;
 }): {
   marks: readonly BlockChangeMark[];
   dismiss: () => void;
 } {
-  const { workspaceId, path, engineObjectId, enabled, receivedShare, refreshKey, seenUpToMs } =
-    options;
+  const {
+    workspaceId,
+    path,
+    engineObjectId,
+    enabled,
+    receivedShare,
+    refreshKey,
+    notices,
+    seenUpToMs,
+  } = options;
   const session = useWorkspaceSession();
   const [dismissEpoch, setDismissEpoch] = useState(0);
   const [updatingRetries, setUpdatingRetries] = useState(0);
@@ -166,6 +176,22 @@ export function useMarkdownChangeMarks(options: {
     return () => clearTimeout(timer);
   }, [isUpdating, updatingRetries, retry]);
 
+  const noticeIdentity = `markdown-change-marks:${path}`;
+  useEffect(() => {
+    if (!notices) return;
+    if (enabled && engineObjectId !== null && query.error) {
+      notices.report({
+        identity: noticeIdentity,
+        message: "dohc could not check recent changes on this page.",
+        cause: query.error,
+        retry: () => void retry(),
+      });
+    } else {
+      notices.clear(noticeIdentity);
+    }
+    return () => notices.clear(noticeIdentity);
+  }, [enabled, engineObjectId, noticeIdentity, notices, query.error, retry]);
+
   const currentMomentId =
     query.value?.status === "ready" ? query.value.momentId : (activeRef.current?.momentId ?? null);
   const isDismissed =
@@ -200,6 +226,7 @@ export function MarkdownChangeMarksReader(props: {
   engineObjectId: string;
   receivedShare?: boolean;
   refreshKey?: number;
+  notices?: AboutNotices | undefined;
   seenUpToMs?: number | null;
   onUpdate: (next: { marks: readonly BlockChangeMark[]; dismiss: () => void }) => void;
 }): null {

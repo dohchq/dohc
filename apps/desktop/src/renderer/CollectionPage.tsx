@@ -460,6 +460,7 @@ export function CollectionPage({
     receivedShare: readOnly,
     onOpenRecordHistory,
     onOpenMomentDiff,
+    onError,
   });
 
   // The people a person field can name: the ones main lists for this

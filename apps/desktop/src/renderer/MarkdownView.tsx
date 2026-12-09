@@ -81,6 +81,7 @@ import {
   EMPTY_BLOCK_CHANGE_MARKS,
   MarkdownChangeMarksReader,
 } from "./editor/useMarkdownChangeMarks";
+import type { AboutNotices } from "./workbench/About";
 import { useShownWorkspaceId } from "./workspace/workspaceSession";
 import {
   applyFrontmatter,
@@ -353,6 +354,7 @@ export function MarkdownView(props: {
   historyEnabled?: boolean;
   receivedShare?: boolean;
   changeMarksRefreshKey?: number;
+  provenanceNotices?: AboutNotices | undefined;
   onOpenMomentDiff?: (momentId: string, path: string) => void;
   // A pending search-result jump for this path.
   scrollTarget?: ScrollTarget;
@@ -1234,6 +1236,7 @@ export function MarkdownView(props: {
         engineObjectId={engine.objectId}
         receivedShare={props.receivedShare}
         refreshKey={props.changeMarksRefreshKey}
+        notices={props.provenanceNotices}
         onUpdate={setInlineChangeMarks}
       />
     ) : null;

@@ -162,16 +162,14 @@ describe("TableView inline change marks", () => {
       },
       {},
     );
-    const unconfirmedStatus = {
-      state: "unconfirmed" as const,
+    const pendingStatus = {
+      state: "pending" as const,
       value: "Done",
-      reason: "Could not save",
-      retry: vi.fn(),
     };
     const statuses: TableCellStatuses = {
       subscribe: () => () => undefined,
       get: (recordId, field) =>
-        recordId === "rec-1" && field === "status" ? unconfirmedStatus : undefined,
+        recordId === "rec-1" && field === "status" ? pendingStatus : undefined,
     };
 
     const { rerender } = render(
@@ -183,9 +181,9 @@ describe("TableView inline change marks", () => {
       />,
     );
 
-    // StatusMark wins the trailing slot when a cell has an unconfirmed status.
+    // StatusMark wins the trailing slot while a save is pending.
     expect(screen.queryByTestId("table-change-mark")).toBeNull();
-    expect(document.querySelector('[data-cell-status="unconfirmed"]')).not.toBeNull();
+    expect(document.querySelector('[data-cell-status="pending"]')).not.toBeNull();
 
     // Without a conflicting status, keyboard selection shows the change overlay and Tab reaches its button.
     rerender(<TableView schema={SCHEMA} records={RECORDS} changeMarks={changeMarks} />);
@@ -264,5 +262,47 @@ describe("TableView inline change marks", () => {
     const cells = screen.getAllByRole("gridcell");
     fireEvent.click(cells[0]!);
     expect(screen.queryByTestId("table-change-mark-popover")).toBeNull();
+  });
+
+  it("keeps the change-mark button clickable alongside a non-pending cell status", () => {
+    const changeMarks = makeMarks(
+      {
+        "rec-1:status": {
+          author: "Claude",
+          actorKind: "agent",
+          timeLabel: "1m ago",
+          beforeText: "Open",
+          afterText: "Done",
+          onInspect: vi.fn(),
+        },
+      },
+      {},
+    );
+    const unconfirmedStatus = {
+      state: "unconfirmed" as const,
+      value: "Blocked",
+      reason: "Could not save",
+      retry: vi.fn(),
+    };
+    const statuses: TableCellStatuses = {
+      subscribe: () => () => undefined,
+      get: (recordId, field) =>
+        recordId === "rec-1" && field === "status" ? unconfirmedStatus : undefined,
+    };
+
+    render(
+      <TableView
+        schema={SCHEMA}
+        records={RECORDS}
+        cellStatuses={statuses}
+        changeMarks={changeMarks}
+      />,
+    );
+
+    // Both the unconfirmed StatusMark and the change-mark button render on the same cell.
+    expect(document.querySelector('[data-cell-status="unconfirmed"]')).not.toBeNull();
+    const trigger = screen.getByTestId("table-change-mark");
+    fireEvent.click(trigger);
+    expect(screen.getByTestId("table-change-mark-popover")).toBeTruthy();
   });
 });
