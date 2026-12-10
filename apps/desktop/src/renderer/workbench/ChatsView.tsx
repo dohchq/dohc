@@ -137,7 +137,6 @@ import type {
   ChatChannelRecord,
   ChatChannelShareGrantRow,
   ChatDecisionRecord,
-  ChatDispatchStateForThreadResult,
   ChatFeedItemRecord,
   ChatMessageRecord,
   ChatBookmarkRecord,
@@ -147,7 +146,6 @@ import type {
   JoinedChannelAnswer,
   JoinedSharedChannelRow,
   ListChatChannelSharesResult,
-  SendChatMessageResult,
   WorkspaceFileEntry,
   WorkspaceSummary,
 } from "../../ipc/bridgeContract";
@@ -177,6 +175,7 @@ import { channelFileCandidates, channelFileFolder } from "./chatFileMentionScope
 import { addChatFiles } from "./chatAttachments";
 import { openPollChoices, pollChoicesToSend, type ComposerPollDraft } from "./chatPoll";
 import { NEW_CONVERSATION, useAgentOffer } from "./AgentOffer";
+import { useChatThreadView } from "./chatThreadView";
 import {
   agentMentionId,
   automationAgent,
@@ -331,35 +330,12 @@ export interface PostPollDraft extends ComposerPollDraft {
   channelId: string;
 }
 
-export interface ThreadView {
-  messages: ChatMessageRecord[];
-  decisions: ChatDecisionRecord[];
-  attachments: ChatAttachmentRecord[];
-  runRecords: Record<string, ChatRunRecord>;
-}
-
-interface ThreadSnapshot extends ThreadView {
-  dispatchState: ChatDispatchStateForThreadResult;
-}
-
 const NO_POST: PostData = { openingMessage: null, reactions: [], viewerAuthorId: "" };
 const NO_REACTIONS: ReactionView = { reactions: [], viewerAuthorId: "" };
-
-export function reconcileResolvedChatDecision(
-  current: ChatDecisionRecord[],
-  resolved: ChatDecisionRecord,
-): { decisions: ChatDecisionRecord[]; wasOpen: boolean } {
-  const existing = current.find((decision) => decision.messageId === resolved.messageId);
-  const wasOpen = current.some(
-    (decision) => decision.messageId === resolved.messageId && decision.state === "open",
-  );
-  return {
-    decisions: existing
-      ? current.map((decision) => (decision.messageId === resolved.messageId ? resolved : decision))
-      : [...current, resolved],
-    wasOpen,
-  };
-}
+const NO_MESSAGES: ChatMessageRecord[] = [];
+const NO_DECISIONS: ChatDecisionRecord[] = [];
+const NO_ATTACHMENTS: ChatAttachmentRecord[] = [];
+const NO_RUNS: Readonly<Record<string, ChatRunRecord>> = {};
 
 export interface ChannelSnapshot {
   threads: ChannelThreadRecord[];
@@ -896,19 +872,14 @@ export function ChatsView(props: {
   const bookmarkMutationGeneration = useRef(0);
   const bookmarkMutationByKey = useRef(new Map<string, number>());
   const [threadsLoading, setThreadsLoading] = useState(false);
-  const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
-  const [messagesLoading, setMessagesLoading] = useState(false);
-  const [decisions, setDecisions] = useState<ChatDecisionRecord[]>([]);
-  const [attachments, setAttachments] = useState<ChatAttachmentRecord[]>([]);
-  const [runRecords, setRunRecords] = useState<Record<string, ChatRunRecord>>({});
-  const [dispatchState, setDispatchState] = useState<ChatDispatchStateForThreadResult | null>(null);
   const computerDispatchPaused = useChatDispatchPaused((error) =>
     props.onError(
       withErrorWords("dohc could not read whether agent replies are paused.", error),
       error,
     ),
   );
-  const [dispatchActionBusy, setDispatchActionBusy] = useState(false);
+  // Counts sign-ins to another account. Each reads the open post again from nothing.
+  const [postSession, setPostSession] = useState(0);
   // The thread composer's text. A keystroke renders only the composer.
   const composerDraft = useTextDraft();
   const setComposer = composerDraft.set;
@@ -1062,11 +1033,9 @@ export function ChatsView(props: {
     () => personalFeed.filter((item) => item.channel?.kind !== "dm"),
     [personalFeed],
   );
-  // A live thread can refresh repeatedly without changing navigation. Keep a
+  // A live Group can refresh repeatedly without changing navigation. Keep a
   // request sequence separate from the workspace/navigation liveness token so
   // an older activity response can never overwrite a newer one.
-  const threadRefreshSeq = useRef(0);
-  const markedRead = useRef(new Map<string, number>());
   const channelRefreshSeq = useRef(0);
   // Each Home item's Add reaction trigger, by message id: where focus goes
   // when the activated pill was the viewer's only row and unmounts.
@@ -1089,24 +1058,6 @@ export function ChatsView(props: {
   }, []);
   const focusedMessageJump = useRef<string | null>(null);
 
-  // One composer shows at a time. A new post or message starts a new
-  // conversation; this view reads dispatch only for an open thread.
-  const agentOffer = useAgentOffer({
-    workspaceId,
-    scope: `${workspaceId}:${
-      nav.level === "thread"
-        ? `thread:${nav.thread.id}`
-        : nav.level === "channel"
-          ? `channel:${nav.channel.id}`
-          : nav.level === "direct"
-            ? `direct:${nav.conversationId}`
-            : nav.level
-    }`,
-    setup: props.agentSetup,
-    dispatch: nav.level === "thread" ? dispatchState : NEW_CONVERSATION,
-    reach: props.workspacePath,
-  });
-
   const sendContextKey =
     nav.level === "thread"
       ? `${workspaceId}:thread:${nav.thread.id}`
@@ -1125,8 +1076,6 @@ export function ChatsView(props: {
     replyMessageId: replyTarget?.messageId,
     resolveTargetMessageId,
   };
-  const latestDecisions = useRef(decisions);
-  latestDecisions.current = decisions;
   useEffect(() => {
     const contextIsSending = inFlightSendByContext.current.has(sendContextKey);
     sendingRef.current = contextIsSending;
@@ -1719,12 +1668,6 @@ export function ChatsView(props: {
     setGroupLanes({ workspaceId, lanes: {} });
     setChannelThreads([]);
     setFeedPosts({});
-    setMessages([]);
-    setDecisions([]);
-    setAttachments([]);
-    setRunRecords({});
-    setDispatchState(null);
-    setDispatchActionBusy(false);
     setComposer("");
     setPoll(null);
     setReplyTarget(null);
@@ -2019,7 +1962,6 @@ export function ChatsView(props: {
     ok: boolean;
     report?: () => void;
   } | null>(null);
-  const [goneIn, setGoneIn] = useState<string | null>(null);
   const retryRead = useRef<() => void | false>(() => {});
   const readFailed = useCallback(
     (id: string, words: string, error: unknown, token: number) => {
@@ -2062,7 +2004,6 @@ export function ChatsView(props: {
       // The posts it last showed, until they read again.
       const shown = viewCache?.posts.get(channel.id);
       applyChannelSnapshot(shown ?? { threads: [], feedPosts: {} });
-      setDispatchState(null);
       setThreadsLoading(!shown);
       try {
         const snapshot = await loadChannelSnapshot(channel.id);
@@ -2081,38 +2022,6 @@ export function ChatsView(props: {
       }
     },
     [applyChannelSnapshot, chooseGroupLane, loadChannelSnapshot, readFailed, readWorked, viewCache],
-  );
-
-  const loadThreadSnapshot = useCallback(
-    async (threadId: string): Promise<ThreadSnapshot> => {
-      const ticket = reactions.ticket();
-      const [
-        result,
-        reactionResult,
-        decisionResult,
-        attachmentResult,
-        runResult,
-        nextDispatchState,
-      ] = await Promise.all([
-        bridge().listChatMessages({ workspaceId, threadId }),
-        bridge().listChatReactions({ workspaceId, threadId }),
-        bridge().listChatThreadDecisions({ workspaceId, threadId }),
-        bridge().listChatThreadAttachments({ workspaceId, threadId }),
-        bridge()
-          .chatRunRecordsForThread({ workspaceId, threadId })
-          .catch(() => ({ runs: {} })),
-        bridge().chatDispatchStateForThread({ workspaceId, threadId }),
-      ]);
-      reactions.ingest([{ threadId, ...reactionResult, ticket }]);
-      return {
-        messages: result.messages,
-        decisions: decisionResult.decisions,
-        attachments: attachmentResult.attachments,
-        runRecords: runResult.runs,
-        dispatchState: nextDispatchState,
-      };
-    },
-    [reactions, workspaceId],
   );
 
   // A Group's access, from the Members list the relay answers this account.
@@ -2244,40 +2153,53 @@ export function ChatsView(props: {
     [channelShares, joinedByWire, inJoinedWorkspace, postingClosed, groupLevels],
   );
 
-  const applyThreadSnapshot = useCallback(
-    (threadId: string, snapshot: ThreadSnapshot, markRead: boolean) => {
-      setMessages(snapshot.messages);
-      setDecisions(snapshot.decisions);
-      setAttachments(snapshot.attachments);
-      setRunRecords(snapshot.runRecords);
-      setDispatchState(snapshot.dispatchState);
-      // Everything on screen is read: advance the monotonic cursor and clear
-      // this thread's badge locally so back-navigation is immediately honest.
-      const upToSequence = snapshot.messages.length;
-      if (markRead) {
-        setChannelThreads((current) =>
-          current.map((entry) => (entry.id === threadId ? { ...entry, unreadCount: 0 } : entry)),
-        );
-        const marked = markedRead.current;
-        const key = `${workspaceId}\u0000${threadId}`;
-        if ((marked.get(key) ?? -1) >= upToSequence) return;
-        marked.set(key, upToSequence);
-        void bridge()
-          .markChatThreadRead({ workspaceId, threadId, upToSequence })
-          .then(
-            // Only once the cursor write landed: a panel refetch before that
-            // would read the same count back and look like nothing happened.
-            () => onThreadRead?.(),
-            () => {
-              // Mark-read is best-effort; the badge re-appears on next refresh
-              // if the cursor write did not land.
-              if (marked.get(key) === upToSequence) marked.delete(key);
-            },
-          );
-      }
-    },
-    [onThreadRead, workspaceId],
-  );
+  // The open post: its reads, its kept view, its read marks and its run
+  // actions. Chats reads it again on workspace activity.
+  const postView = useChatThreadView({
+    workspaceId,
+    scope: nav.level === "thread" ? { post: nav.thread.id } : null,
+    viewCache,
+    accountKey: String(postSession),
+    markRead: nav.level === "thread" && !channelIsLocked(nav.channel, "read"),
+    live: false,
+    computerPaused: computerDispatchPaused,
+    focusMessageId: nav.level === "thread" ? nav.focusMessageId : undefined,
+    retryWords:
+      nav.level === "thread"
+        ? `dohc could not start your agent's run in "${nav.thread.title}" again.`
+        : "",
+    onError: props.onError,
+    onThreadRead,
+  });
+  const { show: showOnPost, refresh: refreshPost } = postView;
+  const messages = postView.shown?.messages ?? NO_MESSAGES;
+  const decisions = postView.shown?.decisions ?? NO_DECISIONS;
+  const attachments = postView.shown?.attachments ?? NO_ATTACHMENTS;
+  const runRecords = postView.shown?.runs ?? NO_RUNS;
+  const dispatchState = postView.dispatch;
+  const messagesLoading = postView.loading;
+  const dispatchActionBusy =
+    postView.busy.stopping || postView.busy.resuming || postView.busy.retrying;
+  const latestDecisions = useRef(decisions);
+  latestDecisions.current = decisions;
+
+  // One composer shows at a time. A new post or message starts a new
+  // conversation; this view reads dispatch only for an open thread.
+  const agentOffer = useAgentOffer({
+    workspaceId,
+    scope: `${workspaceId}:${
+      nav.level === "thread"
+        ? `thread:${nav.thread.id}`
+        : nav.level === "channel"
+          ? `channel:${nav.channel.id}`
+          : nav.level === "direct"
+            ? `direct:${nav.conversationId}`
+            : nav.level
+    }`,
+    setup: props.agentSetup,
+    dispatch: nav.level === "thread" ? dispatchState : NEW_CONVERSATION,
+    reach: props.workspacePath,
+  });
 
   const openThread = useCallback(
     async (channel: ChatChannelRecord, thread: ChannelThreadRecord, focusMessageId?: string) => {
@@ -2286,10 +2208,8 @@ export function ChatsView(props: {
         await openChannel(listed, "chat", focusMessageId ?? thread.openingMessage?.id);
         return;
       }
-      const token = ++liveToken.current;
-      const refreshSeq = ++threadRefreshSeq.current;
+      ++liveToken.current;
       setLastRead(null);
-      setGoneIn(null);
       setNav({
         level: "thread",
         channel: listed,
@@ -2297,65 +2217,23 @@ export function ChatsView(props: {
         ...(focusMessageId ? { focusMessageId } : {}),
       });
       focusedMessageJump.current = null;
-      // The messages it last showed, until they read again. Whether an agent
-      // is working is read fresh, so a stale Stop never shows.
-      const shown = viewCache?.threads.get(thread.id);
-      setMessages(shown?.messages ?? []);
-      setDecisions(shown?.decisions ?? []);
-      setAttachments(shown?.attachments ?? []);
-      setRunRecords(shown?.runRecords ?? {});
-      setDispatchState(null);
-      setDispatchActionBusy(false);
       setReplyTarget(null);
       setResolveTargetMessageId(null);
       setPollOptionsSelected(new Map());
       setPollOtherDrafts(new Map());
       setFlashMessageId(null);
       messageNodes.current.clear();
-      setMessagesLoading(!shown);
-      try {
-        const snapshot = await loadThreadSnapshot(thread.id);
-        if (token !== liveToken.current || refreshSeq !== threadRefreshSeq.current) {
-          return;
-        }
-        applyThreadSnapshot(thread.id, snapshot, !channelIsLocked(listed, "read"));
-        readWorked(thread.id);
-      } catch (error) {
-        if (token !== liveToken.current || refreshSeq !== threadRefreshSeq.current) return;
-        readFailed(thread.id, "dohc could not load this chat.", error, token);
-      } finally {
-        if (token === liveToken.current && refreshSeq === threadRefreshSeq.current) {
-          setMessagesLoading(false);
-        }
-      }
     },
-    [
-      applyThreadSnapshot,
-      channelIsLocked,
-      loadThreadSnapshot,
-      openChannel,
-      readFailed,
-      readWorked,
-      viewCache,
-    ],
+    [openChannel],
   );
 
-  // Keep what an open Group or post shows, including the user's own sends, so
-  // its tab can show it again at once.
+  // Keep what an open Group shows, including the user's own sends, so its tab
+  // can show it again at once.
   useEffect(() => {
     if (!viewCache || nav.level !== "channel" || threadsLoading || channelThreads.length === 0)
       return;
     keepChatView(viewCache.posts, nav.channel.id, { threads: channelThreads, feedPosts });
   }, [channelThreads, feedPosts, nav, threadsLoading, viewCache]);
-  useEffect(() => {
-    if (!viewCache || nav.level !== "thread" || messagesLoading || messages.length === 0) return;
-    keepChatView(viewCache.threads, nav.thread.id, {
-      messages,
-      decisions,
-      attachments,
-      runRecords,
-    });
-  }, [attachments, decisions, messages, messagesLoading, nav, runRecords, viewCache]);
 
   // Main emits workspaceActivity for CLI writes, follow mutations, runner
   // reports/failures, and run-record completion. Treat it as an invalidation
@@ -2378,24 +2256,7 @@ export function ChatsView(props: {
     // which a change to the Group's shares moves.
     if (nav.level === "thread" || nav.level === "channel") void refreshChannelBadges();
     if (nav.level === "thread") {
-      const threadId = nav.thread.id;
-      const token = liveToken.current;
-      const refreshSeq = ++threadRefreshSeq.current;
-      void loadThreadSnapshot(threadId)
-        .then((snapshot) => {
-          if (token !== liveToken.current || refreshSeq !== threadRefreshSeq.current) {
-            return;
-          }
-          applyThreadSnapshot(threadId, snapshot, !channelIsLocked(nav.channel, "read"));
-          readWorked(threadId);
-          setMessagesLoading(false);
-        })
-        .catch((error: unknown) => {
-          if (token === liveToken.current && refreshSeq === threadRefreshSeq.current) {
-            setMessagesLoading(false);
-            readFailed(threadId, "dohc could not load this chat.", error, token);
-          }
-        });
+      void refreshPost();
       return;
     }
     if (nav.level === "channel") {
@@ -2420,15 +2281,13 @@ export function ChatsView(props: {
     }
   }, [
     applyChannelSnapshot,
-    applyThreadSnapshot,
-    channelIsLocked,
     loadChannelSnapshot,
-    loadThreadSnapshot,
     nav,
     readFailed,
     readWorked,
     refreshChannelBadges,
     refreshPersonalFeed,
+    refreshPost,
     showDirectory,
   ]);
   // The open post keeps the thread it opened with. When its first message is
@@ -2539,18 +2398,23 @@ export function ChatsView(props: {
   );
   // A question marked answered. Its Group lists one fewer open question when
   // this thread showed it open.
-  const showResolved = useCallback((threadId: string, resolved: ChatDecisionRecord) => {
-    const wasOpen = reconcileResolvedChatDecision(latestDecisions.current, resolved).wasOpen;
-    setDecisions((current) => reconcileResolvedChatDecision(current, resolved).decisions);
-    if (!wasOpen) return;
-    setChannelThreads((current) =>
-      current.map((thread) =>
-        thread.id === threadId
-          ? { ...thread, openDecisionCount: Math.max(0, (thread.openDecisionCount ?? 0) - 1) }
-          : thread,
-      ),
-    );
-  }, []);
+  const showResolved = useCallback(
+    (threadId: string, resolved: ChatDecisionRecord) => {
+      const wasOpen = latestDecisions.current.some(
+        (decision) => decision.messageId === resolved.messageId && decision.state === "open",
+      );
+      showOnPost({ decisions: [resolved] });
+      if (!wasOpen) return;
+      setChannelThreads((current) =>
+        current.map((thread) =>
+          thread.id === threadId
+            ? { ...thread, openDecisionCount: Math.max(0, (thread.openDecisionCount ?? 0) - 1) }
+            : thread,
+        ),
+      );
+    },
+    [showOnPost],
+  );
   // An answer whose reply saved while its question stayed open. Try again
   // marks the question answered with that reply while the window still shows
   // that conversation, in this workspace, and never posts the reply again.
@@ -2622,14 +2486,6 @@ export function ChatsView(props: {
     refreshForActivity,
     workspaceId,
   ]);
-  // A resume puts requests back to waiting on a busy agent, and no activity
-  // says so, so the open thread reads its dispatch again.
-  const dispatchWasPaused = useRef(computerDispatchPaused);
-  useEffect(() => {
-    const resumed = dispatchWasPaused.current && !computerDispatchPaused;
-    dispatchWasPaused.current = computerDispatchPaused;
-    if (resumed && nav.level === "thread") refreshForActivity();
-  }, [computerDispatchPaused, nav.level, refreshForActivity]);
 
   // The anti-forum move: typing in the channel composer starts the chat.
   // One Enter = thread + first message; no title prompt exists on this path.
@@ -2656,18 +2512,8 @@ export function ChatsView(props: {
   usePendingSaved((saved) => {
     const thread = nav.level === "thread" ? nav.thread.id : null;
     if (saved.conversation === `thread:${thread}`) {
-      const sent = saved.message;
-      if (!sent) return refreshForActivity();
-      setMessages((current) =>
-        current.some((message) => message.id === sent.id) ? current : [...current, sent],
-      );
-      const asked = saved.decision;
-      if (asked)
-        setDecisions((current) =>
-          current.some((decision) => decision.messageId === asked.messageId)
-            ? current
-            : [...current, asked],
-        );
+      if (!saved.message) return refreshForActivity();
+      showOnPost({ message: saved.message, decisions: saved.decision ? [saved.decision] : [] });
       return;
     }
     if (!saved.conversation.startsWith("posts:")) return;
@@ -2700,12 +2546,8 @@ export function ChatsView(props: {
       ]);
     props.onNavCommand?.({ level: "thread", channel, thread: started });
     setNav({ level: "thread", channel, thread: started });
-    setMessages([message]);
-    setDecisions(saved.decision ? [saved.decision] : []);
-    setAttachments(message.attachments ?? []);
-    setRunRecords({});
-    setDispatchState(NEW_CONVERSATION);
-    setDispatchActionBusy(false);
+    // It shows its first message while it reads.
+    showOnPost({ thread: started, message, decisions: saved.decision ? [saved.decision] : [] });
     setReplyTarget(null);
     setResolveTargetMessageId(null);
     setPollOptionsSelected(new Map());
@@ -2776,22 +2618,6 @@ export function ChatsView(props: {
       }
       latestComposerState.current = next;
     };
-    // The message's poll lands with it, so it shows wherever the message does.
-    const showSent = (sent: Exclude<SendChatMessageResult, { failure: string }>) => {
-      setMessages((current) =>
-        current.some((message) => message.id === sent.message.id)
-          ? current
-          : [...current, sent.message],
-      );
-      const asked = sent.decision;
-      if (asked) {
-        setDecisions((current) =>
-          current.some((decision) => decision.messageId === asked.messageId)
-            ? current
-            : [...current, asked],
-        );
-      }
-    };
     sendingRef.current = true;
     setSending(true);
     try {
@@ -2813,7 +2639,11 @@ export function ChatsView(props: {
       // A message that saved without showing reloads below.
       if (!("failure" in result)) {
         if (result.waitsForTrust) props.onAgentWaitsForTrust?.(workspaceId);
-        showSent(result);
+        // The message's poll lands with it, so it shows wherever the message does.
+        showOnPost({
+          message: result.message,
+          decisions: result.decision ? [result.decision] : [],
+        });
         for (const resolved of result.resolved ?? []) showResolved(nav.thread.id, resolved);
       }
       // A message that saved leaves the composer, and a reply whose answer
@@ -2866,6 +2696,7 @@ export function ChatsView(props: {
     resolveTargetMessageId,
     sendContextKey,
     sending,
+    showOnPost,
     showResolved,
     workspaceId,
   ]);
@@ -2905,11 +2736,7 @@ export function ChatsView(props: {
         if (!requestOwnsActiveContext()) return true;
         if (!("failure" in result)) {
           if (result.waitsForTrust) props.onAgentWaitsForTrust?.(workspaceId);
-          setMessages((current) =>
-            current.some((message) => message.id === result.message.id)
-              ? current
-              : [...current, result.message],
-          );
+          showOnPost({ message: result.message });
           for (const resolved of result.resolved ?? []) showResolved(threadId, resolved);
         }
         threadEndRef.current?.scrollIntoView({ block: "end" });
@@ -2958,6 +2785,7 @@ export function ChatsView(props: {
       reportUnshown,
       sendContextKey,
       sending,
+      showOnPost,
       showResolved,
       workspaceId,
     ],
@@ -3802,9 +3630,6 @@ export function ChatsView(props: {
   // answer clears the previous account's rows without any manual refresh.
   useEffect(() => {
     return bridge().onCloudSessionChanged(({ sessionKey, phase }) => {
-      // A read marked before this session may not be published yet; let the
-      // next refresh send it again.
-      markedRead.current.clear();
       // A rotation within the same session — same server, relay, and user;
       // the key deliberately excludes the token — invalidates nothing: the
       // rows stay (an outage during rotation must not hide them), in-flight
@@ -3841,10 +3666,9 @@ export function ChatsView(props: {
         // The members dialog holds the previous account's picks and contacts.
         setSharePanelOpen(false);
         setGroupSettingsFor(null);
-        setMessages([]);
-        setMessagesLoading(false);
         setComposer("");
         setPoll(null);
+        setPostSession((session) => session + 1);
         resetForWorkspace();
         void refreshShares();
       }
@@ -4559,15 +4383,13 @@ export function ChatsView(props: {
     }, TARGET_FLASH_MS);
   }, []);
 
+  const postGone = postView.gone;
   useEffect(() => {
     const focusMessageId = nav.level === "thread" ? nav.focusMessageId : undefined;
     const conversationId = nav.level === "thread" ? nav.thread.id : undefined;
     if (!focusMessageId || !conversationId || messagesLoading) return;
     if (!messages.some((message) => message.id === focusMessageId)) {
-      if (lastRead?.ok && lastRead.id === conversationId) {
-        setGoneIn(conversationId);
-        forgetFocusMessage(focusMessageId);
-      }
+      if (postGone === focusMessageId) forgetFocusMessage(focusMessageId);
       return;
     }
     const jumpKey = `${conversationId}:${focusMessageId}`;
@@ -4579,7 +4401,7 @@ export function ChatsView(props: {
       forgetFocusMessage(focusMessageId);
     });
     return () => cancelAnimationFrame(frame);
-  }, [forgetFocusMessage, lastRead, messages, messagesLoading, nav, scrollToMessage]);
+  }, [forgetFocusMessage, messages, messagesLoading, nav, postGone, scrollToMessage]);
 
   const beginReply = useCallback((message: ChatMessageRecord) => {
     setReplyTarget({
@@ -4639,66 +4461,6 @@ export function ChatsView(props: {
   );
 
   const liveRunId = dispatchState?.liveRunId ?? null;
-  const stopThreadRun = useCallback(async () => {
-    if (nav.level !== "thread" || liveRunId === null || dispatchActionBusy) {
-      return;
-    }
-    const token = liveToken.current;
-    const refreshSeq = ++threadRefreshSeq.current;
-    const threadId = nav.thread.id;
-    setDispatchActionBusy(true);
-    try {
-      await bridge().stopAgentRun({
-        workspaceId,
-        runId: liveRunId,
-      });
-      const next = await bridge().chatDispatchStateForThread({
-        workspaceId,
-        threadId,
-      });
-      if (token !== liveToken.current || refreshSeq !== threadRefreshSeq.current) {
-        return;
-      }
-      setDispatchState(next);
-    } catch (error) {
-      if (token !== liveToken.current || refreshSeq !== threadRefreshSeq.current) {
-        return;
-      }
-      props.onError(ipcErrorMessage(error, "dohc could not stop this agent run."), error);
-    } finally {
-      if (token === liveToken.current) setDispatchActionBusy(false);
-    }
-  }, [dispatchActionBusy, liveRunId, nav, props.onError, workspaceId]);
-
-  const dispatchPaused = dispatchState?.paused === true;
-  const resumeThreadDispatch = useCallback(async () => {
-    if (nav.level !== "thread" || !dispatchPaused || dispatchActionBusy) {
-      return;
-    }
-    const token = liveToken.current;
-    const refreshSeq = ++threadRefreshSeq.current;
-    const threadId = nav.thread.id;
-    setDispatchActionBusy(true);
-    try {
-      await bridge().resumeThreadDispatch({ workspaceId, threadId });
-      const next = await bridge().chatDispatchStateForThread({
-        workspaceId,
-        threadId,
-      });
-      if (token !== liveToken.current || refreshSeq !== threadRefreshSeq.current) {
-        return;
-      }
-      setDispatchState(next);
-    } catch (error) {
-      if (token !== liveToken.current || refreshSeq !== threadRefreshSeq.current) {
-        return;
-      }
-      props.onError(ipcErrorMessage(error, "dohc could not resume agent replies."), error);
-    } finally {
-      if (token === liveToken.current) setDispatchActionBusy(false);
-    }
-  }, [dispatchActionBusy, dispatchPaused, nav, props.onError, workspaceId]);
-
   const failedRun = dispatchState?.failedRun ?? null;
   // The messages that wait for an agent to end its run, by the agent's name
   // and colors. None do while this computer's pause holds them.
@@ -4717,35 +4479,6 @@ export function ChatsView(props: {
         : null,
     [settingsAgents, waitingDispatch],
   );
-  const retryFailedRun = useCallback(async () => {
-    if (nav.level !== "thread" || !failedRun?.retryable || dispatchActionBusy) return;
-    const { id: threadId, title } = nav.thread;
-    const { runId } = failedRun;
-    const token = liveToken.current;
-    const refreshSeq = ++threadRefreshSeq.current;
-    const current = () => token === liveToken.current && refreshSeq === threadRefreshSeq.current;
-    const failed = (error: unknown) =>
-      withErrorWords(`dohc could not start your agent's run in "${title}" again.`, error);
-    setDispatchActionBusy(true);
-    try {
-      await bridge().retryStoppedRun({ workspaceId, threadId, runId });
-      const next = await bridge().chatDispatchStateForThread({ workspaceId, threadId });
-      if (current()) setDispatchState(next);
-    } catch (error) {
-      // A refresh of the conversation meanwhile doesn't answer the failure.
-      if (token !== liveToken.current) return;
-      // The failure's Try again can come from another conversation, so it
-      // only asks again. The run's update refreshes whichever one is open.
-      const again = () =>
-        void bridge()
-          .retryStoppedRun({ workspaceId, threadId, runId })
-          .catch((retryError: unknown) => props.onError(failed(retryError), retryError, again));
-      props.onError(failed(error), error, again);
-    } finally {
-      if (token === liveToken.current) setDispatchActionBusy(false);
-    }
-  }, [dispatchActionBusy, failedRun, nav, props.onError, workspaceId]);
-
   // Escape walks back up one level — but never steals Escape from a composer
   // holding a draft (that Escape reads as "leave my text alone").
   const onKeyDownCapture = useCallback(
@@ -4794,15 +4527,13 @@ export function ChatsView(props: {
       (nav.channel.type === "both" && laneOf(nav.channel.id) === "chat"))
       ? nav.channel.id
       : null;
-  const readShown =
-    nav.level === "thread" ? nav.thread.id : nav.level === "channel" ? nav.channel.id : null;
+  const readShown = nav.level === "channel" ? nav.channel.id : null;
   useEffect(() => {
     if (lastRead?.id === readShown && readShown !== shownLane) lastRead.report?.();
   }, [lastRead, readShown, shownLane]);
   retryRead.current = () => {
     if (shownLane !== null && lastRead?.ok === false) return false;
     setLastRead(null);
-    if (nav.level === "thread") setMessagesLoading(messages.length === 0);
     if (nav.level === "channel") setThreadsLoading(channelThreads.length === 0);
     refreshForActivity();
   };
@@ -5619,7 +5350,7 @@ export function ChatsView(props: {
             presentation: postIdentity.presentation,
             stopping: dispatchActionBusy,
             ...(liveStartedAtMs === undefined ? {} : { startedAtMs: liveStartedAtMs }),
-            ...(threadLocked ? {} : { onStop: () => void stopThreadRun() }),
+            ...(threadLocked ? {} : { onStop: () => void postView.stop() }),
           };
     return withCurrentTabReference(
       <div
@@ -5679,21 +5410,7 @@ export function ChatsView(props: {
             computer={computerPausedStrip}
             locked={threadLocked}
             resuming={!computerPausedStrip && dispatchActionBusy}
-            onResume={() =>
-              computerPausedStrip
-                ? void bridge()
-                    .setChatDispatchPaused({ paused: false })
-                    .catch((error: unknown) =>
-                      props.onError(
-                        withErrorWords(
-                          "dohc could not resume agent replies on this computer.",
-                          error,
-                        ),
-                        error,
-                      ),
-                    )
-                : void resumeThreadDispatch()
-            }
+            onResume={() => void postView.resume(computerPausedStrip ? undefined : nav.thread.id)}
           />
         ) : null}
         {postWorking || postQueued > 0 ? (
@@ -5718,8 +5435,8 @@ export function ChatsView(props: {
           }
         />
         <EndScroller
-          resetKey={goneIn === nav.thread.id ? `${nav.thread.id}:gone` : nav.thread.id}
-          hold={nav.focusMessageId !== undefined}
+          resetKey={postGone !== null ? `${nav.thread.id}:gone` : nav.thread.id}
+          hold={nav.focusMessageId !== undefined && nav.focusMessageId !== postGone}
           testId="chats-thread-scroller"
           messages={messages.filter((message) => message.threadId === nav.thread.id)}
         >
@@ -5738,8 +5455,8 @@ export function ChatsView(props: {
               messages={threadDelete.shown(messages)}
               messagesLoading={messagesLoading}
               failed={
-                lastRead?.id === nav.thread.id && !lastRead.ok ? (
-                  <RetryRow testId="chats-thread-retry" onRetry={retryRead.current}>
+                postView.failed ? (
+                  <RetryRow testId="chats-thread-retry" onRetry={postView.readAgain}>
                     dohc could not load this chat.
                   </RetryRow>
                 ) : undefined
@@ -5749,7 +5466,7 @@ export function ChatsView(props: {
               runRecords={runRecords}
               failedRun={failedRun}
               retryBusy={dispatchActionBusy}
-              onRetryFailedRun={threadLocked ? undefined : retryFailedRun}
+              onRetryFailedRun={threadLocked ? undefined : postView.retryRun}
               onOpenAgentSettings={
                 props.onSetupAgent
                   ? () =>
@@ -5777,7 +5494,7 @@ export function ChatsView(props: {
               setMessageNode={setMessageNode}
               deleteAction={threadDelete.action}
             />
-            {goneIn === nav.thread.id ? (
+            {postGone !== null ? (
               <MessageGoneLine testId="chats-thread-gone" className="mt-2 px-2" />
             ) : null}
             {threadDelete.dialog}

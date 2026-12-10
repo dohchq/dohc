@@ -2152,6 +2152,7 @@ describe("ChatLane reads that fail", () => {
       postThreadIds: [],
       messages: [message({ body: "Old message" })],
       decisions: [],
+      attachments: [],
       runs: {},
     });
     render(withExtra({ focusMessageId: "message-new", viewCache }));

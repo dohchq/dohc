@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { compareMessageOrder } from "@dohc/workspace-contracts/chat-order";
 import {
   CHAT_DISPATCH_POST_THREADS_MAX,
+  type ChatAttachmentRecord,
   type ChatDecisionRecord,
   type ChatDispatchStateForThreadResult,
   type ChatMessageRecord,
@@ -27,6 +28,7 @@ export type ChatThreadPort = Pick<
   | "listChatMessages"
   | "listChatReactions"
   | "listChatThreadDecisions"
+  | "listChatThreadAttachments"
   | "chatRunRecordsForThread"
   | "chatDispatchStateForThread"
   | "markChatThreadRead"
@@ -37,8 +39,9 @@ export type ChatThreadPort = Pick<
   | "onWorkspaceActivity"
 >;
 
-// A conversation: a Group's chat lane, or an agent DM with its earlier posts.
-export type ChatThreadScope = { lane: string; withPosts: boolean };
+// A conversation: a Group's chat lane, an agent DM with its earlier posts, or
+// one post.
+export type ChatThreadScope = { lane: string; withPosts: boolean } | { post: string };
 
 // What a conversation shows, and what its tab keeps to show again at once.
 export interface ChatThreadShown {
@@ -48,6 +51,8 @@ export interface ChatThreadShown {
   // In conversation order.
   messages: ChatMessageRecord[];
   decisions: ChatDecisionRecord[];
+  // A post's files. A lane shows each message's own.
+  attachments: ChatAttachmentRecord[];
   runs: Readonly<Record<string, ChatRunRecord>>;
 }
 
@@ -160,6 +165,7 @@ function withSaved(base: ChatThreadShown | null, saved: readonly Saved[]): ChatT
     postThreadIds: base?.postThreadIds ?? [],
     messages,
     decisions: [...decisions, ...decided.values()],
+    attachments: base?.attachments ?? [],
     runs: base?.runs ?? {},
   };
 }
@@ -170,8 +176,15 @@ function withSaved(base: ChatThreadShown | null, saved: readonly Saved[]): ChatT
 // conversation or workspace the user left never repaints the one they opened.
 export function useChatThreadView(input: {
   workspaceId: string;
-  scope: ChatThreadScope;
+  // Null: nothing open, nothing read.
+  scope: ChatThreadScope | null;
   viewCache?: ChatViewCache | null;
+  // A new signed-in account reads again from nothing.
+  accountKey?: string;
+  // False while the reader's read is locked: nothing is marked read.
+  markRead?: boolean;
+  // False: workspace activity doesn't read again. The host calls refresh.
+  live?: boolean;
   // Agent replies are paused on this computer. A resume reads again.
   computerPaused?: boolean;
   // A change reads again.
@@ -183,9 +196,15 @@ export function useChatThreadView(input: {
   onError: (message: string, cause?: unknown, retry?: () => void) => void;
   onThreadRead?: () => void;
 }): ChatThreadView {
-  const { workspaceId, onError } = input;
-  const { lane: channelId, withPosts } = input.scope;
-  const key = `${workspaceId}:lane:${channelId}:${withPosts ? "posts" : "chat"}`;
+  const { workspaceId, onError, scope } = input;
+  const open = scope !== null;
+  const postId = scope && "post" in scope ? scope.post : null;
+  const { lane: channelId, withPosts } =
+    scope && "lane" in scope ? scope : { lane: "", withPosts: false };
+  const signedIn = `${workspaceId}:${input.accountKey ?? ""}:`;
+  const key = `${signedIn}${
+    postId !== null ? `post:${postId}` : open ? `lane:${channelId}:${withPosts}` : "none"
+  }`;
   const session = useWorkspaceSession();
   const reactions = useReactions();
   const latest = useRef({ reactions, onError, onThreadRead: input.onThreadRead });
@@ -203,6 +222,7 @@ export function useChatThreadView(input: {
 
   const query = useWorkspaceQuery<LaneRead>(session, {
     key,
+    manual: !open,
     load: async (signal) => {
       const desktop = bridge();
       const start = clock.current;
@@ -223,21 +243,56 @@ export function useChatThreadView(input: {
         return value;
       };
       const readThread = async (id: string) => {
-        const [page, reacted, polled, ran] = await Promise.all([
+        const [page, reacted, polled, ran, filed] = await Promise.all([
           desktop.listChatMessages({ workspaceId, threadId: id }),
           desktop.listChatReactions({ workspaceId, threadId: id }),
           desktop.listChatThreadDecisions({ workspaceId, threadId: id }),
           // Without an agent's runs the chat still shows.
           desktop.chatRunRecordsForThread({ workspaceId, threadId: id }).catch(() => null),
+          id === postId ? desktop.listChatThreadAttachments({ workspaceId, threadId: id }) : null,
         ]);
         return {
           id,
           messages: page.messages,
           reacted,
           decisions: polled.decisions,
+          attachments: filed?.attachments ?? [],
           runs: ran?.runs ?? {},
         };
       };
+
+      const judged = (messages: readonly ChatMessageRecord[]) =>
+        askedFor === undefined
+          ? null
+          : { asked: askedFor, found: messages.some((message) => message.id === askedFor) };
+
+      // A post reads whole every time, and can't show without its dispatch.
+      if (postId !== null) {
+        const ticket = latest.current.reactions.ticket();
+        const [read, dispatch] = await Promise.all([
+          readThread(postId),
+          desktop.chatDispatchStateForThread({ workspaceId, threadId: postId }),
+        ]);
+        return landed({
+          laneIds: [postId],
+          postThreadIds: [],
+          messages: read.messages,
+          decisions: read.decisions,
+          attachments: read.attachments,
+          runs: read.runs,
+          dispatch,
+          firstUnreadMessageId: null,
+          laneKey: postId,
+          revisions: "",
+          postsKey: "",
+          liveRunId: dispatch.liveRunId,
+          readAt: { [postId]: start },
+          laneMarks: [],
+          postMarks: [{ threadId: postId, upToSequence: read.messages.length }],
+          reacted: [{ threadId: postId, ...read.reacted, ticket }],
+          focus: judged(read.messages),
+        });
+      }
 
       // One thread after a send, unless a whole read was dropped for it.
       const at = thread === undefined ? -1 : (previous?.laneIds.indexOf(thread) ?? -1);
@@ -290,16 +345,13 @@ export function useChatThreadView(input: {
       const postsKey = posts
         .map((post) => `${post.id}:${post.updatedAtMs}:${post.messageCount}`)
         .join("|");
-      const judged = (messages: readonly ChatMessageRecord[]) =>
-        askedFor === undefined
-          ? null
-          : { asked: askedFor, found: messages.some((message) => message.id === askedFor) };
       if (lane.length === 0 && posts.length === 0)
         return landed({
           laneIds: [],
           postThreadIds: [],
           messages: [],
           decisions: [],
+          attachments: [],
           runs: {},
           dispatch: null,
           firstUnreadMessageId: null,
@@ -376,6 +428,7 @@ export function useChatThreadView(input: {
         postThreadIds: posts.map((post) => post.id),
         messages,
         decisions: reads.flatMap((read) => read.decisions),
+        attachments: [],
         runs: Object.assign({}, ...reads.map((read) => read.runs)),
         dispatch,
         firstUnreadMessageId: firstUnread,
@@ -415,30 +468,40 @@ export function useChatThreadView(input: {
 
   const read = useCallback(
     (force: boolean, thread?: string) => {
+      if (!open) return Promise.resolve();
       if (force) wanted.current.force = true;
       wanted.current.thread = thread;
       return query.retry();
     },
-    [query.retry],
+    [open, query.retry],
   );
   const refresh = useCallback((threadId?: string) => read(true, threadId), [read]);
 
   // What the tab last showed, until the first read lands.
-  const [restored, setRestored] = useState(() => ({
-    key,
-    view: input.viewCache?.lanes.get(channelId) ?? null,
-  }));
+  const kept = (cache: ChatViewCache | null | undefined) =>
+    (postId !== null ? cache?.threads.get(postId) : cache?.lanes.get(channelId)) ?? null;
+  const [restored, setRestored] = useState(() => ({ key, view: kept(input.viewCache) }));
   let restoredView = restored.view;
   if (restored.key !== key) {
-    restoredView = input.viewCache?.lanes.get(channelId) ?? null;
+    restoredView = kept(input.viewCache);
     setRestored({ key, view: restoredView });
   }
 
+  // A just-started post keeps its first message as it opens from nothing open.
+  const carry = useCallback(
+    (current: { key: string; entries: readonly Saved[] }) =>
+      current.key === key
+        ? current.entries
+        : postId !== null && current.key === `${signedIn}none`
+          ? current.entries.filter((entry) => entry.threadId === postId)
+          : NO_SAVED,
+    [key, postId, signedIn],
+  );
   const [saved, setSaved] = useState<{ key: string; entries: readonly Saved[] }>({
     key,
     entries: NO_SAVED,
   });
-  const entries = saved.key === key ? saved.entries : NO_SAVED;
+  const entries = useMemo(() => carry(saved), [carry, saved]);
   const show = useCallback(
     (input: ChatThreadSaved) => {
       const at = ++clock.current;
@@ -460,12 +523,9 @@ export function useChatThreadView(input: {
           decisions: input.decisions!.filter((decision) => decision.threadId === threadId),
         });
       if (next.length === 0) return;
-      setSaved((current) => ({
-        key,
-        entries: [...(current.key === key ? current.entries : []), ...next],
-      }));
+      setSaved((current) => ({ key, entries: [...carry(current), ...next] }));
     },
-    [key],
+    [carry, key],
   );
   // A read that began after a saved send covers it.
   const covered = useCallback(
@@ -473,12 +533,13 @@ export function useChatThreadView(input: {
     [value],
   );
   useEffect(() => {
-    setSaved((current) =>
-      current.entries.some(covered)
-        ? { ...current, entries: current.entries.filter((entry) => !covered(entry)) }
-        : current,
-    );
-  }, [covered]);
+    setSaved((current) => {
+      const carried = carry(current);
+      return current.key === key && !carried.some(covered)
+        ? current
+        : { key, entries: carried.filter((entry) => !covered(entry)) };
+    });
+  }, [carry, covered, key]);
   const shown = useMemo(
     () =>
       withSaved(
@@ -489,23 +550,25 @@ export function useChatThreadView(input: {
   );
 
   // Keep what this conversation shows, including the user's own sends, so its
-  // tab can show it again at once. An empty one isn't kept: its first send
+  // tab can show it again at once. An empty one isn't kept: a lane's first send
   // starts the conversation, so it waits for a read that might find one started.
   const viewCache = useRef(input.viewCache);
   viewCache.current = input.viewCache;
   useEffect(() => {
-    const lanes = viewCache.current?.lanes;
-    if (!lanes || !shown) return;
-    if (shown.laneIds.length === 0) lanes.delete(channelId);
+    const views = postId !== null ? viewCache.current?.threads : viewCache.current?.lanes;
+    const id = postId ?? channelId;
+    if (!views || !shown || !open) return;
+    if ((postId !== null ? shown.messages : shown.laneIds).length === 0) views.delete(id);
     else
-      keepChatView(lanes, channelId, {
+      keepChatView(views, id, {
         laneIds: shown.laneIds,
         postThreadIds: shown.postThreadIds,
         messages: shown.messages,
         decisions: shown.decisions,
+        attachments: shown.attachments,
         runs: shown.runs,
       });
-  }, [channelId, shown]);
+  }, [channelId, open, postId, shown]);
 
   // Reactions paint with the read that listed them.
   const reacted = value?.reacted;
@@ -514,24 +577,34 @@ export function useChatThreadView(input: {
   }, [reactions, reacted]);
 
   // Mark what a read showed as read, once painted. A failed mark tries again
-  // with the next read that shows the same.
+  // with the next read that shows the same. A post is marked once up to each
+  // message.
+  const markRead = input.markRead !== false;
   const markedLane = useRef<{ marks: readonly ReadMark[]; failed: boolean } | null>(null);
   const markedPosts = useRef<readonly ReadMark[] | null>(null);
+  const markedUpTo = useRef({ key, upTo: new Map<string, number>() });
+  if (markedUpTo.current.key !== key) markedUpTo.current = { key, upTo: new Map() };
   useEffect(() => {
-    if (!value) return;
+    if (!value || !markRead) return;
     const reader = owner.current;
     const marked = () => latest.current.onThreadRead?.();
     if (markedPosts.current !== value.postMarks) {
       markedPosts.current = value.postMarks;
-      for (const mark of value.postMarks)
+      const { upTo } = markedUpTo.current;
+      for (const mark of value.postMarks) {
+        if ((upTo.get(mark.threadId) ?? -1) >= mark.upToSequence) continue;
+        upTo.set(mark.threadId, mark.upToSequence);
         void bridge()
           .markChatThreadRead({ workspaceId, ...mark })
           .then(
             () => {
               if (owner.current === reader) marked();
             },
-            () => {},
+            () => {
+              if (upTo.get(mark.threadId) === mark.upToSequence) upTo.delete(mark.threadId);
+            },
           );
+      }
     }
     const last = markedLane.current;
     if ((last?.marks === value.laneMarks && !last.failed) || value.laneMarks.length === 0) return;
@@ -547,21 +620,24 @@ export function useChatThreadView(input: {
         attempt.failed = true;
       },
     );
-  }, [value, workspaceId]);
+  }, [markRead, value, workspaceId]);
 
   // A read that began after a focus was asked, without the message asked for.
   const [gone, setGone] = useState<{ key: string; id: string } | null>(null);
   useEffect(() => {
     if (value?.focus && !value.focus.found) setGone({ key, id: value.focus.asked });
   }, [key, value]);
-  const judged = useRef(input.focusMessageId);
+  // A conversation that opens with a focus judges it in its first read.
+  const judged = useRef({ key, focus: input.focusMessageId });
   useEffect(() => {
-    const asked = input.focusMessageId !== judged.current;
-    judged.current = input.focusMessageId;
+    const opened = key !== judged.current.key;
+    const asked = !opened && input.focusMessageId !== judged.current.focus;
+    judged.current = { key, focus: input.focusMessageId };
+    if (opened) setGone(null);
     if (!asked || input.focusMessageId === undefined) return;
     setGone(null);
     void read(true);
-  }, [input.focusMessageId, read]);
+  }, [input.focusMessageId, key, read]);
 
   // A failure stands until a read of the same owner works, and reports once
   // until then or until Try again.
@@ -614,7 +690,9 @@ export function useChatThreadView(input: {
     if (resumed) void read(false);
   }, [paused, read]);
 
+  const live = open && input.live !== false;
   useEffect(() => {
+    if (!live) return;
     let queued = false;
     let active = true;
     const unsubscribe = bridge().onWorkspaceActivity((event) => {
@@ -629,7 +707,7 @@ export function useChatThreadView(input: {
       active = false;
       unsubscribe();
     };
-  }, [read, workspaceId]);
+  }, [live, read, workspaceId]);
 
   const dispatch = value?.dispatch ?? null;
   const [stopping, setStopping] = useState(false);
