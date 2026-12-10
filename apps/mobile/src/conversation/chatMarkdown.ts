@@ -39,7 +39,7 @@ export const hasMarkdownSyntax = (segments: readonly Segment[]): boolean =>
   segments.some((segment) => "text" in segment && SYNTAX.test(segment.text));
 
 type Atom = Exclude<Segment, { readonly text: string }>;
-const ATOM = "￼";
+const ATOM = "\uFFFC";
 
 const atomRun = (atom: Atom): InlineRun =>
   "mention" in atom
@@ -74,7 +74,7 @@ export function parseChatMarkdown(segments: readonly Segment[]): ChatBlock[] {
   let src = "";
   const atoms = new Map<number, Atom>();
   for (const segment of segments) {
-    if ("text" in segment) src += segment.text;
+    if ("text" in segment) src += segment.text.replace(/\r\n?/gu, "\n");
     else {
       atoms.set(src.length, segment);
       src += ATOM;
@@ -98,7 +98,7 @@ const RULE_MARKS = /^(?:-{3,}|\*{3,}|_{3,})$/u;
 const SPACE = /\s/u;
 const PUNCTUATION = /[\p{P}\p{S}]/u;
 const ESCAPABLE = /[!-/:-@[-`{-~]/u;
-const TRAILING = ".,;:!?\"'";
+const TRAILING = ".,;:!?\"'*_~";
 
 /** A fence's ticks and language, or null. Read by hand: a fence regex with an info string can backtrack. */
 function fenceOf(text: string): { readonly ticks: number; readonly lang: string } | null {
@@ -141,7 +141,7 @@ interface Delimiter {
   left: number;
   readonly canOpen: boolean;
   readonly canClose: boolean;
-  /** The pairs this run opens, outermost first. */
+  /** The pairs this run opens, innermost first (iterated in reverse when building the tree). */
   readonly opens: ("bold" | "italic" | "strike")[];
 }
 type Token = InlineRun | Delimiter;
@@ -172,17 +172,18 @@ class Parser {
 
   /** The source between two offsets as text, with each mention or file as it was written. */
   private literal(from: number, to: number): string {
+    const slice = this.src.slice(from, to);
+    if (this.atoms.size === 0) return slice;
     let text = "";
-    let at = from;
-    for (let index = this.src.indexOf(ATOM, from); index !== -1 && index < to;) {
-      const atom = this.atoms.get(index);
+    let at = 0;
+    for (let index = slice.indexOf(ATOM); index !== -1; index = slice.indexOf(ATOM, index + 1)) {
+      const atom = this.atoms.get(from + index);
       if (atom) {
-        text += this.src.slice(at, index) + atomText(atom);
+        text += slice.slice(at, index) + atomText(atom);
         at = index + 1;
       }
-      index = this.src.indexOf(ATOM, index + 1);
     }
-    return text + this.src.slice(at, to);
+    return text + slice.slice(at);
   }
 
   blocks(): ChatBlock[] {
@@ -215,10 +216,12 @@ class Parser {
       }
       if (QUOTE.test(line.text)) {
         const quoted: InlineRun[][] = [];
-        while (index < lines.length && QUOTE.exec(lines[index]!.text)) {
-          const { start, end, text } = lines[index]!;
-          quoted.push(this.inline(start + QUOTE.exec(text)![0].length, end));
+        for (let match = QUOTE.exec(lines[index]!.text); match;) {
+          this.count();
+          const { start, end } = lines[index]!;
+          quoted.push(this.inline(start + match[0].length, end));
           index += 1;
+          match = index < lines.length ? QUOTE.exec(lines[index]!.text) : null;
         }
         push({ kind: "blockquote", lines: quoted });
         continue;
@@ -252,7 +255,6 @@ class Parser {
       }
       const heading = HEADING.exec(line.text);
       if (heading) {
-        this.count();
         push({
           kind: "paragraph",
           runs: [{ kind: "bold", children: this.inline(line.start + heading[0].length, line.end) }],
@@ -485,11 +487,12 @@ class Parser {
           const openerIndex = stack.at(-1)!;
           const opener = tokens[openerIndex] as Delimiter;
           const used = token.char === "~" ? 2 : opener.left >= 2 && token.left >= 2 ? 2 : 1;
-          if (opener.left < used || token.left < used) break;
           const kind = token.char === "~" ? "strike" : used === 2 ? "bold" : "italic";
           opener.left -= used;
           token.left -= used;
-          opener.opens.unshift(kind);
+          this.count();
+          opener.opens.push(kind);
+          if (opener.opens.length > CHAT_MARKDOWN_MAX_DEPTH) throw new TooLarge();
           const closes = closesAt.get(index) ?? [];
           closes.push(kind);
           closesAt.set(index, closes);
@@ -522,8 +525,8 @@ class Parser {
         into().push({ kind, children: frame.children });
       }
       if (token.left > 0) addText(token.char.repeat(token.left));
-      for (const kind of token.opens) {
-        frames.push({ kind, children: [] });
+      for (let open = token.opens.length - 1; open >= 0; open -= 1) {
+        frames.push({ kind: token.opens[open]!, children: [] });
         if (frames.length > CHAT_MARKDOWN_MAX_DEPTH) throw new TooLarge();
       }
     }

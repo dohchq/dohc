@@ -6,7 +6,7 @@ import { copyText, useCopiedMark } from "../copy";
 import { Check, Copy } from "../icons";
 import { Landed } from "../Landed";
 import type { Theme } from "../theme";
-import { pressOpacity, slopTo, TOUCH } from "../touch";
+import { pressOpacity, ripple, slopTo, TOUCH } from "../touch";
 import {
   hasMarkdownSyntax,
   parseChatMarkdown,
@@ -31,7 +31,7 @@ function openLink(href: string) {
 }
 
 /** A mention as the chat draws it: tinted, in the agent's or the accent's colour. */
-export function Mention({
+function Mention({
   mention,
   agent,
   theme,
@@ -49,8 +49,8 @@ export function Mention({
           : { backgroundColor: theme.mention, color: theme.accent },
       ]}
     >
-      {" "}@{mention}
-      {" "}
+      {"\u200A"}@{mention}
+      {"\u200A"}
     </Text>
   );
 }
@@ -143,6 +143,7 @@ function CodeBlock({ code, lang, theme }: { code: string; lang?: string; theme: 
             markCopied();
           }}
           hitSlop={{ ...slopTo(COPY_SIZE), left: 8, right: 8 }}
+          android_ripple={ripple(theme, true)}
           accessibilityRole="button"
           accessibilityLabel={copied ? documentWords.copied : chatWords.copyCode}
           style={({ pressed }) => [styles.copy, pressOpacity(pressed)]}

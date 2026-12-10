@@ -155,6 +155,19 @@ describe("links", () => {
       { kind: "link", href: "https://dohc.app/b", label: "https://dohc.app/b" },
       text('"'),
     ]);
+    expect(runs("**https://x.com/a** _https://x.com/b_ ~~https://y.io~~")).toEqual([
+      {
+        kind: "bold",
+        children: [{ kind: "link", href: "https://x.com/a", label: "https://x.com/a" }],
+      },
+      text(" "),
+      {
+        kind: "italic",
+        children: [{ kind: "link", href: "https://x.com/b", label: "https://x.com/b" }],
+      },
+      text(" "),
+      { kind: "strike", children: [{ kind: "link", href: "https://y.io", label: "https://y.io" }] },
+    ]);
   });
 
   it("links only the inner label of nested brackets and keeps balanced parens in URLs", () => {
@@ -219,6 +232,13 @@ describe("blocks", () => {
         kind: "paragraph",
         runs: [text("one\n"), { kind: "code", text: "inline" }, text("\ntwo")],
       },
+    ]);
+  });
+
+  it("normalizes CRLF line endings in fences, rules, and inline code", () => {
+    expect(parse("```ts\r\nconst x = 1;\r\n```\r\n---\r\n`a\r\nb`\r\nafter")).toEqual<ChatBlock[]>([
+      { kind: "codeBlock", lang: "ts", code: "const x = 1;" },
+      { kind: "paragraph", runs: [{ kind: "code", text: "a b" }, text("\nafter")] },
     ]);
   });
 
@@ -307,6 +327,17 @@ describe("the caps", () => {
   it("draw emphasis nested past the depth cap as plain text", () => {
     const deep = `${"*a ".repeat(CHAT_MARKDOWN_MAX_DEPTH + 1)}b${" a*".repeat(CHAT_MARKDOWN_MAX_DEPTH + 1)}`;
     expect(parse(deep)).toEqual([{ kind: "paragraph", runs: [text(deep)] }]);
+  });
+
+  it("cap empty blockquote lines and massive same-delimiter runs without quadratic blowup", () => {
+    const emptyQuotes = ">\n".repeat(CHAT_MARKDOWN_MAX_NODES + 1);
+    expect(emptyQuotes.length).toBeLessThanOrEqual(CHAT_MARKDOWN_MAX_LENGTH);
+    expect(parse(emptyQuotes)).toEqual([{ kind: "paragraph", runs: [text(emptyQuotes)] }]);
+
+    const starStorm = `${"*".repeat(24_999)}a${"*".repeat(24_999)}`;
+    const started = performance.now();
+    expect(parse(starStorm)).toEqual([{ kind: "paragraph", runs: [text(starStorm)] }]);
+    expect(performance.now() - started).toBeLessThan(200);
   });
 
   it("parse pathological input in linear time", () => {
