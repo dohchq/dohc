@@ -342,7 +342,7 @@ export type RowDropPreview = {
 export function dropFill(preview: RowDropPreview): string {
   if (preview.kind === "blocked") return "bg-hover text-subtle";
   return preview.role === "target"
-    ? "bg-selected text-ink ring-1 ring-inset ring-ink/45"
+    ? "bg-selected text-ink ring-1 ring-inset ring-ink/45 forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]"
     : "bg-line/35 text-ink";
 }
 

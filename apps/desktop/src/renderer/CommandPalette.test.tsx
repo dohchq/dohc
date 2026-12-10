@@ -46,9 +46,7 @@ describe("CommandPalette keyboard selection", () => {
         ? screen.getByRole("combobox", { name: "Command" })
         : focus === "result row"
           ? screen.getByRole("button", { name: "alpha" })
-          : screen
-              .getByTestId("command-palette")
-              .closest<HTMLElement>('[data-focus-surface="dialog"]')!;
+          : screen.getByRole("dialog", { name: "Command palette" });
     target.focus();
     expect(document.activeElement).toBe(target);
     const parts = binding.split("+");

@@ -200,7 +200,7 @@ test("@dataset-collection owner changes fields, archives, restores, and exports 
     await page.keyboard.press("Escape");
     await expect(record).toBeHidden();
     await (await collectionCommand(collection, "Views")).click();
-    const views = page.getByRole("region", { name: "Collection views" });
+    const views = page.getByRole("dialog", { name: "Collection views" });
     await views.getByRole("button", { name: "Create view", exact: true }).click();
     await views.getByLabel("View name").fill("Cameras");
     await views.getByLabel("View search").fill("Camera");

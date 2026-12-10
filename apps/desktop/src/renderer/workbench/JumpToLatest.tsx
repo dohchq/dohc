@@ -1,7 +1,9 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import { ArrowDown } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ChatMessageRecord } from "../../ipc/bridgeContract";
 import { PRESS } from "../ui/controls";
+import { chatAuthorLabel } from "./chatMessages";
 
 // Within this of its end, a conversation shows its newest message. LegendList
 // keeps a list at its end within the same distance.
@@ -13,15 +15,17 @@ const fromEnd = (node: HTMLElement) => node.scrollHeight - node.scrollTop - node
 export function JumpToLatest(props: {
   testId: string;
   shown: boolean;
-  count: number;
+  arrivals: ReturnType<typeof useArrivals>;
   onJump: () => void;
 }) {
-  const arrived =
-    props.count > 0 ? `${props.count} ${props.count === 1 ? "new message" : "new messages"}` : "";
+  const { count, heard } = props.arrivals;
+  const arrived = count > 0 ? `${count} ${count === 1 ? "new message" : "new messages"}` : "";
   return (
     <div className="relative h-0">
       <span role="status" aria-live="polite" className="sr-only">
-        {arrived}
+        {/* Keyed so a second message from the same author is read too. */}
+        {arrived ||
+          (heard ? <span key={heard.id}>New message from {chatAuthorLabel(heard)}</span> : null)}
       </span>
       {props.shown ? (
         <button
@@ -40,20 +44,31 @@ export function JumpToLatest(props: {
   );
 }
 
-export function useArrivals(
-  up: boolean,
-  messages: readonly { id: string; createdAtMs: number }[],
-  resetKey: string,
-): number {
+// While the reader is scrolled up, how many messages arrived. At the end, the
+// newest one someone else sent, for a screen reader to hear. Nothing for the
+// first list after the key changes.
+export function useArrivals(up: boolean, messages: readonly ChatMessageRecord[], resetKey: string) {
   const ids = messages.map((message) => message.id).join("\n");
   const from = () => (messages.length === 0 ? 0 : Math.min(...messages.map((m) => m.createdAtMs)));
-  const [seen, setSeen] = useState(() => ({ key: resetKey, ids, fromMs: from() }));
+  const [seen, setSeen] = useState(() => ({
+    key: resetKey,
+    ids,
+    fromMs: from(),
+    heard: null as ChatMessageRecord | null,
+  }));
   const counting = up && seen.key === resetKey && seen.ids !== "";
-  if (!counting && (seen.key !== resetKey || seen.ids !== ids))
-    setSeen({ key: resetKey, ids, fromMs: from() });
-  if (!counting) return 0;
-  const had = new Set(seen.ids.split("\n"));
-  return messages.filter((m) => !had.has(m.id) && m.createdAtMs >= seen.fromMs).length;
+  const arrived = () => {
+    const had = new Set(seen.ids.split("\n"));
+    return messages.filter((m) => !had.has(m.id) && m.createdAtMs >= seen.fromMs);
+  };
+  if (!counting && (seen.key !== resetKey || seen.ids !== ids)) {
+    const heard =
+      seen.key === resetKey && seen.ids !== ""
+        ? arrived().findLast((m) => !(m.presentation.self && m.authorKind === "human"))
+        : undefined;
+    setSeen({ key: resetKey, ids, fromMs: from(), heard: heard ?? null });
+  }
+  return { count: counting ? arrived().length : 0, heard: seen.heard };
 }
 
 // Whether the reader has scrolled away from the newest message. Only a scroll
@@ -95,7 +110,7 @@ export function EndScroller(props: {
   resetKey: string;
   hold: boolean;
   testId: string;
-  messages: readonly { id: string; createdAtMs: number }[];
+  messages: readonly ChatMessageRecord[];
   children: ReactNode;
 }) {
   const scroller = useRef<HTMLDivElement | null>(null);
@@ -104,7 +119,7 @@ export function EndScroller(props: {
   const hold = useRef(props.hold);
   hold.current = props.hold;
   const [up, setUp] = useState(false);
-  const count = useArrivals(up, props.messages, props.resetKey);
+  const arrivals = useArrivals(up, props.messages, props.resetKey);
   useLayoutEffect(() => {
     const node = scroller.current;
     if (!node) return;
@@ -146,7 +161,7 @@ export function EndScroller(props: {
       <JumpToLatest
         testId={`${props.testId}-jump`}
         shown={up}
-        count={count}
+        arrivals={arrivals}
         onJump={() => {
           const node = scroller.current;
           if (!node) return;

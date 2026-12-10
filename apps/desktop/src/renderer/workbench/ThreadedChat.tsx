@@ -192,7 +192,7 @@ export function ThreadedChat(props: {
       resized?.disconnect();
     };
   }, [hasList, streamShown]);
-  const newCount = useArrivals(!atEnd, stream, prefix);
+  const arrivals = useArrivals(!atEnd, stream, prefix);
 
   // A jump to a reply opens its thread and scrolls there once the thread's list is up.
   const rootOfReply = useMemo(
@@ -481,7 +481,7 @@ export function ThreadedChat(props: {
           <JumpToLatest
             testId={`${prefix}-scroll-to-end`}
             shown={!atEnd}
-            count={newCount}
+            arrivals={arrivals}
             onJump={() => streamListRef.current?.scrollToEnd()}
           />
           <div

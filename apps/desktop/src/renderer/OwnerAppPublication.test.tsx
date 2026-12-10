@@ -363,7 +363,7 @@ describe("owner app publication", () => {
         ).toBeTruthy();
       }
       fireEvent.click(
-        screen.getByRole("button", { name: `Revoke Collection access ${published.publicationId}` }),
+        screen.getByRole("button", { name: "Revoke Collection access for Link to trip" }),
       );
       expect(
         api.publishOwnerApp.mock.calls.some(([input]) => input.action === "revokeCollection"),
@@ -383,13 +383,11 @@ describe("owner app publication", () => {
         publicationId: published.publicationId,
         expectedAuthorityRevision: 7,
       });
-      expect(
-        screen.getByRole("button", { name: `Unpublish ${published.publicationId}` }),
-      ).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Unpublish for Link to trip" })).toBeTruthy();
       await screen.findByText("No Collection access");
       expect(
         screen.queryByRole("button", {
-          name: `Revoke Collection access ${published.publicationId}`,
+          name: "Revoke Collection access for Link to trip",
         }),
       ).toBeNull();
     },
@@ -428,7 +426,7 @@ describe("owner app publication", () => {
     const view = render(<OwnerAppPublication workspaceId="ws-trip" appRoot="trip" />);
     await open();
     fireEvent.click(
-      screen.getByRole("button", { name: `Revoke Collection access ${published.publicationId}` }),
+      screen.getByRole("button", { name: "Revoke Collection access for Link to trip" }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Revoke access" }));
     expect((screen.getByRole("button", { name: "Close" }) as HTMLButtonElement).disabled).toBe(
@@ -505,7 +503,7 @@ describe("owner app publication", () => {
     await open();
     await userEvent
       .setup()
-      .click(screen.getByRole("button", { name: `Unpublish ${published.publicationId}` }));
+      .click(screen.getByRole("button", { name: "Unpublish for Link to trip" }));
     expect(api.publishOwnerApp.mock.calls.some(([input]) => input.action === "withdraw")).toBe(
       false,
     );
@@ -623,9 +621,7 @@ describe("owner app publication", () => {
     );
     render(<OwnerAppPublication workspaceId="ws-trip" appRoot="trip" />);
     await open();
-    expect(
-      screen.getByRole("button", { name: `Unpublish ${published.publicationId}` }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Unpublish for Link to trip" })).toBeTruthy();
     expect(api.dataset).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("Approved Collection access"));
     await waitFor(() =>
@@ -2413,9 +2409,7 @@ it.each([false, true])(
       await screen.findByText("Confirmed phishing");
       expect(screen.getByText(/Disabled by server operator/)).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Review and republish" })).toBeNull();
-      expect(
-        screen.queryByRole("button", { name: `Unpublish ${published.publicationId}` }),
-      ).toBeNull();
+      expect(screen.queryByRole("button", { name: "Unpublish for Link to trip" })).toBeNull();
     } finally {
       cleanup();
       vi.unstubAllGlobals();

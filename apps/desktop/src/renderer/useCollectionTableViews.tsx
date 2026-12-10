@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CalendarDays, SquareKanban, Table, X } from "lucide-react";
 import { datasetColumnFields, type DatasetDescription } from "@dohc/security-contract/dataset";
-import { Overlay } from "./Overlay";
+import { dialogPanel, Overlay } from "./Overlay";
 import { FieldError, IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { inputClass, selectClass } from "./collections/FieldForm";
 import {
@@ -388,11 +388,9 @@ export function useCollectionTableViews(props: {
                   setProblem(null);
                 }
           }
+          panelProps={dialogPanel("Collection views")}
         >
-          <section
-            aria-label="Collection views"
-            className="dohc-elevated dohc-pop-in flex max-h-[85vh] w-130 max-w-[85vw] flex-col gap-3 overflow-y-auto rounded-xl border border-line bg-panel p-5"
-          >
+          <section className="dohc-elevated dohc-pop-in flex max-h-[85vh] w-130 max-w-[85vw] flex-col gap-3 overflow-y-auto rounded-xl border border-line bg-panel p-5">
             <header className="flex items-center gap-2">
               <h2 className="m-0 flex-1 text-base font-semibold text-ink">Views</h2>
               <SecondaryButton

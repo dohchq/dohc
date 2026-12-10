@@ -394,14 +394,14 @@ describe("a dataset table's saved views", () => {
     fireEvent.click(open);
     expect(screen.getByLabelText("Open view").textContent).toBe("Unpaid");
     fireEvent.click(screen.getByRole("button", { name: "Edit Unpaid" }));
-    const editor = within(screen.getByRole("region", { name: "Collection views" }));
+    const editor = within(screen.getByRole("dialog", { name: "Collection views" }));
     expect(editor.getByLabelText<HTMLInputElement>("View name").value).toBe("Unpaid");
     expect(editor.getByLabelText<HTMLInputElement>("View search").value).toBe("Pending");
     fireEvent.click(editor.getByRole("button", { name: "Done" }));
-    expect(screen.queryByRole("region", { name: "Collection views" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Collection views" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Views" }));
     expect(
-      within(screen.getByRole("region", { name: "Collection views" })).getByRole("button", {
+      within(screen.getByRole("dialog", { name: "Collection views" })).getByRole("button", {
         name: "Edit view Unpaid",
       }),
     ).toBeTruthy();

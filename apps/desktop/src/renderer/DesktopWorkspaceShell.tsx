@@ -44,6 +44,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import type {
   CaptureFileHold,
   ResolveAutomationControlsResult,
@@ -339,7 +340,7 @@ import { OpenSharedView, shareLevel, type MountedShare } from "./OpenSharedView"
 import { addedShareNotice, editCopyAt, useOpenShareToEdit } from "./shell/shareCopyEdit";
 import { levelChangedWords, levelMark, youCan } from "./workbench/membershipWords";
 import { shareSenderParts } from "./ShareSender";
-import { Overlay } from "./Overlay";
+import { dialogPanel, Overlay } from "./Overlay";
 import { ShareHandoffSurface, type HandoffChatsOutcome } from "./ShareHandoffSurface";
 import { DEFAULT_SETTINGS_SECTION, type SettingsSectionId } from "./settings/settingsRegistry";
 import type { AgentsOpen } from "./settings/AgentList";
@@ -7783,7 +7784,11 @@ function WorkspaceShell(props: {
         if (activeSharePath) onSharePath(activeSharePath);
       },
       "toggle-about": () => mutateWb(toggleAbout),
-      "show-explorer": () => mutateWb((state) => showView(state, "explorer")),
+      // Unlike the rail button, the command takes focus to the tree.
+      "show-explorer": () => {
+        flushSync(() => mutateWb((state) => showView(state, "explorer")));
+        document.querySelector<HTMLElement>('[role="tree"] [tabindex="0"]')?.focus();
+      },
       "show-chats": openChatsTab,
       "show-search": () => {
         if (wbRef.current.sidebarVisible && wbRef.current.activeView === "search") {
@@ -12990,7 +12995,10 @@ function WorkspaceShell(props: {
                         ) : null}
                         {/* After Settings, so a dialog opened from Settings paints above it. */}
                         {cloudOpen ? (
-                          <Overlay onClose={closeCloud}>
+                          <Overlay
+                            onClose={closeCloud}
+                            panelProps={dialogPanel("Sync and sharing")}
+                          >
                             {/* Once signed in, what is left is settings: the account and the
               sync switch. A session the dialog finds goes there too. */}
                             <CloudLogin

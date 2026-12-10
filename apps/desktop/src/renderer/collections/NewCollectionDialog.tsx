@@ -23,7 +23,7 @@ import {
 } from "@dohc/collection-views/calendar-dates";
 import { FieldTypeIcon } from "@dohc/collection-views/values";
 import { bridge } from "../bridge";
-import { Overlay } from "../Overlay";
+import { dialogPanel, Overlay } from "../Overlay";
 import {
   FieldError,
   IconButton,
@@ -699,7 +699,10 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
   const nameErrorId = `${id}-name-error`;
 
   return (
-    <Overlay onClose={pending ? undefined : props.onClose}>
+    <Overlay
+      onClose={pending ? undefined : props.onClose}
+      panelProps={dialogPanel("New Collection")}
+    >
       <div
         data-testid="new-collection-dialog"
         className="dohc-elevated dohc-pop-in flex max-h-[85vh] w-[960px] max-w-[92vw] flex-col overflow-hidden rounded-xl border border-line bg-panel"

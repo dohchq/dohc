@@ -442,7 +442,7 @@ describe("ChatsView work and run links", () => {
     const runLine = screen.getByTestId("chats-run-line");
     expect(runLine.getAttribute("data-state")).toBe("done");
     expect(runLine.textContent).toBe("Finished in 1m 24sDetails");
-    const runChip = screen.getByRole("button", { name: "Details of run run-123456789" });
+    const runChip = screen.getByRole("button", { name: "Run details" });
     expect(runChip).toBe(screen.getByTestId("chats-run-chip"));
     await user.click(runChip);
     expect(screen.getByTestId("chats-run-command").textContent).toBe("dohc agent run review");

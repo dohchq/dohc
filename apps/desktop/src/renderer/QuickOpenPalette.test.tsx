@@ -78,7 +78,7 @@ it.each(
         ? screen.getByRole("combobox", { name: "File" })
         : focus === "result row"
           ? screen.getByRole("button", { name: /notes.md/ })
-          : screen.getByTestId("quick-open").closest<HTMLElement>('[data-focus-surface="dialog"]')!;
+          : screen.getByRole("dialog", { name: "Go to" });
     target.focus();
     expect(document.activeElement).toBe(target);
     const event = new KeyboardEvent("keydown", {

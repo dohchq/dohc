@@ -18,7 +18,7 @@ import { bridge } from "./bridge";
 import type { Workspace } from "./DesktopWorkspaceShell";
 import { CloudLogin } from "./CloudLogin";
 import { JoinSyncedWorkspace } from "./JoinSyncedWorkspace";
-import { Overlay } from "./Overlay";
+import { dialogPanel, Overlay } from "./Overlay";
 import { displayPath, NewWorkspaceCard, openExistingFolder } from "./NewWorkspaceCard";
 import { OpenSharedView } from "./OpenSharedView";
 import { ShareHandoffSurface } from "./ShareHandoffSurface";
@@ -806,7 +806,7 @@ export function WorkspaceManager(props: {
         </div>
       </div>
       {connectingTo !== null ? (
-        <Overlay onClose={() => setConnectingTo(null)}>
+        <Overlay onClose={() => setConnectingTo(null)} panelProps={dialogPanel("Sync and sharing")}>
           <CloudLogin
             initialServerUrl={connectingTo}
             onClose={() => setConnectingTo(null)}

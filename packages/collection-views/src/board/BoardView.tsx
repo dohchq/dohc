@@ -606,7 +606,9 @@ function BoardColumn({
       ref={ref}
       aria-label={label}
       className={`group/column flex min-h-[240px] max-h-full w-[272px] shrink-0 flex-col rounded-xl px-2 pb-2 ${tint} ${
-        isDropTarget ? "ring-2 ring-inset ring-accent" : ""
+        isDropTarget
+          ? "ring-2 ring-inset ring-accent forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]"
+          : ""
       }`}
     >
       <div className="flex h-10 shrink-0 items-center gap-2">

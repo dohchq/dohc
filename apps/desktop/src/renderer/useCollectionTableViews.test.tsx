@@ -594,7 +594,7 @@ it("opens the list of views with Undo view deletion when the page has no notices
     latest!.remove(file.views()[0]!.viewId as string);
   });
   fireEvent.click(
-    await within(await screen.findByRole("region", { name: "Collection views" })).findByRole(
+    await within(await screen.findByRole("dialog", { name: "Collection views" })).findByRole(
       "button",
       { name: "Undo view deletion" },
     ),
@@ -608,9 +608,9 @@ it("opens the editor on the view a tab's Edit view… names", async () => {
   await act(async () => {
     await latest!.create({ name: "Unpaid", kind: "table" });
   });
-  expect(screen.queryByRole("region", { name: "Collection views" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Collection views" })).toBeNull();
   act(() => latest!.edit(file.views()[0]!.viewId as string));
-  const editor = within(screen.getByRole("region", { name: "Collection views" }));
+  const editor = within(screen.getByRole("dialog", { name: "Collection views" }));
   expect(editor.getByLabelText<HTMLInputElement>("View name").value).toBe("Unpaid");
   fireEvent.change(editor.getByLabelText("View search"), { target: { value: "camera" } });
   fireEvent.click(editor.getByRole("button", { name: "Save view" }));

@@ -627,6 +627,24 @@ body {
   }
 }
 
+/* Contrast themes drop the fills and shadows that mark these states. An item
+ * with a keyboard focus ring keeps it, which this unlayered outline would hide. */
+@media (forced-colors: active) {
+  :is(
+      [aria-selected="true"],
+      [aria-pressed="true"],
+      [aria-checked="true"],
+      [aria-current]:not([aria-current="false"])
+    ):not([data-keyboard-nav] :focus-visible) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  [role="switch"] > span {
+    border: 1px solid;
+  }
+}
+
 /* Native feel: chrome icons and images never produce browser drag ghosts. */
 .app-chrome img,
 .app-chrome svg {

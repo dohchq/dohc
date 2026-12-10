@@ -507,7 +507,7 @@ test("@dataset-completion board and calendar page all records and save governed 
     const collection = page.getByRole("region", { name: "Tasks", exact: true });
     await (await collectionCommand(collection, "Refresh")).click();
     await (await collectionCommand(collection, "Views")).click();
-    const views = page.getByRole("region", { name: "Collection views", exact: true });
+    const views = page.getByRole("dialog", { name: "Collection views", exact: true });
     await views.getByRole("button", { name: "Create view", exact: true }).click();
     await views.getByLabel("View name").fill("By status");
     await views.getByLabel("View layout").selectOption("board");
