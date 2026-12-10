@@ -24,6 +24,7 @@ import { createSitesIpcHandlers } from "./sitesIpc";
 import { createDescribeWorkReferencesHandler } from "./workLinksIpc";
 import { workspaceFileOperations } from "./workspaceFileOperations";
 import { createWorkspaceFilesIpc } from "./workspaceFilesIpc";
+import { createWorkspaceVersionActions } from "./workspaceVersionActions";
 import { workspaceVersionHandlers } from "./workspaceVersionsIpc";
 
 vi.mock("../renderer/bridge", () => ({ bridge: vi.fn() }));
@@ -218,27 +219,28 @@ async function createRealHostHarness() {
     withVersionLock: (_ws, work) => withVersionLock(() => work(activeVersionId)),
   });
 
+  const requireVersionCapture = async () => ({
+    capture: {
+      switchVersion: async (nextVersionId: string) =>
+        await withVersionLock(async () => {
+          activeVersionId = nextVersionId;
+          await writeFile(
+            join(root, "plans", "trip.md"),
+            "---\ntitle: Version B Plan\n---\n\nVersion B confidential notes.\n",
+          );
+          await writeFile(
+            join(root, "Workouts", "index.html"),
+            "<!doctype html><title>Version B Tracker</title><main>B</main>",
+          );
+          return { activeVersionId: nextVersionId, changedFileCount: 2 };
+        }),
+    } as never,
+  });
   registerOperations(
     boundary,
     workspaceVersionOperations,
     workspaceVersionHandlers({
-      requireEngineCapture: async () => ({
-        capture: {
-          switchVersion: async (nextVersionId: string) =>
-            await withVersionLock(async () => {
-              activeVersionId = nextVersionId;
-              await writeFile(
-                join(root, "plans", "trip.md"),
-                "---\ntitle: Version B Plan\n---\n\nVersion B confidential notes.\n",
-              );
-              await writeFile(
-                join(root, "Workouts", "index.html"),
-                "<!doctype html><title>Version B Tracker</title><main>B</main>",
-              );
-              return { activeVersionId: nextVersionId, changedFileCount: 2 };
-            }),
-        } as never,
-      }),
+      requireEngineCapture: requireVersionCapture,
       notifyRenderer: () => undefined,
       listDiskFiles: async () => ["plans/trip.md", "Workouts/index.html"],
       localPerson: async () => ({ kind: "human", humanId: "local-person" }),
@@ -251,6 +253,14 @@ async function createRealHostHarness() {
         presentations: () => [],
       }),
       activity: { queueCloudSync: () => undefined },
+      versions: createWorkspaceVersionActions({
+        requireEngineCapture: requireVersionCapture,
+        versionRound: (_workspaceId, change) => change(),
+        notifyRenderer: () => undefined,
+        refreshPendingShare: () => undefined,
+        queueCloudSync: () => undefined,
+        noticesChanged: () => undefined,
+      }),
     }),
   );
 

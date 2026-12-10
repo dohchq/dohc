@@ -3,6 +3,7 @@ import type { VersionedTextConflictRecord } from "@dohc/workspace-contracts/engi
 import { deferred } from "../testing/deferred";
 import { workspaceVersionOperations as ops } from "./bridgeContract";
 import { registerOperations } from "./operationTable";
+import { createWorkspaceVersionActions, type VersionOperation } from "./workspaceVersionActions";
 import { workspaceVersionHandlers } from "./workspaceVersionsIpc";
 
 type Event = { openWorkspaceId: string };
@@ -175,7 +176,17 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
   const queueCloudSync = vi.fn(() => {
     steps.push("sync");
   });
-  registerOperations<typeof ops, Event, unknown>(
+  const versions = createWorkspaceVersionActions({
+    requireEngineCapture,
+    versionRound: () => Promise.reject(new Error("A window's change runs no version round.")),
+    notifyRenderer,
+    refreshPendingShare: () => {
+      steps.push("refresh");
+    },
+    queueCloudSync,
+    noticesChanged: () => onRefusalsChanged?.(),
+  });
+  registerOperations<typeof ops, Event, VersionOperation>(
     {
       handle: (channel, handler) => {
         handlers.set(channel, handler);
@@ -183,7 +194,7 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
       assertTrustedSender: () => undefined,
       withActiveWorkspace: async (event, workspaceId, inactiveMessage, work) => {
         if (event.openWorkspaceId !== workspaceId) throw new Error(inactiveMessage);
-        return await work(undefined);
+        return await work({ workspace: { workspaceId }, assertCurrent: () => undefined });
       },
     },
     ops,
@@ -202,6 +213,7 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
       }),
       onRefusalsChanged,
       activity: { queueCloudSync },
+      versions,
     }),
   );
   const invoke = async (channel: string, payload: unknown, openWorkspaceId = workspaceId) => {
@@ -517,7 +529,7 @@ describe("registered workspace version handlers", () => {
       h.invoke(ops.switchWorkspaceVersion.channel, { workspaceId, versionId }),
     ).resolves.toEqual({ activeVersionId: versionId, changedFileCount: 2 });
     expect(h.operations.switchVersion).toHaveBeenCalledExactlyOnceWith(versionId);
-    expect(h.steps).toEqual(["capture", "switch", "notify"]);
+    expect(h.steps).toEqual(["capture", "switch", "notify", "refresh"]);
   });
 
   it("preserves comparison continuations and protected/binary metadata", async () => {
@@ -573,7 +585,7 @@ describe("registered workspace version handlers", () => {
       sourceVersionId: versionId,
       targetVersionId: "main",
     });
-    expect(h.steps).toEqual(["capture", "merge", "notify", "conflicts"]);
+    expect(h.steps).toEqual(["capture", "merge", "notify", "refresh", "capture", "conflicts"]);
   });
 
   it("does not load unrelated conflicts after a clean merge", async () => {
@@ -613,7 +625,7 @@ describe("registered workspace version handlers", () => {
       nextAfterConflictId: null,
     });
     expect(h.operations.updateVersionFromMain).toHaveBeenCalledExactlyOnceWith(versionId);
-    expect(h.steps).toEqual(["capture", "update", "notify"]);
+    expect(h.steps).toEqual(["capture", "update", "notify", "refresh"]);
   });
 
   it("archives a version and notifies the renderer", async () => {
@@ -688,7 +700,7 @@ describe("registered workspace version handlers", () => {
         undefined,
       );
       expect(h.queueCloudSync).toHaveBeenCalledExactlyOnceWith(workspaceId);
-      expect(h.steps).toEqual(["capture", "resolve", "sync", "notify"]);
+      expect(h.steps).toEqual(["capture", "resolve", "sync", "notify", "refresh"]);
     },
   );
 

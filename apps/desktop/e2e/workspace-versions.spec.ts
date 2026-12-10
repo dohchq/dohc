@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
+import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
@@ -191,6 +192,22 @@ test("the wedge: create a version, edit in it, switch, and merge back to Main", 
     await expect
       .poll(() => readWorkspaceText(temp.rootPath, "plan.md"), { timeout: 20_000 })
       .toBe("draft text\n");
+
+    // An agent changes versions through the CLI, and the open window follows.
+    await waitForCliEndpoint(temp.homeDir);
+    const agent = async (...args: string[]) =>
+      JSON.parse((await runDohcCli(temp, ["version", ...args, "--json"])).stdout) as unknown;
+    expect(await agent("create", "Agent draft")).toMatchObject({
+      version: { name: "Agent draft" },
+    });
+    await expectActiveVersion(page, "Agent draft");
+    expect(await agent("switch", "Main")).toMatchObject({ version: { name: "Main" } });
+    await expectActiveVersion(page, "Main");
+    expect(await agent("archive", "Agent draft")).toMatchObject({ archived: true });
+    // An open version menu keeps its list until its own next change, so read
+    // the list as the agent does.
+    const listed = (await agent("list")) as { versions: { name: string }[] };
+    expect(listed.versions.map((version) => version.name)).not.toContain("Agent draft");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
