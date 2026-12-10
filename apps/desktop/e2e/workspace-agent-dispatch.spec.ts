@@ -295,6 +295,46 @@ test("Stop in the agent's chat ends its live run and returns to the composer", a
   }
 });
 
+test("Resume and Stop in an open post start and end its agent's run", async () => {
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    await seedWorkspaceManifest(temp, "agent-dispatch-post-stop-e2e");
+    // The runner holds until dohc ends its run, so Stop stays until pressed.
+    await seedRunnerSettings(temp, "hold", join(temp.baseDir, "held-run.json"));
+    desktop = await launchDesktopApp({ workspace: temp });
+    await openWorkspaceFromFirstRun(desktop.page, temp);
+    await trustOpenWorkspace(desktop);
+    const page = desktop.page;
+    await openMyAgent(page);
+
+    // Agent replies wait while paused, so the post opens with its run queued.
+    await setDispatchPaused(page, true);
+    await (
+      await openChatsView(page)
+    )
+      .getByTestId("chats-channel")
+      .filter({ hasText: "general" })
+      .click();
+    await page.getByTestId("chats-new-thread-composer").fill("@Nova keep working");
+    await page.getByTestId("chats-new-thread-composer").press("Enter");
+    const post = page.getByTestId("chats-thread-view");
+    const resume = post.getByTestId("chats-resume-computer-dispatch");
+    await expect(resume).toBeVisible();
+
+    await resume.click();
+    const stop = post.getByTestId("chats-stop-agent-run");
+    await expect(stop).toBeVisible();
+    await expect(resume).toHaveCount(0);
+
+    await stop.click();
+    await expect(stop).toHaveCount(0);
+    await expect(post.getByTestId("chats-run-strip")).toHaveCount(0);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
 test("a person's reaction and their agent's same reaction stand side by side", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
