@@ -413,7 +413,7 @@ describe("ctx.search.vector and ctx.search.hybrid", () => {
 
   it("fuses full-text and vector ranks, and refuses what it cannot serve", async () => {
     await fixture(async (open) => {
-      const { run, write } = await vectorSession(open);
+      const { s, run, write } = await vectorSession(open);
       await write([
         doc("a", "harbour lights", [0, 1, 0]),
         doc("b", "harbour", [1, 0, 0]),
@@ -434,6 +434,22 @@ describe("ctx.search.vector and ctx.search.hybrid", () => {
       );
       expect(await run("caught", { table: "docs", column: "emb", vector: [0, 0, 0] })).toBe(
         "caught: A search vector holds finite numbers, and not only zeros.",
+      );
+      expect(
+        await run("caught", { table: "docs", column: "emb", vector: Array(4097).fill(1) }),
+      ).toBe("caught: A search vector has at most 4096 numbers. This one has 4097.");
+      await expect(
+        run("hybrid", { table: "docs", options: { query: "harbour", vector: [1, 0, 0] } }),
+      ).rejects.toThrow("ctx.search.hybrid takes query, column, and vector.");
+      const ungranted = await s.prepare({
+        source: vectorSource,
+        operation: "caught",
+        readOnly: true,
+        tables: ["plain"],
+        input: { table: "docs", column: "emb", vector: [1, 0, 0] } as never,
+      });
+      expect(ungranted.result).toBe(
+        `caught: ctx.search can't search "docs": it isn't one of the tables this operation can use.`,
       );
       // A column with no vectors has nothing to rank.
       expect(await run("vector", { table: "plain", column: "emb", vector: [1] })).toEqual([]);

@@ -461,8 +461,11 @@ export function createSearchSidecar(input: {
       );
     const { limit = 20 } = options(value, ["limit"], "ctx.search.vector");
     limitOf(limit);
-    if (!Array.isArray(query) || query.length > VECTOR_DIMENSIONS)
-      refuse(`ctx.search.vector takes an array of 1 to ${VECTOR_DIMENSIONS} numbers.`);
+    const length = Array.isArray(query)
+      ? query.length
+      : refuse("A search vector is an array of numbers.");
+    if (length > VECTOR_DIMENSIONS)
+      refuse(`A search vector has at most ${VECTOR_DIMENSIONS} numbers. This one has ${length}.`);
     const unit = unitVector(query);
     if (!unit) refuse("A search vector holds finite numbers, and not only zeros.");
     const key = `${entry}:${name}`;
@@ -542,6 +545,8 @@ export function createSearchSidecar(input: {
         "ctx.search.hybrid",
       );
       limitOf(limit);
+      if (column === undefined || near === undefined)
+        refuse("ctx.search.hybrid takes query, column, and vector.");
       // Each list ranks its best 100; a record's score adds 1 / (RRF_K + rank) from each list it is in.
       const lists = [
         fts(

@@ -224,3 +224,24 @@ it("reviews a type and required change using the stable field identity", async (
     ),
   );
 });
+
+it("changes the field it shows when a vector comes first", async () => {
+  const table = dataset.tables[0]!;
+  const embedding = { fieldId: id(5), name: "Embedding", type: "vector" as const, dimensions: 3 };
+  const { props } = setup({
+    dataset: {
+      ...dataset,
+      tables: [
+        { ...table, fields: [{ ...embedding, required: false, unique: false }, ...table.fields] },
+      ],
+    },
+  });
+  fireEvent.change(screen.getByLabelText("Change"), { target: { value: "changeField" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review change" }));
+  await waitFor(() =>
+    expect(props.onPrepare).toHaveBeenCalledWith(
+      { kind: "changeField", tableId: id(2), fieldId: id(3), type: "text", required: false },
+      expect.any(AbortSignal),
+    ),
+  );
+});

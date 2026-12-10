@@ -440,7 +440,9 @@ function columnField(
       (dimensions as number) < 1 ||
       (dimensions as number) > 4096
     )
-      fail(`${path}.dimensions must be a whole number from 1 to 4096.`);
+      fail(
+        `${path}.dimensions must be a whole number from 1 to 4096. It is ${JSON.stringify(dimensions)}.`,
+      );
     if (result.required || result.unique || Object.hasOwn(row, "default"))
       fail(`${path}: a vector field can't be required or unique, or have a default.`);
     result.dimensions = dimensions as number;

@@ -468,7 +468,11 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
               setKind(next);
               setError(null);
               if (next === "changeField") {
-                selectField(fieldId);
+                selectField(
+                  selectedField?.type === "vector"
+                    ? (columns.find((field) => field.type !== "vector")?.fieldId ?? "")
+                    : fieldId,
+                );
                 return;
               }
               if (next === "addField") {

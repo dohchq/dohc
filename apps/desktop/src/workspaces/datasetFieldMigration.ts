@@ -79,7 +79,9 @@ function generatedSchema(actual: string, definition: DatasetDefinition): boolean
           return constants.SQLITE_OK;
         if (
           action === constants.SQLITE_FUNCTION &&
-          ["json_valid", "json_type", "json_array_length", "json_extract"].includes(second ?? "")
+          ["json_valid", "json_type", "json_array_length", "json_extract", "typeof"].includes(
+            second ?? "",
+          )
         )
           return constants.SQLITE_OK;
         return constants.SQLITE_DENY;
