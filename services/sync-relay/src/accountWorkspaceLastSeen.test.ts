@@ -5,7 +5,12 @@ import {
   type AccountSession,
   type ResolveAccountSession,
 } from "@dohc/workspace-auth/session";
-import { LAST_SEEN_FUTURE_SKEW_MS } from "@dohc/workspace-contracts/last-seen";
+import {
+  LAST_SEEN_FUTURE_SKEW_MS,
+  LAST_SEEN_MAX_BODY_BYTES,
+} from "@dohc/workspace-contracts/last-seen";
+import { ACCOUNT_WORKSPACE_MAX_BODY_BYTES } from "./accountWorkspaceRoutes";
+import { maxRequestBodyBytes } from "./relayRoutes";
 import {
   fenceAccount,
   initializeAccountDeletion,
@@ -88,6 +93,15 @@ async function setup(options: { nowMs?: () => number; limiter?: TokenBucketLimit
 }
 
 describe("workspace last-seen cursor routes", () => {
+  it("gives last-seen paths their own body cap, apart from the 1 KiB account-workspace one", () => {
+    const cap = (path: string) => maxRequestBodyBytes(new URL(`http://relay.test${path}`));
+    expect(cap("/sync/account/workspaces/trip/last-seen")).toBe(LAST_SEEN_MAX_BODY_BYTES);
+    expect(cap("//sync/%61ccount/workspaces/trip/last-seen")).toBe(LAST_SEEN_MAX_BODY_BYTES);
+    expect(cap("/sync/account/workspaces/trip")).toBe(ACCOUNT_WORKSPACE_MAX_BODY_BYTES);
+    expect(cap("/sync/account/workspaces")).toBe(ACCOUNT_WORKSPACE_MAX_BODY_BYTES);
+    expect(cap("/sync/account/workspaces/trip/last-seen/extra")).not.toBe(LAST_SEEN_MAX_BODY_BYTES);
+  });
+
   it("isolates cursors per user, merges monotonically, and clamps future timestamps", async () => {
     let clock = 10_000;
     const { h } = await setup({ nowMs: () => clock });

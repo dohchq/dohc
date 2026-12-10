@@ -5,6 +5,8 @@ import {
   type ResolveAccountSession,
 } from "@dohc/workspace-auth/session";
 import { createAccountDeletionRoute } from "./accountDeletionRoute";
+import { ACCOUNT_WORKSPACE_MAX_BODY_BYTES } from "./accountWorkspaceRoutes";
+import { maxRequestBodyBytes } from "./relayRoutes";
 import type { StorageContext } from "./storage/context";
 import {
   claimWorkspace,
@@ -112,6 +114,14 @@ describe("the account's workspace list", () => {
       deleteRuntime: async () => {},
     }).fence("ana", "ana@example.test");
     expect(await denialBytes(await h(list(account("ana"))))).toBe(missing);
+  });
+
+  it("gives every spelling of its paths the small body limit", () => {
+    const cap = (path: string) => maxRequestBodyBytes(new URL(`http://relay.test${path}`));
+    expect(cap("/sync/account/workspaces")).toBe(ACCOUNT_WORKSPACE_MAX_BODY_BYTES);
+    expect(cap("//sync/%61ccount/workspaces/trip")).toBe(ACCOUNT_WORKSPACE_MAX_BODY_BYTES);
+    expect(cap("/sync/accounts/workspaces")).not.toBe(ACCOUNT_WORKSPACE_MAX_BODY_BYTES);
+    expect(cap("/sync/account/%E0")).not.toBe(ACCOUNT_WORKSPACE_MAX_BODY_BYTES);
   });
 });
 
