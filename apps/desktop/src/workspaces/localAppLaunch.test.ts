@@ -23,7 +23,7 @@ afterEach(async () => {
 async function fixture(
   keepAlive = false,
   actions: AppLaunchActions = {},
-  workSummaryInProgress?: () => Promise<void> | undefined,
+  countWorkSummary?: () => Promise<void> | undefined,
 ) {
   const lifetime = new AbortController(),
     session = new AbortController();
@@ -91,7 +91,7 @@ async function fixture(
   const host = await createLocalAppLaunchHost({
     backend,
     lifetime: lifetime.signal,
-    workSummaryInProgress,
+    countWorkSummary,
   });
   hosts.push(host);
   const launched = await host.launchSession(publicationId, session.signal, {
@@ -451,14 +451,14 @@ it("exposes /open only with a dohc tab action, its proof, and a recent activatio
   expect(await (await f.post("/open", body, headers)).json()).toBe(true);
 });
 
-it("returns arrivals from a count already running for this workspace", async () => {
+it("counts the finished days before it returns arrivals", async () => {
   const started = Promise.withResolvers<void>();
   const count = Promise.withResolvers<void>();
-  const workSummaryInProgress = vi.fn(() => {
+  const countWorkSummary = vi.fn(() => {
     started.resolve();
     return count.promise;
   });
-  const f = await fixture(true, { workSummary: true }, workSummaryInProgress);
+  const f = await fixture(true, { workSummary: true }, countWorkSummary);
   f.readWorkSummary.mockReturnValue([]);
   const { proof } = await f.open();
   const reply = f.post("/work-summary", { after: 0 }, { "x-dohc-app-proof": proof });
@@ -479,7 +479,7 @@ it("returns arrivals from a count already running for this workspace", async () 
   expect(
     await (await f.post("/work-summary", { after: 0 }, { "x-dohc-app-proof": proof })).json(),
   ).toEqual({ on: false });
-  expect(workSummaryInProgress).toHaveBeenCalledTimes(1);
+  expect(countWorkSummary).toHaveBeenCalledTimes(1);
 });
 
 it("does not acknowledge an arrival if approval changes while a read waits", async () => {

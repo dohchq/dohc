@@ -8188,11 +8188,13 @@ const datasetRuntimePath = () =>
     app.isPackaged ? process.resourcesPath : join(desktopPackageRootInDev(), "resources"),
     "app-backend-runtime",
   );
-// Counts the finished days for the apps whose work summary is on. One run per workspace at a time.
+// Counts the finished days for the apps whose work summary is on. One run per workspace at a time;
+// returns the run, or nothing for a workspace that has none.
 const workSummaryRuns = new Map<string, Promise<void>>();
-function finalizeWorkSummariesFor(workspaceId: string): void {
+function finalizeWorkSummariesFor(workspaceId: string): Promise<void> | undefined {
   const workspace = findWorkspace(workspaceId);
-  if (!workspace || workspace.shareView || workSummaryRuns.has(workspaceId)) return;
+  if (!workspace || workspace.shareView) return;
+  if (workSummaryRuns.has(workspaceId)) return workSummaryRuns.get(workspaceId);
   const run = (async () => {
     if (!(await localDatasetStoreExists(workspace.rootPath))) return;
     const store = (await localDatasetHostFor(workspace, new AbortController().signal)).workSummary;
@@ -8218,10 +8220,11 @@ function finalizeWorkSummariesFor(workspaceId: string): void {
     .catch((error) => console.warn("[desktop] work summary:", error))
     .finally(() => workSummaryRuns.delete(workspaceId));
   workSummaryRuns.set(workspaceId, run);
+  return run;
 }
 function finalizeOpenWorkSummaries() {
   for (const workspaceId of workspaceAuthorities.workspaceIds())
-    finalizeWorkSummariesFor(workspaceId);
+    void finalizeWorkSummariesFor(workspaceId);
 }
 app.on("browser-window-focus", finalizeOpenWorkSummaries);
 
@@ -9495,7 +9498,7 @@ const desktopEngine = createDesktopEngine({
       .catch((error) => {
         console.warn("[notices] could not refresh workspace sync refusals after open", error);
       });
-    finalizeWorkSummariesFor(workspaceId);
+    void finalizeWorkSummariesFor(workspaceId);
   },
   onRefusalsChanged: notifyNoticesChanged,
   onShareViewPullProgress: (progress) => windowEmit.sharedViewPullProgress(progress),
@@ -12383,7 +12386,9 @@ function registerIpcHandlers(): void {
         pending = createLocalAppLaunchHost({
           backend: host.apps,
           lifetime: operation.signal,
-          workSummaryInProgress: () => workSummaryRuns.get(workspace.workspaceId),
+          // An app's read counts the days finished since, so a window left open across
+          // midnight, with no focus change or wake, still hears of the day's work.
+          countWorkSummary: () => finalizeWorkSummariesFor(workspace.workspaceId),
         });
         localDatasetLaunches.set(host, pending);
         void pending.catch(() => localDatasetLaunches.delete(host));
