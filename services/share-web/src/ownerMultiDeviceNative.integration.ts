@@ -1,6 +1,4 @@
 import type { NamedFrameNativeHost } from "../../sync-relay/src/namedLiveFrameHost.js";
-import { createOwnerLiveRoutes } from "../../sync-relay/src/namedLiveRoutes.js";
-import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -15,7 +13,6 @@ import {
   createEngineClient,
   EngineRequestError,
 } from "../../../packages/workspace-engine-client/src/daemon/engineClient.js";
-import { serveFetchHandler } from "@dohc/service-http";
 import { createWorkspaceAuth } from "@dohc/workspace-auth/betterAuth";
 import {
   createPhoneCapableAccountSessionResolver,
@@ -26,7 +23,7 @@ import {
   openRelayDeployment,
 } from "../../sync-relay/src/relayDeployment.js";
 import { startServiceLiveHost } from "../../sync-relay/src/serviceLiveHost.js";
-import { createSyncRelayHandler } from "../../sync-relay/src/server.js";
+import { startRelay } from "../../sync-relay/src/relay.js";
 import { createNamedFrameChanges } from "../../sync-relay/src/liveHostChanges.js";
 
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -80,7 +77,8 @@ const routeLimits = {
   idleTimeoutMs: 60000,
   drainTimeoutMs: 1000,
 };
-const exchangeKey = "native-network-exchange-".repeat(2);
+const exchangeKey = "native-network-exchange-".repeat(2),
+  linkKey = "native-network-owner-links-".repeat(2);
 import { openEngineYdocProviderSession } from "../../../packages/workspace-engine-client/src/ydoc/ydocProviderSession.js";
 import { YdocOwnerDraftPendingError } from "../../../packages/workspace-engine-client/src/ydoc/ydocLiveAdapter.js";
 import {
@@ -236,8 +234,7 @@ it("preserves and delivers owner drafts across two real native replicas and auth
       sharedChanges = createNamedFrameChanges(16);
     const frameChanges = sharedChanges;
     let active: Awaited<ReturnType<typeof startServiceLiveHost>> | undefined;
-    const closes: (() => Promise<void>)[] = [],
-      upgrades: Promise<void>[] = [];
+    const closes: (() => Promise<void>)[] = [];
     const ownerClients = new Set<Awaited<ReturnType<typeof createEngineClient>>>();
     const results: Record<string, unknown> = {};
     try {
@@ -370,32 +367,23 @@ it("preserves and delivers owner drafts across two real native replicas and auth
             parentGrantId: null,
           },
         });
-      const relayApp = createSyncRelayHandler({
-        storage,
-        shareWebOrigin: audience,
-        relayExchangeKey: exchangeKey,
-        namedBrowserSessionLimits: { ...browserLimits, maxSessions: 8, retentionMs: 120000 },
-        resolveActor: createSessionActorResolver(relayAuth),
-      });
-      let routes!: ReturnType<typeof createOwnerLiveRoutes>;
-      const relayHttp = serveFetchHandler({
-        handler: (request) =>
-          new URL(request.url).pathname === "/sync/live/named-tickets"
-            ? routes.handle(request)
-            : relayApp(request),
-        maxBodyBytes: () => 8192,
-        oversized: () => new Response(null, { status: 404 }),
-        failure: () => new Response(null, { status: 500 }),
-      });
-      relayHttp.listen(0, "127.0.0.1");
-      await once(relayHttp, "listening");
-      closes.push(() => new Promise<void>((done) => relayHttp.close(() => done())));
-      const relayUrl = `http://127.0.0.1:${(relayHttp.address() as { port: number }).port}`;
-      let heldFeed: { digest: string; release: Promise<void> } | undefined;
+      // The deletion's applied update waits here on every feed opened while it is held, so the owner reads its
+      // receipt before the accepted feed. Each of those feeds has to reach the hold, or the hold proves nothing.
+      let heldFeed:
+        | {
+            digest: string;
+            release: Promise<void>;
+            opened: Set<object>;
+            reached: Set<object>;
+            everyFeed: PromiseWithResolvers<void>;
+          }
+        | undefined;
       const captureNative = async (
         ...args: Parameters<NonNullable<typeof active>["captureNative"]>
       ): Promise<NamedFrameNativeHost> => {
         const native = await active!.captureNative(...args);
+        const feed = {};
+        heldFeed?.opened.add(feed);
         return {
           ...native,
           client: {
@@ -406,34 +394,53 @@ it("preserves and delivers owner drafts across two real native replicas and auth
             ) {
               const next = await native.client.readNextLiveApplied(...params);
               const barrier = heldFeed;
-              if (barrier && next?.ack.updateDigest === barrier.digest) await barrier.release;
+              if (barrier && next?.ack.updateDigest === barrier.digest) {
+                barrier.reached.add(feed);
+                if ([...barrier.opened].every((opened) => barrier.reached.has(opened)))
+                  barrier.everyFeed.resolve();
+                await barrier.release;
+              }
               return next;
             },
           },
         };
       };
-      routes = createOwnerLiveRoutes({
+      // The relay main runs, with this proof's service host, accounts and limits.
+      const relay = await startRelay({
         storage,
-        hosts: new Set([new URL(relayUrl).host]),
-        publicOrigin: audience,
-        exchangeKey,
-        frames,
-        limits: routeLimits,
-        bounds: {
-          maxClientVectorBytes: 100000,
-          maxSyncOutputBytes: 1000000,
-          maxAppliedUpdateBytes: 1000000,
-          maxSubmissionBytes: 1000000,
-          maxAdmissionBytes: 4000000,
+        deployment,
+        accounts: {
+          actor: createSessionActorResolver(relayAuth),
+          phoneCapableSession: createPhoneCapableAccountSessionResolver(relayAuth),
         },
-        validate,
-        resolveAccountSession: createPhoneCapableAccountSessionResolver(relayAuth),
-        captureNative,
+        linkKey,
+        exchangeKey,
+        shareWeb: {
+          origin: audience,
+          browserSessions: { ...browserLimits, maxSessions: 8, retentionMs: 120000 },
+        },
+        live: {
+          config: {
+            tickets: { retainedTicketsPerPrincipalGrant: 4, expiredTicketCleanupBatchSize: 2 },
+            transport: routeLimits,
+            frames,
+            host: {
+              maxClientVectorBytes: 100000,
+              maxSyncOutputBytes: 1000000,
+              maxAppliedUpdateBytes: 1000000,
+              maxSubmissionBytes: 1000000,
+              maxAdmissionBytes: 4000000,
+            },
+            validation: validationPolicy,
+            validate,
+            maxListeners: 16,
+          },
+          frameChanges,
+        },
+        liveHosts: () => ({ service: () => (active ? { ...active, captureNative } : undefined) }),
       });
-      closes.push(async () => routes.close());
-      relayHttp.on("upgrade", (request, socket, head) => {
-        upgrades.push(routes.handleUpgrade(request, socket, head));
-      });
+      closes.push(() => relay.close());
+      const relayUrl = relay.url;
       const signedIn = await auth.api.signInEmail({ body: { email: ownerUser.email, password } });
       const bearer = signedIn.token;
       expect(typeof bearer).toBe("string");
@@ -914,12 +921,16 @@ it("preserves and delivers owner drafts across two real native replicas and auth
       const deleted = await reopened.appendDraft("delete-only", deletion);
       expect((await reopened.outbox.readPending(deleted.outboxId)).entries).toHaveLength(1);
       let releaseFeed!: () => void;
-      heldFeed = {
+      const hold = {
         digest: deleted.updateDigest,
         release: new Promise<void>((resolve) => {
           releaseFeed = resolve;
         }),
+        opened: new Set<object>(),
+        reached: new Set<object>(),
+        everyFeed: Promise.withResolvers<void>(),
       };
+      heldFeed = hold;
       type Receipt = Parameters<typeof reopened.client.ownerYDocIsReceiptApplied>[1]["receipt"];
       const taken: { receipt?: Receipt } = {};
       const nativeSend = reopened.client.sendRequest.bind(reopened.client);
@@ -937,6 +948,19 @@ it("preserves and delivers owner drafts across two real native replicas and auth
         expect((await reopened.outbox.readPending(deleted.outboxId)).entries).toHaveLength(0);
         expect((await reopened.descriptor()).acceptedCursor).toBeLessThan(receipt.journalCursor);
         expect(render((await reopened.openDraft()).initialUpdate)).toBe("");
+        await Promise.race([
+          hold.everyFeed.promise,
+          new Promise<never>((_, reject) =>
+            AbortSignal.timeout(30000).addEventListener("abort", () =>
+              reject(
+                new Error(
+                  `The deletion reached the hold on ${hold.reached.size} of ${hold.opened.size} feeds.`,
+                ),
+              ),
+            ),
+          ),
+        ]);
+        expect(hold.opened.size).toBeGreaterThan(0);
       } finally {
         releaseFeed();
         heldFeed = undefined;
@@ -1099,7 +1123,6 @@ it("preserves and delivers owner drafts across two real native replicas and auth
           cleanupErrors.push(error);
         }
       }
-      await Promise.allSettled(upgrades);
       try {
         await active?.close();
       } catch (error) {

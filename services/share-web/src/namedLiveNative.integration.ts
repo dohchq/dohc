@@ -19,10 +19,7 @@ import {
   openRelayDeployment,
 } from "../../sync-relay/src/relayDeployment.js";
 import { startServiceLiveHost } from "../../sync-relay/src/serviceLiveHost.js";
-import { createSyncRelayHandler } from "../../sync-relay/src/server.js";
-import { createNamedLiveRoutes } from "../../sync-relay/src/namedLiveRoutes.js";
-import { createLiveTickets } from "../../sync-relay/src/liveTickets.js";
-import { createLiveHostReports } from "../../sync-relay/src/namedLiveHostReports.js";
+import { startRelay } from "../../sync-relay/src/relay.js";
 import { createNamedFrameChanges } from "../../sync-relay/src/liveHostChanges.js";
 import { createShareWebApplication } from "./server.js";
 import { createLiveGateway } from "./liveGateway.js";
@@ -388,61 +385,44 @@ it("preserves native ACKs, accepted feed, and registration lifetime through the 
         parentGrantId: null,
       },
     });
-    const relayApp = createSyncRelayHandler({
+    // The relay main runs, with this proof's service host, accounts and limits.
+    const relay = await startRelay({
       storage,
-      shareWebOrigin: audience,
-      relayExchangeKey: exchangeKey,
-      namedBrowserSessionLimits: { ...browserLimits, maxSessions: 8, retentionMs: 120000 },
-      resolveActor: async (request, workspaceId) => {
-        if (request.headers.get("cookie") !== cookie) throw new UnauthorizedError();
-        return { userId: "reader", workspaceId };
+      deployment,
+      accounts: {
+        actor: async (request, workspaceId) => {
+          if (request.headers.get("cookie") !== cookie) throw new UnauthorizedError();
+          return { userId: "reader", workspaceId };
+        },
       },
-    });
-    let routes!: ReturnType<typeof createNamedLiveRoutes>;
-    const relayHttp = serveFetchHandler({
-      handler: (request) =>
-        new URL(request.url).pathname === "/sync/live/named-tickets"
-          ? routes.handle(request)
-          : relayApp(request),
-      maxBodyBytes: () => 8192,
-      oversized: () => new Response(null, { status: 404 }),
-      failure: () => new Response(null, { status: 500 }),
-    });
-    relayHttp.listen(0, "127.0.0.1");
-    await once(relayHttp, "listening");
-    closes.push(() => new Promise<void>((done) => relayHttp.close(() => done())));
-    const relayUrl = `http://127.0.0.1:${(relayHttp.address() as { port: number }).port}`;
-    const captureNative = active.captureNative.bind(active);
-    const tickets = createLiveTickets({
-      storage,
-      audience,
-      key: ticketKey,
-      hostReports: createLiveHostReports({ storage, captureNative }),
-    });
-    routes = createNamedLiveRoutes({
-      kind: "named",
-      storage,
-      hosts: new Set([new URL(relayUrl).host]),
-      publicOrigin: audience,
+      linkKey: ticketKey,
       exchangeKey,
-      frames,
-      limits: routeLimits,
-      bounds: {
-        maxClientVectorBytes: 100000,
-        maxSyncOutputBytes: 1000000,
-        maxAppliedUpdateBytes: 1000000,
-        maxSubmissionBytes: 1000000,
-        maxAdmissionBytes: 4000000,
+      shareWeb: {
+        origin: audience,
+        browserSessions: { ...browserLimits, maxSessions: 8, retentionMs: 120000 },
       },
-      validate,
-      sessions: { resolve: relayApp.resolveNamedBrowserSession },
-      tickets,
-      captureNative,
+      live: {
+        config: {
+          tickets: { retainedTicketsPerPrincipalGrant: 4, expiredTicketCleanupBatchSize: 2 },
+          transport: routeLimits,
+          frames,
+          host: {
+            maxClientVectorBytes: 100000,
+            maxSyncOutputBytes: 1000000,
+            maxAppliedUpdateBytes: 1000000,
+            maxSubmissionBytes: 1000000,
+            maxAdmissionBytes: 4000000,
+          },
+          validation: validationPolicy,
+          validate,
+          maxListeners: 16,
+        },
+        frameChanges,
+      },
+      liveHosts: () => ({ service: () => active }),
     });
-    closes.push(async () => routes.close());
-    relayHttp.on("upgrade", (request, socket, head) => {
-      upgrades.push(routes.handleUpgrade(request, socket, head));
-    });
+    closes.push(() => relay.close());
+    const relayUrl = relay.url;
     const application = createShareWebApplication({
       relayUrl,
       publicRelayUrl: audience,
