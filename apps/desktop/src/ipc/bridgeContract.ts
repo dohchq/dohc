@@ -2025,6 +2025,7 @@ export const captureRecoveryOperations = {
   getCaptureRecoveryStatus: {
     capabilityId: "capture.recovery.read",
     channel: "desktop:get-capture-recovery-status",
+    reads: true,
     payload: WorkspaceIdPayload,
     result: CaptureRecoveryStatusResult,
     guard: "trusted-sender",
@@ -2617,6 +2618,7 @@ export const historyOperations = {
   listHistory: {
     capabilityId: "history.list",
     channel: "desktop:list-history",
+    reads: true,
     guard: "active-workspace",
     scope: "workspace",
     inactiveMessage: "History stopped loading because this window changed workspaces.",
@@ -2626,6 +2628,7 @@ export const historyOperations = {
   listVersionLastChanges: {
     capabilityId: "history.list",
     channel: "desktop:list-version-last-changes",
+    reads: true,
     guard: "active-workspace",
     scope: "workspace",
     inactiveMessage: "History stopped loading because this window changed workspaces.",
@@ -2681,6 +2684,7 @@ export const lastSeenOperations = {
   getLastSeen: {
     capabilityId: "workspace.last.seen.read",
     channel: "desktop:get-last-seen",
+    reads: true,
     guard: "active-workspace",
     scope: "workspace",
     inactiveMessage: "Last-seen check stopped because this window changed workspaces.",
@@ -4086,6 +4090,7 @@ export const workspaceVersionOperations = {
   listWorkspaceVersions: {
     capabilityId: "version.list",
     channel: "desktop:list-workspace-versions",
+    reads: true,
     payload: WorkspaceIdPayload,
     result: ListWorkspaceVersionsResult,
     ...versionGuard,
@@ -4093,6 +4098,7 @@ export const workspaceVersionOperations = {
   listNotVersionedFiles: {
     capabilityId: "version.unversioned.list",
     channel: "desktop:list-not-versioned-files",
+    reads: true,
     payload: WorkspaceIdPayload,
     result: ListNotVersionedFilesResult,
     ...versionGuard,
@@ -4114,6 +4120,7 @@ export const workspaceVersionOperations = {
   compareWorkspaceVersions: {
     capabilityId: "version.compare",
     channel: "desktop:compare-workspace-versions",
+    reads: true,
     payload: CompareWorkspaceVersionsPayload,
     result: CompareWorkspaceVersionsResult,
     ...versionGuard,
@@ -4121,6 +4128,7 @@ export const workspaceVersionOperations = {
   countWorkspaceVersionChanges: {
     capabilityId: "version.compare",
     channel: "desktop:count-workspace-version-changes",
+    reads: true,
     payload: CountWorkspaceVersionChangesPayload,
     result: CountWorkspaceVersionChangesResult,
     ...versionGuard,
@@ -4149,6 +4157,7 @@ export const workspaceVersionOperations = {
   listWorkspaceVersionConflicts: {
     capabilityId: "version.conflicts.list",
     channel: "desktop:list-workspace-version-conflicts",
+    reads: true,
     payload: ListWorkspaceVersionConflictsPayload,
     result: ListWorkspaceVersionConflictsResult,
     ...versionGuard,
@@ -4156,6 +4165,7 @@ export const workspaceVersionOperations = {
   countWorkspaceVersionConflicts: {
     capabilityId: "version.conflicts.list",
     channel: "desktop:count-workspace-version-conflicts",
+    reads: true,
     payload: WorkspaceIdPayload,
     result: CountWorkspaceVersionConflictsResult,
     ...versionGuard,
@@ -4170,6 +4180,7 @@ export const workspaceVersionOperations = {
   listKeptCopies: {
     capabilityId: "file.kept.list",
     channel: "desktop:list-kept-copies",
+    reads: true,
     payload: WorkspaceIdPayload,
     result: ListKeptCopiesResult,
     ...versionGuard,
@@ -4191,6 +4202,7 @@ export const workspaceVersionOperations = {
   listRetainedCopies: {
     capabilityId: "file.retained.list",
     channel: "desktop:list-retained-copies",
+    reads: true,
     payload: WorkspaceIdPayload,
     result: ListRetainedCopiesResult,
     ...retainedCopiesGuard,
@@ -4380,6 +4392,7 @@ export const folderAppOfferOperations = {
   getFolderApp: {
     capabilityId: "app.recognition.read",
     channel: "desktop:get-folder-app",
+    reads: true,
     payload: FolderAppPayload,
     result: FolderAppAnswer,
     guard: "active-workspace",
@@ -6746,6 +6759,7 @@ export const liveDraftRecoveryOperations = {
   listLiveDraftRecovery: {
     capabilityId: "document.draft.list",
     channel: "desktop:list-live-draft-recovery",
+    reads: true,
     payload: z.object({ workspaceId: WORKSPACE_ID }).strict(),
     result: z.array(LiveDraftRecoveryRecord),
     guard: "active-workspace",
@@ -8760,6 +8774,7 @@ export const agentRunStateOperations = {
     capabilityId: "agent.run.state.read",
     scope: "workspace",
     channel: "desktop:read-agent-run-state",
+    reads: true,
     payload: WorkspaceIdPayload,
     result: AgentRunStateEvent,
     guard: "active-workspace",

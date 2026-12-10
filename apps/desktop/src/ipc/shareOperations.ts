@@ -167,6 +167,7 @@ export const shareProposalOperations = {
   listShareProposals: {
     capabilityId: "share.proposals.list",
     channel: "desktop:list-share-proposals",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Share changes stopped because this window changed workspaces.",
@@ -176,6 +177,7 @@ export const shareProposalOperations = {
   readShareProposalChanges: {
     capabilityId: "share.proposal.read",
     channel: "desktop:read-share-proposal-changes",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Share changes stopped because this window changed workspaces.",
@@ -220,6 +222,7 @@ export const shareProposalOperations = {
   listMyShareChanges: {
     capabilityId: "share.proposals.sent.list",
     channel: "desktop:list-my-share-changes",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Share changes stopped because this window changed workspaces.",
@@ -250,6 +253,7 @@ export const sharedChannelOperations = {
   listJoinedSharedChannels: {
     capabilityId: "group.joined.list",
     channel: "desktop:list-joined-shared-channels",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Sharing stopped because this window changed workspaces.",
@@ -259,6 +263,7 @@ export const sharedChannelOperations = {
   listChatChannelShares: {
     capabilityId: "group.shares.list",
     channel: "desktop:list-chat-channel-shares",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Sharing stopped because this window changed workspaces.",
@@ -296,6 +301,7 @@ export const relayShareOperations = {
   listOwnerLiveDocuments: {
     capabilityId: "share.live.documents.list",
     channel: "desktop:list-owner-live-documents",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Sharing stopped because this window changed workspaces.",
@@ -305,6 +311,7 @@ export const relayShareOperations = {
   listOwnerLiveRefusals: {
     capabilityId: "share.live.refusals.list",
     channel: "desktop:list-owner-live-refusals",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Sharing stopped because this window changed workspaces.",
@@ -427,6 +434,7 @@ export const relayShareOperations = {
   listRelayShareLinks: {
     capabilityId: "share.links.list",
     channel: "desktop:list-relay-share-links",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Sharing stopped because this window changed workspaces.",

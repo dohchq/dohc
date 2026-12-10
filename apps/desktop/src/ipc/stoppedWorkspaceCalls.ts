@@ -1,71 +1,17 @@
-import { accessOperations } from "./accessOperations";
-import { agentRunHistoryOperations } from "./agentRunHistoryOperations";
-import {
-  agentRunStateOperations,
-  captureRecoveryOperations,
-  folderAppOfferOperations,
-  historyOperations,
-  lastSeenOperations,
-  liveDraftRecoveryOperations,
-  workspaceVersionOperations,
-} from "./bridgeContract";
 import { CHANNELS } from "./channels";
-import { chatOperations } from "./chatOperations";
 import { datasetOperations } from "./datasetOperations";
 import type { StoppedWorkspaceCall } from "./errorWords";
-import { settingsOperations } from "./settingsOperations";
-import {
-  relayShareOperations,
-  sharedChannelOperations,
-  shareProposalOperations,
-} from "./shareOperations";
-import { workspaceFileOperations } from "./workspaceFileOperations";
+import type { OperationDefinition } from "./operationTable";
+import { OPERATION_TABLES } from "./operationTables";
 
-// Workspace reads that change nothing. A window repeats them after workspace
-// activity, so a stopped window would report each failure. A channel left off
-// this list still reports its failure, as a change that was not saved must.
+// The workspace reads: each row that says it reads, and the legacy channels
+// with no row. See Reads in operationTable.ts.
 const READ_CHANNELS: ReadonlySet<string> = new Set([
-  ...[
-    chatOperations.getChatThreadRevision,
-    chatOperations.listChannelThreads,
-    chatOperations.listChatBookmarks,
-    chatOperations.listChatChannels,
-    chatOperations.listChatUnread,
-    chatOperations.listChatFollows,
-    chatOperations.listChatMessages,
-    chatOperations.listChatReactions,
-    chatOperations.listChatThreadAttachments,
-    chatOperations.listChatThreadDecisions,
-    chatOperations.listFileChats,
-    sharedChannelOperations.listChatChannelShares,
-    sharedChannelOperations.listJoinedSharedChannels,
-    shareProposalOperations.listMyShareChanges,
-    shareProposalOperations.listShareProposals,
-    shareProposalOperations.readShareProposalChanges,
-    relayShareOperations.listOwnerLiveDocuments,
-    relayShareOperations.listOwnerLiveRefusals,
-    accessOperations.getObjectAccess,
-    settingsOperations.getWorkspaceSettings,
-    settingsOperations.getWorkspaceUiState,
-    workspaceFileOperations.listWorkspaceFiles,
-    workspaceFileOperations.readWorkspaceText,
-    workspaceVersionOperations.compareWorkspaceVersions,
-    workspaceVersionOperations.countWorkspaceVersionChanges,
-    folderAppOfferOperations.getFolderApp,
-    workspaceVersionOperations.listKeptCopies,
-    workspaceVersionOperations.listRetainedCopies,
-    workspaceVersionOperations.listWorkspaceVersionConflicts,
-    workspaceVersionOperations.countWorkspaceVersionConflicts,
-    workspaceVersionOperations.listWorkspaceVersions,
-    workspaceVersionOperations.listNotVersionedFiles,
-    historyOperations.listHistory,
-    historyOperations.listVersionLastChanges,
-    lastSeenOperations.getLastSeen,
-    agentRunHistoryOperations.planUndoAgentRun,
-    captureRecoveryOperations.getCaptureRecoveryStatus,
-    liveDraftRecoveryOperations.listLiveDraftRecovery,
-    agentRunStateOperations.readAgentRunState,
-  ].map((row) => row.channel),
+  ...OPERATION_TABLES.flatMap((table) =>
+    Object.values<OperationDefinition>(table).flatMap((row) =>
+      row.scope === "workspace" && row.reads ? [row.channel] : [],
+    ),
+  ),
   CHANNELS.chatDispatchStateForThread,
   CHANNELS.chatRunRecordsForThread,
   CHANNELS.findAutomationCollection,

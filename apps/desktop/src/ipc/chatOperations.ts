@@ -62,6 +62,7 @@ const listedChatOperations = {
   listFileChats: {
     capabilityId: "file.chats.list",
     channel: "desktop:list-file-chats",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "This workspace is no longer active.",
@@ -71,6 +72,7 @@ const listedChatOperations = {
   listChatBookmarks: {
     capabilityId: "chat.bookmarks.list",
     channel: "desktop:list-chat-bookmarks",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "This workspace is no longer active.",
@@ -107,6 +109,7 @@ const listedChatOperations = {
   getChatThreadRevision: {
     capabilityId: "chat.thread.revision.read",
     channel: "desktop:get-chat-thread-revision",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "This workspace is no longer active.",
@@ -116,6 +119,7 @@ const listedChatOperations = {
   listChatThreadDecisions: {
     capabilityId: "chat.decisions.list",
     channel: "desktop:list-chat-thread-decisions",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "This workspace is no longer active.",
@@ -125,6 +129,7 @@ const listedChatOperations = {
   listChatThreadAttachments: {
     capabilityId: "chat.attachments.list",
     channel: "desktop:list-chat-thread-attachments",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "This workspace is no longer active.",
@@ -134,6 +139,7 @@ const listedChatOperations = {
   listChatChannels: {
     capabilityId: "chat.navigation.list",
     channel: "desktop:list-chat-channels",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Chats stopped because this window changed workspaces.",
@@ -143,6 +149,7 @@ const listedChatOperations = {
   listChatUnread: {
     capabilityId: "chat.unread.list",
     channel: "desktop:list-chat-unread",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Chats stopped because this window changed workspaces.",
@@ -152,6 +159,7 @@ const listedChatOperations = {
   listChatFollows: {
     capabilityId: "chat.follows.list",
     channel: "desktop:list-chat-follows",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "This workspace is no longer active.",
@@ -196,6 +204,7 @@ const listedChatOperations = {
   listChatReactions: {
     capabilityId: "chat.reactions.list",
     channel: "desktop:list-chat-reactions",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "This workspace is no longer active.",
@@ -214,6 +223,7 @@ const listedChatOperations = {
   listChatMessages: {
     capabilityId: "chat.read",
     channel: "desktop:list-chat-messages",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Chats stopped because this window changed workspaces.",
@@ -250,6 +260,7 @@ const listedChatOperations = {
   listChannelThreads: {
     capabilityId: "chat.threads.list",
     channel: "desktop:list-channel-threads",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Chats stopped because this window changed workspaces.",
