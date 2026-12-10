@@ -1016,13 +1016,16 @@ runs one action of a Collection the server hosts, with the JSON body as its inpu
   account fence, host change, or lost lease that lands mid-run rolls the change back. The same
   commit settles the delivery and frees its body before it counts the change's bytes, so storage
   never counts both, and a restart after the commit finds the delivery settled. The idempotency
-  key `whd:` plus the delivery ID makes a replayed run return the first result. An action that
-  refuses the body, or a body that isn't JSON or breaks a limit, fails at once with one owner
-  Notice; other errors take the 5-attempt retry. When a delivery is claimed, the webhook pauses
-  with one owner Notice and frees every waiting body if its Collection is archived, deleted, or
-  missing its `dataset.json`, if the action is gone or no longer `webhook`, or if the rules
-  changed so the stored operation no longer fits. A rules change that keeps the action
-  compatible keeps the webhook running. Like a document webhook, it needs the server to host the
+  key `whd:` plus the delivery ID makes a replayed run return the first result and settles the
+  delivery. A pause or fence that lands while the action runs keeps its own reason, and the drain
+  posts a Notice only when it settles the delivery itself. An action that refuses the body, or a
+  body that isn't JSON or breaks a limit, fails at once with one owner Notice; other errors take
+  the 5-attempt retry. The webhook pauses with one owner Notice and frees every waiting body if
+  its Collection is archived, deleted, or missing its `dataset.json`, if the action is gone or no
+  longer `webhook`, or if the rules changed so the stored operation no longer fits. Ingress checks
+  this before it takes an event and answers `404`, so the sender keeps retrying; the drain checks
+  again before and after each run. Resuming answers `409` with the reason until the target is
+  fixed. A rules change that keeps the action compatible keeps the webhook running. Like a document webhook, it needs the server to host the
   workspace's automations. The action sees the sender's `X-Dohc-Chain-Depth` as its chain depth;
   a signature doesn't cover that header, so it stops loops, not senders. Anyone with the address
   runs the action; the CLI and MCP text says so.

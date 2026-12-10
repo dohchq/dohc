@@ -51,7 +51,7 @@ Every violation fails validation (for full slug-based `formatVersion: 2` details
 - Column field types: `text`, `number`, `checkbox`, `date`, `select`, `multi-select`, `url`, `attachment`, `relation`, `vector` (plus `button` fields which have only `{ fieldId?, name, type: "button" }`).
 - A `vector` field needs `dimensions` (1 to 4096) and can't be required, unique, the primary key, or have a default. Create and edit operations write it as an array of exactly that many numbers; no read operation may list it. Add one in the Collection's definition: the Fields dialog doesn't add or change vectors.
 - `select` and `multi-select` require non-empty unique `options: string[]`. Other field types must omit `options`.
-- Each operation has `name`, `label`, `tableId` (or `table` in v2), `kind` (`"read" | "create" | "edit" | "delete" | "action"`), `access` (`"link" | "helper" | "owner" | "webhook"`), `readOnly`, and `fieldIds` (or `fields` in v2). Only a writable `"action"` can have `"webhook"` access, and only an incoming webhook runs it.
+- Each operation has `name`, `label`, `tableId` (or `table` in v2), `kind` (`"read" | "create" | "edit" | "delete" | "action"`), `access` (`"link" | "helper" | "owner" | "webhook"`), `readOnly`, and `fieldIds` (or `fields` in v2). Only a writable `"action"` can have `"webhook"` access, and only the owner and that action's incoming webhooks run it.
 - `readOnly` must be `true` when `kind === "read"`, and `false` when `kind` is `"create"`, `"edit"`, or `"delete"`. `"action"` may be either.
 - `kind === "delete"` must have `fieldIds: []`.
 - `kind === "create"` must NOT list a `generated: "record-id"` field in `fieldIds`.
