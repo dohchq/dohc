@@ -2083,6 +2083,20 @@ describe("signed incoming webhooks", () => {
       );
     expect((await post(handlerWith(newOnly), "before")).status).toBe(503);
 
+    // An owner's change between the read and the write wins, and the reseal counts it.
+    const raced = {
+      listWorkspaceSecretSeals: () => [],
+      replaceWorkspaceSecretSeal: () => false,
+      listIncomingWebhookSigningSeals: () => storage.listIncomingWebhookSigningSeals(),
+      replaceIncomingWebhookSigningSeal: () => false,
+    };
+    expect(resealWorkspaceSecrets(raced, rotated)).toEqual({
+      resealed: 0,
+      current: 0,
+      unreadable: 0,
+      changed: 1,
+    });
+
     expect(resealWorkspaceSecrets(storage, rotated)).toEqual({
       resealed: 1,
       current: 0,
@@ -2091,6 +2105,11 @@ describe("signed incoming webhooks", () => {
     });
     expect((await post(handlerWith(newOnly), "after")).status).toBe(202);
     expect(resealWorkspaceSecrets(storage, rotated)).toMatchObject({ resealed: 0, current: 1 });
+
+    storage.db
+      .prepare(`UPDATE sync_relay_incoming_webhooks SET signing_json = '{"keyId":1}'`)
+      .run();
+    expect(resealWorkspaceSecrets(storage, rotated)).toMatchObject({ resealed: 0, unreadable: 1 });
   });
 
   it("answers 503 when a webhook's sealed secret can't be opened, and never opens it for another webhook", async () => {

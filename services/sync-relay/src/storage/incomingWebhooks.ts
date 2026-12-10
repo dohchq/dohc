@@ -2069,7 +2069,10 @@ export function listIncomingWebhookSigningSeals(
     }));
 }
 
-/** Moves one webhook to a new seal, unless its signing changed since `seal` was read. */
+/**
+ * Moves one webhook to a new seal, unless its signing changed since `seal` was read.
+ * The few bytes a new key id adds skip the quota check, so key rotation never fails.
+ */
 export function replaceIncomingWebhookSigningSeal(
   storage: StorageContext,
   seal: IncomingWebhookSigningSeal,
