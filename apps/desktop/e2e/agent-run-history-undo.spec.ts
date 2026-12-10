@@ -2,10 +2,15 @@ import { expect, test } from "@playwright/test";
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type {
+  PlanUndoAgentRunResult,
+  UndoAgentRunResult,
+} from "@dohc/workspace-contracts/agent-run-undo";
 import { settingsNavPin } from "../src/testPins";
 import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { launchDesktopApp } from "./helpers/desktopApp";
+import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
@@ -252,6 +257,25 @@ test("offers Undo run on an agent run that made one change and restores that fil
     });
     await expect(roverRun.getByTestId("engine-moment-run-toggle")).toHaveText("1 change");
     await endAgentRun(page, workspace.workspaceId, runId);
+
+    // An agent plans and undoes the same run through the CLI. This window shows
+    // the workspace, so the engine leaves the file to the person here.
+    await waitForCliEndpoint(temp.homeDir);
+    const plan = JSON.parse(
+      (await runDohcCli(temp, ["history", "agent-run-plan", runId, "--json"])).stdout,
+    ) as PlanUndoAgentRunResult;
+    expect(plan.agentName).toBe("Rover");
+    expect(plan.skipped).toContainEqual(
+      expect.objectContaining({ path: "notes/plan.md", reason: "other-window" }),
+    );
+    const agentUndo = JSON.parse(
+      (await runDohcCli(temp, ["history", "undo-agent-run", runId, plan.planToken, "--json"]))
+        .stdout,
+    ) as UndoAgentRunResult;
+    expect(agentUndo.restored).toEqual([]);
+    expect(await readFile(join(temp.rootPath, "notes/plan.md"), "utf8")).toBe(
+      "Rover plan update\n",
+    );
 
     await roverRun.getByTestId("engine-moment-run-toggle").click();
     await expect(roverRun.getByTestId("engine-moment-undo-run")).toBeVisible();
