@@ -326,13 +326,15 @@ describe("ctx.search.fts", () => {
 
   it("builds a large index outside the operation's own time and CPU budget", async () => {
     await fixture(async (open, root) => {
-      const worker = await open({ limits: { cpuBudgetMs: 200, evaluationMs: 1000 } });
+      // A new worker's first operation spends about 100 ms of CPU starting up, more on a slow
+      // runner, so an empty write takes that. Building 200,000 records takes over twice the budget.
+      const worker = await open({ limits: { cpuBudgetMs: 600, evaluationMs: 1000 } });
       const s = session(worker);
-      // Each write is app code under the 200 ms budget, so it stays small; the build is not.
-      for (let from = 0; from < 40_000; from += 2_000)
+      await s.write([]);
+      for (let from = 0; from < 200_000; from += 10_000)
         await s.write([
           [
-            "WITH RECURSIVE n(x) AS (VALUES(?1 + 1) UNION ALL SELECT x+1 FROM n WHERE x<?1 + 2000) INSERT INTO items SELECT x, 'word'||(x%997)||' alpha bravo charlie delta echo '||x, 'foxtrot golf hotel india juliet kilo lima', x FROM n",
+            "WITH RECURSIVE n(x) AS (VALUES(?1 + 1) UNION ALL SELECT x+1 FROM n WHERE x<?1 + 10000) INSERT INTO items SELECT x, 'word'||(x%997)||' alpha bravo charlie delta echo '||x, 'foxtrot golf hotel india juliet kilo lima', x FROM n",
             [from],
           ],
         ]);
