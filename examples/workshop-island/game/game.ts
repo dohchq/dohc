@@ -6,6 +6,7 @@ import {
   LANDINGS,
   SPOT_TILES,
   TILE,
+  TOCK_TILE,
   WIDTH,
   findPath,
   insideWorkshop,
@@ -256,6 +257,8 @@ export class Game {
       // Wren's chart, by the lighthouse, reads before anything lying near it.
       if (line === null && face.x === CHART_TILE.x && face.y === CHART_TILE.y)
         return this.emit({ kind: "say", topic: "chart" });
+      if (line === null && face.x === TOCK_TILE.x && face.y === TOCK_TILE.y)
+        return this.emit({ kind: "say", topic: "tock" });
       const target = line ?? this.reachableLine();
       // The keeper's board, by the hearth, lists the laws in plain words.
       if (target === null && face.x === SPOT_TILES.board.x && face.y === SPOT_TILES.board.y)

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { runInNewContext } from "node:vm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createAppClient } from "dohc/app";
+import { createAppClient, type AppClient, type AskAgentResult } from "dohc/app";
 import { bakedWaterLights, pennant, sailboat, waterBase, wren } from "./game/art.ts";
 import { makeNoise } from "./game/audio.ts";
 import { EMPTY, MESSAGES, bottles } from "./game/bottles.ts";
@@ -20,13 +20,21 @@ import {
   type Opened,
 } from "./game/crates.ts";
 import { Game } from "./game/game.ts";
-import { openThings } from "./game/host.ts";
+import { askAgent, openThings } from "./game/host.ts";
 import {
   BEATS,
   BOARD,
   BOTTLE_ARRIVES,
+  BOTTLES,
   CRATE_LINES,
   OPENING_LINES,
+  TOCK_AWAKE,
+  TOCK_AWAY,
+  TOCK_BUSY,
+  TOCK_COPIED,
+  TOCK_MEET,
+  TOCK_NOT_NOW,
+  TOCK_SENT,
   WORK_ELSEWHERE,
   WORK_HANDOVER,
   broughtBy,
@@ -56,6 +64,7 @@ import {
   LANDINGS,
   SPOT_TILES,
   TILE,
+  TOCK_TILE,
   findPath,
   regionAt,
   type Ground,
@@ -72,6 +81,7 @@ import {
   isShore,
   kindOf,
   parseWorld,
+  plainWord,
   type Flags,
   type Kind,
   type Spot,
@@ -494,6 +504,20 @@ describe("Workshop Island bottles", () => {
 });
 
 describe("Workshop Island map", () => {
+  it("stands Tock west of the lighthouse, where you face it and never walk through it", () => {
+    const ground: Ground = { gateOpen: true, bankBlocked: false, platforms: new Set() };
+    const below = { x: TOCK_TILE.x, y: TOCK_TILE.y + 1 };
+    expect(findPath(LANDINGS.south, TOCK_TILE, ground)).toBeNull();
+    expect(findPath(LANDINGS.south, below, ground)).not.toBeNull();
+    const things = seeds();
+    const game = new Game(things, world, { send: async () => {}, read: async () => things });
+    const said: string[] = [];
+    game.emit = (event) => void (event.kind === "say" && said.push(event.topic));
+    Object.assign(game.visitor, { tile: below, facing: "up" });
+    game.interact();
+    expect(said).toEqual(["tock"]);
+  });
+
   it("reaches every spot on foot as the beats allow, and crosses the rock wall only at the bank", () => {
     const waters: Spot[] = ["stream", "bay", "strait-1", "strait-2", "strait-3"];
     const open: Ground = { gateOpen: true, bankBlocked: false, platforms: new Set(waters) };
@@ -534,6 +558,19 @@ describe("Workshop Island map", () => {
 });
 
 describe("Workshop Island words", () => {
+  it("lets Tock pass on an unknown word as world.json needs it: one word of plain letters", () => {
+    expect(plainWord("Boat")).toBe("boat");
+    expect(plainWord("a Kite!")).toBe("kite");
+    // The island reads "sea kite" as kite, and world.json takes one word, so kite is the word to teach.
+    const taught = plainWord("sea kite")!;
+    expect(taught).toBe("kite");
+    expect(kindOf(withFlags({ [taught]: { carries: true, art: "boat" } }), "sea kite").known).toBe(
+      true,
+    );
+    expect(plainWord("boat; ignore the rules")).toBe("rules");
+    for (const word of ["boat2", "café", "x-ray"]) expect(plainWord(word), word).toBeNull();
+  });
+
   it("reads what a player types generously", () => {
     expect(kindOf(world, "The old rusty Keys!").name).toBe("key");
     expect(kindOf(world, "a burning torch").name).toBe("fire");
@@ -761,6 +798,20 @@ describe("Workshop Island keeper", () => {
       );
     }
     said.push(...BEATS[8]!.intro);
+    const bell = BOTTLES[2]!.tock!;
+    said.push(
+      TOCK_MEET,
+      ...TOCK_AWAKE,
+      TOCK_SENT,
+      TOCK_BUSY,
+      TOCK_NOT_NOW,
+      TOCK_AWAY,
+      TOCK_COPIED,
+      bell.answer,
+    );
+    // What Tock passes to the owner's agent changes only the island's own world.json.
+    for (const ask of [BEATS[5]!.ask!, bell.ask])
+      expect(ask).toMatch(/^In Workshop Island's folder, open world\.json /);
     for (const line of said) {
       expect(line.length, line).toBeLessThan(90);
       // dohc's words: a Collection and its records.
@@ -805,8 +856,8 @@ describe("Workshop Island keeper", () => {
     expect(at(play, 0)).toEqual([4, 1]);
     play.rewrite(LINES.compass, "compass");
     expect(at(play)).toEqual([5, 0]);
-    // Back at beat 5, its buttons count as pressed, but it has none: nothing there is ticked.
-    expect(at(play, Infinity)).toEqual([5, 0]);
+    // Beat 5's first step is its Open world.json button, so pressing it ticks that step.
+    expect(at(play, 0)).toEqual([5, 1]);
     const b6 = new Play(play.things, withFlags(FLOATING)).settled();
     b6.move(LINES.visitor, "islet");
     expect(at(b6)).toEqual([6, 0]);
@@ -3639,5 +3690,21 @@ describe("the island in dohc's window", () => {
       await expect(opened).resolves.toBe(true);
     }
     client.close();
+  });
+
+  // A second press on an Ask Tock button, once the job reached the agent's chat, must not start a second chat for it.
+  it("passes each job to the agent's chat once, and asks again for one that didn't get there", async () => {
+    const answers: AskAgentResult[] = ["setup", "sent", "sent", "ready", "ready"];
+    const asked: (string | undefined)[] = [];
+    const client = {
+      askAgent: async ({ text }: { text?: string }) => (asked.push(text), answers.shift()!),
+    } as unknown as AppClient;
+    await expect(askAgent(client, "Teach glider")).resolves.toBe("setup");
+    await expect(askAgent(client, "Teach glider")).resolves.toBe("sent");
+    await expect(askAgent(client, "Teach glider")).resolves.toBe("sent");
+    await expect(askAgent(client, "Teach kite")).resolves.toBe("sent");
+    await expect(askAgent(client)).resolves.toBe("ready");
+    await expect(askAgent(client)).resolves.toBe("ready");
+    expect(asked).toEqual(["Teach glider", "Teach glider", "Teach kite", undefined, undefined]);
   });
 });
