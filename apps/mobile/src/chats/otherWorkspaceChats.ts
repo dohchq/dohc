@@ -33,13 +33,6 @@ export const otherChatWorkspaces = (
 ): readonly AccountWorkspace[] =>
   workspaces.filter((w) => w.showOnPhone && w.canOpen && w.workspaceId !== currentWorkspaceId);
 
-const isChatGroup = (e: unknown): e is ChatGroup =>
-  typeof e === "object" &&
-  e !== null &&
-  typeof (e as ChatGroup).id === "string" &&
-  typeof (e as ChatGroup).name === "string" &&
-  ["group", "dm", "agent"].includes((e as ChatGroup).kind);
-
 /** Reads cached `views.chats` strictly from `cache.db`, keyed by full `cacheScope`, fenced by `SignIn.isCurrent()`. */
 export async function readOtherWorkspaceChats(input: {
   readonly signIn: Pick<SignIn, "origin" | "userId" | "isCurrent">;
@@ -58,8 +51,8 @@ export async function readOtherWorkspaceChats(input: {
   if (!signIn.isCurrent()) return null;
   const result = new Map<string, readonly ChatGroup[]>();
   for (const [scope, saved] of found) {
-    if (Array.isArray(saved?.value) && saved.value.every(isChatGroup))
-      result.set(scope, saved.value);
+    const checked = views.chats.codec.safeParse(saved?.value);
+    if (checked.success) result.set(scope, checked.data);
   }
   return result;
 }

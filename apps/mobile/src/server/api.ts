@@ -1,10 +1,19 @@
 import { isAgentHue, type AgentHue } from "@dohc/workspace-contracts/agent-hues";
+import type { z } from "zod";
 import { ServerError, type ServerClient } from "./client";
 
 // The account routes the phone calls, each answer checked before the app uses it. An answer missing a field the
 // phone reads fails as a whole, so no screen shows half of one.
 
 export type Fields = Readonly<Record<string, unknown>>;
+
+/** A model's type from its codec, the schema of the value the phone keeps: its output, readonly all the way down. */
+export type Model<S extends z.ZodType> = Frozen<z.output<S>>;
+type Frozen<T> = T extends readonly (infer U)[]
+  ? readonly Frozen<U>[]
+  : T extends object
+    ? { readonly [K in keyof T]: Frozen<T[K]> }
+    : T;
 
 export const isFields = (value: unknown): value is Fields =>
   typeof value === "object" && value !== null && !Array.isArray(value);

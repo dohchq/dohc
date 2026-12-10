@@ -22,7 +22,9 @@ import {
   type Answer,
 } from "../server/testServer";
 import { createScopedEnds, type ScopedEnds } from "../pages/pageLive";
-import { cacheScope, createReadCache, type ReadCache } from "../server/workspaceData";
+import { createCacheRows } from "../server/cacheRows";
+import { keptDisk } from "../server/testKeptDisk";
+import { cacheScope, createReadCache, views, type ReadCache } from "../server/workspaceData";
 import { appTeardown, createAppRunner, createWorkspaceApps } from "./appStore";
 
 const app = { ...version(A, true), name: "signup" };
@@ -323,6 +325,29 @@ describe("the catalog", () => {
     await reading;
     expect(apps.state().apps).toBeNull();
     expect(cache.get(cacheScope(signIn, "ws-1"), "apps")).toBeUndefined();
+  });
+
+  it("shows nothing from a cache.db catalog saved in an older shape, and reads the server's", async () => {
+    const disk = keptDisk();
+    const before = createCacheRows(disk.cache.launch());
+    const server = appServer();
+    // As a build before Member apps saved its catalog: no `audience`, no `member`.
+    const { audience: _audience, member: _member, ...older } = version(A, true);
+    createReadCache(before).set(cacheScope(signedIn(server), "ws-1"), {
+      view: views.apps,
+      value: [older],
+      cursor: null,
+      stale: false,
+    });
+    await before.flush();
+
+    const cache = createReadCache(createCacheRows(disk.cache.launch()));
+    const { apps } = setup({ cache, signIn: signedIn(server) });
+    await cache.restore(cacheScope(signedIn(server), "ws-1"));
+    expect(apps.state().apps).toBeNull();
+    server.on("POST", "/sync/ws-1/ops/apps", page([version(A, true)]));
+    await apps.refresh();
+    expect(apps.state().apps).toEqual([version(A, true)]);
   });
 
   it("approves an app and shows it approved, and a changed one refuses", async () => {

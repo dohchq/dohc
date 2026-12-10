@@ -1,5 +1,6 @@
 import type { DatasetColumnFieldType } from "@dohc/security-contract/dataset";
-import { accountOperations, each, isFields, okAnswer, segment, text } from "./api";
+import { z } from "zod";
+import { accountOperations, each, isFields, okAnswer, segment, text, type Model } from "./api";
 import type { ServerClient } from "./client";
 
 // The account operations for a workspace's transactional Collections (the relay's phoneCollections.ts): reads, a
@@ -41,10 +42,8 @@ export interface CollectionTable {
   readonly canDelete: boolean;
 }
 
-export interface PhoneCollection {
-  readonly datasetId: string;
-  readonly name: string;
-}
+export const PhoneCollection = z.object({ datasetId: z.string(), name: z.string() });
+export type PhoneCollection = Model<typeof PhoneCollection>;
 
 /** The rules a description is of. A change names them, and a retry names the same. */
 export interface RulesStamp {
