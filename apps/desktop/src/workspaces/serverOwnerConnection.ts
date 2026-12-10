@@ -3,7 +3,7 @@ import { parseLiveAuthorSnapshot } from "@dohc/live-session-contract/live-author
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { selfHostedLiveProfile } from "@dohc/sync-relay/self-host-live-profile";
-import type { ServerOwnerDelivery } from "./desktopEngine";
+import type { ServerOwnerDelivery } from "./ownerLiveDelivery";
 import type { CloudCredentials } from "./cloudCredentialStore";
 import type { RegistryEntry } from "./registryStore";
 import { workspaceRemoteMatchesCredentials } from "./chatRelayIdentity";

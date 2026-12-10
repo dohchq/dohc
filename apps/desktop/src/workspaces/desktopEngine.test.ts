@@ -1,10 +1,10 @@
 async function ownerPasses(
-  f: { engine: { retryOwnerDelivery(workspaceId: string): void } },
+  f: { ownerLive: { retryOwnerDelivery(workspaceId: string): void } },
   count: number,
 ) {
   for (let pass = 0; pass < count; pass++) {
     const before = ownerDeliveryMock.pass.mock.calls.length;
-    f.engine.retryOwnerDelivery("owner");
+    f.ownerLive.retryOwnerDelivery("owner");
     await vi.waitFor(() =>
       expect(ownerDeliveryMock.pass.mock.calls.length).toBeGreaterThan(before),
     );
@@ -26,7 +26,13 @@ import {
   type EngineDaemonLifecycleOptions,
   type EngineClientSpawnOptions,
 } from "@dohc/workspace-engine-client/daemon";
-import { createDesktopEngine, OWNER_FULL_PASS_MS, type ServerOwnerDelivery } from "./desktopEngine";
+import { createDesktopEngine } from "./desktopEngine";
+import {
+  createOwnerLiveDelivery,
+  OWNER_FULL_PASS_MS,
+  type ServerOwnerDelivery,
+} from "./ownerLiveDelivery";
+import { createEngineOwnerOutbox } from "./ownerLiveEngine";
 import type { JsonValue, OwnerYDocOutboxRecovery } from "@dohc/workspace-engine-client";
 import { EngineRelayClient } from "./engineRelayClient";
 import { createWorkspaceAuthorityOwner } from "./workspaceAuthorityOwner";
@@ -104,7 +110,8 @@ type State = {
     resumeAfterEngineRestart: Mock<() => void>;
   };
 };
-type Dependencies = Parameters<typeof createDesktopEngine<State>>[0];
+type Dependencies = Omit<Parameters<typeof createDesktopEngine<State>>[0], "ownerLive"> &
+  Parameters<typeof createOwnerLiveDelivery>[0];
 
 function workspaceIdOf(request: Request): unknown {
   return typeof request.params === "object" &&
@@ -195,6 +202,10 @@ function fixture(options: { ownerLiveReleases?: UnwrittenReleases } = {}) {
   const unwritten: UnwrittenRelease[] = [];
   const recoveries = new Map<string, string>();
   const dependencies: Dependencies = {
+    engine: createEngineOwnerOutbox({
+      daemon: () => engine.daemon,
+      sessions: () => engine.sessions,
+    }),
     localPersonId: () => "person",
     ownerLiveReleases: options.ownerLiveReleases ?? {
       list: async (id) => unwritten.filter((row) => row.workspaceId === id),
@@ -283,9 +294,11 @@ function fixture(options: { ownerLiveReleases?: UnwrittenReleases } = {}) {
     desktopMarks: { markOnce: vi.fn() },
     logLaunchMarksOnce: vi.fn(),
   };
-  const engine = createDesktopEngine(dependencies);
+  const ownerLive = createOwnerLiveDelivery(dependencies);
+  const engine = createDesktopEngine(Object.assign(dependencies, { ownerLive }));
   return {
     engine,
+    ownerLive,
     dependencies,
     client,
     rows,
@@ -719,7 +732,7 @@ async function keptRelease(
     await f.engine.start();
     const workspace = { workspaceId: "owner", rootPath };
     await f.engine.sessions!.run(workspace, async () => undefined);
-    await vi.waitFor(() => expect(f.engine.ownerLiveQuarantines("owner")).not.toEqual([]));
+    await vi.waitFor(() => expect(f.ownerLive.ownerLiveQuarantines("owner")).not.toEqual([]));
     return { f, workspace, methods };
   };
   const records = () => createUnwrittenReleases(() => file);
@@ -1003,6 +1016,60 @@ describe("desktop engine construction", () => {
     },
   );
 
+  it.each([
+    ["the same", 1024],
+    ["a different", 2048],
+  ])("starts both private owner modes only with %s native ingress", async (_case, peerBytes) => {
+    const f = fixture();
+    f.dependencies.process.env.DOHC_DESKTOP_OWNER_HOST_CONFIG = "host-config";
+    f.dependencies.process.env.DOHC_DESKTOP_OWNER_DELIVERY_CONFIG = "peer-config";
+    f.dependencies.existingOwnerFor = vi.fn(() => {
+      throw new Error("No editor in this ingress test.");
+    });
+    f.dependencies.ownerDeliveryCredentials = () => null;
+    const ingress = {
+      configPath: "native-config",
+      client: { aggregateBytes: 1024, maxUploads: 1 },
+    };
+    ownerHostMock.read.mockReturnValue({
+      nativeConfigPath: "native-config",
+      workspaceIds: ["owner"],
+      transport: ingress.client,
+    });
+    ownerHostMock.start.mockImplementation(() => ({ stop: vi.fn() }));
+    ownerDeliveryMock.read.mockReturnValue({
+      nativeConfigPath: "native-config",
+      nativeClient: { aggregateBytes: peerBytes, maxUploads: 1 },
+      relayUrl: "https://relay.example.test",
+      documents: [],
+    });
+    ownerDeliveryMock.start.mockImplementation(() => ({ stop: async () => {} }));
+    try {
+      const started = await f.engine.start();
+      if (peerBytes === 1024) {
+        expect(started).toBe(true);
+        expect(f.options().privateOwnerHost).toEqual(ingress);
+        expect(ownerHostMock.start).toHaveBeenCalled();
+        expect(ownerDeliveryMock.start).toHaveBeenCalled();
+      } else {
+        expect(started).toBe(false);
+        expect(f.dependencies.createRustEngineDaemon).not.toHaveBeenCalled();
+        expect(f.dependencies.dialog.showErrorBox).toHaveBeenCalledWith(
+          "dohc could not start the workspace engine",
+          expect.stringContaining(
+            "Private owner modes require the same native ingress configuration and client budget.",
+          ),
+        );
+      }
+    } finally {
+      await f.close();
+      ownerHostMock.read.mockReset();
+      ownerHostMock.start.mockReset();
+      ownerDeliveryMock.read.mockReset();
+      ownerDeliveryMock.start.mockReset();
+    }
+  });
+
   it("waits for failed-start stop before clearing constructed handles and reporting the failure", async () => {
     const f = fixture();
     const held = deferred();
@@ -1204,7 +1271,7 @@ describe("desktop engine composed sessions and events", () => {
 });
 
 describe("private owner peer lifecycle", () => {
-  it.each(["credentials"])(
+  it.each(["credentials", "daemon"])(
     "holds the workspace session until %s cancellation settles",
     async (mode) => {
       const f = fixture(),
@@ -1319,10 +1386,107 @@ describe("server owner peer lifecycle", () => {
     try {
       expect(await f.engine.start()).toBe(true);
       expect(f.options().privateOwnerHost).toBeUndefined();
-      expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("retrying");
-      expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("restart-required");
+      expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("retrying");
+      expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("restart-required");
     } finally {
       await f.close();
+    }
+  });
+
+  // The session's own wait covers the pass, which delivers inside it, but not a room between engine calls.
+  it.each(["workspace close", "daemon restart"])(
+    "holds a %s until the server pass and the open note's room release the workspace session",
+    async (mode) => {
+      const { f, credentials, workspace } = await quarantinedOwner([
+        { path: "notes/other.md", objectId: "other" },
+        { path: "notes/plan.md", objectId: "object" },
+      ]);
+      f.dependencies.ownerHasOpen = (_workspaceId, path) => path === "notes/plan.md";
+      const passEntered = deferred(),
+        roomEntered = deferred(),
+        pass = deferred(),
+        room = deferred();
+      const signals: AbortSignal[] = [];
+      let roomCall: number | undefined;
+      const closes = () =>
+        f.client.requests.filter((request) => request.method === "workspace.close").length;
+      ownerDeliveryMock.pass.mockImplementation(async (options) => {
+        signals.push(options.signal);
+        if (!options.lasting) {
+          passEntered.resolve();
+          await pass.promise;
+        } else {
+          // The room sends to the relay outside the session, then takes it for one last engine call.
+          roomEntered.resolve();
+          await room.promise;
+          await options.hold(async () => void (roomCall ??= closes()));
+        }
+        options.assertCurrent();
+        return "empty";
+      });
+      try {
+        expect(await f.engine.start()).toBe(true);
+        await passEntered.promise;
+        await roomEntered.promise;
+        const target = await workspace();
+        let done = false;
+        const closing = Promise.resolve(
+          mode === "daemon restart"
+            ? f.options().beforePublish!(new AbortController().signal)
+            : f.engine.closeRelayTransportWorkspace(target),
+        ).then(() => {
+          done = true;
+        });
+        expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
+        pass.resolve();
+        for (let turn = 0; turn < 50; turn++) await Promise.resolve();
+        expect(done).toBe(false);
+        expect(closes()).toBe(0);
+        room.resolve();
+        await closing;
+        expect(roomCall).toBe(0);
+        expect(closes()).toBe(mode === "daemon restart" ? 0 : 1);
+      } finally {
+        pass.resolve();
+        room.resolve();
+        credentials.abort();
+        await f.close();
+        ownerDeliveryMock.pass.mockReset();
+      }
+    },
+  );
+
+  // A refusal admitted again would send the refused edits a second time.
+  it("gives server passes on each side of a real daemon restart the same refused edits", async () => {
+    const { f, credentials } = await quarantinedOwner([
+      { path: "notes/plan.md", objectId: "object" },
+    ]);
+    // An EngineClient like the first, whose restart smoke reports no progress.
+    const replacement: Client = Object.assign(
+      Object.setPrototypeOf(new Client(), Object.getPrototypeOf(f.client)),
+      { reportsProgress: () => false },
+    );
+    const first = deferred(),
+      restarted = deferred();
+    ownerDeliveryMock.pass.mockImplementation(async (options) => {
+      (options.client === replacement ? restarted : first).resolve();
+      return "empty";
+    });
+    try {
+      expect(await f.engine.start()).toBe(true);
+      await first.promise;
+      f.setLaunch(async () => replacement);
+      f.spawns[0]!.onExit!(1, null);
+      await restarted.promise;
+      const before = ownerDeliveryMock.pass.mock.calls[0]![0],
+        after = ownerDeliveryMock.pass.mock.calls.at(-1)![0];
+      expect(before.client).toBe(f.client);
+      expect(before.refusals).toBeDefined();
+      expect(after.refusals).toBe(before.refusals);
+    } finally {
+      credentials.abort();
+      await f.close();
+      ownerDeliveryMock.pass.mockReset();
     }
   });
 
@@ -1408,7 +1572,7 @@ describe("server owner peer lifecycle", () => {
     try {
       expect(await f.engine.start()).toBe(true);
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveQuarantines("owner")).toEqual([
+        expect(f.ownerLive.ownerLiveQuarantines("owner")).toEqual([
           {
             objectId: "object",
             path: "notes/plan.md",
@@ -1419,8 +1583,8 @@ describe("server owner peer lifecycle", () => {
           },
         ]),
       );
-      await vi.waitFor(() => expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("active"));
-      expect(f.engine.ownerLiveDeliveryReason("owner")).toBeUndefined();
+      await vi.waitFor(() => expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("active"));
+      expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBeUndefined();
       expect(f.dependencies.notifyRenderer).toHaveBeenCalledWith({ workspaceId: "owner" });
       const workspace = await f.authorities.withAuthority("owner", (lease) => ({
         workspaceId: "owner",
@@ -1428,35 +1592,35 @@ describe("server owner peer lifecycle", () => {
         attachmentId: lease.binding.attachmentId,
       }));
       await expect(
-        f.engine.retryOwnerLiveQuarantine(workspace, "object", "outbox:delivery:9"),
+        f.ownerLive.retryOwnerLiveQuarantine(workspace, "object", "outbox:delivery:9"),
       ).rejects.toThrow("This document changed.");
       expect(quarantineMock.retry).not.toHaveBeenCalled();
       quarantineMock.read
         .mockResolvedValueOnce(refused("paused"))
         .mockResolvedValue(refused("retrying"));
-      await f.engine.retryOwnerLiveQuarantine(workspace, "object", "outbox:delivery:0");
+      await f.ownerLive.retryOwnerLiveQuarantine(workspace, "object", "outbox:delivery:0");
       expect(quarantineMock.retry).toHaveBeenCalledExactlyOnceWith(
         expect.any(EngineClient),
         "workspace-handle",
         refused("paused")[0],
       );
-      expect(f.engine.ownerLiveQuarantines("owner")).toMatchObject([
+      expect(f.ownerLive.ownerLiveQuarantines("owner")).toMatchObject([
         { incident: "outbox:delivery:1", recovery: "retrying" },
       ]);
       quarantineMock.read.mockResolvedValue(refused("paused"));
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveQuarantines("owner")).toMatchObject([
+        expect(f.ownerLive.ownerLiveQuarantines("owner")).toMatchObject([
           { incident: "outbox:delivery:1", recovery: "paused" },
         ]),
       );
       await expect(
-        f.engine.retryOwnerLiveQuarantine(workspace, "object", "outbox:delivery:0"),
+        f.ownerLive.retryOwnerLiveQuarantine(workspace, "object", "outbox:delivery:0"),
       ).rejects.toThrow("This document changed.");
       quarantineMock.read.mockResolvedValue([]);
       ownerDeliveryMock.pass.mockResolvedValue("acknowledged");
-      f.engine.retryOwnerDelivery("owner");
-      await vi.waitFor(() => expect(f.engine.ownerLiveQuarantines("owner")).toEqual([]));
+      f.ownerLive.retryOwnerDelivery("owner");
+      await vi.waitFor(() => expect(f.ownerLive.ownerLiveQuarantines("owner")).toEqual([]));
     } finally {
       credentials.abort();
       await f.close();
@@ -1490,11 +1654,11 @@ describe("server owner peer lifecycle", () => {
     try {
       expect(await f.engine.start()).toBe(true);
       await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() => expect(ownerDeliveryMock.pass).toHaveBeenCalled());
       expect(open).toHaveBeenCalledTimes(2);
       const before = ownerDeliveryMock.pass.mock.calls.length;
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
         expect(ownerDeliveryMock.pass.mock.calls.length).toBeGreaterThan(before),
       );
@@ -1524,7 +1688,7 @@ describe("server owner peer lifecycle", () => {
     const nextPlanHead = async () => {
       for (;;) {
         const before = ownerDeliveryMock.pass.mock.calls.length;
-        f.engine.retryOwnerDelivery("owner");
+        f.ownerLive.retryOwnerDelivery("owner");
         await vi.waitFor(() =>
           expect(ownerDeliveryMock.pass.mock.calls.length).toBeGreaterThan(before),
         );
@@ -1585,7 +1749,7 @@ describe("server owner peer lifecycle", () => {
     const passAgain = async (times: number) => {
       for (let pass = 0; pass < times; pass++) {
         const before = ownerDeliveryMock.pass.mock.calls.length;
-        f.engine.retryOwnerDelivery("owner");
+        f.ownerLive.retryOwnerDelivery("owner");
         await vi.waitFor(() =>
           expect(ownerDeliveryMock.pass.mock.calls.length).toBeGreaterThan(before),
         );
@@ -1593,22 +1757,22 @@ describe("server owner peer lifecycle", () => {
     };
     try {
       expect(await f.engine.start()).toBe(true);
-      await vi.waitFor(() => expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("retrying"));
-      expect(f.engine.ownerLiveDeliveryReason("owner")).toBeUndefined();
+      await vi.waitFor(() => expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("retrying"));
+      expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBeUndefined();
       const passes = ownerDeliveryMock.pass.mock.calls.length;
-      f.engine.noteOwnerLiveEditsPaused("owner", "notes/plan.md");
-      expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("unsent-edits-limit");
-      expect(f.engine.ownerLivePausedPaths("owner")).toEqual(["notes/plan.md"]);
+      f.ownerLive.noteOwnerLiveEditsPaused("owner", "notes/plan.md");
+      expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("unsent-edits-limit");
+      expect(f.ownerLive.ownerLivePausedPaths("owner")).toEqual(["notes/plan.md"]);
       expect(ownerDeliveryMock.pass).toHaveBeenCalledTimes(passes);
       plan = "acknowledged";
       await passAgain(5);
-      expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("retrying");
-      expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("unsent-edits-limit");
+      expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("retrying");
+      expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("unsent-edits-limit");
       plan = "empty";
       await passAgain(2);
-      await vi.waitFor(() => expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("active"));
-      expect(f.engine.ownerLiveDeliveryReason("owner")).toBeUndefined();
-      expect(f.engine.ownerLivePausedPaths("owner")).toEqual([]);
+      await vi.waitFor(() => expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("active"));
+      expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBeUndefined();
+      expect(f.ownerLive.ownerLivePausedPaths("owner")).toEqual([]);
     } finally {
       credentials.abort();
       await f.close();
@@ -1650,7 +1814,7 @@ describe("server owner peer lifecycle", () => {
     const passAgain = async (times: number) => {
       for (let pass = 0; pass < times; pass++) {
         const before = ownerDeliveryMock.pass.mock.calls.length;
-        f.engine.retryOwnerDelivery("owner");
+        f.ownerLive.retryOwnerDelivery("owner");
         await vi.waitFor(() =>
           expect(ownerDeliveryMock.pass.mock.calls.length).toBeGreaterThan(before),
         );
@@ -1660,19 +1824,19 @@ describe("server owner peer lifecycle", () => {
       expect(await f.engine.start()).toBe(true);
       await passAgain(1);
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("live-history-held"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("live-history-held"),
       );
-      f.engine.noteOwnerLiveEditsPaused("owner", "notes/plan.md");
-      expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("unsent-edits-limit");
+      f.ownerLive.noteOwnerLiveEditsPaused("owner", "notes/plan.md");
+      expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("unsent-edits-limit");
       plan = "acknowledged";
       await passAgain(3);
-      expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("unsent-edits-limit");
+      expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("unsent-edits-limit");
       plan = "empty";
       await passAgain(2);
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("live-history-held"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("live-history-held"),
       );
-      expect(f.engine.ownerLivePausedPaths("owner")).toEqual([]);
+      expect(f.ownerLive.ownerLivePausedPaths("owner")).toEqual([]);
     } finally {
       credentials.abort();
       await f.close();
@@ -1709,7 +1873,7 @@ describe("server owner peer lifecycle", () => {
       await vi.waitFor(() => expect(calls("notes/plan.md")).toHaveLength(1));
       for (let pass = 0; pass < 2; pass++) {
         const before = calls("notes/other.md").length;
-        f.engine.retryOwnerDelivery("owner");
+        f.ownerLive.retryOwnerDelivery("owner");
         await vi.waitFor(() => expect(calls("notes/other.md").length).toBeGreaterThan(before));
       }
       // The note's turns wake its room, so an entry the engine queued without an edit goes.
@@ -1723,17 +1887,17 @@ describe("server owner peer lifecycle", () => {
       let sent!: () => void;
       sending = new Promise((resolve) => (sent = resolve));
       const woken = wakes;
-      f.engine.noteOwnerLiveEditsPaused("owner", "notes/plan.md");
+      f.ownerLive.noteOwnerLiveEditsPaused("owner", "notes/plan.md");
       await vi.waitFor(() => expect(wakes).toBe(woken + 1));
       const before = calls("notes/other.md").length;
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() => expect(calls("notes/other.md").length).toBeGreaterThan(before));
-      expect(f.engine.ownerLivePausedPaths("owner")).toEqual(["notes/plan.md"]);
+      expect(f.ownerLive.ownerLivePausedPaths("owner")).toEqual(["notes/plan.md"]);
       sending = undefined;
       sent();
       await vi.waitFor(() => {
-        f.engine.retryOwnerDelivery("owner");
-        expect(f.engine.ownerLivePausedPaths("owner")).toEqual([]);
+        f.ownerLive.retryOwnerDelivery("owner");
+        expect(f.ownerLive.ownerLivePausedPaths("owner")).toEqual([]);
       });
     } finally {
       credentials.abort();
@@ -1783,10 +1947,10 @@ describe("server owner peer lifecycle", () => {
       );
     try {
       expect(await f.engine.start()).toBe(true);
-      await vi.waitFor(() => expect(f.engine.ownerLivePauses("owner")).toHaveLength(3));
+      await vi.waitFor(() => expect(f.ownerLive.ownerLivePauses("owner")).toHaveLength(3));
       const from = ownerDeliveryMock.pass.mock.calls.length;
       await vi.waitFor(() => {
-        f.engine.retryOwnerDelivery("owner");
+        f.ownerLive.retryOwnerDelivery("owner");
         expect(delivered(from)).toContain("ended");
         expect(delivered(from)).toContain("replaced");
       });
@@ -1824,18 +1988,18 @@ describe("server owner peer lifecycle", () => {
       let sent!: () => void;
       sending = new Promise((resolve) => (sent = resolve));
       const woken = wakes;
-      f.engine.noteOwnerLiveEditsPaused("owner", "notes/plan.md");
+      f.ownerLive.noteOwnerLiveEditsPaused("owner", "notes/plan.md");
       await vi.waitFor(() => expect(wakes).toBe(woken + 1));
-      expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("unsent-edits-limit");
+      expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("unsent-edits-limit");
       sending = undefined;
       sent();
       // Passes keep coming and keep waking the room.
       await vi.waitFor(() => {
-        f.engine.retryOwnerDelivery("owner");
-        expect(f.engine.ownerLivePausedPaths("owner")).toEqual([]);
+        f.ownerLive.retryOwnerDelivery("owner");
+        expect(f.ownerLive.ownerLivePausedPaths("owner")).toEqual([]);
       });
-      await vi.waitFor(() => expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("active"));
-      expect(f.engine.ownerLiveDeliveryReason("owner")).toBeUndefined();
+      await vi.waitFor(() => expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("active"));
+      expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBeUndefined();
     } finally {
       credentials.abort();
       await f.close();
@@ -1897,8 +2061,8 @@ describe("server owner peer lifecycle", () => {
       vi.spyOn(console, "error").mockImplementation(() => {});
       try {
         expect(await f.engine.start()).toBe(true);
-        await vi.waitFor(() => expect(f.engine.ownerLiveStopFailures("owner")).toHaveLength(1));
-        expect(f.engine.ownerLiveQuarantines("owner")).toMatchObject([{ recovery: "stopping" }]);
+        await vi.waitFor(() => expect(f.ownerLive.ownerLiveStopFailures("owner")).toHaveLength(1));
+        expect(f.ownerLive.ownerLiveQuarantines("owner")).toMatchObject([{ recovery: "stopping" }]);
         // The release first applies the server's saves this computer has not.
         expect(journalMock.catchUp).toHaveBeenCalledWith(
           expect.objectContaining({ target: { binding, relayDatabaseNamespace: "namespace" } }),
@@ -1912,9 +2076,9 @@ describe("server owner peer lifecycle", () => {
           checkpoint: { sha256: digest(kept.queue.checkpoint) },
         });
         failRelease = false;
-        f.engine.retryOwnerDelivery("owner");
-        await vi.waitFor(() => expect(f.engine.ownerLiveQuarantines("owner")).toEqual([]));
-        expect(f.engine.ownerLiveStopFailures("owner")).toEqual([]);
+        f.ownerLive.retryOwnerDelivery("owner");
+        await vi.waitFor(() => expect(f.ownerLive.ownerLiveQuarantines("owner")).toEqual([]));
+        expect(f.ownerLive.ownerLiveStopFailures("owner")).toEqual([]);
         // Only a release that wrote the file ends the record; otherwise its notice and Try again stay.
         expect(f.unwritten).toHaveLength(materialized ? 0 : 1);
         expect(quarantineMock.read).toHaveBeenLastCalledWith(
@@ -1926,7 +2090,10 @@ describe("server owner peer lifecycle", () => {
         );
         if (materialized) return;
         const queueReads = quarantineMock.queue.mock.calls.length;
-        const saved = await f.engine.saveOwnerLiveRecoveryCopy(await workspace(), "notes/plan.md");
+        const saved = await f.ownerLive.saveOwnerLiveRecoveryCopy(
+          await workspace(),
+          "notes/plan.md",
+        );
         expect(saved).toEqual({
           copyPath: "notes/plan (recovered).md",
           packagePath: ".dohc/local/live-recovery/notes/plan (recovered).dohc-recovery.json",
@@ -1962,10 +2129,13 @@ describe("server owner peer lifecycle", () => {
         await (await kept.launch()).f.close();
         const second = await kept.launch();
         try {
-          expect(second.f.engine.ownerLiveQuarantines("owner")).toMatchObject([
+          expect(second.f.ownerLive.ownerLiveQuarantines("owner")).toMatchObject([
             { objectId: "object", path: "notes/old plan.md", recovery: "not-written" },
           ]);
-          const released = await second.f.engine.retryOwnerLiveRelease(second.workspace, "object");
+          const released = await second.f.ownerLive.retryOwnerLiveRelease(
+            second.workspace,
+            "object",
+          );
           expect(stopMethods(second.methods)).toEqual(["ydoc.ownerStop.release"]);
           expect(released === "requested" ? released : released?.materialized).toBe(
             outcome === "conflict" ? undefined : outcome === "materialized",
@@ -1981,15 +2151,15 @@ describe("server owner peer lifecycle", () => {
         // After a restart the row stays, offering Try again only while the engine may still hold the release.
         const { f, workspace, methods } = await kept.launch();
         try {
-          expect(f.engine.ownerLiveQuarantines("owner")).toMatchObject([
+          expect(f.ownerLive.ownerLiveQuarantines("owner")).toMatchObject([
             { recovery: outcome === "conflict" ? "cannot-write" : "not-written" },
           ]);
           if (outcome === "conflict")
-            await expect(f.engine.retryOwnerLiveRelease(workspace, "object")).rejects.toThrow(
+            await expect(f.ownerLive.retryOwnerLiveRelease(workspace, "object")).rejects.toThrow(
               "This document changed.",
             );
           expect(await kept.records().recovery("owner", "object")).toEqual(expect.any(String));
-          const saved = await f.engine.saveOwnerLiveRecoveryCopy(workspace, "notes/old plan.md");
+          const saved = await f.ownerLive.saveOwnerLiveRecoveryCopy(workspace, "notes/old plan.md");
           expect(saved.keptEdits).toBe("ended");
           expect(await readFile(join(kept.rootPath, saved.copyPath!), "utf8")).toContain("kept");
           expect(await readFile(join(kept.rootPath, saved.packagePath), "utf8")).toContain(
@@ -1998,7 +2168,7 @@ describe("server owner peer lifecycle", () => {
           expect(stopMethods(methods)).toEqual([]);
           expect(await kept.records().list("owner")).toEqual([]);
           expect(await kept.records().recovery("owner", "object")).toBeNull();
-          await vi.waitFor(() => expect(f.engine.ownerLiveQuarantines("owner")).toEqual([]));
+          await vi.waitFor(() => expect(f.ownerLive.ownerLiveQuarantines("owner")).toEqual([]));
         } finally {
           await f.close();
         }
@@ -2030,12 +2200,12 @@ describe("server owner peer lifecycle", () => {
       (JSON.parse(await readFile(join(kept.rootPath, packagePath), "utf8")) as { outboxId: string })
         .outboxId;
     try {
-      const [queueRow, recordRow] = f.engine.ownerLiveQuarantines("owner");
+      const [queueRow, recordRow] = f.ownerLive.ownerLiveQuarantines("owner");
       expect([queueRow?.incident, recordRow?.incident]).toEqual([
         "rebuilt-outbox:rebuilt-delivery:0",
         `release:${"a".repeat(64)}:1`,
       ]);
-      const queued = await f.engine.saveOwnerLiveRecoveryCopy(
+      const queued = await f.ownerLive.saveOwnerLiveRecoveryCopy(
         workspace,
         "notes/plan.md",
         queueRow!.incident,
@@ -2045,10 +2215,10 @@ describe("server owner peer lifecycle", () => {
       expect(await kept.records().list("owner")).toHaveLength(1);
       for (const stale of ["rebuilt-outbox:rebuilt-delivery:9", "server:rebuilt-outbox:1"]) {
         await expect(
-          f.engine.saveOwnerLiveRecoveryCopy(workspace, "notes/plan.md", stale),
+          f.ownerLive.saveOwnerLiveRecoveryCopy(workspace, "notes/plan.md", stale),
         ).rejects.toThrow("This document changed.");
       }
-      const record = await f.engine.saveOwnerLiveRecoveryCopy(
+      const record = await f.ownerLive.saveOwnerLiveRecoveryCopy(
         workspace,
         "notes/plan.md",
         recordRow!.incident,
@@ -2057,7 +2227,7 @@ describe("server owner peer lifecycle", () => {
       expect(await outboxOf(record.packagePath)).toBe("outbox");
       expect(await kept.records().list("owner")).toEqual([]);
       await expect(
-        f.engine.saveOwnerLiveRecoveryCopy(workspace, "notes/plan.md", recordRow!.incident),
+        f.ownerLive.saveOwnerLiveRecoveryCopy(workspace, "notes/plan.md", recordRow!.incident),
       ).rejects.toThrow("This document changed.");
     } finally {
       await f.close();
@@ -2096,7 +2266,7 @@ describe("server owner peer lifecycle", () => {
       expect(await f.engine.start()).toBe(true);
       const owner = await workspace();
       await expect(
-        f.engine.releaseOwnerLiveStop(
+        f.ownerLive.releaseOwnerLiveStop(
           { ...owner, kind: "personal", mode: "local-first" },
           binding,
           9,
@@ -2179,11 +2349,11 @@ describe("server owner peer lifecycle", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       expect(await f.engine.start()).toBe(true);
-      await vi.waitFor(() => expect(f.engine.ownerLiveStopFailures("owner")).toHaveLength(1));
+      await vi.waitFor(() => expect(f.ownerLive.ownerLiveStopFailures("owner")).toHaveLength(1));
       failRelease = false;
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() => expect(released).toBe(true));
-      await vi.waitFor(() => expect(f.engine.ownerLiveStopFailures("owner")).toEqual([]));
+      await vi.waitFor(() => expect(f.ownerLive.ownerLiveStopFailures("owner")).toEqual([]));
     } finally {
       drafts.mockRestore();
       credentials.abort();
@@ -2240,7 +2410,7 @@ describe("server owner peer lifecycle", () => {
         expect(await f.engine.start()).toBe(true);
         const owner = await workspace();
         await expect(
-          f.engine.releaseOwnerLiveStop(
+          f.ownerLive.releaseOwnerLiveStop(
             { ...owner, kind: "personal", mode: "local-first" },
             binding,
             9,
@@ -2320,7 +2490,7 @@ describe("server owner peer lifecycle", () => {
     try {
       expect(await f.engine.start()).toBe(true);
       const owner = await workspace();
-      await f.engine.refreshOwnerLiveQuarantines(owner);
+      await f.ownerLive.refreshOwnerLiveQuarantines(owner);
       const row = {
         objectId: "object",
         path: "notes/plan.md",
@@ -2329,9 +2499,9 @@ describe("server owner peer lifecycle", () => {
         incident: "unreadable:outbox",
         recovery: "unreadable",
       };
-      expect(f.engine.ownerLiveQuarantines("owner")).toEqual([row]);
+      expect(f.ownerLive.ownerLiveQuarantines("owner")).toEqual([row]);
       await expect(
-        f.engine.releaseOwnerLiveStop(
+        f.ownerLive.releaseOwnerLiveStop(
           { ...owner, kind: "personal", mode: "local-first" },
           binding,
           0,
@@ -2342,20 +2512,20 @@ describe("server owner peer lifecycle", () => {
       );
       expect(quarantineMock.queue).not.toHaveBeenCalled();
       expect(f.unwritten).toEqual([]);
-      await expect(f.engine.saveOwnerLiveRecoveryCopy(owner, "notes/plan.md")).rejects.toBe(
+      await expect(f.ownerLive.saveOwnerLiveRecoveryCopy(owner, "notes/plan.md")).rejects.toBe(
         refused,
       );
       await expect(
-        f.engine.saveOwnerLiveRecoveryCopy(owner, "notes/plan.md", row.incident),
+        f.ownerLive.saveOwnerLiveRecoveryCopy(owner, "notes/plan.md", row.incident),
       ).rejects.toBe(refused);
-      expect(f.engine.ownerLiveQuarantines("owner")).toEqual([row]);
-      await expect(f.engine.retryOwnerLiveQuarantine(owner, "object", row.incident)).rejects.toBe(
-        refused,
-      );
+      expect(f.ownerLive.ownerLiveQuarantines("owner")).toEqual([row]);
+      await expect(
+        f.ownerLive.retryOwnerLiveQuarantine(owner, "object", row.incident),
+      ).rejects.toBe(refused);
       readable = true;
-      await f.engine.retryOwnerLiveQuarantine(owner, "object", row.incident);
+      await f.ownerLive.retryOwnerLiveQuarantine(owner, "object", row.incident);
       expect(quarantineMock.retry).not.toHaveBeenCalled();
-      expect(f.engine.ownerLiveQuarantines("owner")).toMatchObject([
+      expect(f.ownerLive.ownerLiveQuarantines("owner")).toMatchObject([
         { recovery: "paused", incident: "outbox:delivery:0" },
       ]);
     } finally {
@@ -2397,9 +2567,9 @@ describe("server owner peer lifecycle", () => {
       const root = f.rows.get("owner")!.rootPath;
       await mkdir(join(root, "notes"), { recursive: true });
       await writeFile(join(root, row.path), "Restored text.");
-      await f.engine.refreshOwnerLiveQuarantines(owner);
+      await f.ownerLive.refreshOwnerLiveQuarantines(owner);
       const incident = "old-queue:old-delivery:0";
-      expect(f.engine.ownerLiveQuarantines("owner")).toEqual([
+      expect(f.ownerLive.ownerLiveQuarantines("owner")).toEqual([
         {
           objectId: "object",
           path: row.path,
@@ -2410,11 +2580,11 @@ describe("server owner peer lifecycle", () => {
           saveOnly: true,
         },
       ]);
-      await expect(f.engine.retryOwnerLiveQuarantine(owner, "object", incident)).rejects.toThrow(
+      await expect(f.ownerLive.retryOwnerLiveQuarantine(owner, "object", incident)).rejects.toThrow(
         "These edits were kept after a restore and cannot be sent again. Save a recovery copy using this path and incident.",
       );
       expect(quarantineMock.retry).not.toHaveBeenCalled();
-      const saved = await f.engine.saveOwnerLiveRecoveryCopy(owner, row.path, incident);
+      const saved = await f.ownerLive.saveOwnerLiveRecoveryCopy(owner, row.path, incident);
       expect(await readFile(join(root, saved.copyPath!), "utf8")).toContain(
         "Owner typed during the hold.",
       );
@@ -2423,9 +2593,11 @@ describe("server owner peer lifecycle", () => {
         parseLiveRecoveryPackage(await readFile(join(root, saved.packagePath), "utf8")),
       ).toMatchObject({ outboxId: row.outboxId, binding: old, reason: "restore-fenced" });
       expect(saved.keptEdits).toBe("kept");
-      expect(f.engine.ownerLiveQuarantines("owner")).toMatchObject([{ incident, saveOnly: true }]);
+      expect(f.ownerLive.ownerLiveQuarantines("owner")).toMatchObject([
+        { incident, saveOnly: true },
+      ]);
       await expect(
-        f.engine.saveOwnerLiveRecoveryCopy(owner, row.path, "old-queue:new-delivery:0"),
+        f.ownerLive.saveOwnerLiveRecoveryCopy(owner, row.path, "old-queue:new-delivery:0"),
       ).rejects.toThrow("This document changed.");
     } finally {
       credentials.abort();
@@ -2481,7 +2653,7 @@ describe("server owner peer lifecycle", () => {
     try {
       expect(await f.engine.start()).toBe(true);
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveQuarantines("owner")).toEqual([
+        expect(f.ownerLive.ownerLiveQuarantines("owner")).toEqual([
           {
             objectId: "object",
             path: "notes/plan.md",
@@ -2492,7 +2664,7 @@ describe("server owner peer lifecycle", () => {
           },
         ]),
       );
-      const saved = await f.engine.saveOwnerLiveRecoveryCopy(await workspace(), "notes/plan.md");
+      const saved = await f.ownerLive.saveOwnerLiveRecoveryCopy(await workspace(), "notes/plan.md");
       expect(saved).toEqual({
         copyPath: "notes/plan (recovered).md",
         packagePath: ".dohc/local/live-recovery/notes/plan (recovered).dohc-recovery.json",
@@ -2526,14 +2698,14 @@ describe("server owner peer lifecycle", () => {
           checkpointDigest: served.checkpointDigest,
         },
       ]);
-      expect(f.engine.ownerLiveQuarantines("owner")).toMatchObject([
+      expect(f.ownerLive.ownerLiveQuarantines("owner")).toMatchObject([
         { storedOn: "server", recovery: "copied" },
       ]);
       expect(quarantineMock.queue).not.toHaveBeenCalled();
       await expect(
-        f.engine.retryOwnerLiveQuarantine(await workspace(), "object", "server:server-outbox:0"),
+        f.ownerLive.retryOwnerLiveQuarantine(await workspace(), "object", "server:server-outbox:0"),
       ).rejects.toThrow("This document changed.");
-      await f.engine.retryOwnerLiveQuarantine(
+      await f.ownerLive.retryOwnerLiveQuarantine(
         await workspace(),
         "object",
         "server:server-outbox:1",
@@ -2544,7 +2716,7 @@ describe("server owner peer lifecycle", () => {
         generation: 1,
       });
       expect(quarantineMock.retry).not.toHaveBeenCalled();
-      expect(f.engine.ownerLiveQuarantines("owner")).toMatchObject([{ recovery: "retrying" }]);
+      expect(f.ownerLive.ownerLiveQuarantines("owner")).toMatchObject([{ recovery: "retrying" }]);
     } finally {
       credentials.abort();
       await f.close();
@@ -2643,19 +2815,19 @@ describe("server owner peer lifecycle", () => {
     ownerDeliveryMock.pass.mockResolvedValue("frozen");
     try {
       expect(await f.engine.start()).toBe(true);
-      await vi.waitFor(() => expect(f.engine.ownerLiveQuarantines("owner")).toHaveLength(3));
+      await vi.waitFor(() => expect(f.ownerLive.ownerLiveQuarantines("owner")).toHaveLength(3));
       expect(pageRequests[0]).toBe(2);
       expect(
-        f.engine.ownerLiveQuarantines("owner").filter((found) => found.objectId === "object-1"),
+        f.ownerLive.ownerLiveQuarantines("owner").filter((found) => found.objectId === "object-1"),
       ).toHaveLength(1);
-      const saved = await f.engine.saveOwnerLiveRecoveryCopy(await workspace(), last.path);
+      const saved = await f.ownerLive.saveOwnerLiveRecoveryCopy(await workspace(), last.path);
       expect(saved).toMatchObject({ storedOn: "server", keptEdits: "copied" });
       expect(actions.at(-1)).toBe("copied");
       failing = true;
       const before = pageRequests.length;
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() => expect(pageRequests.length).toBeGreaterThan(before));
-      expect(f.engine.ownerLiveQuarantines("owner")).toHaveLength(3);
+      expect(f.ownerLive.ownerLiveQuarantines("owner")).toHaveLength(3);
     } finally {
       credentials.abort();
       await f.close();
@@ -2739,7 +2911,7 @@ describe("server owner peer lifecycle", () => {
         }),
       };
       expect(await f.engine.start()).toBe(true);
-      await vi.waitFor(() => expect(f.engine.liveDocumentPaths("owner")).toBeDefined());
+      await vi.waitFor(() => expect(f.ownerLive.liveDocumentPaths("owner")).toBeDefined());
       return { f, credentials };
     }
 
@@ -2752,7 +2924,11 @@ describe("server owner peer lifecycle", () => {
         );
         const { f, credentials } = await owner(() => [ready("a.md", "a"), ready("b.md", "b")]);
         try {
-          const answer = f.engine.ownerCatchUp("owner", ["a", "b"], new AbortController().signal);
+          const answer = f.ownerLive.ownerCatchUp(
+            "owner",
+            ["a", "b"],
+            new AbortController().signal,
+          );
           await vi.waitFor(() => expect(observed()).toEqual(["a"]));
           if (ending === "session") credentials.abort();
           if (ending === "quitting") f.setQuitting(true);
@@ -2871,202 +3047,202 @@ describe("server owner peer lifecycle", () => {
     try {
       expect(await f.engine.start()).toBe(true);
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("workspace-changed"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("workspace-changed"),
       );
       rows = [...others, failing];
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("live-start-failing"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("live-start-failing"),
       );
       // A document whose history the server can't check outranks it: the server would keep failing that one.
       rows = [...others, failing, long];
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("live-history-over-budget"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("live-history-over-budget"),
       );
       rows = [...others, failing, long, refused, unopened, edited, held, formatOld];
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("note-format-old"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("note-format-old"),
       );
-      expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("retrying");
+      expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("retrying");
       rows = [...others, refused];
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("session-host-refused"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("session-host-refused"),
       );
-      expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("retrying");
+      expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("retrying");
       rows = [ready, ...others];
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("document-unavailable"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("document-unavailable"),
       );
       rows = [ready, ...others, refused];
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("session-host-refused"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("session-host-refused"),
       );
-      expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("retrying");
+      expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("retrying");
       rows = [...others, refused, unopened];
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("live-document-without-lineage"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("live-document-without-lineage"),
       );
       rows = [ready, refused];
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("session-host-refused"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("session-host-refused"),
       );
       rows = [ready, ...others, unopened, refused];
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("live-document-without-lineage"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("live-document-without-lineage"),
       );
-      expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("retrying");
+      expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("retrying");
       // A diverged server copy outranks all of them, with or without a frozen document.
       // Each step changes the reason, so no step passes on the one before it.
       rows = [...others, refused, unopened, divergedRow];
       diverged = true;
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("session-host-diverged"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("session-host-diverged"),
       );
-      expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("retrying");
+      expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("retrying");
       rows = [ready, unopened];
       diverged = false;
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("live-document-without-lineage"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("live-document-without-lineage"),
       );
       rows = [ready, divergedRow, ...others, unopened, refused];
       diverged = true;
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("session-host-diverged"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("session-host-diverged"),
       );
-      expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("retrying");
+      expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("retrying");
       rows = [ready, ...others];
       diverged = false;
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("document-unavailable"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("document-unavailable"),
       );
       rows = [ready, refused, divergedRow];
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("session-host-diverged"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("session-host-diverged"),
       );
       rows = [ready, ...others];
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("document-unavailable"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("document-unavailable"),
       );
       rows = [ready, ...others, edited];
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("live-edit-unadmitted"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("live-edit-unadmitted"),
       );
-      expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("retrying");
+      expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("retrying");
       rows = [...others, edited, refused];
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("session-host-refused"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("session-host-refused"),
       );
       rows = [held, { path: "preparing.md", status: "preparing" }];
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("conflict-parent-withheld"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("conflict-parent-withheld"),
       );
-      expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("retrying");
+      expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("retrying");
       rows = [ready, ...others, edited, held];
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("live-edit-unadmitted"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("live-edit-unadmitted"),
       );
       rows = [ready, ...others, held];
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("conflict-parent-withheld"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("conflict-parent-withheld"),
       );
-      expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("retrying");
+      expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("retrying");
       rows = [ready, held, refused];
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("session-host-refused"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("session-host-refused"),
       );
       rows = [];
       diverged = true;
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("session-host-diverged"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("session-host-diverged"),
       );
-      expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("retrying");
+      expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("retrying");
       diverged = false;
-      f.engine.retryOwnerDelivery("owner");
-      await vi.waitFor(() => expect(f.engine.ownerLiveDeliveryStatus("owner")).toBeUndefined());
+      f.ownerLive.retryOwnerDelivery("owner");
+      await vi.waitFor(() => expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBeUndefined());
       ownerDeliveryMock.pass.mockResolvedValue("empty");
       rows = [ready];
-      f.engine.retryOwnerDelivery("owner");
-      await vi.waitFor(() => expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("active"));
+      f.ownerLive.retryOwnerDelivery("owner");
+      await vi.waitFor(() => expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("active"));
       rows = [{ ...formatOld, path: "a.md" }];
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("note-format-old"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("note-format-old"),
       );
       const passes = ownerDeliveryMock.pass.mock.calls.length,
         listed = lists;
       for (let turn = 1; turn <= 2; turn++) {
-        f.engine.retryOwnerDelivery("owner");
+        f.ownerLive.retryOwnerDelivery("owner");
         await vi.waitFor(() => expect(lists).toBeGreaterThanOrEqual(listed + turn));
       }
       expect(ownerDeliveryMock.pass).toHaveBeenCalledTimes(passes);
-      expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("retrying");
+      expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("retrying");
       rows = [ready];
-      f.engine.retryOwnerDelivery("owner");
-      await vi.waitFor(() => expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("active"));
+      f.ownerLive.retryOwnerDelivery("owner");
+      await vi.waitFor(() => expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("active"));
       expect(ownerDeliveryMock.pass.mock.calls.length).toBeGreaterThan(passes);
-      expect(f.engine.ownerLiveDeliveryReason("owner")).toBeUndefined();
+      expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBeUndefined();
       // A held History save leaves its note live but behind until its next checkpoint. Any other reason outranks it.
       const behind = {
         ...ready,
         historyHeld: { since: "2026-11-13T01:00:00.000Z", limitBytes: 10 },
       };
       rows = [behind];
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("live-history-held"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("live-history-held"),
       );
-      expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("retrying");
+      expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("retrying");
       rows = [behind, refused];
-      f.engine.retryOwnerDelivery("owner");
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("session-host-refused"),
+        expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("session-host-refused"),
       );
       rows = [ready];
-      f.engine.retryOwnerDelivery("owner");
-      await vi.waitFor(() => expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("active"));
-      expect(f.engine.ownerLiveDeliveryReason("owner")).toBeUndefined();
+      f.ownerLive.retryOwnerDelivery("owner");
+      await vi.waitFor(() => expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("active"));
+      expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBeUndefined();
       // A server that doesn't host live editing, or can't be reached, says so. A later failure with no cause doesn't keep it.
       const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
       for (const reason of ["live-hosting-unavailable", "server-unreachable"] as const) {
         rows = [new OwnerLiveDiscoveryError(reason)];
-        f.engine.retryOwnerDelivery("owner");
-        await vi.waitFor(() => expect(f.engine.ownerLiveDeliveryReason("owner")).toBe(reason));
-        expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("retrying");
+        f.ownerLive.retryOwnerDelivery("owner");
+        await vi.waitFor(() => expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe(reason));
+        expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("retrying");
         expect(warned).toHaveBeenLastCalledWith(
           `[desktop] owner live editing of workspace owner is retrying: ${reason}`,
         );
       }
       rows = [new Error("Owner live document discovery failed.")];
-      f.engine.retryOwnerDelivery("owner");
-      await vi.waitFor(() => expect(f.engine.ownerLiveDeliveryReason("owner")).toBeUndefined());
-      expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("retrying");
+      f.ownerLive.retryOwnerDelivery("owner");
+      await vi.waitFor(() => expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBeUndefined());
+      expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("retrying");
       expect(warned).toHaveBeenLastCalledWith(
         "[desktop] owner live editing of workspace owner is retrying: Owner live document discovery failed.",
       );
       rows = [ready];
-      f.engine.retryOwnerDelivery("owner");
-      await vi.waitFor(() => expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("active"));
+      f.ownerLive.retryOwnerDelivery("owner");
+      await vi.waitFor(() => expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("active"));
     } finally {
       credentials.abort();
       await f.close();
@@ -3103,8 +3279,8 @@ it("starts a document's live history by itself, one per pass, and backs off a do
     expect(await f.engine.start()).toBe(true);
     await vi.waitFor(() => expect(ownerDeliveryMock.pass).toHaveBeenCalled());
     expect(started.mock.calls).toEqual([["owner", "notes/fresh.md"]]);
-    expect(f.engine.ownerLiveDeliveryReason("owner")).toBeUndefined();
-    expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("preparing");
+    expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBeUndefined();
+    expect(f.ownerLive.ownerLiveDeliveryStatus("owner")).toBe("preparing");
     await ownerPasses(f, 1);
     expect(started.mock.calls).toEqual([
       ["owner", "notes/fresh.md"],
@@ -3113,7 +3289,7 @@ it("starts a document's live history by itself, one per pass, and backs off a do
     // The failed start shows the reason, and neither document starts again on the passes that follow at once.
     await ownerPasses(f, 3);
     expect(started).toHaveBeenCalledTimes(2);
-    expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("live-document-without-lineage");
+    expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("live-document-without-lineage");
     // Past the first wait, each starts once more, then waits twice as long.
     ahead = 31_000;
     await ownerPasses(f, 3);
@@ -3132,7 +3308,7 @@ it("starts a document's live history by itself, one per pass, and backs off a do
     // Once the server hosts them, the pass forgets them; a document listed again starts at once.
     rows = [];
     await ownerPasses(f, 1);
-    expect(f.engine.ownerLiveDeliveryReason("owner")).toBeUndefined();
+    expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBeUndefined();
     rows = [without("notes/other.md")];
     await ownerPasses(f, 1);
     expect(started.mock.calls.at(-1)).toEqual(["owner", "notes/other.md"]);
@@ -3160,7 +3336,7 @@ it("names a document the server cannot start when this computer cannot start it 
   try {
     expect(await f.engine.start()).toBe(true);
     await vi.waitFor(() =>
-      expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("live-document-without-lineage"),
+      expect(f.ownerLive.ownerLiveDeliveryReason("owner")).toBe("live-document-without-lineage"),
     );
   } finally {
     credentials.abort();

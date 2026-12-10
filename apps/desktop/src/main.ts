@@ -889,6 +889,8 @@ import {
 import type { WorkspaceEngineCapture } from "./workspaces/workspaceEngineCapture";
 import { probeEngineStoreRefusal } from "./workspaces/workspaceEngineCapture";
 import { createDesktopEngine } from "./workspaces/desktopEngine";
+import { createOwnerLiveDelivery } from "./workspaces/ownerLiveDelivery";
+import { createEngineOwnerOutbox } from "./workspaces/ownerLiveEngine";
 import { createUnwrittenReleases } from "./workspaces/ownerLiveReleases";
 import { readOwnerDraftState } from "./workspaces/ownerDraftRead";
 import {
@@ -4035,8 +4037,8 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
       {
         ...testCaptureSeams().capture,
         onOutsideChangeTaken: () => {
-          desktopEngine.ownerEditLanded(workspace.workspaceId);
-          desktopEngine.retryOwnerDelivery(workspace.workspaceId);
+          ownerLive.ownerEditLanded(workspace.workspaceId);
+          ownerLive.retryOwnerDelivery(workspace.workspaceId);
         },
         waitForTypingRecovery: async () => {
           await testCaptureSeams().typingSessionRegistered?.();
@@ -4212,19 +4214,19 @@ const activity = {
   getStatus: (workspaceId: string) =>
     withWorkspaceActivityState(workspaceId, (lease, workspace) => ({
       ...workspaceActivity.getStatus(workspace, lease.state.activity),
-      ownerLiveDelivery: desktopEngine.ownerLiveDeliveryStatus(workspaceId),
-      ownerLiveDeliveryReason: desktopEngine.ownerLiveDeliveryReason(workspaceId),
-      ownerLivePausedPaths: desktopEngine.ownerLivePausedPaths(workspaceId),
-      ownerLiveStopFailures: desktopEngine.ownerLiveStopFailures(workspaceId),
-      ownerLivePauses: desktopEngine.ownerLivePauses(workspaceId),
-      ownerLiveQuarantines: desktopEngine.ownerLiveQuarantines(workspaceId),
+      ownerLiveDelivery: ownerLive.ownerLiveDeliveryStatus(workspaceId),
+      ownerLiveDeliveryReason: ownerLive.ownerLiveDeliveryReason(workspaceId),
+      ownerLivePausedPaths: ownerLive.ownerLivePausedPaths(workspaceId),
+      ownerLiveStopFailures: ownerLive.ownerLiveStopFailures(workspaceId),
+      ownerLivePauses: ownerLive.ownerLivePauses(workspaceId),
+      ownerLiveQuarantines: ownerLive.ownerLiveQuarantines(workspaceId),
       ownerPendingShare: [...ownerPendingShare.paths(workspaceId)],
       notSentWhileOpen: [...notSentWhileOpen.paths(workspaceId)],
       pendingShareWhileOpen: pendingShareWhileOpen(workspaceId),
       ...(phoneAppSender?.notSent(workspaceId).length
         ? { appsNotSent: phoneAppSender.notSent(workspaceId) }
         : {}),
-      hasOwnerLiveRefusals: desktopEngine.hasOwnerLiveRefusals(workspaceId),
+      hasOwnerLiveRefusals: ownerLive.hasOwnerLiveRefusals(workspaceId),
     })),
   recordShareViewStoreRefusal: (
     workspaceId: string,
@@ -4244,7 +4246,7 @@ const activity = {
       ),
   queueCloudSync: (workspaceId: string): void => {
     if (!findWorkspace(workspaceId)) return;
-    desktopEngine.retryOwnerDelivery(workspaceId);
+    ownerLive.retryOwnerDelivery(workspaceId);
     withWorkspaceActivityState(workspaceId, (lease) =>
       workspaceActivity.queueCloudSync(lease.state.activity),
     );
@@ -8624,10 +8626,10 @@ const documentProjection = createDocumentProjectionWorker();
 
 // One rule for the app, the CLI and MCP: a live page catches up with the server before it moves.
 const moveAcceptedEdits = createMoveAcceptedEditsGuard({
-  liveDocuments: (workspaceId) => desktopEngine.liveDocumentPaths(workspaceId),
+  liveDocuments: (workspaceId) => ownerLive.liveDocumentPaths(workspaceId),
   offline: (workspaceId) => activity.cloudSyncOffline(workspaceId),
   ownerCatchUp: (workspaceId, objectIds, signal) =>
-    desktopEngine.ownerCatchUp(workspaceId, objectIds, signal),
+    ownerLive.ownerCatchUp(workspaceId, objectIds, signal),
   relayCatchUp: (workspaceId, signal) => activity.catchUpCloudSync(workspaceId, signal),
 });
 
@@ -8758,13 +8760,13 @@ const { startDesktopCliServer } = createDesktopCliServer({
       directMessages.block(viewer, conversationId, blocked),
   },
   ownerLiveRecovery: {
-    keptEdits: (workspaceId) => desktopEngine.ownerLiveQuarantines(workspaceId),
+    keptEdits: (workspaceId) => ownerLive.ownerLiveQuarantines(workspaceId),
     pendingShare: (workspaceId) => ownerPendingShare.paths(workspaceId),
     pendingShareWhileOpen,
     save: (workspace, path, incident) =>
-      desktopEngine.saveOwnerLiveRecoveryCopy(workspace, path, incident),
+      ownerLive.saveOwnerLiveRecoveryCopy(workspace, path, incident),
     retry: (workspace, objectId, incident) =>
-      desktopEngine.retryOwnerLiveQuarantine(workspace, objectId, incident),
+      ownerLive.retryOwnerLiveQuarantine(workspace, objectId, incident),
     stopAgain: (operation, kept) => {
       if (!ownerLiveStopAgainForCli) throw new Error("Live editing is not ready. Try again.");
       return ownerLiveStopAgainForCli(operation, kept);
@@ -9057,18 +9059,16 @@ const ownerPendingShare = createOwnerPendingShare({
   // A note newly waiting may need the server to host it, so a pass asks now.
   onChange: (workspaceId) => {
     notifyRenderer({ workspaceId });
-    desktopEngine.retryOwnerDelivery(workspaceId);
+    ownerLive.retryOwnerDelivery(workspaceId);
   },
 });
 
 const engineYDocSessionIpc = createEngineYDocSessionIpc({
   localPersonId: localUserId,
-  onLiveEditsPaused: (workspaceId, path) =>
-    desktopEngine.noteOwnerLiveEditsPaused(workspaceId, path),
-  livePaused: (workspaceId, binding) =>
-    holdsRoom(desktopEngine.ownerLivePauses(workspaceId), binding),
-  onOwnerOpened: (workspaceId, path) => desktopEngine.ownerOpenedLiveDocument(workspaceId, path),
-  onOwnerEdit: (workspaceId) => desktopEngine.ownerEditLanded(workspaceId),
+  onLiveEditsPaused: (workspaceId, path) => ownerLive.noteOwnerLiveEditsPaused(workspaceId, path),
+  livePaused: (workspaceId, binding) => holdsRoom(ownerLive.ownerLivePauses(workspaceId), binding),
+  onOwnerOpened: (workspaceId, path) => ownerLive.ownerOpenedLiveDocument(workspaceId, path),
+  onOwnerEdit: (workspaceId) => ownerLive.ownerEditLanded(workspaceId),
   releaseIdleLiveHosting: createIdleLiveHostingRelease({
     synced: (workspaceId) => Boolean(findWorkspace(workspaceId)?.remote),
     objectIdFor: async ({ workspaceId, rootPath }, path) =>
@@ -9079,7 +9079,7 @@ const engineYDocSessionIpc = createEngineYDocSessionIpc({
         `/sync/${encodeURIComponent(workspaceId)}/live-host`,
         { method: "DELETE", body: JSON.stringify({ objectId, idle: true }) },
       ),
-    ownerPassed: (workspaceId, signal) => desktopEngine.ownerPassed(workspaceId, signal),
+    ownerPassed: (workspaceId, signal) => ownerLive.ownerPassed(workspaceId, signal),
     onError: (error) =>
       console.error("[desktop] the server kept hosting a note dohc must rebuild:", error),
   }),
@@ -9415,38 +9415,12 @@ const backgroundLiveStart = createBackgroundLiveStart({
   onError: (message, error) => console.warn(message, error),
 });
 
-const desktopEngine = createDesktopEngine({
-  resourcesBasePath,
+const ownerLive = createOwnerLiveDelivery({
+  engine: createEngineOwnerOutbox({
+    daemon: () => desktopEngine.daemon,
+    sessions: () => desktopEngine.sessions,
+  }),
   localPersonId: localUserId,
-  onWorkspaceOpened: (workspaceId) => {
-    const workspace = findWorkspace(workspaceId);
-    // A window's reads that came before this open, such as its settings, read again.
-    notifyRenderer({ workspaceId });
-    agentThreads().watch(workspaceId);
-    if (workspace)
-      void withWorkspaceAttachment({ workspaceId }, (lease) =>
-        recoverOutageTyping(canonicalWorkspaceFor(lease)),
-      );
-    if (workspace && activity.engineCaptureFor(workspaceId))
-      withWorkspaceAttachment({ workspaceId }, (lease) => {
-        reconcileLocalCollectionApps(canonicalWorkspaceFor(lease));
-        sendCollectionsUpFor(canonicalWorkspaceFor(lease));
-        automationHosts.open(workspaceId);
-        void lease.state.collectionAutomations.workspaceOpened();
-      });
-    if (workspace)
-      void withPhysicalWorkspaceOperation(workspaceId, async (operation) => {
-        resumeLinkRewrites(operation.workspace, operation.signal);
-      }).catch((error) => console.warn("[desktop] link rewrite recovery:", error));
-    void noticeStore()
-      .refreshRefusals(workspaceId)
-      .catch((error) => {
-        console.warn("[notices] could not refresh workspace sync refusals after open", error);
-      });
-    finalizeWorkSummariesFor(workspaceId);
-  },
-  onRefusalsChanged: notifyNoticesChanged,
-  onShareViewPullProgress: (progress) => windowEmit.sharedViewPullProgress(progress),
   ownerLiveReleases: createUnwrittenReleases(() => join(stateDir(), "owner-live-releases.json")),
   documentProjection,
   serverOwnerDelivery: createServerOwnerConnection({
@@ -9485,11 +9459,48 @@ const desktopEngine = createDesktopEngine({
           signal: ownerDeliveryCredentialLifetime.signal,
         }
       : null,
-  existingOwnerFor: (binding) => engineYDocSessionIpc.existingOwner(binding),
   startOwnerLiveHistory: async (workspaceId, path) => {
     const result = await engineYDocSessionIpc.startLiveInBackground({ workspaceId, path });
     if (result === "seeded") activity.queueCloudPull(workspaceId);
   },
+  findWorkspace,
+  isQuitting: (): boolean => appLifecycle.isQuitting(),
+  workspaceAuthorities,
+  notifyRenderer,
+});
+const desktopEngine = createDesktopEngine({
+  resourcesBasePath,
+  onWorkspaceOpened: (workspaceId) => {
+    const workspace = findWorkspace(workspaceId);
+    // A window's reads that came before this open, such as its settings, read again.
+    notifyRenderer({ workspaceId });
+    agentThreads().watch(workspaceId);
+    if (workspace)
+      void withWorkspaceAttachment({ workspaceId }, (lease) =>
+        recoverOutageTyping(canonicalWorkspaceFor(lease)),
+      );
+    if (workspace && activity.engineCaptureFor(workspaceId))
+      withWorkspaceAttachment({ workspaceId }, (lease) => {
+        reconcileLocalCollectionApps(canonicalWorkspaceFor(lease));
+        sendCollectionsUpFor(canonicalWorkspaceFor(lease));
+        automationHosts.open(workspaceId);
+        void lease.state.collectionAutomations.workspaceOpened();
+      });
+    if (workspace)
+      void withPhysicalWorkspaceOperation(workspaceId, async (operation) => {
+        resumeLinkRewrites(operation.workspace, operation.signal);
+      }).catch((error) => console.warn("[desktop] link rewrite recovery:", error));
+    void noticeStore()
+      .refreshRefusals(workspaceId)
+      .catch((error) => {
+        console.warn("[notices] could not refresh workspace sync refusals after open", error);
+      });
+    finalizeWorkSummariesFor(workspaceId);
+  },
+  onRefusalsChanged: notifyNoticesChanged,
+  onShareViewPullProgress: (progress) => windowEmit.sharedViewPullProgress(progress),
+  ownerLive,
+  existingOwnerFor: (binding) => engineYDocSessionIpc.existingOwner(binding),
   findWorkspace,
   app,
   dialog,
@@ -11436,7 +11447,7 @@ function registerIpcHandlers(): void {
     assertWritableWorkspace,
     syncStatusWithOwnedProjection,
     activity,
-    retryOwnerLiveDelivery: (workspaceId) => desktopEngine.retryOwnerDelivery(workspaceId),
+    retryOwnerLiveDelivery: (workspaceId) => ownerLive.retryOwnerDelivery(workspaceId),
     retryCloudSync: (workspaceId, reason) => activity.retryCloudSync(workspaceId, reason),
     retryFileObservation: (workspaceId) => activity.retryFileObservation(workspaceId),
     workspaceAuthorities,
@@ -11597,8 +11608,8 @@ function registerIpcHandlers(): void {
     DesktopWorkspaceOperation["workspace"]
   > = {
     person: () => ({ kind: "person", personId: localInstallationId() }),
-    resumeOwnerLivePause: (workspace, path) => desktopEngine.resumeOwnerLivePause(workspace, path),
-    ownerLivePauses: (workspace) => desktopEngine.ownerLivePauses(workspace.workspaceId),
+    resumeOwnerLivePause: (workspace, path) => ownerLive.resumeOwnerLivePause(workspace, path),
+    ownerLivePauses: (workspace) => ownerLive.ownerLivePauses(workspace.workspaceId),
     remoteForWorkspace,
     currentCredentialGeneration: () => credentialCacheGeneration,
     relayShareJsonWithCredentials,
@@ -11625,28 +11636,28 @@ function registerIpcHandlers(): void {
           return undefined;
         });
         if (action === "release" && binding && "lineageClaimId" in binding)
-          result = await desktopEngine.releaseOwnerLiveStop(workspace, binding, acceptedCursor!);
+          result = await ownerLive.releaseOwnerLiveStop(workspace, binding, acceptedCursor!);
         if (action === "clear") {
           if (!binding || "lineageClaimId" in binding)
             throw new TypeError("A Resume names its document.");
-          await desktopEngine.clearOwnerLiveStop(workspace, binding);
+          await ownerLive.clearOwnerLiveStop(workspace, binding);
         }
       } finally {
         // Each step of a Stop, failed or not, and a Resume change which refused
         // queues remain and how: a requested Stop shows as waiting at once.
-        await desktopEngine
+        await ownerLive
           .refreshOwnerLiveQuarantines(workspace)
           .catch((error) => console.error("[desktop] owner live quarantine read failed:", error));
       }
       if ((result?.state === "released" && !result.retirementOwed) || action === "retired") {
-        desktopEngine.clearOwnerLiveStopFailure(workspace.workspaceId, {
+        ownerLive.clearOwnerLiveStopFailure(workspace.workspaceId, {
           objectId: result?.document.objectId ?? binding!.objectId,
         });
       } else if (action === "clear")
-        desktopEngine.clearOwnerLiveStopFailure(workspace.workspaceId, {
+        ownerLive.clearOwnerLiveStopFailure(workspace.workspaceId, {
           objectId: binding!.objectId,
         });
-      desktopEngine.retryOwnerDelivery(workspace.workspaceId);
+      ownerLive.retryOwnerDelivery(workspace.workspaceId);
       return result;
     },
     liveDocument: async (workspace, target) => {
@@ -11662,11 +11673,11 @@ function registerIpcHandlers(): void {
     },
     withoutEditors: (workspace, path, change) =>
       engineYDocSessionIpc.withLiveEditingChange(workspace.attachmentId, path, change),
-    ownerLiveQuarantines: (workspace) => desktopEngine.ownerLiveQuarantines(workspace.workspaceId),
+    ownerLiveQuarantines: (workspace) => ownerLive.ownerLiveQuarantines(workspace.workspaceId),
     unwrittenOwnerLiveReleases: (workspace) =>
-      desktopEngine.unwrittenOwnerLiveReleases(workspace.workspaceId),
+      ownerLive.unwrittenOwnerLiveReleases(workspace.workspaceId),
     retryOwnerLiveRelease: (workspace, objectId) =>
-      desktopEngine.retryOwnerLiveRelease(workspace, objectId),
+      ownerLive.retryOwnerLiveRelease(workspace, objectId),
     noteBytes: (workspace, path) => noteFileBytes(workspace.rootPath, path),
     listOwnerLiveStops: (workspace) =>
       requireEngineSessions().run(workspace, async (session) => {
@@ -11752,9 +11763,9 @@ function registerIpcHandlers(): void {
     relayShareDiscussionActivityPolls,
     sendRendererActivity,
     retryOwnerLiveQuarantine: (workspace, objectId, incident) =>
-      desktopEngine.retryOwnerLiveQuarantine(workspace, objectId, incident),
+      ownerLive.retryOwnerLiveQuarantine(workspace, objectId, incident),
     saveOwnerLiveRecoveryCopy: (workspace, path, incident) =>
-      desktopEngine.saveOwnerLiveRecoveryCopy(workspace, path, incident),
+      ownerLive.saveOwnerLiveRecoveryCopy(workspace, path, incident),
     listOwnerLiveRecoveryPackages: async (workspace) => ({
       packages: await (
         await import("./workspaces/ownerLiveRecoveryCopy")
