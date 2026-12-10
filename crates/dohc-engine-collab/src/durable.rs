@@ -1,9 +1,9 @@
 //! The durable Y.Doc cache: the content-addressed update log, folded snapshots,
-//! convergence-neutral compaction, the base-once replicated lineage, and the
-//! settle pipeline. Every write goes through the storage crate's single owned
-//! connection via `write_with` (one `BEGIN IMMEDIATE` per durable step,
-//! consulting the named storage fault points), and every reconstruct reads the
-//! content-addressed blobs the log/snapshots reference.
+//! convergence-neutral compaction, and the base-once replicated lineage. Every
+//! write goes through the storage crate's single owned connection via
+//! `write_with` (one `BEGIN IMMEDIATE` per durable step, consulting the named
+//! storage fault points), and every reconstruct reads the content-addressed
+//! blobs the log/snapshots reference.
 //!
 //! ## Two regimes (never conflated — plan correction)
 //!
