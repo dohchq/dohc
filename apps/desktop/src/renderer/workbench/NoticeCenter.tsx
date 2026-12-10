@@ -12,11 +12,9 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
-  CloudOff,
   GitPullRequestArrow,
   Info,
   MessageSquare,
-  RefreshCw,
   User,
   X,
   Zap,
@@ -28,7 +26,6 @@ import {
   useId,
   useLayoutEffect,
   useMemo,
-  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
@@ -38,17 +35,9 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import {
-  ENGINE_STORE_BACKUP_DIR,
-  ENGINE_STORE_UPDATE_NEXT_STEP,
-  engineStoreRefusalRecovery,
-  engineStoreRefusalSentence,
-  type KeptTyping,
-  type NoticeRow,
-  type SyncStatusResult,
-} from "../../ipc/bridgeContract";
-import { RELAY_API_VERSION_CAUSE, type NoticeKind } from "@dohc/workspace-contracts/relay";
-import { historyHeldWords, noticesWords } from "@dohc/interface-words/notices";
+import type { KeptTyping, NoticeRow } from "../../ipc/bridgeContract";
+import type { NoticeKind } from "@dohc/workspace-contracts/relay";
+import { noticesWords } from "@dohc/interface-words/notices";
 import {
   DangerButton,
   IconButton,
@@ -68,7 +57,6 @@ import { PathLine } from "../ui/PathLine";
 import { AgentGlyph } from "../ui/KindGlyph";
 import type { AutomationHoldNotice, AutomationStopNotice } from "../shell/useAutomationHolds";
 import { AUTOMATION_NOTICE_KINDS, type NoticeTarget } from "../../notices/noticeTarget";
-import { toldConditions } from "../../notices/conditions";
 import { cornerTime } from "../relativeTime";
 import {
   neutralPresentation,
@@ -76,13 +64,6 @@ import {
   subscribePresentation,
 } from "./actorPresentation";
 import { personalAgentName } from "./chosenColors";
-import { UPDATE_REQUIRED_LABEL, titleBarNamesServer } from "./WorkspaceSyncStatus";
-import {
-  SYNC_NOT_CONNECTED,
-  SYNC_SIGN_IN_EXPIRED,
-  SYNC_UNCONFIRMED_ACCOUNT,
-} from "../cloudSyncWords";
-import { unjournalablePathMessages } from "../../workspaces/shareViewRecords";
 
 export type NoticeAction = {
   label: string;
@@ -139,6 +120,13 @@ export type Notice = {
   target?: NoticeTarget;
   Icon?: typeof Bell;
 };
+
+// A row about the workspace's sync status. With `toast`, its toast is still
+// open: it offers the row's first action, and closing it reads the row.
+export type StatusNotice = Notice & {
+  toast?: { testId: string; actionTestId: string; closeLabel: string };
+};
+const NO_STATUS_NOTICES: readonly StatusNotice[] = [];
 
 // What a message lets a person copy. A report says what happened, and its
 // text decides how it shows (useDetails). A named copy is the person's own
@@ -806,312 +794,6 @@ function automationStopsCopy(stops: readonly AutomationStopNotice[]): {
 export const AUTOMATION_HOLDS_UNREADABLE =
   "dohc cannot read .dohc/local/automations/reach.json, which records the automation steps you allowed. Reset holds to allow each step again, or open the folder to fix the file.";
 
-// Owner live delivery, and only while it is retrying: what stopped, and the
-// way forward. A stable reason is not a connection the engine can dial
-// again, so it never offers Try again — resuming a document there would
-// rebind an identity the user has not asked for. The transient case is the
-// only one the retry command can help.
-type LiveDeliveryRecovery = "retry" | "live-documents" | "restart";
-function liveDeliveryCopy(
-  reason: SyncStatusResult["ownerLiveDeliveryReason"],
-  pausedPaths: readonly string[] = [],
-): { title: string; body: string; recovery: LiveDeliveryRecovery; Icon: typeof Bell } {
-  // Delivering the waiting edits lifts it, so Try again is the way forward.
-  if (reason === "unsent-edits-limit") {
-    const subject =
-      pausedPaths.length === 1
-        ? `"${pausedPaths[0]}" has`
-        : pausedPaths.length > 1
-          ? `${pausedPaths.length} files have`
-          : "A file has";
-    return {
-      title: "Live editing paused",
-      body: `${subject} too many edits waiting to reach the server. They are saved on this computer, and live editing is paused until they arrive.`,
-      recovery: "retry",
-      Icon: RefreshCw,
-    };
-  }
-  if (reason === "document-unavailable") {
-    return {
-      title: "Live editing paused",
-      body: "A live document in this workspace is no longer available. Open Live documents to review it.",
-      recovery: "live-documents",
-      Icon: RefreshCw,
-    };
-  }
-  if (reason === "workspace-changed") {
-    return {
-      title: "Live editing paused",
-      body: "This workspace changed while live editing was running. Open Live documents to review affected documents.",
-      recovery: "live-documents",
-      Icon: RefreshCw,
-    };
-  }
-  // Resume in Live documents is the owner's Try again for this document.
-  // Nothing retries until then, so it shows the warning, not the retry mark.
-  if (reason === "session-host-refused") {
-    return {
-      title: "Live editing stopped",
-      body: "The server stopped live editing for a document in this workspace. Your copy and its History are unchanged. Others cannot edit it live. Open Live documents to try again.",
-      recovery: "live-documents",
-      Icon: AlertTriangle,
-    };
-  }
-  // Nothing the owner does in dohc continues a server copy that diverged, so
-  // nothing offers a Resume. Live documents shows which documents it stopped.
-  if (reason === "session-host-diverged") {
-    return {
-      title: "Live editing stopped",
-      body: "The server stopped live editing because its copy of this workspace no longer matches the synced one. Live edits may not have reached your files, and others cannot edit them live. Contact the server's operator.",
-      recovery: "live-documents",
-      Icon: AlertTriangle,
-    };
-  }
-  if (reason === "note-format-old") {
-    return {
-      title: "Live editing stopped",
-      body: "A document in this workspace uses an old note format, so live editing stopped. dohc rebuilds it the next time you open it. Your copy and its History are unchanged.",
-      recovery: "live-documents",
-      Icon: AlertTriangle,
-    };
-  }
-  // A Resume alone fails again: the server can start only a document that
-  // dohc has opened once, so the owner's first step is to open it.
-  if (reason === "live-document-without-lineage") {
-    return {
-      title: "Live editing cannot start",
-      body: "The server cannot start live editing for a document until you open it once in dohc. Notes larger than 256 KB do not open as live documents. Open Live documents to see which document it is, make it smaller or split it if needed, open it in dohc, and then resume live editing.",
-      recovery: "live-documents",
-      Icon: AlertTriangle,
-    };
-  }
-  if (reason === "live-seed-fidelity-refused") {
-    return {
-      title: "Live editing cannot start",
-      body: "Live editing would change a file's Markdown. The file is unchanged. Edit the Markdown to try again, or open Live documents to resume live editing.",
-      recovery: "live-documents",
-      Icon: AlertTriangle,
-    };
-  }
-  // The server's copy is missing an owner edit. Resume in Live documents
-  // retries it, as it does for a refused document.
-  if (reason === "live-edit-unadmitted") {
-    return {
-      title: "Live editing stopped",
-      body: "The server has not applied an edit to a document in this workspace. You can keep editing it in dohc, but others cannot edit it live. Open Live documents to resume live editing.",
-      recovery: "live-documents",
-      Icon: AlertTriangle,
-    };
-  }
-  // Resume in Live documents tries again now. An older server doesn't try again by itself, so it keeps the warning mark.
-  if (reason === "live-history-over-budget") {
-    return {
-      title: "Live editing cannot start",
-      body: "A document in this workspace has too much edit history for the server to check, so live editing cannot start. Your edits are saved and keep syncing. Open Live documents to try again.",
-      recovery: "live-documents",
-      Icon: AlertTriangle,
-    };
-  }
-  if (reason === "live-history-held") {
-    return {
-      title: historyHeldWords.title,
-      body: historyHeldWords.body,
-      recovery: "live-documents",
-      Icon: RefreshCw,
-    };
-  }
-  // The server keeps trying it, so it shows the retry mark. Resume in Live documents tries now.
-  if (reason === "live-start-failing") {
-    return {
-      title: "Live editing cannot start",
-      body: "The server cannot start live editing for a document in this workspace and keeps trying. Open Live documents to see which one.",
-      recovery: "live-documents",
-      Icon: RefreshCw,
-    };
-  }
-  if (reason === "conflict-parent-withheld") {
-    return {
-      title: "Live editing cannot resume",
-      body: "A conflict was resolved in a document, so live editing cannot resume for it. People with the link can still read the last shared version, but your edits may not reach them. Open Live documents to make a copy that can go live.",
-      recovery: "live-documents",
-      Icon: AlertTriangle,
-    };
-  }
-  if (reason === "live-hosting-unavailable") {
-    return {
-      title: "Live editing unavailable",
-      body: "This server does not host live editing for this workspace, so others cannot edit its files live. Your edits are saved on this computer and keep syncing.",
-      recovery: "retry",
-      Icon: AlertTriangle,
-    };
-  }
-  if (reason === "server-unreachable") {
-    return {
-      title: "Live editing retrying",
-      body: "dohc could not reach the server's live editing. Your edits are saved on this computer, and dohc keeps trying.",
-      recovery: "retry",
-      Icon: RefreshCw,
-    };
-  }
-  if (reason === "restart-required") {
-    return {
-      title: "Live editing paused",
-      body: "Restart dohc to enable live editing. Your edits are saved on this computer.",
-      recovery: "restart",
-      Icon: RefreshCw,
-    };
-  }
-  return {
-    title: "Live editing retrying",
-    body: "Your edits are saved on this computer.",
-    recovery: "retry",
-    Icon: RefreshCw,
-  };
-}
-
-// A retry dohc is still fixing by itself toasts and adds a row only once its
-// ring has shown in the title bar this long.
-const QUIET_RETRY_MS = 15_000;
-function quietLiveRetry(reason: SyncStatusResult["ownerLiveDeliveryReason"]): boolean {
-  return reason === "server-unreachable" || reason === "live-hosting-unavailable";
-}
-
-// Whether `key` has stayed the same, and not null, for `ms`. A key that
-// changes or clears starts the wait again.
-function useLasted(key: string | null, ms: number): boolean {
-  const [lasted, setLasted] = useState<string | null>(null);
-  if (lasted !== null && lasted !== key) setLasted(null);
-  useEffect(() => {
-    if (key === null || ms === 0) return;
-    const timer = setTimeout(() => setLasted(key), ms);
-    return () => clearTimeout(timer);
-  }, [key, ms]);
-  return key !== null && (ms === 0 || lasted === key);
-}
-
-// Owner live enrollment refusals: one workspace fact, however many shares it
-// covers. Only the list can name them, so the notice sends the user there.
-const OWNER_LIVE_REFUSALS_TITLE = "Some shares could not start live editing";
-const OWNER_LIVE_REFUSALS_BODY =
-  "Open Live documents to see which files are affected and try again.";
-
-// A synced workspace that can't sync on this computer's session. No row
-// blames the server, and none has a dismiss: each stays until sync can run
-// again. A failure's copy holds exactly what its row says. Not connected is
-// a choice, with nothing to report.
-function syncBlockedNotice(input: {
-  id: string;
-  tone: Notice["tone"];
-  title: string;
-  body: string;
-  actions: Array<NoticeAction | null>;
-  target: NoticeTarget;
-  Icon: Notice["Icon"];
-}): Notice {
-  const actions = input.actions.filter((action): action is NoticeAction => action !== null);
-  return {
-    id: input.id,
-    tone: input.tone,
-    title: input.title,
-    body: input.body,
-    ...(actions.length > 0 ? { actions } : {}),
-    target: input.target,
-    ...(input.tone === "danger" ? { copy: { report: `${input.title}\n${input.body}` } } : {}),
-    Icon: input.Icon,
-  };
-}
-
-// Nobody is connected. Disconnecting is a choice, so the row is neutral and
-// offers the way back: the same connect flow as Settings' Connect server.
-const NOT_CONNECTED_TITLE = "Not connected to your server";
-export function notConnectedNotice(input: { onConnectServer: (() => void) | undefined }): Notice {
-  return syncBlockedNotice({
-    id: "not-connected",
-    tone: "neutral",
-    title: NOT_CONNECTED_TITLE,
-    body: `${SYNC_NOT_CONNECTED} Your changes stay on this computer.`,
-    actions: [
-      input.onConnectServer ? { label: "Connect server", onClick: input.onConnectServer } : null,
-    ],
-    target: { to: "server-connection" },
-    Icon: CloudOff,
-  });
-}
-
-// Signed in, but not as the account that syncs this workspace. Try again
-// reads the signed-in account's session again, the same enable Settings runs.
-const ACCOUNT_UNCONFIRMED_TITLE = "dohc could not confirm this workspace's account";
-export function accountUnconfirmedNotice(input: {
-  onTryAgain: (() => void) | undefined;
-  onOpenSyncSettings: (() => void) | undefined;
-}): Notice {
-  return syncBlockedNotice({
-    id: "account-unconfirmed",
-    tone: "danger",
-    title: ACCOUNT_UNCONFIRMED_TITLE,
-    body: `${SYNC_UNCONFIRMED_ACCOUNT} Your changes stay on this computer.`,
-    actions: [
-      input.onTryAgain ? { label: "Try again", onClick: input.onTryAgain } : null,
-      input.onOpenSyncSettings
-        ? { label: "Sync settings", onClick: input.onOpenSyncSettings }
-        : null,
-    ],
-    target: { to: "sync-settings" },
-    Icon: AlertTriangle,
-  });
-}
-
-// The server stopped accepting this computer's sign-in. Sign in again
-// renews it at the same server, the same action as Settings' row.
-const SIGN_IN_EXPIRED_TITLE = "Your sign-in expired";
-export function signInExpiredNotice(input: { onSignInAgain: (() => void) | undefined }): Notice {
-  return syncBlockedNotice({
-    id: "sign-in-expired",
-    tone: "danger",
-    title: SIGN_IN_EXPIRED_TITLE,
-    body: `${SYNC_SIGN_IN_EXPIRED} Your changes stay on this computer.`,
-    actions: [
-      input.onSignInAgain ? { label: "Sign in again", onClick: input.onSignInAgain } : null,
-    ],
-    target: { to: "server-connection" },
-    Icon: AlertTriangle,
-  });
-}
-
-// An oversized unclaimed lineage shares its latest saved file at each push,
-// never its live edits. An open copy elsewhere takes it only after closing.
-type SharingDeclined = NonNullable<SyncStatusResult["sharingDeclined"]>[number];
-const SHARING_DECLINED_TITLE = "Too large to edit live with others";
-function sharingDeclinedBody(declined: SharingDeclined): string {
-  const fileName = declined.path.split("/").pop() ?? declined.path;
-  return `People you share ${fileName} with get your saved edits when dohc syncs. If they have it open in dohc, they see your edits after they close it. Close ${fileName} and open it again to fix this.`;
-}
-function sharingDeclinedDetails(workspaceId: string, declined: SharingDeclined): string {
-  return errorDetails([
-    ["Notice", SHARING_DECLINED_TITLE],
-    ["Detail", sharingDeclinedBody(declined)],
-    ["File", declined.path],
-    ["Size", `${declined.observedBytes} bytes`],
-    ["Limit", `${declined.limitBytes} bytes`],
-    ["Constraint", declined.constraint],
-    ["Object id", declined.objectId],
-    ["Version id", declined.versionId],
-    ["Saved file sha256", declined.headBlobSha256],
-    ["Workspace id", workspaceId],
-  ]);
-}
-// One refusal of one saved file: a rename keeps it, and a refusal after a new
-// save is announced again. The head is null only before the first save.
-const sharingDeclinedKey = (workspaceId: string, declined: SharingDeclined): string =>
-  JSON.stringify([workspaceId, declined.objectId, declined.versionId, declined.headBlobSha256]);
-const declinePlace = (workspaceId: string, declined: SharingDeclined): string =>
-  `${workspaceId}\0sharing-declined\0${declined.versionId}\0${declined.objectId}`;
-// What the person did about this refusal of this save, if anything.
-const declineTold = (workspaceId: string, declined: SharingDeclined) => {
-  const told = toldConditions.get(declinePlace(workspaceId, declined));
-  return told?.news === String(declined.headBlobSha256) ? told : undefined;
-};
-
 // Corner hosts need room above the bell; rail hosts use the bottom-right corner.
 export type NoticeHostPlacement = "rail" | "corner";
 
@@ -1554,32 +1236,11 @@ export function NoticeCenter(props: {
   host?: NoticeHostPlacement;
   // Marks an agent run in progress on the bell.
   agentRunning?: boolean;
-  syncStatus: SyncStatusResult | null;
-  // Files in this workspace whose save failed. The title bar names them
-  // ahead of a disconnected server.
-  failedSaves?: number;
   activeAgentRun: ActiveAgentRunNotice | null;
-  conflictSummaries: string[];
   onOpenHistory: () => void;
-  onOpenSettings: () => void;
-  // While nobody is connected: Settings' connect flow.
-  onConnectServer?: () => void;
-  // While the server stopped accepting the sign-in: the same Sign in again
-  // as Settings' row.
-  onSignInAgain?: () => void;
-  // While dohc can't confirm the workspace's account: Try again reads the
-  // account again, the way Settings' Try again does, and Sync settings opens
-  // Settings at the workspace's sync row.
-  onConfirmSyncAccount?: () => void;
-  onOpenSyncSettings?: () => void;
-  // Opens the conflict review dialog: the notice's "Review" action
-  // lands the user directly on the side-by-side choices.
-  onOpenConflicts: () => void;
-  onRefreshShareView: () => void;
-  // Opens the rebuild confirmation for a refused data store. The
-  // shell owns the dialog and the move; the notice only announces the
-  // refusal and offers the way in.
-  onRebuildEngineStore: (returnFocus: HTMLButtonElement) => void;
+  // The rows for the workspace's sync status (useStatusNotices), after the
+  // automation rows. A row with a toast shows it beside the others.
+  statusNotices?: readonly StatusNotice[];
   // Workspace errors the shell reported. Newest first in the list; the
   // newest unseen one is also a toast, so an error is noticed without
   // pushing the workspace around.
@@ -1597,13 +1258,6 @@ export function NoticeCenter(props: {
   onOpenTarget?: (target: NoticeTarget, signal: AbortSignal) => RowOpen;
   // Told each time an error's toast comes on screen.
   onWorkspaceErrorShown?: (id: string) => void;
-  // Owner live delivery: the shell's trusted retry command, and the way into
-  // the live-document list. Both are derived from the status, so a snapshot
-  // that repeats itself changes nothing here.
-  onRetryLiveDelivery?: () => void;
-  onOpenLiveDocuments?: () => void;
-  // Opens the refused document by version and object.
-  onOpenSharingDeclined?: (versionId: string, objectId: string) => void;
   // Changes a share recipient sent to this workspace, awaiting the granter.
   // One notice per submission, because each names its sender and
   // opens its own review — collapsing two senders into one row would have to
@@ -1820,131 +1474,7 @@ export function NoticeCenter(props: {
   // shows again.
   const crashReport = props.crashReport ?? null;
   const crashToastVisible = crashReport !== null && !crashReport.read;
-
-  // Derived from the status, never accumulated: a snapshot that repeats
-  // itself renders the same notice, and delivery that recovers to active (or
-  // reports nothing at all) leaves no notice and no toast behind.
-  // The workspace is part of the key: a dismissal answers one workspace's
-  // failure, so the same failure in another workspace is still news. While
-  // the title bar names the server, the server's own toast and row report
-  // the outage, so live editing files nothing and its open toast closes.
-  // A retry with no reason, or a quiet one, waits QUIET_RETRY_MS, counted
-  // from when its ring shows; another named reason stays until someone acts,
-  // so it shows at once.
-  const liveDeliveryReason = props.syncStatus?.ownerLiveDeliveryReason;
-  const liveRetryKey =
-    props.syncStatus?.ownerLiveDelivery === "retrying"
-      ? `${props.workspaceId}:retrying:${liveDeliveryReason && !quietLiveRetry(liveDeliveryReason) ? liveDeliveryReason : "transient"}`
-      : null;
-  const serverNamed = titleBarNamesServer(props.syncStatus, props.failedSaves ?? 0);
-  const liveDeliveryKey = useLasted(
-    serverNamed ? null : liveRetryKey,
-    liveDeliveryReason && !quietLiveRetry(liveDeliveryReason) ? 0 : QUIET_RETRY_MS,
-  )
-    ? liveRetryKey
-    : null;
-  // A closed toast or a dismissed row is remembered with the conditions the
-  // shell declares: the shell remounts on every workspace switch, and a person
-  // who comes back should not be told again.
-  const [toldRevision, toldChanged] = useReducer((revision: number) => revision + 1, 0);
-  const tell = useCallback((place: string, news: string, dismissed = false) => {
-    toldConditions.set(place, { news, dismissed });
-    toldChanged();
-  }, []);
-  const liveDeliveryPlace = `${props.workspaceId}\0owner-live-delivery`;
-  const refusalsPlace = `${props.workspaceId}\0owner-live-refusals`;
-  // Recovery forgets the dismissal, so the next failure is announced again
-  // instead of staying silent behind an answer about an older one. A status
-  // not read yet after a remount forgets nothing.
-  useEffect(() => {
-    const status = props.syncStatus;
-    if (!status) return;
-    if (status.ownerLiveDelivery !== "retrying") toldConditions.delete(liveDeliveryPlace);
-    if (!status.hasOwnerLiveRefusals) toldConditions.delete(refusalsPlace);
-  }, [props.syncStatus, liveDeliveryPlace, refusalsPlace]);
-  const closeLiveDelivery = () => {
-    if (liveDeliveryKey) tell(liveDeliveryPlace, liveDeliveryKey);
-  };
-  // Keyed, so an unchanged status keeps one copy object: the notice list and
-  // the toast below both hang off its identity.
-  const pausedPaths = props.syncStatus?.ownerLivePausedPaths?.join("\n") ?? "";
-  const liveDelivery = useMemo(
-    () =>
-      liveDeliveryKey
-        ? liveDeliveryCopy(liveDeliveryReason, pausedPaths ? pausedPaths.split("\n") : [])
-        : null,
-    [liveDeliveryKey, liveDeliveryReason, pausedPaths],
-  );
-  // One report for the row and the toast, so a person who copies from either
-  // pastes the same facts — including when the notice was raised.
-  const liveDeliveryDetails = useMemo(
-    () =>
-      liveDelivery
-        ? errorDetails([
-            ["Live editing", liveDelivery.title],
-            ["Detail", liveDelivery.body],
-            ["Reason", liveDeliveryReason ?? "retrying"],
-            ["Workspace id", props.workspaceId],
-            ["Time", new Date().toISOString()],
-          ])
-        : "",
-    [liveDelivery, liveDeliveryReason, props.workspaceId],
-  );
-  const { onOpenLiveDocuments, onRetryLiveDelivery } = props;
-  // One control for the row and the toast, so they can never offer different
-  // ways out of the same state. A restart has no command to call.
-  const liveDeliveryAction = useMemo(() => {
-    if (!liveDelivery) return null;
-    if (liveDelivery.recovery === "retry") {
-      return onRetryLiveDelivery ? { label: "Try again", onClick: onRetryLiveDelivery } : null;
-    }
-    if (liveDelivery.recovery === "live-documents") {
-      return onOpenLiveDocuments ? { label: "Live documents", onClick: onOpenLiveDocuments } : null;
-    }
-    return null;
-  }, [liveDelivery, onOpenLiveDocuments, onRetryLiveDelivery]);
-  const liveDeliveryToastVisible =
-    liveDeliveryKey !== null && toldConditions.get(liveDeliveryPlace)?.news !== liveDeliveryKey;
-
-  // One status bit gives one workspace-keyed notice.
-  const refusalsKey = props.syncStatus?.hasOwnerLiveRefusals
-    ? `${props.workspaceId}:live-refusals`
-    : null;
-  const refusalsToastVisible =
-    refusalsKey !== null && toldConditions.get(refusalsPlace)?.news !== refusalsKey;
-  const closeRefusals = () => {
-    if (refusalsKey) tell(refusalsPlace, refusalsKey);
-  };
-  // The row and toast copy the same safe report.
-  const refusalsDetails = useMemo(
-    () =>
-      refusalsKey
-        ? errorDetails([
-            ["Live editing", OWNER_LIVE_REFUSALS_TITLE],
-            ["Detail", OWNER_LIVE_REFUSALS_BODY],
-            ["Workspace id", props.workspaceId],
-            ["Time", new Date().toISOString()],
-          ])
-        : "",
-    [refusalsKey, props.workspaceId],
-  );
-
-  // Closing a toast keeps its row; dismissing the row removes both.
-  const sharingDeclined = useMemo(
-    () =>
-      (props.syncStatus?.sharingDeclined ?? []).filter(
-        (declined) => !declineTold(props.workspaceId, declined)?.dismissed,
-      ),
-    [toldRevision, props.syncStatus?.sharingDeclined, props.workspaceId],
-  );
-  const declineToast =
-    sharingDeclined.find((declined) => !declineTold(props.workspaceId, declined)) ?? null;
-  const closeDecline = useCallback(
-    (declined: SharingDeclined, dismissed = false) =>
-      tell(declinePlace(props.workspaceId, declined), String(declined.headBlobSha256), dismissed),
-    [props.workspaceId, tell],
-  );
-  const { onOpenSharingDeclined } = props;
+  const statusNotices = props.statusNotices ?? NO_STATUS_NOTICES;
 
   useEffect(() => {
     if (!open) return;
@@ -1967,8 +1497,6 @@ export function NoticeCenter(props: {
 
   const notices = useMemo<Notice[]>(() => {
     const next: Notice[] = [];
-    const state = props.syncStatus?.state;
-    const conflictCount = props.syncStatus?.conflictCount ?? 0;
 
     // Above the sync notices: someone is waiting on the granter's decision,
     // and until it comes their work sits where nobody can use it.
@@ -2139,226 +1667,8 @@ export function NoticeCenter(props: {
           : {}),
       });
     }
-    // Above the sync states: the local save is fine, and this says what is
-    // not — live editing for the owner's own documents.
-    if (liveDelivery) {
-      next.push({
-        id: "owner-live-delivery",
-        tone: "warning",
-        title: liveDelivery.title,
-        body: liveDelivery.body,
-        ...(liveDeliveryAction ? { actions: [liveDeliveryAction] } : {}),
-        // Try again changes state, so the row goes only where Live documents goes.
-        ...(liveDelivery.recovery === "live-documents" && onOpenLiveDocuments
-          ? { target: { to: "live-documents" } as const }
-          : {}),
-        onRead: closeLiveDelivery,
-        ...(liveDeliveryKey ? { revision: liveDeliveryKey } : {}),
-        copy: { report: liveDeliveryDetails },
-        Icon: liveDelivery.Icon,
-      });
-    }
-
-    // Enrollment refused for at least one share. Live documents lists them
-    // with their files; nothing here promises a retry will succeed.
-    if (refusalsKey) {
-      next.push({
-        id: "owner-live-refusals",
-        tone: "warning",
-        title: OWNER_LIVE_REFUSALS_TITLE,
-        body: OWNER_LIVE_REFUSALS_BODY,
-        ...(onOpenLiveDocuments
-          ? {
-              actions: [{ label: "Live documents", onClick: onOpenLiveDocuments }],
-              target: { to: "live-documents" } as const,
-            }
-          : {}),
-        onRead: closeRefusals,
-        revision: refusalsKey,
-        copy: { report: refusalsDetails },
-        Icon: AlertTriangle,
-      });
-    }
-
-    const projection = props.syncStatus?.shareProjection;
-    // Only held files remain, each waiting on a person's step, so the row
-    // names the file and the step. A background refresh skips an unchanged
-    // share, so once the person moves their own file, Refresh brings the
-    // shared one in. Only the sharer can rename one of two spellings.
-    if (
-      projection?.state === "pending" &&
-      projection.pendingPathCount === 0 &&
-      !projection.pullInFlight &&
-      projection.collisionPathCount > 0 &&
-      projection.heldPathCount === projection.collisionPathCount
-    ) {
-      next.push({
-        id: "share-projection-held",
-        tone: "warning",
-        title:
-          projection.heldPathCount === 1
-            ? "dohc held back a shared file"
-            : `dohc held back ${projection.heldPathCount} shared files`,
-        ...(projection.heldPaths.some((entry) => entry.reason === "local-collision")
-          ? {
-              body: unjournalablePathMessages(projection.heldPaths).join(" "),
-              actions: [{ label: "Refresh", onClick: props.onRefreshShareView }],
-            }
-          : { body: unjournalablePathMessages(projection.heldPaths).join(" ") }),
-        Icon: AlertTriangle,
-      });
-    } else if (projection?.state === "pending") {
-      next.push({
-        id: "share-projection-pending",
-        tone: "warning",
-        title: "Shared files need repair",
-        body: "Some shared files are out of date in this folder. Refresh the shared view to repair them.",
-        actions: [{ label: "Refresh", onClick: props.onRefreshShareView }],
-        Icon: AlertTriangle,
-      });
-    }
-
-    if (state === "conflict") {
-      next.push({
-        id: "sync-conflict",
-        tone: "danger",
-        title:
-          conflictCount > 1
-            ? `${conflictCount} files changed on two machines`
-            : "A file changed on two machines",
-        body:
-          props.conflictSummaries[0] ??
-          "Both copies are safe. Review the differences to choose what stays.",
-        actions: [{ label: "Review", onClick: props.onOpenConflicts }],
-        target: { to: "conflicts" },
-        Icon: AlertTriangle,
-      });
-    } else if (props.syncStatus?.updateRequired) {
-      const update = props.syncStatus.updateRequired;
-      next.push({
-        id: "relay-update-required",
-        tone: "warning",
-        title: UPDATE_REQUIRED_LABEL[update],
-        body: `${RELAY_API_VERSION_CAUSE[update]} ${
-          update === "app"
-            ? "Update dohc to sync again."
-            : "Ask the server's operator to update it, then restart dohc."
-        } Your changes stay on this computer.`,
-        // An app update lives on the title bar's Update button.
-        ...(update === "server" ? { target: { to: "server-connection" } as const } : {}),
-        Icon: CloudOff,
-      });
-    } else if (state === "not-connected") {
-      next.push(notConnectedNotice({ onConnectServer: props.onConnectServer }));
-    } else if (state === "sign-in-expired") {
-      next.push(signInExpiredNotice({ onSignInAgain: props.onSignInAgain }));
-    } else if (state === "account-unconfirmed") {
-      next.push(
-        accountUnconfirmedNotice({
-          onTryAgain: props.onConfirmSyncAccount,
-          onOpenSyncSettings: props.onOpenSyncSettings,
-        }),
-      );
-    }
-
-    for (const pending of props.syncStatus?.ownerAdmissionPending ?? []) {
-      if (pending.historyHeld && liveDeliveryReason === "live-history-held") continue;
-      next.push({
-        id: `owner-admission-pending-${pending.originId}-${pending.originSeq}`,
-        tone: "warning",
-        title: pending.historyHeld ? historyHeldWords.title : "Waiting to share",
-        body: pending.historyHeld
-          ? historyHeldWords.body
-          : `Your edits to "${pending.path}" are saved on this computer. The shared file update is pending.`,
-        target: { to: "file", path: pending.path },
-        Icon: CloudOff,
-      });
-    }
-
-    for (const declined of sharingDeclined) {
-      next.push({
-        id: `sharing-declined-${encodeURIComponent(declined.versionId)}:${encodeURIComponent(declined.objectId)}`,
-        tone: "warning",
-        title: SHARING_DECLINED_TITLE,
-        body: sharingDeclinedBody(declined),
-        ...(onOpenSharingDeclined
-          ? {
-              actions: [
-                {
-                  label: "Open document",
-                  onClick: () => {
-                    closeDecline(declined);
-                    onOpenSharingDeclined(declined.versionId, declined.objectId);
-                  },
-                },
-              ],
-              target: {
-                to: "sharing-declined",
-                versionId: declined.versionId,
-                objectId: declined.objectId,
-              } as const,
-            }
-          : {}),
-        onDismiss: () => closeDecline(declined, true),
-        onRead: () => closeDecline(declined),
-        revision: sharingDeclinedKey(props.workspaceId, declined),
-        copy: { report: sharingDeclinedDetails(props.workspaceId, declined) },
-        Icon: AlertTriangle,
-      });
-    }
-
-    if (props.syncStatus?.engineStoreRefused) {
-      const refusal = props.syncStatus.engineStoreRefused;
-      // A store this build could not migrate is intact and offers no
-      // action here: the workspace itself says what to do.
-      const rebuild = engineStoreRefusalRecovery(refusal) === "rebuild";
-      next.push({
-        id: "engine-store-refused",
-        tone: "danger",
-        title: engineStoreRefusalSentence(refusal),
-        body: rebuild
-          ? `Your files are untouched. Rebuild moves the data store to ${ENGINE_STORE_BACKUP_DIR} and rebuilds History from your files.`
-          : ENGINE_STORE_UPDATE_NEXT_STEP,
-        ...(rebuild
-          ? {
-              actions: [
-                {
-                  label: "Rebuild",
-                  onClick: () => {
-                    if (toggleRef.current) props.onRebuildEngineStore(toggleRef.current);
-                  },
-                },
-              ],
-            }
-          : {}),
-        Icon: AlertTriangle,
-      });
-    }
-    // History that stopped recording is the shell's workspace error, with
-    // its toast and Try again.
-
-    // Persistent while true: no engine capture means no history recorder
-    // exists at all. Never spammy: the flags change only at workspace open,
-    // and the cause comes from main's own open-time decision, riding the
-    // status the renderer already consumes.
-    //
-    // A shared view takes no notice at all: at view and comment it gets no
-    // recorder by design, a capability, not a failure; at edit it
-    // does get one. The share banner already says what the surface is.
-    if (props.syncStatus?.historyShareView) {
-      // Nothing to warn about.
-    } else if (props.syncStatus?.historyRecordingUnavailable) {
-      // The recorder could not be built at open. Main builds the
-      // recorder once per workspace per app session, so reopening the
-      // workspace re-reads nothing; a restart is the step that retries it.
-      next.push({
-        id: "history-recording-unavailable",
-        tone: "warning",
-        title: "History is off for this workspace",
-        body: "dohc could not start recording History for this workspace. Your files still save normally. Restart dohc to try again.",
-        Icon: AlertTriangle,
-      });
-    }
+    // The sync status rows, in their own order, after the automation rows.
+    next.push(...statusNotices);
 
     if (props.activeAgentRun) {
       const run = props.activeAgentRun;
@@ -2413,36 +1723,16 @@ export function NoticeCenter(props: {
     props.onRevealAutomationHolds,
     props.automationStops,
     props.onDismissAutomationStops,
-    props.conflictSummaries,
     props.workspaceErrors,
     props.onRetryWorkspaceError,
     props.onWorkspaceErrorAction,
     props.onDismissWorkspaceError,
     props.onHideWorkspaceError,
     props.onReadWorkspaceError,
-    props.onOpenConflicts,
     props.onOpenHistory,
-    props.onRefreshShareView,
-    props.onOpenSettings,
-    props.onConnectServer,
-    props.onSignInAgain,
-    props.onConfirmSyncAccount,
-    props.onOpenSyncSettings,
-    props.onRebuildEngineStore,
     props.onReviewShareChanges,
     props.shareChangeNotices,
-    props.syncStatus,
-    props.workspaceId,
-    sharingDeclined,
-    closeDecline,
-    onOpenSharingDeclined,
-    liveDelivery,
-    liveDeliveryAction,
-    liveDeliveryDetails,
-    liveDeliveryKey,
-    onOpenLiveDocuments,
-    refusalsDetails,
-    refusalsKey,
+    statusNotices,
   ]);
 
   // Set-aside drafts count as one notice: they may belong to paths
@@ -2845,164 +2135,58 @@ export function NoticeCenter(props: {
                   )}
                 </WithDetails>
               ) : null}
-              {liveDeliveryToastVisible && liveDelivery ? (
-                <WithDetails
-                  key={liveDeliveryKey}
-                  copy={{ report: liveDeliveryDetails }}
-                  shown={[`${liveDelivery.title}. ${liveDelivery.body}`]}
-                  testId="owner-live-delivery-toast"
-                >
-                  {(details) => (
-                    <ToastFrame
-                      data-testid="owner-live-delivery-toast"
-                      role="status"
-                      aria-live="polite"
-                    >
-                      <liveDelivery.Icon
-                        size={14}
-                        aria-hidden
-                        className="mt-0.5 shrink-0 text-warning"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <span className="block select-text cursor-text break-words leading-snug">
-                          {liveDelivery.title}. {liveDelivery.body}
-                        </span>
-                        <div data-toast-actions="" className={TOAST_ACTIONS_CLASS}>
-                          {liveDeliveryAction ? (
-                            <button
-                              type="button"
-                              data-testid="owner-live-delivery-toast-action"
-                              onClick={liveDeliveryAction.onClick}
-                              className={ACTION_CLASS}
-                            >
-                              {liveDeliveryAction.label}
-                            </button>
-                          ) : null}
-                          {details.action}
+              {statusNotices.map(({ toast, ...notice }) => {
+                if (!toast) return null;
+                const [action] = notice.actions ?? [];
+                return (
+                  <WithDetails
+                    key={notice.revision}
+                    copy={notice.copy}
+                    shown={[`${notice.title}. ${notice.body}`]}
+                    testId={toast.testId}
+                  >
+                    {(details) => (
+                      <ToastFrame data-testid={toast.testId} role="status" aria-live="polite">
+                        {notice.Icon ? (
+                          <notice.Icon
+                            size={14}
+                            aria-hidden
+                            className="mt-0.5 shrink-0 text-warning"
+                          />
+                        ) : null}
+                        <div className="min-w-0 flex-1">
+                          <span className="block select-text cursor-text break-words leading-snug">
+                            {notice.title}. {notice.body}
+                          </span>
+                          <div data-toast-actions="" className={TOAST_ACTIONS_CLASS}>
+                            {action ? (
+                              <button
+                                type="button"
+                                data-testid={toast.actionTestId}
+                                onClick={action.onClick}
+                                className={ACTION_CLASS}
+                              >
+                                {action.label}
+                              </button>
+                            ) : null}
+                            {details.action}
+                          </div>
+                          {details.block}
                         </div>
-                        {details.block}
-                      </div>
-                      {details.icon}
-                      <IconButton
-                        aria-label="Dismiss live editing notice"
-                        title="Dismiss live editing notice"
-                        onClick={closeLiveDelivery}
-                        className="shrink-0"
-                      >
-                        <X size={12} aria-hidden />
-                      </IconButton>
-                    </ToastFrame>
-                  )}
-                </WithDetails>
-              ) : null}
-              {refusalsToastVisible ? (
-                <WithDetails
-                  key={refusalsKey}
-                  copy={{ report: refusalsDetails }}
-                  shown={[`${OWNER_LIVE_REFUSALS_TITLE}. ${OWNER_LIVE_REFUSALS_BODY}`]}
-                  testId="owner-live-refusals-toast"
-                >
-                  {(details) => (
-                    <ToastFrame
-                      data-testid="owner-live-refusals-toast"
-                      role="status"
-                      aria-live="polite"
-                    >
-                      <AlertTriangle
-                        size={14}
-                        aria-hidden
-                        className="mt-0.5 shrink-0 text-warning"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <span className="block select-text cursor-text break-words leading-snug">
-                          {OWNER_LIVE_REFUSALS_TITLE}. {OWNER_LIVE_REFUSALS_BODY}
-                        </span>
-                        <div data-toast-actions="" className={TOAST_ACTIONS_CLASS}>
-                          {onOpenLiveDocuments ? (
-                            <button
-                              type="button"
-                              data-testid="owner-live-refusals-toast-action"
-                              onClick={onOpenLiveDocuments}
-                              className={ACTION_CLASS}
-                            >
-                              Live documents
-                            </button>
-                          ) : null}
-                          {details.action}
-                        </div>
-                        {details.block}
-                      </div>
-                      {details.icon}
-                      {/* Closing ends the announcement; the row stays in Notices. */}
-                      <IconButton
-                        aria-label="Dismiss live editing refusals notice"
-                        title="Dismiss live editing refusals notice"
-                        onClick={closeRefusals}
-                        className="shrink-0"
-                      >
-                        <X size={12} aria-hidden />
-                      </IconButton>
-                    </ToastFrame>
-                  )}
-                </WithDetails>
-              ) : null}
-              {declineToast ? (
-                <WithDetails
-                  key={sharingDeclinedKey(props.workspaceId, declineToast)}
-                  copy={{ report: sharingDeclinedDetails(props.workspaceId, declineToast) }}
-                  shown={[`${SHARING_DECLINED_TITLE}. ${sharingDeclinedBody(declineToast)}`]}
-                  testId="sharing-declined-toast"
-                >
-                  {(details) => (
-                    <ToastFrame
-                      data-testid="sharing-declined-toast"
-                      role="status"
-                      aria-live="polite"
-                    >
-                      <AlertTriangle
-                        size={14}
-                        aria-hidden
-                        className="mt-0.5 shrink-0 text-warning"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <span className="block select-text cursor-text break-words leading-snug">
-                          {SHARING_DECLINED_TITLE}. {sharingDeclinedBody(declineToast)}
-                        </span>
-                        <div data-toast-actions="" className={TOAST_ACTIONS_CLASS}>
-                          {onOpenSharingDeclined ? (
-                            <button
-                              type="button"
-                              data-testid="sharing-declined-toast-open"
-                              onClick={() => {
-                                closeDecline(declineToast);
-                                onOpenSharingDeclined(
-                                  declineToast.versionId,
-                                  declineToast.objectId,
-                                );
-                              }}
-                              className={ACTION_CLASS}
-                            >
-                              Open document
-                            </button>
-                          ) : null}
-                          {details.action}
-                        </div>
-                        {details.block}
-                      </div>
-                      {details.icon}
-                      {/* Closing ends the announcement; the row stays in Notices. */}
-                      <IconButton
-                        aria-label={`Close notice for ${declineToast.path}`}
-                        title={`Close notice for ${declineToast.path}`}
-                        onClick={() => closeDecline(declineToast)}
-                        className="shrink-0"
-                      >
-                        <X size={12} aria-hidden />
-                      </IconButton>
-                    </ToastFrame>
-                  )}
-                </WithDetails>
-              ) : null}
+                        {details.icon}
+                        <IconButton
+                          aria-label={toast.closeLabel}
+                          title={toast.closeLabel}
+                          onClick={() => void notice.onRead?.()}
+                          className="shrink-0"
+                        >
+                          <X size={12} aria-hidden />
+                        </IconButton>
+                      </ToastFrame>
+                    )}
+                  </WithDetails>
+                );
+              })}
               {crashToastVisible && crashReport ? (
                 <WithDetails
                   key={crashReport.revision}

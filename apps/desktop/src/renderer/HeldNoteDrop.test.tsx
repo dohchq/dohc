@@ -124,14 +124,8 @@ it("keeps a refused Drop in Notices after its toast closes and retries with a ne
         <HeldNoteDrop workspaceId="workspace" path="note.md" onError={notices.reportButtonError} />
         <NoticeCenter
           workspaceId="workspace"
-          syncStatus={null}
           activeAgentRun={null}
-          conflictSummaries={[]}
           onOpenHistory={() => {}}
-          onOpenSettings={() => {}}
-          onOpenConflicts={() => {}}
-          onRefreshShareView={() => {}}
-          onRebuildEngineStore={() => {}}
           workspaceErrors={notices.shellErrors.map((error) => ({
             ...error,
             canRetry: error.retry !== null,
