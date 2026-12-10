@@ -152,7 +152,7 @@ export function createSearchSidecar(input: {
           )
         : errcode === 7
           ? new AppBackendLimitError(
-              `Building the search index exceeded its ${SQLITE_HARD_HEAP_LIMIT_BYTES / 2 ** 20} MiB SQLite memory limit.`,
+              `Search exceeded its ${SQLITE_HARD_HEAP_LIMIT_BYTES / 2 ** 20} MiB SQLite memory limit.`,
             )
           : new AppBackendRuntimeError({
               code: "search_unavailable",

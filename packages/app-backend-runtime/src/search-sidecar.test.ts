@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -157,7 +157,7 @@ describe("ctx.search.fts", () => {
   });
 
   it("orders equal scores by record ID and keeps a NOCASE key's records", async () => {
-    await fixture(async (open) => {
+    await fixture(async (open, root) => {
       const s = session(await open());
       await s.write([
         ["INSERT INTO tags VALUES(?,?)", ["beta", "same"]],
@@ -167,14 +167,19 @@ describe("ctx.search.fts", () => {
       await s.write([["UPDATE tags SET note=? WHERE name=?", ["other", "ALPHA"]]]);
       expect(ids(await s.search("tags", "same"))).toEqual(["beta"]);
       expect(ids(await s.search("tags", "other"))).toEqual(["Alpha"]);
-      // A key whose case changes, across commits or in one update, keeps one indexed record.
+      // A key whose case changes across commits keeps one indexed record, and catches up:
+      // a rebuild would replace the index file.
+      const index = async () =>
+        (await stat(join(root, "1", "search.sqlite"), { bigint: true })).ino;
+      const built = await index();
       await s.write([["DELETE FROM tags WHERE name=?", ["Alpha"]]]);
       await s.write([["INSERT INTO tags VALUES(?,?)", ["ALPHA", "v2"]]]);
-      await s.write([
-        ["DELETE FROM tags WHERE name=?", ["ALPHA"]],
-        ["INSERT INTO tags VALUES(?,?)", ["Alpha", "v3"]],
-      ]);
+      await s.write([["DELETE FROM tags WHERE name=?", ["ALPHA"]]]);
+      await s.write([["INSERT INTO tags VALUES(?,?)", ["Alpha", "v3"]]]);
       expect(ids(await s.search("tags", "v3"))).toEqual(["Alpha"]);
+      expect(await index()).toBe(built);
+      // SQLite records a key's case change in one commit as an update the decoder refuses,
+      // so this one rebuilds.
       await s.write([["UPDATE tags SET name=?, note=? WHERE name=?", ["ALPHA", "v4", "Alpha"]]]);
       expect(ids(await s.search("tags", "v4"))).toEqual(["ALPHA"]);
       expect(ids(await s.search("tags", "v3"))).toEqual([]);
