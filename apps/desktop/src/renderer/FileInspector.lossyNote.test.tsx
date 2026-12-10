@@ -8,6 +8,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { FileInspector } from "./FileInspector";
+import { pathAllows } from "./shell/pathAllows";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import type { DohcDesktopBridge, EngineYDocLineageReplacementEvent } from "../ipc/bridgeContract";
 import { settleAfterUnmount } from "./FileInspector.draft-fixture";
@@ -179,7 +180,13 @@ describe("a lossy note", () => {
   it("offers no Edit anyway in a received share, whose session drops the consent", async () => {
     const bridge = bridgeFor([{ text: LOSSY, contentHash: sha(LOSSY) }]);
     const user = userEvent.setup();
-    render(<FileInspector workspaceId="ws-1" path="a.md" receivedShare />);
+    render(
+      <FileInspector
+        workspaceId="ws-1"
+        path="a.md"
+        allows={pathAllows({ shareView: true, shareViewWritable: true }, "a.md")}
+      />,
+    );
 
     const notice = await screen.findByTestId("lossy-note-notice");
     expect(notice.textContent).toContain("This note has parts dohc cannot save without rewriting.");

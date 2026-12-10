@@ -5,6 +5,7 @@ import { useTypingRecoveryNotices } from "./shell/useTypingRecoveryNotices";
 import { useCommandNotices } from "./shell/commandNotices";
 import { useProtectedCopyNotices } from "./shell/useProtectedCopyNotices";
 import { useOutsideChangeNotices } from "./shell/useOutsideChangeNotices";
+import { pathAllows, type ShareWindow } from "./shell/pathAllows";
 import { isRefusalNoticeKind } from "../notices/refusalNoticeKind";
 import { useFolderAppOffers } from "./offers/useFolderAppOffers";
 import { withClosedEngineDocSession } from "./collab/engineDocLease";
@@ -30,7 +31,6 @@ import {
 import { hasBlockingModal } from "./modalFocus";
 import { PendingState } from "./ui/PendingState";
 import { newApp, planNewApp } from "@dohc/workspace-core/app-source";
-import { isSharedWithMePath } from "@dohc/workspace-core/paths";
 import { ArrowLeft, ChevronRight, Eye, RefreshCw, Send, X } from "lucide-react";
 import {
   Fragment,
@@ -554,10 +554,6 @@ function shareCaptureCopy(
 // One Notices row per bookmark page an archive refused.
 function archiveRefusalIdentity(workspaceId: string, path: string): string {
   return `chat-archive-refused:${workspaceId}:${path}`;
-}
-
-function isMountedSharePath(path: string | null): boolean {
-  return !!path && isSharedWithMePath(path);
 }
 
 type FailedMove = { move: PendingTreeMove; destinationTaken: boolean };
@@ -2863,6 +2859,8 @@ function WorkspaceShell(props: {
   // The level belongs to the account that joined, so while another is signed
   // in every editor and create is read-only, as main refuses the write.
   const shareViewWritable = shareLevelWritable && !otherAccountApplies;
+  // What each path allows is pathAllows(shareWindow, path), for every control that asks.
+  const shareWindow: ShareWindow = { shareView: isShareView, shareViewWritable };
   // About's Access follows a level change at once, as the composer does, and says when the membership ended.
   // While another account is signed in, it says so in the band's words instead of reading Members.
   const openSharing = useCallback(
@@ -7699,7 +7697,7 @@ function WorkspaceShell(props: {
 
   // The file Share… shares: the active editor's, wherever it draws Share file.
   const activeSharePath =
-    activeDocumentPath && !shareView && !isMountedSharePath(activeDocumentPath)
+    activeDocumentPath && pathAllows(shareWindow, activeDocumentPath).shareable
       ? activeDocumentPath
       : null;
   // The command registry: the palette renders it and the application menu
@@ -10403,7 +10401,7 @@ function WorkspaceShell(props: {
   const nextUncachedAppRoot =
     canResumeShare && !versionPending
       ? (keptApps.find((entry) => {
-          if (!entry.shown || isMountedSharePath(entry.siteRoot)) return false;
+          if (!entry.shown || !pathAllows(shareWindow, entry.siteRoot).shareable) return false;
           const key = `${workspaceId}\0${currentVersionId}\0${entry.siteRoot}`;
           return !(key in appShareUrls) && !failedAppShareKeys.has(key);
         })?.siteRoot ?? null)
@@ -10566,7 +10564,8 @@ function WorkspaceShell(props: {
   const openAppCollection = (groupId: string, appPath: string, target: AppOpenCollection) => {
     const { datasetPath, datasetId, tableId, history, recordKey } = target;
     const path = transactionalCollectionTabPath(datasetPath, tableId);
-    if (isMountedSharePath(datasetPath) || !openBesideApp(groupId, appPath, path)) return;
+    if (pathAllows(shareWindow, datasetPath).mounted || !openBesideApp(groupId, appPath, path))
+      return;
     // A table already shown beside the app still opens History when asked.
     const groups = wbRef.current.editorGroups;
     const rightId = groups[groups.findIndex((group) => group.id === groupId) + 1]?.id;
@@ -11128,6 +11127,10 @@ function WorkspaceShell(props: {
                                     groupTab?.kind === "collection"
                                       ? groupTab.collectionPath
                                       : null;
+                                  const groupCollectionAllows =
+                                    groupCollectionPath === null
+                                      ? null
+                                      : pathAllows(shareWindow, groupCollectionPath);
                                   const groupScrollTarget =
                                     searchScrollTarget?.groupId === editorGroup.id &&
                                     searchScrollTarget.path === tabPath
@@ -11222,10 +11225,7 @@ function WorkspaceShell(props: {
                                         ) ?? false
                                       }
                                       onRetryHeldCapture={retryHeldCapture}
-                                      readOnly={
-                                        (!!shareView && !shareViewWritable) ||
-                                        isMountedSharePath(path)
-                                      }
+                                      allows={pathAllows(shareWindow, path)}
                                       // The lists name this workspace's own notes, never a received share's.
                                       levelMark={
                                         membershipView
@@ -11237,22 +11237,11 @@ function WorkspaceShell(props: {
                                             )
                                           : null
                                       }
-                                      liveEditingPaused={
-                                        shareView || isMountedSharePath(path)
-                                          ? undefined
-                                          : liveEditingPaused.get(path)
-                                      }
-                                      pendingShare={
-                                        !shareView &&
-                                        !isMountedSharePath(path) &&
-                                        pendingShareWhileOpen.has(path)
-                                      }
+                                      liveEditingPaused={liveEditingPaused.get(path)}
+                                      pendingShare={pendingShareWhileOpen.has(path)}
                                       onOpenLiveDocuments={openLiveDocumentsAt}
-                                      receivedShare={!!shareView || isMountedSharePath(path)}
                                       {...openToEditOffer(path, tabPath)}
-                                      {...(shareView || isMountedSharePath(path)
-                                        ? {}
-                                        : { onSharePath })}
+                                      onSharePath={onSharePath}
                                       recordBody={recordBody}
                                       groupId={editorGroup.id}
                                       isActiveDocument={
@@ -11266,18 +11255,12 @@ function WorkspaceShell(props: {
                                       onOpenMomentDiff={recordBody ? undefined : openMomentDiffTab}
                                       onOpenAboutSection={recordBody ? undefined : openAboutSection}
                                       onUndoAgentRun={
-                                        !recordBody &&
-                                        canUndoAgentRun &&
-                                        !shareView &&
-                                        !isMountedSharePath(path)
+                                        !recordBody && canUndoAgentRun
                                           ? openAgentRunUndo
                                           : undefined
                                       }
                                       onUndoRestoreBatch={
-                                        !recordBody &&
-                                        canUndoAgentRun &&
-                                        !shareView &&
-                                        !isMountedSharePath(path)
+                                        !recordBody && canUndoAgentRun
                                           ? openRestoreBatchUndo
                                           : undefined
                                       }
@@ -11295,8 +11278,7 @@ function WorkspaceShell(props: {
                                       accessEnabled={
                                         !recordBody &&
                                         !versionPending &&
-                                        (!!shareView ||
-                                          isMountedSharePath(path) ||
+                                        (pathAllows(shareWindow, path).received ||
                                           (captureAvailable &&
                                             (cloudStatus !== null
                                               ? cloudStatus.workspaceSynced === true ||
@@ -11344,8 +11326,7 @@ function WorkspaceShell(props: {
                                               : {})}
                                             {...(tabPath &&
                                             !TAB_KINDS[groupTab?.kind ?? "removed"].virtual &&
-                                            !shareView &&
-                                            !isMountedSharePath(tabPath)
+                                            pathAllows(shareWindow, tabPath).shareable
                                               ? { onShare: onSharePath }
                                               : {})}
                                           />
@@ -11473,7 +11454,10 @@ function WorkspaceShell(props: {
                                                             ? openRestoreBatchUndo
                                                             : undefined
                                                         }
-                                                        isPathReadOnly={isMountedSharePath}
+                                                        isPathReadOnly={(momentPath) =>
+                                                          !pathAllows(shareWindow, momentPath)
+                                                            .undoable
+                                                        }
                                                       />
                                                     )
                                                   );
@@ -11860,13 +11844,9 @@ function WorkspaceShell(props: {
                                                         key={`${tabPath}:${collectionLineage}`}
                                                         workspaceId={workspaceId}
                                                         collectionPath={groupCollectionPath}
-                                                        readOnly={
-                                                          (!!shareView && !shareViewWritable) ||
-                                                          isMountedSharePath(groupCollectionPath)
-                                                        }
+                                                        readOnly={!groupCollectionAllows?.editable}
                                                         receivedShare={
-                                                          !!shareView ||
-                                                          isMountedSharePath(groupCollectionPath)
+                                                          groupCollectionAllows?.received
                                                         }
                                                         accessEnded={shareViewEnded}
                                                         writeRefusal={
@@ -11954,12 +11934,12 @@ function WorkspaceShell(props: {
                                                         }
                                                         // A file under shared-with-me is no record of this workspace's Collections, so it has no History.
                                                         onOpenRecordHistory={
-                                                          isMountedSharePath(groupCollectionPath)
+                                                          groupCollectionAllows?.mounted
                                                             ? undefined
                                                             : recordHistory.open
                                                         }
                                                         onOpenMomentDiff={
-                                                          isMountedSharePath(groupCollectionPath)
+                                                          groupCollectionAllows?.mounted
                                                             ? undefined
                                                             : openMomentDiffTab
                                                         }

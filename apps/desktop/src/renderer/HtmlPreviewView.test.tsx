@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DohcDesktopBridge, VisualPreviewRequest } from "../ipc/bridgeContract";
 import { FileInspector } from "./FileInspector";
+import { pathAllows } from "./shell/pathAllows";
 import { settleAfterUnmount, TEST_CONTENT_HASH } from "./FileInspector.draft-fixture";
 import {
   appendCodeEditorText,
@@ -125,7 +126,13 @@ describe("an HTML file's Preview and Source", () => {
   );
 
   it("waits for Run preview on a file someone shared", async () => {
-    render(<FileInspector workspaceId="ws-1" path="orbit.html" receivedShare />);
+    render(
+      <FileInspector
+        workspaceId="ws-1"
+        path="orbit.html"
+        allows={pathAllows({ shareView: true, shareViewWritable: true }, "orbit.html")}
+      />,
+    );
     await userEvent.click(await screen.findByRole("button", { name: "Run preview" }));
     await screen.findByTitle("orbit.html");
     expect(openedHtml()).toEqual([PAGE]);

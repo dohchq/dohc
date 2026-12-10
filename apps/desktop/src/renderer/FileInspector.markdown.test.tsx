@@ -5,6 +5,7 @@ import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { deferred } from "../testing/deferred";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
 import { FileInspector } from "./FileInspector";
+import { pathAllows } from "./shell/pathAllows";
 import { resetOrphanedDrafts } from "./orphanedDrafts";
 import { WYSIWYG_MARKDOWN_THRESHOLD_BYTES } from "../workspaces/workspaceTextLimits";
 
@@ -265,7 +266,7 @@ describe("FileInspector renders markdown through the shared component map", () =
         <FileInspector
           workspaceId="ws-1"
           path="a.md"
-          readOnly
+          allows={pathAllows({ shareView: true }, "a.md")}
           onOpenPath={onOpenPath}
           onButtonNotice={onButtonNotice}
         />,
@@ -299,12 +300,24 @@ describe("FileInspector renders markdown through the shared component map", () =
     try {
       engineDocState.available = true;
       engineDocState.doc = liveDoc;
-      const view = render(<FileInspector workspaceId="ws-1" path="a.md" readOnly={false} />);
+      const view = render(
+        <FileInspector
+          workspaceId="ws-1"
+          path="a.md"
+          allows={pathAllows({ shareView: true, shareViewWritable: true }, "a.md")}
+        />,
+      );
       await waitFor(() => expect(reads).toBe(1));
 
       engineDocState.available = false;
       engineDocState.doc = null;
-      view.rerender(<FileInspector workspaceId="ws-1" path="a.md" readOnly={true} />);
+      view.rerender(
+        <FileInspector
+          workspaceId="ws-1"
+          path="a.md"
+          allows={pathAllows({ shareView: true }, "a.md")}
+        />,
+      );
 
       expect(screen.queryByText("WALKA1O1")).toBeNull();
       expect(screen.queryByTestId("markdown-editor")).toBeNull();

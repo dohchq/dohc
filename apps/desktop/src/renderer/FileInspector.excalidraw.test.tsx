@@ -58,6 +58,7 @@ vi.mock("./ExcalidrawCanvas", () => {
 });
 
 import { FileInspector } from "./FileInspector";
+import { pathAllows } from "./shell/pathAllows";
 import { REPLACED_HISTORY_DRAFT_NOTICE } from "./fileInspectorUi";
 import type { DraftFlush } from "./useAutosavedTextDraft";
 
@@ -234,7 +235,11 @@ describe("FileInspector Excalidraw view", () => {
     const bridge = bridgeFor();
     vi.stubGlobal("dohcDesktop", bridge);
     const view = render(
-      <FileInspector workspaceId="share-1" path="architecture.excalidraw" readOnly />,
+      <FileInspector
+        workspaceId="share-1"
+        path="architecture.excalidraw"
+        allows={pathAllows({ shareView: true }, "architecture.excalidraw")}
+      />,
     );
 
     const canvas = await screen.findByTestId("mock-excalidraw-canvas");
