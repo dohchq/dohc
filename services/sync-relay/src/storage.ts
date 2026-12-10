@@ -566,7 +566,8 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
       workspaceId,
       includeUndrained,
     );
-    return row && !accountIsFenced(this, row.ownerUserId) ? row : null;
+    // The row's owner is the workspace's current owner, so this applies both deletion fences.
+    return row && this.workspaces.owner(workspaceId) !== null ? row : null;
   }
   readServiceHostFeedScope(workspaceId: string) {
     return serviceHostFeedStorage.readServiceHostFeedScope(this, workspaceId);
@@ -1421,7 +1422,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   currentAutomationWorkspace(workspaceId: string) {
     const row = automationWorkspaceStorage.currentAutomationWorkspace(this, workspaceId);
-    return row && !accountIsFenced(this, row.ownerUserId) ? row : null;
+    return row && this.workspaces.owner(workspaceId) !== null ? row : null;
   }
 
   liveClaimLogSeq(input: { workspaceId: string; liveCursor: number }) {
