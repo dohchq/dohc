@@ -34,6 +34,7 @@ import {
   changesSince,
   crates,
   digest,
+  looksForWork,
   workTide,
   type Area,
   type Heard,
@@ -59,6 +60,7 @@ import {
   CRATE_LINES,
   CHAPTER_DONE,
   CHART_EMPTY,
+  MORNING_MS,
   WREN_LAST,
   WORK_ELSEWHERE,
   WORK_HANDOVER,
@@ -75,6 +77,7 @@ import {
   doneSteps,
   enqueue,
   nextCaption,
+  opensMorning,
   OPENING_LINES,
   stepOf,
   stepReaction,
@@ -334,8 +337,11 @@ function App() {
   const [picking, setPicking] = useState(false);
   const [action, setAction] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  // Tock's card: met, or waiting while the owner adds or turns on an agent in Settings.
-  const [tockCard, setTockCard] = useState<"meet" | "setup" | null>(null);
+  const [tockCard, setTockCard] = useState<{
+    shows: "meet" | "setup";
+    ask?: string;
+    options?: { readonly force?: boolean; readonly teach?: string };
+  } | null>(null);
   const [problems] = useState(() => WORLD.problems);
   const [problemsDismissed, setProblemsDismissed] = useState(false);
   // Words Tock passed to the agent this session, so their parcel says so and offers to ask again.
@@ -350,6 +356,7 @@ function App() {
     hint: 0,
     queue: [] as Caption[],
     showing: null as string | null,
+    shownBeat: null as number | null,
     cut: false,
     // Next was pressed for the story line showing.
     next: false,
@@ -492,6 +499,7 @@ function App() {
       setCaption((current) => {
         const shown = nextCaption(current, ui.current, now);
         ui.current.showing = shown?.text ?? null;
+        ui.current.shownBeat = shown?.beat ?? null;
         return shown;
       });
     }, 120);
@@ -539,7 +547,7 @@ function App() {
     (again: boolean) => {
       const state = ui.current;
       const brought = state.crateLog?.length ?? 0;
-      if (state.looking || brought < CHAPTER || brought >= CRATES.length) return;
+      if (state.looking || !looksForWork(state.beat, brought)) return;
       state.looking = true;
       void (client.workSummary?.({ after: 0 }) ?? Promise.resolve<WorkSummary>({ on: false }))
         .catch((): WorkSummary => ({ on: false }))
@@ -560,6 +568,27 @@ function App() {
       for (const ms of LOOK_AFTER_SWITCH) window.setTimeout(() => look(false), ms);
     });
   }, [client, look, say]);
+
+  // The morning card, once dawn has risen or at a press on its line. A morning undone since lets the island go on.
+  const endingTimer = useRef(0);
+  const reveal = useCallback(() => {
+    window.clearTimeout(endingTimer.current);
+    endingTimer.current = 0;
+    const made = ui.current.beat === 8;
+    setEnding(made);
+    // The keeper's last lines go on under the card at reading pace, not waiting for Next behind it.
+    if (made) ui.current.release = 1;
+    else {
+      setHeld(false);
+      ui.current.endingAt = null;
+    }
+  }, []);
+  useEffect(() => () => window.clearTimeout(endingTimer.current), []);
+  const skipToMorning = useCallback(() => {
+    const skip = opensMorning(endingTimer.current !== 0, ui.current.shownBeat, ui.current.beat);
+    if (skip) reveal();
+    return skip;
+  }, [reveal]);
 
   // The island looks on load, when it comes to the front or into view, and every few minutes in view.
   const loaded = crateLog !== null;
@@ -608,9 +637,13 @@ function App() {
         }
         if (answer === "sent" && teach) {
           setAskedWords((words) => new Set(words).add(teach));
+          setParcel((open) => (open && plainWord(open.word) === teach ? null : open));
           say(state.beat < 5 ? TEACH_SENT : TOCK_SENT, true);
         } else if (answer === "sent") say(TOCK_SENT, true);
-      } else if (answer === "setup") setTockCard("setup");
+      } else if (answer === "setup")
+        setTockCard(
+          text === undefined ? { shows: "setup" } : { shows: "setup", ask: text, options },
+        );
       else if (answer === "busy") say(TOCK_BUSY, true);
       else {
         setTockCard(null);
@@ -625,8 +658,13 @@ function App() {
     if (ui.current.tockAwake) return say(TOCK_AWAKE[1]!, true);
     say(TOCK_MEET, true);
     // A phone has no agent to wake: the keeper's line says Tock wakes on the computer.
-    if (!AWAY) setTockCard("meet");
+    if (!AWAY) setTockCard({ shows: "meet" });
   }, [say]);
+  // A button asking Tock for a job: asleep, Tock's card shows first and wakes it with the job.
+  const requestTock = (ask: string) => {
+    if (ui.current.tockAwake) void askTock(ask);
+    else setTockCard({ shows: "meet", ask });
+  };
   // A file from the island's folder, beside it. Where dohc can't open it, the keeper says where it is.
   const openOwn = (file: string) =>
     openOwnFile(client, file).then(
@@ -1293,17 +1331,12 @@ function App() {
       if (current === 8 && before && before.current < 8 && !crating) {
         setHeld(true);
         state.endingAt = now;
-        window.setTimeout(() => {
-          const made = ui.current.beat === 8;
-          setEnding(made);
-          // The keeper's last lines go on under the card at reading pace, not waiting for Next behind it.
-          if (made) ui.current.release = 1;
-          if (!made) {
-            setHeld(false);
-            ui.current.endingAt = null;
-          }
-        }, 9000);
+        window.clearTimeout(endingTimer.current);
+        endingTimer.current = window.setTimeout(() => reveal(), MORNING_MS);
       }
+      if (current < 8 && endingTimer.current) reveal();
+      // At morning, loaded or made, the island reads the work summary, so its card can offer the switch.
+      if (current === 8) look(true);
       const k = state.keeper;
       const path = findPath(tileOf(k), beat.at, settled.ground);
       if (path && path.length < 40) k.path = path;
@@ -1844,7 +1877,7 @@ function App() {
         case "Enter":
         case "NumpadEnter":
           event.preventDefault();
-          ui.current.next = true;
+          if (!skipToMorning()) ui.current.next = true;
           break;
         case "KeyR":
           rewrite();
@@ -1877,7 +1910,7 @@ function App() {
       window.removeEventListener("blur", blur);
       document.removeEventListener("visibilitychange", hidden);
     };
-  }, [begin, rewrite, hint, closeChart, started]);
+  }, [begin, rewrite, hint, closeChart, skipToMorning, started]);
 
   useEffect(() => () => audio.current?.dispose(), []);
 
@@ -2073,7 +2106,7 @@ function App() {
             if (open.record) openRecord(open.record);
             else void openThings({ history: open.history && !AWAY });
           }}
-          onAsk={(text) => void askTock(text)}
+          onAsk={requestTock}
           onFocus={() => canvas.current?.focus()}
         />
       )}
@@ -2173,7 +2206,7 @@ function App() {
           className={caption.wait ? "island-caption island-caption-wait" : "island-caption"}
           aria-live="polite"
           onClick={() => {
-            ui.current.next = true;
+            if (!skipToMorning()) ui.current.next = true;
             canvas.current?.focus();
           }}
         >
@@ -2211,16 +2244,35 @@ function App() {
             physics in its own files. Everything in dohc works just like this island: local folders
             you own.
           </p>
+          {!AWAY ? (
+            <p>
+              Pages, Collections, Files, and Chats are in your workspace sidebar. Sync a workspace
+              to share pages, Collections, and other apps by link.
+            </p>
+          ) : (
+            <p>Pages, Collections, and Files are on Home, and Chats is in your tab bar.</p>
+          )}
+          {!AWAY &&
+            heard &&
+            (crateLog?.length ?? 0) < CRATES.length &&
+            (heard.on ? (
+              <p>
+                Work summary is on. Wren's later crates arrive the morning after you finish work in
+                this workspace.
+              </p>
+            ) : (
+              <p>
+                Turn on Work summary, and Wren's later crates arrive the morning after you finish
+                work in this workspace. The island only sees that you finished work here, never what
+                you wrote.
+              </p>
+            ))}
           <div className="island-card-actions">
-            {!AWAY && (
-              <button type="button" onClick={() => void askTock(BUILD_REQUEST)}>
-                Ask Tock to build an app
-              </button>
-            )}
             <button
               type="button"
-              className="quiet"
               onClick={() => {
+                window.clearTimeout(endingTimer.current);
+                endingTimer.current = 0;
                 setEnding(false);
                 setHeld(false);
                 ui.current.endingAt = null;
@@ -2233,6 +2285,16 @@ function App() {
             >
               Keep playing
             </button>
+            {!AWAY && heard && !heard.on && (crateLog?.length ?? 0) < CRATES.length && (
+              <button type="button" className="quiet" onClick={turnOn}>
+                Turn on Work summary
+              </button>
+            )}
+            {!AWAY && (
+              <button type="button" className="quiet" onClick={() => requestTock(BUILD_REQUEST)}>
+                Ask Tock to build an app
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -2275,7 +2337,7 @@ function App() {
             bottle={bottle}
             result={result}
             onOpen={() => void openThings({})}
-            onAsk={(text) => void askTock(text)}
+            onAsk={requestTock}
             onFile={openOwn}
             onClose={() => {
               setShelved(true);
@@ -2286,10 +2348,10 @@ function App() {
         )}
       {tockCard && (
         <TockCard
-          shows={tockCard}
+          shows={tockCard.shows}
           onWake={(event) => {
             handBack(event);
-            void askTock();
+            void askTock(tockCard.ask, tockCard.options);
           }}
           onClose={(event) => {
             handBack(event);

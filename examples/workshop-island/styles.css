@@ -390,6 +390,8 @@ body {
   left: 50%;
   transform: translate(-50%, -50%);
   width: min(360px, calc(100% - 32px));
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
   animation: wi-fade 600ms ease-out;
 }
 
