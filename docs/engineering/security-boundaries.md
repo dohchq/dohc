@@ -337,6 +337,20 @@ the person tapped. The phone asks before that link leaves dohc, and only for
 HTTPS outside the dohc server and the app domain (`apps/mobile/src/apps/`).
 The app's own requests and subresources follow its CSP.
 
+An app opens its own table or record on the phone the way it does beside it on
+the desktop, through the broker's `host.openCollection`, which needs a click
+or key press in the app. A phone launch's bootstrap answers it by navigating
+its own page to `/open-collection` on the launch host. The web view refuses
+that load like any other and, only for a top-level load of exactly that host
+and path, opens the Collection above the app, at the alias the app's review
+says it reaches. The app's frame has no top navigation, so it can't make that
+request itself; its own load of the address does nothing. The phone has no
+History, so the bootstrap answers a History request false. The same way, when a
+phone launch's session ends with its app still there, the bootstrap loads
+`/ended`, and the phone launches the app again if it's still the running app and
+still approved, as a tap on Open would. Each launch keeps its own ten minutes
+and the relay's checks, and one that ends within a minute isn't opened again.
+
 - iOS uses react-native-webview: incognito, a navigation rule for every frame,
   and a separate web content process.
 - Android uses dohc's own view (`apps/mobile/modules/app-web-view`), which
@@ -800,8 +814,9 @@ desktop deletes them the next time it checks the switch. A new approval of a cha
 that keeps the key keeps the switch.
 
 The summary stays on the owner's computer. Personal apps, member apps, remote publishing,
-the relay's owner publish and reactivate routes, and sending to the phone refuse or skip
-the app. Only an app open in a Main editor tab can read it. A version preview, a side
+and the relay's owner publish and reactivate routes refuse the app. Sending to the phone
+sends it without the key, so the phone's copy is approved on the phone as one that can't
+read the summary. Only an app open in a Main editor tab can read it. A version preview, a side
 panel, the external browser, and share-web answer that it's off.
 
 Work starts counting when the owner turns on the switch. The first day includes only page

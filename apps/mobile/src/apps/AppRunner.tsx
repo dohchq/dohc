@@ -1,4 +1,4 @@
-import { Stack, useRouter } from "expo-router";
+import { Stack, useIsFocused, useRouter } from "expo-router";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { AppState, View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
@@ -11,6 +11,7 @@ import { HoldScreen } from "../workspace/ListStates";
 import { createNavigationRule, externalLink } from "./appNavigation";
 import type { RunningApp } from "./appStore";
 import { offerLink } from "./offerLink";
+import { useAppRequests } from "./openFromApp";
 
 // The running app, full screen in its own web view. The screen opens as its launch starts, and shows loading until it
 // runs. Native Back closes it, and the screen leaves whenever the runner ends the app or its launch. When its web
@@ -36,9 +37,14 @@ export function AppRunScreen() {
   const { origin } = useSignIn();
   const running = useSyncExternalStore(runner.subscribe, runner.state);
   const launching = useSyncExternalStore(runner.subscribe, runner.launching);
+  // A launch the app asked for while it ran ends with the screen.
+  const [leaving] = useState(() => new AbortController());
+  useEffect(() => () => leaving.abort(), [leaving]);
+  // Only while it's on top: a Collection the app opened above it stays until Back brings the person here.
+  const focused = useIsFocused();
   useEffect(() => {
-    if (!running && !launching && router.canGoBack()) router.back();
-  }, [running, launching, router]);
+    if (focused && !running && !launching && router.canGoBack()) router.back();
+  }, [focused, running, launching, router]);
   // Leaving the screen, by Back or otherwise, ends the app, but keeps a stopped app for its review to show.
   useEffect(
     () => () => {
@@ -76,6 +82,7 @@ export function AppRunScreen() {
           key={running.key}
           app={running}
           serverOrigin={origin}
+          leaving={leaving.signal}
           onEnd={() => runner.stop()}
         />
       ) : running ? (
@@ -83,6 +90,7 @@ export function AppRunScreen() {
           key={running.key}
           app={running}
           serverOrigin={origin}
+          leaving={leaving.signal}
           onStopped={() => runner.stop()}
         />
       ) : launching ? (
@@ -95,14 +103,17 @@ export function AppRunScreen() {
 function AppView({
   app,
   serverOrigin,
+  leaving,
   onStopped,
 }: {
   app: RunningApp;
   serverOrigin: string;
+  leaving: AbortSignal;
   onStopped(): void;
 }) {
   const theme = useTheme();
   const [allows] = useState(() => createNavigationRule(app.action));
+  const ask = useAppRequests(app, leaving);
   return (
     <WebView
       style={{ flex: 1, backgroundColor: theme.bg }}
@@ -117,7 +128,10 @@ function AppView({
       sharedCookiesEnabled={false}
       javaScriptCanOpenWindowsAutomatically={false}
       originWhitelist={ANY_ORIGIN}
-      onShouldStartLoadWithRequest={allows}
+      onShouldStartLoadWithRequest={(request) => {
+        void ask(request);
+        return allows(request);
+      }}
       onOpenWindow={(event) => {
         const url = externalLink(event.nativeEvent.targetUrl, app.action, serverOrigin);
         if (url) offerLink(url);
@@ -134,16 +148,19 @@ function AppView({
 function AndroidAppView({
   app,
   serverOrigin,
+  leaving,
   onEnd,
 }: {
   app: RunningApp;
   serverOrigin: string;
+  leaving: AbortSignal;
   onEnd(): void;
 }) {
   // Android draws under the keyboard and the system bar, so the app's view ends above both, and scrolls its focused
   // field into sight.
   const keyboard = useKeyboardState((state) => (state.isVisible ? state.height : 0));
   const { bottom } = useSafeAreaInsets();
+  const ask = useAppRequests(app, leaving);
   if (!AppWebView) return null;
   return (
     <AppWebView
@@ -154,6 +171,7 @@ function AndroidAppView({
         const url = externalLink(event.nativeEvent.url, app.action, serverOrigin);
         if (url) offerLink(url);
       }}
+      onAsk={(event) => void ask({ url: event.nativeEvent.url, isTopFrame: true })}
       onEnd={onEnd}
     />
   );

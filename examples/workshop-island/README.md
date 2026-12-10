@@ -11,6 +11,8 @@ A small night island where what's written is true. Everything the sea brought is
 - Enter, or a click on the keeper's line, goes to the next line of the story.
 - Q shows every thing's line number. H asks the keeper for a hint. M turns the sound off.
 
+On a phone or tablet, tap where you want to go, and tap a thing to walk over and pick it up. The button beside **Rewrite** does what E does: **Pick up**, **Put down**, **Board** or **Read**. **Rewrite** shows every line: tap a thing, and its record opens in **Things** over the island, or tap anywhere else for all of Things. Back comes back to the island. **Hint** is H.
+
 **What to do**, top left, gives each part of the story's goal and steps, with buttons that open **Things**, its **History**, or the record a step is about. A puzzle step's **Hint** shows its answer.
 
 ## Crates from your work
@@ -19,7 +21,9 @@ The first six crates come one after another. From crate 7, a crate washes up the
 
 For that, turn on **Work summary** in the island's review card. The island's **Turn on Work summary** button opens it. The island then learns that you worked, whether it was a page or an app, and whether you or an agent did it. It never sees the work itself. Work counts in this workspace only.
 
-An app that reads the work summary runs only in its own tab in the dohc window, on your computer. It can't be shared, sent to the phone, or approved from the CLI or MCP. In any other view, the island waits as if the switch were off.
+An app that reads the work summary runs only in its own tab in the dohc window, on your computer. It can't be shared or approved from the CLI or MCP. In any other view, the island waits as if the switch were off.
+
+The phone gets the island without the work summary. There it plays the crates your computer brought in, and the next one comes in on the computer. History and world.json are in dohc on your computer; on the phone, the island says so, and you write a word back in Things where you'd press Undo edit.
 
 ## Files
 

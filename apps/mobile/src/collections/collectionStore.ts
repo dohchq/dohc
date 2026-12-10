@@ -168,6 +168,8 @@ export interface WorkspaceCollections {
   more(): Promise<void>;
   /** Keeps a record of the table on screen for its own screen. */
   openRecord(record: CollectionRecord): void;
+  /** Puts `datasetId` on screen at `tableId` and keeps its record `id` for its own screen, as an app asked. True once open. */
+  openRecordAt(datasetId: string, tableId: string, id: RecordId): Promise<boolean>;
   /** The record's screen closed, so a Reload on its way no longer lands. */
   closeRecord(): void;
   /** Each record's last change, by `recordKey`. */
@@ -764,6 +766,31 @@ export function createWorkspaceCollections(
       update(view.datasetId, {
         opened: { tableId: view.tableId, record, files: view.files, relations: view.relations },
       });
+    },
+    async openRecordAt(datasetId, tableId, id) {
+      await this.open(datasetId);
+      if (view?.datasetId === datasetId && view.tableId !== tableId)
+        await this.chooseTable(tableId);
+      const table = view?.description?.tables.find((table) => table.tableId === tableId);
+      if (view?.datasetId !== datasetId || !table) return false;
+      const request = recordReads.next();
+      try {
+        const read = await operations.record(datasetId, table, id);
+        if (
+          !isLive() ||
+          !recordReads.isLatest(request) ||
+          view?.datasetId !== datasetId ||
+          !read.record
+        )
+          return false;
+        forget(recordKey(datasetId, tableId, id));
+        update(datasetId, {
+          opened: { tableId, record: read.record, files: read.files, relations: read.relations },
+        });
+        return true;
+      } catch {
+        return false;
+      }
     },
     closeRecord: () => void recordReads.next(),
     changes: () => changes,

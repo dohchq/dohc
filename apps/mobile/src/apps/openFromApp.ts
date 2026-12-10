@@ -1,0 +1,65 @@
+import { useNavigation, useRouter } from "expo-router";
+import { useCallback, useRef } from "react";
+import { useAccountStores } from "../account/AccountProvider";
+import { collectionRequest, sessionEnded, type LoadRequest } from "./appNavigation";
+import type { RunningApp } from "./appStore";
+
+// A session that ended sooner than this after it opened isn't opened again, so a launch that fails at once can't loop.
+const REOPEN_AFTER_MS = 60_000;
+
+/**
+ * What the running app's bootstrap asks of the phone, by a top load the web view refuses (appNavigation.ts):
+ * - a table, or one of its records, shown above the app, as the desktop shows it beside the app. The app keeps running
+ *   under it, and Back returns to it. Only a Collection the app's review says it reaches opens, one at a time, and only
+ *   while the app is on top.
+ * - its session ended with the app still there: the app opens again while it's still the running app and approved, as
+ *   a tap on Open would. Each launch keeps its own time and the server's checks.
+ */
+export function useAppRequests(app: RunningApp, leaving: AbortSignal) {
+  const router = useRouter();
+  const navigation = useNavigation();
+  const { apps, collections, runner } = useAccountStores();
+  const busy = useRef(false);
+  return useCallback(
+    async (request: LoadRequest) => {
+      const current = () => runner.state()?.key === app.key;
+      const here = () => current() && navigation.isFocused();
+      const asked = collectionRequest(request, app.action);
+      const ended = !asked && sessionEnded(request, app.action);
+      if (busy.current || !apps || !(asked ? here() : ended && current())) return;
+      busy.current = true;
+      try {
+        if (ended) {
+          const listed = apps
+            .state()
+            .apps?.find((each) => each.publicationId === app.publicationId);
+          // Otherwise the app stops, and its review says so.
+          if (listed?.approved && Date.now() - app.startedAtMs >= REOPEN_AFTER_MS)
+            await apps.open({ ...listed, name: app.name }, leaving);
+          else runner.stop();
+          return;
+        }
+        if (!asked || !collections) return;
+        const review =
+          apps.cachedReview(app.publicationId) ?? (await apps.readReview(app.publicationId));
+        const reached = review.reach.find((each) => (each.alias ?? undefined) === asked.dataset);
+        if (!reached || !here()) return;
+        if (asked.record === undefined)
+          router.push({
+            pathname: "/collection",
+            params: { id: reached.datasetId, table: asked.table },
+          });
+        else if (
+          (await collections.openRecordAt(reached.datasetId, asked.table, asked.record)) &&
+          here()
+        )
+          router.push("/collection-record");
+      } catch {
+        // Nothing opens; the app still runs, or its review says why it stopped.
+      } finally {
+        busy.current = false;
+      }
+    },
+    [app, apps, collections, runner, router, navigation, leaving],
+  );
+}

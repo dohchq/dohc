@@ -21,6 +21,7 @@ import {
 } from "./game/crates.ts";
 import { Game } from "./game/game.ts";
 import { askAgent, openThings } from "./game/host.ts";
+import { AWAY_LINES } from "./game/phone.ts";
 import {
   BEATS,
   BOARD,
@@ -2577,6 +2578,14 @@ describe("Workshop Island crates", () => {
       op: "forfeit",
       crate: 2,
     });
+    // A phone's copy is never where world.json changes, and may be behind the computer's: it keeps the mark and waits.
+    expect(crates(new Island([box], play.rules), [open], true, "x", "Laws differ.")).toMatchObject({
+      next: null,
+      blocked: "Laws differ.",
+    });
+    expect(
+      crates(new Island([box], play.rules), [open], true, "w", "Laws differ.").blocked,
+    ).toBeNull();
     // Kept, its box waits off the map for the keep's beat, then it's stowed, and only then does the next crate come. A
     // box deleted from the table doesn't hold it up.
     const kept = { ...open, lines: 1 };
@@ -3321,6 +3330,41 @@ describe("Workshop Island crates in the ledger", () => {
     const values = { [WORD_FIELD]: "lens" };
     early.call("pack", { id: own, expectedVersion: early.version(own!), values, helper: true });
     expect(early.changes()).toBe(1);
+  });
+
+  it("keeps crate 22 at par with the words written back, as on a phone, which has no History", () => {
+    const { call, readBottles, skipTo, changes, version, move, open } = ledger();
+    const rewrite = rewriter(call, version);
+    readBottles();
+    skipTo(22);
+    const [map, nest, bottle] = open(22);
+    for (const [id, word] of [
+      [bottle!, "lantern"],
+      [map!, "lens"],
+    ] as const)
+      call("pack", {
+        id,
+        expectedVersion: version(id),
+        values: { [WORD_FIELD]: word },
+        helper: true,
+      });
+    rewrite(nest!, "sticks", "high");
+    for (const line of [map!, bottle!, nest!]) move(line, "bay");
+    move(map!, "bay-floor");
+    move(bottle!, "beach");
+    move(nest!, "beach");
+    // The person's own Word edits in Things, one change each, where History's Undo edits were.
+    rewrite(map!, "map");
+    rewrite(nest!, "nest");
+    expect(changes()).toBe(2);
+    move(map!, "bay");
+    move(map!, "beach");
+    expect(call("keep", { crate: 22 })).toEqual({ crate: 22, lines: CRATES[21]!.par });
+  });
+
+  it("says on a phone only lines the keeper has", () => {
+    const keeper = readFileSync(join(here, "game", "keeper.ts"), "utf8");
+    for (const line of Object.keys(AWAY_LINES)) expect(keeper, line).toContain(line);
   });
 
   it("forfeits from the app, and the next crate reuses the last one's lines", () => {

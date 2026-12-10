@@ -42,6 +42,7 @@ import {
 } from "./game/crates.ts";
 import { Game, STEP, type Facing, type GameEvent } from "./game/game.ts";
 import { askAgent, openOwnFile, openThings as openTable } from "./game/host.ts";
+import { AWAY, ON_COMPUTER, TOUCH, phoneWords } from "./game/phone.ts";
 import {
   BEATS,
   BOARD,
@@ -318,6 +319,8 @@ function App() {
     setFolds((count) => count + 1);
   };
   const [muted, setMuted] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [action, setAction] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   // Tock's card: met, or waiting while the owner adds or turns on an agent in Settings.
   const [tockCard, setTockCard] = useState<"meet" | "setup" | null>(null);
@@ -344,6 +347,13 @@ function App() {
     settled: null as Island | null,
     effects: [] as Effect[],
     labels: false,
+    // Rewrite on a touch screen: every line shows until a tap picks one.
+    picking: false,
+    // What a finger's action button does now, as E would.
+    action: null as string | null,
+    // World pixels the cards cover along a touch screen's top, measured a few times a second.
+    inset: 0,
+    insetAt: 0,
     barrelBurst: false,
     keeper: { x: 0, y: 0, path: [] as Tile[], next: 0, alpha: 1, facing: "down" as Facing },
     camera: { x: 0, y: 0 },
@@ -427,6 +437,7 @@ function App() {
       wait = false,
     ) => {
       if (!text) return;
+      text = typeof text === "string" ? phoneWords(text) : text.map(phoneWords);
       const state = ui.current;
       // A reaction the keeper is saying right now isn't said twice, when a step and the settled island both see it.
       // Asked for again, it stays up.
@@ -446,7 +457,22 @@ function App() {
   );
 
   useEffect(() => {
+    // Out of sight, as under a phone's Things, the keeper waits, and a line on screen keeps its time.
+    let hiddenAt = 0;
+    const seen = () => {
+      if (document.hidden) hiddenAt = performance.now();
+      else if (hiddenAt) {
+        const gap = performance.now() - hiddenAt;
+        hiddenAt = 0;
+        setCaption(
+          (current) =>
+            current && { ...current, start: current.start + gap, until: current.until + gap },
+        );
+      }
+    };
+    document.addEventListener("visibilitychange", seen);
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       const now = performance.now();
       setCaption((current) => {
         const shown = nextCaption(current, ui.current, now);
@@ -454,13 +480,27 @@ function App() {
         return shown;
       });
     }, 120);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", seen);
+    };
   }, []);
 
   const openThings = useCallback(
     async (input: { history?: boolean; record?: number }) => {
-      if (!(await openTable(client, input)))
-        say("Things is in your sidebar, under the island's folder.", true);
+      ui.current.picking = false;
+      setPicking(false);
+      const opened = await openTable(client, input);
+      if (!opened)
+        say(
+          !AWAY
+            ? "Things is in your sidebar, under the island's folder."
+            : input.history
+              ? ON_COMPUTER.history
+              : ON_COMPUTER.things,
+          true,
+        );
+      return opened;
     },
     [client, say],
   );
@@ -747,13 +787,15 @@ function App() {
         if (out && state.crates?.open) {
           const after = new Island(applyWrite([...g.scene.things], write), WORLD);
           const cause = causeOf(out, after, state.laws, write, step.fromWord);
-          if (cause && cause !== state.wrong && !state.causes.has(cause)) {
+          // As the caption shows it, so H and the queue find it on a phone too.
+          const shown = cause && phoneWords(cause);
+          if (shown && shown !== state.wrong && !state.causes.has(shown)) {
             say(cause, write.law === "visitor", state.beat);
             state.focus = { ...step.to, until: g.now + readMs(cause), full: true, said: true };
           }
-          if (cause) {
+          if (cause && shown) {
             state.told.add(cause);
-            state.causes.add(cause);
+            state.causes.add(shown);
           }
           // A wrong not said yet that the island no longer shows, as when an Undo edit lands behind a long line, is dropped,
           // and can be said if it comes back.
@@ -762,7 +804,7 @@ function App() {
             if (state.queue.some((line) => line.text === wrong)) state.causes.delete(wrong);
             state.queue = state.queue.filter((line) => line.text !== wrong);
           }
-          state.wrong = cause;
+          state.wrong = shown;
         }
         break;
       }
@@ -961,6 +1003,10 @@ function App() {
                 : "stand",
         alpha: k.alpha,
       };
+      if (TOUCH && time - state.insetAt > 250) {
+        state.insetAt = time;
+        state.inset = topCover(element, state.scale / dpr);
+      }
       // The view's top-left corner and scale, for scripts that click a tile the way a player would.
       const corner = worldPoint(0, 0, state, element);
       const view = `${Math.round(corner.x)},${Math.round(corner.y)},${state.scale}`;
@@ -987,12 +1033,13 @@ function App() {
         island,
         keeper: keeperView,
         effects: state.effects,
-        labels: state.labels,
+        labels: state.labels || state.picking,
         reducedMotion: state.reducedMotion,
         barrelBurst: state.barrelBurst,
         ending: state.endingAt !== null,
         camera,
         scale: state.scale,
+        inset: state.inset,
         shelf: state.bottles,
         chart: state.crates?.kept.length ?? 0,
         landing: state.landing ? Math.min(1, (now - state.landing) / KEEP_LANDS) : 1,
@@ -1019,6 +1066,10 @@ function App() {
             : 0,
         tockAwake: state.tockAwake,
       });
+      if (TOUCH && g) {
+        const next = actionOf(g);
+        if (next !== state.action) setAction((state.action = next));
+      }
       pace.drew(time, performance.now() - started);
     };
     step(last);
@@ -1268,14 +1319,24 @@ function App() {
       const step = BEATS[state.beat]?.steps.findIndex((each) => each.open?.record === line) ?? -1;
       state.opened = Math.max(state.opened, step);
       const thing = game.current?.thing(line);
-      void openThings({ record: line });
-      if (thing) say(`Line ${line}, ${thing.word}. Change its Word in Things.`, true);
+      void openThings({ record: line }).then((opened) => {
+        if (thing && !(AWAY && opened))
+          say(`Line ${line}, ${thing.word}. Change its Word in Things.`, true);
+      });
     },
     [openThings, say],
   );
   const rewrite = useCallback(() => {
     const g = game.current;
     if (!g) return;
+    // A finger has no hover: Rewrite shows every line, and the next tap picks the thing.
+    if (TOUCH) {
+      const picking = !ui.current.picking;
+      ui.current.picking = picking;
+      setPicking(picking);
+      if (picking) say("Tap a thing to rewrite it.", true);
+      return;
+    }
     const line = g.hover ?? g.reachableLine() ?? g.heldThing()?.line ?? null;
     if (line === null) say("Point at something first. Then R opens its line in Things.", true);
     else openRecord(line);
@@ -1328,7 +1389,13 @@ function App() {
     const bottlesRead = state.bottles?.read === MESSAGES.length;
     if (!state.crateLog || !bottlesRead) return;
     const last = state.crates;
-    const now = crates(settled, state.crateLog, bottlesRead, LAWS_DIGEST);
+    const now = crates(
+      settled,
+      state.crateLog,
+      bottlesRead,
+      LAWS_DIGEST,
+      AWAY ? ON_COMPUTER.stale : null,
+    );
     state.crates = now;
     const key = `${now.out?.crate} ${now.open} ${now.carried} ${now.out?.fair} ${now.kept.length} ${now.blocked}`;
     if (key !== state.crateKey) {
@@ -1416,7 +1483,15 @@ function App() {
       if (now.kept.length === CHAPTER) {
         // Wren's invitation only once work can reach the island; the chart offers the switch until then.
         const heard = state.heard;
-        say(!heard?.on ? WORK_HANDOVER[0]! : heard.arrivals.length ? WORK_READY : WORK_HANDOVER);
+        say(
+          AWAY
+            ? ON_COMPUTER.crates(CHAPTER + 1)
+            : !heard?.on
+              ? WORK_HANDOVER[0]!
+              : heard.arrivals.length
+                ? WORK_READY
+                : WORK_HANDOVER,
+        );
         look(true);
       }
     }
@@ -1577,6 +1652,7 @@ function App() {
     const out = state.crates?.out;
     const cut = cutOff(g.island);
     if (cut) return say(cut, true);
+    if (out && state.crates?.open && state.crates.blocked) return say(state.crates.blocked, true);
     if (out && state.crates?.open) {
       // Why it went wrong comes first, and so does the helper's repack: H waits behind them, then answers the island
       // as it is.
@@ -1597,7 +1673,10 @@ function App() {
     const tide = workTide(state.crateLog?.length ?? 0, false, state.heard);
     const over = g.now >= state.tideAfter && !state.lookWest && !state.listAfter;
     if (over && (tide.do === "wait" || tide.do === "switch"))
-      return say(workWaits(tide.crate, tide.do === "wait"), true);
+      return say(
+        AWAY ? ON_COMPUTER.crates(tide.crate) : workWaits(tide.crate, tide.do === "wait"),
+        true,
+      );
     if (chapterEnd(kept)) {
       // The last keep's beat turns the view west itself, once the light is lit, and holds it there for the reply.
       // A look already under way plays out, so its light and sound stay in step.
@@ -1729,7 +1808,7 @@ function App() {
     const x = (event.clientX - rect.left) * dpr;
     const y = (event.clientY - rect.top) * dpr;
     const state = ui.current;
-    const frame = { camera: state.camera, scale: state.scale };
+    const frame = { camera: state.camera, scale: state.scale, inset: state.inset };
     const point = worldPoint(x, y, frame, element);
     // A thing afloat wins over one on the floor beneath it.
     let line: number | null = null;
@@ -1750,6 +1829,8 @@ function App() {
   };
 
   const onMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    // A finger has no hover: a drag mustn't leave a target for Rewrite.
+    if (event.pointerType !== "mouse") return;
     const g = game.current;
     const hit = pointAt(event);
     if (!g || !hit) return;
@@ -1769,9 +1850,28 @@ function App() {
     const hit = pointAt(event);
     if (!g || !hit) return;
     closeChart();
+    if (ui.current.picking) {
+      ui.current.picking = false;
+      setPicking(false);
+      // The sky, or a thing under a pile, is a line too: Things lists them all.
+      if (hit.line !== null) openRecord(hit.line);
+      else void openThings({});
+      return;
+    }
     // Tock answers a click from anywhere, hands full or not.
     if (hit.line === null && onTock(hit.tile)) return meetTock();
     const held = g.heldThing();
+    // The keeper's board by the hearth: walk up and read it, as E does in front of it.
+    const board = SPOT_TILES.board;
+    if (TOUCH && hit.line === null && !held && hit.tile.x === board.x && hit.tile.y === board.y) {
+      const read = () => {
+        g.faceToward(board);
+        g.interact();
+      };
+      if (!g.walkTo({ x: board.x, y: board.y + 1 }, read) && !g.walkTo(board, read, true))
+        mark(g, hit.tile, false);
+      return;
+    }
     // Wren's chart: walk up to the board and read it.
     if (hit.line === null && !held && onBoard(hit.tile)) {
       // Read from in front of it, whichever way you came.
@@ -1830,6 +1930,11 @@ function App() {
     });
   }
 
+  const toggleSound = () => {
+    audio.current ??= createIslandAudio();
+    audio.current.muted = !audio.current.muted;
+    setMuted(audio.current.muted);
+  };
   const beat = game.current?.island.current ?? 1;
   const crateShown = crate && (crate.out || crate.kept.length > 0) ? crate : null;
   // The chart's lines, read at its board, or once every crate is kept until they're put away.
@@ -1846,21 +1951,29 @@ function App() {
   // Not over chapter one's last beat: the hand-over says it first.
   const waits =
     !westAhead && (tide.do === "wait" || tide.do === "switch")
-      ? workWaits(tide.crate, tide.do === "wait")
+      ? AWAY
+        ? ON_COMPUTER.crates(tide.crate)
+        : workWaits(tide.crate, tide.do === "wait")
       : null;
   const teach = parcel && plainWord(parcel.word);
   // A click on a card's button hands the keys back to the island, so Space can't press it again.
   const handBack = (event: React.MouseEvent) => event.detail > 0 && canvas.current?.focus();
 
   return (
-    <main className="island" data-beat={beat}>
+    <main className="island" data-beat={beat} data-touch={TOUCH || undefined}>
       <canvas
         ref={canvas}
         className="island-canvas"
         tabIndex={0}
-        aria-label="Workshop Island. Arrow keys or WASD to walk, E to pick up or put down, R to rewrite, H for a hint."
+        aria-label={
+          TOUCH
+            ? "Workshop Island. Tap where to walk, and tap a thing to pick it up or put it down."
+            : "Workshop Island. Arrow keys or WASD to walk, E to pick up or put down, R to rewrite, H for a hint."
+        }
         onPointerMove={onMove}
-        onPointerDown={onClick}
+        // A finger acts as it lifts, when the tap counts as the person's: sound starts, and Things can open.
+        onPointerDown={(event) => event.pointerType === "mouse" && onClick(event)}
+        onPointerUp={(event) => event.pointerType !== "mouse" && onClick(event)}
       />
       {guide && burst && guide.beat < 8 && !ending && !bottle && !crateShown && (
         <GoalPanel
@@ -1874,7 +1987,7 @@ function App() {
             if (open.file) return void openOwn(open.file).then((opened) => opened && reached());
             reached();
             if (open.record) openRecord(open.record);
-            else void openThings({ history: open.history });
+            else void openThings({ history: open.history && !AWAY });
           }}
           onAsk={(text) => void askTock(text)}
           onFocus={() => canvas.current?.focus()}
@@ -1954,7 +2067,7 @@ function App() {
           {caption.text}
           {caption.wait && (
             <button type="button" className="island-next">
-              Next <kbd>Enter</kbd>
+              Next{!TOUCH && <kbd>Enter</kbd>}
             </button>
           )}
         </p>
@@ -1968,9 +2081,9 @@ function App() {
       {showStart && things && (
         <div className={pageTurn ? "island-start island-page" : "island-start"}>
           {pageTurn ? (
-            <p>The island changed while you were away. Press any key.</p>
+            <p>The island changed while you were away. {TOUCH ? "Tap" : "Press any key"}.</p>
           ) : (
-            <p>Press any key</p>
+            <p>{TOUCH ? "Tap to start" : "Press any key"}</p>
           )}
         </div>
       )}
@@ -2024,6 +2137,7 @@ function App() {
             ready={!!heard?.on && heard.arrivals.length > 0}
             onTurnOn={turnOn}
             onOpen={() => void openThings({})}
+            onRecord={openRecord}
             cardRef={chartCard}
             onClose={closeChart}
             onRules={(open) => {
@@ -2065,20 +2179,70 @@ function App() {
           }}
         />
       )}
-      <button
-        type="button"
-        className="island-mute"
-        aria-pressed={muted}
-        onClick={() => {
-          audio.current ??= createIslandAudio();
-          audio.current.muted = !audio.current.muted;
-          setMuted(audio.current.muted);
-        }}
-      >
-        {muted ? "Sound off" : "Sound on"}
-      </button>
+      {TOUCH ? (
+        // A finger's R, H and M, out of the caption's way.
+        <nav className="island-touch" aria-label="Island">
+          {!showStart && (
+            <>
+              {action && !picking && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeChart();
+                    game.current?.interact();
+                  }}
+                >
+                  {action}
+                </button>
+              )}
+              <button type="button" aria-pressed={picking} onClick={rewrite}>
+                {picking ? "Cancel" : "Rewrite"}
+              </button>
+              <button type="button" onClick={hint}>
+                Hint
+              </button>
+            </>
+          )}
+          <button type="button" aria-pressed={muted} onClick={toggleSound}>
+            {muted ? "Sound off" : "Sound on"}
+          </button>
+        </nav>
+      ) : (
+        <button type="button" className="island-mute" aria-pressed={muted} onClick={toggleSound}>
+          {muted ? "Sound off" : "Sound on"}
+        </button>
+      )}
     </main>
   );
+}
+
+// How far down the canvas the cards along its top reach, in world pixels at `css` device pixels per CSS pixel.
+function topCover(canvas: HTMLCanvasElement, css: number): number {
+  const view = canvas.getBoundingClientRect();
+  const middle = view.left + view.width / 2;
+  let cover = 0;
+  for (const card of canvas.parentElement?.querySelectorAll(".island-card, .island-goal") ?? []) {
+    const rect = card.getBoundingClientRect();
+    if (rect.height && rect.top - view.top < 48 && rect.left < middle && rect.right > middle)
+      cover = Math.max(cover, rect.bottom - view.top);
+  }
+  return Math.ceil(Math.min(cover, view.height / 2) / css);
+}
+
+// What E would do now, for a finger's button: nothing in reach and nothing held leaves no button.
+function actionOf(g: Game): string | null {
+  if (g.heldThing()) return g.boatInReach() ? "Board" : "Put down";
+  // In E's order: Wren's chart, a thing in reach, then the keeper's board.
+  const facing = (tile: Tile) => {
+    const face = g.facingTile();
+    return face.x === tile.x && face.y === tile.y;
+  };
+  if (facing(CHART_TILE)) return "Read";
+  const line = g.reachableLine();
+  const thing = line === null ? undefined : g.thing(line);
+  if (thing)
+    return kindOf(WORLD, thing.word).rooted ? null : g.boatInReach(line) ? "Board" : "Pick up";
+  return facing(SPOT_TILES.board) ? "Read" : null;
 }
 
 // The piece a crate's goal is about, and the area it asks for.
@@ -2186,12 +2350,12 @@ function GoalPanel(props: {
                 now ? "now" : index < props.step || (props.done >> index) & 1 ? "done" : undefined
               }
             >
-              {step.text}
+              {phoneWords(step.text)}
               {now && (step.open || step.answer) && (
                 <span className="island-card-actions">
                   {step.open && (
                     <button type="button" onClick={() => props.onOpen(index, step.open!)}>
-                      {step.open.label}
+                      {AWAY && step.open.history ? "Open Things" : step.open.label}
                     </button>
                   )}
                   {step.answer && answer !== step.answer && (
@@ -2374,6 +2538,7 @@ function CrateCard(props: {
   ready: boolean;
   onTurnOn: () => void;
   onOpen: () => void;
+  onRecord: (line: number) => void;
   cardRef: (element: HTMLElement | null) => void;
   onClose: () => void;
   onRules: (open: boolean) => void;
@@ -2384,6 +2549,8 @@ function CrateCard(props: {
   // Chapter one's hand-over, until crate 7 is in.
   const handOver = kept.length === CHAPTER && !out;
   const [picked, setSheet] = useState<number | null>(null);
+  // On a touch screen the open crate's card folds to one line, so more of the island shows.
+  const [folded, setFolded] = useState<number | null>(null);
   const sheets = Math.ceil(kept.length / CHAPTER);
   const sheet = picked ?? Math.max(sheets - 1, 0) * CHAPTER;
   const back = (sheet || sheets * CHAPTER) - CHAPTER;
@@ -2430,16 +2597,18 @@ function CrateCard(props: {
         {/* Chapter one hands over to work, while there's still an evening for it. */}
         {handOver && (
           <p>
-            {props.ready
-              ? WORK_READY.join(" ")
-              : props.on
-                ? WORK_HANDOVER.join(" ")
-                : `${WORK_HANDOVER[0]} It comes for work you do in this workspace.`}
+            {AWAY
+              ? ON_COMPUTER.crates(CHAPTER + 1).join(" ")
+              : props.ready
+                ? WORK_READY.join(" ")
+                : props.on
+                  ? WORK_HANDOVER.join(" ")
+                  : `${WORK_HANDOVER[0]} It comes for work you do in this workspace.`}
           </p>
         )}
-        {handOver && !props.on && what}
+        {handOver && !props.on && !AWAY && what}
         <div className="island-card-actions">
-          {handOver && !props.on && turnOn}
+          {handOver && !props.on && !AWAY && turnOn}
           {sheets > 1 && (
             <button type="button" className="quiet" onClick={() => setSheet(back)}>
               See sheet {SHEET_NAMES[back / CHAPTER]}
@@ -2451,12 +2620,33 @@ function CrateCard(props: {
         </div>
       </div>
     );
+  if (out && crate && open && TOUCH && folded === out.crate)
+    return (
+      <button type="button" className="island-goal-show" onClick={() => setFolded(null)}>
+        Crate {out.crate}: {changeCount(props.changes)}, par {crate.par}
+      </button>
+    );
   if (out && crate && open)
     return (
       <div className="island-card island-bottle" role="status">
-        <h2>
-          Crate {out.crate} of {CRATES.length}
-        </h2>
+        <div className="island-goal-head">
+          <h2>
+            Crate {out.crate} of {CRATES.length}
+          </h2>
+          {TOUCH && (
+            <button
+              type="button"
+              className="quiet"
+              onClick={() => {
+                // What counts? goes with the card, so a tap on the island doesn't open it again.
+                props.onRules(false);
+                setFolded(out.crate);
+              }}
+            >
+              Hide
+            </button>
+          )}
+        </div>
         <p className="island-bottle-message">{crate.text}</p>
         <p className="island-bottle-count">
           {out.pieces
@@ -2464,11 +2654,22 @@ function CrateCard(props: {
             .join("; ")}
           . Change Words in Things and let the island move things. Fewest changes wins.
         </p>
-        <div className="island-card-actions">
-          <button type="button" onClick={props.onOpen}>
-            Open Things
-          </button>
-        </div>
+        {blocked ? (
+          <p>{blocked}</p>
+        ) : (
+          <div className="island-card-actions">
+            {/* A finger opens a piece's record from here, wherever the piece has gone. */}
+            {TOUCH &&
+              out.pieces.map((line, index) => (
+                <button key={line} type="button" onClick={() => props.onRecord(line)}>
+                  {CRATES[out.crate - 1]!.pieces[index]![0]} · {line}
+                </button>
+              ))}
+            <button type="button" className={TOUCH ? "quiet" : undefined} onClick={props.onOpen}>
+              {TOUCH ? "Things" : "Open Things"}
+            </button>
+          </div>
+        )}
         {tag}
         {/* As on the bottle's card, a click hands the keys back to the island; Enter or Space keeps them here. */}
         <details
@@ -2504,8 +2705,8 @@ function CrateCard(props: {
       <p className="island-bottle-count">{mark(last)}</p>
       <p>{CRATE_LINES[last.crate - 1]!.chart}</p>
       {props.waits && <p>{props.waits.join(" ")}</p>}
-      {props.waits && !props.on && what}
-      {props.waits && !props.on && <div className="island-card-actions">{turnOn}</div>}
+      {props.waits && !props.on && !AWAY && what}
+      {props.waits && !props.on && !AWAY && <div className="island-card-actions">{turnOn}</div>}
     </div>
   );
 }
