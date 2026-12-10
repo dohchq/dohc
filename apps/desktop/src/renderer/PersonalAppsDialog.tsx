@@ -21,7 +21,7 @@ type Prepared = Extract<OwnerAppPublicationResult, { kind: "prepared" }>;
 type Review = Prepared & { share?: true };
 type Row = {
   appRoot: string;
-  approved: { publicationId: string; authorityRevision: number } | null;
+  approved: { publicationId: string; authorityRevision: number; active: boolean } | null;
 };
 
 /** A joined workspace member's own apps: they stay on this computer and run with the member's access. */
@@ -82,9 +82,11 @@ export function PersonalAppsDialog(props: {
       const rows = await Promise.all(
         listed.apps.map(async ({ appRoot }) => {
           const local = await api.publishOwnerApp({ action: "listLocal", workspaceId, appRoot });
-          const active =
-            local.kind === "localListed" ? local.publications.find((row) => row.active) : undefined;
-          return { appRoot, approved: active ?? null };
+          const approved =
+            local.kind === "localListed"
+              ? local.publications.find((row) => row.approved)
+              : undefined;
+          return { appRoot, approved: approved ?? null };
         }),
       );
       if (current) setFolder({ path: listed.path, rows });
@@ -229,25 +231,27 @@ export function PersonalAppsDialog(props: {
                         >
                           Remove approval
                         </SecondaryButton>
-                        <PrimaryButton
-                          size="compact"
-                          disabled={busy !== null}
-                          onClick={() =>
-                            void run(
-                              `app:${row.appRoot}`,
-                              `dohc could not open ${row.appRoot}.`,
-                              () =>
-                                openLocalApp(
-                                  api,
-                                  workspaceId,
-                                  row.approved!.publicationId,
-                                  () => alive.current,
-                                ),
-                            )
-                          }
-                        >
-                          Open
-                        </PrimaryButton>
+                        {row.approved.active ? (
+                          <PrimaryButton
+                            size="compact"
+                            disabled={busy !== null}
+                            onClick={() =>
+                              void run(
+                                `app:${row.appRoot}`,
+                                `dohc could not open ${row.appRoot}.`,
+                                () =>
+                                  openLocalApp(
+                                    api,
+                                    workspaceId,
+                                    row.approved!.publicationId,
+                                    () => alive.current,
+                                  ),
+                              )
+                            }
+                          >
+                            Open
+                          </PrimaryButton>
+                        ) : null}
                       </>
                     ) : (
                       <SecondaryButton

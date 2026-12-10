@@ -1,5 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, configure, render, screen, waitFor } from "@testing-library/react";
+import type { ReactElement, ReactNode } from "react";
+import {
+  act,
+  cleanup,
+  configure,
+  render as renderBare,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -14,6 +22,7 @@ import type {
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import { shareTargetForSite, SitePreviewPage } from "./SitePreviewPage";
 import { deferred } from "../testing/deferred";
+import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
 // These wait on async bridge answers and userEvent settles. On a loaded
 // machine they can take longer than Testing Library's 1000 ms default, and a
@@ -21,6 +30,12 @@ import { deferred } from "../testing/deferred";
 // here runs until the condition holds, within the test's own budget.
 configure({ asyncUtilTimeout: 10_000 });
 vi.setConfig({ testTimeout: 20_000 });
+
+// The workspace shell holds every site preview inside its workspace session.
+function Session({ children }: { children: ReactNode }) {
+  return <WorkspaceSessionProvider workspaceId="ws-sites">{children}</WorkspaceSessionProvider>;
+}
+const render = (ui: ReactElement) => renderBare(ui, { wrapper: Session });
 
 function readyShare(entryPath: string, assets: string[] = []): SitePackageInfo["shareManifest"] {
   return { ok: true, manifest: { entryPath, assets } };

@@ -113,9 +113,40 @@ const syncedStatus: SyncStatusResult = {
   historyRecordingUnavailable: false,
   historyShareView: false,
 };
+type Checked = Extract<OwnerAppPublicationResult, { kind: "localChecked" }>;
+type StagedSummary = NonNullable<Checked["staged"]>;
+/** checkLocal's answer: the approval among rows, the rest ended, and the review the source or its error gives. */
+function checkedAnswer(
+  appRoot: string,
+  rows: Checked["ended"],
+  source: NonNullable<Checked["source"]> | string,
+  more: Partial<Pick<Checked, "staged" | "history">> = {},
+): Checked {
+  const approval = rows.find((row) => row.approved) ?? null;
+  const read = typeof source === "string" ? null : source;
+  return {
+    kind: "localChecked",
+    appRoot,
+    review: !approval
+      ? "unapproved"
+      : !read
+        ? "unchecked"
+        : read.sourceRevision === approval.sourceRevision
+          ? "approved"
+          : "changed",
+    approval,
+    ended: rows.filter((row) => !row.approved),
+    ...(read ? { source: read } : { sourceError: source as string }),
+    ...more,
+  };
+}
 async function answer(request: OwnerAppPublicationRequest): Promise<OwnerAppPublicationResult> {
   if (request.action === "list") return { kind: "listed", publications: [], nextCursor: null };
-  if (request.action === "listLocal") return { kind: "localListed", publications: [] };
+  if (request.action === "checkLocal")
+    return checkedAnswer(request.appRoot, [], {
+      sourceRevision: prepared.sourceRevision,
+      sourcePaths: [`${request.appRoot}/main.tsx`],
+    });
   if (request.action === "prepareLocal") return { ...prepared, local: true };
   if (request.action === "prepare" || request.action === "reviewReactivation") return prepared;
   if (request.action === "approve") return published;
@@ -458,9 +489,7 @@ describe("owner app publication", () => {
       pendingCreates: 0,
       versionId: "main",
     };
-    const checked: Extract<OwnerAppPublicationResult, { kind: "localChecked" }> = {
-      kind: "localChecked",
-      appRoot: "trip",
+    const checkedSource = {
       sourceRevision: "b".repeat(64),
       sourcePaths: ["trip/app.publish.json", "trip/main.tsx", "shared/theme.css"],
     };
@@ -468,14 +497,17 @@ describe("owner app publication", () => {
       OwnerAppPublicationResult,
       { kind: "listed" }
     >["publications"][number];
+    const unread = "dohc could not read this app's source. trip/main.tsx is waiting to be saved.";
     function local(
       rows: LocalRow[] = [],
       options: { revision?: string; capabilities?: Capability[] } = {},
     ) {
       return async (request: OwnerAppPublicationRequest): Promise<OwnerAppPublicationResult> => {
-        if (request.action === "listLocal") return { kind: "localListed", publications: rows };
         if (request.action === "checkLocal")
-          return { ...checked, sourceRevision: options.revision ?? checked.sourceRevision };
+          return checkedAnswer("trip", rows, {
+            ...checkedSource,
+            sourceRevision: options.revision ?? checkedSource.sourceRevision,
+          });
         if (request.action === "prepareLocal")
           return {
             ...prepared,
@@ -527,15 +559,15 @@ describe("owner app publication", () => {
       const answers = local([localRow]);
       let fail = true;
       api.publishOwnerApp.mockImplementation(async (request) => {
-        if (request.action === "checkLocal" && fail) throw new Error();
+        if (request.action === "checkLocal" && fail)
+          return checkedAnswer("trip", [localRow], unread);
         return answers(request);
       });
       renderLocal({ reportError });
       await openLocal();
       const alert = await screen.findByRole("alert");
-      expect(alert.textContent).toContain(
-        "dohc could not check whether this app's source changed since you approved it.",
-      );
+      expect(alert.textContent).toContain(unread);
+      expect(screen.getByRole("button", { name: "Remove approval" })).toBeTruthy();
       expect(reportError).not.toHaveBeenCalled();
       fail = false;
       await userEvent.setup().click(within(alert).getByRole("button", { name: "Try again" }));
@@ -629,10 +661,10 @@ describe("owner app publication", () => {
       let ended = false;
       const answers = local();
       api.publishOwnerApp.mockImplementation(async (request) => {
-        if (request.action === "listLocal")
-          return {
-            kind: "localListed",
-            publications: [
+        if (request.action === "checkLocal")
+          return checkedAnswer(
+            "trip",
+            [
               ended
                 ? {
                     ...collectionRow,
@@ -643,7 +675,8 @@ describe("owner app publication", () => {
                   }
                 : collectionRow,
             ],
-          };
+            checkedSource,
+          );
         if (request.action === "withdraw") {
           ended = true;
           return request.expectedAuthorityRevision === 1
@@ -715,8 +748,77 @@ describe("owner app publication", () => {
       expect(approveButton().disabled).toBe(true);
     });
 
+    it("shows on the trigger whether the approval is current, checking again on focus and when this workspace's apps change", async () => {
+      let revision = checkedSource.sourceRevision;
+      let staged = false;
+      let sourceFails = false;
+      let checkFails = false;
+      const listeners = new Set<(event: { workspaceId: string }) => void>();
+      api.onLocalAppsChanged.mockImplementation((listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      });
+      const answers = local([localRow]);
+      api.publishOwnerApp.mockImplementation(async (request) => {
+        if (request.action === "checkLocal") {
+          if (checkFails) throw new Error("dohc could not read this computer's app approvals.");
+          return checkedAnswer(
+            "trip",
+            [localRow],
+            sourceFails
+              ? "dohc could not read this app's source. app.publish.json is not valid JSON."
+              : { ...checkedSource, sourceRevision: revision },
+            staged ? { staged: { appRoot: "trip" } as StagedSummary } : {},
+          );
+        }
+        return answers(request);
+      });
+      const appsChanged = (workspaceId: string) =>
+        act(() => listeners.forEach((listener) => listener({ workspaceId })));
+      const trigger = () => screen.getByTestId("app-view-review");
+
+      renderLocal({ showStatus: true });
+      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("approved"));
+      expect(screen.getByRole("button", { name: "Approved" }).getAttribute("title")).toBe(
+        "Review app",
+      );
+      expect(actions("checkLocal")).toEqual([
+        {
+          action: "checkLocal",
+          workspaceId: "ws-trip",
+          appRoot: "trip",
+          versionId: "main",
+          sourceIfApproved: true,
+        },
+      ]);
+
+      revision = "e".repeat(64);
+      act(() => void window.dispatchEvent(new Event("focus")));
+      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("changed"));
+      expect(screen.getByRole("button", { name: "Source changed · Review" })).toBe(trigger());
+
+      revision = checkedSource.sourceRevision;
+      await appsChanged("ws-other");
+      expect(actions("checkLocal")).toHaveLength(2);
+      await appsChanged("ws-trip");
+      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("approved"));
+
+      sourceFails = true;
+      act(() => void window.dispatchEvent(new Event("focus")));
+      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("review"));
+      staged = true;
+      act(() => void window.dispatchEvent(new Event("focus")));
+      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("changed"));
+      checkFails = true;
+      act(() => void window.dispatchEvent(new Event("focus")));
+      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("review"));
+    });
+
     describe("Publish box", () => {
-      const inFolder = { ...checked, sourcePaths: ["trip/app.publish.json", "trip/main.tsx"] };
+      const inFolder = checkedAnswer("trip", [localRow], {
+        ...checkedSource,
+        sourcePaths: ["trip/app.publish.json", "trip/main.tsx"],
+      });
       const created = {
         shareId: "share-new",
         grantId: "grant-new",
@@ -780,7 +882,7 @@ describe("owner app publication", () => {
         const link = { shareId: row.shareId, grantId: row.grantId };
         const live = { ...linkPublication("e".repeat(64), "f".repeat(64)), ...link };
         const stored = {
-          ...linkPublication(checked.sourceRevision),
+          ...linkPublication(checkedSource.sourceRevision),
           ...link,
           active: false,
           authorityRevision: 2,
@@ -816,7 +918,7 @@ describe("owner app publication", () => {
         await userEvent.setup().click(publish);
         await screen.findByRole("heading", { name: "Publish for anyone with the link" });
         expect(actions("prepare")[0]).toMatchObject({ shareId: "share-new", grantId: "grant-new" });
-        rows = [linkPublication(checked.sourceRevision)];
+        rows = [linkPublication(checkedSource.sourceRevision)];
         await userEvent.setup().click(screen.getByRole("button", { name: "Publish" }));
         await screen.findByText("Changes published.");
         expect(actions("withdraw")).toEqual([]);
@@ -950,10 +1052,10 @@ it.each([
     const requests: OwnerAppPublicationRequest[] = [];
     api.publishOwnerApp.mockImplementation(async (request) => {
       requests.push(request);
-      if (request.action === "listLocal")
-        return {
-          kind: "localListed",
-          publications: [
+      if (request.action === "checkLocal")
+        return checkedAnswer(
+          "workshop-island",
+          [
             {
               publicationId: published.publicationId,
               authorityRevision: 1,
@@ -965,15 +1067,8 @@ it.each([
               versionId: "main",
             },
           ],
-        };
-      if (request.action === "checkLocal")
-        return {
-          kind: "localChecked",
-          appRoot: "workshop-island",
-          sourceRevision,
-          sourcePaths: ["workshop-island/index.tsx"],
-        };
-      if (request.action === "listStaged") return { kind: "stagedListed", stages: [] };
+          { sourceRevision, sourcePaths: ["workshop-island/index.tsx"] },
+        );
       if (request.action === "prepareLocal")
         return { ...prepared, appRoot: "workshop-island", sourceRevision, local: true };
       if (request.action === "approve") return { ...published, local: true };
@@ -1096,8 +1191,6 @@ describe("appLinkUrl and Copy app link", () => {
           ],
           nextCursor: null,
         };
-      if (request.action === "listLocal") return { kind: "localListed", publications: [] };
-      if (request.action === "listStaged") return { kind: "stagedListed", stages: [] };
       return answer(request);
     });
     vi.stubGlobal("dohcDesktop", api);

@@ -5,6 +5,7 @@ import { parseAppExternalDeclaration } from "@dohc/security-contract/app-externa
 import {
   createLocalOwnerAppPublicationHandler,
   localOwnerCliCaller,
+  localReview,
 } from "./localOwnerAppPublication";
 import { createLocalDatasetHost, type LocalDatasetHost } from "../workspaces/localDatasetHost";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
@@ -85,24 +86,20 @@ function harness(active: string | null = null) {
       unresolvedCreates?: number;
     }> => ({ kind: "withdrawn", publicationId, authorityRevision: expected + 1 }),
   );
-  const local = {
-    apps: {
-      activate,
-      has,
-      withdraw,
-      list: vi.fn(() => [
-        {
-          publicationId: hash,
-          authorityRevision: 1,
-          appRoot: "app",
-          sourceRevision: hash,
-          datasetCapability: capability,
-          approved: true,
-          active: true,
-          versionId: "main",
-        },
-      ]),
+  const list = vi.fn(() => [
+    {
+      publicationId: hash,
+      authorityRevision: 1,
+      appRoot: "app",
+      sourceRevision: hash,
+      datasetCapability: capability,
+      approved: true,
+      active: true,
+      versionId: "main",
     },
+  ]);
+  const local = {
+    apps: { activate, has, withdraw, list },
   } as unknown as Pick<LocalDatasetHost, "apps">;
   const datasetForWorkspace = vi.fn(async () => local);
   const launchLocalDataset = vi.fn(async () => "http://127.0.0.1:43211/bootstrap#handoff");
@@ -137,6 +134,7 @@ function harness(active: string | null = null) {
     activate,
     has,
     withdraw,
+    list,
     datasetForWorkspace,
     flushCapture,
     launchLocalDataset,
@@ -269,6 +267,137 @@ describe("local app publication review", () => {
       ).rejects.toThrow("reads your daily work summary. Approve it in the dohc window");
   });
 
+  it("answers an app's review state from its approval and its source after flushing waiting edits, without preparing it", async () => {
+    const h = harness();
+    vi.mocked(readLocalAppSource).mockResolvedValue({
+      sourceRevision: hash,
+      sourcePaths: ["app/main.ts"],
+    });
+    const [approval] = h.list();
+    expect(
+      await h.handler(
+        { action: "checkLocal", workspaceId: "w", appRoot: "app" },
+        "caller",
+        h.operation,
+      ),
+    ).toEqual({
+      kind: "localChecked",
+      appRoot: "app",
+      review: "approved",
+      approval,
+      ended: [],
+      source: { sourceRevision: hash, sourcePaths: ["app/main.ts"] },
+    });
+    expect(h.flushCapture).toHaveBeenCalledWith(h.operation.workspace);
+    expect(readLocalAppSource).toHaveBeenCalledWith(
+      { workspaceId: "w", appRoot: "app", versionId: "main" },
+      expect.objectContaining({ signal: h.controller.signal, deferredWrites: ["app/draft.ts"] }),
+    );
+    expect(prepareLocalAppPublication).not.toHaveBeenCalled();
+  });
+  it.each([
+    [null, null, "unapproved"],
+    [null, "b", "unapproved"],
+    ["a", null, "unchecked"],
+    ["a", "a", "approved"],
+    ["a", "b", "changed"],
+  ] as const)("calls approval %s with source %s %s", (approved, source, review) => {
+    const revision = (value: string | null) => (value ? { sourceRevision: value } : null);
+    expect(localReview(revision(approved), revision(source))).toBe(review);
+  });
+  it("keeps the approval and says why when the source can't be read", async () => {
+    const h = harness();
+    vi.mocked(readLocalAppSource).mockRejectedValue(
+      new Error("app/main.ts is waiting to be saved."),
+    );
+    expect(
+      await h.handler(
+        { action: "checkLocal", workspaceId: "w", appRoot: "app" },
+        "caller",
+        h.operation,
+      ),
+    ).toMatchObject({
+      review: "unchecked",
+      approval: h.list()[0],
+      sourceError: "dohc could not read this app's source. app/main.ts is waiting to be saved.",
+    });
+    h.flushCapture.mockRejectedValueOnce(new Error());
+    expect(
+      await h.handler(
+        { action: "checkLocal", workspaceId: "w", appRoot: "app" },
+        "caller",
+        h.operation,
+      ),
+    ).toMatchObject({ review: "unchecked", sourceError: "dohc could not read this app's source." });
+  });
+  it("reads no source for an app with no approval here when asked to read it only if approved", async () => {
+    const h = harness();
+    const ended = { ...h.list()[0]!, approved: false, active: false };
+    h.list.mockReturnValue([ended]);
+    expect(
+      await h.handler(
+        { action: "checkLocal", workspaceId: "w", appRoot: "app", sourceIfApproved: true },
+        "caller",
+        h.operation,
+      ),
+    ).toEqual({
+      kind: "localChecked",
+      appRoot: "app",
+      review: "unapproved",
+      approval: null,
+      ended: [ended],
+    });
+    expect(h.flushCapture).not.toHaveBeenCalled();
+    expect(readLocalAppSource).not.toHaveBeenCalled();
+  });
+  it("reads no staged review for a Personal app", async () => {
+    const h = harness();
+    vi.mocked(readLocalAppSource).mockResolvedValue({
+      sourceRevision: hash,
+      sourcePaths: ["app/main.ts"],
+    });
+    const datasetForWorkspace = vi.fn(h.datasetForWorkspace);
+    const handler = createLocalOwnerAppPublicationHandler({
+      datasetForWorkspace,
+      appSource: (_workspace, adapter) => adapter,
+      flushCapture: h.flushCapture,
+      withAdapter: async (_workspace, work) => work(versionAdapter()),
+      compile: vi.fn(),
+    });
+    const operation = { ...h.operation, workspace: { workspaceId: "w", rootPath: "unused" } };
+    expect(
+      await handler(
+        { action: "checkLocal", workspaceId: "w", appRoot: "app" },
+        "caller",
+        operation,
+      ),
+    ).toMatchObject({ review: "approved" });
+    expect(datasetForWorkspace).toHaveBeenCalledOnce();
+  });
+  it("reads no staged review on a version other than Main", async () => {
+    const h = harness("feature");
+    vi.mocked(readLocalAppSource).mockResolvedValue({
+      sourceRevision: hash,
+      sourcePaths: ["app/main.ts"],
+    });
+    const operation = { ...h.operation, workspace: { workspaceId: "w", rootPath: "unused" } };
+    await h.handler(
+      { action: "checkLocal", workspaceId: "w", appRoot: "app" },
+      "caller",
+      operation,
+    );
+    expect(h.datasetForWorkspace).toHaveBeenCalledOnce();
+  });
+  it("refuses to answer when it can't read the staged reviews", async () => {
+    const h = harness();
+    h.datasetForWorkspace.mockImplementationOnce(h.datasetForWorkspace.getMockImplementation()!);
+    h.datasetForWorkspace.mockRejectedValueOnce(new Error("The Collections are closed."));
+    const operation = { ...h.operation, workspace: { workspaceId: "w", rootPath: "unused" } };
+    await expect(
+      h.handler({ action: "checkLocal", workspaceId: "w", appRoot: "app" }, "caller", operation),
+    ).rejects.toThrow("The Collections are closed.");
+    expect(h.flushCapture).not.toHaveBeenCalled();
+  });
   it.each(["shared-with-me/app", "../app", ".dohc/app"])(
     "refuses to read the source of %s, which is outside the workspace's own files",
     async (appRoot) => {
@@ -283,6 +412,16 @@ describe("local app publication review", () => {
       expect(readLocalAppSource).not.toHaveBeenCalled();
     },
   );
+  it("refuses a failed source read after its operation ended instead of answering with it", async () => {
+    const h = harness();
+    vi.mocked(readLocalAppSource).mockImplementation(async () => {
+      h.controller.abort();
+      throw new Error("The read stopped.");
+    });
+    await expect(
+      h.handler({ action: "checkLocal", workspaceId: "w", appRoot: "app" }, "caller", h.operation),
+    ).rejects.toThrow();
+  });
   it("launches only a loopback approved publication and refuses a late result", async () => {
     const h = harness();
     const request = { action: "launchLocal" as const, workspaceId: "w", publicationId: hash };

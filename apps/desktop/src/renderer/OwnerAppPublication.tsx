@@ -52,6 +52,8 @@ import { PendingState } from "./ui/PendingState";
 import { formatDayClock } from "./time";
 import { syncNamesServer } from "./workbench/WorkspaceSyncStatus";
 import { accessReasonForLane, serverName, type AccessContext } from "./workbench/accessReason";
+import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
+import { useWorkspaceSession } from "./workspace/workspaceSession";
 
 type Prepared = Extract<OwnerAppPublicationResult, { kind: "prepared" }>;
 type OwnPublication = Extract<Publication, { manifestUnavailable: false }>;
@@ -234,72 +236,46 @@ export function OwnerAppPublication(props: ControlProps) {
 
 type ReviewStatus = "approved" | "changed" | null;
 
-// checkLocal flushes capture, so this never runs on each file save.
+// checkLocal captures waiting edits before it reads an approved app's source, so this never runs on each file save.
 function useReviewStatus(props: ControlProps): ReviewStatus {
   const { workspaceId, appRoot } = props;
   const versionId = props.version?.id ?? "main";
   const enabled = !!props.showStatus && !props.hideTrigger && !props.open && !props.disabled;
-  const [status, setStatus] = useState<ReviewStatus>(null);
-  useEffect(() => {
-    if (!enabled) return;
-    const api = bridge();
-    let request = 0;
-    const check = async () => {
-      const mine = ++request;
+  const { value, retry } = useWorkspaceQuery<ReviewStatus>(useWorkspaceSession(), {
+    key: `app-review-status:${workspaceId}:${versionId}:${appRoot}`,
+    manual: true,
+    // A failed check shows no status until a later check answers.
+    load: async () => {
       try {
-        const listed = await api.publishOwnerApp({
-          action: "listLocal",
+        const checked = await bridge().publishOwnerApp({
+          action: "checkLocal",
           workspaceId,
           appRoot,
           versionId,
+          sourceIfApproved: true,
         });
-        const approval =
-          listed.kind === "localListed"
-            ? listed.publications.find((row) => row.appRoot === appRoot && row.approved)
-            : undefined;
-        if (mine !== request) return;
-        const unread = () => null;
-        const [source, staged] = await Promise.all([
-          approval
-            ? api
-                .publishOwnerApp({ action: "checkLocal", workspaceId, appRoot, versionId })
-                .catch(unread)
-            : null,
-          versionId === "main"
-            ? api.publishOwnerApp({ action: "listStaged", workspaceId, appRoot }).catch(unread)
-            : null,
-        ]);
-        if (mine !== request) return;
-        const revision =
-          source?.kind === "localChecked" && source.appRoot === appRoot
-            ? source.sourceRevision
-            : null;
-        const waiting =
-          staged?.kind === "stagedListed" && staged.stages.some((row) => row.appRoot === appRoot);
-        setStatus(
-          waiting || (revision && revision !== approval?.sourceRevision)
-            ? "changed"
-            : revision
-              ? "approved"
-              : null,
-        );
+        if (checked.kind !== "localChecked") return null;
+        if (checked.staged || checked.review === "changed") return "changed";
+        return checked.review === "approved" ? "approved" : null;
       } catch {
-        if (mine === request) setStatus(null);
+        return null;
       }
-    };
-    const onFocus = () => void check();
-    void check();
+    },
+  });
+  useEffect(() => {
+    if (!enabled) return;
+    void retry();
+    const onFocus = () => void retry();
     window.addEventListener("focus", onFocus);
-    const stop = api.onLocalAppsChanged((event) => {
-      if (event.workspaceId === workspaceId) void check();
+    const stop = bridge().onLocalAppsChanged((event) => {
+      if (event.workspaceId === workspaceId) void retry();
     });
     return () => {
-      request += 1;
       window.removeEventListener("focus", onFocus);
       stop();
     };
-  }, [enabled, workspaceId, appRoot, versionId]);
-  return props.showStatus ? status : null;
+  }, [enabled, retry, workspaceId]);
+  return props.showStatus ? (value ?? null) : null;
 }
 
 export function OwnerAppReviewDialog(
@@ -508,17 +484,7 @@ function AudienceRow(props: RowState & { icon: LucideIcon; testId: string; label
 
 type Phones = { kind: "off" } | { kind: "failed"; appRoot: string | null; reason: string } | null;
 
-type LocalReview =
-  | { status: "loading" }
-  | { status: "failed" }
-  | {
-      status: "ready";
-      rows: LocalPublication[];
-      history: LocalHistoryEntry[];
-      approval: LocalPublication | null;
-      source: Checked | null;
-      staged: StagedProposal | null;
-    };
+type LocalReview = { status: "loading" } | { status: "failed" } | (Checked & { status: "ready" });
 
 function PublicationDialog(
   props: PublicationProps & {
@@ -875,7 +841,7 @@ function PublicationDialog(
     if (alive.current) setPhonesReload((value) => value + 1);
   };
 
-  // The approval here, then whether the source still matches it. Neither compiles the app.
+  // The approval here, whether the source still matches it, and any staged review. Nothing here compiles the app.
   useEffect(() => {
     if (!props.localApproval) return;
     let current = true;
@@ -883,48 +849,19 @@ function PublicationDialog(
     clearLocal();
     setCandidateState((value) => (value === "failed" ? "idle" : value));
     void (async () => {
-      const page = await api.publishOwnerApp({
-        action: "listLocal",
+      const checked = await api.publishOwnerApp({
+        action: "checkLocal",
         workspaceId: props.workspaceId,
         appRoot: props.appRoot,
         versionId,
       });
       if (!current) return;
-      if (page.kind !== "localListed") throw new Error(checkFailed);
-      const rows = page.publications.filter((row) => row.appRoot === props.appRoot);
-      const history = (page.history ?? []).filter((entry) => entry.appRoot === props.appRoot);
-      const approval = rows.find((row) => row.approved) ?? null;
-      // The approval is known even when its source check fails, so the dialog keeps it and treats the source as unchanged.
-      // Without an approval, a failed check leaves preparation to report the problem.
-      let source: Checked | null = null;
-      try {
-        const checked = await api.publishOwnerApp({
-          action: "checkLocal",
-          workspaceId: props.workspaceId,
-          appRoot: props.appRoot,
-          versionId,
-        });
-        if (checked.kind !== "localChecked" || checked.appRoot !== props.appRoot)
-          throw new Error(sourceCheckFailed);
-        source = checked;
-      } catch (error) {
-        if (!current) return;
-        if (approval) failLocal(sourceCheckFailed, error);
-      }
-      const listed =
-        versionId === "main"
-          ? await api.publishOwnerApp({
-              action: "listStaged",
-              workspaceId: props.workspaceId,
-              appRoot: props.appRoot,
-            })
-          : null;
-      const staged: StagedProposal | null =
-        listed && listed.kind === "stagedListed"
-          ? (listed.stages.find((entry) => entry.appRoot === props.appRoot) ?? null)
-          : null;
-      if (!current) return;
-      setLocalReview({ status: "ready", rows, history, approval, source, staged });
+      if (checked.kind !== "localChecked") throw new Error(checkFailed);
+      // The dialog keeps a known approval when its source can't be read, and treats the source as unchanged.
+      // Without an approval, preparation reports the problem.
+      if (checked.approval && checked.sourceError)
+        failLocal(sourceCheckFailed, new Error(checked.sourceError));
+      setLocalReview({ ...checked, status: "ready" });
     })().catch((error) => {
       if (!current) return;
       setLocalReview({ status: "failed" });
@@ -942,8 +879,7 @@ function PublicationDialog(
     () => () => closePreviewRef.current(),
     [localCandidate, staged?.stageId, staged?.reviewDigest],
   );
-  const changed =
-    !!approval && !!review?.source && review.source.sourceRevision !== approval.sourceRevision;
+  const changed = review?.review === "changed";
   // Only a first review stages the island, which creates its Collections. A changed source prepares like any app, so an
   // island that now calls outside services can still be approved here.
   const stageIsland = props.appRoot === ISLAND_APP_ROOT && versionId === "main" && !approval;
@@ -2153,32 +2089,30 @@ function PublicationDialog(
                   <More>Later source edits wait for your approval.</More>
                 </StateLine>
               )}
-              {review?.rows
-                .filter((row) => !row.approved)
-                .map((row) =>
-                  "pendingCreates" in row ? (
-                    row.pendingCreates > 0 ? (
-                      <div
-                        key={row.publicationId}
-                        className="flex items-center gap-2 text-[12px] text-warning"
+              {review?.ended.map((row) =>
+                "pendingCreates" in row ? (
+                  row.pendingCreates > 0 ? (
+                    <div
+                      key={row.publicationId}
+                      className="flex items-center gap-2 text-[12px] text-warning"
+                    >
+                      <p className="m-0 flex-1">{unconfirmedResponses(row.pendingCreates)}</p>
+                      <SecondaryButton
+                        size="row"
+                        disabled={!!busy || responsesBusy}
+                        onClick={() => void withdraw(row, true)}
                       >
-                        <p className="m-0 flex-1">{unconfirmedResponses(row.pendingCreates)}</p>
-                        <SecondaryButton
-                          size="row"
-                          disabled={!!busy || responsesBusy}
-                          onClick={() => void withdraw(row, true)}
-                        >
-                          Try again
-                        </SecondaryButton>
-                      </div>
-                    ) : null
-                  ) : "datasetCapability" in row || "datasetCapabilities" in row ? (
-                    <p key={row.publicationId} className="m-0 text-[12px] text-warning">
-                      This app's data is not active here. If you moved it to a share link, open that
-                      publication.
-                    </p>
-                  ) : null,
-                )}
+                        Try again
+                      </SecondaryButton>
+                    </div>
+                  ) : null
+                ) : "datasetCapability" in row || "datasetCapabilities" in row ? (
+                  <p key={row.publicationId} className="m-0 text-[12px] text-warning">
+                    This app's data is not active here. If you moved it to a share link, open that
+                    publication.
+                  </p>
+                ) : null,
+              )}
               {needsCandidate && localCandidate?.likelySecrets.length ? (
                 <LikelySecretsWarning secrets={localCandidate.likelySecrets} />
               ) : null}
@@ -2201,7 +2135,7 @@ function PublicationDialog(
                     : setLocalReload((value) => value + 1)
                 }
               />
-              {!props.version && review && review.history.length > 0 ? (
+              {!props.version && review?.history?.length ? (
                 <section aria-labelledby="app-history-title" data-testid="app-earlier-versions">
                   <h3 id="app-history-title" className="m-0 mb-2 text-[13px] font-medium text-ink">
                     Earlier versions
