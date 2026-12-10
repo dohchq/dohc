@@ -3199,7 +3199,7 @@ describe("Workshop Island crates in the ledger", () => {
   });
 
   it("repacks crate 22's lantern and map once each, out of the count, and counts each Undo edit as one change", () => {
-    const { call, readBottles, skipTo, changes, version, move, open } = ledger();
+    const { db, call, readBottles, skipTo, changes, version, move, open } = ledger();
     const rewrite = rewriter(call, version);
     readBottles();
     skipTo(22);
@@ -3242,13 +3242,18 @@ describe("Workshop Island crates in the ledger", () => {
     move(map!, "bay");
     move(map!, "beach");
     expect(call("keep", { crate: 22 })).toEqual({ crate: 22, lines: 4 });
-    // Once the crate is kept, History's Undo of the lantern's Undo says so.
-    expect(() => undo(bottle!, bottled)).toThrow(
-      expect.objectContaining({
-        code: "stale_record",
-        message: expect.stringMatching(/That crate is kept\./),
-      }),
-    );
+    // Once the crate is kept, History's Undo of the lantern's Undo says so, and still does with crate 23 open.
+    const kept = () =>
+      expect(() => undo(bottle!, bottled)).toThrow(
+        expect.objectContaining({
+          code: "stale_record",
+          message: expect.stringMatching(/That crate is kept\./),
+        }),
+      );
+    kept();
+    db.exec(`UPDATE "things" SET "place"='kept' WHERE "place"='ledge'`);
+    open(23);
+    kept();
     // A change of the person's before the helper's leaves the helper's out of the count.
     const early = ledger();
     early.readBottles();

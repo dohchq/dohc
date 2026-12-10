@@ -1734,12 +1734,11 @@
       'SELECT "since","pieces","crate" FROM "crates" WHERE "since" IS NOT NULL AND "lines" IS NULL',
       [],
     )[0];
-    // History's Undo of a Repack after its crate is kept finds none open.
-    if (!open) ctx.refuse("stale_record", "That crate is kept. Its pieces stay as they are.");
+    // History's Undo of a Repack after its crate is kept finds no crate open, or one the helper never packed.
+    if (!open || !own(REPACKED, open.crate))
+      ctx.refuse("stale_record", "That crate is kept. Its pieces stay as they are.");
     const lines = open.pieces.split(" ").map(Number);
-    const repack = (own(REPACKED, open.crate) ? REPACKED[open.crate] : []).find(
-      ([piece]) => lines[piece] === input.id,
-    );
+    const repack = REPACKED[open.crate].find(([piece]) => lines[piece] === input.id);
     const thing =
       repack && ctx.db.query('SELECT "word","place" FROM "things" WHERE "line"=?', [input.id])[0];
     const was = thing && named(thing.word);

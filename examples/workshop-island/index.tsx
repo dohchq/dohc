@@ -74,6 +74,7 @@ import {
   nextCaption,
   OPENING_LINES,
   stepOf,
+  repacked,
   stepReaction,
   workWaits,
   type Beat,
@@ -371,7 +372,7 @@ function App() {
     wrong: null as string | null,
     causes: new Set<string>(),
     told: new Set<string>(),
-    // Whether Wren's helper repacked the open crate, as seen since it opened here; null after a load (see repacked).
+    // Whether Wren's helper repacked the open crate, as seen since it opened here, or judged once after a load.
     helped: null as boolean | null,
     seen: new Map<number, string>(),
     // The last bottle's card is put away; the first crate waits for that.
@@ -1274,6 +1275,8 @@ function App() {
     const last = state.crates;
     const now = crates(settled, state.crateLog, bottlesRead, LAWS_DIGEST);
     state.crates = now;
+    // A load can't see the helper, so where the pieces lie decides once: a piece moved later can't turn the answer.
+    if (!last && now.open && now.out) state.helped ??= repacked(now.out, settled, null);
     const key = `${now.out?.crate} ${now.open} ${now.carried} ${now.out?.fair} ${now.kept.length} ${now.blocked}`;
     if (key !== state.crateKey) {
       state.crateKey = key;
