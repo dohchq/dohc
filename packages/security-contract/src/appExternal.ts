@@ -146,13 +146,17 @@ function slotOf(value: string): string | null {
   return SLOT.exec(value)?.[1] ?? null;
 }
 
-/** Whether text before an embedded slot closes any web address host it opens, so input can't move the host. */
+/**
+ * Whether text before an embedded slot closes the host of the last web address it starts, so input can't set or
+ * move a host. An address starts at `//` or at a `:` right after a letter or another input, as in `https:` or
+ * `{{scheme}}:`. Backslashes and percent-encoded `/`, `\`, and `:` count as their plain characters.
+ */
 function closesHost(before: string): boolean {
-  const text = before.replace(/\\/gu, "/");
-  const slashes = text.indexOf("//");
-  const scheme = /^\s*(?:https?|wss?|ftp|file):/iu.exec(text);
-  if (slashes < 0 && !scheme) return true;
-  return /^[^/?#\s]+[/?#]/u.test(text.slice(slashes >= 0 ? slashes + 2 : scheme![0].length));
+  const text = before.replace(/\\|%2f|%5c/giu, "/").replace(/%3a/giu, ":");
+  let start = -1;
+  for (const match of text.matchAll(/\/\/|[A-Za-z}]:(?!\s)/gu))
+    start = match.index + match[0].length;
+  return start < 0 || /^[^/?#\s]+[/?#]/u.test(text.slice(start));
 }
 
 /**
@@ -169,12 +173,12 @@ function noteText(used: Set<string>, needed: Set<string>): NoteText {
     if (literal.includes("{{") || literal.includes("}}"))
       fail(`${what} holds "{{" or "}}" outside an {{input}}.`);
     if (!embedded.length) return;
-    const before = value.slice(0, embedded[0]!.index);
-    if (!closesHost(before))
-      fail(`${what} puts an {{input}} in a web address before the "/" that ends its host.`);
-    for (const [, name] of embedded) {
-      used.add(name!);
-      needed.add(name!);
+    if (CONTROL.test(value)) fail(`${what} holds a control character next to an {{input}}.`);
+    for (const match of embedded) {
+      if (!closesHost(value.slice(0, match.index)))
+        fail(`${what} puts an {{input}} in a web address before the "/" that ends its host.`);
+      used.add(match[1]!);
+      needed.add(match[1]!);
     }
   };
 }
@@ -388,6 +392,8 @@ export function parseAppExternalOperation(value: unknown): AppExternalOperation 
   const form = row.bodyFormat === "form";
   const body =
     row.body === null ? null : form ? parseForm(row.body, note, what) : parseBody(row.body, note);
+  const bodySlot = typeof body === "string" ? slotOf(body) : null;
+  if (bodySlot) needed.add(bodySlot);
   if (body !== null && bytes(JSON.stringify(body)) > APP_EXTERNAL_MAX_BODY_TEMPLATE_BYTES)
     fail(`${what} body is over ${APP_EXTERNAL_MAX_BODY_TEMPLATE_BYTES} bytes.`);
 
@@ -398,7 +404,7 @@ export function parseAppExternalOperation(value: unknown): AppExternalOperation 
   for (const slot of needed)
     if (params[slot]?.optional)
       fail(
-        `${what} input "${slot}" is optional, so it can't fill a path segment or part of a text.`,
+        `${what} input "${slot}" is optional, so it can't fill a path segment, the whole body, or part of a text.`,
       );
 
   const response = keys(row.response, ["maxBytes"], [], `${what} response`);

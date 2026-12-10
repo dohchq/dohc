@@ -219,16 +219,24 @@ describe("rich external operations", () => {
       "https:/{{order}}",
       "Visit https://user@{{order}}/",
       "HTTPS:\\\\shop.example{{order}}",
+      "https://shop.example/r?next=https://{{order}}/",
+      "https://shop.example/{{order}}?next=https://{{order}}/",
+      "https://shop.example/r?next=https:{{order}}",
+      "https://shop.example/r?next=https%3A%2F%2F{{order}}/",
+      "x https:{{order}}",
+      "{{order}}:{{order}}",
+      "{{order}}://{{order}}/paid",
+      "h{{order}}tps://shop.example{{order}}/paid",
     ])
       expect(() => stripe({ body: { ...checkout.body, success_url: url } })).toThrow(
         'before the "/" that ends its host',
       );
-    expect(() => declare({ body: { back: "https://shop.example\t{{days}}/" } })).toThrow(
-      'before the "/" that ends its host',
-    );
+    for (const back of ["https://shop.example\t{{days}}/", "/\t/{{days}}", "\u0001https:/{{days}}"])
+      expect(() => declare({ body: { back } })).toThrow("control character next to an {{input}}");
     for (const url of [
       "https://shop.example?o={{order}}",
       "https://shop.example:8443/{{order}}",
+      "https://shop.example/r?next=https://back.example/{{order}}",
       "Order: {{order}}",
       "ord-{{order}}",
     ])
@@ -278,7 +286,18 @@ describe("rich external operations", () => {
       stripe({
         params: { ...checkout.params, order: { type: "string", maxLength: 9, optional: true } },
       }),
-    ).toThrow('input "order" is optional, so it can\'t fill a path segment or part of a text');
+    ).toThrow('input "order" is optional, so it can\'t fill a path segment, the whole body');
+    expect(() =>
+      parseAppExternalDeclaration({
+        note: {
+          method: "POST",
+          url: "https://api.example.com/notes",
+          body: "{{note}}",
+          params: { note: { type: "string", maxLength: 9, optional: true } },
+          secret: { name: "EXAMPLE_KEY", header: "X-Api-Key" },
+        },
+      }),
+    ).toThrow('input "note" is optional, so it can\'t fill a path segment, the whole body');
   });
 
   it("sends DELETE and PUT, with a body only for PUT", () => {
