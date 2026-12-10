@@ -332,19 +332,8 @@ export const BOTTLE_WAITING = "There's a bottle out there. Write bottle in Thing
 // Wren's chart on the lighthouse, and the pieces tell why the maps burn and where Wren went. Lines follow CRATES in
 // crates.ts, one entry per crate.
 type Pieces = readonly (Thing | undefined)[];
-// Whether Wren's helper repacked the open crate. The app knows when it saw the crate open: false until a Repack
-// lands. After a reload it reads the island: a piece the helper packs that is still where it landed was never
-// packed, since the helper's lens breaks the nest and everything in it falls.
-export function repacked(open: Opened, island: Island, seen: boolean | null): boolean {
-  const crate = CRATES[open.crate - 1]!;
-  if (!crate.packed) return false;
-  return (
-    seen ??
-    crate.packed.some(
-      ([piece]) => island.line(open.pieces[piece]!)?.where !== crate.pieces[piece]![1],
-    )
-  );
-}
+// Whether Wren's helper repacked the open crate, as its row records it, so a reload knows too.
+export const repacked = (open: Opened) => !!CRATES[open.crate - 1]!.packed && open.helped;
 // A chapter three crate's first hint speaks of it as it opened: once a piece has moved or changed, H skips it.
 export function hintsFor(
   crate: number,
@@ -363,13 +352,9 @@ export function hintsFor(
 // In chapter three a line already heard gives way. Steps are said in turn, and the last one again once all are heard.
 // Chapter four's way back is a step too, so H never falls back to a plan for pieces that have moved on, and once the
 // piece the lid meant has been named, the way back comes next.
-export function crateHint(
-  open: Opened,
-  island: Island,
-  ui: { hint: number; told: Set<string>; helped?: boolean | null },
-) {
+export function crateHint(open: Opened, island: Island, ui: { hint: number; told: Set<string> }) {
   const pieces = open.pieces.map((line) => island.line(line));
-  const helped = repacked(open, island, ui.helped ?? null);
+  const helped = repacked(open);
   const { stuck } = CRATE_LINES[open.crate - 1]!;
   const back = stuck?.(pieces, island, helped);
   const four = open.crate > 3 * CHAPTER;
@@ -616,18 +601,10 @@ export function meant(crate: number, pieces: Pieces, island: Island): string | n
   return null;
 }
 // Why an open crate went wrong as a step leaves it: the piece its lid meant, its own line, or what the fire burned.
-// Seen is what the app saw of the helper's Repack, as repacked takes it.
-export function causeOf(
-  out: Opened,
-  island: Island,
-  laws: Set<string>,
-  write: Write,
-  was: string,
-  seen: boolean | null = null,
-) {
+export function causeOf(out: Opened, island: Island, laws: Set<string>, write: Write, was: string) {
   const pieces = out.pieces.map((line) => island.line(line));
   const { wrong } = CRATE_LINES[out.crate - 1]!;
-  const helped = repacked(out, island, seen);
+  const helped = repacked(out);
   const own = meant(out.crate, pieces, island) ?? wrong?.(pieces, island, laws, helped) ?? null;
   if (write.law !== "fire" || pieces[out.pieces.indexOf(write.line)]?.where !== "ledge") return own;
   const word = kindOf(island.world, was).name;

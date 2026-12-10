@@ -74,7 +74,6 @@ import {
   nextCaption,
   OPENING_LINES,
   stepOf,
-  repacked,
   stepReaction,
   workWaits,
   type Beat,
@@ -132,6 +131,7 @@ const CRATE_PIECES = "3c86cb45-5fe8-5271-a14c-a25550d287fc";
 const CRATE_TOOK = "23272e2e-b031-5eb6-8dc7-1ac88faa2951";
 const CRATE_FAIR = "e9471087-12d7-5cca-bfb2-b2056fe804a1";
 const CRATE_WORLD = "d5fd2a11-c48b-55c3-bf2c-2c308c223670";
+const CRATE_HELPED = "c5a4955e-94c4-5f1c-9b51-afa75abf7b64";
 
 interface Row {
   readonly id: number;
@@ -233,6 +233,7 @@ function cratesOf(rows: readonly Row[] | undefined): Opened[] | null {
             pieces: pieces.split(" ").filter(Boolean).map(Number),
             lines,
             fair: v[CRATE_FAIR] !== false,
+            helped: v[CRATE_HELPED] === true,
             world,
           },
         ]
@@ -372,8 +373,6 @@ function App() {
     wrong: null as string | null,
     causes: new Set<string>(),
     told: new Set<string>(),
-    // Whether Wren's helper repacked the open crate, as seen since it opened here, or judged once after a load.
-    helped: null as boolean | null,
     seen: new Map<number, string>(),
     // The last bottle's card is put away; the first crate waits for that.
     shelved: false,
@@ -693,7 +692,7 @@ function App() {
         // Why an open crate went wrong, checked at every step while it's open, so no quick change drops it. The view rests there.
         if (out && state.crates?.open) {
           const after = new Island(applyWrite([...g.scene.things], write), WORLD);
-          const cause = causeOf(out, after, state.laws, write, step.fromWord, state.helped);
+          const cause = causeOf(out, after, state.laws, write, step.fromWord);
           if (cause && cause !== state.wrong && !state.causes.has(cause)) {
             say(cause, write.law === "visitor", state.beat);
             state.focus = { ...step.to, until: g.now + readMs(cause), full: true, said: true };
@@ -1275,8 +1274,6 @@ function App() {
     const last = state.crates;
     const now = crates(settled, state.crateLog, bottlesRead, LAWS_DIGEST);
     state.crates = now;
-    // A load can't see the helper, so where the pieces lie decides once: a piece moved later can't turn the answer.
-    if (!last && now.open && now.out) state.helped ??= repacked(now.out, settled, null);
     const key = `${now.out?.crate} ${now.open} ${now.carried} ${now.out?.fair} ${now.kept.length} ${now.blocked}`;
     if (key !== state.crateKey) {
       state.crateKey = key;
@@ -1299,7 +1296,6 @@ function App() {
         // Said as the beat's own line, so a reaction to something picked up as it lands doesn't replace it.
         say(read, true, state.beat);
         state.hint = 0;
-        state.helped = false;
         state.causes.clear();
         // The view goes to what the crate is about while the keeper reads it, out from under the card.
         const g = game.current;
@@ -1501,7 +1497,6 @@ function App() {
       () => {
         state.asked = key;
         state.asking = false;
-        if (call.op === "pack") state.helped = true;
         done?.(true);
       },
       () => {

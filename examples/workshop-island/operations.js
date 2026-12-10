@@ -150,6 +150,14 @@
             required: true,
             unique: false,
           },
+          {
+            fieldId: "c5a4955e-94c4-5f1c-9b51-afa75abf7b64",
+            name: "c5a4955e-94c4-5f1c-9b51-afa75abf7b64",
+            sqlColumn: "helped",
+            type: "checkbox",
+            required: true,
+            unique: false,
+          },
         ],
       },
     ],
@@ -263,6 +271,7 @@
           "23272e2e-b031-5eb6-8dc7-1ac88faa2951",
           "e9471087-12d7-5cca-bfb2-b2056fe804a1",
           "d5fd2a11-c48b-55c3-bf2c-2c308c223670",
+          "c5a4955e-94c4-5f1c-9b51-afa75abf7b64",
         ],
       },
       {
@@ -1751,7 +1760,7 @@
     const result = generatedPack(ctx, input);
     if (helper)
       ctx.db.execute(
-        `UPDATE "crates" SET "since"="since"+1,"_record_version"="_record_version"+1
+        `UPDATE "crates" SET "since"="since"+1,"helped"=1,"_record_version"="_record_version"+1
           WHERE "since" IS NOT NULL AND "lines" IS NULL`,
         [],
       );

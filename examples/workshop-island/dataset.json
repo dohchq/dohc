@@ -36,7 +36,8 @@
         { "name": "Pieces", "sqlColumn": "pieces", "type": "text", "required": true },
         { "name": "Changes", "sqlColumn": "lines", "type": "number" },
         { "name": "Counts for par", "sqlColumn": "fair", "type": "checkbox", "required": true },
-        { "name": "World", "sqlColumn": "world", "type": "text", "required": true }
+        { "name": "World", "sqlColumn": "world", "type": "text", "required": true },
+        { "name": "Packed by the helper", "sqlColumn": "helped", "type": "checkbox", "required": true }
       ]
     }
   ],
