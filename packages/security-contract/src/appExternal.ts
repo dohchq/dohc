@@ -147,21 +147,30 @@ function slotOf(value: string): string | null {
 }
 
 /**
- * Where a web address may start: two slashes (`/`, `\`, or percent-encoded), a scheme that takes a host without
- * them (`https:`, even inside a word), or a scheme an input helps spell (`{{scheme}}:`). `octocat:` or `user:`
- * start nothing.
+ * Where a web address may start: two slashes (`/` or `\`), a scheme that takes a host without them (`https:`, even
+ * inside a word), or a scheme an input helps spell (`{{scheme}}:`). `octocat:` or `user:` start nothing.
  */
 const ADDRESS_START =
-  /(?:[/\\]|%2f|%5c){2}|(?:https?|wss?|ftp|file)(?::|%3a)|[A-Za-z0-9+.-]*\{\{[a-z][A-Za-z0-9_]{0,31}\}\}[A-Za-z0-9+.-]*(?::|%3a)/giu;
+  /[/\\]{2}|(?:https?|wss?|ftp|file):|[A-Za-z0-9+.-]*\{\{[a-z][A-Za-z0-9_]{0,31}\}\}[A-Za-z0-9+.-]*:/giu;
+
+/** Decodes each `%XX` once, as a page reading a query value such as `next=` would. */
+function decodeOnce(text: string): string {
+  return text.replace(/%([0-9a-f]{2})/giu, (_, hex: string) =>
+    String.fromCharCode(Number.parseInt(hex, 16)),
+  );
+}
 
 /**
- * Whether text before an embedded slot ends the host of the last web address it starts, so input can't set or
- * move a host. Only a literal `/`, `?`, or `#` ends a host; every URL parser agrees on those.
+ * Whether text before an embedded slot ends the host of the last web address it starts, as written and decoded
+ * once, so input can't set or move a host. Only a literal `/`, `?`, or `#` ends a host; every URL parser agrees on
+ * those.
  */
 function closesHost(before: string): boolean {
-  let start = -1;
-  for (const match of before.matchAll(ADDRESS_START)) start = match.index + match[0].length;
-  return start < 0 || /^[^/?#\s]+[/?#]/u.test(before.slice(start));
+  return [before, decodeOnce(before)].every((text) => {
+    let start = -1;
+    for (const match of text.matchAll(ADDRESS_START)) start = match.index + match[0].length;
+    return start < 0 || /^[^/?#\s]+[/?#]/u.test(text.slice(start));
+  });
 }
 
 /**
@@ -178,8 +187,13 @@ function noteText(used: Set<string>, needed: Set<string>): NoteText {
     if (literal.includes("{{") || literal.includes("}}"))
       fail(`${what} holds "{{" or "}}" outside an {{input}}.`);
     if (!embedded.length) return;
-    if (CONTROL.test(value)) fail(`${what} holds a control character next to an {{input}}.`);
+    if (CONTROL.test(decodeOnce(value)))
+      fail(`${what} holds a control character next to an {{input}}.`);
     for (const match of embedded) {
+      if (/%[0-9a-f]?$/iu.test(value.slice(0, match.index)))
+        fail(
+          `${what} puts an {{input}} right after "%", where it could finish a code such as %2F.`,
+        );
       if (!closesHost(value.slice(0, match.index)))
         fail(`${what} puts an {{input}} in a web address before the "/" that ends its host.`);
       used.add(match[1]!);

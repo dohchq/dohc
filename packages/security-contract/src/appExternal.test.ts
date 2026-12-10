@@ -175,6 +175,8 @@ describe("rich external operations", () => {
   };
   const stripe = (patch: Record<string, unknown> = {}) =>
     parseAppExternalDeclaration({ checkout: { ...checkout, ...patch } })[0]!;
+  // URL parsers skip U+FEFF in a host, and JavaScript's \s counts it as space.
+  const ZWNBSP = String.fromCodePoint(0xfeff);
 
   it("sends a Stripe Checkout form with a keyed retry and a session placeholder", () => {
     const op = stripe();
@@ -233,14 +235,32 @@ describe("rich external operations", () => {
       "https://user:a%2fb@{{order}}/",
       "https:a%2fb@{{order}}/",
       "//a%2fb@{{order}}/",
-      "https:﻿{{order}}/paid",
-      "https://shop.example/r?next=https:﻿{{order}}/",
+      `https:${ZWNBSP}{{order}}/paid`,
+      `https://shop.example/r?next=https:${ZWNBSP}{{order}}/`,
+      "https://shop.example/r?next=%68ttp%3a{{order}}/",
+      "https://shop.example/r?next=http%73%3a{{order}}/",
     ])
       expect(() => stripe({ body: { ...checkout.body, success_url: url } })).toThrow(
         'before the "/" that ends its host',
       );
-    for (const back of ["https://shop.example\t{{days}}/", "/\t/{{days}}", "\u0001https:/{{days}}"])
+    for (const back of [
+      "https://shop.example\t{{days}}/",
+      "/\t/{{days}}",
+      "\u0001https:/{{days}}",
+      "https://shop.example/r?next=/%09/{{days}}/",
+      "https://shop.example/r?next=https%09:{{days}}/",
+      "https://shop.example/r?next=/%0A/{{days}}/",
+    ])
       expect(() => declare({ body: { back } })).toThrow("control character next to an {{input}}");
+    for (const text of [
+      "%2F%{{order}}",
+      "https%2{{order}}",
+      "\\%{{order}}//",
+      "name LIKE '%{{order}}%'",
+    ])
+      expect(() => stripe({ body: { ...checkout.body, success_url: text } })).toThrow(
+        'right after "%"',
+      );
     for (const url of [
       "https://shop.example?o={{order}}",
       "https://shop.example:8443/{{order}}",
@@ -251,6 +271,7 @@ describe("rich external operations", () => {
       "status:'{{order}}'",
       "is:open author:{{order}}",
       "checkout:{{order}}",
+      "name LIKE concat('%', '{{order}}', '%')",
       "Order: {{order}}",
       "ord-{{order}}",
     ])
@@ -316,11 +337,13 @@ describe("rich external operations", () => {
 
   it("never renders an accepted text whose web address host is the input, from any start", () => {
     const pieces = ["https:", "HTTP:", "ws:", "file:", "//", "/", "\\", "%2f", "%5C", "%3a", "@"];
-    pieces.push("?", "#", ":", "shop.example", "a", ".", " ", "=", "﻿", "8443", "{{order}}");
+    pieces.push("?", "#", ":", "shop.example", "a", ".", " ", "=", ZWNBSP, "8443", "{{order}}");
+    pieces.push("%", "%2", "%09", "%0A", "%68", "%3A");
+    const inputs = ["evil.example", "2Fevil.example", "3Aevil.example", "Fevil.example"];
     let seed = 7;
     const pick = () => {
       seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-      return pieces[seed % pieces.length]!;
+      return pieces[(seed >>> 16) % pieces.length]!;
     };
     const hostAt = (text: string) => {
       for (const base of [undefined, "https://base.example/"])
@@ -338,17 +361,19 @@ describe("rich external operations", () => {
         continue;
       }
       const request = renderAppExternalRequest(op, {
-        order: "evil.example",
+        order: inputs[round % inputs.length]!,
         price: "price_pro",
         quantity: 1,
       });
       const url = new URLSearchParams(request.body!).get("success_url")!;
-      const decoded = decodeURIComponent(url.replace(/%(?![0-9a-f]{2})/giu, "%25"));
+      const decoded = url.replace(/%([0-9a-f]{2})/giu, (_, hex: string) =>
+        String.fromCharCode(Number.parseInt(hex, 16)),
+      );
       for (const rendered of [url, decoded])
         for (let start = 0; start < rendered.length; start += 1)
           expect(hostAt(rendered.slice(start)), `${text} from ${start}`).not.toContain("evil");
     }
-  });
+  }, 30_000);
 
   it("sends DELETE and PUT, with a body only for PUT", () => {
     const [remove, put] = parseAppExternalDeclaration({
