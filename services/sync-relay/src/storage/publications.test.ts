@@ -1941,13 +1941,26 @@ it("stops an old app link when its newest version is unpublished or taken down",
     version = linkVersions(f);
   const v1 = f.published.publicationId;
   const v2 = version("v2", 11, v1);
-  f.storage.withdrawAppPublication({
+  const withdrawn = f.storage.withdrawAppPublication({
     ...owner,
     publicationId: v2.publicationId,
     expectedAuthorityRevision: v2.authorityRevision,
+  }).publication;
+  expect(await opened(f, v1)).toBe(404);
+  // Unpublishing ended the links made before it, even once the same build or a new one is shared again.
+  const reshared = f.storage.reactivateAppPublication({
+    ...owner,
+    publicationId: v2.publicationId,
+    expectedAuthorityRevision: withdrawn.authorityRevision,
+    limits,
+    nowMs: 12,
   });
   expect(await opened(f, v1)).toBe(404);
-  // Unpublishing ended the links made before it, even once the app is shared again.
+  f.storage.withdrawAppPublication({
+    ...owner,
+    publicationId: v2.publicationId,
+    expectedAuthorityRevision: reshared.authorityRevision,
+  });
   const v3 = version("v3", 12, null).publicationId;
   expect(await opened(f, v1)).toBe(404);
   const v4 = version("v4", 13, v3).publicationId;

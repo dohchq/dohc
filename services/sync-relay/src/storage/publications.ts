@@ -970,6 +970,13 @@ export function withdrawAppPublication(
       );
     if (row.audience === "owner" && row.app_root)
       clearUnsentApp(storage, input.workspaceId, String(row.app_root));
+    // Unpublishing ends the links copied from earlier versions, even if this version is shared again.
+    if (row.audience !== "owner")
+      storage.db
+        .prepare(
+          "UPDATE sync_relay_app_publications SET successor_publication_id=NULL WHERE workspace_id=? AND successor_publication_id=?",
+        )
+        .run(input.workspaceId, input.publicationId);
     const launchHashes =
       row.audience === "owner"
         ? withdrawn.flatMap(({ publication_id }) =>

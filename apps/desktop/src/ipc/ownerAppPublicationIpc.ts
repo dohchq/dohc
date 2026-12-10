@@ -330,7 +330,6 @@ export function createOwnerAppPublicationHandler<
       ) => {
         let newest: { publicationId: string; createdAtMs: number } | null = null;
         let cursor: string | undefined;
-        const seen = new Set<string>();
         do {
           const query = new URLSearchParams({ appRoot: selection.appRoot });
           if (cursor) query.set("cursor", cursor);
@@ -357,9 +356,6 @@ export function createOwnerAppPublicationHandler<
               newest = { publicationId: row.publicationId, createdAtMs: row.createdAtMs ?? 0 };
           }
           cursor = page.nextCursor ?? undefined;
-          if (cursor && seen.has(cursor))
-            throw new Error("The publication list changed. Try again.");
-          if (cursor) seen.add(cursor);
         } while (cursor);
         return newest?.publicationId ?? null;
       };

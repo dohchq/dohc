@@ -75,7 +75,7 @@ const SESSION_ENDED = "This app session ended. Reopen the share link.";
 const PHONE_ENDED = "if(!over)location.assign('/ended');";
 const PHONE_HOST_ACTIONS = `,undefined,undefined,{openCollection:async r=>{if(r.history)return false;const q=new URLSearchParams({table:r.table});if(r.dataset)q.set('dataset',r.dataset);if(r.record!==undefined)q.set('record',JSON.stringify(r.record));location.assign('/open-collection?'+q);return true;}}`;
 /** What a reload shows once its session has ended: the launch page's stopped state, with no script. It names nothing about the app or the share. */
-const stoppedPage = (status: 404 | 410, words: string) =>
+const stoppedPage = (status: 404 | 409 | 410, words: string) =>
   new Response(
     `${PAGE_HEAD}<body data-state="stopped"><main id="message">${STOPPED_MARK}<p id="status" role="status">${words}</p></main></body></html>`,
     {
@@ -333,7 +333,6 @@ export function createAppLaunchHandler(options: {
         !PUBLICATION.test(value.publicationId) ||
         !Number.isSafeInteger(value.authorityRevision) ||
         (value.authorityRevision as number) < 1 ||
-        (launch.revision !== undefined && launch.revision !== value.authorityRevision) ||
         !Array.isArray(value.files) ||
         value.files.length < 1 ||
         value.files.length > 3
@@ -342,6 +341,8 @@ export function createAppLaunchHandler(options: {
       // The relay answers a replaced version with the version that replaced it.
       if (value.publicationId !== launch.publicationId && launch.revision !== undefined)
         throw new AppUpdated();
+      if (launch.revision !== undefined && launch.revision !== value.authorityRevision)
+        throw new Error("Invalid publication.");
       let total = 0;
       const paths = new Set<string>(),
         files: Descriptor["files"] = [];
@@ -1010,7 +1011,9 @@ export function createAppLaunchHandler(options: {
         const launch = launches.get(host);
         if (error instanceof RelayRateLimited) return rateLimited();
         if (error instanceof AppUpdated)
-          return Response.json(linkRefusalBody("app_updated"), { status: 409, headers });
+          return navigation
+            ? stoppedPage(409, LINK_REFUSALS.app_updated.error)
+            : Response.json(linkRefusalBody("app_updated"), { status: 409, headers });
         if (error instanceof CollectionMissing)
           return navigation
             ? stoppedPage(410, LINK_REFUSALS.app_collection_missing.error)

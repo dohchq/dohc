@@ -114,3 +114,48 @@ it("opens a copied app link after a move and tells the previous launch the app w
     f.close();
   }
 });
+
+it("tells an open launch the app was updated when an earlier version is restored", async () => {
+  const f = actualAppLaunchFixture(Buffer.from("document.body.textContent='restored app'"));
+  const viewer = "https://viewer.example.com";
+  const send = (url: string, body: string, headers: Record<string, string>) =>
+    f.application.handle(
+      new Request(url, { method: "POST", headers: { host: new URL(url).host, ...headers }, body }),
+    );
+  try {
+    const exchanged = await send(viewer + "/api/exchange", JSON.stringify({ secret: f.secret }), {
+      origin: viewer,
+      "content-type": "application/json",
+    });
+    const { session } = await exchanged.json();
+    const cookie = exchanged.headers
+      .getSetCookie()
+      .map((value) => value.split(";")[0])
+      .join("; ");
+    const v2 = f.publish("app", "2".repeat(64));
+    const issued = await send(
+      viewer + "/api/apps/launch",
+      JSON.stringify({ discriminator: session, publicationId: v2.publicationId }),
+      { origin: viewer, "content-type": "application/json", cookie },
+    );
+    const { action, handoff } = await issued.json();
+    const redeemed = await send(action, new URLSearchParams({ handoff }).toString(), {
+      origin: viewer,
+      "content-type": "application/x-www-form-urlencoded",
+    });
+    const proof = /const proof="([A-Za-z0-9_-]{43})"/.exec(await redeemed.text())![1]!;
+    const origin = new URL(action).origin;
+    const status = () =>
+      send(origin + "/status", "", {
+        origin,
+        cookie: redeemed.headers.get("set-cookie")!.split(";")[0]!,
+        "x-dohc-app-proof": proof,
+      });
+    expect((await status()).status).toBe(204);
+    // Restoring v1 gives it a new authority revision, unlike the v2 the tab opened.
+    f.restore(f.publicationId, 2);
+    expect(await (await status()).json()).toEqual(linkRefusalBody("app_updated"));
+  } finally {
+    f.close();
+  }
+});
