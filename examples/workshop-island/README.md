@@ -1,38 +1,38 @@
 # Workshop Island
 
-A small night island where what's written is true. Everything the sea brought is a line in the island's ledger, the **Things** table in this folder's Collection. Write a new line and it washes up on the beach. Rewrite a line's Word and the thing changes. The island follows its laws, writes its own changes back to the ledger, and History records who wrote each one.
+A small puzzle island inside dohc where what's written comes true. Everything on the island is a record in the **Things** table of this folder's Collection. Add a new record and it washes up on the beach. Change a record's Word and the item transforms. The island plays out its own reactions in the Collection, and History records every edit and who made it.
 
-## Play
+## How to play
 
 - Arrow keys or WASD walk, or click where you want to go.
-- E picks a thing up or puts it down. Put things in water to see what the current does.
-- R opens the thing you're pointing at in **Things**, ready to rewrite.
+- E picks up or puts down an item. Drop items in water to see where the current takes them.
+- R opens the item you're pointing at in **Things**, ready to edit.
 - Click the fallen tree to open its record.
-- Enter, or a click on the keeper's line, goes to the next line of the story.
-- Q shows every thing's line number. H asks the keeper for a hint. M turns the sound off.
+- Enter, or clicking the keeper's caption, advances the story.
+- Q shows every item's Line number. H asks the keeper for a hint. M toggles sound.
 
-On a phone or tablet, tap where you want to go, and tap a thing to walk over and pick it up. The button beside **Rewrite** does what E does: **Pick up**, **Put down**, **Board**, **Read** or **Meet Tock**. **Rewrite** shows every line: tap a thing, and its record opens in **Things** over the island, or tap anywhere else for all of Things. Back comes back to the island. **Hint** is H.
+On a phone or tablet, tap where you want to go, and tap an item to walk over and pick it up. The action button beside **Rewrite** matches E: **Pick up**, **Put down**, **Board**, **Read**, or **Meet Tock**. **Rewrite** shows every Line number: tap an item to open its record in **Things** over the island, or tap anywhere else for the full table. Back returns to the island. **Hint** matches H.
 
-**What to do**, top left, gives each part of the story's goal and steps, with buttons that open **Things**, its **History**, or the record a step is about. A puzzle step's **Hint** shows its answer.
+**What to do**, in the top left, shows your current goal and steps, with buttons to open **Things**, **History**, or the record a step needs. Puzzle steps also include a **Hint** button with the answer.
 
 ## Crates from your work
 
-The first six crates come one after another. From crate 7, a crate washes up the morning after you finish work in this workspace: a page that grows, or an app you approve. A day brings at most two crates, or three with a first. At most three wait offshore, and a day without finished work brings none. **Bring in a crate** on the Crates table still brings the next crate at once.
+The first six crates arrive back to back. Starting at crate 7, a new crate washes up the morning after you finish work in this workspace: expanding a page or approving an app. A day brings at most two crates (or three on a first-time milestone), up to three can wait offshore, and days without finished work bring none. You can still use **Bring in a crate** on the Crates table to bring the next one immediately.
 
-For that, turn on **Work summary** in the island's review card. The island's **Turn on Work summary** button opens it. The island then learns that you worked, whether it was a page or an app, and whether you or an agent did it. It never sees the work itself. Work counts in this workspace only.
+To enable work crates, turn on **Work summary** in the island's review card (the island's **Turn on Work summary** button opens it). The island only sees that you worked in this workspace, whether it was a page or an app, and whether you or an agent did it. It never sees your content.
 
-An app that reads the work summary runs only in its own tab in the dohc window, on your computer. It can't be shared or approved from the CLI or MCP. In any other view, the island waits as if the switch were off.
+Apps that read the work summary run only in their own tab in the dohc desktop window, and can't be shared or approved from the CLI or MCP. Anywhere else, the island behaves as if the switch were off.
 
-The phone gets the island without the work summary or its way to message your agent. There it plays the crates your computer brought in, and the next one comes in on the computer. History, world.json and Tock are in dohc on your computer; on the phone, the island says so, and you write a word back in Things where you'd press Undo edit.
+On a phone, the island runs without the work summary or Tock's agent chat. You can play any crates your computer brought in, and new ones arrive on your computer. History, `world.json`, and Tock live in dohc on your computer; on a phone, the island notes that and lets you change a Word back in Things instead of using Undo edit.
 
 ## Files
 
 | File | What it holds |
 | --- | --- |
-| `world.json` | The words the island knows, each with its flags and art. Change a flag or teach a word, then approve the change. |
-| `schema.sql`, `dataset.json`, `operations.js` | The ledger: the Things table, a Bottles table that keeps each bottle's count, and the operations the app may use. |
-| `index.tsx`, `game/` | The game. Laws are in `game/laws.ts`, the keeper's words in `game/keeper.ts`. |
+| `world.json` | The words the island knows, each with its flags and art. Edit a flag or teach a new word, then approve the change. |
+| `schema.sql`, `dataset.json`, `operations.js` | The island's Collection: the Things, Bottles, and Crates tables, plus the operations the app can call. |
+| `index.tsx`, `game/` | The game itself. World rules live in `game/laws.ts` and the keeper's dialog in `game/keeper.ts`. |
 
-The app can read things, move them, and rewrite their Word, and it opens and empties the bottles. It can't write new things; only you can.
+The app can read things, move them, edit their Word, and manage bottles and crates. It cannot create new things; only you can.
 
-A Word can be up to 24 characters. Flags are `heavy`, `floats`, `burns`, `hot`, `brief`, `glows`, `shiny`, `tasty`, `flies`, and `carries`. Art is a built-in sprite name or 16 rows of 16 palette letters, `kwsdbtroygecunpv`, with `.` for clear.
+A Word can be up to 24 characters. Flags are `heavy`, `floats`, `burns`, `hot`, `brief`, `glows`, `shiny`, `tasty`, `flies`, and `carries`. Art is a built-in sprite name or 16 rows of 16 palette letters, `kwsdbtroygecunpv`, with `.` for transparent.

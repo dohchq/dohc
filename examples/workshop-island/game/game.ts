@@ -730,5 +730,5 @@ function dist(a: Point, b: Point): number {
 export function messageOf(error: unknown): string {
   if (error && typeof error === "object" && "message" in error && typeof error.message === "string")
     return error.message;
-  return "The ledger didn't take that. Try again.";
+  return "The island couldn't save that change. Try again!";
 }

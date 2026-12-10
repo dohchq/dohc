@@ -269,7 +269,7 @@ const MOVED = reaction("moved");
 
 // Before Beat 5 the player hasn't approved a change yet, so the keeper says where the approval waits.
 const TEACH_SENT =
-  "Tock's on it. Once your agent edits world.json, press Source changed · Review above.";
+  "Tock's on it! Once your agent edits world.json, click Source changed · Review above.";
 
 function App() {
   const client = useApp();
@@ -509,7 +509,7 @@ function App() {
       if (!opened)
         say(
           !AWAY
-            ? "Things is in your sidebar, under the island's folder."
+            ? "You'll find Things in your sidebar under the island's folder."
             : input.history
               ? ON_COMPUTER.history
               : ON_COMPUTER.things,
@@ -630,7 +630,8 @@ function App() {
   // A file from the island's folder, beside it. Where dohc can't open it, the keeper says where it is.
   const openOwn = (file: string) =>
     openOwnFile(client, file).then(
-      (opened) => opened || void say(`${file} is in Files, in the island's folder.`, true),
+      (opened) =>
+        opened || void say(`You'll find ${file} in Files, inside the island's folder.`, true),
     );
 
   // Make the game once the ledger has loaded, and feed it every later read.
@@ -1393,7 +1394,7 @@ function App() {
       const thing = game.current?.thing(line);
       void openThings({ record: line }).then((opened) => {
         if (thing && !(AWAY && opened))
-          say(`Line ${line}, ${thing.word}. Change its Word in Things.`, true);
+          say(`Line ${line} (${thing.word}). Edit its Word in Things!`, true);
       });
     },
     [openThings, say],
@@ -1406,11 +1407,12 @@ function App() {
       const picking = !ui.current.picking;
       ui.current.picking = picking;
       setPicking(picking);
-      if (picking) say("Tap a thing to rewrite it.", true);
+      if (picking) say("Tap any item to rewrite it.", true);
       return;
     }
     const line = g.hover ?? g.reachableLine() ?? g.heldThing()?.line ?? null;
-    if (line === null) say("Point at something first. Then R opens its line in Things.", true);
+    if (line === null)
+      say("Point at an item first, then press R to open its record in Things.", true);
     else openRecord(line);
   }, [openRecord, say]);
 
@@ -1445,7 +1447,7 @@ function App() {
       say(now.read === MESSAGES.length ? [solved, BOTTLES_DONE] : solved, true);
       const took = now.took[now.read - 1] ?? 0;
       const par = MESSAGES[now.read - 1]!.par;
-      setResult(`Bottle ${now.read}: ${changeCount(took)}. Par ${par}. ${verdict(took, par)}`);
+      setResult(`Bottle ${now.read}: ${changeCount(took)} (Par ${par}) · ${verdict(took, par)}`);
       audio.current?.sfx("bell");
       audio.current?.resolve();
     } else if (now.open && now.open.line !== last?.open?.line)
@@ -2078,19 +2080,19 @@ function App() {
       {parcel && !tockCard && (
         <div className="island-card island-parcel" role="dialog" aria-label="An unknown word">
           <p>
-            The island doesn't know "{parcel.word}". Yet.{" "}
+            Hmm, the island doesn't know "{parcel.word}" yet!{" "}
             {AWAY
               ? "Words are taught in dohc on your computer."
               : teach && askedWords.has(teach)
-                ? `Tock asked your agent to teach ${teach}. Once it's ready, press Source changed · Review above.`
+                ? `Tock asked your agent to teach ${teach}. Once it's ready, click Source changed · Review above.`
                 : teach
                   ? "Tock, Wren's robot, can ask your agent to teach it."
-                  : "Tock only passes on plain words, so copy a request for your agent instead."}
+                  : "Tock only handles simple words, so you can copy a request for your agent instead."}
           </p>
           {!AWAY && crate?.open && crate.out?.fair && (
             <p>A crate is open. Teaching a word edits world.json, which turns off par for it.</p>
           )}
-          {beat === 1 && <p>Or write torch. The island knows that one.</p>}
+          {beat === 1 && <p>Or try typing torch. The island already knows that one!</p>}
           <div className="island-card-actions">
             {teach ? (
               <button
@@ -2108,7 +2110,7 @@ function App() {
             ) : (
               !AWAY && (
                 <button type="button" onClick={() => void copy(teachWordRequest(parcel.word))}>
-                  {copied ? "Copied" : "Copy a request for your agent"}
+                  {copied ? "Copied!" : "Copy request for your agent"}
                 </button>
               )
             )}
@@ -2127,7 +2129,7 @@ function App() {
       )}
       {problems.length > 0 && !problemsDismissed && (
         <div className="island-card island-problems" role="status">
-          <p>world.json has words the island skipped:</p>
+          <p>world.json has a few entries the island skipped:</p>
           <ul>
             {problems.slice(0, 4).map((problem) => (
               <li key={problem}>{problem}</li>
@@ -2149,7 +2151,7 @@ function App() {
       )}
       {unread && (
         <div className="island-card island-problems" role="alert">
-          <p>The island's ledger didn't load. {unread.message}</p>
+          <p>Couldn't load the island's records. {unread.message}</p>
           <div className="island-card-actions">
             <button
               type="button"
@@ -2192,7 +2194,10 @@ function App() {
       {showStart && things && (
         <div className={pageTurn ? "island-start island-page" : "island-start"}>
           {pageTurn ? (
-            <p>The island changed while you were away. {TOUCH ? "Tap" : "Press any key"}.</p>
+            <p>
+              Something changed on the island!{" "}
+              {TOUCH ? "Tap to see what happens." : "Press any key to see what happens."}
+            </p>
           ) : (
             <p>{TOUCH ? "Tap to start" : "Press any key"}</p>
           )}
@@ -2202,13 +2207,14 @@ function App() {
         <div className="island-card island-ending" role="dialog" aria-label="Morning">
           <h2>Morning on Workshop Island</h2>
           <p>
-            You changed records in a Collection, undid one with History, and changed an app's own
-            file. The island is a folder you own, and so is everything else in dohc.
+            You edited records in a Collection, rewound a disaster with History, and bent an app's
+            physics in its own files. Everything in dohc works just like this island: local folders
+            you own.
           </p>
           <div className="island-card-actions">
             {!AWAY && (
               <button type="button" onClick={() => void askTock(BUILD_REQUEST)}>
-                Ask Tock to build you an app
+                Ask Tock to build an app
               </button>
             )}
             <button
@@ -2405,8 +2411,6 @@ const westView = (kept: number) =>
         x: kept > CHAPTER ? (WEST_LIGHT.x + SPOT_TILES.ledge.x * TILE + 8) / 2 : WEST_LIGHT.x,
         y: WEST_LIGHT.y + (kept > 2 * CHAPTER ? 8 : 0),
       };
-const SHEET_NAMES = ["one", "two", "three", "four"];
-
 // After a look finds nothing, the island looks once more, in case the desktop was still counting; in view, it looks
 // every few minutes. After Turn on Work summary, it looks a few times while the owner flips the switch.
 const LOOK_AGAIN = 4000;
@@ -2422,7 +2426,7 @@ function boardDrop(card: DOMRect, view: DOMRect, css: number): number {
 
 const changeCount = (count: number) => `${count} ${count === 1 ? "change" : "changes"}`;
 const verdict = (took: number, par: number) =>
-  took < par ? "Under par." : took === par ? "At par." : "Over par.";
+  took < par ? "Under par!" : took === par ? "Right on par!" : "Over par.";
 
 // What to do: the beat's goal, how far home, and its steps with the next one marked. A puzzle's answer waits behind
 // Hint, and a press anywhere hands the keys back to the island. Hidden, it keeps the goal in view until the next beat.
@@ -2502,8 +2506,8 @@ function GoalPanel(props: {
 // Tock's card says what waking it does before dohc opens anything: what an agent is, where its jobs show, and that
 // with no agent on, dohc opens Settings.
 const TOCK_SAYS = {
-  meet: "Wake it, and Tock passes the island's jobs to your agent's chat. No agent yet? Waking it opens Settings to add one.",
-  setup: "No agent is on yet. Add or turn one on in Settings, then wake Tock.",
+  meet: "Wake Tock up and it'll send island jobs straight to your agent's chat. Don't have an agent yet? Waking it opens Settings so you can add one.",
+  setup: "No agent is turned on yet. Add or enable one in Settings, then wake Tock up.",
 } as const;
 
 function TockCard(props: {
@@ -2514,7 +2518,9 @@ function TockCard(props: {
   return (
     <div className="island-card island-tock" role="dialog" aria-label="Tock">
       <h2>Tock, Wren's robot</h2>
-      <p>Tock runs on an agent: an AI helper in dohc that works on your files when you ask.</p>
+      <p>
+        Tock talks to an agent: an AI sidekick in dohc that can edit files for you when you ask.
+      </p>
       <p>{TOCK_SAYS[props.shows]}</p>
       <div className="island-card-actions">
         <button type="button" onClick={props.onWake}>
@@ -2553,7 +2559,9 @@ function BottleCard(props: {
         </h2>
         <p className="island-bottle-message">{message.text}</p>
         {message.rock && (
-          <p>Gull Rock is the rock in the bay, west of the lighthouse. Feet can't reach it.</p>
+          <p>
+            Gull Rock is the tall rock in the bay, west of the lighthouse. You can't walk out to it.
+          </p>
         )}
         <p className="island-bottle-count">{BOTTLES[read]!.law}</p>
         {tock && answer && (
@@ -2595,27 +2603,27 @@ function BottleCard(props: {
             keys back to the island; Enter or Space on the focused summary opens and closes it as usual. */}
         <details className="island-bottle-count">
           <summary onClick={(event) => event.detail > 0 && props.onRules()}>
-            {changeCount(changes)} so far. Par {message.par}. <u>What counts?</u>
+            {changeCount(changes)} so far · Par {message.par}. <u>What counts?</u>
           </summary>
-          Writing or rewriting a line is a change, and so is an Undo. Moving things and changing
-          laws are free.
+          Adding a record, editing a Word, or using Undo counts as 1 change. Walking, carrying,
+          throwing, and editing world.json are free.
         </details>
       </div>
     );
   if (read >= MESSAGES.length)
     return (
       <div className="island-card island-bottle" role="status">
-        <h2>Every bottle read</h2>
+        <h2>All bottles read!</h2>
         <p>
-          The gull wrote them all, and it's out of paper. The island still learns: write a word it
-          doesn't know.
+          Turns out the gull wrote them all, and now it's out of paper. Want to keep experimenting?
+          Add any word you want in Things and see what happens!
         </p>
         <ol>
           {MESSAGES.map((each, index) => (
             <li key={each.text}>
               {each.text}{" "}
               <span className="island-bottle-count">
-                {changeCount(took[index] ?? 0)}, par {each.par}.{" "}
+                {changeCount(took[index] ?? 0)} (Par {each.par}) ·{" "}
                 {verdict(took[index] ?? 0, each.par)}
               </span>
             </li>
@@ -2631,7 +2639,7 @@ function BottleCard(props: {
   return (
     <div className="island-card island-bottle" role="status">
       {props.result && <p className="island-bottle-count">{props.result}</p>}
-      <p>A bottle's bobbing offshore. Write bottle in Things to bring it in.</p>
+      <p>A bottle's bobbing offshore! Add bottle in Things to wash it ashore.</p>
       <div className="island-card-actions">
         <button type="button" onClick={props.onOpen}>
           Open Things
@@ -2677,12 +2685,14 @@ function CrateCard(props: {
     </button>
   );
   const what = (
-    <p className="island-bottle-count">The island learns that you worked here, not what.</p>
+    <p className="island-bottle-count">
+      The island only sees that you finished work here, never what you wrote.
+    </p>
   );
   const tag = props.tag && <p>{broughtBy(props.tag)}</p>;
   const mark = (row: Opened) => {
     const par = CRATES[row.crate - 1]!.par;
-    return `${changeCount(row.lines ?? 0)}, par ${par}. ${row.fair ? verdict(row.lines ?? 0, par) : "No mark: a shortcut was used."}`;
+    return `${changeCount(row.lines ?? 0)} (Par ${par}) · ${row.fair ? verdict(row.lines ?? 0, par) : "No par (unscored)."}`;
   };
   if (props.chart)
     return (
@@ -2694,13 +2704,13 @@ function CrateCard(props: {
       >
         <h2>
           {kept.length === CRATES.length
-            ? "Every crate kept"
+            ? "All crates cleared!"
             : chapterEnd(kept.length)
-              ? `Chapter ${SHEET_NAMES[kept.length / CHAPTER - 1]} kept`
+              ? `Chapter ${kept.length / CHAPTER} complete!`
               : "Wren's chart"}
         </h2>
         {/* One sheet at a time, so Close stays in view: the newest once its chapter has begun. */}
-        {sheets > 1 && <h3>Sheet {SHEET_NAMES[sheet / CHAPTER]}</h3>}
+        {sheets > 1 && <h3>Sheet {sheet / CHAPTER + 1}</h3>}
         <ol start={sheet + 1}>
           {kept
             .filter((row) => row.crate > sheet && row.crate <= sheet + CHAPTER)
@@ -2720,7 +2730,7 @@ function CrateCard(props: {
                 ? WORK_READY.join(" ")
                 : props.on
                   ? WORK_HANDOVER.join(" ")
-                  : `${WORK_HANDOVER[0]} It comes for work you do in this workspace.`}
+                  : `${WORK_HANDOVER[0]} Crates arrive the morning after you finish work in this workspace.`}
           </p>
         )}
         {handOver && !props.on && !AWAY && what}
@@ -2728,7 +2738,7 @@ function CrateCard(props: {
           {handOver && !props.on && !AWAY && turnOn}
           {sheets > 1 && (
             <button type="button" className="quiet" onClick={() => setSheet(back)}>
-              See sheet {SHEET_NAMES[back / CHAPTER]}
+              See sheet {back / CHAPTER + 1}
             </button>
           )}
           <button type="button" className="quiet" onClick={props.onClose}>
@@ -2740,7 +2750,7 @@ function CrateCard(props: {
   if (out && crate && open && TOUCH && folded === out.crate)
     return (
       <button type="button" className="island-goal-show" onClick={() => setFolded(null)}>
-        Crate {out.crate}: {changeCount(props.changes)}, par {crate.par}
+        Crate {out.crate}: {changeCount(props.changes)} · Par {crate.par}
       </button>
     );
   if (out && crate && open)
@@ -2767,9 +2777,9 @@ function CrateCard(props: {
         <p className="island-bottle-message">{crate.text}</p>
         <p className="island-bottle-count">
           {out.pieces
-            .map((line, index) => `${CRATES[out.crate - 1]!.pieces[index]![0]}, line ${line}`)
-            .join("; ")}
-          . Change Words in Things and let the island move things. Fewest changes wins.
+            .map((line, index) => `${CRATES[out.crate - 1]!.pieces[index]![0]} (line ${line})`)
+            .join(", ")}
+          . Edit Words in Things and let the island's rules do the heavy lifting. Try to hit par.
         </p>
         {blocked ? (
           <p>{blocked}</p>
@@ -2794,13 +2804,13 @@ function CrateCard(props: {
           onToggle={(event) => props.onRules(event.currentTarget.open)}
         >
           <summary onClick={(event) => event.detail > 0 && props.onFocus()}>
-            {changeCount(props.changes)} so far. Par {crate.par}. <u>What counts?</u>
+            {changeCount(props.changes)} so far · Par {crate.par}. <u>What counts?</u>
           </summary>
-          Writing or rewriting a line is a change, and so is an Undo. Moving things is free, and so
-          is what the laws write. A move no hand or law could make, or a world.json edit, while the
-          crate is open costs its mark.
+          Adding a record, editing a Word, or using Undo counts as 1 change. Walking, carrying,
+          throwing, and island reactions are free. Moving items directly in Things or editing
+          world.json is allowed; it just turns off par for this crate.
         </details>
-        {!out.fair && <p className="island-bottle-count">No mark for this one.</p>}
+        {!out.fair && <p className="island-bottle-count">Par is off for this crate.</p>}
       </div>
     );
   if (out)
@@ -2810,7 +2820,7 @@ function CrateCard(props: {
           {blocked ??
             (props.crates.carried
               ? CRATE_LAND
-              : "A crate's washed up. Carry it onto land to open it. The rings show where.")}
+              : "A crate washed up! Pick it up, and glowing rings show where it opens.")}
         </p>
         {tag}
       </div>
@@ -2818,7 +2828,7 @@ function CrateCard(props: {
   if (!last) return null;
   return (
     <div className="island-card island-bottle" role="status">
-      <h2>Crate {last.crate} kept</h2>
+      <h2>Crate {last.crate} cleared!</h2>
       <p className="island-bottle-count">{mark(last)}</p>
       <p>{CRATE_LINES[last.crate - 1]!.chart}</p>
       {props.waits && <p>{props.waits.join(" ")}</p>}

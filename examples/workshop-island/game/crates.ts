@@ -108,14 +108,14 @@ export const CRATES: readonly Crate[] = [
     goal: [[1, "map", "shore"]],
   },
   {
-    text: "Bring the coin home from the ledge.",
+    text: "Bring the coin home from Gull Rock.",
     par: 2,
     pieces: [["coin", "ledge", ["shiny"]]],
     gull: "fed",
     goal: [[0, "coin", "shore"]],
   },
   {
-    text: "Burn both maps. Bring the coin home.",
+    text: "Burn both maps and bring the coin home.",
     par: 1,
     pieces: [
       ["map", "nest", ["burns"]],
@@ -131,14 +131,14 @@ export const CRATES: readonly Crate[] = [
     ],
   },
   {
-    text: "Pay the gull. Put the coin on Gull Rock.",
+    text: "Pay the gull by putting the coin on Gull Rock.",
     par: 1,
     pieces: [["coin", "beacon", ["shiny"]]],
     gull: "fed",
     goal: [[0, "coin", "ledge"]],
   },
   {
-    text: "Leave embers in the hearth. Keep the map.",
+    text: "Leave embers in the hearth and keep the map safe.",
     par: 1,
     pieces: [
       ["plank", "hearth", ["floats", "burns"]],
@@ -151,7 +151,7 @@ export const CRATES: readonly Crate[] = [
     ],
   },
   {
-    text: "Burn the map. Save the letter.",
+    text: "Burn the map, but save the letter.",
     par: 1,
     pieces: [
       ["letter", "nest", ["burns"]],
@@ -166,7 +166,7 @@ export const CRATES: readonly Crate[] = [
   },
   // Chapter two: each crate's first idea is a law learned in chapter one, and here it costs one change over par.
   {
-    text: "Get the letter out. Keep the nest.",
+    text: "Get the letter out and keep the nest intact.",
     par: 2,
     pieces: [
       ["letter", "nest", ["burns"]],
@@ -179,7 +179,7 @@ export const CRATES: readonly Crate[] = [
     ],
   },
   {
-    text: "Pay the gull one coin. Bring the other home.",
+    text: "Give the gull one coin and bring the other home.",
     par: 2,
     pieces: [
       ["coin", "nest", ["shiny"]],
@@ -194,7 +194,7 @@ export const CRATES: readonly Crate[] = [
     ],
   },
   {
-    text: "Again: pay the gull one coin, and bring the other home.",
+    text: "Once more: one coin for the gull, one coin home.",
     par: 2,
     pieces: [
       ["coin", "nest", ["shiny"]],
@@ -209,7 +209,7 @@ export const CRATES: readonly Crate[] = [
     ],
   },
   {
-    text: "Pay the gull the coin.",
+    text: "Pay the gull with the coin.",
     par: 2,
     pieces: [
       ["coin", "nest", ["shiny"]],
@@ -221,14 +221,14 @@ export const CRATES: readonly Crate[] = [
     goal: [[0, "coin", "ledge"]],
   },
   {
-    text: "Sink the lens in the strait.",
+    text: "Turn the anchor into a lens and sink it in the strait.",
     par: 2,
     pieces: [["anchor", "bay-floor", ["heavy"]]],
     gull: "",
     goal: [[0, "lens", "strait-floor"]],
   },
   {
-    text: "Put the signal torch on Gull Rock.",
+    text: "Get the signal torch onto Gull Rock.",
     par: 2,
     pieces: [
       ["torch", "barrel", ["hot"]],
@@ -239,7 +239,7 @@ export const CRATES: readonly Crate[] = [
     goal: [[0, "fire", "ledge"]],
   },
   {
-    text: "Bring the anchor home as a fish.",
+    text: "Bring the anchor ashore as a fish.",
     par: 2,
     pieces: [["anchor", "bay-floor", ["heavy"]]],
     gull: "",
@@ -256,7 +256,7 @@ export const CRATES: readonly Crate[] = [
     goal: [[0, "lens", "strait-floor"]],
   },
   {
-    text: "Pay the gull the coin. Bring the compass home.",
+    text: "Pay the gull the coin and bring the compass home.",
     par: 2,
     pieces: [
       ["coin", "nest", ["shiny"]],
@@ -302,7 +302,7 @@ export const CRATES: readonly Crate[] = [
   },
   // Chapter four: the crossing. Each crate's trap is an earlier crate's answer.
   {
-    text: "Bring the crab up from the strait as a fish, and cook it in the hearth. Keep the hearth lit.",
+    text: "Raise the crab from the strait as a fish, cook it in the hearth, and keep the hearth lit.",
     par: 3,
     pieces: [
       ["crab", "strait-floor-1", ["heavy"]],
@@ -315,7 +315,7 @@ export const CRATES: readonly Crate[] = [
     ],
   },
   {
-    text: "Swap them: the map down on the sea floor as an anchor, the anchor home as a map. Keep the nest.",
+    text: "Swap them: sink the map as an anchor, bring the anchor ashore as a map, and keep the nest.",
     par: 3,
     pieces: [
       ["map", "nest", ["burns"]],
@@ -337,7 +337,7 @@ export const CRATES: readonly Crate[] = [
     goal: [[0, "anchor", "bay-floor"]],
   },
   {
-    text: "A light for the boat's mast. Everything else as Wren packed it.",
+    text: "Keep a light for the boat's mast, and put everything else back as Wren packed it.",
     par: 2,
     pieces: [
       ["map", "nest", ["burns"]],
@@ -356,7 +356,7 @@ export const CRATES: readonly Crate[] = [
     ],
   },
   {
-    text: "Raise all three. Pay the gull a lens as a coin, and the crab as a fish. Bring the other lens home as a coin.",
+    text: "Raise all three: give the gull one lens as a coin and the crab as a fish, and bring the other lens home as a coin.",
     par: 3,
     pieces: [
       ["lens", "bay-floor", ["heavy", "shiny"]],
@@ -371,7 +371,7 @@ export const CRATES: readonly Crate[] = [
     ],
   },
   {
-    text: "Feed the gull the bottle, as a fish. Bring the coin home. Sink the map as a lens. Keep the nest.",
+    text: "Feed the gull the bottle as a fish, bring the coin home, sink the map as a lens, and keep the nest.",
     par: 3,
     pieces: [
       ["bottle", "nest", []],
@@ -458,23 +458,23 @@ function repacked(island: Island, crate: Crate): string | null {
 }
 
 export const DRAUGHT_LANDS =
-  "The crate brings embers for the hearth, and the key's on the gate. The draught would take them. Take the key off first.";
+  "This crate has embers for the hearth, and the open gate creates a draft! Take the key off the gate first.";
 export function blocked(island: Island, crate: Crate, box?: Thing): string | null {
   if (box && kindOf(island.world, box.word).name !== CRATE)
-    return "That's not a crate any more. Write it back to crate, and it opens.";
+    return "That's not a crate anymore! Change it back to crate to open it.";
   const word = repacked(island, crate);
   if (word)
-    return `This crate packed a ${word} the old way. world.json says otherwise now. Put it back, and it opens.`;
+    return `This crate needs ${word}'s original rules. Change ${word} back in world.json to open it.`;
   if (crate.pieces.some(([, where]) => where === "nest") && island.at("nest").length)
-    return "The crate wants the nest. Something's in it.";
+    return "This crate unpacks into the nest, so clear out whatever's in there first.";
   const fed = island.at("ledge").some((thing) => kindOf(island.world, thing.word).flags.tasty);
   if (crate.gull === "fed" && !fed)
-    return "The gull's hungry. It'd take what's in here. Feed it first.";
+    return "The gull's hungry and will snatch what's inside! Toss it some food first.";
   if (crate.gull === "hungry" && fed)
-    return "The gull's fed. It wouldn't take what's in here. Write over its food on the ledge first.";
+    return "The gull's already full, so it won't take what's in here. Change its food on Gull Rock to something else first.";
   const lit = island.at("ledge").some((thing) => kindOf(island.world, thing.word).flags.hot);
   if (crate.lit && !lit)
-    return "Gull Rock's fire is out, and this one needs it. Light it again first.";
+    return "This crate needs Gull Rock's fire lit. Light a fire up there first!";
   // Each crate lands settled: nothing where it unpacks may act on what it brings.
   const landed = crate.pieces.map(([word, where], index) => ({
     line: 100_000 + index,
@@ -487,7 +487,7 @@ export function blocked(island: Island, crate: Crate, box?: Thing): string | nul
     const where = landed.find((thing) => thing.line === write.line)?.where;
     const spot = where ?? island.line(write.line)?.where ?? "there";
     if (write.law === "draught") return DRAUGHT_LANDS;
-    return `The crate unpacks onto the ${spot}, and something there would act on it. Clear it first.`;
+    return `This crate unpacks at the ${spot}, and something there would react with it. Clear that spot first.`;
   }
   return null;
 }
