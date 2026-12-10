@@ -374,10 +374,14 @@ impl ActorHandle {
                     use_reader: retry.use_reader,
                     consent: None,
                     purpose: match owed.kind {
+                        Kind::Session => super::ydoc::SettlePurpose::Session(&owed.operation_id),
                         Kind::OwnerStop => super::ydoc::SettlePurpose::OwnerStop,
                         Kind::LinkBaseline => super::ydoc::SettlePurpose::LinkBaseline,
-                        // Every other kind but a session's returned above.
-                        _ => super::ydoc::SettlePurpose::Session(&owed.operation_id),
+                        Kind::WitnessRefresh
+                        | Kind::AuditedSettle
+                        | Kind::CollectionAdoption
+                        | Kind::RelationCleanup
+                        | Kind::SyncProjection => unreachable!("returned above"),
                     },
                 };
                 super::ydoc::ydoc_settle_on_store(
