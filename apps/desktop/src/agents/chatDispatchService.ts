@@ -415,7 +415,7 @@ function signalExitCode(signal: NodeJS.Signals | null): number {
 }
 
 // How a runner posts its reply. A tool profile's run replies through the dohc
-// MCP server that its launch starts (agentToolDriver.ts).
+// MCP server that the runner adds to its tool's launch (agentToolDriver.ts).
 // A custom command replies through the dohc CLI.
 type ReplyForm = "argument" | "mcp";
 

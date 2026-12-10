@@ -3,13 +3,11 @@ import { open } from "node:fs/promises";
 import { promisify } from "node:util";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import type { ProfileTool } from "./agentToolCatalog";
 
 // What the readers of each tool's own conversations in one workspace folder
 // share (agentToolDriver.ts). No tool documents its store, so a reader can
 // break when a tool changes it (ADR 0015).
 
-export type AgentTool = ProfileTool;
 export type ToolThread = { id: string; title: string; updatedAt: string };
 // `limit` is how many Codex conversations the list read before it stopped, or
 // null when it read every one it needed.

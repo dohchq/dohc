@@ -30,7 +30,8 @@ export const RUNNER_KILL_GRACE_MS = 10_000;
 
 // The dohc MCP tools a profile's run gets: every tool dohc-mcp offers a local
 // workspace, or only the reply tool. A reply-only run also gets none of the
-// agent's own tools that write (claudeCodeTool.ts, codexRunConfig.ts).
+// agent's own tools that write (claudeCodeTool.ts, codexRunConfig.ts,
+// openCodeDriver.ts).
 export type RunDohcTools = "all" | "reply";
 
 export const APP_QUIT_KILL_GRACE_MS = 1_500;
