@@ -458,7 +458,8 @@ it("refuses a Dataset webhook for a missing folder, a non-webhook action, a webs
   expect(huge.status).toBe(413);
   expect(((await huge.json()) as { error: string }).error).toMatch(/65536 bytes.*70/su);
 
-  // A body that isn't JSON, or one the action refuses, fails at once and the owner hears about each once.
+  // A body that isn't JSON, or one the action refuses, fails at once. Anyone with the address
+  // can send those, so the owner gets one Notice a day for them, not one each.
   expect((await f.post(token, "{name:")).status).toBe(202);
   expect((await f.post(token, JSON.stringify({ title: "No name" }))).status).toBe(202);
   expect(await f.drain()).toEqual({ settled: 0, progressed: true });
@@ -469,13 +470,12 @@ it("refuses a Dataset webhook for a missing folder, a non-webhook action, a webs
     { state: "failed", error: expect.stringContaining("Send a name.") },
     { state: "failed", error: "The body isn't JSON." },
   ]);
-  const bodies = f.notices().map((notice) => {
-    expect(notice.title).toBe('Incoming webhook "Orders hook" failed to deliver');
-    return notice.body.includes("Send a name.")
-      ? "refused"
-      : notice.body.includes("isn't JSON") && "json";
-  });
-  expect(bodies.sort()).toEqual(["json", "refused"]);
+  expect(f.notices()).toEqual([
+    {
+      title: 'Incoming webhook "Orders hook" failed to deliver',
+      body: expect.stringContaining("Later refusals today get no Notice."),
+    },
+  ]);
 });
 
 it("pauses at the next delivery after an archive or delete, with one Notice and freed bodies", async () => {

@@ -170,9 +170,13 @@ export async function drainIncomingWebhooksForWorkspace(
     why: string,
     nowMs: number,
     paused = false,
+    refused = false,
   ) =>
     postIncomingWebhookNotice(context.storage, {
-      noticeId: `incoming-webhook-${paused ? "paused" : "failed"}:${claimed.deliveryId}`,
+      // Anyone with the address can send a body the action refuses, so refusals share one Notice a day.
+      noticeId: refused
+        ? `incoming-webhook-refused:${claimed.webhookId}:${new Date(nowMs).toISOString().slice(0, 10)}`
+        : `incoming-webhook-${paused ? "paused" : "failed"}:${claimed.deliveryId}`,
       ownerUserId: context.ownerUserId,
       workspaceId: context.workspaceId,
       title: `Incoming webhook "${sanitizeNoticeText(claimed.webhookName) || "Webhook"}" ${paused ? "paused" : "failed to deliver"}`,
@@ -247,9 +251,12 @@ export async function drainIncomingWebhooksForWorkspace(
           });
           notice(
             claimed,
-            paused ? error : `was refused: ${sanitizeNoticeText(error)}`,
+            paused
+              ? error
+              : `was refused: ${sanitizeNoticeText(error)} Later refusals today get no Notice.`,
             now,
             paused,
+            !paused,
           );
         }
         continue;
