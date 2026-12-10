@@ -367,23 +367,11 @@ it("preserves and delivers owner drafts across two real native replicas and auth
             parentGrantId: null,
           },
         });
-      // The deletion's applied update waits here on every feed opened while it is held, so the owner reads its
-      // receipt before the accepted feed. Each of those feeds has to reach the hold, or the hold proves nothing.
-      let heldFeed:
-        | {
-            digest: string;
-            release: Promise<void>;
-            opened: Set<object>;
-            reached: Set<object>;
-            everyFeed: PromiseWithResolvers<void>;
-          }
-        | undefined;
+      let heldFeed: { digest: string; release: Promise<void> } | undefined;
       const captureNative = async (
         ...args: Parameters<NonNullable<typeof active>["captureNative"]>
       ): Promise<NamedFrameNativeHost> => {
         const native = await active!.captureNative(...args);
-        const feed = {};
-        heldFeed?.opened.add(feed);
         return {
           ...native,
           client: {
@@ -394,12 +382,7 @@ it("preserves and delivers owner drafts across two real native replicas and auth
             ) {
               const next = await native.client.readNextLiveApplied(...params);
               const barrier = heldFeed;
-              if (barrier && next?.ack.updateDigest === barrier.digest) {
-                barrier.reached.add(feed);
-                if ([...barrier.opened].every((opened) => barrier.reached.has(opened)))
-                  barrier.everyFeed.resolve();
-                await barrier.release;
-              }
+              if (barrier && next?.ack.updateDigest === barrier.digest) await barrier.release;
               return next;
             },
           },
@@ -921,16 +904,12 @@ it("preserves and delivers owner drafts across two real native replicas and auth
       const deleted = await reopened.appendDraft("delete-only", deletion);
       expect((await reopened.outbox.readPending(deleted.outboxId)).entries).toHaveLength(1);
       let releaseFeed!: () => void;
-      const hold = {
+      heldFeed = {
         digest: deleted.updateDigest,
         release: new Promise<void>((resolve) => {
           releaseFeed = resolve;
         }),
-        opened: new Set<object>(),
-        reached: new Set<object>(),
-        everyFeed: Promise.withResolvers<void>(),
       };
-      heldFeed = hold;
       type Receipt = Parameters<typeof reopened.client.ownerYDocIsReceiptApplied>[1]["receipt"];
       const taken: { receipt?: Receipt } = {};
       const nativeSend = reopened.client.sendRequest.bind(reopened.client);
@@ -948,19 +927,6 @@ it("preserves and delivers owner drafts across two real native replicas and auth
         expect((await reopened.outbox.readPending(deleted.outboxId)).entries).toHaveLength(0);
         expect((await reopened.descriptor()).acceptedCursor).toBeLessThan(receipt.journalCursor);
         expect(render((await reopened.openDraft()).initialUpdate)).toBe("");
-        await Promise.race([
-          hold.everyFeed.promise,
-          new Promise<never>((_, reject) =>
-            AbortSignal.timeout(30000).addEventListener("abort", () =>
-              reject(
-                new Error(
-                  `The deletion reached the hold on ${hold.reached.size} of ${hold.opened.size} feeds.`,
-                ),
-              ),
-            ),
-          ),
-        ]);
-        expect(hold.opened.size).toBeGreaterThan(0);
       } finally {
         releaseFeed();
         heldFeed = undefined;

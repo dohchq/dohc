@@ -264,6 +264,8 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
   const internalKey = accounts.internalKey ?? "";
   const engineApiMin = options.engineApiMin ?? RELAY_API_VERSIONS.min;
   const listenOn = options.listen ?? { port: 0, host: "127.0.0.1" };
+  // A URL and a Host header put an IPv6 address in brackets.
+  const urlHost = listenOn.host.includes(":") ? `[${listenOn.host}]` : listenOn.host;
 
   // One wait hub for every route that writes the log, so a write any of them takes wakes every wait on it.
   const discussionActivity = new DiscussionActivityHub();
@@ -971,7 +973,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
       });
     if (options.live && !options.live.hosts) {
       await listen(server, listenOn);
-      liveHostNames.add(`${listenOn.host}:${boundPort(server)}`);
+      liveHostNames.add(`${urlHost}:${boundPort(server)}`);
     }
     wireLive();
     work = await options.serverWork?.({
@@ -991,7 +993,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     throw error;
   }
   return {
-    url: `http://${listenOn.host}:${boundPort(server)}`,
+    url: `http://${urlHost}:${boundPort(server)}`,
     close: (closeOptions) => close(closeOptions?.gracePeriodMs),
   };
 }

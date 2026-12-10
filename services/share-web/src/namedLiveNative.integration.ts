@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { WebSocket } from "ws";
 import { getCookies } from "better-auth/cookies";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { createLiveValidationExecutor } from "../../sync-relay/src/liveValidation.js";
@@ -557,6 +557,23 @@ it("preserves native ACKs, accepted feed, and registration lifetime through the 
       registrationId: capture.registrationId,
       deadlineMs: capture.deadlineMs,
     });
+    // The relay's room answers a browser's edit at once and saves it to the journal later,
+    // under the room's own delivery. The engine only ever sees those saves.
+    const journal = () => {
+      const read = storage.readLiveUpdateJournalCut({ document });
+      if (read.kind !== "cut") throw new Error("Live journal cut unavailable.");
+      return read.cut.suffix.map((row) => row.metadata.accepted.receipt);
+    };
+    const roomSaveOf = (known: readonly string[]) =>
+      vi.waitFor(
+        () => {
+          const saved = journal().find((row) => !known.includes(row.deliveryId));
+          expect(saved).toBeDefined();
+          return saved!;
+        },
+        { timeout: 30000 },
+      );
+    const earlier = journal().map((row) => row.deliveryId);
     let localBytes!: Uint8Array;
     first.provider.doc.once("update", (bytes) => {
       localBytes = bytes.slice();
@@ -571,13 +588,15 @@ it("preserves native ACKs, accepted feed, and registration lifetime through the 
     ).lastApplied!;
     await peerSawBrowser;
     expect(browserAck.updateDigest).toBe(hash(localBytes));
+    const roomSave = await roomSaveOf(earlier);
+    await active.drain(document);
     // The read always reports a replay; a save's own answer can say it was not.
     expect(
       await capture.client.readLiveApplicationAck(nativeRequest(), {
-        deliveryId: browserAck.deliveryId,
-        updateDigest: browserAck.updateDigest,
+        deliveryId: roomSave.deliveryId,
+        updateDigest: roomSave.updateDigest,
       }),
-    ).toEqual({ ...browserAck, applicationReplayed: true });
+    ).toMatchObject({ ...roomSave, applicationReplayed: true });
     Y.applyUpdate(ownerDoc, localBytes);
     results.browserAck = browserAck;
     const beforeOwner = Y.encodeStateVector(ownerDoc);
@@ -638,6 +657,8 @@ it("preserves native ACKs, accepted feed, and registration lifetime through the 
     ).lastApplied!;
     await peerAfterSettlement;
     results.afterSettlementAck = afterAck;
+    const afterSave = await roomSaveOf([...earlier, roomSave.deliveryId, "owner-over-network"]);
+    await active.drain(document);
     expect(capture.invalidated.aborted).toBe(false);
     expect((await active.captureNative(current.binding)).registrationId).toBe(
       capture.registrationId,
@@ -674,19 +695,11 @@ it("preserves native ACKs, accepted feed, and registration lifetime through the 
           "SELECT delivery_id, update_digest FROM live_device_update_applications ORDER BY journal_cursor",
         )
         .all();
-      expect(applications).toHaveLength(3);
-      expect(applications[0]).toEqual({
-        delivery_id: browserAck.deliveryId,
-        update_digest: browserAck.updateDigest,
-      });
-      expect(applications[1]).toEqual({
-        delivery_id: "owner-over-network",
-        update_digest: hash(ownerBytes),
-      });
-      expect(applications[2]).toEqual({
-        delivery_id: afterAck.deliveryId,
-        update_digest: afterAck.updateDigest,
-      });
+      expect(applications).toEqual([
+        { delivery_id: roomSave.deliveryId, update_digest: roomSave.updateDigest },
+        { delivery_id: "owner-over-network", update_digest: hash(ownerBytes) },
+        { delivery_id: afterSave.deliveryId, update_digest: afterSave.updateDigest },
+      ]);
       results.persistedApplications = applications;
     } finally {
       engine.close();
