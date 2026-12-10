@@ -42,7 +42,7 @@ import {
   type Opened,
 } from "./game/crates.ts";
 import { Game, STEP, type Facing, type GameEvent } from "./game/game.ts";
-import { askAgent, openOwnFile, openThings as openTable } from "./game/host.ts";
+import { askAgent, openOwnFile, openThings as openTable, teachWordRequest } from "./game/host.ts";
 import { AWAY, ON_COMPUTER, TOUCH, phoneWords } from "./game/phone.ts";
 import {
   BEATS,
@@ -127,7 +127,16 @@ import { Pace } from "./game/pace.ts";
 import type { Motion } from "./game/scene.ts";
 import { nextReaction } from "./game/laws.ts";
 import { ON_LAND, applyWrite, type Thing, type Write } from "./game/types.ts";
-import { has, isSpot, isWater, kindOf, parseWorld, plainWord, type World } from "./game/world.ts";
+import {
+  has,
+  isSpot,
+  isTaughtWord,
+  isWater,
+  kindOf,
+  parseWorld,
+  plainWord,
+  type World,
+} from "./game/world.ts";
 
 const WORD = "2257a409-09a6-54f4-88a0-74069dae9a13";
 const WHERE = "02aada63-86da-54f3-ada1-6934a4b25c2b";
@@ -258,9 +267,9 @@ const LAWS_DIGEST = digest(LAWS_TEXT);
 const WORLD: World = parseWorld(LAWS_TEXT);
 const MOVED = reaction("moved");
 
-function agentRequest(word: string): string {
-  return `Teach Workshop Island the word "${word}". In the island's folder, add "${word}" to the words in world.json with the flags it should have and art drawn in the palette, like the raft example at the top. Then I'll approve the change.`;
-}
+// Before Beat 5 the player hasn't approved a change yet, so the keeper says where the approval waits.
+const TEACH_SENT =
+  "Tock's on it. Once your agent edits world.json, press Source changed · Review above.";
 
 function App() {
   const client = useApp();
@@ -328,6 +337,9 @@ function App() {
   // Tock's card: met, or waiting while the owner adds or turns on an agent in Settings.
   const [tockCard, setTockCard] = useState<"meet" | "setup" | null>(null);
   const [problems] = useState(() => WORLD.problems);
+  const [problemsDismissed, setProblemsDismissed] = useState(false);
+  // Words Tock passed to the agent this session, so their parcel says so and offers to ask again.
+  const [askedWords, setAskedWords] = useState<ReadonlySet<string>>(new Set());
 
   const ui = useRef({
     beat: 0,
@@ -580,8 +592,9 @@ function App() {
   // Tock passes a job to the owner's agent. With no job, it wakes when there's an agent to run on. Out of reach of
   // one, a job is copied for the owner to paste instead.
   const askTock = useCallback(
-    async (text?: string) => {
-      const answer = await askAgent(client, text);
+    async (text?: string, options: { readonly force?: boolean; readonly teach?: string } = {}) => {
+      const { force, teach } = options;
+      const answer = await askAgent(client, text, { force });
       const state = ui.current;
       if (answer === "ready" || answer === "sent") {
         setTockCard(null);
@@ -593,7 +606,10 @@ function App() {
           state.effects.push({ kind: "sparkle", ...at, start: now, end: now + 600 });
           if (answer === "ready") say(TOCK_AWAKE, true);
         }
-        if (answer === "sent") say(TOCK_SENT, true);
+        if (answer === "sent" && teach) {
+          setAskedWords((words) => new Set(words).add(teach));
+          say(state.beat < 5 ? TEACH_SENT : TOCK_SENT, true);
+        } else if (answer === "sent") say(TOCK_SENT, true);
       } else if (answer === "setup") setTockCard("setup");
       else if (answer === "busy") say(TOCK_BUSY, true);
       else {
@@ -671,10 +687,15 @@ function App() {
     state.keeper.x = beat.at.x * TILE + 8;
     state.keeper.y = beat.at.y * TILE + 8;
     made.emit = (event) => onEvent(event);
-    // Anyone past the first beat, or back after a page turn, is long out of the barrel.
+    // Anyone past the first beat, holding a taught word, or back after a page turn, is long out of the barrel.
+    const held = made.island.held;
+    const taught = held && isTaughtWord(WORLD, held.word) ? held.word : null;
     if (
       !state.barrelBurst &&
-      (turning.current || made.island.region !== "south" || made.island.current > 1)
+      (turning.current ||
+        made.island.region !== "south" ||
+        made.island.current > 1 ||
+        taught !== null)
     ) {
       state.barrelBurst = true;
       setBurst(true);
@@ -683,10 +704,18 @@ function App() {
       turning.current = false;
       state.turned = true;
       audio.current?.sfx("page-turn");
-      say(reaction("page-turn"), true);
-      // Only while the causeway is the point: a later page turn shouldn't remark on old stones.
-      if (made.island.current === 5 && has(kindOf(WORLD, "stone"), "floats"))
-        say(reaction("stones-float"));
+      const lines = [
+        reaction("page-turn"),
+        // Only while the causeway is the point: a later page turn shouldn't remark on old stones.
+        made.island.current === 5 && has(kindOf(WORLD, "stone"), "floats")
+          ? reaction("stones-float")
+          : null,
+        taught ? `The island knows "${taught}" now.` : null,
+      ].filter((line): line is string => line !== null);
+      if (lines.length) say(lines, true);
+    } else if (taught) {
+      // A word just taught, still in hand: the keeper notices it. Once it's set down, later loads say nothing.
+      say(`The island knows "${taught}" now.`, true);
     }
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the game is made once; later reads go through game.read
   }, [things, started]);
@@ -1244,9 +1273,13 @@ function App() {
       state.opened = current > state.reached ? -1 : Infinity;
       state.reached = Math.max(state.reached, current);
       const beat: Beat = BEATS[current]!;
-      // A load past the first beat skips its intro: it was said when the beat began, and may no longer be true. An
-      // approval's load before morning is the beat beginning.
-      const loaded = current > 1 && !before && !(state.turned && current < 8);
+      // A load past the first beat (or a Beat 1 reload holding a taught word) skips its intro: it was said when the
+      // beat began, and may no longer be true. An approval's load before morning is the beat beginning.
+      const loaded =
+        !before &&
+        (current > 1
+          ? !(state.turned && current < 8)
+          : Boolean(settled.held && isTaughtWord(WORLD, settled.held.word)));
       // The beats before a load were said too, so one that comes undone later says its again line.
       if (!before) for (let each = 0; each < current; each++) state.introduced.add(each);
       if (state.introduced.has(current)) {
@@ -1760,11 +1793,19 @@ function App() {
 
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
-      // Escape puts the chart and the cards away, even from their own buttons.
+      // Escape puts the chart and the cards away, even from their own buttons, and returns focus to the canvas.
       if (event.code === "Escape") {
         closeChart();
         setParcel(null);
         setTockCard(null);
+        setProblemsDismissed(true);
+        if (
+          event.target instanceof HTMLElement &&
+          event.target.closest(".island-chart, .island-parcel, .island-tock, .island-problems")
+        ) {
+          canvas.current?.focus();
+          return;
+        }
       }
       if (
         event.target instanceof HTMLElement &&
@@ -2038,11 +2079,17 @@ function App() {
         <div className="island-card island-parcel" role="dialog" aria-label="An unknown word">
           <p>
             The island doesn't know "{parcel.word}". Yet.{" "}
-            {!AWAY &&
-              (teach
-                ? "Tock, Wren's robot, can ask your agent to teach it."
-                : "Tock only passes on plain words, so copy a request for your agent instead.")}
+            {AWAY
+              ? "Words are taught in dohc on your computer."
+              : teach && askedWords.has(teach)
+                ? `Tock asked your agent to teach ${teach}. Once it's ready, press Source changed · Review above.`
+                : teach
+                  ? "Tock, Wren's robot, can ask your agent to teach it."
+                  : "Tock only passes on plain words, so copy a request for your agent instead."}
           </p>
+          {!AWAY && crate?.open && crate.out?.fair && (
+            <p>A crate is open. Teaching a word edits world.json, which turns off par for it.</p>
+          )}
           {beat === 1 && <p>Or write torch. The island knows that one.</p>}
           <div className="island-card-actions">
             {teach ? (
@@ -2050,25 +2097,35 @@ function App() {
                 type="button"
                 onClick={(event) => {
                   handBack(event);
-                  void askTock(agentRequest(teach)).then(
-                    (answer) => answer === "sent" && setParcel(null),
-                  );
+                  void askTock(teachWordRequest(teach), {
+                    force: askedWords.has(teach),
+                    teach,
+                  }).then((answer) => answer === "sent" && setParcel(null));
                 }}
               >
-                Ask Tock to teach {teach}
+                {askedWords.has(teach) ? "Ask Tock again" : `Ask Tock to teach ${teach}`}
               </button>
             ) : (
-              <button type="button" onClick={() => void copy(agentRequest(parcel.word))}>
-                {copied ? "Copied" : "Copy a request for your agent"}
-              </button>
+              !AWAY && (
+                <button type="button" onClick={() => void copy(teachWordRequest(parcel.word))}>
+                  {copied ? "Copied" : "Copy a request for your agent"}
+                </button>
+              )
             )}
-            <button type="button" className="quiet" onClick={() => setParcel(null)}>
+            <button
+              type="button"
+              className="quiet"
+              onClick={() => {
+                setParcel(null);
+                canvas.current?.focus();
+              }}
+            >
               Close
             </button>
           </div>
         </div>
       )}
-      {problems.length > 0 && (
+      {problems.length > 0 && !problemsDismissed && (
         <div className="island-card island-problems" role="status">
           <p>world.json has words the island skipped:</p>
           <ul>
@@ -2076,6 +2133,18 @@ function App() {
               <li key={problem}>{problem}</li>
             ))}
           </ul>
+          <div className="island-card-actions">
+            <button
+              type="button"
+              className="quiet"
+              onClick={() => {
+                setProblemsDismissed(true);
+                canvas.current?.focus();
+              }}
+            >
+              Close
+            </button>
+          </div>
         </div>
       )}
       {unread && (

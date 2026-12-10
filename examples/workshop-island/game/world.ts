@@ -372,6 +372,39 @@ function singular(name: string): string {
 
 export const has = (kind: Kind, flag: Flag) => kind.flags[flag] === true;
 
+// The words world.json ships with. Any other word the island knows, an agent taught it.
+export const SHIPPED_WORDS: ReadonlySet<string> = new Set([
+  "plank",
+  "stone",
+  "shell",
+  "key",
+  "nest",
+  "compass",
+  "map",
+  "embers",
+  "fire",
+  "lantern",
+  "feather",
+  "kite",
+  "fish",
+  "bread",
+  "coin",
+  "bell",
+  "anchor",
+  "lens",
+  "cat",
+  "crab",
+  "bottle",
+  "moon",
+  "sun",
+  "visitor",
+]);
+
+export function isTaughtWord(world: World, word: string): boolean {
+  const kind = kindOf(world, word);
+  return kind.known && !PRODUCTS.has(kind.name) && !SHIPPED_WORDS.has(kind.name);
+}
+
 // world.json is strict JSON: { "_example": {...}, "words": { "<word>": { <flags>, "art": <name or 16 rows> } } }.
 // A syntax error throws, so the review's build fails and the island keeps the approved version.
 export function parseWorld(text: string): World {
