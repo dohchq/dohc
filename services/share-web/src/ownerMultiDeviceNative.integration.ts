@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Client, Pool } from "pg";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { createLiveValidationExecutor } from "../../sync-relay/src/liveValidation.js";
@@ -715,6 +715,19 @@ it("preserves and delivers owner drafts across two real native replicas and auth
           updateObserved = undefined;
         }
       }
+      // The relay's room answers an owner's edit at once and saves it to the journal once that
+      // owner leaves. The other owner's pass reads the journal, so it starts after the save applies.
+      const journal = () => {
+        const read = storage.readLiveUpdateJournalCut({ document });
+        if (read.kind !== "cut") throw new Error("Live journal cut unavailable.");
+        return read.cut.suffix.map((row) => row.metadata.accepted.receipt.deliveryId);
+      };
+      async function roomSaved(known: readonly string[]) {
+        await vi.waitFor(() => expect(journal().some((id) => !known.includes(id))).toBe(true), {
+          timeout: 30000,
+        });
+        await active!.drain(document);
+      }
       const editor = await second.rpc("ydoc.open", {
         versionId: mainVersionId!,
         path: "docs/a.md",
@@ -797,6 +810,7 @@ it("preserves and delivers owner drafts across two real native replicas and auth
         captureArrived = done;
       });
       results.stage = "enroll divergent owner B and hold submission";
+      const beforeEnrollment = journal();
       const enrollmentPass = recovered.pass(async () => {
         captureArrived();
         await release;
@@ -851,6 +865,7 @@ it("preserves and delivers owner drafts across two real native replicas and auth
       const settledPending = await recovered.outbox.readPending(discovered.draft.outboxId);
       expect(settledPending.entries).toHaveLength(0);
       results.stage = "observe accepted owner delivery in open provider";
+      await roomSaved(beforeEnrollment);
       await expectProviderText(yDocToMarkdown(local), () => first.pass());
       // The pass ended at the relay's receipt. Publication waits for the accepted state.
       expect(await recovered.pass()).toBe("empty");
@@ -903,9 +918,11 @@ it("preserves and delivers owner drafts across two real native replicas and auth
       await recovered.close();
       const reopened = await startOwner("owner-b");
       expect(await reopened.outbox.readPending(pending.outboxId)).toEqual(beforeRestart);
+      const beforePending = journal();
       expect(await reopened.pass()).toBe("acknowledged");
       expect((await reopened.outbox.readPending(pending.outboxId)).entries).toHaveLength(0);
       results.stage = "observe accepted owner delivery in open provider";
+      await roomSaved(beforePending);
       await expectProviderText(yDocToMarkdown(local), () => first.pass());
       const convergedA = await first.openDraft();
       const convergedB = await reopened.openDraft();
@@ -936,6 +953,7 @@ it("preserves and delivers owner drafts across two real native replicas and auth
         return nativeSend(...params);
       };
       let receipt: Receipt;
+      const beforeDeletion = journal();
       try {
         expect(await reopened.pass()).toBe("acknowledged");
         if (!taken.receipt) throw new Error("The relay did not take the deletion.");
@@ -949,6 +967,7 @@ it("preserves and delivers owner drafts across two real native replicas and auth
         heldFeed = undefined;
         reopened.client.sendRequest = nativeSend;
       }
+      await roomSaved(beforeDeletion);
       await expectProviderText("", () => first.pass());
       expect(render((await first.openDraft()).initialUpdate)).toBe("");
       expect(await reopened.pass()).toBe("empty");
