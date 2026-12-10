@@ -5488,6 +5488,27 @@
                 "properties": {
                   "action": {
                     "type": "string",
+                    "const": "updateIsland"
+                  },
+                  "workspaceId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "check": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
                     "const": "launchLocal"
                   },
                   "workspaceId": {
@@ -10036,6 +10057,27 @@
                 "properties": {
                   "action": {
                     "type": "string",
+                    "const": "updateIsland"
+                  },
+                  "workspaceId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "check": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
                     "const": "launchLocal"
                   },
                   "workspaceId": {
@@ -13353,6 +13395,27 @@
                 "required": [
                   "action",
                   "stageId"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "updateIsland"
+                  },
+                  "workspaceId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "check": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "action"
                 ],
                 "additionalProperties": false
               },
@@ -17144,6 +17207,27 @@
                 "required": [
                   "action",
                   "stageId"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "updateIsland"
+                  },
+                  "workspaceId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "check": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "action"
                 ],
                 "additionalProperties": false
               },

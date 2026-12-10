@@ -313,6 +313,17 @@ dohc dataset prepareHistoryRestore '{"workspaceId":"WORKSPACE_ID","datasetPath":
 Take the before and after hashes from the selected history entry. Approve through `dataset approveMigration` as above.
 It returns `kind: "migrated"` with the reversal's new `revision`.
 
+### Undo the latest change, records included
+
+Until a record is saved after the latest **Fields and rules** change, **Review reversal** on that change undoes it completely.
+The rules it replaced come back, and so do the records exactly as they were just before it, including values its migration converted, cleared, or removed.
+The review says **Undo Collection change**, and only the Owner can approve it.
+After the first record is saved, the change can no longer be undone this way. **Review reversal** then prepares a reversal against the current records, as above.
+An undo leaves workspace rule files as they are.
+
+To undo an app update that migrated its Collection, undo the Collection change first. Then, in the app's **Earlier versions**, choose **Review** on the version saved before the update and approve it.
+It runs on the restored records. Through the CLI, prepare the undo with `dataset prepareHistoryRestore`, approve it with `dataset approveMigration`, then run `app reviewReactivation` and `app approve` for the earlier version.
+
 ## Archive or delete a Collection
 
 Archive a Collection to stop its operations while retaining its records. Restore it to resume under its existing rules.

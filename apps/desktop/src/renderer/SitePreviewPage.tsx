@@ -54,6 +54,7 @@ import { openLinkExternally } from "./linkActivation";
 import { isLoopbackOrigin } from "../security/loopback";
 import { APP_CHECK_FALLBACK_MESSAGE } from "./appCopy";
 import { AppReviewCollectionContext } from "./appReviewCollectionContext";
+import { IslandUpdateButton, type IslandUpdate } from "./IslandUpdate";
 import { OwnerAppPublication } from "./OwnerAppPublication";
 import { AppInspectorDrawer } from "./AppInspectorDrawer";
 import { AppViewBody, useAppView, type AppViewNotices } from "./AppView";
@@ -252,6 +253,8 @@ function shareRefusalMessage(
 export function SitePreviewPage(props: {
   workspaceId: string;
   siteRoot: string;
+  // The Workshop Island update this app can take, shown beside Review.
+  islandUpdate?: { update: IslandUpdate; refresh: () => void } | null;
   // A pinned app in the side panel, whose header already names the app.
   variant?: "panel";
   // Takes a pinned app whose folder no longer holds an app out of the sidebar.
@@ -1282,6 +1285,15 @@ export function SitePreviewPage(props: {
               aria-label={showDistributeGroup ? "Publish and share" : undefined}
               className={showDistributeGroup ? "flex shrink-0 items-center gap-1" : "contents"}
             >
+              {showPublication && needsPublication && props.islandUpdate ? (
+                <IslandUpdateButton
+                  workspaceId={props.workspaceId}
+                  update={props.islandUpdate.update}
+                  disabled={versionPending}
+                  onRefresh={props.islandUpdate.refresh}
+                  onStaged={() => setReviewOpen(true)}
+                />
+              ) : null}
               {showPublication ? (
                 <OwnerAppPublication
                   workspaceId={props.workspaceId}

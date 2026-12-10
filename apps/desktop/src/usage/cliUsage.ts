@@ -116,6 +116,7 @@ const APP_PUBLICATION_WRITE_ACTIONS: Readonly<
   listStaged: false,
   approveStaged: true,
   discardStaged: true,
+  updateIsland: true,
   launchLocal: true,
   list: false,
   prepare: true,
@@ -237,7 +238,9 @@ export function isCliWriteRequest(request: CliRequest): boolean {
         (request.args.request.action === "group" && request.args.request.level === undefined)
       );
     case "appPublication":
-      return APP_PUBLICATION_WRITE_ACTIONS[request.args.request.action];
+      return request.args.request.action === "updateIsland"
+        ? !request.args.request.check
+        : APP_PUBLICATION_WRITE_ACTIONS[request.args.request.action];
     case "ownerAppResponses":
       return request.args.request.action !== "list";
     case "heldNoteChange":

@@ -231,7 +231,8 @@ export function createOwnerAppPublicationHandler<
         input.action === "stage" ||
         input.action === "listStaged" ||
         input.action === "approveStaged" ||
-        input.action === "discardStaged"
+        input.action === "discardStaged" ||
+        input.action === "updateIsland"
       )
         throw new Error("Local apps are unavailable. Restart dohc and try again.");
       const remote = await dependencies.remoteForWorkspace(

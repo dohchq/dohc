@@ -194,13 +194,19 @@ it.each(["file", "folder"])("leaves a differently cased %s alone", async (kind) 
   expect(await readdir(home)).toContain("Workshop-Island");
 });
 
-it("copies every file exclusively and omits the example's tests", async () => {
+it("copies every file exclusively and omits the example's tests and release bookkeeping", async () => {
   const { home } = await scratch();
   await mkdir(join(home, ".dohc"));
   await addWorkshopIsland(EXAMPLE_ROOT, home, () => {});
   const paths = (await readdir(EXAMPLE_ROOT, { recursive: true }))
-    .filter((name) => !name.endsWith(".test.mts"))
+    .filter(
+      (name) =>
+        !name.endsWith(".test.mts") &&
+        name !== "releases.json" &&
+        !name.replaceAll("\\", "/").startsWith("migrations"),
+    )
     .toSorted();
+  expect(paths).not.toContain("releases.json");
   expect((await readdir(join(home, ISLAND_APP_ROOT), { recursive: true })).toSorted()).toEqual(
     paths,
   );

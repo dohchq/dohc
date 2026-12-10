@@ -139,7 +139,9 @@ import {
 } from "./ipc/updatesIpc";
 import { registerSystemMotionIpc } from "./ipc/systemMotionIpc";
 import { registerWorkspaceFolderNameIpc } from "./ipc/workspaceFolderNameIpc";
-import { registerWorkshopIslandIpc } from "./ipc/workshopIslandIpc";
+import { JournalError } from "@dohc/app-backend-runtime/journal";
+import { registerWorkshopIslandIpc, workshopIslandRefusal } from "./ipc/workshopIslandIpc";
+import { createIslandUpdate } from "./workspaces/workshopIslandUpdate";
 import {
   addWorkshopIsland,
   createWorkshopIslandPlay,
@@ -11140,15 +11142,69 @@ function registerIpcHandlers(): void {
   const islandExampleRoot = app.isPackaged
     ? join(process.resourcesPath, "examples", ISLAND_APP_ROOT)
     : join(desktopPackageRootInDev(), "..", "..", "examples", ISLAND_APP_ROOT);
-  registerWorkshopIslandIpc(operationBoundary, {
+  const islandChecks = {
     appCompilerRefusal: thisComputerAppCompilerRefusal,
-    readMembers: (operation) => workspaceMembers(operation, { action: "list" }),
-    activeVersion: async ({ workspace }) =>
+    readMembers: (operation: DesktopRendererWorkspaceOperation) =>
+      workspaceMembers(operation, { action: "list" }),
+    activeVersion: async ({ workspace }: DesktopRendererWorkspaceOperation) =>
       (
         await withEngineAdapter(workspace, (adapter) =>
           adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
         )
       )?.id ?? "main",
+  };
+  const islandUpdate = createIslandUpdate<DesktopRendererWorkspaceOperation>({
+    exampleRoot: islandExampleRoot,
+    approvedCollection: async ({ workspace, signal }, datasetId) => {
+      try {
+        const approved = (await localDatasetHostFor(workspace, signal)).approvedArtifacts(
+          datasetId,
+        );
+        return approved.active ? approved.revision : null;
+      } catch (error) {
+        if (error instanceof JournalError && error.message === "This Collection is not set up yet.")
+          return null;
+        throw error;
+      }
+    },
+    crateOpen: async ({ workspace, signal }, datasetId) =>
+      (
+        await (
+          await localDatasetHostFor(workspace, signal)
+        ).querySql({
+          datasetId,
+          sql: 'SELECT 1 FROM "crates" WHERE "since" IS NOT NULL AND "lines" IS NULL LIMIT 1',
+          signal,
+        })
+      ).rows.length > 0,
+    refusal: (operation) => workshopIslandRefusal(islandChecks, operation, "update"),
+    write: async ({ workspace }, files) => {
+      const author = await localPerson();
+      const result = await withPhysicalWorkspaceOperation(
+        workspace.workspaceId,
+        async (operation) => {
+          const capture = activity.engineCaptureFor(workspace.workspaceId, workspace.rootPath);
+          if (!capture || operation.workspace.rootPath !== workspace.rootPath)
+            throw new Error("This workspace was closed. Open it again.");
+          return writeWorkspaceFilesAs(
+            operation,
+            files.map((file) => ({
+              path: `${ISLAND_APP_ROOT}/${file.path}`,
+              contentBase64: Buffer.from(file.bytes).toString("base64"),
+              ...(file.before
+                ? { expectedSha256: createHash("sha256").update(file.before).digest("hex") }
+                : { createOnly: true }),
+            })),
+            author,
+            { capture },
+          );
+        },
+      );
+      if (!result.ok) throw new Error(result.reason);
+    },
+  });
+  registerWorkshopIslandIpc(operationBoundary, {
+    ...islandChecks,
     add: async (operation) => {
       const { rootPath, workspaceId } = operation.workspace;
       assertWritableWorkspace(operation.workspace);
@@ -12366,6 +12422,7 @@ function registerIpcHandlers(): void {
     }
   >({
     ...ownerPublicationDependencies,
+    islandUpdate,
     datasetForWorkspace: localDatasetHostFor,
     approvedArtifacts: async (workspace, datasetId, signal) =>
       (await datasetDependencies.dataForWorkspace(workspace, signal)).approvedArtifacts(datasetId),

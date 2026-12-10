@@ -128,6 +128,8 @@ export interface DatasetMigrationCandidate {
   changeSha256: string;
   expiresAtMs: number;
   preview: { tables: MigrationPreviewTableSummary[]; firstPage: MigrationPreviewReportPage };
+  /** Set when the candidate holds the records saved at this journal revision instead of running SQL. */
+  restore?: { revision: number };
 }
 export interface DatasetMigrationCandidateAccess extends DatasetAccess {
   candidateId: string;
@@ -1274,9 +1276,125 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     }
   }
 
+  /** Opens the lane's worker on the records as they were saved at `through`, replayed from the checkpoint before it. */
+  async function openRestoreWorker(
+    lane: Lane,
+    input: DatasetAccess,
+    through: DatasetCursor,
+  ): Promise<Worker> {
+    await stopWorker(lane);
+    const owner = await owned();
+    // As openWorker does, make room by stopping another Collection's idle worker.
+    while (workerCount >= maxWorkers) {
+      const idle = [...lanes.values()].find(
+        (candidate) => candidate !== lane && !candidate.active && candidate.worker,
+      );
+      if (!idle) throw tooMuchWork("dohc is busy with other Collections. Try again in a moment.");
+      if (idle.idle) clearTimeout(idle.idle);
+      await stopWorker(idle);
+    }
+    workerCount++;
+    let directory: string | undefined, runtime: PersistentAppBackend | undefined;
+    const authorize = () => standing(input);
+    const read = async (record: Parameters<DatasetJournal["exportBlob"]>[0]["record"]) => {
+      const bytes = new Uint8Array(record.byteLength);
+      for (let offset = 0; offset < bytes.byteLength;) {
+        const chunk = options.journal.exportBlob({ scope: input.scope, record, offset, authorize });
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return bytes;
+    };
+    try {
+      const checkpoint = options.journal.checkpointBefore({
+        scope: input.scope,
+        revision: through.revision + 1,
+        authorize,
+      });
+      if (checkpoint.cursor.approvedRevisionHash !== through.approvedRevisionHash)
+        throw new Error("This Collection's saved history is damaged.");
+      directory = await owner.createDirectory();
+      const checkpointPath = join(directory, "checkpoint.sqlite"),
+        file = await open(checkpointPath, "wx", 0o600),
+        hash = createHash("sha256");
+      try {
+        for (let offset = 0; offset < checkpoint.byteLength;) {
+          const chunk = options.journal.exportBlob({
+            scope: input.scope,
+            record: checkpoint,
+            offset,
+            authorize,
+          });
+          hash.update(chunk);
+          for (let written = 0; written < chunk.byteLength;) {
+            const result = await file.write(chunk, written, chunk.byteLength - written, offset);
+            if (!result.bytesWritten)
+              throw new Error("dohc could not write this Collection's saved records. Try again.");
+            written += result.bytesWritten;
+            offset += result.bytesWritten;
+          }
+        }
+      } finally {
+        await file.close();
+      }
+      if (hash.digest("hex") !== checkpoint.sha256)
+        throw new Error("This Collection's saved records are damaged.");
+      authorize();
+      runtime = await openPersistentAppBackend(
+        {
+          directory,
+          checkpointPath,
+          schemaSql: checkpoint.schemaSql,
+          tables: parseDatasetRevision(JSON.parse(checkpoint.definitionJson)).definition.tables.map(
+            (table) => table.sqlName,
+          ),
+          ownership: { root: owner.root, session: owner.session },
+          scope: {
+            workspaceId: checkpoint.cursor.workspaceId,
+            datasetId: checkpoint.cursor.datasetId,
+            hostEpoch: checkpoint.cursor.hostEpoch,
+            approvedRevisionHash: checkpoint.cursor.approvedRevisionHash,
+          },
+          cursor: { revision: checkpoint.cursor.revision, digest: checkpoint.cursor.digest },
+          databaseBytes: checkpoint.capacityBytes,
+          signal: input.signal
+            ? AbortSignal.any([input.signal, lane.lifecycle.signal])
+            : lane.lifecycle.signal,
+        },
+        options.runtime,
+      );
+      for (let after = checkpoint.cursor.revision; after < through.revision;) {
+        const page = options.journal.exportPage({
+          scope: input.scope,
+          through,
+          afterRevision: after,
+          authorize,
+        });
+        for (const record of page) {
+          if (record.kind !== "event") throw new Error("This Collection's history is incomplete.");
+          await runtime.apply({
+            revision: record.cursor.revision,
+            digest: record.cursor.digest,
+            previousDigest: record.previousDigest,
+            changesetSha256: record.changesetSha256,
+            changeset: await read(record),
+          });
+          after = record.cursor.revision;
+        }
+      }
+      lane.worker = { runtime, directory, cursor: through, tables: [] };
+      return lane.worker;
+    } catch (error) {
+      await runtime?.close().catch(() => {});
+      workerCount--;
+      if (directory) await removeDirectory(directory);
+      throw error;
+    }
+  }
+
   async function prepareMigration(
     lane: Lane,
-    input: DatasetMigration & { authorityKey: string },
+    input: DatasetMigration & { authorityKey: string; restoreThrough?: DatasetCursor },
   ): Promise<DatasetMigrationCandidate> {
     // Its reservations come before its worker, so the folder, and the startup
     // maintenance that reclaims stages nothing holds, must come before both.
@@ -1322,7 +1440,10 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
               account: options.maintenanceStorage.account,
             }),
           );
-      worker = await recover(lane, input);
+      const from = input.restoreThrough ?? captured.cursor;
+      worker = input.restoreThrough
+        ? await openRestoreWorker(lane, input, input.restoreThrough)
+        : await recover(lane, input);
       standing(input);
       input.signal?.addEventListener("abort", abort, { once: true });
       directory = await (await owned()).createDirectory();
@@ -1335,11 +1456,13 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         tables: input.newTables,
         migrationSql: input.migrationSql,
       });
+      // A restore worker holds earlier records, so no later work may reuse it.
+      if (input.restoreThrough) await stopWorker(lane);
       if (
         migrated.path !== path ||
         !migrated.report ||
-        migrated.cursor.revision !== captured.cursor.revision ||
-        migrated.cursor.digest !== captured.cursor.digest
+        migrated.cursor.revision !== from.revision ||
+        migrated.cursor.digest !== from.digest
       )
         throw new Error("This preview does not match the Collection. Preview the change again.");
       const info = await lstat(path),
@@ -1408,6 +1531,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           tables: migrated.report.tables,
           firstPage: readMigrationPreviewReportPage({ path: reportPath, limit: 100 }),
         },
+        ...(input.restoreThrough ? { restore: { revision: input.restoreThrough.revision } } : {}),
       };
       const candidate: Candidate = {
         result,
@@ -1815,13 +1939,24 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   return {
     /** Called only after durable dataset deletion reclaimed all checkpoint reservations. */
     retireMigrationCandidates,
+    /** With `restoreThrough`, the candidate holds the records saved at that earlier cursor instead of running SQL. */
     prepareMigration(
-      raw: DatasetMigration & { authorityKey: string },
+      raw: DatasetMigration & { authorityKey: string; restoreThrough?: DatasetCursor },
     ): Promise<DatasetMigrationCandidate> {
       try {
+        const through = raw.restoreThrough;
+        if (
+          through &&
+          (through.workspaceId !== raw.scope.workspaceId ||
+            through.datasetId !== raw.scope.datasetId ||
+            !Number.isSafeInteger(through.revision) ||
+            through.revision >= raw.expected.revision)
+        )
+          throw new Error("Invalid restore point.");
         const input = {
           ...migrationInput(raw),
           authorityKey: boundedText(raw.authorityKey, 4096, "Migration authority"),
+          ...(through ? { restoreThrough: { ...through } } : {}),
         };
         return enqueue(
           input,

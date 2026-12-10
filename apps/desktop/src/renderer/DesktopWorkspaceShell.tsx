@@ -1,4 +1,5 @@
 import type { GraphNode } from "./workbench/graphData";
+import { useIslandUpdate } from "./IslandUpdate";
 import { PendingSendNotices } from "./workbench/pendingSends";
 import { useTypingRecoveryNotices } from "./shell/useTypingRecoveryNotices";
 import { useCommandNotices } from "./shell/commandNotices";
@@ -3062,6 +3063,11 @@ function WorkspaceShell(props: {
     if (listed.status !== "ready" || listed.workspaceId !== workspaceId) return null;
     return new Map(listed.apps.map((app) => [app.root, app]));
   }, [workspaceApps.state, workspaceId]);
+  const islandUpdate = useIslandUpdate(
+    workspaceSession,
+    workspaceId,
+    workspaceIsReady && !isShareView && !!listedAppsByRoot?.has(ISLAND_APP_ROOT),
+  );
   const folderIcons = useMemo(() => {
     const icons = new Map<string, string>();
     if (listedAppsByRoot)
@@ -7923,9 +7929,11 @@ function WorkspaceShell(props: {
       onSetPinned: setAppPinned,
       onNewApp: createsApps ? () => void createNewApp() : undefined,
       onAddWorkshopIsland: islandOffered ? addIsland : undefined,
+      islandUpdate: !!islandUpdate,
     }),
     [
       addIsland,
+      islandUpdate,
       createNewApp,
       createsApps,
       islandOffered,
@@ -12199,6 +12207,9 @@ function WorkspaceShell(props: {
                                         }
                                         onOpenApp={openAppTab}
                                         siteRoot={siteRoot}
+                                        islandUpdate={
+                                          siteRoot === ISLAND_APP_ROOT ? islandUpdate : null
+                                        }
                                         onShowSource={() => showPathInExplorer(siteRoot, true)}
                                         onOpenSourceBeside={(sourcePath) =>
                                           openPathBeside(sourcePath, groupId)

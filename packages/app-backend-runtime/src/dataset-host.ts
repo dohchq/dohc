@@ -30,7 +30,10 @@ import {
 } from "@dohc/security-contract/dataset-authorization";
 export type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { validateDatasetReadResult } from "./dataset-read-result.js";
-import { verifyDatasetArtifacts } from "@dohc/security-contract/dataset-artifacts";
+import {
+  describeDatasetRevision,
+  verifyDatasetArtifacts,
+} from "@dohc/security-contract/dataset-artifacts";
 import { initializeAppDatabase, type AppBackendRuntimeOptions } from "./index.js";
 import type { PersistentRuntimeOptions } from "./persistent.js";
 import type { DatasetCursor, DatasetJournal, DatasetScope, JournalDb } from "./journal.js";
@@ -338,6 +341,12 @@ export interface InvokeDatasetInput extends DatasetScope {
 export interface MigrateDatasetInput extends Omit<ActivateDatasetInput, "capacityBytes"> {
   expected: DatasetCursor;
   migrationSql: string;
+  /**
+   * Undo the latest rules change instead of running SQL: the revision must be
+   * the rules it replaced, and the records return to the moment before it.
+   * Only the Owner can, and only until a record is saved after the change.
+   */
+  restore?: true;
 }
 type StoredGrant = DatasetDataGrant;
 type Permission = {
@@ -548,8 +557,46 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       previous: DatasetRevision;
       schemaSql: string;
       source: string;
+      restore?: true;
     }
   >();
+  /** The cursor just before the latest rules change, when `approved` is the rules it replaced and no record was saved since. */
+  function restorePoint(
+    key: DatasetScope,
+    approved: DatasetRevision,
+    raw: MigrateDatasetInput,
+    authorize: () => void,
+  ): DatasetCursor {
+    const { cursor, checkpoint } = options.journal.captureExport({
+      scope: key,
+      authorize,
+      capture: () => null,
+    });
+    const before = checkpoint.previous;
+    if (!before || before.approvedRevisionHash === checkpoint.cursor.approvedRevisionHash)
+      throw new DatasetHostError("conflict", "This Collection has no change of its rules to undo.");
+    if (cursor.revision !== checkpoint.cursor.revision)
+      throw new DatasetHostError(
+        "conflict",
+        "Records were saved after this change, so undoing it would lose them. A change can be undone only until the first record is saved after it.",
+      );
+    const saved = readDatasetHistoryRevision(db, key, before.approvedRevisionHash);
+    if (
+      raw.schemaSql !== saved.schemaSql ||
+      raw.operationSource !== saved.operationSource ||
+      describeDatasetRevision({
+        definition: saved.revision.definition,
+        revision: approved.revision,
+        schemaSql: saved.schemaSql,
+        operationSource: saved.operationSource,
+      }).revisionSha256 !== approved.revisionSha256
+    )
+      throw new DatasetHostError(
+        "conflict",
+        "Undoing a change restores the rules it replaced. Refresh History and try again.",
+      );
+    return before;
+  }
   const transaction = <T>(run: () => T): T =>
       synchronous(() => options.transaction(() => synchronous(run))),
     hostRead = options.readTransaction ?? options.transaction,
@@ -1062,8 +1109,11 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       const approved = verifyDatasetArtifacts(raw),
         key = scope({ workspaceId: raw.workspaceId, datasetId: approved.datasetId }),
         previous = revision(key),
-        expected = { ...raw.expected };
+        expected = { ...raw.expected },
+        restore = raw.restore === true;
       live(key);
+      // Undoing a change rolls records back, so only the Owner can.
+      if (restore) owner(context, key);
       const authorityKey = governance(context, key);
       if (
         expected.workspaceId !== key.workspaceId ||
@@ -1082,9 +1132,10 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         assertDatasetAttemptsCommitted(db, key);
       };
       authorize();
+      const restoreThrough = restore ? restorePoint(key, approved, raw, authorize) : undefined;
       const schemaSql = raw.schemaSql,
         source = raw.operationSource,
-        migrationSql = text(raw.migrationSql, 256 * 1024),
+        migrationSql = restore ? "SELECT 1;" : text(raw.migrationSql, 256 * 1024),
         compiled = await compile(source, approved.definition.operationsPath);
       authorize();
       const candidate = await options.supervisor.prepareMigration({
@@ -1100,6 +1151,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         authorize,
         authorityKey,
         signal: raw.signal,
+        ...(restoreThrough ? { restoreThrough } : {}),
         ...(options.accountCheckpointStage
           ? {
               accountStage: (allocation) =>
@@ -1122,6 +1174,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         previous,
         schemaSql,
         source,
+        ...(restore ? { restore: true as const } : {}),
       });
       return candidate;
     },
@@ -1148,6 +1201,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           "conflict",
           "This preview is no longer available. Preview the change again.",
         );
+      if (saved.restore) owner(context, key);
       const approver = governor(context, key),
         authorityKey = governance(context, key);
       const authorize = () => {

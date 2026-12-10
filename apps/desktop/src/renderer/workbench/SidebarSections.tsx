@@ -6,6 +6,7 @@ import {
   Laptop,
   MoreHorizontal,
   Pencil,
+  CircleArrowUp,
   Pin,
   PinOff,
   Plus,
@@ -35,6 +36,7 @@ import { RetryRow, ROW_PRESS, SecondaryButton, SectionActionButton } from "../ui
 import { isComposingKey, isContextMenuKey } from "../ui/keys";
 import { MENU_SEPARATOR, Menu, type MenuEntry } from "../ui/Menu";
 import { middleClick } from "../ui/middleClick";
+import { ISLAND_APP_ROOT } from "../../ipc/bridgeContract";
 import { AppMarks, type ExplorerApps } from "./AppsSection";
 import type { ExplorerProps } from "./Explorer";
 import { appRootFromPin, type HomeGlyph, type HomeRowModel } from "./explorerHomeModel";
@@ -1087,6 +1089,17 @@ export function AppsSection(props: {
                                 {row.label}
                               </span>
                               {row.site ? <AppMarks app={row.site} /> : null}
+                              {row.root === ISLAND_APP_ROOT && props.apps.islandUpdate ? (
+                                <span
+                                  data-testid="island-update-mark"
+                                  role="img"
+                                  aria-label="Update available"
+                                  title="Update available"
+                                  className="shrink-0 text-warning"
+                                >
+                                  <CircleArrowUp size={13} aria-hidden />
+                                </span>
+                              ) : null}
                               {row.pinned && !row.missing ? (
                                 <Pin size={11} aria-hidden className="shrink-0 text-subtle" />
                               ) : null}

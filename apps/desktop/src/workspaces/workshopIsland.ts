@@ -23,6 +23,7 @@ import {
   type FreshWorkspaceFolder,
 } from "./createWorkspaceFolder";
 import { resolveWorkspaceMetadataDir } from "./workspaceMetadata";
+import { ISLAND_BOOKKEEPING } from "./workshopIslandUpdate";
 
 const ALREADY_ADDED = "This workspace already has a folder or file named workshop-island.";
 
@@ -31,7 +32,7 @@ const ALREADY_ADDED = "This workspace already has a folder or file named worksho
 export async function seedExample(source: string, target: string): Promise<void> {
   await mkdir(target);
   for (const entry of await readdir(source, { withFileTypes: true })) {
-    if (entry.name.endsWith(".test.mts")) continue;
+    if (entry.name.endsWith(".test.mts") || ISLAND_BOOKKEEPING.has(entry.name)) continue;
     const from = join(source, entry.name);
     const to = join(target, entry.name);
     if (entry.isDirectory()) await seedExample(from, to);

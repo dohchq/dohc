@@ -114,6 +114,7 @@ export const APP_RESULTS: Record<AppAction, AppKind[]> = {
   listStaged: ["stagedListed"],
   approveStaged: ["stagedApproved"],
   discardStaged: ["stagedDiscarded"],
+  updateIsland: ["islandUpdate"],
   list: ["listed", "listUnavailable"],
   prepare: ["prepared"],
   approve: ["published"],

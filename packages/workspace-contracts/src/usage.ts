@@ -74,6 +74,7 @@ export const USAGE_ACTION_IDS = [
   "app.local.stage",
   "app.local.staged.approve",
   "app.local.staged.discard",
+  "app.island.update",
   "app.local.launch",
   "app.publication.prepare",
   "app.publication.approve",

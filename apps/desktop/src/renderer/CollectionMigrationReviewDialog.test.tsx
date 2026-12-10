@@ -174,6 +174,37 @@ describe("CollectionMigrationReviewDialog", () => {
         .disabled,
     ).toBe(true);
   });
+  it("says an undo puts records back as they were and hides its SQL and loss warning", async () => {
+    const undo = prep();
+    // Undoing a change that added a field removes it again, with nothing lost.
+    undo.previousRevision.definition.tables[0]!.fields.push({
+      fieldId: id(9),
+      name: "Notes",
+      sqlColumn: "notes",
+      type: "text",
+      required: false,
+      unique: false,
+    });
+    undo.candidate = {
+      ...undo.candidate,
+      restore: { revision: 1 },
+      preview: { tables: [], firstPage: { changes: [], nextCursor: null } },
+    };
+    const { onApprove } = setup({ initialPreparation: undo });
+    expect(screen.getByRole("heading", { name: "Undo Collection change" })).toBeTruthy();
+    expect(screen.getByTestId("migration-undo-summary").textContent).toContain(
+      "Records go back to how they were just before this change.",
+    );
+    expect(screen.queryByText("Show migration SQL")).toBeNull();
+    expect(screen.queryByTestId("migration-destructive-warning")).toBeNull();
+    expect(screen.queryByText(/Review changed values/)).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", { name: /reviewed this change/i }));
+    expect(screen.getByRole("button", { name: "Undo change" }).className).not.toContain(
+      "bg-danger-fill",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Undo change" }));
+    await waitFor(() => expect(onApprove).toHaveBeenCalledOnce());
+  });
   it("aborts stale preparation after the workspace changes", async () => {
     let resolve!: (value: DatasetMigrationPreparation) => void;
     const onPrepare = vi.fn<CollectionMigrationReviewDialogProps["onPrepare"]>(
@@ -224,7 +255,11 @@ describe("CollectionMigrationReviewDialog", () => {
       "bg-danger-fill",
     );
     expect(screen.queryByText(/reverse rule changes/i)).toBeNull();
-    expect(screen.getAllByText(/Collection History cannot restore/).length).toBe(1);
+    expect(
+      screen.getAllByText(
+        /You can undo this change from History until a record is saved after it\./,
+      ).length,
+    ).toBe(1);
   });
   it("points an Admin to nothing only the Owner has, and stops a former Admin from approving", () => {
     const destructive = prep();
@@ -284,6 +319,115 @@ describe("CollectionMigrationReviewDialog", () => {
     );
     expect(warning.textContent).not.toContain("removes 5 records");
     expect(warning.textContent).toContain("Export recovery");
+    expect(screen.getByRole("button", { name: "Approve change" }).className).not.toContain(
+      "bg-danger-fill",
+    );
+  });
+  it("keeps non-destructive History copy honest and does not mislabel data-only migrations or button removals", () => {
+    const dataOnly = prep();
+    dataOnly.revision.definition = structuredClone(dataOnly.previousRevision.definition);
+    dataOnly.revision.schemaSha256 = dataOnly.previousRevision.schemaSha256;
+    dataOnly.revision.operationsSha256 = dataOnly.previousRevision.operationsSha256;
+    setup({ initialPreparation: dataOnly });
+    expect(screen.queryByText(/Only names or source locations changed/)).toBeNull();
+    expect(
+      screen.getByText(/Existing shared apps keep working and access stays unchanged/),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        /Collection History can reverse name, button, and action changes\. It can undo record changes only until a record is saved after this change\./,
+      ),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Approve change" }).className).not.toContain(
+      "bg-danger-fill",
+    );
+    cleanup();
+
+    const schemaChanged = prep();
+    schemaChanged.previousRevision.definition.tables[0]!.fields[0]!.name = "Guest";
+    schemaChanged.revision.definition.tables[0]!.fields[0]!.name = "Guest Name";
+    schemaChanged.candidate.preview.tables[0] = {
+      table: "registrations",
+      beforeRows: 2,
+      afterRows: 2,
+      changedRows: 2,
+      deletedRows: 0,
+      beforeValues: { name: 2 },
+      afterValues: { name: 2, receipt: 0 },
+      clearedValues: { name: 0 },
+      replacedValues: { name: 0 },
+    };
+    setup({ initialPreparation: schemaChanged });
+    expect(screen.queryByTestId("migration-destructive-warning")).toBeNull();
+    expect(
+      screen.getByText(
+        /Collection History can undo this change only until a record is saved after it\./,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Collection History can rename/i)).toBeNull();
+    expect(screen.getByRole("button", { name: "Approve change" }).className).not.toContain(
+      "bg-danger-fill",
+    );
+    cleanup();
+
+    const actionAdded = prep();
+    actionAdded.revision.definition = structuredClone(actionAdded.previousRevision.definition);
+    actionAdded.revision.schemaSha256 = actionAdded.previousRevision.schemaSha256;
+    actionAdded.revision.definition.operations.push({
+      operationId: id(13),
+      name: "list_all",
+      label: "List all",
+      tableId: actionAdded.revision.definition.tables[0]!.tableId,
+      kind: "read",
+      access: "helper",
+      readOnly: true,
+      fieldIds: [actionAdded.revision.definition.tables[0]!.fields[0]!.fieldId],
+    });
+    actionAdded.candidate.preview.tables[0] = {
+      table: "registrations",
+      beforeRows: 2,
+      afterRows: 2,
+      changedRows: 0,
+      deletedRows: 0,
+      beforeValues: { name: 2 },
+      afterValues: { name: 2 },
+      clearedValues: { name: 0 },
+      replacedValues: { name: 0 },
+    };
+    actionAdded.candidate.preview.firstPage = { changes: [], nextCursor: null };
+    setup({ initialPreparation: actionAdded });
+    expect(screen.queryByTestId("migration-destructive-warning")).toBeNull();
+    expect(
+      screen.getByText(
+        /Collection History can undo this change only until a record is saved after it\./,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Collection History can reverse/i)).toBeNull();
+    cleanup();
+
+    const buttonRemoved = prep();
+    buttonRemoved.revision.definition = structuredClone(buttonRemoved.previousRevision.definition);
+    buttonRemoved.revision.schemaSha256 = buttonRemoved.previousRevision.schemaSha256;
+    buttonRemoved.previousRevision.definition.tables[0]!.fields.push({
+      fieldId: id(5),
+      name: "Send receipt",
+      type: "button",
+    });
+    buttonRemoved.candidate.preview.tables[0] = {
+      table: "registrations",
+      beforeRows: 2,
+      afterRows: 2,
+      changedRows: 0,
+      deletedRows: 0,
+      beforeValues: { name: 2 },
+      afterValues: { name: 2 },
+      clearedValues: { name: 0 },
+    };
+    buttonRemoved.candidate.preview.firstPage = { changes: [], nextCursor: null };
+    setup({ initialPreparation: buttonRemoved, generatedChange: true });
+    expect(screen.queryByTestId("migration-destructive-warning")).toBeNull();
+    expect(screen.queryByText(/Only names or source locations changed/)).toBeNull();
+    expect(screen.getByText(/Collection History can reverse name and button changes/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Approve change" }).className).not.toContain(
       "bg-danger-fill",
     );

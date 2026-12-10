@@ -6,7 +6,7 @@ import { parseDatasetDefinition, type DatasetRevision } from "@dohc/security-con
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import type { DatasetCursor } from "@dohc/app-backend-runtime/journal";
 import type { MigrateDatasetInput } from "@dohc/app-backend-runtime/dataset-host";
-import { DatasetMigrationCandidate } from "@dohc/cli/dataset";
+import { DatasetMigrationCandidate, type DatasetHistoryRevision } from "@dohc/cli/dataset";
 
 type SourceAdapter = Pick<VersionedLiveAdapter, "captureSourceMetadata" | "hydrateCapturedSources">;
 export interface LocalDatasetMigrationPreparation {
@@ -138,7 +138,104 @@ export function createLocalDatasetMigrations(dependencies: MigrationAuthority) {
   const pending = new Map<string, LocalDatasetMigrationPreparation>();
   let preparing = 0;
   const current = (expected: DatasetCursor) => assertMigrationCursor(dependencies, expected);
+  async function propose(
+    previous: { revision: DatasetRevision; cursor: DatasetCursor },
+    change: {
+      revision: DatasetRevision;
+      schemaSql: string;
+      operationSource: string;
+      migrationSql: string;
+      sourceDigest: string;
+      restore?: true;
+    },
+    signal: AbortSignal | undefined,
+  ): Promise<LocalDatasetMigrationPreparation> {
+    const { revision, schemaSql, operationSource, migrationSql, sourceDigest, restore } = change;
+    await current(previous.cursor);
+    const candidate = DatasetMigrationCandidate.parse(
+      await dependencies.prepareMigrationCandidate({
+        workspaceId: dependencies.workspaceId,
+        revision,
+        expected: previous.cursor,
+        schemaSql,
+        operationSource,
+        migrationSql,
+        ...(restore ? { restore } : {}),
+        signal,
+      }),
+    );
+    dependencies.assertCurrent();
+    signal?.throwIfAborted();
+    if (
+      !sameCursor(candidate.expected, previous.cursor) ||
+      candidate.approvedRevisionHash !== revision.revisionSha256 ||
+      Boolean(candidate.restore) !== Boolean(restore) ||
+      candidate.expiresAtMs <= Date.now()
+    ) {
+      throw new Error(
+        "The Collection change differs from this review. Refresh the Collection and prepare it again.",
+      );
+    }
+    const review = {
+      preparationId: randomUUID(),
+      previousRevision: previous.revision,
+      revision,
+      expected: previous.cursor,
+      sourceDigest,
+      schemaSql,
+      operationSource,
+      migrationSql,
+      candidate,
+      expiresAtMs: candidate.expiresAtMs,
+    };
+    const preparation = {
+      ...review,
+      approvalDigest: digest(JSON.stringify(["dohc-dataset-migration-review-v1", review])),
+    };
+    pending.set(preparation.preparationId, structuredClone(preparation));
+    return preparation;
+  }
   return {
+    /**
+     * Undoes the Collection's latest rules change: the saved rules it replaced
+     * come back, and so do the records as they were just before it. The host
+     * refuses once a record is saved after the change. Workspace files stay as
+     * they are.
+     */
+    async prepareRestore(input: {
+      saved: DatasetHistoryRevision;
+      signal?: AbortSignal;
+    }): Promise<LocalDatasetMigrationPreparation> {
+      dependencies.assertCurrent();
+      input.signal?.throwIfAborted();
+      for (const [key, value] of pending) if (value.expiresAtMs <= Date.now()) pending.delete(key);
+      if (pending.size + preparing >= 8)
+        throw new Error("Too many Collection changes await approval. Finish or discard a review.");
+      preparing++;
+      try {
+        const previous = await dependencies.approvedArtifacts(input.saved.revision.datasetId);
+        const { schemaSql, operationSource } = input.saved;
+        return await propose(
+          previous,
+          {
+            revision: describeDatasetRevision({
+              definition: input.saved.revision.definition,
+              revision: previous.revision.revision + 1,
+              schemaSql,
+              operationSource,
+            }),
+            schemaSql,
+            operationSource,
+            migrationSql: "SELECT 1;",
+            sourceDigest: digest(JSON.stringify(["dohc-dataset-undo-v1", input.saved])),
+            restore: true,
+          },
+          input.signal,
+        );
+      } finally {
+        preparing--;
+      }
+    },
     async prepareMigration(
       input: PrepareLocalDatasetMigration,
     ): Promise<LocalDatasetMigrationPreparation> {
@@ -235,47 +332,17 @@ export function createLocalDatasetMigrations(dependencies: MigrationAuthority) {
         await dependencies.deliverSources?.(
           Object.fromEntries(captured.files.map((file) => [file.path, decodeAsStored(file.bytes)])),
         );
-        await current(previous.cursor);
-        const candidate = DatasetMigrationCandidate.parse(
-          await dependencies.prepareMigrationCandidate({
-            workspaceId: dependencies.workspaceId,
+        return await propose(
+          previous,
+          {
             revision,
-            expected: previous.cursor,
             schemaSql,
             operationSource,
             migrationSql,
-            signal: input.signal,
-          }),
+            sourceDigest: captured.metadata.sourceDigest,
+          },
+          input.signal,
         );
-        dependencies.assertCurrent();
-        input.signal?.throwIfAborted();
-        if (
-          !sameCursor(candidate.expected, previous.cursor) ||
-          candidate.approvedRevisionHash !== revision.revisionSha256 ||
-          candidate.expiresAtMs <= Date.now()
-        ) {
-          throw new Error(
-            "The Collection change differs from this review. Refresh the Collection and prepare it again.",
-          );
-        }
-        const review = {
-          preparationId: randomUUID(),
-          previousRevision: previous.revision,
-          revision,
-          expected: previous.cursor,
-          sourceDigest: captured.metadata.sourceDigest,
-          schemaSql,
-          operationSource,
-          migrationSql,
-          candidate,
-          expiresAtMs: candidate.expiresAtMs,
-        };
-        const preparation = {
-          ...review,
-          approvalDigest: digest(JSON.stringify(["dohc-dataset-migration-review-v1", review])),
-        };
-        pending.set(preparation.preparationId, structuredClone(preparation));
-        return preparation;
       } finally {
         preparing--;
       }
