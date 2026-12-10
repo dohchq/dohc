@@ -147,16 +147,21 @@ function slotOf(value: string): string | null {
 }
 
 /**
- * Whether text before an embedded slot closes the host of the last web address it starts, so input can't set or
- * move a host. An address starts at `//` or at a `:` right after a letter or another input, as in `https:` or
- * `{{scheme}}:`. Backslashes and percent-encoded `/`, `\`, and `:` count as their plain characters.
+ * Where a web address may start: two slashes (`/`, `\`, or percent-encoded), a scheme that takes a host without
+ * them (`https:`, even inside a word), or a scheme an input helps spell (`{{scheme}}:`). `octocat:` or `user:`
+ * start nothing.
+ */
+const ADDRESS_START =
+  /(?:[/\\]|%2f|%5c){2}|(?:https?|wss?|ftp|file)(?::|%3a)|[A-Za-z0-9+.-]*\{\{[a-z][A-Za-z0-9_]{0,31}\}\}[A-Za-z0-9+.-]*(?::|%3a)/giu;
+
+/**
+ * Whether text before an embedded slot ends the host of the last web address it starts, so input can't set or
+ * move a host. Only a literal `/`, `?`, or `#` ends a host; every URL parser agrees on those.
  */
 function closesHost(before: string): boolean {
-  const text = before.replace(/\\|%2f|%5c/giu, "/").replace(/%3a/giu, ":");
   let start = -1;
-  for (const match of text.matchAll(/\/\/|[A-Za-z}]:(?!\s)/gu))
-    start = match.index + match[0].length;
-  return start < 0 || /^[^/?#\s]+[/?#]/u.test(text.slice(start));
+  for (const match of before.matchAll(ADDRESS_START)) start = match.index + match[0].length;
+  return start < 0 || /^[^/?#\s]+[/?#]/u.test(before.slice(start));
 }
 
 /**

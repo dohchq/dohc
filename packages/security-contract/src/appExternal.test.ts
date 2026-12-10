@@ -227,6 +227,14 @@ describe("rich external operations", () => {
       "{{order}}:{{order}}",
       "{{order}}://{{order}}/paid",
       "h{{order}}tps://shop.example{{order}}/paid",
+      "https://shop.example%2f@{{order}}/paid",
+      "https://shop.example%5C@{{order}}/paid",
+      "https://shop.example\\@{{order}}/",
+      "https://user:a%2fb@{{order}}/",
+      "https:a%2fb@{{order}}/",
+      "//a%2fb@{{order}}/",
+      "https:﻿{{order}}/paid",
+      "https://shop.example/r?next=https:﻿{{order}}/",
     ])
       expect(() => stripe({ body: { ...checkout.body, success_url: url } })).toThrow(
         'before the "/" that ends its host',
@@ -237,6 +245,12 @@ describe("rich external operations", () => {
       "https://shop.example?o={{order}}",
       "https://shop.example:8443/{{order}}",
       "https://shop.example/r?next=https://back.example/{{order}}",
+      "https://shop.example/paid?src=app:web&order={{order}}",
+      "my-org:{{order}}",
+      "user:{{order}}",
+      "status:'{{order}}'",
+      "is:open author:{{order}}",
+      "checkout:{{order}}",
       "Order: {{order}}",
       "ord-{{order}}",
     ])
@@ -298,6 +312,42 @@ describe("rich external operations", () => {
         },
       }),
     ).toThrow('input "note" is optional, so it can\'t fill a path segment, the whole body');
+  });
+
+  it("never renders an accepted text whose web address host is the input, from any start", () => {
+    const pieces = ["https:", "HTTP:", "ws:", "file:", "//", "/", "\\", "%2f", "%5C", "%3a", "@"];
+    pieces.push("?", "#", ":", "shop.example", "a", ".", " ", "=", "﻿", "8443", "{{order}}");
+    let seed = 7;
+    const pick = () => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return pieces[seed % pieces.length]!;
+    };
+    const hostAt = (text: string) => {
+      for (const base of [undefined, "https://base.example/"])
+        try {
+          return new URL(text, base).hostname;
+        } catch {}
+      return "";
+    };
+    for (let round = 0; round < 6000; round += 1) {
+      const text = Array.from({ length: 2 + (round % 7) }, pick).join("") + "{{order}}";
+      let op;
+      try {
+        op = stripe({ body: { ...checkout.body, success_url: text } });
+      } catch {
+        continue;
+      }
+      const request = renderAppExternalRequest(op, {
+        order: "evil.example",
+        price: "price_pro",
+        quantity: 1,
+      });
+      const url = new URLSearchParams(request.body!).get("success_url")!;
+      const decoded = decodeURIComponent(url.replace(/%(?![0-9a-f]{2})/giu, "%25"));
+      for (const rendered of [url, decoded])
+        for (let start = 0; start < rendered.length; start += 1)
+          expect(hostAt(rendered.slice(start)), `${text} from ${start}`).not.toContain("evil");
+    }
   });
 
   it("sends DELETE and PUT, with a body only for PUT", () => {
