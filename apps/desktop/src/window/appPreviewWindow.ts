@@ -82,8 +82,10 @@ export async function openAppPreview(input: {
         await launched?.stop().catch(() => {});
         await isolated.setProxy(deadProxy()).catch(() => {});
         await isolated.closeAllConnections().catch(() => {});
-        await isolated.clearStorageData().catch(() => {});
-        await isolated.clearCache().catch(() => {});
+        await Promise.all([
+          isolated.clearStorageData().catch(() => {}),
+          isolated.clearCache().catch(() => {}),
+        ]);
       });
       return closing;
     },

@@ -271,6 +271,22 @@ export async function createLocalAppLaunchHost(options: {
 }): Promise<LocalAppLaunchHost> {
   options.lifetime.throwIfAborted();
   const sessions = new Set<() => Promise<void>>();
+  // Documents by their bundle's digests, so a relaunch or resume of the same bundle builds it once. The backend
+  // verified each file's bytes against its digest when it read them.
+  const documents = new Map<string, ReturnType<typeof createAppDocument>>();
+  const appDocument = (files: Parameters<typeof createAppDocument>[0]) => {
+    const key = files.map((file) => `${file.path}:${file.byteLength}:${file.sha256}`).join();
+    const document =
+      documents.get(key) ??
+      createAppDocument(files, {
+        maxBundleBytes: APP_PUBLICATION_MAX_BUNDLE_BYTES,
+        maxDocumentBytes: APP_PUBLICATION_MAX_DOCUMENT_BYTES,
+      });
+    documents.delete(key);
+    if (document.byteLength <= 8 * 1024 * 1024) documents.set(key, document);
+    if (documents.size > 4) documents.delete(documents.keys().next().value!);
+    return document;
+  };
   // At most two launches hold a stage until their page loads. Later launches wait for a stage in the order they started.
   const waiting: { wake(): void; end(reason: unknown): void }[] = [];
   let closed = false,
@@ -338,7 +354,7 @@ export async function createLocalAppLaunchHost(options: {
           options.lifetime,
           AbortSignal.timeout(15_000),
         ]);
-        await options.backend
+        const checked = options.backend
           .checkBrowserPublication?.(publicationId, authorityRevision, checkSignal)
           .catch((error: unknown) => {
             if (checkSignal.aborted || error instanceof LocalAppUnavailableError) throw error;
@@ -347,10 +363,13 @@ export async function createLocalAppLaunchHost(options: {
               { cause: error },
             );
           });
-        const document = createAppDocument(files, {
-          maxBundleBytes: APP_PUBLICATION_MAX_BUNDLE_BYTES,
-          maxDocumentBytes: APP_PUBLICATION_MAX_DOCUMENT_BYTES,
-        });
+        // The document builds while the check runs. Nothing opens until the check passes, and its refusal wins.
+        let document: ReturnType<typeof createAppDocument>;
+        try {
+          document = appDocument(files);
+        } finally {
+          await checked;
+        }
         let stagedHtml: string | undefined = document.html;
         const handoff = token(),
           proof = token(),
@@ -395,19 +414,35 @@ export async function createLocalAppLaunchHost(options: {
           "x-content-type-options": "nosniff",
           "cross-origin-resource-policy": "same-origin",
         };
+        /** Sends this exact JSON text. */
+        const replyJson = (
+          response: ServerResponse,
+          status: number,
+          json: string | undefined,
+          extraHeaders?: Record<string, string>,
+          bytes = json === undefined ? 0 : Buffer.byteLength(json),
+        ) => {
+          response.writeHead(status, {
+            ...common,
+            ...(json === undefined
+              ? {}
+              : { "content-type": "application/json", "content-length": String(bytes) }),
+            ...extraHeaders,
+          });
+          response.end(json);
+        };
         const reply = (
           response: ServerResponse,
           status: number,
           body?: unknown,
           extraHeaders?: Record<string, string>,
-        ) => {
-          response.writeHead(status, {
-            ...common,
-            ...(body === undefined ? {} : { "content-type": "application/json" }),
-            ...extraHeaders,
-          });
-          response.end(body === undefined ? undefined : JSON.stringify(body));
-        };
+        ) =>
+          replyJson(
+            response,
+            status,
+            body === undefined ? undefined : JSON.stringify(body),
+            extraHeaders,
+          );
         const formatRateLimitDuration = (ms: number) => {
           const rounded = Math.max(1, Math.ceil(ms));
           if (rounded < 1000) return `${rounded} ms`;
@@ -459,7 +494,7 @@ export async function createLocalAppLaunchHost(options: {
           options.backend.datasetRevisions(publicationId, authorityRevision) !== null,
         );
         const eventLoop = hasEvents
-          ? `let since={},backoff=500;const watch=async()=>{while(!stopped&&!lifetime.signal.aborted){try{const er=await fetch('/events',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof},body:JSON.stringify({since,holdMs:${MAX_EVENTS_HOLD_MS}}),signal:lifetime.signal});if(er.status===204||er.status===404)return;if(!er.ok)throw Error();const payload=await er.json();if(stopped)return;backoff=500;if(Array.isArray(payload?.changed)){for(const item of payload.changed){if(item&&typeof item.dataset==='string'&&typeof item.revision==='number'){since[item.dataset]=Math.max(since[item.dataset]||0,item.revision);broker.notifyDatasetChanged(item.dataset,item.revision);}}}}catch{if(stopped||lifetime.signal.aborted)return;await new Promise(ok=>{const t=setTimeout(ok,backoff);lifetime.signal.addEventListener('abort',()=>{clearTimeout(t);ok();},{once:true});});backoff=Math.min(5000,backoff*2);}}};void watch();`
+          ? `let since={},backoff=500;const watch=async()=>{while(!stopped&&!lifetime.signal.aborted){if(document.hidden){await new Promise(ok=>{const go=()=>{if(!document.hidden||lifetime.signal.aborted){document.removeEventListener('visibilitychange',go);lifetime.signal.removeEventListener('abort',go);ok();}};document.addEventListener('visibilitychange',go);lifetime.signal.addEventListener('abort',go);go();});continue;}try{const er=await fetch('/events',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof},body:JSON.stringify({since,holdMs:${MAX_EVENTS_HOLD_MS}}),signal:lifetime.signal});if(er.status===204||er.status===404)return;if(!er.ok)throw Error();const payload=await er.json();if(stopped)return;backoff=500;if(Array.isArray(payload?.changed)){for(const item of payload.changed){if(item&&typeof item.dataset==='string'&&typeof item.revision==='number'){since[item.dataset]=Math.max(since[item.dataset]||0,item.revision);broker.notifyDatasetChanged(item.dataset,item.revision);}}}}catch{if(stopped||lifetime.signal.aborted)return;await new Promise(ok=>{const t=setTimeout(ok,backoff);lifetime.signal.addEventListener('abort',()=>{clearTimeout(t);ok();},{once:true});});backoff=Math.min(5000,backoff*2);}}};void watch();`
           : "";
         const script = `(()=>{
           const handoff=location.hash.slice(1),key='dohc-local-app-proof';history.replaceState(null,'','/bootstrap');
@@ -473,7 +508,7 @@ export async function createLocalAppLaunchHost(options: {
           const request=proof?fetch('/resume',{method:'POST',headers:{'x-dohc-app-proof':proof},signal:lifetime.signal}):fetch('/session',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({handoff}),signal:lifetime.signal});
           request.then(async r=>{if(!r.ok)throw Error();const value=await r.json();if(stopped)return;proof=value.proof;saveProof(proof);
             frame=document.createElement('iframe');frame.title='Local app';frame.sandbox='allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox';frame.style='display:block;border:0;width:100%;height:100vh';
-            const broker=(${attachAppCollectionBroker.toString()})(frame,(body,signal,request)=>{if(body.op==='backend.upload'){const{bytes,...meta}=body;return fetch('/backend',{method:'POST',headers:{'content-type':'application/octet-stream','x-dohc-app-proof':proof,'x-dohc-app-activated':request.activated?'1':'0','x-dohc-app-meta':encodeURIComponent(JSON.stringify(meta))},body:bytes,signal});}return fetch(body.op==='backend.file'?'/file':'/backend',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':request.activated?'1':'0'},body:JSON.stringify(body),signal});},lifetime.signal,${observe},${brokerLimits},{${hostActions}});
+            const broker=(${attachAppCollectionBroker.toString()})(frame,(body,signal,request)=>{if(body.op==='backend.upload'){const{bytes,...meta}=body;return fetch('/backend',{method:'POST',headers:{'content-type':'application/octet-stream','x-dohc-app-proof':proof,'x-dohc-app-activated':request.activated?'1':'0','x-dohc-app-meta':encodeURIComponent(JSON.stringify(meta))},body:bytes,signal});}return fetch(body.op==='backend.file'?'/file':'/backend',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':request.activated?'1':'0'},body:request.bodyJson??JSON.stringify(body),signal});},lifetime.signal,${observe},${brokerLimits},{${hostActions}});
             addEventListener('message',event=>{const scheme=event.data?.kind==='dohc-color-scheme'?event.data.scheme:null;if(event.source===frame.contentWindow&&(scheme==='light'||scheme==='dark'))frame.style.colorScheme=scheme;},{signal:lifetime.signal});
             frame.srcdoc=value.html;document.body.append(frame);const enter=()=>{const at=document.activeElement;if(document.hasFocus()&&(at===document.body||at===frame))frame.contentWindow?.focus();};frame.addEventListener('load',enter,{signal:lifetime.signal});addEventListener('focus',enter,{signal:lifetime.signal});const status=document.getElementById('status');status.textContent='';status.style.margin='0';
             ${eventLoop}
@@ -812,10 +847,7 @@ export async function createLocalAppLaunchHost(options: {
             if (url.pathname === "/resume") {
               const latest = options.backend.browserPublication(publicationId);
               if (latest.authorityRevision !== authorityRevision) return reply(response, 404);
-              const resumed = createAppDocument(latest.files, {
-                maxBundleBytes: APP_PUBLICATION_MAX_BUNDLE_BYTES,
-                maxDocumentBytes: APP_PUBLICATION_MAX_DOCUMENT_BYTES,
-              });
+              const resumed = appDocument(latest.files);
               activeSignal.throwIfAborted();
               current();
               return reply(response, 200, { proof, html: resumed.html });
@@ -862,9 +894,10 @@ export async function createLocalAppLaunchHost(options: {
               );
               activeSignal.throwIfAborted();
               current();
-              if (Buffer.byteLength(JSON.stringify(uploaded)) > APP_BACKEND_RESULT_BYTES)
-                return reply(response, 503);
-              return reply(response, 200, uploaded);
+              const json = JSON.stringify(uploaded),
+                size = Buffer.byteLength(json);
+              if (size > APP_BACKEND_RESULT_BYTES) return reply(response, 503);
+              return replyJson(response, 200, json, undefined, size);
             }
             const body = await readJson(
               request,
@@ -955,20 +988,17 @@ export async function createLocalAppLaunchHost(options: {
             ) {
               if (Object.hasOwn(row, "readOnly") && row.readOnly !== true)
                 return reply(response, 400);
-              const input = parseAppBackendInvokeRequest(
+              // Every backend parses an invoke's whole request before it acts, so its input is walked once.
+              result = await options.backend.request(
+                publicationId,
+                row.readOnly === true ? "query" : "invoke",
                 {
-                  authorityRevision: authorityRevision,
+                  authorityRevision,
                   operation: row.operation,
                   idempotencyKey: row.idempotencyKey,
                   input: row.input,
                   ...(Object.hasOwn(row, "dataset") ? { dataset: row.dataset } : {}),
                 },
-                "bulk",
-              );
-              result = await options.backend.request(
-                publicationId,
-                row.readOnly === true ? "query" : "invoke",
-                input,
                 activeSignal,
                 activated,
               );
@@ -1046,8 +1076,10 @@ export async function createLocalAppLaunchHost(options: {
               !!result &&
               typeof result === "object" &&
               (result as { profile?: unknown }).profile === "bulk";
+            const json = JSON.stringify(result),
+              bytes = Buffer.byteLength(json);
             if (
-              Buffer.byteLength(JSON.stringify(result)) >
+              bytes >
               (collection
                 ? APP_COLLECTION_RESPONSE_BYTES
                 : bulk
@@ -1055,7 +1087,7 @@ export async function createLocalAppLaunchHost(options: {
                   : APP_BACKEND_RESULT_BYTES)
             )
               return reply(response, 503);
-            return reply(response, 200, result);
+            return replyJson(response, 200, json, undefined, bytes);
           } catch (error) {
             if (
               eventsAdmitted &&
