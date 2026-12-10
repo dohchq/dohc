@@ -208,12 +208,19 @@ const release = (id: number, files: Record<string, string>, world: object): Isla
 const WORLD_1 = { words: { plank: { floats: true } } };
 const WORLD_2 = { words: { plank: { floats: true }, lens: { shiny: true } } };
 const SAME = { "app.publish.json": "{}", "dataset.json": '{"datasetId":"d"}' };
-const FILES_1 = { ...SAME, "a.ts": "a1", "b.ts": "b1", "world.json": formatWorld(WORLD_1) };
+const FILES_1 = {
+  ...SAME,
+  "a.ts": "a1",
+  "b.ts": "b1",
+  "README.md": "r1",
+  "world.json": formatWorld(WORLD_1),
+};
 const FILES_2 = {
   ...SAME,
   "a.ts": "a2",
   "b.ts": "b1",
   "c.ts": "c2",
+  "README.md": "r2",
   "world.json": formatWorld(WORLD_2),
 };
 const RELEASES = [release(1, FILES_1, WORLD_1), release(2, FILES_2, WORLD_2)];
@@ -229,9 +236,15 @@ const plan = (installed: Record<string, string>, approved = "collection-1") =>
   });
 
 describe("planning an update", () => {
-  it("replaces changed code, lists the player's edits, and keeps their words", () => {
+  // A Markdown file is a live document, which only the document path writes, so it stays the player's.
+  it("replaces changed code, lists the player's edits, and keeps their words and documents", () => {
     const world = formatWorld({ words: { plank: { floats: false } } });
-    const result = plan({ ...FILES_1, "a.ts": "mine", "world.json": world })!;
+    const result = plan({
+      ...FILES_1,
+      "a.ts": "mine",
+      "README.md": "my notes",
+      "world.json": world,
+    })!;
     expect(result.status).toMatchObject({
       state: "available",
       finish: false,

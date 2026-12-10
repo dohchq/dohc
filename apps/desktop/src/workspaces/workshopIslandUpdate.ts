@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { OwnerAppPublicationResult, StagedAppSummary } from "@dohc/cli/app-publication";
+import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import { ISLAND_APP_ROOT } from "../ipc/bridgeContract";
 
 type World = Record<string, unknown>;
@@ -126,7 +127,8 @@ export function planIslandUpdate(input: {
   const changed: string[] = [];
   for (const [path, hash] of Object.entries(target.files)) {
     const mine = hashes.get(path);
-    if (path === WORLD || mine === hash) continue;
+    // A Markdown file is a live document, which a file write can't replace, so it stays as the player has it.
+    if (path === WORLD || mine === hash || liveDocumentKindForPath(path) !== null) continue;
     if (mine !== undefined && mine !== base.files[path]) changed.push(path);
     writes.push({ path, bytes: shipped.get(path)!, before: installed.get(path) });
   }
