@@ -853,7 +853,7 @@ export function MessageGoneLine(props: { testId: string; className?: string }) {
 
 export const ChatMessageList = memo(function ChatMessageList(props: {
   testIdPrefix: string;
-  messages: ChatMessageRecord[];
+  messages: readonly ChatMessageRecord[];
   loading: boolean;
   emptyLabel: string;
   // A chat that fills its own panel shows this picture over the label; without

@@ -1037,6 +1037,29 @@ it("shows a Chat Group as one conversation, and answers a message in its thread"
   expect(document.activeElement).toBe(button("2 replies"));
 });
 
+it("shows a Chat Group's reply to a reply in its thread, and a reply to an unloaded message in the conversation, as the desktop does", async () => {
+  server({
+    groups: [{ wire: "wire-plans", name: "plans", type: "chat" }],
+    history: {
+      "wire-plans": [
+        chat(3, "Plans start here", "ana", { threadId: "t-chat", lane: "chat" }),
+        chat(4, "Agreed", "sam", { threadId: "t-chat", lane: "chat", parentMessageId: "m3" }),
+        chat(5, "Which day?", "ana", { threadId: "t-chat", lane: "chat", parentMessageId: "m4" }),
+        chat(6, "Late to this", "sam", { threadId: "t-chat", lane: "chat", parentMessageId: "m1" }),
+      ],
+    },
+  });
+  await render();
+  await opened();
+  expect(listed()).toEqual(["Plans start here", "Late to this"]);
+  expect(
+    [...groupPanel().querySelectorAll(".chat-replies")].map((node) => node.textContent),
+  ).toEqual(["2 replies", "Reply"]);
+  await click("2 replies");
+  await settle(() => listed().includes("Agreed"));
+  expect(listed()).toEqual(["Plans start here", "Agreed", "Which day?"]);
+});
+
 it("orders a Chat Group by when each message was sent, as the desktop does", async () => {
   server({
     groups: [{ wire: "wire-plans", name: "plans", type: "chat" }],

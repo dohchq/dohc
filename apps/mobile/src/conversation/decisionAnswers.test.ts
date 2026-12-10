@@ -13,7 +13,6 @@ import {
   type WriteOutbox,
 } from "./conversationWrites";
 import {
-  answerPlace,
   answerRecords,
   answerTarget,
   answerWrite,
@@ -139,51 +138,6 @@ function launch(server: Server, disk = keptDisk()): Outbox {
 
 const replies = (server: Server) =>
   server.calls.filter((call) => call.path === "/sync/ws-1/ops/reply").map((call) => call.body);
-
-describe("where an answer goes", () => {
-  it("puts a free answer under the first message of the question's chain, as the desktop's lane does", () => {
-    const parents = new Map<string, string | null>([
-      ["root", null],
-      ["middle", "root"],
-    ]);
-    const nested = question({ parentMessageId: "middle" });
-    expect(answerPlace(nested, (id) => parents.get(id), { post: false, poll: false })).toEqual({
-      threadId: "thread-lane",
-      parentMessageId: "root",
-    });
-    // A question at the top of the conversation takes its answer under itself.
-    expect(answerPlace(question(), () => undefined, { post: false, poll: false })).toEqual({
-      threadId: "thread-lane",
-      parentMessageId: "q-1",
-    });
-    // A parent the read doesn't show ends the chain at the question.
-    expect(
-      answerPlace(question({ parentMessageId: "unread" }), () => undefined, {
-        post: false,
-        poll: false,
-      }),
-    ).toEqual({ threadId: "thread-lane", parentMessageId: "q-1" });
-  });
-
-  it("puts a poll's choice beside the poll, under the poll's own parent", () => {
-    expect(answerPlace(poll(), () => undefined, { post: false, poll: true })).toEqual({
-      threadId: "thread-lane",
-      parentMessageId: null,
-    });
-    expect(
-      answerPlace(poll({ parentMessageId: "root" }), () => null, { post: false, poll: true }),
-    ).toEqual({ threadId: "thread-lane", parentMessageId: "root" });
-  });
-
-  it("puts a post's answer at the top of the post's own thread", () => {
-    const asked = question({ threadId: "thread-post", parentMessageId: "root" });
-    for (const isPoll of [true, false])
-      expect(answerPlace(asked, () => null, { post: true, poll: isPoll })).toEqual({
-        threadId: "thread-post",
-        parentMessageId: null,
-      });
-  });
-});
 
 describe("an answer's write", () => {
   it("is a reply that resolves the question, for a free answer", () => {

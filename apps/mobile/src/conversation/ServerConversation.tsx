@@ -51,8 +51,8 @@ import {
 } from "../workspace/ListStates";
 import { useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
 import { Composer, ComposerProblem, dockOffset, outboxProblem } from "./Composer";
+import { answerPlace } from "@dohc/workspace-contracts/conversation";
 import {
-  answerPlace,
   answerRecords,
   answerTarget,
   answerWrite,
@@ -598,14 +598,14 @@ function WritableStream({
         const byId = byIdNow();
         const question = byId.get(entry.id);
         if (!question) return Promise.resolve(false);
-        const how = { post: postsNow().has(question.id), poll: true };
+        const how = { post: postsNow().has(question.id), beside: true };
         return chooser.choose(answerPlace(question, parentsIn(byId), how), question.id, option);
       },
       answerFreeForm: (entry, body) => {
         const byId = byIdNow();
         const question = byId.get(entry.id);
         if (!question) return Promise.resolve(false);
-        const how = { post: postsNow().has(question.id), poll: true };
+        const how = { post: postsNow().has(question.id), beside: true };
         return chooser.answerFreeForm(
           answerPlace(question, parentsIn(byId), how),
           question.id,
@@ -616,7 +616,7 @@ function WritableStream({
         const byId = byIdNow();
         const question = byId.get(entry.id);
         if (!question) return Promise.resolve(false);
-        const how = { post: postsNow().has(question.id), poll: true };
+        const how = { post: postsNow().has(question.id), beside: true };
         return chooser.decline(answerPlace(question, parentsIn(byId), how), question.id);
       },
       answer: (entry) => {
@@ -908,21 +908,21 @@ function WritableThread({
         const byId = byIdNow();
         const asked = byId.get(entry.id);
         if (!asked || post === null) return Promise.resolve(false);
-        const how = { post, poll: true };
+        const how = { post, beside: true };
         return chooser.choose(answerPlace(asked, parentsIn(byId), how), asked.id, option);
       },
       answerFreeForm: (entry, body) => {
         const byId = byIdNow();
         const asked = byId.get(entry.id);
         if (!asked || post === null) return Promise.resolve(false);
-        const how = { post, poll: true };
+        const how = { post, beside: true };
         return chooser.answerFreeForm(answerPlace(asked, parentsIn(byId), how), asked.id, body);
       },
       decline: (entry) => {
         const byId = byIdNow();
         const asked = byId.get(entry.id);
         if (!asked || post === null) return Promise.resolve(false);
-        const how = { post, poll: true };
+        const how = { post, beside: true };
         return chooser.decline(answerPlace(asked, parentsIn(byId), how), asked.id);
       },
       answer: (entry) => {

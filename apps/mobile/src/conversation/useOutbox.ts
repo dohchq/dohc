@@ -10,7 +10,8 @@ import {
   type ConversationWrites,
   type WriteOutbox,
 } from "./conversationWrites";
-import { answerWrite, type AnswerPlace } from "./decisionAnswers";
+import type { AnswerPlace } from "@dohc/workspace-contracts/conversation";
+import { answerWrite } from "./decisionAnswers";
 import { maySend, type OutboxScope } from "./outboxMessages";
 import { nextReaction, reactionWait } from "./reactions";
 import type { LocalMark, Message } from "./types";
