@@ -200,6 +200,12 @@ function classifyCompileDiagnostic(
     [RegExp, AppFrontendDiagnostic["code"], string, Partial<AppFrontendDiagnostic>]
   > = [
     [
+      /needs a newer version of dohc/,
+      "manifest_error",
+      "Update dohc, then verify again. Keep the version in app.publish.json.",
+      isShareablePath(manifestPath) ? { path: manifestPath } : {},
+    ],
+    [
       /does not exist|not among its inputs|cannot include live documents/i,
       "missing_input",
       "List every imported file relative to the app root in app.publish.json inputs.",
