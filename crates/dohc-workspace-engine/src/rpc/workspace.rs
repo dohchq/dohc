@@ -112,7 +112,7 @@ pub(crate) struct OpenWorkspace {
     pub(super) pulls_in_flight: std::sync::atomic::AtomicUsize,
     /// Closes whose session ended but whose file write did not land, by
     /// session id. A retried close reports them until the write lands.
-    pub(super) unfinished_closes: super::ydoc::UnfinishedCloses,
+    pub(super) unfinished_closes: super::live_session::UnfinishedCloses,
     /// What this binding's last open that writes prepared in `.dohc/local`.
     /// On Windows it holds the folder until the binding closes.
     local_state: Mutex<Option<root_binding::LocalState>>,

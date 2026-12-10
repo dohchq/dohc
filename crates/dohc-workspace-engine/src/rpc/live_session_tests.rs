@@ -15,6 +15,21 @@ fn a_name_matches_only_its_exact_spelling_on_disk() {
 }
 
 #[test]
+fn latest_settlement_outranks_the_open_head() {
+    assert_eq!(
+        settle_preimage(
+            &Some("latest-settlement".to_owned()),
+            &Some("original-open-head".to_owned())
+        ),
+        Some("latest-settlement".to_owned())
+    );
+    assert_eq!(
+        settle_preimage(&None, &Some("original-open-head".to_owned())),
+        Some("original-open-head".to_owned())
+    );
+}
+
+#[test]
 fn failed_author_settlement_waits_before_retrying() {
     let mut queue = AuthorSettlementQueue::default();
     let now = Instant::now();
