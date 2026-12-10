@@ -150,9 +150,9 @@ A Collection binding can name operations directly and omit `revision` and `revis
 }
 ```
 
-## Multi-Collection owner apps (`datasets`)
+## Multi-Collection apps (`datasets`)
 
-An owner desktop app can bind between 1 and 16 Collections on the same host by replacing `dataset` with a `datasets` map keyed by lowercase alias (`^[a-z][a-z0-9_-]{0,63}$`, excluding the reserved names `constructor` and `prototype`). Each alias maps to one Collection reference and cannot share a `datasetId` with another alias. Shared links, named shares, and phone apps stay at one Collection.
+An app can bind between 1 and 16 Collections on the same host by replacing `dataset` with a `datasets` map keyed by lowercase alias (`^[a-z][a-z0-9_-]{0,63}$`, excluding the reserved names `constructor` and `prototype`). Each alias maps to one Collection reference and cannot share a `datasetId` with another alias. Share links, workspace apps, and phone apps take `datasets` too, and hear when any of their Collections changes.
 
 ```json
 {

@@ -179,11 +179,11 @@ export async function startTestRelay(
           )
           .get(appId)?.authority_revision ?? 1,
       ),
-    /** Creates the Collection on the server, as the owner. */
-    activate: () =>
+    /** Creates the Collection, or another one from `other`, on the server, as the owner. */
+    activate: (other?: { revision: typeof revision; operationSource: string }) =>
       host.activate(
         { kind: "named", workspaceId: "w", userId: "owner" },
-        { workspaceId: "w", revision, schemaSql, operationSource },
+        { workspaceId: "w", revision, schemaSql, operationSource, ...other },
       ),
     /** One of the owner's computers, with its own kept copies and saved list. */
     async computer(

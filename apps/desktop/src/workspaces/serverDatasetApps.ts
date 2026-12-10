@@ -798,7 +798,8 @@ export function createServerDatasetApps(options: {
               },
         );
       };
-      const copy = found.readOnly && capabilities.length === 1 ? options.ownerCopy?.() : null;
+      // Each Collection has its own copy, held to its own write floor.
+      const copy = found.readOnly ? options.ownerCopy?.() : null;
       return copy
         ? readLocalCopy(
             copy,

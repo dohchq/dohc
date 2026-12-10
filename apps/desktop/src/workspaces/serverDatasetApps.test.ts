@@ -12,6 +12,7 @@ import {
 } from "@dohc/security-contract/app-publication";
 import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { AppBackendLimitError } from "@dohc/security-contract/app-backend";
+import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { datasetResponseAction, readDatasetResponse } from "../ipc/readDatasetResponse";
 import {
   CollectionServerUnreachableError,
@@ -1165,6 +1166,109 @@ it("serves single-Collection warm reads via ownerCopy, falls back on null/operat
     revision: written.revision,
     replayed: false,
   });
+  expect(f.trips).toEqual([]);
+});
+
+it("serves each Collection of a multi-Collection app from its own warm copy, and a write fences only its own Collection", async () => {
+  const f = await computerWithApp();
+  // A second Collection like the first, with its own ids.
+  const shift = (text: string) => text.replace(/8000-00000000000(\d)/g, "8000-00000000001$1");
+  const otherDefinition = JSON.parse(shift(JSON.stringify(definition))) as typeof definition;
+  const otherSource = shift(operationSource);
+  const otherRevision = describeDatasetRevision({
+    definition: otherDefinition,
+    revision: 1,
+    schemaSql,
+    operationSource: otherSource,
+  });
+  await f.relay.activate({ revision: otherRevision, operationSource: otherSource });
+  const appFiles = new Map([
+    ["one/dataset.json", JSON.stringify(definition)],
+    ["two/dataset.json", JSON.stringify(otherDefinition)],
+    [
+      "app/app.publish.json",
+      JSON.stringify({
+        version: 2,
+        entryPath: "main.ts",
+        inputs: ["main.ts"],
+        datasets: {
+          one: { kind: "dataset", datasetPath: "one/dataset.json", operations: ["add", "read"] },
+          two: { kind: "dataset", datasetPath: "two/dataset.json", operations: ["read"] },
+        },
+      }),
+    ],
+    ["app/main.ts", "export {};"],
+  ]);
+  const app = await prepareLocalAppPublication(
+    { workspaceId: "w", appRoot: "app", versionId: "main" },
+    {
+      deferredWrites: [],
+      adapter: sourceCaptureAdapter(appFiles),
+      compile: compileClosedApp,
+      signal: new AbortController().signal,
+      assertCurrent() {},
+      resolveDatasetRevision: async ({ datasetId }) =>
+        datasetId === id(1) ? revision : otherRevision,
+    },
+  );
+  // Each Collection's copy has caught up to its own revision.
+  const caughtUp = new Map<string, number>([
+    [id(1), 0],
+    [id(11), 0],
+  ]);
+  const seenReads: Array<{ datasetId: string; minRevision?: number }> = [];
+  const ownerCopy: ServerOwnerDatasetCopy = {
+    async readIfReady(input) {
+      seenReads.push({ datasetId: input.datasetId, minRevision: input.minRevision });
+      const at = caughtUp.get(input.datasetId)!;
+      if (input.minRevision !== undefined && at < input.minRevision) return null;
+      return { result: { copy: input.datasetId }, revision: at, replayed: false };
+    },
+    noteServerWrite() {},
+  };
+  const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-server-copy-multi-"));
+  cleanups.push(() => rm(workspaceRoot, { recursive: true, force: true }));
+  await openedLocalState({ workspaceId: "w", rootPath: workspaceRoot });
+  const host = await createLocalDatasetHost({
+    holder: unguardedCollections,
+    localPersonId: () => "person-local",
+    workspaceId: "w",
+    workspaceRoot,
+    compile: createDatasetFixtureCompiler(),
+    collectionsServer: () => f.server,
+    ownerCopy: () => ownerCopy,
+  });
+  cleanups.push(() => host.close());
+  const published = await host.apps.activate(app, new AbortController().signal);
+  const read = (dataset: string) =>
+    host.apps.request(published.publicationId, "query", {
+      authorityRevision: published.authorityRevision,
+      operation: "read",
+      idempotencyKey: `read-${dataset}`,
+      input: {},
+      dataset,
+    });
+
+  f.trips.length = 0;
+  expect(await read("one")).toMatchObject({ result: { copy: id(1) } });
+  expect(await read("two")).toMatchObject({ result: { copy: id(11) } });
+  expect(f.trips).toEqual([]);
+
+  const written = (await host.apps.request(published.publicationId, "invoke", {
+    ...f.submit("Ada"),
+    authorityRevision: published.authorityRevision,
+    dataset: "one",
+  })) as { revision: number };
+  // The written Collection reads from the server until its copy catches up; the other stays local.
+  f.trips.length = 0;
+  expect(await read("one")).toMatchObject({ result: [{ name: "Ada" }] });
+  expect(seenReads.at(-1)).toEqual({ datasetId: id(1), minRevision: written.revision });
+  expect(f.trips.filter((trip) => trip.endsWith("invoke"))).toHaveLength(1);
+  f.trips.length = 0;
+  expect(await read("two")).toMatchObject({ result: { copy: id(11) } });
+  expect(seenReads.at(-1)).toEqual({ datasetId: id(11), minRevision: undefined });
+  caughtUp.set(id(1), written.revision);
+  expect(await read("one")).toMatchObject({ result: { copy: id(1) } });
   expect(f.trips).toEqual([]);
 });
 
