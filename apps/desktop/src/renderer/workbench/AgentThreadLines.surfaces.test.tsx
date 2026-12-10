@@ -18,6 +18,7 @@ import {
   thread,
 } from "./ChatsView.testHarness";
 import { ReactionStoreProvider } from "./reactionStore";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { PendingSendsProvider } from "./pendingSends";
 
 const settings: DesktopUserSettings = {
@@ -63,23 +64,25 @@ const before = (first: Element, second: Element) =>
 
 function lane(kind: "channel" | "agent") {
   return inShell(
-    <ReactionStoreProvider workspaceId="workspace-a">
-      <PendingSendsProvider workspaceId="workspace-a">
-        <ChatLane
-          workspaceId="workspace-a"
-          channel={channel({
-            type: "chat",
-            kind,
-            ...(kind === "agent" ? { agentId: "nova" } : {}),
-          })}
-          locked={false}
-          mentionCandidates={[]}
-          onError={vi.fn()}
-          revision={0}
-          {...(kind === "agent" ? { agentName: "Nova" } : {})}
-        />
-      </PendingSendsProvider>
-    </ReactionStoreProvider>,
+    <WorkspaceSessionProvider workspaceId="workspace-a">
+      <ReactionStoreProvider workspaceId="workspace-a">
+        <PendingSendsProvider workspaceId="workspace-a">
+          <ChatLane
+            workspaceId="workspace-a"
+            channel={channel({
+              type: "chat",
+              kind,
+              ...(kind === "agent" ? { agentId: "nova" } : {}),
+            })}
+            locked={false}
+            mentionCandidates={[]}
+            onError={vi.fn()}
+            revision={0}
+            {...(kind === "agent" ? { agentName: "Nova" } : {})}
+          />
+        </PendingSendsProvider>
+      </ReactionStoreProvider>
+    </WorkspaceSessionProvider>,
   );
 }
 

@@ -44,23 +44,25 @@ function lane(
   extra: Partial<ComponentProps<typeof ChatLane>> = {},
 ) {
   return (
-    <ReactionStoreProvider workspaceId={workspaceId}>
-      <PendingSendsProvider workspaceId={workspaceId}>
-        <ChatLane
-          workspaceId={workspaceId}
-          channel={channel({ id, type: "chat", kind, ...(agentId ? { agentId } : {}) })}
-          locked={false}
-          mentionCandidates={mentionCandidates}
-          onError={onError}
-          onThreadRead={onThreadRead}
-          revision={0}
-          dispatchPaused={dispatchPaused}
-          onAgentWaitsForTrust={onAgentWaitsForTrust}
-          onOpenAgentSettings={onOpenAgentSettings}
-          {...extra}
-        />
-      </PendingSendsProvider>
-    </ReactionStoreProvider>
+    <WorkspaceSessionProvider workspaceId={workspaceId}>
+      <ReactionStoreProvider workspaceId={workspaceId}>
+        <PendingSendsProvider workspaceId={workspaceId}>
+          <ChatLane
+            workspaceId={workspaceId}
+            channel={channel({ id, type: "chat", kind, ...(agentId ? { agentId } : {}) })}
+            locked={false}
+            mentionCandidates={mentionCandidates}
+            onError={onError}
+            onThreadRead={onThreadRead}
+            revision={0}
+            dispatchPaused={dispatchPaused}
+            onAgentWaitsForTrust={onAgentWaitsForTrust}
+            onOpenAgentSettings={onOpenAgentSettings}
+            {...extra}
+          />
+        </PendingSendsProvider>
+      </ReactionStoreProvider>
+    </WorkspaceSessionProvider>
   );
 }
 function send(body: string) {
@@ -306,20 +308,22 @@ describe("ChatLane", () => {
   it("shows a conversation switched back to while it reads, and sends while an empty one reads", async () => {
     const viewCache = emptyChatViewCache("workspace-a");
     const withCache = (id: string) => (
-      <ReactionStoreProvider workspaceId="workspace-a">
-        <PendingSendsProvider workspaceId="workspace-a">
-          <ChatLane
-            workspaceId="workspace-a"
-            channel={channel({ id, type: "chat", kind: "channel" })}
-            locked={false}
-            mentionCandidates={[]}
-            onError={onError}
-            onThreadRead={onThreadRead}
-            revision={0}
-            viewCache={viewCache}
-          />
-        </PendingSendsProvider>
-      </ReactionStoreProvider>
+      <WorkspaceSessionProvider workspaceId="workspace-a">
+        <ReactionStoreProvider workspaceId="workspace-a">
+          <PendingSendsProvider workspaceId="workspace-a">
+            <ChatLane
+              workspaceId="workspace-a"
+              channel={channel({ id, type: "chat", kind: "channel" })}
+              locked={false}
+              mentionCandidates={[]}
+              onError={onError}
+              onThreadRead={onThreadRead}
+              revision={0}
+              viewCache={viewCache}
+            />
+          </PendingSendsProvider>
+        </ReactionStoreProvider>
+      </WorkspaceSessionProvider>
     );
     const first = render(withCache("channel-1"));
     await screen.findByText("Old message");
@@ -1692,19 +1696,21 @@ describe("ChatLane", () => {
         paused: true,
       });
       render(
-        <ReactionStoreProvider workspaceId="workspace-a">
-          <PendingSendsProvider workspaceId="workspace-a">
-            <ChatLane
-              workspaceId="workspace-a"
-              channel={channel({ id: "agent-dm", type: "chat", kind: "agent" })}
-              locked
-              mentionCandidates={[]}
-              onError={onError}
-              onThreadRead={onThreadRead}
-              revision={0}
-            />
-          </PendingSendsProvider>
-        </ReactionStoreProvider>,
+        <WorkspaceSessionProvider workspaceId="workspace-a">
+          <ReactionStoreProvider workspaceId="workspace-a">
+            <PendingSendsProvider workspaceId="workspace-a">
+              <ChatLane
+                workspaceId="workspace-a"
+                channel={channel({ id: "agent-dm", type: "chat", kind: "agent" })}
+                locked
+                mentionCandidates={[]}
+                onError={onError}
+                onThreadRead={onThreadRead}
+                revision={0}
+              />
+            </PendingSendsProvider>
+          </ReactionStoreProvider>
+        </WorkspaceSessionProvider>,
       );
       const lockedStrip = await screen.findByTestId("chats-lane-dispatch-status");
       expect(lockedStrip.textContent).toContain("Read-only");
@@ -1844,20 +1850,22 @@ describe("ChatLane", () => {
       bridgeMock.resumeThreadDispatch.mockResolvedValue(undefined);
 
       render(
-        <ReactionStoreProvider workspaceId="workspace-a">
-          <PendingSendsProvider workspaceId="workspace-a">
-            <ChatLane
-              workspaceId="workspace-a"
-              channel={channel({ id: "channel-1", type: "chat", kind: "channel" })}
-              locked={false}
-              mentionCandidates={[]}
-              onError={onError}
-              onThreadRead={onThreadRead}
-              revision={0}
-              focusThreadId="lane-new"
-            />
-          </PendingSendsProvider>
-        </ReactionStoreProvider>,
+        <WorkspaceSessionProvider workspaceId="workspace-a">
+          <ReactionStoreProvider workspaceId="workspace-a">
+            <PendingSendsProvider workspaceId="workspace-a">
+              <ChatLane
+                workspaceId="workspace-a"
+                channel={channel({ id: "channel-1", type: "chat", kind: "channel" })}
+                locked={false}
+                mentionCandidates={[]}
+                onError={onError}
+                onThreadRead={onThreadRead}
+                revision={0}
+                focusThreadId="lane-new"
+              />
+            </PendingSendsProvider>
+          </ReactionStoreProvider>
+        </WorkspaceSessionProvider>,
       );
 
       await screen.findByTestId("chats-lane-dispatch-status");
