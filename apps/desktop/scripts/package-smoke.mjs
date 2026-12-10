@@ -366,7 +366,7 @@ export function staticPackageSmoke() {
           entry?.from === "../../examples/workshop-island" &&
           entry?.to === "examples/workshop-island",
       ),
-      "Workshop Island ships as an extraResource for Play Workshop Island",
+      "Workshop Island ships as an extraResource for Create and play",
     );
     check(
       extraResources.some((entry) => entry?.from === "build/icon.png" && entry?.to === "icon.png"),

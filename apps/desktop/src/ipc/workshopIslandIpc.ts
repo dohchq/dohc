@@ -20,7 +20,7 @@ export function registerWorkshopIslandIpc<
     add(operation: Operation): Promise<void>;
     // Approves the island as dohc ships it, from the window that added it.
     approve(operation: Operation, event: Event): Promise<boolean>;
-    play(event: Event): Promise<CreatedWorkspace>;
+    play(rootPath: string, event: Event): Promise<CreatedWorkspace>;
     refreshNativeWorkspaceSurfaces(): void;
   },
 ): void {
@@ -41,10 +41,10 @@ export function registerWorkshopIslandIpc<
       (await offered()) &&
       (workspaceId === undefined ||
         (await boundary.withActiveWorkspace(event, workspaceId, inactiveMessage, canAdd))),
-    playWorkshopIsland: async (_input, { event }) => {
+    playWorkshopIsland: async ({ rootPath }, { event }) => {
       if (!(await offered()))
         throw new Error("Workshop Island needs local apps, which this computer can't run.");
-      const workspace = await deps.play(event);
+      const workspace = await deps.play(rootPath, event);
       deps.refreshNativeWorkspaceSurfaces();
       return workspace;
     },

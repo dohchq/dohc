@@ -291,10 +291,10 @@ export function SitePreviewPage(props: {
   // Opens Review app prepared for Workspace members once the app loads, as after Promote.
   reviewForMembers?: boolean;
   onReviewForMembersOpened?: () => void;
-  // Opens Review app once the app loads, as after Play Workshop Island.
+  // Opens Review app once the app loads, as after Create and play.
   reviewOnOpen?: boolean;
   onReviewOnOpenShown?: () => void;
-  // dohc is approving the app, as after Play Workshop Island, so the tab waits to open it. The island's opening scene
+  // dohc is approving the app, as after Create and play, so the tab waits to open it. The island's opening scene
   // covers the page until the island draws its own; it calls onArrivalShown as it shows.
   approving?: boolean;
   onArrivalShown?: () => void;

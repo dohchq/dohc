@@ -22,7 +22,6 @@ import { dialogPanel, Overlay } from "./Overlay";
 import { displayPath, NewWorkspaceCard, openExistingFolder } from "./NewWorkspaceCard";
 import { OpenSharedView } from "./OpenSharedView";
 import { ShareHandoffSurface } from "./ShareHandoffSurface";
-import { WorkshopIslandCard } from "./WorkshopIslandCard";
 import { ReportsPrivacyDialog } from "./settings/ReportsPrivacyDialog";
 import { ConnectionNotices, useConnectionNotices } from "./shell/connectionNotices";
 import { reportInstallationFailure } from "./shell/installationNotices";
@@ -249,7 +248,7 @@ export function WorkspaceManager(props: {
   userSettings?: DesktopUserSettingsResult | null;
   onUserSettingsChange?: (result: DesktopUserSettingsResult) => void;
   // May reject: the manager stays open and a toast says why.
-  // `island`: Play Workshop Island made it.
+  // `island`: Create and play made it.
   onOpenWorkspace: (workspace: Workspace, island?: true) => void | Promise<void>;
   onForgot: () => Promise<unknown>;
   handoffStatus?: ShareHandoffStatus;
@@ -436,14 +435,17 @@ export function WorkspaceManager(props: {
   const hasWorkspaces = props.workspaces.length > 0;
   const workspaces = useMemo(() => byRecency(props.workspaces), [props.workspaces]);
   const [listWidth, setListWidth] = useState(readListWidth);
-  // Offered only where local apps run. A failed read leaves it out.
-  const [islandOffered, setIslandOffered] = useState(false);
+  // Offered only where local apps run; null until the answer arrives. A
+  // failed read leaves it out.
+  const [islandOffered, setIslandOffered] = useState<boolean | null>(null);
+  // On by default only for someone with no workspace yet, settled once.
+  const [islandFirst] = useState(props.workspaces.length === 0);
   useEffect(() => {
     let current = true;
     void bridge()
       .workshopIslandOffered({})
       .then((offered) => current && setIslandOffered(offered))
-      .catch(() => undefined);
+      .catch(() => current && setIslandOffered(false));
     return () => {
       current = false;
     };
@@ -674,11 +676,12 @@ export function WorkspaceManager(props: {
       />
     ) : (
       <div className="flex w-full flex-col items-center gap-5">
-        <div className="flex w-full flex-wrap items-end justify-center gap-6">
-          <div className="flex w-105 max-w-full">
-            <NewWorkspaceCard onWorkspaceReady={onWorkspaceReady} />
-          </div>
-          {islandOffered ? <WorkshopIslandCard onWorkspaceReady={onWorkspaceReady} /> : null}
+        <div className="flex w-105 max-w-full">
+          <NewWorkspaceCard
+            onWorkspaceReady={onWorkspaceReady}
+            islandOffered={islandOffered}
+            islandFirst={islandFirst}
+          />
         </div>
         <div className="flex flex-wrap justify-center gap-1">
           <RouteButton
@@ -797,9 +800,7 @@ export function WorkspaceManager(props: {
           </aside>
         ) : null}
         <div className="dohc-paper-grid flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-8">
-          <div
-            className={`m-auto flex ${islandOffered && !routeConnects ? "w-176" : "w-105"} max-w-full flex-col items-center gap-8`}
-          >
+          <div className="m-auto flex w-105 max-w-full flex-col items-center gap-8">
             <DohcMark size={32} className="text-ink" />
             {routes}
           </div>

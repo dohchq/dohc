@@ -70,7 +70,7 @@ extraResources:
     to: agent-probe
     filter:
       - "**/*"
-  # Play Workshop Island copies this into a new workspace
+  # Create and play copies this into a new workspace
   # (src/workspaces/workshopIsland.ts); beforePack refuses a missing copy.
   - from: ../../examples/workshop-island
     to: examples/workshop-island

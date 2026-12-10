@@ -48,7 +48,7 @@ type Layer = "manager" | "cover" | "tab" | "leaving" | "game";
 type WaitSample = { at: number; layer: Layer; plain: number };
 type Handover = { from: Layer; to: Layer; at: number; dx: number; dy: number; diff: number };
 const LAYER = `(() => {
-  if (document.querySelector('[data-testid="workshop-island-card"]')) return "manager";
+  if (document.querySelector('[data-testid="workshop-island"]')) return "manager";
   if (document.querySelector('[data-testid="workspace-preparing"] [data-testid="island-arrival"]')) return "cover";
   const tab = document.querySelector('[data-testid="site-preview-page"] [data-testid="island-arrival"]');
   if (tab) return tab.classList.contains("dohc-island-leave") ? "leaving" : "tab";
@@ -259,7 +259,7 @@ const LOOKS = SHOT_DIR
   : [{ look: null, width: null, name: "" }];
 
 for (const { look, width, name } of LOOKS)
-  test(`Play Workshop Island makes a new workspace, opens the island without a review, and the first key press reaches the island${name}`, async () => {
+  test(`Create and play makes the named workspace with the island, opens the island without a review, and the first key press reaches the island${name}`, async () => {
     test.setTimeout(240_000);
     const workspace = await createTempWorkspace();
     let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
@@ -275,11 +275,12 @@ for (const { look, width, name } of LOOKS)
           width,
           height: Math.round((width * 10) / 16),
         });
-      const card = page.getByTestId("workshop-island-card");
-      await expect(card).toBeVisible({ timeout: 20_000 });
-      await expect(
-        page.getByRole("button", { name: "Create workspace", exact: true }),
-      ).toBeVisible();
+      await expect(page.getByTestId("workshop-island")).toBeVisible({ timeout: 20_000 });
+      // The first workspace gets the island unless the person turns it off.
+      await expect(page.getByRole("switch", { name: "Workshop Island" })).toHaveAttribute(
+        "aria-checked",
+        "true",
+      );
       // The preview drifts, and rests at once when the person asks for less motion.
       expect(await page.evaluate(drift("running"))).toBe(true);
       await page.emulateMedia({ reducedMotion: "reduce" });
@@ -288,7 +289,7 @@ for (const { look, width, name } of LOOKS)
         await page.evaluate((value) => {
           document.documentElement.dataset.theme = value;
         }, theme);
-        await shoot(page, `workshop-island-card-${theme}`);
+        await shoot(page, `workshop-island-switch-${theme}`);
       }
       await page.evaluate(() => delete document.documentElement.dataset.theme);
       await page.emulateMedia({
@@ -301,7 +302,7 @@ for (const { look, width, name } of LOOKS)
       // When the island's tab first shows, and when its app first loads: the rest is approving it.
       const marks: { tab?: number; app?: number } = {};
       const sampled = await sampleWait(desktop, [500, 2_000]);
-      await card.getByRole("button", { name: "Play Workshop Island" }).click();
+      await page.getByRole("button", { name: "Create and play" }).click();
       // The app runs in its own guest; its page is the srcdoc frame inside it.
       const inApp = (script: string) => inIsland(desktop!, script);
       // The first frame: the canvas has drawn something other than clear pixels.
@@ -484,7 +485,7 @@ test("the island's Open shows the Things table beside it", async () => {
   }
 });
 
-test("Play Workshop Island from Manage workspaces opens its new window on the island's picture", async () => {
+test("Create and play from Manage workspaces opens its new window on the island's picture", async () => {
   const workspace = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   try {
@@ -495,7 +496,11 @@ test("Play Workshop Island from Manage workspaces opens its new window on the is
     await desktop.page.getByTestId("workspace-switcher-manage").click();
     const manager = await managerOpened;
     const islandOpened = desktop.app.waitForEvent("window");
-    await manager.getByRole("button", { name: "Play Workshop Island" }).click();
+    // Off by default once there is a workspace.
+    const toggle = manager.getByRole("switch", { name: "Workshop Island" });
+    await expect(toggle).toHaveAttribute("aria-checked", "false");
+    await toggle.click();
+    await manager.getByRole("button", { name: "Create and play" }).click();
     const island = await islandOpened;
     await expect(
       island.getByTestId("workspace-preparing").getByTestId("island-arrival"),

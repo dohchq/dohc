@@ -942,7 +942,7 @@ function WorkspaceShell(props: {
   // The account deletion review, owned above the shell.
   accountDeletion: AccountDeletion;
   openOnReady?: NoticeTarget;
-  // Play Workshop Island made this workspace: the cover shows the island until its tab does.
+  // Create and play made this workspace: the cover shows the island until its tab does.
   arrival?: boolean;
   // Forget left this window showing this workspace, so it can no longer
   // edit it. OpenElsewhere: another window shows it now.
