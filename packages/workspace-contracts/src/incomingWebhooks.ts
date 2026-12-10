@@ -95,9 +95,9 @@ export const IncomingWebhookForm = z
   .strict();
 export type IncomingWebhookForm = z.infer<typeof IncomingWebhookForm>;
 
-export const INCOMING_WEBHOOK_SIGNING_SCHEMES = ["stripe", "github", "hmac-sha256"] as const;
+const INCOMING_WEBHOOK_SIGNING_SCHEMES = ["stripe", "github", "hmac-sha256"] as const;
 export const DEFAULT_INCOMING_WEBHOOK_TOLERANCE_SECONDS = 300;
-export const MAX_INCOMING_WEBHOOK_TOLERANCE_SECONDS = 3600;
+const MAX_INCOMING_WEBHOOK_TOLERANCE_SECONDS = 3600;
 const MAX_INCOMING_WEBHOOK_EVENT_TYPES = 32;
 
 const IncomingWebhookSigningScheme = z.enum(INCOMING_WEBHOOK_SIGNING_SCHEMES);
