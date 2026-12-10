@@ -267,7 +267,8 @@ async function readBinary(
 export async function createLocalAppLaunchHost(options: {
   backend: LocalAppLaunchBackend;
   lifetime: AbortSignal;
-  workSummaryInProgress?: () => Promise<void> | undefined;
+  // Counts the days finished since the last count; a work summary read answers after it.
+  countWorkSummary?: () => Promise<void> | undefined;
 }): Promise<LocalAppLaunchHost> {
   options.lifetime.throwIfAborted();
   const sessions = new Set<() => Promise<void>>();
@@ -674,9 +675,9 @@ export async function createLocalAppLaunchHost(options: {
               current();
               const read = workSummary(publicationId, authorityRevision);
               if (!read) return reply(response, 200, { on: false });
-              const run = options.workSummaryInProgress?.();
+              if (options.countWorkSummary && pending >= maxPending) return reply(response, 429);
+              const run = options.countWorkSummary?.();
               if (run) {
-                if (pending >= maxPending) return reply(response, 429);
                 pending++;
                 admitted = true;
                 await run;
