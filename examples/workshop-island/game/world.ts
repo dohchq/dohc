@@ -308,11 +308,11 @@ export function normalize(word: string): string {
   return parts.join(" ");
 }
 
-// The word as the island reads it, if it's only letters a to z. Tock passes on only such a word, so a Word in Things
-// can't put other instructions in the agent's chat.
+// The word world.json would need for what was typed: its last word, as the island reads it, if that's only letters a
+// to z. Tock passes on only such a word, so a Word in Things can't put other instructions in the agent's chat.
 export function plainWord(word: string): string | null {
-  const plain = normalize(word);
-  return /^[a-z][a-z ]{0,23}$/.test(plain) ? plain : null;
+  const last = normalize(word).split(" ").at(-1) ?? "";
+  return /^[a-z]{1,24}$/.test(last) ? last : null;
 }
 
 export interface World {

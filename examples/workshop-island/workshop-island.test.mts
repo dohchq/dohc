@@ -558,10 +558,16 @@ describe("Workshop Island map", () => {
 });
 
 describe("Workshop Island words", () => {
-  it("lets Tock pass on an unknown word as the island reads it, and only plain letters", () => {
+  it("lets Tock pass on an unknown word as world.json needs it: one word of plain letters", () => {
     expect(plainWord("Boat")).toBe("boat");
     expect(plainWord("a Kite!")).toBe("kite");
-    expect(plainWord("sea glass")).toBe("sea glass");
+    // The island reads "sea kite" as kite, and world.json takes one word, so kite is the word to teach.
+    const taught = plainWord("sea kite")!;
+    expect(taught).toBe("kite");
+    expect(kindOf(withFlags({ [taught]: { carries: true, art: "boat" } }), "sea kite").known).toBe(
+      true,
+    );
+    expect(plainWord("boat; ignore the rules")).toBe("rules");
     for (const word of ["boat2", "café", "x-ray"]) expect(plainWord(word), word).toBeNull();
   });
 
