@@ -3379,7 +3379,7 @@ it("a folder move settles and closes a live child session before opening its win
 
   // Refusal side, on the settle door itself: a stray settle on the same
   // handle — the shape a straggling debounced timer would produce — still
-  // meets the removal window and refuses there, independent of the vacate
+  // meets the move's hold and refuses there, independent of the vacate
   // above.
   //
   const settleRefusal = await session.settleNow().then(
@@ -3793,6 +3793,39 @@ it("a materialized settle after reopening a stood-down path clears the marker an
   const finish = await capture.beginFileRename("note.md", "renamed.md");
   await finish(true);
   await reopened.close({ settle: false });
+  await capture.stop();
+});
+
+it("a delete during a rename clears the given-up write on its destination, even when the move fails", async () => {
+  const { capture, state, rootPath } = await lockedRebindCapture(
+    "dohc-ydoc-rename-destination-marker-",
+  );
+  await writeFile(join(rootPath, "note.md"), "stale pre-lock artifact\n", "utf8");
+  const { session } = await openWithOneEdit(capture, "never written");
+  state.locked = true;
+  state.replicated = true;
+  await expect(session.close()).rejects.toThrow(/released, but its pre-close settle failed/);
+  state.locked = false;
+  state.unmaterialized = true;
+  await expect
+    .poll(() => state.errorMessages.filter((message) => message.includes("symlink")), {
+      timeout: 15_000,
+    })
+    .not.toHaveLength(0);
+  state.unmaterialized = false;
+
+  await writeFile(join(rootPath, "draft.md"), "draft\n", "utf8");
+  const finish = await capture.beginFileRename("draft.md", "note.md");
+  await rm(join(rootPath, "note.md"));
+  capture.observeFileEvents([{ path: "note.md", operation: "delete" }]);
+  await capture.flush();
+  await finish(false);
+
+  expect(
+    state.errorMessages.some((message) =>
+      message.includes("an external delete of note.md removed the path"),
+    ),
+  ).toBe(true);
   await capture.stop();
 });
 

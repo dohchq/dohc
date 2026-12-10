@@ -225,13 +225,15 @@ describe("forget", () => {
     expect([...host.pendingWrites.keys()]).toEqual(["a.md/child.md"]);
   });
 
-  it("reaches a write an unfinished change suspended, so a failed change cannot put it back", async () => {
+  it("reaches a stood-down destination write while a move runs, so a failed move cannot put it back", async () => {
     const { host, trace, owe } = harness();
     owe("b.md", { stoodDown: true });
     const end = await host.vacate(
       { kind: "move", paths: ["a.md", "b.md"], summary: "s" },
       async (vacancy) => vacancy.detach(),
     );
+    // The watcher looks a deleted path up here before it calls `forget`.
+    expect(host.pendingWrites.has("b.md")).toBe(true);
     host.forget("b.md", "an external delete of b.md");
     end([]);
     expect(trace).toEqual(["pay b.md", "discard b.md"]);

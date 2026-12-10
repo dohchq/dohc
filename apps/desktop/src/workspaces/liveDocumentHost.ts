@@ -72,8 +72,7 @@ export interface LiveDocumentHost<Session extends HostedSession> {
   ): Promise<void>;
   // The change holding a path, if any. Opens, settles and payments wait for it.
   removalOver(path: string): { operation: "delete" | "move"; inProgress: string } | null;
-  // Cancels the pending write at exactly this path, removed outside any
-  // change, even one an unfinished change suspended.
+  // Cancels the pending write at exactly this path, removed outside any change.
   forget(path: string, cause: string): void;
 }
 
@@ -90,8 +89,6 @@ export function createLiveDocumentHost<Session extends HostedSession>(deps: {
   const sessions = new Map<string, Session>();
   const pendingWrites = new Map<string, PendingWrite>();
   const holds = new Set<Hold>();
-  // The writes each unfinished change took out of the registry.
-  const suspensions = new Set<Array<[string, PendingWrite]>>();
 
   const removalOver = (path: string): Hold | null => {
     for (const hold of holds) if (hold.match(path)) return hold;
@@ -205,8 +202,9 @@ export function createLiveDocumentHost<Session extends HostedSession>(deps: {
       }
       await closeMatching(match, summary);
       if (kind === "move") await land(source, match, change.verb ?? "rename");
-      const suspended = suspend(match);
-      suspensions.add(suspended);
+      // A landed move has only stood-down writes on its destination left. They
+      // stay named, so a delete the watcher sees during the work still clears them.
+      const suspended = kind === "delete" ? suspend(match) : [];
       // Held until the change ends, because a payment that starts while the
       // disk work runs cannot be recalled once its settle is sent.
       const hold: Hold = {
@@ -225,7 +223,6 @@ export function createLiveDocumentHost<Session extends HostedSession>(deps: {
       const end = (removed: readonly string[]): void => {
         if (ended) return;
         ended = true;
-        suspensions.delete(suspended);
         const isGone = (path: string) => removed.some((done) => pathIsAtOrUnder(path, done));
         // Rescanned too: an open during off-chain disk work can register a new write.
         cancel(
@@ -265,12 +262,10 @@ export function createLiveDocumentHost<Session extends HostedSession>(deps: {
     },
 
     forget(path, cause) {
-      const forgotten = suspend((candidate) => candidate === path);
-      for (const suspended of suspensions) {
-        const at = suspended.findIndex(([candidate]) => candidate === path);
-        if (at !== -1) forgotten.push(...suspended.splice(at, 1));
-      }
-      cancel(forgotten, cause);
+      cancel(
+        suspend((candidate) => candidate === path),
+        cause,
+      );
     },
   };
 }

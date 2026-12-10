@@ -4185,9 +4185,9 @@ export function createWorkspaceEngineCapture(
       },
       settleNow(settleOptions) {
         return append(async () => {
-          // The delete seam's own vacate settles on this capture chain before
-          // it opens its removal window. That ordering prevents its settle
-          // from racing its delete. This fence backs every other caller that
+          // A change's own vacate settles on this capture chain before it
+          // holds the path. That ordering prevents its settle from racing its
+          // disk work. This fence backs every other caller that
           // can reach the same settle door while another operation already
           // owns the path.
           const removal = liveDocuments.removalOver(input.path);
