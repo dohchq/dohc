@@ -335,6 +335,12 @@ export interface DatasetJournal {
     length?: number;
     authorize: Authorize;
   }): Uint8Array;
+  /** The latest saved checkpoint below `revision`, which replays forward to any revision before it. */
+  checkpointBefore(input: {
+    scope: DatasetScope;
+    revision: number;
+    authorize: Authorize;
+  }): Extract<JournalExportRecord, { kind: "checkpoint" }>;
   initialize(input: InitializeDatasetInput): DatasetCursor;
   transitionCheckpoint(input: TransitionCheckpointInput): DatasetCursor;
   /** Activate a fenced head on a fresh host epoch without discarding its retry lineage. */
@@ -1280,6 +1286,28 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
             "Part of this Collection's saved data is missing, so dohc cannot export it.",
           );
         return new Uint8Array(row.bytes);
+      });
+    },
+    checkpointBefore(input) {
+      const key = scope(input.scope),
+        before = integer(input.revision, 1);
+      return tx(() => {
+        callback(input.authorize);
+        storedHead(key);
+        const row = db
+          .prepare(
+            "SELECT MAX(revision) AS revision FROM dohc_dataset_checkpoint_history WHERE workspace_id=? AND dataset_id=? AND revision<?",
+          )
+          .get(key.workspaceId, key.datasetId, before);
+        if (row?.revision === null || row?.revision === undefined)
+          throw new JournalError(
+            "conflict",
+            "This Collection has no saved records for that point in its history.",
+          );
+        const record = exportRecord(key, Number(row.revision));
+        if (record.kind !== "checkpoint")
+          return corrupt("An earlier saved copy of this Collection's records is damaged.");
+        return record;
       });
     },
     initialize(input) {

@@ -1028,6 +1028,153 @@ it("exposes complete migration previews only to the current owner and commits th
   });
   expect(rows.result).toEqual([candidate.preview.firstPage.changes[0]!.after]);
 });
+
+it("undoes the latest migration for the Owner only, until a record is saved after it", async () => {
+  const f = await fixture({
+    resolveGovernor: (context) => ({
+      role: context === "owner" ? "owner" : "admin",
+      userId: context,
+      token: context,
+    }),
+  });
+  await f.activate();
+  await f.invoke("owner", id(6), { value: "saved" });
+  const source2 = operationSource.replace("ORDER BY id", "ORDER BY value");
+  const revision2 = describeDatasetRevision({
+    definition,
+    revision: 2,
+    schemaSql,
+    operationSource: source2,
+  });
+  const read = async (revision: { revision: number; revisionSha256: string }, key: string) =>
+    (
+      await f.host.invoke("owner", {
+        ...scope,
+        revision: revision.revision,
+        revisionSha256: revision.revisionSha256,
+        operationId: id(7),
+        input: {},
+        idempotencyKey: key,
+      })
+    ).result;
+  const migrate = async () => {
+    const change = await f.host.prepareMigration("owner", {
+      workspaceId: scope.workspaceId,
+      revision: revision2,
+      schemaSql,
+      operationSource: source2,
+      expected: f.host.approvedArtifacts("owner", scope).cursor,
+      migrationSql: "UPDATE items SET value=upper(value);",
+    });
+    await f.host.approveMigration("owner", {
+      ...scope,
+      candidateId: change.candidateId,
+      checkpointSha256: change.checkpointSha256,
+    });
+  };
+  await migrate();
+  expect(await read(revision2, "migrated")).toMatchObject([{ value: "SAVED" }]);
+  const saved = f.host.historyRevision("owner", {
+    ...scope,
+    revisionSha256: prepared.revision.revisionSha256,
+  });
+  const revision3 = describeDatasetRevision({
+    ...saved,
+    definition: saved.revision.definition,
+    revision: 3,
+  });
+  const undo = () => ({
+    workspaceId: scope.workspaceId,
+    ...saved,
+    revision: revision3,
+    expected: f.host.approvedArtifacts("owner", scope).cursor,
+    migrationSql: "UPDATE items SET value='ignored';",
+    restore: true as const,
+  });
+  await expect(f.host.prepareMigration("helper", undo())).rejects.toThrow(
+    "You do not have access to this Collection.",
+  );
+  await expect(
+    f.host.prepareMigration("owner", {
+      ...undo(),
+      revision: describeDatasetRevision({ definition, revision: 3, schemaSql, operationSource: source2 }),
+      operationSource: source2,
+    }),
+  ).rejects.toThrow("Undoing a change restores the rules it replaced.");
+  const candidate = await f.host.prepareMigration("owner", undo());
+  expect(candidate.restore).toEqual({ revision: 1 });
+  await f.host.approveMigration("owner", {
+    ...scope,
+    candidateId: candidate.candidateId,
+    checkpointSha256: candidate.checkpointSha256,
+  });
+  expect(await read(revision3, "undone")).toMatchObject([{ value: "saved" }]);
+  expect(f.host.approvedArtifacts("owner", scope).revision).toEqual(revision3);
+});
+
+it("refuses to undo a migration once a record is saved after it or after the undo was prepared", async () => {
+  const f = await fixture();
+  await f.activate();
+  await f.invoke("owner", id(6), { value: "saved" });
+  const source2 = operationSource.replace("ORDER BY id", "ORDER BY value");
+  const revision2 = describeDatasetRevision({
+    definition,
+    revision: 2,
+    schemaSql,
+    operationSource: source2,
+  });
+  const change = await f.host.prepareMigration("owner", {
+    workspaceId: scope.workspaceId,
+    revision: revision2,
+    schemaSql,
+    operationSource: source2,
+    expected: f.host.approvedArtifacts("owner", scope).cursor,
+    migrationSql: "UPDATE items SET value=upper(value);",
+  });
+  await f.host.approveMigration("owner", {
+    ...scope,
+    candidateId: change.candidateId,
+    checkpointSha256: change.checkpointSha256,
+  });
+  const saved = f.host.historyRevision("owner", {
+    ...scope,
+    revisionSha256: prepared.revision.revisionSha256,
+  });
+  const undo = () => ({
+    workspaceId: scope.workspaceId,
+    ...saved,
+    revision: describeDatasetRevision({
+      ...saved,
+      definition: saved.revision.definition,
+      revision: 3,
+    }),
+    expected: f.host.approvedArtifacts("owner", scope).cursor,
+    migrationSql: "SELECT 1;",
+    restore: true as const,
+  });
+  const save = (key: string) =>
+    f.host.invoke("owner", {
+      ...scope,
+      revision: 2,
+      revisionSha256: revision2.revisionSha256,
+      operationId: id(6),
+      input: { value: key },
+      idempotencyKey: key,
+    });
+  const candidate = await f.host.prepareMigration("owner", undo());
+  await save("during review");
+  await expect(
+    f.host.approveMigration("owner", {
+      ...scope,
+      candidateId: candidate.candidateId,
+      checkpointSha256: candidate.checkpointSha256,
+    }),
+  ).rejects.toThrow("The Collection changed after this preview.");
+  await expect(f.host.prepareMigration("owner", undo())).rejects.toThrow(
+    "Records were saved after this change, so undoing it would lose them.",
+  );
+});
+
 it("invalidates prepared migration authority after archive and restore", async () => {
   const f = await fixture();
   await f.activate();
