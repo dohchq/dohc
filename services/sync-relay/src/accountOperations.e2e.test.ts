@@ -1344,11 +1344,12 @@ it.skipIf(engine.missing)(
         }),
       ],
     });
+    // The phone tells two people with one name apart by the account each message carries.
     expect(await phoneCall("owner", "chat", { threadId })).toMatchObject({
       ok: true,
       messages: [
-        expect.objectContaining({ id: postMessageId }),
-        expect.objectContaining({ id: String(replied.messageId) }),
+        expect.objectContaining({ id: postMessageId, authorUserId: "ben" }),
+        expect.objectContaining({ id: String(replied.messageId), authorUserId: "ben" }),
       ],
     });
     expect(await phoneCall("ben", "chat", { threadId })).toMatchObject({

@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS captures (
 ) STRICT`;
 
 /** Raise it when a table's layout, or the shape of a view's value, changes: an older cache.db is then deleted unread. */
-export const CACHE_FORMAT = 11;
+export const CACHE_FORMAT = 12;
 
 /**
  * `scopes`: each workspace scope's last use and total cached bytes.

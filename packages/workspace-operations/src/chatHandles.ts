@@ -98,6 +98,8 @@ export function rawChatMessage(
     ...(message.authorOwnerDisplayName
       ? { authorOwnerDisplayName: message.authorOwnerDisplayName }
       : {}),
+    // The sender's account, as each reaction's authorId gives it, so a reader can tell two people with one name apart.
+    ...(message.authorUserId ? { authorUserId: message.authorUserId } : {}),
     body: message.body,
     createdAtMs: message.createdAtMs,
     ...(message.parentMessageId ? { parentMessageId: message.parentMessageId } : {}),

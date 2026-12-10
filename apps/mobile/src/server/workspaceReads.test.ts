@@ -59,7 +59,7 @@ const poll = raw({
     },
   ],
 });
-const answer = raw({ parentMessageId: "message-1" });
+const answer = raw({ parentMessageId: "message-1", authorUserId: "user-maya" });
 
 const kept = {
   poll: {
@@ -89,6 +89,7 @@ const kept = {
     threadId: "thread-1",
     authorKind: "human",
     authorName: "Maya Chen",
+    authorUserId: "user-maya",
     body: "Alfama",
     createdAtMs: 5,
     parentMessageId: "message-1",
@@ -136,7 +137,7 @@ const stream = (...messages: unknown[]) => ({
 });
 
 describe("a chat read's messages", () => {
-  it("keep a thread's parents, attachments, decisions and reactions", async () => {
+  it("keep a thread's parents, authors' accounts, attachments, decisions and reactions", async () => {
     const read = await readThread(
       serve(thread(poll, answer)),
       "ws-a",
@@ -167,6 +168,7 @@ describe("a chat read's messages", () => {
   it("fail the whole read when any message's new fields don't check", async () => {
     const broken: Array<[label: string, message: unknown]> = [
       ["a parent that isn't an ID", raw({ parentMessageId: 7 })],
+      ["an author's account that isn't an ID", raw({ authorUserId: "" })],
       ["no attachments", raw({ attachments: undefined })],
       ["an attachment that isn't an object", raw({ attachments: ["docs/plan.md"] })],
       ["no needsDecision", raw({ needsDecision: undefined })],
