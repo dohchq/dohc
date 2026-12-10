@@ -1,16 +1,16 @@
 import { documentWords } from "@dohc/interface-words/documents";
 import { chatWords } from "@dohc/interface-words/notices";
 import { memo, useMemo, type ReactNode } from "react";
-import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { copyText, useCopiedMark } from "../copy";
 import { Check, Copy } from "../icons";
 import { Landed } from "../Landed";
+import { openWebLink } from "../openWebLink";
 import type { Theme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import {
   hasMarkdownSyntax,
   parseChatMarkdown,
-  SAFE_HREF,
   type ChatBlock,
   type InlineRun,
 } from "./chatMarkdown";
@@ -20,17 +20,6 @@ import type { Segment } from "./types";
 // A message's words with the desktop chat's Markdown. Text with no Markdown draws as one Text, as before.
 
 const MONO = Platform.select({ ios: "Menlo", default: "monospace" });
-
-// The system browser's sheet for a web link, loaded on first use as Connect.tsx does; the mail app for mailto.
-function openLink(href: string) {
-  if (!SAFE_HREF.test(href)) return;
-  const target = href.replace(/^[a-z]+:/iu, (scheme) => scheme.toLowerCase());
-  const fallback = () => void Linking.openURL(target).catch(() => {});
-  if (target.startsWith("mailto:")) return fallback();
-  void import("expo-web-browser")
-    .then((browser) => browser.openBrowserAsync(target))
-    .catch(fallback);
-}
 
 /** A mention as the chat draws it: tinted, in the agent's or the accent's colour. */
 function Mention({
@@ -107,7 +96,7 @@ function runNodes(runs: readonly InlineRun[], theme: Theme): ReactNode[] {
         return (
           <Text
             key={key}
-            onPress={() => openLink(run.href)}
+            onPress={() => openWebLink(run.href)}
             onLongPress={() => {}}
             accessibilityRole="link"
             style={[styles.link, { color: theme.accent, textDecorationColor: theme.subtle }]}

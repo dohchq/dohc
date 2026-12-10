@@ -98,7 +98,7 @@ export const workspaceWords = {
   fileTextTooLarge: "Files larger than 512 KiB are not previewed inline.",
   /** Phone only: a table file's cell, held to copy. */
   copyCell: "Copy cell",
-  csvTruncated: (shown: number) => `Showing the first ${shown} rows.`,
+  csvTruncated: (shown: number) => `Showing the first ${shown.toLocaleString("en-US")} rows.`,
   openInAnotherApp: "Open in another app",
   shareFile: "Share file",
   fileOpenFailed: "dohc could not open this file in another app.",

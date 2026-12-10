@@ -2,6 +2,7 @@ import type { ServerProblemKind } from "@dohc/interface-words/account";
 import { collectionWords } from "@dohc/interface-words/collections";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
+import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { FieldDefinition } from "@dohc/workspace-contracts/collection";
 import {
   Stack,
@@ -21,17 +22,7 @@ import {
   type ComponentRef,
 } from "react";
 import { Check, EllipsisVertical, MessageSquare } from "../icons";
-import {
-  Alert,
-  Linking,
-  PixelRatio,
-  Platform,
-  Pressable,
-  Share,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { Alert, PixelRatio, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
 import { WebView } from "react-native-webview";
 import { PageScrollTop } from "../../modules/page-scroll-top";
@@ -43,6 +34,8 @@ import { PropertyEditorSheet } from "../collections/DocumentCollectionScreens";
 import { copyText, useCopiedMark } from "../copy";
 import { useFileLifecycle } from "../home/FileNameSheet";
 import { pageTitle } from "../home/homeModel";
+import { useShowToast } from "../notices/Toast";
+import { openWebLink } from "../openWebLink";
 import { shownProblem } from "../server/client";
 import {
   canWriteFiles,
@@ -58,7 +51,7 @@ import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { NoWorkspace, ScreenFailure, useWorkspaceGap } from "../workspace/ListStates";
 import { useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
-import { documentActions } from "./documentActions";
+import { documentActions, exportMarkdownFile } from "./documentActions";
 import { cachedEditorHtmlUri, editorFolderUri, editorHtmlUri, isOutOfSpace } from "./editorFile";
 import { FileCommentsSheet } from "./FileCommentsSheet";
 import { createPageHost, pageMountKey, type HeldPageMount } from "./pageHost";
@@ -225,7 +218,7 @@ function PageScreen(props: {
   const view = useMemo(() => views.page(path), [path]);
   const { state, retry } = useView(view);
   const { state: docCollectionsState } = useView(views.documentCollections);
-  const files = useView(views.files).state.value;
+  const showToast = useShowToast();
   const { current: currentWorkspace } = useShownWorkspaces();
   const folder = parentFolder(path);
   const docCollection = useMemo(
@@ -517,19 +510,28 @@ function PageScreen(props: {
   const [explaining, setExplaining] = useState(false);
   useBackCloses(explaining, () => setExplaining(false));
   // A link tapped in the page: a heading here, a web or mail link, or a file the workspace lists. Nothing else opens.
+  // Reads the cached file list on demand so workspace file churn doesn't re-render the page screen.
   const openLink = (href: string) => {
-    const link = resolvePageLink(href, path, files, data?.joined ?? true);
+    const link = resolvePageLink(
+      href,
+      path,
+      data?.state(views.files).value ?? null,
+      data?.joined ?? true,
+    );
     if (!link) return;
     if (link.kind === "heading")
       web.current?.injectJavaScript(
         `window.__dohcScrollToHeading?.(${JSON.stringify(link.heading)}); true;`,
       );
-    else if (link.kind === "external")
-      void import("expo-web-browser")
-        .then((browser) => browser.openBrowserAsync(link.url))
-        .catch(() => void Linking.openURL(link.url).catch(() => {}));
-    else if (link.kind === "mailto") void Linking.openURL(link.url).catch(() => {});
-    else if (link.kind === "page")
+    else if (link.kind === "external" || link.kind === "mailto") openWebLink(link.url);
+    else if (link.kind === "page") {
+      if (link.path === path) {
+        if (link.heading)
+          web.current?.injectJavaScript(
+            `window.__dohcScrollToHeading?.(${JSON.stringify(link.heading)}); true;`,
+          );
+        return;
+      }
       router.push({
         pathname: "/page",
         params: {
@@ -538,7 +540,7 @@ function PageScreen(props: {
           ...(link.heading ? { heading: link.heading } : {}),
         },
       });
-    else
+    } else
       router.push({
         pathname: link.kind === "sketch" ? "/sketch" : "/file",
         params: { path: link.path },
@@ -655,18 +657,29 @@ function PageScreen(props: {
       markCopied();
       then?.();
     });
+  const exportCleanup = useRef<(() => void) | null>(null);
+  useEffect(
+    () => () => {
+      exportCleanup.current?.();
+      exportCleanup.current = null;
+    },
+    [],
+  );
   const exportMarkdown = () =>
-    withMarkdown((text) => void Share.share({ message: text, title: name }).catch(() => {}));
-  // A heading asked for after the page opened, as from a link to this same page.
-  const shownHeading = useRef(heading);
-  useEffect(() => {
-    if (!painted || heading === shownHeading.current) return;
-    shownHeading.current = heading;
-    if (heading)
-      web.current?.injectJavaScript(
-        `window.__dohcScrollToHeading?.(${JSON.stringify(heading)}); true;`,
-      );
-  }, [painted, heading]);
+    withMarkdown((text) => {
+      void exportMarkdownFile(name, text).then((result) => {
+        if (!mountedRef.current) {
+          result.remove();
+          return;
+        }
+        if (result.ok) {
+          exportCleanup.current?.();
+          exportCleanup.current = result.remove;
+        } else {
+          showToast({ tone: "failure", title: workspaceWords.fileOpenFailed });
+        }
+      });
+    });
   // Leaving with edits the server hasn't applied asks first: only this web view's memory holds them. The way out runs
   // once the next render has let the page go.
   const [leaving, setLeaving] = useState<(() => void) | null>(null);

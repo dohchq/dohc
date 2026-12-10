@@ -19,6 +19,7 @@ import { frontmatterMapValues } from "@dohc/ydoc-projection/frontmatter-map";
 import type * as Y from "yjs";
 import { post } from "./bridge";
 import { opensFormat, refuseFormat } from "./format";
+import { matchHeadingIndex } from "./headingAnchor";
 import { followLive } from "./live";
 import { createEditorToolbar, type EditorToolbar } from "./toolbar";
 
@@ -125,31 +126,16 @@ export function isEditablePropertyValue(
 
 const onLinkTap = (href: string) => post("link", { href });
 
-const headingText = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
-/** A heading's anchor as GitHub writes it: `Next steps!` is `next-steps`. */
-const headingSlug = (text: string) =>
-  headingText(text)
-    .replace(/[^\p{L}\p{N}\s-]/gu, "")
-    .replace(/ /g, "-");
-
-/** Scrolls the note's first heading with this text or anchor to the top; false when it has none. */
+/** Scrolls the note's matching heading (anchor or text, already URL-decoded) to the top; false when it has none. */
 function scrollToHeading(container: HTMLElement, rawHeading: string): boolean {
-  let heading = rawHeading.replace(/^#/, "");
-  try {
-    heading = decodeURIComponent(heading);
-  } catch {
-    // A literal `%` in the heading.
-  }
-  const wanted = headingText(heading);
-  if (!wanted) return false;
-  const found = Array.from(
-    container.querySelectorAll(".markdown :is(h1, h2, h3, h4, h5, h6)"),
-  ).find((h) => {
-    const text = h.textContent ?? "";
-    return headingText(text) === wanted || headingSlug(text) === wanted;
-  });
-  found?.scrollIntoView({ block: "start", behavior: "instant" });
-  return found !== undefined;
+  const nodes = Array.from(container.querySelectorAll(".markdown :is(h1, h2, h3, h4, h5, h6)"));
+  const index = matchHeadingIndex(
+    nodes.map((node) => node.textContent ?? ""),
+    rawHeading,
+  );
+  if (index < 0) return false;
+  nodes[index]!.scrollIntoView({ block: "start", behavior: "instant" });
+  return true;
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(

@@ -16,11 +16,11 @@ import { copyText } from "../copy";
 import { Copy, X } from "../icons";
 import { useShowToast } from "../notices/Toast";
 import { useTheme, type Theme } from "../theme";
-import { pressOpacity, ripple, slopTo } from "../touch";
+import { pressOpacity, ripple, TOUCH } from "../touch";
 import type { ParsedCsv } from "./csvParse";
 
 const LINE = 20;
-const PAD_Y = 10;
+const PAD_Y = 12;
 const PAD_X = 12;
 // Columns fit their widest text among the header and first rows, in the average width of a 15 pt character.
 const CHAR = 8;
@@ -78,7 +78,7 @@ export function CsvTable({ parsed }: { parsed: ParsedCsv }) {
   const bottomBar = selected !== null || parsed.truncated;
   return (
     <View style={[styles.flex, { backgroundColor: theme.bg }]}>
-      <ScrollView horizontal style={styles.flex}>
+      <ScrollView horizontal style={styles.flex} contentContainerStyle={styles.scrollContent}>
         <View>
           <TableRow
             cells={parsed.headers}
@@ -115,7 +115,6 @@ export function CsvTable({ parsed }: { parsed: ParsedCsv }) {
           </Text>
           <Pressable
             onPress={() => copy(selected)}
-            hitSlop={slopTo(32)}
             android_ripple={ripple(theme, true)}
             accessibilityRole="button"
             accessibilityLabel={workspaceWords.copyCell}
@@ -125,7 +124,6 @@ export function CsvTable({ parsed }: { parsed: ParsedCsv }) {
           </Pressable>
           <Pressable
             onPress={() => setSelected(null)}
-            hitSlop={slopTo(32)}
             android_ripple={ripple(theme, true)}
             accessibilityRole="button"
             accessibilityLabel={documentWords.close}
@@ -180,13 +178,13 @@ const TableRow = memo(function TableRow({
         styles.row,
         { height: layout.height, backgroundColor: background, borderColor: theme.line },
       ]}
-      accessibilityRole={header ? "header" : undefined}
     >
       {cells.map((value, column) => (
         <Text
           key={column}
           numberOfLines={1}
           ellipsizeMode="tail"
+          accessibilityRole={header ? "header" : undefined}
           onPress={onSelect && value ? () => onSelect(value) : undefined}
           onLongPress={onCopy && value ? () => onCopy(value) : undefined}
           accessibilityActions={onCopy && value ? COPY_ACTIONS : undefined}
@@ -218,6 +216,7 @@ const COPY_ACTIONS = [{ name: "copy", label: workspaceWords.copyCell }];
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  scrollContent: { minWidth: "100%", flexGrow: 1 },
   row: { flexDirection: "row", borderBottomWidth: StyleSheet.hairlineWidth },
   cell: {
     fontSize: 15,
@@ -232,13 +231,13 @@ const styles = StyleSheet.create({
   bar: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingTop: 10,
+    paddingLeft: 14,
+    paddingRight: 4,
+    paddingTop: 6,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
-  selectedText: { flex: 1, fontSize: 14, lineHeight: 19 },
-  barAction: { width: 32, height: 32, alignItems: "center", justifyContent: "center" },
+  selectedText: { flex: 1, fontSize: 14, lineHeight: 19, marginRight: 4 },
+  barAction: { width: TOUCH, height: TOUCH, alignItems: "center", justifyContent: "center" },
   footerWrap: {
     paddingHorizontal: PAD_X,
     paddingTop: 10,

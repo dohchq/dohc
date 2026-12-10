@@ -15,7 +15,7 @@ import { demoMode } from "../demo";
 import { DohcMark } from "../DohcMark";
 import { ActionPill } from "../notices/ActionPill";
 import { SyncBand } from "../notices/SyncBand";
-import { documentActions } from "./documentActions";
+import { documentActions, exportMarkdownFile } from "./documentActions";
 import { editorFolderUri, editorFontFiles, editorHtmlUri, isOutOfSpace } from "./editorFile";
 import {
   editAnywayMessage,
@@ -165,22 +165,48 @@ export function SamplePage() {
     web.current?.injectJavaScript("window.__dohcEndEditing?.(); true;");
     if (Platform.OS === "android") void KeyboardController.dismiss();
   };
-  // A large file has no editor, and a page that didn't load has no web view: both copy the text as it was read.
+  // A large file has no editor, and a page that didn't load has no web view: both copy/export the text as it was read.
+  const wantsMarkdown = useRef<((text: string) => void) | null>(null);
+  const exportCleanup = useRef<(() => void) | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      exportCleanup.current?.();
+      exportCleanup.current = null;
+    };
+  }, []);
   const [copied, markCopied] = useCopiedMark();
-  const copyShown = (text: string) => {
-    copyText(text);
-    markCopied();
-  };
-  const copyMarkdown = () => {
+  const withMarkdown = (run: (text: string) => void) => {
     if (!page) return;
     if (page.large || !web.current) {
-      copyShown(page.markdown);
+      run(page.markdown);
       return;
     }
+    wantsMarkdown.current = run;
     web.current.injectJavaScript(
       `(window.__dohcCopyMarkdown ?? (() => window.ReactNativeWebView?.postMessage('{"kind":"markdownUnavailable"}')))(); true;`,
     );
   };
+  const copyMarkdown = () =>
+    withMarkdown((text) => {
+      copyText(text);
+      markCopied();
+    });
+  const exportMarkdown = () =>
+    withMarkdown((text) => {
+      void exportMarkdownFile(name, text).then((result) => {
+        if (!mountedRef.current) {
+          result.remove();
+          return;
+        }
+        if (result.ok) {
+          exportCleanup.current?.();
+          exportCleanup.current = result.remove;
+        }
+      });
+    });
   // A page whose view couldn't load shows nothing to read, so it takes the page-level failure, as Couldn't read does.
   // A path with no page stays missing whatever Try again does; Try again clears only a demo's failure.
   const failure: Failure | null = lostPage
@@ -235,13 +261,15 @@ export function SamplePage() {
       void new File(Paths.document, "page-typing.json").write(JSON.stringify({ path, ...data }));
       return;
     }
-    // The editor's answer to Copy as Markdown: the page with the person's edits.
-    if (data.kind === "markdown" && "markdown" in data && typeof data.markdown === "string") {
-      copyShown(data.markdown);
-      return;
-    }
-    if (data.kind === "markdownUnavailable") {
-      if (page) copyShown(page.markdown);
+    // The editor's answer to Copy or Export as Markdown: the page with the person's edits.
+    if (data.kind === "markdown" || data.kind === "markdownUnavailable") {
+      const done = wantsMarkdown.current;
+      wantsMarkdown.current = null;
+      const text =
+        data.kind === "markdown" && "markdown" in data && typeof data.markdown === "string"
+          ? data.markdown
+          : page?.markdown;
+      if (text !== undefined) done?.(text);
       return;
     }
     if (!("at" in data) || typeof data.at !== "number") return;
@@ -299,7 +327,7 @@ export function SamplePage() {
   const injected = page ? `window.__dohcPage = ${pageJson}; true;` : undefined;
 
   // The header reads the latest render's handlers, so it is sent again only when what it shows changes.
-  const headerActions = useLatest({ endEditing, copyMarkdown });
+  const headerActions = useLatest({ endEditing, copyMarkdown, exportMarkdown });
   const options = useMemo(
     () => ({
       title: name,
@@ -344,6 +372,7 @@ export function SamplePage() {
                   onPress={() =>
                     void documentActions({
                       copyMarkdown: () => headerActions.current.copyMarkdown(),
+                      exportMarkdown: () => headerActions.current.exportMarkdown(),
                     })
                   }
                 />
@@ -376,6 +405,9 @@ export function SamplePage() {
           >
             <Stack.Toolbar.MenuAction icon="doc.on.doc" onPress={copyMarkdown}>
               {documentWords.copyAsMarkdown}
+            </Stack.Toolbar.MenuAction>
+            <Stack.Toolbar.MenuAction icon="square.and.arrow.up" onPress={exportMarkdown}>
+              {documentWords.exportMarkdown}
             </Stack.Toolbar.MenuAction>
           </Stack.Toolbar.Menu>
         </Stack.Toolbar>

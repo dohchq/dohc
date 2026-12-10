@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { headingSlug, matchHeadingIndex } from "../../editor/headingAnchor";
 import type { WorkspaceFile } from "../server/workspaceReads";
 import { resolvePageLink } from "./pageLinks";
 
@@ -30,7 +31,7 @@ describe("resolvePageLink", () => {
     });
     expect(resolve("  HTTP://example.com ")).toEqual({
       kind: "external",
-      url: "HTTP://example.com",
+      url: "http://example.com",
     });
     expect(resolve("mailto:team@example.com")).toEqual({
       kind: "mailto",
@@ -116,5 +117,21 @@ describe("resolvePageLink", () => {
 
   it("opens any other file in the file viewer", () => {
     expect(resolve("data.csv#top")).toEqual({ kind: "file", path: "docs/data.csv" });
+  });
+});
+
+describe("headingAnchor", () => {
+  it("matches desktop heading anchors with underscores, combining marks, NFC, duplicates, and literal percent signs", () => {
+    expect(headingSlug("my_var notes!")).toBe("my_var-notes");
+    expect(headingSlug("Cafe\u0301")).toBe("caf\u00e9");
+    expect(headingSlug("हिंदी शीर्षक")).toBe("हिंदी-शीर्षक");
+
+    const headings = ["my_var notes", "Cafe\u0301", "Notes", "Notes", "100%20 done"];
+    expect(matchHeadingIndex(headings, "#my_var-notes")).toBe(0);
+    expect(matchHeadingIndex(headings, "caf\u00e9")).toBe(1);
+    expect(matchHeadingIndex(headings, "notes")).toBe(2);
+    expect(matchHeadingIndex(headings, "notes-1")).toBe(3);
+    expect(matchHeadingIndex(headings, "100%20 done")).toBe(4);
+    expect(matchHeadingIndex(headings, "missing")).toBe(-1);
   });
 });

@@ -1,10 +1,12 @@
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
+import { Platform, Share } from "react-native";
 import { choose, type Choice } from "../confirm";
+import { writeCachedBinary } from "../server/binaryFiles";
 
 export interface DocumentActionsInput {
   readonly copyMarkdown: () => void;
-  readonly exportMarkdown?: () => void;
+  readonly exportMarkdown: () => void;
   readonly rename?: () => void;
   readonly remove?: () => void;
 }
@@ -13,9 +15,7 @@ export interface DocumentActionsInput {
 export async function documentActions(actions: DocumentActionsInput): Promise<void> {
   const items: Array<{ choice: Choice; run: () => void }> = [
     { choice: { label: documentWords.copyAsMarkdown }, run: actions.copyMarkdown },
-    ...(actions.exportMarkdown
-      ? [{ choice: { label: documentWords.exportMarkdown }, run: actions.exportMarkdown }]
-      : []),
+    { choice: { label: documentWords.exportMarkdown }, run: actions.exportMarkdown },
     ...(actions.rename ? [{ choice: { label: documentWords.rename }, run: actions.rename }] : []),
     ...(actions.remove
       ? [{ choice: { label: confirmWords.delete, destructive: true }, run: actions.remove }]
@@ -26,4 +26,32 @@ export async function documentActions(actions: DocumentActionsInput): Promise<vo
     options: items.map((i) => i.choice),
   });
   if (chosen !== null) items[chosen]?.run();
+}
+
+/**
+ * Writes `markdown` to a named `.md` cache file and hands it to the platform's share sheet or external viewer.
+ * Returns a cleanup callback so the caller can remove the file on the next export or unmount.
+ */
+export async function exportMarkdownFile(
+  name: string,
+  markdown: string,
+): Promise<{ readonly ok: boolean; readonly remove: () => void }> {
+  const fileName = /\.md$/i.test(name) ? name : `${name}.md`;
+  const cached = await writeCachedBinary(fileName, new TextEncoder().encode(markdown));
+  if (!cached) return { ok: false, remove: () => {} };
+  try {
+    if (Platform.OS === "ios") {
+      await Share.share({ url: cached.uri, title: fileName });
+    } else {
+      try {
+        await cached.file.preview({ title: fileName, mimeType: "text/markdown" });
+      } catch {
+        await cached.file.preview({ title: fileName, mimeType: "text/plain" });
+      }
+    }
+    return { ok: true, remove: cached.remove };
+  } catch {
+    cached.remove();
+    return { ok: false, remove: () => {} };
+  }
 }

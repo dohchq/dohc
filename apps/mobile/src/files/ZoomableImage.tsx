@@ -105,7 +105,7 @@ export function ZoomableImage({
       y.value = clamp(y.value + event.changeY, reach(scale.value, fit.height, frame.value.height));
     },
     onDeactivate: (event) => {
-      if (!zoomed.value) return;
+      if (!zoomed.value || event.canceled) return;
       const fit = fitted();
       const limitX = reach(scale.value, fit.width, frame.value.width);
       const limitY = reach(scale.value, fit.height, frame.value.height);
@@ -133,6 +133,11 @@ export function ZoomableImage({
         onLayout={(event) => {
           const { width, height } = event.nativeEvent.layout;
           frame.value = { width, height };
+          const r = ratio.value;
+          const fitW = r > 0 ? Math.min(width, height * r) : width;
+          const fitH = r > 0 ? Math.min(height, width / r) : height;
+          x.value = clamp(x.value, reach(scale.value, fitW, width));
+          y.value = clamp(y.value, reach(scale.value, fitH, height));
         }}
       >
         <Animated.View style={[styles.fill, picture]}>

@@ -37,7 +37,11 @@ export function resolvePageLink(
   }
   if (href.startsWith("//")) return null;
   if (/^[a-z][a-z0-9+.-]*:/i.test(href)) {
-    if (/^https?:\/\/[^/?#\s]/i.test(href)) return { kind: "external", url: href };
+    if (/^https?:\/\/[^/?#\s]/i.test(href))
+      return {
+        kind: "external",
+        url: href.replace(/^https?:/i, (scheme) => scheme.toLowerCase()),
+      };
     if (/^mailto:\S/i.test(href)) return { kind: "mailto", url: href };
     return null;
   }
