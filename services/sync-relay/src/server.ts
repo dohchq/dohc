@@ -1623,18 +1623,7 @@ export function createSyncRelayHandler({
     : undefined;
   const respondToWorkspaceDataset: RelayRouteHandler<"dataset" | "dataset-replica"> | undefined =
     respondToDataset
-      ? async (request, route) => {
-          const authorization = request.headers.get("authorization");
-          if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-            throw notFound();
-          const actor = await resolveActor(
-            new Request(request.url, {
-              headers: { authorization: authorization! },
-              signal: request.signal,
-            }),
-            route.workspaceId,
-          );
-          if (actor.workspaceId !== route.workspaceId) throw notFound();
+      ? async (request, route, actor) => {
           const grant = request.headers.get("x-dohc-dataset-grant");
           if (route.route === "dataset" && route.action === "export") {
             if (
@@ -1673,19 +1662,7 @@ export function createSyncRelayHandler({
       : undefined;
   const respondToOwnerApps: RelayRouteHandler<
     "owner-app-publication" | "owner-app-responses"
-  > = async (request, route) => {
-    const authorization = request.headers.get("authorization");
-    if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-      throw notFound();
-    // Owner publication uses explicit desktop/agent credentials, never ambient browser cookies.
-    const actor = await resolveActor(
-      new Request(request.url, {
-        headers: { authorization: authorization! },
-        signal: request.signal,
-      }),
-      route.workspaceId,
-    );
-    if (actor.workspaceId !== route.workspaceId) throw notFound();
+  > = async (request, route, actor) => {
     if (route.route === "owner-app-responses")
       return readOwnerAppResponses(request, route, actor.userId, storage);
     const answer = await respondToOwnerAppPublication(
@@ -1824,26 +1801,14 @@ export function createSyncRelayHandler({
         return await respondToDatasetApp(request, route, auth, false, signedIn);
       }
     : undefined;
-  // Desktop and agent credentials only, never ambient browser cookies.
   const respondToLiveRoom: RelayRouteHandler<"live-pauses" | "live-notes"> = async (
     request,
     route,
-  ) => {
-    const authorization = request.headers.get("authorization");
-    if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-      throw notFound();
-    const actor = await resolveActor(
-      new Request(request.url, {
-        headers: { authorization: authorization! },
-        signal: request.signal,
-      }),
-      route.workspaceId,
-    );
-    if (actor.workspaceId !== route.workspaceId) throw notFound();
-    return route.route === "live-notes"
+    actor,
+  ) =>
+    route.route === "live-notes"
       ? await respondToLiveNotes(request, route, actor.userId)
       : await respondToLivePauses(request, route, actor.userId);
-  };
   const respondToDirect: RelayRouteHandler<DirectMessageRoute["route"]> = async (
     request,
     route,
@@ -2006,66 +1971,15 @@ export function createSyncRelayHandler({
     "app-backend": respondToAppBackend,
     "link-app-publication": respondToLinkAppPublication,
     "link-app-collection": respondToLinkAppCollection,
-    "automation-presses": async (request, route) => {
-      // Desktop and agent credentials only, never ambient browser cookies.
-      const authorization = request.headers.get("authorization");
-      if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-        throw notFound();
-      const actor = await resolveActor(
-        new Request(request.url, {
-          headers: { authorization: authorization! },
-          signal: request.signal,
-        }),
-        route.workspaceId,
-      );
-      if (actor.workspaceId !== route.workspaceId) throw notFound();
-      return await automationPresses.respondToHost(request, route, actor.userId);
-    },
-    "held-documents": async (request, route) => {
-      // Desktop and agent credentials only, never ambient browser cookies.
-      const authorization = request.headers.get("authorization");
-      if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-        throw notFound();
-      const actor = await resolveActor(
-        new Request(request.url, {
-          headers: { authorization: authorization! },
-          signal: request.signal,
-        }),
-        route.workspaceId,
-      );
-      if (actor.workspaceId !== route.workspaceId) throw notFound();
-      return await respondToHeldDocuments(request, route, actor.userId);
-    },
+    "automation-presses": (request, route, actor) =>
+      automationPresses.respondToHost(request, route, actor.userId),
+    "held-documents": (request, route, actor) =>
+      respondToHeldDocuments(request, route, actor.userId),
     "live-pauses": respondToLiveRoom,
     "live-notes": respondToLiveRoom,
-    "automation-host": async (request, route) => {
-      // Desktop and agent credentials only, never ambient browser cookies.
-      const authorization = request.headers.get("authorization");
-      if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-        throw notFound();
-      const actor = await resolveActor(
-        new Request(request.url, {
-          headers: { authorization: authorization! },
-          signal: request.signal,
-        }),
-        route.workspaceId,
-      );
-      if (actor.workspaceId !== route.workspaceId) throw notFound();
-      return await respondToAutomationHost(request, route, actor.userId);
-    },
-    "automation-server": async (request, route) => {
-      // Desktop and agent credentials only, never ambient browser cookies.
-      const authorization = request.headers.get("authorization");
-      if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-        throw notFound();
-      const actor = await resolveActor(
-        new Request(request.url, {
-          headers: { authorization: authorization! },
-          signal: request.signal,
-        }),
-        route.workspaceId,
-      );
-      if (actor.workspaceId !== route.workspaceId) throw notFound();
+    "automation-host": (request, route, actor) =>
+      respondToAutomationHost(request, route, actor.userId),
+    "automation-server": async (request, route, actor) => {
       let recheckDesktopHttpApproval: (() => Promise<void>) | undefined;
       if (route.action === "allow") {
         try {
@@ -2133,20 +2047,8 @@ export function createSyncRelayHandler({
     "notice-marks": respondToNoticeRoute,
     "personal-agents": respondToPersonalAgents,
     "personal-agent": respondToPersonalAgents,
-    "workspace-name": async (request, route) => {
-      // The account's own credential only, never ambient browser cookies.
-      const authorization = request.headers.get("authorization");
-      if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-        throw notFound();
-      const actor = await resolveActor(
-        new Request(request.url, {
-          headers: { authorization: authorization! },
-          signal: request.signal,
-        }),
-        route.workspaceId,
-      );
-      return await respondToWorkspaceName(storage, request, route.workspaceId, actor.userId);
-    },
+    "workspace-name": (request, route, actor) =>
+      respondToWorkspaceName(storage, request, route.workspaceId, actor.userId),
     "workspace-secrets": (request, route, owner) =>
       respondToWorkspaceSecrets(request, route, owner.session.userId, owner.recheck),
     "workspace-secret": (request, route, owner) =>
