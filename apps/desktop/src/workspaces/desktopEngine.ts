@@ -53,7 +53,7 @@ import type { ExistingOwnerDeviceConfig } from "@dohc/sync-relay/device-host";
 import type { readDesktopOwnerHostConfig, startDesktopOwnerHost } from "./desktopOwnerHost";
 
 import type { DesktopOwnerDeliveryConfig, startDesktopOwnerDelivery } from "./desktopOwnerDelivery";
-import type { OwnerKnownRefusals } from "./ownerYDocOutbox";
+import { createEngineOwnerOutbox, type OwnerOutbox } from "./ownerLiveEngine";
 import { relayUrlsMatch } from "./syncCode";
 import {
   catchUpOwnerDocuments,
@@ -65,11 +65,8 @@ import {
 import { OwnerLiveDiscoveryError } from "./serverOwnerConnection";
 import type { LiveDocumentPath } from "./moveAcceptedEditsGuard";
 import {
-  readOwnerLiveQuarantines,
-  readOwnerLiveQueue,
   readServerKeptEdits,
   readServerKeptEditsQueue,
-  retryOwnerLiveQuarantine,
   sameGeneration,
   ServerKeptEditsConflict,
   type OwnerLiveHeadCache,
@@ -330,9 +327,10 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
     | undefined;
   let ownerDeliveryConfig: DesktopOwnerDeliveryConfig | undefined;
   let ownerDeliveryModule: typeof import("./desktopOwnerDelivery") | undefined;
-  let nativeOwnerDeliveryModule: typeof import("./nativeOwnerDelivery") | undefined;
-  // Outlives every owner delivery pass and connection.
-  let ownerRefusals: OwnerKnownRefusals | undefined;
+  const ownerEngine = createEngineOwnerOutbox({
+    daemon: () => rustEngineDaemon,
+    sessions: () => rustEngineWorkspaceSessions,
+  });
   let ownerDeliverySettled = Promise.resolve();
   let ownerDeliveryGeneration = 0;
   let serverOwnerConfig: Awaited<ReturnType<ServerOwnerDelivery["prepare"]>> | undefined;
@@ -527,15 +525,14 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
   // A queue `strict` names must be read, or the read fails and the cache keeps the last answer.
   async function readOwnerQuarantinesInto(
     workspaceId: string,
-    client: EngineClient,
-    workspaceHandle: string,
+    outbox: Pick<OwnerOutbox, "readQuarantines">,
     strict?: (binding: LiveObjectBinding) => boolean,
   ): Promise<OwnerLiveQuarantineRecord[]> {
     const read = (ownerQuarantineReads.get(workspaceId) ?? 0) + 1;
     ownerQuarantineReads.set(workspaceId, read);
     const heads = ownerQuarantineHeads.get(workspaceId) ?? new Map();
     ownerQuarantineHeads.set(workspaceId, heads);
-    const rows = await readOwnerLiveQuarantines(client, workspaceHandle, {
+    const rows = await outbox.readQuarantines({
       heads,
       unwritten: await dependencies.ownerLiveReleases.list(workspaceId),
       ...(strict ? { strict } : {}),
@@ -558,26 +555,25 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
    */
   async function releaseOwnerLiveStop(
     workspaceId: string,
-    client: EngineClient,
-    workspaceHandle: string,
+    outbox: OwnerOutbox,
     binding: LiveObjectBinding,
     acceptedCursor: number,
     signal?: AbortSignal,
     journal?: OwnerJournalRead,
   ) {
     return withoutOwnerRooms(workspaceId, [binding.objectId], () =>
-      releaseHeld(workspaceId, client, workspaceHandle, binding, acceptedCursor, signal, journal),
+      releaseHeld(workspaceId, outbox, binding, acceptedCursor, signal, journal),
     );
   }
   async function releaseHeld(
     workspaceId: string,
-    client: EngineClient,
-    workspaceHandle: string,
+    outbox: OwnerOutbox,
     binding: LiveObjectBinding,
     acceptedCursor: number,
     signal?: AbortSignal,
     journal?: OwnerJournalRead,
   ) {
+    const { client, handle: workspaceHandle } = outbox;
     if (journal) {
       const request = { id: 0, workspace: workspaceHandle, deadlineMs: 30_000 };
       const stop = (await client.ownerYDocStopList(request, signal)).find((row) =>
@@ -602,8 +598,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
     const kept = (
       await readOwnerQuarantinesInto(
         workspaceId,
-        client,
-        workspaceHandle,
+        outbox,
         (queue) => queue.objectId === binding.objectId && sameGeneration(queue, binding),
       )
     ).find(
@@ -633,7 +628,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       );
       if (earlier) throw keptEarlierError(earlier.path);
       const { liveRecoveryPackage } = await import("./ownerLiveRecoveryCopy");
-      const queue = await readOwnerLiveQueue(client, workspaceHandle, kept);
+      const queue = await outbox.readQueue(kept);
       keptSnapshot = recoverySnapshot(queue);
       await dependencies.ownerLiveReleases.put(
         { ...release, snapshot: keptSnapshot },
@@ -680,40 +675,22 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       });
     return released;
   }
-  function refreshOwnerLiveQuarantines(workspace: EngineWorkspace): Promise<void> {
-    const daemon = rustEngineDaemon,
-      sessions = rustEngineWorkspaceSessions;
-    if (!daemon || !sessions) return Promise.resolve();
-    return sessions.run(workspace, async (binding) => {
-      const client = daemon.currentClient();
-      if (client instanceof EngineClient)
-        await readOwnerQuarantinesInto(workspace.workspaceId, client, binding.workspace);
-    });
-  }
-  async function withEngineClient<Result>(
-    workspace: EngineWorkspace,
-    work: (client: EngineClient, workspaceHandle: string) => Promise<Result>,
-  ): Promise<Result> {
-    const daemon = rustEngineDaemon,
-      sessions = rustEngineWorkspaceSessions;
-    if (!daemon || !sessions)
-      throw new Error("dohc could not change live editing. Restart dohc and try again.");
-    return sessions.run(workspace, async (binding) => {
-      const client = daemon.currentClient();
-      if (!(client instanceof EngineClient))
-        throw new Error("dohc could not change live editing. Restart dohc and try again.");
-      return work(client, binding.workspace);
-    });
+  async function refreshOwnerLiveQuarantines(workspace: EngineWorkspace): Promise<void> {
+    await ownerEngine.runIfReady(workspace, (outbox) =>
+      readOwnerQuarantinesInto(workspace.workspaceId, outbox),
+    );
   }
   // A failed read keeps the last answer: the queues are still on this computer.
+  // A room's read that ends with the room says nothing.
   const readQuarantinesAfterPass = (
     workspaceId: string,
-    client: EngineClient,
-    workspaceHandle: string,
+    outbox: Pick<OwnerOutbox, "readQuarantines">,
+    roomSignal?: AbortSignal,
   ) =>
-    readOwnerQuarantinesInto(workspaceId, client, workspaceHandle).catch((error) =>
-      console.error("[desktop] owner live quarantine read failed:", error),
-    );
+    readOwnerQuarantinesInto(workspaceId, outbox).catch((error) => {
+      if (!roomSignal?.aborted)
+        console.error("[desktop] owner live quarantine read failed:", error);
+    });
   // A refusal starts or renews a quarantine; one already read as waiting stays
   // as read. An acceptance can end only a quarantine already read.
   const quarantinesMayChange = (workspaceId: string, objectId: string, outcome: string) => {
@@ -787,9 +764,6 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
           !isQuitting() &&
           !ownerWorkspaceCloses
         ) {
-          const daemon = rustEngineDaemon,
-            sessions = rustEngineWorkspaceSessions,
-            source = rustEngineSessionSource;
           const profile = serverOwnerConfig;
           // At most one owner open per pass, of a document this computer holds an
           // owner binding for and the list names neither live nor starting: first
@@ -938,49 +912,23 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                   );
                   if (!session) return;
                   const signal = AbortSignal.any([end.signal, operation.signal, session.signal]);
-                  const native = (nativeOwnerDeliveryModule ??=
-                    await import("./nativeOwnerDelivery"));
-                  const opened = await sessions.runIfOpen(operation.workspace, async (binding) => ({
-                    binding,
-                    client: daemon.currentClient(),
-                  }));
-                  if (!opened || !(opened.client instanceof EngineClient)) return;
-                  const { binding, client } = opened;
+                  const outbox = await ownerEngine.attach(operation.workspace);
+                  if (!outbox) return;
                   const assertCurrent = () => {
                     signal.throwIfAborted();
                     operation.assertCurrent();
                     session.assertCurrent();
-                    sessions.assertCurrentBinding(operation.workspace, binding);
-                    if (
-                      generation !== ownerDeliveryGeneration ||
-                      isQuitting() ||
-                      daemon.currentClient() !== client ||
-                      binding.client !== source.currentClient()
-                    )
-                      throw ended();
-                  };
-                  const hold = async <T>(work: () => Promise<T>): Promise<T> => {
-                    let ran = false;
-                    const result = await sessions.runIfOpen(operation.workspace, (current) => {
-                      if (current !== binding) throw ended();
-                      ran = true;
-                      return work();
-                    });
-                    if (!ran) throw ended();
-                    return result as T;
+                    outbox.assertCurrent();
+                    if (generation !== ownerDeliveryGeneration || isQuitting()) throw ended();
                   };
                   assertCurrent();
-                  const outcome = await native.runNativeOwnerDeliveryPass({
-                    client,
-                    workspaceHandle: binding.workspace,
+                  const outcome = await outbox.deliver({
                     document,
                     config: { ...profile, relayUrl: session.relayUrl, documents },
-                    refusals: (ownerRefusals ??= new native.OwnerKnownRefusals()),
                     signal,
                     bearer: session.bearer,
                     accountId: session.accountId,
                     assertCurrent,
-                    hold,
                     lasting: {
                       count: () => ownerEditsOf(workspaceId).count,
                       landed: (seen, landedSignal) =>
@@ -1014,9 +962,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                   });
                   waited();
                   if (quarantinesMayChange(workspaceId, objectId, outcome))
-                    await hold(() =>
-                      readQuarantinesAfterPass(workspaceId, client, binding.workspace),
-                    );
+                    await readQuarantinesAfterPass(workspaceId, outbox, end.signal);
                 });
               } catch (error) {
                 if (!end.signal.aborted) console.error("[desktop] owner live room failed:", error);
@@ -1098,21 +1044,17 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                       console.error("[desktop] owner live refusal discovery failed:", error);
                     }
                     try {
-                      await sessions.run(operation.workspace, async (binding) => {
-                        const client = daemon.currentClient();
-                        if (!(client instanceof EngineClient))
-                          throw new Error("Owner Stop requires the desktop daemon client.");
+                      await ownerEngine.run(operation.workspace, async (outbox) => {
                         let stopsChanged = false;
                         await reconcileOwnerLiveStops({
-                          client,
-                          workspaceHandle: binding.workspace,
+                          client: outbox.client,
+                          workspaceHandle: outbox.handle,
                           workspaceId,
                           signal,
                           release: (target, acceptedCursor, releaseSignal) =>
                             releaseOwnerLiveStop(
                               workspaceId,
-                              client,
-                              binding.workspace,
+                              outbox,
                               target,
                               acceptedCursor,
                               releaseSignal,
@@ -1143,13 +1085,12 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                           retire: session.retire,
                           assertCurrent: () => {
                             check();
-                            sessions.assertCurrentBinding(operation.workspace, binding);
+                            outbox.assertCurrent();
                           },
                         });
                         // A Stop that finished or failed in the background changes what the
                         // notices say, even when no live document remains to deliver.
-                        if (stopsChanged)
-                          await readQuarantinesAfterPass(workspaceId, client, binding.workspace);
+                        if (stopsChanged) await readQuarantinesAfterPass(workspaceId, outbox);
                       });
                     } catch (error) {
                       check();
@@ -1181,17 +1122,14 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                       const pauses = await session.livePauses(signal);
                       check();
                       const { existsInWorkspace } = await import("./ownerLiveRecoveryCopy");
-                      await sessions.run(operation.workspace, async (binding) => {
-                        const client = daemon.currentClient();
-                        if (!(client instanceof EngineClient))
-                          throw new Error("Owner Stop requires the desktop daemon client.");
+                      await ownerEngine.run(operation.workspace, async (outbox) => {
                         const settled = await settleOwnerLivePauses({
                           pauses,
                           previous: ownerLivePauses.get(workspaceId) ?? [],
                           tried: ownerLivePausesTried,
                           documents: listed,
-                          client,
-                          workspaceHandle: binding.workspace,
+                          client: outbox.client,
+                          workspaceHandle: outbox.handle,
                           relay: {
                             copy: (pause, copySignal) =>
                               session.livePauseCopy(
@@ -1244,14 +1182,11 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                     };
                     // Before the open turn, which would host again a note it still holds.
                     try {
-                      await sessions.run(operation.workspace, async (binding) => {
-                        const client = daemon.currentClient();
-                        if (!(client instanceof EngineClient))
-                          throw new Error("Owner Stop requires the desktop daemon client.");
+                      await ownerEngine.run(operation.workspace, async (outbox) => {
                         let released = false;
                         await releaseRetiredOwnerNotes({
-                          client,
-                          workspaceHandle: binding.workspace,
+                          client: outbox.client,
+                          workspaceHandle: outbox.handle,
                           workspaceId,
                           signal,
                           listed: new Set(
@@ -1263,15 +1198,14 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                           release: (target, acceptedCursor, releaseSignal) =>
                             releaseOwnerLiveStop(
                               workspaceId,
-                              client,
-                              binding.workspace,
+                              outbox,
                               target,
                               acceptedCursor,
                               releaseSignal,
                             ),
                           assertCurrent: () => {
                             check();
-                            sessions.assertCurrentBinding(operation.workspace, binding);
+                            outbox.assertCurrent();
                           },
                           onComplete: (row) => {
                             released = true;
@@ -1284,8 +1218,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                               notifyRenderer({ workspaceId });
                           },
                         });
-                        if (released)
-                          await readQuarantinesAfterPass(workspaceId, client, binding.workspace);
+                        if (released) await readQuarantinesAfterPass(workspaceId, outbox);
                       });
                     } catch (error) {
                       check();
@@ -1394,9 +1327,6 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                     const fullPass =
                       failures.has(document.binding.currentPath) ||
                       !(sinceFullMs >= 0 && sinceFullMs < OWNER_FULL_PASS_MS);
-                    nativeOwnerDeliveryModule ??= await import("./nativeOwnerDelivery");
-                    check();
-                    const native = nativeOwnerDeliveryModule;
                     const room = ownerRooms.get(workspaceId)?.get(document.binding.objectId);
                     const roomUp = room?.end.signal.aborted === false;
                     // A note in its room delivers there. Its turn wakes the room for an entry the
@@ -1404,43 +1334,28 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                     if (roomUp) room.wake?.();
                     const result = roomUp
                       ? ("room" as const)
-                      : await sessions.run(operation.workspace, async (binding) => {
-                          const client = daemon.currentClient();
-                          if (!(client instanceof EngineClient))
-                            throw new Error("Owner delivery requires the desktop daemon client.");
+                      : await ownerEngine.run(operation.workspace, async (outbox) => {
                           const assertCurrent = () => {
                             check();
-                            sessions.assertCurrentBinding(operation.workspace, binding);
-                            if (
-                              daemon.currentClient() !== client ||
-                              binding.client !== source.currentClient()
-                            )
-                              throw new Error("This live editing session ended.");
+                            outbox.assertCurrent();
                           };
                           assertCurrent();
-                          const outcome = await native.runNativeOwnerDeliveryPass({
-                            client,
-                            workspaceHandle: binding.workspace,
+                          const outcome = await outbox.deliver({
                             document,
                             config: { ...profile, relayUrl: session.relayUrl, documents },
-                            refusals: (ownerRefusals ??= new native.OwnerKnownRefusals()),
                             signal,
                             bearer: session.bearer,
                             accountId: session.accountId,
                             assertCurrent,
                             onEnrolled: async () => {
-                              await readQuarantinesAfterPass(
-                                workspaceId,
-                                client,
-                                binding.workspace,
-                              );
+                              await readQuarantinesAfterPass(workspaceId, outbox);
                             },
                             ...(fullPass || document.head === undefined
                               ? {}
                               : { serverHead: document.head }),
                           });
                           if (quarantinesMayChange(workspaceId, document.binding.objectId, outcome))
-                            await readQuarantinesAfterPass(workspaceId, client, binding.workspace);
+                            await readQuarantinesAfterPass(workspaceId, outbox);
                           return outcome;
                         });
                     check();
@@ -1546,32 +1461,20 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                     readyOwnerDeliveryDocuments(await session.documents(signal), workspaceId),
                   );
                   check();
-                  const native = (nativeOwnerDeliveryModule ??=
-                    await import("./nativeOwnerDelivery"));
                   return await withoutOwnerRooms(workspaceId, objectIds, () =>
                     catchUpOwnerDocuments(
                       documents,
                       objectIds,
-                      (document) =>
-                        sessions.run(operation.workspace, async (binding) => {
-                          const client = daemon.currentClient();
-                          if (!(client instanceof EngineClient)) return "retry";
+                      async (document) =>
+                        (await ownerEngine.runIfReady(operation.workspace, async (outbox) => {
                           const assertCurrent = () => {
                             check();
-                            sessions.assertCurrentBinding(operation.workspace, binding);
-                            if (
-                              daemon.currentClient() !== client ||
-                              binding.client !== source.currentClient()
-                            )
-                              throw new Error("This live editing session ended.");
+                            outbox.assertCurrent();
                           };
                           assertCurrent();
-                          const result = await native.runNativeOwnerDeliveryPass({
-                            client,
-                            workspaceHandle: binding.workspace,
+                          const result = await outbox.deliver({
                             document,
                             config: { ...profile, relayUrl: session.relayUrl, documents },
-                            refusals: (ownerRefusals ??= new native.OwnerKnownRefusals()),
                             signal,
                             bearer: session.bearer,
                             accountId: session.accountId,
@@ -1579,11 +1482,11 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                             observedOnly: true,
                           });
                           if (quarantinesMayChange(workspaceId, document.binding.objectId, result))
-                            await readQuarantinesAfterPass(workspaceId, client, binding.workspace);
+                            await readQuarantinesAfterPass(workspaceId, outbox);
                           if (result === "acknowledged" || result === "frozen")
                             dependencies.notifyOwnerDraftsChanged?.(workspaceId);
                           return result;
-                        }),
+                        })) ?? "retry",
                       check,
                     ),
                   );
@@ -1601,17 +1504,12 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
           ownerWorkspaceCloses ||
           !ownerDeliveryConfig ||
           !ownerDeliveryModule ||
-          !nativeOwnerDeliveryModule ||
           !rustEngineDaemon ||
           !rustEngineWorkspaceSessions ||
           !rustEngineSessionSource
         )
           return;
-        const config = ownerDeliveryConfig,
-          daemon = rustEngineDaemon,
-          sessions = rustEngineWorkspaceSessions,
-          source = rustEngineSessionSource,
-          native = nativeOwnerDeliveryModule;
+        const config = ownerDeliveryConfig;
         ownerDelivery = ownerDeliveryModule.startDesktopOwnerDelivery({
           config,
           onError: (error) => console.error("[desktop] owner delivery failed:", error),
@@ -1628,40 +1526,25 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
             if (!workspaceAuthorities.withOperation)
               throw new Error("This build is missing a dependency required for live editing.");
             return workspaceAuthorities.withOperation(document.binding.workspaceId, (operation) =>
-              sessions.run(operation.workspace, async (binding) => {
-                const client = daemon.currentClient();
-                if (!(client instanceof EngineClient))
-                  throw new Error("Owner delivery requires the desktop daemon client.");
+              ownerEngine.run(operation.workspace, async (outbox) => {
                 const signal = AbortSignal.any([lifetime, operation.signal, credentials.signal]);
                 const assertCurrent = () => {
                   signal.throwIfAborted();
                   operation.assertCurrent();
-                  sessions.assertCurrentBinding(operation.workspace, binding);
-                  if (
-                    generation !== ownerDeliveryGeneration ||
-                    isQuitting() ||
-                    daemon.currentClient() !== client ||
-                    binding.client !== source.currentClient()
-                  )
+                  outbox.assertCurrent();
+                  if (generation !== ownerDeliveryGeneration || isQuitting())
                     throw new Error("This live editing session ended.");
                 };
                 assertCurrent();
-                const result = await native.runNativeOwnerDeliveryPass({
-                  client,
-                  workspaceHandle: binding.workspace,
+                const result = await outbox.deliver({
                   document,
                   config,
-                  refusals: (ownerRefusals ??= new native.OwnerKnownRefusals()),
                   signal,
                   bearer: credentials.bearer,
                   accountId: credentials.accountId,
                   assertCurrent,
                   onEnrolled: async () => {
-                    await readQuarantinesAfterPass(
-                      document.binding.workspaceId,
-                      client,
-                      binding.workspace,
-                    );
+                    await readQuarantinesAfterPass(document.binding.workspaceId, outbox);
                   },
                 });
                 assertCurrent();
@@ -1672,11 +1555,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                     result,
                   )
                 )
-                  await readQuarantinesAfterPass(
-                    document.binding.workspaceId,
-                    client,
-                    binding.workspace,
-                  );
+                  await readQuarantinesAfterPass(document.binding.workspaceId, outbox);
                 if (result === "acknowledged" || result === "frozen") {
                   notifyRenderer({ workspaceId: document.binding.workspaceId });
                   dependencies.notifyOwnerDraftsChanged?.(document.binding.workspaceId);
@@ -1874,7 +1753,6 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
         if (!dependencies.ownerDeliveryCredentials || !workspaceAuthorities.withOperation)
           throw new Error("This build is missing a dependency required for live editing.");
         ownerDeliveryModule = await import("./desktopOwnerDelivery");
-        nativeOwnerDeliveryModule = await import("./nativeOwnerDelivery");
         ownerDeliveryConfig = ownerDeliveryModule.readDesktopOwnerDeliveryConfig(
           process.env.DOHC_DESKTOP_OWNER_DELIVERY_CONFIG,
         );
@@ -2275,19 +2153,18 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       // Try again for a queue whose head the engine refused to read reads it
       // again, and fails with the engine's refusal while it still refuses.
       if (incident.startsWith("unreadable:")) {
-        await withEngineClient(workspace, (client, handle) =>
+        await ownerEngine.run(workspace, (outbox) =>
           readOwnerQuarantinesInto(
             workspace.workspaceId,
-            client,
-            handle,
+            outbox,
             (queue) => queue.objectId === objectId,
           ),
         );
         return;
       }
-      await withEngineClient(workspace, async (client, handle) => {
+      await ownerEngine.run(workspace, async (outbox) => {
         // Read again, so a Try again never names a queue that already changed.
-        const row = (await readOwnerQuarantinesInto(workspace.workspaceId, client, handle)).find(
+        const row = (await readOwnerQuarantinesInto(workspace.workspaceId, outbox)).find(
           (candidate) =>
             candidate.objectId === objectId && quarantineIncident(candidate) === incident,
         );
@@ -2299,12 +2176,12 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
           throw new Error("This document changed. Open Live documents to check it.");
         }
         const outboxId = row.outboxId;
-        await retryOwnerLiveQuarantine(client, handle, { ...row, outboxId });
+        await outbox.retryQuarantine({ ...row, outboxId });
         ownerQuarantineAttempts.set(outboxId, (ownerQuarantineAttempts.get(outboxId) ?? 0) + 1);
         // The grant leaves the queue's size as it was, so its head is read again.
         ownerQuarantineHeads.get(workspace.workspaceId)?.delete(outboxId);
         // The attempt is granted; a failed read must not report it as refused.
-        await readQuarantinesAfterPass(workspace.workspaceId, client, handle);
+        await readQuarantinesAfterPass(workspace.workspaceId, outbox);
       });
       ownerDelivery?.retry?.(workspace.workspaceId);
     },
@@ -2322,11 +2199,10 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       const lifetime = new AbortController();
       try {
         const session = await dependencies.serverOwnerDelivery?.connect(workspace, lifetime.signal);
-        return await withEngineClient(workspace, (client, handle) =>
+        return await ownerEngine.run(workspace, (outbox) =>
           releaseOwnerLiveStop(
             workspace.workspaceId,
-            client,
-            handle,
+            outbox,
             binding,
             acceptedCursor,
             session?.signal,
@@ -2348,7 +2224,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       workspace: EngineWorkspace,
       document: OwnerLiveStop["document"],
     ): Promise<void> {
-      return withEngineClient(workspace, async (client, handle) => {
+      return ownerEngine.run(workspace, async ({ client, handle }) => {
         const cleared = (
           await client.ownerYDocStopClear(
             { id: 0, workspace: handle, deadlineMs: 30_000 },
@@ -2378,7 +2254,8 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       workspace: EngineWorkspace,
       objectId: string,
     ): Promise<OwnerLiveStop | "requested" | undefined> {
-      return withEngineClient(workspace, async (client, handle) => {
+      return ownerEngine.run(workspace, async (outbox) => {
+        const { client, handle } = outbox;
         const releases = dependencies.ownerLiveReleases;
         const record = (await releases.list(workspace.workspaceId)).find(
           (row) => row.objectId === objectId && row.retry,
@@ -2417,7 +2294,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
           await releases.endRetry(workspace.workspaceId, objectId, binding);
           return undefined;
         } finally {
-          await readQuarantinesAfterPass(workspace.workspaceId, client, handle);
+          await readQuarantinesAfterPass(workspace.workspaceId, outbox);
         }
       });
     },
@@ -2449,7 +2326,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       const read: { record?: UnwrittenRelease; queued?: LiveRecoveryPackage } =
         named === "server"
           ? {}
-          : await withEngineClient(workspace, async (client, handle) => {
+          : await ownerEngine.run(workspace, async (outbox) => {
               if (named === "record") {
                 const record = records.find(
                   (candidate) => candidate.path === path && releaseIncident(candidate) === incident,
@@ -2459,7 +2336,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
               }
               // A queue at this path whose head the engine refuses to read fails the save with that refusal.
               const row = (
-                await readOwnerLiveQuarantines(client, handle, {
+                await outbox.readQuarantines({
                   strict: (queue) => queue.currentPath === path,
                 })
               ).find(
@@ -2483,7 +2360,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
               )
                 return { record };
               if (!row?.outboxId) return {};
-              const queue = await readOwnerLiveQueue(client, handle, row);
+              const queue = await outbox.readQueue(row);
               if (
                 record &&
                 !sameRelease(record, {

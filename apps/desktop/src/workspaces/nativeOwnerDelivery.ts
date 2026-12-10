@@ -13,7 +13,7 @@ export { OwnerKnownRefusals } from "./ownerYDocOutbox";
 
 type DrainResult = Awaited<ReturnType<OwnerYDocOutboxDrainer["drainOnce"]>>;
 
-interface NativeOwnerDeliveryPassOptions {
+export interface NativeOwnerDeliveryPassOptions {
   client: EngineClient;
   workspaceHandle: string;
   document: DesktopOwnerDeliveryDocument;
