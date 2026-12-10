@@ -327,3 +327,122 @@ it("stages Workshop Island, and its grant lets the app move, rewrite, read bottl
   // Writing a new thing is the person's job: the app's grant leaves it out.
   await expect(invoke("write", { values: { [WORD]: "lantern" } })).rejects.toBeTruthy();
 });
+
+it("lets History's Undo edit take back crate 22's Repack, and the Undo of that Undo, and counts both", async () => {
+  const { host, staged } = await islandWorkspace();
+  const signal = new AbortController().signal;
+  // Crate 22 next, as the island suite's ledger has it: every bottle read, the crates before it kept, and the key,
+  // the nest and the embers gone from where they began.
+  const files = await exampleFiles();
+  const schema = files.get("workshop-island/schema.sql")!;
+  files.set(
+    "workshop-island/schema.sql",
+    schema
+      .replace("(3, 'shell', 'beach')", "(3, 'fish', 'ledge')")
+      .replace("(4, 'key', 'nest')", "(4, 'key', 'shelf')")
+      .replace("(5, 'nest', 'nest')", "(5, 'nest', 'shelf')")
+      .replace("(9, 'embers', 'hearth')", "(9, 'embers', 'beach')") +
+      `INSERT INTO bottles (bottle, line, since, lines) VALUES ${[1, 2, 3, 4, 5]
+        .map((bottle) => `(${bottle}, ${100 + bottle}, 0, 2)`)
+        .join(", ")};\n` +
+      `INSERT INTO crates (crate, line, since, lines) VALUES ${Array.from(
+        { length: 21 },
+        (_, index) => `(${index + 1}, ${901 + index}, 0, 0)`,
+      ).join(", ")};\n`,
+  );
+  const summary = await staged.stage({
+    appRoot: "workshop-island",
+    deferredWrites: [],
+    adapter: sourceCaptureAdapter(files),
+    signal,
+  });
+  const approved = await staged.approve({
+    stageId: summary.stageId,
+    reviewDigest: summary.reviewDigest,
+    signal,
+    fromWindow: true,
+  });
+  const { datasetId } = approved.collectionsApplied[0]!;
+  let callSeq = 0;
+  const invoke = async <T>(operation: string, input: unknown = {}): Promise<T> =>
+    (
+      (await host.apps.request(approved.publicationId, "invoke", {
+        authorityRevision: approved.authorityRevision,
+        operation,
+        idempotencyKey: `island-${++callSeq}`,
+        input,
+      })) as { result: T }
+    ).result;
+  const line = async (id: number) =>
+    (await invoke<{ rows: Row[] }>("things", { limit: 100 })).rows.find((row) => row.id === id)!;
+  const move = async (id: number, to: string) => {
+    const thing = await line(id);
+    await invoke("move", { line: id, version: thing.version, from: thing.values[WHERE], to });
+  };
+
+  const { line: box } = await invoke<{ line: number }>("tide", { crate: 22 });
+  await move(box, "pack");
+  await move(box, "barrel");
+  const { pieces } = await invoke<{ pieces: string }>("unpack", {
+    crate: 22,
+    line: box,
+    world: "w",
+  });
+  const [map, nest, bottle] = pieces.split(" ").map(Number) as [number, number, number];
+  // The helper's two Repacks, marked as the island marks them, then the lens's fall the way the laws play it.
+  for (const [id, word] of [
+    [bottle, "lantern"],
+    [map, "lens"],
+  ] as const)
+    await invoke("pack", {
+      id,
+      expectedVersion: (await line(id)).version,
+      values: { [WORD]: word },
+      helper: true,
+    });
+  await invoke("rewrite", {
+    id: nest,
+    expectedVersion: (await line(nest)).version,
+    values: { [WORD]: "sticks" },
+    law: "high",
+  });
+  for (const id of [map, bottle, nest]) await move(id, "bay");
+  await move(map, "bay-floor");
+  await move(bottle, "beach");
+  await move(nest, "beach");
+
+  // Undo edit as the History panel sends it, on a row picked the way crate 22's hints name one: its title, the
+  // operation, and the word the line had before.
+  const undo = async (operation: string, id: number, was: string) => {
+    const reverse = host
+      .history({ datasetId })
+      .entries.find(
+        (row) =>
+          row.operation === operation &&
+          row.undo?.recordId === id &&
+          row.undo.fields[0]?.value === was,
+      )!.undo!;
+    await host.invoke({
+      datasetId,
+      revision: reverse.revision,
+      revisionSha256: reverse.revisionSha256,
+      operationId: reverse.operationId,
+      idempotencyKey: crypto.randomUUID(),
+      input: {
+        id: reverse.recordId,
+        expectedVersion: reverse.expectedVersion,
+        values: Object.fromEntries(reverse.fields.map((field) => [field.fieldId, field.value])),
+      },
+    });
+    return (await line(id)).values[WORD];
+  };
+  expect(await undo("pack", bottle, "bottle")).toBe("bottle");
+  // The Undo of that Undo, from the row the first Undo made.
+  expect(await undo("pack", bottle, "lantern")).toBe("lantern");
+  expect(await undo("pack", map, "map")).toBe("map");
+  expect(await undo("rewrite", nest, "nest")).toBe("nest");
+  await move(map, "bay");
+  await move(map, "beach");
+  // The two Undo edits on the lantern, and one each on the map and the nest: 4 changes, the helper's none.
+  await expect(invoke("keep", { crate: 22 })).resolves.toEqual({ crate: 22, lines: 4 });
+});

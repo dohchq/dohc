@@ -90,6 +90,7 @@ import {
 import { Island } from "./game/progress.ts";
 import {
   CHART_AT,
+  MOORING,
   REPLY_CYCLE,
   WEST_LIGHT,
   chartCell,
@@ -697,6 +698,9 @@ function App() {
             state.focus = { ...step.to, until: g.now + readMs(cause), full: true, said: true };
           }
           if (cause) state.told.add(cause);
+          // A wrong not said yet that the island no longer shows, as when an Undo edit lands behind a long line, is dropped.
+          else if (state.wrong)
+            state.queue = state.queue.filter((line) => line.text !== state.wrong);
           state.wrong = cause;
         }
         break;
@@ -1348,7 +1352,9 @@ function App() {
     // The pieces stay out for a keep's beat, the last one's turn west included; the first crate waits for the bottles'
     // list to be put away.
     const beat = performance.now() >= state.tideAfter && !state.lookWest && !state.listAfter;
+    // Wren's helper repacks once the crate's read line is done, so the change is seen to happen.
     const wait =
+      (now.next?.op === "pack" && (state.showing !== null || state.queue.length > 0)) ||
       (now.next?.op === "stow" && !beat) ||
       (now.next?.op === "tide" &&
         !(
@@ -1442,7 +1448,8 @@ function App() {
     const kept = ui.current.crates?.kept.length ?? 0;
     ui.current.westFrom = g.now;
     ui.current.focus = { ...westView(kept), until: g.now + westLook(kept), full: true };
-    if (kept > CHAPTER) audio.current?.sfx("west-reply", { pan: -0.65 });
+    // Wren's reply sounds only while the west light answers; the last look is at the boat coming in.
+    if (kept > CHAPTER && kept < CRATES.length) audio.current?.sfx("west-reply", { pan: -0.65 });
   }
 
   // The island opens and empties its bottles, and brings, opens and keeps its crates, through the ledger, one write
@@ -1453,7 +1460,17 @@ function App() {
     if (!call || state.asking || key === state.asked) return false;
     state.asking = true;
     const { op, ...input } = call;
-    client.invoke(op, input, `${op}:${crypto.randomUUID()}`).then(
+    // Pack is an edit: it writes the helper's word on a thing the way a rewrite does, marked as the helper's.
+    const sent =
+      call.op === "pack"
+        ? {
+            id: call.id,
+            expectedVersion: call.expectedVersion,
+            values: { [WORD]: call.word },
+            helper: true,
+          }
+        : input;
+    client.invoke(op, sent, `${op}:${crypto.randomUUID()}`).then(
       () => {
         state.asked = key;
         state.asking = false;
@@ -1482,9 +1499,11 @@ function App() {
     const cut = cutOff(g.island);
     if (cut) return say(cut, true);
     if (out && state.crates?.open) {
-      // Why it went wrong comes first: H waits behind it, then answers the island as it is.
+      // Why it went wrong comes first, and so does the helper's repack: H waits behind them, then answers the island
+      // as it is.
       const said = [state.showing, ...state.queue.map((line) => line.text)];
-      state.hintWanted = !!state.wrong && said.includes(state.wrong);
+      state.hintWanted =
+        (!!state.wrong && said.includes(state.wrong)) || state.crates.next?.op === "pack";
       if (!state.hintWanted) say(crateHint(out, g.island, state), true);
       return;
     }
@@ -1965,17 +1984,22 @@ function onBoard(tile: { x: number; y: number }): boolean {
 const KEEP_LANDS = 900;
 const KEEP_BEAT = 4200;
 // After a chapter's last beat, how long the view rests on the light west of the rock: for Wren's reply, two whole
-// cycles of it, before the list of every crate kept opens over that corner.
-const westLook = (kept: number) => (kept === CHAPTER ? 3500 : 3 * REPLY_CYCLE + 400);
+// cycles of it, before the list of every crate kept opens over that corner. The last rests until Wren is ashore.
+const westLook = (kept: number) =>
+  kept === CHAPTER ? 3500 : kept === CRATES.length ? 14_000 : 3 * REPLY_CYCLE + 400;
 // What the light west of the rock shows with this many crates kept, once the last one's beat has played or not.
 const westStage = (kept: number, done: boolean) =>
-  Math.min(Math.floor(kept / CHAPTER) - +(chapterEnd(kept) && !done), 3) as Frame["westLight"];
+  Math.min(Math.floor(kept / CHAPTER) - +(chapterEnd(kept) && !done), 4) as Frame["westLight"];
 // Wren's reply frames the light and Gull Rock together, so both, and the boat, are on screen at any width.
-const westView = (kept: number) => ({
-  x: kept > CHAPTER ? (WEST_LIGHT.x + SPOT_TILES.ledge.x * TILE + 8) / 2 : WEST_LIGHT.x,
-  y: WEST_LIGHT.y + (kept > 2 * CHAPTER ? 8 : 0),
-});
-const SHEET_NAMES = ["one", "two", "three"];
+// The last one looks at the beacon instead, where the boat comes in.
+const westView = (kept: number) =>
+  kept >= CRATES.length
+    ? MOORING
+    : {
+        x: kept > CHAPTER ? (WEST_LIGHT.x + SPOT_TILES.ledge.x * TILE + 8) / 2 : WEST_LIGHT.x,
+        y: WEST_LIGHT.y + (kept > 2 * CHAPTER ? 8 : 0),
+      };
+const SHEET_NAMES = ["one", "two", "three", "four"];
 
 // After a look finds nothing, the island looks once more, in case the desktop was still counting; in view, it looks
 // every few minutes. After Turn on Work summary, it looks a few times while the owner flips the switch.

@@ -33,19 +33,32 @@ export interface Crate {
   readonly lit?: boolean;
   // Pieces its lid doesn't tell apart: any of them fills another's goal entry. Keep in step with LOOSE in operations.js.
   readonly loose?: readonly number[];
+  // Wren's helper repacks pieces as it opens, in order: the app writes each word on its piece through Pack, which adds
+  // the change to Since, as a law's is. Keep in step with REPACKED in operations.js.
+  readonly packed?: readonly (readonly [piece: number, word: string])[];
 }
 
 export type Gull = "fed" | "hungry" | "";
 export const CHAPTER = 6;
 export const chapterEnd = (kept: number) => kept > 0 && kept % CHAPTER === 0;
 
-export type Area = "shore" | "ledge" | "hearth" | "shelf" | "strait-floor" | "";
+export type Area =
+  | "shore"
+  | "ledge"
+  | "hearth"
+  | "shelf"
+  | "strait-floor"
+  | "bay-floor"
+  | "floor"
+  | "";
 export const AREAS: Readonly<Record<Area, readonly string[] | null>> = {
   shore: SHORES,
   ledge: ["ledge"],
   hearth: ["hearth"],
   shelf: ["shelf"],
   "strait-floor": FLOORS.filter((floor) => floor !== "bay-floor"),
+  "bay-floor": ["bay-floor"],
+  floor: FLOORS,
   "": null,
 };
 
@@ -287,6 +300,93 @@ export const CRATES: readonly Crate[] = [
     // On Gull Rock for the boat to read. Its par counts on the fire it puts out: opened with the fire out, it's under.
     goal: [[0, "map", "ledge"]],
   },
+  // Chapter four: the crossing. Each crate's trap is an earlier crate's answer.
+  {
+    text: "Bring the crab up from the strait as a fish, and cook it in the hearth. Keep the hearth lit.",
+    par: 3,
+    pieces: [
+      ["crab", "strait-floor-1", ["heavy"]],
+      ["embers", "hearth", ["hot", "brief"]],
+    ],
+    gull: "",
+    goal: [
+      [0, "fish", "hearth"],
+      [1, "embers", "hearth"],
+    ],
+  },
+  {
+    text: "Swap them: the map down on the sea floor as an anchor, the anchor home as a map. Keep the nest.",
+    par: 3,
+    pieces: [
+      ["map", "nest", ["burns"]],
+      ["nest", "nest", ["burns"]],
+      ["anchor", "bay-floor", ["heavy"]],
+    ],
+    gull: "",
+    goal: [
+      [0, "anchor", "floor"],
+      [2, "map", "shore"],
+      [1, "nest", ""],
+    ],
+  },
+  {
+    text: "Sink the crab in the bay as an anchor.",
+    par: 2,
+    pieces: [["crab", "strait-floor-1", ["heavy"]]],
+    gull: "",
+    goal: [[0, "anchor", "bay-floor"]],
+  },
+  {
+    text: "A light for the boat's mast. Everything else as Wren packed it.",
+    par: 2,
+    pieces: [
+      ["map", "nest", ["burns"]],
+      ["nest", "nest", ["burns"]],
+      ["bottle", "nest", []],
+    ],
+    gull: "",
+    goal: [
+      [2, "lantern", ""],
+      [0, "map", "shore"],
+      [1, "nest", ""],
+    ],
+    packed: [
+      [2, "lantern"],
+      [0, "lens"],
+    ],
+  },
+  {
+    text: "Raise all three. Pay the gull a lens as a coin, and the crab as a fish. Bring the other lens home as a coin.",
+    par: 3,
+    pieces: [
+      ["lens", "bay-floor", ["heavy", "shiny"]],
+      ["crab", "bay-floor", ["heavy"]],
+      ["lens", "bay-floor", ["heavy", "shiny"]],
+    ],
+    gull: "hungry",
+    goal: [
+      [0, "coin", "ledge"],
+      [1, "fish", "ledge"],
+      [2, "coin", "shore"],
+    ],
+  },
+  {
+    text: "Feed the gull the bottle, as a fish. Bring the coin home. Sink the map as a lens. Keep the nest.",
+    par: 3,
+    pieces: [
+      ["bottle", "nest", []],
+      ["coin", "nest", ["shiny"]],
+      ["map", "nest", ["burns"]],
+      ["nest", "nest", ["burns"]],
+    ],
+    gull: "hungry",
+    goal: [
+      [0, "fish", "ledge"],
+      [1, "coin", "shore"],
+      [2, "lens", "floor"],
+      [3, "nest", ""],
+    ],
+  },
 ];
 
 // One row of the Crates table.
@@ -308,7 +408,14 @@ export type CrateCall =
   | { readonly op: "unpack"; readonly crate: number; readonly line: number; readonly world: string }
   | { readonly op: "keep"; readonly crate: number }
   | { readonly op: "forfeit"; readonly crate: number }
-  | { readonly op: "stow"; readonly crate: number };
+  | { readonly op: "stow"; readonly crate: number }
+  | {
+      readonly op: "pack";
+      readonly crate: number;
+      readonly id: number;
+      readonly expectedVersion: number;
+      readonly word: string;
+    };
 
 export interface Crates {
   readonly kept: readonly Opened[];
@@ -348,6 +455,8 @@ function repacked(island: Island, crate: Crate): string | null {
   return null;
 }
 
+export const DRAUGHT_LANDS =
+  "The crate brings embers for the hearth, and the key's on the gate. The draught would take them. Take the key off first.";
 export function blocked(island: Island, crate: Crate, box?: Thing): string | null {
   if (box && kindOf(island.world, box.word).name !== CRATE)
     return "That's not a crate any more. Write it back to crate, and it opens.";
@@ -361,7 +470,8 @@ export function blocked(island: Island, crate: Crate, box?: Thing): string | nul
     return "The gull's hungry. It'd take what's in here. Feed it first.";
   if (crate.gull === "hungry" && fed)
     return "The gull's fed. It wouldn't take what's in here. Write over its food on the ledge first.";
-  if (crate.lit && !island.at("ledge").some((thing) => kindOf(island.world, thing.word).flags.hot))
+  const lit = island.at("ledge").some((thing) => kindOf(island.world, thing.word).flags.hot);
+  if (crate.lit && !lit)
     return "Gull Rock's fire is out, and this one needs it. Light it again first.";
   // Each crate lands settled: nothing where it unpacks may act on what it brings.
   const landed = crate.pieces.map(([word, where], index) => ({
@@ -374,6 +484,7 @@ export function blocked(island: Island, crate: Crate, box?: Thing): string | nul
   if (write) {
     const where = landed.find((thing) => thing.line === write.line)?.where;
     const spot = where ?? island.line(write.line)?.where ?? "there";
+    if (write.law === "draught") return DRAUGHT_LANDS;
     return `The crate unpacks onto the ${spot}, and something there would act on it. Clear it first.`;
   }
   return null;
@@ -406,9 +517,40 @@ export function crates(
       )
     )
       next = { op: "keep", crate: out.crate };
+    // Wren's helper repacks a piece still as it landed, until the person writes a piece some other way. Its lens breaks
+    // the nest, so a piece the person takes back has left it, and the helper leaves it be.
+    else if (
+      crate.packed?.length &&
+      crate.pieces.every(([landed], piece) => {
+        const word = kindOf(island.world, island.line(out.pieces[piece]!)?.word ?? landed).name;
+        return word === landed || crate.packed!.some(([at, to]) => at === piece && to === word);
+      })
+    )
+      for (const [piece, word] of crate.packed) {
+        const thing = island.line(out.pieces[piece]!);
+        const [was, where] = crate.pieces[piece]!;
+        if (thing?.where !== where || kindOf(island.world, thing.word).name !== was) continue;
+        next = {
+          op: "pack",
+          crate: out.crate,
+          id: thing.line,
+          expectedVersion: thing.version,
+          word,
+        };
+        break;
+      }
   } else if (out && crate) {
     const box = island.line(out.line);
-    if (box && (LAND as readonly string[]).includes(box.where)) {
+    // An unpack's things can read back before its row. A nest holding just the crate's own pieces has unpacked: an
+    // unpack needs the nest empty, so only the unpack fills it that way.
+    const words = (pieces: readonly { readonly word: string }[]) =>
+      pieces
+        .map((piece) => piece.word)
+        .sort()
+        .join();
+    const own = crate.pieces.filter(([, where]) => where === "nest").map(([word]) => ({ word }));
+    const unpacked = own.length > 0 && words(island.at("nest")) === words(own);
+    if (box && !unpacked && (LAND as readonly string[]).includes(box.where)) {
       stop = blocked(island, crate, box);
       if (!stop) next = { op: "unpack", crate: out.crate, line: out.line, world };
     }

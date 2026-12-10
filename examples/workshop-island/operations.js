@@ -335,6 +335,17 @@
           output: { object: { crate: "number" } },
         },
       },
+      {
+        operationId: "accad81b-ed9a-5ea4-a1de-dabb8d084537",
+        name: "pack",
+        label: "Repack a crate's piece",
+        tableId: "6f11c623-23f3-56f0-a2fa-9ec7f9c83a1c",
+        kind: "edit",
+        access: "owner",
+        readOnly: false,
+        fieldIds: ["2257a409-09a6-54f4-88a0-74069dae9a13"],
+        reversible: true,
+      },
     ],
   };
 
@@ -1349,6 +1360,32 @@
       ["nest", "nest"],
     ],
     [["map", "barrel"]],
+    [
+      ["crab", "strait-floor-1"],
+      ["embers", "hearth"],
+    ],
+    [
+      ["map", "nest"],
+      ["nest", "nest"],
+      ["anchor", "bay-floor"],
+    ],
+    [["crab", "strait-floor-1"]],
+    [
+      ["map", "nest"],
+      ["nest", "nest"],
+      ["bottle", "nest"],
+    ],
+    [
+      ["lens", "bay-floor"],
+      ["crab", "bay-floor"],
+      ["lens", "bay-floor"],
+    ],
+    [
+      ["bottle", "nest"],
+      ["coin", "nest"],
+      ["map", "nest"],
+      ["nest", "nest"],
+    ],
   ];
   // What each crate's goal asks of its pieces: which piece, what it must be called, and the area it must be in, if
   // any. Keep in step with CRATES and AREAS in game/crates.ts; the example's test checks both.
@@ -1396,6 +1433,32 @@
       [1, "embers", "hearth"],
     ],
     [[0, "map", "ledge"]],
+    [
+      [0, "fish", "hearth"],
+      [1, "embers", "hearth"],
+    ],
+    [
+      [0, "anchor", "floor"],
+      [2, "map", "shore"],
+      [1, "nest", ""],
+    ],
+    [[0, "anchor", "bay-floor"]],
+    [
+      [2, "lantern", ""],
+      [0, "map", "shore"],
+      [1, "nest", ""],
+    ],
+    [
+      [0, "coin", "ledge"],
+      [1, "fish", "ledge"],
+      [2, "coin", "shore"],
+    ],
+    [
+      [0, "fish", "ledge"],
+      [1, "coin", "shore"],
+      [2, "lens", "floor"],
+      [3, "nest", ""],
+    ],
   ];
   const SHORES = ["beach", "cove", "north-shore", "islet-shore"];
   const AREAS = {
@@ -1404,10 +1467,12 @@
     hearth: ["hearth"],
     shelf: ["shelf"],
     "strait-floor": ["strait-floor-1", "strait-floor-2", "strait-floor-3"],
+    "bay-floor": ["bay-floor"],
+    floor: ["bay-floor", "strait-floor-1", "strait-floor-2", "strait-floor-3"],
   };
   // The crates that wait for a fed gull, which would take what they bring, or a hungry one, which takes what they give
   // it. Keep in step with CRATES too.
-  const GULL = { fed: [2, 3, 4], hungry: [8, 9, 10, 15] };
+  const GULL = { fed: [2, 3, 4], hungry: [8, 9, 10, 15, 23, 24] };
   // The crates that wait for Gull Rock's fire, which their par counts on. Keep in step with CRATES too.
   const LIT = [15];
   // The pieces a crate's lid doesn't tell apart, so any of them fills another's goal entry. Keep in step with CRATES too.
@@ -1484,6 +1549,11 @@
     const gateOpen = things.some(
       (thing) => thing.line === KEY && thing.place === "gate" && named(thing.word) === "key",
     );
+    if (gateOpen && pieces.some(([word, where]) => where === "hearth" && flags(word).includes("r")))
+      return [
+        "landing_acts",
+        "The crate brings embers for the hearth, and the key's on the gate. The draught would take them. Take the key off first.",
+      ];
     for (const [word, where] of pieces) {
       const is = flags(word);
       const here = at(where);
@@ -1491,8 +1561,7 @@
         (BURNS_AT.includes(where) &&
           ((is.includes("b") && here.some((other) => other.includes("t"))) ||
             (is.includes("t") && here.some((other) => other.includes("b"))))) ||
-        (is.includes("h") && (where === "ledge" || where === "nest")) ||
-        (is.includes("r") && where === "hearth" && gateOpen);
+        (is.includes("h") && (where === "ledge" || where === "nest"));
       if (acts)
         return [
           "landing_acts",
@@ -1635,5 +1704,52 @@
       ctx.refuse("stale_record", "That's not the last crate kept. Refresh the table.");
     stowLast(ctx);
     return { crate: input.crate };
+  };
+
+  // Wren's helper repacks a crate's pieces as it opens: which piece, what it was packed as, and what it's repacked as.
+  // Keep in step with packed in game/crates.ts.
+  const REPACKED = {
+    22: [
+      [2, "bottle", "lantern"],
+      [0, "map", "lens"],
+    ],
+  };
+  const generatedPack = globalThis.operations.pack;
+  // The island marks the helper's own pack. It writes the helper's word on a piece still where it landed, and it isn't
+  // the person's change, so Since takes it. Any other pack, such as History's Undo of a Repack or the Undo of that
+  // Undo, writes either word and counts.
+  globalThis.operations.pack = (ctx, input) => {
+    ownerOnly(ctx);
+    const helper = object(input) && own(input, "helper") && input.helper === true;
+    if (object(input) && own(input, "helper")) {
+      const { helper: _helper, ...rest } = input;
+      input = rest;
+    }
+    if (!object(input) || !object(input.values)) invalid(ctx);
+    input = { ...input, values: { ...input.values, [WORD]: cleanWord(ctx, input.values[WORD]) } };
+    const word = named(input.values[WORD]);
+    const open = ctx.db.query(
+      'SELECT "since","pieces","crate" FROM "crates" WHERE "since" IS NOT NULL AND "lines" IS NULL',
+      [],
+    )[0];
+    const lines = open ? open.pieces.split(" ").map(Number) : [];
+    const repack = (open && own(REPACKED, open.crate) ? REPACKED[open.crate] : []).find(
+      ([piece]) => lines[piece] === input.id,
+    );
+    const thing =
+      repack && ctx.db.query('SELECT "word","place" FROM "things" WHERE "line"=?', [input.id])[0];
+    const was = thing && named(thing.word);
+    const packing = !!thing && was === repack[1] && word === repack[2];
+    const landed = packing && thing.place === PIECES[open.crate - 1][repack[0]][1];
+    if (!(helper ? landed : packing || (!!thing && was === repack[2] && word === repack[1])))
+      ctx.refuse("invalid_input", "Only a crate's own repacked piece can be packed.");
+    const result = generatedPack(ctx, input);
+    if (helper)
+      ctx.db.execute(
+        `UPDATE "crates" SET "since"="since"+1,"_record_version"="_record_version"+1
+          WHERE "since" IS NOT NULL AND "lines" IS NULL`,
+        [],
+      );
+    return result;
   };
 })();

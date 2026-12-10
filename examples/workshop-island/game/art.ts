@@ -1154,6 +1154,17 @@ export function keeper(facing: Facing, step: 0 | 1, pose: Pose, light: Light): H
   );
 }
 
+// Wren, ashore at last: the keeper's build, waving, in a red coat and a brown hat.
+const WREN: Readonly<Record<string, string>> = { u: "r", n: "b", w: "t" };
+export function wren(light: Light): HTMLCanvasElement {
+  return cached(`wren|${light}`, () =>
+    bakeRows(
+      keeperRows("down", 0, "wave").map((row) => row.replace(/[unw]/g, (cell) => WREN[cell]!)),
+      light,
+    ),
+  );
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The gull and the pennants.
 

@@ -156,6 +156,14 @@
         "input": { "object": { "crate": "number" } },
         "output": { "object": { "crate": "number" } }
       }
+    },
+    {
+      "name": "pack",
+      "label": "Repack a crate's piece",
+      "table": "things",
+      "kind": "edit",
+      "fields": ["word"],
+      "reversible": true
     }
   ]
 }

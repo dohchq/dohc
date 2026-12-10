@@ -3,9 +3,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { runInNewContext } from "node:vm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { bakedWaterLights, pennant, waterBase } from "./game/art.ts";
+import { bakedWaterLights, pennant, waterBase, wren } from "./game/art.ts";
 import { makeNoise } from "./game/audio.ts";
-import { ANSWERED, EMPTY, MESSAGES, bottles, type Logged } from "./game/bottles.ts";
+import { EMPTY, MESSAGES, bottles } from "./game/bottles.ts";
 import {
   AREAS,
   CHAPTER,
@@ -13,8 +13,6 @@ import {
   alike,
   blocked,
   crates,
-  holds,
-  matches,
   workTide,
   type Crate,
   type Heard,
@@ -51,13 +49,12 @@ import {
 } from "./game/map.ts";
 import { Island } from "./game/progress.ts";
 import { Scene } from "./game/scene.ts";
-import { applyWrite, ON_LAND, type PlayerState, type Thing, type Write } from "./game/types.ts";
+import { applyWrite, ON_LAND, type Thing } from "./game/types.ts";
 import {
   ALIASES,
   FLAGS,
   LINES,
   SPOTS,
-  canBurnAt,
   isShore,
   kindOf,
   parseWorld,
@@ -66,139 +63,22 @@ import {
   type Spot,
   type World,
 } from "./game/world.ts";
-
-const here = import.meta.dirname;
-const world = parseWorld(readFileSync(join(here, "world.json"), "utf8"));
-
-function seeds(): Thing[] {
-  const sql = readFileSync(join(here, "schema.sql"), "utf8");
-  return [...sql.matchAll(/\((\d+), '([^']+)', '([^']+)'\)/g)].map(([, line, word, where]) => ({
-    line: Number(line),
-    word: word!,
-    where: where!,
-    version: 1,
-  }));
-}
-
-const SINKS_TO: Readonly<Record<string, string>> = {
-  beach: "bay-floor",
-  "north-shore": "strait-floor-1",
-  "islet-shore": "strait-floor-3",
-};
-
-// A small stand-in for the app: every write commits, then the island settles from the new snapshot, and the app
-// opens or empties a bottle the way operations.js would, and moves take lines off the open bottle's Stood.
-class Play {
-  things: Thing[];
-  log: Logged[];
-  lines: Write[] = [];
-  readonly beats: number[] = [];
-
-  readonly rules: World;
-
-  constructor(things: Thing[] = seeds(), rules: World = world, log: Logged[] = []) {
-    this.things = things;
-    this.rules = rules;
-    this.log = log;
-  }
-
-  get island(): Island {
-    return new Island(this.things, this.rules);
-  }
-
-  thing(line: number): Thing {
-    const thing = this.things.find((candidate) => candidate.line === line);
-    if (!thing) throw new Error(`no line ${line}`);
-    return thing;
-  }
-
-  commit(write: Write, player: PlayerState = ON_LAND): this {
-    this.things = applyWrite(this.things, write);
-    this.lines.push(write);
-    this.brought([write]);
-    return this.settled(player);
-  }
-
-  brought(writes: readonly Write[]): void {
-    const moved = new Set(writes.flatMap((write) => (write.kind === "move" ? [write.line] : [])));
-    this.log = this.log.map((row) =>
-      row.lines === null ? { ...row, stood: row.stood.filter((line) => !moved.has(line)) } : row,
-    );
-  }
-
-  settled(player: PlayerState = ON_LAND): this {
-    const result = settle(this.things, this.rules, player);
-    expect(result.settled).toBe(true);
-    this.lines.push(...result.writes);
-    this.brought(result.writes);
-    // A law's rewrite isn't the person's change: operations.js adds it to the open bottle's Since.
-    const laws = result.writes.filter((write) => write.kind === "rewrite").length;
-    this.log = this.log.map((row) =>
-      row.lines === null ? { ...row, since: row.since + laws } : row,
-    );
-    this.things = result.things;
-    this.beats.push(this.island.current);
-    const call = bottles(this.island, this.log).next;
-    const versions = () => this.things.reduce((sum, thing) => sum + thing.version, 0);
-    if (call?.op === "open") {
-      const since = versions();
-      const bottle = this.log.length + 1;
-      const stood = this.things
-        .filter((thing) => ANSWERED.includes(thing.where))
-        .map((thing) => thing.line)
-        .sort((a, b) => a - b);
-      this.log = [...this.log, { bottle, line: call.line, since, stood, lines: null }];
-      return this.settled(player);
-    }
-    if (call?.op === "empty") {
-      const read = {
-        kind: "rewrite",
-        line: call.line,
-        version: call.version,
-        word: EMPTY,
-      } as const;
-      const since = this.log.find((row) => row.bottle === call.bottle)!.since;
-      const lines = versions() - since;
-      this.things = applyWrite(this.things, { ...read, law: "visitor" });
-      // It sinks off its shore, as operations.js has it.
-      this.things = this.things.map((thing) =>
-        thing.line === call.line
-          ? { ...thing, where: SINKS_TO[thing.where] ?? thing.where }
-          : thing,
-      );
-      this.log = this.log.map((row) => (row.bottle === call.bottle ? { ...row, lines } : row));
-      return this.settled(player);
-    }
-    return this;
-  }
-
-  get shelf() {
-    return bottles(this.island, this.log);
-  }
-
-  write(word: string): this {
-    const line = Math.max(...this.things.map((thing) => thing.line)) + 1;
-    const shore = { south: "beach", yard: "north-shore", islet: "islet-shore" }[this.island.region];
-    this.things = [...this.things, { line, word, where: shore, version: 1 }];
-    return this.settled();
-  }
-
-  rewrite(line: number, word: string, player?: PlayerState): this {
-    const thing = this.thing(line);
-    return this.commit(
-      { kind: "rewrite", line, version: thing.version, word, law: "visitor" },
-      player,
-    );
-  }
-
-  move(line: number, to: string, player?: PlayerState): this {
-    const thing = this.thing(line);
-    return this.commit(
-      { kind: "move", line, version: thing.version, from: thing.where, to, law: "visitor" },
-      player,
-    );
-  }
-}
+import {
+  Play,
+  afterBottles,
+  gullsFish,
+  here,
+  islands,
+  morning,
+  parOf,
+  rockFire,
+  search,
+  seeds,
+  unpack,
+  versions,
+  withFlags,
+  world,
+} from "./play.test.mts";
 
 describe("Workshop Island laws", () => {
   it("lists the same spots as operations.js", () => {
@@ -439,38 +319,6 @@ describe("Workshop Island beats", () => {
     expect(play.things.at(-1)!.word).toBe("ash");
   });
 });
-
-// Beat 5's two ways across the strait: stones that float, or a raft. world.json's own example is the raft.
-const FLOATING = { stone: { heavy: true, floats: true, art: "stone" } };
-const RAFT = { raft: { floats: true, carries: true, art: "boat" } };
-
-// The main route, quickly, to morning on the islet, across floating stones or by raft.
-function morning(raft = false): Play {
-  const floating = withFlags(raft ? RAFT : FLOATING);
-  const play = new Play();
-  play.write("torch");
-  const torch = play.things.at(-1)!.line;
-  play.move(torch, "pack").move(torch, "lamp");
-  play.rewrite(LINES.tree, "stone").move(LINES.tree, "pack").move(LINES.tree, "stream");
-  play.move(LINES.visitor, "yard").rewrite(LINES.key, "stone").rewrite(LINES.key, "plank");
-  play.rewrite(LINES.key, "key").move(LINES.key, "pack").move(LINES.key, "gate");
-  play.rewrite(LINES.compass, "compass");
-  const island = new Play(play.things, floating).settled();
-  if (raft) {
-    island.write("raft");
-    island.move(island.things.at(-1)!.line, "islet-shore");
-  }
-  island.move(LINES.visitor, "islet");
-  island.rewrite(LINES.lens, "plank").rewrite(LINES.lens, "lens");
-  island.move(LINES.lens, "pack").move(LINES.lens, "beacon").move(LINES.visitor, "yard");
-  island.move(LINES.compass, "pack").move(LINES.compass, "north-shore");
-  island.rewrite(LINES.compass, "plank").move(LINES.compass, "pack");
-  island.move(LINES.compass, "strait-1").move(LINES.visitor, "islet");
-  island.rewrite(LINES.compass, "compass").move(LINES.compass, "pack");
-  island.move(LINES.compass, "beacon").rewrite(LINES.sky, "sun");
-  expect(island.island.light).toBe("morning");
-  return island;
-}
 
 describe("Workshop Island bottles", () => {
   // What a reload reads: the same rows from the ledger, and nothing the app held in memory.
@@ -742,13 +590,6 @@ describe("Workshop Island scene", () => {
   });
 });
 
-function withFlags(extra: Record<string, Record<string, unknown>>): World {
-  const json = JSON.parse(readFileSync(join(here, "world.json"), "utf8")) as {
-    words: Record<string, unknown>;
-  };
-  return parseWorld(JSON.stringify({ ...json, words: { ...json.words, ...extra } }));
-}
-
 function seeded(seed: number): () => number {
   let state = seed;
   return () => {
@@ -973,390 +814,6 @@ describe("Workshop Island keeper", () => {
 
 // Crates ---------------------------------------------------------------------------------------------------------
 
-// The island the bottles leave behind at par, world.json edits and all: where every crate starts.
-function afterBottles(raft = false): Play {
-  const play = morning(raft);
-  const throwFrom = (on: Play, word: string) => {
-    on.write(word);
-    const line = on.things.at(-1)!.line;
-    on.move(line, "pack").move(line, "strait-3");
-    return line;
-  };
-  play.write("bottle");
-  play.rewrite(throwFrom(play, "coin"), "lantern");
-  play.write("bottle");
-  throwFrom(play, "bell");
-  play.write("bottle");
-  const light = new Play(
-    play.things,
-    withFlags({ ...(raft ? RAFT : FLOATING), bell: { shiny: true, art: "bell" } }),
-    play.log,
-  ).settled();
-  light.write("bottle");
-  throwFrom(light, "fish");
-  light.rewrite(throwFrom(light, "fish"), "fire");
-  light.write("bottle");
-  const bottle = light.things.at(-1)!.line;
-  light.rewrite(bottle, "fish").move(bottle, "pack").move(bottle, "strait-3");
-  light.rewrite(bottle, "bottle");
-  expect(light.shelf.took).toEqual([2, 1, 0, 3, 2]);
-  return light;
-}
-
-const versions = (play: Play) => play.things.reduce((sum, thing) => sum + thing.version, 0);
-
-// Crate `index` comes in the way operations.js brings it: it washes up on the visitor's shore, is carried onto
-// land, and its pieces land. Changes then count as the ledger counts them: versions since, less the laws' rewrites.
-function unpack(
-  play: Play,
-  index: number,
-  hungry = false,
-  fireOut = false,
-  crate: Crate = CRATES[index]!,
-) {
-  if (fireOut) play.rewrite(rockFire(play), "lantern");
-  // A crate that gives the gull something waits for it to be hungry: take the fish off the ledge first. After chapter
-  // one the gull is hungry anyway, so a crate that takes either is tried both ways.
-  if (crate.gull === "hungry" || hungry) play.rewrite(gullsFish(play), "ash");
-  const shore = { south: "beach", yard: "north-shore", islet: "islet-shore" }[play.island.region];
-  const box = Math.max(...play.things.map((thing) => thing.line)) + 1;
-  play.things = [...play.things, { line: box, word: "crate", where: shore, version: 1 }];
-  play.settled().move(box, "pack").move(box, "beacon");
-  expect(blocked(play.island, crate)).toBeNull();
-  const pieces = crate.pieces.map((_, offset) => box + 1 + offset);
-  const landed = crate.pieces.map(([word, where], offset) => ({
-    line: pieces[offset]!,
-    word,
-    where,
-    version: 1,
-  }));
-  // Each crate lands settled: nothing moves until the person does something.
-  expect(settle([...play.things, ...landed], play.rules, ON_LAND).writes).toEqual([]);
-  play.things = [...play.things, ...landed];
-  const since = versions(play);
-  const from = play.lines.length;
-  const changes = () =>
-    versions(play) -
-    since -
-    play.lines.slice(from).filter((write) => write.kind === "rewrite" && write.law !== "visitor")
-      .length;
-  const done = () =>
-    holds(
-      play.island,
-      crate,
-      pieces.map((line) => play.island.line(line)),
-    );
-  return { box, pieces, changes, holds: done };
-}
-
-// The par search. Strokes are the person's changes: rewriting a line to any word. Everything else is free and
-// unbounded: walking, carrying and throwing, the laws, and fetching anything the island has to wherever it helps.
-// Moves made from the table and world.json edits are not in it; they cost the mark.
-//
-// It over-approximates the island, so "nothing at par - 1" holds whatever else a player has lying around:
-//   - The crate's pieces, line 4's key, and whatever is on Gull Rock are exact lines.
-//   - Every other line is supply: as many of any word as a player could want, fetched to any spot hands reach,
-//     at no cost, and gone the moment it isn't needed. Supply sent up to the ledge is what the water or the gull
-//     takes there. A supply thing on the rock, rewritten, may or may not have had a twin.
-//   - Hands reach every spot but the rock and the sea floors, from wherever the visitor is.
-// Words stand for their flags: one word per set of flags, plus each named word that matters.
-const SUPPLY = 1000;
-const HANDS = new Set([
-  "beach",
-  "cove",
-  "north-shore",
-  "islet-shore",
-  "barrel",
-  "lamp",
-  "bank",
-  "gate",
-  "shelf",
-  "hearth",
-  "board",
-  "beacon",
-  "stream",
-  "bay",
-  "strait-1",
-  "strait-2",
-  "strait-3",
-]);
-const SHORE = new Set(["beach", "cove", "north-shore", "islet-shore"]);
-const PLAIN = ["barrel", "lamp", "bank", "board", "beacon"];
-const DROPS = ["beach", "gate", "hearth", "shelf", "stream", "bay", "strait-1"];
-
-interface Found {
-  readonly strokes: number;
-  readonly path: readonly string[];
-}
-
-class ParSearch {
-  readonly rules: World;
-  readonly words: string[];
-  private readonly cache = new Map<string, Thing[] | null>();
-
-  // The goal's pieces stay exact wherever they go. Any other line hands can reach is as good as supply.
-  readonly goal: ReadonlySet<number>;
-
-  constructor(rules: World, pieces: readonly string[], goal: Iterable<number> = []) {
-    this.rules = rules;
-    this.goal = new Set(goal);
-    const seen = new Map<string, string>();
-    const named = new Set([
-      "nest",
-      "key",
-      "tree",
-      ...pieces.map((word) => kindOf(rules, word).name),
-    ]);
-    for (const word of [...pieces, "ash", "sticks", "tree", EMPTY, "zzz", ...rules.words.keys()]) {
-      const kind = kindOf(rules, word);
-      const flags = FLAGS.filter((flag) => kind.flags[flag] && flag !== "glows").join(",");
-      const key = named.has(kind.name) ? `name:${kind.name}` : `${flags}|${kind.rooted}`;
-      if (!seen.has(key)) seen.set(key, word);
-    }
-    this.words = [...seen.values()];
-  }
-
-  is(thing: Thing, flag: (typeof FLAGS)[number]) {
-    return kindOf(this.rules, thing.word).flags[flag] === true;
-  }
-
-  fed(things: readonly Thing[]) {
-    return things.some((thing) => thing.where === "ledge" && this.is(thing, "tasty"));
-  }
-
-  run(things: Thing[], openWater = false): Thing[] | null {
-    const key =
-      (openWater ? "o" : "") + things.map((t) => `${t.line}:${t.word}@${t.where}`).join(",");
-    let out = this.cache.get(key);
-    if (out === undefined) {
-      const result = settle(things, this.rules, { onOpenWater: openWater });
-      out = result.settled ? this.tidy(result.things) : null;
-      if (this.cache.size > 500_000) this.cache.clear();
-      this.cache.set(key, out);
-    }
-    return out;
-  }
-
-  // Supply that can't matter is dropped, and supply alike in one place counts once. One of ours alone on a plain spot
-  // or any shore is as good as on the beach: hands bring it back for free.
-  tidy(all: Thing[]): Thing[] {
-    const things = this.goal.size
-      ? all.filter(
-          (t) =>
-            t.line >= SUPPLY ||
-            t.line === LINES.key ||
-            this.goal.has(t.line) ||
-            !HANDS.has(t.where),
-        )
-      : all;
-    const own = new Set(things.filter((t) => t.line < SUPPLY).map((t) => t.where));
-    const fedByOwn = things.some(
-      (t) => t.line < SUPPLY && t.where === "ledge" && this.is(t, "tasty"),
-    );
-    const seen = new Set<string>();
-    const kept = things.filter((t) => {
-      if (t.line < SUPPLY) return true;
-      if (HANDS.has(t.where) && !own.has(t.where)) return false;
-      if (HANDS.has(t.where) && !this.is(t, "hot") && !this.is(t, "burns")) return false;
-      if (!HANDS.has(t.where) && !this.is(t, "tasty") && !this.is(t, "hot") && !this.is(t, "burns"))
-        return false;
-      if (t.where === "ledge" && this.is(t, "tasty") && !this.is(t, "burns") && fedByOwn)
-        return false;
-      const key = `${this.is(t, "tasty") ? "tasty" : kindOf(this.rules, t.word).name}@${t.where}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-    const count = new Map<string, number>();
-    for (const t of kept) count.set(t.where, (count.get(t.where) ?? 0) + 1);
-    return kept.map((t) =>
-      t.line < SUPPLY &&
-      t.line !== LINES.key &&
-      t.where !== "beach" &&
-      (SHORE.has(t.where) || (PLAIN.includes(t.where) && count.get(t.where) === 1))
-        ? { ...t, where: "beach" }
-        : t,
-    );
-  }
-
-  free(things: Thing[]): { step: string; things: Thing[] }[] {
-    const out: { step: string; things: Thing[] }[] = [];
-    const push = (step: string, next: Thing[] | null) => next && out.push({ step, things: next });
-    const held = things.find((t) => t.where === "pack");
-    const supply = Math.max(SUPPLY - 1, ...things.map((t) => t.line)) + 1;
-    const set = (line: number, where: string) =>
-      things.map((t) => (t.line === line ? { ...t, where } : t));
-    if (held) {
-      const empty = PLAIN.find((spot) => !things.some((t) => t.where === spot));
-      const plain = PLAIN.filter((spot) => things.some((t) => t.where === spot));
-      for (const to of [...DROPS, ...plain, ...(empty ? [empty] : [])])
-        push(`put ${held.line}:${held.word} ${to}`, this.run(set(held.line, to)));
-      if (this.is(held, "shiny") && !this.fed(things))
-        push(`gull takes ${held.line}:${held.word}`, this.run(things, true));
-    } else
-      for (const t of things) {
-        if (!HANDS.has(t.where)) continue;
-        if (t.line >= SUPPLY) {
-          push(`take ${t.word} away`, this.run(things.filter((x) => x.line !== t.line)));
-          continue;
-        }
-        if (kindOf(this.rules, t.word).rooted || t.line === LINES.key) continue;
-        push(`pick up ${t.line}:${t.word}`, this.run(set(t.line, "pack")));
-      }
-    // Line 4's key goes on the gate or off it. Anything else a key could do, a fetched thing does.
-    const key = things.find((t) => t.line === LINES.key);
-    if (key) {
-      const to = key.where === "gate" ? "beach" : "gate";
-      push(`key to ${to}`, this.run(set(LINES.key, to)));
-    }
-    // Fire, embers or fuel fetched to where one of ours is, or to the hearth or shelf. On land nothing else acts.
-    const spots = new Set(
-      things.filter((t) => t.line < SUPPLY && HANDS.has(t.where)).map((t) => t.where),
-    );
-    // On wet sand and in water, fire, embers and fuel do nothing.
-    for (const spot of [...spots, "hearth", "shelf"].filter(canBurnAt))
-      for (const word of ["fire", "embers", "plank"])
-        push(
-          `bring ${word} to ${spot}`,
-          this.run([...things, { line: supply, word, where: spot, version: 1 }]),
-        );
-    // Thrown, food goes up to the ledge, and so does anything shiny while the gull is hungry.
-    const hungry = !this.fed(things);
-    for (const word of this.words) {
-      const kind = kindOf(this.rules, word);
-      if (kind.name === "key" || kind.name === "nest") continue;
-      if ((kind.flags.tasty && !kind.flags.heavy) || (kind.flags.shiny && hungry))
-        push(
-          `send ${word} up`,
-          this.run([...things, { line: supply, word, where: "ledge", version: 1 }]),
-        );
-    }
-    return out;
-  }
-
-  strokes(things: Thing[]): { step: string; things: Thing[] }[] {
-    const out: { step: string; things: Thing[] }[] = [];
-    for (const t of things) {
-      if ((t.line >= SUPPLY && HANDS.has(t.where)) || t.line === LINES.key) continue;
-      const now = kindOf(this.rules, t.word).name;
-      for (const word of this.words) {
-        if (kindOf(this.rules, word).name === now) continue;
-        const next = this.run(
-          things.map((x) => (x.line === t.line ? { ...x, word, version: x.version + 1 } : x)),
-        );
-        if (next)
-          out.push({ step: `rewrite ${t.line}:${t.word} at ${t.where} to ${word}`, things: next });
-        if (t.line >= SUPPLY) {
-          const line = Math.max(...things.map((x) => x.line)) + 1;
-          const twin = this.run([...things, { ...t, line, word }]);
-          if (twin) out.push({ step: `rewrite a twin ${t.word} to ${word}`, things: twin });
-        }
-      }
-    }
-    return out;
-  }
-
-  // Fewest strokes to the goal, up to `most`, with every free move between strokes. `need` is a floor on the strokes a
-  // state still needs: free moves never lower it, so a state that needs more than are left is not expanded.
-  solve(
-    start: Thing[],
-    goal: (things: Thing[]) => boolean,
-    most: number,
-    need: (things: Thing[]) => number = () => 0,
-  ): Found | null {
-    const first = this.run(start)!;
-    let level: Found[] = [{ strokes: 0, path: [] }];
-    let states: Thing[][] = [first];
-    const seen = new Set([keyOf(first)]);
-    for (let strokes = 0; strokes <= most; strokes++) {
-      const queue = level.map((found, index) => ({ found, things: states[index]! }));
-      for (let index = 0; index < queue.length; index++) {
-        const { found, things } = queue[index]!;
-        if (need(things) > most - strokes) continue;
-        if (goal(things)) return found;
-        for (const { step, things: next } of this.free(things)) {
-          const key = keyOf(next);
-          if (seen.has(key)) continue;
-          seen.add(key);
-          queue.push({ found: { strokes, path: [...found.path, step] }, things: next });
-        }
-        expect(seen.size).toBeLessThan(3_000_000);
-      }
-      if (strokes === most) break;
-      level = [];
-      states = [];
-      for (const { found, things } of queue)
-        for (const { step, things: next } of this.strokes(things)) {
-          const key = keyOf(next);
-          if (seen.has(key)) continue;
-          seen.add(key);
-          const made = { strokes: strokes + 1, path: [...found.path, `* ${step}`] };
-          if (goal(next)) return made;
-          level.push(made);
-          states.push(next);
-        }
-    }
-    return null;
-  }
-}
-
-// Our lines by number; supply by word and place; plain spots named by first use, since they're alike.
-function keyOf(things: readonly Thing[]): string {
-  const own = things.filter((t) => t.line < SUPPLY).map((t) => `${t.line}:${t.word}@${t.where}`);
-  const supply = things
-    .filter((t) => t.line >= SUPPLY)
-    .map((t) => `${t.word}@${t.where}`)
-    .sort();
-  const names = new Map<string, string>();
-  return [...own, ...supply]
-    .join(",")
-    .replace(/@(barrel|lamp|bank|board|beacon)\b/g, (_, spot: string) => {
-      if (!names.has(spot)) names.set(spot, `@plain${names.size}`);
-      return names.get(spot)!;
-    });
-}
-
-// Laws only ever write ash or sticks. Every other name the goal wants that no piece it could use has yet takes a stroke,
-// each on a different piece.
-function strokesNeeded(
-  rules: World,
-  crate: Crate,
-  things: readonly Thing[],
-  pieces: readonly number[],
-) {
-  const made = new Set(["ash", "sticks"].map((word) => kindOf(rules, word).name));
-  return crate.goal.filter(
-    ([index, name]) =>
-      !made.has(name) &&
-      !crate.pieces.some((_, piece) => {
-        const thing = things.find((t) => t.line === pieces[piece]);
-        return alike(crate, piece, index) && !!thing && kindOf(rules, thing.word).name === name;
-      }),
-  ).length;
-}
-
-// The par search from where a play has got to: a way to crate `index`'s goal in at most `most` strokes, or null.
-function search(play: Play, index: number, pieces: readonly number[], most: number) {
-  const crate = CRATES[index]!;
-  const start = play.things.filter(
-    (t) =>
-      t.line === LINES.key || t.where === "ledge" || t.where === "nest" || pieces.includes(t.line),
-  );
-  // A loose piece can fill a goal entry, so it stays exact too.
-  const exact = [...crate.goal.map(([piece]) => piece), ...(crate.loose ?? [])];
-  const found = new ParSearch(
-    play.rules,
-    [...crate.pieces.map(([word]) => word), ...crate.goal.map(([, name]) => name)],
-    exact.map((piece) => pieces[piece]!),
-  ).solve(
-    start,
-    (things) => reached(play.rules, crate, things, pieces),
-    most,
-    (things) => strokesNeeded(play.rules, crate, things, pieces),
-  );
-  return found?.path ?? null;
-}
-
 // What the keeper says of an open crate, as the app asks: the line for a piece its lid doesn't mean first, then the
 // crate's own, with the laws that acted on its pieces since the person's last change.
 function keeperSays(play: Play, index: number, pieces: readonly number[]) {
@@ -1375,19 +832,6 @@ function keeperSays(play: Play, index: number, pieces: readonly number[]) {
     stuck: own ?? lines.stuck?.(things, play.island) ?? null,
     hints: hintsFor(index + 1, things, play.island),
   };
-}
-
-// The search's goal: as holds, except a piece of ours tidied to the beach is anywhere hands take it, the islet too.
-function reached(rules: World, crate: Crate, things: readonly Thing[], pieces: readonly number[]) {
-  return matches(crate, (index, name, area) => {
-    const thing = things.find((t) => t.line === pieces[index]);
-    const places = AREAS[area];
-    return (
-      !!thing &&
-      kindOf(rules, thing.word).name === name &&
-      (!places || places.includes(thing.where) || (thing.where === "beach" && area === "shore"))
-    );
-  });
 }
 
 describe("Workshop Island crates", () => {
@@ -1464,6 +908,38 @@ describe("Workshop Island crates", () => {
         play.rewrite(rockFire(play), "lantern");
       play.rewrite(map!, "fish").move(map!, "pack").move(map!, "bay").rewrite(map!, "map");
     },
+    // Chapter four.
+    // A plank, the crab rises and drifts to the islet. The way in is the open gate, and its draught blows the embers
+    // to the shelf, where they go out. The plank goes in the hearth as a fish, the ash back beside it, and with the key
+    // off the gate it's embers again.
+    (play, [crab, embers]) =>
+      play
+        .rewrite(crab!, "plank")
+        .move(LINES.key, "pack")
+        .move(LINES.key, "gate")
+        .move(crab!, "pack")
+        .move(crab!, "hearth")
+        .rewrite(crab!, "fish")
+        .move(embers!, "pack")
+        .move(embers!, "hearth")
+        .move(LINES.key, "pack")
+        .move(LINES.key, "north-shore")
+        .rewrite(embers!, "embers"),
+    // Heavy in the nest, the map breaks it and sinks; the sticks float home and are a nest again there, and the anchor
+    // rises home as a map.
+    (play, [map, nest, anchor]) =>
+      play.rewrite(map!, "anchor").rewrite(nest!, "nest").rewrite(anchor!, "map"),
+    // Food, the crab goes up to Gull Rock from the strait; heavy, it falls in the bay and sinks.
+    (play, [crab]) => play.rewrite(crab!, "fish").rewrite(crab!, "anchor"),
+    // The helper's lens, a map again, rises and floats home, and the nest it broke is a nest again: two Undo edits in
+    // History, or the words typed.
+    (play, [map, nest]) => play.rewrite(map!, "map").rewrite(nest!, "nest"),
+    // A coin while the gull's hungry goes up; the crab as a fish feeds it, so the other coin comes home.
+    (play, [lens, crab, other]) =>
+      play.rewrite(lens!, "coin").rewrite(crab!, "fish").rewrite(other!, "coin"),
+    // The fish falls first and feeds the gull, so the coin passes home; the lens sinks, and the sticks come home.
+    (play, [bottle, , map, nest]) =>
+      play.rewrite(bottle!, "fish").rewrite(map!, "lens").rewrite(nest!, "nest"),
   ];
 
   it("keeps each crate's pieces and goal in step with operations.js", () => {
@@ -1485,6 +961,11 @@ describe("Workshop Island crates", () => {
     expect(listed("GULL")).toEqual({ fed: gull("fed"), hungry: gull("hungry") });
     expect(listed("LIT")).toEqual(CRATES.flatMap((crate, index) => (crate.lit ? [index + 1] : [])));
     expect(listed("LOOSE")).toEqual(numbered((crate) => crate.loose));
+    expect(listed("REPACKED")).toEqual(
+      numbered((crate) =>
+        crate.packed?.map(([piece, word]) => [piece, crate.pieces[piece]![0], word]),
+      ),
+    );
     const areas = new Function(
       "SHORES",
       `return ${source.match(/const AREAS = (\{[\s\S]*?\});/)![1]}`,
@@ -1559,27 +1040,6 @@ describe("Workshop Island crates", () => {
     // A hungry gull takes shiny things off the water: the crab rises as a coin, and is a lantern once it's up.
     [16, (play, [crab]) => play.rewrite(crab!, "coin").rewrite(crab!, "lantern")],
   ];
-  // Every island a crate can land on: either way across the strait, for a crate that takes the gull either way, fed
-  // or hungry, and for one that doesn't wait for Gull Rock's fire, with it lit or out.
-  const islands = CRATES.flatMap((crate, index) =>
-    [false, true].flatMap((raft) =>
-      (crate.gull ? [false] : [false, true]).flatMap((hungry) =>
-        (crate.lit ? [false] : [false, true]).map((fireOut) => ({
-          index,
-          crate,
-          raft,
-          hungry,
-          fireOut,
-        })),
-      ),
-    ),
-  );
-
-  // Crate 18 opened with Gull Rock's fire already out keeps a change under par: the change crate 15's way made, which
-  // the card marks under par.
-  const parOf = (index: number, fireOut: boolean) =>
-    CRATES[index]!.par - (index === 17 && fireOut ? 1 : 0);
-
   it("solves each crate at par from the island the bottles leave", () => {
     for (const { index, raft, hungry, fireOut } of islands)
       for (const [other, route] of [
@@ -1609,22 +1069,6 @@ describe("Workshop Island crates", () => {
           changes: parOf(index, fireOut),
         });
       }
-  });
-
-  it("finds nothing under par", { timeout: 600_000 }, () => {
-    for (const { index, raft, hungry, fireOut } of islands) {
-      const play = afterBottles(raft);
-      const { pieces } = unpack(play, index, hungry, fireOut);
-      // The routes above reach par. Below it, nothing does.
-      const path = search(play, index, pieces, parOf(index, fireOut) - 1);
-      expect({ crate: index + 1, raft, hungry, fireOut, path }).toEqual({
-        crate: index + 1,
-        raft,
-        hungry,
-        fireOut,
-        path: null,
-      });
-    }
   });
 
   it("names the tempting wrong move on the first two crates, and recovers from it", () => {
@@ -1931,6 +1375,224 @@ describe("Workshop Island crates", () => {
     );
   });
 
+  it(
+    "goes over par on each chapter four crate's first idea, says why, and comes back",
+    { timeout: 600_000 },
+    () => {
+      const first = (
+        index: number,
+        idea: (play: Play, pieces: readonly number[]) => void,
+        shows: readonly string[],
+        recover: (play: Play, pieces: readonly number[]) => void,
+        over: number,
+        searched = true,
+      ) => {
+        for (const raft of [false, true]) {
+          const play = afterBottles(raft);
+          const crate = unpack(play, index);
+          idea(play, crate.pieces);
+          const keeper = keeperSays(play, index, crate.pieces);
+          const left = CRATES[index]!.par - crate.changes();
+          expect({
+            crate: index + 1,
+            raft,
+            shows: crate.pieces.map((line) => `${play.thing(line).word}@${play.thing(line).where}`),
+            holds: crate.holds(),
+            said: !!keeper.wrong,
+            under: left < 0 || !searched ? null : search(play, index, crate.pieces, left),
+          }).toEqual({ crate: index + 1, raft, shows, holds: false, said: true, under: null });
+          recover(play, crate.pieces);
+          expect({
+            crate: index + 1,
+            raft,
+            holds: crate.holds(),
+            changes: crate.changes(),
+          }).toEqual({
+            crate: index + 1,
+            raft,
+            holds: true,
+            changes: CRATES[index]!.par + over,
+          });
+        }
+      };
+      // Crate 16's way, the crab raised as food: the sea sends it up to Gull Rock, not in to the hearth.
+      first(
+        18,
+        (play, [crab]) => play.rewrite(crab!, "fish"),
+        ["fish@ledge", "embers@hearth"],
+        (play, [crab, embers]) =>
+          play
+            .rewrite(crab!, "anchor")
+            .rewrite(crab!, "plank")
+            .move(LINES.key, "pack")
+            .move(LINES.key, "gate")
+            .move(crab!, "pack")
+            .move(crab!, "hearth")
+            .rewrite(crab!, "fish")
+            .move(embers!, "pack")
+            .move(embers!, "hearth")
+            .move(LINES.key, "pack")
+            .move(LINES.key, "north-shore")
+            .rewrite(embers!, "embers"),
+        2,
+      );
+      // Crate 14's way out of the nest: the map floats home, and the nest has to be written back.
+      first(
+        19,
+        (play, [, nest]) => play.rewrite(nest!, "plank"),
+        ["map@beach", "plank@beach", "anchor@bay-floor"],
+        (play, [map, nest, anchor]) =>
+          play
+            .rewrite(nest!, "nest")
+            .rewrite(map!, "anchor")
+            .move(map!, "pack")
+            .move(map!, "bay")
+            .rewrite(anchor!, "map"),
+        1,
+      );
+      // Crate 20's way, an anchor where it lies: it sinks, but on the strait floor.
+      first(
+        20,
+        (play, [crab]) => play.rewrite(crab!, "anchor"),
+        ["anchor@strait-floor-1"],
+        (play, [crab]) => play.rewrite(crab!, "fish").rewrite(crab!, "anchor"),
+        1,
+      );
+      // Undo edit on the wrong Repack: the lantern, the light that floats, is a bottle again, and has to be written back.
+      first(
+        21,
+        (play, [, , bottle]) => play.rewrite(bottle!, "bottle"),
+        ["lens@bay-floor", "sticks@beach", "bottle@beach"],
+        (play, [map, nest, bottle]) =>
+          play.rewrite(bottle!, "lantern").rewrite(map!, "map").rewrite(nest!, "nest"),
+        2,
+      );
+      // Feed it first, as crate 24's lid says: both coins come home.
+      first(
+        22,
+        (play, [lens, crab, other]) =>
+          play.rewrite(crab!, "fish").rewrite(lens!, "coin").rewrite(other!, "coin"),
+        ["coin@beach", "fish@ledge", "coin@beach"],
+        (play, [lens, crab]) =>
+          play
+            .rewrite(crab!, "lantern")
+            .move(lens!, "pack")
+            .move(lens!, "bay")
+            .rewrite(crab!, "fish"),
+        2,
+      );
+      // Crate 20's way, the map a lens first: the coin falls before anything feeds the gull.
+      first(
+        23,
+        (play, [, , map]) => play.rewrite(map!, "lens"),
+        ["bottle@beach", "coin@ledge", "lens@bay-floor", "sticks@beach"],
+        (play, [bottle, coin, , nest]) =>
+          play
+            .rewrite(bottle!, "fish")
+            .move(bottle!, "pack")
+            .move(bottle!, "bay")
+            .rewrite(coin!, "anchor")
+            .rewrite(coin!, "coin")
+            .rewrite(nest!, "nest"),
+        2,
+        // Too wide to search: two of its names are missing, and the coin leaves Gull Rock only rewritten, so three more.
+        false,
+      );
+    },
+  );
+
+  // H on a crate open on the table, pressed `times` times, remembering what it said.
+  const askH =
+    (
+      play: Play,
+      index: number,
+      pieces: readonly number[],
+      ui = { hint: 0, told: new Set<string>() },
+    ) =>
+    (times: number) =>
+      Array.from({ length: times }, () =>
+        crateHint({ crate: index + 1, pieces } as Opened, play.island, ui),
+      );
+
+  it("has H after a chapter four trap say where to look, then the rule, then the answer, and keep the answer", () => {
+    const play = afterBottles();
+    const { pieces } = unpack(play, 18);
+    play.rewrite(pieces[0]!, "fish");
+    expect(play.thing(pieces[0]!).where).toBe("ledge");
+    const said = askH(play, 18, pieces)(4);
+    expect(said.slice(0, 3)).toEqual([
+      expect.stringMatching(/^Look at Gull Rock\./),
+      expect.stringMatching(
+        /^Only heavy things fall off Gull Rock, into the bay\. What floats comes home from there\.$/,
+      ),
+      expect.stringMatching(
+        /^The fish.s up on Gull Rock.* fish\. Then carry it in to the hearth\.$/,
+      ),
+    ]);
+    expect(said[3]).toBe(said[2]);
+  });
+
+  it("has crate 23's H follow the way back once the gull ate too soon, never the opening plan", () => {
+    const play = afterBottles();
+    const { pieces, holds, changes } = unpack(play, 22);
+    const [lens, crab, other] = pieces;
+    play.rewrite(crab!, "fish").rewrite(lens!, "coin").rewrite(other!, "coin");
+    const press = askH(play, 22, pieces);
+    expect(press(3)).toEqual([
+      expect.stringMatching(/^Look at Gull Rock\./),
+      expect.stringMatching(/^A fed gull leaves shiny things\./),
+      expect.stringMatching(/^Write the gull's fish as a lantern/),
+    ]);
+    // Halfway back: the gull's hungry, and both coins are home.
+    play.rewrite(crab!, "lantern");
+    expect(press(2)).toEqual(Array(2).fill(expect.stringMatching(/^Throw a coin in the bay/)));
+    play.move(lens!, "pack").move(lens!, "bay");
+    expect(play.thing(lens!).where).toBe("ledge");
+    expect(press(2)).toEqual(
+      Array(2).fill(`A coin's up. Write line ${crab}, on Gull Rock, as a fish.`),
+    );
+    play.rewrite(crab!, "fish");
+    expect({ holds: holds(), changes: changes() }).toEqual({ holds: true, changes: 5 });
+  });
+
+  it("says crate 24's coin line only until something feeds the gull", () => {
+    const play = afterBottles();
+    const { pieces } = unpack(play, 23);
+    const [bottle, coin, map] = pieces;
+    play.rewrite(map!, "lens");
+    expect(keeperSays(play, 23, pieces).wrong).toMatch(/fell before anything fed the gull/);
+    // Fed now, with the coin still up there: the line is done, and H leads home.
+    play.move(bottle!, "pack").rewrite(bottle!, "fish").move(bottle!, "bay");
+    expect([play.thing(bottle!).where, play.thing(coin!).where]).toEqual(["ledge", "ledge"]);
+    expect(keeperSays(play, 23, pieces)).toMatchObject({
+      wrong: null,
+      stuck: [
+        expect.stringMatching(/^Look at Gull Rock\. The coin's up there\./),
+        expect.any(String),
+        expect.any(String),
+      ],
+    });
+  });
+
+  it("names crate 22's wrong Undo edit, and leads back to the lantern", () => {
+    const play = afterBottles();
+    const { pieces } = unpack(play, 21);
+    play.rewrite(pieces[2]!, "bottle");
+    expect(keeperSays(play, 21, pieces)).toMatchObject({
+      wrong: expect.stringMatching(/^That Undo took back the lantern/),
+      stuck: expect.arrayContaining(["Write the bottle as a lantern again."]),
+    });
+  });
+
+  it("lets the gull decide only crates 23 and 24 of chapter four, and keeps 19 and 21 in the east", () => {
+    const four = CRATES.slice(18);
+    expect(four.flatMap((crate, index) => (crate.gull ? [index + 19] : []))).toEqual([23, 24]);
+    expect([four[0]!, four[2]!].map((crate) => crate.goal.map(([, , where]) => where))).toEqual([
+      ["hearth", "hearth"],
+      ["bay-floor"],
+    ]);
+  });
+
   it("says what a later crate's pieces show, not how they got that way", () => {
     // Ash typed over a piece by hand, or over all of them, looks like ash a law made. A line that names a cause would be
     // guessing.
@@ -2020,6 +1682,8 @@ describe("Workshop Island crates", () => {
           for (const piece of crate.pieces.keys()) {
             const play = afterBottles(raft);
             const { pieces } = unpack(play, index);
+            // A piece packed as that word is one the lid names itself.
+            if (crate.pieces[piece]![0] === name) continue;
             const line = pieces[piece]!;
             play.rewrite(line, name);
             const places = AREAS[area];
@@ -2210,17 +1874,23 @@ describe("Workshop Island crates", () => {
         const { pieces } = unpack(play, index);
         const open = { crate: index + 1, pieces } as Opened;
         const ui = { hint: 0, told: new Set<string>() };
-        expect(crateHint(open, play.island, ui)).toBe(keeperSays(play, index, pieces).hints[0]);
+        const first = crateHint(open, play.island, ui);
+        expect(first).toBe(keeperSays(play, index, pieces).hints[0]);
         play.rewrite(pieces[0]!, "ash");
         ui.told.clear();
-        const hints = keeperSays(play, index, pieces).hints;
+        const { hints, stuck } = keeperSays(play, index, pieces);
         const said = Array.from({ length: hints.length + 2 }, () =>
           crateHint(open, play.island, ui),
         );
+        // H that leads back in steps says them in place of the plan, as crate 21's crab ashore does. In chapter
+        // four, a way back of one line is a step too.
+        const back = index >= 3 * CHAPTER && typeof stuck === "string" ? [stuck] : stuck;
         expect({
           crate: index + 1,
           raft,
-          missed: hints.filter((hint) => !said.includes(hint)),
+          missed: Array.isArray(back)
+            ? back.filter((step) => !said.includes(step))
+            : hints.filter((hint) => hint !== first && !said.includes(hint)),
         }).toEqual({
           crate: index + 1,
           raft,
@@ -2405,7 +2075,8 @@ describe("Workshop Island crates", () => {
         expect({ crate: index + 1, raft, after: keeperSays(play, index, pieces).hints }).toEqual({
           crate: index + 1,
           raft,
-          after: before.slice(1),
+          // A repacked crate's pieces moved before anyone touched them: its first hint is about that.
+          after: CRATES[index]!.packed ? before : before.slice(1),
         });
       }
   });
@@ -2592,6 +2263,218 @@ describe("Workshop Island crates", () => {
     expect(blocked(play.island, CRATES[10]!)).toBeNull();
     expect(blocked(hungry, CRATES[10]!)).toBeNull();
   });
+
+  // Round 3: each of these failed on 8d7dd8401.
+  it("leads crate 21's crab back from land, raised as a plank, at the fewest changes", () => {
+    for (const raft of [false, true]) {
+      const play = afterBottles(raft);
+      const { pieces, holds, changes } = unpack(play, 20);
+      const [crab] = pieces;
+      play.rewrite(crab!, "plank");
+      expect(play.thing(crab!).where).toBe("islet-shore");
+      expect(askH(play, 20, pieces)(4)).toEqual([
+        "Look at the plank on the islet's shore. It's out of the water.",
+        "Anything heavy sinks where it goes in the water.",
+        "Write the plank as an anchor. Carry it to the beach, and throw it in the bay.",
+        "Write the plank as an anchor. Carry it to the beach, and throw it in the bay.",
+      ]);
+      play.rewrite(crab!, "anchor").move(crab!, "pack").move(crab!, "bay");
+      expect({ raft, where: play.thing(crab!).where, holds: holds(), changes: changes() }).toEqual({
+        raft,
+        where: "bay-floor",
+        holds: true,
+        changes: 2,
+      });
+    }
+  });
+
+  it("plays no new line for crate 22's two right Undo edits in either order, and none is left at the keep", () => {
+    for (const raft of [false, true])
+      for (const nestFirst of [true, false]) {
+        const play = afterBottles(raft);
+        const { pieces, holds, changes } = unpack(play, 21);
+        const [map, nest] = pieces;
+        // The helper's lens already broke the nest, so its line is what the app holds as the wrong.
+        let wrong = keeperSays(play, 21, pieces).wrong;
+        const said: string[] = [];
+        for (const [line, word] of nestFirst
+          ? ([
+              [nest!, "nest"],
+              [map!, "map"],
+            ] as const)
+          : ([
+              [map!, "map"],
+              [nest!, "nest"],
+            ] as const)) {
+          said.push(
+            ...causes(play, 21, pieces, () => play.rewrite(line, word)).filter(
+              (cause) => cause !== wrong,
+            ),
+          );
+          wrong = keeperSays(play, 21, pieces).wrong;
+        }
+        expect({ raft, nestFirst, said, wrong, holds: holds(), changes: changes() }).toEqual({
+          raft,
+          nestFirst,
+          said: [],
+          wrong: null,
+          holds: true,
+          changes: 2,
+        });
+      }
+  });
+
+  it("says why crate 19's embers went out on the shelf, and H says embers keep only in the hearth", () => {
+    for (const raft of [false, true]) {
+      const play = afterBottles(raft);
+      const { pieces, holds, changes } = unpack(play, 18);
+      const [crab, embers] = pieces;
+      play
+        .rewrite(crab!, "plank")
+        .move(LINES.key, "pack")
+        .move(LINES.key, "gate")
+        .move(crab!, "pack")
+        .move(crab!, "hearth")
+        .rewrite(crab!, "fish");
+      expect(play.thing(embers!).where).toBe("shelf");
+      expect(causes(play, 18, pieces, () => play.rewrite(embers!, "embers"))).toEqual([
+        "Embers keep only in the hearth. Anywhere else, they go out.",
+      ]);
+      expect(askH(play, 18, pieces)(3)).toEqual([
+        expect.stringMatching(/^Look at the ash on the shelf\. The embers went out\.$/),
+        "Embers keep only in the hearth, and the draught blows them out of it while the key's on the gate.",
+        "Carry the ash to the hearth. Take the key off the gate, then write the ash as embers.",
+      ]);
+      play
+        .move(embers!, "pack")
+        .move(embers!, "hearth")
+        .move(LINES.key, "pack")
+        .move(LINES.key, "north-shore")
+        .rewrite(embers!, "embers");
+      expect({ raft, holds: holds(), changes: changes() }).toEqual({
+        raft,
+        holds: true,
+        changes: 4,
+      });
+    }
+  });
+
+  it("keeps chapter four's way back on H while it applies, not the opening plan", () => {
+    const play = afterBottles();
+    const { pieces } = unpack(play, 18, false, true);
+    const [crab] = pieces;
+    play.rewrite(crab!, "fish").rewrite(crab!, "feather");
+    expect(play.thing(crab!).where).toBe("beach");
+    expect(askH(play, 18, pieces)(3)).toEqual(
+      Array(3).fill(
+        "Write the feather as a fish. Carry it in to the hearth. The key on the gate opens the way.",
+      ),
+    );
+    const ballast = afterBottles();
+    const [fish] = unpack(ballast, 20).pieces;
+    ballast.rewrite(fish!, "fish");
+    expect(ballast.thing(fish!).where).toBe("ledge");
+    expect(askH(ballast, 20, [fish!])(3)).toEqual(
+      Array(3).fill(
+        "Write the fish as an anchor. Heavy, it falls off Gull Rock into the bay and sinks.",
+      ),
+    );
+    const carry = afterBottles();
+    const [plank] = unpack(carry, 20).pieces;
+    carry.rewrite(plank!, "plank").move(plank!, "pack");
+    expect(askH(carry, 20, [plank!])(1)).toEqual([
+      "Look at the plank you're holding. It's out of the water.",
+    ]);
+  });
+
+  it("says when crate 20's nest breaks, and H never repeats a step already taken", () => {
+    const play = afterBottles();
+    const { pieces } = unpack(play, 19);
+    const [map, nest] = pieces;
+    expect(causes(play, 19, pieces, () => play.rewrite(map!, "anchor"))).toEqual([
+      "Heavy in the nest: it broke, and the sticks floated home.",
+    ]);
+    expect(play.thing(nest!).word).toBe("sticks");
+    for (const said of askH(play, 19, pieces)(4)) expect(said).not.toMatch(/map as an anchor/);
+    // With the nest back, the old anchor is all that's left, though it hasn't moved.
+    play.rewrite(nest!, "nest");
+    expect(askH(play, 19, pieces)(2)).toEqual(
+      Array(2).fill("Write the old anchor, on the bay floor, as a map: it rises and floats home."),
+    );
+  });
+
+  it("has crate 22's helper repack after the person's own lantern, and stop for a piece written another way", () => {
+    const play = afterBottles();
+    const [map, nest, bottle] = CRATES[21]!.pieces.map(([word, where], offset) => ({
+      line: 991 + offset,
+      word,
+      where,
+      version: 1,
+    }));
+    const row: Opened = {
+      crate: 22,
+      line: 990,
+      since: versions(play) + 3,
+      pieces: [991, 992, 993],
+      lines: null,
+      fair: true,
+      world: "w",
+    };
+    const next = (...pieces: Thing[]) =>
+      crates(new Island([...play.things, ...pieces], play.rules), [row], true, "w").next;
+    const repack = (id: number, word: string) =>
+      ({ op: "pack", crate: 22, id, expectedVersion: 1, word }) as const;
+    expect(next(map!, nest!, bottle!)).toEqual(repack(993, "lantern"));
+    // The person's lantern, written while the read line plays, leaves the map to the helper.
+    expect(next(map!, nest!, { ...bottle!, word: "lantern", version: 2 })).toEqual(
+      repack(991, "lens"),
+    );
+    // A piece written some other way is the person's, and the helper stops.
+    expect(next({ ...map!, word: "plank", version: 2 }, nest!, bottle!)).toBeNull();
+  });
+
+  it("opens a nest crate whose unpack reads back before its row, with no line about the nest", () => {
+    for (const index of [19, 21, 23]) {
+      const play = afterBottles();
+      const crate = CRATES[index]!;
+      if (crate.gull === "hungry") play.rewrite(gullsFish(play), "ash");
+      const box = { line: 990, word: "crate", where: "beacon", version: 1 };
+      const landed = crate.pieces.map(([word, where], offset) => ({
+        line: 991 + offset,
+        word,
+        where,
+        version: 1,
+      }));
+      const row: Opened = {
+        crate: index + 1,
+        line: 990,
+        since: null,
+        pieces: [],
+        lines: null,
+        fair: true,
+        world: "w",
+      };
+      const at = (things: readonly Thing[]) =>
+        crates(new Island(things, play.rules), [row], true, "w");
+      expect(at([...play.things, box]).next).toEqual({
+        op: "unpack",
+        crate: index + 1,
+        line: 990,
+        world: "w",
+      });
+      const { blocked: line, next } = at([...play.things, box, ...landed]);
+      expect({ crate: index + 1, line, next }).toEqual({
+        crate: index + 1,
+        line: null,
+        next: null,
+      });
+      // Something else in the nest still holds it shut.
+      const stray = { line: 999, word: "feather", where: "nest", version: 1 };
+      expect(at([...play.things, box, stray]).blocked).toBe(
+        "The crate wants the nest. Something's in it.",
+      );
+    }
+  });
 });
 
 describe("Workshop Island crates from work", () => {
@@ -2698,16 +2581,6 @@ describe("Workshop Island crates from work", () => {
     expect(workWaits(7, true).join(" ")).toContain("this workspace");
   });
 });
-
-// The fire on Gull Rock, lit in chapter one.
-function rockFire(play: Play): number {
-  return play.island.at("ledge").find((thing) => play.island.is(thing, "hot"))!.line;
-}
-
-// The fish on Gull Rock that keeps the gull fed after the bottles.
-function gullsFish(play: Play): number {
-  return play.things.find((thing) => thing.where === "ledge" && thing.word === "fish")!.line;
-}
 
 // operations.js on a real SQLite ledger, the way the host runs it for the app and for Things. Edit changes the source
 // first, for a test that needs more crates than ship.
@@ -3041,6 +2914,61 @@ describe("Workshop Island crates in the ledger", () => {
     expect(place(torch!)).toBe("kept");
   });
 
+  it("repacks crate 22's lantern and map once each, out of the count, and counts each Undo edit as one change", () => {
+    const { call, readBottles, skipTo, changes, version, move, open } = ledger();
+    const rewrite = rewriter(call, version);
+    readBottles();
+    skipTo(22);
+    const [map, nest, bottle] = open(22);
+    type Packed = { version: number; priorValues: Record<string, string> };
+    const pack = (id: number, word: string) =>
+      call("pack", {
+        id,
+        expectedVersion: version(id),
+        values: { [WORD_FIELD]: word },
+        helper: true,
+      }) as Packed;
+    // History's Undo edit replays Pack, unmarked, with the word it replaced.
+    const undo = (id: number, edit: Packed) =>
+      call("pack", { id, expectedVersion: edit.version, values: edit.priorValues }) as Packed;
+    // Only the crate's own pieces, and only the helper's words.
+    refused(() => pack(nest!, "lens"), "invalid_input");
+    refused(() => pack(map!, "anchor"), "invalid_input");
+    refused(() => pack(bottle!, "lens"), "invalid_input");
+    const lantern = pack(bottle!, "lantern");
+    const packed = pack(map!, "lens");
+    refused(() => pack(map!, "lens"), "invalid_input");
+    // The lens breaks the nest and sinks, and the lantern and sticks float home. None of it is the person's.
+    rewrite(nest!, "sticks", "high");
+    for (const line of [map!, bottle!, nest!]) move(line, "bay");
+    move(map!, "bay-floor");
+    move(bottle!, "beach");
+    move(nest!, "beach");
+    expect(changes()).toBe(0);
+    // Each Undo edit counts, on the wrong Repack too, and so does the Undo edit of that Undo.
+    const bottled = undo(bottle!, lantern);
+    expect(changes()).toBe(1);
+    undo(bottle!, bottled);
+    expect(changes()).toBe(2);
+    undo(map!, packed);
+    // A piece that has left where it landed is the person's: the helper's mark can't repack it.
+    refused(() => pack(map!, "lens"), "invalid_input");
+    rewrite(nest!, "nest");
+    expect(changes()).toBe(4);
+    move(map!, "bay");
+    move(map!, "beach");
+    expect(call("keep", { crate: 22 })).toEqual({ crate: 22, lines: 4 });
+    // A change of the person's before the helper's leaves the helper's out of the count.
+    const early = ledger();
+    early.readBottles();
+    early.skipTo(22);
+    const [own, , light] = early.open(22);
+    rewriter(early.call, early.version)(light!, "lantern");
+    const values = { [WORD_FIELD]: "lens" };
+    early.call("pack", { id: own, expectedVersion: early.version(own!), values, helper: true });
+    expect(early.changes()).toBe(1);
+  });
+
   it("forfeits from the app, and the next crate reuses the last one's lines", () => {
     const { call, one, readBottles, fair, move, open, place } = ledger();
     readBottles();
@@ -3237,6 +3165,36 @@ describe("Workshop Island on a slow machine", () => {
     };
     expect(copies.some((call) => whole(call) && call.args.length === 9)).toBe(true);
     expect(copies.some((call) => call.args.length === 5 && call.args[3] === 704)).toBe(false);
+  });
+
+  it("draws chapter four's moored boat and Wren in the art, and only Wren's name over it", () => {
+    for (const [width, height, scale] of [
+      [1280, 800, 4],
+      [360, 640, 2],
+    ] as const) {
+      const scene = openingScene(world);
+      const canvas = recordingCanvas(width, height);
+      restLight();
+      // A later load: the boat is already in, and Wren is ashore.
+      draw(canvas.getContext() as unknown as CanvasRenderingContext2D, {
+        ...scene,
+        scale,
+        reducedMotion: false,
+        westLight: 4,
+        westFrom: 0,
+      });
+      const copies = canvas.calls.filter((call) => call.name === "drawImage");
+      expect(copies).toHaveLength(1);
+      const art = copies[0]!.args[0] as Recorded;
+      expect(
+        art.calls.some((call) => call.name === "drawImage" && call.args[0] === wren("night")),
+      ).toBe(true);
+      expect(art.calls.some((call) => call.name === "fillText")).toBe(false);
+      expect(
+        canvas.calls.filter((call) => call.name === "fillText").map((call) => call.args[0]),
+      ).toEqual(["Wren"]);
+      art.calls.length = 0;
+    }
   });
 
   it("holds the pennants still with reduced motion", () => {
