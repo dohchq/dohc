@@ -36,6 +36,7 @@ import {
   sanitizeInboxSingleLine,
   validateInboxUrl,
 } from "@dohc/workspace-contracts/inbox";
+import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
 import {
   workspaceDestinationError,
   workspaceNameError,
@@ -318,7 +319,11 @@ export function runPhoneDocumentCollectionRead(
         }
         if (!hasMore) break;
       }
-      return { ok: true, collections, nextPath: hasMore ? cursorPath : null };
+      return phoneWire("documentCollections", {
+        ok: true,
+        collections,
+        nextPath: hasMore ? cursorPath : null,
+      });
     });
     return { result, cursor: currentAccountFeedCursor(storage, workspaceId, null) };
   }

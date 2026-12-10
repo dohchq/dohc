@@ -2,8 +2,9 @@ import { workspaceWords } from "@dohc/interface-words/workspace";
 import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { AGENT_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
+import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { z } from "zod";
-import { each, isFields, okAnswer, segment, text, type Fields, type Model } from "./api";
+import { each, isFields, okAnswer, parse, segment, text, type Fields, type Model } from "./api";
 import { createSharedFlights, REQUEST_TIMEOUT_MS, ServerError, type ServerClient } from "./client";
 
 /** A read's value, and the feed's cursor for what the server's copy had synced when it answered. */
@@ -69,16 +70,14 @@ export function readFiles(
     "listFiles",
     {},
     (result) => {
-      const answer = okAnswer(result);
-      return each(answer?.files, (file) =>
-        isFields(file) && text(file.path) && text(file.objectId, 256)
-          ? {
-              path: file.path,
-              objectId: file.objectId,
-              page: fileKindForPath(file.path).displayKind === "markdown",
-            }
-          : null,
-      );
+      const answer = parse(PHONE_READS.listFiles, result);
+      return answer?.ok
+        ? answer.files.map(({ path, objectId }) => ({
+            path,
+            objectId,
+            page: fileKindForPath(path).displayKind === "markdown",
+          }))
+        : null;
     },
     signal,
   );
