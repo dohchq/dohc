@@ -39,6 +39,9 @@ const EXAMPLE_TESTS = [
   "../../examples/lightbox/api.test.mts",
   "../../examples/hex-tactics/hex-tactics.test.mts",
   "../../examples/workshop-island/workshop-island.test.mts",
+  // The par search, one file per island, so the two run on separate workers.
+  "../../examples/workshop-island/par-floating.test.mts",
+  "../../examples/workshop-island/par-raft.test.mts",
 ];
 
 const common = {
