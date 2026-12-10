@@ -33,6 +33,24 @@ const AutomationUseServerResult = z.union([
   failed,
 ]);
 
+const WEBHOOK_SIGNING_FLAGS = [
+  {
+    name: "--signing",
+    value: "scheme",
+    text: "Take only posts signed by the sender: stripe, github, or hmac-sha256. dohc reads the secret from DOHC_WEBHOOK_SIGNING_SECRET.",
+  },
+  {
+    name: "--tolerance",
+    value: "seconds",
+    text: "With --signing stripe, how old a signature may be, up to 3600. Default 300.",
+  },
+  {
+    name: "--event-types",
+    value: "types",
+    text: "Comma-separated event types to keep, such as checkout.session.completed. dohc answers others and drops them.",
+  },
+];
+
 export const AGENT_SETUP_WRITE_DECLARATIONS = {
   automationUseServer: {
     access: "write",
@@ -103,21 +121,7 @@ export const AGENT_SETUP_WRITE_DECLARATIONS = {
           value: "names",
           text: "Make a website form address. Comma-separated field names to keep, such as email,source. dohc drops every other field.",
         },
-        {
-          name: "--signing",
-          value: "scheme",
-          text: "Take only posts signed by the sender: stripe, github, or hmac-sha256. dohc reads the secret from DOHC_WEBHOOK_SIGNING_SECRET.",
-        },
-        {
-          name: "--tolerance",
-          value: "seconds",
-          text: "How old a Stripe signature may be, up to 3600. Default 300.",
-        },
-        {
-          name: "--event-types",
-          value: "types",
-          text: "Comma-separated event types to keep, such as checkout.session.completed. dohc answers others and drops them.",
-        },
+        ...WEBHOOK_SIGNING_FLAGS,
       ],
       notes: [
         "The address is a secret: anyone who has it can add records. dohc shows it once.",
@@ -160,21 +164,7 @@ export const AGENT_SETUP_WRITE_DECLARATIONS = {
         { name: "--name", value: "name", text: "The new name." },
         { name: "--pause", text: "Stop taking posts: the address answers 404." },
         { name: "--resume", text: "Take posts again." },
-        {
-          name: "--signing",
-          value: "scheme",
-          text: "Take only posts signed by the sender: stripe, github, or hmac-sha256. dohc reads the secret from DOHC_WEBHOOK_SIGNING_SECRET.",
-        },
-        {
-          name: "--tolerance",
-          value: "seconds",
-          text: "How old a Stripe signature may be, up to 3600. Default 300.",
-        },
-        {
-          name: "--event-types",
-          value: "types",
-          text: "Comma-separated event types to keep, such as checkout.session.completed. dohc answers others and drops them.",
-        },
+        ...WEBHOOK_SIGNING_FLAGS,
         { name: "--no-signing", text: "Take unsigned posts again." },
         { name: "--all-events", text: "Keep every event type again." },
       ],

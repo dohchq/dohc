@@ -3,6 +3,7 @@ import {
   extractAllowedIncomingWebhookHeaders,
   formatIncomingWebhookRecord,
   INCOMING_WEBHOOK_DAILY_DELIVERY_CAP,
+  IncomingWebhookUpdateInput,
   MAX_INCOMING_WEBHOOK_BODY_BYTES,
   MAX_INCOMING_WEBHOOK_PENDING_BYTES,
   MAX_INCOMING_WEBHOOK_PENDING_COUNT,
@@ -11,6 +12,16 @@ import {
 } from "./incomingWebhooks";
 
 describe("incomingWebhooks contracts", () => {
+  it("asks an update for at least one real change", () => {
+    const webhookId = "whk_0123456789abcdef0123456789abcdef";
+    expect(IncomingWebhookUpdateInput.safeParse({ webhookId, name: undefined }).success).toBe(
+      false,
+    );
+    expect(IncomingWebhookUpdateInput.safeParse({ webhookId, eventTypes: null }).success).toBe(
+      true,
+    );
+  });
+
   it("parses allowed Content-Type headers and refuses unsupported ones", () => {
     expect(parseIncomingWebhookContentType("application/json")).toBe("application/json");
     expect(parseIncomingWebhookContentType("Application/JSON; charset=utf-8")).toBe(

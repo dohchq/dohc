@@ -189,10 +189,16 @@ describe("parseCliArguments", () => {
     ).toThrow();
     expect(
       parseCliArguments(
+        ["webhook", "update", id, "--signing", "stripe", "--tolerance", "600"],
+        whsec,
+      ),
+    ).toMatchObject({ signing: { scheme: "stripe", toleranceSeconds: 600 } });
+    expect(() =>
+      parseCliArguments(
         ["webhook", "update", id, "--signing", "github", "--tolerance", "600"],
         whsec,
       ),
-    ).toMatchObject({ signing: { scheme: "github", toleranceSeconds: 600 } });
+    ).toThrow("--tolerance needs --signing stripe");
     expect(
       parseCliArguments(["webhook", "update", id, "--no-signing", "--all-events"], {}),
     ).toMatchObject({ verb: "webhookUpdate", signing: null, eventTypes: null });

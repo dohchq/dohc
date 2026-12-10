@@ -1,5 +1,8 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import type { IncomingWebhookSigning } from "@dohc/workspace-contracts/incoming-webhooks";
+import {
+  DEFAULT_INCOMING_WEBHOOK_TOLERANCE_SECONDS,
+  type IncomingWebhookSigning,
+} from "@dohc/workspace-contracts/incoming-webhooks";
 
 function sameHex(expected: string, candidate: string): boolean {
   const left = Buffer.from(expected, "utf8");
@@ -29,12 +32,15 @@ export function verifyIncomingWebhookSignature(input: {
   if (signing.scheme === "stripe") {
     const fields = (headers.get("stripe-signature") ?? "").split(",").map((part) => {
       const at = part.indexOf("=");
-      return [part.slice(0, at).trim(), part.slice(at + 1).trim()] as const;
+      return at < 0
+        ? (["", ""] as const)
+        : ([part.slice(0, at).trim(), part.slice(at + 1).trim()] as const);
     });
     const stamps = fields.filter(([key]) => key === "t");
     const timestamp = stamps.length === 1 ? stamps[0]![1] : "";
     if (!/^\d{1,12}$/u.test(timestamp)) return false;
-    if (Math.abs(input.nowMs / 1000 - Number(timestamp)) > signing.toleranceSeconds) return false;
+    const tolerance = signing.toleranceSeconds ?? DEFAULT_INCOMING_WEBHOOK_TOLERANCE_SECONDS;
+    if (Math.abs(input.nowMs / 1000 - Number(timestamp)) > tolerance) return false;
     const expected = hmacHex(secret, `${timestamp}.`, body);
     return fields.some(([key, value]) => key === "v1" && sameHex(expected, value));
   }
@@ -55,12 +61,13 @@ function jsonField(body: Uint8Array, key: string): string | null {
   }
 }
 
-/** The event a delivery names: GitHub's or a generic event header, else the JSON body's `type`, as Stripe sends. */
+/** The event a delivery names: GitHub's `X-GitHub-Event`, else the JSON body's `type`, as Stripe sends. */
 export function incomingWebhookEventType(
+  scheme: IncomingWebhookSigning["scheme"] | null,
   headers: Pick<Headers, "get">,
   body: Uint8Array,
 ): string | null {
-  return headers.get("x-github-event") ?? headers.get("x-event-type") ?? jsonField(body, "type");
+  return scheme === "github" ? headers.get("x-github-event") : jsonField(body, "type");
 }
 
 /** The sender's own delivery id, so its retries of one event queue once. */
@@ -72,7 +79,7 @@ export function nativeIncomingWebhookDeliveryKey(
   if (scheme === "github") return headers.get("x-github-delivery")?.trim() || null;
   if (scheme === "stripe") {
     const id = jsonField(body, "id");
-    return id && /^evt_[A-Za-z0-9]{1,124}$/u.test(id) ? id : null;
+    return id && /^evt_[A-Za-z0-9_]{1,124}$/u.test(id) ? id : null;
   }
   return null;
 }

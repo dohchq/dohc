@@ -1911,12 +1911,13 @@ describe("signed incoming webhooks", () => {
     expect(row.signing_json).not.toContain(STRIPE_SECRET);
 
     const now = () => Math.floor(1_760_000_000_000 / 1000);
-    const send = (body: string, signature: string | null) =>
+    const send = (body: string, signature: string | null, extra: Record<string, string> = {}) =>
       handler(
         publicHookRequest(token, {
           headers: {
             "content-type": "application/json; charset=utf-8",
             ...(signature === null ? {} : { "stripe-signature": signature }),
+            ...extra,
           },
           body,
         }),
@@ -1957,13 +1958,39 @@ describe("signed incoming webhooks", () => {
       deduplicated: true,
     });
 
+    // Headers Stripe doesn't sign can't split one event into two records.
+    for (const key of ["replay-2", " "]) {
+      const replay = await send(checkoutCompleted, stripeHeader(checkoutCompleted, now() + 60), {
+        "idempotency-key": key,
+      });
+      expect(await replay.json()).toMatchObject({
+        deliveryId: first.deliveryId,
+        deduplicated: true,
+      });
+    }
+    // A re-send of the same event with a changed field is still that event, not a conflict.
+    const resent = checkoutCompleted.replace(
+      '"livemode": false',
+      '"livemode": false, "pending_webhooks": 0',
+    );
+    const again = await send(resent, stripeHeader(resent, now() + 60));
+    expect(again.status).toBe(202);
+    expect(await again.json()).toMatchObject({ deduplicated: true });
+
     const other = checkoutCompleted
       .replace("evt_1QhJ2kLmN3oP4qR5sT6uV7wX", "evt_2other")
       .replace("checkout.session.completed", "customer.created");
-    const ignored = await send(other, stripeHeader(other, now() + 60));
+    // The signed body's type decides, whatever unsigned headers say.
+    const ignored = await send(other, stripeHeader(other, now() + 60), {
+      "x-event-type": "checkout.session.completed",
+      "x-github-event": "checkout.session.completed",
+    });
     expect(ignored.status).toBe(200);
     expect(await ignored.json()).toEqual({ ok: true, ignored: true });
     expect(deliveries(storage)).toBe(1);
+    expect(
+      Number(storage.db.prepare("SELECT COUNT(*) AS count FROM sync_relay_notices").get()?.count),
+    ).toBe(0);
   });
 
   it("checks GitHub and plain HMAC signatures, and keys GitHub retries by delivery id", async () => {
@@ -1990,6 +2017,7 @@ describe("signed incoming webhooks", () => {
       deduplicated: true,
     });
 
+    expect(github.webhook.signing).toEqual({ scheme: "github" });
     const plain = await createSigned(handler, { signing: { scheme: "hmac-sha256", secret } });
     const sendPlain = (signature: string) =>
       handler(
@@ -2002,6 +2030,19 @@ describe("signed incoming webhooks", () => {
     expect((await sendPlain(hmac(secret, "hello"))).status).toBe(202);
     expect((await sendPlain(`sha256=${hmac(secret, "hello").toUpperCase()}`)).status).toBe(202);
     expect(deliveries(storage)).toBe(3);
+
+    // An unsigned webhook can still keep only some event types, read from the body's type.
+    const notes = await createSigned(handler, { eventTypes: ["note.created"] });
+    const sendNote = (type: string) =>
+      handler(
+        publicHookRequest(notes.token, {
+          headers: { "content-type": "application/json", "x-github-event": "note.created" },
+          body: JSON.stringify({ type }),
+        }),
+      );
+    expect(await (await sendNote("note.deleted")).json()).toEqual({ ok: true, ignored: true });
+    expect((await sendNote("note.created")).status).toBe(202);
+    expect(deliveries(storage)).toBe(4);
   });
 
   it("answers 503 when a webhook's sealed secret can't be opened, and never opens it for another webhook", async () => {
@@ -2077,6 +2118,26 @@ describe("signed incoming webhooks", () => {
       }),
     );
     expect(form.status).toBe(400);
+    const { webhook: formHook } = (await (
+      await handler(
+        request("owner", "/sync/ws-1/webhooks", {
+          ...jsonBody({ name: "Signup", collectionPath: "Inbox", form: { fields: ["email"] } }),
+          method: "POST",
+        }),
+      )
+    ).json()) as { webhook: { webhookId: string } };
+    const formPatch = await handler(
+      request("owner", `/sync/ws-1/webhooks/${formHook.webhookId}`, {
+        ...jsonBody({ eventTypes: ["signup"] }),
+        method: "PATCH",
+      }),
+    );
+    expect(formPatch.status).toBe(400);
+    // Only Stripe signs a time, so only Stripe takes a tolerance.
+    expect(
+      (await patch({ signing: { scheme: "github", secret: STRIPE_SECRET, toleranceSeconds: 600 } }))
+        .status,
+    ).toBe(400);
   });
 
   it("adds the signing columns to a store opened by an older build", async () => {

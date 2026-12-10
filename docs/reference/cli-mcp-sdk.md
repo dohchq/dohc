@@ -1530,7 +1530,7 @@ The address is a secret: anyone who has it can add records. dohc shows it once. 
 - `--collection <path>`: Required. The Collection's folder, relative to the workspace root.
 - `--form-fields <names>`: Make a website form address. Comma-separated field names to keep, such as email,source. dohc drops every other field.
 - `--signing <scheme>`: Take only posts signed by the sender: stripe, github, or hmac-sha256. dohc reads the secret from DOHC_WEBHOOK_SIGNING_SECRET.
-- `--tolerance <seconds>`: How old a Stripe signature may be, up to 3600. Default 300.
+- `--tolerance <seconds>`: With --signing stripe, how old a signature may be, up to 3600. Default 300.
 - `--event-types <types>`: Comma-separated event types to keep, such as checkout.session.completed. dohc answers others and drops them.
 
 With `--json`, prints `{ schemaVersion, ok: true, webhook: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, signing?, eventTypes?, pendingCount, recentDeliveries }, endpointUrl }` or `{ schemaVersion, ok: false, reason }`.
@@ -1549,7 +1549,7 @@ Pausing can drop deliveries that haven't reached the Collection yet, and resumin
 - `--pause`: Stop taking posts: the address answers 404.
 - `--resume`: Take posts again.
 - `--signing <scheme>`: Take only posts signed by the sender: stripe, github, or hmac-sha256. dohc reads the secret from DOHC_WEBHOOK_SIGNING_SECRET.
-- `--tolerance <seconds>`: How old a Stripe signature may be, up to 3600. Default 300.
+- `--tolerance <seconds>`: With --signing stripe, how old a signature may be, up to 3600. Default 300.
 - `--event-types <types>`: Comma-separated event types to keep, such as checkout.session.completed. dohc answers others and drops them.
 - `--no-signing`: Take unsigned posts again.
 - `--all-events`: Keep every event type again.

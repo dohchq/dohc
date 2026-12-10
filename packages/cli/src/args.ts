@@ -534,7 +534,7 @@ function webhookSigningInput(input: VerbInput): {
   const scheme = lastValue(input, "--signing");
   const tolerance = lastValue(input, "--tolerance");
   const eventTypes = lastValue(input, "--event-types");
-  if (tolerance !== undefined && scheme === undefined) fail("--tolerance needs --signing");
+  if (tolerance !== undefined && scheme !== "stripe") fail("--tolerance needs --signing stripe");
   const secret = input.env[WEBHOOK_SIGNING_SECRET_ENV];
   if (scheme !== undefined && !secret)
     fail(`--signing reads the signing secret from ${WEBHOOK_SIGNING_SECRET_ENV}; set it first`);

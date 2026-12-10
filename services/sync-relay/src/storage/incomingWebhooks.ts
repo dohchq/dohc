@@ -6,7 +6,7 @@ import {
   INCOMING_WEBHOOK_IDEMPOTENCY_RETENTION_MS,
   IncomingWebhookEventTypes,
   IncomingWebhookForm,
-  IncomingWebhookSigning,
+  type IncomingWebhookSigning,
   MAX_INCOMING_WEBHOOK_FORM_PENDING_COUNT,
   MAX_INCOMING_WEBHOOK_PENDING_BYTES,
   MAX_INCOMING_WEBHOOK_PENDING_COUNT,
@@ -641,7 +641,12 @@ function signingSummary(
   const eventTypes = storedEventTypes(row.event_types_json);
   return {
     ...(signing
-      ? { signing: { scheme: signing.scheme, toleranceSeconds: signing.toleranceSeconds } }
+      ? {
+          signing: {
+            scheme: signing.scheme,
+            ...(signing.toleranceSeconds ? { toleranceSeconds: signing.toleranceSeconds } : {}),
+          },
+        }
       : {}),
     ...(eventTypes ? { eventTypes } : {}),
   };

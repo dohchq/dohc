@@ -59,6 +59,8 @@ const UNKNOWN_TOKEN_PROBE_REFILL_PER_SECOND = 2;
 const ADMIN_BUCKET_CAPACITY = 30;
 const ADMIN_REFILL_PER_SECOND = 1;
 const MAX_TRACKED_KEYS = 20_000;
+const FORM_SIGNING_ERROR =
+  "A website form webhook can't require a signature or keep only some event types.";
 
 export type IncomingWebhookRoute =
   | { readonly route: "incoming-webhook"; readonly token: string }
@@ -255,7 +257,9 @@ export function createIncomingWebhookRoutes(options: {
     const aad = incomingWebhookSigningAad({ workspaceId, webhookId, keyId });
     return {
       scheme: input.scheme,
-      toleranceSeconds: input.toleranceSeconds ?? DEFAULT_INCOMING_WEBHOOK_TOLERANCE_SECONDS,
+      ...(input.scheme === "stripe"
+        ? { toleranceSeconds: input.toleranceSeconds ?? DEFAULT_INCOMING_WEBHOOK_TOLERANCE_SECONDS }
+        : {}),
       keyId,
       sealed: sealWithKeyring(keyring, keyId, aad, input.secret),
     };
@@ -434,16 +438,21 @@ export function createIncomingWebhookRoutes(options: {
         }
         nativeDeliveryKey = nativeIncomingWebhookDeliveryKey(signing.scheme, headers, read.bytes);
       }
-      const eventType = incomingWebhookEventType(request.headers, read.bytes);
+      const eventType = incomingWebhookEventType(
+        signing?.scheme ?? null,
+        request.headers,
+        read.bytes,
+      );
       if (resolved.eventTypes && !(eventType && resolved.eventTypes.includes(eventType))) {
         return webhookJson({ ok: true, ignored: true }, 200);
       }
     }
 
+    // A signed sender's own id wins over headers it didn't sign.
     const rawDeliveryKey =
+      nativeDeliveryKey ??
       request.headers.get("idempotency-key") ??
-      request.headers.get("x-webhook-delivery") ??
-      nativeDeliveryKey;
+      request.headers.get("x-webhook-delivery");
     let deliveryKey: string | null = null;
     if (rawDeliveryKey !== null && rawDeliveryKey.trim() !== "") {
       const trimmedKey = rawDeliveryKey.trim();
@@ -546,6 +555,9 @@ export function createIncomingWebhookRoutes(options: {
             503,
           );
         case "idempotency-conflict":
+          // Stripe re-sends an event with fields such as pending_webhooks changed; it's still that event.
+          if (deliveryKey === nativeDeliveryKey)
+            return webhookJson({ ok: true, deduplicated: true }, 202);
           return webhookJson(
             { ok: false, error: "idempotency key already used with a different payload" },
             409,
@@ -702,9 +714,7 @@ export function createIncomingWebhookRoutes(options: {
                 409,
               );
             case "form-signing":
-              throw badRequest(
-                "A website form webhook can't require a signature or keep only some event types.",
-              );
+              throw badRequest(FORM_SIGNING_ERROR);
             case "invalid-collection":
               throw badRequest("Choose an owned Collection folder in this workspace.");
             case "collection-not-found":
@@ -818,9 +828,7 @@ export function createIncomingWebhookRoutes(options: {
       if (!updated.ok) {
         switch (updated.reason) {
           case "form-signing":
-            throw badRequest(
-              "A website form webhook can't require a signature or keep only some event types.",
-            );
+            throw badRequest(FORM_SIGNING_ERROR);
           case "collection-shared":
             return webhookJson(
               {

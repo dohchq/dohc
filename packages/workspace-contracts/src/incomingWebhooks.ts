@@ -114,7 +114,8 @@ const IncomingWebhookToleranceSeconds = z
 export const IncomingWebhookSigning = z
   .object({
     scheme: IncomingWebhookSigningScheme,
-    toleranceSeconds: IncomingWebhookToleranceSeconds,
+    /** Stripe only: how old its signed timestamp may be. */
+    toleranceSeconds: IncomingWebhookToleranceSeconds.optional(),
   })
   .strict();
 export type IncomingWebhookSigning = z.infer<typeof IncomingWebhookSigning>;
@@ -130,13 +131,22 @@ export const IncomingWebhookSigningInput = z
       .regex(/^[\x21-\x7e]+$/u, "A signing secret is printable text without spaces."),
     toleranceSeconds: IncomingWebhookToleranceSeconds.optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (value) => value.scheme === "stripe" || value.toleranceSeconds === undefined,
+    "Only Stripe signatures carry a time, so only they take a tolerance.",
+  );
 export type IncomingWebhookSigningInput = z.infer<typeof IncomingWebhookSigningInput>;
 
 /** Event types to keep, matched exactly. Others are answered 200 and dropped. */
 export const IncomingWebhookEventTypes = z
   .array(
-    z.string().regex(/^[\x21-\x7e]{1,128}$/u, "Event types are printable text without spaces."),
+    z
+      .string()
+      .regex(
+        /^[A-Za-z0-9._:-]{1,128}$/u,
+        "An event type has 1 to 128 letters, digits, and . _ : -, such as checkout.session.completed.",
+      ),
   )
   .min(1, "List at least one event type.")
   .max(
@@ -208,7 +218,8 @@ export const IncomingWebhookUpdateInput = z
   })
   .strict()
   .refine(
-    (value) => Object.keys(value).some((key) => key !== "webhookId"),
+    (value) =>
+      Object.entries(value).some(([key, entry]) => key !== "webhookId" && entry !== undefined),
     "Provide a new name, paused state, signing secret, or event types.",
   );
 export type IncomingWebhookUpdateInput = z.infer<typeof IncomingWebhookUpdateInput>;
