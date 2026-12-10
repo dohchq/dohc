@@ -306,3 +306,48 @@ it("refuses an account mismatch in the selected-grant response", async () => {
   expect(container.textContent).toContain("could not open this invitation");
   expect(container.textContent).not.toContain("docs/a.md");
 });
+it("keeps a narrow page's file list folded and its toggle focused while a file opens, again, or anew", async () => {
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn((query: string) => ({
+      matches: query.includes("max-width: 720px"),
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })),
+  );
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) =>
+      String(input) === "/api/account/session"
+        ? jsonResponse({ user: { id: "alice", name: "Alice" } })
+        : jsonResponse(files()),
+    ),
+  );
+  const toggle = () => container.querySelector<HTMLButtonElement>(".named-files-toggle");
+  const folded = () => {
+    expect(document.activeElement).toBe(toggle());
+    expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector<HTMLElement>("#named-files-panel")?.hidden).toBe(true);
+  };
+  await render();
+  expect(toggle()).toBeNull();
+  await click("docs/a.md");
+  folded();
+  await act(async () => toggle()!.click());
+  await click("docs/b.md");
+  folded();
+  // The owner renamed the note, so the page stopped with nothing typed.
+  await act(async () => {
+    sessions[1]!.state = {
+      ...sessions[1]!.state,
+      status: "quarantined",
+      reason: "binding-changed",
+    };
+    sessions[1]!.notify();
+  });
+  await act(async () => toggle()!.click());
+  await click("Open current file");
+  expect(sessions).toHaveLength(3);
+  folded();
+});

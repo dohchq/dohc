@@ -75,7 +75,8 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
     { dirty: () => tableDirty.current },
   );
   const selection = note.session && target;
-  const chosen = selection ?? collection;
+  // A file that is still opening keeps the narrow file list collapsed and its toggle focused.
+  const chosen = (note.phase === "opening" ? target : selection) ?? collection;
   const clearSelection = () => {
     setTarget(null);
     setCollection(null);
@@ -313,7 +314,7 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
                 session={note.session}
                 path={selection.path}
                 bodyHidden={!note.shown}
-                onReopen={() => leave(note.open)}
+                onReopen={() => open(selection.objectId, selection.path)}
               />
             </Suspense>
           ) : note.phase === "opening" ? (
