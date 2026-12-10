@@ -7,6 +7,11 @@ export const DRAIN_TIMEOUT_MS = 60_000;
  * capacity until it is sent. The pipe reads it and it never reaches the client.
  */
 export const DRAIN_TIMEOUT_HEADER = "x-dohc-drain-timeout";
+/**
+ * A response header that opts the response out of buffered compression, for streams that must
+ * stay backpressure-driven (such as per-chunk revocation guards). Stripped before reaching the client.
+ */
+export const NO_BUFFER_COMPRESS_HEADER = "x-dohc-no-buffer-compress";
 
 /**
  * Streams a fetch Response body into a node:http response with backpressure.

@@ -1,15 +1,23 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
-import { Readable } from "node:stream";
+import { Readable, type Transform } from "node:stream";
 import { promisify } from "node:util";
-import { gzip } from "node:zlib";
-import { DRAIN_TIMEOUT_HEADER, pipeResponseBody } from "./pipeResponseBody";
+import * as zlib from "node:zlib";
+import {
+  DRAIN_TIMEOUT_HEADER,
+  NO_BUFFER_COMPRESS_HEADER,
+  pipeResponseBody,
+} from "./pipeResponseBody";
 import type { RequestLog } from "./requestLog";
 
-const gzipAsync = promisify(gzip);
-const MIN_COMPRESS_BYTES = 1024;
+const gzipAsync = promisify(zlib.gzip);
+const brotliAsync = promisify(zlib.brotliCompress);
+const zstdAsync = promisify(zlib.zstdCompress);
+const MIN_COMPRESS_BYTES = 512;
 const MAX_COMPRESS_BYTES = 4 * 1024 * 1024;
-const GZIP_LEVEL = 5;
+export type ContentEncoding = "zstd" | "br" | "gzip";
+type RequestEncoding = "gzip" | "zstd";
+const RESPONSE_ENCODINGS: readonly ContentEncoding[] = ["zstd", "br", "gzip"];
 
 export interface ServeFetchHandlerOptions {
   handler: (request: Request) => Promise<Response>;
@@ -53,11 +61,10 @@ export interface ServeFetchHandlerOptions {
   prepareHeaders?: (headers: Headers, incoming: IncomingMessage, url: URL) => void;
   /** Gets one line for each answer, naming the route the handler marked. */
   requestLog?: Pick<RequestLog, "write">;
-  /**
-   * Whether a 200 JSON or text response may be gzip-compressed when the client
-   * accepts gzip. Leave unset to pass raw bytes through untouched.
-   */
+  /** Whether a 200 compressible response (without `Set-Cookie`) may be compressed (`zstd`/`br`/`gzip`). */
   compress?: (url: URL, request: Request, response: Response) => boolean;
+  /** Lazily decompress `gzip`/`zstd` request bodies within `maxBodyBytes` and advertise `Accept-Encoding`. */
+  decompressRequest?: boolean;
 }
 
 /**
@@ -176,6 +183,7 @@ export function serveFetchHandler(options: ServeFetchHandlerOptions): Server {
           outgoing,
           closeAfter,
           options.compress && request ? { url, request, allow: options.compress } : undefined,
+          options.decompressRequest,
         );
       };
       const disconnect = new AbortController();
@@ -193,6 +201,15 @@ export function serveFetchHandler(options: ServeFetchHandlerOptions): Server {
       const headers = new Headers(incoming.headers as Record<string, string>);
       options.prepareHeaders?.(headers, incoming, url);
       const hasBody = method !== "GET" && method !== "HEAD";
+      const reqEnc =
+        options.decompressRequest && hasBody
+          ? parseRequestEncoding(incoming.headers["content-encoding"])
+          : "identity";
+      if (reqEnc === null) return void answer(new Response(null, { status: 415 }), incoming);
+      if (reqEnc !== "identity") {
+        headers.delete("content-encoding");
+        headers.delete("content-length");
+      }
       // A request that frames no body reaches its handler with a null body.
       const framed =
         incoming.headers["transfer-encoding"] !== undefined ||
@@ -203,8 +220,25 @@ export function serveFetchHandler(options: ServeFetchHandlerOptions): Server {
         }) as ReadableStream<Uint8Array>;
       let body: ReadableStream<Uint8Array> | null = null;
       let readFirst = false;
+      let clearBodyTimer = () => {};
+      const refuse = (response: Response, reason: RefusedRequest): RefusedRequest => {
+        clearBodyTimer();
+        disconnect.abort(reason);
+        void answer(response, incoming);
+        return reason;
+      };
+      const badEncoding = () =>
+        refuse(
+          new Response(null, { status: 400 }),
+          new RefusedRequest("Bad encoding", "AbortError"),
+        );
       if (options.streamBody?.(url, method)) {
-        body = hasBody ? upload() : null;
+        body =
+          !hasBody || (reqEnc !== "identity" && !framed)
+            ? null
+            : reqEnc === "identity"
+              ? upload()
+              : createDecompressStream(incoming, reqEnc, disconnect.signal, badEncoding);
       } else if (hasBody && framed) {
         const maxBodyBytes = options.maxBodyBytes(url);
         readFirst = maxBodyBytes <= READ_FIRST_BYTES;
@@ -216,12 +250,6 @@ export function serveFetchHandler(options: ServeFetchHandlerOptions): Server {
           );
           return;
         }
-        const refuse = (response: Response, reason: RefusedRequest): RefusedRequest => {
-          clearTimeout(bodyTimer);
-          disconnect.abort(reason);
-          void answer(response, incoming);
-          return reason;
-        };
         const bodyTimer = setTimeout(() => {
           draining = false;
           bounded.abort(
@@ -232,30 +260,31 @@ export function serveFetchHandler(options: ServeFetchHandlerOptions): Server {
           );
         }, BODY_RECEIPT_MS);
         bodyTimer.unref();
-        const clearBodyTimer = () => clearTimeout(bodyTimer);
+        clearBodyTimer = () => clearTimeout(bodyTimer);
         incoming.once("end", clearBodyTimer);
         incoming.once("close", clearBodyTimer);
         outgoing.once("close", clearBodyTimer);
         const bounded = new AbortController();
         let received = 0;
-        const tooLarge = () =>
+        let wireReceived = 0;
+        const tooLarge = (bytes = received) =>
           refuse(
-            options.oversized(url, { limit: maxBodyBytes, bytes: received, declared: false }),
+            options.oversized(url, { limit: maxBodyBytes, bytes, declared: false }),
             new RefusedRequest("Request body too large", "AbortError"),
           );
         // A caller refused for the budget has passed its handler's check. Its client may read
         // nothing until it has sent the whole body, so the rest is read and dropped before the answer.
-        const drain = async (source: ReadableStream<Uint8Array>) => {
+        const drain = async (source: ReadableStream<Uint8Array>, count = received) => {
           if (!draining) return;
           const reader = source.getReader();
           for (;;) {
             const next = await reader.read().catch(() => null);
             if (next === null || !draining) return;
             if (next.done) break;
-            received += next.value.byteLength;
-            if (received > maxBodyBytes) {
+            count += next.value.byteLength;
+            if (count > maxBodyBytes) {
               draining = false;
-              tooLarge();
+              tooLarge(count);
               return;
             }
           }
@@ -263,51 +292,56 @@ export function serveFetchHandler(options: ServeFetchHandlerOptions): Server {
           draining = false;
           void answer(options.busy?.(url) ?? new Response(null, { status: 503 }));
         };
-        const source = upload();
-        const counted = new TransformStream<Uint8Array, Uint8Array>({
-          start(controller) {
-            bounded.signal.addEventListener(
-              "abort",
-              () => controller.error(bounded.signal.reason),
-              {
+        const admitChunk = (chunk: Uint8Array): RefusedRequest | null => {
+          received += chunk.byteLength;
+          if (received > maxBodyBytes) return tooLarge();
+          const budget = options.bodiesInFlight;
+          if (budget && !readFirst) {
+            if (reserved === 0) caller = budget.caller(headers);
+            const callerBytes = callerBytesInFlight.get(caller) ?? 0;
+            if (
+              bytesInFlight + chunk.byteLength > budget.maxBytes ||
+              callerBytes + chunk.byteLength > budget.maxBytesPerCaller
+            ) {
+              const reason = new RefusedRequest(
+                "Request bodies in flight are at their budget",
+                "AbortError",
+              );
+              draining = true;
+              release();
+              disconnect.abort(reason);
+              return reason;
+            }
+            bytesInFlight += chunk.byteLength;
+            callerBytesInFlight.set(caller, callerBytes + chunk.byteLength);
+            reserved += chunk.byteLength;
+          }
+          return null;
+        };
+        if (reqEnc !== "identity") {
+          body = createDecompressStream(incoming, reqEnc, disconnect.signal, badEncoding, {
+            signal: bounded.signal,
+            onWire: (n) => ((wireReceived += n) > maxBodyBytes ? tooLarge(wireReceived) : null),
+            onChunk: admitChunk,
+            onDrain: () => void (draining && drain(upload(), wireReceived)),
+          });
+        } else {
+          const source = upload();
+          const counted = new TransformStream<Uint8Array, Uint8Array>({
+            start: (c) =>
+              bounded.signal.addEventListener("abort", () => c.error(bounded.signal.reason), {
                 once: true,
-              },
-            );
-          },
-          transform(chunk, controller) {
-            received += chunk.byteLength;
-            if (received > maxBodyBytes) {
-              controller.error(tooLarge());
-              return;
-            }
-            const budget = options.bodiesInFlight;
-            if (budget && !readFirst) {
-              if (reserved === 0) caller = budget.caller(headers);
-              const callerBytes = callerBytesInFlight.get(caller) ?? 0;
-              if (
-                bytesInFlight + chunk.byteLength > budget.maxBytes ||
-                callerBytes + chunk.byteLength > budget.maxBytesPerCaller
-              ) {
-                const reason = new RefusedRequest(
-                  "Request bodies in flight are at their budget",
-                  "AbortError",
-                );
-                draining = true;
-                release();
-                disconnect.abort(reason);
-                controller.error(reason);
-                return;
-              }
-              bytesInFlight += chunk.byteLength;
-              callerBytesInFlight.set(caller, callerBytes + chunk.byteLength);
-              reserved += chunk.byteLength;
-            }
-            controller.enqueue(chunk);
-          },
-        });
-        // A handler that stops reading early still answers before the connection closes.
-        void source.pipeTo(counted.writable, { preventCancel: true }).catch(() => drain(source));
-        body = counted.readable;
+              }),
+            transform(chunk, c) {
+              const err = admitChunk(chunk);
+              if (err) c.error(err);
+              else c.enqueue(chunk);
+            },
+          });
+          // A handler that stops reading early still answers before the connection closes.
+          void source.pipeTo(counted.writable, { preventCancel: true }).catch(() => drain(source));
+          body = counted.readable;
+        }
       }
       const start = (body: ReadableStream<Uint8Array> | ArrayBuffer | null) => {
         const init: RequestInit & { duplex: "half" } = {
@@ -352,26 +386,177 @@ interface CompressContext {
   readonly allow: (url: URL, request: Request, response: Response) => boolean;
 }
 
-function acceptsGzip(header: string | null): boolean {
-  if (!header) return false;
-  let wildcard: number | null = null;
-  let explicit: number | null = null;
-  for (const part of header.split(",")) {
-    const [rawName, ...params] = part.trim().split(";");
-    const name = rawName?.trim().toLowerCase();
-    if (name !== "gzip" && name !== "x-gzip" && name !== "*") continue;
-    const qParam = params.map((p) => p.trim().toLowerCase()).find((p) => p.startsWith("q="));
-    const parsed = qParam ? Number(qParam.slice(2)) : 1;
-    const q = Number.isFinite(parsed) ? parsed : 0;
-    if (name === "*") wildcard = Math.max(wildcard ?? -1, q);
-    else explicit = Math.max(explicit ?? -1, q);
-  }
-  return explicit !== null ? explicit > 0 : (wildcard ?? 0) > 0;
+const ENCODERS: Record<ContentEncoding, (raw: Buffer, s: boolean) => Promise<Buffer>> = {
+  zstd: (b, s) => zstdAsync(b, { params: { [zlib.constants.ZSTD_c_compressionLevel]: s ? 6 : 3 } }),
+  br: (b, s) => brotliAsync(b, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: s ? 6 : 4 } }),
+  gzip: (b, s) => gzipAsync(b, { level: s ? 6 : 5 }),
+};
+
+function parseRequestEncoding(
+  h: string | string[] | undefined,
+): RequestEncoding | "identity" | null {
+  const r = (Array.isArray(h) ? h.join(",") : (h ?? "")).trim().toLowerCase();
+  if (!r || r === "identity") return "identity";
+  return r === "gzip" || r === "x-gzip" ? "gzip" : r === "zstd" ? "zstd" : null;
 }
 
-function isCompressibleType(contentType: string | null): boolean {
-  const media = contentType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  return media === "application/json" || media.startsWith("text/") || media.endsWith("+json");
+function createDecompressStream(
+  incoming: IncomingMessage,
+  encoding: RequestEncoding,
+  disconnectSignal: AbortSignal,
+  onCorrupt: () => Error,
+  b?: {
+    signal: AbortSignal;
+    onWire: (n: number) => Error | null;
+    onChunk: (c: Uint8Array) => Error | null;
+    onDrain: () => void;
+  },
+): ReadableStream<Uint8Array> {
+  let dec: Transform | null = null;
+  let iter: AsyncIterator<Buffer> | null = null;
+  let refused: Error | null = null;
+  let drained = false;
+  const clientClosed = () =>
+    disconnectSignal.reason instanceof Error
+      ? disconnectSignal.reason
+      : new Error("Client closed request");
+  const stop = (drain = false) => {
+    disconnectSignal.removeEventListener("abort", onDisconnect);
+    incoming.off("close", onClose);
+    b?.signal.removeEventListener("abort", onAbort);
+    if (b) incoming.off("data", onWire);
+    if (dec) {
+      incoming.unpipe(dec);
+      incoming.pause();
+      dec.destroy();
+      dec = null;
+    }
+    if (drain && !drained) {
+      drained = true;
+      b?.onDrain();
+    }
+  };
+  const fail = (err: Error) => {
+    refused ??= err;
+    const d = dec;
+    dec = null;
+    if (d) {
+      incoming.unpipe(d);
+      incoming.pause();
+      d.destroy(refused);
+    }
+    stop();
+  };
+  const onWire = (c: Buffer) => {
+    const e = b!.onWire(c.byteLength);
+    if (e) fail(e);
+  };
+  const onAbort = () =>
+    fail(b?.signal.reason instanceof Error ? b.signal.reason : new Error("Aborted"));
+  const onDisconnect = () => fail(clientClosed());
+  const onClose = () => {
+    if (!incoming.complete) fail(new Error("Client closed request"));
+  };
+  return new ReadableStream<Uint8Array>(
+    {
+      start() {
+        disconnectSignal.addEventListener("abort", onDisconnect, { once: true });
+        incoming.once("close", onClose);
+        b?.signal.addEventListener("abort", onAbort, { once: true });
+      },
+      async pull(ctrl) {
+        if (refused) return ctrl.error(refused);
+        if (disconnectSignal.aborted || (incoming.destroyed && !incoming.complete)) {
+          stop();
+          return ctrl.error((refused = clientClosed()));
+        }
+        if (!iter) {
+          dec =
+            encoding === "zstd"
+              ? zlib.createZstdDecompress({
+                  chunkSize: 16_384,
+                  params: { [zlib.constants.ZSTD_d_windowLogMax]: 23 },
+                })
+              : zlib.createGunzip({ chunkSize: 16_384 });
+          iter = dec[Symbol.asyncIterator]();
+          if (b) incoming.on("data", onWire);
+          incoming.pipe(dec);
+        }
+        try {
+          const next = await iter.next();
+          if (next.done) {
+            stop();
+            return refused ? ctrl.error(refused) : ctrl.close();
+          }
+          const err = b?.onChunk(next.value);
+          if (err) {
+            stop(true);
+            return ctrl.error((refused = err));
+          }
+          ctrl.enqueue(next.value);
+        } catch {
+          stop();
+          ctrl.error(refused ?? onCorrupt());
+        }
+      },
+      cancel: () => stop(true),
+    },
+    { highWaterMark: 0 },
+  );
+}
+
+/** Picks the best supported encoding from `Accept-Encoding` per RFC 9110 (`zstd` > `br` > `gzip`). */
+export function negotiateEncoding(header: string | null): ContentEncoding | null {
+  if (!header) return null;
+  let wildcard: number | null = null;
+  const explicit: Partial<Record<ContentEncoding, number>> = {};
+  for (const part of header.split(",")) {
+    const [rawName, ...params] = part.trim().split(";");
+    const raw = rawName?.trim().toLowerCase();
+    const name = raw === "x-gzip" ? "gzip" : raw;
+    if (name !== "zstd" && name !== "br" && name !== "gzip" && name !== "*") continue;
+    const qParam = params.map((p) => p.trim().toLowerCase()).find((p) => p.startsWith("q="));
+    const parsed = qParam ? Number(qParam.slice(2)) : 1;
+    const q = Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 0;
+    if (name === "*") wildcard = Math.max(wildcard ?? -1, q);
+    else explicit[name] = Math.max(explicit[name] ?? -1, q);
+  }
+  let best: ContentEncoding | null = null;
+  let bestQ = 0;
+  for (const enc of RESPONSE_ENCODINGS) {
+    const q = explicit[enc] ?? wildcard ?? 0;
+    if (q > bestQ) [best, bestQ] = [enc, q];
+  }
+  return best;
+}
+
+/** RFC 9110 weak comparison for `If-None-Match` against a strong or weak ETag. */
+export function matchesIfNoneMatch(header: string | null, etag: string): boolean {
+  if (!header) return false;
+  if (header.trim() === "*") return true;
+  const target = /^(?:W\/)?("[^"]*")$/u.exec(etag.trim())?.[1];
+  return (
+    target !== undefined &&
+    [...header.matchAll(/(?:^|,)\s*(?:W\/)?("[^"]*")(?=\s*(?:,|$))/gu)].some((m) => m[1] === target)
+  );
+}
+
+const COMPRESSIBLE_MEDIA =
+  /^(?:text\/|application\/(?:json|javascript|wasm|octet-stream)$|image\/svg\+xml$|.+\+json$)/u;
+const MAGIC_HEX =
+  /^(?:89504e47|ffd8ff|47494638|1f8b|28b52ffd|504b0304|25504446|774f46|4f676753|664c6143|494433|ff[ef])|^52494646.{8}57454250|^.{8}66747970/u;
+const hasCompressedMagic = (b: Buffer): boolean =>
+  b.byteLength >= 4 && MAGIC_HEX.test(b.subarray(0, 12).toString("hex"));
+
+/** Pre-computes smaller `zstd`/`br`/`gzip` variants for static assets >= 512 B. */
+export async function precompressStaticAsset(
+  raw: Buffer,
+): Promise<Partial<Record<ContentEncoding, Buffer>>> {
+  if (raw.byteLength < MIN_COMPRESS_BYTES || raw.byteLength > MAX_COMPRESS_BYTES) return {};
+  const entries = await Promise.all(
+    RESPONSE_ENCODINGS.map(async (e) => [e, await ENCODERS[e](raw, true)] as const),
+  );
+  return Object.fromEntries(entries.filter(([, b]) => b.byteLength < raw.byteLength));
 }
 
 function appendVaryAcceptEncoding(outgoing: ServerResponse): void {
@@ -388,13 +573,14 @@ function appendVaryAcceptEncoding(outgoing: ServerResponse): void {
 async function writeCompressedOrRaw(
   response: Response,
   outgoing: ServerResponse,
-  wantsGzip: boolean,
+  encoding: ContentEncoding | null,
+  octetStream: boolean,
 ): Promise<void> {
   if (!response.body) return void outgoing.end();
   const rawLength = response.headers.get("content-length");
   const declared = rawLength !== null && rawLength !== "" ? Number(rawLength) : Number.NaN;
   if (
-    !wantsGzip ||
+    !encoding ||
     (Number.isFinite(declared) && (declared < MIN_COMPRESS_BYTES || declared > MAX_COMPRESS_BYTES))
   )
     return pipeResponseBody(response, outgoing);
@@ -432,11 +618,15 @@ async function writeCompressedOrRaw(
     }
     if (outgoing.destroyed) return;
     const raw = Buffer.concat(chunks, total);
-    const zipped =
-      raw.byteLength >= MIN_COMPRESS_BYTES ? await gzipAsync(raw, { level: GZIP_LEVEL }) : null;
+    const skip = raw.byteLength < MIN_COMPRESS_BYTES || (octetStream && hasCompressedMagic(raw));
+    const zipped = skip ? null : await ENCODERS[encoding](raw, false);
     if (outgoing.destroyed) return;
     const out = zipped && zipped.byteLength < raw.byteLength ? zipped : raw;
-    if (out === zipped) outgoing.setHeader("content-encoding", "gzip");
+    if (out === zipped) {
+      outgoing.setHeader("content-encoding", encoding);
+      const etag = outgoing.getHeader("etag");
+      if (typeof etag === "string" && etag.startsWith('"')) outgoing.setHeader("etag", `W/${etag}`);
+    }
     outgoing.setHeader("content-length", String(out.byteLength));
     outgoing.end(out);
   } catch {
@@ -454,6 +644,7 @@ async function writeResponse(
   outgoing: ServerResponse,
   closeAfter?: IncomingMessage,
   compress?: CompressContext,
+  advertiseAcceptEncoding?: boolean,
 ): Promise<void> {
   if (outgoing.destroyed) {
     await response.body?.cancel().catch(() => undefined);
@@ -461,10 +652,13 @@ async function writeResponse(
   }
   outgoing.statusCode = response.status;
   for (const [key, value] of response.headers) {
-    if (key !== "set-cookie" && key !== DRAIN_TIMEOUT_HEADER) outgoing.setHeader(key, value);
+    if (key !== "set-cookie" && key !== DRAIN_TIMEOUT_HEADER && key !== NO_BUFFER_COMPRESS_HEADER)
+      outgoing.setHeader(key, value);
   }
   const setCookies = response.headers.getSetCookie();
   if (setCookies.length > 0) outgoing.setHeader("set-cookie", setCookies);
+  if (advertiseAcceptEncoding && !outgoing.hasHeader("accept-encoding"))
+    outgoing.setHeader("accept-encoding", "gzip, zstd");
   if (closeAfter) {
     // Flush the refusal and close our side, leaving the rest of the upload
     // unread. Node would destroy the connection as soon as the answer flushes;
@@ -479,22 +673,25 @@ async function writeResponse(
     outgoing.end(Buffer.from(await response.arrayBuffer()));
     return;
   }
+  const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
   const mayCompress =
     compress !== undefined &&
     response.status === 200 &&
     response.body !== null &&
     compress.request.method !== "HEAD" &&
     !response.headers.has("content-encoding") &&
-    !response.headers.has("etag") &&
+    !response.headers.has("set-cookie") &&
     !response.headers.has(DRAIN_TIMEOUT_HEADER) &&
-    isCompressibleType(response.headers.get("content-type")) &&
+    !response.headers.has(NO_BUFFER_COMPRESS_HEADER) &&
+    COMPRESSIBLE_MEDIA.test(media) &&
     compress.allow(compress.url, compress.request, response);
   if (mayCompress) {
     appendVaryAcceptEncoding(outgoing);
     await writeCompressedOrRaw(
       response,
       outgoing,
-      acceptsGzip(compress.request.headers.get("accept-encoding")),
+      negotiateEncoding(compress.request.headers.get("accept-encoding")),
+      media === "application/octet-stream",
     );
     return;
   }

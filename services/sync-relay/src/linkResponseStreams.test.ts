@@ -1,3 +1,6 @@
+import { request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
+import { serveFetchHandler } from "@dohc/service-http";
 import { describe, expect, it } from "vitest";
 import { guardedByteResponse } from "./linkResponseStreams";
 
@@ -51,5 +54,121 @@ describe("guardedByteResponse", () => {
       },
     );
     await expect(response.body!.getReader().read()).rejects.toThrow("fenced");
+  });
+
+  it("streams multi-chunk guarded responses without buffered compression so revocation stops mid-transfer", async () => {
+    const payload = Buffer.alloc(256 * 1024, 0x61);
+    let emitted = -1;
+    let pulls = 0;
+    let terminateStream: (() => void) | null = null;
+    let releaseSecondPull!: () => void;
+    const secondPullGate = new Promise<void>((resolve) => {
+      releaseSecondPull = resolve;
+    });
+    const server = serveFetchHandler({
+      compress: () => true,
+      maxBodyBytes: () => 64 * 1024,
+      oversized: () => new Response(null, { status: 413 }),
+      failure: () => new Response(null, { status: 500 }),
+      handler: async (request) =>
+        guardedByteResponse(
+          payload,
+          {
+            "content-type": "application/octet-stream",
+            "content-length": String(payload.byteLength),
+          },
+          {
+            register: (terminate) => {
+              terminateStream = terminate;
+              return () => undefined;
+            },
+            release: (n) => {
+              emitted = n;
+            },
+            terminatedMessage: "revoked mid-transfer",
+            refresh: async () => {
+              pulls += 1;
+              if (pulls === 2) await secondPullGate;
+            },
+            signal: request.signal,
+          },
+        ),
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const outcome = await new Promise<{
+        status: number;
+        headers: Record<string, string | string[] | undefined>;
+        receivedBytes: number;
+        aborted: boolean;
+      }>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          releaseSecondPull();
+          reject(new Error("timed out waiting for first chunk (response was eagerly buffered)"));
+        }, 1_500);
+        const req = httpRequest(
+          `http://127.0.0.1:${port}/blob`,
+          { headers: { "accept-encoding": "zstd, br, gzip" } },
+          (res) => {
+            let receivedBytes = 0;
+            let revoked = false;
+            res.on("data", (chunk: Buffer) => {
+              receivedBytes += chunk.byteLength;
+              if (!revoked) {
+                revoked = true;
+                res.pause();
+                // Client received first chunk; revoke access before chunk 2 is allowed through.
+                terminateStream?.();
+                releaseSecondPull();
+                res.resume();
+              }
+            });
+            res.on("end", () => {
+              clearTimeout(timer);
+              resolve({
+                status: res.statusCode ?? 0,
+                headers: res.headers,
+                receivedBytes,
+                aborted: false,
+              });
+            });
+            res.on("aborted", () => {
+              clearTimeout(timer);
+              resolve({
+                status: res.statusCode ?? 0,
+                headers: res.headers,
+                receivedBytes,
+                aborted: true,
+              });
+            });
+            res.on("error", () => {
+              clearTimeout(timer);
+              resolve({
+                status: res.statusCode ?? 0,
+                headers: res.headers,
+                receivedBytes,
+                aborted: true,
+              });
+            });
+          },
+        );
+        req.on("error", () => undefined);
+        req.end();
+      });
+
+      expect(outcome.status).toBe(200);
+      expect(outcome.headers["content-encoding"]).toBeUndefined();
+      expect(outcome.headers["x-dohc-no-buffer-compress"]).toBeUndefined();
+      expect(outcome.aborted).toBe(true);
+      expect(emitted).toBe(64 * 1024);
+      expect(outcome.receivedBytes).toBeLessThanOrEqual(64 * 1024);
+    } finally {
+      releaseSecondPull();
+      await new Promise<void>((r) => {
+        server.closeAllConnections();
+        server.close(() => r());
+      });
+    }
   });
 });

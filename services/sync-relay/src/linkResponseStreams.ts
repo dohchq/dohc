@@ -1,3 +1,5 @@
+import { NO_BUFFER_COMPRESS_HEADER } from "@dohc/service-http";
+
 const STREAM_CHUNK_BYTES = 64 * 1024;
 const LINK_BLOB_INFLIGHT_BYTES_PER_GRANT = 64 * 1024 * 1024;
 export const LINK_BLOB_INFLIGHT_BYTES_TOTAL = 256 * 1024 * 1024;
@@ -79,7 +81,10 @@ export function guardedByteResponse(
   );
   return new Response(body, {
     status: 200,
-    headers,
+    headers:
+      bytes.byteLength > STREAM_CHUNK_BYTES
+        ? { ...headers, [NO_BUFFER_COMPRESS_HEADER]: "1" }
+        : headers,
   });
 }
 

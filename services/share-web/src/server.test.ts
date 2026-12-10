@@ -3,9 +3,13 @@ import {
   ACCOUNT_DELETION_PATH,
   ACCOUNT_DELETION_KEY_HEADER,
 } from "@dohc/security-contract/account-deletion";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { brotliDecompressSync, gunzipSync, zstdDecompressSync } from "node:zlib";
+import { serveFetchHandler } from "@dohc/service-http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   RELAY_API_VERSION,
@@ -20,6 +24,7 @@ import {
   createShareWebApplication,
   type CreateShareWebApplicationOptions,
   EXCHANGE_GLOBAL_BUCKET_CAPACITY,
+  isCompressibleShareWebResponse,
   LINK_SESSION_RENEWAL_GRACE_MS,
   MAX_SESSIONS_PER_GRANT,
   SHARE_WEB_CSP,
@@ -5015,5 +5020,250 @@ describe("the owner's page open on a share-web with no owner gateway", () => {
     expect(answer.status).toBe(409);
     expect(await answer.json()).toEqual({ ok: false, code: "live_hosting_unsupported" });
     expect(fetchRelay).not.toHaveBeenCalled();
+  });
+});
+
+describe("share-web HTTP compression, BREACH allowlist, Undici proxy safety, and static cache", () => {
+  it("enforces BREACH-safe compression allowlist and rejects auth, token, launch, and Set-Cookie responses", () => {
+    const check = (method: string, path: string, response?: Response) => {
+      const url = new URL(`https://${HOST}${path}`);
+      return isCompressibleShareWebResponse(url, new Request(url, { method }), response);
+    };
+
+    for (const [method, path] of [
+      ["GET", "/l/abc123"],
+      ["POST", "/mcp/s/secret123"],
+      ["GET", "/mcp/agent/ws1"],
+      ["GET", "/api/view/meta"],
+      ["GET", "/api/view/current"],
+      ["GET", "/api/view/log"],
+      ["GET", "/api/view/discussion"],
+      ["GET", "/api/view/discussion/activity"],
+      ["GET", "/api/view/chat/channels"],
+      ["GET", "/api/view/chat/messages"],
+      ["GET", "/api/named-chat/channels"],
+      ["GET", "/api/named-chat/messages"],
+      ["POST", "/api/named/collections"],
+      ["POST", "/api/live/named-documents"],
+      ["GET", "/api/apps"],
+      ["GET", "/api/apps/source"],
+      ["POST", "/backend"],
+      ["POST", "/collection"],
+    ] as const) {
+      expect(check(method, path), `ALLOW ${method} ${path}`).toBe(true);
+    }
+
+    for (const [method, path] of [
+      ["POST", "/oauth/token"],
+      ["GET", "/oauth/authorize"],
+      ["POST", "/api/exchange"],
+      ["POST", "/api/handoff"],
+      ["GET", "/api/account/session"],
+      ["POST", "/api/account/sign-in"],
+      ["POST", "/api/apps/launch"],
+      ["POST", "/api/apps/phone-launch"],
+      ["GET", "/bootstrap"],
+      ["POST", "/api/live/named-ticket"],
+      ["POST", "/api/live/link-ticket"],
+      ["POST", "/api/live/member-open"],
+      ["POST", "/api/live/owner-open"],
+      ["POST", "/api/live/named-session"],
+      ["GET", `/api/view/blob/${"a".repeat(64)}`],
+      // Static viewer routes pre-compress inside serveViewer instead of dynamic response buffering.
+      ["GET", "/s"],
+      ["GET", "/s/assets/index-AbC12_-9.js"],
+      ["GET", "/join"],
+      ["GET", "/workspaces"],
+    ] as const) {
+      expect(check(method, path), `DENY ${method} ${path}`).toBe(false);
+    }
+
+    expect(
+      check(
+        "GET",
+        "/api/view/meta",
+        new Response("{}", { headers: { "set-cookie": "dohc_share_x=1" } }),
+      ),
+    ).toBe(false);
+  });
+
+  it("pre-compresses and caches static viewer assets in memory across zstd/br/gzip while skipping fonts", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "dohc-share-web-precomp-"));
+    try {
+      await mkdir(join(dir, "assets"), { recursive: true });
+      const bigJs = `export const payload = ${JSON.stringify("repeatable-viewer-chunk-".repeat(200))};\n`;
+      const fontBytes = Buffer.concat([Buffer.from("wOF2"), Buffer.alloc(2048, 0x33)]);
+      const jsPath = join(dir, "assets", "viewer-AbC12_-9.js");
+      await writeFile(jsPath, bigJs);
+      await writeFile(join(dir, "assets", "font.woff2"), fontBytes);
+      const handler = createShareWebHandler({
+        relayUrl: "http://relay.test",
+        publicHosts: new Set([HOST]),
+        viewerAssetsDir: dir,
+      });
+
+      const zstdRes = await handler(
+        request("/s/assets/viewer-AbC12_-9.js", {
+          headers: { "accept-encoding": "zstd, br, gzip" },
+        }),
+      );
+      expect(zstdRes.status).toBe(200);
+      expect(zstdRes.headers.get("content-encoding")).toBe("zstd");
+      expect(zstdRes.headers.get("vary")).toContain("Accept-Encoding");
+      const zstdBuf = Buffer.from(await zstdRes.arrayBuffer());
+      expect(Number(zstdRes.headers.get("content-length"))).toBe(zstdBuf.byteLength);
+      expect(zstdDecompressSync(zstdBuf).toString("utf8")).toBe(bigJs);
+
+      // Delete file on disk: subsequent br/gzip/raw requests prove in-memory cache hit with zero disk I/O
+      await unlink(jsPath);
+      const brRes = await handler(
+        request("/s/assets/viewer-AbC12_-9.js", { headers: { "accept-encoding": "gzip, br" } }),
+      );
+      expect(brRes.headers.get("content-encoding")).toBe("br");
+      expect(brotliDecompressSync(Buffer.from(await brRes.arrayBuffer())).toString("utf8")).toBe(
+        bigJs,
+      );
+
+      const gzRes = await handler(
+        request("/s/assets/viewer-AbC12_-9.js", { headers: { "accept-encoding": "gzip" } }),
+      );
+      expect(gzRes.headers.get("content-encoding")).toBe("gzip");
+      expect(gunzipSync(Buffer.from(await gzRes.arrayBuffer())).toString("utf8")).toBe(bigJs);
+
+      const fontRes = await handler(
+        request("/s/assets/font.woff2", { headers: { "accept-encoding": "zstd, br, gzip" } }),
+      );
+      expect(fontRes.headers.get("content-encoding")).toBeNull();
+      expect(Buffer.from(await fontRes.arrayBuffer())).toEqual(fontBytes);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("strips Undici decoded content-encoding and content-length headers cleanly when proxying compressed relay answers", async () => {
+    const largeDiscussion = {
+      messages: Array.from({ length: 80 }, (_, i) => ({
+        id: `msg-${i}`,
+        body: `Discussion entry ${i} with repeated content for high compression ratio.`,
+      })),
+    };
+    const relayServer = serveFetchHandler({
+      compress: () => true,
+      maxBodyBytes: () => 64 * 1024,
+      oversized: () => new Response(null, { status: 413 }),
+      failure: () => new Response(null, { status: 500 }),
+      handler: async (req) => {
+        const { pathname } = new URL(req.url);
+        if (pathname === "/sync/link-exchange") {
+          return Response.json({
+            ok: true,
+            grantId: "grant-undici",
+            capabilityToken: CAP_ALPHA_1,
+            capabilityExpiresAtMs: 9_999_999_999_000,
+          });
+        }
+        if (pathname === "/sync/link/discussion") {
+          return Response.json(largeDiscussion);
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    await new Promise<void>((resolve) => relayServer.listen(0, "127.0.0.1", resolve));
+    const relayPort = (relayServer.address() as AddressInfo).port;
+    const app = createShareWebApplication({
+      relayUrl: `http://127.0.0.1:${relayPort}`,
+      publicRelayUrl: `http://127.0.0.1:${relayPort}`,
+      publicHosts: new Set([HOST]),
+      nowMs: () => 1_000,
+      newSessionToken: () => Buffer.alloc(32, 61).toString("base64url"),
+      newProfileSecret: () => PROFILE_ALPHA,
+    });
+    const shareWebServer = serveFetchHandler({
+      handler: app.handle,
+      compress: isCompressibleShareWebResponse,
+      maxBodyBytes: () => 64 * 1024,
+      oversized: () => new Response(null, { status: 413 }),
+      failure: () => new Response(null, { status: 500 }),
+    });
+    await new Promise<void>((resolve) => shareWebServer.listen(0, "127.0.0.1", resolve));
+    const swPort = (shareWebServer.address() as AddressInfo).port;
+    const rawReq = (method: string, path: string, headers: Record<string, string>, body?: string) =>
+      new Promise<{
+        status: number;
+        headers: Record<string, string | string[] | undefined>;
+        body: Buffer;
+      }>((resolve, reject) => {
+        const req = httpRequest(
+          `http://127.0.0.1:${swPort}${path}`,
+          { method, headers: { host: HOST, ...headers } },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                headers: res.headers,
+                body: Buffer.concat(chunks),
+              }),
+            );
+          },
+        ).on("error", reject);
+        if (body !== undefined) req.write(body);
+        req.end();
+      });
+
+    try {
+      const exch = await rawReq(
+        "POST",
+        "/api/exchange",
+        {
+          "content-type": "application/json",
+          [SHARE_WEB_API_VERSION_HEADER]: String(SHARE_WEB_API_VERSION),
+        },
+        JSON.stringify({ secret: SECRET_ALPHA }),
+      );
+      expect(exch.status).toBe(200);
+      expect(exch.headers["content-encoding"]).toBeUndefined();
+      const { session } = JSON.parse(exch.body.toString("utf8")) as { session: string };
+      const setCookies = exch.headers["set-cookie"] ?? [];
+      const cookieHeader = (Array.isArray(setCookies) ? setCookies : [setCookies])
+        .map((c) => c.split(";", 1)[0]!)
+        .join("; ");
+
+      // 1. Identity client: upstream relay sent compressed body decoded by Undici; share-web must
+      //    strip stale content-encoding & compressed content-length so no mismatch or truncation occurs!
+      const discRaw = await rawReq("GET", "/api/view/discussion", {
+        cookie: cookieHeader,
+        "x-dohc-link-session": session,
+        "accept-encoding": "identity",
+        [SHARE_WEB_API_VERSION_HEADER]: String(SHARE_WEB_API_VERSION),
+      });
+      expect(discRaw.status).toBe(200);
+      expect(discRaw.headers["content-encoding"]).toBeUndefined();
+      expect(JSON.parse(discRaw.body.toString("utf8"))).toEqual(largeDiscussion);
+
+      // 2. Zstd client: share-web re-compresses cleanly with matching content-length
+      const disc = await rawReq("GET", "/api/view/discussion", {
+        cookie: cookieHeader,
+        "x-dohc-link-session": session,
+        "accept-encoding": "zstd, br, gzip",
+        [SHARE_WEB_API_VERSION_HEADER]: String(SHARE_WEB_API_VERSION),
+      });
+      expect(disc.status).toBe(200);
+      expect(disc.headers["content-encoding"]).toBe("zstd");
+      expect(Number(disc.headers["content-length"])).toBe(disc.body.byteLength);
+      expect(JSON.parse(zstdDecompressSync(disc.body).toString("utf8"))).toEqual(largeDiscussion);
+    } finally {
+      await Promise.all([
+        new Promise<void>((r) => {
+          shareWebServer.closeAllConnections();
+          shareWebServer.close(() => r());
+        }),
+        new Promise<void>((r) => {
+          relayServer.closeAllConnections();
+          relayServer.close(() => r());
+        }),
+      ]);
+    }
   });
 });

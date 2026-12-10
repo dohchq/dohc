@@ -3,13 +3,22 @@
 // sync-relay, share-web, and workspace-api import from here instead of carrying copies.
 export {
   ClientClosedRequest,
+  type ContentEncoding,
+  matchesIfNoneMatch,
+  negotiateEncoding,
+  precompressStaticAsset,
   RefusedRequest,
   serveFetchHandler,
   type ServeFetchHandlerOptions,
   waitsOnQuery,
 } from "./serveFetchHandler";
 export { carryRequestMark, createRequestLog, type RequestLog } from "./requestLog";
-export { DRAIN_TIMEOUT_HEADER, DRAIN_TIMEOUT_MS, pipeResponseBody } from "./pipeResponseBody";
+export {
+  DRAIN_TIMEOUT_HEADER,
+  DRAIN_TIMEOUT_MS,
+  NO_BUFFER_COMPRESS_HEADER,
+  pipeResponseBody,
+} from "./pipeResponseBody";
 export { TokenBucketLimiter } from "./tokenBucketLimiter";
 export { WaiterRegistry, type WaiterCaps } from "./waiterRegistry";
 export { readBoundedBytes, readBoundedJson } from "./readBoundedJson";
