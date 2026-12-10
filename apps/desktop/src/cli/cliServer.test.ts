@@ -81,7 +81,6 @@ import {
   WATCH_BATCH_MAX_BYTES,
   disposeCliServerRuntime,
   handleCliRequestLine,
-  resolveCliWorkspace,
   restoreCliServerRuntime,
   startCliServer,
   type CliCollectionWriteSeam,
@@ -90,6 +89,7 @@ import {
   type CliServerOptions,
   type CliWorkspaceContext,
 } from "./cliServer";
+import { resolveCliWorkspace } from "./socketAdmission";
 import { UPDATE_RESTART_ANSWER_MS } from "@dohc/workspace-contracts/desktop-update";
 import { agentWriteAuthor, workspaceRequesters } from "./desktopCliServer";
 import {

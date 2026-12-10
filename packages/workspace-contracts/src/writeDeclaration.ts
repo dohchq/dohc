@@ -13,8 +13,8 @@ type Fields<Refused extends string = never> = z.ZodObject<
 type SocketFields = Fields<"runId">;
 
 // The socket's rule for a request from a folder others share with you: it runs,
-// is refused as an owner or a chat command, or gives the answer cliServer.ts
-// keeps for the verb.
+// is refused as an owner or a chat command, or gives the answer the desktop's
+// socketAdmission.ts keeps for the verb.
 const RECEIVED_SHARE_RULES = ["anywhere", "owner", "chat", "own-answer"] as const;
 // The socket's rule for a read-only shared view. A "refuse-…" rule refuses with
 // that kind's sentence before the workspace opens. "handler-decides" opens the
