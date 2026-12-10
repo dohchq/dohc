@@ -1,16 +1,15 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { NamedLiveBrowserState } from "@dohc/ydoc-projection/named-live-browser-transport";
 import {
   draftNeedsReview,
   DraftReview,
   LIVE_OFF,
   NamedDocumentEditor,
-  type NamedDocumentSession,
 } from "./NamedDocumentEditor";
 import { DiscardDraft } from "./DiscardDraft";
 import { Icon } from "./icons";
 import { openLinkDocument } from "./linkLive";
+import { useLiveNote, type LiveNoteDoor } from "./liveNote";
 import { linkRefusalCode } from "./namedRecipient";
 import { LINK_REFUSALS, type LinkRefusalCode } from "@dohc/security-contract/link-refusal";
 
@@ -45,97 +44,35 @@ export function LinkDocumentEditor({
   otherWay?: ReactNode;
   resolveImage?: (src: string) => string | null;
 }) {
-  const current = useRef<NamedDocumentSession | null>(null),
-    request = useRef<AbortController | null>(null);
-  const retainedDraft = useRef(false);
-  const [session, setSession] = useState<NamedDocumentSession | null>(null);
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState<LinkRefusalCode | "could-not-open" | null>(null);
-  const [review, setReview] = useState(false),
-    [leaving, setLeaving] = useState<(() => void) | null>(null);
-  // A session exists before it is authorized and synced. Its text is there once it has the host's early state or
-  // has been live.
-  const [live, setLive] = useState(false);
-  const receive = useCallback((reported?: NamedLiveBrowserState) => {
-    if (reported?.status === "live" || reported?.typingAhead) setLive(true);
-    const state = current.current?.state();
-    setReview(retainedDraft.current || (!!state && draftNeedsReview(state)));
-  }, []);
-  const open = () => {
-    if (!available) return;
-    request.current?.abort();
-    current.current?.close();
-    current.current = null;
-    retainedDraft.current = false;
-    setSession(null);
-    setLive(false);
-    setReview(false);
-    const controller = new AbortController();
-    request.current = controller;
-    setBusy(true);
-    setError(null);
-    void openLinkDocument(discriminator, path, controller.signal)
-      .then((value) => {
-        if (controller.signal.aborted || request.current !== controller) {
-          value.close();
-          return;
-        }
-        current.current = value;
-        setSession(value);
-        void value.reconnect();
-      })
-      .catch((error: unknown) => {
-        if (!controller.signal.aborted && request.current === controller)
-          setError(linkRefusalCode(error) ?? "could-not-open");
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setBusy(false);
-      });
-  };
-  useEffect(() => {
-    open();
-    return () => {
-      request.current?.abort();
-      current.current?.close();
-      current.current = null;
-    };
-  }, [discriminator, path]);
-  useEffect(() => {
-    if (!available) {
-      retainedDraft.current ||= !!current.current?.state().unsent;
-      request.current?.abort();
-      current.current?.close();
-      setBusy(false);
-      receive();
-    }
-  }, [available, receive]);
-  useEffect(() => {
-    const warn = (event: BeforeUnloadEvent) => {
-      if (retainedDraft.current || current.current?.state().unsent) {
-        event.preventDefault();
-        event.returnValue = "";
+  const door: LiveNoteDoor | null = available
+    ? {
+        async admit(signal) {
+          try {
+            return { kind: "open", session: await openLinkDocument(discriminator, path, signal) };
+          } catch (error) {
+            return { kind: "refused", code: linkRefusalCode(error) };
+          }
+        },
       }
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, []);
-  const hasFile = session !== null && live;
+    : null;
+  const note = useLiveNote(door, `${discriminator}\n${path}`);
+  const { session } = note;
+  // The link door refuses only with link codes, or none.
+  const error =
+    note.phase === "refused" ? ((note.code as LinkRefusalCode | null) ?? "could-not-open") : null;
+  const hasFile = session !== null && note.shown;
   useEffect(() => {
     onOpenChange?.(hasFile);
   }, [hasFile, onOpenChange]);
-  const leave = (action: () => void) => {
-    if (retainedDraft.current || current.current?.state().unsent) setLeaving(() => action);
-    else action();
-  };
   const readable = error === "link_live_unavailable" || error === "link_live_stopped";
   const bar = (
     <>
-      {busy && (
+      {note.phase === "opening" && (
         <p className="named-document-status" role="status">
           Opening the file…
         </p>
       )}
-      <button className="handoff-button secondary" onClick={() => leave(onClose)}>
+      <button className="handoff-button secondary" onClick={() => note.leave(onClose)}>
         Done
       </button>
     </>
@@ -168,7 +105,7 @@ export function LinkDocumentEditor({
             {readable && <p>You can still read and comment here.</p>}
             <div className="edit-notice-actions">
               {available && (
-                <button className="handoff-button secondary" onClick={open}>
+                <button className="handoff-button secondary" onClick={note.open}>
                   Try again
                 </button>
               )}
@@ -176,7 +113,7 @@ export function LinkDocumentEditor({
               <button
                 type="button"
                 className="handoff-button secondary"
-                onClick={() => (session ? setError(null) : leave(onClose))}
+                onClick={() => note.leave(onClose)}
               >
                 Dismiss
               </button>
@@ -191,30 +128,20 @@ export function LinkDocumentEditor({
           path={path}
           link
           statusSlot={barSlot}
-          bodyHidden={!live}
+          bodyHidden={!note.shown}
           resolveImage={resolveImage}
-          onState={receive}
         />
       )}
-      {review && session && (
+      {note.state && draftNeedsReview(note.state) && session && (
         <DraftReview session={session} className="draft-recovery">
           {available && (
-            <button className="handoff-button secondary" onClick={() => leave(open)}>
+            <button className="handoff-button secondary" onClick={() => note.leave(note.open)}>
               Open current file
             </button>
           )}
         </DraftReview>
       )}
-      {leaving && (
-        <DiscardDraft
-          cancel={() => setLeaving(null)}
-          confirm={() => {
-            const action = leaving;
-            setLeaving(null);
-            action();
-          }}
-        />
-      )}
+      {note.leaving && <DiscardDraft cancel={note.leaving.cancel} confirm={note.leaving.confirm} />}
     </>
   );
 }

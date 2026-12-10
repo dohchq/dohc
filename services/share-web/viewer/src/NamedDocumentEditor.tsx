@@ -58,8 +58,8 @@ export function draftNeedsReview(state: NamedLiveBrowserState): boolean {
   return (
     state.status === "quarantined" ||
     // Words typed ahead wait on an open that stopped, through the page's own retries until it is live.
-    (state.typingAhead && state.typingStopped && state.pendingUpdates > 0) ||
-    (state.pendingUpdates > 0 &&
+    (state.typingAhead && state.typingStopped && state.unsent) ||
+    (state.unsent &&
       (state.status === "closed" ||
         (state.status === "disconnected" &&
           state.reason !== null &&
@@ -288,7 +288,7 @@ export function NamedDocumentEditor({
   quietWhenSaved?: boolean;
   resolveImage?: (src: string) => string | null;
   onReopen?(): void;
-  onState(state: NamedLiveBrowserState): void;
+  onState?(state: NamedLiveBrowserState): void;
 }) {
   const element = useRef<HTMLDivElement>(null),
     editorRef = useRef<LiveBodyEditorHandle | null>(null),
@@ -308,7 +308,7 @@ export function NamedDocumentEditor({
       setState(value);
       read();
       editorRef.current?.refresh();
-      onState(value);
+      onState?.(value);
     };
     receive(session.state());
     const unsubscribe = session.subscribe(receive);
