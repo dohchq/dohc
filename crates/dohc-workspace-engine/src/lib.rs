@@ -40,11 +40,11 @@ pub use rpc::conflicts::RESOLVE_ANSWER_SCAFFOLDING_BYTES;
 pub use rpc::live_application::{LiveApplicationHostConfig, LiveApplicationInput};
 pub use rpc::ordinary_live_host::OrdinaryLiveHostConfig;
 
+use crate::rpc::live_session::YdocSession;
 use crate::rpc::reads::BLOB_EGRESS_BYTE_BUDGET;
 use crate::rpc::reads::BlobEgressBudget;
 use crate::rpc::relay::PendingCursor;
 use crate::rpc::workspace::OpenWorkspace;
-use crate::rpc::ydoc::YdocSession;
 use dohc_engine_collab::LeaseRegistry;
 use dohc_engine_protocol::error::WireError;
 use dohc_engine_protocol::transport::EngineService as ProtocolEngineService;
