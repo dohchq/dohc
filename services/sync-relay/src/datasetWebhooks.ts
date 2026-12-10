@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
+import { isAppBackendRuntimeError, type JsonValue } from "@dohc/app-backend-runtime";
 import {
   DatasetHostError,
   resolveCompatibleDatasetRevision,
@@ -13,26 +13,29 @@ import { badRequest, notFound, relayError } from "./errors";
 import { namedCollection } from "./storage/collectionFilePresence";
 import type { StorageContext } from "./storage/context";
 import {
-  settleDatasetIncomingWebhookDeliveryInTx,
+  normalizeIncomingWebhookCollectionPath,
+  settleIncomingWebhookDelivery,
+  settleIncomingWebhookDeliveryInTx,
   verifyIncomingWebhookPublicationAuthority,
   type ClaimedIncomingWebhookDelivery,
+  type IncomingWebhookAuthorityFailure,
   type IncomingWebhookDatasetTarget,
+  type IncomingWebhookLease,
 } from "./storage/incomingWebhooks";
 
 type Host = ReturnType<typeof createDatasetHost<AppBackendAuth>>;
-type AuthorityFailure = "fenced" | "delivery-changed" | "paused" | "shared" | "missing";
 /** What the drain does with a delivery after it ran, or tried to run, its Dataset action. */
 export type DatasetWebhookOutcome =
   | { readonly settled: true }
-  | { readonly stop: AuthorityFailure }
+  | { readonly stop: IncomingWebhookAuthorityFailure }
   | { readonly paused: string }
   | { readonly failed: string };
-
-class Stopped extends Error {
-  constructor(readonly outcome: DatasetWebhookOutcome) {
-    super("This webhook delivery stopped.");
-  }
-}
+/** A webhook that runs a Dataset action, as ingress, resume, and the drain know it. */
+type DatasetWebhook = {
+  readonly workspaceId: string;
+  readonly ownerUserId: string;
+  readonly dataset: IncomingWebhookDatasetTarget;
+};
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -48,11 +51,13 @@ export function createDatasetWebhooks(input: {
   fileMissing(workspaceId: string, datasetId: string): boolean;
 }) {
   const { host, storage, current } = input;
-  type Lease = Omit<Parameters<typeof verifyIncomingWebhookPublicationAuthority>[1], "ownerUserId">;
-  const callers = new WeakMap<
-    object,
-    { delivery: ClaimedIncomingWebhookDelivery; lease: Lease; signal: AbortSignal }
-  >();
+  type Held = {
+    delivery: ClaimedIncomingWebhookDelivery;
+    lease: IncomingWebhookLease & { ownerUserId: string };
+    signal: AbortSignal;
+    stop?: IncomingWebhookAuthorityFailure;
+  };
+  const callers = new WeakMap<object, Held>();
   /** The Dataset's approved rules, or null when it's gone. */
   function approvedOf(auth: AppBackendAuth, workspaceId: string, datasetId: string) {
     current();
@@ -73,19 +78,16 @@ export function createDatasetWebhooks(input: {
     approved.definition.operations.find(
       (operation) => operation.name === name && operation.access === "webhook",
     );
-  /** Why the webhook must pause instead of running its action, or null. */
-  function problem(delivery: ClaimedIncomingWebhookDelivery): string | null {
-    const { workspaceId, ownerUserId } = delivery;
-    const target = delivery.dataset!;
+  /** Why the webhook can't run its action now, or null. */
+  function problem({ workspaceId, ownerUserId, dataset: target }: DatasetWebhook): string | null {
     const owner = { kind: "named" as const, workspaceId, userId: ownerUserId };
     const approved = approvedOf(owner, workspaceId, target.datasetId);
     if (!approved || input.fileMissing(workspaceId, target.datasetId))
-      return "Paused because its Collection was deleted.";
+      return "Its Collection was deleted.";
     if (archived(workspaceId, target.datasetId))
-      return "Paused because its Collection was archived. Restore the Collection, then resume this webhook.";
+      return "Its Collection is archived. Restore the Collection, then resume this webhook.";
     const operation = webhookAction(approved, target.action);
-    if (!operation)
-      return `Paused because the Collection no longer offers "${target.action}" to webhooks.`;
+    if (!operation) return `Its Collection no longer offers "${target.action}" to webhooks.`;
     try {
       const scope = { workspaceId, datasetId: target.datasetId };
       resolveCompatibleDatasetRevision(storage.db, scope, target, approved);
@@ -93,20 +95,24 @@ export function createDatasetWebhooks(input: {
     } catch (error) {
       if (!(error instanceof DatasetHostError)) throw error;
     }
-    return "Paused because its Collection's rules changed. Create the webhook again to run the action under the new rules.";
+    return "Its Collection's rules changed. Create the webhook again to run the action under the new rules.";
   }
   return {
-    /** The owner's Dataset in `folder` and its webhook action, bound to the current rules. */
+    problem,
+    /** The owner's Dataset in `collectionPath` and its webhook action, bound to the current rules. */
     target(
       auth: AppBackendAuth,
       workspaceId: string,
-      folder: string,
+      collectionPath: string,
       action: string,
     ): IncomingWebhookDatasetTarget {
       current();
+      const folder = normalizeIncomingWebhookCollectionPath(collectionPath);
+      if (folder === null) throw badRequest("Choose an owned Collection folder in this workspace.");
       const datasetId = namedCollection(storage, workspaceId, `${folder}/dataset.json`);
       const approved = typeof datasetId === "string" && approvedOf(auth, workspaceId, datasetId);
-      if (!approved) throw notFound();
+      if (!approved)
+        throw relayError("not_found", `"${folder}" isn't a Collection this server hosts.`);
       if (archived(workspaceId, approved.datasetId))
         throw relayError("conflict", "This Collection is archived. Restore it first.");
       const operation = webhookAction(approved, action);
@@ -141,11 +147,11 @@ export function createDatasetWebhooks(input: {
         datasetId !== target.datasetId
       )
         throw notFound();
-      const checked = verifyIncomingWebhookPublicationAuthority(storage, {
-        ...held.lease,
-        ownerUserId: delivery.ownerUserId,
-      });
-      if (!checked.ok) throw new Stopped({ stop: checked.reason });
+      const checked = verifyIncomingWebhookPublicationAuthority(storage, held.lease);
+      if (!checked.ok) {
+        held.stop = checked.reason;
+        throw notFound();
+      }
       return {
         caller: { kind: "webhook", webhookId: delivery.webhookId },
         chainDepth: delivery.chainDepth,
@@ -157,24 +163,42 @@ export function createDatasetWebhooks(input: {
     /** For a webhook caller, settles its delivery inside the commit that runs its action. */
     settle(auth: object): (() => void) | null {
       const held = callers.get(auth);
-      return held
-        ? () =>
-            settleDatasetIncomingWebhookDeliveryInTx(storage, {
-              ...held.lease,
-              nowMs: input.nowMs(),
-            })
-        : null;
+      if (!held) return null;
+      return () => {
+        if (
+          !settleIncomingWebhookDeliveryInTx(storage, {
+            ...held.lease,
+            state: "settled",
+            keepLease: true,
+            nowMs: input.nowMs(),
+          })
+        ) {
+          held.stop = "delivery-changed";
+          throw relayError("conflict", "This webhook delivery changed.");
+        }
+      };
     },
     /** Runs a claimed delivery's action with its JSON body as the input. */
     async deliver(
       delivery: ClaimedIncomingWebhookDelivery,
-      installId: string,
+      lease: IncomingWebhookLease,
       signal: AbortSignal,
     ): Promise<DatasetWebhookOutcome> {
       const target = delivery.dataset!;
-      const paused = problem(delivery);
-      if (paused) return { paused };
-      let body: unknown;
+      const held: Held = {
+        delivery,
+        lease: { ...lease, ownerUserId: delivery.ownerUserId },
+        signal: AbortSignal.any([storage.unavailable, signal]),
+      };
+      const unable = (): DatasetWebhookOutcome | null => {
+        const checked = verifyIncomingWebhookPublicationAuthority(storage, held.lease);
+        if (!checked.ok) return { stop: checked.reason };
+        const paused = problem({ ...delivery, dataset: target });
+        return paused ? { paused } : null;
+      };
+      const early = unable();
+      if (early) return early;
+      let body: JsonValue;
       try {
         body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(delivery.payloadBytes));
       } catch {
@@ -185,32 +209,32 @@ export function createDatasetWebhooks(input: {
         workspaceId: delivery.workspaceId,
         userId: `webhook:${delivery.webhookId}`,
       });
-      const lease = {
-        workspaceId: delivery.workspaceId,
-        deliveryId: delivery.deliveryId,
-        webhookId: delivery.webhookId,
-        installId,
-        generation: delivery.acceptedGeneration,
-        leaseId: delivery.acceptedLeaseId,
-      };
-      callers.set(caller, { delivery, lease, signal });
+      callers.set(caller, held);
       try {
-        await host.invoke(caller, {
+        const result = await host.invoke(caller, {
           workspaceId: delivery.workspaceId,
           datasetId: target.datasetId,
           revision: target.revision,
           revisionSha256: target.revisionSha256,
           operationId: target.operationId,
-          input: body as never,
+          input: body,
           idempotencyKey: `whd:${delivery.deliveryId}`,
           access: { kind: "data" },
-          signal: AbortSignal.any([storage.unavailable, signal]),
+          signal: held.signal,
         });
-        return { settled: true };
+        // A replay commits nothing, so nothing settled the delivery.
+        const nowMs = input.nowMs();
+        if (
+          !result.replayed ||
+          settleIncomingWebhookDelivery(storage, { ...lease, state: "settled", nowMs })
+        )
+          return { settled: true };
+        return { stop: "delivery-changed" };
       } catch (error) {
-        if (error instanceof Stopped) return error.outcome;
-        const paused = problem(delivery);
-        if (paused) return { paused };
+        if (held.stop) return { stop: held.stop };
+        // The Collection or the webhook may have changed while the action ran.
+        const late = unable();
+        if (late) return late;
         // The action refused this body, or the body broke a limit: sending it again changes nothing.
         if (
           isAppBackendRuntimeError(error) ||

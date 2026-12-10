@@ -32,7 +32,7 @@ import { APP_BACKEND_INPUT_BYTES, appBackendLimit } from "@dohc/security-contrac
 import type { RelayDatasetHost } from "./datasetHost";
 import { postIncomingWebhookNotice } from "./incomingWebhookDrain";
 import type { AutomationServer } from "./storage/automationHosts";
-import { badRequest, notFound, relayError, RelayError } from "./errors";
+import { badRequest, notFound, relayError } from "./errors";
 import type { SyncRelayStorage } from "./storage";
 import { SyncRelayQuotaExceededError } from "./storage/errors";
 import {
@@ -40,7 +40,6 @@ import {
   mintIncomingWebhookDeliveryId,
   mintIncomingWebhookId,
   mintIncomingWebhookToken,
-  normalizeIncomingWebhookCollectionPath,
   type StoredIncomingWebhookSigning,
 } from "./storage/incomingWebhooks";
 import {
@@ -245,7 +244,7 @@ export function createIncomingWebhookRoutes(options: {
   readonly automationServer: AutomationServer | null;
   readonly secretKeyring: WorkspaceSecretKeyring | null;
   /** Without it, webhooks can't run a Collection action. */
-  readonly datasetWebhooks?: Pick<RelayDatasetHost["webhooks"], "target">;
+  readonly datasetWebhooks?: Pick<RelayDatasetHost["webhooks"], "target" | "problem">;
 }) {
   const automationServerEnabled = options.automationServer !== null;
 
@@ -287,43 +286,6 @@ export function createIncomingWebhookRoutes(options: {
       path: input.collectionPath,
       nowMs: input.nowMs,
     });
-  }
-
-  /** The Dataset action a webhook runs, or the response that says why it can't. */
-  function datasetTarget(
-    workspaceId: string,
-    ownerUserId: string,
-    collectionPath: string,
-    action: string,
-  ) {
-    if (!options.datasetWebhooks)
-      return webhookJson(
-        {
-          ok: false,
-          error: "Webhooks that run a Collection action need this server to host Collections.",
-        },
-        503,
-      );
-    const folder = normalizeIncomingWebhookCollectionPath(collectionPath);
-    if (folder === null) throw badRequest("Choose an owned Collection folder in this workspace.");
-    try {
-      return options.datasetWebhooks.target(
-        { kind: "named", workspaceId, userId: ownerUserId },
-        workspaceId,
-        folder,
-        action,
-      );
-    } catch (error) {
-      if (!(error instanceof RelayError)) throw error;
-      const notHosted = error.code === "not_found";
-      return webhookJson(
-        {
-          ok: false,
-          error: notHosted ? `"${folder}" isn't a Collection this server hosts.` : error.message,
-        },
-        error.code === "conflict" ? 409 : notHosted ? 404 : 400,
-      );
-    }
   }
 
   /**
@@ -370,6 +332,26 @@ export function createIncomingWebhookRoutes(options: {
         },
         503,
       );
+    }
+    // A webhook whose action can't run pauses before it takes an event, so the sender keeps retrying it.
+    const broken =
+      resolved.dataset &&
+      options.datasetWebhooks?.problem({ ...resolved, dataset: resolved.dataset });
+    if (broken) {
+      const { workspaceId, webhookId } = resolved;
+      if (
+        options.storage.pauseIncomingWebhook({ workspaceId, webhookId, reason: broken, nowMs: now })
+      )
+        postIncomingWebhookNotice(options.storage, {
+          noticeId: `incoming-webhook-paused:${webhookId}:${now}`,
+          ownerUserId: resolved.ownerUserId,
+          workspaceId,
+          title: `Incoming webhook "${resolved.name}" paused`,
+          body: broken,
+          path: resolved.collectionPath,
+          nowMs: now,
+        });
+      return opaqueNotFound();
     }
 
     const form = resolved.form;
@@ -698,17 +680,25 @@ export function createIncomingWebhookRoutes(options: {
           throw badRequest(parsed.error.issues[0]?.message ?? "Invalid webhook payload.");
         }
         await recheckAuthority();
-        if (parsed.data.action && parsed.data.form)
+        const { action } = parsed.data;
+        if (action && parsed.data.form)
           throw badRequest("A website form webhook can't run a Collection action.");
-        const dataset = parsed.data.action
-          ? datasetTarget(
+        if (action && !options.datasetWebhooks)
+          return webhookJson(
+            {
+              ok: false,
+              error: "Webhooks that run a Collection action need this server to host Collections.",
+            },
+            503,
+          );
+        const dataset = action
+          ? options.datasetWebhooks!.target(
+              { kind: "named", workspaceId: route.workspaceId, userId: ownerUserId },
               route.workspaceId,
-              ownerUserId,
               parsed.data.collectionPath,
-              parsed.data.action,
+              action,
             )
           : null;
-        if (dataset instanceof Response) return dataset;
         const token = mintIncomingWebhookToken();
         const tokenHash = hashIncomingWebhookToken(options.linkKey, token);
         const webhookId = mintIncomingWebhookId();
@@ -877,10 +867,13 @@ export function createIncomingWebhookRoutes(options: {
           : {}),
         ...(parsed.data.eventTypes !== undefined ? { eventTypes: parsed.data.eventTypes } : {}),
         automationServerEnabled,
+        ...(options.datasetWebhooks ? { datasetProblem: options.datasetWebhooks.problem } : {}),
         nowMs: options.nowMs(),
       });
       if (!updated.ok) {
         switch (updated.reason) {
+          case "dataset-problem":
+            return webhookJson({ ok: false, error: updated.problem }, 409);
           case "form-signing":
             throw badRequest(FORM_SIGNING_ERROR);
           case "collection-shared":

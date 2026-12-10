@@ -18,7 +18,11 @@ import {
 import { COLLECTION_SCHEMA_FILE } from "./shareFilter";
 import type { DatasetWebhookOutcome } from "./datasetWebhooks";
 import type { SyncRelayStorage } from "./storage";
-import type { ClaimedIncomingWebhookDelivery } from "./storage/incomingWebhooks";
+import type {
+  ClaimedIncomingWebhookDelivery,
+  IncomingWebhookAuthorityFailure,
+  IncomingWebhookLease,
+} from "./storage/incomingWebhooks";
 
 export interface IncomingWebhookDrainAdapter {
   getActiveVersion(input: { workspaceId: string }): Promise<{ id: string } | null>;
@@ -67,7 +71,7 @@ export interface IncomingWebhookDrainContext {
   /** Runs a Dataset webhook's action. Without it, Dataset deliveries wait. */
   readonly deliverDataset?: (
     claimed: ClaimedIncomingWebhookDelivery,
-    installId: string,
+    lease: IncomingWebhookLease,
   ) => Promise<DatasetWebhookOutcome>;
 }
 
@@ -144,7 +148,7 @@ export async function drainIncomingWebhooksForWorkspace(
       readonly acceptedGeneration: number;
       readonly acceptedLeaseId: string;
     },
-    reason: "fenced" | "delivery-changed" | "paused" | "shared" | "missing",
+    reason: IncomingWebhookAuthorityFailure,
   ): "stop" | "continue" => {
     if (reason === "fenced") return "stop";
     progressed = true;
@@ -169,20 +173,21 @@ export async function drainIncomingWebhooksForWorkspace(
     claimed: ClaimedIncomingWebhookDelivery,
     why: string,
     nowMs: number,
-    paused = false,
-    refused = false,
+    kind: "paused" | "refused" | "failed" = "failed",
   ) =>
     postIncomingWebhookNotice(context.storage, {
       // Anyone with the address can send a body the action refuses, so refusals share one Notice a day.
-      noticeId: refused
-        ? `incoming-webhook-refused:${claimed.webhookId}:${new Date(nowMs).toISOString().slice(0, 10)}`
-        : `incoming-webhook-${paused ? "paused" : "failed"}:${claimed.deliveryId}`,
+      noticeId:
+        kind === "refused"
+          ? `incoming-webhook-refused:${claimed.webhookId}:${new Date(nowMs).toISOString().slice(0, 10)}`
+          : `incoming-webhook-${kind}:${claimed.deliveryId}`,
       ownerUserId: context.ownerUserId,
       workspaceId: context.workspaceId,
-      title: `Incoming webhook "${sanitizeNoticeText(claimed.webhookName) || "Webhook"}" ${paused ? "paused" : "failed to deliver"}`,
-      body: paused
-        ? why
-        : `Delivery ${claimed.deliveryId} ${why} Resend from the source or inspect this webhook in Settings.`,
+      title: `Incoming webhook "${sanitizeNoticeText(claimed.webhookName) || "Webhook"}" ${kind === "paused" ? "paused" : "failed to deliver"}`,
+      body:
+        kind === "paused"
+          ? why
+          : `Delivery ${claimed.deliveryId} ${why} Resend from the source or inspect this webhook in Settings.`,
       path: claimed.collectionPath,
       nowMs,
     });
@@ -230,7 +235,7 @@ export async function drainIncomingWebhooksForWorkspace(
           });
           return { settled: settledCount, progressed };
         }
-        const outcome = await context.deliverDataset(claimed, installId);
+        const outcome = await context.deliverDataset(claimed, lease);
         progressed = true;
         if ("stop" in outcome) {
           if (handleAuthorityFailure(claimed, outcome.stop) === "stop")
@@ -242,22 +247,23 @@ export async function drainIncomingWebhooksForWorkspace(
           const now = context.nowMs();
           const paused = "paused" in outcome;
           const error = paused ? outcome.paused : outcome.failed;
-          context.storage.settleIncomingWebhookDelivery({
-            ...lease,
-            state: paused ? "paused" : "failed",
-            error,
-            ...(paused ? { pauseWebhookReason: error } : {}),
-            nowMs: now,
-          });
-          notice(
-            claimed,
-            paused
-              ? error
-              : `was refused: ${sanitizeNoticeText(error)} Later refusals today get no Notice.`,
-            now,
-            paused,
-            !paused,
-          );
+          if (
+            context.storage.settleIncomingWebhookDelivery({
+              ...lease,
+              state: paused ? "paused" : "failed",
+              error,
+              ...(paused ? { pauseWebhookReason: error } : {}),
+              nowMs: now,
+            })
+          )
+            notice(
+              claimed,
+              paused
+                ? error
+                : `was refused: ${sanitizeNoticeText(error)} Later refusals today get no Notice.`,
+              now,
+              paused ? "paused" : "refused",
+            );
         }
         continue;
       }

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
+import { accountDeletionIdentity } from "@dohc/workspace-auth/accountDeletion";
 import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
 import { createRelayDatasetHost, type RelayDatasetHost } from "./datasetHost";
 import { limits, owner, pushFile } from "./datasetTestFixture";
@@ -12,7 +13,9 @@ import {
   drainIncomingWebhooksForWorkspace,
   type IncomingWebhookDrainAdapter,
 } from "./incomingWebhookDrain";
+import { initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
+import { workspaceUsageBytes } from "./storage/workspaces";
 import {
   closeTestStorages,
   createShare,
@@ -132,6 +135,7 @@ afterEach(async () => {
 });
 
 const SECRET = "dataset-hook-secret-0123456789";
+const FENCE_KEY = "dataset-webhooks-fence-key-with-32-bytes";
 const hmac = (text: string) => createHmac("sha256", SECRET).update(text).digest("hex");
 const unusedAdapter = new Proxy({} as IncomingWebhookDrainAdapter, {
   get() {
@@ -143,6 +147,7 @@ async function setup() {
   let clock = 1_760_000_000_000;
   const storage = (await testStorage()) as StorageContext;
   storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+  initializeAccountDeletion(storage, FENCE_KEY);
   pushFile(storage, "orders-dataset", null, {
     path: "Orders/dataset.json",
     text: JSON.stringify({ datasetId: DATASET }),
@@ -218,8 +223,8 @@ async function setup() {
     );
   const onWritten = vi.fn();
   const drain = (
-    deliver: typeof host.webhooks.deliver = (claimed, installId, signal) =>
-      host.webhooks.deliver(claimed, installId, signal),
+    deliver: typeof host.webhooks.deliver = (claimed, lease, signal) =>
+      host.webhooks.deliver(claimed, lease, signal),
   ) =>
     drainIncomingWebhooksForWorkspace({
       storage,
@@ -233,8 +238,7 @@ async function setup() {
       onError: (_context, error) => {
         throw error;
       },
-      deliverDataset: (claimed, installId) =>
-        deliver(claimed, installId, new AbortController().signal),
+      deliverDataset: (claimed, lease) => deliver(claimed, lease, new AbortController().signal),
     });
   const rulesOf = (approved: { revision: number; revisionSha256: string }) => ({
     revision: approved.revision,
@@ -277,10 +281,20 @@ async function setup() {
     storage.db
       .prepare("SELECT title, body FROM sync_relay_notices ORDER BY change_seq")
       .all() as Array<{ title: string; body: string }>;
+  const fence = (fenced = true) =>
+    storage.db
+      .prepare(
+        fenced
+          ? "INSERT INTO sync_relay_account_deletions VALUES(?, 'fenced', NULL)"
+          : "DELETE FROM sync_relay_account_deletions WHERE account_hash=?",
+      )
+      .run(accountDeletionIdentity(FENCE_KEY, "owner"));
   return {
     storage,
     host,
     handler,
+    fence,
+    usage: () => workspaceUsageBytes(storage, "w"),
     create,
     created,
     post,
@@ -318,8 +332,8 @@ it("runs a signed Dataset action once as the webhook, and settles the delivery i
 
   // The drain crashes right after the commit: the delivery is already settled, so nothing runs twice.
   await expect(
-    f.drain(async (claimed, installId, signal) => {
-      await f.host.webhooks.deliver(claimed, installId, signal);
+    f.drain(async (...args) => {
+      await f.host.webhooks.deliver(...args);
       throw new Error("The server stopped after the commit.");
     }),
   ).rejects.toThrow("stopped after the commit");
@@ -394,27 +408,47 @@ it("refuses a copied or retargeted webhook caller, and rechecks a pause or delet
   expect(retargeted).toHaveLength(3);
   for (const result of retargeted) expect(result).toEqual(expect.stringMatching(/not found/iu));
 
-  // A pause, then a delete, that lands between admission and the commit stops the action.
-  for (const change of [
-    "UPDATE sync_relay_incoming_webhooks SET paused=1 WHERE webhook_id=?",
-    "DELETE FROM sync_relay_incoming_webhooks WHERE webhook_id=?",
-  ]) {
-    if (change.startsWith("DELETE"))
+  // A pause, an owner fence, or a delete that lands inside the commit, after admission, rolls the action back.
+  vi.mocked(f.host.webhooks.resolve).mockImplementation(resolve);
+  const settle = f.host.webhooks.settle.bind(f.host.webhooks);
+  const changes = [
+    () =>
       f.storage.db
-        .prepare("UPDATE sync_relay_incoming_webhooks SET paused=0 WHERE webhook_id=?")
-        .run(webhook.webhookId);
+        .prepare("UPDATE sync_relay_incoming_webhooks SET paused=1 WHERE webhook_id=?")
+        .run(webhook.webhookId),
+    () => f.fence(),
+    () =>
+      f.storage.db
+        .prepare("DELETE FROM sync_relay_incoming_webhooks WHERE webhook_id=?")
+        .run(webhook.webhookId),
+  ];
+  for (const change of changes) {
     const posted = await f.post(token, JSON.stringify({ name: "Late" }));
     expect(posted.status).toBe(202);
-    let seen = 0;
-    vi.mocked(f.host.webhooks.resolve).mockImplementation((auth, ...rest) => {
-      if (++seen === 2) f.storage.db.prepare(change).run(webhook.webhookId);
-      return resolve(auth, ...rest);
+    const { deliveryId } = (await posted.json()) as { deliveryId: string };
+    let landed = false;
+    vi.spyOn(f.host.webhooks, "settle").mockImplementation((auth) => {
+      const run = settle(auth);
+      return (
+        run &&
+        (() => {
+          run();
+          change();
+          landed = true;
+        })
+      );
     });
-    expect((await f.drain()).settled).toBe(0);
-    expect(seen).toBeGreaterThan(1);
+    await f.drain();
+    expect(landed).toBe(true);
+    expect(f.delivery(deliveryId).state).not.toBe("settled");
+    expect(await f.names()).toEqual(["Ada", "Bob"]);
+    expect(f.host.history(owner, scope).entries).toHaveLength(2);
+    vi.mocked(f.host.webhooks.settle).mockRestore();
+    f.storage.db
+      .prepare("UPDATE sync_relay_incoming_webhooks SET paused=0 WHERE webhook_id=?")
+      .run(webhook.webhookId);
+    f.fence(false);
   }
-  expect(await f.names()).toEqual(["Ada", "Bob"]);
-  expect(f.host.history(owner, scope).entries).toHaveLength(2);
 });
 
 it("creates Dataset webhooks on shared Collections, and keeps every share guard on document webhooks", async () => {
@@ -554,8 +588,8 @@ it("keeps running across a compatible rules change, and pauses when the action s
   expect(await f.names()).toEqual(["Renamed"]);
 
   await migrate(definitionFor("helper", "Orders/revision-3"), 3);
-  expect((await f.post(token, JSON.stringify({ name: "Refused" }))).status).toBe(202);
-  expect(await f.drain()).toEqual({ settled: 0, progressed: true });
+  for (let attempt = 0; attempt < 2; attempt++)
+    expect((await f.post(token, JSON.stringify({ name: "Refused" }))).status).toBe(404);
   expect(f.webhookRow(webhook.webhookId)).toMatchObject({
     paused: 1,
     pause_reason: expect.stringContaining('no longer offers "hook"'),
@@ -566,6 +600,168 @@ it("keeps running across a compatible rules change, and pauses when the action s
       body: expect.stringContaining('no longer offers "hook"'),
     },
   ]);
+  const resumed = await f.patch(webhook.webhookId, { paused: false });
+  expect(resumed.status).toBe(409);
+  expect(((await resumed.json()) as { error: string }).error).toContain('no longer offers "hook"');
+});
+
+it("pauses at ingress once its Collection is archived, and resumes only after a restore", async () => {
+  const f = await setup();
+  const { token, webhook } = await f.created();
+  f.host.archiveDataset(owner, scope);
+  // The sender gets 404 like any paused webhook, so it keeps the event and retries later.
+  for (let attempt = 0; attempt < 2; attempt++)
+    expect((await f.post(token, JSON.stringify({ name: "Late" }))).status).toBe(404);
+  expect(f.webhookRow(webhook.webhookId)).toMatchObject({
+    paused: 1,
+    pause_reason: expect.stringContaining("archived"),
+  });
+  expect(f.notices()).toEqual([
+    { title: 'Incoming webhook "Orders hook" paused', body: expect.stringContaining("archived") },
+  ]);
+  const early = await f.patch(webhook.webhookId, { paused: false });
+  expect(early.status).toBe(409);
+  expect(((await early.json()) as { error: string }).error).toContain("archived");
+
+  f.host.restoreDataset(owner, scope);
+  expect((await f.patch(webhook.webhookId, { paused: false })).status).toBe(200);
+  expect((await f.post(token, JSON.stringify({ name: "Back" }))).status).toBe(202);
+  expect(await f.drain()).toEqual({ settled: 1, progressed: true });
+  expect(await f.names()).toEqual(["Back"]);
+  expect((await f.create({ name: "Second hook" })).status).toBe(201);
+  f.host.archiveDataset(owner, scope);
+  expect((await f.create({ name: "Third hook" })).status).toBe(409);
+});
+
+it("leaves a pause or fence that lands after the claim to the drain, with no Notice", async () => {
+  const f = await setup();
+  const { token, webhook } = await f.created();
+  // This body isn't JSON, and the Collection gets archived: either would end the delivery if checked first.
+  expect((await f.post(token, "{name:")).status).toBe(202);
+  await f.drain(async (...args) => {
+    expect((await f.patch(webhook.webhookId, { paused: true })).status).toBe(200);
+    f.host.archiveDataset(owner, scope);
+    return f.host.webhooks.deliver(...args);
+  });
+  expect(f.webhookRow(webhook.webhookId)).toMatchObject({
+    paused: 1,
+    pause_reason: "Paused by workspace owner.",
+  });
+  expect(f.storage.db.prepare("SELECT state FROM sync_relay_webhook_deliveries").all()).toEqual([
+    { state: "paused" },
+  ]);
+  f.host.restoreDataset(owner, scope);
+  expect((await f.patch(webhook.webhookId, { paused: false })).status).toBe(200);
+
+  const { deliveryId } = (await (await f.post(token, "{name:")).json()) as { deliveryId: string };
+  await f.drain(async (...args) => {
+    f.fence();
+    return f.host.webhooks.deliver(...args);
+  });
+  expect(f.delivery(deliveryId).state).toBe("accepted");
+  expect(f.notices()).toEqual([]);
+});
+
+it("posts no Notice when the delivery changed before the drain could settle it", async () => {
+  const f = await setup();
+  const { token } = await f.created();
+  const { deliveryId } = (await (await f.post(token, "{name:")).json()) as { deliveryId: string };
+  await f.drain(async (...args) => {
+    const outcome = await f.host.webhooks.deliver(...args);
+    // Another drain settled it first.
+    f.storage.db
+      .prepare("UPDATE sync_relay_webhook_deliveries SET state='settled' WHERE delivery_id=?")
+      .run(deliveryId);
+    return outcome;
+  });
+  expect(f.delivery(deliveryId).state).toBe("settled");
+  expect(f.notices()).toEqual([]);
+});
+
+it("settles a delivery whose action already committed under its key", async () => {
+  const f = await setup();
+  const { token } = await f.created();
+  const { deliveryId } = (await (await f.post(token, JSON.stringify({ name: "Ada" }))).json()) as {
+    deliveryId: string;
+  };
+  const waiting = f.storage.db
+    .prepare(
+      "SELECT payload_blob, payload_bytes, storage_bytes FROM sync_relay_webhook_deliveries WHERE delivery_id=?",
+    )
+    .get(deliveryId)!;
+  expect(await f.drain()).toEqual({ settled: 1, progressed: true });
+  // As if the commit's settle were lost: the delivery waits again with its body.
+  f.storage.db
+    .prepare(
+      `UPDATE sync_relay_webhook_deliveries
+          SET state='pending', payload_blob=?, payload_bytes=?, storage_bytes=?, accepted_by=NULL,
+              accepted_generation=NULL, accepted_lease_id=NULL, settled_at_ms=NULL
+        WHERE delivery_id=?`,
+    )
+    .run(waiting.payload_blob, waiting.payload_bytes, waiting.storage_bytes, deliveryId);
+  expect(await f.drain()).toEqual({ settled: 1, progressed: true });
+  expect(f.delivery(deliveryId)).toMatchObject({
+    state: "settled",
+    payload_blob: null,
+    storage_bytes: 0,
+  });
+  expect(await f.drain()).toEqual({ settled: 0, progressed: false });
+  expect(await f.names()).toEqual(["Ada"]);
+  expect(f.host.history(owner, scope).entries).toHaveLength(1);
+});
+
+it("stops, rather than retries, when its delivery's lease is lost inside the commit", async () => {
+  const f = await setup();
+  const { token } = await f.created();
+  const posted = await f.post(token, JSON.stringify({ name: "Ada" }));
+  const { deliveryId } = (await posted.json()) as { deliveryId: string };
+  const settle = f.host.webhooks.settle.bind(f.host.webhooks);
+  vi.spyOn(f.host.webhooks, "settle").mockImplementation((auth) => {
+    const run = settle(auth);
+    return (
+      run &&
+      (() => {
+        f.storage.db
+          .prepare(
+            "UPDATE sync_relay_webhook_deliveries SET accepted_lease_id='taken' WHERE delivery_id=?",
+          )
+          .run(deliveryId);
+        run();
+      })
+    );
+  });
+  // The test drain throws on any error that would take the retry path.
+  expect(await f.drain()).toEqual({ settled: 0, progressed: true });
+  expect(f.delivery(deliveryId).state).toBe("accepted");
+  expect(await f.names()).toEqual([]);
+});
+
+it("keeps a Dataset webhook's bytes exact across a rename, and needs a server that hosts Collections", async () => {
+  const f = await setup();
+  const { webhook } = await f.created();
+  const row = () =>
+    Number(
+      f.storage.db
+        .prepare("SELECT storage_bytes FROM sync_relay_incoming_webhooks WHERE webhook_id=?")
+        .get(webhook.webhookId)!.storage_bytes,
+    );
+  const [bytes, usage] = [row(), f.usage()];
+  expect((await f.patch(webhook.webhookId, { name: "Orders hook, renamed" })).status).toBe(200);
+  expect(row()).toBe(bytes + ", renamed".length);
+  expect(f.usage()).toBe(usage + ", renamed".length);
+
+  const withoutCollections = testHandler(f.storage, {
+    relayPublicOrigin: "https://sync.example.com",
+    resolvePhoneCapableAccountSession: resolveDesktopSession,
+    automationServer: { label: "dohc server" },
+  });
+  const refused = await withoutCollections(
+    request("owner", "/sync/w/webhooks", {
+      ...jsonBody({ name: "Orders hook", collectionPath: "Orders", action: "hook" }),
+      method: "POST",
+    }),
+  );
+  expect(refused.status).toBe(503);
 });
 
 it("never offers a webhook action to members or as a folder default", async () => {

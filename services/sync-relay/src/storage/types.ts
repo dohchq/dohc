@@ -2297,6 +2297,9 @@ export interface SyncRelayStorage {
   settleIncomingWebhookDelivery(
     input: Parameters<typeof import("./incomingWebhooks").settleIncomingWebhookDelivery>[1],
   ): boolean;
+  pauseIncomingWebhook(
+    input: Parameters<typeof import("./incomingWebhooks").pauseIncomingWebhook>[1],
+  ): boolean;
   releaseAcceptedIncomingWebhookDelivery(
     input: Parameters<
       typeof import("./incomingWebhooks").releaseAcceptedIncomingWebhookDelivery

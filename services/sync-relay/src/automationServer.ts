@@ -1610,8 +1610,8 @@ export async function startAutomationServer(options: AutomationServerOptions) {
           onError: options.onError,
           ...(options.datasetHost
             ? {
-                deliverDataset: (claimed, installId) =>
-                  options.datasetHost!.webhooks.deliver(claimed, installId, replica.signal),
+                deliverDataset: (claimed, lease) =>
+                  options.datasetHost!.webhooks.deliver(claimed, lease, replica.signal),
               }
             : {}),
         })

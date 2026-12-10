@@ -125,7 +125,7 @@ const SIGNING_MIGRATION_ID = "incoming-webhook-signing-v1";
 const DATASET_COLUMN =
   "dataset_target_json TEXT CHECK (dataset_target_json IS NULL OR (json_valid(dataset_target_json) AND length(dataset_target_json) <= 2048))";
 
-/** The Dataset action a webhook runs, bound to the rules it was created or resumed under. */
+/** The Dataset action a webhook runs, bound to the rules it was created under. */
 export interface IncomingWebhookDatasetTarget {
   readonly datasetId: string;
   readonly operationId: string;
@@ -481,33 +481,60 @@ function pauseIncomingWebhookInTx(
     .run(bounded, now, now, now, webhookId);
 }
 
+/** A drain's hold on one accepted delivery. */
+export interface IncomingWebhookLease {
+  readonly workspaceId: string;
+  readonly webhookId: string;
+  readonly deliveryId: string;
+  readonly installId: string;
+  readonly generation: number;
+  readonly leaseId: string;
+}
+
+/** Why a drain must stop working on a delivery it claimed. */
+export type IncomingWebhookAuthorityFailure =
+  | "fenced"
+  | "delivery-changed"
+  | "paused"
+  | "shared"
+  | "missing";
+
 /**
- * Settles a Dataset delivery inside the commit that ran its action, before that
- * commit counts its own bytes. It keeps the lease, so the commit's last check
- * still knows the delivery as this drain's, and a crash after commit replays nothing.
+ * Settles a delivery this lease still holds, and false when it doesn't. The commit that runs a
+ * Dataset action settles inside its own transaction and keeps the lease, so that commit's last
+ * check still knows the delivery as this drain's.
  */
-export function settleDatasetIncomingWebhookDeliveryInTx(
+export function settleIncomingWebhookDeliveryInTx(
   storage: StorageContext,
-  input: {
-    workspaceId: string;
-    deliveryId: string;
-    installId: string;
-    generation: number;
-    leaseId: string;
-    nowMs: number;
+  input: IncomingWebhookLease & {
+    readonly state: "settled" | "failed" | "paused";
+    readonly recordPath?: string | null;
+    readonly error?: string | null;
+    readonly keepLease?: boolean;
+    readonly nowMs: number;
   },
-): void {
+): boolean {
   const now = Math.trunc(input.nowMs);
+  const keep = input.keepLease ? 1 : 0;
   const changed = storage.db
     .prepare(
       `UPDATE sync_relay_webhook_deliveries
-          SET state = 'settled', payload_blob = NULL, payload_bytes = 0, storage_bytes = 0,
-              next_attempt_at_ms = 0, error = NULL, settled_at_ms = ?,
+          SET state = ?, payload_blob = NULL, payload_bytes = 0, storage_bytes = 0,
+              accepted_by = CASE WHEN ? THEN accepted_by END,
+              accepted_generation = CASE WHEN ? THEN accepted_generation END,
+              accepted_lease_id = CASE WHEN ? THEN accepted_lease_id END,
+              next_attempt_at_ms = 0, record_path = ?, error = ?, settled_at_ms = ?,
               updated_at_ms = CASE WHEN updated_at_ms < ? THEN ? ELSE updated_at_ms END
         WHERE workspace_id = ? AND delivery_id = ? AND state = 'accepted'
           AND accepted_by = ? AND accepted_generation = ? AND accepted_lease_id = ?`,
     )
     .run(
+      input.state,
+      keep,
+      keep,
+      keep,
+      input.recordPath ?? null,
+      input.error ? truncateUtf8Bytes(input.error, MAX_ERROR_BYTES) : null,
       now,
       now,
       now,
@@ -517,7 +544,23 @@ export function settleDatasetIncomingWebhookDeliveryInTx(
       input.generation,
       input.leaseId,
     ).changes;
-  if (Number(changed) !== 1) throw new Error("This webhook delivery changed. Try again.");
+  return Number(changed) === 1;
+}
+
+/** Pauses an active webhook. False when it was already paused or is gone. */
+export function pauseIncomingWebhook(
+  storage: StorageContext,
+  input: { workspaceId: string; webhookId: string; reason: string; nowMs: number },
+): boolean {
+  return storage.tx(() => {
+    const active = storage.db
+      .prepare(
+        "SELECT 1 FROM sync_relay_incoming_webhooks WHERE workspace_id = ? AND webhook_id = ? AND paused = 0",
+      )
+      .get(input.workspaceId, input.webhookId);
+    if (active) pauseIncomingWebhookInTx(storage, input.webhookId, input.reason, input.nowMs);
+    return active !== undefined;
+  });
 }
 
 function readCommittedDocumentCollectionId(
@@ -774,6 +817,29 @@ export function createIncomingWebhook(
     return { ok: false, reason: "invalid-collection" };
   }
   const now = Math.trunc(input.nowMs);
+  // A Dataset's own rules decide who runs its action, so only a document target needs a private, existing Collection.
+  const documentCollection = ():
+    | { readonly collectionId: string | null }
+    | { readonly ok: false; readonly reason: "collection-shared" | "collection-not-found" } => {
+    if (input.dataset) return { collectionId: null };
+    if (
+      collectionHasAnyActiveShareGrant(
+        storage,
+        input.workspaceId,
+        input.ownerUserId,
+        normalizedPath,
+      )
+    )
+      return { ok: false, reason: "collection-shared" };
+    const collectionId = readCommittedDocumentCollectionId(
+      storage,
+      input.workspaceId,
+      normalizedPath,
+    );
+    return collectionId === null && normalizedPath !== INBOX_COLLECTION_PATH
+      ? { ok: false, reason: "collection-not-found" }
+      : { collectionId };
+  };
 
   // Pre-check authority and assign the server as automation host when the workspace has no host yet.
   // Runs outside the INSERT transaction because chooseAutomationHost manages its own transaction.
@@ -797,29 +863,8 @@ export function createIncomingWebhook(
         count: preCount,
       };
     }
-    if (
-      input.dataset === null &&
-      collectionHasAnyActiveShareGrant(
-        storage,
-        input.workspaceId,
-        input.ownerUserId,
-        normalizedPath,
-      )
-    ) {
-      return { ok: false, reason: "collection-shared" };
-    }
-    const preCollectionId = readCommittedDocumentCollectionId(
-      storage,
-      input.workspaceId,
-      normalizedPath,
-    );
-    if (
-      input.dataset === null &&
-      preCollectionId === null &&
-      normalizedPath !== INBOX_COLLECTION_PATH
-    ) {
-      return { ok: false, reason: "collection-not-found" };
-    }
+    const target = documentCollection();
+    if ("ok" in target) return target;
     try {
       chooseAutomationHost(storage, {
         workspaceId: input.workspaceId,
@@ -858,27 +903,9 @@ export function createIncomingWebhook(
         count,
       };
     }
-    if (
-      input.dataset === null &&
-      collectionHasAnyActiveShareGrant(
-        storage,
-        input.workspaceId,
-        input.ownerUserId,
-        normalizedPath,
-      )
-    ) {
-      return { ok: false, reason: "collection-shared" };
-    }
-    const collectionId = input.dataset
-      ? null
-      : readCommittedDocumentCollectionId(storage, input.workspaceId, normalizedPath);
-    if (
-      input.dataset === null &&
-      collectionId === null &&
-      normalizedPath !== INBOX_COLLECTION_PATH
-    ) {
-      return { ok: false, reason: "collection-not-found" };
-    }
+    const target = documentCollection();
+    if ("ok" in target) return target;
+    const { collectionId } = target;
 
     const formJson = jsonOrNull(input.form);
     const signingJson = jsonOrNull(input.signing);
@@ -942,7 +969,8 @@ export type UpdateIncomingWebhookResult =
         | "form-signing"
         | "automation-server-disabled"
         | "host-not-server";
-    };
+    }
+  | { readonly ok: false; readonly reason: "dataset-problem"; readonly problem: string };
 
 export function updateIncomingWebhook(
   storage: StorageContext,
@@ -955,6 +983,12 @@ export function updateIncomingWebhook(
     readonly signing?: StoredIncomingWebhookSigning | null;
     readonly eventTypes?: readonly string[] | null;
     readonly automationServerEnabled: boolean;
+    /** Why a Dataset webhook can't run its action now, or null. */
+    readonly datasetProblem?: (webhook: {
+      workspaceId: string;
+      ownerUserId: string;
+      dataset: IncomingWebhookDatasetTarget;
+    }) => string | null;
     readonly nowMs: number;
   },
 ): UpdateIncomingWebhookResult {
@@ -995,6 +1029,9 @@ export function updateIncomingWebhook(
     if (!nextPaused && targetShared(storage, input.workspaceId, input.ownerUserId, existing)) {
       return { ok: false, reason: "collection-shared" };
     }
+    const dataset = storedDataset(existing.dataset_target_json);
+    const problem = !nextPaused && dataset && input.datasetProblem?.({ ...input, dataset });
+    if (problem) return { ok: false, reason: "dataset-problem", problem };
     const nextPauseReason = nextPaused
       ? input.paused === true
         ? "Paused by workspace owner."
@@ -1705,21 +1742,10 @@ export function claimNextIncomingWebhookDelivery(
 
 export function verifyIncomingWebhookPublicationAuthority(
   storage: StorageContext,
-  input: {
-    readonly workspaceId: string;
-    readonly ownerUserId: string;
-    readonly webhookId: string;
-    readonly deliveryId: string;
-    readonly installId: string;
-    readonly generation: number;
-    readonly leaseId: string;
-  },
+  input: IncomingWebhookLease & { readonly ownerUserId: string },
 ):
   | { readonly ok: true; readonly collectionPath: string; readonly collectionId: string | null }
-  | {
-      readonly ok: false;
-      readonly reason: "fenced" | "delivery-changed" | "paused" | "shared" | "missing";
-    } {
+  | { readonly ok: false; readonly reason: IncomingWebhookAuthorityFailure } {
   if (!storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)) {
     return { ok: false, reason: "fenced" };
   }
@@ -1771,68 +1797,14 @@ export function verifyIncomingWebhookPublicationAuthority(
 
 export function settleIncomingWebhookDelivery(
   storage: StorageContext,
-  input: {
-    readonly workspaceId: string;
-    readonly webhookId: string;
-    readonly deliveryId: string;
-    readonly installId: string;
-    readonly generation: number;
-    readonly leaseId: string;
-    readonly state: "settled" | "failed" | "paused";
-    readonly recordPath?: string | null;
-    readonly error?: string | null;
+  input: Omit<Parameters<typeof settleIncomingWebhookDeliveryInTx>[1], "keepLease"> & {
     readonly boundCollectionId?: string | null;
     readonly pauseWebhookReason?: string | null;
-    readonly nowMs: number;
   },
 ): boolean {
   const now = Math.trunc(input.nowMs);
   return storage.tx(() => {
-    const existing = storage.db
-      .prepare(
-        `SELECT state, accepted_by, accepted_generation, accepted_lease_id
-           FROM sync_relay_webhook_deliveries
-           WHERE workspace_id = ? AND delivery_id = ? LIMIT 1`,
-      )
-      .get(input.workspaceId, input.deliveryId);
-    if (
-      !existing ||
-      String(existing.state) !== "accepted" ||
-      String(existing.accepted_by) !== input.installId ||
-      Number(existing.accepted_generation) !== input.generation ||
-      String(existing.accepted_lease_id) !== input.leaseId
-    ) {
-      return false;
-    }
-
-    const boundedError = input.error ? truncateUtf8Bytes(input.error, MAX_ERROR_BYTES) : null;
-    storage.db
-      .prepare(
-        `UPDATE sync_relay_webhook_deliveries
-            SET state = ?,
-                payload_blob = NULL,
-                payload_bytes = 0,
-                storage_bytes = 0,
-                accepted_by = NULL,
-                accepted_generation = NULL,
-                accepted_lease_id = NULL,
-                next_attempt_at_ms = 0,
-                record_path = ?,
-                error = ?,
-                settled_at_ms = ?,
-                updated_at_ms = CASE WHEN updated_at_ms < ? THEN ? ELSE updated_at_ms END
-          WHERE workspace_id = ? AND delivery_id = ?`,
-      )
-      .run(
-        input.state,
-        input.recordPath ?? null,
-        boundedError,
-        now,
-        now,
-        now,
-        input.workspaceId,
-        input.deliveryId,
-      );
+    if (!settleIncomingWebhookDeliveryInTx(storage, input)) return false;
 
     if (input.boundCollectionId) {
       storage.db
