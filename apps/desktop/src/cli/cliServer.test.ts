@@ -1660,19 +1660,6 @@ describe("CLI socket server", () => {
     ).toMatchObject({ ok: false, error: "dohc: invalid CLI request" });
 
     agentRunUndo.mockClear();
-    context.readOnly = true;
-    const readOnlyReply = await rawRequest({
-      token,
-      protocolVersion: CLI_PROTOCOL_VERSION,
-      verb: "undoAgentRun",
-      args: { cwd: workspaceRoot, actor: "agent", agentRunId: "run-1", planToken: "tok-1" },
-    });
-    expect(readOnlyReply).toMatchObject({
-      ok: true,
-      result: { ok: false, reason: expect.any(String) },
-    });
-    expect(agentRunUndo).not.toHaveBeenCalled();
-
     registryWorkspace = { ...registryWorkspace, readOnly: true };
     const shareUndoReply = await rawRequest({
       token,

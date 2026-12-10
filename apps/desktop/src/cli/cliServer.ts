@@ -2935,12 +2935,6 @@ const DECLARED_WRITERS: {
     }
     if (agentRunActive("undoRun", context, options))
       return { ok: false as const, reason: AGENT_RUN_REFUSED.undoRun };
-    if (context.readOnly) {
-      return {
-        ok: false as const,
-        reason: "This workspace is read-only. Write in the owning workspace.",
-      };
-    }
     if (!context.agentRunUndo) {
       return { ok: false as const, reason: "Agent run undo is unavailable." };
     }
@@ -2951,7 +2945,6 @@ const DECLARED_WRITERS: {
         documentEditOrigin(context, options, undefined),
         ...(request.args.kind !== undefined ? ([request.args.kind] as const) : []),
       );
-      if (result.restored.length > 0) await notifyWrite(options, context);
       return { ok: true as const, ...result };
     } catch (error) {
       return pathFreeFailure(error, "dohc could not undo this agent run.");

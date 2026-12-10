@@ -599,6 +599,19 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
         return operation.signal;
       },
     );
+    // Each step of an agent's call runs in a workspace operation on the
+    // attachment the call was admitted to. A workspace closed and opened again
+    // since then refuses the step.
+    const withAttachment = <Result>(
+      work: (
+        operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
+      ) => Result | Promise<Result>,
+    ) =>
+      withPhysicalWorkspaceOperation(workspace.workspaceId, (operation) => {
+        if (operation.signal !== publicationAttachment || publicationAttachment.aborted)
+          throw new Error("This workspace changed while this ran. Try again.");
+        return work(operation);
+      });
     const attached =
       <Input, Result>(
         action: (
@@ -607,11 +620,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
         ) => Promise<Result>,
       ) =>
       (input: Input) =>
-        withPhysicalWorkspaceOperation(workspace.workspaceId, (operation) => {
-          if (operation.signal !== publicationAttachment || publicationAttachment.aborted)
-            throw new Error("This workspace changed while this ran. Try again.");
-          return action(operation, input);
-        });
+        withAttachment((operation) => action(operation, input));
     const versions = dependencies.workspaceVersions;
     // A version change as an agent asks for it, on this workspace while it stays attached.
     const asAgent = <Input, Result>(
@@ -666,42 +675,36 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
         options: PathChangeOptions,
       ) => Promise<() => Promise<Result>>,
     ) => {
-      const finish = await withPhysicalWorkspaceOperation(
-        workspace.workspaceId,
-        async (operation) => {
-          operation.assertCurrent();
-          if (operation.signal !== publicationAttachment || publicationAttachment.aborted)
-            throw new Error("This workspace changed while this ran. Try again.");
-          if (sharedViewOf(workspace.workspaceId))
-            throw new Error("This workspace is read-only. Write in the owning workspace.");
-          const current = activity.engineCaptureFor(workspace.workspaceId);
-          if (!current)
-            throw new Error(
-              "dohc could not start the engine for this workspace. Restart dohc to try again.",
-            );
-          const attachmentId = operation.workspace.attachmentId;
-          return work(operation, {
-            capture: current,
-            requestId,
-            trashItem: dependencies.trashItem,
-            ...(dependencies.beforeMove
-              ? {
-                  beforeMove: (storedSpelling: () => Promise<string>) =>
-                    dependencies.beforeMove!(workspace.workspaceId, storedSpelling),
-                }
-              : {}),
-            recordShareMove: dependencies.recordShareMove,
-            linkRewrites: {
-              workspaceId: workspace.workspaceId,
-              signal: operation.signal,
-              history: {
-                rewriteHistoryLinks: (input) => operationHistory.rewriteHistoryLinks!(input),
-              },
+      const finish = await withAttachment(async (operation) => {
+        if (sharedViewOf(workspace.workspaceId))
+          throw new Error("This workspace is read-only. Write in the owning workspace.");
+        const current = activity.engineCaptureFor(workspace.workspaceId);
+        if (!current)
+          throw new Error(
+            "dohc could not start the engine for this workspace. Restart dohc to try again.",
+          );
+        const attachmentId = operation.workspace.attachmentId;
+        return work(operation, {
+          capture: current,
+          requestId,
+          trashItem: dependencies.trashItem,
+          ...(dependencies.beforeMove
+            ? {
+                beforeMove: (storedSpelling: () => Promise<string>) =>
+                  dependencies.beforeMove!(workspace.workspaceId, storedSpelling),
+              }
+            : {}),
+          recordShareMove: dependencies.recordShareMove,
+          linkRewrites: {
+            workspaceId: workspace.workspaceId,
+            signal: operation.signal,
+            history: {
+              rewriteHistoryLinks: (input) => operationHistory.rewriteHistoryLinks!(input),
             },
-            markDeleted: (path) => dependencies.markDeletedUnderPath(attachmentId, path),
-          });
-        },
-      );
+          },
+          markDeleted: (path) => dependencies.markDeletedUnderPath(attachmentId, path),
+        });
+      });
       return finish();
     };
     // Save recovery copy, Try again and Stop again, and Live documents' list,
@@ -713,10 +716,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
     const withOwnerLiveRecovery = <Result>(
       work: (operation: WorkspaceAuthorityOperation<RegistryEntry, State>) => Promise<Result>,
     ) =>
-      withPhysicalWorkspaceOperation(workspace.workspaceId, async (operation) => {
-        operation.assertCurrent();
-        if (operation.signal !== publicationAttachment || publicationAttachment.aborted)
-          throw new Error("This workspace changed while this ran. Try again.");
+      withAttachment(async (operation) => {
         assertOriginalWorkspace(operation.workspace);
         const result = await work(operation);
         operation.assertCurrent();
@@ -731,24 +731,15 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       return kept;
     };
     const operationHistory = createOperationHistory((work) => withEngineAdapter(workspace, work));
-    const withHistoryOperation = <T>(
-      work: (operation: WorkspaceAuthorityOperation<RegistryEntry, State>) => Promise<T>,
-    ) =>
-      withPhysicalWorkspaceOperation(workspace.workspaceId, (operation) => {
-        operation.assertCurrent();
-        if (operation.signal !== publicationAttachment || publicationAttachment.aborted)
-          throw new Error("This workspace changed while this ran. Try again.");
-        return work(operation);
-      });
     return {
       signal: publicationAttachment,
       workspaceId: workspace.workspaceId,
       historyOperation: (input) =>
-        withHistoryOperation((operation) =>
+        withAttachment((operation) =>
           readWorkspaceHistoryOperation(operation, input, operationHistory, { agent: true }),
         ),
       historyUndo: (input, origin) =>
-        withHistoryOperation((operation) =>
+        withAttachment((operation) =>
           undoWorkspaceHistoryOperation(operation, input, agentWriteAuthor(origin), {
             history: operationHistory,
             agent: true,
@@ -757,49 +748,31 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       ...(dependencies.stopWorkspaceSync
         ? {
             stopSync: (author) =>
-              withPhysicalWorkspaceOperation(workspace.workspaceId, (operation) => {
-                if (operation.signal !== publicationAttachment || publicationAttachment.aborted)
-                  throw new Error("This workspace changed while this ran. Try again.");
-                return dependencies.stopWorkspaceSync!(operation, author);
-              }),
+              withAttachment((operation) => dependencies.stopWorkspaceSync!(operation, author)),
           }
         : {}),
       ...(dependencies.shareCopy
         ? {
             shareCopy: (input: import("@dohc/workspace-contracts/share-copy").ShareCopyInput) =>
-              withPhysicalWorkspaceOperation(workspace.workspaceId, (operation) => {
-                if (operation.signal !== publicationAttachment || publicationAttachment.aborted)
-                  throw new Error("This workspace changed while this ran. Try again.");
-                return dependencies.shareCopy!(operation, input);
-              }),
+              withAttachment((operation) => dependencies.shareCopy!(operation, input)),
           }
         : {}),
       ...(dependencies.shareLinkAgents
         ? {
             shareLinkAgents: {
               list: (input: ShareLinkAgentsInput) =>
-                withPhysicalWorkspaceOperation(workspace.workspaceId, (operation) => {
-                  if (operation.signal !== publicationAttachment || publicationAttachment.aborted)
-                    throw new Error("This workspace changed while this ran. Try again.");
-                  return dependencies.shareLinkAgents!.list(operation, input);
-                }),
+                withAttachment((operation) => dependencies.shareLinkAgents!.list(operation, input)),
               disconnect: (input: ShareLinkAgentDisconnectInput) =>
-                withPhysicalWorkspaceOperation(workspace.workspaceId, (operation) => {
-                  if (operation.signal !== publicationAttachment || publicationAttachment.aborted)
-                    throw new Error("This workspace changed while this ran. Try again.");
-                  return dependencies.shareLinkAgents!.disconnect(operation, input);
-                }),
+                withAttachment((operation) =>
+                  dependencies.shareLinkAgents!.disconnect(operation, input),
+                ),
             },
           }
         : {}),
       ...(dependencies.workspaceMembers
         ? {
             members: (request: import("@dohc/cli/members").AgentMembersRequest) =>
-              withPhysicalWorkspaceOperation(workspace.workspaceId, (operation) => {
-                if (operation.signal !== publicationAttachment || publicationAttachment.aborted)
-                  throw new Error("This workspace changed while this ran. Try again.");
-                return dependencies.workspaceMembers!(operation, request);
-              }),
+              withAttachment((operation) => dependencies.workspaceMembers!(operation, request)),
           }
         : {}),
       ...(dependencies.memberApps
@@ -820,12 +793,8 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
               request: import("@dohc/cli/dataset").DatasetRequest,
               agent: LocalDatasetAgent | null,
             ) =>
-              withPhysicalWorkspaceOperation(workspace.workspaceId, (operation) => {
-                if (
-                  request.workspaceId !== workspace.workspaceId ||
-                  operation.signal !== publicationAttachment ||
-                  publicationAttachment.aborted
-                )
+              withAttachment(() => {
+                if (request.workspaceId !== workspace.workspaceId)
                   throw new Error("This workspace changed while this ran. Try again.");
                 if (request.action === "prepareRecovery" && !request.sourcePath)
                   throw new Error("Collection recovery requires an explicit sourcePath.");
@@ -838,12 +807,8 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
             ownerAppResponses: (
               request: import("@dohc/cli/app-responses").OwnerAppResponsesRequest,
             ) =>
-              withPhysicalWorkspaceOperation(workspace.workspaceId, (operation) => {
-                if (
-                  request.workspaceId !== workspace.workspaceId ||
-                  operation.signal !== publicationAttachment ||
-                  publicationAttachment.aborted
-                )
+              withAttachment(() => {
+                if (request.workspaceId !== workspace.workspaceId)
                   throw new Error("This workspace changed while this ran. Try again.");
                 return dependencies.ownerAppResponses!(request);
               }),
@@ -857,12 +822,8 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                 | import("@dohc/security-contract/approval-provenance").ApprovalAgent
                 | null = null,
             ) =>
-              withPhysicalWorkspaceOperation(workspace.workspaceId, (operation) => {
-                if (
-                  request.workspaceId !== workspace.workspaceId ||
-                  operation.signal !== publicationAttachment ||
-                  publicationAttachment.aborted
-                )
+              withAttachment(() => {
+                if (request.workspaceId !== workspace.workspaceId)
                   throw new Error("This workspace changed while this ran. Try again.");
                 return dependencies.ownerAppPublication!(request, agent);
               }),
@@ -889,10 +850,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
         return made.reference;
       },
       createGroup: (input) =>
-        withPhysicalWorkspaceOperation(workspace.workspaceId, async (operation) => {
-          operation.assertCurrent();
-          if (operation.signal !== publicationAttachment || publicationAttachment.aborted)
-            throw new Error("This workspace changed while this ran. Try again.");
+        withAttachment(async (operation) => {
           if (sharedViewOf(workspace.workspaceId)?.membership === true) {
             return await dependencies.createJoinedGroup(operation.workspace, store, input, () =>
               operation.assertCurrent(),
@@ -1036,10 +994,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
         },
       },
       writeFiles: (files, origin, requestId) =>
-        withPhysicalWorkspaceOperation(workspace.workspaceId, async (operation) => {
-          operation.assertCurrent();
-          if (operation.signal !== publicationAttachment || publicationAttachment.aborted)
-            throw new Error("This workspace changed while this ran. Try again.");
+        withAttachment(async (operation) => {
           if (sharedViewOf(workspace.workspaceId))
             throw new Error("This workspace is read-only. Write in the owning workspace.");
           const current = activity.engineCaptureFor(workspace.workspaceId);

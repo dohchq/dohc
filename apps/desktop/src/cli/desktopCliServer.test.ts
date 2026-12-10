@@ -2609,4 +2609,11 @@ it("refreshes the pending share after an agent's undo restores files, as the win
   );
   expect(response).toMatchObject({ ok: true, result: { ok: true } });
   expect(f.agentRunUndoDependencies.refreshPendingShare).toHaveBeenCalledWith("workspace");
+  // One repaint and one sync, as the window's Undo makes; no chat recount.
+  expect(f.agentRunUndoDependencies.notifyRenderer).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: "workspace",
+  });
+  expect(f.agentRunUndoDependencies.queueCloudSync).toHaveBeenCalledOnce();
+  expect(f.dependencies.notifyRenderer).not.toHaveBeenCalled();
+  expect(f.dependencies.activity.queueCloudSync).not.toHaveBeenCalled();
 });
