@@ -15,7 +15,9 @@ import { createSnapshotJob, pingHeartbeat, saveSnapshotJobState } from "./relayS
 const usage = `run --database PATH --state-directory PATH
 Take an encrypted relay snapshot every hour and upload it to the configured S3-compatible bucket.
 Requires DOHC_SNAPSHOT_KEY, DOHC_SNAPSHOT_S3_*, DOHC_SNAPSHOT_ALERT_EMAIL and the DOHC_SMTP_* settings.
-The job never deletes snapshots. Configure retention as a bucket lifecycle rule.
+The first snapshot of each UTC day goes under daily/, the rest under hourly/.
+The job never deletes snapshots and only aborts its own unfinished uploads.
+Configure retention for each prefix as a bucket lifecycle rule.
 
 snapshot --database PATH --state-directory PATH --directory PATH
 Take one encrypted relay snapshot of the running relay and save it in the directory.
@@ -103,10 +105,10 @@ async function main(args: string[]): Promise<void> {
       serverName: process.env.DOHC_SERVER_NAME?.trim() || "your dohc server",
     },
     {
-      snapshot: () =>
+      snapshot: (prefix) =>
         withRelaySnapshot(
           { relayPath: values.get("--database")!, stateDirectory, key, release: relayRelease() },
-          (snapshot) => uploadRelaySnapshot(snapshot, storage),
+          (snapshot) => uploadRelaySnapshot(snapshot, storage, prefix),
         ),
       sendEmail: createSmtpSender(smtp),
       ping: pingHeartbeat,
