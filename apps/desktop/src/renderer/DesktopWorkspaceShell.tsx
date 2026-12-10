@@ -11864,6 +11864,10 @@ function WorkspaceShell(props: {
                                                           (!!shareView && !shareViewWritable) ||
                                                           isMountedSharePath(groupCollectionPath)
                                                         }
+                                                        receivedShare={
+                                                          !!shareView ||
+                                                          isMountedSharePath(groupCollectionPath)
+                                                        }
                                                         accessEnded={shareViewEnded}
                                                         writeRefusal={
                                                           shareView ? shareWriteRefusal : undefined
