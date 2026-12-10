@@ -1,5 +1,6 @@
 import { createDatasetAppRoutes } from "./datasetRoutes";
 import { createMemberAppRoutes } from "./memberAppRoutes";
+import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -1681,14 +1682,18 @@ function ownerPhone(f: Pick<Awaited<ReturnType<typeof memberFixture>>, "storage"
     clientKind: "phone",
     expiresAtMs: Number.MAX_SAFE_INTEGER,
   };
-  const run = async (operation: string, input: object) =>
-    phone.run(
+  const run = async (operation: string, input: object) => {
+    const result = phone.run(
       caller,
       "w",
       operation,
       input,
       (await phone.names("w", operation, input)) ?? undefined,
     ) as Record<string, unknown>;
+    // The phone parses its app lists with the contract, so an answer that drifts from it fails here too.
+    if (operation === "apps" || operation === "memberApps") PHONE_READS[operation].parse(result);
+    return result;
+  };
   const scope = (publicationId: string) => ({ workspaceId: "w", publicationId });
   // The phone's grant, share-web's redemption, and the launch's own authority on the backend.
   const open = async (publicationId: string): Promise<AppBackendAuth> => {

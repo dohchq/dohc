@@ -1,49 +1,22 @@
 import { collectionWords } from "@dohc/interface-words/collections";
-import type { CollectionFieldType, FieldDefinition } from "@dohc/workspace-contracts/collection";
+import type { FieldDefinition } from "@dohc/workspace-contracts/collection";
 import { validateFieldValue } from "@dohc/workspace-contracts/collection-values";
 import { workspaceNameError } from "@dohc/workspace-contracts/workspace-paths";
-import { z } from "zod";
+import {
+  DocumentCollectionSummary as Summary,
+  PHONE_READS,
+} from "@dohc/workspace-contracts/phone-reads";
 import { valueOf, type Draft } from "../collections/collectionFields";
-import { each, isFields, okAnswer, segment, text } from "./api";
+import type { z } from "zod";
+import { each, isFields, okAnswer, parse, segment, text } from "./api";
 import type { ServerClient } from "./client";
 import { FILE_WRITE_TIMEOUT_MS } from "./fileWrites";
 import type { RecordValue } from "./phoneCollections";
 import { earlierCursor, isCursor, type Read } from "./workspaceReads";
 
-export interface DocumentCollectionSummary {
-  readonly path: string;
-  readonly name: string;
-  readonly description: string | null;
-  readonly status: "valid" | "degraded";
-  readonly fields: readonly FieldDefinition[];
-}
-
-/** The fields as the phone keeps them: a select's colors are left out. */
-const FieldDefinitionKept = z.union([
-  z.object({
-    name: z.string(),
-    type: z.enum(["text", "number", "checkbox", "date", "person", "url", "button"]),
-  }),
-  z.object({
-    name: z.string(),
-    type: z.enum(["select", "multi-select"]),
-    options: z.array(z.string()),
-  }),
-  z.object({
-    name: z.string(),
-    type: z.literal("relation"),
-    collection: z.string(),
-    many: z.boolean(),
-  }),
-]);
-
-export const DocumentCollectionSummary: z.ZodType<DocumentCollectionSummary> = z.object({
-  path: z.string(),
-  name: z.string(),
-  description: z.nullable(z.string()),
-  status: z.enum(["valid", "degraded"]),
-  fields: z.array(FieldDefinitionKept),
-});
+export const DocumentCollectionSummary = Summary;
+// Readonly only at the top: its fields go to readers of FieldDefinition, whose options are mutable.
+export type DocumentCollectionSummary = Readonly<z.output<typeof DocumentCollectionSummary>>;
 
 export interface DocumentCollectionRecord {
   readonly path: string;
@@ -84,18 +57,6 @@ export type DocumentCollectionWriteResult =
       readonly reason: string;
     };
 
-const FIELD_TYPES = new Set([
-  "text",
-  "number",
-  "checkbox",
-  "date",
-  "select",
-  "multi-select",
-  "person",
-  "relation",
-  "url",
-  "button",
-]);
 const REFUSALS = new Set([
   "folder-occupied",
   "path-exists",
@@ -104,47 +65,6 @@ const REFUSALS = new Set([
   "live-active",
   "edit-refused",
 ]);
-
-function readFieldDef(item: unknown): FieldDefinition | null {
-  if (
-    !isFields(item) ||
-    !text(item.name, 65_536) ||
-    typeof item.type !== "string" ||
-    !FIELD_TYPES.has(item.type)
-  )
-    return null;
-  const type = item.type as CollectionFieldType;
-  if (type === "select" || type === "multi-select") {
-    const options = each(item.options, (opt) => (text(opt, 65_536) ? opt : null));
-    return options ? { name: item.name, type, options } : null;
-  }
-  if (type === "relation")
-    return text(item.collection, 65_536) && typeof item.many === "boolean"
-      ? { name: item.name, type, collection: item.collection, many: item.many }
-      : null;
-  return { name: item.name, type };
-}
-
-function readSummary(item: unknown): DocumentCollectionSummary | null {
-  if (
-    !isFields(item) ||
-    !text(item.path, 512) ||
-    !text(item.name, 512) ||
-    (item.description !== null && typeof item.description !== "string") ||
-    (item.status !== "valid" && item.status !== "degraded")
-  )
-    return null;
-  const fields = each(item.fields, readFieldDef);
-  return fields
-    ? {
-        path: item.path,
-        name: item.name,
-        description: item.description,
-        status: item.status,
-        fields,
-      }
-    : null;
-}
 
 function readRecord(item: unknown): DocumentCollectionRecord | null {
   if (
@@ -204,18 +124,15 @@ export async function readDocumentCollections(
       "documentCollections",
       prev ? { afterPath: prev } : {},
       (result) => {
-        const answer = okAnswer(result);
-        const collections = each(answer?.collections, readSummary);
-        if (!answer || !collections) return null;
-        if (answer.nextPath !== undefined && answer.nextPath !== null) {
-          if (
-            !text(answer.nextPath, 1024) ||
-            seenCursors.has(answer.nextPath) ||
-            (prev !== undefined && answer.nextPath <= prev)
-          )
-            return null;
-        }
-        return { collections, nextPath: answer.nextPath ?? null };
+        const answer = parse(PHONE_READS.documentCollections, result);
+        const nextPath = answer?.nextPath ?? null;
+        if (
+          !answer ||
+          (nextPath !== null &&
+            (seenCursors.has(nextPath) || (prev !== undefined && nextPath <= prev)))
+        )
+          return null;
+        return { collections: answer.collections, nextPath };
       },
       signal,
     );
@@ -257,7 +174,7 @@ export function readDocumentCollectionRecords(
       if (!isFields(result)) return null;
       if (result.ok === false && result.refusal === "not-found") return { kind: "missing" };
       if (result.ok !== true) return null;
-      const collection = readSummary(result.collection);
+      const collection = parse(DocumentCollectionSummary, result.collection);
       const records = each(result.records, readRecord);
       if (
         !collection ||

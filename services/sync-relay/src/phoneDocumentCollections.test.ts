@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import * as Y from "yjs";
 import {
   UnauthorizedError,
@@ -244,6 +245,7 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
       ok: true;
       result: { ok: true; collections: Array<{ path: string; name: string }> };
     };
+    PHONE_READS.documentCollections.parse(listBody.result);
     expect(listBody.result.collections.map((c) => c.path)).toEqual(["Projects", "Tasks"]);
     expect(listBody.result.collections[0]?.name.length).toBeLessThanOrEqual(256);
 

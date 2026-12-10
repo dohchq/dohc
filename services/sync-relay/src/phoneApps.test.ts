@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { afterEach, expect, it } from "vitest";
 import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import type { AccountSessions } from "@dohc/workspace-auth/session";
@@ -240,7 +241,10 @@ async function relay() {
         headers: { "content-type": "application/json", authorization: `Bearer ${who}` },
       }),
     );
-    return { status: response.status, body: (await response.json()) as Answer };
+    const body = (await response.json()) as Answer;
+    // The phone parses its apps with the contract, so an answer that drifts from it fails here too.
+    if (operation === "apps" && response.status === 200) PHONE_READS.apps.parse(body.result);
+    return { status: response.status, body };
   };
   // Share-web, as the relay sees it: the viewer origin and the exchange key, and nobody's sign-in.
   const shareWeb = (

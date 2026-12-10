@@ -16,6 +16,7 @@ import {
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { jsonResponse } from "@dohc/service-http";
 import type { AccountSession } from "@dohc/workspace-auth/session";
+import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
 import { hiddenFile } from "./accountFeed";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import type { PhoneMember } from "./phoneMember";
@@ -428,18 +429,18 @@ export function createPhoneCollections(options: {
     if (operation === "collections") {
       const { cursor: after } = args(input.args, [], ["cursor"]);
       if (after !== undefined) id(after);
-      if (!host) return { collections: [], nextCursor: null };
+      if (!host) return phoneWire("collections", { collections: [], nextCursor: null });
       const page = host.list(auth, {
         workspaceId,
         limit: PHONE_COLLECTION_PAGE,
         ...(after === undefined ? {} : { after: after as string }),
       });
-      return {
+      return phoneWire("collections", {
         collections: page.datasets
           .filter((dataset) => !dataset.archived && visible(workspaceId, dataset.datasetId))
           .map(({ datasetId, name }) => ({ datasetId, name })),
         nextCursor: page.nextCursor,
-      };
+      });
     }
     if (!host) throw notFound();
     if (operation === "collection") {

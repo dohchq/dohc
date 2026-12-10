@@ -1,6 +1,15 @@
 import type { DatasetColumnFieldType } from "@dohc/security-contract/dataset";
-import { z } from "zod";
-import { accountOperations, each, isFields, okAnswer, segment, text, type Model } from "./api";
+import { CollectionListItem, PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
+import {
+  accountOperations,
+  each,
+  isFields,
+  okAnswer,
+  parse,
+  segment,
+  text,
+  type Model,
+} from "./api";
 import type { ServerClient } from "./client";
 
 // The account operations for a workspace's transactional Collections (the relay's phoneCollections.ts): reads, a
@@ -42,7 +51,7 @@ export interface CollectionTable {
   readonly canDelete: boolean;
 }
 
-export const PhoneCollection = z.object({ datasetId: z.string(), name: z.string() });
+export const PhoneCollection = CollectionListItem;
 export type PhoneCollection = Model<typeof PhoneCollection>;
 
 /** The rules a description is of. A change names them, and a retry names the same. */
@@ -190,11 +199,6 @@ const LIST_PAGES = 200;
 const recordId = (value: unknown): value is RecordId =>
   text(value, 1024) || (typeof value === "number" && Number.isSafeInteger(value));
 
-const readCollection = (item: unknown): PhoneCollection | null =>
-  isFields(item) && text(item.datasetId, 64) && text(item.name, 1024)
-    ? { datasetId: item.datasetId, name: item.name }
-    : null;
-
 const isCount = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 
@@ -278,7 +282,7 @@ function readTable(item: unknown): CollectionTable | null {
 }
 
 export function readDescription(result: unknown, datasetId: string): CollectionDescription | null {
-  const collection = readCollection(result);
+  const collection = parse(PhoneCollection, result);
   if (!collection || !isFields(result) || collection.datasetId !== datasetId) return null;
   const tables = each(result.tables, readTable);
   const { revision, revisionSha256 } = result;
@@ -446,8 +450,10 @@ export function collectionOperations(
 ) {
   const { run, all } = accountOperations(client, workspaceId, signal);
   return {
-    list: (): Promise<readonly PhoneCollection[]> =>
-      all("collections", LIST_PAGES, readCollection, (next) => text(next, 64)),
+    list: async (): Promise<readonly PhoneCollection[]> =>
+      (await all("collections", LIST_PAGES, PHONE_READS.collections)).flatMap(
+        (page) => page.collections,
+      ),
 
     describe: (datasetId: string) =>
       run("collection", { datasetId }, (result) => readDescription(result, datasetId)),

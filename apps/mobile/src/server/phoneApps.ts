@@ -1,5 +1,6 @@
+import { MemberAppListItem, PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { z } from "zod";
-import { accountOperations, each, isFields, text, type Model } from "./api";
+import { accountOperations, each, isFields, parse, text, type Model } from "./api";
 import { exchange, ServerError, statusProblem, type Fetch, type ServerClient } from "./client";
 
 // The account operations for a workspace's published apps (the relay's phoneApps.ts), and the launch exchange with the
@@ -109,7 +110,6 @@ export interface AppLaunch {
 
 type Version = Pick<PhoneApp, "publicationId" | "authorityRevision">;
 const ACCESS = ["view", "comment", "edit"] as const;
-const CONSENT: readonly MemberConsent[] = ["none", "current", "changed"];
 const AUDIENCE: readonly unknown[] = [undefined, "link", "workspace", "owner"];
 const audience = (value: unknown): AppAudience =>
   value === "owner" || value === "workspace" ? value : "link";
@@ -130,38 +130,10 @@ export const appName = (app: Pick<PhoneApp, "appRoot" | "member">) =>
 export const shortVersion = (app: { readonly sourceRevision: string }) =>
   app.sourceRevision.slice(0, 7);
 
-const readAuthor = (value: unknown): string | null | undefined =>
-  isFields(value) && (value.name === null || text(value.name, 320)) ? value.name : undefined;
-
-function readVersion(item: unknown, member: boolean): PhoneApp | null {
-  if (
-    !isFields(item) ||
-    !isPublication(item.publicationId) ||
-    !revision(item.authorityRevision) ||
-    !text(item.appRoot) ||
-    !text(item.sourceRevision, 128) ||
-    typeof item.approved !== "boolean" ||
-    !AUDIENCE.includes(item.audience)
-  )
-    return null;
-  const author = readAuthor(item.author);
-  const consent = CONSENT.find((value) => value === item.consent);
-  if (member && (!text(item.name, 64) || author === undefined || !consent)) return null;
-  if (item.createdAtMs !== undefined && !revision(item.createdAtMs)) return null;
-  return {
-    publicationId: item.publicationId,
-    authorityRevision: item.authorityRevision,
-    appRoot: item.appRoot,
-    sourceRevision: item.sourceRevision,
-    approved: item.approved,
-    audience: audience(item.audience),
-    member: member ? { name: item.name as string, author: author!, consent: consent! } : null,
-    ...(item.createdAtMs === undefined ? {} : { createdAtMs: item.createdAtMs }),
-  };
-}
-const readApp = (item: unknown) => readVersion(item, false);
-const readUnsent = (item: unknown) => (isFields(item) && text(item.appRoot) ? item.appRoot : null);
-const readMemberApp = (item: unknown) => readVersion(item, true);
+const memberOf = (item: unknown): MemberApp | null => {
+  const app = parse(MemberAppListItem, item);
+  return app && { name: app.name, author: app.author.name, consent: app.consent };
+};
 
 function readOperation(item: unknown): AppOperation | null {
   if (!isFields(item) || !text(item.name, 256) || typeof item.readOnly !== "boolean") return null;
@@ -216,7 +188,7 @@ function readReview(result: unknown, publicationId: string): AppReview | null {
     result.author === null && result.consent === null && result.scopeDigest === null
       ? null
       : isPublication(result.scopeDigest)
-        ? readMemberApp({ ...result, approved: result.approval !== null })?.member
+        ? (memberOf({ ...result, approved: result.approval !== null }) ?? undefined)
         : undefined;
   if (member === undefined) return null;
   const by = result.publishedByAgent;
@@ -333,14 +305,23 @@ export function appOperations(client: ServerClient, workspaceId: string, signal:
    * the owner's apps one of their computers couldn't send to their phones, which a server without them leaves out.
    */
   const catalog = async (): Promise<PhoneCatalog> => {
-    let unsent: readonly string[] = [];
     const [own, member] = await Promise.all([
-      all("apps", CATALOG_PAGES, readApp, isPublication, (result) => {
-        unsent = [...new Set(each(result.unsent, readUnsent) ?? [])];
-      }),
-      all("memberApps", CATALOG_PAGES, readMemberApp, isPublication),
+      all("apps", CATALOG_PAGES, PHONE_READS.apps),
+      all("memberApps", CATALOG_PAGES, PHONE_READS.memberApps),
     ]);
-    return { apps: [...own, ...member], unsent };
+    const apps = [
+      ...own.flatMap((page) => page.apps.map((app) => ({ ...app, member: null }))),
+      ...member.flatMap((page) =>
+        page.memberApps.map(({ name, author, consent, ...app }) => ({
+          ...app,
+          member: { name, author: author.name, consent },
+        })),
+      ),
+    ];
+    return {
+      apps: apps.map((app) => ({ ...app, audience: app.audience ?? "link" })),
+      unsent: [...new Set(own[0]?.unsent?.map((item) => item.appRoot))],
+    };
   };
 
   return {

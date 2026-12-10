@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from "node:fs/promises";
+import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -378,7 +379,11 @@ async function phone(keys = KEYS.slice(0, 2)) {
   /** One Collection operation as `user:session:kind`, answered with its status and body. */
   async function op(operation: string, args: unknown, as = "owner:phone-1:phone") {
     const response = await opRaw(operation, args, as);
-    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    const body = (await response.json()) as Record<string, unknown>;
+    // The phone parses its list with the contract, so an answer that drifts from it fails here too.
+    if (operation === "collections" && response.status === 200)
+      PHONE_READS.collections.parse(body.result);
+    return { status: response.status, body };
   }
   return {
     storage: base.storage,

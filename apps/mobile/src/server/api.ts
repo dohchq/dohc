@@ -23,6 +23,12 @@ export const text = (value: unknown, max = 4096): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= max;
 const textOrNull = (value: unknown): value is string | null => value === null || text(value);
 
+/** The value as `schema` parses it, or null when it doesn't fit. */
+export function parse<S extends z.ZodType>(schema: S, value: unknown): z.output<S> | null {
+  const parsed = schema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
 /** Each item as `read` takes it, or null when any item fails. */
 export function each<T>(value: unknown, read: (item: unknown) => T | null): T[] | null {
   if (!Array.isArray(value)) return null;
@@ -56,34 +62,25 @@ export function accountOperations(client: ServerClient, workspaceId: string, sig
     );
   return {
     run,
-    // Every item of a list read a page at a time, each page listing them under the operation's name. A cursor seen
-    // before, or more than `pages` pages, fails the read.
-    async all<T>(
+    // Every page of a list read, each checked by `page`. A cursor seen before, or more than `pages` pages, fails the
+    // read.
+    async all<P extends { readonly nextCursor: string | null }>(
       name: string,
       pages: number,
-      item: (value: unknown) => T | null,
-      isCursor: (value: unknown) => value is string,
-      first?: (result: Fields) => void,
-    ): Promise<T[]> {
-      const items: T[] = [];
+      page: z.ZodType<P>,
+    ): Promise<P[]> {
+      const found: P[] = [];
       const seen = new Set<string>();
       let cursor: string | null = null;
-      for (let page = 0; page < pages; page++) {
-        const answer: { items: T[]; next: string | null } = await run(
-          name,
-          cursor === null ? {} : { cursor },
-          (result) => {
-            const listed = isFields(result) ? each(result[name], item) : null;
-            const next = isFields(result) ? result.nextCursor : undefined;
-            if (page === 0 && listed && isFields(result)) first?.(result);
-            return listed && (next === null || isCursor(next)) ? { items: listed, next } : null;
-          },
+      for (let index = 0; index < pages; index++) {
+        const answer: P = await run(name, cursor === null ? {} : { cursor }, (result) =>
+          parse(page, result),
         );
-        items.push(...answer.items);
-        if (answer.next === null) return items;
-        if (seen.has(answer.next)) break;
-        seen.add(answer.next);
-        cursor = answer.next;
+        found.push(answer);
+        if (answer.nextCursor === null) return found;
+        if (seen.has(answer.nextCursor)) break;
+        seen.add(answer.nextCursor);
+        cursor = answer.nextCursor;
       }
       throw new ServerError("invalid");
     },

@@ -1,3 +1,4 @@
+import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { isCompressibleRelayRead } from "./accountOperationRoutes";
 import { streamsRequestBody } from "./relayRoutes";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -467,7 +468,7 @@ describe("a page read on a caught-up copy", () => {
     });
     await answer(await h(op("trip", "groups")));
     await answer(await h(op("trip", "groupsFull")));
-    await answer(await h(op("trip", "listFiles")));
+    PHONE_READS.listFiles.parse(await answer(await h(op("trip", "listFiles"))));
     await answer(await h(op("trip", "chat", { group: "planning" })));
     await answer(await h(op("trip", "chatContext", { group: planning.channelId })));
     expect(syncs).toEqual([]);

@@ -57,6 +57,7 @@
     "./relay-values": "./src/relayValues.ts",
     "./push-subscriptions": "./src/pushSubscriptions.ts",
     "./phone-connect": "./src/phoneConnect.ts",
+    "./phone-reads": "./src/phoneReads.ts",
     "./workspace-paths": "./src/workspacePaths.ts",
     "./dataset-path": "./src/datasetPath.ts",
     "./workspace-settings": "./src/workspaceSettings.ts",

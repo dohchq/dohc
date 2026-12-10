@@ -13,6 +13,7 @@ import { isChatRunnerAgentId } from "@dohc/workspace-contracts/chat-wakes";
 import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import type { ChatChannelType, ChatMessage, ChatThread } from "@dohc/workspace-contracts/engine";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
+import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
 import { ChatsLiveAdapter, VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import {
   failure,
@@ -386,7 +387,7 @@ async function answer(
   try {
     switch (request.operation) {
       case "listFiles":
-        return await listFiles(files(), request.args, PLATFORM);
+        return phoneWire("listFiles", await listFiles(files(), request.args, PLATFORM));
       case "readText":
         return await readText(files(), request.args.path, PLATFORM);
       case "groups":

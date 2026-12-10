@@ -5,6 +5,7 @@ import {
 } from "@dohc/security-contract/app-publication";
 import { readBoundedJson } from "@dohc/service-http";
 import type { AccountSession, AccountSessions } from "@dohc/workspace-auth/session";
+import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
 import { hiddenFile } from "./accountFeed";
 import type { AppBackendAuth, PhoneAppLaunchGuard } from "./appBackendAuthority";
 import type { RelayDatasetHost } from "./datasetHost";
@@ -344,10 +345,13 @@ export function createPhoneApps(options: {
         const { cursor } = args(input, [], ["cursor"]);
         if (cursor !== undefined && (typeof cursor !== "string" || !PUBLICATION.test(cursor)))
           throw badRequest("Invalid app cursor.");
-        if (!options.limits) return { memberApps: [], nextCursor: null };
+        if (!options.limits) return phoneWire("memberApps", { memberApps: [], nextCursor: null });
         const page = memberAppPage(context, workspaceId, cursor ?? "");
-        return {
+        return phoneWire("memberApps", {
           memberApps: page.rows.flatMap((row) => {
+            // A Member app's row always has its slug; only an official Workspace Publication's has none.
+            const name = row.slug;
+            if (name === null) return [];
             let app;
             try {
               app = memberApp(userId, workspaceId, row.publicationId, true);
@@ -369,20 +373,20 @@ export function createPhoneApps(options: {
                   }),
                   app,
                 ),
-                name: row.slug,
+                name,
                 author: { name: names.get(row.publisherUserId) ?? null },
                 consent: app.member.consent,
               },
             ];
           }),
           nextCursor: page.nextCursor,
-        };
+        });
       }
       if (operation === "apps") {
         const { cursor } = args(input, [], ["cursor"]);
         if (cursor !== undefined && (typeof cursor !== "string" || !PUBLICATION.test(cursor)))
           throw badRequest("Invalid app cursor.");
-        if (!options.limits) return { apps: [], nextCursor: null };
+        if (!options.limits) return phoneWire("apps", { apps: [], nextCursor: null });
         const listed = (row: {
           publicationId: string;
           audience: "link" | "workspace" | "owner";
@@ -403,7 +407,7 @@ export function createPhoneApps(options: {
         });
         if (!storage.workspaceIsOwnedBy(workspaceId, userId)) {
           const page = workspaceAppPage(context, workspaceId, `w${cursor ?? ""}`);
-          return {
+          return phoneWire("apps", {
             apps: page.rows.flatMap(({ kind, publicationId }) => {
               if (kind !== "workspace") return [];
               try {
@@ -429,7 +433,7 @@ export function createPhoneApps(options: {
               }
             }),
             nextCursor: page.nextCursor?.startsWith("w") ? page.nextCursor.slice(1) : null,
-          };
+          });
         }
         const page = storage.listAppPublications({
           workspaceId,
@@ -442,7 +446,7 @@ export function createPhoneApps(options: {
           caller.clientKind === "phone" && cursor === undefined
             ? unsentApps(context, workspaceId, options.nowMs()).filter((root) => !hiddenFile(root))
             : [];
-        return {
+        return phoneWire("apps", {
           apps: page.publications.flatMap((row) =>
             row.manifestUnavailable ||
             !row.active ||
@@ -460,7 +464,7 @@ export function createPhoneApps(options: {
           ...(unsent.length
             ? { unsent: unsent.map((appRoot) => ({ appRoot, reason: "send_failed" })) }
             : {}),
-        };
+        });
       }
       const body = args(
         input,
