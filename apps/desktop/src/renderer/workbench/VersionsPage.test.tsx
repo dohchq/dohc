@@ -148,6 +148,8 @@ function Page(props: {
   const own = useNoticeOwner(workspaceId, {
     report: props.onError ?? (() => {}),
     clear: props.onSettled ?? (() => {}),
+    file: () => {},
+    clearKind: () => {},
   });
   return (
     <>

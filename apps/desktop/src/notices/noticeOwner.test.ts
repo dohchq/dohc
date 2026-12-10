@@ -11,14 +11,19 @@ const SEVERAL = "dohc could not finish loading Versions. engine went away";
 function opened() {
   const shown: Shown[] = [];
   const row = { dismiss: () => {}, tryAgain: () => {} };
-  const notices = new NoticeOwner({
-    report(words, cause, retry, _identity, quiet, onDismiss) {
-      shown.push({ words: withErrorWords(words, cause), toast: !quiet });
-      row.dismiss = onDismiss;
-      row.tryAgain = retry;
+  const notices = new NoticeOwner(
+    {
+      report(words, cause, retry, _identity, quiet, onDismiss) {
+        shown.push({ words: withErrorWords(words, cause), toast: !quiet });
+        row.dismiss = onDismiss;
+        row.tryAgain = retry;
+      },
+      clear: () => shown.push({ cleared: true }),
+      file: () => {},
+      clearKind: () => {},
     },
-    clear: () => shown.push({ cleared: true }),
-  });
+    "ws-1",
+  );
   const retry = vi.fn();
   return { shown, row, retry, notices, notice: notices.open("versions-reads", retry) };
 }
@@ -128,10 +133,15 @@ describe("NoticeOwner", () => {
 
   it("files each opened notice under its own identity", () => {
     const identities: string[] = [];
-    const notices = new NoticeOwner({
-      report: (_words, _cause, _retry, identity) => identities.push(identity),
-      clear: () => {},
-    });
+    const notices = new NoticeOwner(
+      {
+        report: (_words, _cause, _retry, identity) => identities.push(identity),
+        clear: () => {},
+        file: () => {},
+        clearKind: () => {},
+      },
+      "ws-1",
+    );
     for (const notice of [
       notices.open("versions-reads", () => {}),
       notices.open("versions-reads", () => {}),
@@ -145,7 +155,10 @@ describe("NoticeOwner", () => {
   it("does not compile a failure code without words, a notice without Try again, or a caller's count", () => {
     // @ts-expect-error Every failure code needs words.
     const missing: FailureWords = {};
-    const notices = new NoticeOwner({ report: () => {}, clear: () => {} });
+    const notices = new NoticeOwner(
+      { report: () => {}, clear: () => {}, file: () => {}, clearKind: () => {} },
+      "ws-1",
+    );
     // @ts-expect-error A notice names what Try again runs.
     const withoutRetry = () => notices.open("versions-reads");
     // @ts-expect-error Only the owner counts failures.

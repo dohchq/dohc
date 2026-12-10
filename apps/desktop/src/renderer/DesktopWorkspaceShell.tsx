@@ -204,14 +204,10 @@ import { useWorkspacePathOpenFailures } from "./shell/workspacePathOpenFailures"
 import { useUsageRecordStops } from "./shell/usageRecordStops";
 import { useSyncFailureNotice } from "./shell/useSyncFailureNotice";
 import { useCollectionsWaitingNotice } from "./shell/useCollectionsWaitingNotice";
-import { useKeptFilesNotice } from "./shell/useKeptFilesNotice";
 import { useRetainedCopiesNotice } from "./shell/useRetainedCopiesNotice";
 import { useSavedTabsReread } from "./shell/useSavedTabsReread";
 import { leaveAppPage, routeAppTab } from "./shell/appTabOrder";
 import { evictKeptAppTabs } from "./shell/keptAppTabs";
-import { useDriveLimitNotice } from "./shell/useDriveLimitNotice";
-import { useNetworkShareNotice } from "./shell/useNetworkShareNotice";
-import { useCloudSyncFolderNotice } from "./shell/useCloudSyncFolderNotice";
 import {
   fitImportMessage,
   importedPathDetails,
@@ -1365,10 +1361,6 @@ function WorkspaceShell(props: {
     reportAppNotice,
     reportCollectionsWaiting,
     clearCollectionsWaiting,
-    reportDriveLimit,
-    reportNetworkShare,
-    reportCloudSyncFolder,
-    reportKeptFiles,
     reportImportSkips,
     showRetainedCopies,
     showSavedTabsNotice,
@@ -10085,22 +10077,24 @@ function WorkspaceShell(props: {
     openHistoryView,
     readWorkspaceError,
   ]);
-  const driveLimitNotice = useDriveLimitNotice({
-    workspaceId,
-    unavailable: syncStatus?.atomicPlacementUnavailable === true,
-    report: reportDriveLimit,
-  });
-  const networkShareNotice = useNetworkShareNotice({
-    workspaceId,
-    onNetworkShare: syncStatus?.onNetworkShare === true,
-    platform: bridge().platform,
-    report: reportNetworkShare,
-  });
-  const cloudSyncFolderNotice = useCloudSyncFolderNotice({
-    workspaceId,
-    cloudSyncFolder: syncStatus?.cloudSyncFolder,
-    report: reportCloudSyncFolder,
-  });
+  // Where the workspace lives: each warning stays until it is dismissed, so
+  // a status that no longer names it changes nothing. A cloud folder the
+  // person confirmed when they picked it was told then.
+  useEffect(() => {
+    const cloud = syncStatus?.cloudSyncFolder;
+    noticeOwner.declare(
+      "drive-no-atomic-placement",
+      syncStatus?.atomicPlacementUnavailable ? true : undefined,
+    );
+    noticeOwner.declare(
+      "network-share",
+      syncStatus?.onNetworkShare ? { platform: bridge().platform } : undefined,
+    );
+    noticeOwner.declare(
+      "cloud-sync-folder",
+      cloud && !cloud.acknowledged ? { service: cloud.service } : undefined,
+    );
+  }, [noticeOwner, syncStatus]);
   const revealRecoveryWorkspace = useCallback(() => {
     const askedFor = workspaceId;
     void bridge()
@@ -10267,12 +10261,13 @@ function WorkspaceShell(props: {
     reportShellFailure,
     clearIdentity,
   });
-  const keptFilesNotice = useKeptFilesNotice({
-    workspaceId,
-    paths: syncStatus?.keptFiles?.filter(([path]) => !path),
-    report: reportKeptFiles,
-    openFolder: revealRecoveryWorkspace,
-  });
+  useEffect(() => {
+    const paths = syncStatus?.keptFiles?.filter(([path]) => !path);
+    noticeOwner.declare(
+      "kept-files",
+      paths && (paths.length > 0 ? { paths, openFolder: revealRecoveryWorkspace } : null),
+    );
+  }, [noticeOwner, syncStatus, revealRecoveryWorkspace]);
   const retainedCopiesDialog = useRetainedCopiesNotice({
     workspaceId,
     workspaceName: workspaceName(props.workspace),
@@ -10307,10 +10302,6 @@ function WorkspaceShell(props: {
       }
       if (kind === "cloud-sync") syncFailureNotice.noteDismissed();
       if (kind === "collections-waiting") collectionsWaitingNotice.noteDismissed();
-      if (kind === "drive-no-atomic-placement") driveLimitNotice.noteDismissed();
-      if (kind === "network-share") networkShareNotice.noteDismissed();
-      if (kind === "cloud-sync-folder") cloudSyncFolderNotice.noteDismissed();
-      if (kind === "kept-files") keptFilesNotice.noteDismissed();
       if (kind === "collection-copies-left") collectionCopiesLeftNotice.noteDismissed();
       if (kind === "share-capture" && shareView?.shareId) {
         const askedFor = workspaceId;
@@ -10350,10 +10341,6 @@ function WorkspaceShell(props: {
     },
     [
       dismissShellError,
-      driveLimitNotice,
-      networkShareNotice,
-      cloudSyncFolderNotice,
-      keptFilesNotice,
       collectionCopiesLeftNotice,
       shellErrors,
       shareView,

@@ -1,10 +1,18 @@
 import { failureSentence } from "../ipc/errorWords";
+import {
+  CONDITIONS,
+  toldConditions,
+  type ConditionFacts,
+  type ConditionKind,
+  type ConditionRow,
+} from "./conditions";
 import type { FailureCode, FailureFacts } from "./failure";
 
 // The shell's Notices, which draws a toast and a row from each notice. A
 // notice is filed under its identity. `quiet` changes the row where it stands,
 // with no new toast. `onDismiss` runs when the person dismisses the row, and
-// `clear` takes the row back.
+// `clear` takes the row back. A condition's row is filed under its kind, with
+// or without a toast, and `clearKind` takes it back.
 export interface NoticeSink {
   report(
     words: string,
@@ -15,6 +23,26 @@ export interface NoticeSink {
     onDismiss: () => void,
   ): void;
   clear(identity: string): void;
+  file(row: ConditionRow & { kind: ConditionKind; onDismiss: () => void }, toast: boolean): void;
+  clearKind(kind: ConditionKind): void;
+}
+
+// This computer's dohc profile keeps which workspaces heard a condition told
+// once per computer. Nothing syncs the profile's storage.
+function toldBefore(key: string): boolean {
+  try {
+    return localStorage.getItem(key) !== null;
+  } catch {
+    return false;
+  }
+}
+
+function rememberTold(key: string): void {
+  try {
+    localStorage.setItem(key, new Date().toISOString());
+  } catch {
+    // Refused storage tells the person again next launch.
+  }
 }
 
 // One cause's notice, which only `NoticeOwner.open` makes.
@@ -45,7 +73,50 @@ let opened = 0;
 // as for a stopped workspace's read, or its Try again, for an error that
 // cannot be retried.
 export class NoticeOwner {
-  constructor(private readonly sink: NoticeSink) {}
+  // The news of each condition row this owner filed.
+  private readonly filed = new Map<ConditionKind, string>();
+
+  constructor(
+    private readonly sink: NoticeSink,
+    private readonly workspaceId: string,
+  ) {}
+
+  // Declares what the workspace's status says about a condition, as often as
+  // the status changes. `undefined`: nothing new is known, so nothing changes.
+  // `null`: the condition ended, so its row goes and is forgotten. Facts are
+  // news when their JSON differs from what was told: news toasts, the same
+  // news files nothing, and after a remount it files the row quietly. Once
+  // the person dismisses the row, it stays away until the news changes.
+  declare<K extends ConditionKind>(kind: K, facts: ConditionFacts[K] | null | undefined): void {
+    if (facts === undefined) return;
+    const key = `${this.workspaceId}\0${kind}`;
+    if (facts === null) {
+      toldConditions.delete(key);
+      if (this.filed.delete(kind)) this.sink.clearKind(kind);
+      return;
+    }
+    const news = JSON.stringify(facts);
+    if (this.filed.get(kind) === news) return;
+    const condition: (typeof CONDITIONS)[K] = CONDITIONS[kind];
+    const told = toldConditions.get(key);
+    let toast = true;
+    if (told?.news === news) {
+      if (told.dismissed) return;
+      toast = false;
+    } else if (condition.oncePerComputer) {
+      const stored = `dohc:${kind}-notice:${this.workspaceId}`;
+      if (!told && toldBefore(stored)) return;
+      rememberTold(stored);
+    }
+    toldConditions.set(key, { news, dismissed: false });
+    this.filed.set(kind, news);
+    const onDismiss = () => {
+      if (this.filed.get(kind) !== news) return;
+      this.filed.delete(kind);
+      toldConditions.set(key, { news, dismissed: true });
+    };
+    this.sink.file({ ...condition.row(facts), kind, onDismiss }, toast);
+  }
 
   // Opens a cause's notice with what its Try again runs. Only the view that
   // can run it opens one, and it closes the notice when it goes.
