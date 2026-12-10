@@ -722,9 +722,10 @@ it("asks the agent only with the host's action, after a click, and one message a
     expect(await f.request({ id: "h3", op: "host.askAgent", text: "two\nlines" })).toMatchObject({
       value: "sent",
     });
-    expect(await f.request({ id: "i", op: "host.askAgent", extra: 1 })).toMatchObject({
-      status: 400,
-    });
+    for (const extra of [{ extra: 1 }, { "": 1 }])
+      expect(await f.request({ id: "i", op: "host.askAgent", ...extra })).toMatchObject({
+        status: 400,
+      });
     active = false;
     expect(await f.request({ id: "j", op: "host.openFile", path: "a.md" })).toMatchObject({
       value: false,

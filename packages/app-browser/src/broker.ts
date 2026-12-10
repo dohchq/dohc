@@ -419,7 +419,11 @@ function attachBroker(
     }
     const host = gate.accept(body);
     if (host && "reject" in host)
-      return rejectLocal(host.reject.reason, host.reject.status, host.reject.error);
+      return rejectLocal(
+        host.reject.status === 413 ? "payload_too_large" : "invalid_keys",
+        host.reject.status,
+        host.reject.error,
+      );
     if (host) {
       ids.add(id);
       emit({ kind: "started", id, op });

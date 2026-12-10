@@ -43,7 +43,6 @@ export type HostActionHandlers = {
 };
 
 export interface HostActionRejection {
-  reason: "invalid_keys" | "payload_too_large";
   status: 400 | 413;
   error?: { code: string; message: string };
 }
@@ -57,7 +56,7 @@ export interface HostActionGate {
 
 /**
  * Every host action's rules in one table: its body check, press, lane and cooldown, and its answer when refused or
- * busy. The page broker runs a gate, and desktop main runs another as the guard, so an app gets the same answer from both.
+ * busy. The page broker runs a gate in the bootstrap page; desktop main's own checks stay the guard.
  * `run` never rejects. An action with no handler, a lane in flight, a missing press, or a cooldown answers without the
  * handler; a handler that throws is refused. Self-contained: bootstraps inject this function's source text.
  * `openCooldownMs`: main waits 5 s; the page broker 1 s, the phone's only open wait.
@@ -88,11 +87,7 @@ export function hostActionGate(
     v !== "constructor";
   const bool = (v: unknown) => v === true;
   const refuse = (status: 400 | 413, code: string, message: string): Checked => ({
-    reject: {
-      reason: status === 400 ? "invalid_keys" : "payload_too_large",
-      status,
-      error: { code, message },
-    },
+    reject: { status, error: { code, message } },
   });
   const lanes = {
     notice: { busy: false, nextAt: 0, ms: 5000 },
@@ -199,12 +194,12 @@ export function hostActionGate(
       const name = typeof b.op === "string" && b.op.startsWith("host.") ? b.op.slice(5) : "";
       if (!Object.hasOwn(actions, name)) return null;
       const action = actions[name as HostActionName];
-      const keys = Object.keys(b)
-        .filter((key) => key !== "id" && key !== "op")
-        .sort()
-        .join();
+      const rest = Object.keys(b).filter((key) => key !== "id" && key !== "op");
+      // A lone "" key would join to "", the same as no keys.
+      if (rest.includes("")) return { reject: { status: 400 } };
+      const keys = rest.sort().join();
       const input = action.check(b, keys);
-      if (!input) return { reject: { reason: "invalid_keys", status: 400 } };
+      if (!input) return { reject: { status: 400 } };
       if ("reject" in input) return input as { reject: HostActionRejection };
       return {
         async run(call) {
