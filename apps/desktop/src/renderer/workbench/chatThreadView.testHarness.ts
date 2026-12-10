@@ -1,5 +1,6 @@
 import type {
   ChannelThreadRecord,
+  ChatAttachmentRecord,
   ChatDecisionRecord,
   ChatDispatchStateForThreadResult,
   ChatMessageRecord,
@@ -15,6 +16,7 @@ interface Thread {
   revision: number;
   messages: ChatMessageRecord[];
   decisions: ChatDecisionRecord[];
+  attachments: ChatAttachmentRecord[];
 }
 
 const IDLE: ChatDispatchStateForThreadResult = {
@@ -79,6 +81,10 @@ export function inMemoryChat(workspaceId = "workspace-a") {
       answer("listChatThreadDecisions", input, () => ({
         decisions: [...thread(input.threadId).decisions],
       })),
+    listChatThreadAttachments: (input) =>
+      answer("listChatThreadAttachments", input, () => ({
+        attachments: [...thread(input.threadId).attachments],
+      })),
     chatRunRecordsForThread: (input) =>
       answer("chatRunRecordsForThread", input, () => ({ runs: {} })),
     chatDispatchStateForThread: (input) =>
@@ -134,6 +140,7 @@ export function inMemoryChat(workspaceId = "workspace-a") {
         revision: 0,
         messages: [],
         decisions: [],
+        attachments: [],
       });
     },
     // A message saved in a thread, unread until marked.
@@ -155,6 +162,18 @@ export function inMemoryChat(workspaceId = "workspace-a") {
       saved.record.unreadCount += 1;
       saved.record.updatedAtMs = at;
       return message;
+    },
+    // A file attached to a message.
+    attach(threadId: string, messageId: string, attachmentId: string) {
+      at += 1;
+      thread(threadId).attachments.push({
+        attachmentId,
+        threadId,
+        messageId,
+        targetKind: "file",
+        pathHint: `${attachmentId}.md`,
+        createdAtMs: at,
+      });
     },
     setDispatch(next: Partial<ChatDispatchStateForThreadResult>) {
       dispatch = { ...IDLE, ...next };

@@ -13,6 +13,7 @@ import {
   bridgeMock,
   shareListing,
   workspaceActivityCallbacks,
+  emitCloudSessionChanged,
   emitWorkspaceActivity,
   renderView,
   navigatorView,
@@ -272,5 +273,21 @@ describe("ChatsView read cursors", () => {
     });
     await user.click(screen.getByTestId("chats-thread-back"));
     await waitFor(() => expect(screen.getAllByTestId("chats-thread-unread")).toHaveLength(1));
+  });
+  it("keeps an open thread through its account's sign-in refresh, and clears it on a sign-out", async () => {
+    const user = userEvent.setup();
+    bridgeMock.listChannelThreads.mockResolvedValue({ threads: [thread()] });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [message()] });
+    renderView();
+    await user.click(await screen.findByTestId("chats-channel"));
+    await user.click(await screen.findByTestId("chats-thread"));
+    await waitFor(() => expect(screen.getAllByTestId("chats-message")).toHaveLength(1));
+
+    // A read from here on never answers, so the thread shows what it kept.
+    bridgeMock.listChatMessages.mockReturnValue(new Promise(() => {}));
+    act(() => emitCloudSessionChanged("session-a", "ready"));
+    expect(screen.getAllByTestId("chats-message")).toHaveLength(1);
+    act(() => emitCloudSessionChanged(null, "ready"));
+    expect(screen.queryAllByTestId("chats-message")).toHaveLength(0);
   });
 });

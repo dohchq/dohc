@@ -23,6 +23,8 @@ describe("ChatsView composer-first threads (anti-forum)", () => {
       message: message(),
       viewerAuthorId: "you@example.com",
     });
+    // The post reads as it opens, once its first message saved.
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [message()] });
     renderView(vi.fn(), vi.fn(), { onThreadStarted });
 
     await user.click(await screen.findByTestId("chats-channel"));

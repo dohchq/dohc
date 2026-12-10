@@ -1,4 +1,4 @@
-import type { ChannelSnapshot, ThreadView } from "./ChatsView";
+import type { ChannelSnapshot } from "./ChatsView";
 import type { ChatThreadShown } from "./chatThreadView";
 import type { PersonalFeed } from "./usePersonalChatFeed";
 
@@ -12,7 +12,7 @@ export interface ChatViewCache {
   // By channel id.
   posts: Map<string, ChannelSnapshot>;
   // By thread id.
-  threads: Map<string, ThreadView>;
+  threads: Map<string, ChatThreadShown>;
   // By channel id.
   lanes: Map<string, ChatThreadShown>;
   // By channel id.

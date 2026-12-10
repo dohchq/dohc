@@ -1513,7 +1513,8 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
             throw new TypeError("A Resume names its document.");
           // A release still owed to the file keeps its record and recovery package: resuming
           // does not write the file, and the engine no longer holds that release, so only Save
-          // recovery copy remains. The engine names the Stop it cleared, even a finished one.
+          // recovery copy remains, and the next Stop is an ordinary one. The engine names the
+          // Stop it cleared, even a finished one.
           const cleared = (await client.ownerYDocStopClear(request, binding))?.binding;
           if (cleared)
             await dependencies.ownerLiveReleases.endRetry(

@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ipcErrorMessage } from "../ipcError";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { ReactionStoreProvider } from "./reactionStore";
-import { useChatThreadView, type ChatThreadPort } from "./chatThreadView";
+import { useChatThreadView, type ChatThreadPort, type ChatThreadScope } from "./chatThreadView";
 import { inMemoryChat } from "./chatThreadView.testHarness";
 
 let open = "workspace-a";
@@ -33,6 +33,32 @@ function view(withPosts = false) {
         onThreadRead,
       }),
     { wrapper, initialProps: { workspaceId: open, computerPaused: false } },
+  );
+}
+
+// One post, which its host reads again.
+type PostProps = {
+  scope: ChatThreadScope | null;
+  markRead: boolean;
+  focusMessageId?: string | undefined;
+  accountKey?: string;
+};
+function post(scope: ChatThreadScope | null, markRead = true, focusMessageId?: string) {
+  const initialProps: PostProps = { scope, markRead, focusMessageId };
+  return renderHook(
+    (props: PostProps) =>
+      useChatThreadView({
+        workspaceId: open,
+        scope: props.scope,
+        markRead: props.markRead,
+        focusMessageId: props.focusMessageId,
+        accountKey: props.accountKey,
+        live: false,
+        retryWords: "dohc could not start your agent's run again.",
+        onError,
+        onThreadRead,
+      }),
+    { wrapper, initialProps },
   );
 }
 
@@ -223,5 +249,77 @@ describe("useChatThreadView", () => {
     await act(async () => result.current.readAgain());
     await waitFor(() => expect(ids(result.current.shown)).toEqual(["first", "later"]));
     expect(result.current.failed).toBe(false);
+  });
+
+  it("shows a post with its files, reads it again only when asked, and marks it read once per message while its read is open", async () => {
+    chat.addThread("post-1", "channel-1", "posts");
+    chat.post("post-1", "opening");
+    chat.attach("post-1", "opening", "file-1");
+    const { result, rerender } = post({ post: "post-1" }, false);
+    await waitFor(() => expect(ids(result.current.shown)).toEqual(["opening"]));
+    expect(result.current.shown?.attachments.map((file) => file.attachmentId)).toEqual(["file-1"]);
+    expect(result.current.dispatch?.liveRunId).toBeNull();
+    await act(async () => chat.emit());
+    expect(chat.calls("listChatMessages")).toHaveLength(1);
+    expect(chat.calls("markChatThreadRead")).toEqual([]);
+    rerender({ scope: { post: "post-1" }, markRead: true });
+    await waitFor(() =>
+      expect(chat.calls("markChatThreadRead")).toEqual([
+        { workspaceId: "workspace-a", threadId: "post-1", upToSequence: 1 },
+      ]),
+    );
+    await act(async () => result.current.refresh());
+    expect(chat.calls("listChatMessages")).toHaveLength(2);
+    expect(chat.calls("markChatThreadRead")).toHaveLength(1);
+    chat.post("post-1", "reply");
+    await act(async () => result.current.refresh());
+    await waitFor(() => expect(chat.calls("markChatThreadRead")).toHaveLength(2));
+    expect(chat.calls("markChatThreadRead")[1]).toEqual({
+      workspaceId: "workspace-a",
+      threadId: "post-1",
+      upToSequence: 2,
+    });
+  });
+
+  it("shows a just-started post's first message as it opens, until its read lands", async () => {
+    chat.addThread("post-1", "channel-1", "posts");
+    const first = chat.post("post-1", "opening");
+    const release = chat.hold("listChatMessages");
+    const { result, rerender } = post(null);
+    act(() => result.current.show({ thread: "post-1", message: first }));
+    rerender({ scope: { post: "post-1" }, markRead: true });
+    expect(ids(result.current.shown)).toEqual(["opening"]);
+    expect(result.current.shown?.laneIds).toEqual(["post-1"]);
+    expect(result.current.loading).toBe(false);
+    await waitFor(() => expect(chat.calls("listChatMessages")).toHaveLength(1));
+    await act(async () => release());
+    await waitFor(() => expect(result.current.dispatch).not.toBeNull());
+    expect(ids(result.current.shown)).toEqual(["opening"]);
+  });
+
+  it("says a linked message is gone only until the post it opened closes", async () => {
+    chat.addThread("post-1", "channel-1", "posts");
+    chat.post("post-1", "opening");
+    const { result, rerender } = post({ post: "post-1" }, true, "deleted");
+    await waitFor(() => expect(result.current.gone).toBe("deleted"));
+    rerender({ scope: null, markRead: true });
+    rerender({ scope: { post: "post-1" }, markRead: true });
+    expect(result.current.gone).toBeNull();
+    await waitFor(() => expect(chat.calls("listChatMessages")).toHaveLength(2));
+    await waitFor(() => expect(ids(result.current.shown)).toEqual(["opening"]));
+    expect(result.current.gone).toBeNull();
+  });
+
+  it("drops a post's saved send when another account signs in", async () => {
+    chat.addThread("post-1", "channel-1", "posts");
+    chat.post("post-1", "opening");
+    const { result, rerender } = post({ post: "post-1" });
+    await waitFor(() => expect(ids(result.current.shown)).toEqual(["opening"]));
+    const reply = chat.post("post-1", "reply");
+    act(() => result.current.show({ threadId: "post-1", message: reply }));
+    expect(ids(result.current.shown)).toEqual(["opening", "reply"]);
+    chat.hold("listChatMessages");
+    rerender({ scope: { post: "post-1" }, markRead: true, accountKey: "account-b" });
+    expect(result.current.shown).toBeNull();
   });
 });
