@@ -329,6 +329,7 @@ describe("capability identities and exposure", () => {
         const label = `${group} ${name}`;
         const parsed = parseCliArguments([group, name, ...CLI_DISPATCH_ARGUMENTS[label]!], {});
         if ("help" in parsed) throw new Error(`Expected socket dispatch for ${label}.`);
+        expect(parsed.verb, label).toBe(verb.verb);
         if (verb.capabilityId === null) expect(socketVerbs, label).not.toContain(parsed.verb);
         else
           expect(CLI_CAPABILITIES[parsed.verb as keyof typeof CLI_CAPABILITIES], label).toContain(

@@ -9,16 +9,11 @@ import { executeCli } from "@dohc/cli";
 import { CLI_COMMANDS } from "@dohc/cli/args";
 import { cliResultSchemas } from "@dohc/cli/protocol";
 import {
-  ACCESS_RESULTS,
-  ACCOUNT_RESULTS,
   APP_CHANNEL_REQUESTS,
   APP_RESPONSE_RESULTS,
   APP_RESULTS,
   CHAT_EXAMPLES,
-  CHAT_SOCKET_VERBS,
   DATASET_RESULTS,
-  DIRECT_RESULTS,
-  HISTORY_RESULTS,
   MCP_RETURNS,
   MCP_TOOL_GROUPS,
   REFERENCE_PATH,
@@ -66,22 +61,10 @@ describe("CLI, MCP, and app channel reference", () => {
 
   it("documents every CLI socket verb, as a command or through an MCP tool", () => {
     const documented = new Set<string>([
-      ...Object.keys(CLI_COMMANDS.chat!.verbs),
-      ...Object.values(CHAT_SOCKET_VERBS),
-      ...Object.values(ACCESS_RESULTS),
-      ...Object.values(ACCOUNT_RESULTS),
-      ...Object.values(DIRECT_RESULTS),
-      ...Object.values(HISTORY_RESULTS),
-      "dataset",
-      "appPublication",
-      "ownerAppResponses",
+      ...Object.values(CLI_COMMANDS).flatMap((c) => Object.values(c.verbs).map((v) => v.verb)),
       "fileWrite",
       "fileMove",
       "fileDelete",
-      // dohc workspace status prints it; dohc_workspace_status merges its live fields.
-      "workspaceStatus",
-      // dohc document kept-edits prints it; dohc_workspace_status reports it as `keptEdits`.
-      "liveKeptEdits",
       // dohc_reply_to_chat sends it for `nothingToReport`.
       "nothingToReport",
       ...Object.values(MCP_RETURNS).flatMap((returns) =>
@@ -92,14 +75,11 @@ describe("CLI, MCP, and app channel reference", () => {
   });
 
   it("documents Access commands with their socket results and observation limits", async () => {
-    expect(Object.keys(ACCESS_RESULTS).sort()).toEqual(
-      Object.keys(CLI_COMMANDS.access!.verbs).sort(),
-    );
     const page = await renderReference();
     const section = page.split("### `dohc access`")[1]!.split("\n### ")[0]!;
-    for (const [name, socketVerb] of Object.entries(ACCESS_RESULTS)) {
+    for (const [name, spec] of Object.entries(CLI_COMMANDS.access!.verbs)) {
       expect(section).toContain(`#### \`dohc access ${name}\``);
-      expect(section).toContain(`Uses socket verb \`${socketVerb}\`.`);
+      expect(section).toContain(`Uses socket verb \`${spec.verb}\`.`);
     }
     expect(section).toContain("only the allowlisted AccessAnswer fields");
     expect(section).toContain(
@@ -144,7 +124,7 @@ describe("CLI, MCP, and app channel reference", () => {
           },
         });
         expect(sent, `${argv.join(" ")}: ${result.stderr}`).toMatchObject({
-          verb: CHAT_SOCKET_VERBS[verb] ?? verb,
+          verb: spec.verb,
         });
       }
       for (const flag of spec.flags ?? []) {
