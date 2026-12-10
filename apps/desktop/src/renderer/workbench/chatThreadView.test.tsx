@@ -37,19 +37,28 @@ function view(withPosts = false) {
 }
 
 // One post, which its host reads again.
-function post(scope: ChatThreadScope | null, markRead = true) {
+type PostProps = {
+  scope: ChatThreadScope | null;
+  markRead: boolean;
+  focusMessageId?: string | undefined;
+  accountKey?: string;
+};
+function post(scope: ChatThreadScope | null, markRead = true, focusMessageId?: string) {
+  const initialProps: PostProps = { scope, markRead, focusMessageId };
   return renderHook(
-    (props: { scope: ChatThreadScope | null; markRead: boolean }) =>
+    (props: PostProps) =>
       useChatThreadView({
         workspaceId: open,
         scope: props.scope,
         markRead: props.markRead,
+        focusMessageId: props.focusMessageId,
+        accountKey: props.accountKey,
         live: false,
         retryWords: "dohc could not start your agent's run again.",
         onError,
         onThreadRead,
       }),
-    { wrapper, initialProps: { scope, markRead } },
+    { wrapper, initialProps },
   );
 }
 
@@ -286,5 +295,31 @@ describe("useChatThreadView", () => {
     await act(async () => release());
     await waitFor(() => expect(result.current.dispatch).not.toBeNull());
     expect(ids(result.current.shown)).toEqual(["opening"]);
+  });
+
+  it("says a linked message is gone only until the post it opened closes", async () => {
+    chat.addThread("post-1", "channel-1", "posts");
+    chat.post("post-1", "opening");
+    const { result, rerender } = post({ post: "post-1" }, true, "deleted");
+    await waitFor(() => expect(result.current.gone).toBe("deleted"));
+    rerender({ scope: null, markRead: true });
+    rerender({ scope: { post: "post-1" }, markRead: true });
+    expect(result.current.gone).toBeNull();
+    await waitFor(() => expect(chat.calls("listChatMessages")).toHaveLength(2));
+    await waitFor(() => expect(ids(result.current.shown)).toEqual(["opening"]));
+    expect(result.current.gone).toBeNull();
+  });
+
+  it("drops a post's saved send when another account signs in", async () => {
+    chat.addThread("post-1", "channel-1", "posts");
+    chat.post("post-1", "opening");
+    const { result, rerender } = post({ post: "post-1" });
+    await waitFor(() => expect(ids(result.current.shown)).toEqual(["opening"]));
+    const reply = chat.post("post-1", "reply");
+    act(() => result.current.show({ threadId: "post-1", message: reply }));
+    expect(ids(result.current.shown)).toEqual(["opening", "reply"]);
+    chat.hold("listChatMessages");
+    rerender({ scope: { post: "post-1" }, markRead: true, accountKey: "account-b" });
+    expect(result.current.shown).toBeNull();
   });
 });

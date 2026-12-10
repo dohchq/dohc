@@ -878,8 +878,8 @@ export function ChatsView(props: {
       error,
     ),
   );
-  // The signed-in account. A new one reads the open post again from nothing.
-  const [postAccount, setPostAccount] = useState(props.accountKey ?? undefined);
+  // Counts sign-ins to another account. Each reads the open post again from nothing.
+  const [postSession, setPostSession] = useState(0);
   // The thread composer's text. A keystroke renders only the composer.
   const composerDraft = useTextDraft();
   const setComposer = composerDraft.set;
@@ -2159,7 +2159,7 @@ export function ChatsView(props: {
     workspaceId,
     scope: nav.level === "thread" ? { post: nav.thread.id } : null,
     viewCache,
-    accountKey: postAccount ?? "",
+    accountKey: String(postSession),
     markRead: nav.level === "thread" && !channelIsLocked(nav.channel, "read"),
     live: false,
     computerPaused: computerDispatchPaused,
@@ -3630,7 +3630,6 @@ export function ChatsView(props: {
   // answer clears the previous account's rows without any manual refresh.
   useEffect(() => {
     return bridge().onCloudSessionChanged(({ sessionKey, phase }) => {
-      setPostAccount(sessionKey ?? undefined);
       // A rotation within the same session — same server, relay, and user;
       // the key deliberately excludes the token — invalidates nothing: the
       // rows stay (an outage during rotation must not hide them), in-flight
@@ -3669,6 +3668,7 @@ export function ChatsView(props: {
         setGroupSettingsFor(null);
         setComposer("");
         setPoll(null);
+        setPostSession((session) => session + 1);
         resetForWorkspace();
         void refreshShares();
       }

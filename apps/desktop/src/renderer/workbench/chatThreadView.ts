@@ -201,7 +201,8 @@ export function useChatThreadView(input: {
   const postId = scope && "post" in scope ? scope.post : null;
   const { lane: channelId, withPosts } =
     scope && "lane" in scope ? scope : { lane: "", withPosts: false };
-  const key = `${workspaceId}:${input.accountKey ?? ""}:${
+  const signedIn = `${workspaceId}:${input.accountKey ?? ""}:`;
+  const key = `${signedIn}${
     postId !== null ? `post:${postId}` : open ? `lane:${channelId}:${withPosts}` : "none"
   }`;
   const session = useWorkspaceSession();
@@ -486,15 +487,15 @@ export function useChatThreadView(input: {
     setRestored({ key, view: restoredView });
   }
 
-  // A just-started post keeps its first message as it opens.
+  // A just-started post keeps its first message as it opens from nothing open.
   const carry = useCallback(
     (current: { key: string; entries: readonly Saved[] }) =>
       current.key === key
         ? current.entries
-        : postId === null
-          ? NO_SAVED
-          : current.entries.filter((entry) => entry.threadId === postId),
-    [key, postId],
+        : postId !== null && current.key === `${signedIn}none`
+          ? current.entries.filter((entry) => entry.threadId === postId)
+          : NO_SAVED,
+    [key, postId, signedIn],
   );
   const [saved, setSaved] = useState<{ key: string; entries: readonly Saved[] }>({
     key,
@@ -629,8 +630,10 @@ export function useChatThreadView(input: {
   // A conversation that opens with a focus judges it in its first read.
   const judged = useRef({ key, focus: input.focusMessageId });
   useEffect(() => {
-    const asked = key === judged.current.key && input.focusMessageId !== judged.current.focus;
+    const opened = key !== judged.current.key;
+    const asked = !opened && input.focusMessageId !== judged.current.focus;
     judged.current = { key, focus: input.focusMessageId };
+    if (opened) setGone(null);
     if (!asked || input.focusMessageId === undefined) return;
     setGone(null);
     void read(true);
