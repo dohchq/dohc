@@ -254,10 +254,12 @@ describe("ChatsView expand-to-tab", () => {
     bridgeMock.listChatMessages.mockReturnValue(new Promise(() => {}));
     const viewCache = emptyChatViewCache("workspace-a");
     viewCache.threads.set("thread-1", {
+      laneIds: ["thread-1"],
+      postThreadIds: [],
       messages: [message({ body: "Shown before" })],
       decisions: [],
       attachments: [],
-      runRecords: {},
+      runs: {},
     });
     renderView(vi.fn(), vi.fn(), {
       variant: "page",
@@ -743,10 +745,12 @@ describe("ChatsView expand-to-tab", () => {
     bridgeMock.listChatMessages.mockResolvedValue({ messages: [message()] });
     const viewCache = emptyChatViewCache("workspace-a");
     viewCache.threads.set("thread-1", {
+      laneIds: ["thread-1"],
+      postThreadIds: [],
       messages: [message()],
       decisions: [],
       attachments: [],
-      runRecords: {},
+      runs: {},
     });
     const onNavChange = vi.fn();
     renderView(vi.fn(), vi.fn(), {

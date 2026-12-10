@@ -318,10 +318,12 @@ describe("ChatsView links to a message", () => {
     bridgeMock.listChatMessages.mockReturnValueOnce(read.promise);
     const viewCache = emptyChatViewCache("workspace-a");
     viewCache.threads.set("thread-1", {
+      laneIds: ["thread-1"],
+      postThreadIds: [],
       messages: [message({ body: "Cached one" })],
       decisions: [],
       attachments: [],
-      runRecords: {},
+      runs: {},
     });
     renderView(vi.fn(), vi.fn(), {
       variant: "page",
