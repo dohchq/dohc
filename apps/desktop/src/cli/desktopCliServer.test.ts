@@ -54,7 +54,11 @@ import {
   type CliRequestWithoutToken,
 } from "@dohc/cli/protocol";
 import { VersionedTextStoreError } from "@dohc/workspace-contracts/engine";
-import { createDesktopCliServer } from "./desktopCliServer";
+import { agentWriteAuthor, createDesktopCliServer } from "./desktopCliServer";
+import {
+  createAgentRunUndoActions,
+  type AgentRunUndoActionDependencies,
+} from "../ipc/agentRunUndoActions";
 import { handleCliRequestLine } from "./cliServer";
 import type { CliServerOptions, CliServerHandle } from "./cliServer";
 import type { RegistryEntry } from "../workspaces/registryStore";
@@ -288,7 +292,25 @@ function fixture(
     betweenDispatchScans: (_workspaceId, write) => write(),
     notifyRenderer: () => undefined,
   });
+  // The shared History undo, over this fixture's capture. No window is open.
+  const agentRunUndoDependencies: AgentRunUndoActionDependencies<never> = {
+    requireEngineCapture: async () => {
+      if (!currentCapture) throw new Error("No capture in this fixture.");
+      return { capture: currentCapture };
+    },
+    writeRefusal: () => null,
+    localPerson: async () => ({ kind: "human", humanId: "local:test" }),
+    agentAuthor: agentWriteAuthor,
+    localPersonId: () => "person-local",
+    savedAgentName: () => undefined,
+    windowShows: vi.fn(() => false),
+    isCleanWindowSession: () => false,
+    queueCloudSync: vi.fn(),
+    notifyRenderer: vi.fn(),
+    refreshPendingShare: vi.fn(),
+  };
   const dependencies: Dependencies = {
+    agentRunUndo: createAgentRunUndoActions(agentRunUndoDependencies),
     notices: vi.fn(async () => []),
     heldChanges: { change: vi.fn(async () => null) },
     reads: {
@@ -472,6 +494,7 @@ function fixture(
     requestWorkspace,
     handle,
     dependencies,
+    agentRunUndoDependencies,
     chatWrites,
     create: () => createDesktopCliServer(dependencies),
     options: () => options,
@@ -3813,6 +3836,41 @@ it("passes open-window state and planToken through CLI agent-run undo", async ()
   const secondCall = vi.mocked(f.capture.undoAgentRun).mock.lastCall;
   expect(secondCall?.[2]).toMatchObject({ expectedPlanToken: "plan-token-2" });
   expect(secondCall?.[2]?.hasOtherWindow?.()).toBe(false);
+});
+
+it("refreshes the pending share after an agent's undo restores files, as the window's does", async () => {
+  const f = fixture(await createTestScratch("agent-run-undo-pending-"));
+  vi.mocked(f.capture.undoAgentRun).mockImplementation(async (agentRunId) => ({
+    agentRunId,
+    correlationId: null,
+    truncated: false,
+    restored: [{ path: "notes.md", restored: "text", restoredMomentId: "moment-3" }],
+    skipped: [],
+    failed: [],
+  }));
+  await f.create().startDesktopCliServer();
+  const token = "a".repeat(64);
+  const response = cliTransportResponseSchema.parse(
+    JSON.parse(
+      await handleCliRequestLine(
+        JSON.stringify({
+          protocolVersion: CLI_PROTOCOL_VERSION,
+          token,
+          verb: "undoAgentRun",
+          args: {
+            cwd: f.workspace.rootPath,
+            actor: "agent",
+            agentRunId: "run-1",
+            planToken: "plan-token-1",
+          },
+        }),
+        token,
+        f.options(),
+      ),
+    ),
+  );
+  expect(response).toMatchObject({ ok: true, result: { ok: true } });
+  expect(f.agentRunUndoDependencies.refreshPendingShare).toHaveBeenCalledWith("workspace");
 });
 
 it("reports live sync status honestly across engine, sign-in, mounted share, and joined views", async () => {
