@@ -14,10 +14,7 @@ import type {
 import type { HeldNoteChangeInput, HeldNoteChangeResult } from "@dohc/workspace-engine-client";
 import { ChatMessageWaiters } from "./chatMessageWaiters";
 import { signalChatWrite, subscribeChatWrites } from "../workspaces/chatWriteSignals";
-import {
-  SECRET_READ_DENIED_REASON,
-  classifyEngineFilePathForRead,
-} from "@dohc/security-contract/engine-path-floor";
+import { SECRET_READ_DENIED_REASON } from "@dohc/security-contract/engine-path-floor";
 import { HistoryOperationId } from "@dohc/workspace-contracts/history-operation";
 import type {
   InboxAddInput,
@@ -113,9 +110,7 @@ import {
   type CliRequest,
   type CliResultByVerb,
   DECLARED_VERBS,
-  DECLARED_WRITES,
   isDeclaredWriteVerb,
-  type DeclaredWrite,
   type DeclaredWriteOf,
   type DeclaredWriteVerb,
   type DeclaredVerb,
@@ -195,22 +190,27 @@ import {
   type DirectAttachment,
 } from "@dohc/security-contract/direct-messages";
 import { writeDirectAttachmentFile } from "../workspaces/directMessages";
-import { DatasetSchemaChangeError } from "../workspaces/datasetSchemaChanges";
-import { isInside } from "../security/pathContainment";
 import { pathUnderRoot } from "../workspaces/workspaceRootIdentity";
 import {
   admitSocketCall,
+  callerPaths,
   CliCommandError,
+  cliPathRejected,
   heldChangesUnavailable,
   isDirectRequest,
+  isSecretPath,
   isUpdateRequest,
   keptCopiesUnavailable,
   keptEditsUnavailable,
   liveDocumentsUnavailable,
   namesDohc,
+  pathFreeFailure,
+  pathRuleOf,
+  refusePathColon,
   resolveCliWorkspace,
   tokenMatches,
   versionsUnavailable,
+  withCallerPaths,
   type AdmittedCall,
   type DirectRequest,
   type UpdateRequest,
@@ -979,29 +979,11 @@ function ownerSetupRefusal(context: CliWorkspaceContext, options: CliServerOptio
   return null;
 }
 
-// A failure whose reason never names a host path. Node's own messages name
-// absolute paths, so a system error becomes `failed` and its code; dohc's own
-// refusals, which name paths as the caller spelled them, pass through.
-function pathFreeFailure(error: unknown, failed: string) {
-  const system = error instanceof Error && "syscall" in error && "code" in error;
-  const reason = system
-    ? `${failed} (${String(error.code)}). Check the path, then try again.`
-    : error instanceof Error &&
-        !/(?:[A-Za-z]:[\\/]|\\\\|(?<![\p{L}\p{N}_./\\-])\/)/u.test(error.message)
-      ? error.message
-      : failed;
-  return { ok: false as const, reason };
-}
-
 function collectionsUnavailable() {
   return {
     ok: false as const,
     reason: "collections are not available in this workspace",
   };
-}
-
-function cliPathRejected(reason: string, path: string) {
-  return { ok: false as const, reason: `path rejected (${reason}): ${path}` };
 }
 
 // Collection values enter and leave the CLI socket in the engine wire's JSON
@@ -2386,614 +2368,10 @@ async function drawingWrite(
   )) as DrawingWrite;
 }
 
-function refusePathColon(path: string): void {
-  const segments = isAbsolute(path) ? path.replace(/^[A-Za-z]:[\\/]/, "") : path;
-  if (segments.includes(":")) throw new CliCommandError(`path rejected (colon): ${path}`);
-}
-
-const REQUEST_PATH_FIELDS = [
-  "fromPath",
-  "toPath",
-  "path",
-  "recordPath",
-  "collectionPath",
-  "datasetPath",
-  "descriptorPath",
-  "migrationPath",
-  "sourcePath",
-  "savePath",
-  "appRoot",
-  "outDir",
-  "schemaPath",
-  "operationsPath",
-];
-// The socket rebases a path from the caller's folder, and checks it, in a
-// hand-written case for each verb. A declared write has no such case, so its
-// input names a path only as its path rule's `path`.
-for (const { socket } of Object.values<DeclaredWrite>(DECLARED_WRITES)) {
-  const rebased = socket.admission.paths === "rebases-path" ? "path" : undefined;
-  const field = REQUEST_PATH_FIELDS.find(
-    (path) => path !== rebased && Object.hasOwn(socket.input.shape, path),
-  );
-  if (field)
-    throw new Error(
-      `${socket.verb} input names ${field}. The socket rebases only the path of a write whose path rule says so.`,
-    );
-  if (rebased && !Object.hasOwn(socket.input.shape, rebased))
-    throw new Error(`${socket.verb} rebases a path its input does not name.`);
-}
-
-function validateRequestPathSpellings(request: CliRequest): void {
-  const fields = REQUEST_PATH_FIELDS;
-  const check = (value: object) => {
-    for (const [key, path] of Object.entries(value)) {
-      if (fields.includes(key) && typeof path === "string") refusePathColon(path);
-      if (key === "attachments" && Array.isArray(path)) path.forEach(refusePathColon);
-    }
-  };
-  check(request.args);
-  if (request.verb === "dataset" || request.verb === "appPublication") {
-    check(request.args.request);
-    if (request.verb === "dataset" && request.args.request.action === "create")
-      check(request.args.request.definition);
-  }
-  if (request.verb === "collectionQuery" && request.args.cursor) check(request.args.cursor);
-}
-
-type CliPathMode = "read" | "write" | "materialize";
-
-function isSecretPath(path: string): boolean {
-  return classifyEngineFilePathForRead(path, process.platform).kind === "secret";
-}
-
-// Validate the caller spelling before rebasing, then validate workspace authority.
-async function callerPaths(context: Pick<CliWorkspaceContext, "rootPath">, cwd: string) {
-  const root = await realpath(context.rootPath);
-  // The cwd under the workspace's own spelling, so every rebased path is too.
-  const folder = await pathUnderRoot(root, await realpath(cwd));
-  if (folder === null) throw new CliCommandError("not inside a dohc workspace");
-  const known = new Map<string, string>();
-  const workspacePath = (path: string) => isInside(root, resolve(root, path));
-  const callerPath = (path: string) =>
-    workspacePath(path) ? relative(folder, resolve(root, path)).split(sep).join("/") || "." : path;
-  const escapePattern = (path: string) => path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const validate = (path: string, mode: CliPathMode) =>
-    mode === "write"
-      ? validateUserWritePath(path)
-      : mode === "materialize"
-        ? validateUserMaterializePath(path, { platform: process.platform })
-        : validateUserReadPath(path, { platform: process.platform });
-  return {
-    rebase(path: string, mode: CliPathMode): string {
-      const supplied = validate(path, mode);
-      if (!supplied.ok) throw new CliCommandError(cliPathRejected(supplied.reason, path).reason);
-      const rebased = relative(root, resolve(folder, supplied.normalized)).split(sep).join("/");
-      const checked = validate(rebased, mode);
-      if (!checked.ok) throw new CliCommandError(cliPathRejected(checked.reason, path).reason);
-      known.set(checked.normalized, supplied.normalized);
-      known.set(resolve(root, checked.normalized), supplied.normalized);
-      return checked.normalized;
-    },
-    recoveryPath(path: string, mode: CliPathMode): string {
-      if (isAbsolute(path)) return path;
-      const absolute = resolve(root, this.rebase(path, mode));
-      known.set(absolute, path);
-      return absolute;
-    },
-    exportPath(path: string): string {
-      if (!isAbsolute(path)) throw new CliCommandError(`savePath must be absolute: ${path}`);
-      return path;
-    },
-    result(value: unknown, changeSnapshots = false): unknown {
-      const paths = new Set([
-        "fromPath",
-        "toPath",
-        "path",
-        "recordPath",
-        "collectionPath",
-        "datasetPath",
-        "savedPath",
-        "appRoot",
-        "pathHint",
-        "linkedPathHint",
-        "schemaPath",
-        "operationsPath",
-        "copyPath",
-        "packagePath",
-        "folder",
-        "sharedFile",
-      ]);
-      const lists = new Set([
-        "paths",
-        "sourcePaths",
-        "datasetPaths",
-        "created",
-        "written",
-        "deleted",
-        "withoutHistory",
-      ]);
-      const data = new Set([
-        "values",
-        "fields",
-        "kept",
-        "input",
-        "result",
-        "definitions",
-        "value",
-        "previous",
-        "next",
-        "sortValues",
-        "validation",
-        "reasons",
-        "default",
-        "before",
-        "after",
-        "key",
-        "recordId",
-        "planned",
-        "current",
-        "undo",
-      ]);
-      if (changeSnapshots) {
-        data.delete("before");
-        data.delete("after");
-      }
-      const collect = (entry: unknown, key = ""): void => {
-        if (
-          typeof entry === "string" &&
-          (paths.has(key) || lists.has(key)) &&
-          workspacePath(entry)
-        ) {
-          known.set(entry, callerPath(entry));
-          known.set(resolve(root, entry), callerPath(entry));
-        } else if (Array.isArray(entry)) entry.forEach((item) => collect(item, key));
-        else if (entry !== null && typeof entry === "object") {
-          for (const [name, item] of Object.entries(entry))
-            if (!data.has(name)) collect(item, name);
-        }
-      };
-      collect(value);
-      const text = (line: string) => {
-        const names = [...known.keys()]
-          .filter((path) => root !== folder || !isAbsolute(path))
-          .sort((a, b) => b.length - a.length)
-          .map((path) => escapePattern(path));
-        const prefix = relative(root, folder).split(sep).join("/") + "/";
-        // A port can mention another source file beside the requested descriptor.
-        const anchors =
-          root === folder ? [] : [prefix, root + sep, root.split(sep).join("/") + "/"];
-        const pathsInText = anchors.map((path) => escapePattern(path) + "[^\\s\"'<>()]+");
-        const pattern = [...names, ...pathsInText].join("|");
-        if (!pattern) return line;
-        return line.replace(
-          new RegExp(`(?<![\\p{L}\\p{N}_./\\\\-])(?:${pattern})(?![\\p{L}\\p{N}_.\\\\-])`, "gu"),
-          (path) => known.get(path) ?? callerPath(path),
-        );
-      };
-      const map = (entry: unknown, key = ""): unknown => {
-        if (typeof entry === "string") {
-          if (paths.has(key) || lists.has(key)) return callerPath(entry);
-          if (
-            [
-              "reason",
-              "message",
-              "warning",
-              "instruction",
-              "sourceError",
-              "error",
-              "body",
-            ].includes(key)
-          )
-            return text(entry);
-          return entry;
-        }
-        if (Array.isArray(entry)) return entry.map((item) => map(item, key));
-        if (entry !== null && typeof entry === "object")
-          return Object.fromEntries(
-            Object.entries(entry).map(([name, item]) => [
-              name,
-              data.has(name) ? item : map(item, name),
-            ]),
-          );
-        return entry;
-      };
-      return map(value);
-    },
-  };
-}
-
 const DIRECT_TOOLS_OFF =
   'Direct message tools are turned off. Turn on "Allow CLI and MCP direct messages" in Settings › Agents to use them.';
 const DIRECT_RUN_REFUSED =
   "Direct message tools can't run while a workspace agent run is active or from an agent run context.";
-
-async function dispatch(
-  request: CliRequest,
-  context: CliWorkspaceContext,
-  options: CliServerOptions,
-  completion: { replayed: boolean },
-): Promise<unknown> {
-  if (request.verb === "accessObject") {
-    const ref = request.args.ref;
-    if (ref.kind !== "path") return dispatchWorkspace(request, context, options, completion);
-    const paths = await callerPaths(context, request.args.cwd);
-    const rebased = {
-      ...request,
-      args: { ...request.args, ref: { ...ref, path: paths.rebase(ref.path, "read") } },
-    };
-    return dispatchWorkspace(rebased, context, options, completion);
-  }
-  const pathVerbs = new Set([
-    "link",
-    "heldNoteChange",
-    "moment",
-    "moments",
-    "fileChats",
-    "fileChatStart",
-    "documentRead",
-    "documentHeld",
-    "documentEdit",
-    "documentCreate",
-    "collectionQuery",
-    "collectionRecord",
-    "collectionSetFields",
-    "collectionCreateRecord",
-    "automationList",
-    "automationSwitch",
-    "automationRuns",
-    "automationRun",
-    "automationRetry",
-    "automationButtons",
-    "automationPress",
-    "dataset",
-    "keptCopies",
-    "saveKeptCopy",
-    ...Object.values<DeclaredWrite>(DECLARED_WRITES)
-      .filter(({ socket }) => socket.admission.paths !== "none")
-      .map(({ socket }) => socket.verb),
-    "discardProtectedCopy",
-    "liveKeptEdits",
-    "saveRecoveryCopy",
-    "retryKeptEdits",
-    "stopAgain",
-    "keepOutsideChange",
-    "liveDocuments",
-    "liveStop",
-    "fileWrite",
-    "fileMove",
-    "fileDelete",
-    "fileDuplicate",
-    "appPublication",
-  ]);
-  if (!pathVerbs.has(request.verb)) {
-    validateRequestPathSpellings(request);
-    return dispatchWorkspace(request, context, options, completion);
-  }
-  let paths: Awaited<ReturnType<typeof callerPaths>>;
-  try {
-    paths = await callerPaths(context, request.args.cwd);
-  } catch (error) {
-    if (
-      request.verb === "fileMove" ||
-      request.verb === "fileDelete" ||
-      request.verb === "fileDuplicate"
-    ) {
-      return pathFreeFailure(
-        error,
-        `dohc could not ${request.verb === "fileMove" ? "move" : request.verb === "fileDuplicate" ? "duplicate" : "delete"} the file.`,
-      );
-    }
-    throw error;
-  }
-  let rebased: CliRequest;
-  try {
-    validateRequestPathSpellings(request);
-    switch (request.verb) {
-      case "fileMove":
-        rebased = {
-          ...request,
-          args: {
-            ...request.args,
-            fromPath: paths.rebase(request.args.fromPath, "materialize"),
-            toPath: paths.rebase(request.args.toPath, "materialize"),
-          },
-        };
-        break;
-      case "fileDuplicate": {
-        const path = paths.rebase(request.args.path, "materialize");
-        if (isSecretPath(path))
-          throw new CliCommandError("History cannot record secret files. Choose another file.");
-        rebased = { ...request, args: { ...request.args, path } };
-        break;
-      }
-      case "fileDelete":
-        rebased = {
-          ...request,
-          args: { ...request.args, path: paths.rebase(request.args.path, "materialize") },
-        };
-        break;
-      case "fileWrite":
-        rebased = {
-          ...request,
-          args: {
-            ...request.args,
-            files: request.args.files.map((file) => ({
-              ...file,
-              path: paths.rebase(file.path, "materialize"),
-            })),
-          },
-        };
-        break;
-      case "appPublication": {
-        const input = request.args.request;
-        rebased = {
-          ...request,
-          args: {
-            ...request.args,
-            request:
-              "appRoot" in input && typeof input.appRoot === "string" && !context.joined
-                ? {
-                    ...input,
-                    appRoot: paths.rebase(input.appRoot, "read"),
-                    ...(input.action === "createLink" && input.paths
-                      ? { paths: input.paths.map((path) => paths.rebase(path, "read")) }
-                      : {}),
-                    ...(input.action === "stage" && input.migrations
-                      ? {
-                          migrations: Object.fromEntries(
-                            Object.entries(input.migrations).map(([key, filePath]) => [
-                              key.includes("/") || key.endsWith(".json")
-                                ? paths.rebase(key, "read")
-                                : key,
-                              paths.rebase(filePath, "read"),
-                            ]),
-                          ),
-                        }
-                      : {}),
-                  }
-                : input,
-          },
-        };
-        break;
-      }
-      case "fileChats":
-        rebased = {
-          ...request,
-          args: { ...request.args, path: paths.rebase(request.args.path, "read") },
-        };
-        break;
-      case "link": {
-        const target = request.args.target;
-        rebased =
-          target.kind === "path"
-            ? {
-                ...request,
-                args: {
-                  ...request.args,
-                  target: { ...target, path: paths.rebase(target.path, "read") },
-                },
-              }
-            : request;
-        break;
-      }
-      case "fileChatStart":
-        rebased = {
-          ...request,
-          args: { ...request.args, path: paths.rebase(request.args.path, "read") },
-        };
-        break;
-      case "documentRead":
-      case "documentHeld":
-        rebased = {
-          ...request,
-          args: { ...request.args, path: paths.rebase(request.args.path, "read") },
-        };
-        break;
-      case "heldNoteChange":
-        rebased = {
-          ...request,
-          args: { ...request.args, path: paths.rebase(request.args.path, "write") },
-        };
-        break;
-      case "documentEdit":
-        rebased = {
-          ...request,
-          args: { ...request.args, path: paths.rebase(request.args.path, "write") },
-        };
-        break;
-      case "saveRecoveryCopy":
-        rebased = {
-          ...request,
-          args: { ...request.args, path: paths.rebase(request.args.path, "write") },
-        };
-        break;
-      case "retryKeptEdits":
-      case "stopAgain":
-        rebased = {
-          ...request,
-          args: { ...request.args, path: paths.rebase(request.args.path, "write") },
-        };
-        break;
-      case "keepOutsideChange":
-        rebased = {
-          ...request,
-          args: { ...request.args, path: paths.rebase(request.args.path, "write") },
-        };
-        break;
-      case "liveStop":
-        rebased = {
-          ...request,
-          args: { ...request.args, path: paths.rebase(request.args.path, "write") },
-        };
-        break;
-      case "documentCreate":
-        rebased = {
-          ...request,
-          args: { ...request.args, path: paths.rebase(request.args.path, "materialize") },
-        };
-        break;
-      case "collectionSetFields":
-        rebased = {
-          ...request,
-          args: { ...request.args, recordPath: paths.rebase(request.args.recordPath, "write") },
-        };
-        break;
-      case "collectionQuery":
-        rebased = {
-          ...request,
-          args: {
-            ...request.args,
-            collectionPath: paths.rebase(request.args.collectionPath, "read"),
-            ...(request.args.cursor
-              ? {
-                  cursor: {
-                    ...request.args.cursor,
-                    recordPath: paths.rebase(request.args.cursor.recordPath, "read"),
-                  },
-                }
-              : {}),
-          },
-        };
-        break;
-      case "collectionRecord":
-        rebased = {
-          ...request,
-          args: {
-            ...request.args,
-            collectionPath: paths.rebase(request.args.collectionPath, "read"),
-          },
-        };
-        break;
-      case "collectionCreateRecord":
-        rebased = {
-          ...request,
-          args: {
-            ...request.args,
-            collectionPath: paths.rebase(request.args.collectionPath, "read"),
-          },
-        };
-        break;
-      case "automationRuns":
-      case "automationList":
-      case "automationSwitch":
-        rebased = {
-          ...request,
-          args: {
-            ...request.args,
-            collectionPath: paths.rebase(request.args.collectionPath, "read"),
-          },
-        } as typeof request;
-        break;
-      case "automationRun":
-        rebased = {
-          ...request,
-          args: {
-            ...request.args,
-            collectionPath: paths.rebase(request.args.collectionPath, "read"),
-          },
-        };
-        break;
-      case "automationRetry":
-        rebased = {
-          ...request,
-          args: {
-            ...request.args,
-            collectionPath: paths.rebase(request.args.collectionPath, "read"),
-          },
-        };
-        break;
-      case "automationButtons":
-        rebased = {
-          ...request,
-          args: {
-            ...request.args,
-            collectionPath: paths.rebase(request.args.collectionPath, "read"),
-          },
-        };
-        break;
-      case "automationPress":
-        rebased = {
-          ...request,
-          args: {
-            ...request.args,
-            collectionPath: paths.rebase(request.args.collectionPath, "read"),
-          },
-        };
-        break;
-      case "dataset": {
-        const input = request.args.request;
-        const translated = { ...input };
-        if ("datasetPath" in translated)
-          translated.datasetPath = paths.rebase(translated.datasetPath, "read");
-        if ("descriptorPath" in translated)
-          translated.descriptorPath = paths.rebase(translated.descriptorPath, "read");
-        if (
-          "migrationPath" in translated &&
-          translated.migrationPath !== null &&
-          translated.migrationPath !== undefined
-        )
-          translated.migrationPath = paths.rebase(translated.migrationPath, "read");
-        if ("sourcePath" in translated && translated.sourcePath !== undefined)
-          translated.sourcePath = paths.recoveryPath(translated.sourcePath, "read");
-        if ("savePath" in translated && translated.savePath !== undefined)
-          translated.savePath = paths.exportPath(translated.savePath);
-        if ("appRoot" in translated)
-          translated.appRoot = paths.rebase(translated.appRoot, "materialize");
-        if (translated.action === "create")
-          translated.definition = {
-            ...translated.definition,
-            schemaPath: paths.rebase(translated.definition.schemaPath, "read"),
-            operationsPath: paths.rebase(translated.definition.operationsPath, "read"),
-          };
-        rebased = { ...request, args: { ...request.args, request: translated } };
-        break;
-      }
-      default:
-        rebased =
-          isDeclaredWriteRequest(request) &&
-          DECLARED_WRITES[request.verb].socket.admission.paths === "rebases-path"
-            ? ({
-                ...request,
-                args: {
-                  ...request.args,
-                  path: paths.rebase((request.args as { path: string }).path, "write"),
-                },
-              } as CliRequest)
-            : request;
-    }
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : "path rejected";
-    if (request.verb === "moments" || request.verb === "appPublication" || request.verb === "link")
-      throw new CliCommandError(reason);
-    if (request.verb === "fileWrite") return { ok: false, written: [], reason };
-    return request.verb === "dataset"
-      ? { kind: "refused", code: "path_rejected", message: reason }
-      : { ok: false, reason };
-  }
-  try {
-    const result = parseCliResult(
-      request.verb,
-      await dispatchWorkspace(rebased, context, options, completion),
-    );
-    return request.verb === "appPublication" && context.joined
-      ? result
-      : paths.result(result, request.verb === "moment");
-  } catch (error) {
-    const workspacePaths = error instanceof DatasetSchemaChangeError ? error.workspacePaths : [];
-    const mapped = paths.result({
-      error: error instanceof Error ? error.message : "request failed",
-      paths: workspacePaths,
-    });
-    if (
-      mapped !== null &&
-      typeof mapped === "object" &&
-      "error" in mapped &&
-      typeof mapped.error === "string"
-    )
-      throw new CliCommandError(mapped.error);
-    throw error;
-  }
-}
 
 // A work link for a chat message. A path names a Collection or an app by its
 // folder, or else a file. A read-only workspace makes none: its references would not
@@ -5729,17 +5107,16 @@ async function dispatchDeclaredRead(
       ? null
       : read(workspace, { channelWireId, cursor: request.args.cursor });
   }
-  const { cwd, actor: _actor, agentId: _agentId, ...input } = request.args;
-  // Keep takes its path from the caller's folder, so list from there too.
-  if (request.verb === "outsideChanges")
-    return (await callerPaths(workspace, cwd)).result(await read(workspace, input));
-  if (request.verb === "drawingRead") {
-    const paths = await callerPaths(workspace, cwd);
-    const path = paths.rebase(request.args.path, "read");
-    if (isSecretPath(path)) throw new CliCommandError(SECRET_READ_DENIED_REASON);
-    return paths.result(await read(workspace, { ...input, path }));
-  }
-  return read(workspace, input);
+  const rule = pathRuleOf(request);
+  const paths = rule && (await callerPaths(workspace, request.args.cwd));
+  const {
+    cwd: _cwd,
+    actor: _actor,
+    agentId: _agentId,
+    ...input
+  } = (paths ? rule(request, paths, workspace.joined === true) : request).args;
+  const answer = await read(workspace, input);
+  return paths ? paths.result(answer) : answer;
 }
 
 async function dispatchAccount(
@@ -6109,7 +5486,9 @@ async function dispatchAdmitted(
       const { request, context } = admitted;
       if (isChatReadVerb(request.verb)) await notifyRead(options, context, chatReadTarget(request));
       if (request.verb === "watch") return watchMessages(request, context, options, signal);
-      return dispatch(request, context, options, completion);
+      return withCallerPaths(request, context, (rebased) =>
+        dispatchWorkspace(rebased, context, options, completion),
+      );
     }
   }
 }
