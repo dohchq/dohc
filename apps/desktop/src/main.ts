@@ -12630,7 +12630,8 @@ function registerIpcHandlers(): void {
       workspaceAuthorities.withOperation(workspaceId, async (operation) => {
         const { workspace, signal } = operation;
         const current = () => operation.assertCurrent();
-        if (!liveReloadAllowed(workspaceId)) throw new Error(LIVE_RELOAD_UNAVAILABLE);
+        // Only a build runs unreviewed source. Going back to the approved app works even once the workspace syncs.
+        if (build && !liveReloadAllowed(workspaceId)) throw new Error(LIVE_RELOAD_UNAVAILABLE);
         let built: { files: LocalAppPrepared["files"]; sourceRevision: string } | undefined;
         if (build) {
           const approved = (

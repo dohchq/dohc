@@ -566,13 +566,13 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     guest.debugger.on("detach", () => entry.frames.clear());
     void theme(entry);
   });
-  // An ended approval removes the page. Any other ending keeps it on screen until the tab reloads or closes. A session
-  // live reload replaced ends quietly.
   // The owner's Main tab in the editor, in a workspace no one else edits.
   const liveReloadable = (entry: Entry, workspace: Workspace) =>
     !!entry.actions?.workSummary &&
     !!dependencies.liveLaunch &&
     !!dependencies.liveReloadAllowed?.(workspace);
+  // An ended approval removes the page. Any other ending keeps it on screen until the tab reloads or closes. A session
+  // live reload replaced ends quietly.
   const watchEnd = (entry: Entry, launch: LocalAppLaunchSession) => {
     const ended = () => {
       if (entry.launch !== launch) return;
