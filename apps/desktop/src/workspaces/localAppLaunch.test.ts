@@ -208,7 +208,9 @@ it("exposes /open only with a dohc tab action, its proof, and a recent activatio
   const beginOpenCollection = vi.fn(() => show);
   for (const f of [await fixture(false, { beginOpenCollection }), await fixture(true)]) {
     const { proof } = await f.open();
-    expect(await (await fetch(f.origin + "/bootstrap")).text()).not.toContain("fetch('/open'");
+    expect(await (await fetch(f.origin + "/bootstrap")).text()).not.toContain(
+      '["openCollection","/open"]',
+    );
     expect(
       (
         await f.post("/open", body, {
@@ -223,8 +225,8 @@ it("exposes /open only with a dohc tab action, its proof, and a recent activatio
   const { proof } = await f.open();
   const headers = { "x-dohc-app-proof": proof, "x-dohc-app-activated": "1" };
   const bootstrap = await (await fetch(f.origin + "/bootstrap")).text();
-  expect(bootstrap).toContain("fetch('/open'");
-  expect(bootstrap).toContain("'x-dohc-app-activated':a.activated?'1':'0'");
+  expect(bootstrap).toContain('["openCollection","/open"]');
+  expect(bootstrap).toContain("'x-dohc-app-activated':call.activated?'1':'0'");
   expect((await f.post("/open", body, { "x-dohc-app-activated": "1" })).status).toBe(404);
   expect(await (await f.post("/open", body, { "x-dohc-app-proof": proof })).json()).toBe(false);
   expect(beginOpenCollection).not.toHaveBeenCalled();

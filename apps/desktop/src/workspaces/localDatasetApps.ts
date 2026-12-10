@@ -20,7 +20,7 @@ import {
   type DatasetAuthority,
   type InvokeDatasetInput,
 } from "@dohc/app-backend-runtime/dataset-host";
-import type { AppOpenCollectionRequest } from "@dohc/app-browser/broker";
+import type { AppOpenCollectionRequest } from "@dohc/app-browser/host-actions";
 import type { JournalDb } from "@dohc/app-backend-runtime/journal";
 import {
   isDatasetReopenWaitError,

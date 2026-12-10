@@ -5,9 +5,11 @@ import {
 } from "node:worker_threads";
 import { once } from "node:events";
 import {
+  appBrokerSource,
   attachAppCollectionBroker,
   type AppBrokerHostActions,
   type AppBrokerLimits,
+  type AppBrokerObservation,
 } from "@dohc/app-browser/broker";
 
 function harness(
@@ -18,6 +20,13 @@ function harness(
   ) => Promise<Response> = async (body) => Response.json(body),
   limits?: AppBrokerLimits,
   hostActions?: AppBrokerHostActions,
+  {
+    attach = attachAppCollectionBroker,
+    observe,
+  }: {
+    attach?: typeof attachAppCollectionBroker;
+    observe?: (event: AppBrokerObservation) => void;
+  } = {},
 ) {
   vi.stubGlobal("MessageChannel", NodeMessageChannel);
   const frame = new EventTarget();
@@ -41,14 +50,7 @@ function harness(
     },
   });
   const lifetime = new AbortController();
-  attachAppCollectionBroker(
-    frame as HTMLIFrameElement,
-    send,
-    lifetime.signal,
-    undefined,
-    limits,
-    hostActions,
-  );
+  attach(frame as HTMLIFrameElement, send, lifetime.signal, observe, limits, hostActions);
   frame.dispatchEvent(new Event("load"));
   const request = (body: unknown) => {
     const response = once(port, "message");
@@ -102,8 +104,9 @@ it("requires frame activation and refuses overlapping and recent Collection open
     await started.promise;
     expect(openCollection).toHaveBeenCalledExactlyOnceWith(
       { table: collectionTable, history: true, dataset: "orders" },
-      { activated: true },
+      { activated: true, signal: expect.any(AbortSignal) },
     );
+    expect(await f.request(body)).toMatchObject({ status: 429, error: { code: "duplicate_id" } });
     now += 1_000;
     expect(await f.request({ ...body, id: "overlap" })).toMatchObject({ value: false });
     const accepted = once(f.port, "message");
@@ -608,7 +611,36 @@ it("gates host.copy and host.print on user activation, size bounds, and anti-spa
   }
 });
 
-it("asks the agent only with the host's action, after a click, and one message at a time", async () => {
+it("reports a host action still running when the app closes as aborted, and answers nothing", async () => {
+  const events: AppBrokerObservation[] = [];
+  const replies: unknown[] = [];
+  let noticed!: () => void;
+  const handed = new Promise<void>((resolve) => (noticed = resolve));
+  const f = harness(
+    undefined,
+    undefined,
+    {
+      // Like a host's fetch, the call stops when the broker closes.
+      notice: (_notice, { signal }) => {
+        noticed();
+        return new Promise((_resolve, reject) => signal.addEventListener("abort", reject));
+      },
+    },
+    { observe: (event) => events.push(event) },
+  );
+  f.port.on("message", (reply) => replies.push(reply));
+  f.port.postMessage({ id: "n", op: "host.notice", message: "Payment failed" });
+  await handed;
+  f.close();
+  await vi.waitFor(() =>
+    expect(events).toContainEqual({ kind: "aborted", id: "n", op: "host.notice" }),
+  );
+  expect(replies).toEqual([]);
+});
+
+it("asks the agent only with the host's action, after a click, and one message at a time per 10 s", async () => {
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
   let active = false;
   const activation = () =>
     vi.stubGlobal("navigator", {
@@ -653,7 +685,10 @@ it("asks the agent only with the host's action, after a click, and one message a
     expect(askAgent).not.toHaveBeenCalled();
     active = true;
     expect(await f.request({ id: "b", op: "host.askAgent" })).toMatchObject({ value: "ready" });
-    expect(askAgent).toHaveBeenLastCalledWith({}, { activated: true });
+    expect(askAgent).toHaveBeenLastCalledWith(
+      {},
+      { activated: true, signal: expect.any(AbortSignal) },
+    );
     const replies = new Map<string, unknown>();
     const collect = (reply: { id: string }) => replies.set(reply.id, reply);
     f.port.on("message", collect);
@@ -678,7 +713,13 @@ it("asks the agent only with the host's action, after a click, and one message a
       expect(await f.request({ id: `g${index}`, op: "host.askAgent", text })).toMatchObject({
         status: 400,
       });
+    now += 9_999;
     expect(await f.request({ id: "h", op: "host.askAgent", text: "two\nlines" })).toMatchObject({
+      value: "busy",
+    });
+    expect(await f.request({ id: "h2", op: "host.askAgent" })).toMatchObject({ value: "ready" });
+    now += 1;
+    expect(await f.request({ id: "h3", op: "host.askAgent", text: "two\nlines" })).toMatchObject({
       value: "sent",
     });
     expect(await f.request({ id: "i", op: "host.askAgent", extra: 1 })).toMatchObject({
@@ -693,7 +734,36 @@ it("asks the agent only with the host's action, after a click, and one message a
     expect(await f.request({ id: "k", op: "host.openFile", path: "a.md" })).toMatchObject({
       value: true,
     });
-    expect(openFile).toHaveBeenCalledExactlyOnceWith({ path: "a.md" }, { activated: true });
+    expect(openFile).toHaveBeenCalledExactlyOnceWith(
+      { path: "a.md" },
+      { activated: true, signal: expect.any(AbortSignal) },
+    );
+  } finally {
+    f.close();
+    clock.mockRestore();
+  }
+});
+
+it("runs a host action through the broker's source text, as a bootstrap page injects it", async () => {
+  vi.stubGlobal("navigator", { userActivation: { isActive: false } });
+  const attach = new Function(`return ${appBrokerSource}`)() as typeof attachAppCollectionBroker;
+  const notice = vi.fn(async () => ({ recorded: true }));
+  const f = harness(undefined, undefined, { notice }, { attach });
+  try {
+    expect(await f.request({ id: "n", op: "host.notice", message: "Saved" })).toEqual({
+      id: "n",
+      ok: true,
+      value: { recorded: true },
+    });
+    expect(await f.request({ id: "x", op: "host.notice", message: "a\nb" })).toEqual({
+      id: "x",
+      ok: false,
+      status: 400,
+    });
+    expect(notice).toHaveBeenCalledExactlyOnceWith(
+      { message: "Saved" },
+      { activated: false, signal: expect.any(AbortSignal) },
+    );
   } finally {
     f.close();
   }
