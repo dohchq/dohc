@@ -40,6 +40,11 @@ export const LINK_REFUSALS = {
     status: 410,
     error: "This app can't find its data. Ask the person who shared it with you.",
   },
+  // An open app whose owner shared a newer version. Its link now opens that one.
+  app_updated: {
+    status: 409,
+    error: "This app was updated. Reopen the share link to get the new version.",
+  },
 } as const;
 
 export type LinkRefusalCode = keyof typeof LINK_REFUSALS;

@@ -4,7 +4,10 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
-import { parseAppPublicationCandidate } from "@dohc/security-contract/app-publication";
+import {
+  APP_PUBLICATION_MAX_REQUEST_BYTES,
+  parseAppPublicationCandidate,
+} from "@dohc/security-contract/app-publication";
 import { APP_PUBLICATION_LIMITS } from "../workspaces/ownerAppPublication";
 import { compileClosedApp } from "../workspaces/closedAppCompiler";
 import { localOwnerCliCaller } from "./localOwnerAppPublication";
@@ -83,6 +86,7 @@ function harness() {
         };
       if (path.endsWith("/withdraw"))
         return { publicationId, active: false, authorityRevision: 2, owner: { workspaceId: "w" } };
+      if (path.includes("/app-publications?")) return { publications: [], nextCursor: null };
       const body = JSON.parse(String(init!.body));
       if (path.endsWith("/blobs/have")) return { ok: true, missing: body.sha256s };
       if (path.endsWith("/collection-approval"))
@@ -377,7 +381,11 @@ describe("owner app publication", () => {
     expect(h.compile.mock.calls[0]![0].inputs.map((file) => file.path)).toEqual(
       prepared.sourcePaths,
     );
-    expect(h.relay.mock.calls.every((call) => call[1].endsWith("/shares/links"))).toBe(true);
+    expect(
+      h.relay.mock.calls.every(
+        (call) => call[1].endsWith("/shares/links") || call[1].includes("/app-publications?"),
+      ),
+    ).toBe(true);
     expect(await h.approve(prepared)).toMatchObject({ kind: "published", authorityRevision: 2 });
     const publishBody = JSON.parse(String(h.relay.mock.calls.at(-2)![2]!.body));
     expect(publishBody.candidate.capabilities).toEqual([capability]);
@@ -461,6 +469,77 @@ describe("owner app publication", () => {
     await h.invoke({ action: "cancel", workspaceId: "w", approvalId: prepared.approvalId });
     await expect(h.approve(prepared)).rejects.toThrow("expired");
   });
+  it.each([
+    [-1, false],
+    [0, false],
+    [1, false],
+    [0, true],
+    [1, true],
+  ])(
+    "checks the complete publication envelope at the byte limit %i, with a live version: %s",
+    async (offset, live) => {
+      /** A version already live on the link, so the publish names it as the one it replaces. */
+      const withLive = (h: ReturnType<typeof harness>) => {
+        const original = h.relay.getMockImplementation()!;
+        if (live)
+          h.relay.mockImplementation(async (...args) =>
+            args[1].includes("/app-publications?")
+              ? {
+                  publications: [
+                    {
+                      publicationId: "b".repeat(64),
+                      authorityRevision: 1,
+                      shareId: "s",
+                      grantId: "g",
+                      appRoot: "app",
+                      sourceRevision: "c".repeat(64),
+                      active: true,
+                      audience: "link",
+                      datasetCapabilities: [],
+                      collectionCapability: null,
+                      linkCurrent: true,
+                      manifestUnavailable: false,
+                      createdAtMs: 1,
+                    },
+                  ],
+                  nextCursor: null,
+                }
+              : original(...args),
+          );
+        return h;
+      };
+      const baseline = withLive(harness());
+      await baseline.approve(await baseline.prepare());
+      const baselineBody = String(baseline.relay.mock.calls.at(-1)![2]!.body);
+      expect(JSON.parse(baselineBody).expectedCurrentPublicationId).toBe(
+        live ? "b".repeat(64) : null,
+      );
+      const targetBytes = APP_PUBLICATION_MAX_REQUEST_BYTES + offset;
+      const paddingBytes = targetBytes - Buffer.byteLength(baselineBody, "utf8");
+      const h = withLive(harness());
+      h.compile.mockImplementationOnce(async (request) => {
+        const built = await compileClosedApp(request);
+        built.compiler.version += "x".repeat(paddingBytes);
+        return built;
+      });
+      if (offset > 0) {
+        await expect(h.prepare()).rejects.toThrow("supported publication size");
+        expect(h.upload).not.toHaveBeenCalled();
+        expect(
+          h.relay.mock.calls.every(
+            (call) => call[1].endsWith("/shares/links") || call[1].includes("/app-publications?"),
+          ),
+        ).toBe(true);
+        return;
+      }
+      const prepared = await h.prepare();
+      expect(h.upload).not.toHaveBeenCalled();
+      await h.approve(prepared);
+      expect(Buffer.byteLength(String(h.relay.mock.calls.at(-1)![2]!.body), "utf8")).toBe(
+        targetBytes,
+      );
+    },
+  );
   it.each(["renderer", "credential", "physical"])(
     "refuses approval after %s authority changes",
     async (kind) => {

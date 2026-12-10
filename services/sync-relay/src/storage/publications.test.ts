@@ -367,7 +367,13 @@ function httpFixture(configured = true) {
     handler,
     http,
     upload,
-    body: { shareId: "s", grantId: "g", expectedGrantGeneration: 1, candidate: input.candidate },
+    body: {
+      shareId: "s",
+      grantId: "g",
+      expectedGrantGeneration: 1,
+      candidate: input.candidate,
+      expectedCurrentPublicationId: null,
+    },
   };
 }
 
@@ -618,12 +624,12 @@ it("retains damaged owner rows for withdrawal and refuses their manifests generi
   const f = linkFixture();
   const healthy = request();
   healthy.candidate.sourceRevision = digest("healthy");
-  const other = f.storage.publishAppPublication(healthy);
   f.raw
     .prepare(
       "UPDATE sync_relay_blobs SET content=x'00' WHERE sha256=(SELECT manifest_sha256 FROM sync_relay_app_publications WHERE publication_id=?)",
     )
     .run(f.published.publicationId);
+  const other = f.storage.publishAppPublication(healthy);
   const page = f.storage.listAppPublications({
     workspaceId: "w",
     ownerUserId: "owner",
@@ -830,6 +836,7 @@ it("holds the owner's app publishing after a takedown until the operator lifts t
       publicationId: withdrawn.publicationId,
       expectedAuthorityRevision: 2,
       limits,
+      nowMs: 3,
     }).active,
   ).toBe(true);
   expect(
@@ -1124,4 +1131,114 @@ it("refuses to publish or reactivate an app that reads the daily work summary", 
   expect(
     await (await f.http(`${path}/reactivate`, { expectedAuthorityRevision: 2 })).json(),
   ).toMatchObject(refused);
+});
+
+function linkVersions(f: ReturnType<typeof linkFixture>) {
+  return (name: string, nowMs: number, expectedCurrentPublicationId?: string | null) => {
+    const input = request();
+    input.candidate.sourceRevision = digest(name);
+    return f.storage.publishAppPublication({ ...input, nowMs, expectedCurrentPublicationId });
+  };
+}
+const opened = async (f: ReturnType<typeof linkFixture>, publicationId: string) => {
+  const response = await f.http(`/sync/link/app-publications/${publicationId}`);
+  return response.status === 200 ? (await response.json()).publicationId : response.status;
+};
+
+it("opens an app link copied from any earlier version at the newest one, and at a restored one", async () => {
+  const f = linkFixture(),
+    version = linkVersions(f);
+  const v1 = f.published.publicationId;
+  const v2 = version("v2", 11, v1).publicationId;
+  const v3 = version("v3", 12, v2).publicationId;
+  for (const id of [v1, v2, v3]) expect(await opened(f, id)).toBe(v3);
+  // An earlier version's own files stop: only its link moves on.
+  expect((await f.http(`${f.path}?authorityRevision=1`)).status).toBe(404);
+  const rows = () =>
+    f.storage.listAppPublications({
+      workspaceId: "w",
+      ownerUserId: "owner",
+      limits,
+      appRoot: "app",
+    }).publications;
+  expect(
+    rows()
+      .filter((row) => row.active)
+      .map((row) => row.publicationId),
+  ).toEqual([v3]);
+  expect(rows().find((row) => row.publicationId === v1)).toMatchObject({
+    active: false,
+    successorPublicationId: v3,
+  });
+  // Restoring v2 with an older clock still makes it the one live version.
+  const replaced = f.storage.readAppPublication({ ...owner, limits, publicationId: v2 });
+  f.storage.reactivateAppPublication({
+    ...owner,
+    publicationId: v2,
+    expectedAuthorityRevision: replaced.authorityRevision,
+    limits,
+    nowMs: 5,
+  });
+  expect(
+    rows()
+      .filter((row) => row.active)
+      .map((row) => row.publicationId),
+  ).toEqual([v2]);
+  for (const id of [v1, v2, v3]) expect(await opened(f, id)).toBe(v2);
+});
+
+it("refuses an update that would replace a version someone else shared first", () => {
+  const f = linkFixture(),
+    version = linkVersions(f);
+  const v1 = f.published.publicationId;
+  const v2 = version("v2", 11, v1).publicationId;
+  expect(() => version("stale", 12, v1)).toThrow(
+    "Someone shared another version of this app first.",
+  );
+  expect(() => version("blind", 12, null)).toThrow(
+    "Someone shared another version of this app first.",
+  );
+  // A retry of the live version repeats it.
+  expect(version("v2", 13, v1).publicationId).toBe(v2);
+});
+
+it("gives a shared update a newer time than the version it replaces, even in the same millisecond", () => {
+  const f = linkFixture(),
+    v1 = f.published;
+  const v2 = linkVersions(f)("v2", v1.createdAtMs, v1.publicationId);
+  expect(v2.createdAtMs).toBeGreaterThan(v1.createdAtMs);
+});
+
+it("stops an old app link when its newest version is unpublished or taken down", async () => {
+  const f = linkFixture(),
+    version = linkVersions(f);
+  const v1 = f.published.publicationId;
+  const v2 = version("v2", 11, v1);
+  const withdrawn = f.storage.withdrawAppPublication({
+    ...owner,
+    publicationId: v2.publicationId,
+    expectedAuthorityRevision: v2.authorityRevision,
+  }).publication;
+  expect(await opened(f, v1)).toBe(404);
+  // Unpublishing ended the links made before it, even once the same build or a new one is shared again.
+  const reshared = f.storage.reactivateAppPublication({
+    ...owner,
+    publicationId: v2.publicationId,
+    expectedAuthorityRevision: withdrawn.authorityRevision,
+    limits,
+    nowMs: 12,
+  });
+  expect(await opened(f, v1)).toBe(404);
+  f.storage.withdrawAppPublication({
+    ...owner,
+    publicationId: v2.publicationId,
+    expectedAuthorityRevision: reshared.authorityRevision,
+  });
+  const v3 = version("v3", 12, null).publicationId;
+  expect(await opened(f, v1)).toBe(404);
+  const v4 = version("v4", 13, v3).publicationId;
+  expect(await opened(f, v3)).toBe(v4);
+  f.storage.disableAppPublication({ publicationId: v4, reason: "Malware", nowMs: 30 });
+  expect(await opened(f, v3)).toBe(404);
+  expect(await opened(f, v4)).toBe(404);
 });

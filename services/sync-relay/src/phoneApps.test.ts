@@ -207,14 +207,14 @@ async function relay() {
   const grant = (storage as StorageContext).db
     .prepare("SELECT grant_id, generation FROM sync_relay_share_grants WHERE share_id = ?")
     .get(shareId)!;
-  const publish = (capabilities?: AppPublicationCandidate["capabilities"]) =>
+  const publish = (capabilities?: AppPublicationCandidate["capabilities"], appRoot?: string) =>
     storage.publishAppPublication({
       workspaceId: "trip",
       ownerUserId: "ana",
       shareId,
       grantId: String(grant.grant_id),
       generation: Number(grant.generation),
-      candidate: candidate(capabilities),
+      candidate: { ...candidate(capabilities), ...(appRoot ? { appRoot } : {}) },
       blobs: [{ sha256: digest(source), bytes: source }],
       limits,
       nowMs: 2_000,
@@ -531,7 +531,7 @@ it("keeps the approved private app running through rapid uploads, then retires i
 
 it("lists and launches an app that requests nothing in the workspace, and serves it only its files", async () => {
   const r = await relay();
-  const app = r.publish([]);
+  const app = r.publish([], "docs/other");
   const listed = (await r.op("phone:ana", "apps", {})).body.result.apps;
   expect(listed).toHaveLength(2);
   expect(listed).toContainEqual({
@@ -539,7 +539,7 @@ it("lists and launches an app that requests nothing in the workspace, and serves
     audience: "link",
     authorityRevision: 1,
     createdAtMs: 2_000,
-    appRoot: "docs/app",
+    appRoot: "docs/other",
     sourceRevision: "1".repeat(64),
     approved: false,
   });

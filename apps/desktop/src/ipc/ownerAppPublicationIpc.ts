@@ -152,6 +152,8 @@ export function createOwnerAppPublicationHandler<
       clear(): void;
       access: "view" | "comment" | "edit" | null;
       reactivation?: { publicationId: string; authorityRevision: number };
+      /** The live version this one replaces, so another device's or agent's update is never silently replaced. */
+      expectedCurrentPublicationId: string | null;
     }
   >();
   const preparing = new Map<string, symbol>();
@@ -311,16 +313,53 @@ export function createOwnerAppPublicationHandler<
         selection: Extract<OwnerAppPublicationRequest, { action: "prepare" }>,
         generation: number | undefined,
         candidate: unknown,
+        expectedCurrentPublicationId: string | null,
       ) =>
         selection.audience === "workspace"
-          ? { audience: "workspace", candidate, agent }
+          ? { audience: "workspace", candidate, expectedCurrentPublicationId, agent }
           : {
               shareId: selection.shareId,
               grantId: selection.grantId,
               expectedGrantGeneration: generation,
               candidate,
+              expectedCurrentPublicationId,
               agent,
             };
+      /** The app's live version for this audience, which a new version replaces once it is live. */
+      const liveVersion = async (
+        selection: Extract<OwnerAppPublicationRequest, { action: "prepare" }>,
+      ) => {
+        let newest: { publicationId: string; createdAtMs: number } | null = null;
+        let cursor: string | undefined;
+        do {
+          const query = new URLSearchParams({ appRoot: selection.appRoot });
+          if (cursor) query.set("cursor", cursor);
+          const raw = await session.run(() =>
+            dependencies.relayJson(
+              remote.credentials,
+              `/sync/${encodeURIComponent(selection.workspaceId)}/app-publications?${query}`,
+              { signal: operation.signal },
+            ),
+          );
+          const page = OwnerAppPublicationResult.parse({ ...(raw as object), kind: "listed" });
+          if (page.kind !== "listed") throw new Error("Invalid publication list.");
+          for (const row of page.publications) {
+            if (
+              !row.manifestUnavailable &&
+              row.active &&
+              row.linkCurrent &&
+              row.appRoot === selection.appRoot &&
+              (selection.audience === "workspace"
+                ? row.audience === "workspace"
+                : row.grantId === selection.grantId) &&
+              (row.createdAtMs ?? 0) >= (newest?.createdAtMs ?? -1)
+            )
+              newest = { publicationId: row.publicationId, createdAtMs: row.createdAtMs ?? 0 };
+          }
+          cursor = page.nextCursor ?? undefined;
+        } while (cursor);
+        return newest?.publicationId ?? null;
+      };
       clearExpired();
       if (input.action === "createLink") {
         if (!isShareablePath(input.appRoot) || isSharedWithMePath(input.appRoot))
@@ -389,6 +428,7 @@ export function createOwnerAppPublicationHandler<
               selector: { paths: string[]; versionId: string | null } | null;
             }
           | "workspace",
+        expectedCurrentPublicationId: string | null = null,
       ) => {
         session.assertCurrent();
         operation.signal.throwIfAborted();
@@ -471,6 +511,7 @@ export function createOwnerAppPublicationHandler<
           clear,
           reactivation,
           access: audience === "workspace" ? null : audience.access,
+          expectedCurrentPublicationId,
         });
         operation.signal.addEventListener("abort", clear, { once: true });
         return OwnerAppPublicationResult.parse({
@@ -949,7 +990,12 @@ export function createOwnerAppPublicationHandler<
               method: "POST",
               signal: operation.signal,
               body: JSON.stringify({
-                ...publishBody(entry.input, prepared.generation, candidate),
+                ...publishBody(
+                  entry.input,
+                  prepared.generation,
+                  candidate,
+                  entry.expectedCurrentPublicationId,
+                ),
                 ...(inherited && candidate.external
                   ? { movedFromPublicationId: inherited.publicationId }
                   : {}),
@@ -977,11 +1023,8 @@ export function createOwnerAppPublicationHandler<
             "The server operator disabled this publication. Contact the server operator.",
           );
         if (row.active !== true) {
-          if (
-            inherited &&
-            typeof row.publicationId === "string" &&
-            typeof row.authorityRevision === "number"
-          )
+          // The same build as an earlier version, which it restores.
+          if (typeof row.publicationId === "string" && typeof row.authorityRevision === "number")
             return reactivate({
               publicationId: row.publicationId,
               authorityRevision: row.authorityRevision,
@@ -1030,8 +1073,10 @@ export function createOwnerAppPublicationHandler<
           throw new Error("dohc could not capture this app. Restart dohc and try again.");
         const { candidate } = prepared;
         assertPreparing();
+        const expected = await liveVersion(input);
+        assertPreparing();
         const publishEnvelopeBytes = Buffer.byteLength(
-          JSON.stringify(publishBody(input, prepared.generation, candidate)),
+          JSON.stringify(publishBody(input, prepared.generation, candidate, expected)),
           "utf8",
         );
         if (
@@ -1042,13 +1087,16 @@ export function createOwnerAppPublicationHandler<
             "This app exceeds the supported publication size. Choose a smaller build.",
           );
         }
-        if (!grant) return await remember(prepared, input, undefined, "workspace");
+        if (!grant) return await remember(prepared, input, undefined, "workspace", expected);
         if (!["view", "comment", "edit"].includes(grant.access))
           throw new Error("This app link access is unavailable.");
-        return await remember(prepared, input, undefined, {
-          access: grant.access as "view" | "comment" | "edit",
-          selector: grant.selector,
-        });
+        return await remember(
+          prepared,
+          input,
+          undefined,
+          { access: grant.access as "view" | "comment" | "edit", selector: grant.selector },
+          expected,
+        );
       } finally {
         if (preparing.get(callerKey) === preparation) preparing.delete(callerKey);
       }

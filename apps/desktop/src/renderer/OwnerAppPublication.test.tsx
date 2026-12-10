@@ -776,7 +776,7 @@ describe("owner app publication", () => {
         );
       });
 
-      it("warns that copied app links stop working when a stored revision replaces the live one", async () => {
+      it("says copied app links open a stored revision that replaces the live one", async () => {
         const link = { shareId: row.shareId, grantId: row.grantId };
         const live = { ...linkPublication("e".repeat(64), "f".repeat(64)), ...link };
         const stored = {
@@ -793,7 +793,35 @@ describe("owner app publication", () => {
         await userEvent.setup().click(update);
         await screen.findByRole("heading", { name: "Republish this revision" });
         expect(screen.getByTestId("app-publication-link-note").textContent).toContain(
-          "App links copied before stop working",
+          "or an app link copied before, get the new version",
+        );
+      });
+
+      it("says when the source changed since publishing, and Publish changes leaves replacing the old revision to the server", async () => {
+        const old = linkPublication("e".repeat(64), "f".repeat(64));
+        let rows: Publication[] = [old];
+        publishBox({
+          links: [{ ...row, shareId: created.shareId, grantId: created.grantId }],
+          listed: () => rows,
+        });
+        renderLocal();
+        await openLocal();
+        await waitFor(() =>
+          expect(screen.getByTestId("app-publish-link-state").textContent).toBe(
+            "Changes not published",
+          ),
+        );
+        const publish = within(linkRow()).getByRole("button", { name: "Publish changes" });
+        await waitFor(() => expect((publish as HTMLButtonElement).disabled).toBe(false));
+        await userEvent.setup().click(publish);
+        await screen.findByRole("heading", { name: "Publish for anyone with the link" });
+        expect(actions("prepare")[0]).toMatchObject({ shareId: "share-new", grantId: "grant-new" });
+        rows = [linkPublication(checked.sourceRevision)];
+        await userEvent.setup().click(screen.getByRole("button", { name: "Publish" }));
+        await screen.findByText("Changes published.");
+        expect(actions("withdraw")).toEqual([]);
+        await waitFor(() =>
+          expect(screen.getByTestId("app-publish-link-state").textContent).toBe("Published"),
         );
       });
     });

@@ -1,3 +1,4 @@
+import { createDatasetAppRoutes } from "./datasetRoutes";
 import { createMemberAppRoutes } from "./memberAppRoutes";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -10,6 +11,7 @@ import { type AppDatasetBinding, type DatasetDefinition } from "@dohc/security-c
 import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
 import { fixture as appFixture, limits, owner, pushFile } from "./datasetTestFixture";
 import type { AppBackendAuth } from "./appBackendAuthority";
+import type { AppBackendAction } from "./appBackendRoutes";
 import {
   parseAppPublicationCandidate,
   type AppPublicationCandidate,
@@ -596,6 +598,88 @@ it("rejects cross-workspace grant targets and returns metadata quota on revocati
       },
     }),
   ).toThrow();
+});
+
+it("serves an app that requests nothing in the workspace its files, and no backend", async () => {
+  const f = await fixture();
+  f.addHelper();
+  const route = createDatasetAppRoutes(f.host, f.storage, {
+    nowMs: () => 10,
+    publications: true,
+    shareSenderLabel: async () => "Ana (owner@dohc.test)",
+  });
+  const call = (
+    auth: AppBackendAuth,
+    action: AppBackendAction,
+    { publicationId = f.publicationId, sha256 = "", query = "" } = {},
+  ) =>
+    route(
+      new Request(
+        `https://relay.test/${action}${query}`,
+        action === "descriptor" || action === "summary" || action === "blob"
+          ? {}
+          : { method: "POST", headers: { "content-type": "application/json" }, body: "{}" },
+      ),
+      { route: "app-backend", action, publicationId, workspaceId: "w", ...(sha256 && { sha256 }) },
+      auth,
+    );
+  const { authorityRevision, candidate } = f.storage.readAppPublication({
+    ...scope,
+    publicationId: f.publicationId,
+    ownerUserId: "owner",
+    limits,
+  });
+  const file = candidate.files[0]!;
+  const blob = (auth: AppBackendAuth, revision = authorityRevision) =>
+    call(auth, "blob", { sha256: file.sha256, query: `?authorityRevision=${revision}` });
+
+  for (const auth of [owner, helper]) {
+    expect(await (await call(auth, "descriptor")).json()).toEqual({
+      publicationId: f.publicationId,
+      authorityRevision,
+      files: candidate.files,
+    });
+    expect(await (await blob(auth)).text()).toBe("document.body.textContent='app'");
+    await expect(blob(auth, authorityRevision + 1)).rejects.toThrow();
+  }
+  expect(await (await call(owner, "summary")).json()).toEqual({
+    subjectName: "app",
+    sharerName: null,
+    access: "owner",
+  });
+  expect(await (await call(helper, "summary")).json()).toMatchObject({
+    sharerName: "Ana (owner@dohc.test)",
+    access: "view",
+  });
+  for (const action of ["activate", "invoke", "upload", "file", "attempt"] as const)
+    await expect(call(owner, action)).rejects.toThrow();
+
+  // A member who opens an earlier version gets the version that replaced it.
+  const update = f.publishWith([]);
+  expect((await (await call(helper, "descriptor")).json()).publicationId).toBe(update);
+
+  // Nobody else reads its files: a stranger, a link visitor, or a member whose grant was revoked.
+  await expect(
+    call({ kind: "named", workspaceId: "w", userId: "stranger" }, "descriptor"),
+  ).rejects.toThrow();
+  await expect(call(f.link("visitor"), "descriptor")).rejects.toThrow();
+  f.storage.revokeShareGrant({ shareId: "s", grantId: "helper-grant", revokedAtMs: 11 });
+  await expect(call(helper, "descriptor")).rejects.toThrow();
+  await expect(blob(helper)).rejects.toThrow();
+
+  // An app that requests a Collection is not one that requests nothing, before or without its approval.
+  const collectionApp = f.publishWith([
+    {
+      kind: "collection-create",
+      collectionPath: "responses",
+      schemaSha256: "f".repeat(64),
+      allowedFields: ["name"],
+      requiredFields: ["name"],
+      readFields: ["name"],
+    },
+  ]);
+  expect(f.host.servedPublication(owner, collectionApp)).toBeNull();
+  await expect(call(owner, "descriptor", { publicationId: collectionApp })).rejects.toThrow();
 });
 
 const receiptSchemaSql =

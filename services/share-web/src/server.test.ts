@@ -3,7 +3,7 @@ import {
   ACCOUNT_DELETION_PATH,
   ACCOUNT_DELETION_KEY_HEADER,
 } from "@dohc/security-contract/account-deletion";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";

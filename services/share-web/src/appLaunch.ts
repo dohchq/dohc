@@ -50,6 +50,7 @@ const rateLimited = () => new Response(null, { status: 429, headers });
 class RelayUnavailable extends Error {}
 class RelayRateLimited extends Error {}
 class CollectionMissing extends Error {}
+class AppUpdated extends Error {}
 /** The launch page's look: dohc's system sans and paper, ink and danger colors in both themes, with nothing fetched. */
 const PAGE_STYLE =
   ":root{color-scheme:light dark;--bg:#faf9f5;--ink:#1c1b18;--muted:#55524a;--danger:#a43e2a}" +
@@ -74,7 +75,7 @@ const SESSION_ENDED = "This app session ended. Reopen the share link.";
 const PHONE_ENDED = "if(!over)location.assign('/ended');";
 const PHONE_HOST_ACTIONS = `,undefined,undefined,{openCollection:async r=>{if(r.history)return false;const q=new URLSearchParams({table:r.table});if(r.dataset)q.set('dataset',r.dataset);if(r.record!==undefined)q.set('record',JSON.stringify(r.record));location.assign('/open-collection?'+q);return true;}}`;
 /** What a reload shows once its session has ended: the launch page's stopped state, with no script. It names nothing about the app or the share. */
-const stoppedPage = (status: 404 | 410, words: string) =>
+const stoppedPage = (status: 404 | 409 | 410, words: string) =>
   new Response(
     `${PAGE_HEAD}<body data-state="stopped"><main id="message">${STOPPED_MARK}<p id="status" role="status">${words}</p></main></body></html>`,
     {
@@ -330,15 +331,17 @@ export function createAppLaunchHandler(options: {
         !exact(value, "authorityRevision,files,publicationId") ||
         typeof value.publicationId !== "string" ||
         !PUBLICATION.test(value.publicationId) ||
-        (value.publicationId !== launch.publicationId &&
-          (launch.revision !== undefined || namedMaterial(launch.material))) ||
         !Number.isSafeInteger(value.authorityRevision) ||
         (value.authorityRevision as number) < 1 ||
-        (launch.revision !== undefined && launch.revision !== value.authorityRevision) ||
         !Array.isArray(value.files) ||
         value.files.length < 1 ||
         value.files.length > 3
       )
+        throw new Error("Invalid publication.");
+      // The relay answers a replaced version with the version that replaced it.
+      if (value.publicationId !== launch.publicationId && launch.revision !== undefined)
+        throw new AppUpdated();
+      if (launch.revision !== undefined && launch.revision !== value.authorityRevision)
         throw new Error("Invalid publication.");
       let total = 0;
       const paths = new Set<string>(),
@@ -730,7 +733,22 @@ export function createAppLaunchHandler(options: {
               await response.body?.cancel().catch(() => {});
             }
           }
-          const current = await descriptor({ publicationId: body.publicationId, material }, signal);
+          let current = await descriptor({ publicationId: body.publicationId, material }, signal);
+          // A signed-in launch binds to one publication, so an updated app's launch binds to its newest version.
+          if (current.publicationId !== body.publicationId && namedMaterial(material)) {
+            const newest = current.publicationId;
+            if (phoneIssue || !options.resolveNamedMaterial) return refusal();
+            material = await options.resolveNamedMaterial(
+              String(issueBody.workspaceId),
+              newest,
+              request.headers.get("cookie"),
+              signal,
+            );
+            if (!material.ok) return material.status === 503 ? unavailable() : refusal();
+            scope.material = material;
+            current = await descriptor({ publicationId: newest, material }, signal);
+            if (current.publicationId !== newest) return refusal();
+          }
           // The relay authorizes the resolved profile/account cookies before they get a budget.
           const identity = namedMaterial(material)
             ? `named:${material.admissionKey}`
@@ -874,7 +892,7 @@ export function createAppLaunchHandler(options: {
             launch.expires = now() + SESSION_MS;
             options.onLaunched?.(namedMaterial(launch.material) ? "named" : "link");
           }
-          const script = `(()=>{history.replaceState(null,'','/bootstrap');const proof=${JSON.stringify(proof)};let stopped=false,over=false,polling=false,pollTimer=0;const frame=document.createElement('iframe');frame.title='Shared app';frame.sandbox='allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox';frame.allow='fullscreen';frame.allowFullscreen=true;frame.style='display:block;border:0;width:100%;height:100vh;height:100dvh';const lifetime=new AbortController();addEventListener('message',e=>{const s=e.data?.kind==='dohc-color-scheme'?e.data.scheme:null;if(frame.contentWindow&&e.source===frame.contentWindow&&(s==='light'||s==='dark'))frame.style.colorScheme=s;},{signal:lifetime.signal});const broker=(${attachAppCollectionBroker.toString()})(frame,(body,signal)=>{const upload=body.op==='backend.upload';const{bytes,...meta}=upload?body:{bytes:null};return fetch(body.op==='backend.file'?'/file':body.op.startsWith('backend.')?'/backend':'/collection',{method:'POST',headers:{'content-type':upload?'application/octet-stream':'application/json',...(upload?{'x-dohc-app-meta':encodeURIComponent(JSON.stringify(meta))}:{}),'x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store',body:upload?bytes:JSON.stringify(body),signal}).then(r=>{if(r.status===410)gone();return r;});},lifetime.signal${phoneLaunch(launch) ? PHONE_HOST_ACTIONS : ""});const stop=()=>{stopped=true;clearTimeout(pollTimer);lifetime.abort();frame.remove();document.body.dataset.state='stopped';document.getElementById('status').textContent=${JSON.stringify(SESSION_ENDED)};${phoneLaunch(launch) ? PHONE_ENDED : ""}};const gone=()=>{over=true;stop();document.getElementById('status').textContent=${JSON.stringify(LINK_REFUSALS.app_collection_missing.error)};};const call=path=>fetch(path,{method:'POST',headers:{'x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store'});const readDocument=async()=>{let r=await call('/document');if(r.status===503)r=await call('/document');return r;};readDocument().then(async r=>{if(r.status===410){gone();return;}if(!r.ok)throw Error();const html=await r.text();if(stopped)return;frame.srcdoc=html;document.body.append(frame);document.body.dataset.state='running';document.getElementById('status').textContent='';${seen ? "void watch();" : ""}}).catch(stop);const watch=async()=>{const since=${JSON.stringify(seen ?? {})};let wait=500;while(!stopped){try{const r=await fetch('/events',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store',body:JSON.stringify({since}),signal:lifetime.signal});if(r.status===410){gone();return;}if(r.status===404)return;if(!r.ok)throw Error();for(const{dataset,revision}of(await r.json()).changed){since[dataset]=revision;broker.notifyDatasetChanged(dataset,revision);}wait=500;}catch{if(stopped)return;await new Promise(ok=>setTimeout(ok,wait));wait=Math.min(wait*2,30000);}}};let misses=0;const poll=async()=>{if(stopped||polling)return;polling=true;clearTimeout(pollTimer);try{const r=await call('/status');if(r.status===404){stop();return;}if(r.status===410){gone();return;}if(!r.ok)throw Error();misses=0;}catch{if(++misses>=2)stop();}finally{polling=false;}if(!stopped){clearTimeout(pollTimer);pollTimer=setTimeout(poll,15000);}};pollTimer=setTimeout(poll,15000);setTimeout(stop,${Math.max(1, launch.expires - now())});addEventListener('pagehide',e=>{if(!e.persisted){over=true;stop();}});addEventListener('pageshow',e=>{if(e.persisted&&!stopped)void poll();});})();`;
+          const script = `(()=>{history.replaceState(null,'','/bootstrap');const proof=${JSON.stringify(proof)};let stopped=false,over=false,polling=false,pollTimer=0;const frame=document.createElement('iframe');frame.title='Shared app';frame.sandbox='allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox';frame.allow='fullscreen';frame.allowFullscreen=true;frame.style='display:block;border:0;width:100%;height:100vh;height:100dvh';const lifetime=new AbortController();addEventListener('message',e=>{const s=e.data?.kind==='dohc-color-scheme'?e.data.scheme:null;if(frame.contentWindow&&e.source===frame.contentWindow&&(s==='light'||s==='dark'))frame.style.colorScheme=s;},{signal:lifetime.signal});const broker=(${attachAppCollectionBroker.toString()})(frame,(body,signal)=>{const upload=body.op==='backend.upload';const{bytes,...meta}=upload?body:{bytes:null};return fetch(body.op==='backend.file'?'/file':body.op.startsWith('backend.')?'/backend':'/collection',{method:'POST',headers:{'content-type':upload?'application/octet-stream':'application/json',...(upload?{'x-dohc-app-meta':encodeURIComponent(JSON.stringify(meta))}:{}),'x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store',body:upload?bytes:JSON.stringify(body),signal}).then(r=>{if(r.status===410)gone();return r;});},lifetime.signal${phoneLaunch(launch) ? PHONE_HOST_ACTIONS : ""});const stop=()=>{stopped=true;clearTimeout(pollTimer);lifetime.abort();frame.remove();document.body.dataset.state='stopped';document.getElementById('status').textContent=${JSON.stringify(SESSION_ENDED)};${phoneLaunch(launch) ? PHONE_ENDED : ""}};const gone=()=>{over=true;stop();document.getElementById('status').textContent=${JSON.stringify(LINK_REFUSALS.app_collection_missing.error)};};const updated=()=>{over=true;stop();document.getElementById('status').textContent=${JSON.stringify(LINK_REFUSALS.app_updated.error)};};const call=path=>fetch(path,{method:'POST',headers:{'x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store'});const readDocument=async()=>{let r=await call('/document');if(r.status===503)r=await call('/document');return r;};readDocument().then(async r=>{if(r.status===410){gone();return;}if(r.status===409){updated();return;}if(!r.ok)throw Error();const html=await r.text();if(stopped)return;frame.srcdoc=html;document.body.append(frame);document.body.dataset.state='running';document.getElementById('status').textContent='';${seen ? "void watch();" : ""}}).catch(stop);const watch=async()=>{const since=${JSON.stringify(seen ?? {})};let wait=500;while(!stopped){try{const r=await fetch('/events',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store',body:JSON.stringify({since}),signal:lifetime.signal});if(r.status===410){gone();return;}if(r.status===404)return;if(!r.ok)throw Error();for(const{dataset,revision}of(await r.json()).changed){since[dataset]=revision;broker.notifyDatasetChanged(dataset,revision);}wait=500;}catch{if(stopped)return;await new Promise(ok=>setTimeout(ok,wait));wait=Math.min(wait*2,30000);}}};let misses=0;const poll=async()=>{if(stopped||polling)return;polling=true;clearTimeout(pollTimer);try{const r=await call('/status');if(r.status===404){stop();return;}if(r.status===410){gone();return;}if(r.status===409){updated();return;}if(!r.ok)throw Error();misses=0;}catch{if(++misses>=2)stop();}finally{polling=false;}if(!stopped){clearTimeout(pollTimer);pollTimer=setTimeout(poll,15000);}};pollTimer=setTimeout(poll,15000);setTimeout(stop,${Math.max(1, launch.expires - now())});addEventListener('pagehide',e=>{if(!e.persisted){over=true;stop();}});addEventListener('pageshow',e=>{if(e.persisted&&!stopped)void poll();});})();`;
           const source = `'sha256-${createHash("sha256").update(script).digest("base64")}'`;
           const csp = `default-src 'none'; script-src ${source} ${doc.scriptSources.join(" ")}; style-src 'unsafe-inline'; connect-src https: http: wss: ws:; img-src data: blob: https: http:; font-src data: https: http:; media-src data: blob: https: http:; frame-src 'self'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
           return new Response(
@@ -992,6 +1010,10 @@ export function createAppLaunchHandler(options: {
       } catch (error) {
         const launch = launches.get(host);
         if (error instanceof RelayRateLimited) return rateLimited();
+        if (error instanceof AppUpdated)
+          return navigation
+            ? stoppedPage(409, LINK_REFUSALS.app_updated.error)
+            : Response.json(linkRefusalBody("app_updated"), { status: 409, headers });
         if (error instanceof CollectionMissing)
           return navigation
             ? stoppedPage(410, LINK_REFUSALS.app_collection_missing.error)

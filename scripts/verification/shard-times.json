@@ -1445,6 +1445,7 @@
   "services/share-web/src/config.test.ts": 0.629,
   "services/share-web/src/deviceControl.integration.test.ts": 13.364,
   "services/share-web/src/deviceControlBridge.test.ts": 0.648,
+  "services/share-web/src/e2eLite.test.ts": 2.776,
   "services/share-web/src/harnessEnvironment.test.ts": 0.05,
   "services/share-web/src/linkBrowserMaterial.test.ts": 0.953,
   "services/share-web/src/linkChat.test.ts": 3.587,

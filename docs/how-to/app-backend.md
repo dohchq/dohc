@@ -78,6 +78,13 @@ The Collection is already on the workspace's server, so publishing moves nothing
 Keep the server online while friends submit.
 Dataset records and uploaded files do not require ordinary file-share selectors.
 
+To update the app, run the same two commands, or choose **Publish changes** in the app's sharing dialog.
+The new version replaces the old one once its Collections are connected, so the link never opens an app without its records.
+The share link and app links copied from any earlier version open the new version.
+Someone with the old version open sees a message to reopen the share link.
+If someone else shared another version after you prepared yours, approving is refused. Prepare again.
+To go back to an earlier version, republish it from **Manage publications**. It replaces the current version the same way.
+
 Friends open the share link and launch the app. The browser broker supplies only granted operations and files.
 It does not supply owner credentials. The frontend can use ordinary networking, so review where it sends data.
 

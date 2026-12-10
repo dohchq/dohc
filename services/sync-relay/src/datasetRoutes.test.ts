@@ -373,7 +373,8 @@ async function httpFixture(
     );
     const candidate = {
       ...previous.candidate,
-      ...(sourceRevision ? { sourceRevision } : {}),
+      // Another source is another app, not a newer version of this one.
+      ...(sourceRevision ? { sourceRevision, appRoot: `${previous.candidate.appRoot}/other` } : {}),
       files: previous.candidate.files.filter((file) => file.path === "bundle.js"),
       capabilities: [capability],
     };
@@ -551,6 +552,7 @@ it("runs a shared app's outside calls on the server with the secret its owner ap
       shareId: "s",
       grantId: "g",
       expectedGrantGeneration: 1,
+      expectedCurrentPublicationId: f.publicationId,
       candidate: { ...previous, sourceRevision: "e".repeat(64), capabilities: [], external },
     });
   // Only the desktop app shares it, and sharing names a secret the server must hold.
@@ -1725,6 +1727,7 @@ async function liveTwoCollectionApp(workoutsRead: "owner" | "link") {
     shareId: owner.shareId,
     grantId: owner.grantId,
     expectedGrantGeneration: owner.generation,
+    expectedCurrentPublicationId: basePub.publicationId,
     candidate: multiCandidate,
   });
   const app = (await published.json()) as { publicationId: string; authorityRevision: number };
@@ -2086,6 +2089,131 @@ it("supports multi-Collection local apps on the relay and enforces isolation and
   expect(readWorkspaceUsage()).toBe(
     workspaceUsageBeforeWithdrawn - expectedLocalAppRowBytes - dataset2UsageBeforeFinalApprove,
   );
+});
+
+it("publishes, activates, invokes, withdraws, and deletes a two-Collection link app", async () => {
+  const { f, multiCandidate, basePub } = await multiCollectionFixture();
+  const owner = basePub.owner as { shareId: string; grantId: string; generation: number };
+  const usage = () => ({
+    workspace: Number(
+      f.storage.db
+        .prepare("SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id='w'")
+        .get()!.usage_bytes,
+    ),
+    datasets: Object.fromEntries(
+      f.storage.db
+        .prepare(
+          "SELECT dataset_id, storage_bytes FROM sync_relay_dataset_usage WHERE workspace_id='w'",
+        )
+        .all()
+        .map((row) => [String(row.dataset_id), Number(row.storage_bytes)]),
+    ),
+  });
+  const bindingBytes = (appId: string) =>
+    Object.fromEntries(
+      f.storage.db
+        .prepare(
+          "SELECT dataset_id, sum(length(CAST(binding_json AS BLOB)) + length(CAST(app_id AS BLOB)) + 256) AS bytes FROM dohc_dataset_bindings WHERE workspace_id='w' AND app_id=? GROUP BY dataset_id",
+        )
+        .all(appId)
+        .map((row) => [String(row.dataset_id), Number(row.bytes)]),
+    );
+  const published = await f.http("w/app-publications", {
+    shareId: owner.shareId,
+    grantId: owner.grantId,
+    expectedGrantGeneration: owner.generation,
+    expectedCurrentPublicationId: basePub.publicationId,
+    candidate: multiCandidate,
+  });
+  expect(published.status).toBe(200);
+  const app = (await published.json()) as { publicationId: string; authorityRevision: number };
+  let authorityRevision = app.authorityRevision;
+  const invoke = (dataset: string, input: unknown, idempotencyKey: string) =>
+    f.http(
+      `link/app-publications/${app.publicationId}/backend/invoke`,
+      { authorityRevision, dataset, operation: "submit", input, idempotencyKey },
+      f.publicHeaders,
+    );
+  const activate = () =>
+    f.http(`w/app-publications/${app.publicationId}/backend/activate`, { authorityRevision });
+  expect((await invoke("expenses", { name: "Early" }, "early")).status).toBe(404);
+  // The earlier version's link keeps opening it until the new version's Collections are bound.
+  const openedFrom = async (publicationId: string) =>
+    (
+      await (
+        await f.http(`link/app-publications/${publicationId}`, undefined, f.publicHeaders)
+      ).json()
+    ).publicationId;
+  expect(await openedFrom(basePub.publicationId)).toBe(basePub.publicationId);
+
+  const activated = await activate();
+  expect(activated.status).toBe(200);
+  expect(await openedFrom(basePub.publicationId)).toBe(app.publicationId);
+  expect(await activated.json()).toEqual({
+    publicationId: app.publicationId,
+    authorityRevision,
+    datasetIds: [id(1), id(101)],
+  });
+  expect(Object.keys(bindingBytes(app.publicationId)).sort()).toEqual([id(1), id(101)]);
+  expect((await invoke("expenses", { name: "Shared" }, "expense-1")).status).toBe(200);
+  expect((await invoke("workouts", { title: "Run" }, "workout-1")).status).toBe(200);
+  expect((await invoke("other", { title: "Run" }, "other-1")).status).toBe(404);
+  expect(
+    (
+      await f.http(
+        `link/app-publications/${app.publicationId}/backend/events?authorityRevision=${authorityRevision}&since=&hold=0`,
+        undefined,
+        f.publicHeaders,
+      )
+    ).status,
+  ).toBe(404);
+
+  const beforeWithdraw = usage(),
+    bound = bindingBytes(app.publicationId);
+  const withdrawn = await f.http(`w/app-publications/${app.publicationId}/withdraw`, {
+    expectedAuthorityRevision: authorityRevision,
+  });
+  expect(withdrawn.status).toBe(200);
+  authorityRevision = ((await withdrawn.json()) as { authorityRevision: number }).authorityRevision;
+  expect(bindingBytes(app.publicationId)).toEqual({});
+  expect(usage()).toEqual({
+    workspace: beforeWithdraw.workspace - bound[id(1)]! - bound[id(101)]!,
+    datasets: {
+      [id(1)]: beforeWithdraw.datasets[id(1)]! - bound[id(1)]!,
+      [id(101)]: beforeWithdraw.datasets[id(101)]! - bound[id(101)]!,
+    },
+  });
+  expect((await invoke("expenses", { name: "Late" }, "late")).status).toBe(404);
+
+  const reactivated = await f.http(`w/app-publications/${app.publicationId}/reactivate`, {
+    expectedAuthorityRevision: authorityRevision,
+  });
+  expect(reactivated.status).toBe(200);
+  authorityRevision = ((await reactivated.json()) as { authorityRevision: number })
+    .authorityRevision;
+  const beforeDelete = usage();
+  expect((await activate()).status).toBe(200);
+  expect((await invoke("workouts", { title: "Again" }, "workout-2")).status).toBe(200);
+  expect((await f.http(`w/datasets/${id(101)}/archive`, {})).status).toBe(200);
+  const preview = (await (await f.http(`w/datasets/${id(101)}/delete-preview`)).json()) as {
+    cursor: unknown;
+    reviewToken: string;
+  };
+  expect(
+    (
+      await f.http(`w/datasets/${id(101)}/delete`, {
+        expected: preview.cursor,
+        reviewToken: preview.reviewToken,
+        acknowledge: true,
+      })
+    ).status,
+  ).toBe(200);
+  expect(bindingBytes(app.publicationId)).toEqual({});
+  expect(usage()).toEqual({
+    workspace: beforeDelete.workspace - beforeDelete.datasets[id(101)]!,
+    datasets: { [id(1)]: beforeDelete.datasets[id(1)]! },
+  });
+  expect((await invoke("expenses", { name: "Orphan" }, "orphan")).status).toBe(404);
 });
 
 it("does not commit local-app approval when the request aborts during desktop session lookup", async () => {

@@ -49,6 +49,7 @@ import type { StorageContext } from "./storage/context";
 import { assertWorkspaceQuota } from "./storage/workspaces";
 import {
   activateOwnerPublication,
+  activateSharedPublication,
   publicationIdOf,
   requireLinkAppPublication,
   WHOLE_WORKSPACE,
@@ -2340,6 +2341,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           for (const { datasetId } of operations)
             requireDatasetActiveForApproval(input.workspaceId, datasetId);
           activateOwnerPublication(storage, input.publicationId, nowMs());
+          activateSharedPublication(storage, input.publicationId);
         });
         return operations.map((entry) => entry.datasetId);
       },

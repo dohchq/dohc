@@ -133,6 +133,7 @@ export interface ReactivateAppPublicationInput extends ReadAppPublicationInput {
   expectedAuthorityRevision: number;
   movedFromPublicationId?: string;
   agent?: ApprovalAgent | null;
+  nowMs: number;
 }
 export interface LinkAppPublicationInput {
   publicationId: string;
@@ -419,13 +420,26 @@ export function publishAppPublication(
       if (row) newestCreatedAtMs = Number(row.newest_created_at_ms);
       if (head !== publicationId && head !== input.expectedCurrentPublicationId)
         throw relayError("conflict", "Another version of this app reached your phones first.");
+    } else {
+      const newest = liveSharedVersions(storage, owner, candidate.appRoot)[0];
+      head = newest?.publicationId ?? null;
+      newestCreatedAtMs = newest?.createdAtMs ?? -1;
+      if (
+        input.expectedCurrentPublicationId !== undefined &&
+        head !== publicationId &&
+        head !== input.expectedCurrentPublicationId
+      )
+        throw relayError("conflict", "Someone shared another version of this app first.");
     }
     const existing = storage.db
       .prepare("SELECT active,owner_state FROM sync_relay_app_publications WHERE publication_id=?")
       .get(publicationId);
     if (existing) {
-      if (existing.active === 1)
+      if (existing.active === 1) {
         linkMovedPredecessors(storage, owner, candidate.appRoot, publicationId);
+        if (!own && !candidate.capabilities.length)
+          activateSharedPublication(storage, publicationId);
+      }
       if (own && existing.active === 1 && head !== publicationId) {
         assertPublishingNotHeld(storage, owner.ownerUserId);
         if (existing.owner_state === "replaced") {
@@ -453,7 +467,8 @@ export function publishAppPublication(
       ); // A retry never reactivates a withdrawn publication.
     }
     assertPublishingNotHeld(storage, owner.ownerUserId);
-    const createdAtMs = Math.max(now, newestCreatedAtMs);
+    // A shared update is strictly newer, so every reader picks the same current version.
+    const createdAtMs = Math.max(now, own ? newestCreatedAtMs : newestCreatedAtMs + 1);
     putPublicationBlob(storage, owner.workspaceId, manifestHash, bytes, now);
     storage.db
       .prepare(`INSERT INTO sync_relay_app_publications(publication_id,workspace_id,share_id,grant_id,grant_generation,owner_user_id,manifest_sha256,created_at_ms,active,authority_revision,audience,app_root,owner_state)
@@ -488,6 +503,8 @@ export function publishAppPublication(
     );
     if (own) placeOwnerPublication(storage, owner, candidate.appRoot, publicationId, state, now);
     linkMovedPredecessors(storage, owner, candidate.appRoot, publicationId);
+    // An app with Collections replaces the older versions once they are bound.
+    if (!own && !candidate.capabilities.length) activateSharedPublication(storage, publicationId);
     return {
       publicationId,
       candidate,
@@ -536,6 +553,90 @@ export function activateOwnerPublication(
     throw relayError("conflict", "A newer version of this app reached your phones first.");
   const owner = { workspaceId: String(row.workspace_id), ownerUserId: String(row.owner_user_id) };
   placeOwnerPublication(storage, owner, String(row.app_root), publicationId, "current", nowMs);
+}
+
+/** An app's live versions on one link, or for workspace members, newest first. */
+function liveSharedVersions(storage: StorageContext, owner: PublicationOwner, appRoot: string) {
+  if (!("shareId" in owner)) return [];
+  return storage.db
+    .prepare(`SELECT p.publication_id,p.created_at_ms FROM sync_relay_app_publications p
+      JOIN sync_relay_blobs b ON b.workspace_id=p.workspace_id AND b.sha256=p.manifest_sha256
+      WHERE p.workspace_id=? AND p.owner_user_id=? AND p.share_id=? AND p.grant_id IS ? AND p.grant_generation IS ?
+        AND p.active=1 AND CASE WHEN json_valid(CAST(b.content AS TEXT))
+          THEN json_extract(CAST(b.content AS TEXT),'$.appRoot') END=?
+        AND NOT EXISTS (SELECT 1 FROM sync_relay_member_apps m WHERE m.publication_id=p.publication_id)
+      ORDER BY p.created_at_ms DESC, p.rowid DESC`)
+    .all(
+      owner.workspaceId,
+      owner.ownerUserId,
+      owner.shareId,
+      "grantId" in owner ? owner.grantId : null,
+      "grantId" in owner ? owner.generation : null,
+      appRoot,
+    )
+    .map((row) => ({
+      publicationId: String(row.publication_id),
+      createdAtMs: Number(row.created_at_ms),
+    }));
+}
+
+/**
+ * Makes a link or Workspace Publication its app's one live version, inside the transaction that binds its
+ * Collections: the older versions end, and every earlier version's app link opens this one.
+ */
+export function activateSharedPublication(storage: StorageContext, publicationId: string): void {
+  const row = storage.db
+    .prepare(
+      "SELECT workspace_id,share_id,grant_id,grant_generation,owner_user_id,manifest_sha256 FROM sync_relay_app_publications p WHERE publication_id=? AND active=1 AND audience<>'owner' AND NOT EXISTS (SELECT 1 FROM sync_relay_member_apps m WHERE m.publication_id=p.publication_id)",
+    )
+    .get(publicationId);
+  if (!row) return;
+  const workspaceId = String(row.workspace_id);
+  const manifest = storage.getBlob(workspaceId, String(row.manifest_sha256));
+  const appRoot: unknown = manifest && JSON.parse(Buffer.from(manifest).toString("utf8")).appRoot;
+  if (typeof appRoot !== "string") throw new PublicationManifestUnavailable();
+  const owner: PublicationOwner = {
+    workspaceId,
+    ownerUserId: String(row.owner_user_id),
+    shareId: String(row.share_id),
+    ...(row.grant_id === null
+      ? {}
+      : { grantId: String(row.grant_id), generation: Number(row.grant_generation) }),
+  };
+  const live = liveSharedVersions(storage, owner, appRoot).map((row) => row.publicationId);
+  if (live[0] !== publicationId)
+    throw relayError("conflict", "Someone shared a newer version of this app first.");
+  const retire = storage.db.prepare(
+    "UPDATE sync_relay_app_publications SET active=0,authority_revision=authority_revision+1,successor_publication_id=? WHERE publication_id=?",
+  );
+  for (const older of live.slice(1)) retire.run(publicationId, older);
+  forwardPredecessors(storage, workspaceId, publicationId);
+}
+
+/** Points each version that forwarded to a version `publicationId` replaced at it, so an old link takes one step. */
+function forwardPredecessors(storage: StorageContext, workspaceId: string, publicationId: string) {
+  storage.db
+    .prepare(`UPDATE sync_relay_app_publications SET successor_publication_id=?1
+      WHERE workspace_id=?2 AND successor_publication_id IN (
+        SELECT publication_id FROM sync_relay_app_publications WHERE workspace_id=?2 AND successor_publication_id=?1)`)
+    .run(publicationId, workspaceId);
+}
+
+/** The live version a replaced link or Workspace Publication's app link opens, unless an operator took it down. */
+export function sharedSuccessor(
+  storage: StorageContext,
+  workspaceId: string,
+  publicationId: string,
+): string | null {
+  const row = storage.db
+    .prepare(`SELECT s.publication_id FROM sync_relay_app_publications p
+      JOIN sync_relay_app_publications s ON s.publication_id=p.successor_publication_id
+        AND s.workspace_id=p.workspace_id AND s.owner_user_id=p.owner_user_id AND s.audience=p.audience
+        AND s.share_id=p.share_id AND s.grant_id IS p.grant_id AND s.grant_generation IS p.grant_generation
+      WHERE p.workspace_id=? AND p.publication_id=? AND p.active=0 AND s.active=1
+        AND NOT EXISTS (SELECT 1 FROM sync_relay_app_publication_takedowns t WHERE t.publication_id=p.publication_id)`)
+    .get(workspaceId, publicationId);
+  return row ? String(row.publication_id) : null;
 }
 
 const RECLAIMABLE_OWNER_PUBLICATION = `audience='owner' AND (active=0 OR owner_state='replaced')
@@ -805,6 +906,7 @@ function linkMovedPredecessors(
     WHERE workspace_id=? AND share_id=? AND grant_id=? AND grant_generation=?
       AND audience='link' AND active=0 AND moved_to_root=? AND publication_id<>?1`)
     .run(publicationId, owner.workspaceId, owner.shareId, owner.grantId, owner.generation, root);
+  forwardPredecessors(storage, owner.workspaceId, publicationId);
 }
 
 export function withdrawAppPublication(
@@ -869,6 +971,13 @@ export function withdrawAppPublication(
       );
     if (row.audience === "owner" && row.app_root)
       clearUnsentApp(storage, input.workspaceId, String(row.app_root));
+    // Unpublishing ends the links copied from earlier versions, even if this version is shared again.
+    if (row.audience !== "owner")
+      storage.db
+        .prepare(
+          "UPDATE sync_relay_app_publications SET successor_publication_id=NULL WHERE workspace_id=? AND successor_publication_id=?",
+        )
+        .run(input.workspaceId, input.publicationId);
     const launchHashes =
       row.audience === "owner"
         ? withdrawn.flatMap(({ publication_id }) =>
@@ -1124,12 +1233,16 @@ export function reactivateAppPublication(
     assertPublishingNotHeld(storage, current.owner.ownerUserId);
     if (current.authorityRevision >= Number.MAX_SAFE_INTEGER)
       throw relayError("conflict", "Publication authority is exhausted.");
+    // A restored version is the newest, so it replaces the live one once its Collections are bound.
+    const newest = liveSharedVersions(storage, current.owner, candidate.appRoot)[0];
+    const createdAtMs = Math.max(integer(input.nowMs), (newest?.createdAtMs ?? -1) + 1);
     storage.db
       .prepare(
-        "UPDATE sync_relay_app_publications SET active=1,authority_revision=authority_revision+1,moved_to_root=NULL,successor_publication_id=NULL WHERE publication_id=?",
+        "UPDATE sync_relay_app_publications SET active=1,authority_revision=authority_revision+1,moved_to_root=NULL,successor_publication_id=NULL,created_at_ms=? WHERE publication_id=?",
       )
-      .run(input.publicationId);
+      .run(createdAtMs, input.publicationId);
     linkMovedPredecessors(storage, current.owner, candidate.appRoot, input.publicationId);
+    if (!candidate.capabilities.length) activateSharedPublication(storage, input.publicationId);
     const approvalProvenance = recordApproval(
       storage,
       input.publicationId,
@@ -1142,6 +1255,7 @@ export function reactivateAppPublication(
       ...current,
       active: true,
       authorityRevision: current.authorityRevision + 1,
+      createdAtMs,
       approvalProvenance,
     };
   });
