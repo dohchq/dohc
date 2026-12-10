@@ -33,7 +33,10 @@ import {
 } from "@dohc/security-contract/dataset-authorization";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { automationDefinitionList } from "@dohc/workspace-contracts/automation-controls";
-import { appPublishVersionError } from "@dohc/workspace-contracts/file-version";
+import {
+  APP_PUBLISH_VERSION,
+  appPublishVersionError,
+} from "@dohc/workspace-contracts/file-version";
 import { WorkspaceSearchInput, WorkspaceSearchResult } from "@dohc/workspace-contracts/retrieval";
 import { validateUserMaterializePath, validateUserReadPath } from "@dohc/workspace-core/paths";
 import { realRelativeInRoot, resolvedAreaRefusal } from "@dohc/workspace-core/realPath";
@@ -472,7 +475,7 @@ async function parseAppManifestForEval(root: string, appRootInput: string) {
   const raw = await readWorkspaceText(root, manifestRel);
   if (raw === null) {
     throw new Error(
-      `${manifestRel} is missing. Add app.publish.json with version: 1, entryPath, inputs, packageMap, and optional dataset binding.`,
+      `${manifestRel} is missing. Add app.publish.json with version: ${APP_PUBLISH_VERSION}, entryPath, inputs, packageMap, and optional dataset binding.`,
     );
   }
   if (Buffer.byteLength(raw, "utf8") > MANIFEST_LIMIT_BYTES) {

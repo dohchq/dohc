@@ -2047,10 +2047,9 @@ export async function testApp(ctx: ToolContext, args: { appRoot: string }) {
   }
 
   const manifestPath = join(root.absolute, "app.publish.json");
-  const manifest =
-    !app.entry && (await lstat(manifestPath).catch(() => null))?.isFile()
-      ? await readJsonDetailed<{ entryPath?: unknown; version?: unknown }>(manifestPath)
-      : null;
+  const manifest = (await lstat(manifestPath).catch(() => null))?.isFile()
+    ? await readJsonDetailed<{ entryPath?: unknown; version?: unknown }>(manifestPath)
+    : null;
   const versionError =
     manifest?.ok && isRecord(manifest.value)
       ? appPublishVersionError(manifest.value.version, root.normalized)

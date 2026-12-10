@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
 import { APP_PUBLISH_VERSION } from "@dohc/workspace-contracts/file-version";
+import kitPackage from "../../../../packages/app-kit/package.json";
 
 // The app kit's exports at each app level. An older dohc refuses an app whose level is above its own, so an app
 // that imports a new export must ask for a level that has it.
@@ -18,6 +19,7 @@ it("raises the app level when the app kit's exports change", async () => {
     money: await import("@dohc/app-kit/money"),
     csv: await import("@dohc/app-kit/csv"),
   };
+  expect(Object.keys(kit).map((entry) => `./${entry}`)).toEqual(Object.keys(kitPackage.exports));
   const names = Object.entries(kit).flatMap(([entry, module]) =>
     Object.keys(module).map((name) => `dohc/${entry}:${name}`),
   );

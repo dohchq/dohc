@@ -35,7 +35,7 @@ A copy already approved on a computer keeps running there until the app is revie
 ## Other rules
 
 `app.publish.json` accepts only `version`, `entryPath`, `inputs`, `packageMap`, `collection`, `dataset`, `datasets`, `external`, `workSummary`, and `agent`.
-It accepts at most one `collection` or `dataset` binding. Retired `backend` declarations remain invalid.
+It accepts at most one `collection`, `dataset`, or `datasets` binding. Retired `backend` declarations remain invalid.
 Unknown Collection properties still prevent schema rewrites. An unsupported Collection version prevents record binding and adoption.
 Record sync continues. Agent reads name `collection.yaml` and ask for an update; relay refusals ask to update the sync service.
 If dohc cannot read `.dohc/files.toml`, or the file uses a newer version, dohc pauses the capture that depends on its rules and retries it.
