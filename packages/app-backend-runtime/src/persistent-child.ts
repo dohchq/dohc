@@ -44,6 +44,7 @@ import { assertReplayableSchema, authorizeMigration, verifyDatasetSchema } from 
 import { replayThroughShadow } from "./replay.js";
 import { createMigrationPreviewReport } from "./migration-preview-report.js";
 import { acquireWorkerLease } from "./worker-ownership.js";
+import { createSearchSidecar, searchSpec } from "./search-sidecar.js";
 import { Worker } from "node:worker_threads";
 import {
   armBudget,
@@ -77,7 +78,8 @@ let cursor: DatasetCursor;
 let columns: Record<string, string[]>;
 // Approved tables whose SQL names DEFERRABLE. Only a deferred key can outlive the statement that broke it.
 let deferredKeyTables: string[];
-let pending: { id: string; changesetSha256: string } | undefined;
+let pending: { id: string; changesetSha256: string; changeset: Uint8Array } | undefined;
+let sidecar: ReturnType<typeof createSearchSidecar> | undefined;
 let transaction = false;
 let queryOnly = false;
 let cachedSource: string | undefined;
@@ -213,22 +215,24 @@ function budgeted<T>(kind: bigint, budget: bigint, run: () => T): T {
     progress(step);
   }
   const start = cpuMicros();
-  const section = armBudget(
-    budgetState,
-    kind,
-    start - (kind === APP_CODE ? appCharged : 0n),
+  const clock = {
+    start,
     budget,
-    workerMemoryLimitBytes,
-  );
+    section: armBudget(
+      budgetState,
+      kind,
+      start - (kind === APP_CODE ? appCharged : 0n),
+      budget,
+      workerMemoryLimitBytes,
+    ),
+  };
+  if (kind === APP_CODE) appClock = clock;
   const disarm = () => {
-    const end = cpuMicros();
-    // Check completed work too: the watch may not have polled before this step ended.
-    if (
-      !disarmBudget(budgetState, section, end, workerMemoryLimitBytes > 0n ? peakMemoryBytes() : 0n)
-    )
-      for (;;) Atomics.wait(budgetState, 0, Atomics.load(budgetState, 0));
-    if (kind === APP_CODE) appCharged += end - start;
-    else {
+    const end = endSection(clock.section);
+    if (kind === APP_CODE) {
+      appCharged += end - clock.start;
+      appClock = undefined;
+    } else {
       checkBudgetMs = undefined;
       progress(step);
     }
@@ -243,6 +247,42 @@ function budgeted<T>(kind: bigint, budget: bigint, run: () => T): T {
   if (result instanceof Promise) return result.finally(disarm) as T;
   disarm();
   return result;
+}
+// The armed app-code step, which host work inside it, such as building a search index, pauses.
+let appClock: { start: bigint; budget: bigint; section: bigint } | undefined;
+function endSection(section: bigint): bigint {
+  const end = cpuMicros();
+  // Check completed work too: the watch may not have polled before this step ended.
+  if (
+    !disarmBudget(budgetState, section, end, workerMemoryLimitBytes > 0n ? peakMemoryBytes() : 0n)
+  )
+    for (;;) Atomics.wait(budgetState, 0, Atomics.load(budgetState, 0));
+  return end;
+}
+/** Runs host work as a dataset check, with the app's code budget paused around it. */
+function outsideAppCode<T>(bytes: number, run: () => T): T {
+  const paused = appClock;
+  const previous = step;
+  if (paused) {
+    appCharged += endSection(paused.section) - paused.start;
+    appClock = undefined;
+  }
+  try {
+    return datasetCheck(bytes, run);
+  } finally {
+    progress(previous);
+    if (paused) {
+      paused.start = cpuMicros();
+      paused.section = armBudget(
+        budgetState,
+        APP_CODE,
+        paused.start - appCharged,
+        paused.budget,
+        workerMemoryLimitBytes,
+      );
+      appClock = paused;
+    }
+  }
 }
 const budgets: CpuBudgets = {
   appCode: (run) => budgeted(APP_CODE, BigInt(config.limits.cpuBudgetMs) * 1000n, run),
@@ -371,6 +411,13 @@ function initialize(input: OpenRequest): DatasetCursor {
     ),
   );
   cursor = { ...config.cursor };
+  sidecar = createSearchSidecar({
+    directory: config.directory,
+    appPath: path,
+    spec: searchSpec(db, config.tables),
+    databaseBytes: config.limits.databaseBytes,
+    progress,
+  });
   return cursor;
 }
 
@@ -380,6 +427,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
   if (command.kind === "close") {
     progress("closing the records");
     rollback();
+    sidecar?.close();
     db.close();
     db = undefined;
     lease?.close();
@@ -402,6 +450,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
     writeMarker(command.input);
     db.exec("COMMIT");
     transaction = false;
+    sidecar!.record(pending.changeset);
     pending = undefined;
     cursor = { revision: command.input.revision, digest: command.input.digest };
     return cursor;
@@ -470,7 +519,12 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
         const evaluated = await evaluate(
           db!,
           { ...command.guest, source, limits },
-          { persistentConnection: true, schemaTables: config.tables },
+          {
+            persistentConnection: true,
+            schemaTables: config.tables,
+            search: (request, tables, paused) =>
+              sidecar!.search(request, tables, cursor, outsideAppCode, paused),
+          },
         );
         const validated = parseAppBackendJson(
           JSON.parse(evaluated.resultJson),
@@ -513,7 +567,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
           ),
         );
       changesetSha256 = digest(changeset);
-      pending = { id: proposalId, changesetSha256 };
+      pending = { id: proposalId, changesetSha256, changeset };
     }
     return {
       proposalId,
@@ -664,6 +718,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
       writeMarker(command.input);
       db.exec("COMMIT");
       transaction = false;
+      sidecar!.record(changeset);
       cursor = { revision: command.input.revision, digest: command.input.digest };
       return cursor;
     } catch (error) {
@@ -681,6 +736,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
         () => writeMarker(command.input),
         { progress, datasetCheck },
       );
+      sidecar!.record(changeset);
       cursor = { revision: command.input.revision, digest: command.input.digest };
       return cursor;
     } finally {
@@ -854,6 +910,8 @@ async function receive(message: { id: number; command: PersistentCommand }): Pro
     // An invalid command must not silently discard an already prepared operation.
     if ((transaction || queryOnly) && !pending) rollback();
     if (message.command.kind === "open" || message.command.kind === "applyBatch") {
+      sidecar?.close();
+      sidecar = undefined;
       db?.setAuthorizer(null);
       db?.close();
       db = undefined;
@@ -889,6 +947,7 @@ else {
   process.on("disconnect", () => {
     try {
       rollback();
+      sidecar?.close();
       db?.close();
       lease?.close();
     } finally {

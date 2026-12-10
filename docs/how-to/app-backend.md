@@ -224,6 +224,13 @@ The app passes the person's zone in its input. A frontend reads it with `Intl.Da
 The caller chooses the zone, so never use the date for access. It is always a date that is today somewhere on Earth at `ctx.nowMs`.
 A zone that isn't a time zone name is refused as `invalid_input`, unless the operation catches the error.
 Automations don't have `ctx.localDate`. They use `ctx.today()`.
+`ctx.search.fts(table, query, options)` finds records by the words in their text columns and returns `[{ id, score }]`, best match first. `id` is the record's primary key.
+It works in operations that only read, on tables with a one-column primary key, and searches the table's text columns other than the primary key, or only those `options.columns` names.
+Every word must match. Case and accents don't matter, so `cafe` finds `Café`. `options.prefix: true` also matches words that start with each word, and `options.limit` returns 1 to 100 records, 20 by default.
+A query has at most 256 characters and 16 words; quotes, `*`, `OR`, and `NEAR` are ordinary words. A blank query returns no records.
+dohc builds the search index the first time an operation searches after the Collection opens, and brings in later changes at the next search. That work doesn't count against the operation's time or CPU.
+The index sits beside the open Collection and never enters its files, history, or backups. Languages written without spaces, such as Chinese and Japanese, match only whole runs of text.
+The Collection's search box doesn't use this index. Automations don't have `ctx.search`.
 `ctx.files.attach(fileId)` associates an admitted upload with the transaction.
 `ctx.refuse(code, message)` rolls back a business-rule failure.
 Returning `{ ok: false }` is an ordinary successful result and keeps preceding writes.

@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { evaluate, restoreIdleQuickJS } from "./guest.ts";
 import type { GuestRequest } from "./guest.ts";
-import { DEFAULT_LIMITS } from "./protocol.ts";
+import { AppBackendRuntimeError, DEFAULT_LIMITS } from "./protocol.ts";
 
 function request(body: string, overrides: Partial<GuestRequest> = {}): GuestRequest {
   return {
@@ -53,6 +53,39 @@ describe("reusable guest evaluator", () => {
       );
       expect((await evaluate(db, request("return 'next';"))).resultJson).toBe('"next"');
     });
+  });
+
+  it("refuses ctx.search where no host keeps a search index", async () => {
+    await withDatabase(async (db) => {
+      await expect(
+        evaluate(db, request("return ctx.search.fts('items', 'x');", { readOnly: true })),
+      ).rejects.toMatchObject({
+        refusal: { code: "search_unavailable", message: "ctx.search is unavailable here." },
+      });
+    });
+  });
+
+  it("gives an operation back the time a failed search index build took", async () => {
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      await withDatabase(async (db) => {
+        const operation = request(
+          "try { return ctx.search.fts('items', 'x'); } catch (error) { return [error.message, ctx.db.query('SELECT count(*) AS n FROM items')[0].n]; }",
+          { readOnly: true, limits: { ...DEFAULT_LIMITS, evaluationMs: 100 } },
+        );
+        const result = await evaluate(db, operation, {
+          search: (_request, _tables, paused) => {
+            now += 1000;
+            paused(1000);
+            throw new AppBackendRuntimeError({ code: "search_unavailable", message: "No index." });
+          },
+        });
+        expect(JSON.parse(result.resultJson)).toEqual(["No index.", 0]);
+      });
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   const failure = (db: DatabaseSync, operation: GuestRequest) =>
