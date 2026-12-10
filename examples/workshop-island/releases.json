@@ -191,7 +191,8 @@
         "Drawing is about 10 times faster on computers without graphics acceleration.",
         "Tock, Wren's robot, can pass the island's jobs to your agent.",
         "The island plays on your phone, with touch controls.",
-        "Friendlier, clearer words from the keeper, bottles, and crates."
+        "Friendlier, clearer words from the keeper, bottles, and crates.",
+        "Morning arrives sooner with Work summary on its card, and Tock introduces itself before opening Settings."
       ],
       "collection": "c9547b141d8e3fdc333d87318faddbbeb3e894e49fcc1be38112d5e614cda3d2",
       "world": {
@@ -230,10 +231,10 @@
         "game/art.ts": "9abdfbebedc97495b625e73a4b167ccf20098360eceab942915558bea362789c",
         "game/audio.ts": "49c5948e4fb00efc10d3ad3b433f4da0c602ddcbf2d0360d91ae77cac358563d",
         "game/bottles.ts": "d82a9c5aa063c884f46e471c40692bec6a8f37521740e03fd2a8efedd642ccfa",
-        "game/crates.ts": "4b7892bcf992da959187cd6579a2c66a46c665c88ced557103779f9c700ad599",
+        "game/crates.ts": "657748c9dd33e9730202ed9de30c4bc5806ca3c0802b8ab67ed46880d141f49f",
         "game/game.ts": "88a53a817d02b2a0cd562cce38cf27249da1592cf7bb406c3407b6d83cd73d6b",
         "game/host.ts": "13ba4a505515ef16a79a146e87ba938bcf372846821727434a84c21f3ad495bc",
-        "game/keeper.ts": "a1ed4de6129bd51e7fc72af5719c4056f96590203fa51052033e2cc4748760f5",
+        "game/keeper.ts": "a56e32a57e4fded102cf893ea82190681c8dba48ecddc824073935c893c79e84",
         "game/laws.ts": "be2cb6683b64beacef4cc4970bdea6f2fadc97e85cecb0e483362eab9c037b9d",
         "game/map.ts": "9fc9373569b11e15a215a207c60b3478366e266e718e086cbafdbb3085978590",
         "game/opening.ts": "7e997a755be5e67018b8e932d244a757529f52067163d590b51d613d7d466af1",
@@ -245,10 +246,10 @@
         "game/types.ts": "b10411f2579b92da8f37201b4cc1974985dee5b3f7698f4facf0dc1e2ef78e10",
         "game/world.ts": "b2f1e18625960b51b15437e521cd4dd27b445b272da74a4d0ff8f189267d3c6e",
         "game/writer.ts": "644eb5fbc20bfb9b1d9338853d74cc8d1e596251111471a77dd49e1f87a26393",
-        "index.tsx": "057659e7816a6b40cbdf8174043d4eb2c98b8300b339685b0c6d37554c75cb03",
+        "index.tsx": "4b322b9a7b9a7d06d151d42343363de44f2c4657a8218142512f083bea5d3fd3",
         "operations.js": "6e86a5087772d646bf563da7b5e0b65150c22e7bfef9f44d6d185052b4807a08",
         "schema.sql": "8c7b02a4ff06d86b145b4d755733fd42ca070c072e057e30be33f573cee3dd00",
-        "styles.css": "caf688525ea0f9da7286bd82271438672b0478a8c6806a45b9ee1f16cd327970",
+        "styles.css": "c12c91d01331b482e82bf4eca4920998b517514ce284889bad18c5be7cd7e86c",
         "world.json": "11b8060497b69f84a51e191f2089675d53d20b6c6aae4acf6c1bb7fae6c7069d"
       }
     }

@@ -582,6 +582,11 @@ export type WorkTide =
   | { readonly do: "look" | "wait" | "switch"; readonly crate: number }
   | { readonly do: "in" | "done" };
 
+// The island reads the work summary from morning, where its switch is offered, or chapter one's end, until every crate
+// is brought.
+export const looksForWork = (beat: number, brought: number) =>
+  (beat >= 8 || brought >= CHAPTER) && brought < CRATES.length;
+
 export function workTide(brought: number, crateIn: boolean, heard: Heard): WorkTide {
   if (brought < CHAPTER) return { do: "tide" };
   if (brought >= CRATES.length) return { do: "done" };

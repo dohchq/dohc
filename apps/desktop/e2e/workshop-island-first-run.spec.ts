@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import {
@@ -506,6 +506,334 @@ test("Create and play from Manage workspaces opens its new window on the island'
       island.getByTestId("workspace-preparing").getByTestId("island-arrival"),
     ).toBeVisible({ timeout: 30_000 });
   } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("Beat 3 tracks sink/float/ledge recovery, Tock introduces itself before Settings, and Morning skips early with Work summary opt-in", async () => {
+  test.setTimeout(240_000);
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  let printConsole = async () => {};
+  try {
+    desktop = await launchDesktopApp({ workspace });
+    printConsole = await watchIslandConsole(desktop);
+    const { page } = desktop;
+    const inApp = (script: string) => inIsland(desktop!, script);
+
+    await expect(page.getByTestId("workshop-island")).toBeVisible({ timeout: 20_000 });
+    await page.getByRole("button", { name: "Create and play" }).click();
+    await expect
+      .poll(() => inApp(startLine).catch(() => null), { timeout: 120_000 })
+      .toBe("Press any key");
+    await page.keyboard.press("ArrowRight");
+    await expect
+      .poll(() => inApp(`document.querySelector(".island-goal h2")?.textContent ?? null`))
+      .toBe("Light the lamp.");
+
+    const islandDir = join(workspace.baseDir, "dohc", "Personal", "workshop-island");
+    const manifest = JSON.parse(
+      await readFile(join(workspace.baseDir, "dohc", "Personal", ".dohc", "manifest.json"), "utf8"),
+    ) as { workspaceId: string };
+    const workspaceId = manifest.workspaceId;
+    const described = await page.evaluate(async (id) => {
+      const bridge = (
+        window as unknown as { dohcDesktop: { dataset: (req: unknown) => Promise<unknown> } }
+      ).dohcDesktop;
+      const result = (await bridge.dataset({
+        action: "describe",
+        workspaceId: id,
+        datasetPath: "workshop-island/dataset.json",
+      })) as {
+        dataset: {
+          revision: number;
+          revisionSha256: string;
+          tables: { name: string; fields: { fieldId: string; name: string }[] }[];
+          operations: { operationId: string; name: string }[];
+        };
+      };
+      const thingsTable = result.dataset.tables.find((table) => table.name === "Things")!;
+      const fieldId = (name: string) =>
+        thingsTable.fields.find((field) => field.name === name)!.fieldId;
+      const opId = (name: string) =>
+        result.dataset.operations.find((op) => op.name === name)!.operationId;
+      return {
+        revision: result.dataset.revision,
+        revisionSha256: result.dataset.revisionSha256,
+        wordField: fieldId("Word"),
+        whereField: fieldId("Where"),
+        ops: {
+          things: opId("things"),
+          rewrite: opId("rewrite"),
+          move: opId("move"),
+        },
+      };
+    }, workspaceId);
+
+    let seq = 0;
+    const invoke = <T>(op: keyof typeof described.ops, input: Record<string, unknown>) =>
+      page.evaluate(
+        async ({ id, rev, sha, opId, input, key }) => {
+          const bridge = (
+            window as unknown as { dohcDesktop: { dataset: (req: unknown) => Promise<unknown> } }
+          ).dohcDesktop;
+          const res = (await bridge.dataset({
+            action: "invoke",
+            workspaceId: id,
+            datasetPath: "workshop-island/dataset.json",
+            operationId: opId,
+            revision: rev,
+            revisionSha256: sha,
+            input,
+            idempotencyKey: key,
+          })) as { result: unknown };
+          return res.result;
+        },
+        {
+          id: workspaceId,
+          rev: described.revision,
+          sha: described.revisionSha256,
+          opId: described.ops[op],
+          input,
+          key: `wi-onboard-${++seq}`,
+        },
+      ) as Promise<T>;
+    type ThingRow = { id: number; version: number; values: Record<string, string> };
+    const readLine = async (line: number) => {
+      const { rows } = await invoke<{ rows: ThingRow[] }>("things", { limit: 100 });
+      return rows.find((row) => row.id === line)!;
+    };
+    const rewriteLine = async (line: number, word: string) => {
+      const row = await readLine(line);
+      await invoke("rewrite", {
+        id: line,
+        expectedVersion: row.version,
+        values: { [described.wordField]: word },
+      });
+    };
+    const moveLine = async (line: number, to: string) => {
+      const row = await readLine(line);
+      await invoke("move", {
+        line,
+        version: row.version,
+        from: row.values[described.whereField]!,
+        to,
+      });
+    };
+    const goalSteps = () =>
+      inApp(`(() => [...document.querySelectorAll(".island-goal ol li")].map((li) => ({
+        text: li.childNodes[0]?.textContent?.trim() ?? "",
+        cls: li.className,
+      })))()`) as Promise<{ text: string; cls: string }[]>;
+
+    // Beats 1 & 2 -> reach Beat 3.
+    await moveLine(2, "lamp");
+    await rewriteLine(2, "lantern");
+    await rewriteLine(13, "stone");
+    await moveLine(13, "stream");
+    await expect
+      .poll(() => inApp(`document.querySelector(".island-goal h2")?.textContent ?? null`))
+      .toBe("Get the key and unlock the workshop.");
+
+    // Beat 3: 4 steps with sink -> ledge un-tick recovery -> sink -> float -> gate.
+    const startSteps = await goalSteps();
+    expect(startSteps).toHaveLength(4);
+    expect(startSteps[1]!.cls).not.toBe("done");
+
+    await rewriteLine(4, "stone");
+    await expect
+      .poll(async () => (await readLine(4)).values[described.whereField])
+      .toBe("bay-floor");
+    await expect
+      .poll(async () => (await goalSteps()).map((s) => s.cls))
+      .toEqual(["done", "done", "now", ""]);
+
+    // Reverting to key before floating ashore lets the gull snatch it to ledge: step 2 un-ticks so Hint recovers.
+    await rewriteLine(4, "key");
+    await expect.poll(async () => (await readLine(4)).values[described.whereField]).toBe("ledge");
+    await expect
+      .poll(async () => (await goalSteps()).map((s) => s.cls))
+      .toEqual(["now", "", "", ""]);
+
+    await rewriteLine(4, "stone");
+    await expect
+      .poll(async () => (await readLine(4)).values[described.whereField])
+      .toBe("bay-floor");
+    await rewriteLine(4, "plank");
+    await expect.poll(async () => (await readLine(4)).values[described.whereField]).toBe("beach");
+    await expect
+      .poll(async () => (await goalSteps()).map((s) => s.cls))
+      .toEqual(["done", "done", "done", "now"]);
+
+    await rewriteLine(4, "key");
+    await moveLine(4, "gate");
+    // Beat 4: wait for both compass and embers to burn to ash, then restore compass.
+    await expect
+      .poll(async () => [
+        (await readLine(7)).values[described.wordField],
+        (await readLine(9)).values[described.wordField],
+      ])
+      .toEqual(["ash", "ash"]);
+    await rewriteLine(7, "compass");
+    await expect
+      .poll(() => inApp(`document.querySelector(".island-goal h2")?.textContent ?? null`))
+      .toBe("Make a way across the strait.");
+
+    // Beat 5: Ask Tock shows Tock's card first (never jumps straight to Settings), then keeps setup state after Wake Tock.
+    await pressIsland(desktop, ".island-goal-ask button");
+    await expect
+      .poll(() => inApp(`document.querySelector(".island-tock h2")?.textContent ?? null`))
+      .toBe("Tock, Wren's robot");
+    await expect
+      .poll(() => inApp(`document.querySelector(".island-tock")?.textContent ?? ""`))
+      .toContain("Wake Tock up and it'll send island jobs straight to your agent's chat.");
+    await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0);
+
+    await pressIsland(desktop, ".island-tock .island-card-actions button:first-child");
+    const settingsDialog = page.getByRole("dialog", { name: "Settings" });
+    await expect(settingsDialog).toBeVisible({ timeout: 20_000 });
+    await settingsDialog
+      .getByRole("button", { name: "Cancel" })
+      .click({ timeout: 2_000 })
+      .catch(() => {});
+    await settingsDialog.getByRole("button", { name: "Close settings" }).click();
+    await expect(settingsDialog).toHaveCount(0);
+    await expect
+      .poll(() => inApp(`document.querySelector(".island-tock")?.textContent ?? ""`))
+      .toContain("No agent is turned on yet. Add or enable one in Settings, then wake Tock up.");
+
+    await pressIsland(desktop, ".island-tock .island-card-actions button.quiet");
+    await expect
+      .poll(() => inApp(`document.querySelector(".island-tock")?.textContent ?? null`))
+      .toBeNull();
+
+    // Edit world.json and approve to reach Beat 6.
+    const worldPath = join(islandDir, "world.json");
+    const worldSource = await readFile(worldPath, "utf8");
+    await writeFile(worldPath, worldSource.replace('"floats": false', '"floats": true'), "utf8");
+    await page.getByTitle("Review app").click();
+    const pubDialog = page.getByTestId("app-publication-dialog");
+    await expect(pubDialog).toBeVisible({ timeout: 20_000 });
+    const approveChanges = pubDialog.getByRole("button", { name: "Approve changes" });
+    await expect(approveChanges).toBeVisible({ timeout: 20_000 });
+    await approveChanges.click();
+    await expect(pubDialog).toHaveCount(0);
+    await expect.poll(() => inApp(startLine).catch(() => null), { timeout: 60_000 }).not.toBeNull();
+    await pressIsland(desktop, "canvas.island-canvas");
+    await expect
+      .poll(() => inApp(`document.querySelector(".island-goal h2")?.textContent ?? null`), {
+        timeout: 30_000,
+      })
+      .toBe("Light and aim the beacon.");
+
+    // Beat 6 & 7 -> reach Beat 8 Morning.
+    await rewriteLine(14, "plank");
+    await expect
+      .poll(async () => (await readLine(14)).values[described.whereField])
+      .toBe("islet-shore");
+    await rewriteLine(14, "lens");
+    await moveLine(14, "beacon");
+    await moveLine(7, "beacon");
+    await expect
+      .poll(() => inApp(`document.querySelector(".island-goal h2")?.textContent ?? null`))
+      .toBe("Bring up the sun.");
+
+    await rewriteLine(6, "sun");
+    // Advance past any queued reaction captions atomically until Beat 8's dawn line shows, then click to skip early.
+    await expect
+      .poll(
+        () =>
+          inApp(`(() => {
+            const caption = document.querySelector(".island-caption");
+            const text = caption?.textContent ?? "";
+            if (text.includes("Morning!")) return true;
+            if (caption) caption.click();
+            return false;
+          })()`),
+        { timeout: 30_000, intervals: [100] },
+      )
+      .toBe(true);
+    expect(await inApp(`document.querySelector(".island-ending")`)).toBeNull();
+    const skippedAt = Date.now();
+    await pressIsland(desktop, ".island-caption");
+    await expect
+      .poll(() => inApp(`document.querySelector(".island-ending h2")?.textContent ?? null`), {
+        timeout: 1_000,
+        intervals: [25],
+      })
+      .toBe("Morning on Workshop Island");
+    expect(Date.now() - skippedAt).toBeLessThan(1_000);
+
+    // Morning card copy and single-primary button hierarchy (poll for async workSummary read).
+    await expect
+      .poll(
+        () =>
+          inApp(`(() =>
+            [...document.querySelectorAll(".island-ending .island-card-actions button")].map((button) => ({
+              text: button.textContent?.trim() ?? "",
+              quiet: button.classList.contains("quiet"),
+            }))
+          )()`),
+        { timeout: 10_000 },
+      )
+      .toEqual([
+        { text: "Keep playing", quiet: false },
+        { text: "Turn on Work summary", quiet: true },
+        { text: "Ask Tock to build an app", quiet: true },
+      ]);
+    const morningText = (await inApp(
+      `document.querySelector(".island-ending")?.textContent ?? ""`,
+    )) as string;
+    expect(morningText).toContain(
+      "Pages, Collections, Files, and Chats are in your workspace sidebar. Sync a workspace to share pages, Collections, and other apps by link.",
+    );
+    expect(morningText).toContain(
+      "Turn on Work summary, and Wren's later crates arrive the morning after you finish work in this workspace. The island only sees that you finished work here, never what you wrote.",
+    );
+
+    if (SHOT_DIR) {
+      await mkdir(SHOT_DIR, { recursive: true });
+      const win = await desktop.app.browserWindow(page);
+      for (const theme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.evaluate((value) => {
+          document.documentElement.dataset.theme = value;
+          return new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          );
+        }, theme);
+        await expect
+          .poll(() =>
+            inApp(
+              `parseFloat(getComputedStyle(document.querySelector(".island-ending")).opacity) >= 0.98`,
+            ),
+          )
+          .toBe(true);
+        const png = await win.evaluate(async (window) =>
+          (await window.webContents.capturePage()).toPNG().toString("base64"),
+        );
+        await writeFile(join(SHOT_DIR, `wi-morning-card-${theme}.png`), Buffer.from(png, "base64"));
+      }
+      await page.emulateMedia({ colorScheme: null });
+      await page.evaluate(() => delete document.documentElement.dataset.theme);
+    }
+
+    // Morning Ask Tock opens Tock's card first and returns to Morning on Not now.
+    await pressIsland(desktop, ".island-ending .island-card-actions button:last-child");
+    await expect
+      .poll(() => inApp(`document.querySelector(".island-tock h2")?.textContent ?? null`))
+      .toBe("Tock, Wren's robot");
+    expect(await inApp(`document.querySelector(".island-ending")`)).toBeNull();
+    await pressIsland(desktop, ".island-tock .island-card-actions button.quiet");
+    await expect
+      .poll(() => inApp(`document.querySelector(".island-ending h2")?.textContent ?? null`))
+      .toBe("Morning on Workshop Island");
+
+    // Turn on Work summary opens the desktop app access dialog.
+    await pressIsland(desktop, ".island-ending .island-card-actions button:nth-child(2)");
+    await expect(page.getByTestId("app-publication-dialog")).toBeVisible({ timeout: 20_000 });
+  } finally {
+    await printConsole().catch(() => {});
     await cleanupDesktopWorkspace(desktop, workspace);
   }
 });

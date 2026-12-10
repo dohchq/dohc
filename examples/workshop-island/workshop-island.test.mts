@@ -14,6 +14,7 @@ import {
   alike,
   blocked,
   crates,
+  looksForWork,
   workTide,
   type Crate,
   type Heard,
@@ -46,6 +47,7 @@ import {
   hintsFor,
   meant,
   nextCaption,
+  opensMorning,
   repacked,
   noticeChange,
   readMs,
@@ -879,11 +881,12 @@ describe("Workshop Island keeper", () => {
     expect(at(play)).toEqual([2, 2]);
     play.move(LINES.tree, "pack").move(LINES.tree, "stream").move(LINES.visitor, "yard");
     expect(at(play)).toEqual([3, 0]);
-    // Sunk with the nest broken is no nearer the gate; afloat and ashore is.
-    play.rewrite(LINES.key, "stone");
     expect(at(play, 0)).toEqual([3, 1]);
-    play.rewrite(LINES.key, "plank");
+    // Sunk with the nest broken ticks one step; afloat and ashore ticks the next.
+    play.rewrite(LINES.key, "stone");
     expect(at(play)).toEqual([3, 2]);
+    play.rewrite(LINES.key, "plank");
+    expect(at(play)).toEqual([3, 3]);
     play.rewrite(LINES.key, "key").move(LINES.key, "pack").move(LINES.key, "gate");
     expect(at(play)).toEqual([4, 0]);
     expect(at(play, 0)).toEqual([4, 1]);
@@ -911,6 +914,31 @@ describe("Workshop Island keeper", () => {
     expect(at(early)).toEqual([6, 1]);
     // The compass step shows ticked, though the lens still comes first.
     expect(doneSteps(BEATS[6]!, early.island)).toBe(0b101);
+  });
+
+  it("ticks the key's steps out of the nest and ashore, whichever way it gets there", () => {
+    const key = (play: Play) => [
+      play.thing(LINES.key).where,
+      stepOf(BEATS[3]!, play.island),
+      doneSteps(BEATS[3]!, play.island),
+    ];
+    const play = new Play();
+    expect(key(play)).toEqual(["nest", 0, 0]);
+    expect(key(play.rewrite(LINES.key, "stone"))).toEqual(["bay-floor", 2, 0b0010]);
+    expect(key(play.rewrite(LINES.key, "plank"))).toEqual(["beach", 3, 0b0110]);
+    play.rewrite(LINES.key, "key").move(LINES.key, "pack").move(LINES.key, "gate");
+    expect(key(play)).toEqual(["gate", 3, 0b0110]);
+    // Fire takes the nest and the key ashore in one go.
+    expect(key(new Play().rewrite(LINES.key, "fire"))).toEqual(["beach", 3, 0b0110]);
+    // Rewriting back to key before it floats ashore lets the gull snatch it to the ledge: step 2 un-ticks so stone recovers.
+    const snatched = new Play().rewrite(LINES.key, "stone").rewrite(LINES.key, "key");
+    expect(key(snatched)).toEqual(["ledge", 0, 0]);
+    expect(key(snatched.rewrite(LINES.key, "stone"))).toEqual(["bay-floor", 2, 0b0010]);
+    expect(key(snatched.rewrite(LINES.key, "plank"))).toEqual(["beach", 3, 0b0110]);
+    // A heavy nest drops the key on the ledge: plank won't move it, so step 2 stays open until it sinks or blows ashore.
+    const nest = new Play().rewrite(LINES.nest, "stone");
+    expect(key(nest)).toEqual(["ledge", 0, 0]);
+    expect(key(nest.rewrite(LINES.key, "feather"))).toEqual(["beach", 3, 0b0110]);
   });
 
   it("holds a story line until Next, and lets a reaction cut in and hand back", () => {
@@ -991,6 +1019,17 @@ describe("Workshop Island keeper", () => {
     c.release = 2;
     nextCaption(shown, c, readMs("Ah, awake.") + 30);
     expect(c.queue.map((line) => [line.text, line.wait])).toEqual([["Still to tell.", false]]);
+  });
+
+  it("opens the morning card at a press on a morning line, while it's still to come", () => {
+    expect(opensMorning(true, 8, 8)).toBe(true);
+    // A reaction, or another beat's line, is read as Next instead.
+    expect(opensMorning(true, null, 8)).toBe(false);
+    expect(opensMorning(true, 7, 8)).toBe(false);
+    // A morning undone since never opens it.
+    expect(opensMorning(true, 8, 7)).toBe(false);
+    // Already opened, put away, or a load that's already morning: no card to bring sooner.
+    expect(opensMorning(false, 8, 8)).toBe(false);
   });
 
   it("answers moves off the main route", () => {
@@ -2891,6 +2930,20 @@ describe("Workshop Island crates from work", () => {
     if (!crash) host.read(tide.arrival.id);
     return { brought: brought + 1, tide };
   }
+
+  it("reads the work summary from morning or chapter one's end, until every crate is brought", () => {
+    // Before morning, chapter one asks nothing of work.
+    expect(looksForWork(7, 0)).toBe(false);
+    expect(looksForWork(7, CHAPTER - 1)).toBe(false);
+    // At morning, so its card can offer the switch and see it turned on.
+    expect(looksForWork(8, 0)).toBe(true);
+    expect(looksForWork(8, CHAPTER - 1)).toBe(true);
+    // Chapter one's end, even with morning undone.
+    expect(looksForWork(7, CHAPTER)).toBe(true);
+    // Every crate brought: nothing left to look for.
+    expect(looksForWork(8, CRATES.length)).toBe(false);
+    expect(looksForWork(7, CRATES.length)).toBe(false);
+  });
 
   it("brings chapter one back to back, and asks nothing of work", () => {
     for (let brought = 0; brought < CHAPTER; brought++)

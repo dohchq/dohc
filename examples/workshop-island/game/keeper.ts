@@ -120,11 +120,15 @@ export const BEATS: Readonly<Record<number, Beat>> = {
     steps: [
       { text: "Open the key's record.", open: { label: "Open key", record: LINES.key } },
       {
-        text: "Change its Word so it falls from the nest and floats to shore.",
+        text: "Change its Word to something heavy so it breaks the nest and sinks.",
+        done: (island) => !["nest", "ledge"].includes(island.line(LINES.key)?.where ?? "nest"),
+        answer: "Change it to stone so it breaks the nest and sinks.",
+      },
+      {
+        text: "Change its Word to something that floats so it drifts ashore.",
         done: (island) =>
           !["nest", "ledge", "bay", "bay-floor"].includes(island.line(LINES.key)?.where ?? "nest"),
-        answer:
-          "Change it to stone so it breaks the nest and sinks, then plank so it floats ashore.",
+        answer: "Change it to plank so it floats ashore.",
       },
       { text: "Change it back to key, carry it to the gate, and press E." },
     ],
@@ -1378,6 +1382,12 @@ export function nextCaption(current: Shown | null, c: Captions, now: number): Sh
   if (!next) return current && now < current.until + 400 && !stale ? current : null;
   return { ...next, start: now, until: next.wait ? Infinity : now + readMs(next.text) };
 }
+
+// The morning card waits until dawn has risen, just past the 3200 ms sunrise. A press on a morning line opens it
+// sooner, while it's still to come and the morning still stands.
+export const MORNING_MS = 3600;
+export const opensMorning = (pending: boolean, shown: number | null, beat: number) =>
+  pending && shown === 8 && beat === 8;
 
 // One-off reactions, keyed by what happened.
 const REACTIONS: Readonly<Record<string, string>> = {
