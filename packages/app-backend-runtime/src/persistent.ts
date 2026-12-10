@@ -331,18 +331,22 @@ export async function openPersistentAppBackend(
           "dohc has too much Collection work waiting. Try again in a moment.",
         ),
       );
+    // A view into a larger buffer would send the rest of that buffer too. The worker checks each change's digest.
+    const own = (bytes: Uint8Array) =>
+      bytes.buffer instanceof ArrayBuffer &&
+      bytes.byteOffset === 0 &&
+      bytes.byteLength === bytes.buffer.byteLength
+        ? bytes
+        : Uint8Array.from(bytes);
     if (command.kind === "apply")
       command = {
         ...command,
-        input: { ...command.input, changeset: Uint8Array.from(command.input.changeset) },
+        input: { ...command.input, changeset: own(command.input.changeset) },
       };
     if (command.kind === "applyBatch")
       command = {
         ...command,
-        input: command.input.map((event) => ({
-          ...event,
-          changeset: Uint8Array.from(event.changeset),
-        })),
+        input: command.input.map((event) => ({ ...event, changeset: own(event.changeset) })),
       };
     retainedBytes += bytes;
     // The open is always first, so its wait is the worker's start.

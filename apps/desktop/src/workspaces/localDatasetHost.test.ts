@@ -1071,6 +1071,29 @@ it("rejects History heads when the workspace changes during a worker read", asyn
   }
 });
 
+it("reads a Collection while another connection holds the write lock, and checks the workspace first", async () => {
+  let current = true;
+  const { host, workspaceRoot } = await open({
+    assertCurrent() {
+      if (!current) throw new Error("Workspace changed");
+    },
+  });
+  await activate(host);
+  const writer = new DatabaseSync(
+    join(workspaceRoot, ".dohc", "local", "datasets", "state.sqlite"),
+  );
+  try {
+    writer.exec("BEGIN IMMEDIATE");
+    expect(host.approvedArtifacts(id(1)).operationSource).toBe(source);
+    current = false;
+    expect(() => host.approvedArtifacts(id(1))).toThrow("Workspace changed");
+  } finally {
+    current = true;
+    writer.exec("ROLLBACK");
+    writer.close();
+  }
+});
+
 describe("this computer's Collection folders", () => {
   // Node can't see who may change a folder on Windows, so there the store in
   // `.dohc/local` is read, or adopted, only while the engine's open holds it.

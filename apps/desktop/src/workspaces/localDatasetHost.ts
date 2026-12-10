@@ -364,6 +364,21 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     assertCurrent();
     return commitHeld(work);
   }
+  // A read takes no write lock and has nothing to roll back, so it checks the record only first.
+  // The journal refuses a read that writes.
+  function readTransaction<T>(work: () => T): T {
+    assertCurrent();
+    if (db.isTransaction) return work();
+    db.exec("BEGIN");
+    try {
+      const result = work();
+      db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
   /**
    * Every write to the store, its schema too, runs through here: through
    * `transaction`, or directly where it must skip the session check, so
@@ -502,7 +517,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
             .get(workspaceId, datasetId) as { revision: number } | undefined
         )?.revision ?? 0,
       );
-    const rawJournal = createDatasetJournal({ db, transaction });
+    const rawJournal = createDatasetJournal({ db, transaction, readTransaction });
     const journal: typeof rawJournal = {
       ...rawJournal,
       commitOperation(input) {
@@ -581,6 +596,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     const host = createDatasetHost<LocalContext>({
       db,
       transaction,
+      readTransaction,
       journal,
       supervisor,
       runtime: options.runtime,

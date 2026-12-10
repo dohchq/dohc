@@ -9,13 +9,13 @@ import {
   unlinkSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { DatabaseSync, constants } from "node:sqlite";
+import { DatabaseSync, constants, type StatementSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import {
   datasetNumberText,
   losslessDatasetNumber,
 } from "@dohc/security-contract/dataset-conversion";
-import { authorize, evaluate, hasStatement, sqlTokens } from "./guest.js";
+import { authorize, evaluate, hasStatement, restoreIdleQuickJS, sqlTokens } from "./guest.js";
 import {
   AppBackendLimitError,
   appBackendLimit,
@@ -135,10 +135,14 @@ function nextCursor(next: DatasetCursor & { previousDigest: string }): void {
   if (next.revision !== cursor.revision + 1 || next.previousDigest !== cursor.digest)
     reject("stale_revision", "This change does not follow the Collection's latest change.");
 }
+let markerWrite: { db: DatabaseSync; statement: StatementSync } | undefined;
 function writeMarker(next: DatasetCursor): void {
-  db!
-    .prepare(`UPDATE ${marker} SET revision=?,digest=? WHERE id=1`)
-    .run(next.revision, next.digest);
+  if (markerWrite?.db !== db)
+    markerWrite = {
+      db: db!,
+      statement: db!.prepare(`UPDATE ${marker} SET revision=?,digest=? WHERE id=1`),
+    };
+  markerWrite!.statement.run(next.revision, next.digest);
 }
 
 // App code runs on this thread and can block it inside SQLite, where no timer
@@ -474,7 +478,11 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
           command.profile,
         );
         return {
-          resultJson: JSON.stringify(validated),
+          // The checked copy has the guest's keys and values, so its JSON is the guest's,
+          // unless the guest escaped a character differently.
+          resultJson: evaluated.resultJson.includes("\\u")
+            ? JSON.stringify(validated)
+            : evaluated.resultJson,
           attachedFileIds: evaluated.attachedFileIds,
           metrics: evaluated.metrics,
         };
@@ -803,17 +811,22 @@ const send = (reply: PersistentWorkerMessage) =>
 let activeId: number | undefined;
 let batching = false;
 let step = "";
+let sent = { step: "", budget: undefined as number | undefined, atMs: 0 };
 // The CPU budget of the dataset check running now. The host lets its step stay quiet long enough to use it.
 let checkBudgetMs: number | undefined;
 // Reports the step this command starts, so the host can tell slow work from a stopped worker.
+// A step repeated within 100 ms of its last report, such as a copy's heartbeat, is not sent again.
 function progress(next: string): void {
   step = next;
-  if (activeId !== undefined)
-    send({
-      id: activeId,
-      progress: next,
-      ...(checkBudgetMs === undefined ? {} : { cpuBudgetMs: checkBudgetMs }),
-    });
+  if (activeId === undefined) return;
+  const atMs = performance.now();
+  if (next === sent.step && checkBudgetMs === sent.budget && atMs - sent.atMs < 100) return;
+  sent = { step: next, budget: checkBudgetMs, atMs };
+  send({
+    id: activeId,
+    progress: next,
+    ...(checkBudgetMs === undefined ? {} : { cpuBudgetMs: checkBudgetMs }),
+  });
 }
 async function receive(message: { id: number; command: PersistentCommand }): Promise<void> {
   if (busy) {
@@ -827,6 +840,7 @@ async function receive(message: { id: number; command: PersistentCommand }): Pro
   }
   busy = true;
   activeId = message.id;
+  sent = { step: "", budget: undefined, atMs: 0 };
   batching = message.command.kind === "applyBatch";
   // Each command gets the whole budget. Every step disarmed itself before
   // this command replies, so the watch cannot end the worker after the reply.
@@ -834,6 +848,8 @@ async function receive(message: { id: number; command: PersistentCommand }): Pro
   try {
     const result = await handle(message.command);
     send({ id: message.id, ok: true, result });
+    // A prepared write restores after its finalize, so the restore never delays saving it.
+    if (!pending) restoreIdleQuickJS();
   } catch (error) {
     // An invalid command must not silently discard an already prepared operation.
     if ((transaction || queryOnly) && !pending) rollback();

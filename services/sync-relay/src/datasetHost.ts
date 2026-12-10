@@ -166,7 +166,9 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     throw new Error("Invalid dataset participant limit.");
   const standing = storage.captureStanding();
   const transaction = <T>(run: () => T): T => storage.tx(run);
-  const journal = createDatasetJournal({ db: storage.db, transaction, nowMs });
+  // A deferred read takes no write lock and stamps nothing; the journal refuses a read that writes.
+  const readTransaction = <T>(run: () => T): T => storage.readShareTx(run);
+  const journal = createDatasetJournal({ db: storage.db, transaction, readTransaction, nowMs });
   storage.tx(() =>
     storage.db.exec(`CREATE TABLE IF NOT EXISTS sync_relay_dataset_usage (
     workspace_id TEXT NOT NULL, dataset_id TEXT NOT NULL, storage_bytes INTEGER NOT NULL CHECK(storage_bytes>=0),
@@ -1311,6 +1313,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     const host = createDatasetHost<AppBackendAuth>({
       db: storage.db,
       transaction,
+      readTransaction,
       journal,
       supervisor,
       resolveAuthority,
