@@ -48,26 +48,23 @@ export type DirectMessageRoute =
   | { route: "direct-block"; conversationId: string };
 
 export const DIRECT_MESSAGE_ROUTE_DECLARATIONS = {
-  "direct-conversations": { pattern: DIRECT_ROUTES.conversations },
-  "direct-resolve": { pattern: DIRECT_ROUTES.resolve },
-  "direct-send": { pattern: DIRECT_ROUTES.send },
-  "direct-send-attached": { pattern: DIRECT_ROUTES.sendAttached },
+  "direct-conversations": { tier: "handler", pattern: DIRECT_ROUTES.conversations },
+  "direct-resolve": { tier: "handler", pattern: DIRECT_ROUTES.resolve },
+  "direct-send": { tier: "handler", pattern: DIRECT_ROUTES.send },
+  "direct-send-attached": { tier: "handler", pattern: DIRECT_ROUTES.sendAttached },
   "direct-upload-attachment": {
+    tier: "handler",
     pattern: DIRECT_ROUTES.uploadAttachment,
     body: DIRECT_ATTACHMENT_MAX_BYTES,
     streams: (_route, method) => method === "POST",
   },
-  "direct-staged-attachment": { pattern: DIRECT_ROUTES.deleteStagedAttachment },
-  "direct-attachment": { pattern: DIRECT_ROUTES.downloadAttachment },
-  "direct-activity": { pattern: DIRECT_ROUTES.activity },
-  "direct-messages": { pattern: DIRECT_ROUTES.messages },
-  "direct-read": { pattern: DIRECT_ROUTES.read },
-  "direct-block": { pattern: DIRECT_ROUTES.block },
+  "direct-staged-attachment": { tier: "handler", pattern: DIRECT_ROUTES.deleteStagedAttachment },
+  "direct-attachment": { tier: "handler", pattern: DIRECT_ROUTES.downloadAttachment },
+  "direct-activity": { tier: "handler", pattern: DIRECT_ROUTES.activity },
+  "direct-messages": { tier: "handler", pattern: DIRECT_ROUTES.messages },
+  "direct-read": { tier: "handler", pattern: DIRECT_ROUTES.read },
+  "direct-block": { tier: "handler", pattern: DIRECT_ROUTES.block },
 } as const satisfies RelayRouteDeclarations<DirectMessageRoute>;
-
-export function isDirectMessageRoute(route: { route: string }): route is DirectMessageRoute {
-  return Object.hasOwn(DIRECT_MESSAGE_ROUTE_DECLARATIONS, route.route);
-}
 
 const CONVERSATION_ACTIONS = {
   messages: "direct-messages",
