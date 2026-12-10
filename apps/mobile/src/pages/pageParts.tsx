@@ -133,7 +133,7 @@ export const pageStyles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     padding: 12,
     elevation: 6,
-    shadowColor: "#000",
+    shadowColor: "#1c1b18",
     shadowOpacity: 0.14,
     shadowRadius: 16,
     shadowOffset: { width: 0, height: 6 },

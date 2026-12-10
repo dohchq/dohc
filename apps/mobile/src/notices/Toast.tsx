@@ -20,7 +20,7 @@ import { TitleControls } from "./TitleControls";
 import { toastBottomOffset } from "./toastPosition";
 import { copyText } from "../copy";
 import { demoMode } from "../demo";
-import { ENTER_MS, QUICK_MS } from "../motion";
+import { EASE_SETTLE, ENTER_MS, QUICK_MS } from "../motion";
 
 export interface ToastMessage {
   /** Names what the toast is about, so a later success can take it back. */
@@ -176,7 +176,7 @@ export function Toast({
 // A 6pt rise as it fades in; under Reduce Motion, the fade alone.
 const RISE_IN = new Keyframe({
   0: { opacity: 0, transform: [{ translateY: 6 }] },
-  100: { opacity: 1, transform: [{ translateY: 0 }] },
+  100: { opacity: 1, transform: [{ translateY: 0 }], easing: EASE_SETTLE },
 })
   .duration(ENTER_MS)
   .reduceMotion(ReduceMotion.Never);

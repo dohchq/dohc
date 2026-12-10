@@ -2,7 +2,8 @@ import { useColorScheme } from "react-native";
 
 // The desktop's palette (apps/desktop/src/renderer/tokens.ts), same names, for the colours the phone uses.
 // Structure (tab bar, navigation, menus) stays the platform's own; these colour the content.
-// `subtle` is the desktop's too: quiet text in it reads at 4.5:1 or better on bg, panel and panel2 in both themes.
+// Light `subtle` matches the desktop's (#6c685d); dark keeps #969184 (one step brighter than desktop's #89867a) so
+// quiet phone text stays at 4.5:1 or better on every surface, including `field` (#24231f).
 const palette = {
   light: {
     bg: "#faf9f5",

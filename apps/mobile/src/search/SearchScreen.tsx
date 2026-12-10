@@ -1,4 +1,5 @@
 import type { ServerProblemKind } from "@dohc/interface-words/account";
+import { documentWords } from "@dohc/interface-words/documents";
 import { noticesWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { Stack, useRouter } from "expo-router";
@@ -30,7 +31,7 @@ import {
 } from "../server/search";
 import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
-import { splitMatchSegments } from "./searchHighlight";
+import { compileMatchPattern, splitMatchSegments } from "./searchHighlight";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { EmptyLine, NoWorkspace, useHeld } from "../workspace/ListStates";
 import { RowPressable } from "../useRowPress";
@@ -104,8 +105,9 @@ export function SearchScreen() {
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const ui = deriveSearchUiState({ workspaceId, query, loading, matched, problem });
+  const matchPattern = useMemo(() => compileMatchPattern(query), [query]);
   const marked = (text: string) =>
-    splitMatchSegments(text, query).map((segment, index) =>
+    splitMatchSegments(text, matchPattern).map((segment, index) =>
       segment.match ? (
         <Text
           key={index}
@@ -246,7 +248,11 @@ export function SearchScreen() {
 // A quick answer never flashes a spinner.
 function Searching() {
   const shown = useHeld();
-  return <View style={styles.stateRow}>{shown ? <ActivityIndicator size="small" /> : null}</View>;
+  return (
+    <View style={styles.stateRow}>
+      {shown ? <ActivityIndicator size="small" accessibilityLabel={documentWords.loading} /> : null}
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
