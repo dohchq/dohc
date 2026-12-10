@@ -911,7 +911,7 @@ it("sets dynamic iframe height, color-scheme sync, and single-flight bfcache-saf
     "const s=e.data?.kind==='dohc-color-scheme'?e.data.scheme:null;if(frame.contentWindow&&e.source===frame.contentWindow&&(s==='light'||s==='dark'))frame.style.colorScheme=s;",
   );
   expect(html).toContain("if(stopped||polling)return;polling=true;clearTimeout(pollTimer);");
-  expect(html).toContain("addEventListener('pagehide',e=>{if(!e.persisted)stop();});");
+  expect(html).toContain("addEventListener('pagehide',e=>{if(!e.persisted){over=true;stop();}});");
   expect(html).toContain(
     "addEventListener('pageshow',e=>{if(e.persisted&&!stopped)void poll();});",
   );

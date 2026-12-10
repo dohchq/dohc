@@ -71,6 +71,8 @@ export interface Frame {
   readonly ending: boolean;
   readonly camera: { readonly x: number; readonly y: number };
   readonly scale: number;
+  // World pixels a touch screen's cards cover along the top.
+  readonly inset?: number;
   // The bottles as the app last read them; a waiting message bobs offshore until a bottle is written.
   readonly shelf: Bottles | null;
   // How many crates are kept: each leaves a piece of Wren's chart on the board by the lighthouse. The newest is
@@ -162,14 +164,16 @@ function progress(step: Step, now: number): number {
 // One frame of the island, drawn at an integer scale so every pixel stays crisp. Above one device pixel per world
 // pixel, the island's art is drawn once at world size and scaled up in a single copy; only text and the arrows to
 // chain steps off screen are drawn at the device's own resolution, on top.
+// The open sea in the map's top-left corner, eight tiles square, tiled above the map's top edge.
+const OPEN_SEA = 8 * TILE;
+
 export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   const { game, island, scale, camera } = frame;
   const now = game.now;
   const light = frame.dusk ? "night" : island.light;
   const width = ctx.canvas.width / scale;
   const height = ctx.canvas.height / scale;
-  const left = Math.round(Math.max(0, Math.min(WIDTH * TILE - width, camera.x - width / 2)));
-  const top = Math.round(Math.max(0, Math.min(HEIGHT * TILE - height, camera.y - height / 2)));
+  const { left, top } = viewOrigin(camera, width, height, frame.inset);
   ctx.imageSmoothingEnabled = false;
   const art = scale > 1 ? worldBuffer(Math.ceil(width), Math.ceil(height)) : ctx;
   art.imageSmoothingEnabled = false;
@@ -207,6 +211,11 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
     grade = { from: grade.to ?? light, to: light, at: grade.to ? now : 0, state: grade.state };
   const fade = faded(now);
   drawWater(art, light, clock, view);
+  // Above the map's top edge, under a touch screen's cards, the open sea goes on: squares of its open corner, away from
+  // any shore's foam, so its swell doesn't repeat in rows.
+  for (let y = -OPEN_SEA; y > top - OPEN_SEA; y -= OPEN_SEA)
+    for (let x = left - (left % OPEN_SEA); x < left + width; x += OPEN_SEA)
+      art.drawImage(waterBase(light), 0, 0, OPEN_SEA, OPEN_SEA, x, y, OPEN_SEA, OPEN_SEA);
   if (fade < 1) fadeOver(art, waterBase(grade.from), 1 - fade, seen);
   drawFish(art, clock, game.visitorPoint(now));
   for (const shown of game.shown) if (shown.under) thing(shown);
@@ -1388,17 +1397,28 @@ function drawOffscreen(
   }
 }
 
+// The view's top-left corner in world pixels. Cards over a touch screen's top cover `inset`: the view may run that far
+// past the map's top edge, and centres the camera in what shows below them.
+function viewOrigin(camera: { x: number; y: number }, width: number, height: number, inset = 0) {
+  return {
+    left: Math.round(Math.max(0, Math.min(WIDTH * TILE - width, camera.x - width / 2))),
+    top: Math.round(
+      Math.max(-inset, Math.min(HEIGHT * TILE - height, camera.y - (height + inset) / 2)),
+    ),
+  };
+}
+
 export function tileAt(
   x: number,
   y: number,
-  frame: { camera: { x: number; y: number }; scale: number },
+  frame: { camera: { x: number; y: number }; scale: number; inset?: number },
   canvas: HTMLCanvasElement,
 ): Tile {
-  const width = canvas.width / frame.scale;
-  const height = canvas.height / frame.scale;
-  const left = Math.round(Math.max(0, Math.min(WIDTH * TILE - width, frame.camera.x - width / 2)));
-  const top = Math.round(
-    Math.max(0, Math.min(HEIGHT * TILE - height, frame.camera.y - height / 2)),
+  const { left, top } = viewOrigin(
+    frame.camera,
+    canvas.width / frame.scale,
+    canvas.height / frame.scale,
+    frame.inset,
   );
   return {
     x: Math.floor((x / frame.scale + left) / TILE),
@@ -1409,14 +1429,14 @@ export function tileAt(
 export function worldPoint(
   x: number,
   y: number,
-  frame: { camera: { x: number; y: number }; scale: number },
+  frame: { camera: { x: number; y: number }; scale: number; inset?: number },
   canvas: HTMLCanvasElement,
 ): { x: number; y: number } {
-  const width = canvas.width / frame.scale;
-  const height = canvas.height / frame.scale;
-  const left = Math.round(Math.max(0, Math.min(WIDTH * TILE - width, frame.camera.x - width / 2)));
-  const top = Math.round(
-    Math.max(0, Math.min(HEIGHT * TILE - height, frame.camera.y - height / 2)),
+  const { left, top } = viewOrigin(
+    frame.camera,
+    canvas.width / frame.scale,
+    canvas.height / frame.scale,
+    frame.inset,
   );
   return { x: x / frame.scale + left, y: y / frame.scale + top };
 }

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { createNavigationRule, externalLink } from "./appNavigation";
+import {
+  collectionRequest,
+  createNavigationRule,
+  externalLink,
+  sessionEnded,
+} from "./appNavigation";
 
 const BOOTSTRAP = `https://${"a".repeat(48)}.apps.example.net/bootstrap`;
 const SERVER = "https://dohc.example.com";
@@ -44,6 +49,74 @@ describe("an app's navigation rule", () => {
     const second = createNavigationRule(BOOTSTRAP);
     expect(second({ url: BOOTSTRAP, isTopFrame: true })).toBe(true);
     expect(first({ url: BOOTSTRAP, isTopFrame: true })).toBe(false);
+  });
+});
+
+describe("a table the app asks the phone to show", () => {
+  const HOST = `https://${"a".repeat(48)}.apps.example.net`;
+  const TABLE = "6f11c623-23f3-56f0-a2fa-9ec7f9c83a1c";
+  const ask = (path: string, isTopFrame = true) =>
+    collectionRequest({ url: HOST + path, isTopFrame }, BOOTSTRAP);
+
+  it("reads only the bootstrap's own top load of /open-collection, which the rule still refuses", () => {
+    expect(ask(`/open-collection?table=${TABLE}&record=7`)).toEqual({ table: TABLE, record: 7 });
+    expect(ask(`/open-collection?table=${TABLE}&dataset=ledger&record=%22a+b%22`)).toEqual({
+      table: TABLE,
+      dataset: "ledger",
+      record: "a b",
+    });
+    expect(ask(`/open-collection?table=${TABLE}`)).toEqual({ table: TABLE });
+    const allows = createNavigationRule(BOOTSTRAP);
+    allows({ url: BOOTSTRAP, isTopFrame: true });
+    expect(allows({ url: `${HOST}/open-collection?table=${TABLE}`, isTopFrame: true })).toBe(false);
+  });
+
+  it("ignores a frame's own load, another host, and anything the broker wouldn't send", () => {
+    const refused = [
+      ask(`/open-collection?table=${TABLE}`, false),
+      collectionRequest(
+        {
+          url: `https://${"b".repeat(48)}.apps.example.net/open-collection?table=${TABLE}`,
+          isTopFrame: true,
+        },
+        BOOTSTRAP,
+      ),
+      collectionRequest(
+        {
+          url: `http://${"a".repeat(48)}.apps.example.net/open-collection?table=${TABLE}`,
+          isTopFrame: true,
+        },
+        BOOTSTRAP,
+      ),
+      ask(`/open-collection/?table=${TABLE}`),
+      ask(`/open-collection?table=${TABLE}#x`),
+      ask("/open-collection?table=things"),
+      ask(`/open-collection?table=${TABLE}&history=true`),
+      ask(`/open-collection?table=${TABLE}&table=${TABLE}`),
+      ask(`/open-collection?table=${TABLE}&dataset=Ledger`),
+      ask(`/open-collection?table=${TABLE}&record=7.5`),
+      ask(`/open-collection?table=${TABLE}&record=%22%22`),
+      ask(`/open-collection?table=${TABLE}&record=%7B%7D`),
+      ask(`/open-collection?table=${TABLE}&record=x`),
+      collectionRequest({ url: "not a url", isTopFrame: true }, BOOTSTRAP),
+    ];
+    expect(refused).toEqual(refused.map(() => null));
+  });
+});
+
+describe("an app's session that ended", () => {
+  it("is only the bootstrap's own top load of /ended on its host", () => {
+    const host = `https://${"a".repeat(48)}.apps.example.net`;
+    expect(sessionEnded({ url: `${host}/ended`, isTopFrame: true }, BOOTSTRAP)).toBe(true);
+    for (const [url, isTopFrame] of [
+      [`${host}/ended`, false],
+      [`${host}/ended?x=1`, true],
+      [`${host}/ended#x`, true],
+      [`${host}/ended/`, true],
+      [`https://${"b".repeat(48)}.apps.example.net/ended`, true],
+      ["not a url", true],
+    ] as const)
+      expect(sessionEnded({ url, isTopFrame }, BOOTSTRAP), url).toBe(false);
   });
 });
 

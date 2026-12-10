@@ -354,6 +354,24 @@ describe("a Collection's records", () => {
     expect(names(collections.view()?.rows)).toEqual(["a0", "a1"]);
   });
 
+  it("opens the record an app asked for at its table, and nothing for a table or record that isn't there", async () => {
+    const { server, collections } = setup();
+    server.on("POST", `${OPS}/collectionRecords`, (call: Call) => {
+      const body = call.body as { tableId: string; recordId?: string };
+      if (body.recordId === undefined) return records(["n0", "n1"], null);
+      return records(body.recordId === "n1" ? ["n1"] : [], null);
+    });
+    expect(await collections.openRecordAt(D, "t-notes", "n1")).toBe(true);
+    expect(collections.view()).toMatchObject({
+      datasetId: D,
+      tableId: "t-notes",
+      opened: { tableId: "t-notes", record: { id: "n1" } },
+    });
+    collections.closeRecord();
+    expect(await collections.openRecordAt(D, "t-notes", "gone")).toBe(false);
+    expect(await collections.openRecordAt(D, "t-missing", "n1")).toBe(false);
+  });
+
   it("says why it couldn't read, and a failed next page keeps what shows", async () => {
     const { server, collections } = setup();
     server.on("POST", `${OPS}/collection`, { status: 404 });

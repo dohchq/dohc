@@ -77,11 +77,17 @@ import { NewRecordSheet } from "./NewRecordSheet";
 const nothing = () => () => undefined;
 
 export function CollectionScreen() {
-  const { id } = useLocalSearchParams<{ id?: string }>();
+  // `table` is the table an app asked to show; Home opens a Collection at its first.
+  const { id, table } = useLocalSearchParams<{ id?: string; table?: string }>();
   const { collections } = useAccountStores();
   if (!collections || !id) return <ScreenFailure text={collectionWords.collectionFailed} />;
   return (
-    <Records key={`${collections.workspaceId}:${id}`} collections={collections} datasetId={id} />
+    <Records
+      key={`${collections.workspaceId}:${id}`}
+      collections={collections}
+      datasetId={id}
+      tableId={table}
+    />
   );
 }
 
@@ -92,9 +98,11 @@ const leadField = (table: CollectionTable) =>
 function Records({
   collections,
   datasetId,
+  tableId,
 }: {
   collections: WorkspaceCollections;
   datasetId: string;
+  tableId?: string;
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -106,9 +114,17 @@ function Records({
   const [searchInput, setSearchInput] = useState("");
   const [creating, setCreating] = useState(false);
   useEffect(() => {
-    void collections.open(datasetId);
-    return () => collections.close(datasetId);
-  }, [collections, datasetId]);
+    let shown = true;
+    // The table an app asked for, once its Collection is the one on screen here.
+    void collections.open(datasetId).then(() => {
+      if (shown && tableId && collections.view()?.datasetId === datasetId)
+        void collections.chooseTable(tableId);
+    });
+    return () => {
+      shown = false;
+      collections.close(datasetId);
+    };
+  }, [collections, datasetId, tableId]);
   useEffect(() => {
     let away = false;
     const subscription = AppState.addEventListener("change", (next) => {

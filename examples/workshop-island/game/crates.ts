@@ -497,6 +497,8 @@ export function crates(
   log: readonly Opened[],
   bottlesRead: boolean,
   world: string,
+  // A phone's copy, which world.json is never changed from, and which may be behind the computer's.
+  away: string | null = null,
 ): Crates {
   const rows = [...log].sort((a, b) => a.crate - b.crate);
   const kept = rows.filter((row) => row.lines !== null);
@@ -508,8 +510,10 @@ export function crates(
   // The last kept crate's box waits off the map until its keep's beat has played. A deleted box doesn't wait.
   const done = kept.at(-1);
   if (out && crate && open) {
+    // A phone's copy with other laws than the crate opened under leaves it for a copy that has them.
+    if (away !== null && out.world !== world) stop = away;
     // world.json changed since it opened, or it was opened past a piece world.json reads another way.
-    if (out.fair && (out.world !== world || repacked(island, crate)))
+    else if (out.fair && (out.world !== world || repacked(island, crate)))
       next = { op: "forfeit", crate: out.crate };
     else if (
       holds(
