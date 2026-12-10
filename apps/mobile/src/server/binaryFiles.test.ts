@@ -175,6 +175,26 @@ describe("binary preview classification and safety", () => {
     expect(classifyFilePreview("notes.txt", badUtf8)).toEqual({ kind: "other" });
   });
 
+  it("previews CSV and TSV as tables under the same 512 KiB and binary limits", () => {
+    const encode = (text: string) => new TextEncoder().encode(text);
+    expect(classifyFilePreview("sales.csv", encode("a,b\n1,2\n"))).toEqual({
+      kind: "csv",
+      text: "a,b\n1,2\n",
+      delimiter: ",",
+    });
+    expect(classifyFilePreview("Sales.TSV", encode("a\tb\n1\t2"))).toEqual({
+      kind: "csv",
+      text: "a\tb\n1\t2",
+      delimiter: "\t",
+    });
+    expect(
+      classifyFilePreview("big.csv", new Uint8Array(MAX_TEXT_PREVIEW_BYTES + 1).fill(0x61)),
+    ).toEqual({ kind: "other", reason: "too-large" });
+    expect(classifyFilePreview("odd.csv", new Uint8Array([0x61, 0x01, 0x62]))).toEqual({
+      kind: "other",
+    });
+  });
+
   it("sanitizes upload names and falls back to octet-stream when signature mismatches", () => {
     expect(sanitizeUploadFileName("receipt.pdf")).toBe("receipt.pdf");
     expect(sanitizeUploadFileName("folder/photo.png")).toBe("photo.png");

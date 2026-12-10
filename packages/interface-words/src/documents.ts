@@ -20,6 +20,7 @@ export const documentWords = {
   couldNotOpenForEditing,
   documentActions: "Document actions",
   copyAsMarkdown: "Copy as Markdown",
+  exportMarkdown: "Export Markdown",
   rename: "Rename",
   newPageTitle: "New page",
   renameTitle: "Rename",

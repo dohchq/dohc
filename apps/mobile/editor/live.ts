@@ -65,6 +65,9 @@ export function followLive(input: {
   readonly body: HTMLElement;
   readonly readOnly: { destroy(): void };
   readonly label: string;
+  readonly onLinkTap?: (href: string) => void;
+  /** The live document has replaced the read text. */
+  readonly onShown?: () => void;
   readonly toolbar?: EditorToolbar;
   readonly onPropertiesDoc?: (doc: Y.Doc | null) => void;
   readonly getPropertyField?: (key: string) => FieldDefinition | undefined;
@@ -120,6 +123,7 @@ export function followLive(input: {
     editor = mountLiveBodyEditor(next, {
       doc: made.doc,
       label: input.label,
+      onLinkTap: input.onLinkTap,
       canEdit: takesEdits,
       edit(change) {
         if (!takesEdits()) return false;
@@ -207,6 +211,7 @@ export function followLive(input: {
           input.body.remove();
           input.readOnly.destroy();
           next.hidden = false;
+          input.onShown?.();
         }, 0),
       );
   }

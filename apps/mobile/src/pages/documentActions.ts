@@ -4,6 +4,7 @@ import { choose, type Choice } from "../confirm";
 
 export interface DocumentActionsInput {
   readonly copyMarkdown: () => void;
+  readonly exportMarkdown?: () => void;
   readonly rename?: () => void;
   readonly remove?: () => void;
 }
@@ -12,6 +13,9 @@ export interface DocumentActionsInput {
 export async function documentActions(actions: DocumentActionsInput): Promise<void> {
   const items: Array<{ choice: Choice; run: () => void }> = [
     { choice: { label: documentWords.copyAsMarkdown }, run: actions.copyMarkdown },
+    ...(actions.exportMarkdown
+      ? [{ choice: { label: documentWords.exportMarkdown }, run: actions.exportMarkdown }]
+      : []),
     ...(actions.rename ? [{ choice: { label: documentWords.rename }, run: actions.rename }] : []),
     ...(actions.remove
       ? [{ choice: { label: confirmWords.delete, destructive: true }, run: actions.remove }]

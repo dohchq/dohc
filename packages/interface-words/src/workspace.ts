@@ -96,6 +96,9 @@ export const workspaceWords = {
   fileMissing: "dohc could not find this file.",
   filePreviewUnavailable: "This file cannot be previewed in dohc.",
   fileTextTooLarge: "Files larger than 512 KiB are not previewed inline.",
+  /** Phone only: a table file's cell, held to copy. */
+  copyCell: "Copy cell",
+  csvTruncated: (shown: number) => `Showing the first ${shown} rows.`,
   openInAnotherApp: "Open in another app",
   shareFile: "Share file",
   fileOpenFailed: "dohc could not open this file in another app.",

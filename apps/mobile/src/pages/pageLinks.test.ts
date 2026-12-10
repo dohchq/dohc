@@ -1,0 +1,120 @@
+import { describe, expect, it } from "vitest";
+import type { WorkspaceFile } from "../server/workspaceReads";
+import { resolvePageLink } from "./pageLinks";
+
+const files: readonly WorkspaceFile[] = [
+  "docs/a.md",
+  "docs/plan.md",
+  "docs/trip notes.md",
+  "docs/board.excalidraw",
+  "docs/data.csv",
+  "readme.md",
+  "shared/b.md",
+].map((path, index) => ({ path, objectId: `o${index}`, page: path.endsWith(".md") }));
+
+const resolve = (href: string, joined = false) => resolvePageLink(href, "docs/a.md", files, joined);
+
+describe("resolvePageLink", () => {
+  it("goes to a heading on the same page", () => {
+    expect(resolve("#Getting started")).toEqual({ kind: "heading", heading: "Getting started" });
+    expect(resolve("#next%20steps")).toEqual({ kind: "heading", heading: "next steps" });
+    expect(resolve("#%E0%A4%A")).toEqual({ kind: "heading", heading: "%E0%A4%A" });
+    expect(resolve("#")).toBeNull();
+    expect(resolve("#  ")).toBeNull();
+  });
+
+  it("opens web and mail links", () => {
+    expect(resolve("https://example.com/a?b#c")).toEqual({
+      kind: "external",
+      url: "https://example.com/a?b#c",
+    });
+    expect(resolve("  HTTP://example.com ")).toEqual({
+      kind: "external",
+      url: "HTTP://example.com",
+    });
+    expect(resolve("mailto:team@example.com")).toEqual({
+      kind: "mailto",
+      url: "mailto:team@example.com",
+    });
+    expect(resolve("https://")).toBeNull();
+    expect(resolve("https:///path")).toBeNull();
+    expect(resolve("mailto:")).toBeNull();
+  });
+
+  it("drops every other scheme, protocol-relative links and control characters", () => {
+    for (const href of [
+      "javascript:alert(1)",
+      "JavaScript:alert(1)",
+      "data:text/html,<p>x</p>",
+      "file:///etc/passwd",
+      "vbscript:msgbox",
+      "tel:+15550100",
+      "dohc://open",
+      "//evil.com/a.md",
+      "plan.md\u0000",
+      "java\nscript:alert(1)",
+      "",
+      "   ",
+    ])
+      expect(resolve(href), href).toBeNull();
+  });
+
+  it("finds files relative to the page, or to the workspace with a leading slash", () => {
+    expect(resolve("plan.md")).toEqual({ kind: "page", path: "docs/plan.md" });
+    expect(resolve("./plan.md")).toEqual({ kind: "page", path: "docs/plan.md" });
+    expect(resolve("../readme.md")).toEqual({ kind: "page", path: "readme.md" });
+    expect(resolve("../shared/./b.md")).toEqual({ kind: "page", path: "shared/b.md" });
+    expect(resolve("/docs/plan.md")).toEqual({ kind: "page", path: "docs/plan.md" });
+    expect(resolve("/readme.md?raw=1")).toEqual({ kind: "page", path: "readme.md" });
+    expect(resolvePageLink("b.md", "shared/b.md", files, false)).toEqual({
+      kind: "page",
+      path: "shared/b.md",
+    });
+    expect(resolvePageLink("docs/plan.md", "readme.md", files, false)).toEqual({
+      kind: "page",
+      path: "docs/plan.md",
+    });
+  });
+
+  it("never leaves the workspace", () => {
+    expect(resolve("../../etc/passwd")).toBeNull();
+    expect(resolve("../../readme.md")).toBeNull();
+    expect(resolve("/../readme.md")).toBeNull();
+    expect(resolve("..%2F..%2Freadme.md")).toBeNull();
+  });
+
+  it("decodes spaces and carries the heading to the page", () => {
+    expect(resolve("trip%20notes.md#Day%202")).toEqual({
+      kind: "page",
+      path: "docs/trip notes.md",
+      heading: "Day 2",
+    });
+    expect(resolve("plan.md#")).toEqual({ kind: "page", path: "docs/plan.md" });
+  });
+
+  it("finds a page named without its extension", () => {
+    expect(resolve("plan")).toEqual({ kind: "page", path: "docs/plan.md" });
+    expect(resolve("/readme#intro")).toEqual({ kind: "page", path: "readme.md", heading: "intro" });
+    expect(resolve("data")).toBeNull();
+  });
+
+  it("goes nowhere for a file the workspace doesn't list, a folder, or before the list has loaded", () => {
+    expect(resolve("missing.md")).toBeNull();
+    expect(resolve("./")).toBeNull();
+    expect(resolve("../docs/")).toBeNull();
+    expect(resolve("?page=1")).toBeNull();
+    expect(resolvePageLink("plan.md", "docs/a.md", null, false)).toBeNull();
+  });
+
+  it("opens a sketch for its owner, and as a file for a member who joined", () => {
+    expect(resolve("board.excalidraw")).toEqual({ kind: "sketch", path: "docs/board.excalidraw" });
+    expect(resolve("board.excalidraw", true)).toEqual({
+      kind: "file",
+      path: "docs/board.excalidraw",
+    });
+  });
+
+  it("opens any other file in the file viewer", () => {
+    expect(resolve("data.csv#top")).toEqual({ kind: "file", path: "docs/data.csv" });
+  });
+});

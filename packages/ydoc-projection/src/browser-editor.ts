@@ -553,15 +553,24 @@ function showTaskItem(dom: HTMLElement, box: HTMLInputElement, node: ProseMirror
   box.setAttribute("aria-label", node.textContent || "To-do");
 }
 
+function tapLink(link: Element, onLinkTap: ((href: string) => void) | undefined) {
+  const href = link.getAttribute("href");
+  if (href) onLinkTap?.(href);
+}
+
 /**
  * Draws a note's body read-only, as `mountLiveBodyEditor` draws it when it can't edit, without an editor or a Y.Doc:
- * the same elements and attributes, following ProseMirror's view in WebKit and Chrome, where pages run. A tap on a link
- * or a to-do box does nothing.
+ * the same elements and attributes, following ProseMirror's view in WebKit and Chrome, where pages run. A tap on a
+ * to-do box does nothing, and a tap on a link goes to `onLinkTap` instead of navigating.
  */
 export function renderReadOnlyBody(
   element: HTMLElement,
   body: ProseMirrorNode,
-  input: { label: string; resolveImage?: (src: string) => string | null },
+  input: {
+    label: string;
+    resolveImage?: (src: string) => string | null;
+    onLinkTap?: (href: string) => void;
+  },
 ): void {
   const doc = element.ownerDocument;
   const schema = body.type.schema;
@@ -635,7 +644,10 @@ export function renderReadOnlyBody(
   const shown = body.childCount > 0 ? body : (schema.topNodeType.createAndFill() ?? body);
   root.append(serializer.serializeFragment(shown.content, { document: doc }));
   root.addEventListener("click", (event) => {
-    if (event.target instanceof Element && event.target.closest("a, input")) event.preventDefault();
+    const target = event.target instanceof Element ? event.target.closest("a, input") : null;
+    if (!target) return;
+    event.preventDefault();
+    if (target instanceof HTMLAnchorElement) tapLink(target, input.onLinkTap);
   });
   element.append(root);
 }
@@ -649,6 +661,7 @@ export function mountLiveBodyEditor(
     label: string;
     unwritten?: (why: BodySequenceUnwritten) => void;
     resolveImage?: (src: string) => string | null;
+    onLinkTap?: (href: string) => void;
   },
 ) {
   if (!readsBodySequence(input.doc))
@@ -832,12 +845,21 @@ export function mountLiveBodyEditor(
         event.preventDefault();
         return true;
       },
-      click(_view, event) {
-        if (event.target instanceof Element && event.target.closest("a")) {
-          event.preventDefault();
-          return true;
-        }
-        return false;
+      // A link never navigates the page. A tap while reading opens it without focusing the editor, so no keyboard
+      // comes up; while typing, it places the caret, unless Cmd or Ctrl is held.
+      mousedown(pressed, event) {
+        const link = event.target instanceof Element ? event.target.closest("a") : null;
+        if (!input.onLinkTap || !link || pressed.hasFocus()) return false;
+        event.preventDefault();
+        return true;
+      },
+      click(clicked, event) {
+        const link = event.target instanceof Element ? event.target.closest("a") : null;
+        if (!link) return false;
+        event.preventDefault();
+        if (input.canEdit() && clicked.hasFocus() && !event.metaKey && !event.ctrlKey) return false;
+        tapLink(link, input.onLinkTap);
+        return true;
       },
     },
   });
