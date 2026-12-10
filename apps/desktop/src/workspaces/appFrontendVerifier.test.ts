@@ -1684,7 +1684,7 @@ describe("verifyLocalAppFrontend", () => {
             bundleDigest: sha("bun-d"),
             buildDigest: sha("bld-d"),
             compilerIdentity: {
-              recipe: "dohc-closed-app-v4",
+              recipe: "dohc-closed-app-v5",
               version: "0.28.1",
               binarySha256: sha("bin"),
             },

@@ -218,28 +218,27 @@ test(
         ["bundle.css", "bundle.js"],
       );
       assert.match(Buffer.from(result.files[1].bytes).toString(), /installed/);
-      const kitResult = await compile(
-        {
-          entryPath: "dashboard.tsx",
-          inputs: [
-            file(
-              "dashboard.tsx",
-              Buffer.from(
-                `import { createRoot } from "react-dom/client";
+      const kitRequest = {
+        entryPath: "dashboard.tsx",
+        inputs: [
+          file(
+            "dashboard.tsx",
+            Buffer.from(
+              `import { createRoot } from "react-dom/client";
 import { AppShell, StatCard } from "dohc/ui";
 import { Sparkline } from "dohc/charts";
 import { Wallet } from "dohc/icons";
 import { formatCents } from "dohc/money";
 import { toCsv } from "dohc/csv";
 createRoot(document.getElementById("root")!).render(<AppShell><StatCard label="Spend" value={formatCents(12000, { locale: "en-US" })} footer={<><Wallet /><Sparkline values={[10, 20, 15]} /><pre>{toCsv([["=1"]])}</pre></>} /></AppShell>);`,
-              ),
             ),
-          ],
-          bounds: { maxInputFiles: 8, maxInputBytes: 64 * 1024, maxOutputBytes: 4 * 1024 * 1024 },
-        },
-        { ...bounds, maxInputBytes: 128 * 1024, maxOutputBytes: 4 * 1024 * 1024 },
-      );
-      assert.equal(kitResult.compiler.recipe, "dohc-closed-app-v4");
+          ),
+        ],
+        bounds: { maxInputFiles: 8, maxInputBytes: 64 * 1024, maxOutputBytes: 4 * 1024 * 1024 },
+      };
+      const kitBounds = { ...bounds, maxInputBytes: 128 * 1024, maxOutputBytes: 4 * 1024 * 1024 };
+      const kitResult = await compile(kitRequest, kitBounds);
+      assert.equal(kitResult.compiler.recipe, "dohc-closed-app-v5");
       assert.match(kitResult.compiler.version, /^0\.28\.1\+kit-[0-9a-f]{64}$/);
       assert.deepEqual(
         kitResult.files.map((item) => item.path),
@@ -276,7 +275,7 @@ createRoot(document.getElementById("root")!).render(<AppShell><StatCard label="S
       );
       const record = JSON.parse(Buffer.from(page.files[1].bytes).toString());
       assert.equal(record.body, "<body><p>page</p></body>");
-      assert.match(record.head, /^<style>[\s\S]*color: green[\s\S]*<\/style>$/);
+      assert.match(record.head, /^<style>[\s\S]*color:green[\s\S]*<\/style>$/);
       await assert.rejects(
         compile(
           {
@@ -325,6 +324,8 @@ createRoot(document.getElementById("root")!).render(<AppShell><StatCard label="S
         ),
         { message: "The app compiler stopped before it finished. Try again." },
       );
+      // Approving an unchanged app reuses the build its review verified, so no compiler starts.
+      assert.deepEqual(await compile(kitRequest, kitBounds), kitResult);
     } finally {
       for (const [key, value] of original) {
         if (value === undefined) delete process.env[key];
