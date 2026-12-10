@@ -328,10 +328,11 @@ describe("ctx.search.fts", () => {
     await fixture(async (open, root) => {
       const worker = await open({ limits: { cpuBudgetMs: 200, evaluationMs: 1000 } });
       const s = session(worker);
-      for (let from = 0; from < 40_000; from += 5_000)
+      // Each write is app code under the 200 ms budget, so it stays small; the build is not.
+      for (let from = 0; from < 40_000; from += 2_000)
         await s.write([
           [
-            "WITH RECURSIVE n(x) AS (VALUES(?1 + 1) UNION ALL SELECT x+1 FROM n WHERE x<?1 + 5000) INSERT INTO items SELECT x, 'word'||(x%997)||' alpha bravo charlie delta echo '||x, 'foxtrot golf hotel india juliet kilo lima', x FROM n",
+            "WITH RECURSIVE n(x) AS (VALUES(?1 + 1) UNION ALL SELECT x+1 FROM n WHERE x<?1 + 2000) INSERT INTO items SELECT x, 'word'||(x%997)||' alpha bravo charlie delta echo '||x, 'foxtrot golf hotel india juliet kilo lima', x FROM n",
             [from],
           ],
         ]);
