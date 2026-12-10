@@ -18,6 +18,7 @@ import {
   type DirectSendResult,
 } from "@dohc/security-contract/direct-messages";
 import { accountDisplayName, type LookupUserDisplayName } from "./accountDisplayName";
+import type { RelayRouteDeclarations } from "./relayRoutes";
 import { conditionalJsonResponse } from "./conditionalJson";
 import { DiscussionActivityCapacityError, type DiscussionActivityHub } from "./discussionActivity";
 import { badRequest, notFound, relayError, RelayError } from "./errors";
@@ -46,22 +47,26 @@ export type DirectMessageRoute =
   | { route: "direct-read"; conversationId: string }
   | { route: "direct-block"; conversationId: string };
 
-export const DIRECT_MESSAGE_ROUTE_PATTERNS = {
-  "direct-conversations": DIRECT_ROUTES.conversations,
-  "direct-resolve": DIRECT_ROUTES.resolve,
-  "direct-send": DIRECT_ROUTES.send,
-  "direct-send-attached": DIRECT_ROUTES.sendAttached,
-  "direct-upload-attachment": DIRECT_ROUTES.uploadAttachment,
-  "direct-staged-attachment": DIRECT_ROUTES.deleteStagedAttachment,
-  "direct-attachment": DIRECT_ROUTES.downloadAttachment,
-  "direct-activity": DIRECT_ROUTES.activity,
-  "direct-messages": DIRECT_ROUTES.messages,
-  "direct-read": DIRECT_ROUTES.read,
-  "direct-block": DIRECT_ROUTES.block,
-} as const satisfies Record<DirectMessageRoute["route"], string>;
+export const DIRECT_MESSAGE_ROUTE_DECLARATIONS = {
+  "direct-conversations": { pattern: DIRECT_ROUTES.conversations },
+  "direct-resolve": { pattern: DIRECT_ROUTES.resolve },
+  "direct-send": { pattern: DIRECT_ROUTES.send },
+  "direct-send-attached": { pattern: DIRECT_ROUTES.sendAttached },
+  "direct-upload-attachment": {
+    pattern: DIRECT_ROUTES.uploadAttachment,
+    body: DIRECT_ATTACHMENT_MAX_BYTES,
+    streams: (_route, method) => method === "POST",
+  },
+  "direct-staged-attachment": { pattern: DIRECT_ROUTES.deleteStagedAttachment },
+  "direct-attachment": { pattern: DIRECT_ROUTES.downloadAttachment },
+  "direct-activity": { pattern: DIRECT_ROUTES.activity },
+  "direct-messages": { pattern: DIRECT_ROUTES.messages },
+  "direct-read": { pattern: DIRECT_ROUTES.read },
+  "direct-block": { pattern: DIRECT_ROUTES.block },
+} as const satisfies RelayRouteDeclarations<DirectMessageRoute>;
 
 export function isDirectMessageRoute(route: { route: string }): route is DirectMessageRoute {
-  return Object.hasOwn(DIRECT_MESSAGE_ROUTE_PATTERNS, route.route);
+  return Object.hasOwn(DIRECT_MESSAGE_ROUTE_DECLARATIONS, route.route);
 }
 
 const CONVERSATION_ACTIONS = {

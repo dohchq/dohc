@@ -10,7 +10,6 @@ import type {
 import { isNoticeLine } from "@dohc/workspace-contracts/relay";
 import type { DatasetUndoConfirmed } from "@dohc/automation-executor/dataset-automation-undo";
 import { badRequest, notFound, relayError } from "./errors";
-import { relayPathSegments } from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
 
 // A Stop and restore names the definitions one person wrote.
@@ -25,23 +24,6 @@ export type AutomationServerRoute = {
   workspaceId: string;
   action: (typeof ACTIONS)[number];
 };
-
-/** Whether a path is one of these routes, read the way the router reads it. */
-export function isAutomationServerPath(path: string | readonly string[]): boolean {
-  let parts: readonly string[];
-  try {
-    parts = typeof path === "string" ? relayPathSegments(path) : path;
-  } catch {
-    return false;
-  }
-  return (
-    parts.length === 4 &&
-    parts[0] === "sync" &&
-    parts[1] !== "shares" &&
-    parts[1] !== "notices" &&
-    parts[2] === "automation-server"
-  );
-}
 
 export function parseAutomationServerAction(
   value: string | undefined,

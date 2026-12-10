@@ -27,6 +27,9 @@ import { authorizeLinkShareAction, type AuthorizedShareAction } from "./shareAut
 import type { PathShareSelector } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
 
+/** A link exchange's body: one link secret. */
+export const LINK_EXCHANGE_MAX_BODY_BYTES = 4096;
+
 export function createLinkCredentialRoutes(
   storage: Pick<
     SyncRelayStorage,
@@ -123,7 +126,7 @@ export function createLinkCredentialRoutes(
       try {
         const input = await readBoundedJson(
           request,
-          4096,
+          LINK_EXCHANGE_MAX_BODY_BYTES,
           AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]),
         );
         if (

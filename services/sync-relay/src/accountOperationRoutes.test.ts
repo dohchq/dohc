@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { gzipSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { serveFetchHandler } from "@dohc/service-http";
 import { isCompressibleRelayRead } from "./accountOperationRoutes";
-import { maxRequestBodyBytes, streamsRequestBody } from "./server";
+import { maxRequestBodyBytes, streamsRequestBody } from "./relayRoutes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { TokenBucketLimiter } from "@dohc/service-http";

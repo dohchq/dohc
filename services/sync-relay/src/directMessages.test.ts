@@ -34,7 +34,8 @@ import { DiscussionActivityHub } from "./discussionActivity";
 import { errorBody } from "./errors";
 import { createPushSender } from "./pushSender";
 import { parseRoute } from "./relayRoute";
-import { maxRequestBodyBytes, streamsRequestBody, type SyncRelayHandler } from "./server";
+import { type SyncRelayHandler } from "./server";
+import { maxRequestBodyBytes, streamsRequestBody } from "./relayRoutes";
 import {
   fenceAccount,
   initializeAccountDeletion,

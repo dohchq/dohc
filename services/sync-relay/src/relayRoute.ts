@@ -20,16 +20,8 @@ import type { LiveNoteRoute } from "./liveNoteRoutes";
 import type { LinkChatRoute } from "./linkChatRoutes";
 import type { LinkReadRoute } from "./linkReadRoutes";
 import type { NoticeRoute } from "./noticeRoutes";
-import {
-  isAutomationHostPath,
-  parseAutomationHostAction,
-  type AutomationHostRoute,
-} from "./automationHostRoutes";
-import {
-  isAutomationServerPath,
-  parseAutomationServerAction,
-  type AutomationServerRoute,
-} from "./automationServerRoutes";
+import { parseAutomationHostAction, type AutomationHostRoute } from "./automationHostRoutes";
+import { parseAutomationServerAction, type AutomationServerRoute } from "./automationServerRoutes";
 import { parseAutomationPressAction, type AutomationPressRoute } from "./automationPressRoutes";
 import type { WorkspaceBlobRoute } from "./workspaceBlobRoutes";
 import type { WorkspaceReplicationRoute } from "./workspaceReplicationRoutes";
@@ -459,12 +451,12 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
     if (!action) throw notFound();
     return { route: "automation-presses", workspaceId, action };
   }
-  if (isAutomationServerPath(parts)) {
+  if (parts[2] === "automation-server" && parts.length === 4) {
     const action = parseAutomationServerAction(parts[3]);
     if (!action) throw notFound();
     return { route: "automation-server", workspaceId, action };
   }
-  if (isAutomationHostPath(parts)) {
+  if (parts[2] === "automation-host" && parts.length <= 4) {
     const action = parseAutomationHostAction(parts[3]);
     if (!action) throw notFound();
     return { route: "automation-host", workspaceId, action };

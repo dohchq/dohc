@@ -5,11 +5,11 @@ import {
   MAX_BLOB_BYTES,
   MAX_KEY_ENVELOPE_BYTES,
   MAX_PAYLOAD_JSON_BYTES,
-  maxRequestBodyBytes,
   requestBodyCaller,
   type CreateSyncRelayHandlerOptions,
   type SyncRelayHandler,
 } from "./server";
+import { maxRequestBodyBytes } from "./relayRoutes";
 import { stableJsonStringify } from "./canonicalJson";
 import { liveEditors } from "./liveEditors";
 import { openSyncRelayStorage, referencedBlobShas, type SyncRelayStorage } from "./storage";

@@ -82,24 +82,11 @@ import {
 } from "./apiVersion";
 import { hashRelayExchangeKey, verifyRelayExchangeKey } from "./linkSecurity";
 import { PresenceHub } from "./presence";
-import {
-  createSyncRelayHandler,
-  maxRequestBodyBytes,
-  requestBodyCaller,
-  streamsRequestBody,
-} from "./server";
+import { createSyncRelayHandler, requestBodyCaller } from "./server";
+import { maxRequestBodyBytes, streamsRequestBody } from "./relayRoutes";
 import { DiscussionActivityHub } from "./discussionActivity";
 import type { HeldDocumentHost } from "./heldDocumentRoutes";
-import { automationHostMaxBodyBytes } from "./automationHostRoutes";
-import { AUTOMATION_SERVER_MAX_BODY_BYTES, isAutomationServerPath } from "./automationServerRoutes";
-import {
-  ACCOUNT_WORKSPACE_MAX_BODY_BYTES,
-  isAccountWorkspacePath,
-  isWorkspaceLastSeenPath,
-} from "./accountWorkspaceRoutes";
-import { LAST_SEEN_MAX_BODY_BYTES } from "@dohc/workspace-contracts/last-seen";
-import { isAutomationPressPath, pruneAutomationPresses } from "./automationPressRoutes";
-import { AUTOMATION_PRESS_MAX_BODY_BYTES } from "@dohc/workspace-contracts/relay";
+import { pruneAutomationPresses } from "./automationPressRoutes";
 import {
   parseNamedLiveBrowserHttpLimits,
   type NamedLiveBrowserHttpLimits,
@@ -1091,7 +1078,6 @@ const fetchHandler = async (request: Request): Promise<Response> => {
   return normalizeLinkRefusal(result, path, isLinkLivePath(path));
 };
 
-const MAX_LINK_EXCHANGE_BODY_BYTES = 4096;
 // Bodies that handlers have read and not yet answered. Handlers read only
 // after checking the caller's credential; past either limit the caller gets
 // server_busy and retries. One credential's share covers the uploads and log
@@ -1213,34 +1199,24 @@ const server = serveFetchHandler({
   requestLog: SYNC_RELAY_REQUEST_LOG,
   bodiesInFlight: BODIES_IN_FLIGHT,
   busy: () => errorBody("server_busy"),
+  // Paths the route parser doesn't read keep their own budgets; every parsed route declares its own.
   maxBodyBytes: (url) =>
-    automationHostMaxBodyBytes(url.pathname) ??
-    (isServiceHostEnrollmentPath(url.pathname)
+    isServiceHostEnrollmentPath(url.pathname)
       ? 16 * 1024
       : url.pathname === PERSONAL_LIVE_DOCUMENT_PATH
         ? PERSONAL_LIVE_DOCUMENT_MAX_BODY_BYTES
-        : isAutomationPressPath(url.pathname)
-          ? AUTOMATION_PRESS_MAX_BODY_BYTES
-          : isAutomationServerPath(url.pathname)
-            ? AUTOMATION_SERVER_MAX_BODY_BYTES
-            : isWorkspaceLastSeenPath(url.pathname)
-              ? LAST_SEEN_MAX_BODY_BYTES
-              : isAccountWorkspacePath(url.pathname)
-                ? ACCOUNT_WORKSPACE_MAX_BODY_BYTES
-                : isLiveAdmissionPath(url.pathname) && namedBrowserSessionLimits
-                  ? namedBrowserSessionLimits.maxRequestBytes
-                  : (url.pathname === "/sync/live/named-tickets" ||
-                        url.pathname === "/sync/live/personal-tickets" ||
-                        isLinkLivePath(url.pathname)) &&
-                      namedLiveConfig
-                    ? namedLiveConfig.transport.maxRequestBytes
-                    : (isNamedBrowserSessionPath(url.pathname) ||
-                          url.pathname === "/sync/named-chat/messages") &&
-                        namedBrowserSessionLimits
-                      ? namedBrowserSessionLimits.maxRequestBytes
-                      : isLinkExchangePath(url.pathname) || isLinkRefreshPath(url.pathname)
-                        ? MAX_LINK_EXCHANGE_BODY_BYTES
-                        : maxRequestBodyBytes(url)),
+        : isLiveAdmissionPath(url.pathname) && namedBrowserSessionLimits
+          ? namedBrowserSessionLimits.maxRequestBytes
+          : (url.pathname === "/sync/live/named-tickets" ||
+                url.pathname === "/sync/live/personal-tickets" ||
+                isLinkLivePath(url.pathname)) &&
+              namedLiveConfig
+            ? namedLiveConfig.transport.maxRequestBytes
+            : (isNamedBrowserSessionPath(url.pathname) ||
+                  url.pathname === "/sync/named-chat/messages") &&
+                namedBrowserSessionLimits
+              ? namedBrowserSessionLimits.maxRequestBytes
+              : maxRequestBodyBytes(url),
   oversized: (url, { limit, bytes, declared }) =>
     isLinkEndpointPath(url.pathname)
       ? opaqueLinkRefusal()

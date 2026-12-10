@@ -31,6 +31,7 @@ import { badRequest, notFound, relayError } from "./errors";
 import type { FolderRuleChange, FolderRuleResult } from "./storage/folderRules";
 import { hashLinkBearer, mintLinkBearer, sealLinkBearer, unsealLinkBearer } from "./linkSecurity";
 import { parseShareId, parseString, parseWorkspaceId, readJsonObject } from "./requestInputs";
+import type { RelayRouteDeclarations } from "./relayRoutes";
 import type { SyncRelayStorage } from "./storage";
 import {
   WORKSPACE_NAME_MAX_CHARS,
@@ -62,28 +63,28 @@ export type WorkspaceMemberRoute =
   | { route: "members-group-create" }
   | { route: "members-message-delete"; workspaceId: string; messageId: string };
 
-export const WORKSPACE_MEMBER_ROUTE_PATTERNS = {
-  members: "/sync/:workspaceId/members",
-  "members-invite": "/sync/:workspaceId/members/invites",
-  "members-level": "/sync/:workspaceId/members/level",
-  "members-invite-link": "/sync/:workspaceId/members/invite-link",
-  "members-leave": "/sync/:workspaceId/members/leave",
-  "members-end": "/sync/:workspaceId/members/end",
-  "members-folder-rules": "/sync/:workspaceId/members/folder-rules",
-  "members-folder-markers": "/sync/:workspaceId/members/folder-markers",
-  "members-role": "/sync/:workspaceId/members/:memberId/role",
-  "members-remove": "/sync/:workspaceId/members/:memberId/remove",
-  "members-let-back-in": "/sync/:workspaceId/members/:memberId/let-back-in",
-  "members-group-rule": "/sync/:workspaceId/members/groups/:channelWireId/rule",
-  "members-join-preview": "/sync/members/join-preview",
-  "members-join": "/sync/members/join",
-  "members-workspaces": "/sync/members/workspaces",
-  "members-group-create": "/sync/members/groups",
-  "members-message-delete": "/sync/:workspaceId/chat/messages/:messageId/delete",
-} as const satisfies Record<WorkspaceMemberRoute["route"], string>;
+export const WORKSPACE_MEMBER_ROUTE_DECLARATIONS = {
+  members: { pattern: "/sync/:workspaceId/members" },
+  "members-invite": { pattern: "/sync/:workspaceId/members/invites" },
+  "members-level": { pattern: "/sync/:workspaceId/members/level" },
+  "members-invite-link": { pattern: "/sync/:workspaceId/members/invite-link" },
+  "members-leave": { pattern: "/sync/:workspaceId/members/leave" },
+  "members-end": { pattern: "/sync/:workspaceId/members/end" },
+  "members-folder-rules": { pattern: "/sync/:workspaceId/members/folder-rules" },
+  "members-folder-markers": { pattern: "/sync/:workspaceId/members/folder-markers" },
+  "members-role": { pattern: "/sync/:workspaceId/members/:memberId/role" },
+  "members-remove": { pattern: "/sync/:workspaceId/members/:memberId/remove" },
+  "members-let-back-in": { pattern: "/sync/:workspaceId/members/:memberId/let-back-in" },
+  "members-group-rule": { pattern: "/sync/:workspaceId/members/groups/:channelWireId/rule" },
+  "members-join-preview": { pattern: "/sync/members/join-preview" },
+  "members-join": { pattern: "/sync/members/join" },
+  "members-workspaces": { pattern: "/sync/members/workspaces" },
+  "members-group-create": { pattern: "/sync/members/groups" },
+  "members-message-delete": { pattern: "/sync/:workspaceId/chat/messages/:messageId/delete" },
+} as const satisfies RelayRouteDeclarations<WorkspaceMemberRoute>;
 
 export function isWorkspaceMemberRoute(route: { route: string }): route is WorkspaceMemberRoute {
-  return Object.hasOwn(WORKSPACE_MEMBER_ROUTE_PATTERNS, route.route);
+  return Object.hasOwn(WORKSPACE_MEMBER_ROUTE_DECLARATIONS, route.route);
 }
 
 const WORKSPACE_ACTIONS = {

@@ -10,7 +10,6 @@ import {
   type RelayAutomationGroupHandoverResponse,
 } from "@dohc/workspace-contracts/relay";
 import { badRequest, notFound, relayError } from "./errors";
-import { relayPathSegments } from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
 import type { AutomationServer } from "./storage/automationHosts";
 
@@ -20,36 +19,6 @@ import type { AutomationServer } from "./storage/automationHosts";
 export const AUTOMATION_HOST_BUCKET_CAPACITY = 60;
 export const AUTOMATION_HOST_REFILL_PER_SECOND = 1;
 export const AUTOMATION_HOST_MAX_OWNERS = 10_000;
-
-// Whether a path is one of these routes, read the way the router reads it,
-// so the relay's small body limit covers every spelling the router accepts.
-// The router takes a workspace id here unless the second segment names the
-// share or notice namespace.
-export function isAutomationHostPath(path: string | readonly string[]): boolean {
-  let parts: readonly string[];
-  try {
-    parts = typeof path === "string" ? relayPathSegments(path) : path;
-  } catch {
-    return false;
-  }
-  return (
-    parts.length >= 3 &&
-    parts.length <= 4 &&
-    parts[0] === "sync" &&
-    parts[1] !== "shares" &&
-    parts[1] !== "notices" &&
-    parts[2] === "automation-host"
-  );
-}
-
-// The largest request body a path takes, or null when it is not one of
-// these routes. A release carries the Group handover, so it takes more.
-export function automationHostMaxBodyBytes(path: string): number | null {
-  if (!isAutomationHostPath(path)) return null;
-  return relayPathSegments(path)[3] === "release"
-    ? AUTOMATION_HOST_RELEASE_MAX_BODY_BYTES
-    : AUTOMATION_HOST_MAX_BODY_BYTES;
-}
 
 const AUTOMATION_HOST_ACTIONS = ["check-in", "choose", "release", "take-over", "groups"] as const;
 
