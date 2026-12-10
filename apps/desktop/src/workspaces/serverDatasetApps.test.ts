@@ -1082,6 +1082,7 @@ it("serves single-Collection warm reads via ownerCopy, falls back on null/operat
       if (input.minRevision !== undefined && copyRevision < input.minRevision) return null;
       return { result: { source: "local-copy" }, revision: copyRevision, replayed: false };
     },
+    isReady: async () => true,
     noteServerWrite(datasetId, rev) {
       notedWrites.push({ datasetId, revision: rev });
     },
@@ -1217,6 +1218,9 @@ it("serves each Collection of a multi-Collection app from its own warm copy, and
     [id(11), 0],
   ]);
   const seenReads: Array<{ datasetId: string; minRevision?: number }> = [];
+  const noted: string[] = [];
+  // A copy that is not ready, as when its Collection was archived or lost its file.
+  const notReady = new Set<string>();
   const ownerCopy: ServerOwnerDatasetCopy = {
     async readIfReady(input) {
       seenReads.push({ datasetId: input.datasetId, minRevision: input.minRevision });
@@ -1224,7 +1228,8 @@ it("serves each Collection of a multi-Collection app from its own warm copy, and
       if (input.minRevision !== undefined && at < input.minRevision) return null;
       return { result: { copy: input.datasetId }, revision: at, replayed: false };
     },
-    noteServerWrite() {},
+    isReady: async (input) => !notReady.has(input.datasetId),
+    noteServerWrite: (datasetId) => noted.push(datasetId),
   };
   const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-server-copy-multi-"));
   cleanups.push(() => rm(workspaceRoot, { recursive: true, force: true }));
@@ -1259,6 +1264,7 @@ it("serves each Collection of a multi-Collection app from its own warm copy, and
     authorityRevision: published.authorityRevision,
     dataset: "one",
   })) as { revision: number };
+  expect(noted).toEqual([id(1)]);
   // The written Collection reads from the server until its copy catches up; the other stays local.
   f.trips.length = 0;
   expect(await read("one")).toMatchObject({ result: [{ name: "Ada" }] });
@@ -1270,6 +1276,11 @@ it("serves each Collection of a multi-Collection app from its own warm copy, and
   caughtUp.set(id(1), written.revision);
   expect(await read("one")).toMatchObject({ result: { copy: id(1) } });
   expect(f.trips).toEqual([]);
+
+  // The server stops the app when any of its Collections stops, so a copy that isn't ready sends every read there.
+  notReady.add(id(11));
+  expect(await read("one")).toMatchObject({ result: [{ name: "Ada" }] });
+  expect(f.trips.filter((trip) => trip.endsWith("invoke"))).toHaveLength(1);
 });
 
 it("queues concurrent relay requests per dataset at max 3, translates 429/503/409 errors, and isolates shared approval aborts", async () => {

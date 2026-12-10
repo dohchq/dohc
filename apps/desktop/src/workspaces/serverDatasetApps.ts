@@ -156,6 +156,13 @@ export interface ServerOwnerDatasetCopy {
     minRevision?: number;
     signal: AbortSignal;
   }): Promise<{ result: unknown; revision: number; replayed: boolean; profile?: "bulk" } | null>;
+  /** Whether the Collection's copy is live, unarchived, and at the app's revision. */
+  isReady(input: {
+    datasetId: string;
+    revision: number;
+    revisionSha256: string;
+    signal: AbortSignal;
+  }): Promise<boolean>;
   noteServerWrite(datasetId: string, revision?: number): void;
 }
 
@@ -519,6 +526,7 @@ export function createServerDatasetApps(options: {
     copy: ServerOwnerDatasetCopy,
     publicationId: string,
     authorityRevision: number,
+    capabilities: readonly AppDatasetCapability[],
     cap: AppDatasetCapability,
     operationId: string,
     input: JsonValue,
@@ -527,15 +535,32 @@ export function createServerDatasetApps(options: {
   ) => {
     try {
       const floor = minRevisions.get(cap.datasetId);
-      const local = await copy.readIfReady({
-        datasetId: cap.datasetId,
-        revision: cap.revision,
-        revisionSha256: cap.revisionSha256,
-        operationId,
-        input,
-        ...(floor !== undefined ? { minRevision: floor } : {}),
-        signal: signal ? AbortSignal.any([signal, options.lifetime]) : options.lifetime,
-      });
+      const stop = signal ? AbortSignal.any([signal, options.lifetime]) : options.lifetime;
+      // The server stops an app once any of its Collections is archived, deleted, or changed, so a local read waits
+      // for every one of them to be live here too.
+      const siblings = await Promise.all(
+        capabilities
+          .filter((other) => other !== cap)
+          .map((other) =>
+            copy.isReady({
+              datasetId: other.datasetId,
+              revision: other.revision,
+              revisionSha256: other.revisionSha256,
+              signal: stop,
+            }),
+          ),
+      );
+      const local = siblings.every(Boolean)
+        ? await copy.readIfReady({
+            datasetId: cap.datasetId,
+            revision: cap.revision,
+            revisionSha256: cap.revisionSha256,
+            operationId,
+            input,
+            ...(floor !== undefined ? { minRevision: floor } : {}),
+            signal: stop,
+          })
+        : null;
       if (local !== null) {
         signal?.throwIfAborted();
         current(publicationId, authorityRevision);
@@ -805,6 +830,7 @@ export function createServerDatasetApps(options: {
             copy,
             publicationId,
             authorityRevision,
+            capabilities,
             cap,
             found.operationId,
             input.input,

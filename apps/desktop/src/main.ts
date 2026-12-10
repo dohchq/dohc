@@ -8165,6 +8165,10 @@ function ownerAppCopyFor(
       const found = await open(input.datasetId, input.signal);
       return found ? found.copy.readIfReady({ ...input, ownerUserId: found.ownerUserId }) : null;
     },
+    async isReady(input) {
+      const found = await open(input.datasetId, input.signal);
+      return found ? found.copy.isReady(input) : false;
+    },
     noteServerWrite(datasetId, revision) {
       void open(datasetId, lifetime)
         .then((found) => found?.copy.noteServerWrite(revision))
