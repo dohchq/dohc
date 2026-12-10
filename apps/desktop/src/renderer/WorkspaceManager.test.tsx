@@ -240,7 +240,7 @@ describe("workspace manager", () => {
     expect(screen.getByRole("button", { name: "Create workspace" })).toBeTruthy();
   });
 
-  it("creates the named workspace with the island while the switch is on, and a plain one once it is off", async () => {
+  it("creates the named workspace with the island while the switch is on", async () => {
     const user = userEvent.setup();
     const onOpenWorkspace = vi.fn();
     bridge.workshopIslandOffered.mockResolvedValueOnce(true);
