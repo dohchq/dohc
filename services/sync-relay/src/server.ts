@@ -1,8 +1,11 @@
 import { createAppExternalCalls } from "./appExternalCalls";
-import { accountIsFenced, workspaceIsDeleted } from "./storage/accountDeletion";
-import { parseRoute } from "./relayRoute";
-import { SYNC_RELAY_REQUEST_LOG } from "./requestLog";
-import { RELAY_ROUTES } from "./relayRoutes";
+import { accountIsFenced } from "./storage/accountDeletion";
+import {
+  createRelayCallers,
+  createRelayDispatch,
+  type RelayRouteHandler,
+  type RelayRouteHandlers,
+} from "./relayDispatch";
 import { FORMAT_TWO_NOTES_HEADER } from "@dohc/workspace-contracts/relay-values";
 export { SYNC_RELAY_REQUEST_LOG } from "./requestLog";
 import { createWorkReferenceRoutes } from "./workReferenceRoutes";
@@ -147,7 +150,7 @@ import {
   type LinkJsonResponse,
 } from "./linkAuthority";
 import { createShareSummaries } from "./shareSummaries";
-import { createShareGrantRoutes } from "./shareGrantRoutes";
+import { createShareGrantRoutes, type ShareGrantTransitionRoute } from "./shareGrantRoutes";
 import { createShareInvitationEmailer } from "./shareInvitationEmail";
 import { createShareInventoryRoutes } from "./shareInventoryRoutes";
 import {
@@ -173,14 +176,14 @@ import {
   verifyRelayExchangeKey,
 } from "./linkSecurity";
 import { DiscussionActivityHub } from "./discussionActivity";
-import { createWorkspaceMemberRoutes, isWorkspaceMemberRoute } from "./workspaceMemberRoutes";
-import { createDirectMessageRoutes, isDirectMessageRoute } from "./directMessageRoutes";
+import { createWorkspaceMemberRoutes, type WorkspaceMemberRoute } from "./workspaceMemberRoutes";
+import { createDirectMessageRoutes, type DirectMessageRoute } from "./directMessageRoutes";
 import { PresenceHub } from "./presence";
 import { ReplicaWatches } from "./replicaWatches";
 import { createPresenceRoutes } from "./presenceRoutes";
 import { createProposalRoutes } from "./proposalRoutes";
 import { parseShareId, parseWorkspaceId } from "./requestInputs";
-import { parseStoredAnyShareSelectorJson, type ShareSelector } from "./shareFilter";
+import type { ShareSelector } from "./shareFilter";
 import { type SyncRelayStorage } from "./storage";
 import type { AutomationServer } from "./storage/automationHosts";
 import {
@@ -323,19 +326,6 @@ export interface CreateSyncRelayHandlerOptions {
 }
 
 const MAX_LINK_CURRENT_FILES = 5_000;
-
-const MEMBERSHIP_MANAGED_SHARE_ROUTES: ReadonlySet<string> = new Set([
-  "share-copy",
-  "share-undo",
-  "share-revoke",
-  "share-grant-revoke",
-  "share-grant-promote",
-  "share-link-create",
-  "share-link-rotate",
-  "share-link-retune",
-  "share-link-agents",
-  "share-link-agent-disconnect",
-]);
 
 export function createSyncRelayHandler({
   appPublicationLimits,
@@ -1530,141 +1520,51 @@ export function createSyncRelayHandler({
     streams: { admitLinkBlobBytes, respondWithLinkBytes },
     discussionActivity,
   });
-  const dispatch: SyncRelayHandler = async (request) => {
-    try {
-      const pathname = new URL(request.url).pathname;
-      if (
-        pathname === "/sync/live/named-sessions" ||
-        pathname === "/sync/live/named-sessions/resolve"
-      ) {
-        return namedBrowser ? await namedBrowser(request) : errorResponse(notFound());
-      }
-      if (pathname === NAMED_COLLECTIONS_PATH) {
-        return namedCollections ? await namedCollections(request) : errorResponse(notFound());
-      }
-      if (pathname === "/sync/live/named-documents") {
-        return namedDocuments ? await namedDocuments(request) : errorResponse(notFound());
-      }
-      if (pathname.startsWith("/sync/named-chat/")) {
-        return namedChat ? await namedChat(request) : errorResponse(notFound());
-      }
-      if (
-        pathname === `/sync${PUSH_DEVICES_PATH}` ||
-        pathname === `/sync${PUSH_DEVICE_PREFERENCES_PATH}`
-      ) {
-        return pushDevices ? await pushDevices(request) : errorResponse(notFound());
-      }
-      if (pathname.startsWith("/sync/push/")) {
-        return push ? await push(request) : errorResponse(notFound());
-      }
-      const route = parseRoute(request);
-      SYNC_RELAY_REQUEST_LOG.mark(request, RELAY_ROUTES[route.route].pattern);
-      if (route.route === "incoming-webhook") {
-        return await incomingWebhooks.respondToPublicIngress(request, route.token);
-      }
-      if (
-        route.route === "work-reference" ||
-        route.route === "work-references" ||
-        route.route === "share-work-references" ||
-        route.route === "internal-work-reference"
-      ) {
-        if (request.headers.has("cookie")) throw notFound();
-        if (
-          route.route === "internal-work-reference" &&
-          (!relayExchangeKeyHash || !hasValidRelayExchangeKey(request))
-        )
-          throw notFound();
-        const respond = createWorkReferenceRoutes(storage, linkKey, nowMs);
-        if (request.headers.get("authorization")?.startsWith("LinkCapability ")) {
-          const { capabilityToken, capability } = requireLinkCapability(request);
-          const secret = request.headers.get("x-dohc-link-profile-secret");
-          const datasetAuth =
-            secret && linkKey && LINK_SECRET_PATTERN.test(secret)
-              ? {
-                  kind: "link" as const,
-                  capabilityHash: capability.session.capabilityHash,
-                  profileTokenHash: hashLinkProfileSecret(secret, linkKey),
-                }
-              : undefined;
-          return await respond(request, route, {
-            kind: "link",
-            grantId: capability.grantId,
-            generation: capability.generation,
-            datasetAuth,
-            requireSession: () => {
-              requireFreshLinkRead(capabilityToken, capability);
-            },
-          });
-        }
-        const actor = await resolveActor(
-          request,
-          route.route === "work-references" ? route.workspaceId : "",
-        );
-        return await respond(request, route, { kind: "user", userId: actor.userId });
-      }
-      if (route.route === "link-exchange") {
-        if (request.method !== "POST") throw relayError("method_not_allowed");
-        return await respondToLinkExchange(request);
-      }
-      if (route.route === "link-refresh") {
-        if (request.method !== "POST") throw relayError("method_not_allowed");
-        return respondToLinkRefresh(request);
-      }
-      if (route.route === "link-handoff") {
-        if (request.method !== "POST") throw relayError("method_not_allowed");
-        return respondToLinkHandoff(request);
-      }
-      if (
-        route.route === "agent-clients" ||
-        route.route === "agent-authorizations" ||
-        route.route === "agent-token" ||
-        route.route === "agent-introspect"
-      ) {
-        return await respondToAgentSignIn(request, route);
-      }
-      if (route.route === "agent-chat") {
-        return await respondToAgentChat(request, route);
-      }
-      if (route.route === "personal-agent-tools") {
-        return await respondToPersonalAgentTools(request, route);
-      }
-      if (route.route === "link-redeem") {
-        if (request.method !== "POST") throw relayError("method_not_allowed");
-        const actor = await resolveActor(request, "");
-        return await respondToLinkRedeem(request, actor.userId);
-      }
-      if (route.route === "link-discussion") {
-        return await respondToLinkDiscussion(request);
-      }
-      if (route.route === "link-discussion-activity") {
-        return await respondToLinkDiscussionActivity(request);
-      }
-      if (route.route === "link-chat-channels" || route.route === "link-chat-messages") {
-        return await respondToLinkChat(request, route);
-      }
-      if (route.route === "link-collection-writes") {
-        if (!respondToLinkCollectionWrites) throw notFound();
-        return await respondToLinkCollectionWrites(request);
-      }
-      if (route.route === "share-discussion") {
-        return await respondToShareDiscussion(request, route.shareId);
-      }
-      if (route.route === "share-discussion-activity") {
-        return await respondToShareDiscussionActivity(request, route.shareId);
-      }
-      if (route.route === "share-discussion-moderation") {
-        return await respondToShareDiscussionModeration(request, route.shareId);
-      }
-      if (
-        route.route === "link-share" ||
-        route.route === "link-current" ||
-        route.route === "link-log" ||
-        route.route === "link-blob"
-      ) {
-        return await respondToLinkRead(request, route);
-      }
-      if (route.route === "named-dataset") {
-        if (!respondToDataset) throw notFound();
+  const callers = createRelayCallers({
+    storage,
+    resolveActor,
+    resolveDesktopSession: resolvePhoneCapableAccountSession ?? resolveAccountSession,
+    issuesLinks: !!linkKey && !!shareWebOrigin,
+  });
+  const respondToWorkReferences: RelayRouteHandler<
+    "work-reference" | "work-references" | "share-work-references" | "internal-work-reference"
+  > = async (request, route) => {
+    if (request.headers.has("cookie")) throw notFound();
+    if (
+      route.route === "internal-work-reference" &&
+      (!relayExchangeKeyHash || !hasValidRelayExchangeKey(request))
+    )
+      throw notFound();
+    const respond = createWorkReferenceRoutes(storage, linkKey, nowMs);
+    if (request.headers.get("authorization")?.startsWith("LinkCapability ")) {
+      const { capabilityToken, capability } = requireLinkCapability(request);
+      const secret = request.headers.get("x-dohc-link-profile-secret");
+      const datasetAuth =
+        secret && linkKey && LINK_SECRET_PATTERN.test(secret)
+          ? {
+              kind: "link" as const,
+              capabilityHash: capability.session.capabilityHash,
+              profileTokenHash: hashLinkProfileSecret(secret, linkKey),
+            }
+          : undefined;
+      return await respond(request, route, {
+        kind: "link",
+        grantId: capability.grantId,
+        generation: capability.generation,
+        datasetAuth,
+        requireSession: () => {
+          requireFreshLinkRead(capabilityToken, capability);
+        },
+      });
+    }
+    const actor = await resolveActor(
+      request,
+      route.route === "work-references" ? route.workspaceId : "",
+    );
+    return await respond(request, route, { kind: "user", userId: actor.userId });
+  };
+  const respondToNamedDataset: RelayRouteHandler<"named-dataset"> | undefined = respondToDataset
+    ? async (request, route) => {
         const authorization = request.headers.get("authorization");
         if (
           request.headers.has("cookie") ||
@@ -1710,114 +1610,107 @@ export function createSyncRelayHandler({
             { message: "Collection access changed. Refresh the Collection." },
             {
               status: 409,
-              headers: { "cache-control": "no-store", "x-dohc-dataset-access": currentFingerprint },
+              headers: {
+                "cache-control": "no-store",
+                "x-dohc-dataset-access": currentFingerprint,
+              },
             },
           );
         }
         response.headers.set("x-dohc-dataset-access", fingerprint);
         return response;
       }
-      if (route.route === "dataset" || route.route === "dataset-replica") {
-        if (!respondToDataset) throw notFound();
-        const authorization = request.headers.get("authorization");
-        if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-          throw notFound();
-        const actor = await resolveActor(
-          new Request(request.url, {
-            headers: { authorization: authorization! },
-            signal: request.signal,
-          }),
-          route.workspaceId,
-        );
-        if (actor.workspaceId !== route.workspaceId) throw notFound();
-        const grant = request.headers.get("x-dohc-dataset-grant");
-        if (route.route === "dataset" && route.action === "export") {
-          if (
-            !respondToDatasetExport ||
-            grant !== null ||
-            !route.datasetId ||
-            new URL(request.url).search
-          )
+    : undefined;
+  const respondToWorkspaceDataset: RelayRouteHandler<"dataset" | "dataset-replica"> | undefined =
+    respondToDataset
+      ? async (request, route) => {
+          const authorization = request.headers.get("authorization");
+          if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
             throw notFound();
-          return respondToDatasetExport(
+          const actor = await resolveActor(
+            new Request(request.url, {
+              headers: { authorization: authorization! },
+              signal: request.signal,
+            }),
+            route.workspaceId,
+          );
+          if (actor.workspaceId !== route.workspaceId) throw notFound();
+          const grant = request.headers.get("x-dohc-dataset-grant");
+          if (route.route === "dataset" && route.action === "export") {
+            if (
+              !respondToDatasetExport ||
+              grant !== null ||
+              !route.datasetId ||
+              new URL(request.url).search
+            )
+              throw notFound();
+            return respondToDatasetExport(
+              request,
+              { workspaceId: route.workspaceId, datasetId: route.datasetId, action: "export" },
+              { kind: "named", workspaceId: route.workspaceId, userId: actor.userId },
+            );
+          }
+          if (route.route === "dataset-replica") {
+            if (!respondToDatasetReplica || grant !== null) throw notFound();
+            return await respondToDatasetReplica(request, route, {
+              kind: "named",
+              workspaceId: route.workspaceId,
+              userId: actor.userId,
+            });
+          }
+          return await respondToDataset(
             request,
-            { workspaceId: route.workspaceId, datasetId: route.datasetId, action: "export" },
-            { kind: "named", workspaceId: route.workspaceId, userId: actor.userId },
+            route,
+            {
+              kind: "named",
+              workspaceId: route.workspaceId,
+              userId: actor.userId,
+              ...(grant === null ? {} : { grantId: parseShareId(grant) }),
+            },
+            fromDesktop(request, actor.userId),
           );
         }
-        if (route.route === "dataset-replica") {
-          if (!respondToDatasetReplica || grant !== null) throw notFound();
-          return await respondToDatasetReplica(request, route, {
-            kind: "named",
-            workspaceId: route.workspaceId,
-            userId: actor.userId,
-          });
-        }
-        return await respondToDataset(
-          request,
-          route,
-          {
-            kind: "named",
-            workspaceId: route.workspaceId,
-            userId: actor.userId,
-            ...(grant === null ? {} : { grantId: parseShareId(grant) }),
-          },
-          fromDesktop(request, actor.userId),
-        );
-      }
-      if (route.route === "member-apps") {
-        if (!respondToMemberApps) throw notFound();
-        const authorization = request.headers.get("authorization");
-        if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-          throw notFound();
-        const actor = await resolveNamedActor(
-          new Request(request.url, {
-            headers: { authorization: authorization! },
-            signal: request.signal,
-          }),
-          route.workspaceId,
-        );
-        if (actor.workspaceId !== route.workspaceId) throw notFound();
-        return await respondToMemberApps(request, route, actor.userId);
-      }
-      if (route.route === "owner-app-publication" || route.route === "owner-app-responses") {
-        const authorization = request.headers.get("authorization");
-        if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-          throw notFound();
-        // Owner publication uses explicit desktop/agent credentials, never ambient browser cookies.
-        const actor = await resolveActor(
-          new Request(request.url, {
-            headers: { authorization: authorization! },
-            signal: request.signal,
-          }),
-          route.workspaceId,
-        );
-        if (actor.workspaceId !== route.workspaceId) throw notFound();
-        if (route.route === "owner-app-responses")
-          return readOwnerAppResponses(request, route, actor.userId, storage);
-        const answer = await respondToOwnerAppPublication(
-          request,
-          route,
-          actor.userId,
-          fromDesktop(request, actor.userId),
-        );
-        // Withdrawing, reactivating, and changing Collection approval each move the authority revision.
-        if (
-          answer.ok &&
-          "publicationId" in route &&
-          route.action !== "read" &&
-          route.action !== "readiness"
-        )
-          for (const scope of [{ userId: actor.userId }, { joined: true as const }])
-            phoneApps.end({
-              ...scope,
-              workspaceId: route.workspaceId,
-              publicationId: route.publicationId,
-            });
-        return answer;
-      }
-      if (route.route === "app-backend") {
-        if (!respondToDatasetApp) throw notFound();
+      : undefined;
+  const respondToOwnerApps: RelayRouteHandler<
+    "owner-app-publication" | "owner-app-responses"
+  > = async (request, route) => {
+    const authorization = request.headers.get("authorization");
+    if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
+      throw notFound();
+    // Owner publication uses explicit desktop/agent credentials, never ambient browser cookies.
+    const actor = await resolveActor(
+      new Request(request.url, {
+        headers: { authorization: authorization! },
+        signal: request.signal,
+      }),
+      route.workspaceId,
+    );
+    if (actor.workspaceId !== route.workspaceId) throw notFound();
+    if (route.route === "owner-app-responses")
+      return readOwnerAppResponses(request, route, actor.userId, storage);
+    const answer = await respondToOwnerAppPublication(
+      request,
+      route,
+      actor.userId,
+      fromDesktop(request, actor.userId),
+    );
+    // Withdrawing, reactivating, and changing Collection approval each move the authority revision.
+    if (
+      answer.ok &&
+      "publicationId" in route &&
+      route.action !== "read" &&
+      route.action !== "readiness"
+    )
+      for (const scope of [{ userId: actor.userId }, { joined: true as const }])
+        phoneApps.end({
+          ...scope,
+          workspaceId: route.workspaceId,
+          publicationId: route.publicationId,
+        });
+    return answer;
+  };
+  const respondToAppBackend: RelayRouteHandler<"app-backend"> | undefined = respondToDatasetApp
+    ? async (request, route) => {
         if (!route.workspaceId) {
           if (!appPublicationLimits || !linkKey || request.headers.has("cookie")) throw notFound();
           const { capability } =
@@ -1930,31 +1823,175 @@ export function createSyncRelayHandler({
         };
         return await respondToDatasetApp(request, route, auth, false, signedIn);
       }
-      if (route.route === "link-app-publication")
-        return respondToLinkAppPublication(request, route);
-      if (route.route === "link-app-collection")
-        return await respondToLinkAppCollection(request, route);
-      if (route.route === "automation-presses") {
-        // Desktop and agent credentials only, never ambient browser cookies.
-        const authorization = request.headers.get("authorization");
-        if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-          throw notFound();
-        const actor = await resolveActor(
-          new Request(request.url, {
-            headers: { authorization: authorization! },
-            signal: request.signal,
-          }),
-          route.workspaceId,
+    : undefined;
+  // Desktop and agent credentials only, never ambient browser cookies.
+  const respondToLiveRoom: RelayRouteHandler<"live-pauses" | "live-notes"> = async (
+    request,
+    route,
+  ) => {
+    const authorization = request.headers.get("authorization");
+    if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
+      throw notFound();
+    const actor = await resolveActor(
+      new Request(request.url, {
+        headers: { authorization: authorization! },
+        signal: request.signal,
+      }),
+      route.workspaceId,
+    );
+    if (actor.workspaceId !== route.workspaceId) throw notFound();
+    return route.route === "live-notes"
+      ? await respondToLiveNotes(request, route, actor.userId)
+      : await respondToLivePauses(request, route, actor.userId);
+  };
+  const respondToDirect: RelayRouteHandler<DirectMessageRoute["route"]> = async (
+    request,
+    route,
+  ) => {
+    const actor = resolvePhoneCapableAccountSession
+      ? await bearerAccountSession(storage, resolvePhoneCapableAccountSession, request)
+      : await (async () => {
+          const authorization = request.headers.get("authorization");
+          if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
+            throw notFound();
+          return await resolveActor(
+            new Request(request.url, {
+              headers: { authorization: authorization! },
+              signal: request.signal,
+            }),
+            "",
+          );
+        })();
+    return await respondToDirectMessages(request, route, actor);
+  };
+  // Desktop and agent credentials only, never ambient browser cookies. A read with `scope` or `wait` takes the account session itself.
+  const respondToNoticeRoute: RelayRouteHandler<"notices" | "notice-marks"> = async (
+    request,
+    route,
+  ) =>
+    await respondToNotices(request, route, async () => {
+      const authorization = request.headers.get("authorization");
+      if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
+        throw notFound();
+      const actor = await resolveActor(
+        new Request(request.url, {
+          headers: { authorization: authorization! },
+          signal: request.signal,
+        }),
+        "",
+      );
+      return actor.userId;
+    });
+  // The account's own Bearer sign-in, never ambient browser cookies. A phone may list,
+  // sign out, remove and restore agents, but never change what one reaches or how it shows.
+  const respondToPersonalAgents:
+    | RelayRouteHandler<"personal-agents" | "personal-agent">
+    | undefined = resolvePhoneCapableAccountSession
+    ? async (request, route) => {
+        const session = await bearerAccountSession(
+          storage,
+          resolvePhoneCapableAccountSession,
+          request,
         );
-        if (actor.workspaceId !== route.workspaceId) throw notFound();
-        return await automationPresses.respondToHost(request, route, actor.userId);
+        if (
+          session.clientKind === "phone" &&
+          route.route === "personal-agent" &&
+          (route.action === "reach" || route.action === "name" || route.action === "hue")
+        )
+          throw notFound();
+        return await personalAgents.respondToOwner(request, route, session.userId);
       }
-      if (route.route === "held-documents") {
-        // Desktop and agent credentials only, never ambient browser cookies.
+    : undefined;
+  const respondToShareInventoryRoute: RelayRouteHandler<
+    "shares-list" | "share" | "share-move-path" | "share-access" | "share-copy"
+  > = async (request, route, actor) => {
+    const response = await respondToShareInventory(request, route, actor);
+    if (route.route === "share-move-path") terminateLinkStreamsForShare(route.shareId);
+    return response;
+  };
+  const respondToGrantTransition: RelayRouteHandler<ShareGrantTransitionRoute["route"]> = (
+    request,
+    route,
+    actor,
+  ) => respondToShareGrantTransition(request, route, actor);
+  const respondToMembers: RelayRouteHandler<Exclude<WorkspaceMemberRoute["route"], "members">> = (
+    request,
+    route,
+    actor,
+  ) => respondToWorkspaceMembers(request, route, actor);
+  const respondToShareCreation: RelayRouteHandler<
+    "share-link-create-atomic" | "share-link-create" | "shares-create"
+  > = async (request, route, actor) => {
+    if (route.route === "share-link-create-atomic" && request.method === "GET") {
+      return await respondToWorkspaceLinkInventory(request, route.workspaceId, actor);
+    }
+    return await respondToWorkspaceShareCreation(request, route, actor);
+  };
+  const respondToWorkspaceLog: RelayRouteHandler<"log" | "log-coordinate"> = async (
+    request,
+    route,
+    actor,
+  ) =>
+    await respondToWorkspaceReplication(request, route, actor, undefined, async () => {
+      const current = await resolveActor(request, route.workspaceId);
+      if (current.userId !== actor.userId) throw notFound();
+    });
+  const handlers: RelayRouteHandlers = {
+    "incoming-webhook": (request, route) =>
+      incomingWebhooks.respondToPublicIngress(request, route.token),
+    "work-reference": respondToWorkReferences,
+    "work-references": respondToWorkReferences,
+    "share-work-references": respondToWorkReferences,
+    "internal-work-reference": respondToWorkReferences,
+    "link-exchange": async (request) => {
+      if (request.method !== "POST") throw relayError("method_not_allowed");
+      return await respondToLinkExchange(request);
+    },
+    "link-refresh": (request) => {
+      if (request.method !== "POST") throw relayError("method_not_allowed");
+      return respondToLinkRefresh(request);
+    },
+    "link-handoff": (request) => {
+      if (request.method !== "POST") throw relayError("method_not_allowed");
+      return respondToLinkHandoff(request);
+    },
+    "agent-clients": respondToAgentSignIn,
+    "agent-authorizations": respondToAgentSignIn,
+    "agent-token": respondToAgentSignIn,
+    "agent-introspect": respondToAgentSignIn,
+    "agent-chat": respondToAgentChat,
+    "personal-agent-tools": respondToPersonalAgentTools,
+    "link-redeem": async (request, route) => {
+      if (request.method !== "POST") throw relayError("method_not_allowed");
+      const actor = await callers.signedIn(request, route);
+      return await respondToLinkRedeem(request, actor.userId);
+    },
+    "link-discussion": (request) => respondToLinkDiscussion(request),
+    "link-discussion-activity": (request) => respondToLinkDiscussionActivity(request),
+    "link-chat-channels": respondToLinkChat,
+    "link-chat-messages": respondToLinkChat,
+    "link-collection-writes": respondToLinkCollectionWrites
+      ? (request) => respondToLinkCollectionWrites(request)
+      : undefined,
+    "share-discussion": (request, route) => respondToShareDiscussion(request, route.shareId),
+    "share-discussion-activity": (request, route) =>
+      respondToShareDiscussionActivity(request, route.shareId),
+    "share-discussion-moderation": (request, route) =>
+      respondToShareDiscussionModeration(request, route.shareId),
+    "link-share": respondToLinkRead,
+    "link-current": respondToLinkRead,
+    "link-log": respondToLinkRead,
+    "link-blob": respondToLinkRead,
+    "named-dataset": respondToNamedDataset,
+    dataset: respondToWorkspaceDataset,
+    "dataset-replica": respondToWorkspaceDataset,
+    "member-apps":
+      respondToMemberApps &&
+      (async (request, route) => {
         const authorization = request.headers.get("authorization");
         if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
           throw notFound();
-        const actor = await resolveActor(
+        const actor = await resolveNamedActor(
           new Request(request.url, {
             headers: { authorization: authorization! },
             signal: request.signal,
@@ -1962,122 +1999,106 @@ export function createSyncRelayHandler({
           route.workspaceId,
         );
         if (actor.workspaceId !== route.workspaceId) throw notFound();
-        return await respondToHeldDocuments(request, route, actor.userId);
-      }
-      if (route.route === "live-pauses" || route.route === "live-notes") {
-        // Desktop and agent credentials only, never ambient browser cookies.
-        const authorization = request.headers.get("authorization");
-        if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-          throw notFound();
-        const actor = await resolveActor(
-          new Request(request.url, {
-            headers: { authorization: authorization! },
-            signal: request.signal,
-          }),
-          route.workspaceId,
-        );
-        if (actor.workspaceId !== route.workspaceId) throw notFound();
-        return route.route === "live-notes"
-          ? await respondToLiveNotes(request, route, actor.userId)
-          : await respondToLivePauses(request, route, actor.userId);
-      }
-      if (route.route === "automation-host") {
-        // Desktop and agent credentials only, never ambient browser cookies.
-        const authorization = request.headers.get("authorization");
-        if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-          throw notFound();
-        const actor = await resolveActor(
-          new Request(request.url, {
-            headers: { authorization: authorization! },
-            signal: request.signal,
-          }),
-          route.workspaceId,
-        );
-        if (actor.workspaceId !== route.workspaceId) throw notFound();
-        return await respondToAutomationHost(request, route, actor.userId);
-      }
-      if (route.route === "automation-server") {
-        // Desktop and agent credentials only, never ambient browser cookies.
-        const authorization = request.headers.get("authorization");
-        if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-          throw notFound();
-        const actor = await resolveActor(
-          new Request(request.url, {
-            headers: { authorization: authorization! },
-            signal: request.signal,
-          }),
-          route.workspaceId,
-        );
-        if (actor.workspaceId !== route.workspaceId) throw notFound();
-        let recheckDesktopHttpApproval: (() => Promise<void>) | undefined;
-        if (route.action === "allow") {
-          const sessionResolver = resolvePhoneCapableAccountSession ?? resolveAccountSession;
-          if (sessionResolver) {
-            const verifyDesktopOwnerSession = async () => {
-              const session = await bearerAccountSession(storage, sessionResolver, request);
-              if (
-                session.clientKind !== "desktop" ||
-                session.userId !== actor.userId ||
-                workspaceIsDeleted(storage, route.workspaceId) ||
-                !storage.workspaceIsOwnedBy(route.workspaceId, session.userId)
-              ) {
-                throw notFound();
-              }
-              return session;
-            };
-            try {
-              const initialDesktopSession = await verifyDesktopOwnerSession();
-              recheckDesktopHttpApproval = async () => {
-                const current = await verifyDesktopOwnerSession();
-                if (current.sessionId !== initialDesktopSession.sessionId) {
-                  throw notFound();
-                }
-              };
-            } catch {
-              recheckDesktopHttpApproval = undefined;
-            }
-          }
+        return await respondToMemberApps(request, route, actor.userId);
+      }),
+    "owner-app-publication": respondToOwnerApps,
+    "owner-app-responses": respondToOwnerApps,
+    "app-backend": respondToAppBackend,
+    "link-app-publication": respondToLinkAppPublication,
+    "link-app-collection": respondToLinkAppCollection,
+    "automation-presses": async (request, route) => {
+      // Desktop and agent credentials only, never ambient browser cookies.
+      const authorization = request.headers.get("authorization");
+      if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
+        throw notFound();
+      const actor = await resolveActor(
+        new Request(request.url, {
+          headers: { authorization: authorization! },
+          signal: request.signal,
+        }),
+        route.workspaceId,
+      );
+      if (actor.workspaceId !== route.workspaceId) throw notFound();
+      return await automationPresses.respondToHost(request, route, actor.userId);
+    },
+    "held-documents": async (request, route) => {
+      // Desktop and agent credentials only, never ambient browser cookies.
+      const authorization = request.headers.get("authorization");
+      if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
+        throw notFound();
+      const actor = await resolveActor(
+        new Request(request.url, {
+          headers: { authorization: authorization! },
+          signal: request.signal,
+        }),
+        route.workspaceId,
+      );
+      if (actor.workspaceId !== route.workspaceId) throw notFound();
+      return await respondToHeldDocuments(request, route, actor.userId);
+    },
+    "live-pauses": respondToLiveRoom,
+    "live-notes": respondToLiveRoom,
+    "automation-host": async (request, route) => {
+      // Desktop and agent credentials only, never ambient browser cookies.
+      const authorization = request.headers.get("authorization");
+      if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
+        throw notFound();
+      const actor = await resolveActor(
+        new Request(request.url, {
+          headers: { authorization: authorization! },
+          signal: request.signal,
+        }),
+        route.workspaceId,
+      );
+      if (actor.workspaceId !== route.workspaceId) throw notFound();
+      return await respondToAutomationHost(request, route, actor.userId);
+    },
+    "automation-server": async (request, route) => {
+      // Desktop and agent credentials only, never ambient browser cookies.
+      const authorization = request.headers.get("authorization");
+      if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
+        throw notFound();
+      const actor = await resolveActor(
+        new Request(request.url, {
+          headers: { authorization: authorization! },
+          signal: request.signal,
+        }),
+        route.workspaceId,
+      );
+      if (actor.workspaceId !== route.workspaceId) throw notFound();
+      let recheckDesktopHttpApproval: (() => Promise<void>) | undefined;
+      if (route.action === "allow") {
+        try {
+          const owner = await callers.desktopOwner(request, route.workspaceId);
+          if (owner.session.userId !== actor.userId) throw notFound();
+          recheckDesktopHttpApproval = owner.recheck;
+        } catch {
+          recheckDesktopHttpApproval = undefined;
         }
-        return await respondToAutomationServer(request, route, actor.userId, {
-          ...(recheckDesktopHttpApproval ? { recheckDesktopHttpApproval } : {}),
-        });
       }
+      return await respondToAutomationServer(request, route, actor.userId, {
+        ...(recheckDesktopHttpApproval ? { recheckDesktopHttpApproval } : {}),
+      });
+    },
+    "account-workspaces": respondToAccountWorkspaces,
+    "account-workspace": respondToAccountWorkspaces,
+    "account-workspace-last-seen": respondToAccountWorkspaces,
+    "account-sessions": respondToAccountSessions,
+    "account-session-revoke": respondToAccountSessions,
+    "account-operation": respondToAccountOperation,
+    "direct-conversations": respondToDirect,
+    "direct-resolve": respondToDirect,
+    "direct-send": respondToDirect,
+    "direct-send-attached": respondToDirect,
+    "direct-upload-attachment": respondToDirect,
+    "direct-staged-attachment": respondToDirect,
+    "direct-attachment": respondToDirect,
+    "direct-activity": respondToDirect,
+    "direct-messages": respondToDirect,
+    "direct-read": respondToDirect,
+    "direct-block": respondToDirect,
+    members: async (request, route) => {
       if (
-        route.route === "account-workspaces" ||
-        route.route === "account-workspace" ||
-        route.route === "account-workspace-last-seen"
-      ) {
-        if (!respondToAccountWorkspaces) throw notFound();
-        return await respondToAccountWorkspaces(request, route);
-      }
-      if (route.route === "account-sessions" || route.route === "account-session-revoke") {
-        if (!respondToAccountSessions) throw notFound();
-        return await respondToAccountSessions(request, route);
-      }
-      if (route.route === "account-operation") {
-        if (!respondToAccountOperation) throw notFound();
-        return await respondToAccountOperation(request, route);
-      }
-      const bearerActor = async (workspaceId: string) => {
-        const authorization = request.headers.get("authorization");
-        if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-          throw notFound();
-        return await resolveActor(
-          new Request(request.url, {
-            headers: { authorization: authorization! },
-            signal: request.signal,
-          }),
-          workspaceId,
-        );
-      };
-      if (isDirectMessageRoute(route)) {
-        const actor = resolvePhoneCapableAccountSession
-          ? await bearerAccountSession(storage, resolvePhoneCapableAccountSession, request)
-          : await bearerActor("");
-        return await respondToDirectMessages(request, route, actor);
-      }
-      if (
-        route.route === "members" &&
         request.method === "GET" &&
         resolvePhoneCapableAccountSession &&
         !request.headers.has("cookie") &&
@@ -2099,251 +2120,163 @@ export function createSyncRelayHandler({
           });
         }
       }
-      if (
-        route.route === "chat-runners" ||
-        route.route === "chat-wakes" ||
-        route.route === "chat-wake"
-      ) {
-        if (!respondToChatWakes) throw notFound();
-        return await respondToChatWakes(request, route);
-      }
-      if (route.route === "notices" || route.route === "notice-marks") {
-        // Desktop and agent credentials only, never ambient browser cookies. A read with `scope` or `wait` takes the account session itself.
-        return await respondToNotices(request, route, async () => {
-          const authorization = request.headers.get("authorization");
-          if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-            throw notFound();
-          const actor = await resolveActor(
-            new Request(request.url, {
-              headers: { authorization: authorization! },
-              signal: request.signal,
-            }),
-            "",
-          );
-          return actor.userId;
-        });
-      }
-      if (route.route === "personal-agents" || route.route === "personal-agent") {
-        // The account's own Bearer sign-in, never ambient browser cookies. A phone may list,
-        // sign out, remove and restore agents, but never change what one reaches or how it shows.
-        if (!resolvePhoneCapableAccountSession) throw notFound();
-        const session = await bearerAccountSession(
-          storage,
-          resolvePhoneCapableAccountSession,
-          request,
-        );
-        if (
-          session.clientKind === "phone" &&
-          route.route === "personal-agent" &&
-          (route.action === "reach" || route.action === "name" || route.action === "hue")
-        )
-          throw notFound();
-        return await personalAgents.respondToOwner(request, route, session.userId);
-      }
-      if (route.route === "workspace-name") {
-        // The account's own credential only, never ambient browser cookies.
-        const authorization = request.headers.get("authorization");
-        if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-          throw notFound();
-        const actor = await resolveActor(
-          new Request(request.url, {
-            headers: { authorization: authorization! },
-            signal: request.signal,
-          }),
-          route.workspaceId,
-        );
-        return await respondToWorkspaceName(storage, request, route.workspaceId, actor.userId);
-      }
-      if (
-        route.route === "workspace-secrets" ||
-        route.route === "workspace-secret" ||
-        route.route === "workspace-http-approvals" ||
-        route.route === "workspace-outbound-dispatch" ||
-        route.route === "workspace-webhooks" ||
-        route.route === "workspace-webhook" ||
-        route.route === "workspace-webhook-rotate"
-      ) {
-        const sessionResolver = resolvePhoneCapableAccountSession ?? resolveAccountSession;
-        if (!sessionResolver) throw notFound();
-        const authorizeDesktopOwner = async () => {
-          const session = await bearerAccountSession(storage, sessionResolver, request);
-          if (session.clientKind !== "desktop") throw notFound();
-          if (
-            workspaceIsDeleted(storage, route.workspaceId) ||
-            !storage.workspaceIsOwnedBy(route.workspaceId, session.userId)
-          ) {
-            throw notFound();
-          }
-          return session;
-        };
-        const session = await authorizeDesktopOwner();
-        const recheckSession = async () => {
-          const current = await authorizeDesktopOwner();
-          if (current.userId !== session.userId || current.sessionId !== session.sessionId) {
-            throw notFound();
-          }
-        };
-        if (route.route === "workspace-secrets" || route.route === "workspace-secret") {
-          return await respondToWorkspaceSecrets(request, route, session.userId, recheckSession);
-        }
-        if (
-          route.route === "workspace-webhooks" ||
-          route.route === "workspace-webhook" ||
-          route.route === "workspace-webhook-rotate"
-        ) {
-          return await incomingWebhooks.respondToOwnerManagement(
-            request,
-            route,
-            session.userId,
-            recheckSession,
-          );
-        }
-        return await respondToOutboundWebhooks(request, route, session.userId, recheckSession);
-      }
-      const actor = await resolveActor(request, "workspaceId" in route ? route.workspaceId : "");
-      if (
-        request.method === "POST" &&
-        (!linkKey || !shareWebOrigin) &&
-        (route.route === "share-link-create-atomic" ||
-          route.route === "share-link-create" ||
-          route.route === "share-link-rotate")
-      ) {
+      return await respondToWorkspaceMembers(
+        request,
+        route,
+        await callers.signedIn(request, route),
+      );
+    },
+    "chat-runners": respondToChatWakes,
+    "chat-wakes": respondToChatWakes,
+    "chat-wake": respondToChatWakes,
+    notices: respondToNoticeRoute,
+    "notice-marks": respondToNoticeRoute,
+    "personal-agents": respondToPersonalAgents,
+    "personal-agent": respondToPersonalAgents,
+    "workspace-name": async (request, route) => {
+      // The account's own credential only, never ambient browser cookies.
+      const authorization = request.headers.get("authorization");
+      if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
         throw notFound();
-      }
-
-      if (route.route === "workspaces") {
-        return await respondToWorkspaceRegistration(request, actor);
-      }
-
-      // People join and leave a workspace share through its members routes.
-      // The generic share changes would end, restore, copy, or link a member
-      // grant behind the membership's back. Only the owner may make them, so
-      // anyone else gets their usual 404 and learns nothing about the share.
-      if (MEMBERSHIP_MANAGED_SHARE_ROUTES.has(route.route) && "shareId" in route) {
-        const stored = storage.getShare(route.shareId);
-        const selector =
-          stored?.granterUserId === actor.userId
-            ? parseStoredAnyShareSelectorJson(stored.selectorJson)
-            : null;
-        if (selector && "kind" in selector && selector.kind === "workspace")
-          throw relayError("workspace_share_managed");
-      }
-
+      const actor = await resolveActor(
+        new Request(request.url, {
+          headers: { authorization: authorization! },
+          signal: request.signal,
+        }),
+        route.workspaceId,
+      );
+      return await respondToWorkspaceName(storage, request, route.workspaceId, actor.userId);
+    },
+    "workspace-secrets": (request, route, owner) =>
+      respondToWorkspaceSecrets(request, route, owner.session.userId, owner.recheck),
+    "workspace-secret": (request, route, owner) =>
+      respondToWorkspaceSecrets(request, route, owner.session.userId, owner.recheck),
+    "workspace-webhooks": (request, route, owner) =>
+      incomingWebhooks.respondToOwnerManagement(
+        request,
+        route,
+        owner.session.userId,
+        owner.recheck,
+      ),
+    "workspace-webhook": (request, route, owner) =>
+      incomingWebhooks.respondToOwnerManagement(
+        request,
+        route,
+        owner.session.userId,
+        owner.recheck,
+      ),
+    "workspace-webhook-rotate": (request, route, owner) =>
+      incomingWebhooks.respondToOwnerManagement(
+        request,
+        route,
+        owner.session.userId,
+        owner.recheck,
+      ),
+    "workspace-http-approvals": (request, route, owner) =>
+      respondToOutboundWebhooks(request, route, owner.session.userId, owner.recheck),
+    "workspace-outbound-dispatch": (request, route, owner) =>
+      respondToOutboundWebhooks(request, route, owner.session.userId, owner.recheck),
+    workspaces: (request, _route, actor) => respondToWorkspaceRegistration(request, actor),
+    "shares-list": respondToShareInventoryRoute,
+    share: respondToShareInventoryRoute,
+    "share-move-path": respondToShareInventoryRoute,
+    "share-access": respondToShareInventoryRoute,
+    "share-copy": respondToShareInventoryRoute,
+    "share-link-rotate": respondToGrantTransition,
+    "share-link-retune": respondToGrantTransition,
+    "share-grant-promote": respondToGrantTransition,
+    "share-grant-retune": respondToGrantTransition,
+    "share-grant-revoke": respondToGrantTransition,
+    "share-grant-invitation-email": respondToGrantTransition,
+    "share-undo": respondToGrantTransition,
+    "share-leave": respondToGrantTransition,
+    "share-revoke": respondToGrantTransition,
+    "share-link-agents": respondToLinkAgents,
+    "share-link-agent-disconnect": respondToLinkAgents,
+    "share-log": respondToNamedShareTransport,
+    "share-blob": respondToNamedShareTransport,
+    "share-proposals": (request, route, actor) =>
+      respondToShareProposals(request, route, actor.userId),
+    "share-proposal-withdraw": (request, route, actor) =>
+      respondToShareProposals(request, route, actor.userId),
+    "share-collection-writes": (request, route, actor) =>
+      respondToCollectionWrites(request, route, actor.userId),
+    "share-automation-presses": (request, route, actor) =>
+      automationPresses.respondToSharePress(request, route.shareId, actor.userId),
+    "share-presence": (request, route, actor) =>
+      respondToSharePresence(request, route.shareId, actor.userId),
+    "members-invite": respondToMembers,
+    "members-level": respondToMembers,
+    "members-invite-link": respondToMembers,
+    "members-leave": respondToMembers,
+    "members-end": respondToMembers,
+    "members-folder-rules": respondToMembers,
+    "members-folder-markers": respondToMembers,
+    "members-role": respondToMembers,
+    "members-remove": respondToMembers,
+    "members-let-back-in": respondToMembers,
+    "members-group-rule": respondToMembers,
+    "members-join-preview": respondToMembers,
+    "members-join": respondToMembers,
+    "members-workspaces": respondToMembers,
+    "members-group-create": respondToMembers,
+    "members-message-delete": respondToMembers,
+    "owner-collection-writes": (request, route, actor) =>
+      readOwnerCollectionWrites(request, route, actor.userId, storage),
+    // The granter's half. Ownership is derived from the workspace, never from
+    // the share, which is why accept and decline live in the workspace
+    // namespace rather than the share's: a recipient can never accept its own changes.
+    "workspace-proposals": (request, route, actor) =>
+      respondToWorkspaceProposals(request, route, actor.userId),
+    "workspace-proposal": (request, route, actor) =>
+      respondToWorkspaceProposals(request, route, actor.userId),
+    "workspace-proposal-op": (request, route, actor) =>
+      respondToWorkspaceProposals(request, route, actor.userId),
+    "workspace-proposal-settle": (request, route, actor) =>
+      respondToWorkspaceProposals(request, route, actor.userId),
+    presence: (request, route, actor) =>
+      respondToWorkspacePresence(request, route.workspaceId, actor.userId),
+    bootstrap: (request, route, actor) => respondToWorkspaceReplication(request, route, actor),
+    epoch: (request, route, actor) => respondToWorkspaceReplication(request, route, actor),
+    gc: (request, route) => respondToWorkspaceBlobs(request, route),
+    "share-link-create-atomic": respondToShareCreation,
+    "share-link-create": respondToShareCreation,
+    "shares-create": respondToShareCreation,
+    blob: (request, route) => respondToWorkspaceBlobs(request, route),
+    "blob-have": (request, route) => respondToWorkspaceBlobs(request, route),
+    keys: (request, route) => respondToKeyEnvelopes(request, route.workspaceId),
+    log: respondToWorkspaceLog,
+    "log-coordinate": respondToWorkspaceLog,
+  };
+  const dispatchRoute = createRelayDispatch(callers, handlers);
+  const dispatch: SyncRelayHandler = async (request) => {
+    try {
+      const pathname = new URL(request.url).pathname;
       if (
-        route.route === "shares-list" ||
-        route.route === "share" ||
-        route.route === "share-move-path" ||
-        route.route === "share-access" ||
-        route.route === "share-copy"
+        pathname === "/sync/live/named-sessions" ||
+        pathname === "/sync/live/named-sessions/resolve"
       ) {
-        const response = await respondToShareInventory(request, route, actor);
-        if (route.route === "share-move-path") terminateLinkStreamsForShare(route.shareId);
-        return response;
+        return namedBrowser ? await namedBrowser(request) : errorResponse(notFound());
       }
-
+      if (pathname === NAMED_COLLECTIONS_PATH) {
+        return namedCollections ? await namedCollections(request) : errorResponse(notFound());
+      }
+      if (pathname === "/sync/live/named-documents") {
+        return namedDocuments ? await namedDocuments(request) : errorResponse(notFound());
+      }
+      if (pathname.startsWith("/sync/named-chat/")) {
+        return namedChat ? await namedChat(request) : errorResponse(notFound());
+      }
       if (
-        route.route === "share-link-rotate" ||
-        route.route === "share-link-retune" ||
-        route.route === "share-grant-promote" ||
-        route.route === "share-grant-retune" ||
-        route.route === "share-grant-revoke" ||
-        route.route === "share-grant-invitation-email" ||
-        route.route === "share-undo" ||
-        route.route === "share-leave" ||
-        route.route === "share-revoke"
+        pathname === `/sync${PUSH_DEVICES_PATH}` ||
+        pathname === `/sync${PUSH_DEVICE_PREFERENCES_PATH}`
       ) {
-        return await respondToShareGrantTransition(request, route, actor);
+        return pushDevices ? await pushDevices(request) : errorResponse(notFound());
       }
-
-      if (route.route === "share-link-agents" || route.route === "share-link-agent-disconnect") {
-        return respondToLinkAgents(request, route, actor);
+      if (pathname.startsWith("/sync/push/")) {
+        return push ? await push(request) : errorResponse(notFound());
       }
-
-      if (route.route === "share-log" || route.route === "share-blob") {
-        return await respondToNamedShareTransport(request, route, actor);
-      }
-
-      if (route.route === "share-proposals" || route.route === "share-proposal-withdraw") {
-        return await respondToShareProposals(request, route, actor.userId);
-      }
-
-      if (route.route === "share-collection-writes") {
-        return await respondToCollectionWrites(request, route, actor.userId);
-      }
-
-      if (route.route === "share-automation-presses") {
-        return await automationPresses.respondToSharePress(request, route.shareId, actor.userId);
-      }
-
-      if (route.route === "share-presence") {
-        return await respondToSharePresence(request, route.shareId, actor.userId);
-      }
-
-      // Members routes check the caller's role themselves. They sit before
-      // the ownership check below, which stays owner-only.
-      if (isWorkspaceMemberRoute(route)) {
-        return await respondToWorkspaceMembers(request, route, actor);
-      }
-
-      if (!storage.workspaceIsOwnedBy(route.workspaceId, actor.userId)) throw notFound();
-
-      if (route.route === "owner-collection-writes")
-        return readOwnerCollectionWrites(request, route, actor.userId, storage);
-
-      // The granter's half. Everything below this line is
-      // owner-scoped by the one check above, which is why accept and decline
-      // live in the workspace namespace rather than the share's: ownership is
-      // derived from the workspace, never from the share, so a recipient can
-      // never accept its own changes.
-      if (
-        route.route === "workspace-proposals" ||
-        route.route === "workspace-proposal" ||
-        route.route === "workspace-proposal-op" ||
-        route.route === "workspace-proposal-settle"
-      ) {
-        return await respondToWorkspaceProposals(request, route, actor.userId);
-      }
-
-      if (route.route === "presence") {
-        return await respondToWorkspacePresence(request, route.workspaceId, actor.userId);
-      }
-
-      if (route.route === "bootstrap" || route.route === "epoch") {
-        return await respondToWorkspaceReplication(request, route, actor);
-      }
-
-      if (route.route === "gc") {
-        return await respondToWorkspaceBlobs(request, route);
-      }
-
-      if (route.route === "share-link-create-atomic" && request.method === "GET") {
-        return await respondToWorkspaceLinkInventory(request, route.workspaceId, actor);
-      }
-
-      if (
-        route.route === "share-link-create-atomic" ||
-        route.route === "share-link-create" ||
-        route.route === "shares-create"
-      ) {
-        return await respondToWorkspaceShareCreation(request, route, actor);
-      }
-
-      if (route.route === "blob" || route.route === "blob-have") {
-        return await respondToWorkspaceBlobs(request, route);
-      }
-
-      if (route.route === "keys") {
-        return await respondToKeyEnvelopes(request, route.workspaceId);
-      }
-
-      if (route.route === "log" || route.route === "log-coordinate") {
-        return await respondToWorkspaceReplication(request, route, actor, undefined, async () => {
-          const current = await resolveActor(request, route.workspaceId);
-          if (current.userId !== actor.userId) throw notFound();
-        });
-      }
-
-      throw relayError("method_not_allowed");
+      return await dispatchRoute(request);
     } catch (error) {
       return errorResponse(error);
     }

@@ -330,7 +330,7 @@ export function DesktopRoot() {
   const { oldWindow, recheck: recheckOldWindow } = useOldWindowState(
     isManagerWindow ? null : (workspace?.workspaceId ?? null),
   );
-  // The workspace Play Workshop Island made, until another one opens.
+  // The workspace Create and play made, until another one opens.
   const [arrival, setArrival] = useState(takeArrival);
   const [openOnSwitch, setOpenOnSwitch] = useState<{
     workspaceId: string;

@@ -14,6 +14,22 @@ const bounds = { maxInputFiles: 8, maxInputBytes: 100_000, maxOutputBytes: 100_0
 afterEach(() => vi.unstubAllEnvs());
 
 describe("closed app compiler", () => {
+  it("drops whitespace and comments but keeps names, so a running app's stack still reads", async () => {
+    const result = await compileClosedApp({
+      entryPath: "main.ts",
+      bounds,
+      inputs: [
+        file(
+          "main.ts",
+          "function sumTotals(rows: number[]) {\n  // Add the rows.\n  return rows.reduce((total, row) => total + row, 0);\n}\nglobalThis.total = sumTotals([1, 2]);",
+        ),
+      ],
+    });
+    expect(new TextDecoder().decode(result.files[0]!.bytes)).toBe(
+      "(()=>{function sumTotals(rows){return rows.reduce((total,row)=>total+row,0)}globalThis.total=sumTotals([1,2]);})();\n",
+    );
+  });
+
   it("bundles ordinary React TSX, dohc/app, dohc/ui, dohc/charts, CSS and an asset using the pinned built-in kit", async () => {
     const require = createRequire(import.meta.url);
     const result = await compileClosedApp({
@@ -51,7 +67,7 @@ describe("closed app compiler", () => {
         },
       ],
     });
-    expect(result.compiler.recipe).toBe("dohc-closed-app-v4");
+    expect(result.compiler.recipe).toBe("dohc-closed-app-v5");
     expect(result.compiler.version).toMatch(/^0\.28\.1\+kit-[0-9a-f]{64}$/);
     expect(result.dependencyLock.map((input) => input.path)).toEqual([
       "main.tsx",
@@ -330,6 +346,22 @@ describe("closed app compiler", () => {
           file("site/close.js", "var s = '</script>';"),
         ),
       ).rejects.toThrow(message);
+    });
+
+    it("refuses <!-- with <script> that minification joins from split constants", async () => {
+      await expect(
+        page(
+          '<script type="module">const open = "<!-"; document.title = open + "-<script>";</script>',
+        ),
+      ).rejects.toThrow(
+        'The module scripts in site/index.html contain <!-- together with <script>, which would end the page\'s script early. The compiler joins split strings, so build one at run time, for example ["<!-", "-"].join("").',
+      );
+      const joined = await page(
+        '<script type="module">document.title = ["<!-", "-<script>"].join("");</script>',
+      );
+      expect(new TextDecoder().decode(joined.files[0]!.bytes)).toContain(
+        '["<!-","-<script>"].join("")',
+      );
     });
   });
 

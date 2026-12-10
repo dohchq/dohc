@@ -174,6 +174,114 @@ describe("workspace manager", () => {
     await waitFor(() => expect(screen.queryByTestId("notice-kept-typing")).toBeNull());
   });
 
+  it("offers Workshop Island as a switch on the create card only where local apps run", async () => {
+    const manager = (workspaces: typeof KNOWN) => (
+      <WorkspaceManager
+        workspaces={workspaces}
+        current={null}
+        onForgot={async () => []}
+        onOpenWorkspace={() => {}}
+      />
+    );
+    const { unmount } = render(manager([]));
+    await locationReads("/home/sam/dohc/Personal");
+    await waitFor(() => expect(bridge.workshopIslandOffered).toHaveBeenCalled());
+    expect(screen.queryByTestId("workshop-island")).toBeNull();
+    expect(screen.getByRole("button", { name: "Create workspace" })).toBeTruthy();
+    unmount();
+
+    // Create waits for the answer, so an early Enter can't make a different workspace than shown.
+    const offered = deferred<boolean>();
+    bridge.workshopIslandOffered.mockReturnValueOnce(offered.promise);
+    const first = render(manager([]));
+    await locationReads("/home/sam/dohc/Personal");
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Create workspace" }).disabled,
+    ).toBe(true);
+    await act(async () => offered.resolve(true));
+    // On at first for someone with no workspace yet.
+    expect(
+      screen.getByRole("switch", { name: "Workshop Island" }).getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Create and play" }).disabled,
+    ).toBe(false);
+    first.unmount();
+
+    bridge.workshopIslandOffered.mockResolvedValueOnce(true);
+    render(manager(KNOWN));
+    const toggle = await screen.findByRole("switch", { name: "Workshop Island" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByRole("button", { name: "Create workspace" })).toBeTruthy();
+  });
+
+  it("creates the named workspace with the island while the switch is on", async () => {
+    const user = userEvent.setup();
+    const onOpenWorkspace = vi.fn();
+    bridge.workshopIslandOffered.mockResolvedValueOnce(true);
+    bridge.playWorkshopIsland.mockRejectedValueOnce(
+      new Error("A folder named Trip is already there. Choose another name."),
+    );
+    render(
+      <WorkspaceManager
+        workspaces={[]}
+        current={null}
+        onForgot={async () => []}
+        onOpenWorkspace={onOpenWorkspace}
+      />,
+    );
+    await screen.findByRole("button", { name: "Create and play" });
+    await user.keyboard("Trip{Enter}");
+    expect(bridge.playWorkshopIsland).toHaveBeenCalledWith({ rootPath: "/home/sam/dohc/Trip" });
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "A folder named Trip is already there. Choose another name.",
+    );
+    expect(onOpenWorkspace).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Create and play" }));
+    await waitFor(() =>
+      expect(onOpenWorkspace).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceId: "ws-island" }),
+        true,
+      ),
+    );
+    expect(bridge.createLocalWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("turns the island off from the switch without creating anything", async () => {
+    const user = userEvent.setup();
+    const onOpenWorkspace = vi.fn();
+    bridge.workshopIslandOffered.mockResolvedValueOnce(true);
+    render(
+      <WorkspaceManager
+        workspaces={[]}
+        current={null}
+        onForgot={async () => []}
+        onOpenWorkspace={onOpenWorkspace}
+      />,
+    );
+    const toggle = await screen.findByRole("switch", { name: "Workshop Island" });
+    toggle.focus();
+    // The switch is inside the form; Enter on it flips it and never submits.
+    await user.keyboard("{Enter}");
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(bridge.playWorkshopIsland).not.toHaveBeenCalled();
+    expect(bridge.createLocalWorkspace).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Create workspace" }));
+    await waitFor(() =>
+      expect(onOpenWorkspace).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceId: "ws-1" }),
+        undefined,
+      ),
+    );
+    expect(bridge.createLocalWorkspace).toHaveBeenCalledWith({
+      rootPath: "/home/sam/dohc/Personal",
+      kind: "personal",
+    });
+    expect(bridge.playWorkshopIsland).not.toHaveBeenCalled();
+  });
+
   it("shows a refused create beside the location and keeps the typed name", async () => {
     const user = userEvent.setup();
     bridge.createLocalWorkspace.mockRejectedValueOnce(

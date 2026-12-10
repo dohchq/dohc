@@ -243,6 +243,7 @@
   "apps/desktop/src/renderer/DesktopWorkspaceShell.editors.test.tsx": 19.394,
   "apps/desktop/src/renderer/DesktopWorkspaceShell.endedShare.test.tsx": 30.362,
   "apps/desktop/src/renderer/DesktopWorkspaceShell.history.test.tsx": 10.663,
+  "apps/desktop/src/renderer/DesktopWorkspaceShell.islandArrival.test.tsx": 4.523,
   "apps/desktop/src/renderer/DesktopWorkspaceShell.livePaused.test.tsx": 5.701,
   "apps/desktop/src/renderer/DesktopWorkspaceShell.membership.test.tsx": 25.327,
   "apps/desktop/src/renderer/DesktopWorkspaceShell.moveRefusal.test.tsx": 5.88,

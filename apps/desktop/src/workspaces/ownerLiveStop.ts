@@ -1,5 +1,6 @@
 import type { LiveObjectBinding } from "@dohc/workspace-engine-client";
 import { EngineRequestError, type EngineClient } from "@dohc/workspace-engine-client/daemon";
+import type { OwnerEngineCalls } from "./ownerLiveEngine";
 import { catchUpFromJournal, OwnerJournalPending, type OwnerJournalRead } from "./ownerJournal";
 import { sameBinding } from "./ownerLiveReleases";
 export type OwnerStopRetirementTarget = {
@@ -40,7 +41,7 @@ export function isOwnerReleaseWaiting(error: unknown): boolean {
 
 export type OwnerLiveStop = Awaited<ReturnType<EngineClient["ownerYDocStopRequest"]>>;
 export async function reconcileOwnerLiveStops(options: {
-  client: EngineClient;
+  client: OwnerEngineCalls;
   workspaceHandle: string;
   workspaceId: string;
   signal: AbortSignal;
@@ -126,7 +127,7 @@ export async function reconcileOwnerLiveStops(options: {
  * behind is tried again next pass; the rest go on.
  */
 export async function releaseRetiredOwnerNotes(options: {
-  client: EngineClient;
+  client: OwnerEngineCalls;
   workspaceHandle: string;
   workspaceId: string;
   signal: AbortSignal;

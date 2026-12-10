@@ -15,9 +15,10 @@ targets and deployment requirements.
 The Desktop Release workflow builds Windows and Linux, each from the matching
 Rust engine target. The release owner builds macOS on an Apple silicon Mac with
 `pnpm release:macos`, which adds its files to the release the workflow published.
-Stable releases require signing credentials for Windows and macOS.
-Nightly Windows builds may be unsigned for testing. The macOS command always
-signs and notarizes a release. An unsigned build is not a stable release.
+Releases `1.0.0` and later require signing credentials for Windows and macOS.
+Alpha `0.x` releases and nightlies sign Windows builds when `WIN_CSC_LINK` is configured, and may build unsigned Windows packages while `WIN_CSC_LINK` is unset.
+The macOS command always signs and notarizes a release.
+An unsigned Windows build omits publisher verification in `app-update.yml` and is not a `1.0.0` stable release.
 
 The `.deb` is the Linux download for Ubuntu and Debian, and the `.rpm` for
 Fedora and similar systems. Both add dohc to the launcher, Open With, and
@@ -76,20 +77,20 @@ A branch restriction alone does not require an owner's approval.
 
 ## Choose versions
 
-Stable releases use SemVer in `apps/desktop/package.json`.
-During initial development, bump the patch number for fixes and the minor number for meaningful features or changed contracts.
+Releases use SemVer in `apps/desktop/package.json` on the `latest` channel.
+During `0.x` alpha development, bump the patch number for fixes and the minor number for meaningful features or changed contracts.
 Reserve `1.0.0` for the first supported stable release.
-An agent can recommend and prepare the version change from the changes since the previous stable release.
+An agent can recommend and prepare the version change from the changes since the previous release.
 Review that change through the normal pull request procedure.
 
-Nightlies need no committed version change.
+Nightly test builds need no committed version change.
 With package version `0.1.0`, a nightly becomes `0.1.1-nightly.YYYYMMDD.RUN.ATTEMPT`.
 The date uses UTC. GitHub supplies the run number and attempt.
 Each published release retains its tag, source commit, notes, and installers in GitHub Releases.
 
 ## Publish a nightly
 
-The public alpha is the nightly channel. A nightly publishes only when all of these hold:
+Nightlies are optional testing builds on the `nightly` channel. A nightly publishes only when all of these hold:
 
 - The dispatch selects `platforms=windows-linux`, so every installation the workflow builds for receives the update.
 - The Windows and Linux packages each pass their packaged smoke.
@@ -193,15 +194,15 @@ It rejects a selection that omits an existing Windows or Linux manifest.
 It does not check macOS, because the Mac command adds those files after the workflow publishes.
 Partial-platform dry runs remain available because they publish no update feed.
 
-## Publish a stable version
+## Publish a versioned release
 
 Merge the version change and its verification evidence into `main`.
 Before enabling releases, configure the environment credentials and protect changes to `main`.
-Complete the installer and update rehearsal below before publishing the first stable release.
-Dispatch `Desktop Release` from `main` with `channel=latest` and the matching package version.
+Complete the installer and update rehearsal below before publishing the first `latest` release.
+Dispatch `Desktop Release` from `main` with `channel=latest`, `platforms=windows-linux`, and the matching package version.
 [Select the platforms](#select-platforms-for-a-published-release) that the release supports.
 Use `dry_run=true` to check unsigned packaging without publication.
-For publication, use `dry_run=false`. Stable Windows builds require signing.
+For publication, use `dry_run=false`. Releases `1.0.0` and later require Windows signing; `0.x` alpha releases sign Windows when `WIN_CSC_LINK` is configured and warn when building unsigned.
 Then [add the macOS files](#add-the-macos-files).
 
 Pushing a tag does not start a release.
@@ -700,7 +701,7 @@ The steps are in [`.github/workflows/desktop-release.yml`](../../.github/workflo
 - Both jobs check the update manifest and the installer files with [`scripts/verify-desktop-release-artifacts.mjs`](../../scripts/verify-desktop-release-artifacts.mjs).
 - The Windows job runs the packaged executable with an isolated profile and test workspace. It checks startup, editing, disk persistence, and restart.
 - The Linux job runs the packaged fuse smoke with `xvfb-run`. The smoke checks the executable's fuse values against `electron-builder.yml` and starts the package with an isolated profile.
-- The Linux job checks that a workspace survives an engine upgrade, because any nightly can add an engine migration. The packaged engine opens a test workspace that the newest published nightly's engine captured. The check runs in dry runs too. It skips with a notice when no nightly is published, or when the newest one predates the packaged engine and is listed in `scripts/select-upgrade-nightly.mjs`. It covers the engine store and workspace files, not app settings or the desktop profile.
+- The Linux job checks that a workspace survives an engine upgrade, because any release can add an engine migration. The packaged engine opens a test workspace that the newest published release's engine captured. The check runs in dry runs too. It skips with a notice when no release is published, or when the newest one predates the packaged engine and is listed in `scripts/select-upgrade-nightly.mjs`. It covers the engine store and workspace files, not app settings or the desktop profile.
 
 To repeat an engine upgrade failure locally, set `DOHC_UPGRADE_PREVIOUS_ENGINE` to the older engine and run `pnpm --filter @dohc/desktop exec vitest run src/workspaces/engineUpgrade.e2e.test.ts`.
 The fuse smoke uses `apps/desktop/release/linux-unpacked` on Linux and `apps/desktop/release/mac-arm64/dohc.app` on a Mac.

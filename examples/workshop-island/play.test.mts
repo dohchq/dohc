@@ -1,5 +1,5 @@
 // The island in play, for the island's tests: a stand-in for the app, the way to where each crate starts, and the
-// par search. The name ends in .test.mts so Play Workshop Island leaves this file out of the island it copies.
+// par search. The name ends in .test.mts so Create and play leaves this file out of the island it copies.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";

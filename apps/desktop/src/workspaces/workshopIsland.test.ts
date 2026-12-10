@@ -1,4 +1,4 @@
-import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -37,7 +37,7 @@ function island(
   const trusted: string[] = [];
   const play = createWorkshopIslandPlay<null>({
     exampleRoot: EXAMPLE_ROOT,
-    baseFolder: () => dirs.base,
+    usableRoot: (rootPath) => rootPath,
     confirmNewWorkspaceFolder: async () => true,
     create: (rootPath) =>
       createWorkspaceFolderWithFreshness({
@@ -53,14 +53,14 @@ function island(
     register: (workspace) => registered.push(workspace),
     ...overrides,
   });
-  return { play: () => play(null), registered, trusted };
+  return { play: (name = "Trip") => play(`${dirs.base}/${name}`, null), registered, trusted };
 }
 
-it("makes a new trusted workspace and copies the example into it, without its tests", async () => {
+it("makes the workspace in the folder the person named and copies the example into it, without its tests", async () => {
   const dirs = await scratch();
   const { play, registered, trusted } = island(dirs);
   const workspace = await play();
-  expect(workspace.rootPath.endsWith("/dohc/Personal")).toBe(true);
+  expect(workspace.rootPath.endsWith("/dohc/Trip")).toBe(true);
   expect(registered).toEqual([workspace]);
   expect(trusted).toEqual([workspace.workspaceId]);
   const app = join(workspace.rootPath, ISLAND_APP_ROOT);
@@ -71,16 +71,63 @@ it("makes a new trusted workspace and copies the example into it, without its te
   expect((await readdir(app)).some((name) => name.endsWith(".test.mts"))).toBe(false);
 });
 
-it("never seeds a folder that already exists, even an empty one", async () => {
+it("trusts a folder only once the island is in it", async () => {
   const dirs = await scratch();
-  await mkdir(`${dirs.base}/Personal`, { recursive: true });
-  await writeFile(`${dirs.base}/Personal/notes.md`, "mine");
-  await mkdir(`${dirs.base}/Personal 2`);
-  const { play } = island(dirs);
-  const workspace = await play();
-  expect(workspace.rootPath.endsWith("/Personal 3")).toBe(true);
-  expect(await readdir(`${dirs.base}/Personal`)).toEqual(["notes.md"]);
-  expect(await readdir(`${dirs.base}/Personal 2`)).toEqual([]);
+  let seen: string[] = [];
+  const { play } = island(dirs, {
+    trustNewWorkspace: async (workspace) => {
+      seen = await readdir(join(workspace.rootPath, ISLAND_APP_ROOT));
+    },
+  });
+  await play();
+  expect(seen).toContain("app.publish.json");
+});
+
+it.each([
+  ["a folder with files", ["notes.md"]],
+  ["an empty folder", []],
+])("refuses %s already under that name before writing anything", async (_kind, files) => {
+  const dirs = await scratch();
+  await mkdir(`${dirs.base}/Trip`, { recursive: true });
+  for (const file of files) await writeFile(`${dirs.base}/Trip/${file}`, "mine");
+  const confirm = vi.fn(async () => true);
+  const { play, registered } = island(dirs, { confirmNewWorkspaceFolder: confirm });
+  await expect(play()).rejects.toThrow(
+    "A folder named Trip is already there. Choose another name.",
+  );
+  expect(confirm).not.toHaveBeenCalled();
+  expect(registered).toEqual([]);
+  expect(await readdir(`${dirs.base}/Trip`)).toEqual(files);
+});
+
+it("makes nothing when the folder check refuses the path", async () => {
+  const dirs = await scratch();
+  const { play } = island(dirs, {
+    usableRoot: () => {
+      throw new Error("Workspace root must be chosen through dohc.");
+    },
+  });
+  await expect(play()).rejects.toThrow("chosen through dohc");
+  expect(await stat(dirs.base).catch(() => null)).toBeNull();
+});
+
+it("seeds nothing into a folder that something else wrote into while dohc made it", async () => {
+  const dirs = await scratch();
+  const { play, registered } = island(dirs, {
+    create: async (rootPath) => {
+      await writeFile(join(rootPath, "arrived.txt"), "not dohc's");
+      return createWorkspaceFolderWithFreshness({
+        rootPath,
+        homeDir: dirs.home,
+        stateDir: dirs.state,
+        kind: "personal",
+        computer: { installId: "install-1", label: "Test computer" },
+      });
+    },
+  });
+  await expect(play()).rejects.toThrow("The folder changed");
+  expect(registered).toEqual([]);
+  expect((await readdir(`${dirs.base}/Trip`)).toSorted()).toEqual([".dohc", "arrived.txt"]);
 });
 
 it("leaves no folder behind when the person declines a cloud-synced location", async () => {
@@ -89,7 +136,36 @@ it("leaves no folder behind when the person declines a cloud-synced location", a
   const refused = await play().catch((error: unknown) => error);
   expect(isCloudSyncFolderCancelled(refused)).toBe(true);
   expect(registered).toEqual([]);
+  expect(await stat(`${dirs.base}/Trip`).catch(() => null)).toBeNull();
+});
+
+it("removes the folder after a failed copy, so the same name works next time", async () => {
+  const dirs = await scratch();
+  const copy = vi.mocked(copyFile).getMockImplementation()!;
+  vi.mocked(copyFile)
+    .mockImplementationOnce(copy)
+    .mockRejectedValueOnce(new Error("The disk is full."));
+  const { play, registered } = island(dirs);
+  await expect(play()).rejects.toThrow("The disk is full.");
+  expect(registered).toEqual([]);
   expect(await readdir(dirs.base)).toEqual([]);
+  const workspace = await play();
+  expect(workspace.rootPath.endsWith("/dohc/Trip")).toBe(true);
+  expect(registered).toEqual([workspace]);
+});
+
+it("keeps a file that arrives in the folder while a failed copy runs", async () => {
+  const dirs = await scratch();
+  vi.mocked(copyFile).mockImplementationOnce(async () => {
+    // A sync client drops the person's file into the new folder mid-copy.
+    await writeFile(`${dirs.base}/Trip/notes.txt`, "mine");
+    throw new Error("The disk is full.");
+  });
+  const { play, registered } = island(dirs);
+  await expect(play()).rejects.toThrow("The disk is full.");
+  expect(registered).toEqual([]);
+  expect(await readdir(`${dirs.base}/Trip`)).toEqual(["notes.txt"]);
+  expect(await readFile(`${dirs.base}/Trip/notes.txt`, "utf8")).toBe("mine");
 });
 
 it("makes one island for two presses while the first is under way", async () => {
@@ -101,10 +177,21 @@ it("makes one island for two presses while the first is under way", async () => 
   confirm.resolve(true);
   expect(await second).toBe(await first);
   expect(registered).toHaveLength(1);
-  expect(await readdir(dirs.base)).toEqual(["Personal"]);
-  // A later press is a new Play, in its own new folder.
-  await play();
-  expect((await readdir(dirs.base)).toSorted()).toEqual(["Personal", "Personal 2"]);
+  expect(await readdir(dirs.base)).toEqual(["Trip"]);
+});
+
+it.each(["file", "folder"])("leaves a differently cased %s alone", async (kind) => {
+  const { home } = await scratch();
+  const metadata = join(home, ".dohc");
+  await mkdir(metadata);
+  const existing = join(home, "Workshop-Island");
+  if (kind === "folder") await mkdir(existing);
+  const file = kind === "file" ? existing : join(existing, "notes.md");
+  await writeFile(file, "mine");
+  await expect(addWorkshopIsland(EXAMPLE_ROOT, home, () => {})).rejects.toThrow(/already/);
+  expect(await readFile(file, "utf8")).toBe("mine");
+  expect(await readdir(metadata)).toEqual([]);
+  expect(await readdir(home)).toContain("Workshop-Island");
 });
 
 it("copies every file exclusively and omits the example's tests", async () => {

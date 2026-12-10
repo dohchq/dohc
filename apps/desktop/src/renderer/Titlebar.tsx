@@ -219,8 +219,8 @@ export function Titlebar(props: {
             <span className="text-[13px] font-semibold tracking-tight">dohc</span>
           )}
         </span>
-        {/* Every nightly is an alpha, so the build says so beside the mark. */}
-        {window.dohcDesktop?.releaseChannel === "nightly" ? (
+        {/* Every packaged 0.x release is an alpha, so the build says so beside the mark. */}
+        {window.dohcDesktop?.isAlpha ? (
           <span data-testid="titlebar-alpha" className="shrink-0">
             <Pill>Alpha</Pill>
           </span>

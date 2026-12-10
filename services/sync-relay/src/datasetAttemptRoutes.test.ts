@@ -115,3 +115,9 @@ it("rejects malformed pending cursors and reconciliation authority before callin
   expect(f.pendingAttempts).not.toHaveBeenCalled();
   expect(f.reconcileAttempt).not.toHaveBeenCalled();
 });
+
+it("answers a recovery export it refuses with 404 instead of failing the request", async () => {
+  const f = setup();
+  expect((await f.request("export", {})).status).toBe(404);
+  expect((await f.request("export", undefined, "helper")).status).toBe(404);
+});

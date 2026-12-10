@@ -15,6 +15,36 @@ const sha256 = (value: Uint8Array | string) => createHash("sha256").update(value
 const digest = (domain: string, value: unknown) => sha256(JSON.stringify([domain, value]));
 const ordered = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
+/**
+ * Builds this adapter verified, keyed by the runtime, the bounds, every captured input, and the
+ * compiler identity. The worker is deterministic, so an unchanged request, such as approving the
+ * app just reviewed, reuses its build without a second worker. The byte bound is one maximum bundle.
+ */
+const CACHED_BUILDS = 16;
+const CACHED_BYTES = 32 * 1024 * 1024;
+const builds = new Map<string, ClosedAppBuild>();
+const buildBytes = (build: ClosedAppBuild) =>
+  build.files.reduce((total, file) => total + file.byteLength, 0);
+/** Callers own what they get back, so neither side can change a cached build. */
+const copied = (build: ClosedAppBuild): ClosedAppBuild => ({
+  ...build,
+  dependencyLock: build.dependencyLock.map((file) => ({ ...file })),
+  compiler: { ...build.compiler },
+  files: build.files.map((file) => ({ ...file, bytes: Buffer.from(file.bytes) })),
+});
+function remember(key: string, build: ClosedAppBuild) {
+  if (buildBytes(build) > CACHED_BYTES) return;
+  builds.delete(key);
+  builds.set(key, copied(build));
+  let total = 0;
+  for (const cached of builds.values()) total += buildBytes(cached);
+  for (const [oldest, cached] of builds) {
+    if (builds.size <= CACHED_BUILDS && total <= CACHED_BYTES) break;
+    builds.delete(oldest);
+    total -= buildBytes(cached);
+  }
+}
+
 /** Runtime paths are installed dohc assets, never fields from an app manifest. */
 export async function compileClosedAppInProcess(
   runtime: Pick<
@@ -48,30 +78,22 @@ export async function compileClosedAppInProcess(
     if (inputBytes > limit) throw new Error("App input bound exceeded.");
     Object.defineProperty(packageMap, name, { value: path, enumerable: true });
   }
+  const captured: ClosedAppBuild["dependencyLock"] = [];
   const inputs = request.inputs.map((file) => {
     if (!(file.bytes instanceof Uint8Array)) throw new Error("Invalid app input bytes.");
     inputBytes += file.bytes.byteLength + Buffer.byteLength(file.path);
     if (inputBytes > limit) throw new Error("App input bound exceeded.");
     const bytes = Buffer.from(file.bytes);
     if (sha256(bytes) !== file.sha256) throw new Error("App input digest mismatch.");
+    captured.push({ path: file.path, sha256: file.sha256, byteLength: bytes.byteLength });
     return { path: file.path, sha256: file.sha256, bytes: bytes.toString("base64") };
   });
   // Capture caller-owned bytes and metadata before the first await.
+  const requestBounds = { ...request.bounds };
   const input = Buffer.from(
-    JSON.stringify({
-      entryPath: request.entryPath,
-      packageMap,
-      bounds: { ...request.bounds },
-      inputs,
-    }),
+    JSON.stringify({ entryPath: request.entryPath, packageMap, bounds: requestBounds, inputs }),
   );
-  const inventory = inputs
-    .map((file) => ({
-      path: file.path,
-      sha256: file.sha256,
-      byteLength: Buffer.from(file.bytes, "base64").byteLength,
-    }))
-    .sort((a, b) => ordered(a.path, b.path));
+  const inventory = [...captured].sort((a, b) => ordered(a.path, b.path));
   const sourceDigest = digest("dohc-app-source-v2", {
     entry: request.entryPath,
     files: inventory,
@@ -90,13 +112,39 @@ export async function compileClosedAppInProcess(
   const binary = compilerRequire.resolve(
     `@esbuild/${process.platform}-${process.arch}/${process.platform === "win32" ? "esbuild.exe" : "bin/esbuild"}`,
   );
-  const builtins = await loadClosedAppBuiltins(import.meta.url);
+  const [builtins, binarySha256, workerSha256] = await Promise.all([
+    loadClosedAppBuiltins(import.meta.url),
+    memoizedForFiles([binary], async () => sha256(await readFile(binary))),
+    memoizedForFiles([capturedRuntime.workerPath], async () =>
+      sha256(await readFile(capturedRuntime.workerPath)),
+    ).catch(() => null),
+  ]);
+  if (signal?.aborted) throw new CompilerProcessError("cancelled", "Compiler cancelled.");
   const compiler = {
-    recipe: "dohc-closed-app-v4" as const,
+    recipe: "dohc-closed-app-v5" as const,
     version: `${version}+kit-${builtins.digest}`,
     // The worker hashes the binary itself on every build; the check below compares the two.
-    binarySha256: await memoizedForFiles([binary], async () => sha256(await readFile(binary))),
+    binarySha256,
   };
+  const key =
+    workerSha256 === null
+      ? null
+      : digest("dohc-app-build-cache-v1", {
+          runtime: capturedRuntime,
+          workerSha256,
+          processBounds,
+          entryPath,
+          packageMap,
+          bounds: requestBounds,
+          inputs: captured,
+          compiler,
+        });
+  const cached = key === null ? undefined : builds.get(key);
+  if (cached) {
+    builds.delete(key!);
+    builds.set(key!, cached);
+    return copied(cached);
+  }
   const result = await runOwnedCompilerProcess(capturedRuntime, {
     input,
     bounds: processBounds,
@@ -183,7 +231,7 @@ export async function compileClosedAppInProcess(
     wire.compiler?.binarySha256 !== compiler.binarySha256
   )
     throw new Error("Compiler build identity mismatch.");
-  return {
+  const build = {
     sourceDigest,
     dependencyLock,
     dependencyLockDigest,
@@ -192,4 +240,6 @@ export async function compileClosedAppInProcess(
     bundleDigest,
     buildDigest,
   };
+  if (key !== null) remember(key, build);
+  return build;
 }
