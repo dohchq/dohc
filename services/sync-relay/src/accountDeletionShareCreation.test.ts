@@ -83,3 +83,33 @@ it("invites a deleted account's email as an address with no account, with the sa
     status: "active",
   });
 });
+
+it("writes no share for an owner whose deletion began while the request waited", async () => {
+  const storage = (await testStorage()) as StorageContext;
+  const deletion = createAccountDeletionRoute({
+    storage,
+    key: "bearer-test",
+    fenceKey: "fence-test",
+    invalidate() {},
+    deleteRuntime: async () => {},
+  });
+  // The request has passed its owner check and waits on the account lookup when deletion begins.
+  const h = testHandler(storage, {
+    resolveUserIdByEmail: async () => {
+      deletion.fence(OWNER, `${OWNER}@dohc.test`);
+      return null;
+    },
+  });
+  await claimWorkspace(h, OWNER, WORKSPACE);
+  const response = await h(
+    request(
+      OWNER,
+      `/sync/${WORKSPACE}/shares`,
+      jsonBody({ paths: ["docs"], access: "view", recipientEmail: "invitee@example.test" }),
+    ),
+  );
+  expect(response.status).toBe(404);
+  expect(storage.getShare("share-0")).toBeNull();
+  expect(storage.getShareGrant("grant-0")).toBeNull();
+  expect(storage.hasPendingInvite("invitee@example.test")).toBe(false);
+});

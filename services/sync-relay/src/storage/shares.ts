@@ -83,6 +83,10 @@ export function createShare(
     throw new Error("a link grant requires an existing share and a credential");
   }
   return storage.tx(() => {
+    // The granter's request checked ownership before it waited, so ask again
+    // here: an account whose deletion began meanwhile shares nothing.
+    if (!storage.workspaceIsOwnedBy(input.share.workspaceId, input.share.granterUserId))
+      return false;
     // A deleted account gets no new access, so no later Undo can restore it.
     const recipient = input.grant.principalUserId;
     if (recipient !== null && accountIsFenced(storage, recipient)) return false;

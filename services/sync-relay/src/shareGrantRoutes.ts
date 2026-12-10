@@ -1036,7 +1036,8 @@ export function createShareGrantRoutes(
         });
       // An account being deleted counts as no account: its address gets the
       // pending invite any other address gets, and the reply stays the same.
-      if (!resolved || !createFor(resolved)) createFor(null);
+      // Only a granter who no longer owns the workspace is refused both.
+      if (!((resolved && createFor(resolved)) || createFor(null))) throw notFound();
       const browserInvitation: { browserInvitationUrl?: string } = namedBrowserInvitation(
         route.workspaceId,
         grantId,
