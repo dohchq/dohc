@@ -1,14 +1,6 @@
 import { hasPrimaryModifier, shortcutText } from "../shortcuts/shortcutRegistry";
 import { COMMAND_ROWS } from "./commands/commandRows";
-import {
-  PENDING_SHARE,
-  SAVED_HERE,
-  SAVING,
-  saveProblem,
-  saveStateEqual,
-  type SaveState,
-} from "@dohc/workspace-contracts/save-state";
-import { notifyPendingEditorDraftSettled, registerPendingEditorDraft } from "./pendingEditorDrafts";
+import { PENDING_SHARE, type SaveState } from "@dohc/workspace-contracts/save-state";
 import { RecordButtonsRow } from "./collections/RecordButtonsRow";
 import type { RecordHistoryTarget } from "./collections/useRecordHistory";
 import type { ReportButtonError } from "./collections/useAutomationButtons";
@@ -37,13 +29,8 @@ import { prepareArtifactSource, projectArtifactSource } from "./editor/artifactS
 import { canPreserveMarkdownSource } from "@dohc/ydoc-projection/artifact-markdown-guard";
 import type { PendingTextUndo } from "./fileEditorUndo";
 import { editingStopped, readOnlyReasons, transitionReason } from "./readOnlyReasons";
-import {
-  AUTOSAVE_DEBOUNCE_MS,
-  publishOwnedUnmountDraft,
-  type DraftFlush,
-} from "./useAutosavedTextDraft";
+import { useAutosavedTextDraft, type DraftFlush } from "./useAutosavedTextDraft";
 import { resolveLinkNavigation } from "./wikilinkNavigation";
-import { reportTextSave } from "./shell/useDocumentSaveNotices";
 import {
   captureHeldLiveMessage,
   isPathTaken,
@@ -60,7 +47,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type ComponentProps,
   type ReactNode,
 } from "react";
@@ -440,9 +426,9 @@ export function MarkdownView(props: {
   // new bytes as a new note: the inspector reads and checks them again.
   onReloadChangedOutside: () => void;
   // Set by the inspector during every render for its live write refusal,
-  // including a pending switch reread. Read by every write guard beside
-  // `readOnlyRef`, because an engine refusal can arrive in the commit that
-  // unmounts this component, with no child render to fold into `readOnly`.
+  // including a pending switch reread. Every autosave write guard reads it,
+  // because an engine refusal can arrive in the commit that unmounts this
+  // component, with no child render to fold into `readOnly`.
   writesRefusedRef: { current: boolean };
   localBuffer: SharedLocalDocument;
   // A new page waits here for the editor to take the keystrokes it held.
@@ -459,7 +445,6 @@ export function MarkdownView(props: {
       ? "read"
       : "wysiwyg",
   );
-  const [draft, setDraft] = useState(props.body);
   const [savedBody, setSavedBody] = useState(props.body);
   const [awaitingReadOnlySync, setAwaitingReadOnlySync] = useState(false);
   if (props.readOnlyRefreshPending && !awaitingReadOnlySync) {
@@ -469,35 +454,7 @@ export function MarkdownView(props: {
   }
   const [wysiwygResyncEpoch, setWysiwygResyncEpoch] = useState(0);
   const knownFiles = props.knownFiles ?? EMPTY_WIKILINK_FILES;
-  const [saveState, setSaveStateValue] = useState<SaveState>(SAVED_HERE);
-  const setSaveState = (state: SaveState) => {
-    setSaveStateValue((current) => (saveStateEqual(current, state) ? current : state));
-  };
-  const [writerSettledEpoch, setWriterSettledEpoch] = useState(0);
-  const localSource = useRef<object>({});
-  const activeLocalBuffer = useRef(props.localBuffer);
-  activeLocalBuffer.current = props.localBuffer;
-  const sharedSnapshot = useSyncExternalStore(
-    props.localBuffer.subscribe,
-    props.localBuffer.getSnapshot,
-    props.localBuffer.getSnapshot,
-  );
-  const pendingMarkdownOwner = useSyncExternalStore(
-    props.localBuffer.subscribe,
-    props.localBuffer.getPendingDraftSource,
-    props.localBuffer.getPendingDraftSource,
-  );
-  const sharedRevision = useRef<{
-    buffer: SharedLocalDocument;
-    revision: number;
-  } | null>(null);
-
   const engine = props.engine;
-  useEffect(() => {
-    if (!engine.available && pendingMarkdownOwner !== null) {
-      setSaveState(SAVING);
-    }
-  }, [engine.available, pendingMarkdownOwner]);
   // The engine open runs on the capture chain, so a document opened
   // while that chain is busy (startup reconciliation of a 1,000-file
   // workspace, a version switch) waits before dohc knows whether it is
@@ -589,228 +546,18 @@ export function MarkdownView(props: {
     // Applied once per jump: nonce is the identity of one click.
   }, [scrollTargetNonce]);
   const wysiwygRef = useRef<MarkdownEditorHandle | null>(null);
-  const latestDraft = useRef(props.body);
-  const baseContentHash = useRef(props.contentHash);
-  const baseContentRequestId = useRef(props.contentRequestId);
-  const latestSnapshot = useRef({
-    body: props.body,
-    contentHash: props.contentHash,
-    requestId: props.contentRequestId,
-    readTicket: props.contentReadTicket,
-  });
-  latestSnapshot.current = {
-    body: props.body,
-    contentHash: props.contentHash,
-    requestId: props.contentRequestId,
-    readTicket: props.contentReadTicket,
-  };
-  const latestContentRequestId = useRef(props.latestContentRequestId);
-  latestContentRequestId.current = props.latestContentRequestId;
-  const acceptedRequestFloor = useRef(0);
-  const staleBaseline = useRef(false);
-  const flushConflict = useRef(false);
-  const conflictContentHash = useRef<string | null>(null);
-  const conflictRequestId = useRef(0);
-  const conflictRefreshRequestId = useRef<number | null>(null);
-  const verifyAfterRequestId = useRef<number | null>(null);
-  const blockedDraftRevision = useRef(-1);
-  const capturedConflictDraft = useRef<string | null>(null);
-  const conflictDraftId = useRef<number | null>(null);
-  const draftRevision = useRef(0);
   // CodeMirror owns local keystrokes. Advance only when an accepted external
   // value must replace its document and local undo history.
   const [sourceValueRevision, bumpSourceValueRevision] = useAuthoritativeValueRevision();
   const unmounted = useRef(false);
+  useEffect(() => {
+    unmounted.current = false;
+    return () => {
+      unmounted.current = true;
+    };
+  }, []);
   const serializeDraftRef = useRef<() => string>(() => props.body);
   const editing = surfaceMode !== "read";
-  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // True from the keystroke until a write for that draft has been ISSUED.
-  // The unmount flush keys off this — never off the timer handle, which stays
-  // set (already fired) after a completed autosave and would double-write.
-  const unsavedDraft = useRef(false);
-  // One queue, joined at ENTRY. The earlier design tracked
-  // the write that held the slot, so a writer PARKED behind it was invisible:
-  // the flush could see an empty slot while a waiter was still queued, and
-  // that waiter then landed the previous version's text after the switch.
-  // Three rounds each closed one interleaving and exposed the next, which is
-  // what polling a slot always does. Membership now starts when the writer
-  // arrives, so "everything ahead of me" is one await of this tail.
-  //
-  // Never rejects: a failed write is its own caller's business, not a poison
-  // pill for every writer behind it.
-  const writeChain = useRef<Promise<void>>(Promise.resolve());
-  // Writers that have entered and not yet finished. Zero means the queue is
-  // idle and the next writer can run without deferring (see writeDraftNow).
-  const writersLive = useRef(0);
-  // Armed while the flush drains. New edits stay on this side of the barrier
-  // and are written before the shell can move or close the current path.
-  const flushBarrier = useRef(false);
-  const flushInFlight = useRef<Promise<void> | null>(null);
-
-  useEffect(() => {
-    if (
-      engine.available ||
-      !sharedSnapshot.initialized ||
-      (sharedRevision.current?.buffer === props.localBuffer &&
-        sharedRevision.current.revision === sharedSnapshot.revision)
-    ) {
-      return;
-    }
-    sharedRevision.current = {
-      buffer: props.localBuffer,
-      revision: sharedSnapshot.revision,
-    };
-    const bodyChanged = latestDraft.current !== sharedSnapshot.body;
-    const baselineChanged = baseContentHash.current !== sharedSnapshot.contentHash;
-    baseContentHash.current = sharedSnapshot.contentHash;
-    latestDraft.current = sharedSnapshot.body;
-    setSaveState(sharedSnapshot.saveState);
-    const newerInitialization = sharedSnapshot.source === null && baselineChanged;
-    if (sharedSnapshot.saveState.kind === "saved-here" && !sharedSnapshot.dirty && !bodyChanged) {
-      if (saveTimer.current) {
-        clearTimeout(saveTimer.current);
-        saveTimer.current = null;
-      }
-      unsavedDraft.current = false;
-    }
-    if (
-      (sharedSnapshot.source === null && !newerInitialization) ||
-      sharedSnapshot.source === localSource.current ||
-      !bodyChanged
-    ) {
-      return;
-    }
-    draftRevision.current += 1;
-    bumpSourceValueRevision();
-    setDraft(sharedSnapshot.body);
-    setSavedBody(sharedSnapshot.body);
-    if (mode === "wysiwyg") {
-      wysiwygRef.current?.replaceMarkdown(markdownEditorBody(sharedSnapshot.body));
-    }
-  }, [bumpSourceValueRevision, engine.available, mode, sharedSnapshot]);
-
-  function captureLatestConflictDraft(text?: string) {
-    const capturedText =
-      text ??
-      (unmounted.current
-        ? latestDraft.current
-        : (props.localBuffer.takePendingDraft(localSource.current) ?? latestDraft.current));
-    if (capturedConflictDraft.current === capturedText) return;
-    conflictDraftId.current = captureOrphanedDraft(props.workspaceId, props.path, capturedText);
-    capturedConflictDraft.current = capturedText;
-  }
-
-  function captureFailedFlush() {
-    if (saveTimer.current) {
-      clearTimeout(saveTimer.current);
-      saveTimer.current = null;
-    }
-    unsavedDraft.current = false;
-    blockedDraftRevision.current = Math.max(blockedDraftRevision.current, draftRevision.current);
-    captureLatestConflictDraft();
-    if (!unmounted.current)
-      setSaveState(saveProblem("error", "dohc could not confirm the file was saved."));
-  }
-
-  function acceptSnapshot(
-    snapshot: {
-      body: string;
-      contentHash: string | null;
-      requestId: number;
-      readTicket: number;
-    },
-    state: SaveState,
-  ): boolean {
-    if (
-      !props.localBuffer.acceptRead(
-        snapshot.body,
-        snapshot.contentHash,
-        localSource.current,
-        state.kind === "error",
-        snapshot.readTicket,
-      )
-    ) {
-      return false;
-    }
-    sharedRevision.current = {
-      buffer: props.localBuffer,
-      revision: props.localBuffer.getSnapshot().revision,
-    };
-    if (saveTimer.current) {
-      clearTimeout(saveTimer.current);
-      saveTimer.current = null;
-    }
-    if (staleBaseline.current && unsavedDraft.current) {
-      captureLatestConflictDraft();
-    }
-    unsavedDraft.current = false;
-    draftRevision.current += 1;
-    bumpSourceValueRevision();
-    blockedDraftRevision.current = Math.max(blockedDraftRevision.current, draftRevision.current);
-    staleBaseline.current = false;
-    baseContentHash.current = snapshot.contentHash;
-    baseContentRequestId.current = snapshot.requestId;
-    if (
-      verifyAfterRequestId.current !== null &&
-      snapshot.requestId > verifyAfterRequestId.current
-    ) {
-      verifyAfterRequestId.current = null;
-    }
-    acceptedRequestFloor.current = Math.max(acceptedRequestFloor.current, snapshot.requestId);
-    setDraft(snapshot.body);
-    setSavedBody(snapshot.body);
-    latestDraft.current = snapshot.body;
-    if (mode === "wysiwyg") setWysiwygResyncEpoch((epoch) => epoch + 1);
-    setSaveState(state);
-    return true;
-  }
-
-  function acceptConflictSnapshotIfCurrent(): boolean {
-    const snapshot = latestSnapshot.current;
-    const shared = props.localBuffer.getSnapshot();
-    if (
-      (snapshot.contentHash !== conflictContentHash.current &&
-        snapshot.requestId <= conflictRequestId.current) ||
-      (shared.initialized && !shared.dirty && shared.contentHash !== snapshot.contentHash)
-    ) {
-      return false;
-    }
-    return acceptSnapshot(
-      snapshot,
-      saveProblem("error", "dohc could not confirm the file was saved."),
-    );
-  }
-
-  function reconcileConflictSnapshot() {
-    if (acceptConflictSnapshotIfCurrent()) return;
-    const shared = props.localBuffer.getSnapshot();
-    if (shared.dirty && (shared.source !== localSource.current || writersLive.current > 0)) {
-      return;
-    }
-    const requestId = latestSnapshot.current.requestId;
-    if (conflictRefreshRequestId.current === requestId) return;
-    conflictRefreshRequestId.current = requestId;
-    props.refreshAfterConflict();
-  }
-
-  // Cancel-and-restore: the moment `opening` flips true, the pending
-  // draft leaves the save pipeline. Writing it would land the previous
-  // version's text on the tree the reopen is binding; dropping it would lose
-  // keystrokes silently. So the armed autosave is cancelled, the draft is set
-  // aside, and the notice below surfaces it for the user to copy.
-  //
-  // The drafts live in a module store keyed by workspace + path, not in this
-  // component's state: the notice promises the text stays recoverable, and
-  // this view unmounts on every tab switch. The hook
-  // subscribes; the capture appends.
-  //
-  // The capture runs during render, not in an effect, for two reasons. The
-  // armed 800ms timer can fire between this commit and a passive effect — by
-  // then it has written. And `serializeDraftRef` still holds the previous
-  // render's closure here, which reads the live editor this very commit is
-  // about to unmount — an effect would serialize the pre-edit body (the trap
-  // writeDraftNow documents). The transition guard keeps it idempotent under
-  // replayed renders (`readOnlyRef` precedent below).
   const orphanedDrafts = useOrphanedDrafts(props.workspaceId, props.path);
   const typedDraft = orphanedDrafts.some(({ id }) => id === typedDraftId) ? typedDraftId : null;
   const lastLiveDoc = useRef<{ key: string; doc: Y.Doc } | null>(null);
@@ -847,48 +594,92 @@ export function MarkdownView(props: {
   const displayDoc =
     props.lossyNote === "checking" || awaitingEditor ? null : (engine.doc ?? readOnlyCopy);
 
+  // Cancel-and-restore: the moment `opening` flips true, the pending draft
+  // leaves the save pipeline. Writing it would land the previous version's
+  // text on the tree the reopen is binding; dropping it would lose keystrokes
+  // silently. The autosave sets it aside during the render that sees the
+  // count change (an armed timer could write before an effect), and the
+  // notice below surfaces it for the user to copy.
   const openingRef = useRef(opening);
+  const openingCount = useRef(0);
   if (opening && !openingRef.current) {
     settleTyped(null);
-    if (saveTimer.current) {
-      clearTimeout(saveTimer.current);
-      saveTimer.current = null;
-    }
-    if (unsavedDraft.current) {
-      unsavedDraft.current = false;
-      props.localBuffer.clearPendingDraft(localSource.current);
-      captureOrphanedDraft(props.workspaceId, props.path, serializeDraftRef.current());
-      // The armed save will never issue, so "saving" must not stand. The
-      // set-aside edit's own signal is derived from the store below — that
-      // way Dismiss retires it instead of stranding an
-      // error chip on a draft that no longer exists.
-      setSaveState(SAVED_HERE);
-      // The surface goes back to the document. Clearing the flag lets the
-      // props.body sync effect take over when a dependency fires — but in
-      // read mode `editing` never flips and the reopened body can be
-      // byte-identical, so that effect has nothing to fire on and the
-      // set-aside title/property edit would keep painting the view and ride
-      // into the next property save. Reset here.
-      draftRevision.current += 1;
-      bumpSourceValueRevision();
-      setDraft(props.body);
-      setSavedBody(props.body);
-      latestDraft.current = props.body;
-      baseContentHash.current = props.contentHash;
-      baseContentRequestId.current = props.contentRequestId;
-      acceptedRequestFloor.current = Math.max(acceptedRequestFloor.current, props.contentRequestId);
-    }
+    openingCount.current += 1;
   }
   openingRef.current = opening;
-  useEffect(() => {
-    const id = conflictDraftId.current;
-    if (!flushConflict.current || staleBaseline.current || id === null) return;
-    if (orphanedDrafts.some((draft) => draft.id === id)) return;
-    conflictDraftId.current = null;
-    capturedConflictDraft.current = null;
-    flushConflict.current = false;
-    setSaveState(SAVED_HERE);
-  }, [orphanedDrafts, saveState, props.contentRequestId]);
+  const readOnly =
+    readOnlyCopy !== null ||
+    !!props.forceReadOnly ||
+    !!props.liveEditingPaused ||
+    engine.notInVersion ||
+    engine.documentUnavailable ||
+    engine.liveHostUnavailable ||
+    engine.deletedWhileEditing ||
+    engine.readOnlyWhileEditing ||
+    engine.permanentFailureWhileEditing ||
+    engine.removalInProgress !== null ||
+    engine.outsideWriteWaiting ||
+    // The engine open hit its retry deadline. The plain editor stays
+    // read-only — its autosave would race the session the engine may still
+    // bind — and the notice below states the reason and offers the retry.
+    engine.engineMayHoldDocument ||
+    props.lossyNote === "lossy" ||
+    (props.truncated && !engine.available);
+  // Assigned during render, so a handler that runs after the flip sees it.
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+  const engineMode = displayDoc !== null;
+  const engineModeRef = useRef(engineMode);
+  engineModeRef.current = engineMode;
+  const flushEngineUpdatesRef = useRef(engine.flushPendingLocalUpdates);
+  flushEngineUpdatesRef.current = engine.flushPendingLocalUpdates;
+  // The live document flushes its own updates; the plain flush runs only
+  // without one.
+  const { registerDraftFlush } = props;
+  const registerFlush = useMemo(
+    () =>
+      registerDraftFlush &&
+      ((flush: DraftFlush | null) =>
+        registerDraftFlush(
+          flush &&
+            ((options) =>
+              engineModeRef.current ? flushEngineUpdatesRef.current() : flush(options)),
+        )),
+    [registerDraftFlush],
+  );
+  // The plain file's autosave: the write chain, conflicts, flushes and
+  // set-aside drafts. A read waits while the person edits, because the rich
+  // editor would lose its caret and undo.
+  const editor = useAutosavedTextDraft({
+    body: props.body,
+    contentHash: props.contentHash,
+    contentRequestId: props.contentRequestId,
+    contentReadTicket: props.contentReadTicket,
+    latestContentRequestId: props.latestContentRequestId,
+    workspaceId: props.workspaceId,
+    path: props.path,
+    disabled: readOnly || opening || engineMode,
+    reopenKey: openingCount.current,
+    switchReadPending: props.switchReadPending,
+    switchUnresyncedRef: props.switchUnresyncedRef,
+    writesRefusedRef: props.writesRefusedRef,
+    registerDraftFlush: registerFlush,
+    refreshAfterConflict: props.refreshAfterConflict,
+    localBuffer: props.localBuffer,
+    holdReads: { editing: editing && !readOnly },
+    onReplaced: (text, cause) => {
+      setSavedBody(text);
+      if (cause === "written") return;
+      bumpSourceValueRevision();
+      if (mode !== "wysiwyg") return;
+      // A read resets the rich editor and its undo. Another pane's draft
+      // replaces its text in place, and never reaches the live document.
+      if (cause === "read") setWysiwygResyncEpoch((epoch) => epoch + 1);
+      else if (!engineMode && !engine.available) {
+        wysiwygRef.current?.replaceMarkdown(markdownEditorBody(text));
+      }
+    },
+  });
   // What the header chip shows: a real pending/failed save wins; otherwise an
   // unresolved set-aside draft gets its own state. The
   // set-aside edit is not in the file, but it is not savable-dirty either —
@@ -896,8 +687,8 @@ export function MarkdownView(props: {
   // save-first prompt never promises to save a draft the pipeline cannot
   // write. The shell reads the store itself for the tab dot.
   const chipState =
-    saveState.kind !== "saved-here"
-      ? saveState
+    editor.saveState.kind !== "saved-here"
+      ? editor.saveState
       : orphanedDrafts.length > 0
         ? ("recovery" as const)
         : engine.readOnlyCause === "access-ended"
@@ -981,14 +772,14 @@ export function MarkdownView(props: {
   serializeDraftRef.current = () => {
     // WYSIWYG mode: the Tiptap editor owns the body while inline PageIdentity /
     // PropertiesPanel own the frontmatter (both write frontmatter through
-    // latestDraft.current). Merge the live editor body over that frontmatter so
+    // the autosave's draft). Merge the live editor body over that frontmatter so
     // a save never emits the stale mount-time body. Source mode edits the full
-    // markdown directly in CodeMirror, so latestDraft.current is canonical.
+    // markdown directly in CodeMirror, so the autosave's draft is canonical.
     if (surfaceMode === "wysiwyg") {
-      const body = wysiwygRef.current?.getMarkdown() ?? markdownEditorBody(draft);
-      return mergeMarkdownEditorBody(latestDraft.current, body);
+      const body = wysiwygRef.current?.getMarkdown() ?? markdownEditorBody(editor.draft);
+      return mergeMarkdownEditorBody(editor.getDraft(), body);
     }
-    return latestDraft.current;
+    return editor.getDraft();
   };
 
   // Read the live Y.Doc at the action, while retaining the mounted-editor guard.
@@ -1006,10 +797,7 @@ export function MarkdownView(props: {
       return displayDoc.isDestroyed ? null : yDocToMarkdown(displayDoc);
     }
     const editorBody = wysiwygRef.current?.getMarkdown();
-    return mergeMarkdownEditorBody(
-      latestDraft.current,
-      editorBody ?? markdownEditorBody(props.body),
-    );
+    return mergeMarkdownEditorBody(editor.getDraft(), editorBody ?? markdownEditorBody(props.body));
   };
 
   const hasSetAsideEdit =
@@ -1141,17 +929,9 @@ export function MarkdownView(props: {
   // autosave the file the version switch removed back into the version as a
   // phantom. Hand the refusal up; the caller replaces the document.
   //
-  // A pending draft can reach disk by two routes: the armed 800ms autosave
-  // (see writeDraftNow) and the unmount flush below. Both read `readOnlyRef`,
-  // never a captured `readOnly`. With `readOnly` in its deps, the unmount
-  // flush would run its previous cleanup on the false->true transition with
-  // `readOnly === false` captured, so making the document read-only would
-  // itself be the write.
-  //
-  // A reopen cancels the armed autosave and sets the draft aside (the
-  // render-phase capture above), and every write path refuses while `opening`
-  // holds, via `openingRef`, assigned during render for the same reason as
-  // `readOnlyRef`.
+  // A pending draft reaches disk only through the autosave, whose write guards
+  // read `readOnly`, `opening` and this refusal at call time. A reopen cancels
+  // the armed autosave and sets the draft aside.
   //
   // The draft is reported, not written: the user typed into a file this
   // version does not have, and nothing else would tell them it went nowhere.
@@ -1183,26 +963,8 @@ export function MarkdownView(props: {
     // Set-aside drafts deliberately do not count: they are not
     // discarded — the store outlives this view and the refusal screen renders
     // their notice itself, Copy included.
-    onPendingDraftChange?.(unsavedDraft.current);
+    onPendingDraftChange?.(editor.hasUnsavedDraft());
   });
-  const readOnly =
-    readOnlyCopy !== null ||
-    !!props.forceReadOnly ||
-    !!props.liveEditingPaused ||
-    engine.notInVersion ||
-    engine.documentUnavailable ||
-    engine.liveHostUnavailable ||
-    engine.deletedWhileEditing ||
-    engine.readOnlyWhileEditing ||
-    engine.permanentFailureWhileEditing ||
-    engine.removalInProgress !== null ||
-    engine.outsideWriteWaiting ||
-    // The engine open hit its retry deadline. The plain editor stays
-    // read-only — its autosave would race the session the engine may still
-    // bind — and the notice below states the reason and offers the retry.
-    engine.engineMayHoldDocument ||
-    props.lossyNote === "lossy" ||
-    (props.truncated && !engine.available);
   // Invalid bytes read as U+FFFD can take a note's text past the live limit
   // while its file stays under it, and the check counts that text as lossy.
   const lossy = props.lossyNote === "lossy";
@@ -1251,11 +1013,6 @@ export function MarkdownView(props: {
       : props.truncated || tooLarge
         ? SAVE_STATE["too-large"].title
         : undefined);
-  // Every write guard reads this, never the captured `readOnly`. Assigned
-  // during render so a cleanup or an armed timer that runs after the flip sees
-  // the flip. See writeDraftNow and the unmount flush.
-  const readOnlyRef = useRef(readOnly);
-  readOnlyRef.current = readOnly;
   // The rich editor's handle is kept as state only while a new page waits
   // for it, so no other document renders again when its editor mounts.
   const { onEditorReady } = props;
@@ -1325,10 +1082,10 @@ export function MarkdownView(props: {
         } else if (values.length > 0) {
           // Without a live session the title field writes the draft, so the
           // page's title does too.
-          const { meta } = parseFrontmatter(latestDraft.current);
+          const { meta } = parseFrontmatter(editor.getDraft());
           onPropertiesDraft(
             applyFrontmatter(
-              latestDraft.current,
+              editor.getDraft(),
               orderFrontmatter({ ...meta, ...Object.fromEntries(values) }),
             ),
           );
@@ -1369,49 +1126,6 @@ export function MarkdownView(props: {
   const fieldMarks = useCollectionFieldMarks(
     readOnly || parentFolder === "" || isSharedWithMePath(props.path) ? null : parentFolder,
   );
-  const switchReadPendingRef = useRef(props.switchReadPending);
-  switchReadPendingRef.current = props.switchReadPending;
-  // The single question all three write paths ask. Both refs, because they
-  // close different gaps: `readOnlyRef` a flip this component rendered,
-  // `writesRefusedRef` an engine refusal or unapplied switch resync (already
-  // folded into its OR-chain by the parent — reading `switchUnresyncedRef`
-  // here too would shadow it) that a long-lived closure may never get to
-  // render.
-  const { writesRefusedRef } = props;
-  const writesBlocked = () =>
-    readOnlyRef.current || writesRefusedRef.current || staleBaseline.current;
-  // What a plain write did to the file it wrote, for the shell's save
-  // notices. Their Try again saves the newest draft only while this view
-  // still shows that file and can write it.
-  const saveNowRef = useRef<() => Promise<void>>(() => Promise.resolve());
-  const reportSave = (failure: { cause?: unknown } | null, writtenText?: string) => {
-    const written = props.localBuffer;
-    reportTextSave(
-      props.workspaceId,
-      props.path,
-      failure && {
-        ...failure,
-        retry: () => {
-          if (
-            unmounted.current ||
-            activeLocalBuffer.current !== written ||
-            writesBlocked() ||
-            openingRef.current
-          ) {
-            return false;
-          }
-          void saveNowRef.current();
-          return true;
-        },
-      },
-      writtenText,
-    );
-  };
-  const engineMode = displayDoc !== null;
-  const engineModeRef = useRef(engineMode);
-  engineModeRef.current = engineMode;
-  const flushEngineUpdatesRef = useRef(engine.flushPendingLocalUpdates);
-  flushEngineUpdatesRef.current = engine.flushPendingLocalUpdates;
 
   // "View markdown as source" (engine mode): a READ-ONLY projection of the
   // canonical Y.Doc with its verified source, as settlement writes the .md.
@@ -1541,7 +1255,7 @@ export function MarkdownView(props: {
       pane.scrollTo({ top: 0 });
       return true;
     }
-    const source = replaySource ?? (targetMode === "source" ? latestDraft.current : savedBody);
+    const source = replaySource ?? (targetMode === "source" ? editor.getDraft() : savedBody);
     const markdown = markdownEditorBody(source);
     const headings = extractWorkspaceHeadings(markdown);
     const heading = resolveWorkspaceHeadingAnchorTarget(headings, props.headingTarget);
@@ -1565,72 +1279,17 @@ export function MarkdownView(props: {
   const appliedHeadingNonce = useRef<number | undefined>(undefined);
   const headingReopenKey = useRef(props.reopenKey);
   const armedHeadingReplayMode = useRef<"read" | "source" | null>(null);
-  // A version switch refuses every write until its reread succeeds, and any
-  // local editable mode active during that window resyncs after success,
-  // preserving a pending edit as an orphaned draft first. A standing heading
-  // target is an optional replay layered on that resync, never its gate.
-  const armedLocalResyncMode = useRef<"read" | "source" | "wysiwyg" | null>(null);
-  // External changes (agent edits, sync pulls) flow into the open document
-  // only while not editing and with no unsaved draft — mid-edit, the user's
-  // draft wins until saved. Read mode now edits frontmatter inline (title/icon
-  // via PageIdentity, properties via PropertiesPanel) without switching to an
-  // "editing" mode, so a pending property save must be guarded here too or an
-  // external refresh mid-edit would clobber the unsaved change.
+  // A version switch refuses every write until its reread succeeds. The
+  // autosave resyncs any local mode after success, setting a pending edit
+  // aside first. A standing heading target is an optional replay layered on
+  // that resync, never its gate.
   //
-  // This runs before the switch fire effect. A read-mode resync therefore
-  // applies before that effect lifts the shared write refusal.
+  // The loading state ends once the autosave above has taken the fresh read.
   useEffect(() => {
-    if (staleBaseline.current) {
-      reconcileConflictSnapshot();
-      return;
-    }
-    const verificationFloor = verifyAfterRequestId.current;
-    if (verificationFloor !== null) {
-      const snapshot = latestSnapshot.current;
-      if (snapshot.requestId <= verificationFloor) return;
-      if (unsavedDraft.current || writersLive.current > 0) return;
-      if (editing) {
-        if (snapshot.contentHash === baseContentHash.current) {
-          verifyAfterRequestId.current = null;
-          baseContentRequestId.current = snapshot.requestId;
-          acceptedRequestFloor.current = Math.max(acceptedRequestFloor.current, snapshot.requestId);
-          setSaveState(SAVED_HERE);
-          return;
-        }
-        flushConflict.current = true;
-        conflictContentHash.current = snapshot.contentHash;
-        conflictRequestId.current = snapshot.requestId;
-        captureLatestConflictDraft();
-        acceptSnapshot(
-          snapshot,
-          saveProblem("error", "dohc could not confirm the file was saved."),
-        );
-        return;
-      }
-    }
-    if (
-      (!editing || readOnly) &&
-      !unsavedDraft.current &&
-      writersLive.current === 0 &&
-      props.contentRequestId > acceptedRequestFloor.current
-    ) {
-      acceptSnapshot(latestSnapshot.current, SAVED_HERE);
-    }
     if (awaitingReadOnlySync && !props.readOnlyRefreshPending && (!editing || readOnly)) {
       setAwaitingReadOnlySync(false);
     }
-    // The helpers read mutable writer state and the atomic snapshot above.
-  }, [
-    props.body,
-    props.contentHash,
-    props.contentRequestId,
-    props.readOnlyRefreshPending,
-    awaitingReadOnlySync,
-    editing,
-    readOnly,
-    sharedSnapshot,
-    writerSettledEpoch,
-  ]);
+  }, [props.readOnlyRefreshPending, awaitingReadOnlySync, editing, readOnly]);
   useEffect(() => {
     if (props.reopenKey === headingReopenKey.current) return;
     headingReopenKey.current = props.reopenKey;
@@ -1650,55 +1309,7 @@ export function MarkdownView(props: {
     }
   }, [props.reopenKey]);
   useEffect(() => {
-    if (!engineMode && props.switchReadPending) {
-      armedLocalResyncMode.current = mode;
-    }
-  }, [mode, props.switchReadPending, engineMode]);
-  useEffect(() => {
     if (props.switchReadPending) return;
-    const resyncMode = armedLocalResyncMode.current;
-    if (resyncMode) {
-      armedLocalResyncMode.current = null;
-      if (saveTimer.current) {
-        clearTimeout(saveTimer.current);
-        saveTimer.current = null;
-      }
-      if (unsavedDraft.current) {
-        unsavedDraft.current = false;
-        // The same retirement the `opening` capture performs. A LAZY WYSIWYG
-        // draft survives the reset below untouched, and its `materialize`
-        // closes over the editor this resync is about to replace — the next
-        // caller to materialize (the shell's flush, a mode switch, a property
-        // edit) would merge the previous version's body over the new baseline
-        // and write it. The text itself is not lost: the capture below takes
-        // it from the live editor.
-        props.localBuffer.clearPendingDraft(localSource.current);
-        captureOrphanedDraft(props.workspaceId, props.path, serializeDraftRef.current());
-        setSaveState(SAVED_HERE);
-      }
-      const sharedBeforeResync = props.localBuffer.getSnapshot();
-      const peerDraftPending =
-        sharedBeforeResync.dirty && sharedBeforeResync.source !== localSource.current;
-      if (!peerDraftPending) {
-        props.localBuffer.reset(props.body, props.contentHash, localSource.current);
-      }
-      const resyncBody = peerDraftPending ? sharedBeforeResync.body : props.body;
-      const resyncContentHash = peerDraftPending
-        ? sharedBeforeResync.contentHash
-        : props.contentHash;
-      draftRevision.current += 1;
-      bumpSourceValueRevision();
-      setDraft(resyncBody);
-      setSavedBody(resyncBody);
-      latestDraft.current = resyncBody;
-      baseContentHash.current = resyncContentHash;
-      baseContentRequestId.current = props.contentRequestId;
-      if (peerDraftPending) setSaveState(sharedBeforeResync.saveState);
-      acceptedRequestFloor.current = Math.max(acceptedRequestFloor.current, props.contentRequestId);
-      if (resyncMode === "wysiwyg") {
-        setWysiwygResyncEpoch((epoch) => epoch + 1);
-      }
-    }
     const replayMode = armedHeadingReplayMode.current;
     if (replayMode) {
       armedHeadingReplayMode.current = null;
@@ -1885,10 +1496,7 @@ export function MarkdownView(props: {
     // the editor doesn't model (e.g. HTML comments) — the late timer would
     // otherwise overwrite the file with that parse instead of the typed
     // source.
-    if (saveTimer.current) {
-      clearTimeout(saveTimer.current);
-      void saveNow();
-    }
+    if (editor.hasUnsavedDraft()) void editor.saveNow();
     switchMode(next);
   }
   const toggleSourceViewRef = useRef(toggleSourceView);
@@ -1907,7 +1515,7 @@ export function MarkdownView(props: {
       setShowSource(false);
       return;
     }
-    const large = exceedsUtf8Bytes(latestDraft.current, WYSIWYG_MARKDOWN_THRESHOLD_BYTES);
+    const large = exceedsUtf8Bytes(editor.getDraft(), WYSIWYG_MARKDOWN_THRESHOLD_BYTES);
     leaveEditableSourceRef.current(
       readOnlyRef.current || large || unfitRef.current ? "read" : "wysiwyg",
     );
@@ -1925,294 +1533,42 @@ export function MarkdownView(props: {
       // lifted here. Lifting it as "error" made the shell's
       // save-first machinery promise a save the flush cannot deliver; the
       // shell reads the store itself for the tab dot instead.
-      onSaveStateChange?.(saveState);
+      onSaveStateChange?.(editor.saveState);
       return;
     }
     // Deletion is terminal: recovery owns any text worth keeping, and the
     // shell must not promise a flush to a path that no longer exists.
     onSaveStateChange?.(engine.saveState);
-  }, [saveState, engine.available, engine.saveState, onSaveStateChange]);
+  }, [editor.saveState, engine.available, engine.saveState, onSaveStateChange]);
 
   useEffect(() => {
     if (!readOnly) return;
     setMode("read");
   }, [readOnly]);
 
-  async function writeDraftNow(
-    options: {
-      rejectOnError?: boolean;
-      fromFlush?: boolean;
-      textSnapshot?: string;
-      captureOnFailure?: boolean;
-      releaseUnusedDraft?: boolean;
-    } = {},
-  ): Promise<void> {
-    if (flushBarrier.current && !options.fromFlush) {
-      if (options.captureOnFailure && options.textSnapshot !== undefined) {
-        captureLatestConflictDraft(options.textSnapshot);
-        if (options.releaseUnusedDraft) props.localBuffer.releaseUnusedDraft();
-      }
-      return;
-    }
-    const enteredRevision = draftRevision.current;
-    const run = async (): Promise<void> => {
-      props.localBuffer.materializePendingDraft();
-      if (
-        enteredRevision <= blockedDraftRevision.current &&
-        !props.localBuffer.getSnapshot().dirty
-      ) {
-        return;
-      }
-      const current = props.localBuffer.getSnapshot();
-      if (
-        activeLocalBuffer.current === props.localBuffer &&
-        props.switchUnresyncedRef.current &&
-        !switchReadPendingRef.current &&
-        current.initialized &&
-        current.contentHash === latestSnapshot.current.contentHash
-      ) {
-        props.switchUnresyncedRef.current = false;
-      }
-      // The refs, not captured values. The 800ms autosave timer holds the
-      // closure from the render that armed it, where readOnly was false — so
-      // a document that turned read-only after the keystroke still wrote.
-      // And this runs after everything ahead of it in the queue, so
-      // `readOnly`/`opening` may have flipped meanwhile; the refs carry the
-      // current answer. Writes are blocked (a read-only view, or the version
-      // refusal). The edit does not reach disk — and the indicator must stop
-      // saying it is going to. Leaving it on "saving" is the same lie as a
-      // doc reading "Saved" over a zero-byte file.
-      //
-      // The draft itself is still lost when the view is torn down in this
-      // state: preserving the TEXT needs eager serialization, because
-      // `serializeDraftRef` reads the live editor and a read-only window
-      // unmounts it — a naive rearm here writes the PRE-EDIT body. The
-      // `opening` window is different: its render-phase capture serialized
-      // the draft eagerly and surfaced it, so this gate only refuses.
-      if (writesBlocked() || openingRef.current) {
-        if (props.localBuffer.getSnapshot().dirty) {
-          props.localBuffer.markError();
-        }
-        if (options.captureOnFailure && options.textSnapshot !== undefined) {
-          captureLatestConflictDraft(options.textSnapshot);
-          if (options.releaseUnusedDraft) props.localBuffer.releaseUnusedDraft();
-        }
-        if (!unmounted.current)
-          setSaveState(saveProblem("error", "dohc could not confirm the file was saved."));
-        return;
-      }
-      // Mounted edits publish when they happen. Re-reading this pane's editor
-      // after waiting in its local queue can be stale relative to a peer pane
-      // that has since published a newer shared draft. Only an explicit
-      // unmount snapshot is allowed to publish here because its editor is gone
-      // and it has no earlier publish seam.
-      if (options.textSnapshot !== undefined) {
-        publishOwnedUnmountDraft(props.localBuffer, options.textSnapshot, localSource.current);
-      }
-      const issuedBaseRequestId = baseContentRequestId.current;
-      // Serialized here, not at enqueue: a writer that waited reads the
-      // newest text, so an older queued write can never land over a newer one.
-      const issuedRevision = draftRevision.current;
-      unsavedDraft.current = false;
-      if (!unmounted.current) setSaveState(SAVING);
-      let issuedText: string | null = null;
-      let answered = false;
-      try {
-        const writing = props.localBuffer.write(
-          localSource.current,
-          (text, expectedContentHash) => {
-            issuedText = text;
-            return bridge().writeWorkspaceText({
-              workspaceId: props.workspaceId,
-              relativePath: props.path,
-              text,
-              expectedContentHash,
-            });
-          },
-        );
-        if (options.releaseUnusedDraft) props.localBuffer.releaseUnusedDraft();
-        const result = await writing;
-        answered = true;
-        reportSave(
-          result.status === "no-baseline" ? {} : null,
-          result.status === "written" ? result.body : undefined,
-        );
-        if (activeLocalBuffer.current !== props.localBuffer) {
-          if (result.status === "conflict" || result.status === "no-baseline") {
-            captureOrphanedDraft(props.workspaceId, props.path, result.body);
-          }
-          return;
-        }
-        const text = result.body;
-        latestDraft.current = props.localBuffer.getSnapshot().body;
-        if (result.status === "skipped") {
-          baseContentHash.current = result.contentHash;
-          if (!unmounted.current) setSaveState(SAVED_HERE);
-          return;
-        }
-        if (result.status === "no-baseline") {
-          unsavedDraft.current = true;
-          if (options.captureOnFailure && options.textSnapshot !== undefined) {
-            captureLatestConflictDraft(options.textSnapshot);
-          }
-          if (!unmounted.current)
-            setSaveState(saveProblem("error", "dohc could not confirm the file was saved."));
-          if (options.rejectOnError) {
-            throw new Error("dohc cannot save this draft without the current file version.");
-          }
-          return;
-        }
-        if (result.status === "conflict") {
-          if (saveTimer.current) {
-            clearTimeout(saveTimer.current);
-            saveTimer.current = null;
-          }
-          staleBaseline.current = true;
-          flushConflict.current = true;
-          conflictContentHash.current = result.currentContentHash;
-          conflictRequestId.current = latestSnapshot.current.requestId;
-          blockedDraftRevision.current = Math.max(
-            blockedDraftRevision.current,
-            draftRevision.current,
-          );
-          unsavedDraft.current = false;
-          captureLatestConflictDraft();
-          if (!unmounted.current) {
-            setSaveState(saveProblem("error", "The file changed on disk."));
-            reconcileConflictSnapshot();
-          }
-          if (options.rejectOnError) {
-            throw new Error("The file changed on disk while dohc saved it.");
-          }
-          return;
-        }
-        baseContentHash.current = result.contentHash;
-        acceptedRequestFloor.current = Math.max(acceptedRequestFloor.current, issuedBaseRequestId);
-        if (latestContentRequestId.current > issuedBaseRequestId) {
-          verifyAfterRequestId.current = latestContentRequestId.current;
-          if (!unmounted.current) {
-            setSaveState(SAVING);
-            props.refreshAfterConflict();
-          }
-          return;
-        }
-        if (!unmounted.current && draftRevision.current === issuedRevision) {
-          setDraft(text);
-          setSavedBody(text);
-          setSaveState(SAVED_HERE);
-        } else if (!unmounted.current && !unsavedDraft.current) {
-          // The write queue cannot start a newer writer until this run returns.
-          // A queued or pending local edit therefore keeps this flag set.
-          setSaveState(SAVED_HERE);
-        }
-      } catch (error) {
-        // A write that rejected is a failed save. A throw after the write
-        // answered comes from handling that answer, which is reported above.
-        if (!answered) reportSave({ cause: error });
-        if (activeLocalBuffer.current !== props.localBuffer) {
-          if (issuedText !== null) {
-            captureOrphanedDraft(props.workspaceId, props.path, issuedText);
-          }
-          if (options.rejectOnError) throw error;
-          return;
-        }
-        // The write failed: the draft is still unsaved, so the unmount flush
-        // gets another shot at landing it.
-        unsavedDraft.current = true;
-        if (options.captureOnFailure && options.textSnapshot !== undefined) {
-          captureLatestConflictDraft(options.textSnapshot);
-        }
-        if (!unmounted.current)
-          setSaveState(saveProblem("error", "dohc could not confirm the file was saved."));
-        if (options.rejectOnError) throw error;
-      }
-    };
-    // Synchronous when the queue is idle. Callers like the source-mode toggle
-    // serialize-then-switch-mode in one tick, and switching re-points
-    // serializeDraftRef at the Tiptap parse — deferring the serialize by even
-    // a microtask would write that lossy parse instead of the typed source.
-    // Only a writer that must actually wait is deferred.
-    const runsNow = writersLive.current === 0;
-    writersLive.current += 1;
-    const queued = (runsNow ? run() : writeChain.current.then(run)).finally(() => {
-      writersLive.current -= 1;
-      if (writersLive.current === 0 && !unsavedDraft.current) notifyPendingEditorDraftSettled();
-      if (!unmounted.current) setWriterSettledEpoch((epoch) => epoch + 1);
-    });
-    writeChain.current = queued.then(
-      () => undefined,
-      () => undefined,
-    );
-    return queued;
-  }
-
-  async function saveNow(): Promise<void> {
-    await writeDraftNow();
-  }
-  saveNowRef.current = saveNow;
-
   function onDraft(next: string) {
     if (readOnly) return;
-    setDraft(next);
-    latestDraft.current = next;
-    scheduleSave("complete");
+    editor.setDraft(next);
   }
 
   function onPropertiesDraft(next: string) {
     if (readOnly) return;
-    const pending = props.localBuffer.materializePendingDraft();
+    const pending = editor.materializeDraft();
     const combined =
       pending !== null ? mergeMarkdownEditorBody(next, markdownEditorBody(pending)) : next;
-    setDraft(combined);
-    latestDraft.current = combined;
     if (mode === "read") setSavedBody(combined);
-    scheduleSave("complete");
+    editor.setDraft(combined);
   }
 
-  function scheduleSave(kind: "complete" | "wysiwyg", materializeWysiwyg?: () => string) {
+  // The rich editor's draft stays lazy: it is serialized only when something
+  // needs the text, never per keystroke.
+  function onWysiwygDirty(materialize?: () => string) {
     if (readOnly) return;
-    if (kind === "wysiwyg") {
-      const pending = {
-        source: localSource.current,
-        materialize: () => {
-          const serialized = materializeWysiwyg
-            ? mergeMarkdownEditorBody(latestDraft.current, materializeWysiwyg())
-            : serializeDraftRef.current();
-          latestDraft.current = serialized;
-          return serialized;
-        },
-      };
-      props.localBuffer.setPendingDraft(pending);
-    } else {
-      props.localBuffer.clearPendingDraft(localSource.current);
-      props.localBuffer.publishDraft(latestDraft.current, localSource.current);
-    }
-    draftRevision.current += 1;
-    unsavedDraft.current = true;
-    setSaveState(SAVING);
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => void saveNow(), AUTOSAVE_DEBOUNCE_MS);
-  }
-
-  function onLocalEditorFocus() {
-    const pendingOwner = props.localBuffer.getPendingDraftSource();
-    if (pendingOwner !== null && pendingOwner !== localSource.current) {
-      props.localBuffer.materializePendingDraft();
-    }
-    const shared = props.localBuffer.getSnapshot();
-    if (
-      !shared.initialized ||
-      shared.source === null ||
-      shared.source === localSource.current ||
-      shared.body === latestDraft.current
-    ) {
-      return;
-    }
-    const text = shared.body;
-    latestDraft.current = text;
-    bumpSourceValueRevision();
-    setDraft(text);
-    wysiwygRef.current?.replaceMarkdown(markdownEditorBody(text));
+    editor.setDraft(() =>
+      materialize
+        ? mergeMarkdownEditorBody(editor.getDraft(), materialize())
+        : serializeDraftRef.current(),
+    );
   }
 
   function switchMode(next: "read" | "wysiwyg" | "source") {
@@ -2221,14 +1577,7 @@ export function MarkdownView(props: {
     // edit surface (search jumps already force source mode this way). Only
     // the editable WYSIWYG mode is off-limits.
     if ((readOnly || unfit) && next === "wysiwyg") return;
-    const pending = props.localBuffer.materializePendingDraft();
-    const current =
-      pending ??
-      (mode === "wysiwyg" && !unsavedDraft.current
-        ? latestDraft.current
-        : serializeDraftRef.current());
-    latestDraft.current = current;
-    setDraft(current);
+    editor.materializeDraft();
     setMode(next);
   }
 
@@ -2286,212 +1635,6 @@ export function MarkdownView(props: {
   function openWorkspaceLink(target: WorkspaceLinkTarget) {
     openWorkspaceLinkRef.current(target);
   }
-
-  // Unmount flush — silent loss is never acceptable. Closing/switching the
-  // tab (the inspector is keyed by the active tab) unmounts mid-autosave;
-  // clearing the timer alone would drop the draft. Fire the pending draft
-  // write-through here: the component is gone, but the write (same bounded
-  // IPC as saveNow) still lands and the watcher records it like any save.
-  // props are stable for a mount (keyed remount per path), so the captured
-  // workspaceId/path always belong to the draft being flushed.
-  //
-  // `readOnly` is READ FROM A REF and is deliberately not a dependency. As a
-  // dependency it made every read-only transition run this cleanup with the
-  // previous render's value captured, so turning the document read-only was
-  // itself a write. The ref carries the current value to a real unmount.
-  const { workspaceId, path, localBuffer } = props;
-  useEffect(() => {
-    unmounted.current = false;
-    const retireAfterSettlement = () => {
-      localBuffer.retireCapturedDraft(localSource.current);
-      localBuffer.releaseUnusedDraft();
-      void localBuffer.settled().then(() => {
-        localBuffer.retireCapturedDraft(localSource.current);
-        localBuffer.releaseUnusedDraft();
-      });
-    };
-    return () => {
-      unmounted.current = true;
-      draftRevision.current += 1;
-      if (saveTimer.current) clearTimeout(saveTimer.current);
-      // `opening` too: unmounting mid-reopen must not land the
-      // previous version's draft on the tree the reopen is binding.
-      if (!unsavedDraft.current) {
-        if (writersLive.current > 0) {
-          void writeChain.current.then(() => {
-            // A buffer-key replacement reuses this component and its refs.
-            // Never consume the replacement version's draft from an older
-            // cleanup callback; retire only the buffer captured above.
-            if (activeLocalBuffer.current !== localBuffer) {
-              retireAfterSettlement();
-              return;
-            }
-            if (unsavedDraft.current) {
-              unsavedDraft.current = false;
-              captureOrphanedDraft(workspaceId, path, latestDraft.current);
-            }
-            retireAfterSettlement();
-          });
-        } else {
-          // A reopen can capture and clear the local pending flag during
-          // render. Finish that same captured buffer's retirement here; never
-          // reach through to the replacement version's shared document.
-          retireAfterSettlement();
-        }
-        return;
-      }
-      unsavedDraft.current = false;
-      const text = localBuffer.materializePendingDraft() ?? serializeDraftRef.current();
-      // Same invariant as the plain-text hook:
-      // a draft this unmount may not write is set aside rather than dropped.
-      // The render-phase capture normally runs first, but it cannot when the
-      // branch above replaces this view in the very commit that flips
-      // `opening` — and this cleanup is already willing to write this exact
-      // value, so keeping it can only be safer than losing it.
-      //
-      // Declared unpinned. No test enters this branch with a draft the
-      // render-phase capture did not already take: reaching it needs the
-      // engine open and the file read to land in the same batch. Both
-      // conditions are conservative on purpose: `openingRef` holds the last
-      // rendered value and `writesBlocked` reads the parent's ref, so neither
-      // depends on this view living long enough to observe the refusal. Kept
-      // as a backstop, not as covered code.
-      const current = localBuffer.getSnapshot();
-      if (
-        activeLocalBuffer.current === localBuffer &&
-        props.switchUnresyncedRef.current &&
-        !switchReadPendingRef.current &&
-        current.initialized &&
-        current.contentHash === latestSnapshot.current.contentHash
-      ) {
-        props.switchUnresyncedRef.current = false;
-      }
-      if (writesBlocked() || openingRef.current) {
-        captureOrphanedDraft(workspaceId, path, text);
-        retireAfterSettlement();
-        return;
-      }
-      // Join the same queue as every mounted save. The hash is read when this
-      // task reaches the head, after any in-flight write has advanced it.
-      // Capture the text now because the editor is gone before the task runs.
-      latestDraft.current = text;
-      const operationSettlement = flushInFlight.current;
-      void writeDraftNow({
-        textSnapshot: text,
-        captureOnFailure: true,
-        releaseUnusedDraft: true,
-      }).then(() => {
-        if (operationSettlement) {
-          void operationSettlement.then(retireAfterSettlement, retireAfterSettlement);
-        } else {
-          retireAfterSettlement();
-        }
-      });
-    };
-  }, [workspaceId, path, localBuffer]);
-
-  // Imperative flush seam: the shell awaits this before an explorer op that
-  // moves/deletes paths. A rename of the open file remounts the keyed
-  // inspector after the disk rename — by then the unmount flush above writes
-  // to the renamed-away old path (ENOENT, swallowed) and the draft is lost.
-  // Flushing through here lands the keystrokes while the path still exists.
-  const { registerDraftFlush } = props;
-  const exitFlush = useRef<DraftFlush>(() => Promise.resolve());
-  const exitCapturedDraft = useRef<{ revision: number; text: string } | null>(null);
-  const captureStalledExit = useRef(() => {});
-  captureStalledExit.current = () => {
-    props.localBuffer.materializePendingDraft();
-    capturedConflictDraft.current = null;
-    captureFailedFlush();
-    exitCapturedDraft.current = { revision: draftRevision.current, text: latestDraft.current };
-  };
-  useEffect(() => {
-    const flushDraft: DraftFlush = (options) => {
-      if (engineModeRef.current) {
-        return flushEngineUpdatesRef.current();
-      }
-      if (flushInFlight.current) {
-        const inFlight = flushInFlight.current;
-        if (!options?.captureOnFailure) return inFlight;
-        return inFlight.catch((error) => {
-          captureFailedFlush();
-          throw error;
-        });
-      }
-      // A write already past the guards is the same obligation as an armed
-      // timer: the caller is about to move paths or switch
-      // versions, and must not proceed while the previous state's text is
-      // still landing. If that write fails, `unsavedDraft` is true again by
-      // the time this resumes, and the seam's own write below lands it before
-      // the move.
-      //
-      // A BARRIER in the write queue, not a poll of it.
-      // Arming and reading the tail are one synchronous step, so no writer
-      // can slip between them.
-      flushBarrier.current = true;
-      const startedAfterUnmount = unmounted.current;
-      props.localBuffer.materializePendingDraft();
-      const localWritePending = writersLive.current > 0;
-      const flush = (async () => {
-        try {
-          // Everything already enqueued — in flight OR parked behind it — runs
-          // to completion ahead of this point, and nothing can join behind.
-          await writeChain.current;
-          if (!localWritePending) await props.localBuffer.settled();
-          if (flushConflict.current) {
-            throw new Error("The file changed on disk while dohc saved it.");
-          }
-          while (
-            (unsavedDraft.current || props.localBuffer.getSnapshot().dirty) &&
-            !startedAfterUnmount &&
-            !writesBlocked() &&
-            !openingRef.current
-          ) {
-            if (saveTimer.current) {
-              clearTimeout(saveTimer.current);
-              saveTimer.current = null;
-            }
-            await writeDraftNow({ rejectOnError: true, fromFlush: true });
-          }
-          if (options?.captureOnFailure && unsavedDraft.current) captureFailedFlush();
-          if (flushConflict.current) {
-            throw new Error("The file changed on disk while dohc saved it.");
-          }
-        } catch (error) {
-          if (options?.captureOnFailure) captureFailedFlush();
-          throw error;
-        } finally {
-          flushBarrier.current = false;
-          flushInFlight.current = null;
-        }
-      })();
-      flushInFlight.current = flush;
-      return flush;
-    };
-    registerDraftFlush?.(flushDraft);
-    exitFlush.current = flushDraft;
-    return () => registerDraftFlush?.(null);
-    // writeDraftNow and this flush read mutable state through refs plus
-    // per-mount-stable props, so the first closure stays correct for the mount.
-  }, [registerDraftFlush]);
-
-  const pendingDraftTargetRef = useRef({ workspaceId, path });
-  pendingDraftTargetRef.current = { workspaceId, path };
-
-  useEffect(
-    () =>
-      registerPendingEditorDraft(
-        () =>
-          !engineModeRef.current &&
-          (unsavedDraft.current || writersLive.current > 0) &&
-          (exitCapturedDraft.current?.revision !== draftRevision.current ||
-            exitCapturedDraft.current.text !== latestDraft.current),
-        (options) => exitFlush.current(options),
-        () => captureStalledExit.current(),
-        () => pendingDraftTargetRef.current,
-      ),
-    [],
-  );
 
   // Each set-aside draft stays copyable until the user takes it or dismisses
   // it. Rendered in both branches below, because the reopen can resolve into
@@ -2804,10 +1947,7 @@ export function MarkdownView(props: {
                         : undefined,
                     onClick: () => {
                       if (readOnly || opening) return;
-                      if (mode === "source" && saveTimer.current) {
-                        clearTimeout(saveTimer.current);
-                        void saveNow();
-                      }
+                      if (mode === "source" && editor.hasUnsavedDraft()) void editor.saveNow();
                       toggleEditorMode();
                     },
                   }
@@ -2927,7 +2067,7 @@ export function MarkdownView(props: {
         >
           <TopMatter hidden={props.recordBody}>
             <PageIdentity
-              body={draft}
+              body={editor.draft}
               onChange={onPropertiesDraft}
               filenameStem={filenameStem(props.path)}
               iconRequest={iconRequest}
@@ -2945,7 +2085,7 @@ export function MarkdownView(props: {
           fallback={<PendingState layout="panel" label="Loading editor…" />}
           onRendered={onMarkdownRendered}
           testId="markdown-editor"
-          value={draft}
+          value={editor.draft}
           valueRevision={sourceValueRevision}
           language="markdown"
           path={props.path}
@@ -2954,13 +2094,10 @@ export function MarkdownView(props: {
           scrollLine={jump?.kind === "line" ? jump.line : undefined}
           pendingUndo={props.pendingUndo}
           onPendingUndoConsumed={props.onPendingUndoConsumed}
-          onFocus={onLocalEditorFocus}
+          onFocus={editor.takeSharedDraft}
           onScrollLineApplied={() => setJump(null)}
           onChange={onDraft}
-          onSave={() => {
-            if (saveTimer.current) clearTimeout(saveTimer.current);
-            void saveNow();
-          }}
+          onSave={() => void editor.saveNow()}
         />
       ) : surfaceMode === "wysiwyg" ? (
         // data-dohc-doc-pane: see the note on the engine pane above.
@@ -2972,7 +2109,7 @@ export function MarkdownView(props: {
         >
           <TopMatter hidden={props.recordBody}>
             <PageIdentity
-              body={draft}
+              body={editor.draft}
               onChange={onPropertiesDraft}
               filenameStem={filenameStem(props.path)}
               iconRequest={iconRequest}
@@ -2984,7 +2121,7 @@ export function MarkdownView(props: {
             {recordButtons}
             <PreloadableFallback fallback={readOnly ? null : <PropertiesFallback />}>
               <LazyPropertiesPanel
-                body={draft}
+                body={editor.draft}
                 onChange={onPropertiesDraft}
                 fieldMarks={fieldMarks}
                 readOnly={readOnly}
@@ -3000,9 +2137,9 @@ export function MarkdownView(props: {
             <LazyMarkdownEditor
               key={wysiwygResyncEpoch}
               ref={attachEditor}
-              value={markdownEditorBody(draft)}
-              onDirty={(materialize) => scheduleSave("wysiwyg", materialize)}
-              onFocus={onLocalEditorFocus}
+              value={markdownEditorBody(editor.draft)}
+              onDirty={onWysiwygDirty}
+              onFocus={editor.takeSharedDraft}
               workspaceId={props.workspaceId}
               path={props.path}
               comments={!props.recordBody}
@@ -3062,7 +2199,7 @@ export function MarkdownView(props: {
             {/* Title, icon and properties autosave through the same disk write
                 as the body, so the opening refusal covers them too. */}
             <PageIdentity
-              body={draft}
+              body={editor.draft}
               onChange={onPropertiesDraft}
               filenameStem={filenameStem(props.path)}
               iconRequest={iconRequest}
@@ -3076,7 +2213,7 @@ export function MarkdownView(props: {
                 ready document draws in the same place. */}
             <PreloadableFallback fallback={readOnly ? null : <PropertiesFallback />}>
               <LazyPropertiesPanel
-                body={draft}
+                body={editor.draft}
                 onChange={onPropertiesDraft}
                 fieldMarks={fieldMarks}
                 opening={opening}
