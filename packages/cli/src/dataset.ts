@@ -363,6 +363,8 @@ export const DatasetMigrationCandidate = z
     changeSha256: sha256,
     expiresAtMs: z.number().int().positive(),
     preview: migrationPreview,
+    /** Set when approving restores the records saved at this journal revision, undoing the latest rules change. */
+    restore: z.object({ revision: z.number().int().nonnegative() }).strict().optional(),
   })
   .strict();
 export type DatasetMigrationPreviewPage = z.infer<typeof DatasetMigrationPreviewPage>;
