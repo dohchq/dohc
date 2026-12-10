@@ -40,6 +40,10 @@ type OwnerDeliveryPass = Omit<
 >;
 type OwnerDrainResult = Awaited<ReturnType<typeof runNativeOwnerDeliveryPass>>;
 type QueueRow = OwnerLiveQuarantineRecord & { outboxId: string };
+type NativeDelivery = Pick<
+  typeof import("./nativeOwnerDelivery"),
+  "runNativeOwnerDeliveryPass" | "OwnerKnownRefusals"
+>;
 
 /** One workspace's owner engine calls, on the session a run or attach holds. */
 export interface OwnerOutbox {
@@ -82,10 +86,12 @@ const ended = () => new Error("This live editing session ended.");
 export function createEngineOwnerOutbox(engine: {
   daemon(): EngineDaemonLifecycle | null;
   sessions(): EngineWorkspaceSessions | null;
+  /** The native delivery pass. Tests pass their own. */
+  native?(): Promise<NativeDelivery>;
 }): OwnerLiveEngine {
   // Outlives every owner delivery pass, connection and engine restart.
   let refusals: OwnerKnownRefusals | undefined;
-  let native: typeof import("./nativeOwnerDelivery") | undefined;
+  let native: NativeDelivery | undefined;
   const outbox = (
     daemon: EngineDaemonLifecycle,
     sessions: EngineWorkspaceSessions,
@@ -101,7 +107,7 @@ export function createEngineOwnerOutbox(engine: {
       if (daemon.currentClient() !== client) throw ended();
     },
     deliver: (async (pass: OwnerDeliveryPass) => {
-      native ??= await import("./nativeOwnerDelivery");
+      native ??= await (engine.native?.() ?? import("./nativeOwnerDelivery"));
       // The pass's own overloads already say which passes can answer "unbound".
       const deliver = native.runNativeOwnerDeliveryPass as (
         options: NativeOwnerDeliveryPassOptions,
