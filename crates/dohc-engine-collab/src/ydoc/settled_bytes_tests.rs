@@ -108,10 +108,14 @@ fn corpora() -> Vec<(&'static str, Vec<Case>)> {
         .unwrap()
         .iter()
         .flat_map(|row| {
-            row["builders"].as_array().unwrap().iter().map(|builder| Case {
-                doc: applied([decoded(str_at(builder, "nativeBase64")).as_slice()]).unwrap(),
-                file: str_at(row, "source").to_owned(),
-            })
+            row["builders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|builder| Case {
+                    doc: applied([decoded(str_at(builder, "nativeBase64")).as_slice()]).unwrap(),
+                    file: str_at(row, "source").to_owned(),
+                })
         })
         .collect();
     let contract = json(CONTRACT);
@@ -187,12 +191,17 @@ fn corpora() -> Vec<(&'static str, Vec<Case>)> {
 /// with no file, with the file the case was built from, and with a file that
 /// holds the canonical projection.
 fn settled(case: &Case) -> Option<(String, [String; 4])> {
-    let canonical = case.doc.project(ContentKind::Richdoc).ok()?.content;
+    let projection = case.doc.project(ContentKind::Richdoc).ok()?;
+    let canonical = projection.content.clone();
     let kept = |file: Option<&str>| {
         case.doc
-            .settled_markdown_source(&canonical, || Ok::<_, ()>(file.map(str::to_owned)))
+            .settled_markdown(
+                projection.clone(),
+                || Ok::<_, ()>(file.map(str::to_owned)),
+                None,
+            )
             .unwrap()
-            .unwrap_or_else(|| canonical.clone())
+            .content
     };
     let strict = case
         .doc
@@ -207,7 +216,12 @@ fn settled(case: &Case) -> Option<(String, [String; 4])> {
     Some((canonical, texts))
 }
 
-const MODES: [&str; 4] = ["strict", "settled-no-file", "settled-file", "settled-canonical"];
+const MODES: [&str; 4] = [
+    "strict",
+    "settled-no-file",
+    "settled-file",
+    "settled-canonical",
+];
 
 #[test]
 fn every_fixture_document_settles_to_the_same_bytes() {

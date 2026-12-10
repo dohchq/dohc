@@ -7207,9 +7207,11 @@ pub fn project_ydoc_with_store(
     doc: &dohc_engine_collab::Ydoc,
     content_kind: dohc_engine_collab::ContentKind,
 ) -> Result<dohc_engine_collab::Projection, SyncError> {
-    project_ydoc_inner(conn, key, doc, content_kind, None, false)
+    project_ydoc_inner(conn, key, doc, content_kind, None)
 }
 
+/// [`project_ydoc_with_store`], with the Node Markdown reader proving a note
+/// whose source it built against the version's current file.
 pub fn project_ydoc_with_reader(
     conn: &Connection,
     key: &DocKey,
@@ -7217,7 +7219,11 @@ pub fn project_ydoc_with_reader(
     content_kind: dohc_engine_collab::ContentKind,
     resolver: Option<&dohc_engine_collab::reader_resolver::ReaderResolver>,
 ) -> Result<dohc_engine_collab::Projection, SyncError> {
-    project_ydoc_inner(conn, key, doc, content_kind, resolver, true)
+    let reader = |doc: &dohc_engine_collab::Ydoc, canonical: &str| {
+        dohc_engine_collab::reader_resolver::resolve(conn, key, doc, canonical, resolver)
+            .map_err(map_collab_hard_error)
+    };
+    project_ydoc_inner(conn, key, doc, content_kind, Some(&reader))
 }
 
 fn project_ydoc_inner(
@@ -7225,35 +7231,15 @@ fn project_ydoc_inner(
     key: &DocKey,
     doc: &dohc_engine_collab::Ydoc,
     content_kind: dohc_engine_collab::ContentKind,
-    resolver: Option<&dohc_engine_collab::reader_resolver::ReaderResolver>,
-    resolve_witness: bool,
+    reader: Option<&dyn dohc_engine_collab::ydoc::MarkdownReader<SyncError>>,
 ) -> Result<dohc_engine_collab::Projection, SyncError> {
-    if content_kind != dohc_engine_collab::ContentKind::Scene {
-        let mut projection = doc
-            .project(content_kind)
-            .map_err(|error| map_projection_error(error, "ydoc projection is invalid"))?;
-        if content_kind == dohc_engine_collab::ContentKind::Richdoc {
-            let source = if resolve_witness && doc.has_reader_source() {
-                dohc_engine_collab::reader_resolver::resolve(
-                    conn,
-                    key,
-                    doc,
-                    &projection.content,
-                    resolver,
-                )
-                .map_err(map_collab_hard_error)?
-            } else {
-                doc.settled_markdown_source(&projection.content, || local_snapshot_text(conn, key))?
-            };
-            if let Some(source) = source {
-                projection.content = source;
-                projection.markdown_write_safety =
-                    dohc_engine_collab::ydoc::MarkdownWriteSafety::SourcePreserving;
-            }
-        }
-        return Ok(projection);
+    if content_kind == dohc_engine_collab::ContentKind::Scene {
+        return project_scene_with_store(conn, key, doc).map_err(|failure| failure.error);
     }
-    project_scene_with_store(conn, key, doc).map_err(|failure| failure.error)
+    let projection = doc
+        .project(content_kind)
+        .map_err(|error| map_projection_error(error, "ydoc projection is invalid"))?;
+    doc.settled_markdown(projection, || local_snapshot_text(conn, key), reader)
 }
 
 pub(crate) fn project_scene_with_store(
