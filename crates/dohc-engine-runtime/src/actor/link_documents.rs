@@ -2,12 +2,12 @@
 use super::*;
 use crate::CancellationToken;
 use dohc_engine_collab::DocKey;
+use dohc_engine_collab::author_coverage::{self as settlement, Coverage, Settlement};
 use dohc_engine_collab::{
     ContentKind, Marker, Ydoc, load_doc_in, read_marker_in, record_update_in_tx,
 };
 use dohc_engine_domain::{DomainError, WriteText, write_text_in_tx};
 use dohc_engine_storage::{Preimage, TxnOutcome};
-use rusqlite::params;
 
 #[cfg(test)]
 thread_local! { pub(super) static CRASH_AFTER_APPEND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
@@ -152,21 +152,14 @@ pub(super) fn settled(
     sha: &str,
     now: i64,
 ) -> Result<(), DomainError> {
-    dohc_engine_collab::author_coverage::advance_in(tx, key, false)
+    let settled = Settlement {
+        sha256: Some(sha),
+        moment_order: Some(moment.moment_order),
+        path: None,
+        coverage: Coverage::Head,
+    };
+    settlement::record_settlement_in(tx, key, &settled, now)
         .map_err(StorageError::persist_public)?;
-    tx.execute(
-        "UPDATE ydoc_docs SET settle_seq=?4,last_settled_sha=?5,updated_at_ms=?6
-        WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-        params![
-            key.workspace_id,
-            key.version_id,
-            key.object_id,
-            moment.moment_order,
-            sha,
-            now
-        ],
-    )
-    .map_err(StorageError::persist_public)?;
     Ok(())
 }
 

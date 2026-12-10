@@ -341,7 +341,17 @@ fn another_workspaces_pending_job_cannot_block_this_close() {
     record_settled(&mut ts.store, &key);
     ts.store
         .write_with(&NoFaults, |tx| {
-            dohc_engine_collab::author_coverage::advance_in(tx, &key, false)
+            dohc_engine_collab::author_coverage::record_settlement_in(
+                tx,
+                &key,
+                &dohc_engine_collab::author_coverage::Settlement {
+                    sha256: None,
+                    moment_order: None,
+                    path: None,
+                    coverage: dohc_engine_collab::author_coverage::Coverage::Head,
+                },
+                0,
+            )
         })
         .expect("settlement consumes author coverage");
 

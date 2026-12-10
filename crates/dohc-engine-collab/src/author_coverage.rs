@@ -1213,8 +1213,83 @@ pub fn unresolved_in(conn: &Connection, key: &DocKey) -> Result<bool, CollabErro
     .map_err(sql)
 }
 
+/// What one settlement of a lineage leaves in its settled record.
+#[derive(Debug, Clone, Copy)]
+pub struct Settlement<'a> {
+    /// The text the file holds, or will hold once the moment's write lands.
+    /// None keeps the recorded hash: a seed or a recovered side settles no text.
+    pub sha256: Option<&'a str>,
+    /// The History moment this settlement wrote. None keeps `settle_seq`,
+    /// which seed checks read as "never settled by a moment" while it is 0.
+    pub moment_order: Option<i64>,
+    /// The lineage's path, when the settlement moved it.
+    pub path: Option<&'a str>,
+    pub coverage: Coverage<'a>,
+}
+
+/// How a settlement consumes the lineage's author coverage.
+#[derive(Debug, Clone, Copy)]
+pub enum Coverage<'a> {
+    /// The file holds every update up to the head.
+    Head,
+    /// The file holds only the owner's accepted prefix, so the native boundary stays put.
+    AcceptedPrefix,
+    /// A local settle's moment. When the moment queued a file write, its
+    /// authors stay reserved until that write resolves.
+    AwaitingWrite {
+        moment_id: &'a str,
+        accepted_prefix: bool,
+    },
+    /// Coverage stays: this landing's first pass consumed it, or a restored
+    /// mark leaves it to the settle that follows.
+    Untouched,
+}
+
+/// The only writer of a settlement: consumes coverage as `settlement.coverage`
+/// says, then records its hash, moment and path, in the caller's transaction.
+/// Consuming coverage refuses while an earlier settlement's write is unresolved.
+pub fn record_settlement_in(
+    conn: &Connection,
+    key: &DocKey,
+    settlement: &Settlement<'_>,
+    now_ms: i64,
+) -> Result<(), CollabError> {
+    match settlement.coverage {
+        Coverage::Head => advance(conn, key, false, false)?,
+        Coverage::AcceptedPrefix => advance(conn, key, false, true)?,
+        Coverage::AwaitingWrite {
+            moment_id,
+            accepted_prefix,
+        } => advance_moment_in(conn, key, moment_id, accepted_prefix)?,
+        Coverage::Untouched => {}
+    }
+    conn.execute(
+        "UPDATE ydoc_docs SET last_settled_sha=COALESCE(?4,last_settled_sha), \
+         settle_seq=COALESCE(?5,settle_seq), path=COALESCE(?6,path), updated_at_ms=?7 \
+         WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
+        params![
+            key.workspace_id,
+            key.version_id,
+            key.object_id,
+            settlement.sha256,
+            settlement.moment_order,
+            settlement.path,
+            now_ms
+        ],
+    )
+    .map_err(sql)?;
+    Ok(())
+}
+
+/// Test fixtures: consume the interval as a settle whose file write is still
+/// queued, without building the queued job.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reserve_for_test_in(conn: &Connection, key: &DocKey) -> Result<(), CollabError> {
+    advance(conn, key, true, false)
+}
+
 /// Consume the current interval with its boundary, reserving a materialization attempt if needed.
-pub fn advance_in(
+pub(crate) fn advance_in(
     conn: &Connection,
     key: &DocKey,
     reserve_attempt: bool,
@@ -1225,7 +1300,8 @@ pub fn advance_in(
 /// Consume the current interval of an accepted prefix. Its file lacks the
 /// owner's private native tail, so the native settled boundary stays where it
 /// was: nothing may read this settlement as the file holding the native head.
-pub fn advance_accepted_prefix_in(
+#[cfg(test)]
+pub(crate) fn advance_accepted_prefix_in(
     conn: &Connection,
     key: &DocKey,
     reserve_attempt: bool,
@@ -1298,7 +1374,7 @@ fn clear_provisional_author_in(conn: &Connection, key: &DocKey) -> Result<(), Co
 }
 
 /// Reserve coverage only when this moment has a disk materialization job.
-pub fn advance_moment_in(
+pub(crate) fn advance_moment_in(
     conn: &Connection,
     key: &DocKey,
     moment_id: &str,
@@ -1735,6 +1811,150 @@ mod tests {
                 )?);
                 compensate_in(tx, &key, None, 4)?;
                 assert!(interval_in(tx, &key, i64::MAX)?.has_unattributed());
+                Ok::<_, CollabError>(())
+            })
+            .unwrap();
+    }
+
+    /// A settlement writes what it names, keeps what it leaves out, and
+    /// consumes coverage only as its `Coverage` says.
+    #[test]
+    fn a_settlement_records_what_it_names_and_consumes_coverage_as_asked() {
+        let scratch = dohc_test_scratch::ScratchDir::new().unwrap();
+        let mut store = EngineStore::open(&scratch.join("engine.db"), 1).unwrap();
+        let key = DocKey::new("ws", "main", "object").unwrap();
+        VersionedTextStore::new(&mut store)
+            .ensure_main_version("ws", "main", 1, &NoFaults)
+            .unwrap();
+        let created = VersionedTextStore::new(&mut store)
+            .write_text(
+                &WriteText {
+                    workspace_id: key.workspace_id.clone(),
+                    version_id: key.version_id.clone(),
+                    object_id: key.object_id.clone(),
+                    path: "note.txt".into(),
+                    text: "edit".into(),
+                    moment_id: "created".into(),
+                    metadata_origin: "ydoc".into(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms: 1,
+                    request_id: None,
+                },
+                &NoFaults,
+            )
+            .unwrap()
+            .snapshot
+            .blob_sha256;
+        crate::record_local_update(
+            &mut store,
+            &mut WriterDocCache::new(),
+            &key,
+            &Ydoc::wire().plaintext_insert(0, "edit"),
+            LocalAppend {
+                marker: Some(MarkerCreation {
+                    path: Some("note.txt"),
+                    content_kind: ContentKind::Plaintext,
+                    regime: Regime::LocalOnly,
+                }),
+                ..LocalAppend::default()
+            },
+            &NoFaults,
+            2,
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
+        type Row = (
+            Option<i64>,
+            i64,
+            Option<String>,
+            Option<i64>,
+            Option<String>,
+            i64,
+        );
+        let row = |conn: &Connection| -> Result<Row, CollabError> {
+            conn.query_row(
+                "SELECT settled_update_seq, head_update_seq, last_settled_sha, settle_seq, path, \
+                 updated_at_ms FROM ydoc_docs",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .map_err(sql)
+        };
+        let named = |coverage| Settlement {
+            sha256: Some("settled"),
+            moment_order: Some(7),
+            path: Some("moved.txt"),
+            coverage,
+        };
+        store
+            .write_with(&NoFaults, |tx| {
+                let (settled, head, sha, seq, path, _) = row(tx)?;
+                assert_ne!(settled, Some(head), "the edit is unsettled");
+                let nothing = Settlement {
+                    sha256: None,
+                    moment_order: None,
+                    path: None,
+                    coverage: Coverage::Untouched,
+                };
+                record_settlement_in(tx, &key, &nothing, 5)?;
+                assert_eq!(row(tx)?, (settled, head, sha, seq, path, 5));
+
+                // An accepted prefix leaves the native boundary where it was.
+                record_settlement_in(tx, &key, &named(Coverage::AcceptedPrefix), 6)?;
+                let expected = (
+                    settled,
+                    head,
+                    Some("settled".into()),
+                    Some(7),
+                    Some("moved.txt".into()),
+                    6,
+                );
+                assert_eq!(row(tx)?, expected);
+
+                record_settlement_in(tx, &key, &named(Coverage::Head), 8)?;
+                assert_eq!(row(tx)?.0, Some(head));
+
+                // A moment reserves its authors only when it queued a write.
+                let awaiting = |moment_id| {
+                    named(Coverage::AwaitingWrite {
+                        moment_id,
+                        accepted_prefix: false,
+                    })
+                };
+                record_settlement_in(tx, &key, &awaiting("no-write"), 9)?;
+                assert!(!unresolved_in(tx, &key)?);
+                tx.execute(
+                    "INSERT INTO materialization_jobs (job_id,target_path,content_sha256, \
+                     preimage_present,target_generation,created_at_ms) \
+                     VALUES ('ydoc-mat_queued','moved.txt',?1,0,7,9)",
+                    [&created],
+                )
+                .map_err(sql)?;
+                record_settlement_in(tx, &key, &awaiting("queued"), 9)?;
+                assert!(unresolved_in(tx, &key)?);
+
+                // Until that write resolves, consuming refuses and records nothing.
+                let before = row(tx)?;
+                let later = Settlement {
+                    sha256: Some("later"),
+                    ..named(Coverage::Head)
+                };
+                assert!(matches!(
+                    record_settlement_in(tx, &key, &later, 10),
+                    Err(CollabError::UnsettledClose)
+                ));
+                assert_eq!(row(tx)?, before);
                 Ok::<_, CollabError>(())
             })
             .unwrap();

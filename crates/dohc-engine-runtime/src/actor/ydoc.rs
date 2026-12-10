@@ -9,6 +9,7 @@ use super::search::search_domain;
 use super::versions::ensure_mutation_version_on_store;
 use crate::error::RuntimeError;
 use crate::search::upsert_file_search_index;
+use dohc_engine_collab::author_coverage::{self as settlement, Coverage, Settlement};
 use dohc_engine_collab::markdown_write_obligations::{
     self as write_obligations, Kind as WriteObligationKind, Obligation as WriteObligation,
 };
@@ -2124,7 +2125,17 @@ fn seed_scene_from_artifact_on_store(
             created_job_ids.clear();
             // The drawing's file is the artifact this seed imported, so the
             // lineage is not ahead of it until another update lands.
-            dohc_engine_collab::author_coverage::advance_in(tx, key, false)?;
+            settlement::record_settlement_in(
+                tx,
+                key,
+                &Settlement {
+                    sha256: None,
+                    moment_order: None,
+                    path: None,
+                    coverage: Coverage::Head,
+                },
+                now_ms,
+            )?;
             let version_is_active: bool = tx
                 .query_row(
                     "SELECT ?2 = COALESCE( \
@@ -3113,23 +3124,10 @@ fn record_file_holds_head(
     }
     let recorded = store.write_with(faults, |tx| -> Result<_, RuntimeError> {
         if !holds_head {
-            if accepted_prefix {
-                dohc_engine_collab::author_coverage::advance_accepted_prefix_in(tx, key, false)
-            } else {
-                dohc_engine_collab::author_coverage::advance_in(tx, key, false)
-            }
-            .map_err(|error| DomainError::Storage(StorageError::persist_public(error)))?;
-            tx.execute(
-                "UPDATE ydoc_docs SET \
-             last_settled_sha=COALESCE(?4,last_settled_sha) \
-             WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
-                params![
-                    key.workspace_id,
-                    key.version_id,
-                    key.object_id,
-                    verified_projection_sha
-                ],
-            )
+            let coverage = if accepted_prefix { Coverage::AcceptedPrefix } else { Coverage::Head };
+            settlement::record_settlement_in(tx, key, &Settlement {
+                sha256: verified_projection_sha, moment_order: None, path: None, coverage,
+            }, now_ms)
             .map_err(|error| DomainError::Storage(StorageError::persist_public(error)))?;
         }
         if let Some(audit) = live_audit {
@@ -3293,7 +3291,15 @@ fn restore_live_settlement_marker(
         if !matches || !permitted_disk() {return Err(DomainError::ConflictStaleTarget.into());}
         let changed=tx.execute("UPDATE materialization_jobs SET status='pending',completed_at_ms=NULL WHERE job_id=?1 AND workspace_id=?2 AND target_path=?3 AND content_sha256=?4 AND target_generation=?5 AND status IN ('conflict','complete')",params![job.job_id,b.workspace_id,b.current_path,markdown,job.target_generation]).map_err(StorageError::persist_public)?;
         if changed!=1 {return Err(DomainError::ConflictStaleTarget.into());}
-        tx.execute("UPDATE ydoc_docs SET settle_seq=?4,last_settled_sha=?5,updated_at_ms=?6 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 AND lineage_claim_id=?7 AND path=?8",params![b.workspace_id,b.main_version_id,b.object_id,job.target_generation,markdown,now_ms,b.lineage_claim_id,b.current_path]).map_err(StorageError::persist_public)?;
+        // The mark belongs to this lineage at this path only.
+        let key = DocKey { workspace_id: b.workspace_id.clone(), version_id: b.main_version_id.clone(), object_id: b.object_id.clone() };
+        let marker = dohc_engine_collab::read_marker_in(tx, &key)?;
+        if marker.is_some_and(|marker| marker.lineage_claim_id.as_deref() == Some(b.lineage_claim_id.as_str())
+            && marker.path.as_deref() == Some(b.current_path.as_str())) {
+            settlement::record_settlement_in(tx, &key, &Settlement {
+                sha256: Some(markdown), moment_order: Some(job.target_generation), path: None, coverage: Coverage::Untouched,
+            }, now_ms)?;
+        }
         Ok(())
     })?;
     if matches!(outcome, TxnOutcome::Crashed { .. }) {
@@ -4197,28 +4203,13 @@ fn ydoc_settle_attempt_on_store(
         // Coverage and the unresolved attempt commit with the moment and job.
         // The projection was taken from the doc at the current head, and this
         // actor is the store's only writer, so the head has not moved since.
-        dohc_engine_collab::author_coverage::advance_moment_in(
-            tx,
-            key,
-            &result.moment.moment_id,
-            settles_prefix,
-        )
+        settlement::record_settlement_in(tx, key, &Settlement {
+            sha256: Some(&result.snapshot.blob_sha256),
+            moment_order: Some(result.moment.moment_order),
+            path: None,
+            coverage: Coverage::AwaitingWrite { moment_id: &result.moment.moment_id, accepted_prefix: settles_prefix },
+        }, now_ms)
         .map_err(|error| DomainError::Storage(StorageError::persist_public(error)))?;
-        tx.execute(
-            "UPDATE ydoc_docs SET settle_seq = ?4, last_settled_sha = ?5, updated_at_ms = ?6 \
-             WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
-            params![
-                key.workspace_id,
-                key.version_id,
-                key.object_id,
-                result.moment.moment_order,
-                result.snapshot.blob_sha256,
-                now_ms,
-            ],
-        )
-        .map_err(|error| {
-            dohc_engine_domain::DomainError::Storage(StorageError::persist_public(error))
-        })?;
         if uses_consent {
             write_obligations::record_in(tx, &WriteObligation {
                 kind: WriteObligationKind::WitnessRefresh,
