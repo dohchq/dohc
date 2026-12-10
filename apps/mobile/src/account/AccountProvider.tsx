@@ -78,7 +78,7 @@ export interface AccountStores {
   readonly signIn: SignIn | null;
   /** Chat writes waiting for the server. Only the composer adds to it, while `writesOn`. */
   readonly outbox: Outbox;
-  /** Whether a chat's composer and write controls are on: `phoneWrites` here, always in the sample (SampleAccount.tsx). */
+  /** Whether a chat's composer and write controls are on: `phoneWrites` here; in the sample, on unless `-dohcDemo read-only` (SampleAccount.tsx). */
   readonly writesOn: boolean;
   readonly captureQueue: CaptureQueue;
   readonly data: WorkspaceData | null;
