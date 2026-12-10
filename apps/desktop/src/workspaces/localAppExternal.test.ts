@@ -1,5 +1,11 @@
 import { parseAppExternalDeclaration } from "@dohc/security-contract/app-external";
-import type { DeclaredHttpsTransport, SafeOutboundRequest } from "@dohc/service-http";
+import {
+  loopbackDeclaredHttpsTransport,
+  type DeclaredHttpsTransport,
+  type SafeOutboundRequest,
+} from "@dohc/service-http";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it, vi } from "vitest";
 import { createLocalAppExternal } from "./localAppExternal";
 import type { LocalWorkspaceSecretStore } from "./localWorkspaceSecretStore";
@@ -101,6 +107,88 @@ describe("local app outside calls", () => {
       message: expect.stringContaining(message),
     });
     expect(t.sent).toHaveLength(0);
+  });
+
+  it("sends a Stripe Checkout form over HTTP with its idempotency key", async () => {
+    const seen: {
+      method?: string;
+      url?: string;
+      headers?: Record<string, unknown>;
+      body?: string;
+    } = {};
+    const server = createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", () => {
+        Object.assign(seen, {
+          method: request.method,
+          url: request.url,
+          headers: request.headers,
+          body: Buffer.concat(chunks).toString("utf8"),
+        });
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end('{"id":"cs_test_1","url":"https://checkout.stripe.com/c/pay/cs_test_1"}');
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const [checkout] = parseAppExternalDeclaration({
+        checkout: {
+          method: "POST",
+          url: "https://api.stripe.com/v1/checkout/sessions",
+          bodyFormat: "form",
+          headers: { "Idempotency-Key": "checkout-{{order}}" },
+          body: {
+            mode: "payment",
+            "line_items[0][price]": "{{price}}",
+            "line_items[0][quantity]": 1,
+            success_url: "https://shop.example/paid?session={CHECKOUT_SESSION_ID}&order={{order}}",
+            customer_email: "{{email}}",
+          },
+          params: {
+            order: { type: "string", maxLength: 64 },
+            price: { type: "enum", values: ["price_basic"] },
+            email: { type: "string", maxLength: 254, optional: true },
+          },
+          secret: { name: "STRIPE_KEY", header: "Authorization", prefix: "Bearer " },
+        },
+      });
+      const run = createLocalAppExternal({
+        workspaceId: "ws",
+        secrets: secrets({ allowedHosts: ["api.stripe.com"] }).store,
+        unavailable: () => null,
+        transport: loopbackDeclaredHttpsTransport(
+          `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+        ),
+      });
+      await expect(
+        run.call(
+          checkout!,
+          { order: "A-17", price: "price_basic" },
+          new AbortController().signal,
+          () => {},
+        ),
+      ).resolves.toEqual({
+        status: 200,
+        data: { id: "cs_test_1", url: "https://checkout.stripe.com/c/pay/cs_test_1" },
+      });
+      expect(seen).toMatchObject({
+        method: "POST",
+        url: "/v1/checkout/sessions",
+        headers: {
+          authorization: `Bearer ${KEY}`,
+          "content-type": "application/x-www-form-urlencoded",
+          "idempotency-key": "checkout-A-17",
+          "x-dohc-test-host": "api.stripe.com",
+        },
+      });
+      expect(seen.body).toBe(
+        "mode=payment&line_items%5B0%5D%5Bprice%5D=price_basic&line_items%5B0%5D%5Bquantity%5D=1" +
+          "&success_url=https%3A%2F%2Fshop.example%2Fpaid%3Fsession%3D%7BCHECKOUT_SESSION_ID%7D%26order%3DA-17",
+      );
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 
   it("refuses before sending when the approval ends while the secret is read", async () => {

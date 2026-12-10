@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseAppExternalDeclaration } from "@dohc/security-contract/app-external";
 import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
-import { AppAccessSummary, DatasetPermissionCard } from "./AppPermissionsCard";
+import { AppAccessSummary, DatasetPermissionCard, ExternalCallsCard } from "./AppPermissionsCard";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -126,6 +126,38 @@ describe("AppAccessSummary outside calls", () => {
     const [post, get] = screen.getAllByTestId("app-access-external");
     expect(post!.textContent).toContain("Changed");
     expect(get!.textContent).toContain("New");
+  });
+
+  it("warns that any method but GET can change data, and shows form fields and optional inputs", () => {
+    const [refund, remove] = parseAppExternalDeclaration({
+      refund: {
+        method: "POST",
+        url: "https://api.stripe.com/v1/refunds",
+        bodyFormat: "form",
+        headers: { "Idempotency-Key": "refund-{{charge}}" },
+        body: { charge: "{{charge}}", reason: "{{reason}}" },
+        params: {
+          charge: { type: "string", maxLength: 64 },
+          reason: { type: "enum", values: ["duplicate", "requested_by_customer"], optional: true },
+        },
+        secret: { name: "STRIPE_KEY", header: "Authorization", prefix: "Bearer " },
+      },
+      remove: {
+        method: "DELETE",
+        url: "https://api.example.com/items/{{id}}",
+        params: { id: { type: "integer", min: 1, max: 9 } },
+        secret: { name: "EXAMPLE_KEY", header: "X-Api-Key" },
+      },
+    });
+    render(<ExternalCallsCard operations={[refund!, remove!]} />);
+    const [form, del] = screen.getAllByTestId("app-access-external");
+    expect(form!.textContent).toContain("Idempotency-Key: refund-{charge}");
+    expect(form!.textContent).toContain("charge={charge}");
+    expect(form!.textContent).toContain(
+      '{reason}: one of "duplicate", "requested_by_customer", optional',
+    );
+    expect(del!.textContent).toContain("DELETE /items/{id}");
+    expect(del!.textContent).toContain("It can change your data on api.example.com.");
   });
 });
 

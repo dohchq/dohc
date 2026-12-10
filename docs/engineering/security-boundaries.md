@@ -749,10 +749,16 @@ and [relay route tests](../../services/sync-relay/src/outboundWebhookRoutes.test
 
 An app can send a request that carries a workspace secret only as an operation in its
 `app.publish.json` `external` map. The owner's approval binds each operation's method
-(GET or POST), HTTPS host, path, query, fixed headers, body template, typed inputs,
-secret name and header, response limit, and access. The app sends only an operation name
-and typed inputs. Inputs fill whole path segments, query values, or body values, never a
-host, header, or part of a text. A path input can't hold `/`, `.`, or `..`. Changing any
+(GET, POST, PUT, PATCH, or DELETE), HTTPS host, path, query, headers, JSON or form body
+template, typed inputs, secret name and header, response limit, and access. The app sends
+only an operation name and typed inputs. Inputs fill whole path segments, query values,
+header values, or body values, never the host, `Authorization`, or `Content-Type`. A path
+input can't hold `/`, `.`, or `..`. An input inside a longer text, such as
+`checkout-{{order}}`, renders only letters, digits, and `_ . ~ -`, and the parser refuses
+it before the `/` that ends any web address host in that text, as written or decoded
+once. It also refuses an input right after `%` and a control character in that text. An optional input left out
+drops its query value, header, or body field, so it can't fill a path segment, a whole
+body, or part of a text. Changing any
 declared field changes the candidate digest, so it needs a new approval. Until then, the
 app keeps the approved operations.
 

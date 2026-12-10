@@ -425,11 +425,17 @@ function ExternalRows({
               : param.type === "boolean"
                 ? "true or false"
                 : `text up to ${param.maxLength} characters`
-        }`,
+        }${param.optional ? ", optional" : ""}`,
     ),
     ...[
       ...Object.entries(operation.headers).map(([key, value]) => `${key}: ${value}`),
-      ...(operation.body === null ? [] : [JSON.stringify(operation.body, null, 2)]),
+      ...(operation.body === null
+        ? []
+        : operation.bodyFormat === "form"
+          ? Object.entries(operation.body as Record<string, unknown>).map(
+              ([key, value]) => `${key}=${String(value)}`,
+            )
+          : [JSON.stringify(operation.body, null, 2)]),
     ].map(slots),
   ];
   return (
@@ -491,7 +497,7 @@ function ExternalRows({
         </dt>
         <dd className="m-0 min-w-0 text-ink">{shared ? "Your dohc server" : "This computer"}</dd>
       </dl>
-      {operation.method === "POST" ? (
+      {operation.method !== "GET" ? (
         <p className="col-start-2 m-0 mt-1 flex items-start gap-2 text-[12px] text-warning">
           <TriangleAlert size={12} aria-hidden className="mt-0.5 shrink-0" />
           <span className="min-w-0">It can change your data on {operation.host}.</span>

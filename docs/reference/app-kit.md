@@ -316,10 +316,13 @@ Then call it by name:
 const { status, data } = await useApp().external<{ results: unknown[] }>("recentEvents", { project: 42 });
 ```
 
-- `method` is `GET` or `POST`. Only `POST` sends a `body`.
+- `method` is `GET`, `POST`, `PUT`, `PATCH`, or `DELETE`. Only `POST`, `PUT`, and `PATCH` send a `body`.
+- `body` is JSON by default. With `"bodyFormat": "form"`, `body` is a flat map of form fields, such as `"line_items[0][price]": "{{price}}"`, sent as `application/x-www-form-urlencoded`. Stripe's API takes this form.
 - `url` is `https://host/path`. Put query fields in `query`, not in the URL.
-- `{{name}}` fills a whole path segment, query value, or body value with a declared input. Inputs are `integer` (`min`, `max`), `enum` (`values`), `boolean`, or `string` (`maxLength`). Every input is required.
-- `headers` are fixed text. `secret.header` names the header that carries the secret, after an optional `prefix`. The secret must be a header secret whose allowed websites include the URL's host.
+- `{{name}}` fills a whole path segment, query value, header value, or body value with a declared input. Inputs are `integer` (`min`, `max`), `enum` (`values`), `boolean`, or `string` (`maxLength`).
+- `{{name}}` can also sit inside a longer text, such as `"https://shop.example/paid?session={CHECKOUT_SESSION_ID}&order={{order}}"` or `"refund-{{charge}}"`. There the input may hold only letters, digits, and `_ . ~ -`, and inside a web address it must come after a plain `/`, `?`, or `#` that ends the host. An encoded `%2F` doesn't end a host, and an input can't help spell a scheme, so `"{{owner}}:{{branch}}"` is refused; write a fixed owner, as in `"octocat:{{branch}}"`. An input can't follow `%` either, since it could finish a code such as `%2F`; for a search pattern, write `"concat('%', '{{term}}', '%')"` rather than `"'%{{term}}%'"`. Text next to an input can't hold a control character such as a tab or newline, written out or encoded. Single braces such as `{CHECKOUT_SESSION_ID}` stay as written.
+- Every input is required unless it has `"optional": true`. When the app leaves an optional input out, its query field, header, form field, body member, or list item is left out. An optional input can't fill a path segment or the whole body, or sit inside a longer text.
+- `secret.header` names the header that carries the secret, after an optional `prefix`. The secret must be a header secret whose allowed websites include the URL's host. `Authorization` and `Content-Type` can't be set in `headers`.
 - `maxResponseBytes` defaults to 192 KiB, which is also the most it can be. The answer must be uncompressed JSON in UTF-8, nested at most 64 levels deep. Each call times out after 10 seconds.
 - `access` is `"owner"`, the default, or `"viewers"`. An `"owner"` call runs only for the owner. A `"viewers"` call runs for anyone who can open the app, including visitors on a share link, and spends the owner's secret.
 - `status` is the service's HTTP status, so check it. A refused call throws an `AppBackendError` whose `refusal.code` is one such as `external_input`, `external_secret`, or `secret_echoed`.
