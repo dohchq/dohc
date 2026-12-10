@@ -326,13 +326,17 @@ createRoot(document.getElementById("root")!).render(<AppShell><StatCard label="S
       );
       // Approving an unchanged app reuses the build its review verified, so no compiler starts.
       assert.deepEqual(await compile(kitRequest, kitBounds), kitResult);
+      // Replacing worker.mjs misses the cache and attempts to spawn a new worker.
+      await writeFile(join(destination, "worker.mjs"), "changed");
+      await assert.rejects(compile(kitRequest, kitBounds), {
+        message: "The app compiler stopped before it finished. Try again.",
+      });
     } finally {
       for (const [key, value] of original) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
     }
-    await writeFile(join(destination, "worker.mjs"), "changed");
     await assert.rejects(requireAppCompiler(destination), /asset changed/);
   },
 );

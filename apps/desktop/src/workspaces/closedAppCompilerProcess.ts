@@ -112,26 +112,36 @@ export async function compileClosedAppInProcess(
   const binary = compilerRequire.resolve(
     `@esbuild/${process.platform}-${process.arch}/${process.platform === "win32" ? "esbuild.exe" : "bin/esbuild"}`,
   );
-  const builtins = await loadClosedAppBuiltins(import.meta.url);
+  const [builtins, binarySha256, workerSha256] = await Promise.all([
+    loadClosedAppBuiltins(import.meta.url),
+    memoizedForFiles([binary], async () => sha256(await readFile(binary))),
+    memoizedForFiles([capturedRuntime.workerPath], async () =>
+      sha256(await readFile(capturedRuntime.workerPath)),
+    ).catch(() => null),
+  ]);
   const compiler = {
     recipe: "dohc-closed-app-v5" as const,
     version: `${version}+kit-${builtins.digest}`,
     // The worker hashes the binary itself on every build; the check below compares the two.
-    binarySha256: await memoizedForFiles([binary], async () => sha256(await readFile(binary))),
+    binarySha256,
   };
-  const key = digest("dohc-app-build-cache-v1", {
-    runtime: capturedRuntime,
-    processBounds,
-    entryPath,
-    packageMap,
-    bounds: requestBounds,
-    inputs: captured,
-    compiler,
-  });
-  const cached = builds.get(key);
+  const key =
+    workerSha256 === null
+      ? null
+      : digest("dohc-app-build-cache-v1", {
+          runtime: capturedRuntime,
+          workerSha256,
+          processBounds,
+          entryPath,
+          packageMap,
+          bounds: requestBounds,
+          inputs: captured,
+          compiler,
+        });
+  const cached = key === null ? undefined : builds.get(key);
   if (cached) {
-    builds.delete(key);
-    builds.set(key, cached);
+    builds.delete(key!);
+    builds.set(key!, cached);
     return copied(cached);
   }
   const result = await runOwnedCompilerProcess(capturedRuntime, {
@@ -229,6 +239,6 @@ export async function compileClosedAppInProcess(
     bundleDigest,
     buildDigest,
   };
-  remember(key, build);
+  if (key !== null) remember(key, build);
   return build;
 }
