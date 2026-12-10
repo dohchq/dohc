@@ -223,7 +223,7 @@
       },
       "files": {
         "README.md": "0986f256363796d7cc37177a65e891c90266a583ad1b6b61a132ad6d0e47f7f3",
-        "app.publish.json": "509358953551223b3be50b2cec0d33f9213bc377d5cf60732209ea44392ff5dd",
+        "app.publish.json": "ac1fccc9705fced55dfb3821592f5d08022e25491e0be22d321818d0e821c08b",
         "dataset.json": "d5b63170a0d12020d5558a104d565ba96bb480501491d45d36636632d0d01fa6",
         "game/art.ts": "d7e82a1c8aa78b90b003cf8b49fa75efa06edd3bdbe9595112c540fb4332f150",
         "game/audio.ts": "49c5948e4fb00efc10d3ad3b433f4da0c602ddcbf2d0360d91ae77cac358563d",
