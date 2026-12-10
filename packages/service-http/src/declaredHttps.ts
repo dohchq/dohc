@@ -13,7 +13,7 @@ export const DECLARED_HTTPS_USER_AGENT = "dohc-app/1";
 const MAX_JSON_DEPTH = 64;
 
 export interface DeclaredHttpsRequest {
-  readonly method: "GET" | "POST";
+  readonly method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   readonly url: string;
   readonly headers: Readonly<Record<string, string>>;
   readonly body: string | null;

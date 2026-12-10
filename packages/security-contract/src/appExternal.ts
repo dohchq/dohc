@@ -20,11 +20,16 @@ export const APP_EXTERNAL_MAX_RESPONSE_BYTES = 192 * 1024;
 export const APP_EXTERNAL_DEFAULT_RESPONSE_BYTES = APP_EXTERNAL_MAX_RESPONSE_BYTES;
 export const APP_EXTERNAL_TIMEOUT_MS = 10_000;
 
-export type AppExternalParam =
+export type AppExternalMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+const METHODS: readonly unknown[] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+
+/** An omitted `optional` input drops the query field, header, form field, or body member that holds it. */
+export type AppExternalParam = (
   | { type: "integer"; min: number; max: number }
   | { type: "enum"; values: string[] }
   | { type: "boolean" }
-  | { type: "string"; maxLength: number };
+  | { type: "string"; maxLength: number }
+) & { optional?: true };
 
 export type AppExternalJson =
   | string
@@ -37,12 +42,14 @@ export type AppExternalJson =
 /** One request an app may ask its host to send. Only `params` vary, and only in `{{slot}}` places. */
 export interface AppExternalOperation {
   name: string;
-  method: "GET" | "POST";
+  method: AppExternalMethod;
   host: string;
   path: string;
   query: Record<string, string>;
   headers: Record<string, string>;
+  /** With `bodyFormat: "form"`, a flat map of form fields sent as `application/x-www-form-urlencoded`. */
   body: AppExternalJson | null;
+  bodyFormat?: "form";
   params: Record<string, AppExternalParam>;
   secret: { name: string; header: string; prefix: string };
   response: { maxBytes: number };
@@ -50,7 +57,7 @@ export interface AppExternalOperation {
 }
 
 export interface AppExternalRequest {
-  method: "GET" | "POST";
+  method: AppExternalMethod;
   url: string;
   headers: Record<string, string>;
   body: string | null;
@@ -59,6 +66,7 @@ export interface AppExternalRequest {
 const NAME = /^[a-z][A-Za-z0-9_-]{0,63}$/u;
 const PARAM = /^[a-z][A-Za-z0-9_]{0,31}$/u;
 const SLOT = /^\{\{([a-z][A-Za-z0-9_]{0,31})\}\}$/u;
+const SLOTS = /\{\{([a-z][A-Za-z0-9_]{0,31})\}\}/gu;
 const QUERY_KEY = /^[A-Za-z0-9._~[\]-]{1,64}$/u;
 const PATH_LITERAL = /^(?:[A-Za-z0-9._~!$&'()*+,;=:@-]|%[0-9A-Fa-f]{2})*$/u;
 const PATH_VALUE = /^[A-Za-z0-9_.~-]+$/u;
@@ -91,13 +99,20 @@ const sorted = <T>(entries: [string, T][]) =>
 function parseParam(name: string, value: unknown): AppExternalParam {
   if (!PARAM.test(name) || RESERVED.has(name)) fail(`input name "${name}" is not allowed.`);
   const what = `Input "${name}"`;
+  if (isRecord(value) && Object.hasOwn(value, "optional") && value.optional !== true)
+    fail(`${what} optional must be true when set.`);
+  const param = parseParamType(what, value);
+  return isRecord(value) && value.optional === true ? { ...param, optional: true } : param;
+}
+
+function parseParamType(what: string, value: unknown): AppExternalParam {
   const type = isRecord(value) ? value.type : undefined;
   if (type === "boolean") {
-    keys(value, ["type"], [], what);
+    keys(value, ["type"], ["optional"], what);
     return { type };
   }
   if (type === "integer") {
-    const row = keys(value, ["type", "min", "max"], [], what);
+    const row = keys(value, ["type", "min", "max"], ["optional"], what);
     if (
       !Number.isSafeInteger(row.min) ||
       !Number.isSafeInteger(row.max) ||
@@ -107,7 +122,7 @@ function parseParam(name: string, value: unknown): AppExternalParam {
     return { type, min: row.min as number, max: row.max as number };
   }
   if (type === "enum") {
-    const row = keys(value, ["type", "values"], [], what);
+    const row = keys(value, ["type", "values"], ["optional"], what);
     if (!Array.isArray(row.values) || row.values.length < 1 || row.values.length > 64)
       fail(`${what} needs 1 to 64 values.`);
     const values = (row.values as unknown[]).map((v) => text(v, 128, `${what} value`));
@@ -115,7 +130,7 @@ function parseParam(name: string, value: unknown): AppExternalParam {
     return { type, values };
   }
   if (type === "string") {
-    const row = keys(value, ["type", "maxLength"], [], what);
+    const row = keys(value, ["type", "maxLength"], ["optional"], what);
     if (
       !Number.isSafeInteger(row.maxLength) ||
       (row.maxLength as number) < 1 ||
@@ -131,7 +146,40 @@ function slotOf(value: string): string | null {
   return SLOT.exec(value)?.[1] ?? null;
 }
 
-function parseBody(value: unknown, used: Set<string>, depth = 0): AppExternalJson {
+/** Whether text before an embedded slot closes any web address host it opens, so input can't move the host. */
+function closesHost(before: string): boolean {
+  const text = before.replace(/\\/gu, "/");
+  const slashes = text.indexOf("//");
+  const scheme = /^\s*(?:https?|wss?|ftp|file):/iu.exec(text);
+  if (slashes < 0 && !scheme) return true;
+  return /^[^/?#\s]+[/?#]/u.test(text.slice(slashes >= 0 ? slashes + 2 : scheme![0].length));
+}
+
+/**
+ * Records the inputs a text uses. A text that is exactly `{{input}}` takes the typed value; any other `{{input}}`
+ * is embedded, needs a value, and renders only `PATH_VALUE` text. Single braces like `{CHECKOUT_SESSION_ID}` stay text.
+ */
+type NoteText = (value: string, what: string) => void;
+function noteText(used: Set<string>, needed: Set<string>): NoteText {
+  return (value, what) => {
+    const slot = slotOf(value);
+    if (slot) return void used.add(slot);
+    const embedded = [...value.matchAll(SLOTS)];
+    const literal = value.replace(SLOTS, "");
+    if (literal.includes("{{") || literal.includes("}}"))
+      fail(`${what} holds "{{" or "}}" outside an {{input}}.`);
+    if (!embedded.length) return;
+    const before = value.slice(0, embedded[0]!.index);
+    if (!closesHost(before))
+      fail(`${what} puts an {{input}} in a web address before the "/" that ends its host.`);
+    for (const [, name] of embedded) {
+      used.add(name!);
+      needed.add(name!);
+    }
+  };
+}
+
+function parseBody(value: unknown, note: NoteText, depth = 0): AppExternalJson {
   if (depth > 16) return fail("the body is nested too deeply.");
   if (value === null || typeof value === "boolean") return value;
   if (typeof value === "number") {
@@ -139,21 +187,33 @@ function parseBody(value: unknown, used: Set<string>, depth = 0): AppExternalJso
     return value;
   }
   if (typeof value === "string") {
-    const slot = slotOf(value);
-    if (slot) used.add(slot);
-    else if (value.includes("{{") || value.includes("}}"))
-      fail('a body text holds "{{" or "}}" but is not exactly one {{input}}.');
+    note(value, "a body text");
     return value;
   }
-  if (Array.isArray(value)) return value.map((item) => parseBody(item, used, depth + 1));
+  if (Array.isArray(value)) return value.map((item) => parseBody(item, note, depth + 1));
   if (isRecord(value))
     return Object.fromEntries(
       Object.entries(value).map(([key, item]) => {
         if (RESERVED.has(key)) fail(`the body uses the reserved key "${key}".`);
-        return [key, parseBody(item, used, depth + 1)];
+        return [key, parseBody(item, note, depth + 1)];
       }),
     );
   return fail("the body must be JSON.");
+}
+
+function parseForm(value: unknown, note: NoteText, what: string): AppExternalJson {
+  if (!isRecord(value) || !Object.keys(value).length)
+    return fail(`${what} form body must be an object of fields.`);
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => {
+      if (!QUERY_KEY.test(key)) fail(`${what} form field "${key}" is not allowed.`);
+      const field = `${what} form field "${key}"`;
+      if (typeof item === "string") note(text(item, 2048, field), field);
+      else if (typeof item !== "boolean" && !(typeof item === "number" && Number.isFinite(item)))
+        fail(`${field} must be text, a number, or true or false.`);
+      return [key, item as AppExternalJson];
+    }),
+  );
 }
 
 function parseHeaderName(value: unknown, what: string): string {
@@ -176,7 +236,7 @@ export function parseAppExternalDeclaration(value: unknown): AppExternalOperatio
     const row = keys(
       raw,
       ["method", "url", "secret"],
-      ["query", "headers", "body", "params", "maxResponseBytes", "access"],
+      ["query", "headers", "body", "bodyFormat", "params", "maxResponseBytes", "access"],
       `Operation "${name}"`,
     );
     const url = text(row.url, 2048, `Operation "${name}" url`);
@@ -192,6 +252,9 @@ export function parseAppExternalDeclaration(value: unknown): AppExternalOperatio
       query: row.query ?? {},
       headers: row.headers ?? {},
       body: row.body ?? null,
+      ...(row.bodyFormat === undefined || row.bodyFormat === "json"
+        ? {}
+        : { bodyFormat: row.bodyFormat }),
       params: row.params ?? {},
       secret: { name: secret.name, header: secret.header, prefix: secret.prefix ?? "" },
       response: { maxBytes: row.maxResponseBytes ?? APP_EXTERNAL_DEFAULT_RESPONSE_BYTES },
@@ -217,15 +280,16 @@ export function parseAppExternalOperation(value: unknown): AppExternalOperation 
       "response",
       "access",
     ],
-    [],
+    ["bodyFormat"],
     "Operation",
   );
   const name = row.name;
   if (typeof name !== "string" || !NAME.test(name) || RESERVED.has(name))
     return fail(`the name "${String(name)}" is not allowed.`);
   const what = `Operation "${name}"`;
-  if (row.method !== "GET" && row.method !== "POST") fail(`${what} method must be GET or POST.`);
-  const method = row.method as "GET" | "POST";
+  if (!METHODS.includes(row.method))
+    fail(`${what} method must be GET, POST, PUT, PATCH, or DELETE.`);
+  const method = row.method as AppExternalMethod;
   const host = typeof row.host === "string" ? normalizeSecretAllowedHost(row.host) : null;
   if (!host || host !== row.host) fail(`${what} host must be a lowercase public hostname.`);
 
@@ -238,6 +302,8 @@ export function parseAppExternalOperation(value: unknown): AppExternalOperation 
     ]),
   );
   const used = new Set<string>();
+  const needed = new Set<string>();
+  const note = noteText(used, needed);
 
   const path = row.path;
   if (
@@ -251,6 +317,7 @@ export function parseAppExternalOperation(value: unknown): AppExternalOperation 
     const slot = slotOf(segment);
     if (slot) {
       used.add(slot);
+      needed.add(slot);
       const param = params[slot];
       if (
         param?.type === "enum" &&
@@ -275,9 +342,7 @@ export function parseAppExternalOperation(value: unknown): AppExternalOperation 
     Object.entries(row.query as Record<string, unknown>).map(([key, raw]) => {
       if (!QUERY_KEY.test(key)) fail(`${what} query field "${key}" is not allowed.`);
       const value = text(raw, 512, `${what} query field "${key}"`);
-      const slot = slotOf(value);
-      if (slot) used.add(slot);
-      else if (value.includes("{{")) fail(`${what} query field "${key}" mixes text and an input.`);
+      note(value, `${what} query field "${key}"`);
       return [key, value];
     }),
   );
@@ -296,8 +361,9 @@ export function parseAppExternalOperation(value: unknown): AppExternalOperation 
         fail(`${what} header "${header}" can't be set here.`);
       seen.add(lower);
       const value = text(raw, 512, `${what} header "${header}"`);
-      if (!HTTP_HEADER_VALUE_PATTERN.test(value) || value.includes("{{"))
-        fail(`${what} header "${header}" must be fixed printable text.`);
+      if (!HTTP_HEADER_VALUE_PATTERN.test(value))
+        fail(`${what} header "${header}" must be printable text.`);
+      note(value, `${what} header "${header}"`);
       return [header, value];
     }),
   );
@@ -315,9 +381,13 @@ export function parseAppExternalOperation(value: unknown): AppExternalOperation 
   )
     fail(`${what} secret prefix must be printable text of at most 64 characters.`);
 
-  if (method === "GET" && row.body !== null)
-    fail(`${what} sends a body, so its method must be POST.`);
-  const body = row.body === null ? null : parseBody(row.body, used);
+  if ((method === "GET" || method === "DELETE") && row.body !== null)
+    fail(`${what} sends a body, so its method must be POST, PUT, or PATCH.`);
+  if (row.bodyFormat !== undefined && (row.bodyFormat !== "form" || row.body === null))
+    fail(`${what} bodyFormat must be "json" or "form", with a body.`);
+  const form = row.bodyFormat === "form";
+  const body =
+    row.body === null ? null : form ? parseForm(row.body, note, what) : parseBody(row.body, note);
   if (body !== null && bytes(JSON.stringify(body)) > APP_EXTERNAL_MAX_BODY_TEMPLATE_BYTES)
     fail(`${what} body is over ${APP_EXTERNAL_MAX_BODY_TEMPLATE_BYTES} bytes.`);
 
@@ -325,6 +395,11 @@ export function parseAppExternalOperation(value: unknown): AppExternalOperation 
     if (!Object.hasOwn(params, slot)) fail(`${what} uses {{${slot}}} but doesn't declare it.`);
   for (const param of Object.keys(params))
     if (!used.has(param)) fail(`${what} declares input "${param}" but never uses it.`);
+  for (const slot of needed)
+    if (params[slot]?.optional)
+      fail(
+        `${what} input "${slot}" is optional, so it can't fill a path segment or part of a text.`,
+      );
 
   const response = keys(row.response, ["maxBytes"], [], `${what} response`);
   if (
@@ -346,6 +421,7 @@ export function parseAppExternalOperation(value: unknown): AppExternalOperation 
     query,
     headers,
     body,
+    ...(form ? { bodyFormat: "form" as const } : {}),
     params,
     secret: {
       name: secretRow.name as string,
@@ -426,9 +502,23 @@ export function renderAppExternalRequest(
       throw new AppExternalInputError(`Operation "${op.name}" has no input "${key}".`);
   const values = new Map<string, string | number | boolean>();
   for (const name of Object.keys(op.params)) {
-    if (!Object.hasOwn(input, name)) throw new AppExternalInputError(`Input "${name}" is missing.`);
-    values.set(name, inputValue(op, name, input[name]));
+    if (Object.hasOwn(input, name)) values.set(name, inputValue(op, name, input[name]));
+    else if (!op.params[name]!.optional)
+      throw new AppExternalInputError(`Input "${name}" is missing.`);
   }
+  /** A whole `{{input}}` takes the typed value, or nothing when omitted; embedded ones take `PATH_VALUE` text. */
+  const fillText = (value: string) => {
+    const slot = slotOf(value);
+    if (slot) return values.get(slot);
+    return value.replace(SLOTS, (_, name: string) => {
+      const filled = String(values.get(name));
+      if (!PATH_VALUE.test(filled))
+        throw new AppExternalInputError(
+          `Input "${name}" can only hold letters, digits, and _ . ~ - in this place.`,
+        );
+      return filled;
+    });
+  };
   const path = op.path
     .split("/")
     .map((segment) => {
@@ -440,26 +530,51 @@ export function renderAppExternalRequest(
       return encodeURIComponent(value);
     })
     .join("/");
-  const search = new URLSearchParams();
-  for (const [key, raw] of Object.entries(op.query)) {
-    const slot = slotOf(raw);
-    search.append(key, slot ? String(values.get(slot)) : raw);
-  }
-  const fill = (value: AppExternalJson): AppExternalJson => {
-    if (typeof value === "string") {
-      const slot = slotOf(value);
-      return slot ? values.get(slot)! : value;
+  const fields = (record: Record<string, AppExternalJson>) => {
+    const search = new URLSearchParams();
+    for (const [key, raw] of Object.entries(record)) {
+      const value = typeof raw === "string" ? fillText(raw) : raw;
+      if (value !== undefined) search.append(key, String(value));
     }
-    if (Array.isArray(value)) return value.map(fill);
+    return search.toString();
+  };
+  const fill = (value: AppExternalJson): AppExternalJson | undefined => {
+    if (typeof value === "string") return fillText(value);
+    if (Array.isArray(value))
+      return value.flatMap((item) => {
+        const filled = fill(item);
+        return filled === undefined ? [] : [filled];
+      });
     if (value && typeof value === "object")
-      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, fill(item)]));
+      return Object.fromEntries(
+        Object.entries(value).flatMap(([key, item]) => {
+          const filled = fill(item);
+          return filled === undefined ? [] : [[key, filled]];
+        }),
+      );
     return value;
   };
-  const query = search.toString();
+  const headers: Record<string, string> = {};
+  for (const [key, raw] of Object.entries(op.headers)) {
+    const value = fillText(raw);
+    if (value === undefined) continue;
+    if (!HTTP_HEADER_VALUE_PATTERN.test(String(value)))
+      throw new AppExternalInputError(`Input for header "${key}" must be printable text.`);
+    headers[key] = String(value);
+  }
+  const form = op.bodyFormat === "form";
+  if (op.body !== null)
+    headers["Content-Type"] = form ? "application/x-www-form-urlencoded" : "application/json";
+  const query = fields(op.query);
   return {
     method: op.method,
     url: `https://${op.host}${path}${query ? `?${query}` : ""}`,
-    headers: { ...op.headers, ...(op.body !== null ? { "Content-Type": "application/json" } : {}) },
-    body: op.body === null ? null : JSON.stringify(fill(op.body)),
+    headers,
+    body:
+      op.body === null
+        ? null
+        : form
+          ? fields(op.body as Record<string, AppExternalJson>)
+          : JSON.stringify(fill(op.body)),
   };
 }

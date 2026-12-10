@@ -97,8 +97,9 @@ describe("declared external operations", () => {
   });
 
   it.each([
-    [{ method: "DELETE" }, "method must be GET or POST"],
-    [{ method: "GET" }, "sends a body, so its method must be POST"],
+    [{ method: "HEAD" }, "method must be GET, POST, PUT, PATCH, or DELETE"],
+    [{ method: "GET" }, "sends a body, so its method must be POST, PUT, or PATCH"],
+    [{ method: "DELETE" }, "sends a body, so its method must be POST, PUT, or PATCH"],
     [{ url: "http://us.posthog.com/x" }, "url must be https://host/path"],
     [{ url: "https://localhost/x" }, "host must be a lowercase public hostname"],
     [{ url: "https://127.0.0.1/x" }, "host must be a lowercase public hostname"],
@@ -109,7 +110,8 @@ describe("declared external operations", () => {
     [{ url: "https://US.posthog.com/{{project}}/" }, "host must be a lowercase"],
     [{ headers: { Authorization: "x" } }, 'header "Authorization" can\'t be set here'],
     [{ headers: { Host: "evil.example" } }, "can't be set"],
-    [{ headers: { "X-Note": "{{days}}" } }, "must be fixed printable text"],
+    [{ headers: { "X-Note": "caf\u00e9" } }, "must be printable text"],
+    [{ headers: { "X-Note": "{{days}" } }, 'holds "{{" or "}}" outside an {{input}}'],
     [{ secret: { name: "POSTHOG_KEY", header: "Cookie" } }, "can't be set"],
     [{ secret: { name: "POSTHOG_KEY", header: "Accept" } }, "clashes with another header"],
     [{ secret: { name: "posthog", header: "Authorization" } }, "secret name must look like"],
@@ -117,7 +119,7 @@ describe("declared external operations", () => {
       { secret: { name: "POSTHOG_KEY", header: "Authorization", prefix: "Bearer\r\n" } },
       "secret prefix",
     ],
-    [{ body: { q: "select {{days}}" } }, "is not exactly one {{input}}"],
+    [{ body: { q: "select {{days} }" } }, 'holds "{{" or "}}" outside an {{input}}'],
     [{ body: { q: "{{missing}}" } }, "uses {{missing}} but doesn't declare it"],
     [
       { params: { ...posthog.recentEvents.params, extra: { type: "boolean" } } },
@@ -126,7 +128,201 @@ describe("declared external operations", () => {
     [{ access: "anyone" }, 'access must be "owner" or "viewers"'],
     [{ maxResponseBytes: 2 * 1024 * 1024 }, "response limit must be from"],
     [{ timeoutMs: 60_000 }, 'unknown field "timeoutMs"'],
+    [{ bodyFormat: "xml" }, 'bodyFormat must be "json" or "form"'],
+    [{ method: "GET", body: undefined, bodyFormat: "form" }, 'bodyFormat must be "json" or "form"'],
+    [{ bodyFormat: "form" }, 'form field "query" must be text, a number, or true or false'],
+    [{ bodyFormat: "form", body: { "a b": "1" } }, 'form field "a b" is not allowed'],
+    [
+      { params: { ...posthog.recentEvents.params, days: { type: "boolean", optional: false } } },
+      "optional must be true when set",
+    ],
+    [
+      {
+        params: {
+          ...posthog.recentEvents.params,
+          project: { type: "integer", min: 1, max: 9, optional: true },
+        },
+      },
+      'input "project" is optional, so it can\'t fill a path segment',
+    ],
   ])("refuses a declaration that isn't fixed: %j", (patch, message) => {
     expect(() => declare(patch)).toThrow(message);
+  });
+});
+
+describe("rich external operations", () => {
+  const checkout = {
+    method: "POST",
+    url: "https://api.stripe.com/v1/checkout/sessions",
+    bodyFormat: "form",
+    headers: { "Idempotency-Key": "checkout-{{order}}" },
+    body: {
+      mode: "payment",
+      "line_items[0][price]": "{{price}}",
+      "line_items[0][quantity]": "{{quantity}}",
+      success_url: "https://shop.example/paid?session={CHECKOUT_SESSION_ID}&order={{order}}",
+      cancel_url: "https://shop.example/cart/{{order}}",
+      customer_email: "{{email}}",
+      "metadata[order]": "{{order}}",
+    },
+    params: {
+      order: { type: "string", maxLength: 64 },
+      price: { type: "enum", values: ["price_basic", "price_pro"] },
+      quantity: { type: "integer", min: 1, max: 10 },
+      email: { type: "string", maxLength: 254, optional: true },
+    },
+    secret: { name: "STRIPE_KEY", header: "Authorization", prefix: "Bearer " },
+  };
+  const stripe = (patch: Record<string, unknown> = {}) =>
+    parseAppExternalDeclaration({ checkout: { ...checkout, ...patch } })[0]!;
+
+  it("sends a Stripe Checkout form with a keyed retry and a session placeholder", () => {
+    const op = stripe();
+    expect(op).toMatchObject({ bodyFormat: "form", params: { email: { optional: true } } });
+    expect(parseAppExternalOperation(op)).toEqual(op);
+    const request = renderAppExternalRequest(op, {
+      order: "A-17",
+      price: "price_pro",
+      quantity: 2,
+      email: "pat@example.com",
+    });
+    expect(request.url).toBe("https://api.stripe.com/v1/checkout/sessions");
+    expect(request.headers).toEqual({
+      "Idempotency-Key": "checkout-A-17",
+      "Content-Type": "application/x-www-form-urlencoded",
+    });
+    expect(Object.fromEntries(new URLSearchParams(request.body!))).toEqual({
+      mode: "payment",
+      "line_items[0][price]": "price_pro",
+      "line_items[0][quantity]": "2",
+      success_url: "https://shop.example/paid?session={CHECKOUT_SESSION_ID}&order=A-17",
+      cancel_url: "https://shop.example/cart/A-17",
+      customer_email: "pat@example.com",
+      "metadata[order]": "A-17",
+    });
+    const bare = renderAppExternalRequest(op, { order: "A-17", price: "price_basic", quantity: 1 });
+    expect(new URLSearchParams(bare.body!).has("customer_email")).toBe(false);
+  });
+
+  it("keeps embedded input from moving the host or leaving its place", () => {
+    const op = stripe();
+    for (const order of ["@evil.example", "a/b", "x?y", "a#b", "a b", "a:b"])
+      expect(() =>
+        renderAppExternalRequest(op, { order, price: "price_pro", quantity: 1 }),
+      ).toThrow("can only hold letters, digits, and _ . ~ -");
+    for (const url of [
+      "https://shop.example{{order}}/x",
+      "https://{{order}}.shop.example/x",
+      "https://shop.example:{{order}}/x",
+      "//{{order}}/x",
+      "https:{{order}}",
+      "https:/{{order}}",
+      "Visit https://user@{{order}}/",
+      "HTTPS:\\\\shop.example{{order}}",
+    ])
+      expect(() => stripe({ body: { ...checkout.body, success_url: url } })).toThrow(
+        'before the "/" that ends its host',
+      );
+    expect(() => declare({ body: { back: "https://shop.example\t{{days}}/" } })).toThrow(
+      'before the "/" that ends its host',
+    );
+    for (const url of [
+      "https://shop.example?o={{order}}",
+      "https://shop.example:8443/{{order}}",
+      "Order: {{order}}",
+      "ord-{{order}}",
+    ])
+      expect(() => stripe({ body: { ...checkout.body, success_url: url } })).not.toThrow();
+  });
+
+  it("drops an omitted optional input wherever it stands, and refuses it inside a text", () => {
+    const [op] = parseAppExternalDeclaration({
+      update: {
+        method: "PATCH",
+        url: "https://api.example.com/items/{{id}}",
+        query: { expand: "{{expand}}" },
+        headers: { "If-Match": "{{etag}}" },
+        body: { name: "{{name}}", tags: ["fixed", "{{tag}}", null, [1]], keep: true },
+        params: {
+          id: { type: "integer", min: 1, max: 99 },
+          expand: { type: "boolean", optional: true },
+          etag: { type: "string", maxLength: 64, optional: true },
+          name: { type: "string", maxLength: 64, optional: true },
+          tag: { type: "enum", values: ["a", "b"], optional: true },
+        },
+        secret: { name: "EXAMPLE_KEY", header: "X-Api-Key" },
+      },
+    });
+    const bare = renderAppExternalRequest(op!, { id: 3 });
+    expect(bare).toEqual({
+      method: "PATCH",
+      url: "https://api.example.com/items/3",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tags: ["fixed", null, [1]], keep: true }),
+    });
+    const full = renderAppExternalRequest(op!, {
+      id: 3,
+      expand: true,
+      etag: 'W/"1"',
+      name: "Pat",
+      tag: "b",
+    });
+    expect(full.url).toBe("https://api.example.com/items/3?expand=true");
+    expect(full.headers["If-Match"]).toBe('W/"1"');
+    expect(JSON.parse(full.body!)).toEqual({
+      name: "Pat",
+      tags: ["fixed", "b", null, [1]],
+      keep: true,
+    });
+    expect(() =>
+      stripe({
+        params: { ...checkout.params, order: { type: "string", maxLength: 9, optional: true } },
+      }),
+    ).toThrow('input "order" is optional, so it can\'t fill a path segment or part of a text');
+  });
+
+  it("sends DELETE and PUT, with a body only for PUT", () => {
+    const [remove, put] = parseAppExternalDeclaration({
+      remove: {
+        method: "DELETE",
+        url: "https://api.example.com/items/{{id}}",
+        params: { id: { type: "integer", min: 1, max: 99 } },
+        secret: { name: "EXAMPLE_KEY", header: "X-Api-Key" },
+      },
+      put: {
+        method: "PUT",
+        url: "https://api.example.com/items/1",
+        body: { done: "{{done}}" },
+        params: { done: { type: "boolean" } },
+        secret: { name: "EXAMPLE_KEY", header: "X-Api-Key" },
+      },
+    });
+    expect(renderAppExternalRequest(remove!, { id: 4 })).toMatchObject({
+      method: "DELETE",
+      url: "https://api.example.com/items/4",
+      body: null,
+    });
+    expect(renderAppExternalRequest(put!, { done: true })).toMatchObject({
+      method: "PUT",
+      body: '{"done":true}',
+    });
+  });
+
+  it("puts a whole input in a header only as printable text", () => {
+    const [op] = parseAppExternalDeclaration({
+      list: {
+        method: "GET",
+        url: "https://api.example.com/items",
+        headers: { "X-Request-Note": "{{note}}" },
+        params: { note: { type: "string", maxLength: 64 } },
+        secret: { name: "EXAMPLE_KEY", header: "X-Api-Key" },
+      },
+    });
+    expect(renderAppExternalRequest(op!, { note: "k 1" }).headers).toEqual({
+      "X-Request-Note": "k 1",
+    });
+    expect(() => renderAppExternalRequest(op!, { note: "caf\u00e9" })).toThrow(
+      'Input for header "X-Request-Note" must be printable text.',
+    );
   });
 });
