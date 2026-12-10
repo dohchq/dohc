@@ -11,6 +11,8 @@ export interface SnapshotJobState {
   /** A failure email went out and no recovery email has followed it yet. */
   recoveryEmailOwed: boolean;
   lastSuccessAt: string | null;
+  /** UTC date of the last upload under `daily/`. The first success of each UTC day goes there. */
+  lastDailyDate: string | null;
 }
 
 export interface SnapshotJobOptions {
@@ -21,7 +23,7 @@ export interface SnapshotJobOptions {
 }
 
 export interface SnapshotJobDependencies {
-  snapshot(): Promise<string>;
+  snapshot(prefix: "hourly" | "daily"): Promise<string>;
   sendEmail(message: EmailMessage): Promise<void>;
   ping(url: string): Promise<void>;
   saveState(path: string, state: SnapshotJobState): Promise<void>;
@@ -35,6 +37,7 @@ const initialState = (): SnapshotJobState => ({
   lastFailureEmailAt: null,
   recoveryEmailOwed: false,
   lastSuccessAt: null,
+  lastDailyDate: null,
 });
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -44,6 +47,8 @@ export async function readSnapshotJobState(
 ): Promise<SnapshotJobState> {
   try {
     const value = JSON.parse(await readFile(path, "utf8")) as SnapshotJobState;
+    // State written before daily snapshots has no date.
+    value.lastDailyDate ??= null;
     const time = (field: string | null) =>
       field === null || (typeof field === "string" && !Number.isNaN(Date.parse(field)));
     if (
@@ -51,7 +56,10 @@ export async function readSnapshotJobState(
       time(value.failingSince) &&
       time(value.lastFailureEmailAt) &&
       time(value.lastSuccessAt) &&
-      typeof value.recoveryEmailOwed === "boolean"
+      typeof value.recoveryEmailOwed === "boolean" &&
+      (value.lastDailyDate === null ||
+        (typeof value.lastDailyDate === "string" &&
+          /^\d{4}-\d{2}-\d{2}$/.test(value.lastDailyDate)))
     )
       return value;
   } catch (error) {
@@ -109,10 +117,12 @@ export function createSnapshotJob(
   return async () => {
     const current = (state ??= await readSnapshotJobState(options.statePath, deps.log));
     const now = deps.now(),
-      at = now.toISOString();
+      at = now.toISOString(),
+      date = at.slice(0, 10);
     let failure: string | undefined;
     try {
-      const name = await deps.snapshot();
+      const name = await deps.snapshot(current.lastDailyDate === date ? "hourly" : "daily");
+      current.lastDailyDate = date;
       deps.log(`Relay snapshot uploaded: ${name}`);
     } catch (error) {
       failure =

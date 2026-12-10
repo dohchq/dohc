@@ -1,10 +1,19 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
-import { copyFile, mkdir, open, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  open,
+  rename,
+  rm,
+  stat,
+  statfs,
+  writeFile,
+  type FileHandle,
+} from "node:fs/promises";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { dirname, join } from "node:path";
-import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 
@@ -29,8 +38,6 @@ const packageFormat = "dohc-relay-snapshot-package";
 const tagBytes = 16;
 const headerLimit = 4096;
 const manifestLimit = 64 * 1024;
-/** Single-request uploads stop at 5 GiB on S3 and R2; stay below both. */
-export const RELAY_SNAPSHOT_UPLOAD_LIMIT = 5_000_000_000;
 /** The release image records its source commit; a source checkout reports unknown. */
 export const relayRelease = () => process.env.DOHC_REVISION?.trim() || "unknown";
 
@@ -544,10 +551,19 @@ const encodeSegment = (value: string) =>
 const hmac = (key: Buffer | string, value: string) =>
   createHmac("sha256", key).update(value).digest();
 
-/** AWS Signature Version 4 for one request with no query string. Header names must be lowercase. */
+/** SigV4 canonical query, which is also how the request URL carries it. Keys are unique. */
+const canonicalQuery = (query: Record<string, string>) =>
+  Object.entries(query)
+    .map(([key, value]) => [encodeSegment(key), encodeSegment(value)] as const)
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([key, value]) => `${key}=${value}`)
+    .join("&");
+
+/** AWS Signature Version 4 for one request. Header names must be lowercase. */
 export function signS3Request(input: {
   method: string;
   path: string;
+  query: Record<string, string>;
   headers: Record<string, string>;
   region: string;
   accessKeyId: string;
@@ -559,7 +575,7 @@ export function signS3Request(input: {
   const canonical = [
     input.method,
     input.path,
-    "",
+    canonicalQuery(input.query),
     ...names.map((name) => `${name}:${input.headers[name]!.trim()}`),
     "",
     names.join(";"),
@@ -577,66 +593,116 @@ export function signS3Request(input: {
   return `AWS4-HMAC-SHA256 Credential=${input.accessKeyId}/${scope}, SignedHeaders=${names.join(";")}, Signature=${hmac(key, signing).toString("hex")}`;
 }
 
-/**
- * One signed PUT under a unique key. S3 stores an object only after the whole body arrives and
- * matches its signed SHA-256, so an interrupted upload leaves nothing under the name.
- */
-export async function uploadRelaySnapshot(
-  snapshot: SealedRelaySnapshot,
+const refused = (status: number, body: string) => {
+  const code = /<Code>([A-Za-z0-9]{1,64})<\/Code>/.exec(body)?.[1];
+  return new Error(
+    `Snapshot storage refused the upload (HTTP ${status}${code ? ` ${code}` : ""}). Check the bucket, credentials and endpoint.`,
+  );
+};
+
+/** One signed request, dated when it is sent. A 2xx answer that holds an S3 error fails. */
+function sendS3(
   storage: SnapshotStorage,
-  now = new Date(),
-): Promise<string> {
-  const { size } = await stat(snapshot.path);
-  if (size > RELAY_SNAPSHOT_UPLOAD_LIMIT)
-    throw new Error(
-      "The sealed snapshot is larger than 5 GB, the single upload limit. Save it with --directory instead.",
-    );
-  const objectKey = `${snapshot.manifest.namespace}/${snapshot.name}`;
-  const path = `/${encodeSegment(storage.bucket)}/${objectKey.split("/").map(encodeSegment).join("/")}`;
-  const sha256 = createHash("sha256"),
-    md5 = createHash("md5");
-  for await (const chunk of createReadStream(snapshot.path)) {
-    sha256.update(chunk);
-    md5.update(chunk);
-  }
+  method: string,
+  path: string,
+  query: Record<string, string>,
+  body: Buffer,
+  date: Date,
+): Promise<{ etag?: string; body: string }> {
   const headers: Record<string, string> = {
-    // S3 refuses uploads to a bucket with Object Lock retention without Content-MD5.
-    "content-md5": md5.digest("base64"),
     host: storage.endpoint.host,
-    "x-amz-content-sha256": sha256.digest("hex"),
-    "x-amz-date": now.toISOString().replace(/[-:]|\.\d{3}/g, ""),
+    "x-amz-content-sha256": createHash("sha256").update(body).digest("hex"),
+    "x-amz-date": date.toISOString().replace(/[-:]|\.\d{3}/g, ""),
   };
-  const authorization = signS3Request({ method: "PUT", path, headers, ...storage });
+  // S3 refuses parts for a bucket with Object Lock retention without Content-MD5.
+  if (body.length) headers["content-md5"] = createHash("md5").update(body).digest("base64");
+  const authorization = signS3Request({ method, path, query, headers, ...storage });
   const send = storage.endpoint.protocol === "https:" ? httpsRequest : httpRequest;
-  await new Promise<void>((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     const request = send(
-      new URL(path, storage.endpoint),
+      new URL(`${path}?${canonicalQuery(query)}`, storage.endpoint),
       {
-        method: "PUT",
+        method,
         timeout: 60_000,
-        headers: { ...headers, authorization, "content-length": String(size) },
+        headers: { ...headers, authorization, "content-length": String(body.length) },
       },
       (response: IncomingMessage) => {
-        let body = "";
+        let text = "";
         response.setEncoding("utf8");
         response.on("data", (chunk: string) => {
-          if (body.length < 4096) body += chunk;
+          // S3 sends whitespace to hold a slow completion open; only content counts.
+          if (text.length < 4096) text = (text + chunk).trimStart();
         });
         response.on("error", reject);
         response.on("end", () => {
           const status = response.statusCode ?? 0;
-          if (status >= 200 && status < 300) return resolve();
-          const code = /<Code>([A-Za-z0-9]{1,64})<\/Code>/.exec(body)?.[1];
-          reject(
-            new Error(
-              `Snapshot storage refused the upload (HTTP ${status}${code ? ` ${code}` : ""}). Check the bucket, credentials and endpoint.`,
-            ),
-          );
+          if (status >= 200 && status < 300 && !text.includes("<Error>"))
+            return resolve({ etag: response.headers.etag || undefined, body: text });
+          reject(refused(status, text));
         });
       },
     );
     request.on("timeout", () => request.destroy(new Error("The snapshot upload timed out.")));
-    pipeline(createReadStream(snapshot.path), request).catch(reject);
+    request.on("error", reject);
+    request.end(body);
   });
+}
+
+async function readPart(file: FileHandle, buffer: Buffer): Promise<Buffer> {
+  let filled = 0;
+  for (let read = -1; read && filled < buffer.length; filled += read)
+    ({ bytesRead: read } = await file.read(buffer, filled, buffer.length - filled));
+  return buffer.subarray(0, filled);
+}
+
+/**
+ * A multipart upload under a unique key, one part at a time. S3 stores the object only when the
+ * completion lists every part, so a failed upload leaves nothing under the name; the abort frees
+ * the parts it sent.
+ */
+export async function uploadRelaySnapshot(
+  snapshot: SealedRelaySnapshot,
+  storage: SnapshotStorage,
+  prefix: "hourly" | "daily",
+  { now = () => new Date(), partBytes = 64 * 1024 * 1024 } = {},
+): Promise<string> {
+  const objectKey = `${prefix}/${snapshot.manifest.namespace}/${snapshot.name}`;
+  const path = `/${encodeSegment(storage.bucket)}/${objectKey.split("/").map(encodeSegment).join("/")}`;
+  const s3 = (method: string, query: Record<string, string>, body: Buffer = Buffer.alloc(0)) =>
+    sendS3(storage, method, path, query, body, now());
+  const created = await s3("POST", { uploads: "" });
+  const uploadId = /<UploadId>([^<]+)<\/UploadId>/.exec(created.body)?.[1];
+  if (!uploadId) throw refused(200, created.body);
+  try {
+    const etags: string[] = [];
+    const file = await open(snapshot.path, "r");
+    try {
+      const buffer = Buffer.alloc(partBytes);
+      for (
+        let part = await readPart(file, buffer);
+        part.length;
+        part = await readPart(file, buffer)
+      ) {
+        const { etag } = await s3("PUT", { partNumber: String(etags.length + 1), uploadId }, part);
+        if (!etag) throw refused(200, "");
+        etags.push(etag);
+      }
+    } finally {
+      await file.close();
+    }
+    const parts = etags.map(
+      (etag, index) => `<Part><PartNumber>${index + 1}</PartNumber><ETag>${etag}</ETag></Part>`,
+    );
+    const completed = await s3(
+      "POST",
+      { uploadId },
+      Buffer.from(`<CompleteMultipartUpload>${parts.join("")}</CompleteMultipartUpload>`),
+    );
+    if (!completed.body.includes("<CompleteMultipartUploadResult"))
+      throw refused(200, completed.body);
+  } catch (error) {
+    await s3("DELETE", { uploadId }).catch(() => {});
+    throw error;
+  }
   return objectKey;
 }
