@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import type { UndoAgentRunResult } from "@dohc/workspace-contracts/agent-run-undo";
-import type { LiveDocumentEditOrigin } from "../workspaces/engineYDocSessionIpc";
 import {
   createAgentRunUndoActions,
   type AgentRunUndoActionDependencies,
@@ -8,7 +7,6 @@ import {
 } from "./agentRunUndoActions";
 
 const ATTACHMENT = Symbol("attachment");
-const ORIGIN = { attribution: { onBehalfOf: "person-local" } } as LiveDocumentEditOrigin;
 const AGENT_AUTHOR = { kind: "agent", agentId: "codex", onBehalfOf: "person-local" } as const;
 const PERSON = { kind: "human", humanId: "person-local" } as const;
 const RESTORED: UndoAgentRunResult = {
@@ -20,22 +18,22 @@ const RESTORED: UndoAgentRunResult = {
   failed: [],
 };
 
-function setup(options: { shareView?: unknown; restored?: boolean; current?: () => void } = {}) {
+function setup(
+  options: { shareView?: unknown; restored?: boolean; current?: () => void; readOnly?: true } = {},
+) {
   const effects: string[] = [];
   const capture = {
     planUndoAgentRun: vi.fn(async (agentRunId: string) => ({ agentRunId }) as never),
-    undoAgentRun: vi.fn(async () =>
+    undoAgentRun: vi.fn(async (_agentRunId: string, _author: unknown, _options: unknown) =>
       options.restored === false ? { ...RESTORED, restored: [] } : RESTORED,
     ),
   };
   const deps: AgentRunUndoActionDependencies<string> = {
     requireEngineCapture: vi.fn(async () => ({ capture })),
-    writeRefusal: () => null,
-    localPerson: async () => PERSON,
-    agentAuthor: (origin) => {
-      expect(origin).toBe(ORIGIN);
-      return AGENT_AUTHOR;
+    assertWritable: () => {
+      if (options.readOnly) throw new Error("This workspace is read-only.");
     },
+    localPerson: async () => PERSON,
     localPersonId: () => "person-local",
     savedAgentName: (agentId) => (agentId === "codex" ? "Codex" : undefined),
     // Two windows show the workspace: "window-1" and "window-2".
@@ -54,7 +52,7 @@ function setup(options: { shareView?: unknown; restored?: boolean; current?: () 
 }
 
 const window = { door: "window", sender: "window-1" } as const;
-const agent = { door: "agent", origin: ORIGIN } as const;
+const agent = { door: "agent", author: AGENT_AUTHOR } as const;
 const doors: Array<[string, AgentRunUndoCaller<string>]> = [
   ["window", window],
   ["agent", agent],
@@ -69,6 +67,14 @@ describe("agent run undo actions", () => {
     await expect(
       f.actions.undo(f.operation, { agentRunId: "run-1", planToken: "t" }, by),
     ).rejects.toThrow("Only the original workspace can undo an agent run.");
+    expect(f.deps.requireEngineCapture).not.toHaveBeenCalled();
+  });
+
+  it.each(doors)("refuses an undo the workspace cannot write at the %s door", async (_name, by) => {
+    const f = setup({ readOnly: true });
+    await expect(
+      f.actions.undo(f.operation, { agentRunId: "run-1", planToken: "t" }, by),
+    ).rejects.toThrow("This workspace is read-only.");
     expect(f.deps.requireEngineCapture).not.toHaveBeenCalled();
   });
 
@@ -129,14 +135,18 @@ describe("agent run undo actions", () => {
     ];
     await f.actions.undo(
       f.operation,
-      { agentRunId: "run-1", kind: "agent", expectedTargets: targets, reviewPaths: ["a.md"] },
+      { agentRunId: "run-1", kind: "agent-run", expectedTargets: targets, reviewPaths: ["a.md"] },
       window,
     );
     await f.actions.undo(f.operation, { agentRunId: "run-1", planToken: "token" }, agent);
     const [first, second] = f.capture.undoAgentRun.mock.calls as unknown as Array<
       [string, unknown, Record<string, unknown>]
     >;
-    expect(first![2]).toMatchObject({ kind: "agent", expectedTargets: targets, reviewPaths: ["a.md"] });
+    expect(first![2]).toMatchObject({
+      kind: "agent-run",
+      expectedTargets: targets,
+      reviewPaths: ["a.md"],
+    });
     expect(first![2]).not.toHaveProperty("expectedPlanToken");
     expect(second![2]).toMatchObject({ expectedPlanToken: "token" });
     expect(second![2]).not.toHaveProperty("expectedTargets");

@@ -8,14 +8,13 @@ import type {
 } from "@dohc/workspace-contracts/agent-run-undo";
 import type { MomentAuthor, MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCapture";
-import type { LiveDocumentEditOrigin } from "../workspaces/engineYDocSessionIpc";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 
-// Who asks. Main builds it for each request, never from a payload: a window
-// is the local person at that window, and an agent is one the socket admitted.
+// Who asks, built by the door and never from a payload: a window is the local
+// person at that window, and an agent writes as the author the socket admitted.
 export type AgentRunUndoCaller<Sender> =
   | { door: "window"; sender: Sender }
-  | { door: "agent"; origin: LiveDocumentEditOrigin };
+  | { door: "agent"; author: MomentWriteAuthor };
 // A plan writes nothing, so an agent's plan needs no origin.
 export type AgentRunPlanCaller<Sender> = { door: "window"; sender: Sender } | { door: "agent" };
 
@@ -34,9 +33,8 @@ export interface AgentRunUndoActionDependencies<Sender> {
     workspaceId: string,
     feature: "History",
   ): Promise<{ capture: Pick<WorkspaceEngineCapture, "planUndoAgentRun" | "undoAgentRun"> }>;
-  writeRefusal(workspaceId: string): string | null;
+  assertWritable(workspaceId: string): void;
   localPerson(): Promise<Extract<MomentWriteAuthor, { kind: "human" }>>;
-  agentAuthor(origin: LiveDocumentEditOrigin): MomentWriteAuthor;
   localPersonId(): string;
   savedAgentName(agentId: string): string | undefined;
   // Whether a live window shows the workspace, not counting `except`.
@@ -49,14 +47,12 @@ export interface AgentRunUndoActionDependencies<Sender> {
 
 export type AgentRunUndoActions<Sender> = ReturnType<typeof createAgentRunUndoActions<Sender>>;
 
-// History's undo of an agent's run, as the window's dialog and an agent's CLI
-// both run it. The doors keep their own admission; this owns the refusals,
-// the engine call, and what follows a restore.
+// History's undo of an agent's run for the window and agents alike: the refusals,
+// the engine call, and what follows a restore. Each door keeps its admission.
 export function createAgentRunUndoActions<Sender>(deps: AgentRunUndoActionDependencies<Sender>) {
   // A window leaves its own editors to the undo; an agent has none.
-  const hasOtherWindow =
-    (workspaceId: string, by: AgentRunPlanCaller<Sender>) => () =>
-      deps.windowShows(workspaceId, by.door === "window" ? by.sender : undefined);
+  const hasOtherWindow = (workspaceId: string, by: AgentRunPlanCaller<Sender>) => () =>
+    deps.windowShows(workspaceId, by.door === "window" ? by.sender : undefined);
   const agentName = (author: Extract<MomentAuthor, { kind: "agent" }>) =>
     shownAgentName(author.agentName) ??
     (author.onBehalfOf === deps.localPersonId() && author.agentId !== "dohc-mcp"
@@ -95,9 +91,8 @@ export function createAgentRunUndoActions<Sender>(deps: AgentRunUndoActionDepend
       const { workspaceId } = operation.workspace;
       if (shareViewIsPresent(operation.workspace.shareView))
         throw new Error("Only the original workspace can undo an agent run.");
-      const refusal = deps.writeRefusal(workspaceId);
-      if (refusal) throw new Error(refusal);
-      const author = by.door === "window" ? await deps.localPerson() : deps.agentAuthor(by.origin);
+      deps.assertWritable(workspaceId);
+      const author = by.door === "window" ? await deps.localPerson() : by.author;
       operation.assertCurrent();
       const { capture } = await deps.requireEngineCapture(workspaceId, "History");
       operation.assertCurrent();
@@ -111,8 +106,7 @@ export function createAgentRunUndoActions<Sender>(deps: AgentRunUndoActionDepend
               ...(input.reviewPaths ? { reviewPaths: input.reviewPaths } : {}),
             }),
       });
-      // The engine wrote, so the rest runs whether or not the caller still
-      // looks at this workspace. It names the workspace, never a window.
+      // The engine wrote, so this runs even if the caller has moved on.
       if (result.restored.length > 0) {
         deps.queueCloudSync(workspaceId);
         deps.notifyRenderer({ workspaceId });

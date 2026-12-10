@@ -68,6 +68,7 @@ import type {
 } from "../workspaces/workspaceAuthorityOwner";
 import type { LocalPersonAuthor } from "../workspaces/desktopRecordEdits";
 import { captureRefusal } from "../workspaces/engineCaptureGate";
+import type { AgentRunUndoActions, UndoAgentRunInput } from "../ipc/agentRunUndoActions";
 import { resolveEngineFileTargets } from "../workspaces/resolveEngineFiles";
 import { shareViewWriteLevel, type ShareViewWriteScope } from "../workspaces/shareWriteGate";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
@@ -308,8 +309,6 @@ interface DesktopCliServerDependencies<State> {
       | "keepOutsideChange"
       | "restoreProtectedCopy"
       | "discardProtectedCopy"
-      | "planUndoAgentRun"
-      | "undoAgentRun"
       | "listRetainedCopies"
       | "deleteRetainedCopies"
       | "listVersions"
@@ -413,8 +412,8 @@ interface DesktopCliServerDependencies<State> {
   ): Promise<CollectionRecordEditContext>;
   /** This computer's person, read when a write is requested. */
   localPerson(): Promise<LocalPersonAuthor>;
-  /** Whether any desktop window currently shows this workspace. */
-  hasOpenWorkspaceWindow?(workspaceId: string): boolean;
+  /** History's undo of an agent's run, shared with the window. */
+  agentRunUndo: Pick<AgentRunUndoActions<never>, "undo">;
   withEngineAdapter<Result>(
     workspace: EngineWorkspace,
     work: (adapter: VersionedLiveAdapter) => Promise<Result>,
@@ -1363,19 +1362,13 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                 return kept;
               },
             },
-            agentRunUndo: async (agentRunId, planToken, origin, kind) => {
-              const result = await capture.undoAgentRun(agentRunId, agentWriteAuthor(origin), {
-                ...(kind ? { kind } : {}),
-                expectedPlanToken: planToken,
-                hasOtherWindow: () =>
-                  dependencies.hasOpenWorkspaceWindow?.(workspace.workspaceId) ?? false,
-              });
-              if (result.restored.length > 0) {
-                activity.queueCloudSync(workspace.workspaceId);
-                notifyRenderer({ workspaceId: workspace.workspaceId });
-              }
-              return result;
-            },
+            agentRunUndo: (agentRunId, planToken, origin, kind) =>
+              attached((operation, input: UndoAgentRunInput) =>
+                dependencies.agentRunUndo.undo(operation, input, {
+                  door: "agent",
+                  author: agentWriteAuthor(origin),
+                }),
+              )({ agentRunId, planToken, ...(kind ? { kind } : {}) }),
             heldNoteChange: (input) => capture.heldNoteChange(input),
             ...(dependencies.inboxHostFor
               ? {

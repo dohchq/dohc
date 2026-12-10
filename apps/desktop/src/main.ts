@@ -65,7 +65,6 @@ import { stoppedWorkspaceCall } from "./ipc/stoppedWorkspaceCalls";
 import { createWorkLinkActivations, createWorkLinks } from "./workspaces/workLinks";
 import { createDescribeWorkReferencesHandler } from "./ipc/workLinksIpc";
 import { parseWorkLinkUrl } from "@dohc/workspace-contracts/work-links";
-import { shownAgentName } from "@dohc/workspace-contracts/actor-presentation";
 import { recordHistoryPersonIsNamed } from "./ipc/recordHistoryIpc";
 import { otherAccountOpen, SharedDocumentWaitingError } from "./ipc/sharedDocumentOpenState";
 import { net, clipboard } from "electron";
@@ -1050,6 +1049,7 @@ import { WorkspaceSearchOwner } from "./workspaces/workspaceSearchOwner";
 import { createWorkspaceSearchDaemonQuery } from "./workspaces/workspaceSearchDaemon";
 import { rgPath } from "@vscode/ripgrep";
 import { createDesktopCliServer, workspaceRequesters } from "./cli/desktopCliServer";
+import { createAgentRunUndoActions } from "./ipc/agentRunUndoActions";
 import { startCliServer, type CliRunMessageLink } from "./cli/cliServer";
 import { makeProcessDiagnosticsNonFatal } from "./process/stdioResilience";
 import {
@@ -8729,16 +8729,30 @@ const pullJoinedWorkspace = (workspaceId: string) =>
     shareViewFiles.reconcile(lease, { kind: "standalone", workspaceId }, "refresh"),
   );
 
-const hasAnyWorkspaceWindowFor = (workspaceId: string) =>
-  desktopWindows.workspaceWindows
-    .allLive()
-    .some((window) =>
-      windowShowsWorkspace(
-        rendererWorkspaceSessions.current(window.webContents),
-        workspaceId,
-        workspaceAuthorities,
+const agentRunUndo = createAgentRunUndoActions<WebContents>({
+  requireEngineCapture,
+  assertWritable: (workspaceId) => assertWritableWorkspace({ workspaceId }),
+  localPerson,
+  localPersonId: localUserId,
+  savedAgentName: (agentId) => cachedAgents.find(({ id }) => id === agentId)?.name,
+  windowShows: (workspaceId, except) =>
+    desktopWindows.workspaceWindows
+      .allLive()
+      .some(
+        (window) =>
+          window.webContents !== except &&
+          windowShowsWorkspace(
+            rendererWorkspaceSessions.current(window.webContents),
+            workspaceId,
+            workspaceAuthorities,
+          ),
       ),
-    );
+  isCleanWindowSession: (sender, attachmentId, path) =>
+    engineYDocSessionIpc.isCleanWindowSession(sender, attachmentId, path),
+  queueCloudSync: (workspaceId) => activity.queueCloudSync(workspaceId),
+  notifyRenderer,
+  refreshPendingShare: (workspaceId) => ownerPendingShare.refresh(workspaceId),
+});
 const anyAgentRun = () =>
   workspaceAuthorities
     .workspaceIds()
@@ -8944,22 +8958,10 @@ const { startDesktopCliServer } = createDesktopCliServer({
     linksResolve: (workspace, input) => workspaceLinks.resolve(workspace, input),
     outsideChanges: (workspace) => workspaceOutsideChanges(workspace),
     drawingRead: (workspace, input) => workspaceDrawing(workspace, input),
-    planUndoAgentRun: async (workspace, input) => {
-      if (shareViewIsPresent(workspace.shareView))
-        throw new Error("Only the original workspace can plan an agent run undo.");
-      const { capture } = await requireEngineCapture(workspace.workspaceId, "History");
-      return capture.planUndoAgentRun(input.agentRunId, {
-        ...(input.kind ? { kind: input.kind } : {}),
-        hasOtherWindow: () => hasAnyWorkspaceWindowFor(workspace.workspaceId),
-        resolveAgentName: (author) =>
-          shownAgentName(author.agentName) ??
-          (author.onBehalfOf === localUserId()
-            ? author.agentId === "dohc-mcp"
-              ? "Agent"
-              : (cachedAgents.find(({ id }) => id === author.agentId)?.name ?? author.agentId)
-            : "Agent"),
-      });
-    },
+    planUndoAgentRun: (workspace, input) =>
+      workspaceAuthorities.withOperation(workspace.workspaceId, (operation) =>
+        agentRunUndo.plan(operation, input, { door: "agent" }),
+      ),
     inboxList: (workspace, input) =>
       listInboxItems(workspace, input, {
         withAdapter: (work) => withEngineAdapter(workspace, work),
@@ -8978,7 +8980,7 @@ const { startDesktopCliServer } = createDesktopCliServer({
         memberApps.source(operation, input),
       ),
   },
-  hasOpenWorkspaceWindow: (workspaceId) => hasAnyWorkspaceWindowFor(workspaceId),
+  agentRunUndo,
   inboxHostFor: (operation) => inboxHostForOperation(operation),
   heldChanges: workspaceHeldChanges,
   findWorkspace,
@@ -11012,67 +11014,13 @@ function registerIpcHandlers(): void {
       return await workspaceOutsideChanges(operation.workspace);
     },
   });
-  const hasOtherWorkspaceWindowFor = (sender: WebContents, workspaceId: string) =>
-    desktopWindows.workspaceWindows
-      .allLive()
-      .some(
-        (window) =>
-          window.webContents !== sender &&
-          windowShowsWorkspace(
-            rendererWorkspaceSessions.current(window.webContents),
-            workspaceId,
-            workspaceAuthorities,
-          ),
-      );
   registerOperations(operationBoundary, agentRunHistoryOperations, {
-    planUndoAgentRun: async (input, { event, operation }) => {
-      if (shareViewIsPresent(operation.workspace.shareView))
-        throw new Error("Only the original workspace can plan an agent run undo.");
-      const { capture } = await requireEngineCapture(operation.workspace.workspaceId, "History");
-      operation.assertCurrent();
-      return capture.planUndoAgentRun(input.agentRunId, {
-        ...(input.kind ? { kind: input.kind } : {}),
-        hasOtherWindow: () =>
-          hasOtherWorkspaceWindowFor(event.sender, operation.workspace.workspaceId),
-        isClosableLiveSession: (path) =>
-          engineYDocSessionIpc.isCleanWindowSession(
-            event.sender,
-            operation.workspace.attachmentId,
-            path,
-          ),
-        resolveAgentName: (author) =>
-          shownAgentName(author.agentName) ??
-          (author.onBehalfOf === localUserId()
-            ? author.agentId === "dohc-mcp"
-              ? "Agent"
-              : (cachedAgents.find(({ id }) => id === author.agentId)?.name ?? author.agentId)
-            : "Agent"),
-      });
-    },
+    planUndoAgentRun: (input, { event, operation }) =>
+      agentRunUndo.plan(operation, input, { door: "window", sender: event.sender }),
   });
   registerOperations(operationBoundary, agentRunUndoOperations, {
-    undoAgentRun: async (input, { event, operation }) => {
-      if (shareViewIsPresent(operation.workspace.shareView))
-        throw new Error("Only the original workspace can undo an agent run.");
-      assertWritableWorkspace(operation.workspace);
-      const person = await localPerson();
-      operation.assertCurrent();
-      const { capture } = await requireEngineCapture(operation.workspace.workspaceId, "History");
-      operation.assertCurrent();
-      const result = await capture.undoAgentRun(input.agentRunId, person, {
-        ...(input.kind ? { kind: input.kind } : {}),
-        hasOtherWindow: () =>
-          hasOtherWorkspaceWindowFor(event.sender, operation.workspace.workspaceId),
-        expectedTargets: input.expectedTargets,
-        ...(input.reviewPaths ? { reviewPaths: input.reviewPaths } : {}),
-      });
-      if (result.restored.length > 0) {
-        activity.queueCloudSync(operation.workspace.workspaceId);
-        notifyRenderer({ workspaceId: operation.workspace.workspaceId });
-        ownerPendingShare.refresh(operation.workspace.workspaceId);
-      }
-      return result;
-    },
+    undoAgentRun: (input, { event, operation }) =>
+      agentRunUndo.undo(operation, input, { door: "window", sender: event.sender }),
   });
   registerOperations(operationBoundary, heldChangeOperations, {
     readHeldChange: async ({ path }, { operation }) => ({
