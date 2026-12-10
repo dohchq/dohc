@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { createAccount, type StoredSignIn } from "./account";
+import { createCacheRows, type SavedView } from "./cacheRows";
 import { createServerClient } from "./client";
+import { keptDisk } from "./testKeptDisk";
 import { deferred, memoryStore, serveSessionEnd, testServer, type Answer } from "./testServer";
 import {
   cacheScope,
@@ -499,6 +501,82 @@ describe("the read cache and the sign-in", () => {
     expect(data.state(views.page("a.md")).value).toBeNull();
     expect(cache.entries(scope)).toHaveLength(0);
     expect(server.paths().filter((path) => path.includes("/ops/"))).toHaveLength(3);
+  });
+});
+
+describe("what a relaunch restores from cache.db", () => {
+  const CHATS = "/sync/ws-a/ops/groupsFull";
+  const CHAT = "/sync/ws-a/ops/chat";
+
+  /** cache.db as an earlier build left it, holding these views in its shapes, then the read cache of the next launch. */
+  async function savedEarlier(server: Server, saved: SavedView[]) {
+    const disk = keptDisk();
+    const before = createCacheRows(disk.cache.launch());
+    before.write(cacheScope(signInTo(server), "ws-a"), () => ({ views: saved }));
+    await before.flush();
+    return createReadCache(createCacheRows(disk.cache.launch()));
+  }
+
+  it("shows no chats saved before each thread's unread count was kept, and a read mark that clears goes", async () => {
+    const server = testServer();
+    server.on("POST", CHATS, held);
+    server.on("POST", "/sync/ws-a/ops/markRead", ops({ ok: true }, "0.5.2"));
+    server.on("GET", feedPath("ws-a", "0.5.2"), held);
+    const older = {
+      id: "channel-1",
+      name: "Trip",
+      kind: "group",
+      threadIds: ["thread-1"],
+      unreadCount: 2,
+      unreadThreadIds: ["thread-1"],
+    };
+    const cache = await savedEarlier(server, [
+      { id: "chats", value: [older], cursor: "0.5.2", stale: false },
+    ]);
+    const { data } = open(server, "ws-a", cache);
+    data.subscribe(views.chats, () => {});
+    await cache.restore(cacheScope(signInTo(server), "ws-a"));
+
+    await data.markRead("thread-1", "message-1", true);
+    expect(data.state(views.chats).value).toBeNull();
+    expect(count(server, "/sync/ws-a/ops/markRead")).toBe(1);
+    expect(count(server, CHATS)).toBe(1);
+  });
+
+  it("reads a thread saved before messages kept their reactions afresh, so its next read lands", async () => {
+    const server = testServer();
+    server.on("POST", CHAT, ops(thread("thread-1", "hello"), "0.5.2"));
+    server.on("GET", feedPath("ws-a", "0.5.2"), held);
+    const { reactions: _reactions, ...older } = {
+      ...message("message-1", "thread-1", "hello"),
+      authorName: "Maya Chen",
+      parentMessageId: null,
+      decisionState: null,
+      options: [],
+      optionDetails: [],
+      chosenOption: null,
+      resolvedByMessageId: null,
+      reactions: [],
+    };
+    const view = views.thread("thread-1");
+    const cache = await savedEarlier(server, [
+      {
+        id: view.id,
+        value: { kind: "thread", id: "thread-1", title: "Plans", messages: [older] },
+        cursor: "0.5.2",
+        stale: false,
+      },
+    ]);
+    const { data } = open(server, "ws-a", cache);
+    data.subscribe(view, () => {});
+    await vi.waitFor(() => expect(data.state(view).value).not.toBeNull());
+
+    await data.refresh(view);
+    expect(data.state(view)).toMatchObject({
+      value: { kind: "thread", messages: [{ body: "hello", reactions: [] }] },
+      problem: null,
+    });
+    expect(data.state(view).fromCache).toBeFalsy();
   });
 });
 
