@@ -142,13 +142,13 @@ describe("WCAG AA contrast, both modes", () => {
     ...(["success", "warning", "danger"] as const).flatMap((fg) =>
       SURFACES.map((bg) => ({ fg, bg, min: 4.5 })),
     ),
-    // subtle is decorative (kbd hints, timestamps): 3.0 is the bar — on
-    // every surface it actually sits on, not just bg (count pills and
-    // section headers render text-subtle on panel-2).
-    { fg: "subtle", bg: "bg", min: 3.0 },
-    { fg: "subtle", bg: "panel", min: 3.0 },
-    { fg: "subtle", bg: "panel2", min: 3.0 },
+    // subtle carries words people read (timestamps, folder names, counts,
+    // section headers), so it is AA on every surface it sits on.
+    { fg: "subtle", bg: "bg", min: 4.5 },
+    { fg: "subtle", bg: "panel", min: 4.5 },
+    { fg: "subtle", bg: "panel2", min: 4.5 },
     // A disabled primary or danger confirm: a subtle label on the line fill.
+    // Disabled controls are exempt from AA.
     { fg: "subtle", bg: "line", min: 3.0 },
     // The find-match mark is an OPAQUE chip that must pop on every surface a
     // result row renders on: paper, the side panel and inset surfaces.

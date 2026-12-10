@@ -50,7 +50,7 @@
   --dohc-selected: color-mix(in srgb, var(--dohc-ink) 14%, transparent);
   --dohc-scrim: rgba(28, 27, 24, 0.32);
   --dohc-muted: #55524a;
-  --dohc-subtle: #7f7b6e;
+  --dohc-subtle: #6c685d;
   --dohc-accent: #2d342e;
   --dohc-focus: color-mix(in srgb, var(--dohc-accent) 60%, transparent);
   --dohc-agent: #666d2e;
@@ -95,7 +95,7 @@
   --dohc-selected: color-mix(in srgb, var(--dohc-ink) 14%, transparent);
   --dohc-scrim: rgba(10, 9, 8, 0.56);
   --dohc-muted: #aba79b;
-  --dohc-subtle: #7d7a6e;
+  --dohc-subtle: #89867a;
   --dohc-accent: #d7d0c0;
   --dohc-focus: color-mix(in srgb, var(--dohc-accent) 50%, transparent);
   --dohc-agent: #c0c585;
