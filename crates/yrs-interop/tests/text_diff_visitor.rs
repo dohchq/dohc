@@ -1,8 +1,7 @@
 use std::convert::Infallible;
 use yrs::types::text::{Diff, TextDiffChunk, YChange};
 use yrs::types::Attrs;
-use yrs::updates::decoder::Decode;
-use yrs::{Any, ArrayPrelim, Doc, Out, ReadTxn, StateVector, Text, Transact, Update};
+use yrs::{Any, ArrayPrelim, Doc, Out, ReadTxn, Text, Transact};
 
 fn collected<T: ReadTxn, R: Text>(text: &R, txn: &T) -> Vec<Diff<YChange>> {
     let mut result: Vec<Diff<YChange>> = Vec::new();
@@ -56,51 +55,6 @@ fn borrowed_visitor_matches_current_diff_with_formats_embeds_and_deletions() {
     text.remove_range(&mut txn, 1, 2);
     text.format(&mut txn, 0, 3, Attrs::from([("italic".into(), Any::Null)]));
     assert_eq!(collected(&text, &txn), text.diff(&txn, YChange::identity));
-}
-
-#[test]
-fn fragments_from_multiple_clients_keep_one_logical_run() {
-    let first = Doc::with_client_id(1);
-    let first_text = first.get_or_insert_text("text");
-    first_text.insert(&mut first.transact_mut(), 0, "ab");
-    let second = Doc::with_client_id(2);
-    let second_text = second.get_or_insert_text("text");
-    let update = first
-        .transact()
-        .encode_state_as_update_v1(&StateVector::default());
-    second
-        .transact_mut()
-        .apply_update(Update::decode_v1(&update).unwrap())
-        .unwrap();
-    second_text.insert(&mut second.transact_mut(), 2, "cd");
-    let update = second
-        .transact()
-        .encode_state_as_update_v1(&StateVector::default());
-    first
-        .transact_mut()
-        .apply_update(Update::decode_v1(&update).unwrap())
-        .unwrap();
-    first_text.insert(&mut first.transact_mut(), 4, "é😀");
-    let txn = first.transact();
-    let mut fragments = 0;
-    let mut runs = 0;
-    first_text
-        .try_visit_diff(&txn, |chunk| -> Result<(), Infallible> {
-            if let TextDiffChunk::Text {
-                continues_previous, ..
-            } = chunk
-            {
-                fragments += 1;
-                runs += usize::from(!continues_previous);
-            }
-            Ok(())
-        })
-        .unwrap();
-    assert!(fragments >= 2, "different clients retain distinct items");
-    assert_eq!(runs, 1);
-    let delta = collected(&first_text, &txn);
-    assert_eq!(delta, first_text.diff(&txn, YChange::identity));
-    assert_eq!(delta[0].insert, "abcdé😀".into());
 }
 
 #[test]

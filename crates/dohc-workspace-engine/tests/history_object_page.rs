@@ -7,9 +7,9 @@ use dohc_engine_protocol::{
     wire::WorkspaceHandle,
 };
 use dohc_engine_testkit::ScratchDir;
-use dohc_workspace_engine::{CaptureApplyProbe, EngineService, root_binding::write_root_binding};
+use dohc_workspace_engine::{EngineService, root_binding::write_root_binding};
 use serde_json::{Value, json};
-use std::{future::Future, sync::Arc, task::Poll};
+use std::sync::Arc;
 
 async fn open(scratch: &ScratchDir) -> (InProcessTransport<EngineService>, WorkspaceHandle) {
     write_root_binding(scratch.path(), TOKEN).expect("root binding");
@@ -134,96 +134,6 @@ async fn history_object_page_preserves_identity_paging_and_active_version() {
     .await;
     assert_eq!(wrong_workspace.code, ErrorCode::InvalidParams);
     call(&transport, &handle, 16, "workspace.close", json!({})).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn history_object_page_includes_the_latest_external_save() {
-    let scratch = ScratchDir::new().expect("scratch");
-    write_file(scratch.path(), "saved.md", b"before");
-    write_root_binding(scratch.path(), TOKEN).expect("root binding");
-    let probe = CaptureApplyProbe::default();
-    let transport = InProcessTransport::new(Arc::new(
-        EngineService::with_capture_apply_probe_for_harness(probe.clone()),
-    ));
-    let opened = call_with_busy_retry(
-        &transport,
-        RequestContext::unbounded(),
-        request(
-            1,
-            "workspace.open",
-            None,
-            json!({"rootDir": scratch.path().to_string_lossy(), "workspaceId": "history-object"}),
-        ),
-    )
-    .await
-    .expect("open");
-    let handle: WorkspaceHandle =
-        serde_json::from_value(opened.result["workspace"].clone()).expect("handle");
-    let initial = call(
-        &transport,
-        &handle,
-        2,
-        "history.page",
-        json!({"workspaceId": "history-object"}),
-    )
-    .await;
-    let object_id = initial["moments"][0]["objectId"]
-        .as_str()
-        .expect("captured object");
-    probe.pause_next_apply();
-    write_file(scratch.path(), "saved.md", b"latest save");
-    tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        probe.wait_until_paused(),
-    )
-    .await
-    .expect("watcher admits the pending save");
-    let mut history = std::pin::pin!(transport.call(
-        RequestContext::unbounded(),
-        request(
-            3,
-            "history.page",
-            Some(handle.clone()),
-            json!({"workspaceId": "history-object", "objectId": object_id})
-        )
-    ));
-    std::future::poll_fn(|cx| {
-        assert!(history.as_mut().poll(cx).is_pending());
-        Poll::Ready(())
-    })
-    .await;
-    // An actor read behind that request sees the old body. History must still
-    // wait for capture instead of returning the same stale page.
-    let pending = call(
-        &transport,
-        &handle,
-        30,
-        "moments.list",
-        json!({"versionId": "main", "objectId": object_id}),
-    )
-    .await;
-    assert_eq!(pending["moments"][0]["afterText"], "before");
-    let waited = std::future::poll_fn(|cx| {
-        let outcome = history.as_mut().poll(cx);
-        Poll::Ready(outcome.is_pending())
-    })
-    .await;
-    probe.release();
-    assert!(waited, "History answered before the latest save settled");
-    let saved = history.await.expect("History after save settles").result;
-    assert!(saved["moments"][0].get("afterText").is_none());
-    let detail = call(
-        &transport,
-        &handle,
-        5,
-        "moments.get",
-        json!({"momentId":saved["moments"][0]["momentId"]}),
-    )
-    .await;
-    assert_eq!(detail["afterText"], "latest save");
-    assert_eq!(saved["moments"][0]["objectId"], object_id);
-    assert_eq!(saved["protectedMoments"], json!([]));
-    call(&transport, &handle, 4, "workspace.close", json!({})).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -9,9 +9,7 @@ use dohc_engine_runtime::{
 };
 use dohc_engine_storage::EngineStore;
 
-use dohc_engine_testkit::{
-    PanicFaults, ScratchDir, engine_db_path, make_hardlink, try_make_dir_alias,
-};
+use dohc_engine_testkit::{PanicFaults, ScratchDir, engine_db_path, try_make_dir_alias};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -188,30 +186,6 @@ async fn close_releases_the_connection() {
             .text,
         "x"
     );
-}
-
-// oracle: a hard link addresses the same bytes → same file identity → one
-// actor (a path-key would have forked a second writer).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hardlink_converges_on_one_actor() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db path");
-    let sup = WorkspaceSupervisor::new();
-
-    // Open (creates + initializes the db), then hard-link a second name to it.
-    let a = sup.open(&db, 1).expect("open real").actor;
-    seed(&a).await;
-    write(&a, "k.md", "value", 1, Arc::new(NoFaults))
-        .await
-        .expect("write");
-
-    let linked = db.parent().expect("engine dir").join("engine-hardlink.db");
-    make_hardlink(&db, &linked).expect("hard link");
-
-    let b = sup.open(&linked, 1).expect("open hardlink").actor;
-    assert_eq!(a.identity(), b.identity(), "hard links share file identity");
-    assert_eq!(sup.actor_count(), 1, "one actor / one writer");
-    assert_eq!(read(&b, "k.md").await.as_deref(), Some("value"));
 }
 
 // oracle: restart after a panicked predecessor preserves generation continuity

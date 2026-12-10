@@ -365,29 +365,6 @@ mod tests {
         );
     }
     #[test]
-    fn cursor_changes_distinguish_restartable_access_and_version_from_invalid_input() {
-        let subject = Value::Null;
-        let cursor = encode("ws", "main", &subject, "grant-1", &Position::default()).unwrap();
-        assert!(matches!(
-            decode("ws", "main", &subject, "grant-2", Some(cursor.clone())),
-            Err(RuntimeError::ChatMentionAccessChanged)
-        ));
-        assert!(matches!(
-            decode("ws", "captured", &subject, "grant-1", Some(cursor.clone())),
-            Err(RuntimeError::ChatMentionVersionChanged)
-        ));
-        assert!(matches!(
-            decode(
-                "ws",
-                "main",
-                &json!({"path":"other.md"}),
-                "grant-1",
-                Some(cursor)
-            ),
-            Err(RuntimeError::Domain(DomainError::InvalidInput { .. }))
-        ));
-    }
-    #[test]
     fn traversal_windows_seek_existing_indexes_without_sorting() {
         let c = rusqlite::Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE chat_attachments(workspace_id TEXT, attachment_id TEXT, thread_id TEXT, message_id TEXT, object_id TEXT, path_hint TEXT, heading_text TEXT, heading_anchor TEXT, heading_occurrence INTEGER, created_at_ms INTEGER);

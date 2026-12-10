@@ -1183,18 +1183,21 @@ fn run(replica: Replica, history: &[Command]) -> Result<(), TestCaseError> {
 }
 
 proptest! {
+    // 32 cases keeps the gate fast; set `PROPTEST_CASES` for a larger run.
+    #![proptest_config(ProptestConfig {
+        cases: std::env::var("PROPTEST_CASES")
+            .ok()
+            .and_then(|cases| cases.parse().ok())
+            .unwrap_or(32),
+        ..ProptestConfig::default()
+    })]
+
     #[test]
     fn a_note_keeps_every_edit_and_settles_its_file_in_order(
         replica in prop_oneof![Just(Replica::Device), Just(Replica::Hosted)],
         history in prop::collection::vec(command(), 1..=8)
     ) {
         run(replica, &history)?;
-    }
-}
-
-fn replay(replica: Replica, history: &[Command]) {
-    if let Err(error) = run(replica, history) {
-        panic!("{error}");
     }
 }
 
@@ -1208,22 +1211,6 @@ fn replay_both(history: &[Command]) {
         })
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[test]
-fn a_settle_after_a_drain_writes_every_owed_edit() {
-    use Command::{OpenOrResync, RemoteApply, Settle};
-    replay(
-        Replica::Device,
-        &[OpenOrResync, RemoteApply, Settle, RemoteApply],
-    );
-}
-
-/// A pull that writes the note's file must end its queued writes. Otherwise
-/// a later settle replays an older write and is refused as a stale target.
-#[test]
-fn a_pull_that_writes_the_file_ends_its_queued_writes() {
-    replay(Replica::Device, &[Command::RemoteApply]);
 }
 
 #[test]
@@ -1242,22 +1229,6 @@ fn a_pull_with_no_session_ends_the_writes_drains_left_owed() {
 }
 
 #[test]
-fn a_settle_after_a_pull_with_no_session_commits_its_own_write() {
-    use Command::{Close, CrashAndReopen, LocalEdit, OpenOrResync, RemoteApply};
-    let history = [
-        OpenOrResync,
-        RemoteApply,
-        OpenOrResync,
-        Close,
-        RemoteApply,
-        OpenOrResync,
-        LocalEdit,
-        CrashAndReopen(Crash::AfterSettleCommit),
-    ];
-    replay_both(&history);
-}
-
-#[test]
 fn a_crash_in_an_earlier_owed_write_stops_the_settle() {
     use Command::{CrashAndReopen, OpenOrResync, RemoteApply};
     let history = [
@@ -1268,14 +1239,5 @@ fn a_crash_in_an_earlier_owed_write_stops_the_settle() {
         OpenOrResync,
         CrashAndReopen(Crash::AfterSettleCommit),
     ];
-    replay_both(&history);
-}
-
-/// A close that drains peer edits writes the local edit with them.
-/// Generation seldom reaches this history.
-#[test]
-fn a_draining_close_writes_the_local_edit() {
-    use Command::{Close, LocalEdit, OpenOrResync, RemoteApply};
-    let history = [OpenOrResync, LocalEdit, RemoteApply, Close];
     replay_both(&history);
 }

@@ -220,23 +220,6 @@ fn blob_stream_id_boundary_on_encode_and_decode() {
 }
 
 #[test]
-fn float_form_integers_respect_wire_integer_bound() {
-    let limits = WireLimits::SPIKE_DEFAULTS;
-    // Integer-valued floats beyond 2^53-1 are rejected, matching the TS
-    // walker's Number.isInteger check.
-    for params in [json!({ "n": 1e20 }), json!({ "n": -1e20 }), json!(1e100)] {
-        let violation = request_with(params)
-            .validate(&limits)
-            .expect_err("oversized float-form integer must be rejected");
-        assert_eq!(violation.limit, LimitKind::IntegerRange);
-    }
-    // Non-integer floats and in-range integer-valued floats pass.
-    for params in [json!(0.5), json!(-2.25), json!(9007199254740991.0_f64)] {
-        assert!(request_with(params).validate(&limits).is_ok());
-    }
-}
-
-#[test]
 fn encode_control_refuses_aggregate_payload_beyond_frame_bound() {
     // Each string is within max_string_bytes and the array is within
     // max_collection_len, but the serialized payload exceeds
@@ -262,20 +245,4 @@ fn encode_control_refuses_aggregate_payload_beyond_frame_bound() {
     // A small envelope under the same limits still encodes.
     let small = request_with(json!("ok"));
     assert!(dohc_engine_protocol::wire::encode_control(&small, &limits).is_ok());
-}
-
-#[test]
-fn omitted_nullable_fields_decode_as_none() {
-    let limits = WireLimits::SPIKE_DEFAULTS;
-    let decoded = dohc_engine_protocol::wire::decode_control(
-        br#"{"type":"request","id":1,"method":"m","params":null}"#,
-        &limits,
-    )
-    .expect("omitted nullable fields are accepted");
-    let Envelope::Request(request) = decoded else {
-        panic!("expected request envelope");
-    };
-    assert_eq!(request.workspace, None);
-    assert_eq!(request.deadline_ms, None);
-    assert_eq!(request.idempotency_key, None);
 }

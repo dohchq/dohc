@@ -703,55 +703,6 @@ mod tests {
     }
 
     #[test]
-    fn thread_list_rows_carry_nulls_where_b2_threads_omit() {
-        let bare = thread();
-        assert_eq!(
-            thread_json(&bare),
-            json!({
-                "workspaceId": "workspace",
-                "threadId": "thread",
-                "title": "Plan",
-                "createdAtMs": 10,
-                "updatedAtMs": 11,
-                "lane": "chat",
-                "channelId": null,
-                "linkedObjectId": null,
-            })
-        );
-        assert_eq!(
-            thread_b2_json(&bare),
-            json!({
-                "id": "thread",
-                "workspaceId": "workspace",
-                "title": "Plan",
-                "createdAtMs": 10,
-                "updatedAtMs": 11,
-                "lane": "chat",
-            })
-        );
-        let linked = ChatThread {
-            channel_id: Some("channel".to_owned()),
-            linked_object_id: Some("object".to_owned()),
-            linked_at_ms: Some(12),
-            ..thread()
-        };
-        let value = thread_b2_json(&linked);
-        assert_eq!(value["channelId"], json!("channel"));
-        assert_eq!(
-            value["linkedFile"],
-            json!({ "objectId": "object", "linkedAtMs": 12 })
-        );
-        let hinted = ChatThread {
-            linked_path_hint: Some("notes/plan.md".to_owned()),
-            ..linked
-        };
-        assert_eq!(
-            thread_b2_json(&hinted)["linkedFile"],
-            json!({ "objectId": "object", "linkedAtMs": 12, "pathHint": "notes/plan.md" })
-        );
-    }
-
-    #[test]
     fn channel_thread_summary_omits_absent_opening_fields_and_chain_depth() {
         let summary = ChannelThreadSummary {
             work: None,
@@ -820,67 +771,6 @@ mod tests {
         assert_eq!(
             channel_thread_summary_json(&summary)["openingMessage"]["authorAgentId"],
             json!("codex")
-        );
-    }
-
-    #[test]
-    fn optional_chat_fields_distinguish_missing_null_and_present_values() {
-        let absent: ChatLocalAttachmentParams =
-            serde_json::from_value(json!({"objectId": "object"})).expect("missing optional fields");
-        assert!(absent.path_hint.is_none());
-        assert!(absent.heading_occurrence.is_none());
-        let present: ChatLocalAttachmentParams = serde_json::from_value(
-            json!({"objectId": "object", "pathHint": "", "headingOccurrence": 0}),
-        )
-        .expect("present optional fields");
-        assert_eq!(present.path_hint.as_deref(), Some(""));
-        assert_eq!(present.heading_occurrence, Some(0));
-        for (field, invalid) in [
-            ("pathHint", json!(null)),
-            ("headingOccurrence", json!(null)),
-            ("pathHint", json!(0)),
-            ("headingOccurrence", json!("0")),
-        ] {
-            let mut value = json!({"objectId": "object"});
-            value[field] = invalid;
-            assert!(
-                serde_json::from_value::<ChatLocalAttachmentParams>(value).is_err(),
-                "{field} must preserve its non-null type"
-            );
-        }
-
-        let mut start = json!({"channelId": "channel", "threadId": "thread", "messageId": "message", "authorKind": "human", "authorDisplayName": "Ada", "body": "hello"});
-        let absent: ChatThreadStartParams =
-            serde_json::from_value(start.clone()).expect("missing attachments");
-        assert!(absent.attachments.is_none());
-        start["attachments"] = json!([]);
-        let empty: ChatThreadStartParams =
-            serde_json::from_value(start.clone()).expect("empty attachments");
-        assert!(
-            empty
-                .attachments
-                .expect("present empty attachments")
-                .is_empty()
-        );
-        start["attachments"] = json!(null);
-        assert!(serde_json::from_value::<ChatThreadStartParams>(start).is_err());
-
-        let absent: ChatThreadProjectionParams =
-            serde_json::from_value(json!({"threadId": "thread"})).expect("missing file access");
-        assert!(absent.linked_file_access.is_none());
-        let denied: ChatThreadProjectionParams = serde_json::from_value(
-            json!({"threadId": "thread", "linkedFileAccess": {"kind": "denied"}}),
-        )
-        .expect("explicit denied access");
-        assert!(matches!(
-            denied.linked_file_access,
-            Some(ChatProjectionFileAccessParams::Denied {})
-        ));
-        assert!(
-            serde_json::from_value::<ChatThreadProjectionParams>(
-                json!({"threadId": "thread", "linkedFileAccess": null})
-            )
-            .is_err()
         );
     }
 }

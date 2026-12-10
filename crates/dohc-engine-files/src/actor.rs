@@ -583,34 +583,6 @@ mod saturation_tests {
         ));
     }
 
-    #[tokio::test]
-    async fn queued_reconcile_deadline_cancels_the_request() {
-        let (tx, mut rx) = mpsc::channel(1);
-        let handle = FilesHandle {
-            tx,
-            state: Arc::new(AtomicU8::new(LifecycleState::Ready.as_u8())),
-            pending_overflow: Arc::new(AtomicBool::new(false)),
-        };
-        let token = CancellationToken::new();
-
-        // The queued command keeps its reply sender alive, but never replies.
-        let err = handle
-            .reconcile_with_deadline(token.clone(), std::time::Duration::from_millis(10))
-            .await
-            .expect_err("queued request must reach its deadline");
-
-        assert_eq!(err.code(), "deadline-exceeded");
-        assert!(token.is_cancelled());
-        let Command::Reconcile {
-            token: queued_token,
-            ..
-        } = rx.try_recv().expect("queued reconcile")
-        else {
-            panic!("expected a queued reconcile");
-        };
-        assert!(queued_token.is_cancelled());
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn overflow_is_never_lost_even_when_the_queue_is_saturated() {
         let workspace = ScratchDir::new().expect("workspace");

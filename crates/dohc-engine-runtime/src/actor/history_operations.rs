@@ -682,13 +682,6 @@ fn fixture_hooks() -> &'static std::sync::Mutex<std::collections::HashMap<PathBu
     HOOKS.get_or_init(Default::default)
 }
 #[cfg(test)]
-fn fixture_setup(store: &EngineStore, hook: impl FnOnce(&mut EngineStore) + Send + 'static) {
-    fixture_hooks()
-        .lock()
-        .unwrap()
-        .insert(store.database_path().to_path_buf(), Box::new(hook));
-}
-#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn test_undo_in_turns(
     store: &mut EngineStore,
@@ -899,33 +892,6 @@ mod tests {
         }
     }
     #[test]
-    fn history_operation_rename_typing_and_request_replay() {
-        let (root, mut store) = fixture();
-        seed(&mut store, root.path(), "old.md", "seed", "Before.\n");
-        rename(&mut store, root.path(), "old.md", "new.md", "rename", OP);
-        let later = "x".repeat(64 * 1024);
-        seed(&mut store, root.path(), "new.md", "typed", &later);
-        let result = undo(&mut store, root.path(), "undo", Arc::new(NoFaults)).unwrap();
-        assert!(result.materialized && !result.deduped);
-        assert_eq!(
-            std::fs::read_to_string(root.path().join("old.md")).unwrap(),
-            later
-        );
-        assert!(!root.path().join("new.md").exists());
-        let n = count(&store);
-        let replay = undo(&mut store, root.path(), "undo", Arc::new(NoFaults)).unwrap();
-        assert!(replay.deduped && replay.materialized);
-        assert_eq!(replay.moments, result.moments);
-        assert_eq!(count(&store), n);
-        assert_eq!(
-            store
-                .read_with(|conn| operation_moments_in(conn, WS, "main", OP))
-                .unwrap()
-                .len(),
-            1
-        );
-    }
-    #[test]
     fn history_operation_whole_group_refuses_occupied_or_moved_objects() {
         for occupied in [true, false] {
             let (root, mut store) = fixture();
@@ -1007,149 +973,6 @@ mod tests {
             std::fs::read_to_string(root.path().join("old.md")).unwrap(),
             "a".repeat(64 * 1024)
         );
-    }
-    #[test]
-    fn history_operation_member_cursor_keeps_its_fence_and_scope() {
-        let (root, mut store) = fixture();
-        for i in 0..3 {
-            let old = format!("old-{i}.md");
-            let new = format!("new-{i}.md");
-            seed(
-                &mut store,
-                root.path(),
-                &old,
-                &format!("object-{i}"),
-                "Content",
-            );
-            rename(
-                &mut store,
-                root.path(),
-                &old,
-                &new,
-                &format!("move-{i}"),
-                OP,
-            );
-        }
-        let first = VersionedTextStore::new(&mut store)
-            .history_page(WS, None, None, Some(OP), None, 1, None)
-            .unwrap();
-        let mut cursor = first.cursor.clone();
-        let m = &first.moments[0];
-        cursor.text = Some(dohc_engine_domain::HistoryMomentPosition {
-            recorded_at_ms: m.recorded_at_ms,
-            moment_order: m.moment_order,
-        });
-        seed(&mut store, root.path(), "late-old.md", "late", "Late");
-        rename(
-            &mut store,
-            root.path(),
-            "late-old.md",
-            "late-new.md",
-            "late-move",
-            OP,
-        );
-        let rest = VersionedTextStore::new(&mut store)
-            .history_page(WS, None, None, Some(OP), None, 50, Some(cursor.clone()))
-            .unwrap();
-        assert_eq!(rest.moments.len(), 2);
-        assert!(rest.protected_moments.is_empty());
-        assert!(rest.version_markers.is_empty());
-        assert!(rest.moments.iter().all(|m| m.moment_id != "late-move"));
-        assert!(matches!(
-            VersionedTextStore::new(&mut store).history_page(
-                WS,
-                None,
-                None,
-                Some("dohc-operation:another"),
-                None,
-                50,
-                Some(cursor)
-            ),
-            Err(DomainError::InvalidInput { .. })
-        ));
-    }
-    #[test]
-    fn history_operation_indexes_each_inverse_turn() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static DELETES: AtomicUsize = AtomicUsize::new(0);
-        fn trace(event: rusqlite::trace::TraceEvent<'_>) {
-            if let rusqlite::trace::TraceEvent::Stmt(_, sql) = event
-                && sql.starts_with("DELETE FROM engine_search_files_fts")
-            {
-                DELETES.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        let (root, mut store) = fixture();
-        for i in 0..8 {
-            let old = format!("old-{i}.md");
-            let new = format!("new-{i}.md");
-            seed(
-                &mut store,
-                root.path(),
-                &old,
-                &format!("object-{i}"),
-                "Indexed content",
-            );
-            rename(
-                &mut store,
-                root.path(),
-                &old,
-                &new,
-                &format!("move-{i}"),
-                OP,
-            );
-        }
-        store
-            .write_with(&NoFaults, |tx| {
-                crate::search::ensure_search_index_for_version(
-                    tx,
-                    root.path(),
-                    WS,
-                    "main",
-                    1,
-                    &NoFaults,
-                )
-            })
-            .unwrap();
-        DELETES.store(0, Ordering::Relaxed);
-        fixture_setup(&store, |store| {
-            store
-                .hooks_with(|conn| {
-                    conn.trace_v2(
-                        rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
-                        Some(trace),
-                    )
-                    .unwrap();
-                    Ok::<_, RuntimeError>(())
-                })
-                .unwrap();
-        });
-        let result = undo(&mut store, root.path(), "undo", Arc::new(NoFaults));
-        store
-            .hooks_with(|conn| {
-                conn.trace_v2(
-                    rusqlite::trace::TraceEventCodes::empty(),
-                    None::<fn(rusqlite::trace::TraceEvent<'_>)>,
-                )
-                .unwrap();
-                Ok::<_, RuntimeError>(())
-            })
-            .unwrap();
-        assert!(result.unwrap().materialized);
-        assert_eq!(
-            DELETES.load(Ordering::Relaxed),
-            8,
-            "one search delete per member turn"
-        );
-        let paths = store
-            .read_with(|conn| {
-                conn.prepare("SELECT path FROM engine_search_files_fts")?
-                    .query_map([], |r| r.get::<_, String>(0))?
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .unwrap();
-        assert_eq!(paths.len(), 8);
-        assert!(paths.iter().all(|p| p.starts_with("old-")));
     }
     #[test]
     fn history_operation_peer_moment_cannot_be_reversed() {

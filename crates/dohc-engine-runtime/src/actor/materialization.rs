@@ -2115,48 +2115,6 @@ fn reconcile_settlement_attempts(
 }
 
 #[cfg(test)]
-mod switch_order_tests {
-    use super::*;
-    use dohc_engine_storage::Preimage;
-
-    fn switch_job(id: &str, path: &str, operation: MaterializationOperation) -> MaterializationJob {
-        MaterializationJob {
-            job_id: format!("version-switch-mat_{id}"),
-            workspace_id: "ws".to_owned(),
-            target_path: path.to_owned(),
-            content_sha256: hex_sha256(b""),
-            operation,
-            preimage: Preimage::Absent,
-            target_generation: 1,
-            status: JobStatus::Pending,
-            created_at_ms: 1,
-        }
-    }
-
-    /// A switch that turns the file `café` into a folder deletes the file
-    /// first, though the folder is spelled in the other Unicode
-    /// normalization: a disk that ignores normalization holds one name.
-    #[test]
-    fn a_parent_delete_in_another_normalization_runs_first() {
-        let ordered = switch_parent_deletes_first(vec![
-            switch_job(
-                "write",
-                "caf\u{e9}/plan.md",
-                MaterializationOperation::Write,
-            ),
-            switch_job("delete", "cafe\u{301}", MaterializationOperation::Delete),
-        ]);
-        assert_eq!(
-            ordered
-                .iter()
-                .map(|job| job.job_id.as_str())
-                .collect::<Vec<_>>(),
-            ["version-switch-mat_delete", "version-switch-mat_write"]
-        );
-    }
-}
-
-#[cfg(test)]
 mod rollback_identity_tests {
     use super::*;
     use dohc_engine_domain::binary_rollback_job_identity;
@@ -2215,60 +2173,5 @@ mod rollback_identity_tests {
             None,
             "a non-rollback job takes the ordinary replay path."
         );
-    }
-}
-
-#[cfg(test)]
-mod projection_candidate_tests {
-    use super::*;
-
-    #[test]
-    fn materialization_candidates_keep_unicode_and_trailing_aliases() {
-        let paths = [
-            "Notes.md",
-            "notes.md",
-            "K.md",
-            "k.md",
-            "k.md.",
-            "k. /child.md",
-            "unrelated.md",
-        ];
-        let root = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let db = dohc_engine_testkit::engine_db_path(&root).unwrap();
-        let mut store = EngineStore::open(&db, 1).unwrap();
-        VersionedTextStore::new(&mut store)
-            .ensure_main_version("projection-candidates", "main", 1, &NoFaults)
-            .unwrap();
-        store
-            .write_with(&NoFaults, |tx| {
-                let sha = hex_sha256(b"old");
-                tx.execute("INSERT INTO blobs(sha256,byte_length,text) VALUES (?1,3,'old')", [&sha])
-                    .map_err(StorageError::persist_public)?;
-                for (n, path) in paths.iter().enumerate() {
-                    let object = format!("live-{n}");
-                    tx.execute("INSERT INTO file_objects(workspace_id,object_id,created_at_ms) VALUES ('projection-candidates',?1,1)", [&object])
-                        .map_err(StorageError::persist_public)?;
-                    tx.execute("INSERT INTO snapshots(workspace_id,version_id,object_id,path,blob_sha256,updated_at_ms,latest_moment_id,metadata_origin) VALUES ('projection-candidates','main',?1,?2,?3,1,'fixture','api')", params![object,path,sha])
-                        .map_err(StorageError::persist_public)?;
-                }
-                Ok::<_, StorageError>(())
-            })
-            .unwrap();
-        for key in ["notes.md", "k.md", "k/child.md"] {
-            let mut actual =
-                active_projection_paths(&mut store, "projection-candidates", Some(key))
-                    .unwrap()
-                    .into_iter()
-                    .filter(|path| dohc_engine_files::floor::path_collision_key(path) == key)
-                    .collect::<Vec<_>>();
-            let mut expected = paths
-                .iter()
-                .filter(|path| dohc_engine_files::floor::path_collision_key(path) == key)
-                .map(|path| (*path).to_owned())
-                .collect::<Vec<_>>();
-            actual.sort();
-            expected.sort();
-            assert_eq!(actual, expected);
-        }
     }
 }

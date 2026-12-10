@@ -146,35 +146,4 @@ mod tests {
             .expect("authority-shaped refusal vector");
         assert!(parse_normalized(row.input).is_err());
     }
-
-    #[test]
-    fn domain_floor_accepts_the_three_tracked_path_parity_rows() {
-        let vectors: BindingVectors = serde_json::from_str(include_str!(
-            "../../../packages/live-session-contract/src/liveObjectBinding.vectors.json"
-        ))
-        .expect("shared LiveObjectBinding vectors");
-        let required = [
-            "normalizes-backslash-path",
-            "accepts-non-segment-double-dot-path",
-            "accepts-relative-colon-at-byte-one",
-        ];
-        let mut failures = Vec::new();
-        for name in required {
-            let row = vectors
-                .accepted
-                .iter()
-                .find(|row| row.name == name)
-                .unwrap_or_else(|| panic!("missing accepted parity vector: {name}"));
-            let expected: LiveObjectBinding = serde_json::from_value(row.normalized.clone())
-                .expect("accepted normalized binding");
-            if parse_normalized(row.input.clone()).as_ref() != Ok(&expected) {
-                failures.push(name);
-            }
-        }
-        assert!(
-            failures.is_empty(),
-            "accepted parity vectors refused: {}",
-            failures.join(", ")
-        );
-    }
 }

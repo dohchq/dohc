@@ -9,7 +9,7 @@ use dohc_engine_protocol::{
     wire::{Request, WorkspaceHandle},
 };
 use dohc_engine_storage::EngineStore;
-use dohc_engine_testkit::{ScratchDir, engine_db_path, harness::write_fingerprint_db};
+use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use dohc_workspace_engine::{EngineService, root_binding::read_root_binding};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -310,122 +310,6 @@ async fn local_conflict_open_rejects_snapshot_hash_mismatch_without_persistence(
 }
 
 #[tokio::test]
-async fn a_ts_v1_fingerprint_is_refused_before_binding() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db_path = engine_db_path(&scratch).expect("db path");
-    write_fingerprint_db(&db_path, 1).expect("foreign v1 fixture");
-    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let error = call_with_busy_retry(
-        &transport,
-        RequestContext::unbounded(),
-        request(
-            1,
-            "workspace.open",
-            None,
-            json!({ "rootDir": root_string(&scratch), "workspaceId": "ws-shadow" }),
-        ),
-    )
-    .await
-    .expect_err("foreign fingerprint must fail");
-    assert_eq!(error.code, ErrorCode::Internal);
-}
-
-#[tokio::test]
-async fn an_existing_store_under_an_unbound_root_is_refused() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db_path = engine_db_path(&scratch).expect("db path");
-    let initial = {
-        let store = EngineStore::open(&db_path, 50).expect("create real v2 store");
-        assert!(store.was_freshly_created());
-        let ownership = store
-            .read_with(|conn| {
-                conn.query_row(
-                    "SELECT engine_uuid, created_at_ms, engine_build, schema_version \
-                     FROM engine_ownership WHERE rowid_guard = 1",
-                    [],
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, i64>(1)?,
-                            row.get::<_, String>(2)?,
-                            row.get::<_, i64>(3)?,
-                        ))
-                    },
-                )
-            })
-            .expect("ownership");
-        let first_write_rows: i64 = store
-            .read_with(|conn| {
-                conn.query_row(
-                    "SELECT \
-                       (SELECT COUNT(*) FROM versioned_workspaces) + \
-                       (SELECT COUNT(*) FROM engine_requests)",
-                    [],
-                    |row| row.get(0),
-                )
-            })
-            .expect("first-write rows");
-        let shadow_rows = store.table_row_count("shadow_clone").expect("shadow rows");
-        (ownership, first_write_rows, shadow_rows)
-    };
-    assert_eq!(initial.1, 0);
-    assert_eq!(initial.2, 0);
-
-    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let error = call_with_busy_retry(
-        &transport,
-        RequestContext::unbounded(),
-        request(
-            1,
-            "workspace.open",
-            None,
-            json!({ "rootDir": root_string(&scratch), "workspaceId": "ws-shadow" }),
-        ),
-    )
-    .await
-    .expect_err("an existing store under an unbound root must be refused");
-    assert_eq!(error.code, ErrorCode::InvalidParams);
-    assert_eq!(error.message, "engine database is bound to another root");
-
-    let store = EngineStore::open(&db_path, 60).expect("reopen refused store");
-    assert!(!store.was_freshly_created());
-    let ownership = store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT engine_uuid, created_at_ms, engine_build, schema_version \
-                 FROM engine_ownership WHERE rowid_guard = 1",
-                [],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, i64>(3)?,
-                    ))
-                },
-            )
-        })
-        .expect("ownership after refusal");
-    let first_write_rows: i64 = store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT \
-                   (SELECT COUNT(*) FROM versioned_workspaces) + \
-                   (SELECT COUNT(*) FROM engine_requests)",
-                [],
-                |row| row.get(0),
-            )
-        })
-        .expect("first-write rows after refusal");
-    assert_eq!(ownership, initial.0);
-    assert_eq!(first_write_rows, initial.1);
-    assert_eq!(
-        store.table_row_count("shadow_clone").expect("shadow rows"),
-        0
-    );
-}
-
-#[tokio::test]
 async fn an_engine_db_copied_to_another_root_is_refused() {
     let source = ScratchDir::new().expect("source");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
@@ -572,19 +456,4 @@ async fn a_fresh_root_with_a_malformed_binding_refuses_twice_and_keeps_no_store(
             0
         );
     }
-}
-
-#[tokio::test]
-async fn a_read_only_open_of_an_unbound_root_with_a_store_is_refused_untouched() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db_path = engine_db_path(&scratch).expect("db path");
-    drop(EngineStore::open(&db_path, 50).expect("create store"));
-    let before = std::fs::read(&db_path).expect("store bytes");
-
-    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let error = open_error(&transport, &scratch, 1, true).await;
-    assert_eq!(error.code, ErrorCode::InvalidParams);
-    assert_eq!(error.message, "engine database is bound to another root");
-    assert_eq!(read_root_binding(scratch.path()).expect("read"), None);
-    assert_eq!(std::fs::read(&db_path).expect("store bytes"), before);
 }

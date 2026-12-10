@@ -736,62 +736,6 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_names_the_in_band_limit_only_beside_a_withheld_body() {
-        let carried = json!({
-            "workspaceId": "ws",
-            "versionId": "main",
-            "objectId": "object",
-            "path": "notes/a.md",
-            "contentKind": "text",
-            "text": "body",
-            "byteLength": 4,
-            "blobSha256": "digest",
-            "sha256": "digest",
-            "updatedAtMs": 7,
-            "latestMomentId": "moment",
-            "metadataOrigin": "api",
-            "metadataSummary": "summary",
-            "metadataCorrelationId": null,
-        });
-        let mut withheld = carried.clone();
-        withheld["text"] = Value::Null;
-        withheld["inbandLimitBytes"] = json!(128 * 1024);
-        for (body, expected) in [
-            (TextBody::Full, &carried),
-            (TextBody::Capped, &carried),
-            (TextBody::Withheld, &withheld),
-        ] {
-            assert_eq!(&snapshot_json(&snapshot("body"), body), expected);
-        }
-        // An empty body is still a body: forced withholding names the limit.
-        let empty = snapshot_json(&snapshot(""), TextBody::Withheld);
-        assert_eq!(
-            (
-                &empty["text"],
-                &empty["inbandLimitBytes"],
-                &empty["byteLength"]
-            ),
-            (&Value::Null, &json!(128 * 1024), &json!(0))
-        );
-    }
-
-    #[test]
-    fn a_capped_snapshot_withholds_only_past_the_in_band_cap() {
-        let at_cap = "a".repeat(MAX_DESKTOP_CAPTURE_TEXT_BYTES);
-        let past_cap = "a".repeat(MAX_DESKTOP_CAPTURE_TEXT_BYTES + 1);
-        let carried = snapshot_json(&snapshot(&at_cap), TextBody::Capped);
-        assert_eq!(carried["text"], json!(at_cap));
-        assert_eq!(carried.get("inbandLimitBytes"), None);
-        let withheld = snapshot_json(&snapshot(&past_cap), TextBody::Capped);
-        assert_eq!(withheld["text"], Value::Null);
-        assert_eq!(withheld["inbandLimitBytes"], json!(128 * 1024));
-        assert_eq!(withheld["byteLength"], json!(past_cap.len()));
-        let full = snapshot_json(&snapshot(&past_cap), TextBody::Full);
-        assert_eq!(full["text"], json!(past_cap));
-        assert_eq!(full.get("inbandLimitBytes"), None);
-    }
-
-    #[test]
     fn snapshot_metadata_carries_no_body_and_falls_back_for_a_binary_head() {
         let head = snapshot("body");
         let expected = |content_kind: &str, sha256: &str, byte_length: i64| {

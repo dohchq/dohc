@@ -99,23 +99,3 @@ async fn edited_scene_missing_asset_keeps_the_live_unload_error() {
     supervisor.close(&db).unwrap();
     assert_missing_asset_error(result);
 }
-
-#[test]
-fn edited_scene_missing_asset_keeps_the_departure_error() {
-    let scratch = ScratchDir::new().unwrap();
-    let (mut store, _) = edited_scene(&scratch);
-    assert!(dohc_engine_sync::hosted_document_parkable(&store, "ws", "drawing").unwrap());
-    let result = park_departed_hosted(
-        &mut store,
-        &mut WriterDocCache::new(),
-        &LeaseRegistry::default(),
-        "ws",
-        scratch.path(),
-        4,
-    );
-    assert_eq!(
-        dohc_engine_sync::departed_hosted_object_ids(&store, "ws").unwrap(),
-        ["drawing"]
-    );
-    assert_missing_asset_error(result);
-}

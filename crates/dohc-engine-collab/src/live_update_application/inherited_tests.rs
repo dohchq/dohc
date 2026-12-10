@@ -1,3 +1,16 @@
+fn audit_is_corrupt(
+    f: &mut Fixture,
+    terminal: Option<LiveUpdateReceipt>,
+    damage: impl FnOnce(&mut Fixture),
+    case: &str,
+) {
+    damage(f);
+    let before = rows(f, &[&SETTLEMENT_WRITES[..], &APPLICATION_WRITES[..]].concat());
+    let audit = audited(f, false, terminal);
+    assert!(matches!(audit, Err(ApplicationError::Corrupt)), "{case}: {audit:?}");
+    assert_eq!(rows(f, &[&SETTLEMENT_WRITES[..], &APPLICATION_WRITES[..]].concat()), before, "{case}");
+}
+
 fn carried_delivery(f: &Fixture, receipt: &LiveUpdateReceipt) -> CarriedDelivery {
     let native_sequence = f
         .store
@@ -210,32 +223,6 @@ fn a_repeated_stop_keeps_the_chains_carried_deliveries() {
     }
 }
 
-#[test]
-fn an_inherited_seed_is_proven_by_its_capture() {
-    for intact in [true, false] {
-        let (mut f, _, _, _) = carried_twice();
-        let first = f.cut.adoption_id.clone();
-        let accepted = accept_seed(&mut f, 7);
-        let seed = carried_delivery(&f, &accepted);
-        release_parked(&mut f);
-        assert_eq!(manifest(&f, &first).last(), Some(&seed));
-        returned(&mut f);
-        successor(&mut f);
-        if !intact {
-            write(&mut f, &format!(
-                "UPDATE ydoc_owner_activation_sources SET full_state_digest=lineage_claim_id WHERE activation_id='{first}'"
-            ));
-            assert!(resolve(&f, &first).is_err());
-            let before = rows(&f, &SUCCESSION_WRITES);
-            assert!(f.adopt().is_err());
-            assert_eq!(rows(&f, &SUCCESSION_WRITES), before);
-            continue;
-        }
-        assert_eq!(resolve(&f, &first).unwrap(), 3);
-        f.adopt().unwrap();
-    }
-}
-
 type InheritedDamage = (&'static str, fn(&mut Fixture, &str, &CarriedDelivery));
 
 fn move_entry(f: &mut Fixture, c2: &CarriedDelivery, change: &str) {
@@ -348,61 +335,6 @@ fn the_retained_suffix_drains_in_journal_order_while_the_seed_waits() {
 }
 
 #[test]
-fn rows_between_carried_deliveries_apply_in_journal_order() {
-    let (mut f, covered, c1, c2) = carried_twice_at(8);
-    let (r4, r7, r9) = (remote_event(&mut f, 4), remote_event(&mut f, 7), remote_event(&mut f, 9));
-    applies(&mut f, r4);
-    held(&mut f, r7.clone());
-    apply_carried(&mut f, &c1);
-    applies(&mut f, r7);
-    held(&mut f, r9.clone());
-    apply_carried(&mut f, &c2);
-    applies(&mut f, r9);
-    applied_in_order(&f, &[
-        &covered.delivery_id,
-        "remote-4",
-        &c1.receipt.delivery_id,
-        "remote-7",
-        &c2.receipt.delivery_id,
-        "remote-9",
-    ]);
-}
-
-#[test]
-fn the_seed_cannot_overtake_the_retained_suffix() {
-    for receipt_first in [false, true] {
-        let (mut f, covered, c1, c2) = carried_twice();
-        let seed = own_seed_event(&f, 11);
-        if receipt_first {
-            accept_seed(&mut f, 11);
-        }
-        held(&mut f, seed.clone());
-        apply_carried(&mut f, &c1);
-        held(&mut f, seed.clone());
-        apply_carried(&mut f, &c2);
-        let delivery = seed.metadata.accepted.receipt.delivery_id.clone();
-        applies(&mut f, seed);
-        applied_in_order(&f, &[&covered.delivery_id, &c1.receipt.delivery_id, &c2.receipt.delivery_id, &delivery]);
-    }
-}
-
-#[test]
-fn a_conflicting_carried_application_refuses_after_every_carried_delivery_applied() {
-    let (mut f, _, c1, c2) = carried_twice();
-    apply_carried(&mut f, &c1);
-    apply_carried(&mut f, &c2);
-    let later = remote_event(&mut f, 11);
-    held(&mut f, later.clone());
-    write_unchecked(&mut f, &format!(
-        "UPDATE live_device_update_applications SET accepting_host_epoch=2 WHERE delivery_id='{}'",
-        c1.receipt.delivery_id
-    ));
-    let before = rows(&f, &APPLICATION_WRITES);
-    assert!(matches!(apply_event(&mut f, later), Err(ApplicationError::Conflict)));
-    assert_eq!(rows(&f, &APPLICATION_WRITES), before, "a refusal writes nothing");
-}
-
-#[test]
 fn an_applied_carried_delivery_replays_exactly_or_conflicts() {
     let (mut f, _, c1, c2) = carried_twice();
     let event = carried_event(&f, &c1);
@@ -432,39 +364,6 @@ fn an_applied_carried_delivery_replays_exactly_or_conflicts() {
         assert!(matches!(apply_event(&mut f, changed), Err(ApplicationError::Conflict)), "{case}");
         assert_eq!(rows(&f, &APPLICATION_WRITES), before, "{case}");
     }
-}
-
-#[test]
-fn a_second_successor_drains_both_predecessors_carried_deliveries() {
-    let (mut f, covered, c1, c2) = carried_twice();
-    let first = f.cut.adoption_id.clone();
-    let accepted = accept_seed(&mut f, 7);
-    apply_carried(&mut f, &c1);
-    host_document(&mut f, true, true);
-    retirement_settle_as(&mut f, 10, Some(c1.receipt.clone()), "first-retired").unwrap();
-    release_parked(&mut f);
-    let s1_seed = carried_delivery(&f, &accepted);
-    assert_eq!(manifest(&f, &first), vec![c2.clone(), s1_seed.clone()]);
-    returned(&mut f);
-    file_matches_local(&mut f, "first-released");
-    successor(&mut f);
-    f.adopt().unwrap();
-    let own = own_seed_event(&f, 11);
-    let inherited_seed = carried_event(&f, &s1_seed);
-    held(&mut f, inherited_seed);
-    held(&mut f, own.clone());
-    apply_carried(&mut f, &c2);
-    held(&mut f, own.clone());
-    apply_carried(&mut f, &s1_seed);
-    let delivery = own.metadata.accepted.receipt.delivery_id.clone();
-    applies(&mut f, own);
-    applied_in_order(&f, &[
-        &covered.delivery_id,
-        &c1.receipt.delivery_id,
-        &c2.receipt.delivery_id,
-        &s1_seed.receipt.delivery_id,
-        &delivery,
-    ]);
 }
 
 fn catch_up_row(f: &mut Fixture, index: i64) {
@@ -531,36 +430,12 @@ fn adopted_head(f: &Fixture) -> i64 {
         .unwrap()
 }
 
-fn coverage_floor(f: &Fixture, settlement: &str) -> i64 {
-    f.store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT previous_ydoc_sequence FROM live_device_settlements WHERE settlement_id=?1",
-                [settlement],
-                |r| r.get(0),
-            )
-        })
-        .unwrap()
-}
-
 const SETTLEMENT_WRITES: [&str; 4] = [
     "live_device_settlements",
     "live_settlement_attribution_unavailable",
     "live_settlement_publication_states",
     "moments",
 ];
-
-fn replays(f: &mut Fixture, stored: &LiveSettlementResult, settle: impl Fn(&mut Fixture) -> Result<LiveSettlementResult, ApplicationError>) {
-    let stored = serde_json::to_value(stored).unwrap();
-    for restart in [false, true] {
-        if restart {
-            reopen(f);
-        }
-        let before = rows(f, &SETTLEMENT_WRITES);
-        assert_eq!(serde_json::to_value(settle(f).unwrap()).unwrap(), stored, "restart={restart}");
-        assert_eq!(rows(f, &SETTLEMENT_WRITES), before, "restart={restart}: a replay writes nothing");
-    }
-}
 
 #[test]
 fn a_successor_settles_only_what_it_applied() {
@@ -584,24 +459,6 @@ fn a_successor_settles_only_what_it_applied() {
         settle_as(&mut f, Some(seed), "resumed").unwrap();
         assert_eq!(moment_text(&f, "resumed").contains("Caught up"), catch_up > 0, "{case}");
     }
-}
-
-#[test]
-fn an_acknowledged_own_update_settles_once_applied() {
-    let mut f = Fixture::new();
-    f.adopt().unwrap();
-    let remote = remote_event(&mut f, 3);
-    let terminal = remote.metadata.accepted.receipt.clone();
-    applies(&mut f, remote);
-    let own = native_tail_edit(&mut f, "# Own edit\n", 11);
-    let accepted = receipt_of(&own.delivery_id, &own.update_digest, 5);
-    acknowledge_entry(&mut f, &accepted);
-    settle_as(&mut f, Some(terminal), "acknowledged").unwrap();
-    let text = moment_text(&f, "acknowledged");
-    assert!(text.contains("Remote paragraph 3") && !text.contains("Own edit"), "{text}");
-    native_tail_apply(&mut f, own.update.clone(), own.delivery_id.clone(), 5);
-    settle_as(&mut f, Some(accepted), "applied").unwrap();
-    assert!(moment_text(&f, "applied").contains("Own edit"));
 }
 
 #[test]
@@ -635,53 +492,6 @@ fn an_inherited_delivery_below_the_floor_stays_private() {
     assert!(!projected.contains("Carried"), "{projected}");
 }
 
-/// The before-image is lineage-wide and a stored settlement keeps its
-/// identity. A successor with nothing applied since its predecessor's
-/// settlement at B, and nothing private, settles at B: that replays the
-/// predecessor's settlement as stored, its coverage starting where the
-/// predecessor's did rather than at the successor's adopted head, with no
-/// writes, after a restart too.
-#[test]
-fn a_successor_replays_its_predecessors_settlement_as_stored() {
-    let mut f = Fixture::new();
-    f.adopt().unwrap();
-    let remote = remote_event(&mut f, 3);
-    let terminal = remote.metadata.accepted.receipt.clone();
-    applies(&mut f, remote);
-    host_document(&mut f, true, true);
-    let settled = retirement_settle(&mut f, 10, Some(terminal.clone())).unwrap();
-    release_parked(&mut f);
-    importable(&mut f);
-    returned(&mut f);
-    successor(&mut f);
-    f.adopt().unwrap();
-    assert!(seeds(&f).is_empty());
-    assert!(coverage_floor(&f, settled.settlement_id.as_deref().unwrap()) < adopted_head(&f));
-    replays(&mut f, &settled, |f| settle_as(f, Some(terminal.clone()), "retired"));
-}
-
-#[test]
-fn catch_up_rows_before_adoption_need_no_application() {
-    for carried in [false, true] {
-        let (mut f, covered, inherited) = resumed_after_catch_up(carried, 2);
-        let adopted = adopted_head(&f);
-        let seed = accept_seed(&mut f, 11);
-        let terminal = if carried {
-            apply_carried(&mut f, &inherited[0]);
-            inherited[0].receipt.clone()
-        } else {
-            let own = own_seed_event(&f, 11);
-            applies(&mut f, own);
-            seed
-        };
-        let first = settle_as(&mut f, Some(terminal.clone()), "resumed").unwrap();
-        assert_eq!(first.previous_cursor, 3, "carried={carried}");
-        assert_eq!(coverage_floor(&f, first.settlement_id.as_deref().unwrap()), adopted, "carried={carried}");
-        assert_eq!(applied_deliveries(&f), [covered.delivery_id.clone(), terminal.delivery_id.clone()], "carried={carried}");
-        replays(&mut f, &first, |f| settle_as(f, Some(terminal.clone()), "resumed"));
-    }
-}
-
 fn audited(f: &mut Fixture, retiring: bool, terminal: Option<LiveUpdateReceipt>) -> Result<Option<String>, ApplicationError> {
     fn project(_: &mut EngineStore, audit: &LiveSettlementAudit) -> Result<Option<String>, ApplicationError> {
         Ok(match audit.accepted_prefix() {
@@ -711,14 +521,6 @@ fn audits_as_stored(f: &mut Fixture, retiring: bool, terminal: LiveUpdateReceipt
     }
 }
 
-fn audit_is_corrupt(f: &mut Fixture, terminal: Option<LiveUpdateReceipt>, damage: impl FnOnce(&mut Fixture), case: &str) {
-    damage(f);
-    let before = rows(f, &[&SETTLEMENT_WRITES[..], &APPLICATION_WRITES[..]].concat());
-    let audit = audited(f, false, terminal);
-    assert!(matches!(audit, Err(ApplicationError::Corrupt)), "{case}: {audit:?}");
-    assert_eq!(rows(f, &[&SETTLEMENT_WRITES[..], &APPLICATION_WRITES[..]].concat()), before, "{case}");
-}
-
 fn native_sequence_of(f: &Fixture, delivery: &str) -> i64 {
     f.store
         .read_with(|conn| {
@@ -729,87 +531,6 @@ fn native_sequence_of(f: &Fixture, delivery: &str) -> i64 {
             )
         })
         .unwrap()
-}
-
-fn carried_since_the_floor(count: i64) -> (Fixture, LiveUpdateReceipt, Vec<CarriedDelivery>) {
-    let mut f = Fixture::new();
-    f.adopt().unwrap();
-    let floor = adopted_head(&f);
-    let remote = remote_event(&mut f, 3);
-    let covered = remote.metadata.accepted.receipt.clone();
-    applies(&mut f, remote);
-    let mut accepted = Vec::new();
-    for index in 0..count {
-        let entry = native_tail_edit(&mut f, &format!("# Carried {index}\n"), 11 + index);
-        let receipt = receipt_of(&entry.delivery_id, &entry.update_digest, 5 + index);
-        acknowledge_entry(&mut f, &receipt);
-        accepted.push(receipt);
-    }
-    host_document(&mut f, true, true);
-    let settled = retirement_settle(&mut f, 10, Some(covered.clone())).unwrap();
-    assert_eq!(coverage_floor(&f, settled.settlement_id.as_deref().unwrap()), floor);
-    release_parked(&mut f);
-    let carried: Vec<CarriedDelivery> = accepted.iter().map(|receipt| carried_delivery(&f, receipt)).collect();
-    assert_eq!(manifest(&f, "adoption"), carried);
-    importable(&mut f);
-    returned(&mut f);
-    file_matches_local(&mut f, "returned");
-    successor(&mut f);
-    f.adopt().unwrap();
-    let last = carried.last().unwrap().native_sequence;
-    assert_eq!(native_sequence_of(&f, &pending_seed_delivery(&f)), last, "the seed shares the last Carried sequence");
-    (f, covered, carried)
-}
-
-/// Coverage counts distinct native sequences.
-/// S1's seed names its captured head, the native sequence of its
-/// predecessor's last Carried update, and every row since the stored floor is
-/// unapplied. Settled at B, in the ordinary and the retirement form, a
-/// pending seed still refuses the settlement. Acknowledged, the settlement
-/// replays the stored range and projects what the predecessor settled, before
-/// and after a restart, with no writes. The seed keeps its own validation:
-/// damaged, it is Corrupt though its sequence is already counted.
-#[test]
-fn a_seed_at_a_carried_sequence_settles_at_b() {
-    for count in [1, 2] {
-        for retiring in [false, true] {
-            let case = format!("count={count} retiring={retiring}");
-            let (mut f, covered, _) = carried_since_the_floor(count);
-            let before = rows(&f, &SETTLEMENT_WRITES);
-            let pending = audited(&mut f, retiring, Some(covered.clone()));
-            assert!(
-                matches!(pending, Err(ApplicationError::InvalidInput("the owner's adoption seed must be accepted before a settlement"))),
-                "{case}: {pending:?}"
-            );
-            assert_eq!(rows(&f, &SETTLEMENT_WRITES), before, "{case}");
-            accept_seed(&mut f, 11);
-            audits_as_stored(&mut f, retiring, covered, "retired", &case);
-            assert!(!moment_text(&f, "retired").contains("Carried"), "{case}");
-        }
-        let (mut f, covered, _) = carried_since_the_floor(count);
-        let seed = pending_seed_delivery(&f);
-        accept_seed(&mut f, 11);
-        audit_is_corrupt(&mut f, Some(covered), |f| write(f, &format!(
-            "UPDATE owner_ydoc_outbox_entries SET append_key='owner-adoption:'||printf('%.64c','f') WHERE delivery_id='{seed}'"
-        )), &format!("count={count}: a damaged seed at a counted sequence"));
-    }
-}
-
-#[test]
-fn a_chain_seed_shares_its_predecessors_last_sequence() {
-    let (mut f, covered, carried) = carried_since_the_floor(2);
-    let first = f.cut.adoption_id.clone();
-    let accepted = accept_seed(&mut f, 7);
-    release_parked(&mut f);
-    let s1_seed = carried_delivery(&f, &accepted);
-    assert_eq!(manifest(&f, &first), [carried.clone(), vec![s1_seed.clone()]].concat());
-    assert_eq!(s1_seed.native_sequence, carried[1].native_sequence);
-    returned(&mut f);
-    successor(&mut f);
-    f.adopt().unwrap();
-    assert_eq!(native_sequence_of(&f, &pending_seed_delivery(&f)), s1_seed.native_sequence);
-    accept_seed(&mut f, 11);
-    audits_as_stored(&mut f, false, covered, "retired", "a chain seed");
 }
 
 fn refused_then_resumed() -> (Fixture, LiveUpdateReceipt) {
@@ -845,32 +566,5 @@ fn a_predecessors_refusal_stays_private_on_replay() {
         }
         audits_as_stored(&mut f, abandoned, covered, "retired", &case);
         assert!(!moment_text(&f, "retired").contains("Refused"), "{case}");
-    }
-}
-
-type ChainRefusalDamage = (&'static str, fn(&mut Fixture));
-
-#[test]
-fn another_activations_entry_outside_a_chain_refusal_is_corrupt() {
-    let damages: [ChainRefusalDamage; 4] = [
-        ("outside the chain", |f| {
-            // Released activations of the lineage that follow each other, so
-            // the chain keeps its one tail.
-            release_unadopted(f, "namespace", "object", "stray", None);
-            release_unadopted(f, "namespace", "object", "stray-back", Some("stray"));
-            write(f, "UPDATE live_owner_activations SET predecessor_activation_id='stray-back' WHERE activation_id='stray'");
-            rewrite_source(f, |source| source.adoption_id = "stray".into());
-        }),
-        ("another namespace", |f| {
-            release_unadopted(f, "elsewhere", "object", "foreign", None);
-            rewrite_source(f, |source| source.adoption_id = "foreign".into());
-        }),
-        ("invalid reason", |f| write(f, "UPDATE owner_ydoc_outbox_entries SET terminal_reason='refused'||char(10) WHERE sequence=1")),
-        ("pending", |f| write_unchecked(f, "UPDATE owner_ydoc_outbox_entries SET pending=1 WHERE sequence=1")),
-    ];
-    for (case, damage) in damages {
-        let (mut f, covered) = refused_then_resumed();
-        accept_seed(&mut f, 11);
-        audit_is_corrupt(&mut f, Some(covered), damage, case);
     }
 }

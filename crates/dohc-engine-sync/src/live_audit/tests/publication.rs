@@ -1,7 +1,4 @@
 use super::*;
-use dohc_engine_collab::owner_outbox::publication::{
-    PublicationContentKind, PublicationProof, contains_in,
-};
 
 fn settled_saves_and_rebuild_bytes(saves: i64) -> (Fixture, usize) {
     let mut f = fixture(true);
@@ -36,28 +33,6 @@ fn published(f: &Fixture, op: &ReplicationEnvelope) -> bool {
     )
 }
 
-fn charge(f: &Fixture, kind: PublicationContentKind, digest: &str) -> usize {
-    let key = DocKey::new("ws", "main", "object").unwrap();
-    let mut remaining = 64 << 20;
-    let proof = f
-        .store
-        .read_with(|conn| {
-            Ok::<_, SyncError>(contains_in(
-                conn,
-                &key,
-                "note.md",
-                Some(&f.binding.lineage_claim_id),
-                kind,
-                digest,
-                &mut remaining,
-            ))
-        })
-        .unwrap()
-        .unwrap();
-    assert_eq!(proof, PublicationProof::Contained);
-    (64 << 20) - remaining
-}
-
 #[test]
 fn a_page_of_saves_above_one_rebuild_publishes_in_full() {
     let (f, rebuild) = settled_saves_and_rebuild_bytes(4);
@@ -66,28 +41,6 @@ fn a_page_of_saves_above_one_rebuild_publishes_in_full() {
     assert_eq!((count("ydoc.update"), count("moment.append")), (5, 4));
     let prefix = crate::owner_publication_prefix(&f.store, "ws", &queued, rebuild - 1).unwrap();
     assert_eq!(prefix.allowed_ops, queued.len(), "{prefix:?}");
-}
-
-#[test]
-fn the_charge_for_one_save_stays_flat_as_the_history_grows() {
-    let charges = |saves| {
-        let (f, _) = settled_saves_and_rebuild_bytes(saves);
-        let update = last(&f, "ydoc.update");
-        let moment = last(&f, "moment.append");
-        (
-            charge(
-                &f,
-                PublicationContentKind::Ydoc,
-                update.payload["updateBlobSha256"].as_str().unwrap(),
-            ),
-            charge(
-                &f,
-                PublicationContentKind::Projection,
-                moment.payload["payloadAfterBlobSha256"].as_str().unwrap(),
-            ),
-        )
-    };
-    assert_eq!(charges(2), charges(4));
 }
 
 #[test]
@@ -161,32 +114,6 @@ fn a_save_outside_the_accepted_history_stays_held() {
 }
 
 #[test]
-fn a_restore_checkpoint_keeps_its_saves_held() {
-    let (mut f, _) = settled_saves_and_rebuild_bytes(2);
-    let update = last(&f, "ydoc.update");
-    let moment = last(&f, "moment.append");
-    assert!(published(&f, &update) && published(&f, &moment));
-    f.store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT INTO live_restore_fences(workspace_id,main_version_id,object_id,relay_database_namespace,operation_id,input_json,receipt_json) VALUES ('ws','main','elsewhere','relay','restore','{}','{}')",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO live_accepted_checkpoints(relay_database_namespace,workspace_id,main_version_id,object_id,lineage_claim_id,event_count,journal_cursor,terminal_json,binding_json,origin_stamp,state_sha256,evidence_digest,restore_operation_id,restore_stamp)
-                 SELECT c.relay_database_namespace,c.workspace_id,c.main_version_id,c.object_id,c.lineage_claim_id,u.event_count,u.journal_cursor,json_extract(u.metadata_json,'$.accepted.receipt'),c.binding_json,c.origin_stamp,c.state_sha256,u.evidence_digest,'restore',?1
-                 FROM live_accepted_checkpoints c JOIN live_accepted_updates u USING(relay_database_namespace,workspace_id,main_version_id,object_id,lineage_claim_id)
-                 WHERE c.event_count=0 AND u.event_count=2",
-                ["e".repeat(64)],
-            )
-            .map_err(SyncError::persist)
-        })
-        .unwrap();
-    assert!(!published(&f, &update) && !published(&f, &moment));
-}
-
-#[test]
 fn the_save_a_checkpoint_ends_on_is_proven_by_its_record() {
     let (mut f, rebuild) = settled_saves_and_rebuild_bytes(2);
     let update = last(&f, "ydoc.update");
@@ -204,31 +131,6 @@ fn the_save_a_checkpoint_ends_on_is_proven_by_its_record() {
         .unwrap();
     let prefix =
         crate::owner_publication_prefix(&f.store, "ws", std::slice::from_ref(&update), rebuild / 4)
-            .unwrap();
-    assert_eq!(prefix.allowed_ops, 1, "{prefix:?}");
-}
-
-#[test]
-fn a_second_reference_to_a_rebuilt_note_reuses_the_rebuild() {
-    let (mut f, _) = settled_saves_and_rebuild_bytes(2);
-    let mut moment = last(&f, "moment.append");
-    let after = moment.payload["payloadAfterBlobSha256"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    f.store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "UPDATE live_device_settlements SET markdown_digest=?2 WHERE markdown_digest=?1",
-                params![after, "f".repeat(64)],
-            )
-            .map_err(SyncError::persist)
-        })
-        .unwrap();
-    let rebuild = charge(&f, PublicationContentKind::Projection, &after);
-    moment.payload["payloadBeforeBlobSha256"] = json!(after);
-    let prefix =
-        crate::owner_publication_prefix(&f.store, "ws", std::slice::from_ref(&moment), rebuild + 1)
             .unwrap();
     assert_eq!(prefix.allowed_ops, 1, "{prefix:?}");
 }

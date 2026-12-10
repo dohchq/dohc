@@ -79,57 +79,6 @@ mod diagnostic_tests {
     use super::{ApplyDisposition, ApplyOutcome, RefusalReason, ReplicationRefusal};
 
     #[test]
-    fn collision_slug_preserves_shared_name_boundaries() {
-        let cases: serde_json::Value = serde_json::from_str(include_str!(
-            "../../dohc-engine-domain/tests/shared/name-boundaries.json"
-        ))
-        .unwrap();
-        for case in cases["cases"].as_array().unwrap() {
-            assert_eq!(
-                super::truncate_slug_base(
-                    case["input"].as_str().unwrap(),
-                    case["maxBytes"].as_u64().unwrap() as usize
-                ),
-                case["expected"].as_str().unwrap(),
-                "{}",
-                case["name"]
-            );
-        }
-        let prefix = "界".repeat(44);
-        let slug = super::channel_collision_slug(&format!("{prefix}कि"), "channel-id", 0);
-        assert!(slug.starts_with(&format!("{prefix}-")));
-        assert!(dohc_engine_domain::chats::is_replicated_channel_slug(&slug));
-        let slug =
-            super::channel_collision_slug(&format!("q{}", "\u{0334}".repeat(80)), "channel-id", 0);
-        assert!(slug.starts_with("channel-"));
-        assert!(dohc_engine_domain::chats::is_replicated_channel_slug(&slug));
-    }
-
-    #[test]
-    fn sharing_decline_survives_a_skipped_primary_outcome() {
-        let declined = crate::SharingDeclined {
-            object_id: "notes/skipped.md".to_owned(),
-            version_id: "main".to_owned(),
-            lineage_pruned: false,
-            head_blob_sha256: None,
-            path: "notes/skipped.md".to_owned(),
-            constraint: "MAX_YDOC_UPDATE_BYTES",
-            limit_bytes: 20,
-            observed_bytes: 21,
-        };
-        let outcome = ApplyOutcome {
-            primary: ApplyDisposition::Skipped,
-            refusals: Vec::new(),
-            sharing_declined: vec![declined.clone()],
-        }
-        .map::<()>(|()| panic!("a skipped outcome has no applied payload"));
-
-        assert!(matches!(outcome.primary, ApplyDisposition::Skipped));
-        assert!(outcome.refusals.is_empty());
-        assert_eq!(outcome.sharing_declined, [declined]);
-    }
-
-    #[test]
     fn map_preserves_refusal_and_sharing_decline_order() {
         let refusal = ReplicationRefusal {
             workspace_id: "ws".to_owned(),

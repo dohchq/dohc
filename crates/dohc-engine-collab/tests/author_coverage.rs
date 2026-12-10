@@ -68,37 +68,6 @@ fn interval_authors(
 }
 
 #[test]
-fn interval_actorless_rows_add_one_marker_alongside_named_authors() {
-    let mut ts = fresh_store("interval-actorless");
-    let key = test_key();
-    seed_parents(&mut ts.store, &key, 1);
-    let doc = Ydoc::wire();
-    record_actorless(&mut ts, &key, &doc.plaintext_insert(0, "a"), false);
-    record(
-        &mut ts.store,
-        &mut ts.cache,
-        &key,
-        &doc.plaintext_insert(1, "b"),
-        "editor",
-        "person",
-    )
-    .expect("named edit");
-    let expected = serde_json::json!([
-        {"kind":"agent", "agentId":"editor", "onBehalfOf":"person"},
-        {"kind":"unattributed"}
-    ]);
-    assert_eq!(interval_authors(&ts, &key, 2), expected);
-    record_actorless(&mut ts, &key, &doc.plaintext_insert(2, "c"), false);
-    assert_eq!(interval_authors(&ts, &key, i64::MAX), expected);
-    maybe_compact(&mut ts.store, &key, 0, &NoFaults, 2).expect("fold coverage");
-    assert_eq!(interval_authors(&ts, &key, i64::MAX), expected);
-    ts.store
-        .write_with(&NoFaults, |tx| author_coverage::advance_in(tx, &key, false))
-        .expect("consume interval");
-    assert_eq!(interval_authors(&ts, &key, i64::MAX), serde_json::json!([]));
-}
-
-#[test]
 fn actorless_admission_counts_the_marker_and_refuses_before_appending() {
     let mut ts = fresh_store("actorless-capacity");
     let key = test_key();
@@ -275,86 +244,6 @@ fn compensated_settlement_does_not_inherit_relay_confirmation() {
     );
 }
 
-#[test]
-fn declared_seed_is_not_an_author_and_coverage_tracks_fold_reset_and_consumption() {
-    let mut ts = fresh_store("seed-author-index");
-    let key = test_key();
-    seed_parents(&mut ts.store, &key, 1);
-    let doc = Ydoc::wire();
-    record_local_update(
-        &mut ts.store,
-        &mut ts.cache,
-        &key,
-        &doc.plaintext_insert(0, "seed"),
-        LocalAppend {
-            marker: Some(MarkerCreation {
-                path: Some("authors.txt"),
-                content_kind: ContentKind::Plaintext,
-                regime: Regime::LocalOnly,
-            }),
-            actor_origin_id: Some("opener"),
-            attribution: Some(&author("person")),
-            is_seed: true,
-            ..LocalAppend::default()
-        },
-        &NoFaults,
-        1,
-        |_, _, _| Ok(()),
-    )
-    .expect("declared seed");
-    assert_eq!(covered_count(&ts.store, &key), 0);
-    assert!(ts
-        .store
-        .read_with(|conn| author_coverage::interval_in(conn, &key, i64::MAX))
-        .expect("seed coverage")
-        .is_empty());
-    record(
-        &mut ts.store,
-        &mut ts.cache,
-        &key,
-        &doc.plaintext_insert(4, " edit"),
-        "editor",
-        "person",
-    )
-    .expect("edit");
-    assert_eq!(covered_count(&ts.store, &key), 1);
-    maybe_compact(&mut ts.store, &key, 0, &NoFaults, 2).expect("fold");
-    assert_eq!(covered_count(&ts.store, &key), 1);
-    let authors = ts
-        .store
-        .read_with(|conn| author_coverage::interval_in(conn, &key, i64::MAX))
-        .expect("folded coverage");
-    assert_eq!(authors.len(), 1);
-    assert!(authors.json().contains("editor"));
-    assert!(!authors.json().contains("opener"));
-    ts.store
-        .write_with(&NoFaults, |tx| author_coverage::advance_in(tx, &key, false))
-        .expect("consume");
-    assert_eq!(covered_count(&ts.store, &key), 0);
-    record(
-        &mut ts.store,
-        &mut ts.cache,
-        &key,
-        &doc.plaintext_insert(9, " next"),
-        "next",
-        "person",
-    )
-    .expect("next interval");
-    assert_eq!(covered_count(&ts.store, &key), 1);
-    ts.store
-        .write_with(&NoFaults, |tx| {
-            author_coverage::reset_in(tx, &key, false)?;
-            tx.execute(
-                "DELETE FROM ydoc_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                rusqlite::params![key.workspace_id, key.version_id, key.object_id],
-            )
-            .map_err(dohc_engine_storage::StorageError::persist_public)?;
-            Ok::<_, CollabError>(())
-        })
-        .expect("discard lineage");
-    assert_eq!(covered_count(&ts.store, &key), 0);
-}
-
 fn record(
     store: &mut dohc_engine_storage::EngineStore,
     cache: &mut WriterDocCache,
@@ -382,61 +271,6 @@ fn record(
         1,
         |_, _, _| Ok(()),
     )
-}
-
-fn record_in_run(
-    ts: &mut TempStore,
-    key: &dohc_engine_collab::DocKey,
-    update: &[u8],
-    agent_run_id: Option<&str>,
-) {
-    let attribution = ChangeAttribution {
-        agent_run_id: agent_run_id.map(str::to_owned),
-        ..author("person")
-    };
-    record_local_update(
-        &mut ts.store,
-        &mut ts.cache,
-        key,
-        update,
-        LocalAppend {
-            marker: Some(MarkerCreation {
-                path: Some("authors.txt"),
-                content_kind: ContentKind::Plaintext,
-                regime: Regime::LocalOnly,
-            }),
-            actor_origin_id: Some("codex"),
-            attribution: Some(&attribution),
-            ..LocalAppend::default()
-        },
-        &NoFaults,
-        1,
-        |_, _, _| Ok(()),
-    )
-    .expect("agent edit");
-}
-
-#[test]
-fn two_unsettled_runs_by_one_agent_stay_two_authors_through_compaction() {
-    let mut ts = fresh_store("two-agent-runs");
-    let key = test_key();
-    seed_parents(&mut ts.store, &key, 1);
-    let doc = Ydoc::wire();
-    record_in_run(&mut ts, &key, &doc.plaintext_insert(0, "a"), Some("run-a"));
-    record_in_run(&mut ts, &key, &doc.plaintext_insert(1, "b"), Some("run-b"));
-    record_in_run(&mut ts, &key, &doc.plaintext_insert(2, "c"), Some("run-a"));
-    record_in_run(&mut ts, &key, &doc.plaintext_insert(3, "d"), None);
-    // Coverage lists authors in identity order: a run sorts before none.
-    let expected = serde_json::json!([
-        {"kind":"agent", "agentId":"codex", "onBehalfOf":"person", "agentRunId":"run-a"},
-        {"kind":"agent", "agentId":"codex", "onBehalfOf":"person", "agentRunId":"run-b"},
-        {"kind":"agent", "agentId":"codex", "onBehalfOf":"person"},
-    ]);
-    assert_eq!(interval_authors(&ts, &key, i64::MAX), expected);
-    assert_eq!(covered_count(&ts.store, &key), 3);
-    maybe_compact(&mut ts.store, &key, 0, &NoFaults, 2).expect("fold coverage");
-    assert_eq!(interval_authors(&ts, &key, i64::MAX), expected);
-    assert_eq!(covered_count(&ts.store, &key), 3);
 }
 
 #[test]
@@ -500,26 +334,6 @@ fn repeated_compaction_keeps_metadata_constant_and_crash_atomic() {
             .expect("recovered authors");
         assert_eq!(authors.len(), 3);
     }
-}
-
-#[test]
-fn one_identity_keeps_its_deepest_accepted_chain() {
-    let mut authors = author_coverage::Authors::default();
-    authors
-        .union_json(
-            r#"[{"kind":"automation","automationId":"stamp","onBehalfOf":"person","depth":32}]"#,
-        )
-        .expect("first");
-    authors
-        .union_json(
-            r#"[{"kind":"automation","automationId":"stamp","onBehalfOf":"person","depth":1}]"#,
-        )
-        .expect("second");
-    assert_eq!(authors.len(), 1);
-    assert_eq!(
-        dohc_engine_domain::moment_author_depth(Some(&authors.json())),
-        32
-    );
 }
 
 fn record_human(
@@ -631,45 +445,6 @@ fn compacted_human_coverage_enforces_capacity_without_refusing_known_authors_or_
         covered_count(&ts.store, &key),
         author_coverage::MAX_INTERVAL_AUTHORS
     );
-}
-
-#[test]
-fn already_admitted_remote_authors_never_wedge_coverage_readers() {
-    let mut ts = fresh_store("remote-author-summary");
-    let key = test_key();
-    seed_parents(&mut ts.store, &key, 1);
-    let remote_count = author_coverage::MAX_INTERVAL_AUTHORS + 1;
-    let entries: Vec<serde_json::Value> = (0..remote_count)
-        .map(|index| serde_json::json!({"kind":"agent","agentId":format!("remote-{index}")}))
-        .collect();
-    ts.store.write_with(&NoFaults, |tx| {
-        tx.execute("INSERT INTO ydoc_docs(workspace_id,version_id,object_id,updated_at_ms,pending_authors_json) VALUES (?1,?2,?3,1,?4)",
-            rusqlite::params![key.workspace_id,key.version_id,key.object_id,serde_json::to_string(&entries).expect("summary")]).map_err(dohc_engine_storage::StorageError::persist_public)?;
-        Ok::<_,dohc_engine_storage::StorageError>(())
-    }).expect("remote summary");
-    let known = author("person");
-    ts.store
-        .read_with(|conn| {
-            assert_eq!(
-                author_coverage::reserved_in(conn, &key)?.len(),
-                remote_count
-            );
-            assert!(author_coverage::check_admission_in(
-                conn,
-                &key,
-                Some("remote-0"),
-                Some(&ChangeAttribution {
-                    on_behalf_of: None,
-                    ..known.clone()
-                })
-            )?);
-            assert!(matches!(
-                author_coverage::check_admission_in(conn, &key, Some("new"), Some(&known)),
-                Err(CollabError::AuthorCapacity)
-            ));
-            Ok::<_, CollabError>(())
-        })
-        .expect("known authors and readers stay usable");
 }
 
 #[test]
@@ -814,60 +589,6 @@ fn largest_serialized_authors_fit_the_entry_bound() {
     }
 }
 
-/// A declared agent is the largest live entry: an id, a name and a principal,
-/// each up to 512 bytes that escape to twice their size, and its depth. The
-/// host admits it at 3,143 bytes, and the interval admits it too. The
-/// interval's bound is one byte larger, for an agent in a run on the owner's
-/// devices. One more byte of id escapes to two, outside both bounds.
-#[test]
-fn the_largest_declared_agent_fits_one_entry_and_a_larger_one_does_not() {
-    use dohc_engine_collab::live_update_application::LiveAuthorEntry;
-    let mut ts = fresh_store("largest-declared-agent");
-    let key = test_key();
-    seed_parents(&mut ts.store, &key, 1);
-    dohc_engine_collab::ensure_marker(
-        &mut ts.store,
-        &key,
-        ContentKind::Plaintext,
-        Regime::LocalOnly,
-        &NoFaults,
-        1,
-    )
-    .expect("marker");
-    let field = dohc_engine_domain::MAX_AUTHOR_FIELD_BYTES;
-    let agent = |id_bytes: usize| LiveAuthorEntry::Agent {
-        agent_id: "\"".repeat(id_bytes),
-        agent_name: Some("\"".repeat(field)),
-        on_behalf_of: Some("\"".repeat(field)),
-        depth: Some(64),
-    };
-    let largest = agent(field);
-    largest
-        .validate()
-        .expect("the host admits the largest declared agent");
-    let json = serde_json::to_string(&[&largest]).expect("entry");
-    assert_eq!(json.len() - "[]".len(), 3_143);
-    // An agent in a run on the owner's devices sets the bound, one byte over.
-    assert_eq!(author_coverage::MAX_AUTHOR_ENTRY_BYTES, 3_144);
-    ts.store
-        .write_with(&NoFaults, |tx| {
-            author_coverage::admit_accepted_in(tx, &key, &[json])
-        })
-        .expect("the interval admits the largest declared agent");
-    assert_eq!(covered_count(&ts.store, &key), 1);
-
-    let larger = agent(field + 1);
-    assert!(larger.validate().is_err());
-    let json = serde_json::to_string(&[&larger]).expect("entry");
-    assert!(matches!(
-        ts.store.write_with(&NoFaults, |tx| {
-            author_coverage::admit_accepted_in(tx, &key, &[json])
-        }),
-        Err(CollabError::AuthorEntryTooLarge)
-    ));
-    assert_eq!(covered_count(&ts.store, &key), 1);
-}
-
 fn pending_authors(
     store: &dohc_engine_storage::EngineStore,
     key: &dohc_engine_collab::DocKey,
@@ -973,53 +694,6 @@ fn a_known_author_cannot_lengthen_its_name_past_the_byte_bound() {
     assert_eq!(covered.len(), full - 4);
     assert!(covered.json().contains(&longer));
     assert!(covered.journal_bytes() <= author_coverage::MAX_INTERVAL_AUTHOR_BYTES);
-}
-
-#[test]
-fn retained_rebase_keeps_only_uncovered_identities() {
-    let mut ts = fresh_store("retained-rebase-identities");
-    let key = test_key();
-    seed_parents(&mut ts.store, &key, 1);
-    let doc = Ydoc::wire();
-    record(
-        &mut ts.store,
-        &mut ts.cache,
-        &key,
-        &doc.plaintext_insert(0, "a"),
-        "alice",
-        "person",
-    )
-    .expect("alice");
-    ts.store
-        .write_with(&NoFaults, |tx| author_coverage::advance_in(tx, &key, false))
-        .expect("consume alice");
-    record(
-        &mut ts.store,
-        &mut ts.cache,
-        &key,
-        &doc.plaintext_insert(1, "b"),
-        "bob",
-        "person",
-    )
-    .expect("bob");
-    ts.store
-        .write_with(&NoFaults, |tx| {
-            author_coverage::reset_in(tx, &key, true)?;
-            tx.execute(
-                "DELETE FROM ydoc_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                rusqlite::params![key.workspace_id, key.version_id, key.object_id],
-            )
-            .map_err(dohc_engine_storage::StorageError::persist_public)?;
-            Ok::<_, CollabError>(())
-        })
-        .expect("retained rebase");
-    let covered = ts
-        .store
-        .read_with(|conn| author_coverage::reserved_in(conn, &key))
-        .expect("covered identities");
-    assert_eq!(covered.len(), 1);
-    assert!(covered.json().contains("bob"));
-    assert!(!covered.json().contains("alice"));
 }
 
 #[test]

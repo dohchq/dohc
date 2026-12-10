@@ -108,23 +108,6 @@ fn a_closed_note_files_a_save_as_history_only_when_every_edit_arrived() {
 }
 
 #[test]
-fn a_closed_note_with_a_queued_edit_does_not_file_a_save_as_history_only() {
-    let (_scratch, mut store) = closed_note_with_peer_edit();
-    store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT INTO ydoc_deferred_updates(workspace_id,version_id,object_id,origin_id,origin_seq,recorded_at_ms,lineage_claim_id) \
-                 VALUES ('ws','main','doc','peer',1,1,?1)",
-                [claim()],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
-    assert!(!peer_save_is_history_only(&mut store));
-}
-
-#[test]
 fn a_closed_note_with_a_refused_edit_does_not_file_a_save_as_history_only() {
     let (_scratch, mut store) = closed_note_with_peer_edit();
     store

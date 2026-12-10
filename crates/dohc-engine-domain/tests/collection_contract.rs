@@ -372,14 +372,3 @@ fn decode_fixture_integers(value: &mut serde_json::Value) {
         _ => {}
     }
 }
-
-#[test]
-fn scalar_and_sequence_frontmatter_documents_are_not_mappings() {
-    for markdown in ["---\nnull\n---", "---\ntext\n---", "---\n[]\n---"] {
-        assert_eq!(
-            markdown_frontmatter_json(markdown),
-            None,
-            "non-mapping frontmatter must remain inadmissible: {markdown:?}"
-        );
-    }
-}

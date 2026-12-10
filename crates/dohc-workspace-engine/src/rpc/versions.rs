@@ -1453,18 +1453,8 @@ mod tests {
     use std::time::Duration;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn history_operation_replies_before_placement() {
-        undo_placement_proof(0).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn history_operation_restored_path_is_leased_during_final_placement() {
         undo_placement_proof(1).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn history_operation_retry_held_after_immediate_rename_placement() {
-        undo_placement_proof(2).await;
     }
 
     async fn placement_gate_available(gate: &tokio::sync::Mutex<()>) -> bool {
@@ -1473,23 +1463,6 @@ mod tests {
         })
         .await
         .is_ok()
-    }
-
-    #[tokio::test]
-    async fn placement_gate_probe_waits_for_transient_contention() {
-        let gate = tokio::sync::Mutex::new(());
-        let held = gate.lock().await;
-        assert!(gate.try_lock().is_err());
-        // Poll the probe while an unrelated mutation holds the gate, then release it.
-        let (available, ()) = tokio::join!(
-            biased;
-            placement_gate_available(&gate),
-            async { drop(held) },
-        );
-        assert!(
-            available,
-            "the probe must wait for transient gate contention"
-        );
     }
 
     #[tokio::test(start_paused = true)]

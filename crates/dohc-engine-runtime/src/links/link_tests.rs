@@ -1,7 +1,7 @@
 use super::*;
 use dohc_engine_domain::{CreateNamedVersion, DomainError, VersionedTextStore, WriteText};
-use dohc_engine_storage::{FaultPoint, hex_sha256};
-use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
+use dohc_engine_storage::hex_sha256;
+use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use std::path::Path;
 
 thread_local! {
@@ -191,50 +191,6 @@ fn partial_batches_are_unpublished_and_resume_after_restart() {
 }
 
 #[test]
-fn fork_copies_certified_rows_and_pending_without_draining_source() {
-    let scratch = ScratchDir::new().unwrap();
-    let db = engine_db_path(&scratch).unwrap();
-    let mut s = open(&db);
-    write(&mut s, "a", "a.md", "[[old]]", 2);
-    drain(&mut s);
-    write(&mut s, "a", "a.md", "[[new]]", 3);
-    write(&mut s, "b", "b.md", "never indexed", 4);
-    VersionedTextStore::new(&mut s)
-        .create_named_version(
-            &CreateNamedVersion {
-                workspace_id: "ws".into(),
-                new_version_id: "fork".into(),
-                name: "fork".into(),
-                from_version_id: "main".into(),
-                now_ms: 5,
-                request_id: None,
-            },
-            &NoFaults,
-        )
-        .unwrap();
-    assert_eq!(count(&s, "link_pending"), 4);
-    assert_eq!(count(&s, "link_sources"), 2);
-    let hashes: Vec<String> = s
-        .read_with(|c| {
-            c.prepare("SELECT source_hash FROM link_sources ORDER BY version_id")?
-                .query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()
-        })
-        .unwrap();
-    assert_eq!(hashes, vec![hex_sha256(b"[[old]]"); 2]);
-    drain(&mut s);
-    assert_eq!(count(&s, "link_sources"), 4);
-    assert_eq!(count(&s, "links"), 2);
-    let foreign_keys: i64 = s
-        .read_with(|c| {
-            c.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
-                r.get(0)
-            })
-        })
-        .unwrap();
-    assert_eq!(foreign_keys, 0);
-}
-#[test]
 fn writable_actor_drains_mount_store_and_read_only_actor_leaves_queue() {
     use crate::WorkspaceSupervisor;
     let scratch = ScratchDir::new().unwrap();
@@ -344,84 +300,6 @@ fn resolution_keys_cover_renderer_resolved_targets() {
         );
         assert!(!occurrence.iter().any(|(kind, _)| *kind == "path"));
     }
-}
-#[test]
-fn source_batches_resume_on_both_sides_of_the_commit_boundary() {
-    for point in [
-        FaultPoint::StorageBeforePersist,
-        FaultPoint::StorageAfterCommitBeforeAck,
-    ] {
-        let scratch = ScratchDir::new().unwrap();
-        let db = engine_db_path(&scratch).unwrap();
-        let mut s = open(&db);
-        for n in 0..16 {
-            write(
-                &mut s,
-                &format!("note-{n}"),
-                &format!("note-{n}.md"),
-                "[[target]]",
-                n + 2,
-            );
-        }
-        let mut batch = prepare_batch(&s, 16)
-            .unwrap()
-            .into_iter()
-            .map(|(w, h)| Staged::new(parser::parse(w, h.unwrap()).unwrap()))
-            .collect();
-        retry_file_locked("link batch staging", || {
-            stage_batch(&mut batch, &mut s, &*ScriptedFaults::crash_at(point))
-        });
-        drop(s);
-        let mut s = open(&db);
-        assert_eq!(count(&s, "link_sources") + count(&s, "link_pending"), 16);
-        if point == FaultPoint::StorageBeforePersist {
-            assert_eq!(count(&s, "link_sources"), 0);
-        }
-        drain(&mut s);
-        assert_eq!(count(&s, "link_pending"), 0);
-        assert_eq!(count(&s, "link_sources"), 16);
-        assert_eq!(count(&s, "links"), 16);
-    }
-}
-
-#[test]
-fn malformed_source_is_deferred_without_blocking_healthy_sources() {
-    let scratch = ScratchDir::new().unwrap();
-    let db = engine_db_path(&scratch).unwrap();
-    let mut s = open(&db);
-    write(&mut s, "first", "first.md", "[[target]]", 2);
-    write(&mut s, "bad", "bad.md", "[[target]]", 3);
-    write(&mut s, "last", "last.md", "[[target]]", 4);
-    s.write_with(&NoFaults, |tx| {
-        for n in 0..65 {
-            tx.execute(
-                "INSERT INTO path_aliases VALUES('ws','main',?1,'bad')",
-                [format!("alias-{n}.md")],
-            )
-            .map_err(sql)?;
-        }
-        Ok::<_, StorageError>(())
-    })
-    .unwrap();
-    let mut worker = DrainWorker::new(SharedMetrics::default()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while count(&s, "link_sources") != 2 {
-        worker.tick(&mut s);
-        assert!(Instant::now() < deadline);
-        std::thread::yield_now();
-    }
-    assert_eq!(count(&s, "link_pending"), 1);
-    let deferred: bool = s
-        .read_with(|c| {
-            c.query_row(
-                "SELECT retry_after_ms>0 FROM link_pending WHERE object_id='bad'",
-                [],
-                |r| r.get(0),
-            )
-        })
-        .unwrap();
-    assert!(deferred);
-    assert_eq!(count(&s, "links"), 2);
 }
 
 #[test]

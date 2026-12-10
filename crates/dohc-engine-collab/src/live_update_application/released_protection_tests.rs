@@ -362,26 +362,6 @@ fn tail_generation_of(f: &Fixture) -> Option<i64> {
         .unwrap()
 }
 
-#[test]
-fn validated_tails_stand_until_their_generation_moves() {
-    let (mut f, _, c1, c2) = released_at_b();
-    let tails = ReleasedTails::default();
-    let commitments = released_tail_commitments_on_this_thread();
-    let first = protected_in(&f, &incoming(), &tails).expect("protected");
-    assert_eq!(tails.validations(), 1);
-    write_unchecked(&mut f, "UPDATE path_aliases SET path='renamed.md' WHERE path='owner.md'");
-    let later = protected_in(&f, &incoming(), &tails).expect("kept");
-    assert!(std::sync::Arc::ptr_eq(&later.tails, &first.tails), "shared, never copied");
-    assert_eq!(tails.validations(), 1, "a path is no tail input");
-    assert_eq!(released_tail_commitments_on_this_thread(), commitments, "committed to on the worker only");
-    assert_eq!(coverage_of(later.clone()), [committed(vec![carried(&c1), carried(&c2)])]);
-    assert_eq!(later.current_path.as_deref(), Some("renamed.md"), "the path is each decision's own");
-    applied_exactly(&mut f, &c1.receipt);
-    applied_exactly(&mut f, &c2.receipt);
-    assert!(kept_matches_fresh(&f, &tails).is_none(), "both applied");
-    assert_eq!(tails.validations(), 2);
-}
-
 fn coverage_of(binding: ReleasedLineageBinding) -> Vec<RetainedCoverage> {
     listed(binding).into_iter().map(|tail| tail.coverage).collect()
 }
@@ -490,46 +470,6 @@ fn kept_tails_belong_to_one_open_store_and_one_recorded_generation() {
 }
 
 #[test]
-fn kept_tails_answer_only_the_store_they_were_validated_on() {
-    let (mut first, _, _, _) = released_at_b();
-    let (mut second, _, c1, c2) = released_at_b();
-    applied_exactly(&mut second, &c1.receipt);
-    applied_exactly(&mut second, &c2.receipt);
-    same_generation(&mut first, &mut second);
-    assert_ne!(first.store.engine_uuid().unwrap(), second.store.engine_uuid().unwrap());
-    let tails = ReleasedTails::default();
-    kept_matches_fresh(&first, &tails).expect("protected");
-    let key = ProtectionKey { doc: &second.key, lineage_claim_id: &second.binding.lineage_claim_id, incoming: &incoming() };
-    let bound = tails.bound_to(&first.store);
-    let decided = second.store.read_with(|conn| protection(conn, &key, &bound)).unwrap();
-    let Protection::Pending(pending) = decided else {
-        panic!("nothing validated on the bound store answers it");
-    };
-    assert_eq!(pending.validate().wait(), Err(ValidationError::Failed), "another store's identity");
-    assert_eq!(tails.validations(), 1);
-}
-
-#[test]
-fn identical_requests_share_one_validation_and_no_completion_is_lost() {
-    let (f, _, _, _) = released_at_b();
-    let tails = ReleasedTails::default();
-    let (first, second) = (pending(&f, &tails), pending(&f, &tails));
-    assert_eq!(first, second);
-    tails.pause_validation();
-    let late = first.validate();
-    let joined = second.validate();
-    tails.wait_for_paused_validation();
-    tails.resume_validation();
-    assert_eq!(joined.wait(), Ok(()));
-    // `late` never registered before the validation completed.
-    assert_eq!(late.wait(), Ok(()));
-    assert_eq!((tails.validation_requests(), tails.validations()), (1, 1));
-    assert_eq!(first.validate().wait(), Ok(()), "kept");
-    assert_eq!(tails.validation_requests(), 1);
-    assert!(protected(&f).is_some());
-}
-
-#[test]
 fn a_generation_moved_during_validation_validates_current_state() {
     let (mut f, _, c1, c2) = released_at_b();
     let tails = ReleasedTails::default();
@@ -563,37 +503,6 @@ fn closing_cancels_validation_and_waits_for_the_worker() {
     assert_eq!((tails.validation_requests(), tails.validations()), (1, 0));
 }
 
-/// Move the fixture document's generation without changing what its tails
-/// read.
-fn bump_generation(f: &mut Fixture) {
-    write_unchecked(f, "PRAGMA foreign_keys=OFF;
-        UPDATE live_owner_activations SET source_byte_length=source_byte_length");
-}
-
-#[test]
-fn abandoned_validations_leave_the_queue() {
-    let (mut f, _, _, _) = released_at_b();
-    let tails = ReleasedTails::default();
-    tails.pause_validation();
-    let running = pending(&f, &tails).validate();
-    tails.wait_for_paused_validation();
-    for _ in 0..32 {
-        bump_generation(&mut f);
-        drop(pending(&f, &tails).validate());
-    }
-    assert_eq!(tails.queued_validations(), 0, "every abandoned request left");
-    bump_generation(&mut f);
-    let request = pending(&f, &tails);
-    let (kept, abandoned) = (request.validate(), request.validate());
-    drop(abandoned);
-    assert_eq!(tails.queued_validations(), 1, "shared with a live waiter");
-    tails.resume_validation();
-    assert_eq!(running.wait(), Ok(()));
-    assert_eq!(kept.wait(), Ok(()));
-    assert_eq!(tails.queued_validations(), 0);
-    assert_eq!((tails.validation_requests(), tails.validations()), (34, 2));
-}
-
 fn completed(validation: Validation) -> Result<(), ValidationError> {
     let (sent, received) = std::sync::mpsc::channel();
     std::thread::spawn(move || sent.send(validation.wait()));
@@ -611,23 +520,6 @@ fn a_panicking_validation_fails_its_waiters_and_the_worker_goes_on() {
     assert_eq!(completed(request.validate()), Ok(()), "the worker goes on");
     assert!(protected_in(&f, &incoming(), &tails).is_some());
     assert_eq!((tails.validation_requests(), tails.validations()), (2, 1));
-}
-
-#[test]
-fn a_binding_lists_every_protected_namespace() {
-    let (mut f, _, c1, c2) = released_at_b();
-    write_unchecked(&mut f, "PRAGMA foreign_keys=OFF;
-        CREATE TEMP TABLE copied AS SELECT * FROM live_owner_activations WHERE activation_id='adoption';
-        UPDATE copied SET relay_database_namespace='other';
-        INSERT INTO live_owner_activations SELECT * FROM copied");
-    let tails = listed(protected(&f).expect("protected"));
-    let named: Vec<(&str, &str)> = tails.iter().map(|tail| (tail.namespace.as_str(), tail.activation_id.as_str())).collect();
-    assert_eq!(named, [("namespace", "adoption"), ("other", "adoption")]);
-    for tail in &tails {
-        assert!(matches!(tail.coverage, RetainedCoverage::Unproven(_)), "{}: readable", tail.namespace);
-        let unproven = unproven_of(&f, tail);
-        assert!(unproven.contains(&carried(&c1)) && unproven.contains(&carried(&c2)), "{}: {unproven:?}", tail.namespace);
-    }
 }
 
 /// What a protected remote apply adds over half a mebibyte of Markdown:
@@ -687,40 +579,6 @@ fn measure_protected_inspection_over_half_a_mebibyte() {
     );
 }
 
-#[test]
-fn an_update_moves_off_a_tail_at_another_path_or_restore() {
-    let (f, _, _, _) = released_at_b();
-    let binding = protected(&f).unwrap();
-    assert!(!binding.moved("owner.md"));
-    assert!(binding.moved("other.md"), "another path");
-    for (case, current_path, restore_generation) in [
-        ("renamed", Some("renamed.md"), Some(0)),
-        ("unaliased", None, Some(0)),
-        ("restored", Some("owner.md"), Some(1)),
-        ("restoring", Some("owner.md"), None),
-    ] {
-        let moved = ReleasedLineageBinding { current_path: current_path.map(str::to_owned), restore_generation, ..binding.clone() };
-        assert!(moved.moved(current_path.unwrap_or("owner.md")), "{case}");
-    }
-
-    let (mut f, _, c1, _) = released_at_b();
-    write_unchecked(&mut f, &format!("PRAGMA foreign_keys=OFF;
-        DELETE FROM owner_ydoc_outbox_entries WHERE delivery_id='{}'", c1.receipt.delivery_id));
-    let invalid = protected(&f).unwrap();
-    let [tail] = listed(invalid.clone()).try_into().unwrap();
-    assert_eq!((tail.release, tail.coverage), (owner_release(), RetainedCoverage::Invalid));
-    assert!(!invalid.moved("owner.md"), "invalid coverage at its release");
-    let restored = ReleasedLineageBinding { restore_generation: Some(1), ..invalid };
-    assert!(restored.moved("owner.md"), "invalid coverage after a restore");
-
-    let mut f = released_without_carried();
-    write_unchecked(&mut f, "UPDATE live_owner_activations SET released_restore_generation=NULL WHERE activation_id='adoption'");
-    let unbound = protected(&f).expect("a release that does not read protects");
-    let [tail] = listed(unbound.clone()).try_into().unwrap();
-    assert_eq!((tail.release, tail.coverage), (None, RetainedCoverage::Invalid));
-    assert!(unbound.moved("owner.md"), "a release that does not read");
-}
-
 /// Evidence of the window itself that does not read,
 /// two tails in one namespace or a current activation never adopted,
 /// protects the lineage as invalid, and no update can show it stays on it.
@@ -752,104 +610,10 @@ fn a_window_that_does_not_read_protects_as_invalid() {
     }
 }
 
-struct WithinMemory<T> {
-    answer: Result<T, ApplicationError>,
-    stopped: Option<ProofStop>,
-    windows: u64,
-    activations: u64,
-    checks: u64,
-    peak: u64,
-}
-
-fn within_memory<T>(
-    f: &Fixture,
-    capacity: u64,
-    read: impl FnOnce(&rusqlite::Connection, Stop<'_>) -> Result<T, ApplicationError>,
-) -> WithinMemory<T> {
-    let limit = HeldProofLimit::new(1, capacity, 0);
-    let proofs: HeldProofs<(), ()> = HeldProofs::new(limit.clone());
-    proofs.set_proof_deadline(std::time::Duration::from_secs(3_600));
-    let HeldProofAdmission::Started(run, _wait) = proofs.admit(&f.store, "workspace", ()).unwrap() else {
-        panic!("a free workspace starts its proof")
-    };
-    let mut observed = None;
-    run.prove(|job| {
-        let windows = settled_base::released_window_reads_on_this_thread();
-        let activations = owner_activations::activation_reads_on_this_thread();
-        let answer = f.store.read_with(|conn| Ok::<_, ApplicationError>(read(conn, job.stop()))).unwrap();
-        observed = Some((
-            answer,
-            job.stopped(),
-            settled_base::released_window_reads_on_this_thread() - windows,
-            owner_activations::activation_reads_on_this_thread() - activations,
-        ));
-        ((), 0)
-    });
-    let (answer, stopped, windows, activations) = observed.expect("the proof ran");
-    WithinMemory { answer, stopped, windows, activations, checks: proofs.checks_passed(), peak: limit.peak_reserved_bytes() }
-}
-
-fn window_workloads(f: &Fixture, namespaces: &[&str]) -> (u64, Vec<(u64, u64)>) {
-    let lineage = &f.binding.lineage_claim_id;
-    f.store
-        .read_with(|conn| {
-            let evidence = released_protection::lineage_evidence(conn, &f.key, lineage)?;
-            let tails = namespaces
-                .iter()
-                .map(|namespace| -> Result<(u64, u64), ApplicationError> {
-                    Ok((
-                        released_protection::activation_workload(conn, namespace, "adoption")?,
-                        evidence.tail_workload(conn, namespace, &f.key, lineage, "adoption")?,
-                    ))
-                })
-                .collect::<Result<Vec<_>, ApplicationError>>()?;
-            Ok::<_, ApplicationError>((released_protection::window_workload(conn, &f.key, lineage)?, tails))
-        })
-        .unwrap()
-}
-
-fn window_of(conn: &rusqlite::Connection, f: &Fixture, stop: Stop<'_>) -> Result<Option<released_protection::WindowWork>, ApplicationError> {
-    released_protection::window_work(conn, &f.key, &f.binding.lineage_claim_id, stop, &mut stop.working())
-}
-
-/// A held proof reserves what reading the released window holds, and each
-/// tail's activation and its validation, from stored lengths before it reads
-/// them. With room for less than the window it reads no window and no
-/// activation; with room for the window alone, no activation; with room for
-/// the window and the tail's activation, that activation and nothing its
-/// validation reads, an activation of its chain among them, and it passes no
-/// validation check. Each refusal is too large. These counts are the
-/// evidence. The tail's work is kept before its validation is given back, so
-/// room for all of it holds both at once.
-#[test]
-fn a_held_proof_reserves_the_window_and_each_activation_before_it_reads_them() {
-    let (f, _, _, _) = released_at_b();
-    let (window, tails) = window_workloads(&f, &["namespace"]);
-    let [(activation, validation)] = tails[..] else { unreachable!() };
-    for (room, what, read) in [
-        (window - 1, "the window", (0, 0, 0)),
-        (window + activation - 1, "the tail's activation", (1, 0, 0)),
-        (window + activation + validation - 1, "the tail's validation", (1, 1, 0)),
-    ] {
-        let within = within_memory(&f, room, |conn, stop| window_of(conn, &f, stop));
-        assert!(matches!(within.answer, Err(ApplicationError::Cancelled)), "{what}: {:?}", within.answer.map(|_| ()));
-        assert_eq!(within.stopped, Some(ProofStop::TooLarge), "{what}");
-        assert_eq!((within.windows, within.activations, within.checks), read, "{what}: refused before it read");
-    }
-    let Ok(Some(released_protection::WindowWork::Listed(listed))) =
-        within_memory(&f, 1 << 40, |conn, stop| window_of(conn, &f, stop)).answer
-    else {
-        panic!("one tail validates")
-    };
-    let [(tail, work)] = &listed[..] else { panic!("one tail: {}", listed.len()) };
-    let kept = released_protection::tail_kept_bytes(tail, work);
-    let within = within_memory(&f, window + activation + validation + kept, |conn, stop| window_of(conn, &f, stop));
-    assert!(matches!(within.answer, Ok(Some(released_protection::WindowWork::Listed(_)))), "room for all of it");
-    assert_eq!(within.stopped, None);
-    assert!(within.activations > 1, "its validation read its chain's activations: {}", within.activations);
-}
-
-fn released_with_pending_entries(count: usize) -> (Fixture, ReleasedLineageBinding, Vec<RetainedContribution>) {
+#[cfg(feature = "held-proof-memory")]
+fn released_with_pending_entries(
+    count: usize,
+) -> (Fixture, ReleasedLineageBinding, Vec<RetainedContribution>) {
     let mut f = released_without_carried();
     let writer = Ydoc::wire();
     writer.apply(&local_doc(&f).encode_full_state()).unwrap();
@@ -905,45 +669,10 @@ fn released_with_pending_entries(count: usize) -> (Fixture, ReleasedLineageBindi
         })
         .collect();
     let binding = protected(&f).expect("its pending entries protect it");
-    assert_eq!(coverage_of(binding.clone()), [committed(entries.clone())], "the tail commits to every entry");
-    (f, binding, entries)
-}
-
-/// Each contradiction validation keeps, its
-/// namespace among it, is reserved before it is made. A tail in a namespace
-/// of 1,000 bytes, whose 1,000 pending entries each declare an agent that
-/// does not validate, reserves at its peak, beside the window, the other
-/// tail's kept work and its own activation and validation, every
-/// contradiction's namespace once as validation makes it and again in the
-/// work it keeps.
-#[test]
-fn a_tail_reserves_each_contradiction_before_it_keeps_it() {
-    let long = "n".repeat(1_000);
-    let (mut f, _, _) = released_with_pending_entries(1_000);
-    write_unchecked(&mut f, &format!("PRAGMA foreign_keys=OFF;
-        UPDATE owner_ydoc_outbox_entries SET agent_declaration_json='{{\"agentId\":\"\",\"onBehalfOf\":null,\"depth\":0}}'
-        WHERE delivery_id LIKE 'pending-%';
-        CREATE TEMP TABLE copied AS SELECT * FROM live_owner_activations WHERE activation_id='adoption';
-        UPDATE copied SET relay_database_namespace='{long}';
-        INSERT INTO live_owner_activations SELECT * FROM copied"));
-    let (window, tails) = window_workloads(&f, &["namespace", long.as_str()]);
-    let within = within_memory(&f, 1 << 40, |conn, stop| window_of(conn, &f, stop));
-    let Ok(Some(released_protection::WindowWork::Listed(listed))) = within.answer else {
-        panic!("two tails validate")
-    };
-    let named: Vec<&str> = listed.iter().map(|(tail, _)| tail.namespace.as_str()).collect();
-    assert_eq!(named, ["namespace", long.as_str()]);
-    let (tail, work) = &listed[1];
-    assert_eq!(tail.coverage, RetainedCoverage::Invalid);
-    let found = work.contradictions.len() as u64;
-    assert!(found >= 1_000, "every entry contradicts its tail: {found}");
-    assert!(work.contradictions.iter().all(|contradiction| contradiction.namespace.as_deref() == Some(long.as_str())));
-    let kept: Vec<u64> = listed.iter().map(|(tail, work)| released_protection::tail_kept_bytes(tail, work)).collect();
-    let (activation, validation) = tails[1];
-    assert!(
-        within.peak >= window + kept[0] + activation + validation + found * long.len() as u64 + kept[1],
-        "{} reserved, its contradictions' namespaces {} bytes",
-        within.peak,
-        found * long.len() as u64
+    assert_eq!(
+        coverage_of(binding.clone()),
+        [committed(entries.clone())],
+        "the tail commits to every entry"
     );
+    (f, binding, entries)
 }

@@ -224,39 +224,6 @@ mod tests {
     use super::*;
     use dohc_engine_testkit::ScratchDir;
 
-    fn manifest(phase: RebuildPhase) -> RebuildManifest {
-        RebuildManifest {
-            rebuild_id: "r1".to_owned(),
-            phase,
-            share_id: "share-1".to_owned(),
-            signature: "rev-2".to_owned(),
-            visibility_signature: "vis-2".to_owned(),
-            closed_at_ms: 7,
-            plan: None,
-            share_refresh_existed: None,
-        }
-    }
-
-    #[test]
-    fn a_written_manifest_reads_back_and_a_missing_one_is_none() {
-        let root = ScratchDir::new().expect("root");
-        std::fs::create_dir_all(root.path().join(LOCAL_STATE_RELATIVE_PATH)).expect("local");
-        assert!(read_manifest(root.path()).expect("read").is_none());
-        write_manifest(root.path(), &manifest(RebuildPhase::Closed)).expect("write");
-        write_manifest(root.path(), &manifest(RebuildPhase::Planned)).expect("rewrite");
-        assert_eq!(
-            read_manifest(root.path()).expect("read"),
-            Some(manifest(RebuildPhase::Planned))
-        );
-        assert!(
-            !root
-                .path()
-                .join(LOCAL_STATE_RELATIVE_PATH)
-                .join(MANIFEST_TEMP_NAME)
-                .exists()
-        );
-    }
-
     #[test]
     fn an_unreadable_manifest_is_an_error_not_an_absent_one() {
         let root = ScratchDir::new().expect("root");

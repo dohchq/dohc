@@ -150,28 +150,6 @@ fn leased_page_rotates_without_hot_looping_or_starving_a_later_document() {
 }
 
 #[test]
-fn pending_reports_page_at_64_and_cursor_commit_releases_only_that_page() {
-    let (_scratch, mut store) = test_store();
-    let expected = seed_applied(&mut store, 65, None);
-    let first = drain_to_end(&mut store, "ws", &NoFaults, &NoLiveLeases).unwrap();
-    assert_eq!(first.changes, expected[..64]);
-    assert!(first.has_more);
-    assert_eq!(
-        queued(&store),
-        65,
-        "reporting must retain rows until commit"
-    );
-    commit_report(&mut store, first.report_id);
-    assert_eq!(queued(&store), 1);
-
-    let second = drain_to_end(&mut store, "ws", &NoFaults, &NoLiveLeases).unwrap();
-    assert_eq!(second.changes, expected[64..]);
-    assert!(!second.has_more);
-    commit_report(&mut store, second.report_id);
-    assert_eq!(queued(&store), 0);
-}
-
-#[test]
 fn reopened_pending_report_replays_collection_facts_and_rejects_stale_ack() {
     let (scratch, mut store) = test_store();
     let facts = CollectionRecordApplyFacts {

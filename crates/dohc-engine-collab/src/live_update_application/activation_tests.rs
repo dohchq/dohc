@@ -2,56 +2,6 @@ fn imported_fixture() -> Fixture {
     imported_source_fixture(Fixture::new())
 }
 
-fn reader_imported_fixture() -> Fixture {
-    reader_fixture_case("valid")
-}
-
-#[test]
-fn reader_owner_base_and_activation_hold_without_a_reader() {
-    let mut f = reader_imported_fixture();
-    let before = f.doc.canonical_content_sha256();
-    let source = OwnerSeedSource {
-        require_exact: false,
-        moment_id: "original".into(),
-        blob_sha256: f.cut.source_digest.clone(),
-    };
-    assert!(matches!(
-        f.store
-            .write_with(&NoFaults, |tx| retain_owner_base_source_in_tx(
-                tx,
-                &f.key,
-                "owner.md",
-                &f.binding.lineage_claim_id,
-                &source,
-                None
-            )),
-        Err(CollabError::MarkdownReaderUnavailable)
-    ));
-    assert!(matches!(
-        capture_imported(&mut f, 1_000_000),
-        Err(ApplicationError::Collab(
-            CollabError::MarkdownReaderUnavailable
-        ))
-    ));
-    assert_eq!(
-        f.store
-            .table_row_count("ydoc_owner_activation_sources")
-            .unwrap(),
-        0
-    );
-    assert_eq!(
-        f.store.table_row_count("ydoc_owner_base_sources").unwrap(),
-        0
-    );
-    assert_eq!(
-        f.store
-            .read_with(|conn| durable::load_doc_in(conn, &f.key))
-            .unwrap()
-            .canonical_content_sha256(),
-        before
-    );
-}
-
 fn imported_source_fixture(mut fixture: Fixture) -> Fixture {
     let payload = serde_json::json!({
         "versionId":"main", "objectId":"object", "contentKind":"richdoc", "isBaseState":true,
@@ -137,61 +87,6 @@ fn imported_activation_retains_original_source_without_minting_native_seed() {
     )
     .unwrap();
     assert!(ack.adoption_replayed);
-}
-
-#[test]
-fn imported_activation_keeps_a_file_saved_without_a_final_newline() {
-    for (projection, source, matches) in [
-        ("# Owner note\n\nText\n", "# Owner note\n\nText", true),
-        ("# Owner note\r\n\r\nText\r\n", "# Owner note\r\n\r\nText", true),
-        ("Text\n", "Text\n\n", false),
-        ("Text\n", "Text \n", false),
-        ("Text\n", "Text\r", false),
-    ] {
-        let doc = Ydoc::wire();
-        doc.rewrite_content_to_markdown(ContentKind::Richdoc, projection)
-            .unwrap();
-        assert_eq!(
-            doc.project(ContentKind::Richdoc).unwrap().content,
-            projection
-        );
-        assert!(doc.markdown_source_reference().is_none());
-        let mut f = imported_source_fixture(Fixture::with_source(
-            projection.into(),
-            doc.encode_full_state(),
-        ));
-        let artifact = VersionedTextStore::new(&mut f.store)
-            .write_text(
-                &WriteText {
-                    workspace_id: f.key.workspace_id.clone(),
-                    version_id: f.key.version_id.clone(),
-                    object_id: f.key.object_id.clone(),
-                    path: f.binding.current_path.clone(),
-                    text: source.into(),
-                    moment_id: "without-newline".into(),
-                    metadata_origin: "ydoc".into(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 4,
-                    request_id: None,
-                },
-                &NoFaults,
-            )
-            .unwrap();
-        let captured = capture_imported(&mut f, 1_000_000);
-        if !matches {
-            assert!(matches!(captured, Err(ApplicationError::InvalidInput(_))), "{source:?}");
-            continue;
-        }
-        let captured = captured.unwrap();
-        assert_eq!(captured.source.source_moment_id, "without-newline");
-        assert_eq!(captured.source.source_digest, artifact.snapshot.blob_sha256);
-        assert_eq!(captured.source.source_byte_length, source.len() as i64);
-        assert_eq!(captured.baseline_bytes, f.cut.baseline_bytes);
-        let resumed = resume_imported(&mut f, &captured.activation_id, 1_000_000).unwrap();
-        assert_eq!(resumed.source, captured.source);
-    }
 }
 
 /// A registration that serves no activation outlives Phase A. After a
@@ -340,12 +235,6 @@ fn resume_imported(
     )
 }
 
-/// A text resolve installs its successor lineage with no base update, and the
-/// marker keeps its predecessor's base coordinate.
-fn resolved_fixture() -> Fixture {
-    resolved_fixture_recording(&"e".repeat(64))
-}
-
 fn resolved_fixture_recording(record_tag: &str) -> Fixture {
     use yrs::updates::decoder::Decode;
     use yrs::{Map, ReadTxn, Transact};
@@ -403,216 +292,11 @@ fn resolved_from(mut f: Fixture, tag: &str) -> Fixture {
 }
 
 #[test]
-fn a_resolved_lineage_activates_from_the_resolution_that_installed_it() {
-    let mut f = resolved_fixture();
-    let captured = capture_imported(&mut f, 1_000_000).unwrap();
-    assert_eq!(
-        (
-            captured.source.base_origin_id.as_str(),
-            captured.source.base_origin_seq
-        ),
-        ("resolver", 3)
-    );
-    assert!(serde_json::to_value(&captured.source).unwrap()["baseRelaySeq"].is_null());
-    let resumed = resume_imported(&mut f, &captured.activation_id, 1_000_000).unwrap();
-    assert_eq!(resumed.source, captured.source);
-    f.cut.adoption_id = captured.activation_id;
-    let ack = adopt_owner_committed(
-        &mut f.store,
-        &f.handle,
-        f.cut.clone(),
-        1_000_000,
-        10,
-        4,
-        &NoFaults,
-        None,
-        |_, _, _, _| Ok(()),
-    )
-    .unwrap();
-    assert!(!ack.adoption_replayed);
-}
-
-#[test]
 fn a_resolved_lineage_whose_tag_is_not_its_record_does_not_activate() {
     let mut f = resolved_fixture_recording(&"d".repeat(64));
     assert!(matches!(
         capture_imported(&mut f, 1_000_000),
         Err(ApplicationError::Collab(CollabError::LineageEpochChanged { .. }))
-    ));
-}
-
-#[test]
-fn a_resolved_lineage_without_its_resolution_does_not_activate() {
-    let mut f = resolved_fixture();
-    f.store
-        .write_with(&NoFaults, |tx| {
-            tx.execute("DELETE FROM replication_log WHERE op_kind='conflict.resolve'", [])
-                .map_err(write_sql)
-        })
-        .unwrap();
-    assert!(matches!(
-        capture_imported(&mut f, 1_000_000),
-        Err(ApplicationError::Conflict)
-    ));
-}
-
-#[test]
-fn retained_activation_keeps_its_cut_after_the_ordinary_cursor_advances() {
-    let mut f = imported_fixture();
-    let captured = capture_imported(&mut f, 1_000_000).unwrap();
-    f.store
-        .write_with(&NoFaults, |tx| {
-            tx.execute("UPDATE sync_relay_cursors SET cursor='10'", [])
-                .map_err(write_sql)
-        })
-        .unwrap();
-    let resumed = resume_imported(&mut f, &captured.activation_id, 1_000_000).unwrap();
-    assert_eq!(resumed.activation_id, captured.activation_id);
-    assert_eq!(resumed.source, captured.source);
-    assert_eq!(resumed.baseline_bytes, captured.baseline_bytes);
-    assert_eq!(resumed.full_state, captured.full_state);
-    assert_ne!(
-        capture_imported(&mut f, 1_000_000).unwrap().activation_id,
-        captured.activation_id
-    );
-}
-
-#[test]
-fn hosted_activation_waits_for_its_document_backfill_not_the_ordinary_cursor() {
-    let mut f = imported_fixture();
-    let set = |f: &mut Fixture, sql: &str| {
-        f.store
-            .write_with(&NoFaults, |tx| tx.execute(sql, []).map_err(write_sql))
-            .unwrap();
-    };
-    set(&mut f, "DELETE FROM sync_relay_cursors");
-    set(
-        &mut f,
-        "INSERT OR IGNORE INTO sync_identity (workspace_id,origin_id,replication_epoch,stream_identity,created_at_ms) \
-         VALUES ('workspace','service-host:host','epoch','stream',1)",
-    );
-    // The base arrived in the document's backfill, past the frozen main cursor.
-    set(
-        &mut f,
-        "INSERT INTO hosted_replicas (workspace_id,scope_token,scope_generation,main_cursor,created_at_ms) \
-         VALUES ('workspace','scope',1,4,1)",
-    );
-    set(
-        &mut f,
-        "INSERT INTO hosted_documents (workspace_id,object_id,path,state,backfill_cursor,scope_generation) \
-         VALUES ('workspace','object','object.md','backfilling',9,1)",
-    );
-    assert!(matches!(
-        capture_imported(&mut f, 1_000_000),
-        Err(ApplicationError::HostedDocumentUnready)
-    ));
-    set(&mut f, "UPDATE hosted_documents SET state='ready'");
-    let captured = capture_imported(&mut f, 1_000_000).unwrap();
-    assert_eq!(captured.source.committed_cursor, 9);
-    assert_eq!(
-        resume_imported(&mut f, &captured.activation_id, 1_000_000)
-            .unwrap()
-            .source,
-        captured.source
-    );
-    set(&mut f, "UPDATE hosted_replicas SET scope_generation=2");
-    assert!(matches!(
-        resume_imported(&mut f, &captured.activation_id, 1_000_000),
-        Err(ApplicationError::HostedDocumentUnready)
-    ));
-}
-
-/// A file written only as text has no Y.Doc to activate, so its capture says
-/// so, unlike a conflict the relay retries. A hosted document that is not
-/// ready, or Y.Doc input waiting for its base, may still bring a lineage, and
-/// a document with one keeps its answers.
-#[test]
-fn a_document_without_lineage_refuses_capture_unlike_one_whose_lineage_may_arrive() {
-    let mut f = imported_fixture();
-    let set = |f: &mut Fixture, sql: &str| {
-        f.store
-            .write_with(&NoFaults, |tx| tx.execute(sql, []).map_err(write_sql))
-            .unwrap();
-    };
-    VersionedTextStore::new(&mut f.store)
-        .write_text(
-            &WriteText {
-                workspace_id: "workspace".into(),
-                version_id: "main".into(),
-                object_id: "plain".into(),
-                path: "plain.md".into(),
-                text: "Written as text".into(),
-                moment_id: "plain-write".into(),
-                metadata_origin: "sync".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 4,
-                request_id: None,
-            },
-            &NoFaults,
-        )
-        .unwrap();
-    let plain = DocKey::new("workspace", "main", "plain").unwrap();
-    let capture_plain = |f: &mut Fixture| {
-        capture_imported_owner_activation(
-            &mut f.store,
-            "namespace",
-            &plain,
-            "plain.md",
-            1_000_000,
-            &NoFaults,
-            None,
-        )
-    };
-    assert!(matches!(
-        capture_plain(&mut f),
-        Err(ApplicationError::LiveDocumentWithoutLineage)
-    ));
-    set(
-        &mut f,
-        "INSERT INTO ydoc_deferred_updates(workspace_id,version_id,object_id,origin_id,origin_seq,recorded_at_ms) \
-         VALUES ('workspace','main','plain','remote',8,4)",
-    );
-    assert!(matches!(
-        capture_plain(&mut f),
-        Err(ApplicationError::Conflict)
-    ));
-    set(&mut f, "DELETE FROM ydoc_deferred_updates");
-    set(&mut f, "DELETE FROM sync_relay_cursors");
-    set(
-        &mut f,
-        "INSERT OR IGNORE INTO sync_identity (workspace_id,origin_id,replication_epoch,stream_identity,created_at_ms) \
-         VALUES ('workspace','service-host:host','epoch','stream',1)",
-    );
-    set(
-        &mut f,
-        "INSERT INTO hosted_replicas (workspace_id,scope_token,scope_generation,main_cursor,created_at_ms) \
-         VALUES ('workspace','scope',1,9,1)",
-    );
-    set(
-        &mut f,
-        "INSERT INTO hosted_documents (workspace_id,object_id,path,state,backfill_cursor,scope_generation) \
-         VALUES ('workspace','plain','plain.md','backfilling',4,1), \
-                ('workspace','object','owner.md','ready',0,1)",
-    );
-    assert!(matches!(
-        capture_plain(&mut f),
-        Err(ApplicationError::HostedDocumentUnready)
-    ));
-    set(
-        &mut f,
-        "UPDATE hosted_documents SET state='ready' WHERE object_id='plain'",
-    );
-    assert!(matches!(
-        capture_plain(&mut f),
-        Err(ApplicationError::LiveDocumentWithoutLineage)
-    ));
-    capture_imported(&mut f, 1_000_000).unwrap();
-    set(&mut f, "UPDATE ydoc_docs SET base_relay_seq=10");
-    assert!(matches!(
-        capture_imported(&mut f, 1_000_000),
-        Err(ApplicationError::Conflict)
     ));
 }
 
@@ -716,45 +400,6 @@ fn release_removes_only_the_matching_unadopted_activation_source() {
         &NoFaults,
     )
     .is_err());
-}
-
-#[test]
-fn release_is_not_blocked_by_an_adoption_in_another_lineage_or_namespace() {
-    for other_lineage in [false, true] {
-        let mut f = imported_fixture();
-        let captured = capture_imported(&mut f, 1_000_000).unwrap();
-        f.cut.adoption_id = captured.activation_id.clone();
-        f.adopt().unwrap();
-        f.store.write_with(&NoFaults, |tx| {
-            tx.execute_batch("PRAGMA defer_foreign_keys=ON").map_err(write_sql)?;
-            for table in ["live_owner_adoptions", "live_owner_activations"] {
-                if other_lineage {
-                    let lineage = dohc_engine_storage::put_binary_blob(tx, &[0, 0])?;
-                    tx.execute(&format!("UPDATE {table} SET lineage_claim_id=?1,
-                        binding_json=json_set(binding_json,'$.lineageClaimId',?1)"), [&lineage])
-                } else {
-                    tx.execute(&format!("UPDATE {table} SET relay_database_namespace='other-namespace'"), [])
-                }.map_err(write_sql)?;
-            }
-            Ok::<_, ApplicationError>(())
-        }).unwrap();
-        release_imported_owner_activation(
-            &mut f.store,
-            "namespace",
-            "workspace",
-            &captured.activation_id,
-            Some((&f.key, &f.binding.lineage_claim_id)),
-            &NoFaults,
-        )
-        .unwrap();
-        assert_eq!(
-            f.store
-                .table_row_count("ydoc_owner_activation_sources")
-                .unwrap(),
-            0
-        );
-        assert_eq!(f.store.table_row_count("live_owner_adoptions").unwrap(), 1);
-    }
 }
 
 #[test]

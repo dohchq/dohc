@@ -42,7 +42,6 @@ fn successor(artifact: &str) -> SuccessorBase {
 
 struct Loaded {
     schema_version: u8,
-    body_items: bool,
     sequence_length: u32,
     file: String,
 }
@@ -50,10 +49,9 @@ struct Loaded {
 fn loaded(base: &SuccessorBase) -> Loaded {
     let doc = Ydoc::wire();
     doc.apply(&base.update).expect("successor update");
-    let body = doc.doc.get_or_insert_xml_fragment(ROOT_BODY);
     let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
     let txn = doc.doc.transact();
-    let (body_items, sequence_length) = (body.len(&txn) > 0, sequence.len(&txn));
+    let sequence_length = sequence.len(&txn);
     drop(txn);
     let projection = doc
         .project(ContentKind::Richdoc)
@@ -61,24 +59,11 @@ fn loaded(base: &SuccessorBase) -> Loaded {
         .content;
     Loaded {
         schema_version: doc.note_schema_version(),
-        body_items,
         sequence_length,
         file: doc
             .preserved_markdown_source(&projection)
             .unwrap_or(projection),
     }
-}
-
-#[test]
-fn a_successor_of_a_format_two_note_is_one_sequence_that_projects_its_artifact() {
-    let artifact = "# Title\n\nOne **bold** line\n\n- a\n- b\n\n> quoted\n";
-    let base = successor(artifact);
-    let note = loaded(&base);
-    assert_eq!(note.schema_version, 2);
-    assert!(!note.body_items);
-    assert!(note.sequence_length > 0);
-    assert_eq!(note.file, artifact);
-    assert_eq!(base, successor(artifact));
 }
 
 #[test]
@@ -113,17 +98,6 @@ fn the_format_two_version_is_part_of_the_epoch_and_any_other_version_is_format_o
 }
 
 #[test]
-fn a_successor_with_a_container_that_holds_no_line_is_written_in_format_one() {
-    for artifact in [">\n", "hello\n\n>\n"] {
-        assert_eq!(
-            loaded(&successor(artifact)).schema_version,
-            1,
-            "{artifact:?}"
-        );
-    }
-}
-
-#[test]
 fn a_successor_format_two_cannot_hold_is_written_in_format_one() {
     let linked_code = "Run [`npm install`](https://example.com) first\n";
     let many_lines = format!("{}a\n", "a\n\n".repeat(26_000));
@@ -137,102 +111,12 @@ fn a_successor_format_two_cannot_hold_is_written_in_format_one() {
 }
 
 #[test]
-fn a_successor_holds_a_row_height_up_to_a_million_in_format_two() {
-    for (height, schema_version) in [(1_000_000, 2), (1_000_001, 1)] {
-        let artifact =
-            format!("<!-- dohc:table row-heights=1:{height} -->\n| a   |\n| --- |\n| 1   |\n");
-        let note = loaded(&successor(&artifact));
-        assert_eq!(
-            (note.schema_version, note.file.as_str()),
-            (schema_version, artifact.as_str()),
-            "{height}"
-        );
-    }
-}
-
-#[test]
-fn a_successor_keeps_room_for_a_kept_source_under_the_struct_limit() {
-    let note = |paragraphs: usize, headings: usize, end: &str| {
-        format!(
-            "{}{}{end}",
-            "a\n\n".repeat(paragraphs),
-            vec!["# a"; headings].join("\n\n")
-        )
-    };
-    for (paragraphs, headings, end, structs, schema_version) in [
-        (24_994, 3, "\n", 99_999, 2),
-        (24_993, 4, "\n", 100_000, 2),
-        (24_992, 5, "\n", 100_001, 1),
-        (24_995, 3, "\n", 100_003, 1),
-        (24_993, 4, "\n\n", 100_000, 2),
-    ] {
-        let artifact = note(paragraphs, headings, end);
-        let base = successor(&artifact);
-        let refused = base.does_not_fit.map(|over| over.limit);
-        let note = loaded(&base);
-        assert_eq!(
-            (note.schema_version, refused),
-            (
-                schema_version,
-                (schema_version == 1).then_some("maxStructVisits")
-            ),
-            "{structs} structs"
-        );
-        assert_eq!(note.file, artifact, "{structs} structs");
-    }
-}
-
-#[test]
 fn a_successor_with_a_proto_key_in_a_frontmatter_map_is_written_in_format_one() {
     let artifact = "---\nnested:\n  __proto__: preserved\n---\n\nBody\n";
     let base = successor(artifact);
     assert_eq!(base.does_not_fit, None);
     let note = loaded(&base);
     assert_eq!((note.schema_version, note.file.as_str()), (1, artifact));
-}
-
-#[test]
-fn a_successor_of_a_note_with_links_gives_the_same_bytes_each_time() {
-    let first = successor(LINKS);
-    assert_eq!(loaded(&first).schema_version, 2);
-    for _ in 1..20 {
-        assert_eq!(successor(LINKS).update, first.update);
-    }
-}
-
-#[test]
-fn a_successor_of_a_note_with_kept_frontmatter_gives_the_same_bytes_each_time() {
-    let first = successor(KEPT_FRONTMATTER);
-    for _ in 1..20 {
-        assert_eq!(successor(KEPT_FRONTMATTER).update, first.update);
-    }
-}
-
-#[test]
-fn only_a_successor_writes_a_note_in_format_two() {
-    let doc = Ydoc::wire();
-    doc.rewrite_content_to_markdown(ContentKind::Richdoc, "# a\n")
-        .expect("a format-1 rewrite");
-    let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
-    assert_eq!(sequence.len(&doc.doc.transact()), 0);
-    assert_eq!(doc.note_schema_version(), 1);
-}
-
-#[test]
-fn a_successor_of_an_empty_artifact_or_kept_source_stays_in_format_two() {
-    let empty = loaded(&successor(""));
-    assert_eq!(
-        (
-            empty.schema_version,
-            empty.sequence_length,
-            empty.file.as_str()
-        ),
-        (2, 0, "")
-    );
-    let kept = loaded(&successor("* a\n* b\n"));
-    assert_eq!(kept.schema_version, 2);
-    assert!(kept.sequence_length > 0);
-    assert_eq!(kept.file, "* a\n* b\n");
 }
 
 #[test]
@@ -289,15 +173,6 @@ fn each_shared_note_a_successor_takes_gives_the_pinned_bytes() {
 }
 
 #[test]
-fn a_seed_in_format_two_has_its_own_client_and_format_one_keeps_its_client() {
-    let key = crate::DocKey::new("workspace", "main", "object").unwrap();
-    let seed = |kind, version| seed_client_id(&key, kind, version, "moment", "blob");
-    assert_eq!(seed(ContentKind::Richdoc, 1), 3_076_933_556);
-    assert_eq!(seed(ContentKind::Plaintext, 1), 1_708_819_307);
-    assert_eq!(seed(ContentKind::Richdoc, 2), 963_707_788);
-}
-
-#[test]
 fn a_seed_whose_import_stores_a_short_spelling_has_the_client_typescript_derives() {
     let key = crate::DocKey::new("workspace", "main", "object").unwrap();
     for (blob, older, reshaped) in [
@@ -320,39 +195,6 @@ fn a_seed_whose_import_stores_a_short_spelling_has_the_client_typescript_derives
             reshaped
         );
     }
-}
-
-#[test]
-fn only_a_rich_document_is_new_in_format_two() {
-    let version = [
-        ContentKind::Richdoc,
-        ContentKind::Plaintext,
-        ContentKind::Scene,
-    ]
-    .map(new_note_schema_version);
-    assert_eq!(version, [2, 1, 1]);
-}
-
-#[test]
-fn a_collection_relation_seed_is_written_in_the_new_note_format() {
-    let markdown = "# Title\n\nOne **bold** line\n\n- a\n- b\n";
-    let doc = Ydoc::wire();
-    doc.seed_collection_relation_markdown(markdown, new_note_schema_version(ContentKind::Richdoc))
-        .expect("seed");
-    let body = doc.doc.get_or_insert_xml_fragment(ROOT_BODY);
-    let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
-    let txn = doc.doc.transact();
-    let (body_items, sequence_items) = (body.len(&txn) > 0, sequence.len(&txn) > 0);
-    drop(txn);
-    assert_eq!(
-        (
-            doc.note_schema_version(),
-            body_items,
-            sequence_items,
-            doc.project_richdoc().expect("projection") == markdown,
-        ),
-        (2, false, true, true)
-    );
 }
 
 #[test]

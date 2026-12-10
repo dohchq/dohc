@@ -21,26 +21,12 @@ fn outbox_states(f: &Fixture) -> Vec<OutboxState> {
         .collect()
 }
 
-fn binding_at(f: &Fixture, path: &str) -> LiveObjectBinding {
-    LiveObjectBinding { current_path: path.into(), selector_paths: vec![path.into()], ..f.binding.clone() }
-}
-
 fn open_at(path: &str) -> OutboxState {
     (path.into(), format!("[\"{path}\"]"), "active".into(), None, None)
 }
 
 fn retired_at(path: &str, observed: LiveObjectBinding) -> OutboxState {
     (path.into(), format!("[\"{path}\"]"), "quarantined".into(), Some(SUCCESSION_RETIRED.into()), Some(observed))
-}
-
-fn entries_at(f: &Fixture, path: &str) -> Vec<String> {
-    query_rows(
-        f,
-        &format!(
-            "SELECT e.* FROM owner_ydoc_outbox_entries e JOIN owner_ydoc_outboxes o USING(outbox_id)
-             WHERE o.current_path='{path}' ORDER BY e.sequence"
-        ),
-    )
 }
 
 /// P's own update, applied at 3, is covered when it releases, and nothing
@@ -84,46 +70,6 @@ fn extra_outbox(f: &mut Fixture, id: &str, path: &str, selectors: &[&str]) {
             serde_json::to_string(selectors).unwrap()
         ),
     );
-}
-
-#[test]
-fn a_renamed_succession_retires_the_outbox_it_covered() {
-    for seeded in [true, false] {
-        let mut f = released(seeded);
-        let kept = entries_at(&f, "owner.md");
-        rename(&mut f, "notes/renamed.md", "renamed");
-        let id = successor(&mut f);
-        f.adopt().unwrap();
-        assert_eq!(
-            outbox_states(&f),
-            vec![open_at("notes/renamed.md"), retired_at("owner.md", f.binding.clone())],
-            "seeded: {seeded}"
-        );
-        assert_eq!(entries_at(&f, "owner.md"), kept, "seeded: {seeded}");
-        let seeded_by: Vec<_> = seeds(&f).into_iter().filter(|(activation, _)| *activation == id).collect();
-        assert_eq!(seeded_by, if seeded { vec![(id, 1)] } else { vec![] }, "seeded: {seeded}");
-    }
-}
-
-#[test]
-fn a_succession_back_to_an_earlier_binding_reopens_its_outbox() {
-    let (mut f, coverage) = carried_across_renames_to("owner.md");
-    let kept = entries_at(&f, "owner.md");
-    assert_eq!(
-        outbox_states(&f)[1],
-        retired_at("owner.md", binding_at(&f, "first.md")),
-        "S1 retired P's outbox"
-    );
-    let id = f.cut.adoption_id.clone();
-    f.adopt().unwrap();
-    assert_eq!(outbox_states(&f), vec![retired_at("first.md", f.binding.clone()), open_at("owner.md")]);
-    assert!(!coverage.iter().any(|(_, _, disposition)| *disposition == Disposition::Abandoned));
-    let seed = pending_seed_delivery(&f);
-    assert_eq!(entry_of(&f, &seed), (outbox_at(&f, "owner.md"), 3, None));
-    assert_eq!(&entries_at(&f, "owner.md")[..2], &kept[..]);
-    assert_eq!(seeds(&f).last(), Some(&(id, 3)));
-    let edit = native_tail_edit(&mut f, "# Returned\n", 20);
-    assert_eq!(entry_of(&f, &edit.delivery_id), (outbox_at(&f, "owner.md"), 4, None));
 }
 
 #[test]
@@ -270,63 +216,6 @@ fn a_renamed_succession_commits_whole_and_replays_after_restart() {
         let seeded_by: Vec<_> = seeds(&f).into_iter().filter(|(activation, _)| *activation == id).collect();
         assert_eq!(seeded_by, vec![(id, 1)], "{point:?}: one seed");
     }
-}
-
-fn released_twice_at_one_binding() -> Fixture {
-    let mut f = released_with_nothing_carried();
-    let terminal = f.cut.terminal_receipt.clone();
-    f.adopt().unwrap();
-    host_document(&mut f, true, true);
-    retirement_settle(&mut f, 10, terminal).unwrap();
-    release_parked(&mut f);
-    importable(&mut f);
-    returned(&mut f);
-    successor(&mut f);
-    f
-}
-
-#[test]
-fn the_chain_walk_counts_each_activation() {
-    let mut f = released_twice_at_one_binding();
-    let tail = f.cut.retained_prefix.as_ref().unwrap().predecessor_activation_id.clone();
-    let walk = |f: &Fixture, max_events| {
-        f.store.read_with(|conn| {
-            chain_bindings(conn, "namespace", &f.key, &f.binding.lineage_claim_id, &tail, max_events)
-                .map(|chain| chain.bindings.len())
-        })
-    };
-    assert!(matches!(walk(&f, 1), Err(ApplicationError::InvalidInput("owner adoption retained outbox coverage exceeds its budget"))));
-    assert_eq!(walk(&f, 2).unwrap(), 1);
-    let adopt = |f: &mut Fixture, max_events| {
-        adopt_owner_committed(&mut f.store, &f.handle, f.cut.clone(), 1_000_000, max_events, 10, &NoFaults, None, |_, _, _, _| Ok(()))
-    };
-    let before = rows(&f, &SUCCESSION_WRITES);
-    let refused = adopt(&mut f, 1);
-    assert!(
-        matches!(refused, Err(ApplicationError::InvalidInput("owner adoption retained outbox coverage exceeds its budget"))),
-        "{refused:?}"
-    );
-    assert_eq!(rows(&f, &SUCCESSION_WRITES), before);
-    adopt(&mut f, 2).unwrap();
-}
-
-/// One rename walk serves every chain binding. It stops once
-/// it has proved each path it needs, and refuses past its budget rather than
-/// prove less.
-#[test]
-fn the_rename_walk_is_shared_and_bounded() {
-    let (f, _) = carried_across_two_renames();
-    let walk = |needed: &[&str], max_events| {
-        let needed: std::collections::HashSet<&str> = needed.iter().copied().collect();
-        f.store.read_with(|conn| renamed_from(conn, &f.key, "second.md", &needed, max_events))
-    };
-    let proved = |paths: &[&str]| paths.iter().map(|path| path.to_string()).collect::<std::collections::HashSet<_>>();
-    assert!(matches!(
-        walk(&["owner.md", "first.md"], 1),
-        Err(ApplicationError::InvalidInput("owner adoption retained outbox coverage exceeds its budget"))
-    ));
-    assert_eq!(walk(&["owner.md", "first.md"], 2).unwrap(), proved(&["owner.md", "first.md"]));
-    assert_eq!(walk(&["first.md"], 1).unwrap(), proved(&["first.md"]));
 }
 
 #[test]

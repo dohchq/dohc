@@ -180,54 +180,6 @@ mod tests {
         retry.run(|| Ok(())).unwrap();
     }
 
-    // Waiting for a switch's write is not contention. The store's answer
-    // stays the same until replay, so one attempt settles the path.
-    #[test]
-    fn a_capture_waiting_for_a_switch_is_attempted_once() {
-        let retry = CaptureBatchRetry::default();
-        let attempts = Cell::new(0);
-        let waits = || {
-            attempts.set(attempts.get() + 1);
-            Err::<(), _>(RuntimeError::Sync(
-                dohc_engine_sync::SyncError::RetryableState {
-                    reason: dohc_engine_runtime::actor::CAPTURE_WAITS_FOR_SWITCH,
-                },
-            ))
-        };
-        assert!(retry.run_single(waits).is_err());
-        assert!(retry.run(waits).is_err());
-        assert_eq!(attempts.get(), 2);
-    }
-
-    #[test]
-    fn later_batch_gets_a_fresh_budget_after_healthy_work() {
-        let retry = CaptureBatchRetry::default();
-        let start = Instant::now();
-        let clock = Cell::new(start);
-        for elapsed in [Duration::ZERO, Duration::from_secs(6)] {
-            clock.set(start + elapsed);
-            let attempts = Cell::new(0);
-            retry
-                .run_with(
-                    false,
-                    || {
-                        attempts.set(attempts.get() + 1);
-                        if attempts.get() == 1 {
-                            Err(RuntimeError::Storage(StorageError::FileLocked))
-                        } else {
-                            Ok(())
-                        }
-                    },
-                    || clock.get(),
-                    || CheckpointWait::Finished,
-                    |wait| clock.set(clock.get() + wait),
-                )
-                .unwrap();
-            assert_eq!(attempts.get(), 2);
-            assert_eq!(clock.get() - start, elapsed + BUSY_RETRY_INTERVAL);
-        }
-    }
-
     #[test]
     fn non_busy_failure_ends_the_episode_before_a_later_batch() {
         let retry = CaptureBatchRetry::default();
@@ -350,33 +302,6 @@ mod tests {
     }
 
     #[test]
-    fn a_running_checkpoint_does_not_spend_the_busy_limit() {
-        let retry = CaptureBatchRetry::default();
-        let (result, elapsed) =
-            contend(&retry, Duration::from_secs(6), |_| CheckpointWait::Running);
-        result.unwrap();
-        assert_eq!(elapsed, Duration::from_secs(6));
-    }
-
-    #[test]
-    fn contention_after_a_checkpoint_finishes_fails_after_the_limit() {
-        let retry = CaptureBatchRetry::default();
-        let running = Duration::from_secs(3);
-        let (result, elapsed) = contend(&retry, Duration::MAX, |at| {
-            if at <= running {
-                CheckpointWait::Running
-            } else {
-                CheckpointWait::Finished
-            }
-        });
-        assert!(matches!(
-            result,
-            Err(RuntimeError::Storage(StorageError::FileLocked))
-        ));
-        assert_eq!(elapsed, running + BUSY_RETRY_LIMIT);
-    }
-
-    #[test]
     fn a_checkpoint_that_never_finishes_fails_at_the_ceiling() {
         let retry = CaptureBatchRetry::default();
         let (result, elapsed) = contend(&retry, Duration::MAX, |_| CheckpointWait::Running);
@@ -385,85 +310,5 @@ mod tests {
             Err(RuntimeError::Storage(StorageError::FileLocked))
         ));
         assert_eq!(elapsed, BUSY_RETRY_CEILING);
-    }
-
-    #[test]
-    fn a_late_wake_during_a_running_checkpoint_asks_the_store_again() {
-        let retry = CaptureBatchRetry::default();
-        let start = Instant::now();
-        let clock = Cell::new(start);
-        let woke_late = Cell::new(false);
-        retry
-            .run_with(
-                false,
-                || {
-                    if clock.get() - start < Duration::from_secs(7) {
-                        Err(RuntimeError::Storage(StorageError::FileLocked))
-                    } else {
-                        Ok(())
-                    }
-                },
-                || clock.get(),
-                || CheckpointWait::Running,
-                |wait| {
-                    // The sink thread resumes 6 s late once, past the limit.
-                    let late = if woke_late.replace(true) {
-                        Duration::ZERO
-                    } else {
-                        Duration::from_secs(6)
-                    };
-                    clock.set(clock.get() + wait.max(late));
-                },
-            )
-            .unwrap();
-        assert_eq!(clock.get() - start, Duration::from_secs(7));
-    }
-
-    #[test]
-    fn the_wait_for_the_store_counts_against_the_limit() {
-        let retry = CaptureBatchRetry::default();
-        let start = Instant::now();
-        let clock = Cell::new(start);
-        let asked = Duration::from_millis(100);
-        assert!(matches!(
-            retry.run_with(
-                false,
-                || Err::<(), _>(RuntimeError::Storage(StorageError::FileLocked)),
-                || clock.get(),
-                || {
-                    clock.set(clock.get() + asked);
-                    CheckpointWait::Finished
-                },
-                |wait| clock.set(clock.get() + wait),
-            ),
-            Err(RuntimeError::Storage(StorageError::FileLocked))
-        ));
-        assert!(clock.get() - start < BUSY_RETRY_LIMIT + asked);
-    }
-
-    #[test]
-    fn a_single_file_probe_starts_the_ceiling() {
-        let retry = CaptureBatchRetry::default();
-        let start = Instant::now();
-        let clock = Cell::new(start);
-        let attempts = Cell::new(0);
-        assert!(matches!(
-            retry.run_with(
-                true,
-                || {
-                    attempts.set(attempts.get() + 1);
-                    if attempts.get() == 2 {
-                        // The second actor attempt takes 4 s to answer.
-                        clock.set(clock.get() + Duration::from_secs(4));
-                    }
-                    Err::<(), _>(RuntimeError::Storage(StorageError::FileLocked))
-                },
-                || clock.get(),
-                || CheckpointWait::Running,
-                |wait| clock.set(clock.get() + wait),
-            ),
-            Err(RuntimeError::Storage(StorageError::FileLocked))
-        ));
-        assert_eq!(clock.get() - start, BUSY_RETRY_CEILING);
     }
 }

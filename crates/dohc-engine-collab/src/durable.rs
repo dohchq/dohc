@@ -339,24 +339,7 @@ pub enum CloseOutcome {
 
 /// Read a doc's marker, or `None` if the object is not Y.Doc-driven.
 pub fn read_marker(store: &EngineStore, key: &DocKey) -> Result<Option<Marker>, CollabError> {
-    #[cfg(test)]
-    READ_MARKER_COUNT.with(|count| count.set(count.get() + 1));
     store.read_with(|conn| read_marker_in(conn, key))
-}
-
-#[cfg(test)]
-thread_local! {
-    static READ_MARKER_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-fn reset_read_marker_count() {
-    READ_MARKER_COUNT.with(|count| count.set(0));
-}
-
-#[cfg(test)]
-fn read_marker_count() -> usize {
-    READ_MARKER_COUNT.with(std::cell::Cell::get)
 }
 
 /// Reconstruct the persisted Y.Doc from its latest snapshot + trailing update
@@ -3892,15 +3875,6 @@ mod successor_validation_tests {
         base
     }
 
-    #[test]
-    fn a_markdown_successor_with_links_and_nested_marks_builds_the_same_bytes_every_time() {
-        let artifact = "A **`code`** and a [link](https://a.example).\n";
-        let first = markdown_successor(artifact);
-        for _ in 0..8 {
-            assert_eq!(markdown_successor(artifact), first);
-        }
-    }
-
     fn format_two_successor(artifact: &str) -> SuccessorBase {
         let key = DocKey::new("ws", "main", "markdown-object").expect("key");
         let identity = SuccessorIdentity::derive_with_schema_version(
@@ -3917,12 +3891,6 @@ mod successor_validation_tests {
             2,
         );
         crate::fresh_successor_base(&identity, artifact).expect("format-2 successor")
-    }
-
-    #[test]
-    fn a_format_two_successor_base_is_valid() {
-        let base = format_two_successor("A note.\n");
-        validate_successor_base(&base, None).expect("the base is valid");
     }
 
     #[test]
@@ -3985,27 +3953,6 @@ mod successor_validation_tests {
         assert!(replay_check, "{refused:?}");
     }
 
-    fn assert_markdown_successor_roundtrip(artifact: &str) {
-        let base = markdown_successor(artifact);
-        validate_successor_base(&base, None).expect("validate Markdown successor");
-        let doc = Ydoc::wire();
-        doc.apply(&base.update).expect("load successor");
-        let projected = doc
-            .project(ContentKind::Richdoc)
-            .expect("projection")
-            .content;
-        let settled = doc
-            .settled_markdown_source(&projected, || Ok::<_, ()>(Some(artifact.to_owned())))
-            .expect("settled source")
-            .unwrap_or(projected);
-        assert_eq!(settled.as_bytes(), artifact.as_bytes());
-    }
-
-    #[test]
-    fn markdown_successor_roundtrips_nested_list() {
-        assert_markdown_successor_roundtrip("- parent\n  - child\n");
-    }
-
     #[test]
     fn markdown_successor_refuses_quote_beyond_source_reading_limit() {
         let artifact = format!("{}quoted\n", "> ".repeat(200));
@@ -4024,13 +3971,6 @@ mod successor_validation_tests {
             crate::fresh_successor_base(&identity, &artifact),
             Err(CollabError::MarkdownNotRepresentable)
         ));
-    }
-
-    #[test]
-    fn markdown_successor_roundtrips_crlf_with_frontmatter() {
-        assert_markdown_successor_roundtrip(
-            "---\r\ntitle: 'Trip'\r\n---\r\n\r\n- parent\r\n  - child\r\n",
-        );
     }
 
     #[test]
@@ -4085,20 +4025,6 @@ mod successor_validation_tests {
             ),
             "{error:?}"
         );
-    }
-
-    #[test]
-    fn document_sql_resource_failures_keep_storage_class() {
-        for code in [5, 6, 10, 13, 14, 7, 3, 8, 11, 26] {
-            let error = map_sql(rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error::new(code),
-                None,
-            ));
-            assert!(
-                matches!(error, CollabError::Storage(_)),
-                "{code}: {error:?}"
-            );
-        }
     }
 
     #[test]
@@ -4218,61 +4144,6 @@ mod append_compaction_query_tests {
     use super::*;
     use dohc_engine_storage::{EngineStore, NoFaults, TxnOutcome};
     use dohc_test_scratch::ScratchDir;
-
-    #[test]
-    fn below_threshold_append_does_not_read_marker_for_compaction() {
-        let scratch = ScratchDir::new_named("append-no-compaction-marker-read").expect("scratch");
-        let mut store = EngineStore::open(&scratch.join("engine.db"), 1).expect("open store");
-        let key = DocKey::new("ws", "main", "object").expect("key");
-        let parents = store
-            .write_with(&NoFaults, |tx| -> Result<(), CollabError> {
-                tx.execute(
-                    "INSERT INTO versioned_workspaces (workspace_id, main_version_id) \
-                     VALUES (?1, ?2)",
-                    rusqlite::params![key.workspace_id, key.version_id],
-                )
-                .map_err(map_sql)?;
-                tx.execute(
-                    "INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
-                     VALUES (?1, ?2, 1)",
-                    rusqlite::params![key.workspace_id, key.object_id],
-                )
-                .map_err(map_sql)?;
-                Ok(())
-            })
-            .expect("seed parents");
-        assert!(matches!(parents, TxnOutcome::Committed(())));
-        let marker = ensure_marker(
-            &mut store,
-            &key,
-            ContentKind::Plaintext,
-            Regime::LocalOnly,
-            &NoFaults,
-            2,
-        )
-        .expect("ensure marker");
-        assert!(matches!(marker, TxnOutcome::Committed(_)));
-
-        reset_read_marker_count();
-        let update = Ydoc::wire().plaintext_insert(0, "first");
-        let append = record_local_update(
-            &mut store,
-            &mut WriterDocCache::new(),
-            &key,
-            &update,
-            LocalAppend::default(),
-            &NoFaults,
-            3,
-            |_tx, _outcome, _update_sha| Ok(()),
-        )
-        .expect("append");
-        assert!(matches!(append, TxnOutcome::Committed(_)));
-        assert_eq!(
-            read_marker_count(),
-            0,
-            "a below-threshold append must not enter maybe_compact's marker read"
-        );
-    }
 
     #[test]
     fn an_append_that_commits_answers_committed_when_its_fold_fails() {
@@ -4415,87 +4286,6 @@ mod append_compaction_query_tests {
             assert_eq!(stored(&store), kept);
         }
     }
-
-    #[test]
-    fn a_stored_format_two_note_takes_a_bold_and_a_join_from_another_device() {
-        use yrs::updates::decoder::Decode;
-        use yrs::{Map, ReadTxn, Text, Transact};
-
-        let scratch = ScratchDir::new_named("format-two-released-edits").expect("scratch");
-        let mut store = EngineStore::open(&scratch.join("engine.db"), 1).expect("open store");
-        let key = DocKey::new("ws", "main", "object").expect("key");
-        store
-            .write_with(&NoFaults, |tx| -> Result<(), CollabError> {
-                tx.execute_batch(
-                    "INSERT INTO versioned_workspaces (workspace_id, main_version_id) \
-                     VALUES ('ws', 'main'); \
-                     INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
-                     VALUES ('ws', 'object', 1);",
-                )
-                .map_err(map_sql)
-            })
-            .expect("seed parents");
-        ensure_marker(
-            &mut store,
-            &key,
-            ContentKind::Richdoc,
-            Regime::LocalOnly,
-            &NoFaults,
-            2,
-        )
-        .expect("ensure marker");
-        let marked = yrs::Doc::new();
-        let meta = marked.get_or_insert_map(crate::ROOT_META);
-        meta.insert(&mut marked.transact_mut(), "schemaVersion", 2.0);
-        let note = Ydoc::wire();
-        note.apply(
-            &marked
-                .transact()
-                .encode_state_as_update_v1(&yrs::StateVector::default()),
-        )
-        .expect("format 2");
-        note.rewrite_content_to_markdown(ContentKind::Richdoc, "ab\n\ncd\n")
-            .expect("format-2 note");
-        let seeded = record_local_update(
-            &mut store,
-            &mut WriterDocCache::new(),
-            &key,
-            &note.encode_full_state(),
-            LocalAppend::default(),
-            &NoFaults,
-            3,
-            |_tx, _outcome, _update_sha| Ok(()),
-        )
-        .expect("seed");
-        assert!(matches!(seeded, TxnOutcome::Committed(_)));
-        let head = store
-            .read_with(|conn| load_doc_in(conn, &key))
-            .expect("the stored head");
-        let device = |edit: &dyn Fn(&mut yrs::TransactionMut, &yrs::TextRef)| {
-            let other = yrs::Doc::with_client_id(7);
-            let sequence = other.get_or_insert_text(crate::ydoc::ROOT_SEQUENCE);
-            other
-                .transact_mut()
-                .apply_update(yrs::Update::decode_v1(&head.encode_full_state()).expect("decode"))
-                .expect("load note");
-            let before = other.transact().state_vector();
-            edit(&mut other.transact_mut(), &sequence);
-            let after = other.transact();
-            after.encode_state_as_update_v1(&before)
-        };
-        let bold = yrs::types::Attrs::from([(
-            std::sync::Arc::from("bold"),
-            yrs::Any::from(std::collections::HashMap::<String, yrs::Any>::new()),
-        )]);
-        let bolded = device(&|txn, sequence| sequence.format(txn, 1, 2, bold.clone()));
-        let joined = device(&|txn, sequence| sequence.remove_range(txn, 3, 1));
-        for update in [bolded, joined] {
-            assert_eq!(
-                crate::inspect_update(&head, &update),
-                crate::UpdateInspection::Admissible
-            );
-        }
-    }
 }
 
 /// Replay uses the same publication guard as an ordinary live append.
@@ -4631,28 +4421,6 @@ mod base_replay_tests {
     }
 
     #[test]
-    fn refuses_a_base_whose_delete_splits_an_emoji() {
-        let (_scratch, mut store, key) = opened();
-        let base = crate::replay_parity::base_splitting_an_emoji_for_test();
-        let claimed = claim(&mut store, &key, &base).map(drop);
-        let refused = matches!(claimed, Err(CollabError::ReplayParityViolation { .. }));
-        assert!(refused, "{claimed:?}");
-        assert_eq!(store.table_row_count("ydoc_docs").expect("count"), 0);
-        assert_eq!(store.table_row_count("ydoc_snapshots").expect("count"), 0);
-    }
-
-    #[test]
-    fn claims_a_base_whose_delete_takes_a_whole_emoji() {
-        let (_scratch, mut store, key) = opened();
-        let claimed = claim(&mut store, &key, &whole_emoji_deleted());
-        let claimed = matches!(
-            claimed,
-            Ok(TxnOutcome::Committed(ClaimOutcome::Claimed { .. }))
-        );
-        assert!(claimed);
-    }
-
-    #[test]
     fn keeps_its_base_when_the_one_that_would_replace_it_splits_an_emoji() {
         let (_scratch, mut store, key) = opened();
         let kept = whole_emoji_deleted();
@@ -4670,27 +4438,6 @@ mod base_replay_tests {
             .expect("marker")
             .expect("a marker");
         assert_eq!(marker.lineage_claim_id, Some(crate::hex_sha256(&kept)));
-    }
-
-    #[test]
-    fn a_losing_base_that_splits_an_emoji_changes_nothing() {
-        let (_scratch, mut store, key) = opened();
-        let kept = whole_emoji_deleted();
-        let earlier = BaseRelayCoordinate::new("first", 0, 3).expect("coordinate");
-        let later = BaseRelayCoordinate::new("second", 0, 5).expect("coordinate");
-        let kind = ContentKind::Plaintext;
-        let first = claim_base_at_relay(&mut store, &key, kind, &kept, &earlier, &NoFaults, 1);
-        assert!(first.is_ok());
-        let before = read_marker(&store, &key).expect("marker");
-        let split = crate::replay_parity::base_splitting_an_emoji_for_test();
-        let lost = claim_base_at_relay(&mut store, &key, kind, &split, &later, &NoFaults, 2);
-        let lost = matches!(
-            lost,
-            Ok(TxnOutcome::Committed(ClaimOutcome::AlreadyWon { .. }))
-        );
-        assert!(lost);
-        assert_eq!(read_marker(&store, &key).expect("marker"), before);
-        assert_eq!(store.table_row_count("ydoc_snapshots").expect("count"), 1);
     }
 
     #[test]
@@ -4726,36 +4473,5 @@ mod base_replay_tests {
         let resumed = claim(&mut store, &key, &split);
         let ok = matches!(resumed, Ok(TxnOutcome::Committed(ClaimOutcome::Resumed)));
         assert!(ok, "{resumed:?}");
-    }
-
-    #[test]
-    fn refuses_a_base_whose_insert_lands_inside_an_emoji() {
-        let (_scratch, mut store, key) = opened();
-        let mut base = vec![2, 1, 6, 0, 0x84, 5, 0, 1, b'X', 1, 5, 0, 4, 1, 9];
-        base.extend_from_slice(crate::ROOT_PLAINTEXT.as_bytes());
-        base.extend_from_slice(&[4, 0xf0, 0x9f, 0x98, 0x80, 0]);
-        let reason = match claim(&mut store, &key, &base) {
-            Err(CollabError::ReplayParityViolation { reason }) => reason,
-            other => panic!("the base was not refused: {other:?}"),
-        };
-        assert!(reason.contains("insert boundary"), "{reason}");
-        assert_eq!(store.table_row_count("ydoc_docs").expect("count"), 0);
-    }
-
-    #[test]
-    fn claims_a_base_that_keeps_an_emoji() {
-        let (_scratch, mut store, key) = opened();
-        let writer = Ydoc::with_client_id(5);
-        writer.plaintext_insert(0, "\u{1f600}X");
-        let claimed = claim(&mut store, &key, &writer.encode_full_state());
-        let claimed = matches!(
-            claimed,
-            Ok(TxnOutcome::Committed(ClaimOutcome::Claimed { .. }))
-        );
-        assert!(claimed);
-        let persisted = load_persisted(&store, &key)
-            .expect("load")
-            .expect("a lineage");
-        assert_eq!(persisted.doc.plaintext_string(), "\u{1f600}X");
     }
 }

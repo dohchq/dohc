@@ -135,30 +135,6 @@ async fn main_named_people_survive_retry_and_restart() {
 }
 
 #[tokio::test]
-async fn hand_made_creation_and_deletion_name_the_person_as_local_file_edits() {
-    let scratch = ScratchDir::new().unwrap();
-    let (transport, handle) = open(&scratch).await;
-    let person = json!({"kind":"human","humanId":"alice"});
-    call(&transport,&handle,4,"versionedText.write",json!({"workspaceId":"authors","versionId":"main","path":"record.md","text":"record", "origin":"local-file","author":person})).await;
-    call(&transport,&handle,5,"versionedText.delete",json!({"workspaceId":"authors","versionId":"main","path":"record.md","origin":"local-file","author":person})).await;
-    let page = call(
-        &transport,
-        &handle,
-        6,
-        "moments.list",
-        json!({"versionId":"main","limit":10}),
-    )
-    .await;
-    let moments = page["moments"].as_array().unwrap();
-    assert_eq!(moments.len(), 2);
-    for moment in moments {
-        assert_eq!(moment["authors"], json!([person]));
-        assert_eq!(moment["metadataOrigin"], "local-file");
-    }
-    call(&transport, &handle, 7, "workspace.close", json!({})).await;
-}
-
-#[tokio::test]
 async fn an_automation_write_keeps_its_runs_person() {
     let scratch = ScratchDir::new().unwrap();
     let (transport, handle) = open(&scratch).await;

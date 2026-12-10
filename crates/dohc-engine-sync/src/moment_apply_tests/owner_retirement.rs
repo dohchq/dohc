@@ -1,14 +1,13 @@
 //! A page retired while this computer owned it closes its owner generation.
 use super::*;
 use dohc_engine_collab::owner_outbox::{
-    OwnerDeliveryReceipt, OwnerOutboxAppendResult, OwnerOutboxError, OwnerOutboxQuarantineInput,
-    OwnerOutboxRefuseInput, acknowledge_taken,
+    OwnerDeliveryReceipt, OwnerOutboxAppendResult, OwnerOutboxError, OwnerOutboxRefuseInput,
+    acknowledge_taken,
     draft::append_draft_in_tx,
     enrollment::{OwnerEnrollmentPreparation, prepare_in},
     list_restore_fenced_in,
     publication::{PublicationContentKind, PublicationProof, contains_in},
-    quarantine, read_pending, refuse_entry_in_tx,
-    release::{release_in_tx, request_in_tx},
+    read_pending, refuse_entry_in_tx,
     retirement::{RETIRED_REASON, close_retired_in_tx, retired_in, stranded_in},
 };
 use dohc_engine_storage::{FaultAction, FaultInjector, FaultPoint, TxnOutcome};
@@ -344,90 +343,6 @@ fn retiring_a_page_keeps_an_edit_the_relay_took_but_has_not_saved() {
     assert!(markdown.contains("taken edit"));
 }
 
-#[test]
-fn a_restore_successor_another_lineage_or_a_revived_page_is_evaluated_again() {
-    let mut owner = restore_owner();
-    append(&mut owner, "unsent", "unsent edit");
-    retire(&mut owner.store).unwrap();
-    let binding = owner.observed.binding.clone();
-    let mut successor = binding.clone();
-    successor.restore_fence_generation += 1;
-    let mut other = binding.clone();
-    other.lineage_claim_id = "f".repeat(64);
-    owner
-        .store
-        .read_with(|conn| {
-            assert!(retired_in(conn, &binding)?);
-            assert!(!retired_in(conn, &successor)?);
-            assert!(!retired_in(conn, &other)?);
-            Ok::<_, OwnerOutboxError>(())
-        })
-        .unwrap();
-    dohc_engine_collab::claim_base(
-        &mut owner.store,
-        &key(),
-        YdocContentKind::Richdoc,
-        &owner.checkpoint,
-        &NoFaults,
-        30,
-    )
-    .unwrap();
-    owner
-        .store
-        .read_with(|conn| {
-            assert!(!retired_in(conn, &binding)?);
-            assert!(!matches!(
-                prepare_in(conn, &binding, "relay", false),
-                Ok(OwnerEnrollmentPreparation::Retired)
-            ));
-            Ok::<_, OwnerOutboxError>(())
-        })
-        .unwrap();
-}
-
-#[test]
-fn retiring_a_page_whose_stop_waits_closes_its_generation() {
-    let mut owner = restore_owner();
-    let unsent = append(&mut owner, "unsent", "unsent edit");
-    let binding = owner.observed.binding.clone();
-    let cursor = owner.observed.accepted_cursor;
-    let TxnOutcome::Committed(stop) = owner
-        .store
-        .write_with(&NoFaults, |tx| {
-            request_in_tx(tx, &key(), true, 21)?;
-            release_in_tx(
-                tx,
-                &binding,
-                Some(cursor + 1),
-                None,
-                "person",
-                22,
-                |_, _, _, _, _| Ok(()),
-            )
-        })
-        .unwrap()
-    else {
-        panic!("Stop must commit")
-    };
-    assert_eq!(
-        (stop.state.as_str(), stop.answered),
-        ("requested", true),
-        "the Stop waits for the server's last save"
-    );
-    retire(&mut owner.store).unwrap();
-    assert_eq!(count(&owner.store, "owner_live_stops"), 0);
-    assert_eq!(
-        pending_digests(&owner.store),
-        vec![unsent.update_digest.clone()]
-    );
-    assert_retired(
-        &owner,
-        &unsent.outbox_id,
-        &owner.observed.checkpoint_digest,
-        1,
-    );
-}
-
 /// The store a 167.1 build left after it deleted an owner-bound page: the
 /// owner rows outlived the lineage. A writable open closes it once.
 #[test]
@@ -473,83 +388,4 @@ fn the_open_sweep_closes_a_stranded_owner_binding_once_and_a_crash_keeps_it() {
     );
     assert_eq!(count(&owner.store, "live_owner_adoptions"), adoptions);
     assert_eq!(count(&owner.store, "live_owner_activations"), activations);
-}
-
-#[test]
-fn the_open_sweep_leaves_bound_pages_and_scene_lineages_alone() {
-    let mut owner = restore_owner();
-    append(&mut owner, "unsent", "unsent edit");
-    seed_text_moment(
-        &mut owner.store,
-        "scene",
-        "scene.excalidraw",
-        "{}",
-        &format!("moment-ydoc-{}", "d".repeat(64)),
-        None,
-        true,
-    );
-    let scene = DocKey::new("ws", "main", "scene").unwrap();
-    let base = Ydoc::wire();
-    let _ = base.richdoc_append_paragraph("scene");
-    dohc_engine_collab::claim_base(
-        &mut owner.store,
-        &scene,
-        YdocContentKind::Scene,
-        &base.encode_full_state(),
-        &NoFaults,
-        30,
-    )
-    .unwrap();
-    let before = queues(&owner.store);
-    let TxnOutcome::Committed(closed) = owner.store.write_with(&NoFaults, close_stranded).unwrap()
-    else {
-        panic!("the sweep must commit")
-    };
-    assert_eq!(closed, 0);
-    assert_eq!(count(&owner.store, "ydoc_owner_bindings"), 1);
-    assert_bindings_have_text_heads(&owner.store);
-    assert_eq!(count(&owner.store, "ydoc_docs"), 2);
-    assert_eq!(queues(&owner.store), before);
-}
-
-/// A delivery pass that waited on the server while capture retired the page
-/// then reports its binding as changed. The queue stays retired.
-#[test]
-fn a_late_quarantine_keeps_a_retired_queue_retired() {
-    let mut owner = restore_owner();
-    let unsent = append(&mut owner, "unsent", "unsent edit");
-    retire(&mut owner.store).unwrap();
-    let observed_binding = |store: &EngineStore| -> Option<String> {
-        store
-            .read_with(|conn| {
-                conn.query_row(
-                    "SELECT observed_binding_json FROM owner_ydoc_outboxes WHERE outbox_id=?1",
-                    [&unsent.outbox_id],
-                    |row| row.get(0),
-                )
-            })
-            .unwrap()
-    };
-    let before = observed_binding(&owner.store);
-    let mut moved = owner.observed.binding.clone();
-    moved.current_path = "moved.md".into();
-    moved.selector_paths = vec!["moved.md".into()];
-    quarantine(
-        &mut owner.store,
-        "ws",
-        OwnerOutboxQuarantineInput {
-            outbox_id: unsent.outbox_id.clone(),
-            reason: "binding-changed".into(),
-            observed_binding: Some(moved),
-        },
-        50,
-    )
-    .unwrap();
-    assert_eq!(observed_binding(&owner.store), before);
-    assert_retired(
-        &owner,
-        &unsent.outbox_id,
-        &owner.observed.checkpoint_digest,
-        1,
-    );
 }

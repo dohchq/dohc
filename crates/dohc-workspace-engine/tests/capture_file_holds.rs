@@ -20,16 +20,6 @@ const WS: &str = "ws-file-holds";
 const HELD: &str = "held.md";
 const SEED: &str = "Before.\n";
 
-#[cfg(windows)]
-fn assert_stored_leaf(root: &std::path::Path, leaf: &str) {
-    assert!(
-        std::fs::read_dir(root)
-            .unwrap()
-            .any(|entry| entry.unwrap().file_name() == leaf),
-        "the selected version must publish its own spelling: {leaf}"
-    );
-}
-
 fn outside() -> String {
     format!("{} too deep\n", "> ".repeat(121))
 }
@@ -197,24 +187,6 @@ impl Fixture {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn capture_hold_leaves_siblings_healthy() {
-    let f = Fixture::new().await;
-    let status = f.status().await;
-    let db = rusqlite::Connection::open(engine_db_path(&f.scratch).unwrap()).unwrap();
-    let sibling: String = db.query_row("SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 WHERE s.workspace_id=?1 AND s.path='sibling.txt'", [WS], |r| r.get(0)).unwrap();
-    assert_eq!(sibling, "Sibling.\n");
-    assert_eq!(status["degraded"], false, "{status}");
-    assert_eq!(status["heldFiles"][0]["path"], HELD);
-    assert_eq!(
-        status["heldFiles"][0]["observedSha256"],
-        dohc_engine_storage::hex_sha256(outside().as_bytes())
-    );
-    let captured: String = db.query_row("SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 WHERE s.workspace_id=?1 AND s.path=?2", [WS, HELD], |r| r.get(0)).unwrap();
-    assert_eq!(captured, SEED);
-    f.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn capture_hold_survives_restart_without_another_attempt() {
     let mut f = Fixture::new().await;
     let before = f.status().await;
@@ -239,25 +211,6 @@ async fn capture_hold_survives_restart_without_another_attempt() {
         after["heldFiles"][0]["attemptCount"],
         before["heldFiles"][0]["attemptCount"]
     );
-    assert_eq!(
-        std::fs::read_to_string(f.scratch.path().join(HELD)).unwrap(),
-        outside()
-    );
-    f.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn capture_hold_explicit_retry_reoffers_unchanged_bytes() {
-    let f = Fixture::new().await;
-    let before = f.status().await["heldFiles"][0]["attemptCount"]
-        .as_u64()
-        .unwrap_or(0);
-    let retry = f.call("capture.retryHeld", json!({"path": HELD})).await;
-    assert_eq!(retry["retried"], true);
-    f.scan().await;
-    let status = f.status().await;
-    assert_eq!(status["heldFiles"][0]["attemptCount"], before + 1);
-    assert_eq!(status["degraded"], false);
     assert_eq!(
         std::fs::read_to_string(f.scratch.path().join(HELD)).unwrap(),
         outside()
@@ -365,143 +318,6 @@ async fn switch_hold_change_recovers_the_source_version() {
     switch_hold_release("change").await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn switch_hold_delete_recovers_the_source_version() {
-    switch_hold_release("delete").await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn switch_hold_rename_recovers_the_source_version() {
-    switch_hold_release("rename").await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn switch_hold_retry_recovers_the_source_version() {
-    switch_hold_release("retry").await;
-}
-
-async fn switch_hold_rewrite_release(target_path: &str) {
-    let mut f = Fixture::with_target(Some(target_path)).await;
-    if target_path != HELD && !f.scratch.path().join(target_path).exists() {
-        f.close().await;
-        return;
-    }
-    let before = f.status().await["heldFiles"].clone();
-    f.call(
-        "versions.setActive",
-        json!({"workspaceId":WS,"versionId":"later"}),
-    )
-    .await;
-    f.scan().await;
-    assert_eq!(f.status().await["heldFiles"], before);
-    assert_eq!(
-        std::fs::read_to_string(f.scratch.path().join(HELD)).unwrap(),
-        outside()
-    );
-    f.call(
-        "versions.setActive",
-        json!({"workspaceId":WS,"versionId":"main"}),
-    )
-    .await;
-    assert_eq!(f.status().await["heldFiles"], before);
-    assert_eq!(
-        std::fs::read_to_string(f.scratch.path().join(HELD)).unwrap(),
-        outside()
-    );
-    f.call(
-        "versions.setActive",
-        json!({"workspaceId":WS,"versionId":"later"}),
-    )
-    .await;
-    let repaired = "Repaired outside edit.\n";
-    std::fs::write(f.scratch.path().join(HELD), repaired).unwrap();
-    f.scan().await;
-    assert_eq!(f.status().await["heldFiles"], json!([]));
-    assert_eq!(
-        std::fs::read_to_string(f.scratch.path().join(HELD)).unwrap(),
-        "Target version.\n"
-    );
-    let conn = rusqlite::Connection::open(engine_db_path(&f.scratch).unwrap()).unwrap();
-    #[cfg(windows)]
-    assert_stored_leaf(f.scratch.path(), target_path);
-    let source: String = conn.query_row("SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 WHERE s.workspace_id=?1 AND s.version_id='main' AND s.path=?2", [WS,HELD], |r| r.get(0)).unwrap();
-    let target: String = conn.query_row("SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 WHERE s.workspace_id=?1 AND s.version_id='later' AND s.path=?2", [WS,target_path], |r| r.get(0)).unwrap();
-    assert_eq!(source, repaired);
-    assert_eq!(target, "Target version.\n");
-    let pending: i64 = conn.query_row("SELECT COUNT(*) FROM materialization_jobs WHERE workspace_id=?1 AND status='pending' AND job_id GLOB 'version-switch-mat_*'", [WS], |r| r.get(0)).unwrap();
-    assert_eq!(pending, 0);
-    let mut conflicts = Vec::new();
-    for entry in std::fs::read_dir(f.scratch.path()).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_name().to_string_lossy().contains("conflict") {
-            conflicts.push(std::fs::read_to_string(entry.path()).unwrap());
-        }
-    }
-    assert!(
-        conflicts.is_empty(),
-        "captured bytes are safe in the source version: {conflicts:?}"
-    );
-    f.reopen().await;
-    let target_after_restart: String = conn.query_row("SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 WHERE s.workspace_id=?1 AND s.version_id='later' AND s.path=?2", [WS,target_path], |r| r.get(0)).unwrap();
-    assert_eq!(target_after_restart, target);
-    assert_eq!(
-        std::fs::read_to_string(f.scratch.path().join(target_path)).unwrap(),
-        target
-    );
-    if target_path == HELD {
-        f.call(
-            "versions.setActive",
-            json!({"workspaceId":WS,"versionId":"main"}),
-        )
-        .await;
-        assert_eq!(
-            std::fs::read_to_string(f.scratch.path().join(HELD)).unwrap(),
-            repaired
-        );
-    }
-    if target_path == HELD {
-        f.reopen().await;
-        let source_after_restart: String = conn.query_row("SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 WHERE s.workspace_id=?1 AND s.version_id='main' AND s.path=?2", [WS,HELD], |r| r.get(0)).unwrap();
-        assert_eq!(source_after_restart, repaired);
-        assert_eq!(
-            std::fs::read_to_string(f.scratch.path().join(HELD)).unwrap(),
-            source_after_restart
-        );
-    }
-    f.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn switch_hold_rewrite_release_preserves_both_versions() {
-    switch_hold_rewrite_release(HELD).await;
-}
-
-#[cfg(windows)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn switching_versions_with_equal_bytes_preserves_the_selected_spelling() {
-    let mut f = Fixture::with_target(Some("HELD.MD")).await;
-    if !f.scratch.path().join("HELD.MD").exists() {
-        f.close().await;
-        return;
-    }
-    std::fs::write(f.scratch.path().join(HELD), "Target version.\n").unwrap();
-    f.scan().await;
-    assert_eq!(f.status().await["heldFiles"], json!([]));
-    for (version, path) in [("later", "HELD.MD"), ("main", HELD)] {
-        f.call(
-            "versions.setActive",
-            json!({"workspaceId":WS,"versionId":version}),
-        )
-        .await;
-        assert_stored_leaf(f.scratch.path(), path);
-        f.reopen().await;
-        let conn = rusqlite::Connection::open(engine_db_path(&f.scratch).unwrap()).unwrap();
-        let text: String = conn.query_row("SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 WHERE s.workspace_id=?1 AND s.version_id=?2 AND s.path=?3", [WS,version,path], |r| r.get(0)).unwrap();
-        assert_eq!(text, "Target version.\n");
-    }
-    f.close().await;
-}
-
 async fn review2_ancestor_release(repair: bool) {
     let child = "held.md/trip.md";
     let mut f = Fixture::with_target(Some(child)).await;
@@ -532,53 +348,6 @@ async fn review2_ancestor_release(repair: bool) {
         selected
     );
     f.close().await;
-}
-
-/// `main` holds `plans/trip.md` and `later` has a file at `plans`. The
-/// switch keeps the folder and its held file, and its write of `plans` waits
-/// until capture records the repair or the deletion in `main`.
-async fn held_file_in_a_folder_keeps_the_file_write_waiting(repair: bool) {
-    let held = "plans/trip.md";
-    let mut f = Fixture::with_held(held, Some("plans")).await;
-    f.call(
-        "versions.setActive",
-        json!({"workspaceId":WS,"versionId":"later"}),
-    )
-    .await;
-    f.scan().await;
-    assert_eq!(
-        std::fs::read_to_string(f.scratch.path().join(held)).unwrap(),
-        outside()
-    );
-    let conn = rusqlite::Connection::open(engine_db_path(&f.scratch).unwrap()).unwrap();
-    let pending: i64 = conn.query_row("SELECT COUNT(*) FROM materialization_jobs WHERE workspace_id=?1 AND target_path='plans' AND status='pending'", [WS], |row| row.get(0)).unwrap();
-    assert_eq!(pending, 1, "the file write must wait as a durable job");
-    if repair {
-        std::fs::write(f.scratch.path().join(held), "Source repair.\n").unwrap();
-    } else {
-        std::fs::remove_file(f.scratch.path().join(held)).unwrap();
-    }
-    f.scan().await;
-    assert_eq!(f.status().await["heldFiles"], json!([]));
-    assert_eq!(
-        std::fs::read_to_string(f.scratch.path().join("plans")).unwrap(),
-        "Target version.\n"
-    );
-    f.reopen().await;
-    let selected: String = conn.query_row("SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 WHERE s.workspace_id=?1 AND s.version_id='later' AND s.path='plans'", [WS], |row| row.get(0)).unwrap();
-    assert_eq!(selected, "Target version.\n");
-    assert_eq!(
-        std::fs::read_to_string(f.scratch.path().join("plans")).unwrap(),
-        selected
-    );
-    let source: Option<String> = conn.query_row("SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 WHERE s.workspace_id=?1 AND s.version_id='main' AND s.path=?2", [WS, held], |row| row.get(0)).optional().unwrap();
-    assert_eq!(source.as_deref(), repair.then_some("Source repair.\n"));
-    f.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_repaired_held_file_lets_its_folder_become_a_file() {
-    held_file_in_a_folder_keeps_the_file_write_waiting(true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

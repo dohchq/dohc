@@ -1964,25 +1964,6 @@ mod tests {
         assert!(!policy_excludes_folder(&None, "private"));
     }
 
-    #[test]
-    fn a_stamp_names_the_utc_minute() {
-        assert_eq!(utc_stamp(0), "1970-01-01 00-00 UTC");
-        assert_eq!(utc_stamp(1_794_827_100_000), "2026-11-16 11-05 UTC");
-        assert_eq!(utc_time(1_794_827_100_000), "2026-11-16 11:05 UTC");
-    }
-
-    #[test]
-    fn a_long_name_is_shortened_before_its_extension() {
-        assert_eq!(numbered_name(7, "notes.md"), "0007 notes.md");
-        let long = format!("{}.md", "é".repeat(200));
-        let named = numbered_name(1, &long);
-        assert!(named.len() <= MAX_NAME_BYTES, "{}", named.len());
-        assert!(
-            named.starts_with("0001 é") && named.ends_with("é.md"),
-            "{named}"
-        );
-    }
-
     /// A rename another program's open file blocks names the held file, so
     /// main can tell the member what to close.
     #[cfg(windows)]

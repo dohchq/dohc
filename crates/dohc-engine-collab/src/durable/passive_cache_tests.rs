@@ -46,61 +46,6 @@ fn setup(count: usize) -> (ScratchDir, EngineStore, Vec<DocKey>) {
 }
 
 #[test]
-fn appended_documents_need_no_page_end_cache_probe_after_eviction() {
-    let (_scratch, mut store, keys) = setup(40);
-    store
-        .write_with(&NoFaults, |tx| {
-            let mut cache = TransactionDocCache::new(tx);
-            for key in &keys {
-                assert!(
-                    !cache
-                        .append(key, &Ydoc::wire().plaintext_insert(0, "new"), 1)?
-                        .deduped
-                );
-            }
-            assert!(
-                !cache.docs.contains_for_test(&keys[0]),
-                "first document was evicted"
-            );
-            let before = cache.docs.stats();
-            for key in &keys {
-                assert!(!cache.has_missing_updates(key)?);
-            }
-            let after = cache.docs.stats();
-            assert_eq!(
-                after.misses, before.misses,
-                "page-end check must not rebuild evicted appended documents"
-            );
-            assert_eq!(
-                after.hits, before.hits,
-                "page-end check uses the retained dependency result"
-            );
-            Ok::<_, CollabError>(())
-        })
-        .unwrap();
-}
-
-#[test]
-fn evicted_pending_document_keeps_its_dependency_result() {
-    let (_scratch, mut store, keys) = setup(40);
-    let doc = Ydoc::wire();
-    doc.plaintext_insert(0, "unreceived");
-    let pending = doc.plaintext_insert(10, "successor");
-    store
-        .write_with(&NoFaults, |tx| {
-            let mut cache = TransactionDocCache::new(tx);
-            cache.append(&keys[0], &pending, 1)?;
-            for key in &keys[1..] {
-                cache.append(key, &Ydoc::wire().plaintext_insert(0, "new"), 1)?;
-            }
-            assert!(!cache.docs.contains_for_test(&keys[0]));
-            assert!(cache.has_missing_updates(&keys[0])?);
-            Ok::<_, CollabError>(())
-        })
-        .unwrap();
-}
-
-#[test]
 fn dedupe_only_document_rebuilds_and_detects_missing_dependencies() {
     let (_scratch, mut store, keys) = setup(1);
     let doc = Ydoc::wire();

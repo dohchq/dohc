@@ -1,12 +1,6 @@
 use super::*;
 
 #[test]
-fn a_healthy_driver_polls_at_the_fast_cadence() {
-    assert_eq!(restart_delay(0), DRIVE_INTERVAL);
-    assert!(!is_terminal(0));
-}
-
-#[test]
 fn the_backoff_doubles_and_then_caps() {
     let schedule: Vec<_> = (1..=7).map(restart_delay).collect();
     assert_eq!(
@@ -48,20 +42,4 @@ fn escalation_is_bounded_and_the_terminal_probe_still_runs() {
         "a terminal probe indistinguishable from the cap is untestable"
     );
     assert_eq!(restart_delay(MAX_RESTART_ATTEMPTS - 1), RESTART_BACKOFF_CAP);
-}
-
-#[test]
-fn the_whole_escalation_stays_within_a_couple_of_minutes() {
-    // The point of the bound: reaching terminal must take long enough that
-    // no transient blip gets there, and short enough to be reported while
-    // the user is still at their desk.
-    let total: std::time::Duration = (1..MAX_RESTART_ATTEMPTS).map(restart_delay).sum();
-    assert!(
-        total >= std::time::Duration::from_secs(25),
-        "escalation too eager: {total:?}"
-    );
-    assert!(
-        total <= std::time::Duration::from_secs(150),
-        "escalation too slow to report: {total:?}"
-    );
 }

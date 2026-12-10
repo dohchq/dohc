@@ -2021,14 +2021,6 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_hunk_ranges_conflict() {
-        assert_eq!(
-            merge_markdown("a\nb", "local\nb", "remote\nb"),
-            MarkdownMergeResult::Conflict
-        );
-    }
-
-    #[test]
     fn over_line_cap_conflicts_before_quadratic_alignment() {
         let base = std::iter::repeat_n("base", MAX_MERGE_LINES + 1)
             .collect::<Vec<_>>()

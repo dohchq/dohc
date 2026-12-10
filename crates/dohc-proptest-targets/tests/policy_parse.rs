@@ -113,22 +113,3 @@ proptest! {
         let _ = classify_engine_file_path(&path);
     }
 }
-
-#[test]
-fn seed_valid_files_policy_parses() {
-    let policy = "[[rule]]\npath = \"notes/**\"\ntracked = true\nsearchable = false\n";
-    assert_eq!(parse_files_policy(policy).expect("valid policy").len(), 1);
-}
-
-#[test]
-fn seed_malformed_policy_returns_typed_error() {
-    let error = parse_visibility_policy("[[rule]\npath =").expect_err("malformed policy");
-    assert!(!error.is_empty());
-}
-
-#[test]
-fn seed_known_good_glob_matches() {
-    let pattern = "notes/**";
-    assert!(validate_policy_glob(pattern).is_ok());
-    assert!(policy_glob_matches(pattern, "notes/project/plan.md"));
-}

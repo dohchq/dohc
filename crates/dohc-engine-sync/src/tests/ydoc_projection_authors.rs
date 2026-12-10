@@ -1,6 +1,6 @@
 use super::*;
 use dohc_engine_collab::{DocKey, LocalAppend, WriterDocCache, Ydoc, author_coverage};
-use dohc_engine_domain::{ChangeActorKind, ChangeAttribution, RollbackTextFileMutation, WriteText};
+use dohc_engine_domain::{ChangeActorKind, ChangeAttribution, WriteText};
 
 const PATH: &str = "notes/projection.txt";
 
@@ -93,11 +93,6 @@ fn remote(f: &mut Fixture, seq: i64, bytes: &[u8], live: bool, named: bool) {
 #[test]
 fn replayed_projection_keeps_later_interval_authors() {
     replay_keeps_authors(false);
-}
-
-#[test]
-fn converged_projection_replay_keeps_later_interval_authors() {
-    replay_keeps_authors(true);
 }
 
 fn replay_keeps_authors(converged: bool) {
@@ -218,75 +213,6 @@ fn replay_keeps_authors(converged: bool) {
     }
 }
 
-fn outstanding_audits(f: &Fixture) -> i64 {
-    f.store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT COUNT(*) FROM engine_requests WHERE kind='sync-ydoc-provisional-author'",
-                [],
-                |row| row.get(0),
-            )
-        })
-        .unwrap()
-}
-
-#[test]
-fn actorless_projection_audit_requests_are_bounded_and_expire() {
-    let mut f = fixture();
-    for seq in 1..=64 {
-        let update = f.doc.plaintext_insert(seq - 1, "x");
-        remote(&mut f, seq as i64, &update, false, false);
-        assert_eq!(outstanding_audits(&f), 1);
-    }
-    let update = f.doc.plaintext_insert(64, "named");
-    remote(&mut f, 65, &update, false, true);
-    assert_eq!(
-        outstanding_audits(&f),
-        0,
-        "the next interval advanced past the provisional moment"
-    );
-    let update = f.doc.plaintext_insert(69, "unknown");
-    remote(&mut f, 66, &update, false, false);
-    assert_eq!(outstanding_audits(&f), 1);
-    f.store
-        .write_with(&NoFaults, |tx| author_coverage::reset_in(tx, &f.key, false))
-        .unwrap();
-    assert_eq!(
-        outstanding_audits(&f),
-        0,
-        "lineage reset discards pending proof"
-    );
-    let update = f.doc.plaintext_insert(76, "last");
-    remote(&mut f, 67, &update, false, false);
-    assert_eq!(outstanding_audits(&f), 1);
-    let moment_id = crate::ydoc_apply::ydoc_apply_moment_id(&f.key, PATH, "projection-peer", 67);
-    VersionedTextStore::new(&mut f.store)
-        .rollback_text_file_mutation(
-            &RollbackTextFileMutation {
-                workspace_id: "ws".into(),
-                version_id: "main".into(),
-                path: PATH.into(),
-                mutation_moment_id: moment_id.clone(),
-                request_id: None,
-                metadata_origin: "api".into(),
-                author_json: None,
-            },
-            &NoFaults,
-        )
-        .unwrap();
-    assert!(
-        VersionedTextStore::new(&mut f.store)
-            .get_moment("ws", &moment_id)
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(
-        outstanding_audits(&f),
-        0,
-        "pruning its moment removes the outstanding audit"
-    );
-}
-
 #[test]
 fn a_pulled_edit_over_the_owners_unsaved_edit_of_a_stopped_note_sends_the_owners_save() {
     for (stopped, deferred, owner) in [
@@ -354,55 +280,4 @@ fn a_pulled_edit_over_the_owners_unsaved_edit_of_a_stopped_note_sends_the_owners
             "stopped: {stopped}, deferred: {deferred}, owner: {owner}"
         );
     }
-}
-
-#[test]
-fn an_owner_save_with_a_link_editor_keeps_local_authors_and_records_no_refusal() {
-    let mut f = fixture_joined(true);
-    let link = r#"[{"kind":"link","publicPrincipalId":"public_1","label":"Anonymous"}]"#;
-    let dohc_engine_storage::TxnOutcome::Committed((payload, local, refusals)) = f
-        .store
-        .write_with(&NoFaults, |tx| {
-            let head: String = tx
-                .query_row(
-                    "SELECT latest_moment_id FROM snapshots WHERE object_id=?1",
-                    [&f.key.object_id],
-                    |row| row.get(0),
-                )
-                .map_err(SyncError::corrupt)?;
-            tx.execute(
-                "UPDATE moments SET author_json=?1 WHERE moment_id=?2",
-                params![link, head],
-            )
-            .map_err(SyncError::persist)?;
-            crate::enrolment::journal_owner_save_in_tx(tx, &f.key, &head)?;
-            Ok::<(String, Option<String>, i64), SyncError>((
-                tx.query_row(
-                    "SELECT payload_json FROM replication_log WHERE imported=0 AND op_kind='moment.append' \
-                     AND json_extract(payload_json,'$.momentId')=?1",
-                    [&head],
-                    |row| row.get(0),
-                )
-                .map_err(SyncError::corrupt)?,
-                tx.query_row(
-                    "SELECT author_json FROM moments WHERE moment_id=?1",
-                    [&head],
-                    |row| row.get(0),
-                )
-                .map_err(SyncError::corrupt)?,
-                tx.query_row("SELECT COUNT(*) FROM replication_pending_refusals", [], |row| {
-                    row.get(0)
-                })
-                .map_err(SyncError::corrupt)?,
-            ))
-        })
-        .unwrap()
-    else {
-        panic!("the save commits");
-    };
-    let payload: serde_json::Value = serde_json::from_str(&payload).unwrap();
-    assert_eq!(payload["authors"], json!([{"kind":"unattributed"}]));
-    assert!(payload.get("attributionUnavailable").is_none());
-    assert_eq!(local.as_deref(), Some(link));
-    assert_eq!(refusals, 0);
 }

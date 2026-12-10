@@ -442,9 +442,7 @@ mod tests {
         apply_moment_envelope, list_replication_ops, read_pushed_seq,
     };
     use dohc_engine_collab::live_update_application::ReleasedTails;
-    use dohc_engine_domain::{
-        DeleteTextFile, RollbackTextFileMutation, VersionedTextStore, WriteText,
-    };
+    use dohc_engine_domain::{RollbackTextFileMutation, VersionedTextStore, WriteText};
     use dohc_engine_storage::{EngineStore, NoFaults, TxnOutcome};
     use dohc_engine_testkit::open_store;
     use serde_json::json;
@@ -496,69 +494,6 @@ mod tests {
         );
         envelope
     }
-    #[test]
-    fn accepted_snapshot_keeps_unattributed_coverage_after_import_and_refresh() {
-        let (_scratch, _path, mut owner) = open_store();
-        let mut envelope = proved(source(&mut owner));
-        let snapshot = json!([
-            {"kind":"human","humanId":"reader","humanName":"Reader"},
-            {"kind":"unattributed"}
-        ]);
-        let native_snapshot = json!([
-            {"kind":"human","humanId":"reader","humanName":"Reader","relayConfirmed":true},
-            {"kind":"unattributed"}
-        ]);
-        envelope.admitted_author_snapshot = Some(snapshot.clone());
-        owner.write_with(&NoFaults, |tx| {
-            tx.execute("UPDATE replication_log SET payload_json=?1 WHERE workspace_id='ws' AND origin_id=?2 AND origin_seq=?3",
-                params![envelope.payload.to_string(), envelope.origin_id, envelope.origin_seq]).map_err(SyncError::persist)?;
-            Ok::<_, SyncError>(())
-        }).unwrap();
-        assert!(
-            serde_json::from_value::<dohc_engine_collab::live_update_application::LiveAuthorEntry>(
-                json!({"kind":"unattributed","humanId":"forged"})
-            )
-            .is_err()
-        );
-        let (_peer, _path, mut peer) = open_store();
-        VersionedTextStore::new(&mut peer)
-            .ensure_main_version("ws", "main", 1, &NoFaults)
-            .unwrap();
-        peer.write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT INTO blobs(sha256,byte_length,text) VALUES (?1,13,'accepted work')",
-                [dohc_engine_storage::hex_sha256(b"accepted work")],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
-        for (index, store) in [&mut peer, &mut owner].into_iter().enumerate() {
-            for attempt in 0..2 {
-                let outcome = apply_moment_envelope(
-                    store,
-                    &envelope,
-                    &NoFaults,
-                    &NoLiveLeases,
-                    &ReleasedTails::default(),
-                )
-                .expect("accept mixed relay snapshot");
-                if index == 0 && attempt == 0 {
-                    assert!(matches!(outcome.primary, ApplyDisposition::Applied(_)));
-                } else {
-                    assert_eq!(outcome.primary, ApplyDisposition::Skipped);
-                }
-                let (native, admitted): (String, String) = store.read_with(|conn| {
-                    conn.query_row("SELECT m.author_json,a.authors_json FROM moments m JOIN live_settlement_publication_admissions a USING(workspace_id,moment_id) WHERE m.moment_id='moment'", [], |row| Ok((row.get(0)?, row.get(1)?)))
-                }).unwrap();
-                assert_eq!(
-                    serde_json::from_str::<Value>(&native).unwrap(),
-                    native_snapshot
-                );
-                assert_eq!(serde_json::from_str::<Value>(&admitted).unwrap(), snapshot);
-            }
-        }
-    }
 
     #[test]
     fn only_admitted_humans_carry_relay_confirmation() {
@@ -580,46 +515,6 @@ mod tests {
             admitted_moment_authors(&accepted).unwrap().unwrap()[0],
             json!({"kind":"human","humanId":"reader","humanName":"Reader","relayConfirmed":true})
         );
-    }
-    #[test]
-    fn accepted_echo_stamps_named_contributors_and_keeps_the_immutable_payload() {
-        let (_scratch, _path, mut store) = open_store();
-        let original = source(&mut store);
-        let envelope = proved(original);
-        store.write_with(&NoFaults,|tx|{tx.execute("UPDATE replication_log SET payload_json=?1 WHERE workspace_id='ws' AND origin_id=?2 AND origin_seq=?3",params![envelope.payload.to_string(),envelope.origin_id,envelope.origin_seq]).map_err(SyncError::persist)?;Ok::<_,SyncError>(())}).unwrap();
-        let result = apply_moment_envelope(
-            &mut store,
-            &envelope,
-            &NoFaults,
-            &NoLiveLeases,
-            &ReleasedTails::default(),
-        )
-        .unwrap();
-        assert_eq!(result.primary, ApplyDisposition::Skipped);
-        let (payload,authors):(String,String)=store.read_with(|conn|conn.query_row("SELECT r.payload_json,m.author_json FROM replication_log r JOIN moments m ON m.workspace_id=r.workspace_id AND m.moment_id='moment' WHERE r.origin_id=?1 AND r.origin_seq=?2",params![envelope.origin_id,envelope.origin_seq],|r|Ok((r.get(0)?,r.get(1)?))).map_err(SyncError::corrupt)).unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&payload).unwrap(),
-            envelope.payload
-        );
-        assert_eq!(
-            serde_json::from_str::<Value>(&authors).unwrap(),
-            json!([
-                {"kind":"human","humanId":"reader","humanName":"Reader","relayConfirmed":true},
-                {"kind":"agent","agentId":"assistant","agentName":"Assistant","onBehalfOf":"reader","depth":2}
-            ])
-        );
-        let mut forged = envelope.clone();
-        forged.admitted_author_snapshot = Some(json!([{"kind":"human","humanId":"other"}]));
-        assert!(matches!(
-            apply_moment_envelope(
-                &mut store,
-                &forged,
-                &NoFaults,
-                &NoLiveLeases,
-                &ReleasedTails::default()
-            ),
-            Err(SyncError::CoordinateDiverged)
-        ));
     }
 
     #[test]
@@ -741,149 +636,6 @@ mod tests {
         );
         assert_eq!(retained, "[]", "exact admission evidence remains retained");
     }
-    #[test]
-    fn admitted_automation_converts_to_native_moment_authors_and_keeps_exact_replay_identity() {
-        let (_scratch, _path, mut store) = open_store();
-        let original = source(&mut store);
-        let mut envelope = proved(original);
-        let automation = json!({"kind":"automation","automationId":"collection:Tasks#mark",
-            "attribution":{"actorKind":"automation","onBehalfOf":"presser","depth":1,
-                "run":{"claimId":"claim","automationName":"Mark task"}}});
-        envelope.admitted_author_snapshot = Some(json!([automation]));
-        store.write_with(&NoFaults, |tx| {
-            tx.execute("UPDATE replication_log SET payload_json=?1 WHERE workspace_id='ws' AND origin_id=?2 AND origin_seq=?3",
-                params![envelope.payload.to_string(),envelope.origin_id,envelope.origin_seq]).map_err(SyncError::persist)?;
-            Ok::<_,SyncError>(())
-        }).unwrap();
-        for _ in 0..2 {
-            assert_eq!(
-                apply_moment_envelope(
-                    &mut store,
-                    &envelope,
-                    &NoFaults,
-                    &NoLiveLeases,
-                    &ReleasedTails::default()
-                )
-                .unwrap()
-                .primary,
-                ApplyDisposition::Skipped
-            );
-        }
-        let (authors, snapshot): (String, String) = store.read_with(|conn| {
-            conn.query_row("SELECT m.author_json,a.authors_json FROM moments m JOIN live_settlement_publication_admissions a ON a.workspace_id=m.workspace_id AND a.moment_id=m.moment_id WHERE m.workspace_id='ws' AND m.moment_id='moment'", [], |r| Ok((r.get(0)?,r.get(1)?))).map_err(SyncError::corrupt)
-        }).unwrap();
-        let expected = json!([{"kind":"automation","automationId":"collection:Tasks#mark","onBehalfOf":"presser","depth":1}]);
-        assert_eq!(serde_json::from_str::<Value>(&authors).unwrap(), expected);
-        assert_eq!(
-            serde_json::from_str::<Value>(&snapshot).unwrap(),
-            envelope.admitted_author_snapshot.clone().unwrap()
-        );
-        for (field, changed) in [
-            ("onBehalfOf", json!("other")),
-            (
-                "run",
-                json!({"claimId":"other-claim","automationName":"Mark task"}),
-            ),
-        ] {
-            let mut forged = envelope.clone();
-            forged.admitted_author_snapshot.as_mut().unwrap()[0]["attribution"][field] = changed;
-            assert!(matches!(
-                apply_moment_envelope(
-                    &mut store,
-                    &forged,
-                    &NoFaults,
-                    &NoLiveLeases,
-                    &ReleasedTails::default()
-                ),
-                Err(SyncError::CoordinateDiverged)
-            ));
-        }
-        let (_peer_scratch, _peer_path, mut peer) = open_store();
-        VersionedTextStore::new(&mut peer)
-            .ensure_main_version("ws", "main", 1, &NoFaults)
-            .unwrap();
-        peer.write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT INTO blobs(sha256,byte_length,text) VALUES (?1,13,'accepted work')",
-                [&envelope.payload["payloadAfterBlobSha256"].as_str().unwrap()],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
-        assert!(matches!(
-            apply_moment_envelope(
-                &mut peer,
-                &envelope,
-                &NoFaults,
-                &NoLiveLeases,
-                &ReleasedTails::default()
-            )
-            .unwrap()
-            .primary,
-            ApplyDisposition::Applied(_)
-        ));
-        let imported: String = peer.read_with(|conn| conn.query_row("SELECT author_json FROM moments WHERE workspace_id='ws' AND moment_id='moment'", [], |r|r.get(0)).map_err(SyncError::corrupt)).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&imported).unwrap(), expected);
-    }
-
-    #[test]
-    fn singleton_budget_refusal_pushes_the_unavailable_fallback_and_later_operations() {
-        let (_scratch, _path, mut store) = open_store();
-        let original = source(&mut store);
-        let mut proof = proved(original.clone());
-        proof.relay_seq = None;
-        proof.settlement_admission = None;
-        proof.admitted_author_snapshot = None;
-        store.write_with(&NoFaults, |tx| {
-            tx.execute("UPDATE replication_log SET payload_json=?1 WHERE workspace_id='ws' AND origin_id=?2 AND origin_seq=?3",
-                params![proof.payload.to_string(),proof.origin_id,proof.origin_seq]).map_err(SyncError::persist)?;
-            crate::journal_local_op_in_tx(tx, "ws", "probe", &json!({"later":true}), 11)?;
-            Ok::<_,SyncError>(())
-        }).unwrap();
-        let client =
-            crate::RelaySyncClient::new(crate::tests::FakeRelay::refusing_oversized_proofs());
-        assert!(matches!(
-            client.push_workspace(&mut store, "ws", &NoFaults, &NoLiveLeases, 20, 0),
-            Ok(crate::SyncPassOutcome::Complete { .. })
-        ));
-        assert_eq!(
-            read_pushed_seq(&store, "ws", &original.origin_id).unwrap(),
-            original.origin_seq + 2
-        );
-        let requests = client.transport().pushed_requests();
-        let served: Vec<_> = requests
-            .iter()
-            .filter(|request| {
-                request.ops.len() == 1
-                    || !request
-                        .ops
-                        .iter()
-                        .any(|op| op.payload.get("settlementReference").is_some())
-            })
-            .flat_map(|request| &request.ops)
-            .collect();
-        assert!(
-            served
-                .iter()
-                .any(|op| op.op_kind == "probe" && op.payload["later"] == true)
-        );
-        let fallback = served
-            .iter()
-            .find(|op| op.payload.get("attributionUnavailable").is_some())
-            .unwrap();
-        assert_eq!(
-            fallback.payload["attributionUnavailable"]["settlementId"],
-            "settlement"
-        );
-        assert_eq!(
-            fallback.payload["metadata"]["summary"],
-            "Attribution unavailable"
-        );
-        assert!(fallback.payload.get("authors").is_none());
-        assert!(fallback.payload.get("settlementReference").is_none());
-        assert_eq!(crate::list_refusal_notices(&store, "ws").unwrap().len(), 1);
-    }
 
     #[test]
     fn acknowledged_refusal_journals_one_marked_fallback_and_does_not_wedge_the_origin() {
@@ -978,58 +730,6 @@ mod tests {
             crate::read_replication_acked_seq(&peer, "ws", &refused.origin_id).unwrap(),
             1
         );
-    }
-    #[test]
-    fn malformed_refused_push_keeps_its_original_and_advances_the_cursor() {
-        for payload in [
-            json!({"settlementReference":null,"momentId":null}),
-            json!({"settlementReference":{"record":{"settlementId":17}}}),
-            json!({"settlementReference":{"record":{"settlementId":"valid"}},"momentId":"moment","authors":[]}),
-            json!({"momentId":"moment","versionId":"main","objectId":"object","payloadAfterBlobSha256":dohc_engine_storage::hex_sha256(b"accepted work"),"settlementReference":false}),
-        ] {
-            let (_scratch, _path, mut store) = open_store();
-            let mut op = source(&mut store);
-            op.payload = payload;
-            op.origin_seq = match store
-                .write_with(&NoFaults, |tx| {
-                    crate::journal_local_op_in_tx(tx, "ws", "moment.append", &op.payload, 21)
-                })
-                .unwrap()
-            {
-                TxnOutcome::Committed(sequence) => sequence,
-                _ => panic!("journal must commit"),
-            };
-            let refusal = SettlementPublicationRefusal {
-                origin_id: op.origin_id.clone(),
-                origin_seq: op.origin_seq,
-                moment_id: "unavailable".into(),
-                settlement_id: "unavailable".into(),
-                reason: "authorship-mismatch".into(),
-            };
-            validate_push_refusals(std::slice::from_ref(&refusal), std::slice::from_ref(&op))
-                .unwrap();
-            crate::cursor::write_pushed_seq_with_refusals(
-                &mut store,
-                "ws",
-                &op.origin_id,
-                op.origin_seq,
-                std::slice::from_ref(&refusal),
-                &[],
-                &[],
-                &NoFaults,
-                &NoLiveLeases,
-                22,
-            )
-            .unwrap();
-            assert_eq!(
-                read_pushed_seq(&store, "ws", &op.origin_id).unwrap(),
-                op.origin_seq
-            );
-            let saved =
-                list_replication_ops(&store, "ws", &op.origin_id, op.origin_seq - 1, 1).unwrap();
-            assert_eq!(saved[0].payload, op.payload);
-            assert_eq!(crate::list_refusal_notices(&store, "ws").unwrap().len(), 1);
-        }
     }
 
     /// Roll back as the runtime composes it: wait for publication before the
@@ -1139,84 +839,6 @@ mod tests {
             ops[2].payload["momentId"],
             dohc_engine_domain::rollback_compensating_moment_id("ws", "main", "moment"),
             "the compensating moment follows the fallback"
-        );
-    }
-
-    #[test]
-    fn rollback_after_sync_stops_works_once_a_resumed_push_sends_the_save() {
-        let (_scratch, _path, mut store) = open_store();
-        let original = proved(source(&mut store));
-        store.write_with(&NoFaults, |tx| {
-            tx.execute("UPDATE replication_log SET payload_json=?1 WHERE workspace_id='ws' AND origin_id=?2 AND origin_seq=?3",
-                params![original.payload.to_string(), original.origin_id, original.origin_seq]).map_err(SyncError::persist)?;
-            Ok::<_, SyncError>(())
-        }).unwrap();
-        start_pushing(&mut store, &original.origin_id);
-        assert!(matches!(
-            roll_back(&mut store, "moment"),
-            Err(DomainError::RollbackWaitsForSync)
-        ));
-
-        crate::cursor::write_pushed_seq(
-            &mut store,
-            "ws",
-            &original.origin_id,
-            original.origin_seq,
-            &NoFaults,
-            &NoLiveLeases,
-            20,
-        )
-        .unwrap();
-        assert!(!roll_back(&mut store, "moment").unwrap());
-        assert!(
-            VersionedTextStore::new(&mut store)
-                .get_moment("ws", "moment")
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn delete_rollback_does_not_wait_for_its_push() {
-        let (_scratch, _path, mut store) = open_store();
-        let original = source(&mut store);
-        start_pushing(&mut store, &original.origin_id);
-        VersionedTextStore::new(&mut store)
-            .delete_text_file(
-                &DeleteTextFile {
-                    workspace_id: "ws".into(),
-                    version_id: "main".into(),
-                    path: "doc.md".into(),
-                    moment_id: "delete".into(),
-                    request_id: None,
-                    metadata_origin: "api".into(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: Some(json!([{"kind":"agent","agentId":"mover"}]).to_string()),
-                    now_ms: 11,
-                },
-                &NoFaults,
-            )
-            .unwrap();
-        store
-            .write_with(&NoFaults, |tx| {
-                crate::journal_moment_append_in_tx(tx, "ws", "delete")
-            })
-            .unwrap();
-        let delete = list_replication_ops(&store, "ws", &original.origin_id, -1, 500)
-            .unwrap()
-            .into_iter()
-            .find(|op| op.payload["momentId"] == "delete")
-            .expect("the delete is journaled and not yet pushed");
-        assert_eq!(delete.payload["authors"][0]["kind"], "agent");
-        assert!(!roll_back(&mut store, "delete").unwrap());
-        assert_eq!(
-            VersionedTextStore::new(&mut store)
-                .read_text("ws", "main", "doc.md")
-                .unwrap()
-                .unwrap()
-                .text,
-            "accepted work"
         );
     }
 

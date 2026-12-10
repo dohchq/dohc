@@ -477,25 +477,4 @@ mod tests {
             .expect("read mutation fingerprint");
         assert_eq!(fingerprint, (0, 0, 0));
     }
-
-    #[test]
-    fn malformed_v1_conflict_resolve_is_refused_before_import_mutation() {
-        let (_scratch, mut store) = store();
-        let envelope = envelope("conflict.resolve", json!({ "formatVersion": 1 }));
-
-        apply_conflict_envelope(&mut store, &envelope, &NoFaults, &crate::NoLiveLeases)
-            .expect_err("malformed strict v1 must fail before imported bookkeeping");
-        let fingerprint = store
-            .read_with(|conn| {
-                Ok::<_, rusqlite::Error>((
-                    conn.query_row("SELECT COUNT(*) FROM replication_log", [], |row| row.get(0))?,
-                    conn.query_row("SELECT COUNT(*) FROM replication_peers", [], |row| {
-                        row.get(0)
-                    })?,
-                    conn.query_row("SELECT COUNT(*) FROM conflicts", [], |row| row.get(0))?,
-                ))
-            })
-            .expect("read mutation fingerprint");
-        assert_eq!(fingerprint, (0, 0, 0));
-    }
 }

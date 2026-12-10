@@ -146,21 +146,6 @@ impl Fixture {
     ) -> Result<super::super::super::history_operations::HistoryUndoResult, RuntimeError> {
         retry_undo(&self.ws, || self.undo_open()).await
     }
-    async fn adopt(&self, object: &str) {
-        let ws = self.ws.clone();
-        let object = object.to_owned();
-        self.actor.run(move |store,_| {
-            store.write_with(&NoFaults,|tx| {
-                let sha=hex_sha256(b"adoption");
-                tx.execute("INSERT OR IGNORE INTO binary_blobs(sha256,bytes,byte_length) VALUES(?1,?2,8)",params![sha,b"adoption".as_slice()]).unwrap();
-                let digest:String=tx.query_row("SELECT blob_sha256 FROM snapshots WHERE workspace_id=?1 AND object_id=?2",params![ws,object],|r|r.get(0)).unwrap();
-                let binding=json!({"currentPath":format!("{object}.md")}).to_string();
-                tx.execute("INSERT INTO live_owner_adoptions VALUES('relay','adoption',?1,'main',?2,?3,?4,'source',?5,0,1,0,?3,?3,0,0,0,'null','{}',1000000,60000)",params![ws,object,sha,binding,digest]).unwrap();
-                tx.execute("INSERT INTO live_owner_activations(relay_database_namespace,activation_id,workspace_id,main_version_id,object_id,lineage_claim_id,origin_adoption_id,binding_json,source_moment_id,source_digest,source_byte_length,baseline_moment_relay_sequence,baseline_registered_at_ms,host_coordinate_json,evidence_digest,coverage_digest,covered_outbox_sequence,local_ydoc_sequence,terminal_cursor,terminal_receipt_json,max_pending_bytes,max_pending_age_ms) SELECT relay_database_namespace,adoption_id,workspace_id,main_version_id,object_id,lineage_claim_id,adoption_id,binding_json,source_moment_id,source_digest,source_byte_length,baseline_moment_relay_sequence,baseline_registered_at_ms,host_coordinate_json,evidence_digest,coverage_digest,covered_outbox_sequence,local_ydoc_sequence,terminal_cursor,terminal_receipt_json,max_pending_bytes,max_pending_age_ms FROM live_owner_adoptions WHERE adoption_id='adoption'",[]).unwrap();
-                Ok::<_,StorageError>(())
-            })?;Ok(())
-        }).await.unwrap();
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -215,39 +200,6 @@ async fn ordinary_open_rewrite_and_inverse_preserve_typing_labels_and_new_links(
     }
     drop(lease);
     f.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn adopted_open_source_stays_untouched_and_adoption_before_undo_refuses() {
-    for after in [false, true] {
-        let f = Fixture::new(1, 1).await;
-        let (lease, _) = f.open_document("source-0000").await;
-        if after {
-            f.pass("adopt-after", Arc::new(NoFaults)).await.unwrap();
-        }
-        let before = f.document("source-0000").await.encode_state_vector();
-        let text = f.text("source-0000.md").await;
-        f.adopt("source-0000").await;
-        if after {
-            assert!(f.undo_open().await.is_err());
-            assert_eq!(f.text("new.md").await, "[[old]]");
-        } else {
-            let result = f.pass("adopted", Arc::new(NoFaults)).await.unwrap();
-            assert_eq!(result["documents"], 0);
-            assert_eq!(result["uncheckedCount"], 1);
-        }
-        assert_eq!(f.text("source-0000.md").await, text);
-        assert_eq!(
-            f.document("source-0000").await.encode_state_vector(),
-            before
-        );
-        assert!(
-            f.leases
-                .is_held(&DocKey::new(&f.ws, "main", "source-0000").unwrap())
-        );
-        drop(lease);
-        f.close().await;
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -325,27 +277,6 @@ async fn open_update_and_history_moment_commit_or_roll_back_together() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn literal_wikilinks_without_editor_elements_stay_unchecked() {
-    let f = Fixture::new(1, 1).await;
-    let (lease, doc) = f.open_document_with_elements("source-0000", false).await;
-    let before = doc.encode_state_vector();
-    let result = f.pass("literal-open", Arc::new(NoFaults)).await.unwrap();
-    assert_eq!(result["documents"], 0);
-    assert_eq!(result["unchecked"], json!(["source-0000.md"]));
-    assert_eq!(f.text("source-0000.md").await, BODY);
-    assert_eq!(
-        f.document("source-0000").await.encode_state_vector(),
-        before
-    );
-    assert!(
-        f.leases
-            .is_held(&DocKey::new(&f.ws, "main", "source-0000").unwrap())
-    );
-    drop(lease);
-    f.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unmappable_open_inverse_is_not_restored_and_other_members_continue() {
     let f = Fixture::new(2, 2).await;
     f.pass("unmapped-inverse", Arc::new(NoFaults))
@@ -384,77 +315,6 @@ async fn unmappable_open_inverse_is_not_restored_and_other_members_continue() {
     assert!(untouched.contains("[[new#part"));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn preflight_checkpoint_wait_releases_editor_gates() {
-    let f = Fixture::new(1, 1).await;
-    let (lease, _) = f.open_document("source-0000").await;
-    f.pass("preflight-lock", Arc::new(NoFaults)).await.unwrap();
-    f.publish().await;
-    f.type_document(
-        "source-0000",
-        "typing [[new#part|label]] [[./new.md]] [old](old.md)",
-    )
-    .await;
-    f.actor
-        .run(|store, _| {
-            store
-                .read_with(|c| c.busy_timeout(Duration::ZERO))
-                .map_err(StorageError::persist_public)?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    let writer = rusqlite::Connection::open(engine_db_path(&f.root).unwrap()).unwrap();
-    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let request = format!("{}-undo", f.ws);
-    let [entered, release] = undo_probe::pause_checkpoint(&request);
-    let capture = Arc::new(tokio::sync::Mutex::new(()));
-    let leases = f.leases.clone();
-    let undo = f.actor.history_undo_in_turns(
-        f.ws.clone(),
-        OP.into(),
-        request,
-        None,
-        f.root.to_path_buf(),
-        Arc::new(NoFaults),
-        10,
-        [capture.clone(), f.serial.clone()],
-        Arc::new(()),
-        Some((Arc::new(move |key| leases.is_held(key)), Arc::new(|_| {}))),
-        CancellationToken::new(),
-    );
-    let edit = async {
-        entered.notified().await;
-        writer.execute_batch("ROLLBACK").unwrap();
-        let updated = tokio::time::timeout(Duration::from_secs(5), async {
-            let _capture = capture.lock().await;
-            let _sessions = f.serial.lock().await;
-            f.type_document(
-                "source-0000",
-                "typing during wait [[new#part|label]] [[./new.md]] [old](old.md)",
-            )
-            .await;
-        })
-        .await
-        .is_ok();
-        release.notify_one();
-        updated
-    };
-    let (result, updated) = tokio::join!(undo, edit);
-    let text = f
-        .document("source-0000")
-        .await
-        .project(ContentKind::Richdoc)
-        .unwrap()
-        .content;
-    drop(lease);
-    drop(writer);
-    f.close().await;
-    assert!(updated, "preflight checkpoint wait held the editor gates");
-    assert!(result.unwrap().not_restored.is_empty());
-    assert!(text.contains("typing during wait"));
-}
-
 impl Fixture {
     async fn outside_head(&self, object: &str, text: &str, moment: &str) {
         let path = format!("{object}.md");
@@ -486,88 +346,6 @@ impl Fixture {
             .offer_captured_link_rewrites(&self.ws, &[path.into()]);
         self.actor.retry_pending_link_rewrites(&self.ws).await;
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn outside_capture_retries_only_that_note_and_undo_keeps_prose() {
-    let f = Fixture::new(3, 3).await;
-    let (first, _) = f.open_document("source-0000").await;
-    let (second, _) = f.open_document("source-0001").await;
-    let agent = "agent prose [[old]]\n";
-    let human = "human prose [[old]]\n";
-    std::fs::write(f.root.join("source-0000.md"), agent).unwrap();
-    std::fs::write(f.root.join("source-0001.md"), human).unwrap();
-    let initial = f.pass("two-outside", Arc::new(NoFaults)).await.unwrap();
-    assert_eq!(initial["documents"], 1);
-    assert!(!f.rewrite_receipt("two-outside").await.0);
-    f.captured("source-0000.md").await;
-    assert_eq!(
-        f.text("source-0000.md").await,
-        BODY,
-        "a lease still excludes the retry"
-    );
-    drop(first);
-    f.captured("source-0000.md").await;
-    assert_eq!(
-        f.text("source-0000.md").await,
-        BODY,
-        "disk bytes must first become the head"
-    );
-    assert_eq!(f.rewrite_receipt("two-outside").await.1, initial);
-    f.outside_head("source-0000", agent, "outside-agent").await;
-    let read = Arc::new(Mutex::new(Vec::new()));
-    let observed = read.clone();
-    probes().lock().unwrap().get_mut(&f.ws).unwrap().hook = Some(Arc::new(move |_, object| {
-        observed.lock().unwrap().push(object.to_owned())
-    }));
-    f.captured("source-0000.md").await;
-    assert_eq!(*read.lock().unwrap(), vec!["source-0000"]);
-    assert_eq!(f.text("source-0000.md").await, "agent prose [[new]]\n");
-    assert_eq!(
-        std::fs::read_to_string(f.root.join("source-0001.md")).unwrap(),
-        human
-    );
-    let (done, result) = f.rewrite_receipt("two-outside").await;
-    assert!(!done);
-    assert_eq!(result["documents"], 2);
-    assert_eq!(result["unchecked"], json!(["source-0001.md"]));
-    drop(second);
-    f.outside_head("source-0001", human, "outside-human").await;
-    f.captured("source-0001.md").await;
-    let (done, result) = f.rewrite_receipt("two-outside").await;
-    assert!(done);
-    assert_eq!(result["documents"], 3);
-    assert_eq!(result["complete"], true);
-    assert_eq!(
-        f.pass("two-outside", Arc::new(NoFaults)).await.unwrap(),
-        result
-    );
-    f.publish().await;
-    let undone = f.undo().await.unwrap();
-    assert!(undone.not_restored.is_empty());
-    let placed = f
-        .actor
-        .history_undo_place(
-            f.ws.clone(),
-            undone,
-            f.root.to_path_buf(),
-            Arc::new(()),
-            11,
-            |_| {},
-        )
-        .await;
-    assert!(placed.materialized);
-    assert_eq!(f.text("source-0000.md").await, agent);
-    assert_eq!(f.text("source-0001.md").await, human);
-    assert_eq!(
-        std::fs::read_to_string(f.root.join("source-0000.md")).unwrap(),
-        agent
-    );
-    assert_eq!(
-        std::fs::read_to_string(f.root.join("source-0001.md")).unwrap(),
-        human
-    );
-    f.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

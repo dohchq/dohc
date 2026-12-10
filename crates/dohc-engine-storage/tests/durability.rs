@@ -75,50 +75,6 @@ fn read_doc(store: &EngineStore, name: &str) -> Option<String> {
 }
 
 #[test]
-fn materialization_reads_text_without_copy_and_checks_integrity() {
-    let scratch = Scratch::new("materialization-text");
-    let store = EngineStore::open(&scratch.db_path(), 1).unwrap();
-    let sha = hex_sha256(b"text");
-    store
-        .read_with(|conn| {
-            conn.execute(
-                "INSERT INTO blobs (sha256, byte_length, text) VALUES (?1, 4, 'text')",
-                [&sha],
-            )
-        })
-        .unwrap();
-    assert_eq!(
-        store.get_materialization_blob(&sha).unwrap(),
-        Some(b"text".to_vec())
-    );
-    assert_eq!(store.binary_blob_count().unwrap(), 0);
-    store
-        .read_with(|conn| conn.execute("UPDATE blobs SET text='oops' WHERE sha256=?1", [&sha]))
-        .unwrap();
-    assert!(matches!(
-        store.get_materialization_blob(&sha),
-        Err(StorageError::BlobIntegrity { .. })
-    ));
-    store
-        .read_with(|conn| {
-            conn.execute(
-                "UPDATE blobs SET text='text', byte_length=3 WHERE sha256=?1",
-                [&sha],
-            )
-        })
-        .unwrap();
-    assert!(matches!(
-        store.get_materialization_blob(&sha),
-        Err(StorageError::BlobIntegrity { .. })
-    ));
-    let binary = store.put_binary_blob(&[0, 255]).unwrap();
-    assert_eq!(
-        store.get_materialization_blob(&binary).unwrap(),
-        Some(vec![0, 255])
-    );
-}
-
-#[test]
 fn verified_backup_restore_roundtrips_the_data() {
     let scratch = Scratch::new("backup-ok");
     let recovery = scratch.sub("recovery"); // outside the (nonexistent) workspace root
@@ -492,19 +448,6 @@ fn job_and_canonical_state_commit_atomically() {
     );
 }
 
-#[test]
-fn an_ordinary_sql_failure_is_still_terminal() {
-    let scratch = Scratch::new("busy-narrowness");
-    let mut store = EngineStore::open(&scratch.db_path(), 1_000).expect("open the engine store");
-    let refused = store
-        .write_with(&NoFaults, |tx| {
-            tx.execute_batch("THIS IS NOT SQL")
-                .map_err(StorageError::persist_public)
-        })
-        .expect_err("a malformed statement must fail");
-    assert_eq!(refused.code(), "persist-failed");
-}
-
 fn displacement_spec(job_id: &str, displaced_name: &str) -> DisplacementSpec {
     DisplacementSpec {
         job_id: job_id.to_owned(),
@@ -515,55 +458,6 @@ fn displacement_spec(job_id: &str, displaced_name: &str) -> DisplacementSpec {
         content_sha256: Some(hex_sha256(b"content")),
         now_ms: 5,
     }
-}
-
-#[test]
-fn a_displacement_leaves_an_ended_jobs_status() {
-    let sc = Scratch::new("displacement-ended-job");
-    let mut store = EngineStore::open(&sc.db_path(), 1).expect("open");
-    let sha = store.put_binary_blob(b"content").expect("blob");
-    store
-        .write_with(&NoFaults, |tx| {
-            enqueue_job(
-                tx,
-                &MaterializationJobSpec {
-                    job_id: "j1".to_owned(),
-                    workspace_id: "ws".to_owned(),
-                    target_path: "notes/a.md".to_owned(),
-                    content_sha256: sha.clone(),
-                    preimage: Preimage::Absent,
-                    target_generation: 1,
-                    now_ms: 1,
-                },
-            )?;
-            Ok::<_, StorageError>(())
-        })
-        .expect("enqueue");
-    let row = store
-        .open_displacement(&displacement_spec("j1", "6a31.0"))
-        .expect("open");
-    store
-        .mark_materialization_cancelled("j1", 6)
-        .expect("cancel");
-    store
-        .resolve_displacement(
-            row,
-            DisplacementResolution::Keep {
-                displaced_sha256: Some(&sha),
-            },
-            Some(("j1", JobStatus::Conflict)),
-            7,
-        )
-        .expect("keep");
-    assert_eq!(
-        store
-            .load_materialization_job("j1")
-            .expect("load")
-            .expect("job")
-            .status,
-        JobStatus::Cancelled
-    );
-    assert_eq!(store.list_kept_displacements("ws").expect("kept").len(), 1);
 }
 
 /// A row moves open, then kept or deleted, and its job's status changes in

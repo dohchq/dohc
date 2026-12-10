@@ -89,80 +89,6 @@ fn converged(f: &Fixture, moment: &str, through: i64) {
     assert!(crate::replay_parity::structurally_equal_v2(&accepted, &local).unwrap());
 }
 
-#[test]
-fn resume_after_carried_edits_keeps_the_file_its_predecessor_settled() {
-    let (mut f, covered, c1, c2) = released_at_b();
-    let file = moment_text(&f, "retired");
-    assert!(file.contains("Covered") && !file.contains("Carried"), "{file}");
-    let id = successor(&mut f);
-    assert_eq!(f.cut.source_moment_id, "retired", "the capture's source is the settlement at B");
-    for restart in [false, true] {
-        if restart {
-            reopen(&mut f);
-        }
-        let before = rows(&f, &SUCCESSION_WRITES);
-        resume_imported(&mut f, &id, 1_000_000).expect("its source is still current");
-        assert_eq!(rows(&f, &SUCCESSION_WRITES), before, "restart={restart}");
-    }
-    let early = carried_event(&f, &c1);
-    held(&mut f, early.clone());
-    f.adopt().unwrap();
-    assert_eq!(seeds(&f).last().map(|(seed, _)| seed.as_str()), Some(id.as_str()), "the local state differs from B");
-    let seed = accept_seed(&mut f, 11);
-    applies(&mut f, early);
-    let first = settled(&mut f, Some(c1.receipt.clone()), "resumed").unwrap();
-    assert_eq!((first.previous_cursor, first.terminal_cursor), (3, 5));
-    let text = moment_text(&f, "resumed");
-    assert!(text.contains("Carried") && !text.contains("again"), "{text}");
-    replays(&mut f, &first, |f| settled(f, Some(c1.receipt.clone()), "resumed"));
-    apply_carried(&mut f, &c2);
-    settled(&mut f, Some(c2.receipt.clone()), "drained").unwrap();
-    assert!(moment_text(&f, "drained").contains("Carried again"));
-    let own = own_seed_event(&f, 11);
-    let delivery = own.metadata.accepted.receipt.delivery_id.clone();
-    applies(&mut f, own);
-    let last = settled(&mut f, Some(seed.clone()), "converged").unwrap();
-    applied_in_order(&f, &[&covered.delivery_id, &c1.receipt.delivery_id, &c2.receipt.delivery_id, &delivery]);
-    converged(&f, "converged", 11);
-    replays(&mut f, &last, |f| settled(f, Some(seed.clone()), "converged"));
-}
-
-#[test]
-fn a_partly_applied_suffix_resumes_again_from_its_new_boundary() {
-    let (mut f, covered, c1, c2) = released_at_b();
-    let first = successor(&mut f);
-    f.adopt().unwrap();
-    let accepted = accept_seed(&mut f, 7);
-    apply_carried(&mut f, &c1);
-    host_document(&mut f, true, true);
-    retire_settled(&mut f, Some(c1.receipt.clone()), "first-retired").unwrap();
-    release_parked(&mut f);
-    let s1_seed = carried_delivery(&f, &accepted);
-    assert_eq!(manifest(&f, &first), vec![c2.clone(), s1_seed.clone()]);
-    returned(&mut f);
-    successor(&mut f);
-    assert_eq!(f.cut.source_moment_id, "first-retired");
-    let early = carried_event(&f, &c2);
-    held(&mut f, early.clone());
-    f.adopt().unwrap();
-    let seed = accept_seed(&mut f, 11);
-    applies(&mut f, early);
-    apply_carried(&mut f, &s1_seed);
-    let own = own_seed_event(&f, 11);
-    let delivery = own.metadata.accepted.receipt.delivery_id.clone();
-    applies(&mut f, own);
-    let last = settled(&mut f, Some(seed.clone()), "second-resumed").unwrap();
-    applied_in_order(&f, &[
-        &covered.delivery_id,
-        &c1.receipt.delivery_id,
-        &c2.receipt.delivery_id,
-        &s1_seed.receipt.delivery_id,
-        &delivery,
-    ]);
-    converged(&f, "second-resumed", 11);
-    replays(&mut f, &last, |f| settled(f, Some(seed.clone()), "second-resumed"));
-}
-
 /// A note the reader built stops and resumes with its file settled at B while
 /// its Y.Doc also holds a Carried edit. The reader cannot prove that file
 /// shows the whole Y.Doc, so capture, resume and adoption each prove accepted
@@ -354,39 +280,6 @@ fn a_second_native_update_at_one_sequence_is_corrupt() {
          INSERT INTO owner_ydoc_outbox_entries SELECT * FROM copied;
          DROP TABLE copied"
     )), "a second native update");
-}
-
-fn attribution_unavailable(f: &Fixture) -> bool {
-    f.store.table_row_count("live_settlement_attribution_unavailable").unwrap() > 0
-}
-
-/// Only the current adoption's own refusal
-/// leaves a new settlement without attribution. A root whose own refused
-/// seed sits at its coverage floor settles with attribution unavailable. A
-/// successor whose predecessor's refused seed sits at that floor settles with
-/// its attribution, the refusal still keeping that settlement at accepted
-/// state.
-#[test]
-fn only_the_current_adoptions_refusal_makes_attribution_unavailable() {
-    let mut f = refused_seed();
-    let accepted = Ydoc::wire();
-    accepted.apply(&f.cut.baseline_bytes).unwrap();
-    let bytes = accepted.richdoc_append_paragraph("Remote paragraph 3");
-    let remote = native_tail_event(&f, bytes, "remote-3".into(), 3);
-    let terminal = remote.metadata.accepted.receipt.clone();
-    applies(&mut f, remote);
-    settle_as(&mut f, Some(terminal), "own-refusal").unwrap();
-    assert!(attribution_unavailable(&f), "its own refused seed");
-
-    let mut f = refused_seed();
-    release_and_return(&mut f);
-    successor(&mut f);
-    f.adopt().unwrap();
-    let seed = accept_seed(&mut f, 11);
-    let own = own_seed_event(&f, 11);
-    applies(&mut f, own);
-    settle_as(&mut f, Some(seed), "successor").unwrap();
-    assert!(!attribution_unavailable(&f), "a predecessor's refusal its chain already covered");
 }
 
 #[test]

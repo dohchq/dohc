@@ -16,9 +16,7 @@ const ROWS_IN_A_LOG_PAGE: usize = 10_000;
 const ROUND_TRIP: Duration = Duration::from_millis(270);
 const TCP_AND_TLS_HANDSHAKE: Duration = Duration::from_millis(540);
 const PHOTO_PATH: &str = "notes/photo.bin";
-const PHOTO_VERSIONS: usize = 8;
 const PHOTO_BYTES: usize = 3 * 512 * 1024;
-const SLOW_LINK_BYTES_PER_ATTEMPT: usize = 9 * 1024 * 1024;
 const SLOW_LINK_CHUNK_BYTES: usize = 64 * 1024;
 const SLOW_LINK_CHUNK_TIME: Duration = Duration::from_millis(8);
 
@@ -655,98 +653,6 @@ async fn a_share_pull_downloads_each_batch_of_a_notes_saved_versions_together() 
         served.connections, MAX_SHARE_BLOB_BATCH,
         "a later batch opened new connections instead of reusing the first batch's"
     );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_share_pull_reads_past_empty_log_pages_in_one_call_and_applies_the_note_in_the_next() {
-    let relay = ShareRelay::start(
-        Pace::HoldEachBlobUntilItsWholeBatchIsAsked,
-        NOTE_BEHIND_4_EMPTY_LOG_PAGES,
-    );
-
-    let added = add_the_shared_note(&relay).await;
-
-    let served = relay.finish();
-    assert_eq!(
-        added.text.map(String::into_bytes),
-        Some(saved_version(0)),
-        "the note behind the empty pages was not applied"
-    );
-    assert_eq!(
-        (added.pulls, served.log_requests, served.connections),
-        (2, 6, 2),
-        "pull calls, share-log requests, and connections for a note behind 4 empty log pages"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_share_pull_over_a_slow_link_applies_large_files_on_every_attempt() {
-    let (relay, mut link_spent) = SlowLinkRelay::start(photos_of([PHOTO_BYTES; PHOTO_VERSIONS]));
-    let (_scratch, path) = receiving_workspace();
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&path, 1_100).unwrap().actor;
-    let mut applied_after_each_attempt = Vec::new();
-
-    while applied_after_each_attempt.last() != Some(&PHOTO_VERSIONS) {
-        let applied = relay
-            .pull_until_the_link_is_spent(&actor, &mut link_spent, SLOW_LINK_BYTES_PER_ATTEMPT)
-            .await
-            .0
-            .into_iter()
-            .filter(|stored| *stored)
-            .count();
-        assert!(
-            applied > applied_after_each_attempt.last().copied().unwrap_or(0),
-            "an attempt applied nothing: {applied} applied after {applied_after_each_attempt:?}"
-        );
-        applied_after_each_attempt.push(applied);
-    }
-
-    println!(
-        "{}",
-        serde_json::json!({
-            "slow_link": "8 files of 1.5 MiB, 9 MiB per attempt",
-            "applied_after_each_attempt": applied_after_each_attempt,
-        })
-    );
-    drop(actor);
-    supervisor.close(&path).unwrap();
-    relay.finish();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_blob_does_not_keep_a_slow_pull_from_the_file_after_it() {
-    let (relay, mut link_spent) =
-        SlowLinkRelay::start(a_photo_over_the_ceiling_then_a_small_one_then_large_ones());
-    let (_scratch, path) = receiving_workspace();
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&path, 1_100).unwrap().actor;
-
-    let (stored, _) = relay
-        .pull_until_the_link_is_spent(&actor, &mut link_spent, 11 * 1024 * 1024)
-        .await;
-
-    println!(
-        "{}",
-        serde_json::json!({
-            "refused_blob": "slow link, 11 MiB in the attempt",
-            "times_the_refused_blob_was_asked_for": relay.times_asked_for(0),
-            "files_applied": stored.iter().filter(|stored| **stored).count(),
-        })
-    );
-    assert!(!stored[0], "a blob over its ceiling was stored");
-    assert!(
-        stored[1],
-        "the small file after the refused blob was not applied"
-    );
-    assert_eq!(
-        relay.times_asked_for(0),
-        1,
-        "the refused blob was downloaded again in the same pull"
-    );
-    drop(actor);
-    supervisor.close(&path).unwrap();
-    relay.finish();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

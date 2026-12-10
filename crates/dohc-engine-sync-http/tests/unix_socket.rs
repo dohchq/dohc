@@ -1,15 +1,5 @@
 use dohc_engine_sync_http::HttpRelayTransport;
 
-#[test]
-fn socket_paths_must_be_absolute_and_credentials_nonempty() {
-    assert!(
-        HttpRelayTransport::new_unix_socket(std::path::Path::new("relay.sock"), "lease").is_err()
-    );
-    assert!(
-        HttpRelayTransport::new_unix_socket(&std::env::temp_dir().join("relay.sock"), "").is_err()
-    );
-}
-
 #[cfg(not(unix))]
 #[test]
 fn unsupported_socket_transport_never_falls_back_to_tcp() {

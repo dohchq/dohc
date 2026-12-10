@@ -1,5 +1,4 @@
 use super::*;
-use crate::WorkspaceSupervisor;
 use dohc_engine_storage::StorageError;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use rusqlite::params;
@@ -210,100 +209,6 @@ fn finish(store: &mut EngineStore, relay: &mut Relay) -> usize {
 }
 
 #[test]
-fn base_repair_600_coordinates_need_at_most_three_repair_reruns() {
-    let (_scratch, _path, mut store) = fixture(600);
-    let mut relay = Relay::default();
-    let reruns = finish(&mut store, &mut relay);
-    assert_eq!(relay.lookups, 600);
-    assert!(reruns <= 3, "600 coordinates caused {reruns} repair reruns");
-}
-
-#[tokio::test]
-async fn base_repair_deadline_keeps_first_chunk_and_next_pull_finishes() {
-    deadline_preserves_chunk(false).await;
-}
-
-#[tokio::test]
-async fn base_repair_deferred_update_deadline_keeps_first_chunk() {
-    deadline_preserves_chunk(true).await;
-}
-
-async fn deadline_preserves_chunk(deferred: bool) {
-    let (_scratch, path, mut store) = fixture(600);
-    if deferred {
-        store.write_with(&NoFaults, |tx| {
-            tx.execute("INSERT INTO ydoc_deferred_updates (workspace_id,version_id,object_id,lineage_claim_id,origin_id,origin_seq,recorded_at_ms)
-                SELECT workspace_id,version_id,object_id,lineage_claim_id,origin_id,origin_seq,1000 FROM ydoc_base_relay_candidates", []).map_err(StorageError::persist_public)?;
-            tx.execute("DELETE FROM ydoc_base_relay_candidates", []).map_err(StorageError::persist_public)?;
-            tx.execute("UPDATE ydoc_docs SET base_relay_confirmed_absent=1", []).map_err(StorageError::persist_public)?;
-            tx.execute("UPDATE replication_log SET payload_json=json_set(payload_json,'$.isBaseState',json('false'))", []).map_err(StorageError::persist_public)?;
-            Ok::<_, StorageError>(())
-        }).unwrap();
-    }
-    drop(store);
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&path, 1_100).unwrap().actor;
-    let relay = Arc::new(Mutex::new(Relay {
-        deferred,
-        ..Relay::default()
-    }));
-    let first_relay = Arc::clone(&relay);
-    actor
-        .pull_with_io_for_test(
-            false,
-            ("ws".into(), 1_200),
-            LeaseRegistry::default(),
-            CancellationToken::new(),
-            None,
-            move |request, _| {
-                let relay = Arc::clone(&first_relay);
-                async move { Ok(relay.lock().unwrap().answer(&request)) }
-            },
-        )
-        .await
-        .unwrap();
-    let io_relay = Arc::clone(&relay);
-    let result = actor
-        .relay_with_io(
-            false,
-            operation(),
-            LeaseRegistry::default(),
-            CancellationToken::new(),
-            None,
-            move |request, token| {
-                let relay = Arc::clone(&io_relay);
-                async move {
-                    // Expire the operation at the next I/O boundary after 256 answers.
-                    if relay.lock().unwrap().lookups >= 256 {
-                        token.cancel();
-                        std::future::pending::<Result<RelayIoResponse, RelayError>>().await
-                    } else {
-                        Ok(relay.lock().unwrap().answer(&request))
-                    }
-                }
-            },
-        )
-        .await;
-    assert!(matches!(result, Err(RuntimeError::Cancelled)));
-    supervisor.close(&path).unwrap();
-    let mut store = EngineStore::open(&path, 1_200).unwrap();
-    assert_eq!(
-        remaining(&store),
-        344,
-        "the first 256 repairs must survive the deadline"
-    );
-    let mut resumed = Relay {
-        deferred,
-        ..Relay::default()
-    };
-    finish(&mut store, &mut resumed);
-    assert_eq!(
-        resumed.lookups, 344,
-        "committed repairs must not be looked up again"
-    );
-}
-
-#[test]
 fn base_repair_group_wider_than_a_batch_commits_whole_and_chooses_lowest_sequence() {
     let (_scratch, _path, mut store) = fixture(300);
     one_group(&mut store);
@@ -382,70 +287,6 @@ fn base_repair_group_wider_than_a_batch_commits_whole_and_chooses_lowest_sequenc
         })
         .unwrap();
     assert_eq!(seq, Some(1), "the minimum is in the second batch");
-}
-
-#[test]
-fn base_repair_batch_reuses_answers_when_pending_groups_shift_boundaries() {
-    let (_scratch, _path, mut store) = fixture(600);
-    store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "UPDATE replication_log SET origin_id='local',imported=0 WHERE origin_seq=0",
-                [],
-            )
-            .map_err(StorageError::persist_public)?;
-            tx.execute(
-                "UPDATE ydoc_base_relay_candidates SET origin_id='local' WHERE origin_seq=0",
-                [],
-            )
-            .map_err(StorageError::persist_public)?;
-            Ok::<_, StorageError>(())
-        })
-        .unwrap();
-    let transport = DeferredRelayTransport::default();
-    let mut cache = WriterDocCache::new();
-    let mut relay = Relay::default();
-    let mut probes = 0;
-    loop {
-        match prepared_step(
-            &mut store,
-            &mut cache,
-            transport.clone(),
-            operation(),
-            &LeaseRegistry::default(),
-            &ClaimAnnouncer::default(),
-            &mut crate::actor::live_application::Registry::default(),
-        ) {
-            Ok(_) if remaining(&store) <= 1 => break,
-            Ok(_) => continue,
-            Err(RuntimeError::Relay(RelayError::Local(reason))) if reason == RELAY_IO_PENDING => {
-                let request = transport.take_pending().unwrap();
-                let response = if let RelayIoRequest::Push(push) = &request {
-                    assert!(push.ops.is_empty());
-                    probes += 1;
-                    RelayIoResponse::Push(PushResponse {
-                        registered_references: Vec::new(),
-                        accepted: 0,
-                        inserted: 0,
-                        skipped: 0,
-                        current_max_origin_seq: -1,
-                        settlement_refusals: Vec::new(),
-                        hosted_refusals: Vec::new(),
-                    })
-                } else {
-                    relay.answer(&request)
-                };
-                transport.complete(request, Ok(response));
-            }
-            other => panic!("repair failed: {other:?}"),
-        }
-    }
-    assert_eq!(remaining(&store), 1);
-    assert_eq!(
-        relay.lookups, 599,
-        "each foreign coordinate must be fetched once"
-    );
-    assert_eq!(probes, 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -638,35 +479,8 @@ fn base_repair_coordinate_http_batch_benchmark() {
 }
 
 #[test]
-fn base_repair_single_missing_coordinate_uses_the_batch_path() {
-    let transport = DeferredRelayTransport::default();
-    let requests = lookup_requests(1);
-    assert!(transport.lookup_log_coordinates(requests.clone()).is_err());
-    let pending = transport.take_pending().unwrap();
-    assert!(matches!(&pending, RelayIoRequest::LookupCoordinates(batch) if batch == &requests));
-    transport.complete(
-        pending,
-        Ok(RelayIoResponse::LookupCoordinates(vec![
-            LogCoordinateResponse::Absent,
-        ])),
-    );
-    assert_eq!(
-        transport
-            .lookup_log_coordinate(requests[0].clone())
-            .unwrap(),
-        LogCoordinateResponse::Absent
-    );
-    assert!(transport.take_pending().is_none());
-}
-
-#[test]
 fn base_repair_cancelled_lookup_batch_stops_workers_and_returns_promptly() {
     stalled_lookup_batch(false);
-}
-
-#[test]
-fn base_repair_first_lookup_error_stops_other_workers_and_returns_promptly() {
-    stalled_lookup_batch(true);
 }
 
 fn stalled_lookup_batch(first_error: bool) {

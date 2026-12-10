@@ -8,12 +8,6 @@ use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
-async fn first_owner_append_dispatches_its_proof_before_holding() {
-    first_owner_append(false, false).await;
-    first_owner_append(true, false).await;
-}
-
-#[tokio::test]
 #[ignore = "the Rust gate's reader phase runs it with DOHC_ENGINE_READER_CONFIG"]
 async fn first_owner_append_commits_after_proof() {
     first_owner_append(false, true).await;

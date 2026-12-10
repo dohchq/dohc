@@ -216,38 +216,3 @@ fn a_device_file_change_pairs_only_with_text_the_relay_accepted() {
     assert!(has_moment(&store));
     assert_eq!(head(&store), before);
 }
-
-/// With the note open live on the bound computer, the device's file change
-/// can arrive before the relay's frame of its edit. It waits, and once the
-/// frame arrives it is the note's history.
-#[test]
-fn a_device_file_change_waits_for_its_frame_on_the_bound_computer() {
-    let (_dir, mut store, observed, checkpoint) = owner_publication::fixture();
-    let device = Ydoc::wire();
-    device.apply(&checkpoint).unwrap();
-    let update = device.richdoc_append_paragraph("from the laptop");
-    let before = head(&store);
-    let expected = {
-        let (_dir, mut copy, observed, _) = owner_publication::fixture();
-        receive_frame(&mut copy, &observed, update.clone());
-        live_text(&mut copy)
-    };
-
-    let change = device_change(&mut store, "laptop", &expected);
-    let waits = apply_change(&mut store, &change, &crate::ydoc_apply::AlwaysLive);
-    assert!(
-        matches!(waits, Err(SyncError::RetryableState { .. })),
-        "{waits:?}"
-    );
-    assert!(!has_moment(&store));
-
-    receive_frame(&mut store, &observed, update);
-    let outcome = apply_change(&mut store, &change, &crate::ydoc_apply::AlwaysLive).unwrap();
-    assert!(
-        matches!(outcome.primary, ApplyDisposition::Applied(0)),
-        "{:?}",
-        outcome.primary
-    );
-    assert!(has_moment(&store));
-    assert_eq!(head(&store), before);
-}

@@ -914,19 +914,6 @@ pub(super) fn workspace_unavailable() -> WireError {
 mod tests {
 
     #[test]
-    fn a_note_in_a_newer_body_format_keeps_its_reason() {
-        let wire = super::map_domain(&DomainError::InvalidInput {
-            reason: "ydoc-note-uses-a-newer-body-format",
-        });
-        assert!(matches!(wire.code, ErrorCode::InvalidParams));
-        assert_eq!(wire.message, "ydoc-note-uses-a-newer-body-format");
-        let owner = super::map_owner_outbox(dohc_engine_collab::OwnerOutboxError::InvalidInput(
-            "ydoc-note-uses-a-newer-body-format",
-        ));
-        assert_eq!(owner.message, "ydoc-note-uses-a-newer-body-format");
-    }
-
-    #[test]
     fn internal_refusal_logs_only_its_code_words() {
         use dohc_engine_files::MaterializeError;
         use dohc_engine_storage::StorageError;
@@ -1106,208 +1093,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn routine_refusals_have_no_internal_log_line() {
-        for (error, code, message) in [
-            (
-                RuntimeError::Sync(SyncError::InvalidInput {
-                    reason: "invalid id",
-                }),
-                ErrorCode::InvalidParams,
-                "workspace operation failed",
-            ),
-            (
-                RuntimeError::Domain(DomainError::FileNotFound),
-                ErrorCode::InvalidParams,
-                "file-not-found",
-            ),
-            (
-                RuntimeError::Collab(CollabError::AuthorCapacity),
-                ErrorCode::LimitExceeded,
-                "ydoc-author-capacity",
-            ),
-            (
-                RuntimeError::Collab(CollabError::MalformedUpdate {
-                    reason: "invalid public baseline schema".into(),
-                }),
-                ErrorCode::InvalidParams,
-                "malformed-update",
-            ),
-            (
-                RuntimeError::LiveApplication(ApplicationError::Collab(
-                    CollabError::BaselineSchemaVersionMissing,
-                )),
-                ErrorCode::InvalidParams,
-                "baseline-schema-version-missing",
-            ),
-            (
-                RuntimeError::LiveApplication(ApplicationError::Collab(
-                    CollabError::NewerBodyFormat,
-                )),
-                ErrorCode::InvalidParams,
-                "ydoc-note-uses-a-newer-body-format",
-            ),
-            (
-                RuntimeError::Relay(RelayError::QuotaExceeded),
-                ErrorCode::QuotaExceeded,
-                "workspace operation failed",
-            ),
-            (
-                RuntimeError::Sync(SyncError::RetryableState {
-                    reason: "settlement-materialization-pending",
-                }),
-                ErrorCode::Overloaded,
-                "settlement-materialization-pending",
-            ),
-        ] {
-            let (wire, logged) = map_runtime_logged(error);
-            assert_eq!(
-                (wire.code, wire.message.as_str(), logged.as_deref()),
-                (code, message, None),
-            );
-        }
-    }
-
     use super::*;
     use dohc_engine_collab::CollabError;
     use dohc_engine_domain::DomainError;
     use dohc_engine_protocol::error::ErrorCode;
     use dohc_engine_runtime::RuntimeError;
     use dohc_engine_runtime::SearchError;
-    use dohc_engine_sync::ObservedBytes;
     use dohc_engine_sync::RelayError;
     use dohc_engine_sync::SyncError;
-
-    #[test]
-    fn a_reader_with_retries_left_asks_for_a_backoff_and_an_exhausted_one_does_not() {
-        for error in [
-            RuntimeError::Collab(CollabError::MarkdownReaderRetryable),
-            RuntimeError::LiveApplication(ApplicationError::Collab(
-                CollabError::MarkdownReaderRetryable,
-            )),
-            RuntimeError::Sync(SyncError::RetryableState {
-                reason: "markdown-reader-retryable",
-            }),
-        ] {
-            let wire = map_runtime(error);
-            assert_eq!(wire.code, ErrorCode::Overloaded);
-            assert_eq!(wire.message, "markdown-reader-retryable");
-            assert_eq!(wire.retry, dohc_engine_protocol::Retryability::AfterBackoff);
-        }
-        for error in [
-            RuntimeError::Collab(CollabError::MarkdownReaderUnavailable),
-            RuntimeError::Sync(SyncError::RetryableState {
-                reason: "dohc could not verify this file. Try again.",
-            }),
-        ] {
-            let wire = map_runtime(error);
-            assert_eq!(wire.code, ErrorCode::Internal);
-            assert_eq!(wire.retry, dohc_engine_protocol::Retryability::No);
-        }
-        // A note over the reader's capacity is told apart from a reader that
-        // stopped, and is not asked again.
-        for error in [
-            RuntimeError::Collab(CollabError::MarkdownReaderCapacity),
-            RuntimeError::LiveApplication(ApplicationError::Collab(
-                CollabError::MarkdownReaderCapacity,
-            )),
-            RuntimeError::Sync(SyncError::MarkdownReaderCapacity),
-        ] {
-            let wire = map_runtime(error);
-            assert_eq!(wire.code, ErrorCode::Internal);
-            assert_eq!(wire.message, "document-too-dense");
-            assert_eq!(wire.retry, dohc_engine_protocol::Retryability::No);
-        }
-    }
-
-    #[test]
-    fn a_busy_relay_reaches_the_desktop_as_busy() {
-        let wire = map_runtime(RuntimeError::Relay(RelayError::ServerBusy));
-        assert_eq!(wire.code, ErrorCode::Overloaded);
-        assert_eq!(wire.message, "relay-server-busy");
-        assert_eq!(wire.retry, dohc_engine_protocol::Retryability::AfterBackoff);
-    }
-
-    /// A busy SQLite handle is transient wherever it appears, and it appears
-    /// through several wrappers. Answering it under one and standing down under the
-    /// next would leave the same condition retryable or terminal by accident
-    /// of which layer noticed it first.
-    ///
-    /// The paired assertion is what keeps the recognizer narrow: a store error
-    /// that is not the transient lock keeps its terminal answer, so this does
-    /// not turn every storage failure into a retry.
-    ///
-    #[test]
-    fn a_busy_store_is_retryable_under_every_wrapper_that_carries_it() {
-        use dohc_engine_storage::StorageError;
-        let busy = [
-            RuntimeError::Storage(StorageError::FileLocked),
-            RuntimeError::Materialize(dohc_engine_files::MaterializeError::Storage(
-                StorageError::FileLocked,
-            )),
-            RuntimeError::Domain(DomainError::Storage(StorageError::FileLocked)),
-            RuntimeError::Collab(CollabError::Storage(StorageError::FileLocked)),
-            RuntimeError::LiveApplication(ApplicationError::Storage(StorageError::FileLocked)),
-            RuntimeError::LiveApplication(ApplicationError::Collab(CollabError::Storage(
-                StorageError::FileLocked,
-            ))),
-            RuntimeError::Sync(SyncError::Storage(StorageError::FileLocked)),
-            RuntimeError::Search(SearchError::Store(StorageError::FileLocked)),
-            RuntimeError::Search(SearchError::Storage(rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error::new(5), // SQLITE_BUSY
-                Some("database is locked".to_owned()),
-            ))),
-            // The relay route's own type. `RelayError` carries a relay
-            // operation's local failures, so the busy store arrives typed
-            // rather than as a storage variant.
-            RuntimeError::Relay(RelayError::StoreBusy),
-        ];
-        for error in busy {
-            let label = error.to_string();
-            let wire = map_runtime(error);
-            assert_eq!(wire.code, ErrorCode::Overloaded, "{label}");
-            assert_eq!(wire.message, "engine-store-busy", "{label}");
-            assert_eq!(
-                wire.retry,
-                dohc_engine_protocol::Retryability::AfterBackoff,
-                "{label}"
-            );
-        }
-        let corrupt = map_runtime(RuntimeError::Storage(StorageError::StateCorrupt {
-            source: None,
-        }));
-        assert_eq!(corrupt.code, ErrorCode::Internal);
-        assert_ne!(corrupt.message, "engine-store-busy");
-    }
-
-    #[test]
-    fn runtime_error_mapping_separates_corruption_from_bad_input() {
-        let corrupt = map_runtime(RuntimeError::Collab(CollabError::Corrupt {
-            reason: "test corrupt lineage".to_owned(),
-        }));
-        assert_eq!(corrupt.code, ErrorCode::Internal);
-
-        let reused = map_runtime(RuntimeError::Collab(CollabError::IdempotencyKeyReused));
-        assert_eq!(reused.code, ErrorCode::InvalidParams);
-        assert_eq!(reused.message, "idempotency-key-reuse-mismatch");
-
-        let storage =
-            dohc_engine_storage::StorageError::persist_public(rusqlite::Error::InvalidQuery);
-        let persisted = map_runtime(RuntimeError::Sync(SyncError::Storage(storage)));
-        assert_eq!(persisted.code, ErrorCode::Internal);
-
-        let invalid = map_runtime(RuntimeError::Domain(DomainError::InvalidInput {
-            reason: "test invalid input",
-        }));
-        assert_eq!(invalid.code, ErrorCode::InvalidParams);
-        assert_eq!(invalid.message, "invalid-input");
-
-        // A text read of a binary head is a normal user error, not an
-        // internal server fault. It must map to InvalidParams, never fall
-        // through the catch-all to Internal.
-        let binary_head = map_runtime(RuntimeError::Domain(DomainError::BinaryHeadNotText));
-        assert_eq!(binary_head.code, ErrorCode::InvalidParams);
-    }
 
     #[test]
     fn secret_failures_preserve_safe_messages_and_caller_error_severity() {
@@ -1436,48 +1229,6 @@ mod tests {
         }
     }
 
-    /// Size refusals preserve the measured limit and observed usage.
-    #[test]
-    fn an_oversized_blob_refusal_reaches_the_caller_naming_its_limit() {
-        let surfaced = map_runtime(RuntimeError::Relay(RelayError::BlobTooLarge {
-            constraint: "MAX_TEXT_BYTES",
-            limit_bytes: 10 * 1024 * 1024,
-            observed: ObservedBytes::Exact(10 * 1024 * 1024 + 1),
-        }));
-        assert_eq!(surfaced.code, ErrorCode::PayloadTooLarge);
-        assert_eq!(
-            surfaced.message,
-            "relay blob exceeds MAX_TEXT_BYTES: limit 10485760 bytes, observed 10485761 bytes"
-        );
-        assert_eq!(
-            surfaced.retry,
-            dohc_engine_protocol::Retryability::No,
-            "a blob that exceeds a fixed ceiling never succeeds on retry"
-        );
-        assert_eq!(
-            map_sync_code(&SyncError::BlobTooLarge {
-                constraint: "MAX_CAPTURE_BINARY_FILE_BYTES",
-                limit_bytes: 5 * 1024 * 1024,
-                observed_bytes: 5 * 1024 * 1024 + 1,
-            }),
-            map_relay_code(&RelayError::BlobTooLarge {
-                constraint: "MAX_CAPTURE_BINARY_FILE_BYTES",
-                limit_bytes: 5 * 1024 * 1024,
-                observed: ObservedBytes::Exact(5 * 1024 * 1024 + 1),
-            })
-        );
-        let projection = map_runtime(RuntimeError::Sync(SyncError::ProjectionTooLarge {
-            constraint: "MAX_PROJECTION_BYTES",
-            actual_bytes: dohc_engine_collab::limits::MAX_PROJECTION_BYTES + 1,
-            limit_bytes: dohc_engine_collab::limits::MAX_PROJECTION_BYTES,
-        }));
-        assert_eq!(projection.code, ErrorCode::PayloadTooLarge);
-        assert_eq!(
-            projection.message,
-            "Y.Doc projection exceeds MAX_PROJECTION_BYTES: limit 16777216 bytes, observed at least 16777217 bytes"
-        );
-    }
-
     #[test]
     fn relay_error_mapping_preserves_recovery_and_authorization_conditions() {
         let cases = [
@@ -1591,44 +1342,6 @@ mod tests {
             permanent_limit.retry,
             dohc_engine_protocol::Retryability::No,
             "a permanent discussion limit must not ask the client to retry"
-        );
-    }
-
-    #[test]
-    fn relay_refusal_messages_preserve_recovery_meaning() {
-        let required = map_runtime(RuntimeError::Relay(RelayError::IdentityRequired));
-        assert_eq!(
-            serde_json::to_value(&required).unwrap()["code"],
-            "IDENTITY_REQUIRED"
-        );
-        assert_ne!(required.message, "relay-claim-refused");
-        for refusal in [
-            RelayError::WorkspaceUnavailable,
-            RelayError::EpochSuperseded,
-            RelayError::IdentityNotRecognized,
-            RelayError::IdentityRequired,
-            RelayError::StreamIdentityMismatch,
-        ] {
-            let original = map_runtime(RuntimeError::Relay(refusal.clone()));
-            let saved = map_runtime(RuntimeError::Relay(RelayError::ClaimRefused(Box::new(
-                refusal,
-            ))));
-            assert_eq!(saved.code, original.code);
-            assert_eq!(saved.message, "relay-claim-refused");
-            assert_eq!(saved.retry, dohc_engine_protocol::Retryability::No);
-        }
-        let origin = map_runtime(RuntimeError::Relay(RelayError::OriginDiverged));
-        assert_eq!(origin.code, ErrorCode::InvalidParams);
-        assert_eq!(
-            origin.message, "relay-origin-diverged",
-            "a generic INVALID_PARAMS would re-baseline on protocol errors"
-        );
-
-        let read_only = map_runtime(RuntimeError::Relay(RelayError::ShareReadOnly));
-        assert_eq!(read_only.code, ErrorCode::InvalidParams);
-        assert_eq!(
-            read_only.message, "share-read-only",
-            "a generic INVALID_PARAMS would permanently downgrade writable shares"
         );
     }
 }

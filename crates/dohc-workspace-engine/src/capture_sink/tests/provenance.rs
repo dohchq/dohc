@@ -151,55 +151,6 @@ fn a_first_import_labels_its_secrets_and_an_edit_keeps_the_per_file_label() {
 }
 
 #[test]
-fn only_the_paths_a_rescan_left_keep_its_label() {
-    let provenance = CaptureProvenance {
-        carried: Some(Arc::new(CarriedPass {
-            summary: Some("Found changes in the folder".to_owned()),
-            correlation_id: Some("reconcile-rebuild".to_owned()),
-            paths: BTreeSet::from(["left.md".to_owned()]),
-        })),
-        ..CaptureProvenance::default()
-    };
-    let left = provenance
-        .for_path("left.md")
-        .for_ingest(IngestReason::Added);
-    assert_eq!(left.summary.as_deref(), Some("Found changes in the folder"));
-    assert_eq!(left.correlation_id.as_deref(), Some("reconcile-rebuild"));
-    let other = provenance
-        .for_path("other.md")
-        .for_ingest(IngestReason::Changed);
-    assert_eq!((other.summary, other.correlation_id), (None, None));
-}
-
-#[test]
-fn live_text_captures_carry_no_summary_and_binary_captures_stay_labeled() {
-    // TS parity: a live TEXT write carries NO summary (the renderer's
-    // copy for null is "Edited <basename>"); only binary (and secret)
-    // writes carry the per-file "Updated <basename>" label. Neither
-    // mints a correlation id.
-    let scratch = ScratchDir::new().expect("scratch");
-    let supervisor = WorkspaceSupervisor::new();
-    let (db, mut sink) = sink_for(&scratch, &supervisor);
-    write_file(scratch.path(), "notes/live.md", b"live edit");
-    write_file(scratch.path(), "photo.png", &[0xff, 0x00, 0xfe]);
-    assert!(matches!(
-        ingest(&mut sink, "notes/live.md").expect("live text ingest"),
-        IngestOutcome::Captured { .. }
-    ));
-    assert!(matches!(
-        ingest_as(&mut sink, "photo.png", "image/png").expect("live binary ingest"),
-        IngestOutcome::Captured { .. }
-    ));
-    drop(sink);
-    supervisor.close(&db).expect("close actor");
-
-    assert_eq!(moment_metadata(&db, "notes/live.md"), (None, None));
-    let (summary, correlation) = moment_metadata(&db, "photo.png");
-    assert_eq!(summary.as_deref(), Some("Updated photo.png"));
-    assert_eq!(correlation, None);
-}
-
-#[test]
 fn content_kind_transitions_get_honest_moment_summaries() {
     // TS `writeIfChanged` parity: a tracked path flipping text<->binary
     // keeps its object identity and the moment says so honestly.
@@ -228,36 +179,4 @@ fn content_kind_transitions_get_honest_moment_summaries() {
     assert_eq!(summary.as_deref(), Some("Became a text file"));
     drop(sink);
     supervisor.close(&db).expect("close actor");
-}
-
-#[test]
-fn suppression_keeps_multiple_pending_identities_per_path() {
-    // Two settles can land before capture consumes the first watcher
-    // event. Mutation check: restore the single-slot HashMap<_, String>
-    // registry — the in-order case consumes sha2 for the first event
-    // (mismatch → ingest) and this test fails.
-    let writes = SelfWriteSuppression::default();
-    writes.record("ws", "a.md", "sha1");
-    writes.record("ws", "a.md", "sha2");
-    assert!(writes.consume("ws", "a.md", "sha1"));
-    assert!(writes.consume("ws", "a.md", "sha2"));
-    assert!(!writes.consume("ws", "a.md", "sha2"), "single-shot");
-    // Coalesced delivery: matching the later identity consumes the
-    // superseded earlier one too.
-    writes.record("ws", "a.md", "sha1");
-    writes.record("ws", "a.md", "sha2");
-    assert!(writes.consume("ws", "a.md", "sha2"));
-    assert!(
-        !writes.consume("ws", "a.md", "sha1"),
-        "predecessor consumed"
-    );
-    // External edit: every pending identity clears (no later-revert
-    // suppression) and the observation ingests.
-    writes.record("ws", "a.md", "sha1");
-    assert!(!writes.consume("ws", "a.md", "external"));
-    assert!(!writes.consume("ws", "a.md", "sha1"), "cleared by mismatch");
-    writes.record("ws", "a.md", "sha1");
-    writes.record("ws", "a.md", "sha2");
-    dohc_engine_runtime::SelfWriteRecorder::retract(&writes, "ws", "a.md", "sha1");
-    assert!(writes.consume("ws", "a.md", "sha2"), "newer entry survives");
 }

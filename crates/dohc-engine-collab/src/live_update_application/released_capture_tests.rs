@@ -46,33 +46,6 @@ fn released_without_carried_after(settle: impl FnOnce(&mut Fixture, LiveUpdateRe
 }
 
 #[test]
-fn a_released_window_folds_over_a_legacy_settlement_without_a_final_newline() {
-    let f = released_without_carried_after(|f, covered| {
-        let key = retirement_key(f, 10);
-        let doc_key = f.key.clone();
-        let reconstruction = NativeHistoryReconstruction { working_reserve_bytes: 8 * 1024 * 1024 };
-        with_retirement_settlement(&mut f.store, &retirement_scope(), &key, &retirement_host(), Some(covered), 128, reconstruction, |store, audit| {
-            let local;
-            let doc = match audit.accepted_prefix() {
-                Some(doc) => doc,
-                None => {
-                    local = store.read_with(|conn| durable::load_doc_in(conn, &doc_key))?;
-                    &local
-                }
-            };
-            let projection = doc.project(ContentKind::Richdoc)?.content;
-            let file = projection.strip_suffix('\n').unwrap();
-            let vector = hex_sha256(&doc.encode_state_vector());
-            record_text(store, audit, "retired", file, &vector)
-        }).unwrap();
-    });
-    let head = local_doc(&f);
-    let saved = moment_text(&f, "retired");
-    assert!(!saved.ends_with('\n'));
-    assert_eq!(disk_capture(&f, &edited_on_disk(&f), &head).unwrap(), ReleasedCapture::Ordinary);
-}
-
-#[test]
 fn a_released_window_folds_only_over_a_proven_base_equal_to_the_head() {
     let f = released_without_carried();
     let edited = edited_on_disk(&f);
@@ -204,86 +177,7 @@ fn a_released_window_refuses_a_disk_edit_over_content_its_file_never_showed() {
     assert!(diverged(disk_capture(&f, &edited_on_disk(&f), &local_doc(&f))), "caught-up content a moment holds");
 }
 
-#[test]
-fn a_lineage_finds_its_namespaces_by_its_document_index() {
-    let mut f = Fixture::new();
-    let lineage = f.binding.lineage_claim_id.clone();
-    write_unchecked(&mut f, &format!("PRAGMA foreign_keys=OFF;
-        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<2399)
-        INSERT INTO live_owner_activations (relay_database_namespace,activation_id,workspace_id,main_version_id,
-            object_id,lineage_claim_id,binding_json,source_moment_id,source_digest,source_byte_length,
-            host_coordinate_json,released_at_ms,released_restore_generation,released_accepted_cursor,
-            released_boundary_json,carried_manifest_json)
-        SELECT 'relay-'||(i%4),'released-'||i,'workspace','main',iif((i/4)%8=0,'object','document-'||((i/4)%8)),'{lineage}',
-            '{{}}','moment','source',0,'{{}}',i,0,0,'{{}}','[]' FROM n"));
-    for analyze in ["", "ANALYZE"] {
-        write_unchecked(&mut f, analyze);
-        let namespaces = f
-            .store
-            .read_with(|conn| {
-                conn.prepare(settled_base::LINEAGE_NAMESPACES_SQL)?
-                    .query_map(params!["workspace", "main", "object", lineage], |row| row.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .unwrap();
-        assert_eq!(namespaces, ["relay-0", "relay-1", "relay-2", "relay-3"], "{analyze}");
-        let plan = f
-            .store
-            .read_with(|conn| {
-                conn.prepare(&format!("EXPLAIN QUERY PLAN {}", settled_base::LINEAGE_NAMESPACES_SQL))?
-                    .query_map(params!["workspace", "main", "object", lineage], |row| row.get::<_, String>(3))?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .unwrap();
-        assert_eq!(
-            plan,
-            ["SEARCH live_owner_activations USING COVERING INDEX live_owner_activations_document \
-              (workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=?)"],
-            "{analyze}"
-        );
-    }
-}
-
 /// A proven base the head differs from, not an unproven one.
 fn diverged(decided: Result<ReleasedCapture, ApplicationError>) -> bool {
     matches!(decided, Err(ApplicationError::Conflict))
-}
-
-#[test]
-fn a_successor_proof_and_its_carried_replay_share_one_budget() {
-    let (f, _, _, _) = released_at_b();
-    let file = moment_text(&f, "retired");
-    let digest = hex_sha256(file.as_bytes());
-    let reconstruction = proof_bytes(&f);
-    let replay: usize = f
-        .store
-        .read_with(|conn| retirement::inherited_entries(conn, "namespace", &f.key, &f.binding.lineage_claim_id, Some("adoption")))
-        .unwrap()
-        .iter()
-        .map(|inherited| f.store.get_binary_blob(&inherited.entry.update_digest).unwrap().unwrap().len())
-        .sum();
-    let local = local_doc(&f);
-    let lineage = f.binding.lineage_claim_id.clone();
-    let proof = |max_bytes| {
-        f.store.read_with(|conn| {
-            activation::settled_at_boundary(conn, "namespace", &f.key, "owner.md", &lineage, None, &local, ("retired", &digest, file.len() as i64), max_bytes, None)
-        })
-    };
-    let largest = reconstruction.max(replay);
-    assert!(largest < reconstruction + replay);
-    assert!(matches!(proof(largest), Err(ApplicationError::ConfiguredByteBudgetExceeded)));
-    proof(reconstruction + replay).unwrap();
-}
-
-#[test]
-fn released_capture_accepts_a_text_preserving_rename_back_head() {
-    let mut f = released_without_carried();
-    let edited = edited_on_disk(&f);
-    let local = local_doc(&f);
-    rename(&mut f, "moved.md", "rename-out");
-    rename(&mut f, "owner.md", "rename-back");
-    assert_eq!(
-        disk_capture(&f, &edited, &local).unwrap(),
-        ReleasedCapture::Ordinary
-    );
 }

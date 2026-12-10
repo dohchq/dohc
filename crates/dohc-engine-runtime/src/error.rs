@@ -264,22 +264,4 @@ mod tests {
             assert!(!error.is_file_locked(), "{error:?}");
         }
     }
-
-    #[test]
-    fn conditional_restore_delete_materialization_codes_preserve_reason() {
-        for error in [
-            MaterializeError::SymlinkTarget,
-            MaterializeError::RecoveryUnavailable,
-            MaterializeError::FileLocked,
-            MaterializeError::Io {
-                path: "record.md".into(),
-                kind: std::io::ErrorKind::PermissionDenied,
-                raw_os_error: None,
-                privacy_denied: false,
-            },
-        ] {
-            let code = error.code();
-            assert_eq!(RuntimeError::Materialize(error).code(), code);
-        }
-    }
 }

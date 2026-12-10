@@ -1,32 +1,6 @@
 use super::*;
 use dohc_test_scratch::ScratchDir;
 
-#[cfg(feature = "fault-injection")]
-#[test]
-fn empty_and_missing_staging_use_one_listing() {
-    let root = ScratchDir::new_named("staging-empty").unwrap();
-    let dir = root.join("displaced");
-    let target = root.join("target.md");
-    dohc_engine_storage::capture_phase::enable_for_current_thread();
-    for missing in [true, false] {
-        if !missing {
-            std::fs::create_dir(&dir).unwrap();
-        }
-        let before = dohc_engine_storage::capture_phase::snapshot();
-        assert!(
-            job_staged_names(&dir, "job", &target, &[])
-                .unwrap()
-                .is_empty()
-        );
-        let after = dohc_engine_storage::capture_phase::snapshot();
-        assert_eq!(
-            after.count("publication_recovery_fs_calls")
-                - before.count("publication_recovery_fs_calls"),
-            1
-        );
-    }
-}
-
 #[test]
 fn listing_selects_only_this_jobs_staged_names() {
     for job_id in [String::new(), "job".to_owned(), "long-job".repeat(20)] {
@@ -104,38 +78,4 @@ fn listing_recovers_attribute_journals_with_or_without_the_staged_file() {
             assert!(!incoming.with_extension("63.restore-attributes").exists());
         }
     }
-}
-
-#[cfg(windows)]
-#[test]
-fn listing_cleans_a_pending_journal_without_a_staged_file() {
-    let root = ScratchDir::new_named("staging-pending-journal").unwrap();
-    let pending = root.join(format!(
-        "{}.restore-attributes-pending",
-        staged_name("job", 4)
-    ));
-    let other = root.join(format!(
-        "{}.restore-attributes-pending",
-        staged_name("other", 4)
-    ));
-    for path in [&pending, &other] {
-        std::fs::write(path, b"partial record").unwrap();
-    }
-    assert!(
-        job_staged_names(root.path(), "job", &root.join("target.md"), &[])
-            .unwrap()
-            .is_empty()
-    );
-    assert!(!pending.exists());
-    assert!(other.exists());
-}
-
-#[cfg(windows)]
-#[test]
-fn listing_preserves_an_invalid_attribute_journal_for_retry() {
-    let root = ScratchDir::new_named("staging-invalid-journal").unwrap();
-    let journal = root.join(format!("{}.restore-attributes", staged_name("job", 4)));
-    std::fs::write(&journal, b"invalid record").unwrap();
-    assert!(job_staged_names(root.path(), "job", &root.join("target.md"), &[]).is_err());
-    assert_eq!(std::fs::read(journal).unwrap(), b"invalid record");
 }

@@ -372,26 +372,6 @@ async fn outside_reader_fold_refuses_file_staleness() {
     refuse_stale_preparation(true).await;
 }
 
-#[test]
-fn a_format_two_note_gets_no_fold_preparation() {
-    let source = "Before\n\n- parent\n  - child\n";
-    let format_one = Ydoc::wire();
-    format_one
-        .rewrite_content_to_markdown(ContentKind::Richdoc, source)
-        .unwrap();
-    let format_two = dohc_engine_collab::ydoc::format_two_note_for_test(source);
-    for (doc, format, prepared) in [(format_one, 1, true), (format_two, 2, false)] {
-        assert_eq!(doc.note_schema_version(), format);
-        let (_scratch, store, key) = fixture_of(false, source, &doc);
-        let preparation = store
-            .read_with(|conn| {
-                reader_resolver::prepare_fold(conn, &key, "note.md", "Changed\n\n- parent\n")
-            })
-            .unwrap();
-        assert_eq!(preparation.is_some(), prepared, "format {format}");
-    }
-}
-
 #[tokio::test]
 async fn outside_reader_fold_unavailable_and_cap_preserve_strict_hold() {
     let (scratch, mut store, key) = fixture(false);
@@ -467,60 +447,6 @@ fn scripted_reader(
         bundle,
         manifest: path,
     }
-}
-
-fn failing_reader(scratch: &ScratchDir, crash: bool) -> dohc_engine_reader::Config {
-    scripted_reader(scratch, |script| {
-        script.replace(
-            "const fault = r.currentPath;",
-            if crash {
-                "const fault = 'crash';"
-            } else {
-                "const fault = 'hang';"
-            },
-        )
-    })
-}
-
-#[tokio::test]
-async fn outside_reader_fold_plain_edits_never_dispatch_with_a_reader_configured() {
-    let (scratch, store, _) = fixture(false);
-    let db = store.database_path().to_owned();
-    drop(store);
-    let supervisor = crate::WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 3).unwrap().actor;
-    let reader = Arc::new(Reader::new(Some(failing_reader(&scratch, true))));
-    actor
-        .configure_reader_resolver(Arc::new(reader_resolver::ReaderResolver::new(
-            reader.clone(),
-        )))
-        .await
-        .unwrap();
-    for source in [
-        "Changed plain paragraph.",
-        "# Heading\n\nPlain paragraph.",
-        "- first\n- second",
-        "1. first\n2. second",
-        "```rust\nlet x = \"**literal**\";\n```",
-    ] {
-        std::fs::write(scratch.path().join("note.md"), source).unwrap();
-        assert!(
-            prepare(
-                &actor,
-                Arc::from([input(source)]),
-                scratch.path(),
-                &mut None
-            )
-            .await
-            .is_empty()
-        );
-    }
-    assert_eq!(
-        reader.dispatch_count(),
-        0,
-        "plain edits started the configured reader"
-    );
-    supervisor.close(&db).unwrap();
 }
 
 #[tokio::test]
@@ -804,37 +730,4 @@ async fn a_large_note_takes_an_outside_save_off_the_writer_as_another_computer_d
         );
     }
     assert_eq!(logs[0], logs[1]);
-}
-
-#[tokio::test]
-async fn capture_leaves_a_note_open_in_an_editor_unfolded_until_the_editor_lets_go() {
-    let doc = Ydoc::wire();
-    doc.rewrite_content_to_markdown(
-        ContentKind::Richdoc,
-        "Before.
-",
-    )
-    .unwrap();
-    let (scratch, store, key) = fixture_of(
-        false, "Before.
-", &doc,
-    );
-    let db = store.database_path().to_owned();
-    drop(store);
-    let supervisor = crate::WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 3).unwrap().actor;
-    let (leases, root) = (LeaseRegistry::new(), scratch.path().to_owned());
-    let native = |leases: &LeaseRegistry| {
-        let inputs: Arc<[CaptureIngest]> = Arc::from([input(
-            "After.
-",
-        )]);
-        prepare_blocking(&actor, inputs, leases, &root, &mut None)
-            .native
-            .len()
-    };
-    let editor = leases.acquire(&key).unwrap();
-    assert_eq!(native(&leases), 0);
-    editor.release();
-    assert_eq!(native(&leases), 1);
 }

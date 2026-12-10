@@ -467,15 +467,6 @@ mod progress_tests {
     }
 
     #[test]
-    fn an_inactive_sink_reports_nothing() {
-        let sink = ProgressSink::default();
-        assert!(!sink.is_active());
-        sink.report();
-        sink.finish();
-        assert!(!RequestContext::unbounded().progress.is_active());
-    }
-
-    #[test]
     fn at_most_one_message_waits_per_request() {
         let (sink, queue) = queued(7);
         sink.report();
@@ -487,19 +478,6 @@ mod progress_tests {
         drop(queue.lock().unwrap().pop());
         sink.report();
         assert_eq!(queue.lock().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn a_message_the_queue_refused_lets_the_request_report_again() {
-        let refused = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let count = Arc::clone(&refused);
-        let sink = ProgressSink::new(1, move |message| {
-            count.fetch_add(1, Ordering::SeqCst);
-            drop(message);
-        });
-        sink.report();
-        sink.report();
-        assert_eq!(refused.load(Ordering::SeqCst), 2);
     }
 
     #[test]

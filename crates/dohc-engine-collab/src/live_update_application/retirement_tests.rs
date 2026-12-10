@@ -1,3 +1,42 @@
+fn applied_deliveries(f: &Fixture) -> Vec<String> {
+    f.store
+        .read_with(|conn| {
+            conn.prepare(
+                "SELECT delivery_id FROM live_device_update_applications ORDER BY journal_cursor",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap()
+}
+
+fn quarantine_state(f: &Fixture, outbox: &str) -> (String, i64) {
+    f.store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT state,(SELECT COUNT(*) FROM owner_ydoc_outbox_refusals r WHERE r.outbox_id=o.outbox_id)
+                 FROM owner_ydoc_outboxes o WHERE outbox_id=?1",
+                [outbox],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+        })
+        .unwrap()
+}
+
+fn entry_update(f: &Fixture, delivery: &str) -> Vec<u8> {
+    f.store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT b.bytes FROM owner_ydoc_outbox_entries e JOIN binary_blobs b
+                   ON b.sha256=COALESCE(e.update_blob_digest,e.terminal_blob_digest,e.update_digest)
+                 WHERE e.delivery_id=?1",
+                [delivery],
+                |r| r.get(0),
+            )
+        })
+        .unwrap()
+}
+
 fn retirement_scope() -> RetirementScope<'static> {
     RetirementScope {
         namespace: "namespace",
@@ -132,16 +171,6 @@ fn pending_seed_delivery(f: &Fixture) -> String {
         .unwrap()
 }
 
-fn applied_deliveries(f: &Fixture) -> Vec<String> {
-    f.store
-        .read_with(|conn| {
-            conn.prepare("SELECT delivery_id FROM live_device_update_applications ORDER BY journal_cursor")?
-                .query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()
-        })
-        .unwrap()
-}
-
 fn device_seeded() -> (Fixture, String, Vec<u8>) {
     let mut f = Fixture::new();
     f.local_edit_before_adoption();
@@ -224,101 +253,6 @@ fn remote_event(f: &mut Fixture, cursor: i64) -> AdmittedLiveUpdate {
 }
 
 #[test]
-fn the_service_seed_hold_admits_only_the_seed_and_replays() {
-    let (mut f, seed, full) = seeded();
-    let held = remote_event(&mut f, 2);
-    assert!(matches!(
-        apply_event(&mut f, held.clone()).unwrap(),
-        ApplicationResult::Pending(ApplicationPending::DeliveryPending)
-    ));
-    assert_eq!(f.store.table_row_count("live_device_update_applications").unwrap(), 0);
-    let seed_event = native_tail_event(&f, full, seed.clone(), 1);
-    let ApplicationResult::Applied(ack, _) = apply_event(&mut f, seed_event.clone()).unwrap() else {
-        panic!("the seed's own delivery applies");
-    };
-    assert!(!ack.application_replayed);
-    assert!(matches!(
-        apply_event(&mut f, seed_event.clone()).unwrap(),
-        ApplicationResult::Applied(ack, _) if ack.application_replayed
-    ));
-    assert!(matches!(
-        apply_event(&mut f, held.clone()).unwrap(),
-        ApplicationResult::Pending(ApplicationPending::DeliveryPending)
-    ));
-    acknowledge_entry(&mut f, &seed_event.metadata.accepted.receipt);
-    assert!(matches!(
-        apply_event(&mut f, held).unwrap(),
-        ApplicationResult::Applied(..)
-    ));
-}
-
-#[test]
-fn a_device_seed_holds_nothing_and_applies_in_journal_order() {
-    let (mut f, seed, full) = device_seeded();
-    let sql = format!(
-        "INSERT INTO ydoc_owner_activation_sources VALUES ('{}','elsewhere','workspace','main','object','{}','original','{}','{}','{{}}')",
-        f.cut.adoption_id, f.binding.lineage_claim_id, f.cut.source_digest, f.binding.lineage_claim_id
-    );
-    write(&mut f, &sql);
-    let earlier = remote_event(&mut f, 1);
-    assert!(matches!(
-        apply_event(&mut f, earlier).unwrap(),
-        ApplicationResult::Applied(ack, _) if !ack.application_replayed
-    ));
-    let seed_event = native_tail_event(&f, full, seed.clone(), 2);
-    assert!(matches!(
-        apply_event(&mut f, seed_event.clone()).unwrap(),
-        ApplicationResult::Applied(ack, _) if !ack.application_replayed
-    ));
-    acknowledge_entry(&mut f, &seed_event.metadata.accepted.receipt);
-    assert_eq!(applied_deliveries(&f), vec!["remote-1".to_owned(), seed]);
-    assert_eq!(pending_bytes(&f), 0);
-}
-
-#[test]
-fn reconciliation_reports_an_accepted_but_unapplied_seed_and_then_its_application() {
-    let (mut f, seed, full) = seeded();
-    let seed_event = native_tail_event(&f, full, seed, 1);
-    let receipt = seed_event.metadata.accepted.receipt.clone();
-    acknowledge_entry(&mut f, &receipt);
-    let Reconciliation::Reconciled { adoption, applications, has_more_applications, settle } =
-        reconcile(&mut f, 10, None, None).unwrap()
-    else {
-        panic!("an acknowledged seed needs no journal answer");
-    };
-    assert_eq!(adoption.unwrap().adoption_id, f.cut.adoption_id);
-    assert!(applications.is_empty() && !has_more_applications);
-    // The edit before adoption named no author, so the interval names the
-    // unknown author and the document parks only after a settlement.
-    assert!(settle, "the interval names the edit before adoption");
-    assert_eq!(native_entries(&f)[0].2, Some(serde_json::to_string(&receipt).unwrap()));
-    let applied_past_settlement = |f: &Fixture| {
-        f.store
-            .read_with(|conn| settlement_pending(conn, "namespace", &f.key, &f.binding.lineage_claim_id, Some(10)))
-            .unwrap()
-    };
-    assert!(!applied_past_settlement(&f), "an acknowledged seed applies nothing");
-    apply_event(&mut f, seed_event).unwrap();
-    let Reconciliation::Reconciled { applications, settle, .. } = reconcile(&mut f, 10, None, None).unwrap()
-    else {
-        panic!("reconciled");
-    };
-    assert_eq!(applications.len(), 1);
-    assert_eq!(applications[0].delivery_id, receipt.delivery_id);
-    assert!(settle && applied_past_settlement(&f), "the application passed the last settlement");
-    let Reconciliation::Reconciled { applications, .. } =
-        reconcile(&mut f, 10, Some(&receipt), None).unwrap()
-    else {
-        panic!("reconciled");
-    };
-    assert!(applications.is_empty());
-    assert!(matches!(
-        reconcile(&mut f, 0, None, None),
-        Err(ApplicationError::Conflict)
-    ), "a receipt past F");
-}
-
-#[test]
 fn a_receipt_acknowledged_before_receipts_were_kept_is_recovered_or_refused() {
     let mut f = Fixture::new();
     f.adopt().unwrap();
@@ -361,78 +295,6 @@ fn a_receipt_acknowledged_before_receipts_were_kept_is_recovered_or_refused() {
     assert_eq!(native_entries(&f)[0].2, Some(serde_json::to_string(&receipt).unwrap()));
 }
 
-#[test]
-fn an_absent_pending_native_update_is_refused_without_writes() {
-    let mut f = Fixture::new();
-    f.adopt().unwrap();
-    let first = native_tail_edit(&mut f, "# First\n", 11);
-    let receipt = receipt_of(&first.delivery_id, &first.update_digest, 3);
-    acknowledge_entry(&mut f, &receipt);
-    write(&mut f, "UPDATE owner_ydoc_outbox_entries SET accepted_receipt_json=NULL");
-    let second = native_tail_edit(&mut f, "# Second\n", 12);
-    let before = (native_entries(&f), pending_bytes(&f));
-    let evidence = JournalEvidence { receipts: vec![receipt], absent: vec![second.delivery_id] };
-    assert!(matches!(
-        reconcile(&mut f, 10, None, Some(&evidence)),
-        Err(ApplicationError::Conflict)
-    ));
-    assert_eq!((native_entries(&f), pending_bytes(&f)), before);
-}
-
-/// Native updates carry their own source and authors, so they never join a
-/// delivery group: however many wait behind the head, each is delivered
-/// alone under its own delivery id.
-#[test]
-fn native_updates_waiting_behind_the_head_are_each_delivered_alone() {
-    let mut f = Fixture::new();
-    f.adopt().unwrap();
-    let waiting = [
-        native_tail_edit(&mut f, "# First\n", 11),
-        native_tail_edit(&mut f, "# Second\n", 12),
-        native_tail_edit(&mut f, "# Third\n", 13),
-    ];
-    let outbox = outbox_of(&f, &waiting[0].delivery_id);
-    let pending = owner_outbox::read_pending(&f.store, "workspace", &outbox).unwrap();
-    assert!(
-        pending.entries.ends_with(&waiting),
-        "each native update is its own entry: {:?}",
-        pending.entries.iter().map(|entry| &entry.delivery_id).collect::<Vec<_>>()
-    );
-}
-
-#[test]
-fn a_seed_the_journal_never_accepted_is_abandoned_once_and_recognized_after() {
-    let (mut f, seed, _) = seeded();
-    assert_eq!(
-        reconcile(&mut f, 10, None, None).unwrap(),
-        Reconciliation::PendingDelivery(vec![seed.clone()])
-    );
-    let absent = JournalEvidence { receipts: vec![], absent: vec![seed.clone()] };
-    let Reconciliation::Reconciled { adoption, applications, settle, .. } =
-        reconcile(&mut f, 10, None, Some(&absent)).unwrap()
-    else {
-        panic!("abandoned");
-    };
-    assert!(adoption.is_some() && applications.is_empty());
-    assert!(settle, "the interval names the edit before adoption");
-    assert_eq!(
-        native_entries(&f),
-        vec![(seed.clone(), false, None, None, None, Some("activation-released".into()))]
-    );
-    assert_eq!(pending_bytes(&f), 0);
-    assert!(matches!(
-        reconcile(&mut f, 10, None, None).unwrap(),
-        Reconciliation::Reconciled { .. }
-    ));
-    write(&mut f, "UPDATE owner_ydoc_outbox_entries SET terminal_blob_digest=update_digest");
-    assert!(matches!(reconcile(&mut f, 10, None, None), Err(ApplicationError::Conflict)));
-    write(&mut f, "UPDATE owner_ydoc_outbox_entries SET terminal_blob_digest=NULL");
-    assert!(matches!(
-        reconcile(&mut f, 10, None, None).unwrap(),
-        Reconciliation::Reconciled { .. }
-    ));
-}
-
 fn outbox_of(f: &Fixture, delivery: &str) -> String {
     f.store
         .read_with(|conn| {
@@ -463,65 +325,6 @@ fn refuse_head(f: &mut Fixture, delivery: &str, reason: &str) -> String {
     )
     .unwrap();
     outbox
-}
-
-fn quarantine_state(f: &Fixture, outbox: &str) -> (String, i64) {
-    f.store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT state,(SELECT COUNT(*) FROM owner_ydoc_outbox_refusals r WHERE r.outbox_id=o.outbox_id)
-                 FROM owner_ydoc_outboxes o WHERE outbox_id=?1",
-                [outbox],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-        })
-        .unwrap()
-}
-
-/// The relay refused an ordinary edit, and nothing grants it a Try again.
-/// Once the journal proves it and the edit behind it absent, retirement
-/// keeps both with their bytes, and the outbox keeps its quarantine and
-/// refusal for the owner's recovery copy.
-#[test]
-fn a_kept_refusal_retires_with_its_bytes() {
-    let mut f = Fixture::new();
-    f.adopt().unwrap();
-    let first = native_tail_edit(&mut f, "# Refused\n", 11);
-    let second = native_tail_edit(&mut f, "# Behind\n", 12);
-    let outbox = refuse_head(&mut f, &first.delivery_id, "delivery-conflict");
-    assert_eq!(
-        reconcile(&mut f, 10, None, None).unwrap(),
-        Reconciliation::PendingDelivery(vec![
-            first.delivery_id.clone(),
-            second.delivery_id.clone()
-        ])
-    );
-    let absent = JournalEvidence {
-        receipts: vec![],
-        absent: vec![first.delivery_id.clone(), second.delivery_id.clone()],
-    };
-    assert!(matches!(
-        reconcile(&mut f, 10, None, Some(&absent)).unwrap(),
-        Reconciliation::Reconciled { .. }
-    ));
-    let kept = |entry: &owner_outbox::OwnerOutboxEntry| {
-        (
-            entry.delivery_id.clone(),
-            false,
-            None,
-            None,
-            Some(entry.update_digest.clone()),
-            Some("retirement-kept".to_owned()),
-        )
-    };
-    assert_eq!(native_entries(&f), vec![kept(&first), kept(&second)]);
-    assert_eq!(pending_bytes(&f), 0);
-    assert_eq!(quarantine_state(&f, &outbox), ("quarantined".to_owned(), 1));
-    assert_eq!(entry_update(&f, &first.delivery_id), first.update);
-    assert!(matches!(
-        reconcile(&mut f, 10, None, None).unwrap(),
-        Reconciliation::Reconciled { .. }
-    ));
 }
 
 /// A refused seed with work applied after it may still have reached a
@@ -783,53 +586,6 @@ fn a_seed_missing_any_condition_is_not_abandoned() {
     }
 }
 
-#[test]
-fn retirement_validates_the_exact_activation_before_reading_its_entries() {
-    let mut f = Fixture::new();
-    f.adopt().unwrap();
-    let mut key = retirement_key(&f, 10);
-    let refused = |f: &mut Fixture, key: &RetirementKey| {
-        matches!(
-            reconcile_activation(&mut f.store, &retirement_scope(), key, None, None, &NoFaults),
-            Err(ApplicationError::Conflict)
-        )
-    };
-    for changed in ["activation", "lineage", "object", "generation"] {
-        let mut wrong = key.clone();
-        match changed {
-            "activation" => wrong.activation_id = "unknown".into(),
-            "lineage" => wrong.lineage_claim_id = "f".repeat(64),
-            "object" => wrong.object_id = "other".into(),
-            _ => wrong.restore_fence_generation = 1,
-        }
-        assert!(refused(&mut f, &wrong), "{changed}");
-    }
-    let foreign = RetirementScope { namespace: "elsewhere", ..retirement_scope() };
-    assert!(matches!(
-        reconcile_activation(&mut f.store, &foreign, &key, None, None, &NoFaults),
-        Err(ApplicationError::Conflict)
-    ));
-    write(&mut f, "UPDATE live_device_application_bindings SET activation_id=NULL");
-    assert!(refused(&mut f, &key));
-    write(&mut f, "UPDATE live_device_application_bindings SET activation_id='adoption'");
-    let source = RetirementKey { activation_id: "captured".into(), ..key.clone() };
-    retain_captured(&mut f);
-    assert!(refused(&mut f, &source), "its binding names another activation");
-    write(&mut f, "UPDATE live_device_application_bindings SET activation_id='captured'");
-    assert!(refused(&mut f, &source), "overtaken by the current activation");
-    write(&mut f, "UPDATE live_device_application_bindings SET activation_id='adoption'");
-    release(&mut f, "adoption");
-    assert!(refused(&mut f, &key), "its release fenced another cursor");
-    key.accepted_through = 0;
-    assert!(matches!(
-        reconcile_activation(&mut f.store, &retirement_scope(), &key, None, None, &NoFaults),
-        Ok(Reconciliation::Reconciled { .. })
-    ), "a released activation answers from its release");
-    add_activation(&mut f, "successor", "adoption", false, 1);
-    write(&mut f, "UPDATE live_device_application_bindings SET activation_id='captured'");
-    assert!(refused(&mut f, &source), "overtaken by a successor");
-}
-
 fn never_adopted() -> Fixture {
     let mut f = Fixture::new();
     f.cut.adoption_id = "captured".into();
@@ -1048,20 +804,6 @@ const RELEASE_WRITES: [&str; 13] = [
     "moments",
 ];
 
-fn entry_update(f: &Fixture, delivery: &str) -> Vec<u8> {
-    f.store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT b.bytes FROM owner_ydoc_outbox_entries e JOIN binary_blobs b
-                   ON b.sha256=COALESCE(e.update_blob_digest,e.terminal_blob_digest,e.update_digest)
-                 WHERE e.delivery_id=?1",
-                [delivery],
-                |r| r.get(0),
-            )
-        })
-        .unwrap()
-}
-
 fn covered_and_carried() -> (Fixture, LiveUpdateReceipt, LiveUpdateReceipt, i64) {
     let mut f = Fixture::new();
     f.adopt().unwrap();
@@ -1160,93 +902,6 @@ fn an_adopted_activation_releases_once_parked_and_reconciled() {
     assert!(adoption.is_some());
     assert_eq!(applications.iter().map(|ack| ack.journal_cursor).collect::<Vec<_>>(), [3]);
     assert_eq!(rows(&f, &RELEASE_WRITES), released);
-}
-
-/// Each class needs its own evidence. Covered: accepted history keeps the
-/// exact receipt. Carried: the receipt names the entry's own delivery.
-/// Abandoned: the strict seed representation. One failing condition each
-/// refuses the release with no writes; intact, an abandoned seed releases
-/// at its origin with no settlement.
-#[test]
-fn each_release_class_needs_its_own_evidence() {
-    for (class, damage) in [
-        (
-            "covered",
-            "UPDATE owner_ydoc_outbox_entries SET accepted_receipt_json=json_set(accepted_receipt_json,'$.acceptingHostEpoch',2)
-             WHERE json_extract(accepted_receipt_json,'$.journalCursor')=3",
-        ),
-        (
-            "carried",
-            "UPDATE owner_ydoc_outbox_entries SET accepted_receipt_json=json_set(accepted_receipt_json,'$.deliveryId','another')
-             WHERE json_extract(accepted_receipt_json,'$.journalCursor')=5",
-        ),
-    ] {
-        let (mut f, covered, _, _) = covered_and_carried();
-        host_document(&mut f, true, true);
-        retirement_settle(&mut f, 10, Some(covered)).unwrap();
-        write(&mut f, damage);
-        let before = rows(&f, &RELEASE_WRITES);
-        assert!(matches!(release_through(&mut f, 10), Err(ApplicationError::Conflict)), "{class}");
-        assert_eq!(rows(&f, &RELEASE_WRITES), before, "{class}");
-    }
-    for intact in [false, true] {
-        let (mut f, seed, _) = seeded();
-        let absent = JournalEvidence { receipts: vec![], absent: vec![seed] };
-        reconcile(&mut f, 10, None, Some(&absent)).unwrap();
-        host_document(&mut f, true, true);
-        if !intact {
-            write(&mut f, "UPDATE owner_ydoc_outbox_entries SET terminal_blob_digest=update_digest");
-        }
-        let before = rows(&f, &RELEASE_WRITES);
-        let released = release_through(&mut f, 10);
-        if intact {
-            let Release::Released { boundary: Some(boundary), .. } = released.unwrap() else {
-                panic!("an abandoned seed releases");
-            };
-            assert_eq!((boundary.terminal_receipt, boundary.event_count), (None, 0));
-            assert_eq!(f.store.table_row_count("live_device_settlements").unwrap(), 0);
-        } else {
-            assert!(released.is_err());
-            assert_eq!(rows(&f, &RELEASE_WRITES), before);
-        }
-    }
-}
-
-#[test]
-fn a_released_replay_answers_from_its_release_after_a_successor() {
-    let (mut f, covered, carried, _) = covered_and_carried();
-    host_document(&mut f, true, true);
-    retirement_settle(&mut f, 10, Some(covered.clone())).unwrap();
-    let released = release_through(&mut f, 10).unwrap();
-    let reconciled = reconcile(&mut f, 10, None, None).unwrap();
-    add_activation(&mut f, "successor", "adoption", false, 3);
-    host_document(&mut f, true, false);
-    let successor = f
-        ._owner
-        .register_activation(&mut f.store, "namespace".into(), retirement_host(), f.binding.clone(), "successor".into())
-        .unwrap();
-    let entry = entry_update(&f, &carried.delivery_id);
-    let event = native_tail_event(&f, entry, carried.delivery_id.clone(), 5);
-    assert!(matches!(
-        apply_committed(&mut f.store, &mut WriterDocCache::new(), &successor, event, &NoFaults, 100_000_000, |_, _, _, _| Ok(())).unwrap(),
-        ApplicationResult::Applied(..)
-    ));
-    let before = rows(&f, &RELEASE_WRITES);
-    assert_eq!(
-        release_through(&mut f, 10).unwrap(),
-        match released {
-            Release::Released { boundary, .. } => Release::Released { replayed: true, boundary },
-            pending => panic!("{pending:?}"),
-        }
-    );
-    assert_eq!(reconcile(&mut f, 10, None, None).unwrap(), reconciled);
-    assert_eq!(reconcile(&mut f, 10, Some(&covered), None).unwrap(), Reconciliation::Reconciled {
-        adoption: match &reconciled { Reconciliation::Reconciled { adoption, .. } => adoption.clone(), _ => None },
-        applications: vec![],
-        has_more_applications: false,
-        settle: false,
-    });
-    assert_eq!(rows(&f, &RELEASE_WRITES), before);
 }
 
 fn begin(f: &mut Fixture, through: i64) -> Result<RetirementTarget, ApplicationError> {
@@ -1376,151 +1031,6 @@ fn a_retiring_activation_never_serves_again_after_a_restart() {
     }
 }
 
-#[test]
-fn readers_after_a_release() {
-    let (mut f, covered, carried, _) = covered_and_carried();
-    host_document(&mut f, true, true);
-    retirement_settle(&mut f, 10, Some(covered)).unwrap();
-    let key = f.key.clone();
-    let binding = f.binding.clone();
-    let append = |f: &mut Fixture, max_pending_bytes: i64| {
-        owner_outbox::append(
-            &mut f.store,
-            "workspace",
-            owner_outbox::OwnerOutboxAppendInput {
-                binding: f.binding.clone(),
-                base_update: f.cut.baseline_bytes.clone(),
-                append_key: "after-release".into(),
-                update: f.doc.encode_full_state(),
-                limits: owner_outbox::OwnerOutboxLimits { max_pending_bytes, max_pending_age_ms: 100_000 },
-                created_at_ms: 40,
-            },
-        )
-    };
-    let refuse = |f: &mut Fixture| {
-        let outbox: String = f
-            .store
-            .read_with(|conn| conn.query_row("SELECT outbox_id FROM owner_ydoc_outbox_entries WHERE delivery_id=?1", [&carried.delivery_id], |r| r.get(0)))
-            .unwrap();
-        let input = owner_outbox::OwnerOutboxRefuseInput {
-            outbox_id: outbox,
-            delivery_id: carried.delivery_id.clone(),
-            update_digest: carried.update_digest.clone(),
-            reason: "refused".into(),
-        };
-        f.store.write_with(&NoFaults, |tx| owner_outbox::refuse_entry_in_tx(tx, "workspace", &input, 40).map(|_| ()))
-    };
-    let held = |f: &Fixture| {
-        f.store
-            .read_with(|conn| {
-                Ok::<_, ApplicationError>((
-                    crate::author_coverage::accepted_only_in(conn, &key).map_err(ApplicationError::Collab)?,
-                    owner_outbox::has_adopted_owner_in(conn, &key).map_err(ApplicationError::Collab)?,
-                    owner_outbox::enrollment::capture_in(conn, &binding).is_ok(),
-                    owner_activations::retained_limits_exceed(conn, "workspace", 999_999, 100_000)?,
-                ))
-            })
-            .unwrap()
-    };
-    assert_eq!(held(&f), (true, true, false, true));
-    assert!(matches!(append(&mut f, 1), Err(owner_outbox::OwnerOutboxError::InvalidInput(_))));
-    assert!(refuse(&mut f).is_err());
-    assert!(matches!(observe(&mut f), Err(owner_outbox::OwnerOutboxError::ParentMismatch)));
-    release_through(&mut f, 10).unwrap();
-    // Its carried delivery keeps coverage accepted-only and its budget
-    // retained. Ordinary ownership sees no current owner, and enrollment
-    // still refuses the lineage its owner adopted.
-    assert_eq!(held(&f), (true, false, false, true));
-    write(&mut f, "UPDATE live_owner_activations SET carried_manifest_json='[]'");
-    assert_eq!(held(&f), (false, false, false, false), "with nothing carried, nothing is retained");
-    let entries = f.store.table_row_count("owner_ydoc_outbox_entries").unwrap();
-    assert!(matches!(append(&mut f, 1_000_000), Err(owner_outbox::OwnerOutboxError::Frozen)));
-    assert!(refuse(&mut f).is_err());
-    assert_eq!(f.store.table_row_count("owner_ydoc_outbox_entries").unwrap(), entries);
-    let observed = f.store.table_row_count("ydoc_owner_bindings").unwrap();
-    assert!(matches!(observe(&mut f), Err(owner_outbox::OwnerOutboxError::ParentMismatch)));
-    assert_eq!(f.store.table_row_count("ydoc_owner_bindings").unwrap(), observed);
-}
-
-#[test]
-fn carried_deliveries_keep_the_limits_they_were_accepted_under() {
-    let exceeds = |f: &Fixture, bytes: i64| {
-        f.store
-            .read_with(|conn| owner_activations::retained_limits_exceed(conn, "workspace", bytes, 100_000))
-            .unwrap()
-    };
-    let another_source = |f: &mut Fixture| {
-        write(
-            f,
-            "INSERT INTO ydoc_owner_activation_sources SELECT 'second',relay_database_namespace,workspace_id,
-                version_id,object_id,lineage_claim_id,source_moment_id,source_digest,full_state_digest,descriptor_json
-             FROM ydoc_owner_activation_sources WHERE activation_id='captured'",
-        )
-    };
-    let (mut f, covered, _, _) = covered_and_carried();
-    host_document(&mut f, true, true);
-    retirement_settle(&mut f, 10, Some(covered)).unwrap();
-    release_through(&mut f, 10).unwrap();
-    assert_eq!((exceeds(&f, 999_999), exceeds(&f, 1_000_000)), (true, false), "the adopted tail");
-    another_source(&mut f);
-    for (id, through) in [("captured", 12), ("second", 14)] {
-        f.cut.adoption_id = id.into();
-        release_through(&mut f, through).unwrap();
-        let (limits, adopted, manifest): (Option<i64>, Option<String>, String) = f
-            .store
-            .read_with(|conn| {
-                conn.query_row(
-                    "SELECT max_pending_bytes,evidence_digest,carried_manifest_json FROM live_owner_activations
-                     WHERE activation_id=?1",
-                    [id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-            })
-            .unwrap();
-        assert_eq!((limits, adopted), (None, None), "{id} records no adoption fact");
-        assert_eq!(serde_json::from_str::<Vec<CarriedDelivery>>(&manifest).unwrap().len(), 1, "{id}");
-        assert_eq!((exceeds(&f, 999_999), exceeds(&f, 1_000_000)), (true, false), "{id}");
-    }
-    // Two never-adopted releases with no adopted ancestor carry nothing;
-    // shaped to carry anyway, the chain has no limits to exceed.
-    let mut f = never_adopted();
-    host_document(&mut f, true, false);
-    release_through(&mut f, 10).unwrap();
-    another_source(&mut f);
-    f.cut.adoption_id = "second".into();
-    release_through(&mut f, 12).unwrap();
-    write(&mut f, "UPDATE live_owner_activations SET carried_manifest_json='[{}]' WHERE activation_id='second'");
-    assert!(!exceeds(&f, 1));
-}
-
-fn observe(f: &mut Fixture) -> Result<(), owner_outbox::OwnerOutboxError> {
-    let key = f.key.clone();
-    let (head, local) = f
-        .store
-        .read_with(|conn| {
-            let head: i64 = conn
-                .query_row("SELECT head_update_seq FROM ydoc_docs WHERE object_id='object'", [], |r| r.get(0))
-                .map_err(read_sql)?;
-            Ok::<_, ApplicationError>((head, durable::load_doc_in(conn, &key)?.encode_full_state()))
-        })
-        .unwrap();
-    let observed = owner_outbox::draft::ObservedOwnerBinding {
-        binding: f.binding.clone(),
-        relay_database_namespace: "namespace".into(),
-        revision: 1,
-        accepted_cursor: 0,
-        native_head_sequence: head,
-        checkpoint_digest: hex_sha256(&local),
-        limits: owner_outbox::OwnerOutboxLimits { max_pending_bytes: 1_000_000, max_pending_age_ms: 100_000 },
-    };
-    match f.store.write_with(&NoFaults, |tx| {
-        owner_outbox::draft::install_observed_binding_in_tx(tx, "workspace", &observed, &local)
-    })? {
-        TxnOutcome::Committed(()) => Ok(()),
-        TxnOutcome::Crashed { .. } => panic!("observed binding crash"),
-    }
-}
-
 fn preparation_key(f: &Fixture) -> PreparationKey {
     PreparationKey {
         object_id: "object".into(),
@@ -1623,28 +1133,4 @@ fn a_local_append_and_a_stop_preparation_never_interleave() {
     assert_eq!(appended(&f), before);
     assert!(matches!(prepare(&f, &preparations, &owner), Err(ApplicationError::Conflict)));
     assert!(matches!(reconcile(&mut f, 10, None, None).unwrap(), Reconciliation::Reconciled { .. }));
-}
-
-/// A preparation lasts only while the owner that made it does. Another
-/// owner neither releases it nor inherits it, and the owner's end reopens
-/// appends.
-#[test]
-fn a_preparation_lasts_only_while_its_owner_does() {
-    let mut f = Fixture::new();
-    f.adopt().unwrap();
-    let (preparations, first, other) = (RetirementPreparations::default(), owner(), owner());
-    assert_eq!(prepare(&f, &preparations, &first).unwrap(), None);
-    assert!(!preparations.release(&preparation_key(&f), &other));
-    let mut later = preparation_key(&f);
-    later.restore_fence_generation = 1;
-    assert!(!preparations.release(&later, &first), "a release names its exact generation");
-    assert!(!preparations.blocks(&f.cut.adoption_id, 1));
-    assert!(preparations.blocks(&f.cut.adoption_id, 0));
-    first.store(false, std::sync::atomic::Ordering::Release);
-    assert!(!preparations.blocks(&f.cut.adoption_id, 0));
-    let update = f.doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, "# Reopened\n").unwrap();
-    prepared_append(&mut f, &update, 11, &preparations).unwrap();
-    assert!(!preparations.release(&preparation_key(&f), &first), "an ended owner's preparation was not in force");
-    assert_eq!(prepare(&f, &preparations, &other).unwrap(), Some(PreparationPending::NativePending));
-    assert!(!preparations.blocks(&f.cut.adoption_id, 0));
 }

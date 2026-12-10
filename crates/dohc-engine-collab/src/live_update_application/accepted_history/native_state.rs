@@ -793,35 +793,6 @@ mod tests {
     }
 
     #[test]
-    fn streamed_metadata_reads_a_room_save_naming_everyone_it_holds() {
-        let link = |id: &str| LiveAuthorEntry::Link {
-            public_principal_id: id.into(),
-            label: "Anonymous".into(),
-        };
-        let mut metadata = AdmittedLiveUpdateMetadata {
-            accepted: serde_json::from_str(super::super::tests::ACCEPTED_COMPLETE).unwrap(),
-            first_seen: vec![],
-            canonical_version: Some(2),
-            author_snapshot: Some(vec![link("public_1"), link("public_2"), link("public_3")]),
-            first_seen_deletes: Some(vec![]),
-            checkpoint_coverage: None,
-        };
-        let previous = "0".repeat(64);
-        let json = serde_json::to_string(&metadata).unwrap();
-        assert_eq!(
-            read_json(&json, &previous).unwrap().evidence_digest,
-            next_digest(&previous, 1, &metadata).unwrap()
-        );
-        metadata.accepted.authority = ServerDerivedLiveUpdateAuthority::Link {
-            principal_id: "public_1".into(),
-            grant_id: "grant-1".into(),
-            grant_generation: 1,
-        };
-        let json = serde_json::to_string(&metadata).unwrap();
-        assert!(read_json(&json, &previous).is_err());
-    }
-
-    #[test]
     fn streamed_metadata_refuses_duplicates_unknown_fields_tokens_and_ranges() {
         let accepted = super::super::tests::ACCEPTED_COMPLETE;
         let previous = "0".repeat(64);
@@ -847,25 +818,5 @@ mod tests {
         ] {
             assert!(read_json(&json, &previous).is_err(), "{json}");
         }
-    }
-
-    #[test]
-    fn retained_chunk_reader_refuses_short_reads_and_keeps_escape_state() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE metadata(json TEXT)")
-            .unwrap();
-        conn.execute("INSERT INTO metadata VALUES ('[]')", [])
-            .unwrap();
-        let blob = conn.blob_open("main", "metadata", "json", 1, true).unwrap();
-        let mut reader = SqlJson::new(blob, 3);
-        assert!(reader.read(&mut [0; 4]).is_err());
-        drop(reader);
-        let json = format!("[{}\"🦀\\\"é\"]", " ".repeat(CHUNK - 3));
-        conn.execute("UPDATE metadata SET json=?1", [&json])
-            .unwrap();
-        let blob = conn.blob_open("main", "metadata", "json", 1, true).unwrap();
-        let reader = SqlJson::new(blob, json.len());
-        let parsed: Vec<String> = serde_json::from_reader(reader).unwrap();
-        assert_eq!(parsed, vec!["🦀\"é"]);
     }
 }

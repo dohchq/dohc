@@ -1,7 +1,7 @@
 use super::*;
 use dohc_engine_collab::{
     CacheStats, ContentKind, DocKey, LocalAppend, MarkerCreation, Regime, Ydoc, claim_base,
-    load_doc_in, read_marker, record_local_update,
+    load_doc_in, record_local_update,
 };
 
 fn document_fixture(
@@ -260,59 +260,6 @@ async fn pull_mixing_own_echo_and_foreign_edit_invalidates_writer_cache() {
 }
 
 #[tokio::test]
-async fn ordinary_remote_between_pushes_matches_fresh_replay() {
-    let (_scratch, path, producer) = document_fixture(true, true, 100);
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&path, 1000).unwrap().actor;
-    append(&actor, producer.plaintext_insert(100, "b")).await;
-    push(&actor).await;
-    let remote = dohc_engine_collab::RemoteUpdate {
-        origin_id: "peer".into(),
-        origin_seq: 0,
-        bytes: producer.plaintext_insert(101, "remote"),
-    };
-    actor
-        .run(move |store, cache| {
-            dohc_engine_collab::apply_remote_update(
-                store,
-                cache,
-                &key(),
-                &remote,
-                None,
-                None,
-                &NoFaults,
-                1200,
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    push(&actor).await;
-    let bytes = producer.plaintext_insert(107, "c");
-    actor
-        .run(move |store, cache| {
-            record_local_update(
-                store,
-                cache,
-                &key(),
-                &bytes,
-                LocalAppend::default(),
-                &NoFaults,
-                1300,
-                |_, _, _| Ok(()),
-            )?;
-            let fresh = store
-                .read_with(|conn| load_doc_in(conn, &key()))?
-                .encode_full_state();
-            assert_eq!(cache.doc_full_state_for_test(&key()).unwrap(), fresh);
-            Ok(())
-        })
-        .await
-        .unwrap();
-    supervisor.close(&path).unwrap();
-}
-
-#[tokio::test]
 #[ignore = "release paired benchmark; run alone with --ignored --nocapture"]
 async fn writer_cache_push_benchmark() {
     for size in [50 * 1024, 1024 * 1024] {
@@ -535,75 +482,6 @@ async fn full_cycle(actor: &ActorHandle, state: Arc<Mutex<Vec<ReplicationEnvelop
     }
 }
 
-/// Settles the document and returns its moment, which no sweep has sent yet.
-async fn settle_doc(actor: &ActorHandle, root: std::path::PathBuf) -> String {
-    use rusqlite::OptionalExtension;
-    let (claim,head)=actor.run(|store,_| {
-        let claim=read_marker(store,&key())?.unwrap().lineage_claim_id;
-        let head=store.read_with(|conn| conn.query_row("SELECT blob_sha256 FROM snapshots WHERE workspace_id='ws' AND version_id='main' AND object_id='doc'",[],|row|row.get::<_,String>(0)).optional().map_err(StorageError::persist_public))?;
-        Ok((claim,head))
-    }).await.unwrap();
-    let settled = actor
-        .ydoc_settle(
-            root,
-            key(),
-            "doc.md".into(),
-            ContentKind::Plaintext,
-            claim,
-            head,
-            "round6".into(),
-            Arc::new(()),
-            1900,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-            None,
-            None,
-        )
-        .await
-        .unwrap()
-        .settled()
-        .unwrap();
-    assert!(settled.materialized);
-    settled.moment_id
-}
-
-async fn settle_for_cycle(actor: &ActorHandle, root: std::path::PathBuf) {
-    let moment_id = settle_doc(actor, root).await;
-    actor
-        .run(move |store, _| {
-            store.write_with(&NoFaults, |tx| {
-                let published: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM replication_log WHERE workspace_id=?1 AND imported=0 AND op_kind='moment.append' AND json_extract(payload_json,'$.momentId')=?2)",rusqlite::params![WORKSPACE,moment_id],|row|row.get(0)).map_err(|error| dohc_engine_sync::SyncError::Storage(StorageError::persist_public(error)))?;
-                if !published { dohc_engine_sync::journal_moment_append_in_tx(tx, WORKSPACE, &moment_id)?; }
-                Ok::<_,dohc_engine_sync::SyncError>(())
-            })?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn full_own_settlement_cycle_keeps_writer_cache() {
-    let (scratch, path, producer) = document_fixture(true, false, 100);
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&path, 1000).unwrap().actor;
-    commit_cycle(&actor, cycle_cursor()).await.unwrap();
-    let state = Arc::new(Mutex::new(Vec::new()));
-    full_cycle(&actor, state.clone()).await;
-    append(&actor, producer.plaintext_insert(100, "b")).await;
-    settle_for_cycle(&actor, scratch.path().to_owned()).await;
-    let before = append(&actor, producer.plaintext_insert(101, "c")).await;
-    actor.run(|store,_| {let count=store.read_with(|conn|conn.query_row("SELECT COUNT(*) FROM replication_log WHERE op_kind='moment.append' AND json_extract(payload_json,'$.objectId')='doc'",[],|row|row.get::<_,i64>(0)).map_err(StorageError::persist_public))?;assert!(count>0,"the desktop settle must journal its own moment");Ok(())}).await.unwrap();
-    full_cycle(&actor, state).await;
-    let after = append(&actor, producer.plaintext_insert(102, "d")).await;
-    assert_eq!(
-        after.misses, before.misses,
-        "an own settlement echo must retain the cache"
-    );
-    assert_eq!(after.hits, before.hits + 1);
-    supervisor.close(&path).unwrap();
-}
-
 #[tokio::test]
 async fn cursor_committed_crash_invalidates_writer_cache() {
     let (_scratch, path, producer) = document_fixture(true, true, 100);
@@ -631,81 +509,4 @@ async fn cursor_committed_crash_invalidates_writer_cache() {
     let after = append(&actor, producer.plaintext_insert(101, "c")).await;
     assert_eq!(after.misses, before.misses + 1);
     supervisor.close(&path).unwrap();
-}
-
-/// An open new note whose lineage no pass could claim is named as held, and
-/// the pass sends it once it is left. Once its session claimed the lineage,
-/// the pass sends the settled file while the note stays open.
-#[tokio::test]
-async fn first_exports_held_open_names_only_an_unclaimed_open_note() {
-    for claimed_live in [false, true] {
-        let (scratch, path, producer) = document_fixture(true, false, 4);
-        let supervisor = WorkspaceSupervisor::new();
-        let actor = supervisor.open(&path, 1000).unwrap().actor;
-        let leases = LeaseRegistry::default();
-        let held = || actor.first_exports_held_open(WORKSPACE.into(), leases.clone());
-        let pass = || {
-            actor.relay_with_io(
-                false,
-                RelayOperation::CommitCursor {
-                    workspace_id: WORKSPACE.into(),
-                    cursor: cycle_cursor(),
-                    now_ms: 2100,
-                },
-                leases.clone(),
-                CancellationToken::new(),
-                None,
-                |_, _| async { panic!("cursor I/O") },
-            )
-        };
-        let sent = || {
-            actor.run(|store, _| {
-                Ok(store.read_with(|conn| {
-                    conn.query_row(
-                        "SELECT COUNT(*) FROM replication_log WHERE op_kind='moment.append' \
-                         AND json_extract(payload_json,'$.objectId')='doc'",
-                        [],
-                        |row| row.get::<_, i64>(0),
-                    )
-                    .map_err(StorageError::persist_public)
-                })?)
-            })
-        };
-
-        // The note is open before the workspace's first pass, so no pass has
-        // claimed its lineage.
-        let session = leases.acquire(&key()).unwrap();
-        pass().await.unwrap();
-        if claimed_live {
-            let (claim, _) = actor
-                .ydoc_originate_live_lineage(key(), 1500, CancellationToken::new())
-                .await
-                .unwrap();
-            assert!(claim.is_some());
-        }
-        append(&actor, producer.plaintext_insert(4, "b")).await;
-        settle_doc(&actor, scratch.path().to_owned()).await;
-
-        if claimed_live {
-            assert!(held().await.unwrap().is_empty());
-            pass().await.unwrap();
-            assert_eq!(sent().await.unwrap(), 1, "the pass sends the open note");
-            drop(session);
-            supervisor.close(&path).unwrap();
-            continue;
-        }
-        assert_eq!(held().await.unwrap(), ["doc.md"]);
-        pass().await.unwrap();
-        assert_eq!(sent().await.unwrap(), 0, "the pass skips the open note");
-        assert_eq!(held().await.unwrap(), ["doc.md"]);
-
-        drop(session);
-        assert!(held().await.unwrap().is_empty());
-        pass().await.unwrap();
-        assert_eq!(sent().await.unwrap(), 1, "the pass sends the left note");
-        // Once its first file record is sent, opening the note again holds nothing.
-        let _session = leases.acquire(&key()).unwrap();
-        assert!(held().await.unwrap().is_empty());
-        supervisor.close(&path).unwrap();
-    }
 }

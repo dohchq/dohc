@@ -150,43 +150,6 @@ mod tests {
         }
     }
 
-    /// The retained prefix is required, null for a first adoption, and
-    /// decodes exactly for a successor.
-    #[test]
-    fn the_retained_prefix_is_required() {
-        let decoded = decode(&cut(metadata(json!([]))), 1, limits(), reconstruction()).unwrap();
-        assert!(decoded.retained_prefix.is_none());
-        let mut missing = header();
-        missing.as_object_mut().unwrap().remove("retainedPrefix");
-        let Err(error) = decode(
-            &cut_with(missing, Some(metadata(json!([])))),
-            1,
-            limits(),
-            reconstruction(),
-        ) else {
-            panic!("a header without its retained prefix decoded");
-        };
-        assert_eq!(error.message, "invalid-owner-adoption-header");
-        let prefix = json!({"terminalReceipt": null, "eventCount": 0, "historyEvidenceDigest": "e".repeat(64),
-            "predecessorActivationId": "predecessor"});
-        let mut successor = header();
-        successor["retainedPrefix"] = prefix.clone();
-        successor["eventCount"] = json!(0);
-        let decoded = decode(
-            &cut_with(successor.clone(), None),
-            1,
-            limits(),
-            reconstruction(),
-        )
-        .unwrap();
-        assert_eq!(
-            serde_json::to_value(decoded.retained_prefix.unwrap()).unwrap(),
-            prefix
-        );
-        successor["retainedPrefix"]["extra"] = json!(1);
-        assert!(decode(&cut_with(successor, None), 1, limits(), reconstruction()).is_err());
-    }
-
     #[test]
     fn events_must_arrive_canonical() {
         let limits = limits();

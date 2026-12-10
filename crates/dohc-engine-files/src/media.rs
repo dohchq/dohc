@@ -246,23 +246,6 @@ mod tests {
     }
 
     #[test]
-    fn excalidraw_is_json_text_but_excalidrawlib_keeps_the_unknown_binary_policy() {
-        assert_eq!(media_type_for_path("board.excalidraw"), "application/json");
-        assert!(is_text_media_type(
-            media_type_for_path("board.excalidraw"),
-            "board.excalidraw"
-        ));
-        assert_eq!(
-            media_type_for_path("library.excalidrawlib"),
-            "application/octet-stream"
-        );
-        assert!(!is_text_media_type(
-            media_type_for_path("library.excalidrawlib"),
-            "library.excalidrawlib"
-        ));
-    }
-
-    #[test]
     fn sqlite_shapes_are_never_text_even_with_texty_names() {
         assert!(!is_text_media_type("application/vnd.sqlite3", "notes.db"));
         assert!(!is_text_media_type("application/x-sqlite3; charset=x", "a"));

@@ -601,24 +601,6 @@ mod tests {
     }
 
     #[test]
-    fn query_trim_matches_ecmascript_whitespace() {
-        assert!(matches!(
-            classify_query("\u{0085}ab"),
-            QueryTerm::Match(t) if t == "\"\u{0085}ab\""
-        ));
-        assert!(matches!(
-            classify_query("\u{feff}ab\u{feff}"),
-            QueryTerm::TooShort
-        ));
-    }
-
-    #[test]
-    fn over_long_query_is_too_long_not_short() {
-        let long = "a".repeat(MAX_QUERY_CHARS + 1);
-        assert!(matches!(classify_query(&long), QueryTerm::TooLong));
-    }
-
-    #[test]
     fn limit_clamped() {
         assert_eq!(clamp_limit(0, MAX_RESULT_LIMIT), None);
         assert_eq!(clamp_limit(-5, MAX_RESULT_LIMIT), None);

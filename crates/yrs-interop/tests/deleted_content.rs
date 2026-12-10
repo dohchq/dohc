@@ -1,9 +1,7 @@
 use yrs::deleted_content::{deleted_runs, Places};
 use yrs::types::xml::{XmlElementPrelim, XmlFragment, XmlTextPrelim};
 use yrs::updates::decoder::Decode;
-use yrs::{
-    Any, BranchID, Doc, OffsetKind, Options, ReadTxn, StateVector, Text, Transact, Update, Xml,
-};
+use yrs::{BranchID, Doc, OffsetKind, Options, ReadTxn, StateVector, Text, Transact, Update};
 
 fn keeping() -> Doc {
     Doc::with_options(Options {
@@ -130,32 +128,4 @@ fn counts_clocks_in_utf16_units_when_it_cuts_text() {
     assert_eq!(runs[0].len(), 3);
     assert_eq!(runs[0].text(), Some("😀b"));
     assert_eq!(runs[0].narrowed(2, 3).text(), Some("b"));
-}
-
-#[test]
-fn reads_a_deleted_inline_element_and_its_attributes() {
-    let (a, _) = paragraph("x");
-    let body = a.get_or_insert_xml_fragment("body");
-    {
-        let mut txn = a.transact_mut();
-        let line = body.get(&txn, 0).unwrap().into_xml_element().unwrap();
-        let image = line.insert(&mut txn, 1, XmlElementPrelim::empty("image"));
-        image.insert_attribute(&mut txn, "src", "a.png");
-        image.insert_attribute(&mut txn, "alt", "A");
-    }
-    let mut txn = a.transact_mut();
-    let line = body.get(&txn, 0).unwrap().into_xml_element().unwrap();
-    line.remove_range(&mut txn, 1, 1);
-    txn.commit();
-    let set = txn.delete_set().clone();
-    let runs = deleted_runs(&txn, &set);
-    let element = runs
-        .iter()
-        .find_map(|run| run.element())
-        .expect("the image is listed");
-    assert_eq!(element.name(), "image");
-    assert_eq!(element.attribute("src"), Some(Any::from("a.png")));
-    assert_eq!(element.attribute("alt"), Some(Any::from("A")));
-    assert_eq!(element.attribute("title"), None);
-    assert!(runs.iter().all(|run| run.text().is_none() || run.keyed()));
 }

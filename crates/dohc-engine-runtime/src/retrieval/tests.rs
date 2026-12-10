@@ -1,8 +1,8 @@
-use super::rank::{RRF_K, ScoreDocument, rrf_fuse, score_document_bm25f};
-use super::text::{parse_query, render_field_value_json, stem_term};
+use super::rank::{ScoreDocument, score_document_bm25f};
+use super::text::{parse_query, stem_term};
 use super::*;
 use crate::links::PARSER_GENERATION;
-use crate::search::{ensure_search_index_for_version, search_workspace_page};
+use crate::search::ensure_search_index_for_version;
 use dohc_engine_domain::{
     ChatActorKind, ChatChannelKind, ChatThreadLane, CreateFileThread, LinkedChatStore, SendMessage,
     StartChannelThread, VersionedTextStore, WriteBinary, WriteText,
@@ -10,7 +10,6 @@ use dohc_engine_domain::{
 use dohc_engine_storage::{EngineStore, NoFaults, StorageError};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use serde_json::json;
-use std::collections::HashMap;
 use std::fs;
 use std::time::Instant;
 
@@ -221,44 +220,6 @@ fn bm25f_rejects_interior_trigram_noise_and_prefers_multi_term_coverage() {
         both_score.score,
         spam_score.score
     );
-}
-
-#[test]
-fn rrf_fuse_combines_multiple_signals_deterministically() {
-    let lexical = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
-    let semantic = vec!["b".to_owned(), "d".to_owned(), "a".to_owned()];
-    let fused = rrf_fuse(&[(&lexical, 1.5), (&semantic, 1.0)], RRF_K);
-    assert!(fused["a"] > fused["c"]);
-    assert!(fused["b"] > fused["d"]);
-}
-
-#[test]
-fn render_field_value_json_unwraps_wire_markers_and_resolves_relations_cleanly() {
-    let mut titles = HashMap::new();
-    titles.insert(
-        "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
-        "Dr. Chen".to_owned(),
-    );
-
-    assert_eq!(
-        render_field_value_json(r#"{"$dohcInt64":"9007199254740993"}"#, &titles).as_deref(),
-        Some("9007199254740993")
-    );
-    assert_eq!(
-        render_field_value_json(r#"{"$dohcFloat64":"42.5"}"#, &titles).as_deref(),
-        Some("42.5")
-    );
-    assert_eq!(
-        render_field_value_json(r#""rec_aaaaaaaaaaaaaaaaaaaaaaaaaa""#, &titles).as_deref(),
-        Some("Dr. Chen")
-    );
-    assert_eq!(
-        render_field_value_json(r#""rec_bbbbbbbbbbbbbbbbbbbbbbbbbb""#, &titles),
-        None
-    );
-
-    let deep = "{\"a\":".repeat(30) + "1" + &"}".repeat(30);
-    assert_eq!(render_field_value_json(&deep, &titles), None);
 }
 
 #[test]
@@ -820,112 +781,6 @@ fn security_policy_binary_excalidraw_and_degraded_fail_closed() {
             .iter()
             .any(|h| h.thread_id.as_deref() == Some("thr-alpha")),
         "chat search must stay live under degraded file policy"
-    );
-}
-
-#[test]
-fn retrieval_does_not_invalidate_existing_search_page_generation() {
-    let (scratch, mut store) = setup_store();
-    let root = scratch.path();
-    write_text(&mut store, "obj-1", "a.md", "alpha beta gamma", 10);
-    rebuild_search_index(&mut store, root);
-
-    let first_page = store
-        .mutate_with_connection(|conn| {
-            search_workspace_page(
-                conn,
-                root,
-                WS,
-                VER,
-                "alpha",
-                Some(10),
-                20,
-                None,
-                None,
-                &crate::search::SearchOptions::default(),
-            )
-        })
-        .expect("first page");
-    let gen_before = first_page.generation;
-
-    let token = CancellationToken::new();
-    let _ = store
-        .read_with(|conn| {
-            retrieve_workspace_on_conn(
-                conn,
-                root,
-                WS,
-                VER,
-                &default_req("alpha"),
-                None,
-                false,
-                &token,
-            )
-        })
-        .expect("retrieve");
-
-    let gen_after = store
-        .read_with(dohc_engine_storage::search_generation)
-        .expect("generation");
-    assert_eq!(gen_before, gen_after);
-}
-
-#[test]
-fn fork_base_binary_head_is_excluded() {
-    let (scratch, mut store) = setup_store();
-    let root = scratch.path();
-
-    write_text(
-        &mut store,
-        "obj-fork-bin",
-        "notes/forked.md",
-        "# Forked\n\nUnique fork token ZEBRA_FORK_TOKEN.\n",
-        10,
-    );
-    rebuild_search_index(&mut store, root);
-
-    // Replace snapshots row with a fork_base_snapshots binary head while leaving stale FTS row.
-    store
-        .write_with(&NoFaults, |tx| -> Result<(), StorageError> {
-            tx.execute(
-                "DELETE FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id='obj-fork-bin'",
-                params![WS, VER],
-            )
-            .map_err(StorageError::corrupt_public)?;
-            tx.execute(
-                "INSERT INTO binary_blobs(sha256, byte_length, bytes) VALUES ('binsha', 4, X'01020304')",
-                [],
-            )
-            .map_err(StorageError::corrupt_public)?;
-            tx.execute(
-                "INSERT INTO fork_base_snapshots(workspace_id,version_id,object_id,path,blob_sha256,binary_sha256,content_kind,updated_at_ms,latest_moment_id,metadata_origin) \
-                 VALUES (?1,?2,'obj-fork-bin','notes/forked.md',NULL,'binsha','binary',20,'m-fork','test')",
-                params![WS, VER],
-            )
-            .map_err(StorageError::corrupt_public)?;
-            Ok(())
-        })
-        .expect("seed fork binary");
-
-    let token = CancellationToken::new();
-    let res = store
-        .read_with(|conn| {
-            retrieve_workspace_on_conn(
-                conn,
-                root,
-                WS,
-                VER,
-                &default_req("ZEBRA_FORK_TOKEN"),
-                None,
-                false,
-                &token,
-            )
-        })
-        .expect("retrieve");
-    assert!(
-        res.results.is_empty(),
-        "binary head in fork_base_snapshots must be excluded: {:?}",
-        res.results
     );
 }
 

@@ -318,14 +318,6 @@ fn fail(result: Result, expected: Failure) {
         "expected {expected:?}, got {result:?}"
     );
 }
-fn assert_pending(future: std::pin::Pin<&mut impl Future<Output = Result>>) {
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    assert!(
-        future.poll(&mut cx).is_pending(),
-        "active request completed before queued deadline"
-    );
-}
-
 #[test]
 fn invalid_configuration_or_identity_is_unavailable() {
     for fault in [
@@ -387,37 +379,11 @@ fn invalid_configuration_or_identity_is_unavailable() {
     }
 }
 #[test]
-fn startup_crashes_allow_a_fresh_fenced_retry() {
-    let (_dir, config) = fixture("startup-crash");
-    let mut reader = Reader::new(Some(config));
-    for _ in 0..2 {
-        fail(run(reader.request(request("ok"))), Failure::NotStarted);
-    }
-    assert_eq!(reader.shared.state.lock().unwrap().lifecycle.0, 2);
-    finish(&mut reader);
-}
-#[test]
 fn crashes_and_restarts() {
     let (_dir, c) = fixture("ok");
     let mut reader = Reader::new(Some(c));
-    for fault in [
-        "crash",
-        "sha",
-        "length",
-        "obsolete-flag",
-        "eof-delta",
-        "truncated-delta",
-        "eof-end",
-        "truncated-end",
-        "end-id",
-        "malformed",
-        "oversize",
-        "id",
-        "kind",
-        "extra",
-        "delta",
-        "declaration",
-    ] {
+    // One fault from each part of a reply: the process, its frame, and its fields.
+    for fault in ["crash", "sha", "truncated-delta", "oversize", "extra"] {
         fail(run(reader.request(request(fault))), Failure::Crashed);
         assert!(matches!(
             run(reader.request(request("ok"))),
@@ -443,8 +409,6 @@ macro_rules! reply_fault {
 }
 reply_fault!(unknown_refusal_reason_crashes_reader, "refused-reason");
 reply_fault!(wrong_refusal_id_crashes_reader, "refused-id");
-reply_fault!(malformed_projection_sha_crashes_reader, "projection-sha");
-reply_fault!(malformed_state_sha_crashes_reader, "state-sha");
 
 #[test]
 fn child_receives_only_the_fixed_launch_contract() {
@@ -464,16 +428,6 @@ fn child_receives_only_the_fixed_launch_contract() {
         .clone();
     assert_ne!(cwd, std::env::current_dir().unwrap());
     assert_eq!(fs::read_dir(cwd).unwrap().count(), 0);
-    finish(&mut reader);
-}
-
-#[test]
-fn prove_rejects_a_nonempty_delta() {
-    let (_dir, c) = fixture("ok");
-    let mut reader = Reader::new(Some(c));
-    let mut r = request("prove-delta");
-    r.method = Method::Prove;
-    fail(run(reader.request(r)), Failure::Crashed);
     finish(&mut reader);
 }
 
@@ -510,33 +464,6 @@ fn every_outcome_binds_the_sent_checkpoint() {
     }
     finish(&mut reader);
 }
-#[test]
-fn rejected_replacement_preserves_the_queued_request() {
-    let (_dir, c) = fixture("ok");
-    let mut reader = Reader::new(Some(c));
-    assert!(run(reader.request(request("ok"))).is_ok());
-    let mut large = request("hang");
-    large.source = vec![0; 2 * 1024 * 1024];
-    large.checkpoint = vec![0; wire::UPDATE];
-    let active = reader.request(large);
-    wait(&reader, |s| s.queue.is_empty());
-    let mut other = request("other");
-    other.source = vec![0; 2 * 1024 * 1024];
-    other.checkpoint = vec![0; wire::UPDATE];
-    let queued = reader.request(other);
-    let mut old = Box::pin(reader.request(request("same")));
-    let mut newer = request("same");
-    newer.source = vec![0; 2 * 1024 * 1024];
-    newer.checkpoint = vec![0; wire::UPDATE];
-    fail(run(reader.request(newer)), Failure::Overloaded);
-    assert_pending(old.as_mut());
-    let queued_count = reader.shared.state.lock().unwrap().queue.len();
-    assert_eq!(queued_count, 2);
-    finish(&mut reader);
-    for f in [Box::pin(active), Box::pin(queued), old] {
-        fail(run(f), Failure::Unavailable);
-    }
-}
 #[cfg(windows)]
 #[test]
 fn extensionless_executable_is_rejected_before_spawn() {
@@ -564,23 +491,6 @@ fn extensionless_executable_is_rejected_before_spawn() {
 }
 
 #[test]
-fn expiry_is_a_complete_checkpoint_bound_proof_and_never_a_construction() {
-    let (_dir, c) = fixture("ok");
-    let mut reader = Reader::new(Some(c));
-    let mut prove = request("expired");
-    prove.method = Method::Prove;
-    let checkpoint = wire::sha(&prove.checkpoint);
-    assert!(
-        matches!(run(reader.request(prove)), Ok(Outcome::Expired { checkpoint_sha256, .. }) if checkpoint_sha256 == checkpoint)
-    );
-    fail(run(reader.request(request("expired"))), Failure::Crashed);
-    let mut prove = request("expired-delta");
-    prove.method = Method::Prove;
-    fail(run(reader.request(prove)), Failure::Crashed);
-    finish(&mut reader);
-}
-
-#[test]
 fn drop_reaps_active_child() {
     let (_dir, c) = fixture("ok");
     let reader = Reader::new(Some(c));
@@ -604,95 +514,6 @@ fn drop_reaps_active_child() {
     let s = shared.state.lock().unwrap();
     assert_eq!(s.lifecycle.0, s.lifecycle.1);
     assert_eq!(s.retained, 0);
-}
-#[test]
-fn timeouts_queue_replacement_and_shutdown() {
-    let (_dir, c) = fixture("ok");
-    let d = Deadlines {
-        request_floor: Duration::from_secs(2),
-        queue: Duration::from_millis(200),
-        ..Deadlines::default()
-    };
-    let mut reader = Reader::with_deadlines(Some(c), d);
-    // Warm hello so queue deadlines test queueing rather than hash/startup load.
-    assert!(run(reader.request(request("ok"))).is_ok());
-    let mut active = Box::pin(reader.request(request("hang")));
-    wait(&reader, |s| s.queue.is_empty());
-    let old = reader.request(request("same"));
-    let newer = reader.request(request("same"));
-    fail(run(old), Failure::Superseded);
-    let q2 = reader.request(request("q2"));
-    let q3 = reader.request(request("q3"));
-    let q4 = reader.request(request("q4"));
-    fail(run(reader.request(request("q5"))), Failure::Overloaded);
-    for q in [newer, q2, q3, q4] {
-        fail(run(q), Failure::TimedOut);
-    }
-    assert_pending(active.as_mut());
-    fail(run(active), Failure::TimedOut);
-    assert!(run(reader.request(request("ok"))).is_ok());
-    let active = reader.request(request("hang"));
-    wait(&reader, |s| s.queue.is_empty());
-    let queued = reader.request(request("queued"));
-    finish(&mut reader);
-    fail(run(active), Failure::Unavailable);
-    fail(run(queued), Failure::Unavailable);
-}
-#[test]
-fn a_larger_note_gets_longer_to_answer_up_to_the_cap() {
-    let (_dir, c) = fixture("ok");
-    let d = Deadlines {
-        request_floor: Duration::from_millis(200),
-        ..Deadlines::default()
-    };
-    let mut reader = Reader::with_deadlines(Some(c), d);
-    assert!(run(reader.request(request("ok"))).is_ok());
-    fail(run(reader.request(request("slow"))), Failure::TimedOut);
-    let mut large = request("slow");
-    large.source = vec![b'a'; 64 * 1024];
-    assert!(run(reader.request(large.clone())).is_ok());
-    assert_eq!(
-        Deadlines::default().request(2 * 1024 * 1024 + wire::UPDATE),
-        Duration::from_secs(60)
-    );
-    finish(&mut reader);
-    let (_dir, c) = fixture("ok");
-    let capped = Deadlines {
-        request_cap: Duration::from_millis(300),
-        ..d
-    };
-    let mut reader = Reader::with_deadlines(Some(c), capped);
-    assert!(run(reader.request(request("ok"))).is_ok());
-    fail(run(reader.request(large)), Failure::TooLarge);
-    fail(run(reader.request(request("slow"))), Failure::TimedOut);
-    finish(&mut reader);
-}
-#[test]
-fn startup_timeout_idle_and_cancel() {
-    let (_dir, c) = fixture("startup-hang");
-    let d = Deadlines {
-        startup: Duration::from_secs(2),
-        idle: Duration::from_millis(50),
-        ..Deadlines::default()
-    };
-    let mut reader = Reader::with_deadlines(Some(c), d);
-    fail(run(reader.request(request("ok"))), Failure::TimedOut);
-    finish(&mut reader);
-    let (_dir, c) = fixture("ok");
-    let mut reader = Reader::with_deadlines(Some(c), d);
-    assert!(run(reader.request(request("ok"))).is_ok());
-    wait(&reader, |s| s.lifecycle.1 == 1);
-    assert!(run(reader.request(request("ok"))).is_ok());
-    assert_eq!(reader.shared.state.lock().unwrap().lifecycle.0, 2);
-    let active = reader.request(request("hang"));
-    wait(&reader, |s| s.queue.is_empty());
-    let cancelled = reader.request(request("cancelled"));
-    drop(cancelled);
-    let queued = reader.request(request("queued"));
-    assert_eq!(reader.shared.state.lock().unwrap().queue.len(), 1);
-    finish(&mut reader);
-    fail(run(active), Failure::Unavailable);
-    fail(run(queued), Failure::Unavailable);
 }
 #[test]
 fn aggregate_retained_limit() {

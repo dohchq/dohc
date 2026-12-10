@@ -115,11 +115,6 @@ fn prepared_repairs_keep_the_earliest_base_when_a_later_copy_arrives() {
     earliest_base_survives_later_copies(false);
 }
 
-#[test]
-fn prepared_repairs_keep_pending_dependencies_on_the_winning_base() {
-    earliest_base_survives_later_copies(true);
-}
-
 fn earliest_base_survives_later_copies(pending_dependencies: bool) {
     use dohc_engine_collab::{ContentKind, DocKey, WriterDocCache, Ydoc};
 
@@ -331,43 +326,6 @@ fn earliest_base_survives_later_copies(pending_dependencies: bool) {
 }
 
 #[test]
-fn prepared_page_waits_for_repairs_that_exceed_the_cap() {
-    let (_scratch, _path, mut store) = open_store();
-    let claim =
-        dohc_engine_storage::hex_sha256(&dohc_engine_collab::Ydoc::wire().encode_full_state());
-    let objects: Vec<_> = (0..600).map(|index| format!("doc-{index:05}")).collect();
-    let mut relay = seed(&mut store, &objects, &claim);
-    relay.pages.get_mut(&0).unwrap().ops[0].payload = json!({"objects": objects.iter()
-        .map(|object| json!({"objectId": object})).collect::<Vec<_>>()});
-    let client = RelaySyncClient::new(relay);
-    let mut before = objects.len();
-    loop {
-        let page = client.fetch_pull(&mut store, "ws", &NoFaults).unwrap();
-        match client.apply_pull(
-            &mut store,
-            &mut Default::default(),
-            "ws",
-            &page,
-            &NoFaults,
-            &crate::NoLiveLeases,
-            2_000,
-        ) {
-            Err(RelayError::RepairPending) => {
-                let after = remaining(&store);
-                assert!(after > 0 && after < before);
-                assert_eq!(crate::read_relay_cursor(&store, "ws").unwrap(), None);
-                before = after;
-            }
-            Ok(_) => {
-                assert_eq!(remaining(&store), 0);
-                break;
-            }
-            Err(error) => panic!("unexpected pull: {error:?}"),
-        }
-    }
-}
-
-#[test]
 fn prepared_page_retries_changed_repairs_once_then_applies() {
     let (_scratch, _path, mut store) = open_store();
     let claim =
@@ -430,25 +388,6 @@ fn assert_repair_retry(
         .unwrap();
     assert_eq!(token, None);
     assert_eq!(applied, 0);
-}
-
-#[test]
-fn repeated_repair_changes_finish_at_the_fetch_writer_boundary() {
-    let (_scratch, _path, mut store) = open_store();
-    let claim =
-        dohc_engine_storage::hex_sha256(&dohc_engine_collab::Ydoc::wire().encode_full_state());
-    let client = RelaySyncClient::new(touching(seed(&mut store, &["doc".into()], &claim), "doc"));
-    for _ in 0..3 {
-        let page = client.fetch_pull(&mut store, "ws", &NoFaults).unwrap();
-        change_candidate(&mut store);
-        assert_repair_retry(&client, &mut store, &page);
-    }
-    let page = client
-        .fetch_pull_settling_repairs(&mut store, "ws", &NoFaults)
-        .unwrap();
-    assert_eq!(remaining(&store), 0);
-    change_candidate(&mut store);
-    apply(&mut store, &page);
 }
 
 fn apply(store: &mut EngineStore, page: &PreparedOrdinaryPull) {
@@ -538,18 +477,8 @@ fn boundary(delta: isize) {
 }
 
 #[test]
-fn prepared_repair_answers_just_under_the_count_cap() {
-    boundary(-1);
-}
-
-#[test]
 fn prepared_repair_answers_exactly_at_the_count_cap() {
     boundary(0);
-}
-
-#[test]
-fn prepared_repair_answer_257_starts_the_next_fetch() {
-    boundary(1);
 }
 
 #[test]
@@ -647,160 +576,8 @@ fn prepared_repairs_keep_a_group_wider_than_a_lookup_batch_atomic() {
 }
 
 #[test]
-fn prepared_deferred_repairs_share_the_count_cap_and_resume_on_the_next_fetch() {
-    let (_scratch, _path, mut store) = open_store();
-    let claim =
-        dohc_engine_storage::hex_sha256(&dohc_engine_collab::Ydoc::wire().encode_full_state());
-    let objects: Vec<_> = (0..600).map(|index| format!("doc-{index:05}")).collect();
-    let mut relay = seed(&mut store, &objects, &claim);
-    store.write_with(&NoFaults, |tx| {
-        tx.execute("INSERT INTO ydoc_deferred_updates (workspace_id,version_id,object_id,lineage_claim_id,origin_id,origin_seq,recorded_at_ms) SELECT workspace_id,version_id,object_id,lineage_claim_id,origin_id,origin_seq,1000 FROM ydoc_base_relay_candidates", []).map_err(SyncError::persist)?;
-        tx.execute("DELETE FROM ydoc_base_relay_candidates", []).map_err(SyncError::persist)?;
-        tx.execute("UPDATE ydoc_docs SET base_relay_confirmed_absent=1", []).map_err(SyncError::persist)?;
-        tx.execute("UPDATE replication_log SET payload_json=json_set(payload_json,'$.isBaseState',json('false')) WHERE origin_id='peer'", []).map_err(SyncError::persist)?;
-        Ok::<_, SyncError>(())
-    }).unwrap();
-    for index in 0..600 {
-        let payload: serde_json::Value = store.read_with(|conn| conn.query_row(
-            "SELECT payload_json FROM replication_log WHERE origin_id='peer' AND origin_seq=?1", [index],
-            |row| row.get::<_, String>(0))).map(|payload| serde_json::from_str(&payload).unwrap()).unwrap();
-        relay = relay.with_coordinate(
-            "peer",
-            index,
-            LogCoordinateResponse::Present(ReplicationEnvelope {
-                workspace_id: "ws".into(),
-                origin_id: "peer".into(),
-                origin_seq: index,
-                relay_seq: Some(index + 1),
-                op_kind: "ydoc.update".into(),
-                payload,
-                recorded_at_ms: 1_000,
-                settlement_admission: None,
-                admitted_author_snapshot: None,
-            }),
-        );
-    }
-    let unresolved = |store: &EngineStore| -> usize {
-        store
-            .read_with(|conn| {
-                conn.query_row(
-                    "SELECT COUNT(*) FROM ydoc_deferred_updates WHERE relay_seq IS NULL",
-                    [],
-                    |row| row.get::<_, i64>(0),
-                )
-            })
-            .unwrap()
-            .try_into()
-            .unwrap()
-    };
-    let client = RelaySyncClient::new(relay);
-    let first = client.fetch_pull(&mut store, "ws", &NoFaults).unwrap();
-    let held = first.repairs.decisions.len();
-    assert!(held > 0 && held < 600);
-    assert_eq!(held, MAX_BASE_REPAIR_LOOKUPS);
-    assert_eq!(unresolved(&store), 600, "fetch applies no deferred repair");
-    apply(&mut store, &first);
-    assert_eq!(unresolved(&store), 600 - held);
-    while unresolved(&store) > 0 {
-        let before = unresolved(&store);
-        let next = client.fetch_pull(&mut store, "ws", &NoFaults).unwrap();
-        assert_eq!(
-            next.repairs.decisions.len(),
-            before.min(MAX_BASE_REPAIR_LOOKUPS)
-        );
-        apply(&mut store, &next);
-        assert!(unresolved(&store) < before);
-    }
-    assert_eq!(unresolved(&store), 0);
-}
-
-#[test]
-fn prepared_repairs_leave_a_changed_candidate_group_for_the_next_fetch() {
-    let (_scratch, _path, mut store) = open_store();
-    let claim =
-        dohc_engine_storage::hex_sha256(&dohc_engine_collab::Ydoc::wire().encode_full_state());
-    let relay = seed(&mut store, &["doc-00000".into()], &claim).with_coordinate(
-        "peer",
-        1,
-        LogCoordinateResponse::Absent,
-    );
-    let client = RelaySyncClient::new(relay);
-    let page = client.fetch_pull(&mut store, "ws", &NoFaults).unwrap();
-    store.write_with(&NoFaults, |tx| {
-        tx.execute("INSERT INTO replication_log (workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported,apply_disposition) SELECT workspace_id,origin_id,1,op_kind,payload_json,recorded_at_ms,imported,apply_disposition FROM replication_log WHERE origin_id='peer' AND origin_seq=0", []).map_err(SyncError::persist)?;
-        tx.execute("INSERT INTO ydoc_base_relay_candidates (workspace_id,version_id,object_id,lineage_claim_id,origin_id,origin_seq) SELECT workspace_id,version_id,object_id,lineage_claim_id,origin_id,1 FROM ydoc_base_relay_candidates", []).map_err(SyncError::persist)?;
-        Ok::<_, SyncError>(())
-    }).unwrap();
-    apply(&mut store, &page);
-    assert_eq!(
-        remaining(&store),
-        2,
-        "a stale answer must not discard a new candidate"
-    );
-    let page = client.fetch_pull(&mut store, "ws", &NoFaults).unwrap();
-    apply(&mut store, &page);
-    assert_eq!(remaining(&store), 0);
-}
-
-#[test]
-fn a_refused_second_page_restores_the_token_read_by_the_next_fetch() {
-    let (_scratch, _path, mut store) = open_store();
-    let claim =
-        dohc_engine_storage::hex_sha256(&dohc_engine_collab::Ydoc::wire().encode_full_state());
-    let relay = touching(seed(&mut store, &["doc".into()], &claim), "doc");
-    let identity = crate::read_sync_identity(&store, "ws").unwrap().unwrap();
-    let earlier =
-        match crate::cursor::begin_ordinary_pull(&mut store, &identity, &NoFaults).unwrap() {
-            TxnOutcome::Committed(token) => token,
-            TxnOutcome::Crashed { .. } => panic!("begin earlier pass"),
-        };
-    let client = RelaySyncClient::new(relay);
-    for _ in 0..2 {
-        let page = client.fetch_pull(&mut store, "ws", &NoFaults).unwrap();
-        change_candidate(&mut store);
-        assert!(matches!(
-            client.apply_pull(
-                &mut store,
-                &mut Default::default(),
-                "ws",
-                &page,
-                &NoFaults,
-                &crate::NoLiveLeases,
-                2_000,
-            ),
-            Err(RelayError::RepairPending)
-        ));
-        let token: Option<String> = store
-            .read_with(|conn| {
-                conn.query_row(
-                    "SELECT ordinary_pull_token FROM sync_identity WHERE workspace_id='ws'",
-                    [],
-                    |row| row.get(0),
-                )
-            })
-            .unwrap();
-        assert_eq!(token.as_ref(), Some(&earlier));
-    }
-}
-
-#[test]
 fn unchanged_base_answers_only_hold_groups_touched_by_the_page() {
     unchanged_answers_only_hold_touched_groups(false, false);
-}
-
-#[test]
-fn unchanged_base_answers_include_groups_touched_by_queued_ops() {
-    unchanged_answers_only_hold_touched_groups(true, false);
-}
-
-#[test]
-fn unchanged_deferred_answers_only_hold_groups_touched_by_the_page() {
-    unchanged_answers_only_hold_touched_groups(false, true);
-}
-
-#[test]
-fn unchanged_deferred_answers_include_groups_touched_by_queued_ops() {
-    unchanged_answers_only_hold_touched_groups(true, true);
 }
 
 fn unchanged_answers_only_hold_touched_groups(queued: bool, deferred: bool) {

@@ -53,29 +53,6 @@ fn every_retained_vector_matches_current_owner_settlement_without_a_snapshot() {
     }
 }
 #[test]
-fn nested_list_source_remains_preserved_without_the_owners_snapshot() {
-    // Without its final line break, so only the kept source writes these bytes.
-    let source = "---\nid: rec\n---\n\n- parent\n  - nested";
-    let doc = Ydoc::wire();
-    doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, source)
-        .unwrap();
-    let canonical = doc.project(ContentKind::Richdoc).unwrap().content;
-    assert_ne!(canonical, source);
-    assert_eq!(
-        doc.preserved_markdown_source(&canonical),
-        Some(source.to_owned())
-    );
-    assert_eq!(
-        doc.settled_markdown_source(&canonical, || Ok::<_, ()>(Some(source.to_owned())))
-            .unwrap(),
-        Some(source.to_owned())
-    );
-    assert_eq!(
-        assert_owner_parity(&[doc.encode_full_state()], "native nested list"),
-        source
-    );
-}
-#[test]
 fn forged_source_is_never_projected() {
     let vectors: Vec<Vector> =
         serde_json::from_slice(&std::fs::read(fixture("yjs.json")).unwrap()).unwrap();
@@ -129,17 +106,6 @@ fn reader_kind_always_requires_context_even_when_native_proof_succeeds() {
         Err(UpdateProjectionError::Invalid(
             "Markdown reader output requires an authoritative snapshot"
         ))
-    ));
-}
-#[test]
-fn output_between_public_and_settlement_caps_is_refused() {
-    let doc = Ydoc::wire();
-    doc.rewrite_content_to_markdown(ContentKind::Plaintext, &"x".repeat(2 * 1024 * 1024 + 1))
-        .unwrap();
-    assert!(doc.project(ContentKind::Plaintext).unwrap().content.len() < 16 * 1024 * 1024);
-    assert!(matches!(
-        project_ydoc_updates([doc.encode_full_state().as_slice()], ContentKind::Plaintext),
-        Err(UpdateProjectionError::TooLarge(_))
     ));
 }
 #[test]

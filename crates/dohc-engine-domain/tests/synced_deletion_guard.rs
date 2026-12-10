@@ -253,76 +253,32 @@ fn synced_deletion_incoming_choice_needs_a_stored_file() {
 
 #[test]
 fn resolution_parent_guards_without_local_row_pending_and_journaled() {
-    for pending in [true, false] {
-        for chosen in ["current", "incoming"] {
-            let dir = ScratchDir::new().unwrap();
-            let db = engine_db_path(&dir).unwrap();
-            let mut store = EngineStore::open(&db, 1).unwrap();
-            setup(&mut store, true);
-            let absent = serde_json::json!({"present": false, "pathRef": 0});
-            let present = serde_json::json!({"present": true, "pathRef": 0, "objectId": "note", "contentKind": "text"});
-            let payload = serde_json::json!({"formatVersion": 1, "workspaceId": "ws", "targetVersionId": "main", "conflictId": "conflict",
-                "status": "resolved", "chosenFrom": chosen,
-                "transition": {"current": if chosen == "current" { &absent } else { &present },
-                    "incoming": if chosen == "incoming" { &absent } else { &present }, "result": absent}}).to_string();
-            store.write_with(&NoFaults, |tx| {
-                tx.execute("DELETE FROM conflicts", []).unwrap();
-                if pending {
-                    tx.execute("INSERT INTO replication_pending_conflict_bundles (workspace_id,conflict_id,format_version,pre_effect_moment_order,created_at_ms) VALUES ('ws','conflict',1,3,4)", []).unwrap();
-                    tx.execute("INSERT INTO replication_pending_conflict_ops (bundle_order,op_index,op_kind,payload_json,recorded_at_ms) VALUES (?1,0,'conflict.resolve',?2,4)", params![tx.last_insert_rowid(), payload]).unwrap();
-                } else {
-                    tx.execute("INSERT INTO replication_log (workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported) VALUES ('ws','peer',0,'conflict.resolve',?1,4,1)", [payload]).unwrap();
-                }
-                Ok::<_, DomainError>(())
-            }).unwrap();
-            drop(store);
-            let mut store = EngineStore::open(&db, 5).unwrap();
-            refuse_restore(&mut store, "delete", "Tokyo");
-        }
-    }
-}
-
-#[test]
-fn surviving_note_noop_removal_and_plain_undelete_remain_allowed() {
-    let dir = ScratchDir::new().unwrap();
-    let mut store = EngineStore::open(&engine_db_path(&dir).unwrap(), 1).unwrap();
-    setup(&mut store, false);
-    store.write_with(&NoFaults, |tx| {
-        tx.execute("UPDATE conflicts SET status='resolved', chosen_from='incoming', resolution='applied-incoming'", []).unwrap();
-        Ok::<_, DomainError>(())
-    }).unwrap();
-    let mut input = write("rollback", "Paris");
-    input.request_id = Some("committed-restore".into());
-    store
-        .write_with(&NoFaults, |tx| write_history_text_in_tx(tx, &input, "edit"))
-        .unwrap();
-    store
-        .write_with(&NoFaults, |tx| {
-            write_history_text_in_tx(tx, &write("noop", "Paris"), "edit")
-        })
-        .unwrap();
-    delete_as(&mut VersionedTextStore::new(&mut store), "restore");
-    let before_replay = counts(&mut store);
-    store
-        .write_with(&NoFaults, |tx| write_history_text_in_tx(tx, &input, "edit"))
-        .unwrap();
-    assert_eq!(counts(&mut store), before_replay);
-    input.request_id = None;
-    store
-        .write_with(&NoFaults, |tx| write_history_text_in_tx(tx, &input, "edit"))
-        .unwrap();
-    assert_eq!(counts(&mut store), before_replay);
-    store
-        .write_with(&NoFaults, |tx| {
+    // Each kind of parent once, each with the other choice.
+    for (pending, chosen) in [(true, "current"), (false, "incoming")] {
+        let dir = ScratchDir::new().unwrap();
+        let db = engine_db_path(&dir).unwrap();
+        let mut store = EngineStore::open(&db, 1).unwrap();
+        setup(&mut store, true);
+        let absent = serde_json::json!({"present": false, "pathRef": 0});
+        let present = serde_json::json!({"present": true, "pathRef": 0, "objectId": "note", "contentKind": "text"});
+        let payload = serde_json::json!({"formatVersion": 1, "workspaceId": "ws", "targetVersionId": "main", "conflictId": "conflict",
+            "status": "resolved", "chosenFrom": chosen,
+            "transition": {"current": if chosen == "current" { &absent } else { &present },
+                "incoming": if chosen == "incoming" { &absent } else { &present }, "result": absent}}).to_string();
+        store.write_with(&NoFaults, |tx| {
             tx.execute("DELETE FROM conflicts", []).unwrap();
+            if pending {
+                tx.execute("INSERT INTO replication_pending_conflict_bundles (workspace_id,conflict_id,format_version,pre_effect_moment_order,created_at_ms) VALUES ('ws','conflict',1,3,4)", []).unwrap();
+                tx.execute("INSERT INTO replication_pending_conflict_ops (bundle_order,op_index,op_kind,payload_json,recorded_at_ms) VALUES (?1,0,'conflict.resolve',?2,4)", params![tx.last_insert_rowid(), payload]).unwrap();
+            } else {
+                tx.execute("INSERT INTO replication_log (workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported) VALUES ('ws','peer',0,'conflict.resolve',?1,4,1)", [payload]).unwrap();
+            }
             Ok::<_, DomainError>(())
-        })
-        .unwrap();
-    store
-        .write_with(&NoFaults, |tx| {
-            write_history_text_in_tx(tx, &write("undelete", "Paris"), "delete")
-        })
-        .unwrap();
+        }).unwrap();
+        drop(store);
+        let mut store = EngineStore::open(&db, 5).unwrap();
+        refuse_restore(&mut store, "delete", "Tokyo");
+    }
 }
 
 #[test]

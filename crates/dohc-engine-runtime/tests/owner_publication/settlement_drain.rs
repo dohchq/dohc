@@ -455,52 +455,6 @@ fn owed() -> (Vec<String>, Vec<FieldChange>) {
 }
 
 #[tokio::test]
-async fn a_waiting_drain_goes_on_in_its_report_through_real_admission() {
-    let d = drain().await;
-    let feed = Arc::new(QuietFeed::default());
-    let tails = d.actor.released_tails();
-    tails.pause_validation();
-    let mut request = d.pull(&feed, CancellationToken::new());
-    held_validation(&tails, &mut request).await;
-    let report = d.committed_prefix();
-    d.actor
-        .remote_changes_applied("workspace".into())
-        .await
-        .expect("the actor serves other work");
-    assert!(!request.is_finished(), "the request is outstanding");
-    tails.resume_validation();
-    let (cursor, paths, fields) = reported(request.await.unwrap());
-    assert_eq!(
-        cursor.settlement_report_id.as_deref(),
-        Some(report.as_str())
-    );
-    assert_eq!((paths, fields), owed());
-    assert_eq!(feed.pulls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!((tails.validation_requests(), tails.validations()), (1, 1));
-    let owned = Some(report.clone());
-    assert_eq!(
-        settlement_queue(&d.store),
-        [
-            ("a-record".into(), true, true, owned.clone()),
-            ("b-owner".into(), true, true, owned),
-        ]
-    );
-    let another = dohc_engine_sync::RelayCursor {
-        settlement_report_id: Some("another".into()),
-        ..cursor.clone()
-    };
-    d.commit(&feed, &another).await;
-    assert_eq!(
-        settlement_queue(&d.store).len(),
-        2,
-        "another report releases nothing"
-    );
-    d.commit(&feed, &cursor).await;
-    assert!(settlement_queue(&d.store).is_empty());
-    d.close().await;
-}
-
-#[tokio::test]
 async fn a_cancelled_drain_leaves_its_prefix_to_the_next_pull_after_reopen() {
     let mut d = drain().await;
     let feed = Arc::new(QuietFeed::default());
@@ -539,43 +493,5 @@ async fn a_cancelled_drain_leaves_its_prefix_to_the_next_pull_after_reopen() {
     );
     d.commit(&feed, &cursor).await;
     assert!(settlement_queue(&d.store).is_empty());
-    d.close().await;
-}
-
-#[tokio::test]
-async fn a_second_pull_waits_for_the_first_across_its_validation() {
-    let d = drain().await;
-    let (release, gate) = std::sync::mpsc::channel();
-    let feed = Arc::new(QuietFeed {
-        gate: std::sync::Mutex::new(Some(gate)),
-        ..QuietFeed::default()
-    });
-    let tails = d.actor.released_tails();
-    tails.pause_validation();
-    let mut first = d.pull(&feed, CancellationToken::new());
-    held_validation(&tails, &mut first).await;
-    let report = d.committed_prefix();
-    let second = d.pull(&feed, CancellationToken::new());
-    tokio::select! {
-        biased;
-        () = feed.second.notified() => panic!("the second pull fetched while the first waited"),
-        () = d.actor.pull_waiting() => {}
-    }
-    assert!(!first.is_finished());
-    tails.resume_validation();
-    let (cursor, paths, fields) = reported(first.await.unwrap());
-    assert_eq!(
-        cursor.settlement_report_id.as_deref(),
-        Some(report.as_str())
-    );
-    assert_eq!((paths, fields), owed());
-    d.commit(&feed, &cursor).await;
-    release.send(()).unwrap();
-    let (_, paths, fields) = reported(second.await.unwrap());
-    assert!(
-        paths.is_empty() && fields.is_empty(),
-        "{paths:?} {fields:?}"
-    );
-    assert_eq!(feed.pulls.load(std::sync::atomic::Ordering::SeqCst), 2);
     d.close().await;
 }

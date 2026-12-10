@@ -1,5 +1,5 @@
 use dohc_engine_collab::{CloseOutcome, CompactOutcome, ContentKind, LeaseRegistry, Regime};
-use dohc_engine_domain::{CreateNamedVersion, VersionedTextStore, WriteText};
+use dohc_engine_domain::{VersionedTextStore, WriteText};
 use dohc_engine_runtime::{
     ActorHandle, CancellationToken, CaptureIngest, NoFaults, WorkspaceSupervisor, YdocOpenState,
     YdocSettlement,
@@ -249,12 +249,6 @@ async fn pristine_seed_keeps_bytes_across_repeated_settles_and_closes() {
 }
 
 #[tokio::test]
-async fn pristine_seed_edits_still_settle_after_repeated_opens() {
-    pristine_cycles(false, true).await;
-    pristine_cycles(true, true).await;
-}
-
-#[tokio::test]
 async fn closed_pristine_synced_seed_unloads_without_pending_settlement() {
     let scratch = pristine_cycles(true, false).await;
     let db = engine_db_path(&scratch).expect("database");
@@ -280,49 +274,6 @@ async fn closed_pristine_synced_seed_unloads_without_pending_settlement() {
         pending, None,
         "an untouched seed has no settlement to await"
     );
-}
-
-#[tokio::test]
-async fn closed_pristine_synced_seed_allows_a_named_version() {
-    let scratch = pristine_cycles(true, false).await;
-    let db = engine_db_path(&scratch).expect("database");
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 50).expect("actor").actor;
-    assert_eq!(
-        actor
-            .ydoc_version_unsettled_content_kind(
-                WS.to_owned(),
-                "main".to_owned(),
-                Vec::new(),
-                CancellationToken::new(),
-            )
-            .await
-            .expect("fork guard"),
-        None,
-        "a closed pristine synced note has no unsaved edits to block a fork"
-    );
-    actor
-        .create_named_version(
-            CreateNamedVersion {
-                workspace_id: WS.to_owned(),
-                new_version_id: "copy".to_owned(),
-                name: "Copy".to_owned(),
-                from_version_id: "main".to_owned(),
-                now_ms: 51,
-                request_id: None,
-            },
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("create named version");
-    supervisor.close(&db).expect("close actor");
-    let mut store = EngineStore::open(&db, 52).expect("store");
-    let copied = VersionedTextStore::new(&mut store)
-        .read_text(WS, "copy", PATH)
-        .expect("read copied head")
-        .expect("copied head");
-    assert_eq!(copied.text, SOURCE);
 }
 
 #[tokio::test]

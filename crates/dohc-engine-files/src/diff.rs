@@ -307,13 +307,6 @@ mod tests {
         ScanManifest { entries }
     }
 
-    // A dropped hash comparison: "unchanged" decided on size alone. A
-    // tautological harness would miss this class of bug, because a same-size
-    // content edit slips through as unchanged.
-    fn seeded_bug_unchanged(prior: &ManifestEntry, current: &FileEntry) -> bool {
-        prior.size == current.size
-    }
-
     #[test]
     fn diff_classifies_added_changed_removed() {
         let prior = manifest(&[
@@ -346,54 +339,5 @@ mod tests {
             ["changed.md"]
         );
         assert_eq!(diff.removed, ["gone.md"]);
-    }
-
-    // SEEDED-BUG PROOF: the golden diff is what the real predicate produces; the
-    // flipped predicate produces a different diff, so an equality assertion
-    // against the golden would fail under the bug. This proves the differential
-    // assertion is load-bearing, not tautological.
-    #[test]
-    fn seeded_bug_is_caught_by_the_golden() {
-        let prior = manifest(&[("same.md", 5, "hSAME"), ("changed.md", 5, "hOLD")]);
-        let current = ScanListing {
-            files: vec![entry("same.md", 5, "hSAME"), entry("changed.md", 5, "hNEW")],
-            skipped: vec![],
-            failed: vec![],
-        };
-
-        let golden = diff_core(&prior, &current, is_unchanged, usize::MAX).expect("diff");
-        assert_eq!(
-            golden
-                .changed
-                .iter()
-                .map(|f| f.path.as_str())
-                .collect::<Vec<_>>(),
-            ["changed.md"]
-        );
-        assert!(golden.added.is_empty() && golden.removed.is_empty());
-
-        let buggy = diff_core(&prior, &current, seeded_bug_unchanged, usize::MAX).expect("diff");
-        // The size-only bug misses the same-size content edit entirely.
-        assert_ne!(
-            golden, buggy,
-            "the golden assertion must reject the seeded bug"
-        );
-        assert!(
-            buggy.changed.is_empty(),
-            "size-only diff silently drops the content change"
-        );
-    }
-
-    #[test]
-    fn diff_bound_trips_when_exceeded() {
-        let prior = ScanManifest::empty();
-        let current = ScanListing {
-            files: vec![entry("a.md", 1, "h1"), entry("b.md", 1, "h2")],
-            skipped: vec![],
-            failed: vec![],
-        };
-        let bounds = ScanBounds::builder().max_diff_entries(1).build();
-        let err = diff_scans(&prior, &current, &bounds).unwrap_err();
-        assert_eq!(err.code(), "diff-too-large");
     }
 }

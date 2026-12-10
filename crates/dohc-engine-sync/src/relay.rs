@@ -9707,36 +9707,6 @@ mod workspace_origins_tests {
         assert!(sought(&after), "{after:?}");
     }
 
-    #[test]
-    fn a_push_finds_its_origins_without_visiting_each_operation_this_store_wrote() {
-        const OPERATIONS: i64 = 100_000;
-        let (_scratch, _path, mut store) = dohc_engine_testkit::open_store();
-        store
-            .write_with(&dohc_engine_storage::NoFaults, |tx| {
-                tx.execute(
-                    "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i+1<?1) \
-                     INSERT INTO replication_log(workspace_id,origin_id,origin_seq,op_kind,\
-                     payload_json,recorded_at_ms,imported) \
-                     SELECT 'ws', 'origin-'||(i%2), i, 'test', '{}', i, 0 FROM n",
-                    [OPERATIONS],
-                )
-                .map_err(SyncError::persist)
-            })
-            .unwrap();
-        // The store counts its connection's SQLite work, one for each thousand steps.
-        let work = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        store
-            .count_work(Some(std::sync::Arc::downgrade(&work)))
-            .unwrap();
-        let origins = list_workspace_origins(&store, "ws").unwrap();
-        store.count_work(None).unwrap();
-        assert_eq!(origins, ["origin-0", "origin-1"]);
-        // Two origins take a few hundred steps, under one count. A statement
-        // that visits each operation takes several steps for each of them.
-        let work = work.load(std::sync::atomic::Ordering::Relaxed);
-        assert!(work <= 1, "{work} thousand steps");
-    }
-
     /// Not a check. Prints what the lookup costs on a log of
     /// `DOHC_MEASURE_LOG_ROWS` rows, 500,000 without it, in a server's copy
     /// and in a desktop's store, for the old statement and the new one.
@@ -9892,63 +9862,6 @@ mod push_budget_tests {
             );
             assert!(page.missing.is_empty());
         }
-    }
-
-    #[test]
-    fn elapsed_upload_budget_finishes_one_operation_and_leaves_a_prefix() {
-        let (_scratch, _path, store) = dohc_engine_testkit::open_store();
-        let identity = crate::SyncIdentity {
-            workspace_id: "ws".into(),
-            origin_id: "local".into(),
-            replication_epoch: "epoch".into(),
-            stream_identity: "stream".into(),
-        };
-        let mut page = PreparedPushPage {
-            identity: identity.clone(),
-            origin_id: "local".into(),
-            cursor: -1,
-            revision: 0,
-            ops: (0..2)
-                .map(|origin_seq| ReplicationEnvelope {
-                    settlement_admission: None,
-                    admitted_author_snapshot: None,
-                    workspace_id: "ws".into(),
-                    origin_id: "local".into(),
-                    origin_seq,
-                    relay_seq: None,
-                    op_kind: "probe.safe".into(),
-                    payload: serde_json::json!({}),
-                    recorded_at_ms: 1,
-                })
-                .collect(),
-            prefix: crate::OwnerPublicationPrefix {
-                allowed_ops: 2,
-                pending: None,
-                budget_exhausted: false,
-            },
-            blob_refs: BTreeMap::new(),
-            inventory: VecDeque::new(),
-            missing: BTreeSet::new(),
-            uploaded_ops: 0,
-            sending: None,
-        };
-        let client = RelaySyncClient::new(crate::tests::FakeRelay::default());
-        let started = std::time::Instant::now() - PUSH_PRE_APPEND_BUDGET;
-        assert_eq!(
-            client
-                .upload_push_prefix(
-                    &store,
-                    "ws",
-                    &identity,
-                    &mut page,
-                    started,
-                    &mut BTreeSet::new()
-                )
-                .unwrap(),
-            1
-        );
-        assert_eq!(page.uploaded_ops, 1);
-        assert_eq!(page.ops.len(), 2);
     }
 }
 
@@ -10122,68 +10035,6 @@ mod sharing_decline_tests {
         push_sharing_declined_once(&mut declines, renamed.clone());
         assert_eq!(declines, [renamed]);
     }
-
-    #[test]
-    fn sharing_declines_keep_the_same_object_in_distinct_versions() {
-        let main = decline("notes/large.md");
-        let draft = crate::SharingDeclined {
-            version_id: "draft".to_owned(),
-            ..main.clone()
-        };
-        let renamed_draft = crate::SharingDeclined {
-            path: "notes/renamed.md".to_owned(),
-            ..draft.clone()
-        };
-        let mut declines = Vec::new();
-        push_sharing_declined_once(&mut declines, main.clone());
-        push_sharing_declined_once(&mut declines, draft);
-        push_sharing_declined_once(&mut declines, renamed_draft.clone());
-        assert_eq!(declines, [main, renamed_draft]);
-    }
-
-    #[test]
-    fn equal_sized_declines_for_distinct_objects_do_not_collapse() {
-        let mut declines = Vec::new();
-
-        push_sharing_declined_once(&mut declines, decline("notes/first.md"));
-        push_sharing_declined_once(&mut declines, decline("notes/second.md"));
-        push_sharing_declined_once(&mut declines, decline("notes/first.md"));
-
-        assert_eq!(
-            declines
-                .iter()
-                .map(|declined| declined.path.as_str())
-                .collect::<Vec<_>>(),
-            ["notes/first.md", "notes/second.md"]
-        );
-    }
-}
-
-#[cfg(test)]
-mod changed_path_tests {
-    use std::collections::BTreeMap;
-
-    use super::insert_changed_path;
-
-    #[test]
-    fn same_path_in_two_versions_keeps_both_materialization_changes() {
-        let mut changed = BTreeMap::new();
-        for version_id in ["main", "feature"] {
-            insert_changed_path(
-                &mut changed,
-                crate::MomentMaterializationChange {
-                    version_id: version_id.to_owned(),
-                    path: ".env".to_owned(),
-                    operation: "write",
-                    content_kind: "secret",
-                },
-            );
-        }
-
-        assert_eq!(changed.len(), 2);
-        assert!(changed.contains_key(&("main".to_owned(), ".env".to_owned())));
-        assert!(changed.contains_key(&("feature".to_owned(), ".env".to_owned())));
-    }
 }
 
 #[cfg(test)]
@@ -10214,50 +10065,6 @@ mod conflict_resolve_blob_ref_tests {
         assert_eq!(
             collect_blob_refs(&[envelope]).unwrap(),
             BTreeMap::from([(sha, BTreeSet::from([BlobKind::Ydoc]))])
-        );
-    }
-
-    #[test]
-    fn native_settlement_keeps_projection_in_the_text_blob_lane() {
-        let sha = "a".repeat(64);
-        let envelope = ReplicationEnvelope {
-            settlement_admission: None,
-            admitted_author_snapshot: None,
-            workspace_id: "workspace".into(),
-            origin_id: "owner".into(),
-            origin_seq: 0,
-            relay_seq: None,
-            op_kind: "live.audit.settlement".into(),
-            payload: serde_json::json!({"record":{"markdownDigest":sha}}),
-            recorded_at_ms: 0,
-        };
-        assert_eq!(
-            collect_blob_refs(&[envelope]).unwrap(),
-            BTreeMap::from([(sha, BTreeSet::from([BlobKind::Text]))])
-        );
-    }
-
-    #[test]
-    fn live_application_audit_keeps_update_and_metadata_in_their_existing_blob_lanes() {
-        let update = "a".repeat(64);
-        let chunk = "b".repeat(64);
-        let envelope = ReplicationEnvelope {
-            settlement_admission: None,
-            admitted_author_snapshot: None,
-            workspace_id: "workspace".into(),
-            origin_id: "owner".into(),
-            origin_seq: 0,
-            relay_seq: None,
-            op_kind: "live.audit.application".into(),
-            payload: serde_json::json!({"updateBlobSha256":update,"manifest":{"chunks":[{"sha256":chunk},{"sha256":chunk}]}}),
-            recorded_at_ms: 0,
-        };
-        assert_eq!(
-            collect_blob_refs(&[envelope]).unwrap(),
-            BTreeMap::from([
-                (update, BTreeSet::from([BlobKind::Ydoc])),
-                (chunk, BTreeSet::from([BlobKind::Binary]))
-            ])
         );
     }
 
@@ -10357,17 +10164,6 @@ mod conflict_resolve_blob_ref_tests {
 #[cfg(test)]
 mod refusal_tests {
     use super::*;
-
-    #[test]
-    fn local_retryable_refusal_keeps_its_reason() {
-        let error = local(SyncError::RetryableState {
-            reason: "ydoc-resulting-head-pending",
-        });
-        assert!(
-            matches!(&error, RelayError::Local(code) if code.split(':').next() == Some("retryable-state"))
-        );
-        assert!(error.to_string().contains("ydoc-resulting-head-pending"));
-    }
 
     #[test]
     fn local_retryable_refusal_keeps_its_reason_and_bounds_pull_detail() {

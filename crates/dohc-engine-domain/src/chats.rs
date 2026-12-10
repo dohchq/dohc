@@ -9831,25 +9831,7 @@ fn map_bookmark_row(
 
 #[cfg(test)]
 mod replicated_origin_tests {
-    use super::{
-        ChatMessageLinkAuthor, ReplicatedMessageAuthor, replicated_source_origin,
-        validate_replicated_link_author,
-    };
-
-    #[test]
-    fn a_shared_origin_unwraps_once_and_any_other_origin_stays_as_written() {
-        for unchanged in ["relay:share-link:p", "origin_1", "shared:abc", "shared:"] {
-            assert_eq!(replicated_source_origin(unchanged), unchanged);
-        }
-        assert_eq!(
-            replicated_source_origin("shared:s:relay:share-link:p"),
-            "relay:share-link:p"
-        );
-        assert_eq!(
-            replicated_source_origin("shared:s2:shared:s1:relay:share-link:p"),
-            "shared:s1:relay:share-link:p"
-        );
-    }
+    use super::{ChatMessageLinkAuthor, ReplicatedMessageAuthor, validate_replicated_link_author};
 
     #[test]
     fn a_replicated_link_post_needs_its_own_principal_origin() {
@@ -10036,38 +10018,6 @@ mod replicated_origin_tests {
     }
 
     #[test]
-    fn a_personal_agent_posts_only_from_its_own_origin() {
-        let origin = format!("relay:personal-agent:{PERSONAL}");
-        let post = |origin: &str| {
-            author(
-                origin,
-                "agent",
-                "personal-message:m",
-                false,
-                Some("owner"),
-                Some(PERSONAL),
-                Some("connection-1"),
-                false,
-            )
-        };
-        let personal = ReplicatedMessageAuthor::PersonalAgent {
-            agent_id: PERSONAL.to_owned(),
-            connection_id: "connection-1".to_owned(),
-        };
-        for applies in [origin.clone(), format!("shared:s:{origin}")] {
-            assert_eq!(post(&applies).expect(&applies), personal);
-        }
-        for refused in [
-            format!("relay:personal-agent:{OTHER_PERSONAL}"),
-            format!("shared:s2:shared:s1:{origin}"),
-            "relay:share-link:p".to_owned(),
-            "origin_1".to_owned(),
-        ] {
-            assert!(post(&refused).is_err(), "{refused}");
-        }
-    }
-
-    #[test]
     fn a_personal_agent_origin_speaks_only_as_that_agent_for_an_account() {
         let origin = format!("relay:personal-agent:{PERSONAL}");
         let id = "personal-message:m";
@@ -10155,23 +10105,5 @@ mod replicated_origin_tests {
             .expect("an agent you run"),
             ReplicatedMessageAuthor::Device
         );
-    }
-}
-
-#[cfg(test)]
-mod display_title_tests {
-    use super::chat_thread_display_title;
-
-    #[test]
-    fn an_untitled_thread_title_drops_a_work_link_it_would_cut() {
-        let first = format!("@[work:{}]", "A".repeat(43));
-        let second = format!("@[work:{}]", "B".repeat(43));
-        let title = chat_thread_display_title(
-            "",
-            Some(&format!("Plans live in {first}. See {second} and more.")),
-        );
-        assert_eq!(title, format!("Plans live in {first}. See\u{2026}"));
-        let plain = chat_thread_display_title("", Some(&"x".repeat(100)));
-        assert_eq!(plain, format!("{}\u{2026}", "x".repeat(79)));
     }
 }

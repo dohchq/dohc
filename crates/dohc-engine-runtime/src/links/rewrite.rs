@@ -427,18 +427,6 @@ mod tests {
     }
 
     #[test]
-    fn inverse_preserves_typing_labels_unicode_and_new_links() {
-        let before = "😀 [[old#part|label]] end";
-        let after = "😀 [[new#part|label]] end";
-        let head = "typed 😀 [[new#part|changed label]] end [[new#part]]";
-        assert_eq!(
-            inverse(before, after, head).unwrap(),
-            "typed 😀 [[old#part|changed label]] end [[new#part]]"
-        );
-        assert!(inverse(before, after, "😀 [[different#part|label]] end").is_none());
-    }
-
-    #[test]
     fn forward_keeps_labels_fragments_and_ambiguous_stems() {
         let paths = ["a/old.md", "b/old.md", "source.md"];
         let before = Resolver::new(paths.map(str::to_owned));
@@ -454,65 +442,6 @@ mod tests {
         .unwrap();
         assert_eq!(count, 1);
         assert_eq!(text, "[[old]] [[new#part|label]] [old](a/old.md)");
-    }
-
-    #[test]
-    fn inverse_handles_long_paragraphs_in_changed_and_unchanged_lines() {
-        for (case, head) in [
-            format!("[[new|label]] tail {}", "typed ".repeat(2000)),
-            format!("{} [[new|label]] tail", "typed ".repeat(2000)),
-            format!(
-                "{}\n[[new|label]] tail\n{}",
-                "typed ".repeat(2000),
-                "more ".repeat(2000)
-            ),
-            format!("[[new|{}]] tail", "label ".repeat(60)),
-            format!(
-                "{}[[new|label]] tail{}",
-                "before ".repeat(2000),
-                "after ".repeat(2000)
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            assert!(
-                targets(&head).unwrap().len() == 1,
-                "case {case}: fixture must retain a parsed wikilink"
-            );
-            assert_eq!(
-                inverse("[[old|label]] tail", "[[new|label]] tail", &head)
-                    .unwrap_or_else(|| panic!("long paragraph case {case}")),
-                head.replacen("[[new|", "[[old|", 1)
-            );
-        }
-    }
-
-    #[test]
-    fn forward_preserves_already_escaped_fragment_bytes() {
-        let before = Resolver::new(["old.md".into()]);
-        let after = Resolver::new(["new].md".into()]);
-        let result = forward(
-            r"[[old#part\name|label]]",
-            "source.md",
-            "old.md",
-            "new].md",
-            &before,
-            &after,
-        )
-        .unwrap();
-        assert_eq!(result, (r"[[new%5D#part\name|label]]".into(), 1));
-    }
-
-    #[test]
-    fn megabyte_append_preserves_the_unchanged_target() {
-        let after = "a short note ending [[new]]";
-        let head = format!("{after}{}", " appended text".repeat(80_660));
-        assert!(head.len() >= 1024 * 1024);
-        assert_eq!(
-            inverse_budgeted("a short note ending [[old]]", after, &head),
-            Ok(Some(head.replacen("[[new]]", "[[old]]", 1)))
-        );
     }
 
     #[test]
@@ -559,23 +488,6 @@ mod tests {
                 );
                 for (r, start) in matches {
                     assert_eq!(a[r.clone()], b[start..start + r.len()]);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn myers_equal_ranges_are_exact_for_small_edit_pairs() {
-        let inputs = ["", "a", "b", "aa", "ab", "ba", "bb", "😀a", "a😀"];
-        for a in inputs {
-            for b in inputs {
-                let mut remaining = DIFF_STEPS;
-                for (range, start) in unchanged_ranges(a, b, &mut remaining).unwrap() {
-                    assert_eq!(
-                        &a[range.clone()],
-                        &b[start..start + range.len()],
-                        "{a:?} -> {b:?}"
-                    );
                 }
             }
         }

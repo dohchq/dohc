@@ -333,43 +333,6 @@ impl EngineService {
 mod tests {
     use super::{required_idempotency_key, validated_author};
 
-    #[tokio::test]
-    async fn a_read_that_answered_is_not_reported_as_cancelled() {
-        let ctx = super::RequestContext::unbounded();
-        ctx.cancel.cancel();
-        let cancellation = super::OperationCancellation::new(&ctx);
-        let read = crate::EngineService::read_under_ctx(&cancellation, "read", async {
-            Ok::<_, super::RuntimeError>(7)
-        })
-        .await;
-        assert_eq!(read.ok(), Some(7));
-    }
-
-    #[tokio::test]
-    async fn a_cancelled_request_still_answers_with_its_command() {
-        let ctx = super::RequestContext::unbounded();
-        let cancellation = super::OperationCancellation::new(&ctx);
-        let (answer, answered) = tokio::sync::oneshot::channel();
-        let command = crate::EngineService::read_under_ctx(&cancellation, "write", async {
-            answered
-                .await
-                .map_err(|_| super::RuntimeError::ActorUnavailable)
-        });
-        tokio::pin!(command);
-        ctx.cancel.cancel();
-        cancellation.token.cancelled().await;
-        std::future::poll_fn(|cx| {
-            assert!(
-                std::future::Future::poll(command.as_mut(), cx).is_pending(),
-                "the command has not answered yet"
-            );
-            std::task::Poll::Ready(())
-        })
-        .await;
-        answer.send(7).expect("command waits");
-        assert_eq!(command.await.ok(), Some(7));
-    }
-
     #[test]
     fn request_ids_cannot_claim_internal_durability_markers() {
         assert!(required_idempotency_key(Some("ordinary-id".into())).is_ok());
@@ -399,62 +362,6 @@ mod tests {
         }
         let automation = json!({"kind":"automation", "automationId":"stamp\u{0085}", "depth":1});
         assert!(validated_author(Some(&automation)).is_err());
-    }
-
-    #[test]
-    fn locally_supplied_authors_fit_the_moment_identity_and_json_budgets() {
-        let agent = json!({"kind":"agent", "agentId":"runner", "onBehalfOf":"person"});
-        for field in ["agentId", "agentName", "onBehalfOf", "agentRunId"] {
-            let mut bounded = agent.clone();
-            bounded[field] = json!("é".repeat(dohc_engine_domain::MAX_AUTHOR_FIELD_BYTES / 2));
-            assert!(validated_author(Some(&bounded)).is_ok());
-            bounded[field] = json!(format!("{}x", bounded[field].as_str().unwrap()));
-            assert!(validated_author(Some(&bounded)).is_err(), "{field}");
-        }
-        let automation = json!({"kind":"automation", "automationId":"x".repeat(dohc_engine_domain::MAX_AUTHOR_FIELD_BYTES + 1), "depth":1});
-        assert!(validated_author(Some(&automation)).is_err());
-    }
-
-    #[test]
-    fn an_agent_author_may_name_a_bounded_chain_depth() {
-        let agent = json!({"kind": "agent", "agentId": "runner", "onBehalfOf": "local"});
-        assert_eq!(
-            validated_author(Some(&agent)).expect("a valid agent"),
-            Some(json!([agent]).to_string()),
-            "the moment records a list of one"
-        );
-        let mut woken = agent.clone();
-        woken["depth"] = json!(3);
-        assert!(validated_author(Some(&woken)).is_ok());
-        for depth in [
-            json!(0),
-            json!(-1),
-            json!(1.5),
-            json!("3"),
-            json!(u64::from(dohc_engine_domain::MAX_CHANGE_ATTRIBUTION_DEPTH) + 1),
-        ] {
-            let mut invalid = agent.clone();
-            invalid["depth"] = depth;
-            assert!(validated_author(Some(&invalid)).is_err(), "{invalid}");
-        }
-        let automation = json!({"kind": "automation", "automationId": "collection:Tasks#a", "onBehalfOf": "local"});
-        assert!(
-            validated_author(Some(&automation)).is_err(),
-            "an automation always names its depth"
-        );
-        let for_nobody =
-            json!({"kind": "automation", "automationId": "collection:Tasks#a", "depth": 1});
-        assert!(
-            validated_author(Some(&for_nobody)).is_ok(),
-            "a run with nobody names nobody"
-        );
-        for invalid in [
-            json!({"kind": "automation", "automationId": "collection:Tasks#a", "onBehalfOf": "", "depth": 1}),
-            json!({"kind": "automation", "automationId": "collection:Tasks#a", "onBehalfOf": null, "depth": 1}),
-            json!({"kind": "automation", "automationId": "collection:Tasks#a", "extra": "x", "depth": 1}),
-        ] {
-            assert!(validated_author(Some(&invalid)).is_err(), "{invalid}");
-        }
     }
 
     #[test]

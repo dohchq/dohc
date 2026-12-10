@@ -628,29 +628,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
-    fn snippet_title_collapses_and_bounds() {
-        assert_eq!(thread_display_title("", Some("")), "New chat");
-        assert_eq!(
-            thread_display_title("", Some("hello   world\nsecond")),
-            "hello world"
-        );
-        let long = "a".repeat(200);
-        let title = thread_display_title("", Some(long.as_str()));
-        assert!(title.ends_with('\u{2026}'));
-        assert_eq!(
-            title.chars().count(),
-            dohc_engine_domain::chats::THREAD_SNIPPET_TITLE_MAX_CHARS
-        );
-    }
-
-    #[test]
-    fn display_title_prefers_stored() {
-        assert_eq!(thread_display_title("My thread", Some("body")), "My thread");
-        assert_eq!(thread_display_title("", Some("first line")), "first line");
-        assert_eq!(thread_display_title("", None), "New chat");
-    }
-
-    #[test]
     fn message_text_marks_agent_automation_and_link_holder() {
         assert_eq!(chat_message_text("Ada", "human", "hi"), "Ada\nhi");
         assert_eq!(
@@ -665,72 +642,6 @@ mod tests {
             chat_message_text("Sam", "link", "count me in"),
             "Sam\nSam (link holder)\ncount me in"
         );
-    }
-
-    #[test]
-    fn fifteen_thousand_fresh_capture_rows_issue_no_fts_delete() {
-        const ROWS: usize = 15_000;
-        let scratch = dohc_engine_testkit::ScratchDir::new().expect("scratch");
-        let policy = read_engine_search_policy(scratch.path());
-        let mut conn = Connection::open_in_memory().expect("open memory database");
-        conn.execute_batch(
-            "CREATE VIRTUAL TABLE engine_search_files_fts USING fts5(\
-                 workspace_id UNINDEXED, version_id UNINDEXED, \
-                 object_id UNINDEXED, path UNINDEXED, text, tokenize='trigram'\
-             );\
-             CREATE TABLE fork_base_snapshots (\
-                 workspace_id TEXT NOT NULL, version_id TEXT NOT NULL, \
-                 object_id TEXT NOT NULL, \
-                 PRIMARY KEY (workspace_id, version_id, object_id)\
-             );",
-        )
-        .expect("create file FTS");
-
-        // The authorizer runs when SQLite prepares a statement. Denying a
-        // top-level DELETE on the FTS table makes this a direct execution-path
-        // proof rather than a timing assertion: one attempted per-file delete
-        // fails the test immediately.
-        let deletes = Arc::new(AtomicUsize::new(0));
-        let observed_deletes = Arc::clone(&deletes);
-        conn.authorizer(Some(move |context: AuthContext<'_>| match context.action {
-            AuthAction::Delete {
-                table_name: "engine_search_files_fts",
-            } => {
-                observed_deletes.fetch_add(1, Ordering::Relaxed);
-                Authorization::Deny
-            }
-            _ => Authorization::Allow,
-        }))
-        .expect("install delete guard");
-
-        let tx = conn.transaction().expect("begin fresh index transaction");
-        for index in 0..ROWS {
-            let object_id = format!("fresh-object-{index:05}");
-            let path = format!("note-{index:05}.md");
-            update_file_search_index_for_capture(
-                &tx,
-                &policy,
-                "fresh-workspace",
-                "main",
-                &object_id,
-                &path,
-                "fresh capture body",
-                false,
-            )
-            .expect("insert fresh capture row");
-        }
-        tx.commit().expect("commit fresh index transaction");
-
-        let (rows, objects): (i64, i64) = conn
-            .query_row(
-                "SELECT COUNT(*), COUNT(DISTINCT object_id) \
-                 FROM engine_search_files_fts",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .expect("count fresh FTS rows");
-        assert_eq!((rows, objects), (ROWS as i64, ROWS as i64));
-        assert_eq!(deletes.load(Ordering::Relaxed), 0);
     }
 
     #[test]

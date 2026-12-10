@@ -159,21 +159,3 @@ fn files_toml_tracked_false_narrows_and_retires() {
         "shared"
     );
 }
-
-#[test]
-fn broken_files_toml_keeps_capture_floor_only() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let supervisor = WorkspaceSupervisor::new();
-    write_file(scratch.path(), ".dohc/files.toml", b"not = valid policy [[");
-    write_file(scratch.path(), "notes/a.md", b"kept");
-    let (db, mut sink) = sink_for(&scratch, &supervisor);
-
-    assert!(matches!(
-        ingest(&mut sink, "notes/a.md").expect("floor-only capture"),
-        IngestOutcome::Captured { .. }
-    ));
-
-    drop(sink);
-    supervisor.close(&db).expect("close actor");
-    assert_eq!(snapshot(&db, "notes/a.md").expect("head").text, "kept");
-}

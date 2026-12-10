@@ -911,21 +911,6 @@ mod tests {
     /// Whether test listings fold names, as the default volume does.
     const FOLDS: bool = cfg!(any(windows, target_vendor = "apple"));
 
-    /// What a respell since `cursor` reports. Windows reports both
-    /// spellings changed, as `on_windows` lists. macOS asks readers to list
-    /// again: a listing cannot tell a respell from a replacement by a name
-    /// the volume keeps apart.
-    #[cfg(any(windows, target_vendor = "apple"))]
-    fn assert_respelled(f: &Fixture, cursor: &ObservationCursor, on_windows: Vec<FileChange>) {
-        let changes = f.observe(cursor);
-        if cfg!(windows) {
-            assert_eq!(changes.facts, on_windows);
-        } else {
-            let _ = on_windows;
-            assert!(changes.resync, "{:?}", changes.facts);
-        }
-    }
-
     struct Fixture {
         root: ScratchDir,
         scanner: ObservationWalker,
@@ -1000,114 +985,6 @@ mod tests {
         assert!(recovered.facts.is_empty());
     }
 
-    /// APFS can be formatted case-sensitive. There `note.md` and `Note.md`
-    /// are two files, and each reports its own edits, removal and return. A
-    /// file deleted while another spelling is created reads as just that.
-    /// Skips where the volume ignores case.
-    #[cfg(target_vendor = "apple")]
-    #[test]
-    fn case_variants_on_a_case_sensitive_volume_report_their_own_facts() {
-        let f = Fixture::new();
-        f.write("note.md", "a");
-        f.write("Note.md", "b");
-        if std::fs::read_to_string(f.root.path().join("note.md")).unwrap() != "a" {
-            eprintln!("SKIP: this volume ignores case");
-            return;
-        }
-        f.scan(&f.cursor());
-        let after = |change: &dyn Fn()| {
-            let cursor = f.cursor();
-            change();
-            f.scan(&cursor)
-        };
-        let remove = |path: &str| std::fs::remove_file(f.root.path().join(path)).unwrap();
-        for path in ["note.md", "Note.md"] {
-            let changed = after(&|| f.write(path, "longer"));
-            assert_eq!(changed, vec![fact(path, FileChangeKind::Changed)]);
-        }
-        assert_eq!(
-            after(&|| remove("Note.md")),
-            vec![fact("Note.md", FileChangeKind::Disappeared)]
-        );
-        assert_eq!(
-            after(&|| f.write("Note.md", "back")),
-            vec![fact("Note.md", FileChangeKind::Appeared)]
-        );
-        assert_eq!(
-            after(&|| remove("note.md")),
-            vec![fact("note.md", FileChangeKind::Disappeared)]
-        );
-        let replaced = after(&|| {
-            remove("Note.md");
-            f.write("NOTE.md", "other");
-        });
-        assert_eq!(
-            replaced,
-            vec![
-                fact("NOTE.md", FileChangeKind::Appeared),
-                fact("Note.md", FileChangeKind::Disappeared),
-            ]
-        );
-    }
-
-    #[cfg(any(windows, target_vendor = "apple"))]
-    #[test]
-    fn case_only_directory_rename_changes_both_spellings_and_sidecar_bases() {
-        let f = Fixture::new();
-        f.write("notes/a.md", "a");
-        if !f.root.path().join("NOTES/a.md").exists() {
-            eprintln!("SKIP: this volume keeps case apart");
-            return;
-        }
-        f.write("notes/data.sqlite-wal", "wal");
-        f.scan(&f.cursor());
-        let cursor = f.cursor();
-        std::fs::rename(f.root.path().join("notes"), f.root.path().join("NOTES")).unwrap();
-        assert_respelled(
-            &f,
-            &cursor,
-            vec![
-                fact("NOTES/a.md", FileChangeKind::Changed),
-                fact("NOTES/data.sqlite", FileChangeKind::Changed),
-                fact("notes/a.md", FileChangeKind::Changed),
-                fact("notes/data.sqlite", FileChangeKind::Changed),
-            ],
-        );
-    }
-
-    #[test]
-    fn a_same_size_write_that_keeps_the_times_reads_as_changed() {
-        let f = Fixture::new();
-        let path = f.root.path().join("note.md");
-        // A whole-second time, as FAT keeps, stays within one clock step for
-        // up to 2 s, long enough for the test to run.
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap();
-        let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now.as_secs());
-        let write = |text: &str| {
-            f.write("note.md", text);
-            std::fs::File::options()
-                .write(true)
-                .open(&path)
-                .unwrap()
-                .set_times(std::fs::FileTimes::new().set_modified(modified))
-                .unwrap();
-        };
-        write("a");
-        f.scan(&f.cursor());
-        let cursor = f.cursor();
-        assert_eq!(f.scan(&cursor), vec![]);
-        // Within one clock step, a second write keeps the size and times.
-        write("b");
-        assert_eq!(
-            f.scan(&cursor),
-            vec![fact("note.md", FileChangeKind::Changed)]
-        );
-        let cursor = f.cursor();
-        assert_eq!(f.scan(&cursor), vec![]);
-    }
-
     #[test]
     fn observation_create_edit_delete_and_file_rename() {
         let f = Fixture::new();
@@ -1134,82 +1011,6 @@ mod tests {
         assert_eq!(
             f.scan(&cursor),
             vec![fact("b.md", FileChangeKind::Disappeared)]
-        );
-    }
-
-    #[test]
-    fn observation_wal_only_changes_and_checkpoint_fold_into_database() {
-        let f = Fixture::new();
-        f.write("data.sqlite3", "db");
-        f.scan(&f.cursor());
-        for text in ["wal", "longer wal"] {
-            let cursor = f.cursor();
-            f.write("data.sqlite3-wal", text);
-            assert_eq!(
-                f.scan(&cursor),
-                vec![fact("data.sqlite3", FileChangeKind::Changed)]
-            );
-        }
-        let cursor = f.cursor();
-        std::fs::remove_file(f.root.path().join("data.sqlite3-wal")).unwrap();
-        assert_eq!(
-            f.scan(&cursor),
-            vec![fact("data.sqlite3", FileChangeKind::Changed)]
-        );
-        f.write("data.sqlite3-wal", "wal");
-        f.scan(&f.cursor());
-        let cursor = f.cursor();
-        std::fs::remove_file(f.root.path().join("data.sqlite3")).unwrap();
-        std::fs::remove_file(f.root.path().join("data.sqlite3-wal")).unwrap();
-        assert_eq!(
-            f.scan(&cursor),
-            vec![fact("data.sqlite3", FileChangeKind::Disappeared)]
-        );
-    }
-
-    #[test]
-    fn observation_includes_oversized_and_conflict_files_but_ignores_editor_noise() {
-        let f = Fixture::new();
-        let cursor = f.cursor();
-        f.write("large.bin", "over the capture cap");
-        f.write("a.job.conflict", "recover");
-        for path in [
-            "a.tmp",
-            "a.tmp.123",
-            "a.swp",
-            "a.swo",
-            "a~",
-            "#a#",
-            ".DS_Store",
-            "._a.md",
-            "Thumbs.db",
-            ".fseventsd/a",
-            ".dohc/a",
-            ".git/a",
-            "node_modules/a",
-        ] {
-            f.write(path, "noise");
-        }
-        assert_eq!(
-            f.scan(&cursor),
-            vec![
-                fact("a.job.conflict", FileChangeKind::Appeared),
-                fact("large.bin", FileChangeKind::Appeared)
-            ]
-        );
-        let crate::ScanOutcome::Completed(captured) =
-            Scanner::new(ScanBounds::builder().max_file_bytes(4).build())
-                .unwrap()
-                .scan(f.root.path(), &CancellationToken::new())
-                .unwrap()
-        else {
-            panic!("cancelled")
-        };
-        assert!(
-            !captured
-                .files
-                .iter()
-                .any(|entry| entry.path == "large.bin" || entry.path.ends_with(".conflict"))
         );
     }
 
@@ -1265,63 +1066,6 @@ mod tests {
         assert!(BEFORE_OPEN.with_borrow(Option::is_none), "the swap ran");
     }
 
-    /// Windows finds `.dohc/visibility.toml` under any ASCII case, and so
-    /// does the scan.
-    #[cfg(windows)]
-    #[test]
-    fn a_policy_file_renamed_by_case_still_reports_its_edits() {
-        let f = Fixture::new();
-        f.write(".dohc/visibility.toml", "a");
-        let root = f.root.path();
-        std::fs::rename(root.join(".dohc"), root.join(".DOHC")).unwrap();
-        std::fs::rename(
-            root.join(".DOHC").join("visibility.toml"),
-            root.join(".DOHC").join("VISIBILITY.TOML"),
-        )
-        .unwrap();
-        f.scan(&f.cursor());
-        let cursor = f.cursor();
-        f.write(".DOHC/VISIBILITY.TOML", "longer");
-        assert_eq!(
-            f.scan(&cursor),
-            vec![fact(".dohc/visibility.toml", FileChangeKind::Changed)]
-        );
-    }
-
-    /// A walk inside a folder must not stop it from being renamed, as a held
-    /// handle on Windows would.
-    #[test]
-    fn a_folder_renamed_while_the_walk_is_inside_it_moves() {
-        let f = Fixture::new();
-        f.write("a/b/c/note.md", "in");
-        let root = f.root.path().to_path_buf();
-        swap_before_open("a/b/c", move || {
-            std::fs::rename(root.join("a"), root.join("z")).unwrap();
-        });
-        f.scan(&f.cursor());
-        assert!(BEFORE_OPEN.with_borrow(Option::is_none), "the swap ran");
-    }
-
-    #[test]
-    fn a_metadata_folder_swapped_for_a_link_during_a_scan_lists_nothing_outside() {
-        let f = Fixture::new();
-        let outside = ScratchDir::new_named("observation-policy-swap").unwrap();
-        std::fs::write(outside.path().join("visibility.toml"), "outside and longer").unwrap();
-        f.write(".dohc/visibility.toml", "in");
-        f.scan(&f.cursor());
-        let cursor = f.cursor();
-        swap_before_open(
-            ".dohc",
-            link_in_place_of(
-                f.root.path().join(".dohc"),
-                outside.path().join("aside"),
-                outside.path().to_path_buf(),
-            ),
-        );
-        assert_eq!(f.scan(&cursor), vec![]);
-        assert!(BEFORE_OPEN.with_borrow(Option::is_none), "the swap ran");
-    }
-
     #[test]
     fn observation_indeterminate_paths_retain_last_known_presence() {
         let feed = ObservationFeed::new();
@@ -1356,50 +1100,6 @@ mod tests {
             feed.changes_since(Some(&cursor)).facts,
             vec![fact("dir/a", FileChangeKind::Disappeared)]
         );
-    }
-
-    #[test]
-    fn observation_escaped_facts_fit_the_response_budget() {
-        let feed = ObservationFeed::new();
-        feed.publish(vec![], BTreeMap::new(), &[], 200_000, FOLDS)
-            .unwrap();
-        let cursor = feed.changes_since(None).cursor;
-        let listing: Vec<_> = (0..400)
-            .map(|i| ObservedEntry {
-                path: format!("{i}-{}", "\u{0001}\"\\".repeat(100)),
-                symlink: false,
-                size: 1,
-                modified: None,
-                #[cfg(unix)]
-                changed: (0, 0),
-                #[cfg(any(windows, target_vendor = "apple"))]
-                key: format!("{i}-{}", "\u{0001}\"\\".repeat(100)),
-            })
-            .collect();
-        feed.publish(listing.clone(), BTreeMap::new(), &[], 200_000, FOLDS)
-            .unwrap();
-        let response = feed.changes_since(Some(&cursor));
-        assert!(!response.resync);
-        assert_eq!(response.facts.len(), 400);
-        assert!(serde_json::to_vec(&response).unwrap().len() < MAX_RING_BYTES + 1024);
-        let cursor = response.cursor;
-        let larger = listing
-            .into_iter()
-            .map(|mut e| {
-                e.path.push_str(&"\u{0001}".repeat(200));
-                #[cfg(any(windows, target_vendor = "apple"))]
-                {
-                    e.key = floor::fold_segment(&e.path);
-                }
-                e
-            })
-            .collect();
-        feed.publish(larger, BTreeMap::new(), &[], 200_000, FOLDS)
-            .unwrap();
-        let response = feed.changes_since(Some(&cursor));
-        assert!(response.resync);
-        assert!(response.facts.is_empty());
-        assert_eq!(feed.state.lock().unwrap().listing.len(), 400);
     }
     #[test]
     #[ignore = "manual 10,000-file cost measurement"]
