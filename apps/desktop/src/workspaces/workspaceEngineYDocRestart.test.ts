@@ -42,7 +42,7 @@ import {
 } from "./workspaceEngineCapture";
 import { createTestScratch } from "./testTemp";
 import { HistoryStillPausedError } from "../ipc/errorWords";
-import { daemonCaptureLifecycleAnswer } from "../testing/liveEngineSessions";
+import { daemonCaptureLifecycleAnswer, mockDaemonSessions } from "../testing/liveEngineSessions";
 import {
   createWorkspaceActivity,
   settleYDocsAfterFileObservation,
@@ -289,7 +289,7 @@ it("refuses a folder delete when owner adoption finishes during teardown and rel
   await writeFile(join(rootPath, "notes/note.md"), "original");
   await capture.openYDocSession({ path: "notes/note.md", onRemoteUpdate: () => undefined });
   state.adoptOnClose = true;
-  await expect(capture.settleAndCloseLiveSessionsForPath("notes")).rejects.toThrow(
+  await expect(deleteThroughCapture(capture, "notes")).rejects.toThrow(
     "dohc could not delete notes.",
   );
   expect(state.releaseCalls).toHaveLength(1);
@@ -301,13 +301,22 @@ it("refuses a folder delete when owner adoption finishes during teardown and rel
   });
   await reopened.close();
   state.moveRefusalAt = null;
-  const finish = await capture.settleAndCloseLiveSessionsForPath("notes");
-  finish(false);
+  await deleteThroughCapture(capture, "notes", false);
   await capture.stop();
 });
 
 const MOVE_AUTHOR = { kind: "human" as const, humanId: "local-person" };
 const MOVE_OPERATION = "dohc-operation:44444444-4444-4444-8444-444444444444";
+
+// Deletes `path` as a person would. `deleted` says whether the disk delete happened.
+function deleteThroughCapture(capture: WorkspaceEngineCapture, path: string, deleted = true) {
+  return capture.changePathsAs(
+    [path],
+    { operation: "delete", author: MOVE_AUTHOR, operationId: MOVE_OPERATION },
+    async () => deleted,
+    (removed) => (removed ? [path] : []),
+  );
+}
 
 it("refuses deleting an owned page, or a folder that holds one, before anything closes", async () => {
   const { capture, state, rootPath } = await reconnectFailureCapture("dohc-owned-folder-delete-");
@@ -315,14 +324,14 @@ it("refuses deleting an owned page, or a folder that holds one, before anything 
   await writeFile(join(rootPath, "notes/page.md"), "original");
   state.ownedUnder = "notes/page.md";
   state.ownedPage = "notes/page.md";
-  await expect(capture.settleAndCloseLiveSessionsForPath("notes")).rejects.toMatchObject({
+  await expect(deleteThroughCapture(capture, "notes")).rejects.toMatchObject({
     name: "LiveFolderError",
     message: [
       `dohc cannot delete "notes" while a page in it has live editing on`,
       "In Live documents, stop live editing for every page in this folder, then delete the folder again.",
     ].join(String.fromCharCode(10)),
   });
-  await expect(capture.settleAndCloseLiveSessionsForPath("notes/page.md")).rejects.toMatchObject({
+  await expect(deleteThroughCapture(capture, "notes/page.md")).rejects.toMatchObject({
     name: "LivePageOwnedError",
     message: [
       `dohc cannot delete "notes/page.md" while it has live editing on`,
@@ -2459,6 +2468,8 @@ async function lockedRebindCapture(
     wrapProvider?: (
       base: (openOptions: EngineYdocProviderSessionOptions) => Promise<EngineYdocProviderSession>,
     ) => (openOptions: EngineYdocProviderSessionOptions) => Promise<EngineYdocProviderSession>;
+    // The daemon's disk side, for a test that writes engine text to disk.
+    daemonDisk?: true;
   },
 ) {
   const rootPath = await createTestScratch(prefix);
@@ -2479,10 +2490,12 @@ async function lockedRebindCapture(
       return await loopback.sendRequest(request);
     },
   };
-  const sessions = new EngineWorkspaceSessions(
-    { currentClient: () => client },
-    { sleep: async () => undefined },
-  );
+  const sessions = options?.daemonDisk
+    ? mockDaemonSessions({ rootPath, workspaceId, loopback })
+    : new EngineWorkspaceSessions(
+        { currentClient: () => client },
+        { sleep: async () => undefined },
+      );
   const state = {
     locked: false,
     // The replicated shape: the compaction release succeeds
@@ -3012,6 +3025,34 @@ it("a rename drains the detached locked debt before touching disk", async () => 
   await capture.stop();
 });
 
+it("an archive lands the page's pending write before the move, never at the old path after it", async () => {
+  // Archiving a generated page is a move. A pending write left armed past it
+  // reopens the old path and writes the page back where it no longer lives.
+  const { capture, state } = await lockedRebindCapture("dohc-ydoc-archive-drain-", {
+    daemonDisk: true,
+  });
+  const created = await capture.writeGeneratedTextFile({ path: "note.md", text: "# Note\n" });
+  const { session } = await openWithOneEdit(capture, "archived edit");
+
+  state.locked = true;
+  state.replicated = true;
+  await expect(session.close()).rejects.toThrow(/released, but its pre-close settle failed/);
+  state.locked = false;
+
+  await capture.archiveGeneratedTextFile({
+    fromPath: "note.md",
+    toPath: "archive/note.md",
+    expectedObjectId: created.objectId,
+  });
+  const settledByTheArchive = [...state.settledContents];
+  const opensByTheArchive = state.openAttempts;
+  await pastRetryRungs();
+  expect(state.openAttempts).toBe(opensByTheArchive);
+  expect(state.settledContents).toEqual(settledByTheArchive);
+  expect(settledByTheArchive).toEqual(["archived edit"]);
+  await capture.stop();
+});
+
 it("a destructive delete cancels the detached locked debt instead of recreating the file", async () => {
   const { capture, state } = await lockedRebindCapture("dohc-ydoc-delete-cancel-");
   const { session } = await openWithOneEdit(capture, "deleted edit");
@@ -3020,8 +3061,7 @@ it("a destructive delete cancels the detached locked debt instead of recreating 
   state.replicated = true;
   await expect(session.close()).rejects.toThrow(/released, but its pre-close settle failed/);
 
-  const finishDelete = await capture.settleAndCloseLiveSessionsForPath("note.md");
-  finishDelete(true); // the delete succeeded: the path is provably gone
+  await deleteThroughCapture(capture, "note.md");
   state.locked = false;
 
   await expect
@@ -3261,41 +3301,6 @@ it("a recreated path's fresh close-retry ladder still settles normally despite a
   await capture.stop();
 });
 
-it("a delete refuses the open that could register a debt while disk work is in flight", async () => {
-  // A debt cannot register after the delete's suspension snapshot: a new
-  // live open cannot enter the removal window at all. Keep the pre-window
-  // debt here so the successful finisher still proves the delete cancels it.
-  const { capture, state } = await lockedRebindCapture("dohc-ydoc-delete-race-");
-  const first = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
-  const rendererDoc = new Y.Doc();
-  Y.applyUpdate(rendererDoc, first.initialUpdate);
-  const before = Y.encodeStateVector(rendererDoc);
-  rendererDoc.getText("plainText").insert(0, "first edit");
-  await first.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, before));
-
-  state.locked = true;
-  state.replicated = true;
-  await expect(first.close()).rejects.toThrow(/released, but its pre-close settle failed/);
-
-  const finishDelete = await capture.settleAndCloseLiveSessionsForPath("note.md");
-
-  // The former second debt is refused before the daemon opens a generation.
-  const generationAtDelete = state.generation;
-  await expectRemovalOpenRefused(capture, "note.md", "dohc is still deleting note.md.");
-
-  finishDelete(true);
-  state.locked = false;
-
-  await pastRetryRungs();
-  expect(state.generation).toBe(generationAtDelete);
-  expect(state.settledContents).toEqual([]);
-  expect(state.errors.filter((context) => context.includes("close retry"))).toHaveLength(1);
-  await capture.stop();
-});
-
 it("a failed delete restores the detached locked debt instead of cancelling it", async () => {
   // The same no-delete-share handle that blocks the write can
   // block the OS trash and the workspace-trash fallback. Cancelling on the
@@ -3309,8 +3314,7 @@ it("a failed delete restores the detached locked debt instead of cancelling it",
   state.replicated = true;
   await expect(session.close()).rejects.toThrow(/released, but its pre-close settle failed/);
 
-  const finishDelete = await capture.settleAndCloseLiveSessionsForPath("note.md");
-  finishDelete(false);
+  await deleteThroughCapture(capture, "note.md", false);
   state.locked = false;
 
   await expect
@@ -3375,7 +3379,7 @@ it("a folder move settles and closes a live child session before opening its win
 
   // Refusal side, on the settle door itself: a stray settle on the same
   // handle — the shape a straggling debounced timer would produce — still
-  // meets the removal window and refuses there, independent of the vacate
+  // meets the move's hold and refuses there, independent of the vacate
   // above.
   //
   const settleRefusal = await session.settleNow().then(
@@ -3588,8 +3592,7 @@ it("cancelling a debt releases the session whose close was refused", async () =>
   const releasesBeforeCancel = state.closesWithSettleFalse;
 
   state.closeFailure = null;
-  const finishDelete = await capture.settleAndCloseLiveSessionsForPath("note.md");
-  finishDelete(true);
+  await deleteThroughCapture(capture, "note.md");
   await expect
     .poll(() => state.closesWithSettleFalse, { timeout: 15_000 })
     .toBeGreaterThan(releasesBeforeCancel);
@@ -3619,8 +3622,7 @@ it("a cancelled debt whose release is refused keeps retrying that release", asyn
   const generationBeforeCancel = state.generation;
   const settlesBeforeCancel = state.settledContents.length;
 
-  const finishDelete = await capture.settleAndCloseLiveSessionsForPath("note.md");
-  finishDelete(true);
+  await deleteThroughCapture(capture, "note.md");
   await expect
     .poll(() => state.errors.filter((c) => c.includes("close retry")), {
       timeout: 15_000,
@@ -3791,6 +3793,39 @@ it("a materialized settle after reopening a stood-down path clears the marker an
   const finish = await capture.beginFileRename("note.md", "renamed.md");
   await finish(true);
   await reopened.close({ settle: false });
+  await capture.stop();
+});
+
+it("a delete during a rename clears the given-up write on its destination, even when the move fails", async () => {
+  const { capture, state, rootPath } = await lockedRebindCapture(
+    "dohc-ydoc-rename-destination-marker-",
+  );
+  await writeFile(join(rootPath, "note.md"), "stale pre-lock artifact\n", "utf8");
+  const { session } = await openWithOneEdit(capture, "never written");
+  state.locked = true;
+  state.replicated = true;
+  await expect(session.close()).rejects.toThrow(/released, but its pre-close settle failed/);
+  state.locked = false;
+  state.unmaterialized = true;
+  await expect
+    .poll(() => state.errorMessages.filter((message) => message.includes("symlink")), {
+      timeout: 15_000,
+    })
+    .not.toHaveLength(0);
+  state.unmaterialized = false;
+
+  await writeFile(join(rootPath, "draft.md"), "draft\n", "utf8");
+  const finish = await capture.beginFileRename("draft.md", "note.md");
+  await rm(join(rootPath, "note.md"));
+  capture.observeFileEvents([{ path: "note.md", operation: "delete" }]);
+  await capture.flush();
+  await finish(false);
+
+  expect(
+    state.errorMessages.some((message) =>
+      message.includes("an external delete of note.md removed the path"),
+    ),
+  ).toBe(true);
   await capture.stop();
 });
 

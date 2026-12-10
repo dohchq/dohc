@@ -49,8 +49,10 @@ interface TestWorkspace {
 }
 
 type MutationCapture = Pick<WorkspaceEngineCapture, "changePathsAs" | "beginFileRename">;
-type TestCapture = Pick<WorkspaceEngineCapture, "settleAndCloseLiveSessionsForPath"> &
-  Partial<MutationCapture>;
+// What the fake path change does before its work, and the finisher it ends with.
+type TestCapture = {
+  vacate(path: string): Promise<(removed: boolean) => void>;
+} & Partial<MutationCapture>;
 
 const roots: string[] = [];
 const trustedEvent: TestEvent = { trusted: true };
@@ -285,7 +287,7 @@ async function harness(
       }
       pathChanges = async (paths, authored, work, removed) => {
         if (authored.author.kind === "human") deletedBy.push(authored.author.humanId);
-        const finishDebts = await next.settleAndCloseLiveSessionsForPath(paths[0]!);
+        const finishDebts = await next.vacate(paths[0]!);
         let gone = false;
         try {
           const value = await work({
@@ -602,7 +604,7 @@ describe("WorkspaceFileMutationOwner", () => {
       });
       await entered.promise;
       test.setCapture({
-        settleAndCloseLiveSessionsForPath: vi.fn(async () => {
+        vacate: vi.fn(async () => {
           trace.push(`${kind}:start`);
           return () => undefined;
         }),
@@ -645,7 +647,7 @@ describe("WorkspaceFileMutationOwner", () => {
     });
     test.setCapture({
       changePathsAs: observePathChanges(test, undefined, () => finishRename(true)),
-      settleAndCloseLiveSessionsForPath: vi.fn(async () => () => undefined),
+      vacate: vi.fn(async () => () => undefined),
     });
 
     const moving = test.owner.movePath(trustedEvent, {
@@ -870,7 +872,7 @@ describe("WorkspaceFileMutationOwner", () => {
     );
     test.setCapture({
       changePathsAs,
-      settleAndCloseLiveSessionsForPath: vi.fn(async () => () => undefined),
+      vacate: vi.fn(async () => () => undefined),
     });
 
     await expect(
@@ -902,7 +904,7 @@ describe("WorkspaceFileMutationOwner", () => {
     const changePathsAs = observePathChanges(test);
     test.setCapture({
       changePathsAs,
-      settleAndCloseLiveSessionsForPath: vi.fn(async () => () => undefined),
+      vacate: vi.fn(async () => () => undefined),
     });
 
     await expect(
@@ -939,7 +941,7 @@ describe("WorkspaceFileMutationOwner", () => {
     const changePathsAs = observePathChanges(test);
     test.setCapture({
       changePathsAs,
-      settleAndCloseLiveSessionsForPath: vi.fn(async () => () => undefined),
+      vacate: vi.fn(async () => () => undefined),
     });
 
     await expect(
@@ -978,7 +980,7 @@ describe("WorkspaceFileMutationOwner", () => {
       const changePathsAs = observePathChanges(test);
       test.setCapture({
         changePathsAs,
-        settleAndCloseLiveSessionsForPath: vi.fn(async () => () => undefined),
+        vacate: vi.fn(async () => () => undefined),
       });
 
       await expect(
@@ -1002,7 +1004,7 @@ describe("WorkspaceFileMutationOwner", () => {
     const changePathsAs = observePathChanges(test);
     test.setCapture({
       changePathsAs,
-      settleAndCloseLiveSessionsForPath: vi.fn(async () => () => undefined),
+      vacate: vi.fn(async () => () => undefined),
     });
 
     await expect(
@@ -1025,7 +1027,7 @@ describe("WorkspaceFileMutationOwner", () => {
     const changePathsAs = observePathChanges(test);
     test.setCapture({
       changePathsAs,
-      settleAndCloseLiveSessionsForPath: vi.fn(async () => () => undefined),
+      vacate: vi.fn(async () => () => undefined),
     });
 
     await expect(
@@ -1249,7 +1251,7 @@ describe("WorkspaceFileMutationOwner", () => {
       trace.push(`finish-debts:${removed}`);
     });
     test.setCapture({
-      settleAndCloseLiveSessionsForPath: vi.fn(async (path) => {
+      vacate: vi.fn(async (path) => {
         trace.push(`settle:${path}`);
         return finishDebts;
       }),
@@ -1285,7 +1287,7 @@ describe("WorkspaceFileMutationOwner", () => {
     });
     await openedLocalState(test.workspace);
     test.setCapture({
-      settleAndCloseLiveSessionsForPath: vi.fn(async () => () => undefined),
+      vacate: vi.fn(async () => () => undefined),
     });
     await writeFile(join(test.rootPath, "alice.md"), "text\n");
     const deleting = test.owner.deletePath(trustedEvent, {
@@ -1347,12 +1349,12 @@ describe("WorkspaceFileMutationOwner", () => {
     const finishDebts = vi.fn((removed: boolean) => {
       trace.push(`finish:${removed}`);
     });
-    const settleAndCloseLiveSessionsForPath = vi.fn(async (path: string) => {
+    const vacate = vi.fn(async (path: string) => {
       trace.push(`settle:${path}`);
       return finishDebts;
     });
     test.setCapture({
-      settleAndCloseLiveSessionsForPath,
+      vacate,
     });
 
     await expect(
@@ -1379,7 +1381,7 @@ describe("WorkspaceFileMutationOwner", () => {
     const markDeleted = vi.fn();
     await openYDoc(test, "notes/a.md", markDeleted);
     test.setCapture({
-      settleAndCloseLiveSessionsForPath: vi.fn(async () => {
+      vacate: vi.fn(async () => {
         throw new Error(
           "dohc could not delete notes. This action is unavailable for shared live files.",
         );
@@ -1410,9 +1412,9 @@ describe("WorkspaceFileMutationOwner", () => {
     const markDeleted = vi.fn();
     await openYDoc(test, "notes/a.md", markDeleted);
     const finishDebts = vi.fn();
-    const settleAndCloseLiveSessionsForPath = vi.fn(async () => finishDebts);
+    const vacate = vi.fn(async () => finishDebts);
     test.setCapture({
-      settleAndCloseLiveSessionsForPath,
+      vacate,
     });
 
     await expect(
@@ -1423,7 +1425,7 @@ describe("WorkspaceFileMutationOwner", () => {
     ).rejects.toThrow();
 
     expect(markDeleted).not.toHaveBeenCalled();
-    expect(settleAndCloseLiveSessionsForPath).toHaveBeenCalledWith("notes/a.md");
+    expect(vacate).toHaveBeenCalledWith("notes/a.md");
     expect(finishDebts).toHaveBeenCalledWith(false);
     expect(await readFile(join(test.rootPath, "notes/a.md"), "utf8")).toBe("text\n");
   });
