@@ -598,6 +598,7 @@ import {
   navigationPolicy,
   rememberChromeTheme,
   titleBarOverlayOptions,
+  watchGpuReport,
 } from "./window/createMainWindow";
 import {
   assertNotStateFolder,
@@ -10169,6 +10170,7 @@ function offerMoveToApplicationsOn(window: BrowserWindow | undefined): void {
 // Files from other people open as marked copies in this run's folder.
 const markedCopies = systemMarkedCopies(stateDir());
 
+watchGpuReport();
 const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, DesktopUserSettingsResult>(
   {
     app,
