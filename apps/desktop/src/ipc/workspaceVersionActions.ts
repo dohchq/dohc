@@ -49,7 +49,10 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
   ): Promise<Result> {
     const { workspaceId } = operation.workspace;
     const { capture } = await deps.requireEngineCapture(workspaceId, "Versions");
+    // A stale request must not ask the next workspace's windows to save.
+    operation.assertCurrent();
     const run = async () => {
+      // The round can wait for the windows, so check again.
       operation.assertCurrent();
       const result = await write(capture);
       deps.notifyRenderer({ workspaceId });

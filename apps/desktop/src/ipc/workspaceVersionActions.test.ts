@@ -149,8 +149,8 @@ describe("workspace version actions", () => {
       await expect(h.actions.switch(h.operation, { versionId: "draft" }, door)).rejects.toThrow(
         "changed workspaces",
       );
-      expect(h.steps).not.toContain("switch");
-      expect(h.steps).not.toContain("repaint ws-1");
+      // Not even a round: it would ask the next workspace's windows to save.
+      expect(h.steps).toEqual([]);
     },
   );
 });
