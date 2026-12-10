@@ -200,6 +200,37 @@ describe("CollectionMigrationReviewDialog", () => {
     });
     expect(onClose).toHaveBeenCalledOnce();
   });
+  it("says an undo puts records back as they were and hides its SQL and loss warning", async () => {
+    const undo = prep();
+    // Undoing a change that added a field removes it again, with nothing lost.
+    undo.previousRevision.definition.tables[0]!.fields.push({
+      fieldId: id(9),
+      name: "Notes",
+      sqlColumn: "notes",
+      type: "text",
+      required: false,
+      unique: false,
+    });
+    undo.candidate = {
+      ...undo.candidate,
+      restore: { revision: 1 },
+      preview: { tables: [], firstPage: { changes: [], nextCursor: null } },
+    };
+    const { onApprove } = setup({ initialPreparation: undo });
+    expect(screen.getByRole("heading", { name: "Undo Collection change" })).toBeTruthy();
+    expect(screen.getByTestId("migration-undo-summary").textContent).toContain(
+      "Records go back to how they were just before this change.",
+    );
+    expect(screen.queryByText("Show migration SQL")).toBeNull();
+    expect(screen.queryByTestId("migration-destructive-warning")).toBeNull();
+    expect(screen.queryByText(/Review changed values/)).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", { name: /reviewed this change/i }));
+    expect(screen.getByRole("button", { name: "Undo change" }).className).not.toContain(
+      "bg-danger-fill",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Undo change" }));
+    await waitFor(() => expect(onApprove).toHaveBeenCalledOnce());
+  });
   it("requires safe distinct paths inline", () => {
     const { onPrepare } = setup();
     fireEvent.change(screen.getByLabelText("Migration file"), {
@@ -385,7 +416,11 @@ describe("CollectionMigrationReviewDialog", () => {
       "bg-danger-fill",
     );
     expect(screen.queryByText(/reverse rule changes/i)).toBeNull();
-    expect(screen.getAllByText(/Collection History cannot restore/).length).toBe(1);
+    expect(
+      screen.getAllByText(
+        /You can undo this change from History until a record is saved after it\./,
+      ).length,
+    ).toBe(1);
   });
   it("points an Admin to nothing only the Owner has, and stops a former Admin from approving", () => {
     const destructive = prep();
@@ -461,7 +496,7 @@ describe("CollectionMigrationReviewDialog", () => {
     ).toBeTruthy();
     expect(
       screen.getByText(
-        /Collection History can reverse name, button, and action changes\. It cannot reverse record changes\./,
+        /Collection History can reverse name, button, and action changes\. It can undo record changes only until a record is saved after this change\./,
       ),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Approve change" }).className).not.toContain(
@@ -487,7 +522,7 @@ describe("CollectionMigrationReviewDialog", () => {
     expect(screen.queryByTestId("migration-destructive-warning")).toBeNull();
     expect(
       screen.getByText(
-        /Collection History cannot reverse field, constraint, action, or record changes\./,
+        /Collection History can undo this change only until a record is saved after it\./,
       ),
     ).toBeTruthy();
     expect(screen.queryByText(/Collection History can rename/i)).toBeNull();
@@ -525,7 +560,7 @@ describe("CollectionMigrationReviewDialog", () => {
     expect(screen.queryByTestId("migration-destructive-warning")).toBeNull();
     expect(
       screen.getByText(
-        /Collection History cannot reverse field, constraint, action, or record changes\./,
+        /Collection History can undo this change only until a record is saved after it\./,
       ),
     ).toBeTruthy();
     expect(screen.queryByText(/Collection History can reverse/i)).toBeNull();

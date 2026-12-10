@@ -589,12 +589,14 @@ export function createRemoteDatasetData(input: {
           operationSource: value.operationSource,
           expected: value.expected,
           migrationSql: value.migrationSql,
+          ...(value.restore ? { restore: true } : {}),
         },
         signal,
       );
       const result = DatasetMigrationCandidate.parse(raw);
       if (
         result.approvedRevisionHash !== value.revision.revisionSha256 ||
+        Boolean(result.restore) !== Boolean(value.restore) ||
         Object.keys(value.expected).some(
           (key) =>
             result.expected[key as keyof typeof result.expected] !==

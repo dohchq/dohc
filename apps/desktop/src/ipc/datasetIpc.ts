@@ -971,6 +971,9 @@ export function createDatasetHandler<
               if (pending.restore) await writeSources(pending.restore);
               return { kind: "migration-discarded" as const };
             }
+            // The CLI shares one review list between the Owner and agents.
+            if (agent && pending.review.candidate.restore)
+              throw new Error("Only the Owner can undo a Collection change.");
             const result = await onMainLocked(async () => {
               if (migrations.get(input.preparationId) !== pending)
                 throw new Error("This Collection review expired. Prepare the change again.");
@@ -985,12 +988,16 @@ export function createDatasetHandler<
             dependencies.collectionRulesChanged?.(input.workspaceId, candidate.datasetId);
             return { kind: "migrated" as const, ...result };
           }
-          const prepareMigration = async (selection: {
-            datasetId: string;
-            descriptorPath: string;
-            migrationPath: string | null;
-            restore?: Record<string, string>;
-          }) => {
+          const prepareMigration = async (
+            selection:
+              | {
+                  datasetId: string;
+                  descriptorPath: string;
+                  migrationPath: string | null;
+                  restore?: Record<string, string>;
+                }
+              | { undo: DatasetHistoryRevision; restore?: undefined },
+          ) => {
             if (migrations.size + preparingMigrations >= 8)
               throw new Error(
                 "Too many Collection changes await approval. Finish or discard a review.",
@@ -1002,10 +1009,17 @@ export function createDatasetHandler<
                 await flushSourceCapture();
                 current();
               }
-              const prepared = await withSourceAdapter(async (adapter) => {
-                await onMain(adapter);
-                return review.prepareMigration({ ...selection, adapter, signal: operation.signal });
-              });
+              const prepared =
+                "undo" in selection
+                  ? await review.prepareRestore({ saved: selection.undo, signal: operation.signal })
+                  : await withSourceAdapter(async (adapter) => {
+                      await onMain(adapter);
+                      return review.prepareMigration({
+                        ...selection,
+                        adapter,
+                        signal: operation.signal,
+                      });
+                    });
               migrationAuthority.assertCurrent();
               const { signal } = operation;
               const preparationId = prepared.preparationId;
@@ -1145,6 +1159,24 @@ export function createDatasetHandler<
             current();
             if (changed.revision.revisionSha256 !== input.changedRevisionSha256)
               throw new Error("The selected change differs from History. Refresh History.");
+            // The latest change, with nothing saved since, comes undone with its
+            // records: rules and records return to the moment before it. Only
+            // the Owner undoes; agents get the reversing change below.
+            if (
+              !agent &&
+              changed.revision.revisionSha256 === approved.revision.revisionSha256 &&
+              data.history
+            ) {
+              const latest = await data.history({ datasetId: input.datasetId, limit: 1 });
+              current();
+              const entry = latest.entries[0];
+              if (
+                entry?.revision === latest.headRevision &&
+                entry.schema?.previousRevisionHash === saved.revision.revisionSha256 &&
+                entry.schema.revisionHash === changed.revision.revisionSha256
+              )
+                return await preparedWithBoundApps(await prepareMigration({ undo: saved }));
+            }
             const generated = generateDatasetHistoryRestore(approved, saved, changed);
             const expected = describeDatasetRevision({
               definition: generated.definition,

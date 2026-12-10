@@ -200,17 +200,25 @@ const approve = async (
   return result;
 };
 
-async function restore(f: Awaited<ReturnType<typeof fixture>>, target = f.revision.revisionSha256) {
+async function restore(
+  f: Awaited<ReturnType<typeof fixture>>,
+  target = f.revision.revisionSha256,
+  agent: { depth: number } | null = null,
+) {
   const current = f.host.approvedArtifacts(id(1));
-  const result = await f.handler("owner", {
-    action: "prepareHistoryRestore",
-    workspaceId: "w",
-    datasetPath: f.datasetPath,
-    revision: current.revision.revision,
-    revisionSha256: current.revision.revisionSha256,
-    targetRevisionSha256: target,
-    changedRevisionSha256: current.revision.revisionSha256,
-  });
+  const result = await f.handler(
+    "owner",
+    {
+      action: "prepareHistoryRestore",
+      workspaceId: "w",
+      datasetPath: f.datasetPath,
+      revision: current.revision.revision,
+      revisionSha256: current.revision.revisionSha256,
+      targetRevisionSha256: target,
+      changedRevisionSha256: current.revision.revisionSha256,
+    },
+    agent,
+  );
   if (result.kind !== "migration-prepared") throw new Error("Expected a reversal review");
   return result;
 }
@@ -282,16 +290,58 @@ it("refuses a reviewed reversal after a new registration and preserves every reg
 });
 it("rejects changed captured reversal source before approval", async () => {
   const f = await fixture();
-  await approve(
+  const renamed = await approve(
     f,
     await f.prepare({ kind: "renameField", tableId: id(2), fieldId: id(4), name: "Full name" }),
   );
+  // A record saved after the change makes History write a reversing change instead of undoing it.
+  await f.host.action(call(renamed.revision, id(6), { values: { [id(4)]: "Ada" } }, "after"));
   f.tamper((paths) => {
     const path = paths.find((path) => path.endsWith("operations.js"))!;
     f.files.set(path, f.files.get(path)! + "\n// changed after selection");
   });
   await expect(restore(f)).rejects.toThrow("changed while preparing this restore");
   expect(f.host.describe(id(1)).revision).toBe(2);
+});
+it("undoes the latest change with its records until a record is saved after it", async () => {
+  const f = await fixture();
+  await f.host.action(call(f.revision, id(6), { values: { [id(4)]: "42" } }, "before"));
+  const change = { kind: "changeField", tableId: id(2), fieldId: id(4), type: "number" } as const;
+  const numbers = await approve(f, await f.prepare({ ...change, required: false }));
+  expect((await f.host.query(call(numbers.revision, id(5)))).result).toMatchObject({
+    rows: [{ values: { [id(4)]: 42 } }],
+  });
+  // Only the Owner undoes a change; an agent gets the reversing change, which cannot convert values back.
+  await expect(restore(f, f.revision.revisionSha256, { depth: 0 })).rejects.toThrow(
+    "This change altered fields or constraints.",
+  );
+  const review = await restore(f);
+  expect(review.candidate.restore).toBeDefined();
+  expect(review.revision.definition).toEqual(f.revision.definition);
+  // Nor can an agent approve an undo the Owner prepared.
+  await expect(
+    f.handler(
+      "owner",
+      {
+        action: "approveMigration",
+        workspaceId: "w",
+        preparationId: review.preparationId,
+        revisionSha256: review.revision.revisionSha256,
+        approvalDigest: review.approvalDigest,
+      },
+      { depth: 0 },
+    ),
+  ).rejects.toThrow("Only the Owner can undo a Collection change.");
+  const undone = await approve(f, review);
+  expect(undone.revision.revision).toBe(3);
+  expect((await f.host.query(call(undone.revision, id(5)))).result).toMatchObject({
+    rows: [{ values: { [id(4)]: "42" } }],
+  });
+  const again = await approve(f, await f.prepare({ ...change, required: false }));
+  await f.host.action(call(again.revision, id(6), { values: { [id(4)]: 7 } }, "after"));
+  await expect(restore(f, undone.revision.revisionSha256)).rejects.toThrow(
+    "This change altered fields or constraints.",
+  );
 });
 it("keeps current access when restoring older operation source and refuses structural conflicts", async () => {
   const generated = generateDatasetSources(definition);

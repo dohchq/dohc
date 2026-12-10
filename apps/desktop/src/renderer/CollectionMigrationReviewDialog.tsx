@@ -370,7 +370,10 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
       hasDangerConfirm: confirmedLoss || (previewTotals?.renamedColumnValues ?? 0) > 0,
     };
   }, [preparation, previewTotals, removedStructure]);
-  const ApproveButton = hasDangerConfirm ? DangerButton : PrimaryButton;
+  // Undoing the latest change restores the records saved just before it instead of running
+  // SQL, so it loses nothing and its summary replaces the loss warning.
+  const undo = !!preparation?.candidate.restore;
+  const ApproveButton = hasDangerConfirm && !undo ? DangerButton : PrimaryButton;
   const owner = (props.reviewer ?? "owner") === "owner";
   async function run(kind: "prepare" | "approve"): Promise<void> {
     if (!alive.current || locked.current) return;
@@ -489,7 +492,7 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
       >
         <div>
           <h2 id="collection-migration-title" className="m-0 text-base font-semibold text-ink">
-            Review Collection change
+            {undo ? "Undo Collection change" : "Review Collection change"}
           </h2>
           <p className="m-0 text-[12px] text-muted">
             {props.generatedChange
@@ -625,7 +628,17 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                 </p>
               )}
             </section>
+            {undo ? (
+              <p
+                data-testid="migration-undo-summary"
+                className="m-0 rounded-lg border border-line bg-panel-2 p-3 text-[12px] text-ink"
+              >
+                Records go back to how they were just before this change. Nothing was saved after
+                it, so no newer record is lost.
+              </p>
+            ) : null}
             {!namesOnly &&
+              !undo &&
               (candidateMatches ? (
                 <CollectionMigrationDataPreview
                   workspaceId={props.workspaceId}
@@ -665,14 +678,16 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
             ) : null}
             {!namesOnly && (
               <>
-                <details>
-                  <summary className="cursor-pointer text-[12px] text-muted">
-                    Show migration SQL
-                  </summary>
-                  <pre className="max-h-48 overflow-auto rounded-lg border border-line bg-bg p-3 font-mono text-[11px] text-ink">
-                    {preparation.migrationSql}
-                  </pre>
-                </details>
+                {undo ? null : (
+                  <details>
+                    <summary className="cursor-pointer text-[12px] text-muted">
+                      Show migration SQL
+                    </summary>
+                    <pre className="max-h-48 overflow-auto rounded-lg border border-line bg-bg p-3 font-mono text-[11px] text-ink">
+                      {preparation.migrationSql}
+                    </pre>
+                  </details>
+                )}
                 <details>
                   <summary className="cursor-pointer text-[12px] text-muted">
                     Show new schema
@@ -691,7 +706,7 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                 </details>
               </>
             )}
-            {warningHeadline ? (
+            {warningHeadline && !undo ? (
               <div
                 data-testid="migration-destructive-warning"
                 className="flex items-start gap-2 rounded-lg border border-warning/50 bg-panel-2 p-3 text-[12px] text-ink"
@@ -702,10 +717,10 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                   <p className="m-0 text-muted">
                     {hasConfirmedLoss
                       ? owner
-                        ? "Collection History cannot restore removed records, dropped fields, or cleared or overwritten values after approval. To keep a copy, choose Export recovery before you approve."
+                        ? "You can undo this change from History until a record is saved after it. After that, History cannot bring back removed records, dropped fields, or cleared or overwritten values. To keep a copy, choose Export recovery before you approve."
                         : "Removed records, dropped fields, and cleared or overwritten values can't be restored after approval."
                       : owner
-                        ? "Check the records above to confirm your values moved. Collection History cannot restore removed or overwritten values after approval. To keep a copy, choose Export recovery before you approve."
+                        ? "Check the records above to confirm your values moved. You can undo this change from History until a record is saved after it. After that, History cannot bring back removed or overwritten values. To keep a copy, choose Export recovery before you approve."
                         : "Check the records above to confirm your values moved. Removed or overwritten values can't be restored after approval."}
                   </p>
                 </div>
@@ -795,17 +810,17 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                     : !noRecordChanges && candidateMatches
                       ? "Existing shared apps keep working and access stays unchanged. Review the record changes above before approving."
                       : "Existing shared apps keep working. Access stays unchanged."
-                : candidateMatches
+                : candidateMatches && !undo
                   ? "Review changed values before approval. Changed rules require renewed app and collaborator approval."
                   : "Changed rules require renewed app and collaborator approval."}
-              {!warningHeadline && owner
+              {!warningHeadline && owner && !undo
                 ? namesOnly && historyCanReverse
                   ? " Collection History can reverse name and button changes."
                   : historyCanReverse
                     ? noRecordChanges
                       ? " Collection History can reverse name, button, and action changes."
-                      : " Collection History can reverse name, button, and action changes. It cannot reverse record changes."
-                    : " Collection History cannot reverse field, constraint, action, or record changes."
+                      : " Collection History can reverse name, button, and action changes. It can undo record changes only until a record is saved after this change."
+                    : " Collection History can undo this change only until a record is saved after it."
                 : ""}
             </p>
             {!namesOnly && (
@@ -838,7 +853,7 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                   disabled={busy || (!confirmed && !namesOnly) || !candidateMatches}
                   onClick={() => void run("approve")}
                 >
-                  {busy ? "Applying…" : "Approve change"}
+                  {busy ? "Applying…" : undo ? "Undo change" : "Approve change"}
                 </ApproveButton>
               )}
             </div>

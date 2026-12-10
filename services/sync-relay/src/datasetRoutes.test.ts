@@ -2117,6 +2117,51 @@ it("exposes immutable approved rule history only through the owner route", async
   expect((await f.http(`${path}&revisionSha256=${revision.revisionSha256}`)).status).toBe(400);
 });
 
+it("undoes the latest rules change through the owner route", async () => {
+  const f = await httpFixture();
+  expect((await f.activate()).status).toBe(200);
+  const head = async () =>
+    ((await (await f.http(`${f.path}/replica/capture`)).json()) as { head: unknown }).head;
+  const prepare = async (body: Record<string, unknown>, authorization?: string) =>
+    f.http(`${f.path}/prepare-migration`, body, authorization ? { authorization } : undefined);
+  const nextSource = operationSource.replace("ORDER BY id", "ORDER BY name");
+  const next = describeDatasetRevision({
+    definition,
+    revision: 2,
+    schemaSql,
+    operationSource: nextSource,
+  });
+  const change = await prepare({
+    expected: await head(),
+    revision: next,
+    schemaSql,
+    operationSource: nextSource,
+    migrationSql: "SELECT 1;",
+  });
+  expect(change.status).toBe(200);
+  const candidate = (await change.json()) as { candidateId: string; checkpointSha256: string };
+  expect(
+    (
+      await f.http(`${f.path}/approve-migration`, {
+        candidateId: candidate.candidateId,
+        checkpointSha256: candidate.checkpointSha256,
+      })
+    ).status,
+  ).toBe(200);
+  const undo = {
+    expected: await head(),
+    revision: describeDatasetRevision({ definition, revision: 3, schemaSql, operationSource }),
+    schemaSql,
+    operationSource,
+    migrationSql: "SELECT 1;",
+  };
+  expect((await prepare({ ...undo, restore: "yes" })).status).toBe(400);
+  expect((await prepare({ ...undo, restore: true }, "Bearer helper")).status).toBe(403);
+  const restored = await prepare({ ...undo, restore: true });
+  expect(restored.status).toBe(200);
+  expect(await restored.json()).toMatchObject({ restore: { revision: expect.any(Number) } });
+});
+
 it("serves owner-only metadata History and validates its boolean query", async () => {
   const f = await httpFixture();
   expect((await f.activate()).status).toBe(200);

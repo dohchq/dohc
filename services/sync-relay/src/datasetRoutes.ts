@@ -730,7 +730,7 @@ export function createDatasetRoutes(
               "operationSource",
               ...(route.action === "prepare-migration" ? ["expected", "migrationSql"] : []),
             ],
-            ["capacityBytes", ...(route.action === "activate" ? ["approvalAgent"] : [])],
+            ["capacityBytes", ...(route.action === "activate" ? ["approvalAgent"] : ["restore"])],
           );
           let revision;
           try {
@@ -759,6 +759,8 @@ export function createDatasetRoutes(
             });
           if (body.capacityBytes !== undefined)
             throw badRequest("Dataset migrations cannot change capacity through this route.");
+          if (body.restore !== undefined && body.restore !== true)
+            throw badRequest("Invalid restore flag.");
           const expected = record(body.expected, [
             "workspaceId",
             "datasetId",
@@ -777,6 +779,7 @@ export function createDatasetRoutes(
           return host.prepareMigration(auth, {
             ...input,
             migrationSql: text(body.migrationSql, 256 * 1024),
+            ...(body.restore === true ? { restore: true as const } : {}),
             expected: {
               ...scope,
               hostEpoch: text(expected.hostEpoch),
