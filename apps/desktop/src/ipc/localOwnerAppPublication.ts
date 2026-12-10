@@ -3,7 +3,11 @@ import {
   type ApprovalAgent,
 } from "@dohc/security-contract/approval-provenance";
 import { createHash, randomUUID } from "node:crypto";
-import { OwnerAppPublicationRequest, OwnerAppPublicationResult } from "@dohc/cli/app-publication";
+import {
+  OwnerAppPublicationRequest,
+  OwnerAppPublicationResult,
+  type StagedAppSummary,
+} from "@dohc/cli/app-publication";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { isSharedWithMePath } from "@dohc/workspace-core";
@@ -38,6 +42,7 @@ import { JournalError } from "@dohc/app-backend-runtime/journal";
 import type { DatasetMigrationCandidate } from "@dohc/cli/dataset";
 import { isDatasetServerNotFound } from "./errorWords";
 import { MAIN_ONLY_SCHEMA_CHANGES } from "../workspaces/localPreviewStore";
+import { ISLAND_APP_ROOT } from "./bridgeContract";
 
 type SourceAdapter = AppPublicationPreparationDependencies["adapter"];
 
@@ -122,6 +127,12 @@ export function createLocalOwnerAppPublicationHandler<
     },
     operation: Operation,
   ): Promise<OwnerAppPublicationResult>;
+  /** Checks for, or applies and stages, an update of the workspace's Workshop Island. */
+  islandUpdate?(
+    operation: Operation,
+    apply: boolean,
+    stage: (migrations?: Record<string, string>) => Promise<StagedAppSummary>,
+  ): Promise<OwnerAppPublicationResult>;
 }) {
   type Prepared = Awaited<ReturnType<typeof prepareLocalAppPublication>>;
   const pending = new Map<
@@ -184,7 +195,8 @@ export function createLocalOwnerAppPublicationHandler<
       input.action !== "cancel" &&
       input.action !== "withdraw" &&
       input.action !== "revokeCollection" &&
-      input.action !== "reviewReactivation"
+      input.action !== "reviewReactivation" &&
+      input.action !== "updateIsland"
     )
       return null;
     const current = () => {
@@ -219,6 +231,20 @@ export function createLocalOwnerAppPublicationHandler<
       return versionId;
     };
     current();
+    if (input.action === "updateIsland") {
+      if (!deps.islandUpdate) return null;
+      const result = await deps.islandUpdate(operation, !input.check, async (migrations) => {
+        const staged = await handle(
+          { action: "stage", workspaceId, appRoot: ISLAND_APP_ROOT, migrations },
+          callerKey,
+          operation,
+        );
+        if (staged?.kind !== "staged") throw new Error("dohc could not stage the island's update.");
+        return staged.stage;
+      });
+      current();
+      return OwnerAppPublicationResult.parse(result);
+    }
     if (
       (input.action === "stage" || input.action === "approveStaged") &&
       (await activeVersionId()) !== "main"
