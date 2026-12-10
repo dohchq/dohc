@@ -62,6 +62,8 @@ export interface DatasetHead {
   definitionJson: string;
   capacityBytes: number;
   checkpointSha256: string;
+  /** Read with the head when asked for: the retry's saved result, or null. */
+  receipt?: JournalReceipt | null;
 }
 export interface JournalEvent {
   cursor: DatasetCursor;
@@ -76,6 +78,11 @@ export interface JournalEvent {
   changesetSha256: string;
   attachedFileIds: readonly string[];
   recordedAtMs: number;
+}
+export interface ReceiptKey {
+  callerKey: string;
+  idempotencyKey: string;
+  payloadSha256: string;
 }
 export interface JournalReceipt {
   revision: number;
@@ -104,6 +111,17 @@ export class JournalError extends Error {
   }
 }
 type Authorize = () => unknown;
+/** A read that wrote would skip the host's write checks, so it fails and its read transaction rolls back. */
+export function readOnly(db: JournalDb, readTransaction: <T>(run: () => T) => T) {
+  const changes = () => preparedStatement(db, "SELECT total_changes() AS n").get()!.n;
+  return <T>(run: () => T): T =>
+    readTransaction(() => {
+      const before = changes(),
+        result = run();
+      if (changes() !== before) throw new Error("A Collection read tried to write.");
+      return result;
+    });
+}
 /** Who approved a revision's rules. A deleted account's id is cleared, and its role stays. */
 export interface DatasetApprover {
   userId: string | null;
@@ -157,6 +175,8 @@ export interface JournalOptions {
   db: JournalDb;
   /** Must run the synchronous callback inside the host's authoritative transaction. */
   transaction: <T>(run: () => T) => T;
+  /** Runs a read that writes nothing, such as a deferred BEGIN. Defaults to `transaction`. */
+  readTransaction?: <T>(run: () => T) => T;
   nowMs?: () => number;
   maxEventBytes?: number;
   maxCheckpointBytes?: number;
@@ -319,7 +339,7 @@ export interface DatasetJournal {
   transitionCheckpoint(input: TransitionCheckpointInput): DatasetCursor;
   /** Activate a fenced head on a fresh host epoch without discarding its retry lineage. */
   claimInactiveCheckpoint(input: TransitionCheckpointInput): DatasetCursor;
-  head(scope: DatasetScope, authorize: Authorize): DatasetHead;
+  head(scope: DatasetScope, authorize: Authorize, receipt?: ReceiptKey): DatasetHead;
   receipt(input: {
     scope: DatasetScope;
     callerKey: string;
@@ -531,9 +551,10 @@ type StoredHead = DatasetHead & {
 
 /** The host owns authorization and durability. This module never accepts caller-supplied authority. */
 export function createDatasetJournal(options: JournalOptions): DatasetJournal {
-  const { db, transaction } = options,
+  const { db, transaction, readTransaction = transaction } = options,
     now = options.nowMs ?? Date.now;
   synchronous(transaction);
+  synchronous(readTransaction);
   const maxEvent = integer(options.maxEventBytes ?? 16 * 1024 * 1024, 1024, 128 * 1024 * 1024);
   const maxCheckpoint = integer(
     options.maxCheckpointBytes ?? 128 * 1024 * 1024,
@@ -592,6 +613,8 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
       PRIMARY KEY(workspace_id,dataset_id)) STRICT;`),
   );
   const stmt = (sql: string) => preparedStatement(db, sql);
+  const readTx = readOnly(db, readTransaction),
+    read = <T>(run: () => T): T => callback(() => readTx(() => callback(run)));
   // Bounded per-journal cache of verified immutable checkpoint metadata (max 16 datasets, <= ~8 MiB worst case).
   type VerifiedHead = {
     head: Omit<StoredHead, "cursor" | "active">;
@@ -984,7 +1007,7 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
   return {
     materialization(input) {
       const key = scope(input.scope);
-      return tx(() => {
+      return read(() => {
         callback(input.authorize);
         const h = storedHead(key);
         active(h);
@@ -996,7 +1019,7 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
         cache = structuredClone(input.cache),
         offset = integer(input.offset),
         length = integer(input.length ?? 1024 * 1024, 1, 1024 * 1024);
-      return tx(() => {
+      return read(() => {
         callback(input.authorize);
         const h = storedHead(key);
         active(h);
@@ -1185,7 +1208,7 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
         after > through.revision
       )
         invalid("Invalid export range.");
-      return tx(() => {
+      return read(() => {
         callback(input.authorize);
         assertCursor(through, exportRecord(key, through.revision).cursor);
         const records: JournalExportRecord[] = [];
@@ -1219,7 +1242,7 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
         offset > record.byteLength
       )
         invalid("Invalid export blob range.");
-      return tx(() => {
+      return read(() => {
         callback(input.authorize);
         const current = exportRecord(key, revision);
         if (!sameJournalRecord(current, record))
@@ -1615,9 +1638,16 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
         return next;
       });
     },
-    head(value, authorize) {
-      const key = scope(value);
-      return tx(() => {
+    head(value, authorize, receipt) {
+      const key = scope(value),
+        retry =
+          receipt &&
+          ([
+            text(receipt.callerKey, 1024),
+            text(receipt.idempotencyKey, 128),
+            digest(receipt.payloadSha256),
+          ] as const);
+      return read(() => {
         callback(authorize);
         const {
           cursor: current,
@@ -1636,6 +1666,7 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
           definitionJson,
           capacityBytes,
           checkpointSha256,
+          ...(retry ? { receipt: enabled ? readReceipt(key, ...retry) : null } : {}),
         };
       });
     },
@@ -1645,7 +1676,7 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
         idempotencyKey = text(input.idempotencyKey, 128),
         payloadSha256 = digest(input.payloadSha256),
         authorize = input.authorize;
-      return tx(() => {
+      return read(() => {
         callback(authorize);
         active(storedHead(key));
         return readReceipt(key, callerKey, idempotencyKey, payloadSha256);
@@ -1768,7 +1799,7 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
         limit = integer(input.limit ?? 100, 1, 1000),
         byteLimit = integer(input.byteLimit ?? maxPage, 1, maxPage),
         authorize = input.authorize;
-      return tx(() => {
+      return read(() => {
         callback(authorize);
         const h = storedHead(key);
         if (after.revision < h.checkpointCursor.revision)
@@ -1819,7 +1850,7 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
       const key = scope(input.scope),
         authorize = input.authorize,
         revision = input.revision === undefined ? undefined : integer(input.revision);
-      return tx(() => {
+      return read(() => {
         callback(authorize);
         const h = storedHead(key);
         const requested = revision ?? h.checkpointCursor.revision;

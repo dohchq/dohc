@@ -25,6 +25,7 @@ import type {
   DatasetScope,
   CommitOperationInput,
   JournalCommit,
+  ReceiptKey,
   TransitionCheckpointInput,
   CheckpointStage,
   CheckpointStageAllocation,
@@ -543,20 +544,26 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         releaseCapture();
         const file = await open(path, "r"),
           buffer = Buffer.alloc(1024 * 1024),
-          hash = createHash("sha256");
-        try {
-          for (let offset = 0; offset < info.size;) {
+          hash = createHash("sha256"),
+          // A small copy is read once and kept for staging; a larger one is read again.
+          kept: Buffer[] | undefined = info.size <= 8 * buffer.length ? [] : undefined;
+        const chunk = async (offset: number) => {
+          const length = Math.min(buffer.length, info.size - offset),
+            into = kept ? Buffer.allocUnsafe(length) : buffer.subarray(0, length);
+          for (let bytesRead = 0; bytesRead < length;) {
             authorize();
-            const result = await file.read(
-              buffer,
-              0,
-              Math.min(buffer.length, info.size - offset),
-              offset,
-            );
+            const result = await file.read(into, bytesRead, length - bytesRead, offset + bytesRead);
             if (!result.bytesRead)
               throw new Error("dohc did not finish saving this Collection's records.");
-            hash.update(buffer.subarray(0, result.bytesRead));
-            offset += result.bytesRead;
+            bytesRead += result.bytesRead;
+          }
+          return into;
+        };
+        try {
+          for (let offset = 0; offset < info.size; offset += buffer.length) {
+            const bytes = await chunk(offset);
+            hash.update(bytes);
+            kept?.push(bytes);
           }
           let stage = options.journal.stageCheckpoint({
             scope: lane.scope,
@@ -566,28 +573,9 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
             account: storage.account,
           });
           reservations.push(stage);
-          for (let index = 0, offset = 0; offset < info.size; index++) {
-            const length = Math.min(buffer.length, info.size - offset);
-            let bytesRead = 0;
-            while (bytesRead < length) {
-              authorize();
-              const result = await file.read(
-                buffer,
-                bytesRead,
-                length - bytesRead,
-                offset + bytesRead,
-              );
-              if (!result.bytesRead)
-                throw new Error("dohc did not finish saving this Collection's records.");
-              bytesRead += result.bytesRead;
-            }
-            options.journal.appendCheckpointChunk({
-              stage,
-              index,
-              bytes: buffer.subarray(0, length),
-              authorize,
-            });
-            offset += length;
+          for (let index = 0, offset = 0; offset < info.size; index++, offset += buffer.length) {
+            const bytes = kept ? kept[index] : await chunk(offset);
+            options.journal.appendCheckpointChunk({ stage, index, bytes, authorize });
           }
           stage = await options.journal.sealMaterializationCheckpoint({ stage, authorize });
           options.journal.cacheMaterialization({
@@ -751,8 +739,8 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     if (result && (typeof result === "object" || typeof result === "function") && "then" in result)
       throw new Error("Dataset authority checks must be synchronous.");
   }
-  function head(input: DatasetAccess) {
-    return options.journal.head(input.scope, () => standing(input));
+  function head(input: DatasetAccess, receipt?: ReceiptKey) {
+    return options.journal.head(input.scope, () => standing(input), receipt);
   }
   async function waitForCapacity(
     lane: Lane,
@@ -1104,6 +1092,8 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     try {
       const workerTables = input.restrictTables ? approvedTablesOf(captured) : input.tables;
       worker = warmWorker(lane, captured, workerTables);
+      // Read with the head that admitted this work, when nothing ran between them.
+      const folded = worker ? captured.receipt : undefined;
       if (!worker) {
         worker = await recover(
           lane,
@@ -1113,7 +1103,10 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       }
       input.signal?.addEventListener("abort", abort, { once: true });
       if (!input.readOnly) {
-        const receipt = options.journal.receipt({ ...input, authorize: () => standing(input) });
+        const receipt =
+          folded !== undefined
+            ? folded
+            : options.journal.receipt({ ...input, authorize: () => standing(input) });
         if (receipt) {
           currentAuthority();
           return {
@@ -1638,9 +1631,10 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     input: DatasetAccess,
     bytes: number,
     work: (lane: Lane, initialHead?: DatasetHead) => Promise<T>,
+    receipt?: ReceiptKey,
   ): Promise<T> {
     standing(input);
-    const admittedHead = head(input);
+    const admittedHead = head(input, receipt);
     if (
       queuedCount + capacityWaiters >= 128 ||
       queuedBytes + capacityWaitBytes + bytes > 16 * 1024 * 1024
@@ -1919,7 +1913,12 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         boundedText(input.operation, 64, "Operation");
         boundedText(input.callerKey, 1024, "Caller key");
         boundedText(input.idempotencyKey, 128, "Retry key");
-        return enqueue(input, bytes, (lane, initialHead) => execute(lane, input, initialHead));
+        return enqueue(
+          input,
+          bytes,
+          (lane, initialHead) => execute(lane, input, initialHead),
+          input.readOnly ? undefined : input,
+        );
       } catch (error) {
         return Promise.reject(error);
       }

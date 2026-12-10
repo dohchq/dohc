@@ -34,7 +34,12 @@ import { verifyDatasetArtifacts } from "@dohc/security-contract/dataset-artifact
 import { initializeAppDatabase, type AppBackendRuntimeOptions } from "./index.js";
 import type { PersistentRuntimeOptions } from "./persistent.js";
 import type { DatasetCursor, DatasetJournal, DatasetScope, JournalDb } from "./journal.js";
-import { preparedStatement, readDatasetApprover, recordDatasetApprover } from "./journal.js";
+import {
+  preparedStatement,
+  readDatasetApprover,
+  readOnly,
+  recordDatasetApprover,
+} from "./journal.js";
 import type {
   DatasetInvocation,
   DatasetInvocationResult,
@@ -228,6 +233,8 @@ export interface DatasetDataGrant {
 export interface DatasetHostOptions<Context> {
   db: JournalDb;
   transaction: <T>(run: () => T) => T;
+  /** Runs a read that writes nothing, such as a deferred BEGIN. Defaults to `transaction`. */
+  readTransaction?: <T>(run: () => T) => T;
   journal: DatasetJournal;
   supervisor: {
     invoke(input: DatasetInvocation): Promise<DatasetInvocationResult>;
@@ -544,7 +551,11 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
     }
   >();
   const transaction = <T>(run: () => T): T =>
-    synchronous(() => options.transaction(() => synchronous(run)));
+      synchronous(() => options.transaction(() => synchronous(run))),
+    hostRead = options.readTransaction ?? options.transaction,
+    readTransaction = readOnly(db, <T>(run: () => T): T =>
+      synchronous(() => hostRead(() => synchronous(run))),
+    );
   transaction(() => initializeDatasetAttempts(db));
   transaction(() => initializeRecoveryImports(db));
   // The journal's own database, so each commit's claims are part of it.
@@ -719,6 +730,20 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
     if (!value || typeof value.schemaSql !== "string" || typeof value.operationSource !== "string")
       throw new Error("This Collection's saved rules are damaged.");
     return value;
+  }
+  // Rules are remembered only once they match their revision's hashes, so a hit is exactly what
+  // that revision approved. Running rules and link reads still check the stored copy every time.
+  const approvedSources = new Map<string, ReturnType<typeof artifacts>>();
+  function approvedSource(key: DatasetScope, approved: DatasetRevision) {
+    const cacheKey = JSON.stringify([key.workspaceId, key.datasetId, approved.revisionSha256]),
+      hit = approvedSources.get(cacheKey);
+    approvedSources.delete(cacheKey);
+    if (hit) return remember(approvedSources, cacheKey, hit);
+    const { schemaSql, operationSource } = artifacts(key);
+    return hash(schemaSql) === approved.schemaSha256 &&
+      hash(operationSource) === approved.operationsSha256
+      ? remember(approvedSources, cacheKey, frozen({ schemaSql, operationSource }))
+      : { schemaSql, operationSource };
   }
   async function compile(source: string, path: string): Promise<string> {
     if (path.endsWith(".ts") && !options.compileOperations)
@@ -2143,9 +2168,10 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       const current = journal.head(key, () => {
         governor(context, key);
       });
+      const approved = revision(key);
       return {
-        revision: revision(key),
-        ...artifacts(key),
+        revision: approved,
+        ...approvedSource(key, approved),
         active: current.active && !lifecycle(key).archived,
         cursor: current.cursor,
         checkpointSha256: current.checkpointSha256,
@@ -2154,7 +2180,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
     /** Who approved the rules the Collection runs now, or null when no approval was recorded. */
     approval(context: Context, raw: DatasetScope) {
       const key = scope(raw);
-      return transaction(() => {
+      return readTransaction(() => {
         governor(context, key);
         const { revisionSha256 } = revision(key);
         return { revisionSha256, approvedBy: readDatasetApprover(db, key, revisionSha256) };
@@ -2369,6 +2395,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           throw new DatasetHostError("not_authorized", "This form cannot submit those fields.");
         }
       }
+      const callerKey = hash(JSON.stringify([permitted.authority.principalKey, through]));
       const authorize = () => {
         const current = permissions(context, key, through);
         current.authority.authorizeOperation?.(key.datasetId, operationId);
@@ -2378,12 +2405,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         )
           denied();
         try {
-          assertDatasetAttemptNotCancelled(
-            db,
-            key,
-            hash(JSON.stringify([permitted.authority.principalKey, through])),
-            idempotencyKey,
-          );
+          assertDatasetAttemptNotCancelled(db, key, callerKey, idempotencyKey);
         } catch (error) {
           throw new DatasetHostError(
             "conflict",
@@ -2430,7 +2452,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           caller: approvedLinkRead
             ? { ...permitted.authority.caller, approvedRead: operationId }
             : permitted.authority.caller,
-          callerKey: hash(JSON.stringify([permitted.authority.principalKey, through])),
+          callerKey,
           input,
           idempotencyKey,
           payloadSha256: hash(JSON.stringify([raw.revisionSha256, operationId, input])),

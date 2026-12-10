@@ -293,6 +293,32 @@ describe("persistent dataset worker", () => {
     });
   });
 
+  it("returns the JSON of exactly the result dohc checked", async () => {
+    await fixture(async ({ open }) => {
+      const worker = await open();
+      const run = (body: string) =>
+        worker.prepare({
+          ...operation(),
+          readOnly: true,
+          source: `globalThis.operations={run(){${body}}}`,
+        });
+      for (const [body, result] of [
+        [
+          "return {b:[1,0.1,-0,1e21,'é',null],a:{c:true},7:'x'};",
+          { 7: "x", b: [1, 0.1, 0, 1e21, "é", null], a: { c: true } },
+        ],
+        ["return ['\\u2028\\ud800\\u0001'];", [" \ud800\u0001"]],
+      ] as const) {
+        const read = await run(body);
+        expect(read.result).toEqual(result);
+        expect(read.resultJson).toBe(JSON.stringify(result));
+      }
+      await expect(run(`return JSON.parse('{"__proto__":{"admin":true},"a":1}');`)).rejects.toThrow(
+        "Invalid app backend record property.",
+      );
+    });
+  });
+
   it("stops an operation at its memory limit and keeps serving the dataset", async () => {
     await fixture(async ({ open }) => {
       const worker = await open();
