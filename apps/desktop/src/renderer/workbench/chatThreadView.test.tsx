@@ -181,6 +181,8 @@ describe("useChatThreadView", () => {
     stopAnswered();
     marked();
     expect(await stopped).toBe(false);
+    // The read marks settle a few ticks after their answers.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(onError).not.toHaveBeenCalled();
     expect(onThreadRead).not.toHaveBeenCalled();
   });
