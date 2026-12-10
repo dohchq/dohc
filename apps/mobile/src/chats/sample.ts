@@ -1,4 +1,4 @@
-import type { ChatRowData, ChatSection, PhoneWorkspace } from "./types";
+import type { ChatSection, PhoneWorkspace } from "./types";
 
 // Sample data for design review only. The real list comes from the server's chat operations.
 export const sampleMe = { initials: "IV", hue: "#3f7f86" };
@@ -119,13 +119,3 @@ export const sampleWorkspaces: readonly PhoneWorkspace[] = [
     sections: fundraiserSections,
   },
 ];
-
-/** A chat in this phone's sample, by its id. */
-export function sampleChat(id: string): ChatRowData | undefined {
-  for (const workspace of sampleWorkspaces)
-    for (const section of workspace.sections) {
-      const row = section.rows.find((candidate) => candidate.id === id);
-      if (row) return row;
-    }
-  return undefined;
-}

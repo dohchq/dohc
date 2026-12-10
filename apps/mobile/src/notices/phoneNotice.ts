@@ -43,6 +43,7 @@ export interface PhoneNotice {
     readonly name?: string;
     readonly thread?: "1";
     readonly reply?: string;
+    readonly workspace?: string;
   };
   /** What Open or Reply does, for a Notice from the server whose target the phone shows. */
   readonly onOpen?: () => void;

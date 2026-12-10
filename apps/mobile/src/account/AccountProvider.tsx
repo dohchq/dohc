@@ -72,12 +72,14 @@ import { secureSignInStore } from "./secureSignInStore";
  * screen that reads only these does not render again when the account's state, its workspace list, or a Sign out's
  * delete changes.
  */
-interface AccountStores {
+export interface AccountStores {
   readonly account: Account;
   /** The current sign-in, or null when signed out or still loading. */
   readonly signIn: SignIn | null;
-  /** Chat writes waiting for the server. Only the composer adds to it, while phone writes are on. */
+  /** Chat writes waiting for the server. Only the composer adds to it, while `writesOn`. */
   readonly outbox: Outbox;
+  /** Whether a chat's composer and write controls are on: `phoneWrites` here, always in the sample (SampleAccount.tsx). */
+  readonly writesOn: boolean;
   readonly captureQueue: CaptureQueue;
   readonly data: WorkspaceData | null;
   /** The account's Notices, whichever workspace is open. */
@@ -107,7 +109,7 @@ interface AccountStores {
 }
 
 /** The account's state, which changes as it signs in, reads its workspace list, and opens a workspace. */
-interface AccountStatus {
+export interface AccountStatus {
   readonly state: AccountState;
   /** Whether a Sign out's delete of the outbox failed. */
   readonly deletion: OutboxState["deletion"];
@@ -432,6 +434,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     account,
     signIn,
     outbox,
+    writesOn: phoneWrites,
     captureQueue,
     data,
     notices,
@@ -458,8 +461,25 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     choosingWorkspace: choosing,
   });
   return (
-    <StoresContext value={storesValue}>
-      <StatusContext value={statusValue}>{children}</StatusContext>
+    <AccountContexts stores={storesValue} status={statusValue}>
+      {children}
+    </AccountContexts>
+  );
+}
+
+/** The seam every screen reads the account through: AccountProvider fills it from the server, SampleAccount from memory. */
+export function AccountContexts({
+  stores,
+  status,
+  children,
+}: {
+  stores: AccountStores;
+  status: AccountStatus;
+  children: ReactNode;
+}) {
+  return (
+    <StoresContext value={stores}>
+      <StatusContext value={status}>{children}</StatusContext>
     </StoresContext>
   );
 }

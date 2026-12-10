@@ -12,7 +12,7 @@ const BOTH_BUILDS: Readonly<Record<string, string>> = {
   "(tabs)/(chats)/index.tsx": "export default demo ? ChatsFromSample : ServerChats;",
   "(tabs)/notices/index.tsx": `export default ${SAMPLE_TEST} ?`,
   "(tabs)/home/index.tsx": "sampleBuild ?",
-  "chat/[id].tsx": `export default ${SAMPLE_TEST} ?`,
+  "chat/[id].tsx": "export default ServerConversation;",
   "page.tsx": `export default ${SAMPLE_TEST} ?`,
 };
 
@@ -101,9 +101,9 @@ describe("sample modules", () => {
         .map((path) => slashed(relative(ROOT, path)))
         .sort(),
     ).toEqual([
+      "src/account/SampleAccount.tsx",
       "src/chats/SampleAgentCard.tsx",
       "src/chats/sample.ts",
-      "src/conversation/SampleConversation.tsx",
       "src/conversation/sample.ts",
       "src/notices/SampleNotices.tsx",
       "src/notices/sample.ts",

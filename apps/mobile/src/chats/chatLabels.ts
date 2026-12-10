@@ -1,10 +1,9 @@
 import { agentCardWords } from "./agentCard";
-import type { ChatKind, ChatRowData } from "./types";
+import type { ChatKind } from "./types";
 
 // The words for a chat's header, from the desktop's AgentBadge.tsx and reportedAgent.ts. The header shows no reported
 // text: the claim is on the agent's card, with its "(as reported)".
 export const chatWords = {
-  connectedAgent: agentCardWords.connected,
   unnamedAgent: agentCardWords.unnamed,
 } as const;
 
@@ -13,17 +12,6 @@ export const chatWords = {
 export function chatTitle(kind: ChatKind, name: string): string {
   if (kind === "agent" && name.trim() === "") return chatWords.unnamedAgent;
   return kind === "group" ? `#${name}` : name;
-}
-
-/** The header's second line: the member count for a group or a file's chat; "Connected agent" for a chat with one
- * connected agent; nothing for a chat with one person or with your own agent. */
-export function chatSubtitle(
-  chat: Pick<ChatRowData, "kind" | "connected">,
-  members: number,
-): string | undefined {
-  if (chat.kind === "agent") return chat.connected ? chatWords.connectedAgent : undefined;
-  if (chat.kind === "person") return undefined;
-  return `${members} members`;
 }
 
 /** An unread count as the desktop shows it: past 99 it says 99+. */

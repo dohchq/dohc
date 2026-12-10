@@ -1,7 +1,7 @@
 import { SymbolView } from "expo-symbols";
 import { useRouter } from "expo-router";
 import { Check, Copy, MessageSquare, Reply, SmilePlus, X } from "../icons";
-import { memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
   Pressable,
@@ -14,14 +14,6 @@ import {
   type TextStyle,
   type ViewInstance,
 } from "react-native";
-import Animated, {
-  cancelAnimation,
-  useAnimatedStyle,
-  useReducedMotion,
-  useSharedValue,
-  withRepeat,
-  withTiming,
-} from "react-native-reanimated";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
 import { chatWords } from "@dohc/interface-words/notices";
@@ -42,7 +34,6 @@ import type { Author, LocalMark, Message, Reaction, ReactionMark, Segment } from
 import type { AnswerActions, LocalActions, ReactActions } from "./useOutbox";
 import type { WakeRetry } from "./chatWakeState";
 import { WakeState } from "./WakeState";
-import { useVisible } from "./useVisible";
 import { symbolFallback } from "../symbolFallback";
 import { useLineClamp } from "../textScale";
 import { useBackCloses } from "../backCloses";
@@ -103,7 +94,7 @@ export const MessageRow = memo(function MessageRow({
   const agent = sampleBuild && !continued && message.author.kind === "agent";
   const [name, setName] = useState<Box | null>(null);
   const copy =
-    message.working || (message.local && localOffers(message.local, quiet).copy) ? null : (
+    message.local && localOffers(message.local, quiet).copy ? null : (
       <CopyButton message={message} theme={theme} />
     );
   return (
@@ -132,11 +123,7 @@ export const MessageRow = memo(function MessageRow({
         {message.title ? (
           <Words segments={message.title} theme={theme} style={styles.postTitle} />
         ) : null}
-        {message.working ? (
-          <Working label={message.working} theme={theme} />
-        ) : message.body.length > 0 ? (
-          <Body segments={message.body} theme={theme} />
-        ) : null}
+        {message.body.length > 0 ? <Body segments={message.body} theme={theme} /> : null}
         {footer}
         {message.local && actions ? (
           <LocalFooter mark={message.local} actions={actions} theme={theme} />
@@ -316,9 +303,7 @@ export const PostRow = memo(function PostRow({
               interactive={false}
             />
           ) : null}
-          {message.working ? (
-            <Working label={message.working} theme={theme} />
-          ) : excerpt ? (
+          {excerpt ? (
             <Words
               segments={message.body}
               theme={theme}
@@ -888,28 +873,6 @@ function Words({
   );
 }
 
-// The agent is running: a small dot that breathes, still when Reduce Motion is on, and while its screen is hidden.
-function Working({ label, theme }: { label: string; theme: Theme }) {
-  const reduced = useReducedMotion();
-  const visible = useVisible();
-  const level = useSharedValue(1);
-  useEffect(() => {
-    if (reduced || !visible) return;
-    level.value = withRepeat(withTiming(0.55, { duration: 1100 }), -1, true);
-    return () => {
-      cancelAnimation(level);
-      level.value = 1;
-    };
-  }, [level, reduced, visible]);
-  const pulse = useAnimatedStyle(() => ({ opacity: level.value }));
-  return (
-    <View style={styles.working}>
-      <Animated.View style={[styles.pulse, { backgroundColor: theme.agent }, pulse]} />
-      <Text style={[styles.workingText, { color: theme.muted }]}>{label}…</Text>
-    </View>
-  );
-}
-
 export function Avatar({ author, size }: { author: Author; theme?: Theme; size: number }) {
   if (author.kind === "agent")
     return <AgentMark hue={author.agentHue} connected={author.connected} size={size} />;
@@ -999,9 +962,6 @@ const styles = StyleSheet.create({
   },
   pile: { flexDirection: "row", gap: 3, marginRight: 2 },
   repliesText: { fontSize: 14, fontWeight: "600" },
-  working: { flexDirection: "row", alignItems: "center", gap: 7, minHeight: 22 },
-  pulse: { width: 7, height: 7, borderRadius: 3.5, marginTop: 1 },
-  workingText: { fontSize: 14 },
   fill: { flex: 1, alignItems: "center", justifyContent: "center" },
   initials: { color: "#fff", fontWeight: "700" },
 });
