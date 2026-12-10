@@ -1,4 +1,4 @@
-import { MEMBER_ACTION_ROLES, type WorkspaceRole } from "@dohc/security-contract/workspace-members";
+import { MEMBER_ACTION_ROLES } from "@dohc/security-contract/workspace-members";
 import { notFound, relayError, type RelayError } from "../errors";
 import { authorizeShareGrantAction, type ShareAction } from "../shareAuthorization";
 import { isWorkspaceSelector } from "../shareFilter";
@@ -19,13 +19,10 @@ import type { SyncRelayStorage } from "./types";
 // workspace. Account deletion marks a workspace deleted in the transaction
 // that fences its owner, so a deleted workspace gives nobody standing either.
 
-export interface WorkspaceStanding {
-  readonly role: WorkspaceRole;
-  /** `"owner"` for the Owner. */
-  readonly memberId: string;
-  /** The current grant on the workspace share. Null exactly for the Owner, who holds none. */
-  readonly grantId: string | null;
-}
+/** An Admin or Member holds a current grant on the workspace share; the Owner holds none. */
+export type WorkspaceStanding =
+  | { readonly role: "owner"; readonly memberId: "owner"; readonly grantId: null }
+  | { readonly role: "admin" | "member"; readonly memberId: string; readonly grantId: string };
 
 /**
  * Who may do each relay action that depends on standing: anyone in the

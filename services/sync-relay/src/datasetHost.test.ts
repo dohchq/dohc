@@ -1708,6 +1708,27 @@ it("lets an admin set Collection defaults and grant a member existing actions, b
   ).not.toContainEqual(expect.objectContaining({ operationId: id(6) }));
 });
 
+it("lets an Admin set Collection defaults with their own grant or none named, never with another grant", async () => {
+  const f = await memberFixture(false);
+  f.admin();
+  const defaults = (auth: AppBackendAuth) =>
+    f.host.setWorkspaceDefaults(auth, {
+      ...scope,
+      defaults: {
+        view: [id(6)],
+        comment: [],
+        edit: [],
+        revision: 1,
+        revisionSha256: memberRevision.revisionSha256,
+      },
+    });
+  expect(defaults({ kind: "named", workspaceId: "w", userId: "ana" })).toEqual({ generation: 1 });
+  expect(defaults(ana)).toEqual({ generation: 2 });
+  expect(() => defaults({ ...ana, grantId: "another-grant" } as AppBackendAuth)).toThrow(
+    expect.objectContaining({ code: "not_found" }),
+  );
+});
+
 async function adminRulesFixture(dataGrant = true) {
   const f = await memberFixture(dataGrant);
   const renamed = (n: number) => {
@@ -1936,6 +1957,23 @@ it("refuses an Admin's approval at its commit when they lose the role after it s
   const pending = f.approve(ana, preview);
   expect(checks).toHaveBeenCalled();
   f.demote();
+  await expect(pending).rejects.toMatchObject(refused);
+  expect(f.host.approvedArtifacts(owner, scope).revision.revisionSha256).toBe(
+    memberRevision.revisionSha256,
+  );
+});
+
+it("refuses an Admin's approval at its commit when their grant is removed and restored after it starts", async () => {
+  const f = await adminRulesFixture();
+  f.admin();
+  const preview = await f.prepare(ana, 2);
+  const checks = vi.spyOn(f.storage, "getShareGrant");
+  const pending = f.approve(ana, preview);
+  expect(checks).toHaveBeenCalled();
+  // Removing and restoring a grant each raise its generation; the Admin keeps the role throughout.
+  f.storage.db
+    .prepare("UPDATE sync_relay_share_grants SET generation = generation + 2 WHERE grant_id = ?")
+    .run("ana-grant");
   await expect(pending).rejects.toMatchObject(refused);
   expect(f.host.approvedArtifacts(owner, scope).revision.revisionSha256).toBe(
     memberRevision.revisionSha256,

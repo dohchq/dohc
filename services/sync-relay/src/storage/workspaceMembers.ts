@@ -350,15 +350,6 @@ export function workspaceRoleOf(
   return workspaceStanding(storage, workspaceId, userId);
 }
 
-/** The grant a member or admin holds on the workspace share, while it is current. The owner holds none. */
-export function workspaceMemberGrantId(
-  storage: StorageContext,
-  workspaceId: string,
-  userId: string,
-): string | null {
-  return workspaceStanding(storage, workspaceId, userId)?.grantId ?? null;
-}
-
 /** The workspaces this account is a current member or admin of, with the grant each holds. */
 export function listJoinedWorkspaces(
   storage: StorageContext,
@@ -374,7 +365,7 @@ export function listJoinedWorkspaces(
       .all(userId)
       .flatMap((row) => {
         const workspaceId = String(row.workspace_id);
-        const grantId = workspaceMemberGrantId(storage, workspaceId, userId);
+        const grantId = workspaceStanding(storage, workspaceId, userId)?.grantId;
         return grantId ? [{ workspaceId, name: String(row.workspace_name), grantId }] : [];
       }),
   );
