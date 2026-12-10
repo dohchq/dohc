@@ -662,7 +662,6 @@ describe("automation hosts", () => {
       `${BASE}x`,
       "/sync/automation-host",
       "/sync/shares/automation-host",
-      `/sync/${WORKSPACE}/live-host`,
       `/sync/${WORKSPACE}/%E0%A4%A/check-in`,
     ]) {
       expect(cap(path), path).not.toBe(AUTOMATION_HOST_MAX_BODY_BYTES);

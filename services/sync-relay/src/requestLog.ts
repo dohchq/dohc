@@ -1,28 +1,13 @@
 import { createRequestLog } from "@dohc/service-http";
 import { AUTOMATION_REPLICA_BEARER_PREFIX } from "./automationReplicaCredential";
-import { isServiceHostEnrollmentPath } from "./serviceHostEnrollmentRoutes";
-import { RELAY_ROUTES } from "./relayRoutes";
+import { LIVE_ROUTES, parseLiveRoute, RELAY_ROUTES, type LiveRouteName } from "./relayRoutes";
 
-// Routes answered before or around the route parser: in main.ts and at the top of dispatch.
+// Routes answered before or around the route parser, besides the live routes: in main.ts and at the top of dispatch.
 export const RELAY_ENTRY_PATTERNS = [
   "/internal/account-deletion",
   "/internal/sign-up-invite",
   "/ready",
   "/health",
-  "/sync/:workspaceId/live-host",
-  "/sync/:workspaceId/live-host/kept-edits",
-  "/sync/:workspaceId/live-host/journal",
-  "/sync/live/personal-document",
-  "/sync/live/named-tickets",
-  "/sync/live/desktop-open",
-  "/sync/live/desktop-ready",
-  "/sync/live/member-open",
-  "/sync/live/member-ready",
-  "/sync/live/link-tickets",
-  "/sync/live/link-session",
-  "/sync/live/link-document",
-  "/sync/live/named-sessions",
-  "/sync/live/named-sessions/resolve",
   "/sync/live/named-documents",
   "/sync/live/named-collections",
   "/sync/named-chat/*",
@@ -33,10 +18,13 @@ export const RELAY_ENTRY_PATTERNS = [
 
 export const SYNC_RELAY_REQUEST_LOG = createRequestLog("sync-relay", [
   ...Object.values(RELAY_ROUTES).map((route) => route.pattern),
+  ...Object.values(LIVE_ROUTES).map((route) => route.pattern),
   ...RELAY_ENTRY_PATTERNS,
 ]);
 
-type RelayEntryPattern = (typeof RELAY_ENTRY_PATTERNS)[number];
+type RelayEntryPattern =
+  | (typeof RELAY_ENTRY_PATTERNS)[number]
+  | (typeof LIVE_ROUTES)[LiveRouteName]["pattern"];
 // main.ts answers these four before relayHandler and marks them in their own branches.
 const MARKED_IN_MAIN: ReadonlySet<string> = new Set([
   "/internal/account-deletion",
@@ -60,12 +48,8 @@ export function relayEntryPattern(
     authorization?.startsWith(`Bearer ${AUTOMATION_REPLICA_BEARER_PREFIX}`)
   )
     return "replication";
-  if (isServiceHostEnrollmentPath(pathname))
-    return pathname.endsWith("/kept-edits")
-      ? "/sync/:workspaceId/live-host/kept-edits"
-      : pathname.endsWith("/journal")
-        ? "/sync/:workspaceId/live-host/journal"
-        : "/sync/:workspaceId/live-host";
+  const live = parseLiveRoute(pathname);
+  if (live) return LIVE_ROUTES[live].pattern;
   if (pathname.startsWith("/sync/named-chat/")) return "/sync/named-chat/*";
   if (pathname.startsWith("/sync/push/")) return "/sync/push/*";
   return LITERAL_ENTRIES.has(pathname) ? (pathname as RelayEntryPattern) : undefined;
