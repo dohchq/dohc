@@ -144,14 +144,9 @@ export function ServerHome() {
   }));
   const uploadAbort = useRef<AbortController | null>(null);
   const pickingFile = useRef(false);
-  // The open workspace's list starts a sketch; the menu offers it only when the live file list is ready.
+  // The open workspace's list starts a sketch and reports when the live file list is ready for it.
   const newSketch = useRef<(() => void) | null>(null);
-  const { state: homeFilesState } = useView(data ? views.files : null);
-  const canCreateSketchFromMenu =
-    writesIn(data) &&
-    homeFilesState.value !== null &&
-    !homeFilesState.fromCache &&
-    homeFilesState.problem === null;
+  const [canCreateSketch, setCanCreateSketch] = useState(false);
   const uploadAttempt = useRef<{ path: string; requestId: string; bytesBase64: string } | null>(
     null,
   );
@@ -263,7 +258,7 @@ export function ServerHome() {
     const options = [
       { label: workspaceWords.quickCapture, run: () => setCapturing(true) },
       { label: workspaceWords.newPage, run: openCreate },
-      ...(canCreateSketchFromMenu
+      ...(canCreateSketch
         ? [{ label: workspaceWords.newSketch, run: () => newSketch.current?.() }]
         : []),
       { label: workspaceWords.uploadFile, run: () => void startUploadFile() },
@@ -329,7 +324,7 @@ export function ServerHome() {
               <Stack.Toolbar.MenuAction icon="doc.badge.plus" onPress={openCreate}>
                 {workspaceWords.newPage}
               </Stack.Toolbar.MenuAction>
-              {canCreateSketchFromMenu ? (
+              {canCreateSketch ? (
                 <Stack.Toolbar.MenuAction
                   icon="scribble.variable"
                   onPress={() => newSketch.current?.()}
@@ -363,6 +358,7 @@ export function ServerHome() {
           openActions={lifecycle.openActions}
           onEditCapture={setCapturing}
           newSketch={newSketch}
+          onCanCreateSketch={setCanCreateSketch}
           refresh={data ? { refreshing, onRefresh: refresh } : undefined}
         />
       ) : (
@@ -428,6 +424,7 @@ function Files({
   openActions,
   onEditCapture,
   newSketch,
+  onCanCreateSketch,
   refresh,
 }: {
   workspaceId: string;
@@ -437,6 +434,7 @@ function Files({
   openActions: ReturnType<typeof useFileLifecycle>["openActions"];
   onEditCapture: (item: QueuedCapture) => void;
   newSketch: { current: (() => void) | null };
+  onCanCreateSketch: (ready: boolean) => void;
   /** Pulling down reads the workspace again, once one is read. */
   refresh?: { readonly refreshing: boolean; onRefresh(): void };
 }) {
@@ -697,11 +695,13 @@ function Files({
   ]);
   const handlers = useLatest({ startNewSketch });
   useLayoutEffect(() => {
-    newSketch.current = () => void handlers.current.startNewSketch();
+    newSketch.current = canCreateSketch ? () => void handlers.current.startNewSketch() : null;
+    onCanCreateSketch(canCreateSketch);
     return () => {
       newSketch.current = null;
+      onCanCreateSketch(false);
     };
-  }, [newSketch, handlers]);
+  }, [canCreateSketch, newSketch, onCanCreateSketch, handlers]);
   const list = useRef<LegendListRef>(null);
   // Tapping Home again scrolls back to the top, as Chats and Notices do.
   useScrollToTop(list as RefObject<LegendListRef>);

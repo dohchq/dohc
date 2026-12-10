@@ -1,4 +1,5 @@
 import { documentWords } from "@dohc/interface-words/documents";
+import { workspaceWords } from "@dohc/interface-words/workspace";
 import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { Check, EllipsisVertical, TriangleAlert } from "../icons";
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
@@ -15,6 +16,7 @@ import { demoMode } from "../demo";
 import { DohcMark } from "../DohcMark";
 import { ActionPill } from "../notices/ActionPill";
 import { SyncBand } from "../notices/SyncBand";
+import { useShowToast } from "../notices/Toast";
 import { documentActions, exportMarkdownFile } from "./documentActions";
 import { editorFolderUri, editorFontFiles, editorHtmlUri, isOutOfSpace } from "./editorFile";
 import {
@@ -57,6 +59,7 @@ const demo = {
 export function SamplePage() {
   const theme = useTheme();
   const router = useRouter();
+  const showToast = useShowToast();
   const {
     path = "trip/packing-list.md",
     t0,
@@ -204,6 +207,8 @@ export function SamplePage() {
         if (result.ok) {
           exportCleanup.current?.();
           exportCleanup.current = result.remove;
+        } else {
+          showToast({ tone: "failure", title: workspaceWords.fileOpenFailed });
         }
       });
     });

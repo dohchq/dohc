@@ -36,10 +36,11 @@ export async function exportMarkdownFile(
   name: string,
   markdown: string,
 ): Promise<{ readonly ok: boolean; readonly remove: () => void }> {
-  const fileName = /\.md$/i.test(name) ? name : `${name}.md`;
-  const cached = await writeCachedBinary(fileName, new TextEncoder().encode(markdown));
-  if (!cached) return { ok: false, remove: () => {} };
+  const fileName = /\.(md|markdown)$/i.test(name) ? name : `${name}.md`;
+  let cached: Awaited<ReturnType<typeof writeCachedBinary>> = null;
   try {
+    cached = await writeCachedBinary(fileName, new TextEncoder().encode(markdown));
+    if (!cached) return { ok: false, remove: () => {} };
     if (Platform.OS === "ios") {
       await Share.share({ url: cached.uri, title: fileName });
     } else {
@@ -51,7 +52,7 @@ export async function exportMarkdownFile(
     }
     return { ok: true, remove: cached.remove };
   } catch {
-    cached.remove();
+    cached?.remove();
     return { ok: false, remove: () => {} };
   }
 }

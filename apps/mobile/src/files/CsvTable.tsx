@@ -79,7 +79,7 @@ export function CsvTable({ parsed }: { parsed: ParsedCsv }) {
   return (
     <View style={[styles.flex, { backgroundColor: theme.bg }]}>
       <ScrollView horizontal style={styles.flex} contentContainerStyle={styles.scrollContent}>
-        <View>
+        <View style={styles.table}>
           <TableRow
             cells={parsed.headers}
             layout={layout}
@@ -217,6 +217,7 @@ const COPY_ACTIONS = [{ name: "copy", label: workspaceWords.copyCell }];
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   scrollContent: { minWidth: "100%", flexGrow: 1 },
+  table: { flexGrow: 1 },
   row: { flexDirection: "row", borderBottomWidth: StyleSheet.hairlineWidth },
   cell: {
     fontSize: 15,
