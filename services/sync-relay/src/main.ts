@@ -83,7 +83,14 @@ import {
 import { hashRelayExchangeKey, verifyRelayExchangeKey } from "./linkSecurity";
 import { PresenceHub } from "./presence";
 import { createSyncRelayHandler, requestBodyCaller } from "./server";
-import { maxRequestBodyBytes, streamsRequestBody } from "./relayRoutes";
+import {
+  maxRequestBodyBytes,
+  oversizedBodyAnswer,
+  parseLiveRoute,
+  streamsRequestBody,
+  type LiveBodyBudgets,
+  type LiveRouteHandlers,
+} from "./relayRoutes";
 import { DiscussionActivityHub } from "./discussionActivity";
 import type { HeldDocumentHost } from "./heldDocumentRoutes";
 import { pruneAutomationPresses } from "./automationPressRoutes";
@@ -128,7 +135,7 @@ import {
 import { createLiveHostReports } from "./namedLiveHostReports";
 import { createLinkLiveResolver } from "./linkLiveBrowserAuth";
 import { liveNoteStanding, normalizeLinkRefusal, opaqueLinkRefusal } from "./linkRefusal";
-import { isLinkEndpointPath, isLinkLivePath } from "./linkEndpointPath";
+import { isLinkLivePath } from "./linkEndpointPath";
 import { relayEntryPattern, SYNC_RELAY_REQUEST_LOG } from "./requestLog";
 import { createLinkLiveHttp } from "./linkLiveHttp";
 import { createLiveMembershipRegistry } from "./liveMembership";
@@ -149,14 +156,9 @@ import {
 } from "./selfHostedLiveHost";
 import {
   createServiceHostEnrollmentRoutes,
-  isServiceHostEnrollmentPath,
   serviceHostReadiness,
 } from "./serviceHostEnrollmentRoutes";
-import {
-  createPersonalLiveDocumentRoute,
-  PERSONAL_LIVE_DOCUMENT_MAX_BODY_BYTES,
-  PERSONAL_LIVE_DOCUMENT_PATH,
-} from "./personalLiveDocumentRoutes";
+import { createPersonalLiveDocumentRoute } from "./personalLiveDocumentRoutes";
 import { createServiceHostReplication } from "./serviceHostReplication";
 import { authorizeServiceHostReplication } from "./serviceHostCredential";
 import { loopbackDeclaredHttpsTransport, TokenBucketLimiter } from "@dohc/service-http";
@@ -893,6 +895,26 @@ let memberAdmission: ReturnType<typeof createNamedDesktopLive> | undefined;
 let serviceEnrollment: ReturnType<typeof createServiceHostEnrollmentRoutes> | undefined;
 let personalLiveDocument: ReturnType<typeof createPersonalLiveDocumentRoute> | undefined;
 let personalLive: ReturnType<typeof createPersonalLiveRoutes> | undefined;
+// The live routes, which the relay answers outside its application, and the browser session routes the application answers.
+const liveRoutes: LiveRouteHandlers = {
+  "live-host": (request) => serviceEnrollment?.(request),
+  "live-host-kept-edits": (request) => serviceEnrollment?.(request),
+  "live-host-journal": (request) => serviceEnrollment?.(request),
+  "personal-document": (request) => personalLiveDocument?.(request),
+  "personal-tickets": (request) => personalLive?.handle(request),
+  "named-tickets": (request) => namedLive?.handle(request),
+  "desktop-open": (request) => desktopAdmission?.handle(request),
+  "desktop-ready": (request) => desktopAdmission?.handle(request),
+  "member-open": (request) => memberAdmission?.handle(request),
+  "member-ready": (request) => memberAdmission?.handle(request),
+  "link-tickets": (request) => linkLive?.handle(request),
+  "link-session": (request) => linkLiveHttp?.(request),
+  "link-document": (request) => linkLiveHttp?.(request),
+  "link-document-state": (request) => linkLiveHttp?.(request),
+  "named-sessions": relayApplication,
+  "named-sessions-resolve": relayApplication,
+  "named-chat-messages": relayApplication,
+};
 const relayHandler = guardRelayResponses(storage, (request) => {
   const path = new URL(request.url).pathname;
   if (request.headers.get("authorization")?.startsWith("Bearer dohc-service-v1."))
@@ -905,42 +927,12 @@ const relayHandler = guardRelayResponses(storage, (request) => {
       automationReplication?.(request) ??
       Promise.resolve(Response.json({ ok: false, error: "not found" }, { status: 404 }))
     );
-  if (isServiceHostEnrollmentPath(path))
-    return (
-      serviceEnrollment?.(request) ??
-      Promise.resolve(Response.json({ ok: false, error: "not found" }, { status: 404 }))
-    );
-  if (path === PERSONAL_LIVE_DOCUMENT_PATH)
-    return (
-      personalLiveDocument?.(request) ??
-      Promise.resolve(Response.json({ ok: false, error: "not found" }, { status: 404 }))
-    );
-  if (path === "/sync/live/personal-tickets")
-    return (
-      personalLive?.handle(request) ??
-      Promise.resolve(Response.json({ ok: false, error: "not found" }, { status: 404 }))
-    );
-  if (path === "/sync/live/named-tickets")
-    return (
-      namedLive?.handle(request) ??
-      Promise.resolve(Response.json({ ok: false, error: "not found" }, { status: 404 }))
-    );
-  if (path === "/sync/live/desktop-open" || path === "/sync/live/desktop-ready")
-    return (
-      desktopAdmission?.handle(request) ??
-      Promise.resolve(Response.json({ ok: false, error: "not found" }, { status: 404 }))
-    );
-  if (path === "/sync/live/member-open" || path === "/sync/live/member-ready")
-    return (
-      memberAdmission?.handle(request) ??
-      Promise.resolve(Response.json({ ok: false, error: "not found" }, { status: 404 }))
-    );
-  if (isLinkLivePath(path))
-    return (
-      (path === "/sync/live/link-tickets" ? linkLive?.handle(request) : linkLiveHttp?.(request)) ??
-      Promise.resolve(Response.json({ ok: false, error: "not found" }, { status: 404 }))
-    );
-  return relayApplication(request);
+  const live = parseLiveRoute(path);
+  if (!live) return relayApplication(request);
+  return (
+    liveRoutes[live](request) ??
+    Promise.resolve(Response.json({ ok: false, error: "not found" }, { status: 404 }))
+  );
 });
 const deletions = createAccountDeletionRoute({
   storage: storage as StorageContext,
@@ -1087,6 +1079,13 @@ const BODIES_IN_FLIGHT = {
   maxBytesPerCaller: 128 * 1024 * 1024,
   caller: requestBodyCaller,
 };
+// The live routes' body caps that this server's config sets.
+const liveBodyBudgets: LiveBodyBudgets = {
+  ...(namedLiveConfig ? { liveTransport: namedLiveConfig.transport.maxRequestBytes } : {}),
+  ...(namedBrowserSessionLimits
+    ? { browserSession: namedBrowserSessionLimits.maxRequestBytes }
+    : {}),
+};
 
 function loadNamedBrowserSessionLimits(): NamedLiveBrowserHttpLimits | undefined {
   const value =
@@ -1110,34 +1109,10 @@ function loadNamedBrowserSessionLimits(): NamedLiveBrowserHttpLimits | undefined
   }
 }
 
-function isLiveAdmissionPath(pathname: string): boolean {
-  return (
-    pathname === "/sync/live/desktop-open" ||
-    pathname === "/sync/live/desktop-ready" ||
-    pathname === "/sync/live/member-open" ||
-    pathname === "/sync/live/member-ready"
-  );
-}
-
-function isNamedBrowserSessionPath(pathname: string): boolean {
-  return (
-    pathname === "/sync/live/named-sessions" || pathname === "/sync/live/named-sessions/resolve"
-  );
-}
-
 function isLinkExchangePath(pathname: string): boolean {
   try {
     const parts = pathname.split("/").filter(Boolean).map(decodeURIComponent);
     return parts.length === 2 && parts[0] === "sync" && parts[1] === "link-exchange";
-  } catch {
-    return false;
-  }
-}
-
-function isLinkRefreshPath(pathname: string): boolean {
-  try {
-    const parts = pathname.split("/").filter(Boolean).map(decodeURIComponent);
-    return parts.length === 2 && parts[0] === "sync" && parts[1] === "link-refresh";
   } catch {
     return false;
   }
@@ -1199,34 +1174,12 @@ const server = serveFetchHandler({
   requestLog: SYNC_RELAY_REQUEST_LOG,
   bodiesInFlight: BODIES_IN_FLIGHT,
   busy: () => errorBody("server_busy"),
-  // Paths the route parser doesn't read keep their own budgets; every parsed route declares its own.
-  maxBodyBytes: (url) =>
-    isServiceHostEnrollmentPath(url.pathname)
-      ? 16 * 1024
-      : url.pathname === PERSONAL_LIVE_DOCUMENT_PATH
-        ? PERSONAL_LIVE_DOCUMENT_MAX_BODY_BYTES
-        : isLiveAdmissionPath(url.pathname) && namedBrowserSessionLimits
-          ? namedBrowserSessionLimits.maxRequestBytes
-          : (url.pathname === "/sync/live/named-tickets" ||
-                url.pathname === "/sync/live/personal-tickets" ||
-                isLinkLivePath(url.pathname)) &&
-              namedLiveConfig
-            ? namedLiveConfig.transport.maxRequestBytes
-            : (isNamedBrowserSessionPath(url.pathname) ||
-                  url.pathname === "/sync/named-chat/messages") &&
-                namedBrowserSessionLimits
-              ? namedBrowserSessionLimits.maxRequestBytes
-              : maxRequestBodyBytes(url),
-  oversized: (url, { limit, bytes, declared }) =>
-    isLinkEndpointPath(url.pathname)
+  maxBodyBytes: (url) => maxRequestBodyBytes(url, liveBodyBudgets),
+  oversized: (url, { limit, bytes, declared }) => {
+    const answer = oversizedBodyAnswer(url);
+    return answer === "opaque-link-refusal"
       ? opaqueLinkRefusal()
-      : isLiveAdmissionPath(url.pathname) ||
-          url.pathname === "/sync/live/named-tickets" ||
-          url.pathname === "/sync/live/personal-tickets" ||
-          isLinkLivePath(url.pathname) ||
-          isNamedBrowserSessionPath(url.pathname) ||
-          isLinkExchangePath(url.pathname) ||
-          isLinkRefreshPath(url.pathname)
+      : answer === "not-found"
         ? errorBody("not_found")
         : errorResponse(
             relayError(
@@ -1235,7 +1188,8 @@ const server = serveFetchHandler({
                 ? `Request body declared ${bytes} bytes. The limit is ${limit} bytes.`
                 : appBackendLimit("Request body", limit, bytes, "bytes", true),
             ),
-          ),
+          );
+  },
   // Never echo internal error details (or anything derived from the request)
   // back to the caller.
   failure: () => jsonResponse({ ok: false, error: "internal error" }, 500),
