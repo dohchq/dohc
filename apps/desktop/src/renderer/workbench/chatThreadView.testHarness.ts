@@ -98,8 +98,7 @@ export function inMemoryChat(workspaceId = "workspace-a") {
       answer("resumeThreadDispatch", input, () => {
         dispatch = { ...dispatch, paused: false };
       }),
-    setChatDispatchPaused: (input) =>
-      answer("setChatDispatchPaused", input, () => {}),
+    setChatDispatchPaused: (input) => answer("setChatDispatchPaused", input, () => {}),
     retryStoppedRun: (input) =>
       answer("retryStoppedRun", input, () => {
         dispatch = { ...dispatch, failedRun: undefined };
