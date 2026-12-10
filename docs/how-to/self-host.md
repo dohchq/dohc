@@ -782,6 +782,26 @@ Recreating a container deletes its lines.
 To keep more or less, change `max-size` and `max-file` there.
 The lines still show when each route was used, such as when a share link was opened, so keep them only as long as you need them.
 
+### Report stored bytes
+
+To see how much the server's accounts store, run this while the server is running:
+
+```sh
+node scripts/self-host/recovery.mjs usage
+```
+
+It reads the relay database read-only, without network access or secrets, and stops nothing.
+All figures come from one moment. The report gives:
+
+- Accounts that own workspaces, and among owners with stored bytes the total, median, 90th percentile, and largest. Percentiles use the nearest rank. An owner's bytes are those counted toward its storage limit, the same figure the account deletion preview shows.
+- Direct message text, sent attachments, and staged attachments that were never sent. These belong to no workspace.
+- File contents in workspace files, dataset files, and direct message attachments, beside the total counted toward storage limits.
+- The database file, its write-ahead log, and its page count.
+
+The report names no account. Add `--top N` to list the account IDs of the N largest owners.
+Keep those IDs in your own notes, not in issues or chat.
+The command refuses a stopped relay, because opening its database would leave a file that makes `backup` refuse.
+
 ## Delete a server account
 
 A signed-in person can preview deletion with `POST /api/auth/account/deletion-preview`.
