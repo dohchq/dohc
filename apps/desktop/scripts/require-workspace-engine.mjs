@@ -33,7 +33,7 @@ export function requireWorkspaceEngine(
   }
 }
 
-// The example Play Workshop Island seeds; without it, the card's Play fails.
+// The example Create and play seeds; without it, Create and play fails.
 export function requireWorkshopIsland(
   exampleDir = join(desktopDir, "..", "..", "examples", "workshop-island"),
 ) {

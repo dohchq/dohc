@@ -606,7 +606,7 @@ describe("an owner app in its tab", () => {
     expect(guest.goBack).toHaveBeenCalledOnce();
   });
 
-  describe("after Play Workshop Island", () => {
+  describe("after Create and play", () => {
     const picture = () => screen.queryByTestId("island-arrival");
     beforeEach(() =>
       vi.stubGlobal(

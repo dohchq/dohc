@@ -500,7 +500,6 @@ import { holdsRoom } from "./workspaces/ownerLivePause";
 import { createDocumentProjectionWorker } from "./workspaces/documentProjection";
 import {
   createLocalChangeAuthor,
-  defaultWorkspaceRoot,
   isReservedPath,
   stripWindowsAliasSuffix,
 } from "@dohc/workspace-core";
@@ -10400,7 +10399,7 @@ const workspaceFileOpens = createWorkspaceFileOpens<WebContents, WorkspaceSummar
   },
 });
 
-// Workspaces Play Workshop Island made: the first window to show one opens
+// Workspaces Create and play made: the first window to show one opens
 // the island's tab there.
 const islandTabs = new Set<string>();
 
@@ -11154,7 +11153,7 @@ function registerIpcHandlers(): void {
       ),
     play: createWorkshopIslandPlay<IpcMainInvokeEvent>({
       exampleRoot: islandExampleRoot,
-      baseFolder: () => defaultWorkspaceRoot(effectiveHome()),
+      usableRoot,
       confirmNewWorkspaceFolder,
       create: (rootPath) =>
         createWorkspaceFolderWithFreshness({

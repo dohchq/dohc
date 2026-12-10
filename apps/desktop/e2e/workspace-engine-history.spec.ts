@@ -106,6 +106,8 @@ test("History lists the first document of a new workspace while it is open", asy
     const { page } = desktop;
     await page.getByRole("button", { name: "Change location" }).click();
     await page.getByRole("textbox", { name: "Workspace name" }).fill("my-notes");
+    // A first workspace gets Workshop Island unless the switch is off.
+    await page.getByRole("switch", { name: "Workshop Island" }).click();
     await page.getByRole("button", { name: "Create workspace", exact: true }).click();
     await waitForWorkspaceReady(page);
     const rootPath = join(temp.rootPath, "my-notes");

@@ -11,10 +11,10 @@ import {
   rmdir,
   stat,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import { DEFAULT_WORKSPACE_FOLDER_NAME, ISLAND_APP_ROOT } from "../ipc/bridgeContract";
+import { ISLAND_APP_ROOT } from "../ipc/bridgeContract";
 import type { StagedAppProposal } from "./localStagedApps";
 import { cloudSyncFolderCancelledError } from "./cloudSyncFolder";
 import {
@@ -25,24 +25,6 @@ import {
 import { resolveWorkspaceMetadataDir } from "./workspaceMetadata";
 
 const ALREADY_ADDED = "This workspace already has a folder or file named workshop-island.";
-
-// A folder this call made. mkdir without `recursive` refuses any folder
-// already there, empty or not, so no other folder is ever taken.
-export async function reserveNewFolder(base: string, name: string): Promise<string> {
-  await mkdir(base, { recursive: true });
-  for (let n = 1; n < 100; n += 1) {
-    const path = `${base}/${n === 1 ? name : `${name} ${n}`}`;
-    try {
-      await mkdir(path);
-      return path;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-  }
-  throw new Error(
-    `dohc could not find a free folder name in ${base}. Remove an old copy, then try again.`,
-  );
-}
 
 // Copies the example into `target`, which must not exist yet. Every folder
 // and file is created exclusively, so nothing already there is overwritten.
@@ -111,14 +93,14 @@ export async function addWorkshopIsland(source: string, root: string, assertCurr
 }
 
 /**
- * Play Workshop Island: a new workspace in a new folder, made as New workspace
- * makes one, then the example copied into it. A Play that runs while another
- * is under way joins it, so one press makes one island.
+ * Create and play: a new workspace in the folder the person named, made
+ * as New workspace makes one, then the example copied into it. A Play that
+ * runs while another is under way joins it, so one press makes one island.
  */
 export function createWorkshopIslandPlay<Event>(deps: {
   exampleRoot: string;
-  // Where New workspace suggests new workspaces.
-  baseFolder(): string;
+  // The checked, normalized folder New workspace would make for this path.
+  usableRoot(rootPath: string): string;
   confirmNewWorkspaceFolder(rootPath: string, event: Event): Promise<boolean>;
   create(rootPath: string): Promise<{
     workspace: CreatedWorkspace;
@@ -126,30 +108,64 @@ export function createWorkshopIslandPlay<Event>(deps: {
   }>;
   trustNewWorkspace(workspace: CreatedWorkspace, fresh: FreshWorkspaceFolder): Promise<unknown>;
   register(workspace: CreatedWorkspace): void;
-}): (event: Event) => Promise<CreatedWorkspace> {
+}): (rootPath: string, event: Event) => Promise<CreatedWorkspace> {
   let running: Promise<CreatedWorkspace> | null = null;
-  const play = async (event: Event) => {
+  const play = async (requested: string, event: Event) => {
     // Checked first, so a missing example never leaves an empty workspace.
     await stat(join(deps.exampleRoot, "app.publish.json"));
-    const rootPath = await reserveNewFolder(deps.baseFolder(), DEFAULT_WORKSPACE_FOLDER_NAME);
+    const rootPath = deps.usableRoot(requested);
+    // The island only goes into a folder this call makes. New workspace would
+    // open a folder already there; Play refuses it before anything is written.
+    const taken = new Error(
+      `A folder named ${basename(rootPath)} is already there. Choose another name.`,
+    );
+    if (
+      await stat(rootPath).then(
+        () => true,
+        () => false,
+      )
+    )
+      throw taken;
     if (!(await deps.confirmNewWorkspaceFolder(rootPath, event))) {
-      // Only the empty folder this call made; rmdir refuses one that holds anything.
-      await rmdir(rootPath).catch(() => undefined);
       throw cloudSyncFolderCancelledError();
     }
-    const { workspace, fresh } = await deps.create(rootPath);
+    await mkdir(dirname(rootPath), { recursive: true });
+    await mkdir(rootPath).catch((error: NodeJS.ErrnoException) => {
+      throw error.code === "EEXIST" ? taken : error;
+    });
+    let made: { workspace: CreatedWorkspace; fresh: FreshWorkspaceFolder | null };
+    try {
+      made = await deps.create(rootPath);
+    } catch (error) {
+      // Only the empty folder this call made; rmdir refuses one that holds anything.
+      await rmdir(rootPath).catch(() => undefined);
+      throw error;
+    }
+    const { workspace, fresh } = made;
     // Something else wrote into the folder meanwhile: it is not ours to fill.
     if (!fresh) throw new Error(FOLDER_CHANGED);
-    // Seeded before trust, so a failed copy never leaves a trusted folder behind.
-    await seedExample(deps.exampleRoot, join(workspace.rootPath, ISLAND_APP_ROOT));
+    // Added before trust, so a failed copy never leaves a trusted folder behind.
+    // Add removes its own partial copy; then dohc's state goes, and the folder
+    // too unless something else arrived in it, so the name is free next time.
+    await addWorkshopIsland(deps.exampleRoot, workspace.rootPath, () => {}).catch(
+      async (error: unknown) => {
+        await rm(await resolveWorkspaceMetadataDir(workspace.rootPath), {
+          recursive: true,
+          force: true,
+          maxRetries: 3,
+        }).catch(() => undefined);
+        await rmdir(rootPath).catch(() => undefined);
+        throw error;
+      },
+    );
     await deps.trustNewWorkspace(workspace, fresh).catch((error: unknown) => {
       console.warn("[desktop] could not trust a new workspace", error);
     });
     deps.register(workspace);
     return workspace;
   };
-  return (event) =>
-    (running ??= play(event).finally(() => {
+  return (rootPath, event) =>
+    (running ??= play(rootPath, event).finally(() => {
       running = null;
     }));
 }

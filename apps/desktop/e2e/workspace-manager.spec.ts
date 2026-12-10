@@ -33,7 +33,7 @@ test("workspace manager creates another window and removes a workspace from the 
   try {
     desktop = await launchDesktopApp({ workspace });
     await expect(
-      desktop.page.getByRole("button", { name: "Create workspace", exact: true }),
+      desktop.page.getByRole("button", { name: "Create and play", exact: true }),
     ).toBeVisible();
     await desktop.page.screenshot({ path: testInfo.outputPath("first-run.png") });
     const first = await openWorkspaceFromFirstRun(desktop.page, workspace);

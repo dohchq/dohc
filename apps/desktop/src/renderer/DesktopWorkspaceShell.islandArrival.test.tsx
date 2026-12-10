@@ -31,7 +31,7 @@ function renderPlayed(arrival: boolean) {
   return { open, stored, bridge };
 }
 
-describe("the cover after Play Workshop Island", () => {
+describe("the cover after Create and play", () => {
   it("shows the island in place of the spinner and still says what it waits for", async () => {
     const { open, stored } = renderPlayed(true);
     const cover = await screen.findByTestId("workspace-preparing");

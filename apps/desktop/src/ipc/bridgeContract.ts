@@ -515,7 +515,7 @@ export const WorkspaceActivatedMessage = z
 export type WorkspaceActivatedMessage = z.infer<typeof WorkspaceActivatedMessage>;
 export const WorkspaceActivated = WorkspaceSummary.extend({
   file: PATH_STRING.optional(),
-  // An app Play Workshop Island just put in this workspace: open its tab and
+  // An app Create and play just put in this workspace: open its tab and
   // review it, staged with its Collection.
   seededApp: PATH_STRING.optional(),
   message: WorkspaceActivatedMessage.optional(),
@@ -9859,7 +9859,7 @@ export const workshopIslandOperations = {
     capabilityId: "workspace.example.create",
     scope: "device",
     channel: "desktop:play-workshop-island",
-    payload: z.object({}).strict(),
+    payload: z.strictObject({ rootPath: PATH_STRING }),
     result: WorkspaceSummary,
     guard: "trusted-sender",
   },
