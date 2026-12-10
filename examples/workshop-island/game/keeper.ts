@@ -952,14 +952,14 @@ export const CRATE_LINES: readonly CrateLines[] = [
     read: "A map, a nest and a bottle. Wren's note: my helper packs the crates after me. I asked it for a light for the mast, nothing else. What it changed is in History.",
     hints: [
       "Look in History. Each row opens with a click, and shows the word a line had before.",
-      "The helper's rows are Repack a crate's piece, and both made a light. A mast's light has to float. Undo edit puts the other back, and counts as a change.",
-      "Undo edit on the Repack whose word was map: it rises and floats home. Then the nest: Undo edit on the Rewrite a thing's word whose word was nest, or write the sticks as a nest.",
+      "The helper's rows say pack, and both made a light. A mast's light has to float. Undo edit puts the other back, and counts as a change.",
+      "Undo edit on the pack row whose word was map: it rises and floats home. Then the nest: Undo edit on the rewrite row whose word was nest, or write the sticks as a nest.",
     ],
     stuck: ([map, , bottle], island) =>
       bottle && bottle.where !== "nest" && named(island, bottle) === "bottle"
         ? [
             "Look at the bottle. It was the helper's lantern.",
-            "A lantern floats, so it can ride a mast. A lens is heavy: it sinks. Undo the lens's Repack.",
+            "A lantern floats, so it can ride a mast. A lens is heavy: it sinks. Undo the lens's pack row.",
             "Write the bottle as a lantern again.",
           ]
         : wayHome(island, map, "map", ["lens", "bay-floor"]),

@@ -411,12 +411,17 @@ it("lets History's Undo edit take back crate 22's Repack, and the Undo of that U
   await move(bottle, "beach");
   await move(nest, "beach");
 
-  // Undo edit, as the History panel sends it, on the newest change to a record.
-  const undoLast = async (id: number) => {
-    const entry = host
+  // Undo edit as the History panel sends it, on a row picked the way crate 22's hints name one: its title, the
+  // operation, and the word the line had before.
+  const undo = async (operation: string, id: number, was: string) => {
+    const reverse = host
       .history({ datasetId })
-      .entries.find((row) => row.operation === "pack" && row.undo?.recordId === id)!;
-    const reverse = entry.undo!;
+      .entries.find(
+        (row) =>
+          row.operation === operation &&
+          row.undo?.recordId === id &&
+          row.undo.fields[0]?.value === was,
+      )!.undo!;
     await host.invoke({
       datasetId,
       revision: reverse.revision,
@@ -431,16 +436,13 @@ it("lets History's Undo edit take back crate 22's Repack, and the Undo of that U
     });
     return (await line(id)).values[WORD];
   };
-  expect(await undoLast(bottle)).toBe("bottle");
-  expect(await undoLast(bottle)).toBe("lantern");
-  expect(await undoLast(map)).toBe("map");
-  await invoke("rewrite", {
-    id: nest,
-    expectedVersion: (await line(nest)).version,
-    values: { [WORD]: "nest" },
-  });
+  expect(await undo("pack", bottle, "bottle")).toBe("bottle");
+  // The Undo of that Undo, from the row the first Undo made.
+  expect(await undo("pack", bottle, "lantern")).toBe("lantern");
+  expect(await undo("pack", map, "map")).toBe("map");
+  expect(await undo("rewrite", nest, "nest")).toBe("nest");
   await move(map, "bay");
   await move(map, "beach");
-  // The two Undo edits on the lantern, the map's, and the nest written back: 4 changes, the helper's none.
+  // The two Undo edits on the lantern, and one each on the map and the nest: 4 changes, the helper's none.
   await expect(invoke("keep", { crate: 22 })).resolves.toEqual({ crate: 22, lines: 4 });
 });
