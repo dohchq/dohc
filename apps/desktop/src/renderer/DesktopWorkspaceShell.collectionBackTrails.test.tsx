@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { WorkspaceUiState } from "../ipc/bridgeContract";
 import type { CollectionPageProps } from "./CollectionPage";
 import { pruneCollectionBackTrails } from "./DesktopWorkspaceShell";
-import { collectionTabPath } from "./workbench/workbenchState";
+import { HISTORY_TAB_PATH, collectionTabPath } from "./workbench/workbenchState";
 import { STORED_STATE, makeBridge, renderShell } from "./DesktopWorkspaceShell.testHarness";
 
 vi.mock("./CollectionPage", () => ({
@@ -149,5 +149,34 @@ describe("collectionBackTrails pruning", () => {
       { id: "primary", tabs: [{ path: peopleTab }], activeTab: peopleTab, size: 1 },
     ]);
     expect(Object.keys(afterGroupClose)).toEqual(["primary\0People"]);
+  });
+});
+
+describe("tab menu", () => {
+  it("offers a Collection tab's folder to copy, and nothing for a tab without one", async () => {
+    const { bridge } = renderCollectionShell({
+      ...STORED_STATE,
+      editorGroups: [
+        { id: "primary", tabs: [peopleTab, HISTORY_TAB_PATH], activeTab: peopleTab, size: 1 },
+      ],
+    });
+    await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const primary = screen.getByTestId("editor-group-primary");
+
+    bridge.showWorkbenchMenu.mockResolvedValueOnce("copy-path");
+    fireEvent.contextMenu(within(primary).getByRole("tab", { name: "People" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("People"));
+    expect(bridge.showWorkbenchMenu).toHaveBeenLastCalledWith(
+      expect.objectContaining({ context: "tab", path: "People" }),
+    );
+
+    bridge.showWorkbenchMenu.mockResolvedValueOnce(null);
+    fireEvent.contextMenu(within(primary).getByRole("tab", { name: "History" }));
+    await waitFor(() => expect(bridge.showWorkbenchMenu).toHaveBeenCalledTimes(2));
+    expect(bridge.showWorkbenchMenu).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ path: expect.anything() }),
+    );
   });
 });

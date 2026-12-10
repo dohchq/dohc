@@ -158,6 +158,7 @@ export function explorerMenuEntries(
       ? [item("Show history", "show-history")]
       : []),
     separator,
+    item("Copy path", "copy-path"),
     item("Export as zip…", "export-zip"),
     reveal,
     ...(canWrite ? [separator, item("Delete", "delete")] : []),

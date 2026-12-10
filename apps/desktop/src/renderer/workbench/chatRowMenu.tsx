@@ -165,7 +165,7 @@ export function chatRowMenuItems(
     }
     bottom.push({
       id: "hide-chat",
-      label: "Remove from list…",
+      label: "Remove from list",
       icon: <Trash2 size={ICON} aria-hidden />,
       danger: true,
       onSelect: actions.hideChat,
@@ -195,7 +195,7 @@ export function chatRowMenuItems(
     if (target.canRemove) {
       bottom.push({
         id: "remove-agent",
-        label: "Remove agent…",
+        label: "Remove agent",
         icon: <Trash2 size={ICON} aria-hidden />,
         danger: true,
         onSelect: actions.removeAgent,

@@ -9,7 +9,6 @@ import { SecondaryButton } from "../ui/controls";
 import { agentChatIdentity } from "../workbench/agentChat";
 import { ChatAvatar } from "../workbench/ChatAvatar";
 import { useRequestSequence } from "../useRequestSequence";
-import { HideAgentChatDialog } from "./agentDialogs";
 
 type OnError = (message: string, cause?: unknown, retry?: () => Promise<void>) => void;
 type OnNotice = (message: string, undo?: () => void) => void;
@@ -135,17 +134,6 @@ export function ArchivedAgents(props: {
   onNotice?: OnNotice | undefined;
 }) {
   const { workspaceId, onError } = props;
-  const [hiding, setHiding] = useState<{
-    workspaceId: string;
-    chat: ChatChannelRecord;
-    name: string;
-  } | null>(null);
-  if (
-    hiding &&
-    (hiding.workspaceId !== workspaceId ||
-      !props.removed.some((chat) => chat.id === hiding.chat.id))
-  )
-    setHiding(null);
   if (props.agents.length === 0 && props.removed.length === 0) return null;
   const unarchive = (agent: Agent, chat: ChatChannelRecord) => {
     void bridge()
@@ -203,10 +191,10 @@ export function ArchivedAgents(props: {
             <SecondaryButton
               data-testid="agent-archived-remove"
               size="row"
-              aria-label={`Remove ${agent.name}…`}
+              aria-label={`Remove ${agent.name}`}
               onClick={() => props.onRemove(agent)}
             >
-              Remove…
+              Remove
             </SecondaryButton>
           </div>
         ))}
@@ -233,31 +221,23 @@ export function ArchivedAgents(props: {
               <SecondaryButton
                 data-testid="agent-hide-chat"
                 size="row"
-                aria-label={`Remove ${label}'s chat from the list…`}
-                onClick={() => setHiding({ workspaceId, chat, name: label })}
+                aria-label={`Remove ${label}'s chat from the list`}
+                onClick={() =>
+                  void hideAgentChat({
+                    workspaceId,
+                    channelId: chat.id,
+                    name: label,
+                    onError,
+                    onNotice: props.onNotice,
+                  })
+                }
               >
-                Remove from list…
+                Remove from list
               </SecondaryButton>
             </div>
           );
         })}
       </div>
-      {hiding ? (
-        <HideAgentChatDialog
-          name={hiding.name}
-          onCancel={() => setHiding(null)}
-          onConfirm={() => {
-            setHiding(null);
-            void hideAgentChat({
-              workspaceId,
-              channelId: hiding.chat.id,
-              name: hiding.name,
-              onError,
-              onNotice: props.onNotice,
-            });
-          }}
-        />
-      ) : null}
     </section>
   );
 }

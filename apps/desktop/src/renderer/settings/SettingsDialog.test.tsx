@@ -1012,7 +1012,7 @@ describe("SettingsDialog", () => {
       />,
     );
     await openAgent("Codex");
-    await user.click(screen.getByRole("button", { name: "Remove Codex…" }));
+    await user.click(screen.getByRole("button", { name: "Remove Codex" }));
     await user.click(
       within(screen.getByTestId("remove-agent-dialog")).getByRole("button", {
         name: "Remove agent",

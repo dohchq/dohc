@@ -133,12 +133,7 @@ test("@ui-audit agents you run in Settings › Agents and in their chat", async 
     await shoot(page, dialog, "agents-you-run-c-menu");
     await page.keyboard.press("Escape");
 
-    await agentPage.getByRole("button", { name: "Remove Scout…" }).click();
-    const confirm = page.getByTestId("remove-agent-dialog");
-    await expect(confirm).toContainText("Remove Scout?");
-    await page.mouse.move(0, 0);
-    await shoot(page, page, "agents-you-run-c-remove");
-    await confirm.getByRole("button", { name: "Remove agent" }).click();
+    await agentPage.getByRole("button", { name: "Remove Scout" }).click();
     await expect(agentPage).toHaveCount(0);
     await expect(row("scout")).toHaveCount(0);
     const toasts = page.getByTestId("notice-toasts");

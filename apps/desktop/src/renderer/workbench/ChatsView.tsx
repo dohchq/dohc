@@ -179,6 +179,7 @@ import { openPollChoices, pollChoicesToSend, type ComposerPollDraft } from "./ch
 import { NEW_CONVERSATION, useAgentOffer } from "./AgentOffer";
 import {
   agentMentionId,
+  automationAgent,
   listAgents,
   runnableAgents,
   withAgent,
@@ -191,7 +192,7 @@ import { NavRow } from "./ChatNavRow";
 import { chatRowMenuItems, type ChatRowMenuTarget } from "./chatRowMenu";
 import { chatReadHeld, chatReadHolds, nextChatRead, useChatReadHolds } from "./chatReadHolds";
 import { removeAgentWithUndo } from "../settings/agentRemoval";
-import { HideAgentChatDialog, RemoveAgentDialog } from "../settings/agentDialogs";
+import { RemoveAgentDialog } from "../settings/agentDialogs";
 import { hideAgentChat } from "../settings/ArchivedAgents";
 import { launchCommand } from "../../agents/agentToolCatalog";
 import {
@@ -4290,13 +4291,13 @@ export function ChatsView(props: {
   // never draw, or act, in the next.
   if (rowMenu && rowMenu.workspaceId !== workspaceId) setRowMenu(null);
   if (membersFor && membersFor.workspaceId !== workspaceId) setMembersFor(null);
-  // Remove agent and Remove from list ask first. A dialog opened in one
-  // workspace closes in the next, like the menu.
-  const [agentDialog, setAgentDialog] = useState<
-    | { workspaceId: string; kind: "remove"; agentId: string; name: string }
-    | { workspaceId: string; kind: "hide"; channelId: string; name: string }
-    | null
-  >(null);
+  // Remove agent asks first when automations would wake another agent. A
+  // dialog opened in one workspace closes in the next, like the menu.
+  const [agentDialog, setAgentDialog] = useState<{
+    workspaceId: string;
+    agentId: string;
+    name: string;
+  } | null>(null);
   if (agentDialog && agentDialog.workspaceId !== workspaceId) setAgentDialog(null);
   const rowMenuItems = rowMenu
     ? chatRowMenuItems(rowMenu.target, {
@@ -4338,16 +4339,20 @@ export function ChatsView(props: {
         },
         removeAgent: () => {
           const agentId = rowMenu.agentId;
-          const name = agentId ? props.userSettings?.agents[agentId]?.name : undefined;
-          if (agentId && name !== undefined)
-            setAgentDialog({ workspaceId, kind: "remove", agentId, name });
+          const settings = props.userSettings;
+          const name = agentId ? settings?.agents[agentId]?.name : undefined;
+          if (!agentId || !settings || name === undefined) return;
+          if (automationAgent(settings)?.id === agentId)
+            setAgentDialog({ workspaceId, agentId, name });
+          else void removeAgent(agentId);
         },
         hideChat: () =>
-          setAgentDialog({
+          void hideAgentChat({
             workspaceId,
-            kind: "hide",
             channelId: rowMenu.channelId,
             name: rowMenu.label,
+            onError: props.onError,
+            onNotice: props.onNotice,
           }),
       })
     : [];
@@ -4951,7 +4956,7 @@ export function ChatsView(props: {
           }}
         />
       ) : null}
-      {agentDialog?.kind === "remove" && props.userSettings ? (
+      {agentDialog && props.userSettings ? (
         <RemoveAgentDialog
           agent={{ id: agentDialog.agentId, name: agentDialog.name }}
           settings={props.userSettings}
@@ -4959,22 +4964,6 @@ export function ChatsView(props: {
           onConfirm={() => {
             setAgentDialog(null);
             void removeAgent(agentDialog.agentId);
-          }}
-        />
-      ) : null}
-      {agentDialog?.kind === "hide" ? (
-        <HideAgentChatDialog
-          name={agentDialog.name}
-          onCancel={() => setAgentDialog(null)}
-          onConfirm={() => {
-            setAgentDialog(null);
-            void hideAgentChat({
-              workspaceId,
-              channelId: agentDialog.channelId,
-              name: agentDialog.name,
-              onError: props.onError,
-              onNotice: props.onNotice,
-            });
           }}
         />
       ) : null}

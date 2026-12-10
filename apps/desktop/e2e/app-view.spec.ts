@@ -1006,7 +1006,7 @@ test("@app-view an app keeps its page when its tab moves to another editor group
     await leftGroup.getByTestId(editorTabTestId("notes.md")).click({ position: { x: 16, y: 16 } });
     await expect(leftGroup).toHaveAttribute("data-active");
     await allTabs.click();
-    await allTabsMenu.getByRole("menuitem", { name: "Close group", exact: true }).click();
+    await allTabsMenu.getByRole("menuitem", { name: "Close editor group", exact: true }).click();
     await expect(page.getByRole("region", { name: /^Editor group \d+$/ })).toHaveCount(1);
     await expect(webview).toBeFocused();
   } finally {

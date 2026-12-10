@@ -4,6 +4,7 @@ import {
   ShowWorkbenchMenuResult,
   type WorkbenchMenuCommand,
 } from "./bridgeContract";
+import { COMMAND_ROWS } from "../renderer/commands/commandRows";
 import { popupNativeMenu } from "../window/popupNativeMenu";
 import type { createExactRendererWorkspaceReferenceOwner } from "../window/exactRendererWorkspaceReference";
 import type { RegistryEntry } from "../workspaces/registryStore";
@@ -61,6 +62,7 @@ export function registerNativeMenusIpcHandlers<
       return popupNativeMenu<WorkbenchMenuCommand>({
         window: windowForSender(event.sender),
         buildFromTemplate,
+        // A command with a palette row takes the row's label, as in the application menu.
         template: (item) => {
           const separator = { type: "separator" as const };
           return input.context === "tab"
@@ -72,23 +74,27 @@ export function registerNativeMenusIpcHandlers<
                 separator,
                 item("Close tab", "close-tab"),
                 item("Close other tabs", "close-other-tabs"),
-                separator,
-                item("Copy path", "copy-path"),
-                item("Show in Files", "show-in-explorer"),
+                ...(input.path === undefined
+                  ? []
+                  : [
+                      separator,
+                      item("Copy path", "copy-path"),
+                      item("Show in Files", "show-in-explorer"),
+                    ]),
               ]
             : input.context === "status"
               ? [
-                  item("Open History", "open-history"),
+                  item(COMMAND_ROWS["show-history"].label, "open-history"),
                   separator,
-                  item("Connect server", "connect-cloud"),
-                  item("Settings", "settings"),
+                  item(COMMAND_ROWS["connect-cloud"].label, "connect-cloud"),
+                  item(COMMAND_ROWS.settings.label, "settings"),
                   separator,
-                  item("Check for updates…", "check-updates"),
-                  item("Restart to update", "install-update", {
+                  item(COMMAND_ROWS["check-updates"].label, "check-updates"),
+                  item(COMMAND_ROWS["install-update"].label, "install-update", {
                     enabled: currentUpdateState().canInstall === true,
                   }),
                   separator,
-                  item("Toggle theme", "toggle-theme"),
+                  item(COMMAND_ROWS["toggle-theme"].label, "toggle-theme"),
                 ]
               : [item("Unpin", "unpin-app")];
         },

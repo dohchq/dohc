@@ -5,8 +5,11 @@ import { isEditorMenuCommand, type EditorMenuCommand } from "../../ipc/channels"
 // focus outside every editor, nothing listens and the command does nothing.
 const EDITOR_MENU_COMMAND_EVENT = "dohc-editor-menu-command";
 
-export function sendToFocusedEditor(command: EditorMenuCommand): void {
-  document.activeElement?.dispatchEvent(
+export function sendToFocusedEditor(
+  command: EditorMenuCommand,
+  from: Element | null = document.activeElement,
+): void {
+  from?.dispatchEvent(
     new CustomEvent(EDITOR_MENU_COMMAND_EVENT, { bubbles: true, detail: command }),
   );
 }

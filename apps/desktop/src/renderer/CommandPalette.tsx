@@ -38,6 +38,7 @@ import {
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { rendererMarks } from "../performance/rendererMarks";
 import type { CommandIconId } from "./commands/commandRows";
+import { foldCase, foldWithOrigins } from "./workbench/quick-open-rank";
 import { dialogPanel, Overlay } from "./Overlay";
 import { ROW_PRESS } from "./ui/controls";
 import { MENU_ACTIVE_OPTION, movedPointer } from "./ui/Menu";
@@ -171,40 +172,33 @@ function rankCommands(query: string, commands: Command[]): Command[] {
 }
 
 function renderHighlightedLabel(label: string, query: string): ReactNode {
-  const needle = query.trim().toLowerCase();
+  const needle = foldCase(query.trim());
   if (!needle) return label;
-  const lower = label.toLowerCase();
+  // Matches are found in the folded label, so "resume" marks "Résumé".
+  const { folded: lower, starts, ends } = foldWithOrigins(label);
+  const found = new Set<number>();
   const at = lower.indexOf(needle);
-  if (at >= 0) {
-    return (
-      <>
-        {label.slice(0, at)}
-        <mark className="bg-transparent font-semibold text-ink">
-          {label.slice(at, at + needle.length)}
-        </mark>
-        {label.slice(at + needle.length)}
-      </>
-    );
-  }
+  for (let i = at; at >= 0 && i < at + needle.length; i += 1) found.add(i);
   const words = needle.split(/\s+/);
-  const matched = new Set<number>();
-  for (const word of words.length > 1 ? words : []) {
+  for (const word of at < 0 && words.length > 1 ? words : []) {
     const start = lower.indexOf(word);
     if (start < 0) {
-      matched.clear();
+      found.clear();
       break;
     }
-    for (let i = start; i < start + word.length; i += 1) matched.add(i);
+    for (let i = start; i < start + word.length; i += 1) found.add(i);
   }
-  if (matched.size === 0) {
+  if (found.size === 0) {
     let cursor = 0;
     for (let i = 0; i < needle.length; i += 1) {
-      const found = lower.indexOf(needle[i]!, cursor);
-      if (found < 0) return label;
-      matched.add(found);
-      cursor = found + 1;
+      const next = lower.indexOf(needle[i]!, cursor);
+      if (next < 0) return label;
+      found.add(next);
+      cursor = next + 1;
     }
   }
+  const matched = new Set<number>();
+  for (const i of found) for (let j = starts[i]!; j < ends[i]!; j += 1) matched.add(j);
   const parts: ReactNode[] = [];
   let chunkStart = 0;
   for (let i = 0; i < label.length; i += 1) {

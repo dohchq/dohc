@@ -9,6 +9,7 @@ import { registerNativeMenusIpcHandlers } from "./nativeMenusIpc";
 import { createExplorerMenuIpc } from "./explorerMenuIpc";
 import { explorerMenuOperations } from "./explorerMenuOperations";
 import { CHANNELS } from "./channels";
+import { COMMAND_ROWS } from "../renderer/commands/commandRows";
 import * as visibilityReads from "../workspaces/workspaceListingVisibility";
 import { ExplorerMenuEntries, type WorkspaceListingVisibility } from "./bridgeContract";
 import type { RegistryEntry } from "../workspaces/registryStore";
@@ -1010,6 +1011,16 @@ describe("registered native menu handlers", () => {
         expect.objectContaining({ label: "Close editor group", enabled: false }),
       ]),
     );
+    // A tab that shows no file or folder, such as Home, offers nothing to copy or show.
+    const labels = (call: number) => h.buildMenu.mock.calls[call]![0].map((entry) => entry.label);
+    expect(labels(0)).not.toContain("Copy path");
+    expect(labels(0)).not.toContain("Show in Files");
+    await h.invoke(CHANNELS.showWorkbenchMenu, {
+      workspaceId: "workspace",
+      context: "tab",
+      path: "Projects/Trip",
+    });
+    expect(labels(1)).toEqual(expect.arrayContaining(["Copy path", "Show in Files"]));
   });
 
   it("derives sharing and update controls from main-owned state", async () => {
@@ -1036,6 +1047,9 @@ describe("registered native menu handlers", () => {
     expect(h.buildMenu.mock.calls[0]![0]).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ label: "Restart to update", enabled: true }),
+        // The palette's names, so a command learned here is found there.
+        expect.objectContaining({ label: COMMAND_ROWS["toggle-theme"].label }),
+        expect.objectContaining({ label: COMMAND_ROWS["check-updates"].label }),
       ]),
     );
   });
@@ -1138,6 +1152,7 @@ describe("registered native menu handlers", () => {
       "rename",
       "pin",
       "show-history",
+      "copy-path",
       "export-zip",
       "open-externally",
       "delete",

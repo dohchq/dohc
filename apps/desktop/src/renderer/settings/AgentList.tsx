@@ -1127,6 +1127,9 @@ export function AgentList(props: {
     const active = document.activeElement;
     if (active === null || active.contains(card.current)) heading.current?.focus();
   };
+  // Only removing the agent automations wake asks first. Undo covers the rest.
+  const requestRemove = (agent: Agent) =>
+    automation?.id === agent.id ? setRemoving({ workspaceId, agent }) : void remove(agent);
 
   const changePersonal = async (
     entry: PersonalEntry,
@@ -1252,7 +1255,7 @@ export function AgentList(props: {
               ? { onUseForAutomations: () => void wakeForAutomations(agent) }
               : {})}
             onRename={() => setRenaming(agent.id)}
-            onRemove={() => setRemoving({ workspaceId, agent })}
+            onRemove={() => requestRemove(agent)}
             onCheck={() => void check(agent)}
             onChange={(change) => void onSave(withAgent(settings, agent.id, change))}
             onError={(message, cause, retry) => onError?.(message, cause, retry)}
@@ -1418,7 +1421,7 @@ export function AgentList(props: {
           })}
           removed={archivedChats.removed}
           onOpen={openPage}
-          onRemove={(agent) => setRemoving({ workspaceId, agent })}
+          onRemove={requestRemove}
           onError={(message, cause, retry) => onError?.(message, cause, retry)}
           onNotice={onNotice}
         />

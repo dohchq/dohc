@@ -149,7 +149,7 @@ describe("ChatsView archive and row menus", () => {
     },
   );
 
-  it("takes a removed agent's chat off Archived after asking, with Undo", async () => {
+  it("takes a removed agent's chat off Archived at once, with Undo", async () => {
     const user = userEvent.setup();
     const onNotice = vi.fn();
     bridgeMock.setChatArchived.mockResolvedValue({ settings: DEFAULT_USER_SETTINGS });
@@ -179,10 +179,6 @@ describe("ChatsView archive and row menus", () => {
       { clientX: 40, clientY: 200 },
     );
     await user.click(screen.getByTestId("chat-row-menu-hide-chat"));
-    const dialog = within(screen.getByTestId("hide-agent-chat-dialog"));
-    expect(dialog.getByText("Remove Codex's chat from the list?")).toBeTruthy();
-    expect(bridgeMock.setChatArchived).not.toHaveBeenCalled();
-    await user.click(dialog.getByRole("button", { name: "Remove from list" }));
     await waitFor(() =>
       expect(onNotice).toHaveBeenCalledWith(
         "Removed Codex's chat from the list.",

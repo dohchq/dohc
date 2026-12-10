@@ -990,8 +990,8 @@ export const EditorTabs = memo(function EditorTabs(props: {
     };
   }, [drag, props.tabs, props.activeTab]);
   // The tab list ends with the group's own actions. Split right and
-  // Share file are always here, because a narrow group hides their buttons
-  // (NARROW_GROUP_HIDDEN). Share sits next to Close group. Their ids start
+  // Share… are always here, because a narrow group hides their buttons
+  // (NARROW_GROUP_HIDDEN). Share sits next to Close editor group. Their ids start
   // with "/", which no tab's path does.
   const { onShare, onCloseGroup: closeGroup, activeTab, groupId } = props;
   const platform = window.dohcDesktop?.platform;
@@ -1011,7 +1011,7 @@ export const EditorTabs = memo(function EditorTabs(props: {
       ? [
           {
             id: "/share",
-            label: "Share file",
+            label: "Share…",
             icon: <Share2 size={14} aria-hidden />,
             onSelect: () => onShare(activeTab),
           },
@@ -1021,7 +1021,7 @@ export const EditorTabs = memo(function EditorTabs(props: {
       ? [
           {
             id: "/close-group",
-            label: "Close group",
+            label: "Close editor group",
             icon: <X size={14} aria-hidden />,
             onSelect: () => closeGroup(groupId),
           },
@@ -1243,7 +1243,7 @@ export const EditorTabs = memo(function EditorTabs(props: {
         />
       </div>
       {/* Overflow affordance: every open tab, reachable even when the strip
-          scrolls, then Close group. The list is placed against the window,
+          scrolls, then Close editor group. The list is placed against the window,
           so the strip's scroller cannot clip it. */}
       {!empty ? (
         <Menu
