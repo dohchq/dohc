@@ -334,6 +334,7 @@ function declaredWrite<Verb extends DeclaredWriteVerb>(
   const { capabilityId, cli }: DeclaredWrite = DECLARED_WRITES[verb];
   if ("none" in cli) throw new Error(`${verb} declares no CLI command: ${cli.none}`);
   const spec: CliVerbSpec = {
+    verb,
     capabilityId,
     summary: cli.summary,
     operands: cli.operands,
@@ -368,6 +369,8 @@ interface VerbInput {
 }
 
 export interface CliVerbSpec {
+  /** The verb `parse` returns: a socket verb, or a verb the CLI runs itself. */
+  verb: CliCommandBody["verb"];
   /** Null for a verb the CLI runs itself, without the app. */
   capabilityId: CapabilityId | null;
   summary: string;
@@ -686,6 +689,7 @@ function socketCommand(verb: CollectionVerb, given: Record<string, unknown>): Cl
 
 const DOCUMENT_VERBS = {
   read: {
+    verb: "documentRead",
     capabilityId: "document.read",
     summary: "Read the current Markdown, including edits in an open editor.",
     operands: "<path>",
@@ -693,6 +697,7 @@ const DOCUMENT_VERBS = {
     parse: (input) => ({ verb: "documentRead", path: parsePath(input, "document read") }),
   },
   held: {
+    verb: "documentHeld",
     capabilityId: "document.held.read",
     summary: "Show a change dohc held: the file's text and what saving the change would write.",
     operands: "<path>",
@@ -700,6 +705,7 @@ const DOCUMENT_VERBS = {
     parse: (input) => ({ verb: "documentHeld", path: parsePath(input, "document held") }),
   },
   "held-change": {
+    verb: "heldNoteChange",
     capabilityId: "document.held.change",
     summary: "Review, drop, or undo a held change on the owner's computer.",
     operands: "<path>",
@@ -735,6 +741,7 @@ const DOCUMENT_VERBS = {
     },
   },
   edit: {
+    verb: "documentEdit",
     capabilityId: "document.edit",
     summary: "Replace matching text or append Markdown through the live document.",
     operands: "<path> [-]",
@@ -760,6 +767,7 @@ const DOCUMENT_VERBS = {
     parse: (input) => documentWrite(input, "documentEdit"),
   },
   create: {
+    verb: "documentCreate",
     capabilityId: "document.create",
     summary: "Create a Markdown document without overwriting an existing file.",
     operands: "<path> [-]",
@@ -772,6 +780,7 @@ const DOCUMENT_VERBS = {
     parse: (input) => documentWrite(input, "documentCreate"),
   },
   "set-fields": {
+    verb: "collectionSetFields",
     capabilityId: "collection.record.edit",
     summary: "Set fields on a Document Collection record or any page.",
     operands: "<record>",
@@ -792,6 +801,7 @@ const DOCUMENT_VERBS = {
     },
   },
   chats: {
+    verb: "fileChats",
     capabilityId: "file.chats.list",
     summary: "List chats linked to a workspace file.",
     operands: "<path>",
@@ -802,6 +812,7 @@ const DOCUMENT_VERBS = {
     parse: (input) => ({ verb: "fileChats", path: parsePath(input, "document chats") }),
   },
   comment: {
+    verb: "fileChatStart",
     capabilityId: "file.chat.start",
     summary: "Start a chat linked to a file with its first message.",
     operands: "<path> [-]",
@@ -869,6 +880,7 @@ const DOCUMENT_VERBS = {
     },
   },
   "kept-edits": {
+    verb: "liveKeptEdits",
     capabilityId: "workspace.status",
     summary:
       "List live documents whose edits the server refused or has not accepted yet, and where dohc keeps those edits.",
@@ -891,6 +903,7 @@ const DOCUMENT_VERBS = {
     },
   },
   "keep-outside-change": {
+    verb: "keepOutsideChange",
     capabilityId: "capture.outside.keep",
     summary:
       "Keep a live note's outside change as a copy and put the note's text back in its file.",
@@ -907,6 +920,7 @@ const DOCUMENT_VERBS = {
     },
   },
   "save-recovery-copy": {
+    verb: "saveRecoveryCopy",
     capabilityId: "share.live.document.recovery.save",
     summary: "Save a document's kept edits next to it.",
     operands: "<path> [<incident>]",
@@ -928,6 +942,7 @@ const DOCUMENT_VERBS = {
     },
   },
   "retry-kept-edits": {
+    verb: "retryKeptEdits",
     capabilityId: "share.live.document.retry",
     summary: "Send a document's kept edits to the server once more.",
     operands: "<path> <incident>",
@@ -945,6 +960,7 @@ const DOCUMENT_VERBS = {
     },
   },
   "stop-again": {
+    verb: "stopAgain",
     capabilityId: "share.live.document.stop",
     summary: "Stop live editing again for a document whose Stop kept its edits.",
     operands: "<path> <incident>",
@@ -962,6 +978,7 @@ const DOCUMENT_VERBS = {
     },
   },
   live: {
+    verb: "liveDocuments",
     capabilityId: "share.live.documents.list",
     summary: "List this workspace's live documents, with each one's state and why.",
     operands: "",
@@ -983,6 +1000,7 @@ const DOCUMENT_VERBS = {
     },
   },
   stop: {
+    verb: "liveStop",
     capabilityId: "share.live.document.stop",
     summary: "Stop live editing for a document, as Stop does in Live documents.",
     operands: "<path>",
@@ -1057,6 +1075,7 @@ function decisionFields(input: VerbInput): { needsDecision: boolean; options?: s
 
 const CHAT_VERBS = {
   groups: {
+    verb: "groups",
     capabilityId: "group.list",
     summary: "List the Groups in this workspace.",
     operands: "",
@@ -1066,6 +1085,7 @@ const CHAT_VERBS = {
     },
   },
   link: {
+    verb: "link",
     capabilityId: "work.reference.make",
     summary: "Make a link to put in a chat message.",
     operands: "",
@@ -1115,6 +1135,7 @@ const CHAT_VERBS = {
     },
   },
   "create-group": {
+    verb: "groupCreate",
     capabilityId: "group.create",
     summary: "Create a Group and its folder, as New group does.",
     operands: "<name>",
@@ -1163,6 +1184,7 @@ const CHAT_VERBS = {
     },
   },
   threads: {
+    verb: "threads",
     capabilityId: "chat.threads.list",
     summary: "List the threads in a Group.",
     operands: "<group>",
@@ -1174,6 +1196,7 @@ const CHAT_VERBS = {
     },
   },
   watch: {
+    verb: "watch",
     capabilityId: "chat.inbox.read",
     summary:
       "Wait for the agent's unread messages. Repeat until interrupted; never mark messages read.",
@@ -1212,6 +1235,7 @@ const CHAT_VERBS = {
     },
   },
   inbox: {
+    verb: "inbox",
     capabilityId: "chat.inbox.read",
     summary:
       "List unread threads. For an agent, also list its unread requests: mentions of it, its DMs, and replies in threads it posted in.",
@@ -1222,6 +1246,7 @@ const CHAT_VERBS = {
     },
   },
   show: {
+    verb: "show",
     capabilityId: "chat.show",
     summary:
       "Show a thread or message and mark the thread read, or show a group's posts and conversation.",
@@ -1260,6 +1285,7 @@ const CHAT_VERBS = {
     },
   },
   post: {
+    verb: "post",
     capabilityId: "chat.post",
     summary: "Start a thread in a Group.",
     operands: "<group> <body>",
@@ -1291,6 +1317,7 @@ const CHAT_VERBS = {
     },
   },
   reply: {
+    verb: "reply",
     capabilityId: "chat.reply",
     summary: "Reply in a thread.",
     operands: "<thread> <body>",
@@ -1339,6 +1366,7 @@ const CHAT_VERBS = {
     return { thread };
   }),
   react: {
+    verb: "react",
     capabilityId: "chat.react",
     summary: "Add your reaction to a message, or remove it if it is already there.",
     operands: "<message> <emoji>",
@@ -1350,6 +1378,7 @@ const CHAT_VERBS = {
     },
   },
   delete: {
+    verb: "chatDelete",
     capabilityId: "chat.message.delete",
     summary:
       "Delete a message in a Group or a file's Comments: your own, or any as the owner or an admin.",
@@ -1366,6 +1395,7 @@ const CHAT_VERBS = {
     },
   },
   grep: {
+    verb: "grep",
     capabilityId: "chat.search",
     summary: "Search message text and thread titles.",
     operands: "<pattern>",
@@ -1418,6 +1448,7 @@ const CHAT_VERBS = {
     },
   },
   export: {
+    verb: "export",
     capabilityId: "chat.export",
     summary: "Save threads as Markdown files, one file per thread.",
     operands: "",
@@ -1450,6 +1481,7 @@ const operationId = (value: string | undefined) => {
 };
 const HISTORY_VERBS = {
   operation: {
+    verb: "historyOperation",
     capabilityId: "history.operation.read",
     summary: "List the paths changed by one operation.",
     operands: "<operation>",
@@ -1471,6 +1503,7 @@ const HISTORY_VERBS = {
     },
   },
   undo: {
+    verb: "historyUndo",
     capabilityId: "history.operation.undo",
     summary: "Undo a delete, move, or rename recorded in History.",
     operands: "<operation>",
@@ -1481,6 +1514,7 @@ const HISTORY_VERBS = {
     },
   },
   list: {
+    verb: "moments",
     capabilityId: "history.list",
     summary: "List changes to files, newest first.",
     operands: "[<path>]",
@@ -1521,6 +1555,7 @@ const HISTORY_VERBS = {
     },
   },
   show: {
+    verb: "moment",
     capabilityId: "history.read",
     summary: "Print a file's text as one change left it.",
     operands: "<change>",
@@ -1570,6 +1605,7 @@ function countFlag(input: VerbInput, flag: string): number | undefined {
 
 const COLLECTION_VERBS = {
   query: {
+    verb: "collectionQuery",
     capabilityId: "collection.query",
     summary: "List a Collection's records and their field values.",
     operands: "<collection>",
@@ -1614,6 +1650,7 @@ const COLLECTION_VERBS = {
     },
   },
   "read-record": {
+    verb: "collectionRecord",
     capabilityId: "collection.record.read",
     summary: "Read one record of a Collection and the history of its fields.",
     operands: "<collection> <record>",
@@ -1646,6 +1683,7 @@ const COLLECTION_VERBS = {
     },
   },
   "create-record": {
+    verb: "collectionCreateRecord",
     capabilityId: "collection.record.create",
     summary: "Create a record: a new Markdown file in the Collection's folder.",
     operands: "<collection> <name>",
@@ -1672,6 +1710,7 @@ const COLLECTION_VERBS = {
     },
   },
   validate: {
+    verb: "collectionValidate",
     capabilityId: null,
     summary: "Check a collection.yaml file and list its problems.",
     operands: "<path>",
@@ -1687,6 +1726,7 @@ const COLLECTION_VERBS = {
 
 const AUTOMATION_VERBS = {
   list: {
+    verb: "automationList",
     capabilityId: "automation.list",
     summary: "Read a Collection's automation definitions and on/off file state.",
     operands: "<collection>",
@@ -1698,6 +1738,7 @@ const AUTOMATION_VERBS = {
     },
   },
   host: {
+    verb: "automationHost",
     capabilityId: "automation.host.read",
     summary: "Read which computer, or the server, runs this workspace's automations.",
     operands: "",
@@ -1724,6 +1765,7 @@ const AUTOMATION_VERBS = {
     return { generation: integerFlag(generation, "--generation", { allowZero: true }) };
   }),
   switch: {
+    verb: "automationSwitch",
     capabilityId: "automation.switch",
     summary: "Switch one automation on or off in its file.",
     operands: "<collection> <automation> <on|off>",
@@ -1762,6 +1804,7 @@ const AUTOMATION_VERBS = {
     },
   },
   buttons: {
+    verb: "automationButtons",
     capabilityId: "automation.buttons.inspect",
     summary: "Inspect Button fields and the actions they require you to confirm.",
     operands: "<collection>",
@@ -1781,6 +1824,7 @@ const AUTOMATION_VERBS = {
     },
   },
   runs: {
+    verb: "automationRuns",
     capabilityId: "automation.runs.list",
     summary: "List an automation's runs on this computer, newest first.",
     operands: "<collection> <automation>",
@@ -1809,6 +1853,7 @@ const AUTOMATION_VERBS = {
     },
   },
   run: {
+    verb: "automationRun",
     capabilityId: "automation.run.read",
     summary: "Show one run: what started it, what each step changed, and why it failed.",
     operands: "<collection> <automation> <run>",
@@ -1833,6 +1878,7 @@ const AUTOMATION_VERBS = {
     },
   },
   retry: {
+    verb: "automationRetry",
     capabilityId: "automation.run.retry",
     summary: "Try a failed run again. It resumes after the last step that finished.",
     operands: "<collection> <automation> <run>",
@@ -1857,6 +1903,7 @@ const AUTOMATION_VERBS = {
     },
   },
   press: {
+    verb: "automationPress",
     capabilityId: "automation.button.press",
     summary: "Press a Button field on one record, as a person clicks it in dohc.",
     operands: "<collection> <button> <record>",
@@ -1902,6 +1949,7 @@ const AUTOMATION_VERBS = {
     },
   },
   validate: {
+    verb: "automationValidate",
     capabilityId: null,
     summary: "Check an automations.yaml file and list its problems.",
     operands: "<path>",
@@ -1920,6 +1968,7 @@ const ACCOUNT_DELETE_STRAY =
 
 const ACCOUNT_VERBS = {
   deletePreview: {
+    verb: "accountDeletePreview",
     capabilityId: "account.delete.preview",
     summary: "List what deleting the connected server account removes.",
     operands: "",
@@ -1932,6 +1981,7 @@ const ACCOUNT_VERBS = {
     },
   },
   delete: {
+    verb: "accountDelete",
     capabilityId: "account.delete",
     summary: "Delete the connected server account and the workspaces it owns on the server.",
     operands: "",
@@ -1977,6 +2027,7 @@ function directWholeNumber(value: string, name: string, min: number): number {
 
 const DIRECT_VERBS = {
   list: {
+    verb: "directList",
     capabilityId: "direct.list",
     summary: "List the signed-in account's direct conversations.",
     operands: "",
@@ -1986,6 +2037,7 @@ const DIRECT_VERBS = {
     },
   },
   read: {
+    verb: "directRead",
     capabilityId: "direct.read",
     summary: "Read messages in one direct conversation.",
     operands: "<conversationId>",
@@ -2012,6 +2064,7 @@ const DIRECT_VERBS = {
     },
   },
   send: {
+    verb: "directSend",
     capabilityId: "direct.send",
     summary: "Send a direct message in an existing conversation.",
     operands: "<conversationId> [body...]",
@@ -2064,6 +2117,7 @@ const DIRECT_VERBS = {
     },
   },
   attachment: {
+    verb: "directAttachment",
     capabilityId: "direct.read",
     summary: "Download a direct message attachment to a local file.",
     operands: "<conversationId> <attachmentId>",
@@ -2087,6 +2141,7 @@ const DIRECT_VERBS = {
     },
   },
   "mark-read": {
+    verb: "directMarkRead",
     capabilityId: "direct.read",
     summary: "Mark a direct conversation read through a sequence number.",
     operands: "<conversationId> <seq>",
@@ -2101,6 +2156,7 @@ const DIRECT_VERBS = {
     },
   },
   block: {
+    verb: "directBlock",
     capabilityId: "direct.block",
     summary: "Block or unblock the other person in a direct conversation.",
     operands: "<conversationId>",
@@ -2185,6 +2241,7 @@ function jsonVerb<Verb extends JsonRequestCommand["verb"]>(
     }
   };
   return {
+    verb,
     capabilityId,
     ...help,
     operands: "'<JSON>'",
@@ -2820,6 +2877,7 @@ function withDeclaredVerbs(
       throw new Error(`dohc ${group} ${name} is declared twice.`);
     const parse = DECLARED_PARSERS[cli.verb] as (input: VerbInput, command: string) => object;
     command.verbs[name] = {
+      verb: cli.verb,
       capabilityId,
       summary: cli.summary,
       operands: cli.operands,
@@ -2898,6 +2956,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     notes: ["Listing does not change whether rows are read."],
     verbs: {
       list: {
+        verb: "notices",
         capabilityId: "notice.list",
         summary:
           "List this workspace's Notices, newest first: each row's title, text, sender, time, whether you have read it, and where it opens.",
@@ -2960,6 +3019,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     notes: ["Only the owner's own agents can use them, in a synced workspace."],
     verbs: {
       list: {
+        verb: "webhookList",
         capabilityId: "workspace.webhooks.list",
         summary: "List this workspace's incoming webhooks and their recent deliveries.",
         operands: "",
@@ -3051,6 +3111,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     ],
     verbs: {
       stop: {
+        verb: "stopSync",
         capabilityId: "workspace.sync.stop",
         summary: "Stop this computer's sync after saving live document edits.",
         operands: "",
@@ -3079,6 +3140,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     ],
     verbs: {
       refresh: {
+        verb: "accessRefresh",
         capabilityId: "access.refresh",
         operands: "",
         summary: "Request fresh Sharing observations with the same pacing as opening Sharing.",
@@ -3091,6 +3153,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         },
       },
       object: {
+        verb: "accessObject",
         capabilityId: "access.object.read",
         summary: "Read the grants covering an object.",
         operands: "<reference-json>",
@@ -3109,6 +3172,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         },
       },
       sharing: {
+        verb: "accessSharing",
         capabilityId: "access.sharing.read",
         summary: "Page this workspace's granted shares or this account's received shares.",
         operands: "<granted|received>",
@@ -3128,6 +3192,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     notes: ["Requires the original workspace and its signed-in owner account."],
     verbs: {
       copy: {
+        verb: "shareCopy",
         capabilityId: "share.copy.read",
         summary: "Read a grant's share code and named-account invite link.",
         operands: "<shareId> <grantId>",
@@ -3139,6 +3204,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         },
       },
       agents: {
+        verb: "shareAgents",
         capabilityId: "share.link.agents.list",
         summary: "List the agents connected through a share link.",
         operands: "<shareId> <grantId>",
@@ -3156,6 +3222,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         },
       },
       disconnect: {
+        verb: "shareDisconnect",
         capabilityId: "share.link.agent.disconnect",
         summary: "Disconnect one agent from a share link.",
         operands: "<shareId> <grantId> <connectionId>",
@@ -3180,6 +3247,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     ],
     verbs: {
       list: {
+        verb: "members",
         capabilityId: "members.list",
         summary: "List people, invites, removed accounts, the member level, and the invite link.",
         operands: "",
@@ -3189,6 +3257,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         },
       },
       invite: {
+        verb: "members",
         capabilityId: "members.invite",
         summary:
           "Invite someone by email. dohc emails them an invitation when the server sends email, and inviting the same address again emails it again. They join when they sign in to dohc with that address.",
@@ -3201,12 +3270,14 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         },
       },
       remove: {
+        verb: "members",
         capabilityId: "members.remove",
         summary: "Remove a person or cancel an invite. Copies already on their computer stay.",
         operands: "<person>",
         parse: (input) => personRequest(input, "remove", "members remove"),
       },
       level: {
+        verb: "members",
         capabilityId: "members.level.set",
         summary:
           "Set what every member can do: view, comment, or edit. Admins and the owner always edit.",
@@ -3220,6 +3291,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         },
       },
       admin: {
+        verb: "members",
         capabilityId: "members.role.set",
         summary:
           "Make a member an admin. Admins invite, remove members, and manage the invite link.",
@@ -3227,18 +3299,21 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         parse: (input) => personRequest(input, "role", "members admin", "admin"),
       },
       member: {
+        verb: "members",
         capabilityId: "members.role.set",
         summary: "Make an admin a member again.",
         operands: "<person>",
         parse: (input) => personRequest(input, "role", "members member", "member"),
       },
       "let-back-in": {
+        verb: "members",
         capabilityId: "members.readmit",
         summary: "Let a removed account back in as a member.",
         operands: "<person>",
         parse: (input) => personRequest(input, "letBackIn", "members let-back-in"),
       },
       link: {
+        verb: "members",
         capabilityId: "members.link.change",
         summary: "Turn the invite link on or off, or reset it.",
         operands: "<on|off|reset>",
@@ -3259,6 +3334,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         },
       },
       group: {
+        verb: "members",
         capabilityId: "members.group.rule",
         summary:
           "Show or set what members can do in a Group: post, view, or none. Admins and the owner always post.",
@@ -3296,6 +3372,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         },
       },
       folder: {
+        verb: "members",
         capabilityId: "members.folder.rule",
         summary: "Set or clear access to a workspace folder.",
         operands: "<path>",
@@ -3347,6 +3424,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         },
       },
       "remove-folder-marker": {
+        verb: "members",
         capabilityId: "members.folder.marker.remove",
         summary: "Remove an unknown or unreadable folder marker.",
         operands: "<path>",
@@ -3358,6 +3436,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         },
       },
       end: {
+        verb: "members",
         capabilityId: "members.end",
         summary:
           "End membership for everyone. Members lose access; copies already on their computers stay.",
@@ -3425,6 +3504,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     notes: ["Undo removes the copy while it is unchanged."],
     verbs: {
       duplicate: {
+        verb: "fileDuplicate",
         capabilityId: "file.duplicate",
         summary: "Duplicate one file beside its source.",
         operands: "<path>",
@@ -3450,6 +3530,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     ],
     verbs: {
       list: {
+        verb: "versionList",
         capabilityId: "version.list",
         summary: "List the versions and which one is active.",
         operands: "",
@@ -3464,6 +3545,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         },
       },
       compare: {
+        verb: "versionCompare",
         capabilityId: "version.compare",
         summary: "List the files that differ between Main and a version.",
         operands: "<version>",
@@ -3484,6 +3566,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         },
       },
       conflicts: {
+        verb: "versionConflicts",
         capabilityId: "version.conflicts.list",
         summary: "List open conflicts from merges and from sync.",
         operands: "",
@@ -3502,6 +3585,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         },
       },
       create: {
+        verb: "versionCreate",
         capabilityId: "version.create",
         summary: "Create a version from the active one and switch to it.",
         operands: "<name>",
@@ -3515,6 +3599,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         },
       },
       switch: {
+        verb: "versionSwitch",
         capabilityId: "version.switch",
         summary: "Switch the workspace folder to a version.",
         operands: "<version>",
@@ -3525,6 +3610,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         }),
       },
       merge: {
+        verb: "versionMerge",
         capabilityId: "version.merge",
         summary: "Merge a version into Main.",
         operands: "<version>",
@@ -3537,6 +3623,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         }),
       },
       update: {
+        verb: "versionUpdate",
         capabilityId: "version.update",
         summary: "Bring Main's changes into a version made from Main.",
         operands: "<version>",
@@ -3549,6 +3636,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         }),
       },
       archive: {
+        verb: "versionArchive",
         capabilityId: "version.archive",
         summary: "Archive a version.",
         operands: "<version>",
@@ -3562,6 +3650,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         }),
       },
       restore: {
+        verb: "versionArchive",
         capabilityId: "version.archive",
         summary: "Restore an archived version.",
         operands: "<version>",
@@ -3573,6 +3662,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         }),
       },
       resolve: {
+        verb: "versionResolve",
         capabilityId: "version.conflict.resolve",
         summary: "Resolve an open conflict.",
         operands: "<conflict> [-]",
@@ -3641,6 +3731,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     ],
     verbs: {
       info: {
+        verb: "workspaceInfo",
         capabilityId: null,
         summary: "List the workspaces on this computer: each one's id, kind, and folder.",
         operands: "",
@@ -3653,6 +3744,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         },
       },
       status: {
+        verb: "workspaceStatus",
         capabilityId: "workspace.status",
         summary:
           "Report this workspace's role (owner, joined, or shared-view) and live sync state.",

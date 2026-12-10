@@ -20,9 +20,6 @@ import { OwnerAppResponsesResult, type OwnerAppResponsesRequest } from "@dohc/cl
 import {
   CLI_JSON_SCHEMA_VERSION,
   cliResultSchemas,
-  DECLARED_VERBS,
-  DECLARED_WRITES,
-  type DeclaredWrite,
   type CliVerb as CliSocketVerb,
 } from "@dohc/cli/protocol";
 import { DECLARATION_FAMILIES } from "@dohc/workspace-contracts/all-declarations";
@@ -141,63 +138,6 @@ export const APP_RESPONSE_RESULTS: Record<string, OwnerAppResponsesRequest["acti
   "undo-responses": "undo",
 };
 
-// The socket verb whose result each `dohc history` verb prints.
-export const HISTORY_RESULTS: Record<string, CliSocketVerb> = {
-  operation: "historyOperation",
-  undo: "historyUndo",
-  list: "moments",
-  show: "moment",
-  "agent-run-plan": "planUndoAgentRun",
-  "undo-agent-run": "undoAgentRun",
-};
-
-export const VERSION_RESULTS: Record<string, CliSocketVerb> = {
-  list: "versionList",
-  compare: "versionCompare",
-  conflicts: "versionConflicts",
-  create: "versionCreate",
-  switch: "versionSwitch",
-  merge: "versionMerge",
-  update: "versionUpdate",
-  archive: "versionArchive",
-  restore: "versionArchive",
-  resolve: "versionResolve",
-};
-
-export const SYNC_RESULTS: Record<string, CliSocketVerb> = { stop: "stopSync" };
-export const NOTICES_RESULTS: Record<string, CliSocketVerb> = { list: "notices" };
-const WEBHOOK_RESULTS: Record<string, CliSocketVerb> = {
-  list: "webhookList",
-  ...declaredWriteSocketVerbs("webhook"),
-};
-const NOTES_RESULTS: Record<string, CliSocketVerb> = declaredWriteSocketVerbs("notes");
-const UPDATE_RESULTS: Record<string, CliSocketVerb> = declaredWriteSocketVerbs("update");
-const SHARE_RESULTS: Record<string, CliSocketVerb> = {
-  copy: "shareCopy",
-  agents: "shareAgents",
-  disconnect: "shareDisconnect",
-};
-const MEMBERS_RESULTS: Record<string, CliSocketVerb> = {
-  list: "members",
-  invite: "members",
-  remove: "members",
-  level: "members",
-  admin: "members",
-  member: "members",
-  "let-back-in": "members",
-  link: "members",
-  end: "members",
-  group: "members",
-  folder: "members",
-  "remove-folder-marker": "members",
-};
-
-export const ACCESS_RESULTS: Record<string, CliSocketVerb> = {
-  refresh: "accessRefresh",
-  object: "accessObject",
-  sharing: "accessSharing",
-};
-
 const ACCESS_NOTES = [
   "The object and sharing verbs return only the allowlisted AccessAnswer fields shown below, with at most 100 rows per page. They never return credentials, bearer URLs, invitation URLs, share codes, or link URLs.",
   "Share queries use the current observation. Use `dohc access refresh` to request fresh Sharing inventories through the same paced owner as opening Sharing. Its `status` is `requested`, `joined`, `paced`, or `unavailable`. Unavailable answers include `reason`: `signed-out` or `unreadable`. Requested and joined wait for started or existing attempts to settle, without promising success. Within a minute of the workspace's last check, it waits for the next one. Paced means only shares with you follow the existing refresh schedule. Read `dohc access sharing` afterward to inspect observations. `freshness` is `fresh`, `stale`, or `unknown`; `checkedAtMs` is the observation timestamp in milliseconds, or null when unknown. `coverage` names the observed scope and whether it is complete. Its `observation` is `interval`: pages do not form an atomic snapshot. `nextCursor` continues the answer, or is null at the end.",
@@ -206,63 +146,10 @@ const ACCESS_NOTES = [
   "Collection answers report current access and capabilities, not share grants.",
 ].join("\n\n");
 
-export const ACCOUNT_RESULTS: Record<string, CliSocketVerb> = {
-  deletePreview: "accountDeletePreview",
-  delete: "accountDelete",
-};
-
-export const DIRECT_RESULTS: Record<string, CliSocketVerb> = {
-  list: "directList",
-  read: "directRead",
-  send: "directSend",
-  attachment: "directAttachment",
-  "mark-read": "directMarkRead",
-  block: "directBlock",
-};
-
-const DOCUMENT_RESULTS: Record<string, CliSocketVerb> = {
-  read: "documentRead",
-  held: "documentHeld",
-  "held-change": "heldNoteChange",
-  edit: "documentEdit",
-  create: "documentCreate",
-  "set-fields": "collectionSetFields",
-  chats: "fileChats",
-  comment: "fileChatStart",
-  "kept-edits": "liveKeptEdits",
-  "save-recovery-copy": "saveRecoveryCopy",
-  "retry-kept-edits": "retryKeptEdits",
-  "stop-again": "stopAgain",
-  "keep-outside-change": "keepOutsideChange",
-  live: "liveDocuments",
-  stop: "liveStop",
-  "outside-changes": "outsideChanges",
-  ...declaredWriteSocketVerbs("document"),
-};
-
-const COLLECTION_RESULTS: Record<string, CliSocketVerb> = {
-  query: "collectionQuery",
-  "read-record": "collectionRecord",
-  "create-record": "collectionCreateRecord",
-};
-
 const LOCAL_RESULTS: Record<string, z.ZodType> = {
   "collection validate": ValidateResult,
   "automation validate": ValidateResult,
   "workspace info": WorkspaceInfoResult,
-};
-
-// The socket verb whose result each `dohc automation` verb prints.
-export const AUTOMATION_RESULTS: Record<string, CliSocketVerb> = {
-  list: "automationList",
-  switch: "automationSwitch",
-  buttons: "automationButtons",
-  runs: "automationRuns",
-  run: "automationRun",
-  retry: "automationRetry",
-  press: "automationPress",
-  host: "automationHost",
-  ...declaredWriteSocketVerbs("automation"),
 };
 
 // Command lines for every `dohc chat` verb. reference.test.ts parses each one
@@ -1025,100 +912,13 @@ function shellBlock(line: string): string {
   return "```sh\n" + line + "\n```";
 }
 
-// The socket verb of each declared verb of one command, by the verb's name.
-function declaredSocketVerbs(command: string): Record<string, CliSocketVerb> {
-  return Object.fromEntries(
-    Object.values(DECLARED_VERBS)
-      .filter(({ cli }) => cli.command[0] === command)
-      .map(({ cli }) => [cli.command[1], cli.verb]),
-  );
-}
-
-function declaredWriteSocketVerbs(command: string): Record<string, CliSocketVerb> {
-  return Object.fromEntries(
-    Object.values<DeclaredWrite>(DECLARED_WRITES).flatMap(({ cli, socket }) =>
-      "none" in cli || cli.command[0] !== command ? [] : [[cli.command[1], socket.verb]],
-    ),
-  );
-}
-
-// The chat commands whose socket verb has another name.
-export const CHAT_SOCKET_VERBS: Record<string, CliSocketVerb> = {
-  ...declaredSocketVerbs("chat"),
-  "create-group": "groupCreate",
-  delete: "chatDelete",
-  ...declaredWriteSocketVerbs("chat"),
-};
-
-// What a verb returns. Chat, history, Access, automation, and account verbs print their socket verb's
-// result; the JSON verbs of `dataset` and `app` return the result kinds
-// listed above.
-function verbReturns(command: string, name: string): string {
+// What a verb returns. Most verbs print their socket verb's result; the JSON
+// verbs of `dataset` and `app` return the result kinds listed above.
+function verbReturns(command: string, name: string, spec: CliVerbSpec): string {
   const local = LOCAL_RESULTS[`${command} ${name}`];
   if (local) {
     const shape = shapeText(jsonSchema(local, "output")).replace(/^\{ /, "{ schemaVersion, ");
     return `With \`--json\`, prints \`${shape}\`.`;
-  }
-  const socketVerb =
-    command === "file" && name === "duplicate"
-      ? "fileDuplicate"
-      : command === "links"
-        ? declaredSocketVerbs("links")[name]
-        : command === "inbox"
-          ? { ...declaredSocketVerbs("inbox"), ...declaredWriteSocketVerbs("inbox") }[name]
-          : command === "drawing"
-            ? { ...declaredSocketVerbs("drawing"), ...declaredWriteSocketVerbs("drawing") }[name]
-            : command === "workspace"
-              ? name === "status"
-                ? "workspaceStatus"
-                : declaredSocketVerbs("workspace")[name]
-              : command === "member-apps"
-                ? {
-                    ...declaredSocketVerbs("member-apps"),
-                    ...declaredWriteSocketVerbs("member-apps"),
-                  }[name]
-                : command === "chat"
-                  ? (CHAT_SOCKET_VERBS[name] ?? name)
-                  : command === "history"
-                    ? HISTORY_RESULTS[name]
-                    : command === "document"
-                      ? DOCUMENT_RESULTS[name]
-                      : command === "automation"
-                        ? AUTOMATION_RESULTS[name]
-                        : command === "access"
-                          ? ACCESS_RESULTS[name]
-                          : command === "sync"
-                            ? SYNC_RESULTS[name]
-                            : command === "notices"
-                              ? NOTICES_RESULTS[name]
-                              : command === "share"
-                                ? SHARE_RESULTS[name]
-                                : command === "webhook"
-                                  ? WEBHOOK_RESULTS[name]
-                                  : command === "notes"
-                                    ? NOTES_RESULTS[name]
-                                    : command === "update"
-                                      ? UPDATE_RESULTS[name]
-                                      : command === "members"
-                                        ? MEMBERS_RESULTS[name]
-                                        : command === "version"
-                                          ? VERSION_RESULTS[name]
-                                          : command === "account"
-                                            ? ACCOUNT_RESULTS[name]
-                                            : command === "direct"
-                                              ? DIRECT_RESULTS[name]
-                                              : command === "collection"
-                                                ? COLLECTION_RESULTS[name]
-                                                : undefined;
-  if (socketVerb !== undefined) {
-    if (!Object.hasOwn(cliResultSchemas, socketVerb))
-      throw new Error(`dohc ${command} ${name} has no result schema.`);
-    const result = jsonSchema(cliResultSchemas[socketVerb as CliSocketVerb], "output");
-    const shapes = (branches(result) ?? [result]).map((branch) =>
-      shapeText(branch).replace(/^\{ /, "{ schemaVersion, "),
-    );
-    const socketNote = command === "access" ? ` Uses socket verb \`${socketVerb}\`.` : "";
-    return `With \`--json\`, prints ${shapes.map((shape) => `\`${shape}\``).join(" or ")}.${socketNote}`;
   }
   if (command === "dataset") {
     return returnsLine(
@@ -1143,7 +943,14 @@ function verbReturns(command: string, name: string): string {
       ),
     );
   }
-  throw new Error(`The reference has no results for dohc ${command}.`);
+  if (!Object.hasOwn(cliResultSchemas, spec.verb))
+    throw new Error(`dohc ${command} ${name} has no result schema.`);
+  const result = jsonSchema(cliResultSchemas[spec.verb as CliSocketVerb], "output");
+  const shapes = (branches(result) ?? [result]).map((branch) =>
+    shapeText(branch).replace(/^\{ /, "{ schemaVersion, "),
+  );
+  const socketNote = command === "access" ? ` Uses socket verb \`${spec.verb}\`.` : "";
+  return `With \`--json\`, prints ${shapes.map((shape) => `\`${shape}\``).join(" or ")}.${socketNote}`;
 }
 
 function verbSection(command: string, name: string, verb: CliVerbSpec): string {
@@ -1165,7 +972,7 @@ function verbSection(command: string, name: string, verb: CliVerbSpec): string {
     verb.fields
       ? argumentList(jsonSchema(z.object(verb.fields), "input"), ["action"], verb.required)
       : "",
-    verbReturns(command, name),
+    verbReturns(command, name, verb),
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -1180,26 +987,6 @@ function commandSection(name: string, command: CliCommandSpec): string {
       ...Object.keys(APP_RESULTS),
       ...Object.keys(APP_RESPONSE_RESULTS),
     ]);
-  if (name === "history")
-    checkCovered(name, Object.keys(command.verbs), Object.keys(HISTORY_RESULTS));
-  if (name === "document")
-    checkCovered(name, Object.keys(command.verbs), Object.keys(DOCUMENT_RESULTS));
-  if (name === "collection")
-    checkCovered(name, Object.keys(command.verbs), Object.keys(COLLECTION_RESULTS));
-  if (name === "automation")
-    checkCovered(name, Object.keys(command.verbs), Object.keys(AUTOMATION_RESULTS));
-  if (name === "version")
-    checkCovered(name, Object.keys(command.verbs), Object.keys(VERSION_RESULTS));
-  if (name === "sync") checkCovered(name, Object.keys(command.verbs), Object.keys(SYNC_RESULTS));
-  if (name === "share") checkCovered(name, Object.keys(command.verbs), Object.keys(SHARE_RESULTS));
-  if (name === "members")
-    checkCovered(name, Object.keys(command.verbs), Object.keys(MEMBERS_RESULTS));
-  if (name === "access")
-    checkCovered(name, Object.keys(command.verbs), Object.keys(ACCESS_RESULTS));
-  if (name === "account")
-    checkCovered(name, Object.keys(command.verbs), Object.keys(ACCOUNT_RESULTS));
-  if (name === "direct")
-    checkCovered(name, Object.keys(command.verbs), Object.keys(DIRECT_RESULTS));
   const jsonOperands = [
     ...new Set(verbs.filter(([, verb]) => verb.fields).map(([, verb]) => verb.operands)),
   ];
