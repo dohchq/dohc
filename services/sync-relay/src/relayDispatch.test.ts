@@ -1,4 +1,5 @@
 import { afterAll, expect, it } from "vitest";
+import { parseRoute } from "./relayRoute";
 import { RELAY_ROUTES } from "./relayRoutes";
 import {
   claimWorkspace,
@@ -15,14 +16,15 @@ afterAll(async () => {
 
 const WS = "ws-owned";
 const SHA = "a".repeat(64);
+const DATASET = "00000000-0000-4000-8000-000000000000";
 
 type RouteName = keyof typeof RELAY_ROUTES;
-type OwnerTierRoute = {
-  [K in RouteName]: (typeof RELAY_ROUTES)[K]["tier"] extends "owner" | "desktop-owner" ? K : never;
+type RouteOfTier<T> = {
+  [K in RouteName]: (typeof RELAY_ROUTES)[K]["tier"] extends T ? K : never;
 }[RouteName];
 
 // One sample per route whose tier makes dispatch check ownership. A new one must add its path.
-const OWNER_TIER_SAMPLES: Record<OwnerTierRoute, string> = {
+const OWNER_TIER_SAMPLES: Record<RouteOfTier<"owner" | "desktop-owner">, string> = {
   "owner-collection-writes": `/sync/${WS}/collection-writes/grant-0`,
   "blob-have": `/sync/${WS}/blobs/have`,
   blob: `/sync/${WS}/blobs/${SHA}`,
@@ -49,15 +51,19 @@ const OWNER_TIER_SAMPLES: Record<OwnerTierRoute, string> = {
   "workspace-outbound-dispatch": `/sync/${WS}/webhooks/outbound-dispatch`,
 };
 
-// Tier `handler` routes whose handlers check ownership themselves.
-const SELF_CHECKED_SAMPLES: Partial<Record<RouteName, string>> = {
+// One sample per route whose tier takes a Bearer for its workspace. Its handler checks standing.
+const BEARER_TIER_SAMPLES: Record<RouteOfTier<"bearer">, string> = {
+  dataset: `/sync/${WS}/datasets`,
+  "dataset-replica": `/sync/${WS}/datasets/${DATASET}/replica/page`,
   "owner-app-publication": `/sync/${WS}/app-publications`,
   "owner-app-responses": `/sync/${WS}/app-responses/grant-0`,
+  "automation-presses": `/sync/${WS}/automation-presses`,
   "automation-host": `/sync/${WS}/automation-host`,
   "automation-server": `/sync/${WS}/automation-server/runs`,
   "held-documents": `/sync/${WS}/held-documents`,
   "live-pauses": `/sync/${WS}/live-pauses`,
   "live-notes": `/sync/${WS}/live-notes`,
+  "workspace-name": `/sync/workspaces/${WS}/name`,
 };
 
 const CALLERS = {
@@ -66,13 +72,16 @@ const CALLERS = {
   recipient: "Bearer user:ana",
 };
 
-it("samples exactly the routes whose tier checks ownership", () => {
-  const ownerTier = Object.entries(RELAY_ROUTES)
-    .filter(([, { tier }]) => tier === "owner" || tier === "desktop-owner")
-    .map(([name]) => name);
-  expect(Object.keys(OWNER_TIER_SAMPLES).sort()).toEqual(ownerTier.sort());
-  for (const name of Object.keys(SELF_CHECKED_SAMPLES)) {
-    expect(RELAY_ROUTES[name as RouteName].tier).toBe("handler");
+it("samples exactly the routes whose tier checks ownership or the workspace's Bearer, each by its own path", () => {
+  const ofTier = (...tiers: string[]) =>
+    Object.entries(RELAY_ROUTES)
+      .filter(([, { tier }]) => tiers.includes(tier))
+      .map(([name]) => name)
+      .sort();
+  expect(Object.keys(OWNER_TIER_SAMPLES).sort()).toEqual(ofTier("owner", "desktop-owner"));
+  expect(Object.keys(BEARER_TIER_SAMPLES).sort()).toEqual(ofTier("bearer"));
+  for (const [name, path] of Object.entries({ ...OWNER_TIER_SAMPLES, ...BEARER_TIER_SAMPLES })) {
+    expect(parseRoute({ url: `http://relay.test${path}` }).route).toBe(name);
   }
 });
 
@@ -108,12 +117,14 @@ it("refuses a stranger, a member and a share recipient exactly like a workspace 
     return `${response.status} ${await response.text()}`;
   };
   const admitted: string[] = [];
-  for (const [route, path] of Object.entries({ ...OWNER_TIER_SAMPLES, ...SELF_CHECKED_SAMPLES })) {
+  for (const [route, path] of Object.entries({ ...OWNER_TIER_SAMPLES, ...BEARER_TIER_SAMPLES })) {
     for (const [caller, authorization] of Object.entries(CALLERS)) {
       for (const method of ["GET", "POST", "PUT", "DELETE"]) {
         const actual = await answer(path!, method, authorization);
         const missing = await answer(path!.replace(WS, "ws-missing"), method, authorization);
-        if (actual !== missing || Number(actual.slice(0, 3)) < 400)
+        const status = Number(actual.slice(0, 3));
+        // A 5xx is a crash, not a refusal.
+        if (actual !== missing || status < 400 || status >= 500)
           admitted.push(`${route} ${caller} ${method}: ${actual} (missing: ${missing})`);
       }
     }
