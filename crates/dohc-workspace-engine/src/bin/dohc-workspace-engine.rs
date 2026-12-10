@@ -2067,8 +2067,6 @@ mod tests {
         }
     }
 
-    #[derive(Debug)]
-
     /// A pre-closed events channel for transports whose test does not
     /// exercise event delivery.
     fn no_events() -> tokio::sync::mpsc::Receiver<EngineEventNotice> {
