@@ -213,10 +213,6 @@ impl SessionTurn {
             _gate: gate,
         }
     }
-
-    pub(super) fn handle(&self) -> &WorkspaceHandle {
-        &self.handle
-    }
 }
 
 pub(super) type UnfinishedCloses = Arc<Mutex<HashMap<String, UnfinishedClose>>>;
