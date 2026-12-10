@@ -10,6 +10,7 @@ import {
   feedItems,
   localAuthor,
   localMessage,
+  reconcileUnreadSeen,
   segmentWords,
   serverMessage,
   streamUnread,
@@ -537,5 +538,30 @@ describe("the New line", () => {
     expect(directUnread(dm, "me", 2)).toEqual({ firstId: "d1", count: 2 });
     expect(directUnread(dm, "me", 9)).toEqual({ firstId: "d1", count: 2 });
     expect(directUnread([{ messageId: "d1", authorId: "me" }], "me", 1)).toBeNull();
+  });
+
+  it("reconciles the unread pill for offscreen-above, already-visible, anchored-below, and sticky-seen states", () => {
+    const unread = { firstId: "m2", count: 2 };
+    const items = conversationItems(messages(), at, [], unread);
+    const unreadIndex = items.findIndex((item) => item.type === "unread");
+    expect(unreadIndex).toBe(2);
+
+    // Late-arriving unread with only the bottom row viewable marks away immediately.
+    const away = reconcileUnreadSeen(null, unread, items, unreadIndex, new Set(["m3"]));
+    expect(away).toEqual({ unread, state: "away" });
+    // Unchanged scroll below the New line keeps referential identity.
+    expect(reconcileUnreadSeen(away, unread, items, unreadIndex, new Set(["m3"]))).toBe(away);
+    // Viewing either the unread divider or its first unread message marks seen and stays sticky.
+    const seen = reconcileUnreadSeen(away, unread, items, unreadIndex, new Set(["unread", "m2"]));
+    expect(seen).toEqual({ unread, state: "seen" });
+    expect(reconcileUnreadSeen(seen, unread, items, unreadIndex, new Set(["m3"]))).toBe(seen);
+    expect(reconcileUnreadSeen(null, unread, items, unreadIndex, new Set(["m2", "m3"]))).toEqual({
+      unread,
+      state: "seen",
+    });
+    // Viewing above the New line (as in a thread opened at its post) keeps the upward pill hidden.
+    expect(reconcileUnreadSeen(null, unread, items, unreadIndex, new Set(["m1"]))).toBeNull();
+    // Stale keys from another conversation leave state untouched.
+    expect(reconcileUnreadSeen(null, unread, items, unreadIndex, new Set(["other"]))).toBeNull();
   });
 });

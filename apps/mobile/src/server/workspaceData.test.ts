@@ -331,6 +331,39 @@ describe("the change feed", () => {
     );
   });
 
+  it("marks an unsubscribed view stale on state until a fresh read replaces it", async () => {
+    const server = testServer();
+    const fresh = deferred<Answer>();
+    let reads = 0;
+    server.on("POST", "/sync/ws-a/ops/chat", () =>
+      ++reads === 1 ? ops(thread("thread-1", "first"), "0.5.2") : fresh.promise,
+    );
+    const change = deferred<Answer>();
+    server.on("GET", feedPath("ws-a", "0.5.2"), () => change.promise);
+    server.on("GET", feedPath("ws-a", "0.6.2"), held);
+    const { data } = open(server);
+    const view = views.thread("thread-1");
+    const body = () => {
+      const value = data.state(view).value;
+      return value && "messages" in value ? value.messages[0]?.body : undefined;
+    };
+    const stop = data.subscribe(view, () => {});
+    await vi.waitFor(() => expect(body()).toBe("first"));
+    expect(data.state(view).stale).toBeUndefined();
+    stop();
+
+    change.resolve(feed({ cursor: "0.6.2", changed: { chats: ["thread-1"] } }));
+    await vi.waitFor(() => expect(data.state(view).stale).toBe(true));
+    expect(data.state(view).loading).toBe(false);
+
+    data.subscribe(view, () => {});
+    expect(data.state(view).stale).toBe(true);
+    expect(data.state(view).loading).toBe(true);
+    fresh.resolve(ops(thread("thread-1", "second"), "0.6.2"));
+    await vi.waitFor(() => expect(data.state(view).stale).toBeUndefined());
+    expect(body()).toBe("second");
+  });
+
   it("goes back to an older read's cursor, so it misses nothing made after that read", async () => {
     const server = testServer();
     server.on("POST", "/sync/ws-a/ops/listFiles", ops(files(), "0.5.2"));

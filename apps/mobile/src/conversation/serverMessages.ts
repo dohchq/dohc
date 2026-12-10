@@ -438,6 +438,41 @@ export function directUnread(
   return oldestOther ? { firstId: oldestOther, count: seen } : null;
 }
 
+/** Whether the New line has been on screen since `unread` was taken, or is still away above it. */
+export interface UnreadSeen {
+  readonly unread: Unread | null;
+  readonly state: "away" | "seen";
+}
+
+/**
+ * Reconciles the unread pill against the currently viewable list keys. Once seen, the line stays seen; when the New
+ * line sits below the viewport (as in a thread opened at its post), the upward pill stays hidden; an unchanged state
+ * keeps its object so scrolling draws nothing.
+ */
+export function reconcileUnreadSeen(
+  seen: UnreadSeen | null,
+  unread: Unread | null,
+  items: readonly ConversationItem[],
+  unreadIndex: number,
+  viewableKeys: ReadonlySet<string>,
+): UnreadSeen | null {
+  if (!unread || unreadIndex < 0) return seen;
+  if (seen?.unread === unread && seen.state === "seen") return seen;
+  if (viewableKeys.has("unread") || viewableKeys.has(unread.firstId))
+    return { unread, state: "seen" };
+  let minVisible = -1;
+  for (let index = 0; index < items.length; index += 1) {
+    if (viewableKeys.has(items[index]!.key)) {
+      minVisible = index;
+      break;
+    }
+  }
+  if (minVisible < 0) return seen;
+  if (minVisible < unreadIndex) return seen?.unread === unread ? null : seen;
+  if (seen?.unread === unread && seen.state === "away") return seen;
+  return { unread, state: "away" };
+}
+
 /**
  * The server's messages under their days, then the messages only this phone has, each with its own byline. `unread`
  * puts the New line above the first message the reader hadn't read, which starts its own run.

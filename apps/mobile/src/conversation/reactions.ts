@@ -17,24 +17,25 @@ export function confirmedReactions(
   reactions: readonly ChatReaction[],
   accountId: string,
 ): Reaction[] {
-  const byEmoji = new Map<string, { count: number; mine: boolean; authors: Set<string> }>();
+  const byEmoji = new Map<string, { count: number; mine: boolean; authors: Map<string, string> }>();
   for (const reaction of reactions) {
     const emoji = emojiKey(reaction.emoji);
     let entry = byEmoji.get(emoji);
     if (!entry) {
-      entry = { count: 0, mine: false, authors: new Set() };
+      entry = { count: 0, mine: false, authors: new Map() };
       byEmoji.set(emoji, entry);
     }
     entry.count += 1;
     entry.mine ||= reaction.authorKind === "human" && reaction.authorId === accountId;
     const name = reaction.authorName.trim();
-    if (name !== "") entry.authors.add(name);
+    const actor = `${reaction.authorKind}:${reaction.authorId}`;
+    if (name !== "" && !entry.authors.has(actor)) entry.authors.set(actor, name);
   }
   return [...byEmoji].map(([emoji, { count, mine, authors }]) => ({
     emoji,
     count,
     ...(mine ? { mine } : {}),
-    ...(authors.size > 0 ? { authors: [...authors] } : {}),
+    ...(authors.size > 0 ? { authors: [...authors.values()] } : {}),
   }));
 }
 

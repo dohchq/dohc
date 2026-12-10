@@ -82,7 +82,7 @@ describe("the server's reactions", () => {
     ]);
   });
 
-  it("name who reacted once each, in order, leaving out a blank name", () => {
+  it("name each distinct reactor once in order, keeping people who share a name and leaving out blank names", () => {
     const named = (emoji: string, authorId: string, authorName: string): ChatReaction => ({
       ...by(emoji, authorId),
       authorName,
@@ -92,6 +92,7 @@ describe("the server's reactions", () => {
         [
           named("👍", "u-2", "Maya"),
           named("👍", "a-1", "Scout"),
+          named("👍", "u-2", "Maya"),
           named("👍", "u-3", "Maya"),
           named("👍", "u-4", "  "),
           named("🎉", "u-5", ""),
@@ -99,7 +100,7 @@ describe("the server's reactions", () => {
         "u-1",
       ),
     ).toEqual([
-      { emoji: "👍", count: 4, authors: ["Maya", "Scout"] },
+      { emoji: "👍", count: 5, authors: ["Maya", "Scout", "Maya"] },
       { emoji: "🎉", count: 1 },
     ]);
   });

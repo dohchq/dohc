@@ -6,7 +6,7 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useRef,
+  useMemo,
   useState,
   type ReactNode,
 } from "react";
@@ -53,28 +53,14 @@ export function PicturesProvider({ children }: { children: ReactNode }) {
     if (instance !== null) setNeededFor(instance);
   }, [instance]);
   const files = useView(needed ? views.files : null).state.value;
-  const kept = useRef<ReadonlyMap<string, string> | null>(null);
-  let paths = kept.current;
-  if (!files) {
-    paths = null;
-  } else if (
-    !paths ||
-    paths.size !== files.length ||
-    files.some((file) => paths!.get(file.objectId) !== file.path)
-  ) {
-    paths = new Map(files.map((file) => [file.objectId, file.path]));
-  }
-  kept.current = paths;
-  const value = useRef<{
-    readonly paths: ReadonlyMap<string, string> | null;
-    readonly need: () => void;
-  }>({ paths, need });
-  if (value.current.paths !== paths || value.current.need !== need) {
-    value.current = { paths, need };
-  }
+  const paths = useMemo(
+    () => (files ? new Map(files.map((file) => [file.objectId, file.path])) : null),
+    [files],
+  );
+  const value = useMemo(() => ({ paths, need }), [paths, need]);
   return (
     <Pictures.Provider value={cache}>
-      <FilePaths.Provider value={value.current}>{children}</FilePaths.Provider>
+      <FilePaths.Provider value={value}>{children}</FilePaths.Provider>
     </Pictures.Provider>
   );
 }

@@ -21,7 +21,6 @@ import {
 } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
-import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useAccountStores, useSignIn } from "../account/AccountProvider";
 import { canWriteFiles } from "../server/fileWrites";
@@ -80,14 +79,7 @@ import {
 } from "./conversationWrites";
 import { PicturesProvider } from "./MessageFiles";
 import { MessageRow, PostRow } from "./MessageRow";
-import {
-  JumpToLatest,
-  JumpToUnread,
-  NewLine,
-  nextUnreadSeen,
-  useUnreadOnce,
-  type UnreadSeen,
-} from "./JumpToLatest";
+import { JumpToLatest, NewLine, useJumpToUnread, useUnreadOnce } from "./JumpToLatest";
 import { useChatFiles, type ChatFiles } from "./useChatFiles";
 import { ComposerBar, RevealAboveComposer, useRevealAboveComposer } from "./revealAboveComposer";
 import { createDraftLanes } from "./drafts";
@@ -1252,10 +1244,18 @@ function Stream({
     () => (shownLane ? <LaneSwitch lane={shownLane} onChoose={chooseLane} /> : null),
     [shownLane, chooseLane],
   );
+  // Take the unread boundary from a fresh read, or immediately from an up-to-date cache when it already holds unread
+  // items (so markShownLanes can't move readPosition past them before useFreshRead lands).
   const unread = useUnreadOnce(
     `${data?.workspaceId ?? ""}:${groupId}:${shownLane ?? ""}`,
-    !feed && stream !== null && items !== undefined && !state.fromCache && chats != null,
+    !feed &&
+      stream !== null &&
+      items !== undefined &&
+      !state.stale &&
+      !state.loading &&
+      chats != null,
     () => streamUnread(items ?? [], stream?.readPosition ?? null, group?.unreadCount ?? 0),
+    !state.fromCache,
   );
   return (
     <Conversation
@@ -1377,15 +1377,25 @@ function Thread({
   const answersOf = writes?.answers;
   const answers = useMemo(() => answersOf?.(() => byIdNow.current, noPosts), [answersOf, byIdNow]);
   // Snapshot the chat list's per-thread unread count once when the thread opens, without subscribing Thread to chat-list updates.
+  // Require a non-stale read (or a cache already containing every message chats knows about) so stale tails never misplace New.
+  const chatsSnapshot = data?.state(views.chats).value ?? null;
+  const threadGroup = chatsSnapshot?.find((group) => threadId in group.unreadByThread) ?? null;
+  const threadUnreadCount = threadGroup?.unreadByThread[threadId] ?? 0;
+  const threadExpected = threadGroup?.messagesByThread[threadId];
+  const cachedThreadComplete =
+    state.fromCache === true &&
+    thread !== null &&
+    threadExpected !== undefined &&
+    thread.messages.length >= threadExpected;
   const unread = useUnreadOnce(
     `${data?.workspaceId ?? ""}:${threadId}`,
-    thread !== null && !state.fromCache,
-    () => {
-      const chats = data?.state(views.chats).value;
-      const unreadCount =
-        chats?.reduce((found, group) => found || (group.unreadByThread[threadId] ?? 0), 0) ?? 0;
-      return threadUnread(thread?.messages ?? [], unreadCount);
-    },
+    thread !== null &&
+      chatsSnapshot !== null &&
+      !state.stale &&
+      !state.loading &&
+      (!state.fromCache || cachedThreadComplete),
+    () => threadUnread(thread?.messages ?? [], threadUnreadCount),
+    !state.fromCache,
   );
   const wakeTarget = useMemo<WakeTarget>(() => ({ kind: "thread", threadId }), [threadId]);
   const wakeThreads = useMemo(() => (thread ? new Set([threadId]) : null), [thread, threadId]);
@@ -1546,47 +1556,22 @@ const Conversation = memo(function Conversation({
   );
   // While the New line hasn't been on screen, a pill over the list goes up to it.
   // Keep one stable viewability callback from mount in chats so LegendList always reports when the New line arrives.
-  const reduced = useReducedMotion();
-  const unreadIndex = items.findIndex((item) => item.type === "unread");
-  const tracksUnread = unreadIndex >= 0;
-  const [unreadSeen, setUnreadSeen] = useState<UnreadSeen | null>(null);
-  const viewabilityNow = useLatest({ onShown, tracksUnread, unread });
+  const { trackViewable, pill: jumpToUnread } = useJumpToUnread(items, unread, list);
+  const onShownNow = useLatest(onShown);
   const onViewableItemsChanged = useMemo(
     () =>
       feed
         ? undefined
         : ({ viewableItems }: OnViewableItemsChangedInfo<ConversationItem>) => {
-            const current = viewabilityNow.current;
-            current.onShown?.(
+            onShownNow.current?.(
               viewableItems.flatMap(({ item }) =>
                 item.type === "message" ? [item.message.id] : [],
               ),
             );
-            if (current.tracksUnread)
-              setUnreadSeen((seen) =>
-                nextUnreadSeen(
-                  seen,
-                  current.unread,
-                  viewableItems.some(({ item }) => item.type === "unread"),
-                ),
-              );
+            trackViewable(viewableItems);
           },
-    [feed, viewabilityNow],
+    [feed, onShownNow, trackViewable],
   );
-  const jumpToUnread =
-    tracksUnread && unread && unreadSeen?.unread === unread && unreadSeen.state === "away" ? (
-      <JumpToUnread
-        count={unread.count}
-        onPress={() => {
-          setUnreadSeen({ unread, state: "seen" });
-          void list.current?.scrollToIndex({
-            index: unreadIndex,
-            animated: !reduced,
-            viewPosition: 0,
-          });
-        }}
-      />
-    ) : null;
   // Only a message the content read shows takes wakes, by its ID; one only this phone has never does. Its lines stay
   // while a read fails: the failure shows once for the conversation, below, not under every message, and no line
   // offers Try again until a read works.

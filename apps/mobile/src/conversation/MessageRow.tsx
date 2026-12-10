@@ -30,7 +30,7 @@ import { sampleBuild } from "../sampleBuild";
 import { markColor, useTheme, type Theme } from "../theme";
 import { DecisionCard } from "./DecisionCard";
 import { FileButtons, FileChip, FilePicture } from "./MessageFiles";
-import { ReactionDetailSheet, WHO_REACTED } from "./ReactionDetailSheet";
+import { ReactionDetailSheet } from "./ReactionDetailSheet";
 import { RevealAboveComposer } from "./revealAboveComposer";
 import { bodyBlocks, segmentWords, timeOf } from "./serverMessages";
 import { localOffers } from "./outboxMessages";
@@ -118,7 +118,7 @@ export const MessageRow = memo(function MessageRow({
           const options = [
             ...(reacts ? [{ label: chatWords.addReaction, run: () => setPicking(true) }] : []),
             ...(named.length > 0
-              ? [{ label: WHO_REACTED, run: () => showRoster(named[0]!.emoji) }]
+              ? [{ label: chatWords.whoReacted, run: () => showRoster(named[0]!.emoji) }]
               : []),
             ...(replies ? [{ label: chatWords.reply, run: () => onReply?.(message) }] : []),
             ...(copies
@@ -578,8 +578,10 @@ function ReactionChip({
       onLongPress={onLongPress}
       {...(onLongPress
         ? {
-            accessibilityActions: [{ name: "longpress", label: WHO_REACTED }],
-            onAccessibilityAction: () => onLongPress(),
+            accessibilityActions: [{ name: "longpress", label: chatWords.whoReacted }],
+            onAccessibilityAction: (event) => {
+              if (event.nativeEvent.actionName === "longpress") onLongPress();
+            },
           }
         : {})}
       accessibilityRole="button"
@@ -816,7 +818,7 @@ function MessageActions({
                 if (first) onRoster(first.emoji);
               }}
               accessibilityRole="button"
-              accessibilityLabel={WHO_REACTED}
+              accessibilityLabel={chatWords.whoReacted}
               android_ripple={ripple(theme)}
               style={({ pressed }) => [
                 styles.rosterButton,
@@ -824,7 +826,9 @@ function MessageActions({
                 pressFill(theme, pressed),
               ]}
             >
-              <Text style={[styles.rosterText, { color: theme.muted }]}>{WHO_REACTED}</Text>
+              <Text style={[styles.rosterText, { color: theme.muted }]}>
+                {chatWords.whoReacted}
+              </Text>
             </Pressable>
           ) : null}
         </ScrollView>

@@ -22,9 +22,6 @@ import type { Reaction } from "./types";
 // Who reacted to a message, one emoji at a time, as the desktop's reaction pill titles them. Its emojis sit in a row
 // above the names, so the person can switch between them. A tap outside, Close, or Back closes it.
 
-/** What VoiceOver hears on a reaction that lists who reacted. */
-export const WHO_REACTED = "Who reacted";
-
 const SCRIM_IN = FadeIn.duration(ENTER_MS).reduceMotion(ReduceMotion.System);
 const SHEET_IN = SlideInDown.duration(MOVE_MS)
   .easing(EASE_SETTLE)
@@ -83,6 +80,7 @@ export function ReactionDetailSheet({
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
+            accessibilityRole="tablist"
             contentContainerStyle={styles.pills}
             style={styles.shrink}
           >

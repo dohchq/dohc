@@ -1,7 +1,15 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import type { LegendListRef } from "@legendapp/list/react-native";
 import { ArrowDown, ArrowUp } from "../icons";
-import { useEffect, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 import { useReducedMotion } from "react-native-reanimated";
@@ -9,9 +17,13 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { haptics } from "../haptics";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, slopTo, TOUCH } from "../touch";
-import type { Unread } from "./serverMessages";
-
 import { dockOffset } from "./Composer";
+import {
+  reconcileUnreadSeen,
+  type ConversationItem,
+  type Unread,
+  type UnreadSeen,
+} from "./serverMessages";
 
 // Over a chat's end, at the right, while the reader is scrolled up: a press goes back to the newest message.
 // It rides the keyboard with the composer, `above` points over the screen's bottom. Mount it with its list.
@@ -60,12 +72,14 @@ export function JumpToLatest({
 
 /**
  * The unread boundary as it stood when the conversation opened, kept while `key` stays, so the New line doesn't vanish
- * as the reader's read marks land. Taken from the first read `ready` says is current.
+ * as the reader's read marks land. When `final` is false (as on a cached read that may miss newer messages), a found
+ * boundary latches immediately before read marks run, while `null` waits for the live read.
  */
 export function useUnreadOnce(
   key: string,
   ready: boolean,
   find: () => Unread | null,
+  final = true,
 ): Unread | null {
   const [kept, setKept] = useState<{ readonly key: string; readonly unread: Unread | null } | null>(
     null,
@@ -76,39 +90,85 @@ export function useUnreadOnce(
     return null;
   }
   const unread = find();
-  setKept({ key, unread });
+  if (unread !== null || final) setKept({ key, unread });
   return unread;
 }
 
-/** Whether the New line has been on screen since `unread` was taken, or is still away above it. */
-export interface UnreadSeen {
-  readonly unread: Unread | null;
-  readonly state: "away" | "seen";
-}
-
-/** Once seen, the line stays seen; an unchanged state keeps its object, so scrolling draws nothing. */
-export function nextUnreadSeen(
-  seen: UnreadSeen | null,
+/**
+ * Tracks whether a conversation's New line is above the viewport and renders its `↑ N new` pill. Reconciles when
+ * `unread` arrives after the list's initial viewability callback has already fired.
+ */
+export function useJumpToUnread(
+  items: readonly ConversationItem[],
   unread: Unread | null,
-  shows: boolean,
-): UnreadSeen {
-  if (seen?.unread === unread && (seen.state === "seen" || !shows)) return seen;
-  return { unread, state: shows ? "seen" : "away" };
+  listRef: RefObject<LegendListRef | null>,
+): {
+  readonly trackViewable: (viewableItems: readonly { readonly item: ConversationItem }[]) => void;
+  readonly pill: ReactNode;
+} {
+  const reduced = useReducedMotion();
+  const unreadIndex = items.findIndex((item) => item.type === "unread");
+  const tracksUnread = unread !== null && unreadIndex >= 0;
+  const [unreadSeen, setUnreadSeen] = useState<UnreadSeen | null>(null);
+  const viewableRef = useRef<ReadonlySet<string> | null>(null);
+  const latest = useRef({ items, unread, unreadIndex, tracksUnread });
+  useLayoutEffect(() => {
+    latest.current = { items, unread, unreadIndex, tracksUnread };
+  });
+
+  useEffect(() => {
+    if (!tracksUnread || !unread || !viewableRef.current) return;
+    const keys = viewableRef.current;
+    setUnreadSeen((seen) => reconcileUnreadSeen(seen, unread, items, unreadIndex, keys));
+  }, [tracksUnread, unread, items, unreadIndex]);
+
+  const trackViewable = useCallback(
+    (viewableItems: readonly { readonly item: ConversationItem }[]) => {
+      const keys = new Set(viewableItems.map(({ item }) => item.key));
+      viewableRef.current = keys;
+      const current = latest.current;
+      if (current.tracksUnread)
+        setUnreadSeen((seen) =>
+          reconcileUnreadSeen(seen, current.unread, current.items, current.unreadIndex, keys),
+        );
+    },
+    [],
+  );
+
+  const pill =
+    tracksUnread && unread && unreadSeen?.unread === unread && unreadSeen.state === "away" ? (
+      <JumpToUnread
+        count={unread.count}
+        onPress={() => {
+          setUnreadSeen({ unread, state: "seen" });
+          void listRef.current?.scrollToIndex({
+            index: unreadIndex,
+            animated: !reduced,
+            viewPosition: 0,
+          });
+        }}
+      />
+    ) : null;
+
+  return { trackViewable, pill };
 }
 
 /** The desktop's New line, above the first message the reader hadn't read. */
 export function NewLine() {
   const theme = useTheme();
   return (
-    <View style={styles.newRow} accessible accessibilityRole="header" accessibilityLabel={NEW}>
+    <View
+      style={styles.newRow}
+      accessible
+      accessibilityRole="header"
+      accessibilityLabel={chatWords.newMessages}
+    >
       <View style={[styles.newRule, { backgroundColor: theme.line }]} />
-      <Text style={[styles.newText, { color: theme.ink }]}>{NEW}</Text>
+      <Text style={[styles.newText, { color: theme.ink }]}>{chatWords.newMessages}</Text>
       <View style={[styles.newRule, { backgroundColor: theme.line }]} />
     </View>
   );
 }
-
-const NEW = "New";
 
 /**
  * Over a chat's top, while its New line is above the screen and hasn't been seen: a press goes up to it. Mount it in a
@@ -120,7 +180,7 @@ export function JumpToUnread({ count, onPress }: { count: number; onPress(): voi
     <View style={styles.unreadAnchor} pointerEvents="box-none">
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`Jump to ${count} new ${count === 1 ? "message" : "messages"}`}
+        accessibilityLabel={chatWords.jumpToUnread(count)}
         onPress={() => {
           haptics.tick();
           onPress();
@@ -135,7 +195,7 @@ export function JumpToUnread({ count, onPress }: { count: number; onPress(): voi
         ]}
       >
         <ArrowUp size={15} color={theme.ink} strokeWidth={2.25} />
-        <Text style={[styles.unreadText, { color: theme.ink }]}>{`${count} new`}</Text>
+        <Text style={[styles.unreadText, { color: theme.ink }]}>{chatWords.unreadPill(count)}</Text>
       </Pressable>
     </View>
   );
