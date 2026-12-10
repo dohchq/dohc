@@ -63,17 +63,17 @@ export function formatRelayUsage({ accounts, totals: t, file, wal }: RelayUsage,
   const sizes = accounts.owners.map((owner) => owner.bytes).reverse();
   // Nearest rank: the smallest size with at least that fraction of owners at or below it.
   const rank = (fraction: number) => bytes(sizes[Math.ceil(fraction * sizes.length) - 1] ?? 0);
-  const people = (label: string, list: AccountBytes[]) =>
-    `  ${label}: ${list.length} people, total ${bytes(sum(list))}, largest ${bytes(list[0]?.bytes ?? 0)}`;
+  const spread = (label: string, list: AccountBytes[]) =>
+    `  ${label}: total ${bytes(sum(list))}, largest ${bytes(list[0]?.bytes ?? 0)}, accounts ${list.length}`;
   const counted = sum(accounts.owners) + sum(accounts.messages) + sum(accounts.attachments);
   return [
     `Workspace owners: ${t.ownerCount}, with ${t.workspaces} workspaces. ${sizes.length} owners have stored bytes.`,
     "Stored bytes per owner with any. Percentiles use the nearest rank.",
     `  total ${bytes(sum(accounts.owners))}, median ${rank(0.5)}, 90th percentile ${rank(0.9)}, largest ${rank(1)}`,
     "Direct messages, which belong to no workspace:",
-    people("message text", accounts.messages),
-    people("sent attachments", accounts.attachments),
-    people("staged attachments, not yet sent or counted", accounts.staged),
+    spread("message text", accounts.messages),
+    spread("sent attachments", accounts.attachments),
+    spread("staged attachments, not yet sent or counted", accounts.staged),
     "File contents:",
     `  workspace files ${bytes(t.blobs)}`,
     `  dataset files ${bytes(t.datasetFiles)}`,
