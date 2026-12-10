@@ -959,7 +959,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
       bottle && bottle.where !== "nest" && named(island, bottle) === "bottle"
         ? [
             "Look at the bottle. It was the helper's lantern.",
-            "A lantern floats, so it can ride a mast. A lens is heavy: it sinks. Undo the lens's pack row.",
+            "A lantern floats, so it can ride a mast. A lens is heavy: it sinks. Undo edit on the pack row whose word was map.",
             "Write the bottle as a lantern again.",
           ]
         : wayHome(island, map, "map", ["lens", "bay-floor"]),
