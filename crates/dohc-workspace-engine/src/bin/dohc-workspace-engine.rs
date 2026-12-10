@@ -1889,6 +1889,186 @@ mod tests {
         }
     }
 
+    fn guarded_blob(guard: Arc<dyn OutputGuard>) -> OutputItem {
+        let bytes = vec![42; 512 * 1024];
+        OutputItem::GuardedBlob {
+            response: WireResponse {
+                id: 9,
+                result: serde_json::json!({"status":"prepared"}),
+            },
+            egress: BlobEgress {
+                stream_id: 9,
+                sha256: dohc_engine_storage::hex_sha256(&bytes),
+                bytes,
+                cancel: guard.cancel_signal(),
+                deadline: guard.deadline(),
+                byte_permit: None,
+            },
+            guard,
+        }
+    }
+
+    /// Writes the first frame after `interrupt_after` complete ones in two
+    /// parts: it interrupts after the first, then reports a full pipe once,
+    /// as a slow reader makes the writer wait mid-frame.
+    struct InterruptMidFrame<W> {
+        output: W,
+        completed: usize,
+        interrupt_after: usize,
+        interrupted: bool,
+        waited: bool,
+        interrupt: CancelSignal,
+        deadline: Option<std::time::Instant>,
+    }
+
+    impl<W: AsyncWrite + Unpin> AsyncWrite for InterruptMidFrame<W> {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut TaskContext<'_>,
+            bytes: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            if self.completed < self.interrupt_after || self.waited {
+                return Pin::new(&mut self.output).poll_write(cx, bytes);
+            }
+            if self.interrupted {
+                self.waited = true;
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            let half = bytes.len().div_ceil(2);
+            let written = Pin::new(&mut self.output).poll_write(cx, &bytes[..half]);
+            if matches!(written, Poll::Ready(Ok(_))) {
+                self.interrupted = true;
+                if let Some(deadline) = self.deadline {
+                    while std::time::Instant::now() < deadline {
+                        std::thread::yield_now();
+                    }
+                } else {
+                    self.interrupt.cancel();
+                }
+            }
+            written
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+            let result = Pin::new(&mut self.output).poll_flush(cx);
+            if matches!(result, Poll::Ready(Ok(()))) {
+                self.completed += 1;
+            }
+            result
+        }
+        fn poll_shutdown(
+            mut self: Pin<&mut Self>,
+            cx: &mut TaskContext<'_>,
+        ) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.output).poll_shutdown(cx)
+        }
+    }
+
+    // A held contributions request cancelled, or past its deadline, mid-frame
+    // finishes that frame and ends with its own error; the connection's next
+    // answer still arrives. A lost owner still stops it mid-frame.
+    #[tokio::test]
+    async fn guarded_blob_cancel_or_deadline_mid_frame_ends_only_that_request() {
+        for interruption in [
+            ErrorCode::Cancelled,
+            ErrorCode::DeadlineExceeded,
+            ErrorCode::WorkspaceUnavailable,
+        ] {
+            let cancel = CancelSignal::new();
+            let retired = CancelSignal::new();
+            let dropped = Arc::new(AtomicBool::new(false));
+            let deadline = (interruption == ErrorCode::DeadlineExceeded)
+                .then(|| std::time::Instant::now() + Duration::from_secs(1));
+            let guard = Arc::new(TestOutputGuard {
+                cancel: cancel.clone(),
+                retired: retired.clone(),
+                deadline,
+                dropped: dropped.clone(),
+                read_connection: None,
+            });
+            let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+            tx.send(guarded_blob(guard)).await.unwrap();
+            tx.send(OutputItem::Envelope(Envelope::Response(WireResponse {
+                id: 10,
+                result: serde_json::json!({ "ok": true }),
+            })))
+            .await
+            .unwrap();
+            drop(tx);
+            let active = Arc::new(Mutex::new(HashMap::from([(9, Some(cancel.clone()))])));
+            let limits = WireLimits {
+                max_blob_chunk_bytes: 1024,
+                ..WireLimits::default()
+            };
+            let mut transcript = Vec::new();
+            let output = InterruptMidFrame {
+                output: &mut transcript,
+                completed: 0,
+                // BlobStart whole, then the first chunk interrupted halfway.
+                interrupt_after: 1,
+                interrupted: false,
+                waited: false,
+                interrupt: if interruption == ErrorCode::WorkspaceUnavailable {
+                    retired
+                } else {
+                    cancel
+                },
+                deadline,
+            };
+            let written = write_output(output, &mut rx, &limits, active.clone()).await;
+            assert!(dropped.load(Ordering::SeqCst));
+            let mut decoder = FrameDecoder::new(limits.clone());
+            decoder.push(&transcript);
+            let Some(Frame::Control(payload)) = decoder.next_frame().unwrap() else {
+                panic!("BlobStart missing");
+            };
+            assert!(
+                matches!(decode_control(&payload, &limits).unwrap(), Envelope::BlobStart(start) if start.request_id == 9)
+            );
+            if interruption == ErrorCode::WorkspaceUnavailable {
+                assert_eq!(
+                    written.unwrap_err().kind(),
+                    io::ErrorKind::ConnectionAborted
+                );
+                assert!(
+                    decoder.next_frame().unwrap().is_none(),
+                    "partial frame must not be followed by another envelope"
+                );
+                continue;
+            }
+            written.expect("a request-scoped interruption leaves the connection writing");
+            assert!(lock(&active).is_empty());
+            let Some(Frame::BlobChunk {
+                stream_id,
+                fin,
+                bytes,
+            }) = decoder.next_frame().unwrap()
+            else {
+                panic!("interrupted chunk did not finish");
+            };
+            assert_eq!(stream_id, 9);
+            assert!(!fin);
+            assert_eq!(bytes, vec![42; limits.max_blob_chunk_bytes as usize]);
+            let Some(Frame::Control(payload)) = decoder.next_frame().unwrap() else {
+                panic!("request interruption missing");
+            };
+            let Envelope::Error(error) = decode_control(&payload, &limits).unwrap() else {
+                panic!("blob data continued after interruption");
+            };
+            assert_eq!(error.id, Some(9));
+            assert_eq!(error.error.code, interruption);
+            let Some(Frame::Control(payload)) = decoder.next_frame().unwrap() else {
+                panic!("following response missing");
+            };
+            assert!(
+                matches!(decode_control(&payload, &limits).unwrap(), Envelope::Response(response) if response.id == 10 && response.result["ok"] == true)
+            );
+            assert!(decoder.next_frame().unwrap().is_none());
+        }
+    }
+
+    #[derive(Debug)]
+
     /// A pre-closed events channel for transports whose test does not
     /// exercise event delivery.
     fn no_events() -> tokio::sync::mpsc::Receiver<EngineEventNotice> {
@@ -1947,6 +2127,53 @@ mod tests {
         }))
     }
 
+    /// A reader that yields one `hello` frame, then a single encoded request
+    /// frame FOREVER. Stands in for a client that never stops sending: only
+    /// the daemon halting admission (not reader EOF) can make a run against
+    /// this source terminate.
+    struct HelloThenEndlessRequests {
+        hello: Vec<u8>,
+        hello_pos: usize,
+        request: Vec<u8>,
+        request_pos: usize,
+    }
+
+    impl HelloThenEndlessRequests {
+        fn new() -> Self {
+            HelloThenEndlessRequests {
+                hello: hello_bytes(),
+                hello_pos: 0,
+                request: request_bytes(1),
+                request_pos: 0,
+            }
+        }
+    }
+
+    impl AsyncRead for HelloThenEndlessRequests {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut TaskContext<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            let this = self.get_mut();
+            if this.hello_pos < this.hello.len() {
+                let take = (this.hello.len() - this.hello_pos).min(buf.remaining());
+                buf.put_slice(&this.hello[this.hello_pos..this.hello_pos + take]);
+                this.hello_pos += take;
+                return Poll::Ready(Ok(()));
+            }
+            let remaining = buf.remaining();
+            let mut written = 0;
+            while written < remaining {
+                let take = (this.request.len() - this.request_pos).min(remaining - written);
+                buf.put_slice(&this.request[this.request_pos..this.request_pos + take]);
+                this.request_pos = (this.request_pos + take) % this.request.len();
+                written += take;
+            }
+            Poll::Ready(Ok(()))
+        }
+    }
+
     /// A finite reader: `hello` plus `n` request frames, then EOF (`Ok(0)`).
     struct HelloThenRequests {
         bytes: Vec<u8>,
@@ -1973,6 +2200,66 @@ mod tests {
             let take = (this.bytes.len() - this.pos).min(buf.remaining());
             buf.put_slice(&this.bytes[this.pos..this.pos + take]);
             this.pos += take;
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// A reader that yields `hello` + `n` request frames on its first poll,
+    /// then returns a read ERROR (simulating e.g. a socket ECONNRESET -- the
+    /// normal close for a stream transport). Proves the error path still
+    /// drains/closes.
+    struct HelloThenRequestsThenError {
+        bytes: Vec<u8>,
+        pos: usize,
+    }
+
+    impl HelloThenRequestsThenError {
+        fn new(request_ids: &[u64]) -> Self {
+            let mut bytes = hello_bytes();
+            for id in request_ids {
+                bytes.extend_from_slice(&request_bytes(*id));
+            }
+            HelloThenRequestsThenError { bytes, pos: 0 }
+        }
+    }
+
+    impl AsyncRead for HelloThenRequestsThenError {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut TaskContext<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            let this = self.get_mut();
+            if this.pos < this.bytes.len() {
+                let take = (this.bytes.len() - this.pos).min(buf.remaining());
+                buf.put_slice(&this.bytes[this.pos..this.pos + take]);
+                this.pos += take;
+                return Poll::Ready(Ok(()));
+            }
+            Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::ConnectionReset,
+                "simulated connection reset",
+            )))
+        }
+    }
+
+    /// A writer that fails every write — simulates a broken stdout pipe.
+    struct FailingWriter;
+
+    impl AsyncWrite for FailingWriter {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut TaskContext<'_>,
+            _buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Err(io::Error::other("simulated broken pipe")))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
             Poll::Ready(Ok(()))
         }
     }
@@ -2401,6 +2688,42 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn writer_failure_halts_admission_instead_of_running_forever() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let service = Arc::new(CountingService {
+            calls: Arc::clone(&calls),
+        });
+        let supervisor = Arc::new(Supervisor::new(SupervisorConfig::default(), service));
+
+        // The input never ends on its own; only halted admission can make
+        // this terminate. Otherwise the daemon would read forever and this
+        // `timeout` would fire.
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(10),
+            run_transport(
+                TEST_AUTH_TOKEN.to_owned(),
+                HelloThenEndlessRequests::new(),
+                FailingWriter,
+                supervisor,
+                no_events(),
+                || Ok(()),
+            ),
+        )
+        .await
+        .expect("daemon halted instead of running forever against a broken writer");
+
+        assert!(
+            outcome.is_err(),
+            "a permanently broken writer must surface as an error, not a silent success"
+        );
+        let observed = calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            observed < 10_000,
+            "admission kept accepting requests after the writer broke: {observed} calls"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shutdown_drains_in_flight_request_before_closing_workspaces() {
         let started = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
@@ -2442,6 +2765,53 @@ mod tests {
         assert!(
             closed.load(std::sync::atomic::Ordering::SeqCst),
             "workspaces must be closed once the in-flight request has drained"
+        );
+    }
+
+    /// A read error (not just EOF) must still fall through to the
+    /// cancel/drain/close tail. It must not propagate straight out,
+    /// abandoning in-flight work and skipping the workspace close. Socket
+    /// transports report ECONNRESET as their normal close.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn read_error_still_drains_and_closes_workspaces() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let service = Arc::new(CountingService {
+            calls: Arc::clone(&calls),
+        });
+        let supervisor = Arc::new(Supervisor::new(SupervisorConfig::default(), service));
+
+        let closed = Arc::new(AtomicBool::new(false));
+        let close_witness = Arc::clone(&closed);
+
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_transport(
+                TEST_AUTH_TOKEN.to_owned(),
+                HelloThenRequestsThenError::new(&[1]),
+                SinkWriter,
+                supervisor,
+                no_events(),
+                move || {
+                    close_witness.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                },
+            ),
+        )
+        .await
+        .expect("daemon shut down after a read error");
+
+        assert!(
+            outcome.is_err(),
+            "a read error must ultimately surface, after a clean shutdown"
+        );
+        assert!(
+            closed.load(std::sync::atomic::Ordering::SeqCst),
+            "workspaces must be closed even when shutdown was triggered by a read error"
+        );
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the in-flight request must have drained (been processed), not been abandoned"
         );
     }
 
