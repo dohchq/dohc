@@ -20,8 +20,10 @@ import { chatWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { PhoneChatWake } from "@dohc/workspace-contracts/chat-wakes";
 import { AgentMark } from "../AgentMark";
+import { rememberAgentCard } from "../chats/AgentCardSheet";
 import { copyText, useCopiedMark } from "../copy";
 import { ActionPill } from "../notices/ActionPill";
+import { sampleBuild } from "../sampleBuild";
 import { markColor, useTheme, type Theme } from "../theme";
 import { DecisionCard } from "./DecisionCard";
 import { FileButtons, FileChip, FilePicture } from "./MessageFiles";
@@ -778,7 +780,12 @@ function AgentTarget({ author, top, name }: { author: Author; top: number; name:
   const height = name ? Math.max(36, name.y + name.height) : 36;
   return (
     <Pressable
-      onPress={() => router.push({ pathname: "/agent-card", params: agentCardParams(author) })}
+      onPress={() =>
+        router.push({
+          pathname: "/agent-card",
+          params: sampleBuild ? { id: author.id } : { card: rememberAgentCard(author) },
+        })
+      }
       pointerEvents="box-none"
       accessibilityRole="button"
       accessibilityLabel={`${author.name}, ${author.connected ? "connected agent" : "agent"}`}
@@ -801,20 +808,6 @@ function AgentTarget({ author, top, name }: { author: Author; top: number; name:
       ) : null}
     </Pressable>
   );
-}
-
-function agentCardParams(author: Author): Record<string, string> {
-  const { reported } = author;
-  return {
-    id: author.id,
-    name: author.name,
-    kind: author.agentKind ?? (author.connected ? "connected" : "own"),
-    ...(author.owner ? { owner: author.owner } : {}),
-    ...(author.agentHue ? { hue: author.agentHue } : {}),
-    ...(reported?.product ? { product: reported.product } : {}),
-    ...(reported?.version ? { version: reported.version } : {}),
-    ...(reported?.model ? { model: reported.model } : {}),
-  };
 }
 
 function Body({ segments, theme }: { segments: readonly Segment[]; theme: Theme }) {
@@ -888,13 +881,7 @@ function Words({
 
 export function Avatar({ author, size }: { author: Author; size: number }) {
   if (author.kind === "agent")
-    return (
-      <AgentMark
-        hue={author.agentHue}
-        connected={author.agentKind ? author.agentKind !== "own" : author.connected}
-        size={size}
-      />
-    );
+    return <AgentMark hue={author.agentHue} connected={author.connected} size={size} />;
   return (
     <View
       style={[

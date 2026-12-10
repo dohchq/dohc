@@ -7,12 +7,10 @@ import {
   ChevronRight,
   Paperclip,
   Plus,
-  Search,
   Square,
   SquareCheck,
   Trash2,
   Undo2,
-  X,
 } from "../icons";
 import { memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
@@ -24,7 +22,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -58,6 +55,7 @@ import {
   supportsSearch,
   supportsSort,
 } from "./collectionFields";
+import { CollectionSearchBar } from "./CollectionSearchBar";
 import {
   canUndo,
   newRecordKey,
@@ -343,34 +341,15 @@ function Records({
         </ScrollView>
       ) : null}
       {table && supportsSearch(table.fields) && !view.refused ? (
-        <View style={[styles.searchBar, { backgroundColor: theme.field }]}>
-          <Search size={18} color={theme.subtle} strokeWidth={2} />
-          <TextInput
-            value={searchInput}
-            onChangeText={setSearchInput}
-            placeholder={collectionWords.searchRecords}
-            placeholderTextColor={theme.subtle}
-            returnKeyType="search"
-            onSubmitEditing={() => void collections.setQuery({ search: searchInput.trim() })}
-            maxLength={200}
-            accessibilityLabel={collectionWords.searchRecords}
-            style={[styles.searchInput, { color: theme.ink }]}
-          />
-          {searchInput ? (
-            <Pressable
-              onPress={() => {
-                setSearchInput("");
-                void collections.setQuery({ search: "" });
-              }}
-              android_ripple={ripple(theme, true)}
-              style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.85)]}
-              accessibilityRole="button"
-              accessibilityLabel={collectionWords.clearSearch}
-            >
-              <X size={18} color={theme.subtle} strokeWidth={2} />
-            </Pressable>
-          ) : null}
-        </View>
+        <CollectionSearchBar
+          value={searchInput}
+          onChangeText={setSearchInput}
+          onSubmit={() => void collections.setQuery({ search: searchInput.trim() })}
+          onClear={() => {
+            setSearchInput("");
+            void collections.setQuery({ search: "" });
+          }}
+        />
       ) : null}
       {view.problem ? (
         <View style={styles.problem}>
@@ -900,18 +879,6 @@ const styles = StyleSheet.create({
   // Android draws a ripple under the Pressable's own clip, so the rounded clip sits on a wrapper.
   tableClip: { borderRadius: 22, overflow: "hidden" },
   tableName: { fontSize: 15 },
-  searchBar: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    marginHorizontal: 16,
-    marginVertical: 6,
-    paddingLeft: 12,
-    paddingRight: 4,
-    borderRadius: 10,
-    minHeight: TOUCH,
-  },
-  searchInput: { flex: 1, fontSize: 17, paddingVertical: 8 },
   unsupported: { alignItems: "center", gap: 8, paddingHorizontal: 16 },
   problem: { paddingHorizontal: 16 },
   row: {

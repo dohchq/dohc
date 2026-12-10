@@ -180,7 +180,6 @@ const sameMessage = (a: ChatMessage, b: ChatMessage) =>
   a.authorKind === b.authorKind &&
   a.authorName === b.authorName &&
   a.authorUserId === b.authorUserId &&
-  a.authorOwnerDisplayName === b.authorOwnerDisplayName &&
   sameReported(a.authorReported, b.authorReported) &&
   a.body === b.body &&
   a.createdAtMs === b.createdAtMs &&

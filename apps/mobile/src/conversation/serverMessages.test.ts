@@ -384,9 +384,9 @@ describe("a server message drawn again", () => {
     expect(after.decision?.state).toEqual({ kind: "answered", chosen: null, declined: true });
   });
 
-  it("maps agent provenance to connected, owned, or unknown", () => {
+  it("carries reported agent details without guessing connected vs owned", () => {
     const fills = ["#000000"];
-    const connected = serverMessage(
+    const reported = serverMessage(
       {
         ...entry("a1", "agent", "Scout", 0),
         authorReported: { product: "Claude Code", version: "2.1", model: "Opus" },
@@ -394,27 +394,14 @@ describe("a server message drawn again", () => {
       null,
       fills,
     );
-    expect(connected.author).toMatchObject({
+    expect(reported.author).toEqual({
+      id: "agent:Scout",
+      name: "Scout",
       kind: "agent",
-      agentKind: "connected",
-      connected: true,
       reported: { product: "Claude Code", version: "2.1", model: "Opus" },
     });
 
-    const owned = serverMessage(
-      { ...entry("a2", "agent", "Nova", 1), authorOwnerDisplayName: "Ice" },
-      null,
-      fills,
-    );
-    expect(owned.author).toMatchObject({
-      kind: "agent",
-      agentKind: "own",
-      owner: "Ice",
-    });
-    expect(owned.author.connected).toBeUndefined();
-
-    const unknown = serverMessage(entry("a3", "agent", "Helper", 2), null, fills);
-    expect(unknown.author).toMatchObject({ kind: "agent", agentKind: "unknown" });
-    expect(unknown.author.connected).toBeUndefined();
+    const plain = serverMessage(entry("a2", "agent", "Nova", 1), null, fills);
+    expect(plain.author).toEqual({ id: "agent:Nova", name: "Nova", kind: "agent" });
   });
 });

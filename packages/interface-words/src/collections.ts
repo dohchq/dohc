@@ -53,6 +53,7 @@ export const collectionWords = {
   searchUnsupported: "This Collection does not support search.",
   sort: "Sort",
   sortBy: "Sort by",
+  title: "Title",
   defaultOrder: "Default order",
   reverseOrder: "Reverse order",
   sortedBy: (field: string, ascending: boolean) =>

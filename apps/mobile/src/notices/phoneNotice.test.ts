@@ -81,8 +81,14 @@ describe("where a Notice about a file opens on the phone", () => {
     ).toBeNull();
   });
 
-  it("opens an image, a PDF, a table or a text file in the file viewer", () => {
-    for (const path of ["photos/view.png", "tickets.pdf", "budget.csv", "notes.txt"])
+  it("opens an image, a PDF, a table, text, or audio in the file viewer", () => {
+    for (const path of [
+      "photos/view.png",
+      "tickets.pdf",
+      "budget.csv",
+      "notes.txt",
+      "voice/memo.mp3",
+    ])
       expect(phoneTarget(about(path), listed([trip])), path).toEqual({
         kind: "file",
         workspaceId: "w1",

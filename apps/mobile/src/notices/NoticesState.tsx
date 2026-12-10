@@ -343,9 +343,15 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
           params: { path: target.path, workspace: target.workspaceId, t0: String(Date.now()) },
         });
       if (target.kind === "sketch")
-        return router.push({ pathname: "/sketch", params: { path: target.path } });
+        return router.push({
+          pathname: "/sketch",
+          params: { path: target.path, workspace: target.workspaceId },
+        });
       if (target.kind === "file")
-        return router.push({ pathname: "/file", params: { path: target.path } });
+        return router.push({
+          pathname: "/file",
+          params: { path: target.path, workspace: target.workspaceId },
+        });
       router.push({
         pathname: "/chat/[id]",
         params: {

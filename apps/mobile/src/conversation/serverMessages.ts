@@ -57,22 +57,13 @@ export const timeOf = (ms: number) => {
  */
 function author(entry: ChatMessage, fills: readonly string[]): Author {
   const id = `${entry.authorKind}:${entry.authorName}`;
-  if (entry.authorKind === "agent") {
-    const agentKind = entry.authorReported
-      ? "connected"
-      : entry.authorOwnerDisplayName
-        ? "own"
-        : "unknown";
+  if (entry.authorKind === "agent")
     return {
       id,
       name: entry.authorName,
       kind: "agent",
-      agentKind,
-      ...(agentKind === "connected" ? { connected: true } : {}),
-      ...(entry.authorOwnerDisplayName ? { owner: entry.authorOwnerDisplayName } : {}),
       ...(entry.authorReported ? { reported: entry.authorReported } : {}),
     };
-  }
   return personAuthor(id, entry.authorName, fills);
 }
 

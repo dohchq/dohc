@@ -198,8 +198,6 @@ const ChatMessage = z.object({
   authorName: z.string(),
   /** The sender's account, for a signed-in send. */
   authorUserId: z.optional(z.string()),
-  /** An own agent's owner, when the server could read their name. */
-  authorOwnerDisplayName: z.optional(z.string()),
   /** What an agent's client reported about itself, which dohc can't check. */
   authorReported: z.optional(
     z.object({
@@ -251,9 +249,6 @@ const chatMessage = (message: MessageAnswer): ChatMessage => {
     authorKind: message.authorKind,
     authorName: message.authorDisplayName,
     ...(message.authorUserId === undefined ? {} : { authorUserId: message.authorUserId }),
-    ...(message.authorOwnerDisplayName === undefined
-      ? {}
-      : { authorOwnerDisplayName: message.authorOwnerDisplayName }),
     ...(authorReported === undefined ? {} : { authorReported }),
     body: message.body,
     createdAtMs: message.createdAtMs,
