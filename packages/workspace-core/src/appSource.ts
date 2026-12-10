@@ -1,3 +1,5 @@
+import { APP_PUBLISH_VERSION } from "@dohc/workspace-contracts/file-version";
+
 export interface AppSourceOptions {
   title: string;
   appRoot?: string;
@@ -12,7 +14,7 @@ export function generateAppSource({ title }: AppSourceOptions): AppSourceFile[] 
   return [
     {
       path: "app.publish.json",
-      content: `${JSON.stringify({ version: 1, entryPath: "src/App.tsx" }, null, 2)}\n`,
+      content: `${JSON.stringify({ version: APP_PUBLISH_VERSION, entryPath: "src/App.tsx" }, null, 2)}\n`,
     },
     {
       path: "src/App.tsx",

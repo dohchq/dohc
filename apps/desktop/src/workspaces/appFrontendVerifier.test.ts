@@ -277,6 +277,20 @@ describe("verifyLocalAppFrontend", () => {
     expect(noManifest.stage).toBe("compile");
     expect(noManifest.diagnostics[0]?.code).toBe("manifest_error");
 
+    const newer = await verifyLocalAppFrontend(
+      { action: "verifyFrontend", workspaceId: "ws-1", appRoot: "dataset-view", versionId: "main" },
+      baseDeps({
+        "dataset-view/app.publish.json": JSON.stringify({ version: 99, entryPath: "index.html" }),
+        "dataset-view/index.html": "<!doctype html><h1>Hi</h1>",
+      }),
+    );
+    expect(newer.diagnostics[0]).toMatchObject({
+      code: "manifest_error",
+      path: "dataset-view/app.publish.json",
+      detail: "dataset-view needs a newer version of dohc. Update dohc to open it.",
+      remedy: "Update dohc, then verify again. Keep the version in app.publish.json.",
+    });
+
     const syntaxErr = await verifyLocalAppFrontend(
       { action: "verifyFrontend", workspaceId: "ws-1", appRoot: "apps/bad", versionId: "main" },
       baseDeps({

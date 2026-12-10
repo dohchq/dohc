@@ -26,6 +26,7 @@ Staging minifies `adapter.mjs` and `worker.mjs`. Their licenses ship as files un
 - `adapter.mjs` keeps the last 16 builds it verified, up to 32 MiB of output in all. Each is keyed by the runtime paths, the worker file's SHA-256, the process and request bounds, the entry, the package map, every captured input's path, SHA-256 and size, and the compiler identity (reusing the adapter's memoized kit, binary, and worker hashes instead of starting a second worker). The build is deterministic, so an unchanged request, such as approving the app just reviewed, reuses the verified build. Callers get their own copy of its bytes.
 - Built-in modules can import only other allowlisted built-in files (never workspace inputs or external URLs).
 - `react`, `react-dom`, `scheduler`, and `dohc` (and their subpaths) are reserved and cannot be mapped through `packageMap`.
+- `APP_PUBLISH_VERSION` in `packages/workspace-contracts/src/fileVersion.ts` is the newest [app level](../reference/workspace-file-versions.md#app-level) this build runs. Raise it by one, and the level named in `skills/dohc` and the docs, when apps gain something an older build lacks: a kit export or behavior, compiler support, a manifest key, or a Collection feature. A test in `@dohc/app-kit` fails when the kit's exports change without a new level. Other additions rely on review.
 
 Hostile or broken source can still make parsing expensive.
 An unbounded 60 MB single-file app reached a 7.2 GB footprint on an Apple M2.

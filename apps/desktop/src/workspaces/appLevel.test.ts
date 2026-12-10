@@ -1,0 +1,29 @@
+// @vitest-environment jsdom
+import { createHash } from "node:crypto";
+import { expect, it } from "vitest";
+import { APP_PUBLISH_VERSION } from "@dohc/workspace-contracts/file-version";
+
+// The app kit's exports at each app level. An older dohc refuses an app whose level is above its own, so an app
+// that imports a new export must ask for a level that has it.
+const kitExportsAtLevel: Record<number, string> = {
+  2: "e8b572c3f565056238402e7266d3b24cfacf26ffd2e5bf5f8de9fe2c7263955c",
+};
+
+it("raises the app level when the app kit's exports change", async () => {
+  const kit = {
+    app: await import("@dohc/app-kit/app"),
+    ui: await import("@dohc/app-kit/ui"),
+    charts: await import("@dohc/app-kit/charts"),
+    icons: await import("@dohc/app-kit/icons"),
+    money: await import("@dohc/app-kit/money"),
+    csv: await import("@dohc/app-kit/csv"),
+  };
+  const names = Object.entries(kit).flatMap(([entry, module]) =>
+    Object.keys(module).map((name) => `dohc/${entry}:${name}`),
+  );
+  const digest = createHash("sha256").update(names.sort().join("\n")).digest("hex");
+  expect(
+    digest,
+    `The app kit's exports changed. Raise APP_PUBLISH_VERSION in packages/workspace-contracts/src/fileVersion.ts to ${APP_PUBLISH_VERSION + 1}, add ${APP_PUBLISH_VERSION + 1}: "${digest}" here, and follow docs/engineering/app-compiler.md.`,
+  ).toBe(kitExportsAtLevel[APP_PUBLISH_VERSION]);
+});

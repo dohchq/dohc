@@ -33,7 +33,7 @@ import {
 } from "@dohc/security-contract/dataset-authorization";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { automationDefinitionList } from "@dohc/workspace-contracts/automation-controls";
-import { fileVersionError } from "@dohc/workspace-contracts/file-version";
+import { appPublishVersionError } from "@dohc/workspace-contracts/file-version";
 import { WorkspaceSearchInput, WorkspaceSearchResult } from "@dohc/workspace-contracts/retrieval";
 import { validateUserMaterializePath, validateUserReadPath } from "@dohc/workspace-core/paths";
 import { realRelativeInRoot, resolvedAreaRefusal } from "@dohc/workspace-core/realPath";
@@ -491,7 +491,10 @@ async function parseAppManifestForEval(root: string, appRootInput: string) {
     throw new Error(`${manifestRel} must be a JSON object.`);
   }
   const row = parsed as Record<string, unknown>;
-  const versionErr = fileVersionError(row.version, manifestRel);
+  const versionErr = appPublishVersionError(
+    row.version,
+    manifestRel.replace(/\/?app\.publish\.json$/, ""),
+  );
   if (versionErr) throw new Error(versionErr);
   const unknownKey = Object.keys(row).find(
     (key) =>

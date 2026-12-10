@@ -37,7 +37,7 @@ import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-aut
 import { likelySecretPrefix, type SecretPrefix } from "@dohc/security-contract/secret-prefix";
 import { isUtf8 } from "node:buffer";
 import { posix } from "node:path";
-import { fileVersionError } from "@dohc/workspace-contracts/file-version";
+import { appPublishVersionError } from "@dohc/workspace-contracts/file-version";
 import { collectionVersionError } from "@dohc/workspace-contracts/collection";
 import { DaemonRefusalError, type VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "./closedAppCompiler";
@@ -179,7 +179,7 @@ export function parseAppPublicationDeclaration(
     );
   }
   const row = value as Record<string, unknown>;
-  const versionError = fileVersionError(row.version, manifestPath);
+  const versionError = appPublishVersionError(row.version, appRoot);
   if (versionError) throw new Error(versionError);
   const unknownKey = Object.keys(row).find(
     (key) =>
@@ -549,6 +549,12 @@ async function selectAppSources(
     } catch {
       parsedManifest = null;
     }
+    // A newer app's dataset.json may use what this build cannot read, so its level is checked first.
+    const versionError = appPublishVersionError(
+      (parsedManifest as { version?: unknown } | null)?.version,
+      input.appRoot,
+    );
+    if (versionError) throw new Error(versionError);
     autoDiscovered =
       parsedManifest !== null &&
       typeof parsedManifest === "object" &&

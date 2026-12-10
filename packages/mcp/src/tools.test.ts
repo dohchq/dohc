@@ -1404,6 +1404,28 @@ describe("mcp tools operate on allowed paths", () => {
     });
   });
 
+  it("dohc_test_app refuses an app that needs a newer dohc", async () => {
+    await withWorkspace(async (ctx) => {
+      await mkdir(join(ctx.root, "island/src"), { recursive: true });
+      await writeFile(join(ctx.root, "island/src/App.tsx"), "export {};");
+      await writeFile(
+        join(ctx.root, "island/app.publish.json"),
+        JSON.stringify({ version: 99, entryPath: "src/App.tsx" }),
+      );
+      await expect(testApp(ctx, { appRoot: "island" })).resolves.toMatchObject({
+        ok: false,
+        checks: expect.arrayContaining([
+          {
+            name: "app-version",
+            ok: false,
+            path: "island/app.publish.json",
+            message: "island needs a newer version of dohc. Update dohc to open it.",
+          },
+        ]),
+      });
+    });
+  });
+
   it("dohc_create_app rejects existing non-empty folders", async () => {
     await withWorkspace(async (ctx) => {
       await mkdir(join(ctx.root, "existing"), { recursive: true });

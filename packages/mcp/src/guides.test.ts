@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { expect, it } from "vitest";
-import { GUIDES } from "./guides";
+import { APP_PUBLISH_VERSION } from "@dohc/workspace-contracts/file-version";
+import { GUIDE_TEXT, GUIDES } from "./guides";
 
 const skillFolder = new URL("../../../skills/dohc/", import.meta.url);
 
@@ -18,4 +19,9 @@ it("bundles skills/dohc as the guide resources; run vitest -u after editing a gu
   }
   expect(Object.values(bundled).join("")).not.toContain("](references/");
   await expect(`${JSON.stringify(bundled, null, 2)}\n`).toMatchFileSnapshot("./guides.main.json");
+});
+
+it("tells agents the app level this build runs", () => {
+  expect(GUIDE_TEXT.apps).toContain(`"version": ${APP_PUBLISH_VERSION}`);
+  expect(GUIDE_TEXT.apps).toContain(`${APP_PUBLISH_VERSION} is the current level`);
 });

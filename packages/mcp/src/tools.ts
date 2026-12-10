@@ -19,7 +19,11 @@ import {
 import { sha256Hex } from "@dohc/workspace-core/hash";
 import { appTitleFromRoot, planNewApp } from "@dohc/workspace-core/app-source";
 import { isRecord } from "@dohc/workspace-core/records";
-import { fileVersionError, fileVersionReason } from "@dohc/workspace-contracts/file-version";
+import {
+  appPublishVersionError,
+  fileVersionError,
+  fileVersionReason,
+} from "@dohc/workspace-contracts/file-version";
 // Pure MCP tool implementations. Each operates on a workspace ROOT dir and a
 // state HOME (the desktop registry/state location). Every workspace-relative
 // write path is validated through validateUserMaterializePath (reads through
@@ -2045,8 +2049,19 @@ export async function testApp(ctx: ToolContext, args: { appRoot: string }) {
   const manifestPath = join(root.absolute, "app.publish.json");
   const manifest =
     !app.entry && (await lstat(manifestPath).catch(() => null))?.isFile()
-      ? await readJsonDetailed<{ entryPath?: unknown }>(manifestPath)
+      ? await readJsonDetailed<{ entryPath?: unknown; version?: unknown }>(manifestPath)
       : null;
+  const versionError =
+    manifest?.ok && isRecord(manifest.value)
+      ? appPublishVersionError(manifest.value.version, root.normalized)
+      : null;
+  if (versionError)
+    checks.push({
+      name: "app-version",
+      ok: false,
+      path: posix.join(root.normalized, "app.publish.json"),
+      message: versionError,
+    });
   const entryPath =
     app.entry ??
     (manifest?.ok && isRecord(manifest.value) && typeof manifest.value.entryPath === "string"
