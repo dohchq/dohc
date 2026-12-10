@@ -318,6 +318,20 @@ it("undoes the latest change with its records until a record is saved after it",
   const review = await restore(f);
   expect(review.candidate.restore).toBeDefined();
   expect(review.revision.definition).toEqual(f.revision.definition);
+  // Nor can an agent approve an undo the Owner prepared.
+  await expect(
+    f.handler(
+      "owner",
+      {
+        action: "approveMigration",
+        workspaceId: "w",
+        preparationId: review.preparationId,
+        revisionSha256: review.revision.revisionSha256,
+        approvalDigest: review.approvalDigest,
+      },
+      { depth: 0 },
+    ),
+  ).rejects.toThrow("Only the Owner can undo a Collection change.");
   const undone = await approve(f, review);
   expect(undone.revision.revision).toBe(3);
   expect((await f.host.query(call(undone.revision, id(5)))).result).toMatchObject({

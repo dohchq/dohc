@@ -971,6 +971,9 @@ export function createDatasetHandler<
               if (pending.restore) await writeSources(pending.restore);
               return { kind: "migration-discarded" as const };
             }
+            // The CLI shares one review list between the Owner and agents.
+            if (agent && pending.review.candidate.restore)
+              throw new Error("Only the Owner can undo a Collection change.");
             const result = await onMainLocked(async () => {
               if (migrations.get(input.preparationId) !== pending)
                 throw new Error("This Collection review expired. Prepare the change again.");
