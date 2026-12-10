@@ -78,35 +78,37 @@ function buildSecretAad(input: WorkspaceSecretAadInput): Buffer {
   );
 }
 
-export function sealWorkspaceSecret(
-  input: WorkspaceSecretAadInput & {
-    readonly plaintext: string;
-    readonly keyring: WorkspaceSecretKeyring;
-  },
+/** Seals `plaintext` under one keyring key with AES-256-GCM, bound to `aad`. */
+export function sealWithKeyring(
+  keyring: WorkspaceSecretKeyring,
+  keyId: string,
+  aad: Buffer,
+  plaintext: string,
 ): string {
-  const key = input.keyring.keys.get(input.keyId);
-  if (!key) throw new Error(`Workspace secret key "${input.keyId}" is not configured.`);
+  const key = keyring.keys.get(keyId);
+  if (!key) throw new Error(`Workspace secret key "${keyId}" is not configured.`);
   const nonce = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, nonce);
-  cipher.setAAD(buildSecretAad(input));
+  cipher.setAAD(aad);
   const encrypted = Buffer.concat([
-    cipher.update(input.plaintext, "utf8"),
+    cipher.update(plaintext, "utf8"),
     cipher.final(),
     cipher.getAuthTag(),
   ]);
   return `v1.${nonce.toString("base64url")}.${encrypted.toString("base64url")}`;
 }
 
-export function unsealWorkspaceSecret(
-  input: WorkspaceSecretAadInput & {
-    readonly sealed: string;
-    readonly keyring: WorkspaceSecretKeyring;
-  },
+/** Opens what `sealWithKeyring` sealed with the same key and `aad`, or returns null. */
+export function unsealWithKeyring(
+  keyring: WorkspaceSecretKeyring,
+  keyId: string,
+  aad: Buffer,
+  sealed: string,
 ): string | null {
-  const key = input.keyring.keys.get(input.keyId);
+  const key = keyring.keys.get(keyId);
   if (!key) return null;
   try {
-    const parts = input.sealed.split(".");
+    const parts = sealed.split(".");
     if (
       parts.length !== 3 ||
       parts[0] !== "v1" ||
@@ -118,7 +120,7 @@ export function unsealWorkspaceSecret(
     const encrypted = Buffer.from(parts[2]!, "base64url");
     if (nonce.length !== 12 || encrypted.length <= 16) return null;
     const decipher = createDecipheriv("aes-256-gcm", key, nonce);
-    decipher.setAAD(buildSecretAad(input));
+    decipher.setAAD(aad);
     decipher.setAuthTag(encrypted.subarray(-16));
     return Buffer.concat([decipher.update(encrypted.subarray(0, -16)), decipher.final()]).toString(
       "utf8",
@@ -126,6 +128,39 @@ export function unsealWorkspaceSecret(
   } catch {
     return null;
   }
+}
+
+export function sealWorkspaceSecret(
+  input: WorkspaceSecretAadInput & {
+    readonly plaintext: string;
+    readonly keyring: WorkspaceSecretKeyring;
+  },
+): string {
+  return sealWithKeyring(input.keyring, input.keyId, buildSecretAad(input), input.plaintext);
+}
+
+export function unsealWorkspaceSecret(
+  input: WorkspaceSecretAadInput & {
+    readonly sealed: string;
+    readonly keyring: WorkspaceSecretKeyring;
+  },
+): string | null {
+  return unsealWithKeyring(input.keyring, input.keyId, buildSecretAad(input), input.sealed);
+}
+
+/**
+ * An incoming webhook's signing secret is bound to its workspace and webhook, and to a purpose no
+ * workspace secret can have, so no outbound call can open it.
+ */
+export function incomingWebhookSigningAad(input: {
+  readonly workspaceId: string;
+  readonly webhookId: string;
+  readonly keyId: string;
+}): Buffer {
+  return Buffer.from(
+    JSON.stringify([input.workspaceId, input.webhookId, "incoming-webhook-signing", input.keyId]),
+    "utf8",
+  );
 }
 
 export interface WorkspaceSecretResealCounts {

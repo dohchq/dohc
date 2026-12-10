@@ -159,8 +159,46 @@ describe("parseCliArguments", () => {
         "--name requires a value",
       );
     expect(() => parseCliArguments(["webhook", "update", id], {})).toThrow(
-      "webhook update requires --name, --pause, or --resume",
+      "webhook update requires --name, --pause, --resume, --signing",
     );
+    const whsec = { DOHC_WEBHOOK_SIGNING_SECRET: "whsec_test_5bQ1sJm2vH9kT4pX7cR0yL3n" };
+    expect(
+      parseCliArguments(
+        [
+          "webhook",
+          "create",
+          "Payments",
+          "--collection",
+          "payments",
+          "--signing",
+          "stripe",
+          "--event-types",
+          "checkout.session.completed, invoice.paid",
+        ],
+        whsec,
+      ),
+    ).toMatchObject({
+      signing: { scheme: "stripe", secret: whsec.DOHC_WEBHOOK_SIGNING_SECRET },
+      eventTypes: ["checkout.session.completed", "invoice.paid"],
+    });
+    expect(() => parseCliArguments(["webhook", "update", id, "--signing", "stripe"], {})).toThrow(
+      "--signing reads the signing secret from DOHC_WEBHOOK_SIGNING_SECRET",
+    );
+    expect(() =>
+      parseCliArguments(["webhook", "update", id, "--signing", "paypal"], whsec),
+    ).toThrow();
+    expect(
+      parseCliArguments(
+        ["webhook", "update", id, "--signing", "github", "--tolerance", "600"],
+        whsec,
+      ),
+    ).toMatchObject({ signing: { scheme: "github", toleranceSeconds: 600 } });
+    expect(
+      parseCliArguments(["webhook", "update", id, "--no-signing", "--all-events"], {}),
+    ).toMatchObject({ verb: "webhookUpdate", signing: null, eventTypes: null });
+    expect(() =>
+      parseCliArguments(["webhook", "update", id, "--signing", "stripe", "--no-signing"], whsec),
+    ).toThrow("choose --signing or --no-signing, not both");
     expect(parseCliArguments(["webhook", "rotate", id], {})).toMatchObject({
       verb: "webhookRotate",
       webhookId: id,

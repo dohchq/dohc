@@ -15,7 +15,7 @@ import {
   AUTOMATION_SERVER_MAX_WORKSPACES,
 } from "@dohc/workspace-contracts/relay";
 import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   drainIncomingWebhooksForWorkspace,
@@ -1844,5 +1844,259 @@ describe("incoming webhooks relay routes and drain", () => {
     expect(failureNotices[0]!.body).toContain(badId);
     expect(failureNotices[0]!.body).toContain("5 attempts");
     expect(failureNotices[0]!.body).toContain("Simulated persistent engine write failure");
+  });
+});
+
+describe("signed incoming webhooks", () => {
+  const STRIPE_SECRET = "whsec_test_5bQ1sJm2vH9kT4pX7cR0yL3nW8aF6dE";
+  // Stripe sends pretty-printed JSON and signs these exact bytes.
+  const checkoutCompleted = `{
+  "id": "evt_1QhJ2kLmN3oP4qR5sT6uV7wX",
+  "object": "event",
+  "api_version": "2024-06-20",
+  "created": 1760000000,
+  "data": {
+    "object": {
+      "id": "cs_test_a1B2c3D4e5F6g7H8",
+      "object": "checkout.session",
+      "amount_total": 2000,
+      "currency": "usd",
+      "metadata": { "order": "A-17" },
+      "payment_status": "paid",
+      "status": "complete"
+    }
+  },
+  "livemode": false,
+  "type": "checkout.session.completed"
+}`;
+  const hmac = (secret: string, text: string) =>
+    createHmac("sha256", secret).update(text).digest("hex");
+  const stripeHeader = (body: string, seconds: number, secret = STRIPE_SECRET) =>
+    `t=${seconds},v1=${hmac(secret, `${seconds}.${body}`)}`;
+
+  async function createSigned(
+    handler: Awaited<ReturnType<typeof setup>>["handler"],
+    patch: Record<string, unknown>,
+  ) {
+    const created = await handler(
+      request("owner", "/sync/ws-1/webhooks", {
+        ...jsonBody({ name: "Payments", collectionPath: "Inbox", ...patch }),
+        method: "POST",
+      }),
+    );
+    expect(created.status).toBe(201);
+    return (await created.json()) as {
+      token: string;
+      webhook: { webhookId: string; signing?: unknown; eventTypes?: unknown };
+    };
+  }
+
+  const deliveries = (storage: StorageContext) =>
+    Number(
+      storage.db.prepare("SELECT COUNT(*) AS count FROM sync_relay_webhook_deliveries").get()
+        ?.count,
+    );
+
+  it("queues a Stripe Checkout event only when its signature matches the exact bytes, in time, and listed", async () => {
+    const { storage, handler, advanceMs } = await setup();
+    const { token, webhook } = await createSigned(handler, {
+      signing: { scheme: "stripe", secret: STRIPE_SECRET },
+      eventTypes: ["checkout.session.completed"],
+    });
+    expect(webhook.signing).toEqual({ scheme: "stripe", toleranceSeconds: 300 });
+    expect(webhook.eventTypes).toEqual(["checkout.session.completed"]);
+    const row = storage.db
+      .prepare("SELECT signing_json FROM sync_relay_incoming_webhooks")
+      .get() as { signing_json: string };
+    expect(row.signing_json).not.toContain(STRIPE_SECRET);
+
+    const now = () => Math.floor(1_760_000_000_000 / 1000);
+    const send = (body: string, signature: string | null) =>
+      handler(
+        publicHookRequest(token, {
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            ...(signature === null ? {} : { "stripe-signature": signature }),
+          },
+          body,
+        }),
+      );
+
+    const refused = [
+      await send(checkoutCompleted, null),
+      await send(
+        checkoutCompleted,
+        stripeHeader(checkoutCompleted, now(), "whsec_some_other_secret_00"),
+      ),
+      await send(checkoutCompleted, stripeHeader(checkoutCompleted, now() - 301)),
+      await send(
+        JSON.stringify(JSON.parse(checkoutCompleted)),
+        stripeHeader(checkoutCompleted, now()),
+      ),
+      await send(
+        checkoutCompleted,
+        `t=${now()},t=${now()},v1=${hmac(STRIPE_SECRET, `${now()}.${checkoutCompleted}`)}`,
+      ),
+    ];
+    expect(refused.map((response) => response.status)).toEqual([401, 401, 401, 401, 401]);
+    expect(deliveries(storage)).toBe(0);
+
+    // A rotating Stripe endpoint lists one v1 per secret; any match passes.
+    const rotated = `${stripeHeader(checkoutCompleted, now(), "whsec_retired_secret_000000")},v1=${hmac(STRIPE_SECRET, `${now()}.${checkoutCompleted}`)}`;
+    const accepted = await send(checkoutCompleted, rotated);
+    expect(accepted.status).toBe(202);
+    const first = (await accepted.json()) as { deliveryId: string };
+
+    // Stripe retries the same event with a new timestamp; its event id queues it once.
+    advanceMs(60_000);
+    const retry = await send(checkoutCompleted, stripeHeader(checkoutCompleted, now() + 60));
+    expect(retry.status).toBe(202);
+    expect(await retry.json()).toEqual({
+      ok: true,
+      deliveryId: first.deliveryId,
+      deduplicated: true,
+    });
+
+    const other = checkoutCompleted
+      .replace("evt_1QhJ2kLmN3oP4qR5sT6uV7wX", "evt_2other")
+      .replace("checkout.session.completed", "customer.created");
+    const ignored = await send(other, stripeHeader(other, now() + 60));
+    expect(ignored.status).toBe(200);
+    expect(await ignored.json()).toEqual({ ok: true, ignored: true });
+    expect(deliveries(storage)).toBe(1);
+  });
+
+  it("checks GitHub and plain HMAC signatures, and keys GitHub retries by delivery id", async () => {
+    const { storage, handler } = await setup();
+    const secret = "github-hook-secret-0123456789";
+    const github = await createSigned(handler, { signing: { scheme: "github", secret } });
+    const body = JSON.stringify({ action: "opened", number: 7 });
+    const push = (signature: string, delivery = "72d3162e-cc78-11e3-81ab-4c9367dc0958") =>
+      handler(
+        publicHookRequest(github.token, {
+          headers: {
+            "content-type": "application/json",
+            "x-github-event": "pull_request",
+            "x-github-delivery": delivery,
+            "x-hub-signature-256": signature,
+          },
+          body,
+        }),
+      );
+    expect((await push(hmac(secret, body))).status).toBe(401);
+    expect((await push(`sha256=${hmac("wrong-secret-0123456789", body)}`)).status).toBe(401);
+    expect((await push(`sha256=${hmac(secret, body)}`)).status).toBe(202);
+    expect(await (await push(`sha256=${hmac(secret, body)}`)).json()).toMatchObject({
+      deduplicated: true,
+    });
+
+    const plain = await createSigned(handler, { signing: { scheme: "hmac-sha256", secret } });
+    const sendPlain = (signature: string) =>
+      handler(
+        publicHookRequest(plain.token, {
+          headers: { "content-type": "text/plain", "x-webhook-signature": signature },
+          body: "hello",
+        }),
+      );
+    expect((await sendPlain(hmac(secret, "hello!"))).status).toBe(401);
+    expect((await sendPlain(hmac(secret, "hello"))).status).toBe(202);
+    expect((await sendPlain(`sha256=${hmac(secret, "hello").toUpperCase()}`)).status).toBe(202);
+    expect(deliveries(storage)).toBe(3);
+  });
+
+  it("answers 503 when a webhook's sealed secret can't be opened, and never opens it for another webhook", async () => {
+    const { storage, handler } = await setup();
+    const first = await createSigned(handler, {
+      signing: { scheme: "hmac-sha256", secret: "first-secret-0123456789" },
+    });
+    const second = await createSigned(handler, {
+      signing: { scheme: "hmac-sha256", secret: "second-secret-012345678" },
+    });
+    // A seal copied onto another webhook is bound to its own webhook and can't be opened there.
+    storage.db
+      .prepare(
+        `UPDATE sync_relay_incoming_webhooks
+            SET signing_json = (SELECT signing_json FROM sync_relay_incoming_webhooks WHERE webhook_id = ?)
+          WHERE webhook_id = ?`,
+      )
+      .run(first.webhook.webhookId, second.webhook.webhookId);
+    const copied = await handler(
+      publicHookRequest(second.token, {
+        headers: {
+          "content-type": "text/plain",
+          "x-webhook-signature": hmac("first-secret-0123456789", "hi"),
+        },
+        body: "hi",
+      }),
+    );
+    expect(copied.status).toBe(503);
+    expect(deliveries(storage)).toBe(0);
+  });
+
+  it("lets the owner add, change, and remove signing and event types, but not on a website form", async () => {
+    const { handler } = await setup();
+    const { webhook } = await createSigned(handler, {});
+    const patch = (body: Record<string, unknown>) =>
+      handler(
+        request("owner", `/sync/ws-1/webhooks/${webhook.webhookId}`, {
+          ...jsonBody(body),
+          method: "PATCH",
+        }),
+      );
+    const added = await patch({
+      signing: { scheme: "stripe", secret: STRIPE_SECRET, toleranceSeconds: 600 },
+      eventTypes: ["invoice.paid"],
+    });
+    expect(added.status).toBe(200);
+    expect(((await added.json()) as { webhook: unknown }).webhook).toMatchObject({
+      signing: { scheme: "stripe", toleranceSeconds: 600 },
+      eventTypes: ["invoice.paid"],
+    });
+    const removed = await patch({ signing: null, eventTypes: null });
+    const after = ((await removed.json()) as { webhook: Record<string, unknown> }).webhook;
+    expect(after.signing).toBeUndefined();
+    expect(after.eventTypes).toBeUndefined();
+    expect((await patch({ signing: { scheme: "stripe", secret: "short" } })).status).toBe(400);
+    expect(
+      (
+        await patch({
+          signing: { scheme: "stripe", secret: STRIPE_SECRET, toleranceSeconds: 3601 },
+        })
+      ).status,
+    ).toBe(400);
+
+    const form = await handler(
+      request("owner", "/sync/ws-1/webhooks", {
+        ...jsonBody({
+          name: "Signup",
+          collectionPath: "Inbox",
+          form: { fields: ["email"] },
+          signing: { scheme: "hmac-sha256", secret: "form-secret-0123456789" },
+        }),
+        method: "POST",
+      }),
+    );
+    expect(form.status).toBe(400);
+  });
+
+  it("adds the signing columns to a store opened by an older build", async () => {
+    const storage = await testStorage();
+    const dbPath = storagePath(storage);
+    closeTestStorage(storage);
+    const db = inspectDatabase(dbPath);
+    db.exec("ALTER TABLE sync_relay_incoming_webhooks DROP COLUMN signing_json");
+    db.exec("ALTER TABLE sync_relay_incoming_webhooks DROP COLUMN event_types_json");
+    db.exec("DELETE FROM sync_relay_migrations WHERE migration_id = 'incoming-webhook-signing-v1'");
+    db.close();
+    closeTestStorage(reopenTestStorage(dbPath));
+    expect(
+      inspect(dbPath, (inspected) =>
+        inspected
+          .prepare(
+            "SELECT name FROM pragma_table_info('sync_relay_incoming_webhooks') WHERE name IN ('signing_json', 'event_types_json') ORDER BY name",
+          )
+          .all(),
+      ),
+    ).toEqual([{ name: "event_types_json" }, { name: "signing_json" }]);
   });
 });

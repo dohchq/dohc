@@ -366,6 +366,7 @@ function drawingInput<Schema extends z.ZodType>(schema: Schema, value: unknown):
 interface VerbInput {
   operands: readonly string[];
   flags: ReadonlyMap<string, readonly string[]>;
+  env: Readonly<Record<string, string | undefined>>;
 }
 
 export interface CliVerbSpec {
@@ -523,8 +524,42 @@ function allValues(input: VerbInput, flag: string): string[] {
   return [...(input.flags.get(flag) ?? [])];
 }
 
+const WEBHOOK_SIGNING_SECRET_ENV = "DOHC_WEBHOOK_SIGNING_SECRET";
+
+/** Reads `--signing`, `--tolerance`, and `--event-types`. The secret comes from the environment, never argv. */
+function webhookSigningInput(input: VerbInput): {
+  signing?: { scheme: string; secret: string; toleranceSeconds?: number } | null;
+  eventTypes?: string[] | null;
+} {
+  const scheme = lastValue(input, "--signing");
+  const tolerance = lastValue(input, "--tolerance");
+  const eventTypes = lastValue(input, "--event-types");
+  if (tolerance !== undefined && scheme === undefined) fail("--tolerance needs --signing");
+  const secret = input.env[WEBHOOK_SIGNING_SECRET_ENV];
+  if (scheme !== undefined && !secret)
+    fail(`--signing reads the signing secret from ${WEBHOOK_SIGNING_SECRET_ENV}; set it first`);
+  return {
+    ...(scheme === undefined
+      ? {}
+      : {
+          signing: {
+            scheme,
+            secret: secret!,
+            ...(tolerance === undefined ? {} : { toleranceSeconds: Number(tolerance) }),
+          },
+        }),
+    ...(eventTypes === undefined
+      ? {}
+      : { eventTypes: eventTypes.split(",").map((type) => type.trim()) }),
+  };
+}
+
 /** Splits a verb's tokens into operands and the flags the verb declares. */
-function readVerbInput(name: string, verb: CliVerbSpec, tokens: readonly string[]): VerbInput {
+function readVerbInput(
+  name: string,
+  verb: CliVerbSpec,
+  tokens: readonly string[],
+): Omit<VerbInput, "env"> {
   const flags = verb.flags ?? [];
   const operands: string[] = [];
   const values = new Map<string, string[]>();
@@ -3037,6 +3072,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         const parsed = AgentIncomingWebhookCreateInput.safeParse({
           name,
           collection,
+          ...webhookSigningInput(input),
           ...(formFields === undefined
             ? {}
             : { form: { fields: formFields.split(",").map((field) => field.trim()) } }),
@@ -3054,9 +3090,25 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         const name = lastValue(input, "--name");
         if (allValues(input, "--name").some((value) => value.startsWith("--")))
           fail("--name requires a value");
-        if (name === undefined && paused === undefined)
-          fail("webhook update requires --name, --pause, or --resume");
-        const parsed = AgentIncomingWebhookUpdateInput.safeParse({ webhookId, name, paused });
+        const signing = webhookSigningInput(input);
+        if (input.flags.has("--no-signing")) {
+          if (signing.signing) fail("choose --signing or --no-signing, not both");
+          signing.signing = null;
+        }
+        if (input.flags.has("--all-events")) {
+          if (signing.eventTypes) fail("choose --event-types or --all-events, not both");
+          signing.eventTypes = null;
+        }
+        if (name === undefined && paused === undefined && Object.keys(signing).length === 0)
+          fail(
+            "webhook update requires --name, --pause, --resume, --signing, --no-signing, --event-types, or --all-events",
+          );
+        const parsed = AgentIncomingWebhookUpdateInput.safeParse({
+          webhookId,
+          name,
+          paused,
+          ...signing,
+        });
         if (!parsed.success)
           fail(parsed.error.issues[0]?.message ?? "invalid webhook update input");
         return parsed.data;
@@ -3882,7 +3934,7 @@ export function parseCliArguments(
     global.actorFlag ||
     global.agentId !== undefined ||
     (commandName === "chat" && (verbName === "watch" || env.DOHC_CHAT_ACTOR === "agent"));
-  const body = verb.parse(readVerbInput(`${commandName} ${verbName}`, verb, tokens));
+  const body = verb.parse({ ...readVerbInput(`${commandName} ${verbName}`, verb, tokens), env });
   return {
     actor: agent ? "agent" : "human",
     ...(global.agentId === undefined ? {} : { agentId: global.agentId }),

@@ -4,7 +4,9 @@ import { INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
 import {
   INCOMING_WEBHOOK_DAILY_DELIVERY_CAP,
   INCOMING_WEBHOOK_IDEMPOTENCY_RETENTION_MS,
+  IncomingWebhookEventTypes,
   IncomingWebhookForm,
+  IncomingWebhookSigning,
   MAX_INCOMING_WEBHOOK_FORM_PENDING_COUNT,
   MAX_INCOMING_WEBHOOK_PENDING_BYTES,
   MAX_INCOMING_WEBHOOK_PENDING_COUNT,
@@ -115,6 +117,17 @@ function constantTimeHexEqual(leftHex: string, rightHex: string): boolean {
 const FORM_COLUMN =
   "form_json TEXT CHECK (form_json IS NULL OR (json_valid(form_json) AND length(form_json) <= 2048))";
 const FORM_MIGRATION_ID = "incoming-webhook-form-v1";
+const SIGNING_COLUMN =
+  "signing_json TEXT CHECK (signing_json IS NULL OR (json_valid(signing_json) AND length(signing_json) <= 1024))";
+const EVENT_TYPES_COLUMN =
+  "event_types_json TEXT CHECK (event_types_json IS NULL OR (json_valid(event_types_json) AND length(event_types_json) <= 8192))";
+const SIGNING_MIGRATION_ID = "incoming-webhook-signing-v1";
+
+/** A signed webhook's scheme and window, with its secret sealed under the relay keyring. */
+export interface StoredIncomingWebhookSigning extends IncomingWebhookSigning {
+  readonly keyId: string;
+  readonly sealed: string;
+}
 
 export function initializeIncomingWebhookSchema(db: SqliteDb): void {
   db.exec(`
@@ -132,7 +145,9 @@ export function initializeIncomingWebhookSchema(db: SqliteDb): void {
       last_delivery_at_ms INTEGER CHECK (last_delivery_at_ms IS NULL OR last_delivery_at_ms >= 0),
       daily_cap_notified_day TEXT CHECK (daily_cap_notified_day IS NULL OR length(daily_cap_notified_day) = 10),
       storage_bytes INTEGER NOT NULL CHECK (storage_bytes > 0),
-      ${FORM_COLUMN}
+      ${FORM_COLUMN},
+      ${SIGNING_COLUMN},
+      ${EVENT_TYPES_COLUMN}
     ) STRICT;
     CREATE INDEX IF NOT EXISTS idx_sync_relay_incoming_webhooks_workspace
       ON sync_relay_incoming_webhooks(workspace_id, created_at_ms);
@@ -214,24 +229,51 @@ export function initializeIncomingWebhookSchema(db: SqliteDb): void {
         WHERE workspace_id = OLD.workspace_id;
       END;
   `);
-  if (
-    !db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id = ?").get(FORM_MIGRATION_ID)
-  ) {
-    const columns = db
-      .prepare("PRAGMA table_info(sync_relay_incoming_webhooks)")
-      .all()
-      .map((row) => String(row.name));
-    if (!columns.includes("form_json")) {
-      db.exec(`ALTER TABLE sync_relay_incoming_webhooks ADD COLUMN ${FORM_COLUMN}`);
-    }
-    db.prepare(
-      "INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, ?)",
-    ).run(FORM_MIGRATION_ID, Date.now());
+  addColumnsOnce(db, FORM_MIGRATION_ID, [FORM_COLUMN]);
+  addColumnsOnce(db, SIGNING_MIGRATION_ID, [SIGNING_COLUMN, EVENT_TYPES_COLUMN]);
+}
+
+function addColumnsOnce(db: SqliteDb, migrationId: string, definitions: readonly string[]): void {
+  if (db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id = ?").get(migrationId)) {
+    return;
   }
+  const columns = db
+    .prepare("PRAGMA table_info(sync_relay_incoming_webhooks)")
+    .all()
+    .map((row) => String(row.name));
+  for (const definition of definitions) {
+    if (!columns.includes(definition.split(" ", 1)[0]!)) {
+      db.exec(`ALTER TABLE sync_relay_incoming_webhooks ADD COLUMN ${definition}`);
+    }
+  }
+  db.prepare("INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, ?)").run(
+    migrationId,
+    Date.now(),
+  );
 }
 
 function storedForm(value: unknown): IncomingWebhookForm | null {
   return typeof value === "string" ? IncomingWebhookForm.parse(JSON.parse(value)) : null;
+}
+
+function storedSigning(value: unknown): StoredIncomingWebhookSigning | null {
+  return typeof value === "string" ? (JSON.parse(value) as StoredIncomingWebhookSigning) : null;
+}
+
+function storedEventTypes(value: unknown): string[] | null {
+  return typeof value === "string" ? IncomingWebhookEventTypes.parse(JSON.parse(value)) : null;
+}
+
+function jsonOrNull(value: unknown): string | null {
+  return value ? JSON.stringify(value) : null;
+}
+
+/** Bytes a webhook row counts against the workspace quota. */
+function webhookRowBytes(fields: readonly unknown[]): number {
+  return fields.reduce<number>(
+    (total, field) => total + (field ? Buffer.byteLength(String(field), "utf8") : 0),
+    128,
+  );
 }
 
 /** A form webhook gets its own queue share, so a busy page can't stall the workspace's other webhooks. */
@@ -586,8 +628,22 @@ function summaryForRow(
     updatedAtMs: Number(row.updated_at_ms),
     lastDeliveryAtMs: row.last_delivery_at_ms == null ? null : Number(row.last_delivery_at_ms),
     ...(row.form_json == null ? {} : { form: storedForm(row.form_json)! }),
+    ...signingSummary(row),
     pendingCount: Number(pendingRow?.count ?? 0),
     recentDeliveries,
+  };
+}
+
+function signingSummary(
+  row: Record<string, unknown>,
+): Pick<IncomingWebhookSummary, "signing" | "eventTypes"> {
+  const signing = storedSigning(row.signing_json);
+  const eventTypes = storedEventTypes(row.event_types_json);
+  return {
+    ...(signing
+      ? { signing: { scheme: signing.scheme, toleranceSeconds: signing.toleranceSeconds } }
+      : {}),
+    ...(eventTypes ? { eventTypes } : {}),
   };
 }
 
@@ -598,7 +654,8 @@ export function listIncomingWebhooks(
   const rows = storage.db
     .prepare(
       `SELECT webhook_id, name, collection_path, collection_id, paused, pause_reason,
-              created_at_ms, updated_at_ms, last_delivery_at_ms, form_json
+              created_at_ms, updated_at_ms, last_delivery_at_ms, form_json,
+              signing_json, event_types_json
          FROM sync_relay_incoming_webhooks
          WHERE workspace_id = ?
          ORDER BY created_at_ms ASC, webhook_id ASC`,
@@ -620,6 +677,7 @@ export type CreateIncomingWebhookResult =
         | "invalid-collection"
         | "collection-not-found"
         | "collection-shared"
+        | "form-signing"
         | "limit-reached"
         | "automation-server-disabled"
         | "automation-server-full"
@@ -637,6 +695,8 @@ export function createIncomingWebhook(
     readonly name: string;
     readonly collectionPath: string;
     readonly form: IncomingWebhookForm | null;
+    readonly signing: StoredIncomingWebhookSigning | null;
+    readonly eventTypes: readonly string[] | null;
     readonly tokenHash: string;
     readonly nowMs: number;
     readonly automationServer: AutomationServer | null;
@@ -645,6 +705,8 @@ export function createIncomingWebhook(
   if (input.automationServer === null) {
     return { ok: false, reason: "automation-server-disabled" };
   }
+  if (input.form && (input.signing || input.eventTypes))
+    return { ok: false, reason: "form-signing" };
   const normalizedPath = normalizeIncomingWebhookCollectionPath(input.collectionPath);
   if (normalizedPath === null) {
     return { ok: false, reason: "invalid-collection" };
@@ -748,14 +810,18 @@ export function createIncomingWebhook(
       return { ok: false, reason: "collection-not-found" };
     }
 
-    const formJson = input.form ? JSON.stringify(input.form) : null;
-    const storageBytes =
-      Buffer.byteLength(input.webhookId, "utf8") +
-      Buffer.byteLength(input.name, "utf8") +
-      Buffer.byteLength(normalizedPath, "utf8") +
-      (collectionId ? Buffer.byteLength(collectionId, "utf8") : 0) +
-      (formJson ? Buffer.byteLength(formJson, "utf8") : 0) +
-      128;
+    const formJson = jsonOrNull(input.form);
+    const signingJson = jsonOrNull(input.signing);
+    const eventTypesJson = jsonOrNull(input.eventTypes);
+    const storageBytes = webhookRowBytes([
+      input.webhookId,
+      input.name,
+      normalizedPath,
+      collectionId,
+      formJson,
+      signingJson,
+      eventTypesJson,
+    ]);
     assertWorkspaceQuota(storage, input.workspaceId, storageBytes);
 
     storage.db
@@ -763,8 +829,9 @@ export function createIncomingWebhook(
         `INSERT INTO sync_relay_incoming_webhooks (
             webhook_id, workspace_id, name, collection_path, collection_id,
             token_hash, paused, pause_reason, created_at_ms, updated_at_ms,
-            last_delivery_at_ms, daily_cap_notified_day, storage_bytes, form_json
-          ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, NULL, NULL, ?, ?)`,
+            last_delivery_at_ms, daily_cap_notified_day, storage_bytes, form_json,
+            signing_json, event_types_json
+          ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, NULL, NULL, ?, ?, ?, ?)`,
       )
       .run(
         input.webhookId,
@@ -777,6 +844,8 @@ export function createIncomingWebhook(
         now,
         storageBytes,
         formJson,
+        signingJson,
+        eventTypesJson,
       );
 
     const webhooks = listIncomingWebhooks(storage, input.workspaceId);
@@ -797,6 +866,7 @@ export type UpdateIncomingWebhookResult =
         | "unauthorized"
         | "not-found"
         | "collection-shared"
+        | "form-signing"
         | "automation-server-disabled"
         | "host-not-server";
     };
@@ -809,6 +879,8 @@ export function updateIncomingWebhook(
     readonly webhookId: string;
     readonly name?: string;
     readonly paused?: boolean;
+    readonly signing?: StoredIncomingWebhookSigning | null;
+    readonly eventTypes?: readonly string[] | null;
     readonly automationServerEnabled: boolean;
     readonly nowMs: number;
   },
@@ -820,12 +892,20 @@ export function updateIncomingWebhook(
     }
     const existing = storage.db
       .prepare(
-        `SELECT webhook_id, name, collection_path, collection_id, paused, pause_reason, storage_bytes, form_json
+        `SELECT webhook_id, name, collection_path, collection_id, paused, pause_reason, storage_bytes,
+                form_json, signing_json, event_types_json
            FROM sync_relay_incoming_webhooks
            WHERE workspace_id = ? AND webhook_id = ?`,
       )
       .get(input.workspaceId, input.webhookId);
     if (!existing) return { ok: false, reason: "not-found" };
+    const signingJson =
+      input.signing === undefined ? existing.signing_json : jsonOrNull(input.signing);
+    const eventTypesJson =
+      input.eventTypes === undefined ? existing.event_types_json : jsonOrNull(input.eventTypes);
+    if (existing.form_json && (signingJson || eventTypesJson)) {
+      return { ok: false, reason: "form-signing" };
+    }
 
     const nextName = input.name ?? String(existing.name);
     const wasPaused = Number(existing.paused) === 1;
@@ -859,13 +939,15 @@ export function updateIncomingWebhook(
           : String(existing.pause_reason)
       : null;
 
-    const nextStorageBytes =
-      Buffer.byteLength(input.webhookId, "utf8") +
-      Buffer.byteLength(nextName, "utf8") +
-      Buffer.byteLength(collectionPath, "utf8") +
-      (existing.collection_id ? Buffer.byteLength(String(existing.collection_id), "utf8") : 0) +
-      (existing.form_json ? Buffer.byteLength(String(existing.form_json), "utf8") : 0) +
-      128;
+    const nextStorageBytes = webhookRowBytes([
+      input.webhookId,
+      nextName,
+      collectionPath,
+      existing.collection_id,
+      existing.form_json,
+      signingJson,
+      eventTypesJson,
+    ]);
     const prevStorageBytes = Number(existing.storage_bytes);
     if (nextStorageBytes > prevStorageBytes) {
       assertWorkspaceQuota(storage, input.workspaceId, nextStorageBytes - prevStorageBytes);
@@ -876,7 +958,7 @@ export function updateIncomingWebhook(
         `UPDATE sync_relay_incoming_webhooks
             SET name = ?, paused = ?, pause_reason = ?,
                 updated_at_ms = CASE WHEN updated_at_ms < ? THEN ? ELSE updated_at_ms END,
-                storage_bytes = ?
+                storage_bytes = ?, signing_json = ?, event_types_json = ?
           WHERE workspace_id = ? AND webhook_id = ?`,
       )
       .run(
@@ -886,6 +968,8 @@ export function updateIncomingWebhook(
         now,
         now,
         nextStorageBytes,
+        signingJson as string | null,
+        eventTypesJson as string | null,
         input.workspaceId,
         input.webhookId,
       );
@@ -971,6 +1055,8 @@ export interface ResolvedIncomingWebhook {
   readonly collectionId: string | null;
   readonly tokenHash: string;
   readonly form: IncomingWebhookForm | null;
+  readonly signing: StoredIncomingWebhookSigning | null;
+  readonly eventTypes: readonly string[] | null;
   readonly hostReady: boolean;
 }
 
@@ -983,7 +1069,8 @@ export function lookupActiveIncomingWebhookByToken(
   const row = storage.db
     .prepare(
       `SELECT w.webhook_id, w.workspace_id, w.name, w.collection_path, w.collection_id,
-              w.token_hash, w.paused, w.form_json, ws.owner_user_id
+              w.token_hash, w.paused, w.form_json, w.signing_json, w.event_types_json,
+              ws.owner_user_id
          FROM sync_relay_incoming_webhooks w
          JOIN sync_relay_workspaces ws ON ws.workspace_id = w.workspace_id
         WHERE w.token_hash = ?
@@ -1007,6 +1094,8 @@ export function lookupActiveIncomingWebhookByToken(
     collectionId: row.collection_id == null ? null : String(row.collection_id),
     tokenHash: candidateHash,
     form: storedForm(row.form_json),
+    signing: storedSigning(row.signing_json),
+    eventTypes: storedEventTypes(row.event_types_json),
     hostReady: workspaceHasServerAutomationHost(storage, workspaceId),
   };
 }

@@ -18,12 +18,15 @@ import {
   INCOMING_WEBHOOK_REFILL_PER_SECOND,
   INCOMING_WEBHOOK_TOKEN_PATTERN,
   IncomingWebhookCreateInput,
+  DEFAULT_INCOMING_WEBHOOK_TOLERANCE_SECONDS,
   IncomingWebhookId,
+  type IncomingWebhookSigningInput,
   IncomingWebhookUpdateInput,
   MAX_INCOMING_WEBHOOK_BODY_BYTES,
   MAX_INCOMING_WEBHOOK_FORM_BODY_BYTES,
   MAX_INCOMING_WEBHOOKS_PER_WORKSPACE,
   parseIncomingWebhookContentType,
+  type IncomingWebhookAllowedContentType,
 } from "@dohc/workspace-contracts/incoming-webhooks";
 import { cutText } from "@dohc/workspace-contracts/names";
 import { NOTICE_TITLE_MAX_CHARS } from "@dohc/workspace-contracts/relay";
@@ -36,7 +39,19 @@ import {
   mintIncomingWebhookDeliveryId,
   mintIncomingWebhookId,
   mintIncomingWebhookToken,
+  type StoredIncomingWebhookSigning,
 } from "./storage/incomingWebhooks";
+import {
+  incomingWebhookEventType,
+  nativeIncomingWebhookDeliveryKey,
+  verifyIncomingWebhookSignature,
+} from "./incomingWebhookSignatures";
+import {
+  incomingWebhookSigningAad,
+  sealWithKeyring,
+  unsealWithKeyring,
+  type WorkspaceSecretKeyring,
+} from "./workspaceSecretCrypto";
 
 export const MAX_INCOMING_WEBHOOK_ADMIN_BODY_BYTES = 16 * 1024;
 const UNKNOWN_TOKEN_PROBE_CAPACITY = 120;
@@ -224,8 +239,27 @@ export function createIncomingWebhookRoutes(options: {
   readonly nowMs: () => number;
   readonly limiters: ReturnType<typeof createIncomingWebhookLimiters>;
   readonly automationServer: AutomationServer | null;
+  readonly secretKeyring: WorkspaceSecretKeyring | null;
 }) {
   const automationServerEnabled = options.automationServer !== null;
+
+  /** Seals a sender's signing secret to this webhook, so only its ingress can open it. */
+  function sealSigning(
+    workspaceId: string,
+    webhookId: string,
+    input: IncomingWebhookSigningInput,
+  ): StoredIncomingWebhookSigning {
+    const keyring = options.secretKeyring;
+    if (!keyring) throw new Error("Signing secrets need the relay secret keyring.");
+    const keyId = keyring.activeId;
+    const aad = incomingWebhookSigningAad({ workspaceId, webhookId, keyId });
+    return {
+      scheme: input.scheme,
+      toleranceSeconds: input.toleranceSeconds ?? DEFAULT_INCOMING_WEBHOOK_TOLERANCE_SECONDS,
+      keyId,
+      sealed: sealWithKeyring(keyring, keyId, aad, input.secret),
+    };
+  }
 
   function postDailyCapNotice(input: {
     readonly workspaceId: string;
@@ -320,8 +354,96 @@ export function createIncomingWebhookRoutes(options: {
       return webhookJson({ ok: false, error: "webhook rate limit exceeded" }, 429);
     }
 
+    async function readPayload(): Promise<
+      Response | { contentType: IncomingWebhookAllowedContentType; bytes: Uint8Array }
+    > {
+      const contentType = parseIncomingWebhookContentType(request.headers.get("content-type"));
+      if (form && contentType !== "application/x-www-form-urlencoded") {
+        return webhookJson(
+          { ok: false, error: "unsupported content-type; use application/x-www-form-urlencoded" },
+          415,
+        );
+      }
+      if (contentType === null) {
+        return webhookJson(
+          {
+            ok: false,
+            error:
+              "unsupported content-type; use application/json, text/plain, or application/x-www-form-urlencoded",
+          },
+          415,
+        );
+      }
+      const maxBodyBytes = form
+        ? MAX_INCOMING_WEBHOOK_FORM_BODY_BYTES
+        : MAX_INCOMING_WEBHOOK_BODY_BYTES;
+      try {
+        return {
+          contentType,
+          bytes: await readStreamingBoundedBody(
+            request,
+            maxBodyBytes,
+            INCOMING_WEBHOOK_READ_TIMEOUT_MS,
+          ),
+        };
+      } catch (error) {
+        if (error instanceof PayloadTooLargeError) {
+          return webhookJson({ ok: false, error: `payload exceeds ${maxBodyBytes} bytes` }, 413);
+        }
+        if (error instanceof BodyReadTimeoutError) {
+          return webhookJson({ ok: false, error: "request body timed out" }, 408);
+        }
+        if (error instanceof BodyAbortedError) {
+          return webhookJson({ ok: false, error: "request body aborted" }, 400);
+        }
+        return webhookJson({ ok: false, error: "invalid request body" }, 400);
+      }
+    }
+
+    // A signed or filtered webhook reads and checks the body before any budget, queue, or quota write.
+    let payload: { contentType: IncomingWebhookAllowedContentType; bytes: Uint8Array } | null =
+      null;
+    let nativeDeliveryKey: string | null = null;
+    if (resolved.signing || resolved.eventTypes) {
+      const read = await readPayload();
+      if (read instanceof Response) return read;
+      payload = read;
+      const signing = resolved.signing;
+      if (signing) {
+        const aad = incomingWebhookSigningAad({ ...resolved, keyId: signing.keyId });
+        const secret = options.secretKeyring
+          ? unsealWithKeyring(options.secretKeyring, signing.keyId, aad, signing.sealed)
+          : null;
+        if (secret === null) {
+          return webhookJson(
+            { ok: false, error: "this webhook's signing secret can't be opened on this server" },
+            503,
+          );
+        }
+        const headers = request.headers;
+        if (
+          !verifyIncomingWebhookSignature({
+            signing,
+            secret,
+            headers,
+            body: read.bytes,
+            nowMs: now,
+          })
+        ) {
+          return webhookJson({ ok: false, error: "signature doesn't match" }, 401);
+        }
+        nativeDeliveryKey = nativeIncomingWebhookDeliveryKey(signing.scheme, headers, read.bytes);
+      }
+      const eventType = incomingWebhookEventType(request.headers, read.bytes);
+      if (resolved.eventTypes && !(eventType && resolved.eventTypes.includes(eventType))) {
+        return webhookJson({ ok: true, ignored: true }, 200);
+      }
+    }
+
     const rawDeliveryKey =
-      request.headers.get("idempotency-key") ?? request.headers.get("x-webhook-delivery");
+      request.headers.get("idempotency-key") ??
+      request.headers.get("x-webhook-delivery") ??
+      nativeDeliveryKey;
     let deliveryKey: string | null = null;
     if (rawDeliveryKey !== null && rawDeliveryKey.trim() !== "") {
       const trimmedKey = rawDeliveryKey.trim();
@@ -370,46 +492,13 @@ export function createIncomingWebhookRoutes(options: {
       );
     }
 
-    const contentType = parseIncomingWebhookContentType(request.headers.get("content-type"));
-    if (form && contentType !== "application/x-www-form-urlencoded") {
-      return webhookJson(
-        { ok: false, error: "unsupported content-type; use application/x-www-form-urlencoded" },
-        415,
-      );
+    if (payload === null) {
+      const read = await readPayload();
+      if (read instanceof Response) return read;
+      payload = read;
     }
-    if (contentType === null) {
-      return webhookJson(
-        {
-          ok: false,
-          error:
-            "unsupported content-type; use application/json, text/plain, or application/x-www-form-urlencoded",
-        },
-        415,
-      );
-    }
-
-    const maxBodyBytes = form
-      ? MAX_INCOMING_WEBHOOK_FORM_BODY_BYTES
-      : MAX_INCOMING_WEBHOOK_BODY_BYTES;
-    let payloadBytes: Uint8Array;
-    try {
-      payloadBytes = await readStreamingBoundedBody(
-        request,
-        maxBodyBytes,
-        INCOMING_WEBHOOK_READ_TIMEOUT_MS,
-      );
-    } catch (error) {
-      if (error instanceof PayloadTooLargeError) {
-        return webhookJson({ ok: false, error: `payload exceeds ${maxBodyBytes} bytes` }, 413);
-      }
-      if (error instanceof BodyReadTimeoutError) {
-        return webhookJson({ ok: false, error: "request body timed out" }, 408);
-      }
-      if (error instanceof BodyAbortedError) {
-        return webhookJson({ ok: false, error: "request body aborted" }, 400);
-      }
-      return webhookJson({ ok: false, error: "invalid request body" }, 400);
-    }
+    const contentType = payload.contentType;
+    let payloadBytes = payload.bytes;
 
     if (form) {
       const kept = keepIncomingWebhookFormFields(form, new TextDecoder().decode(payloadBytes));
@@ -567,6 +656,10 @@ export function createIncomingWebhookRoutes(options: {
             name: parsed.data.name,
             collectionPath: parsed.data.collectionPath,
             form: parsed.data.form ?? null,
+            signing: parsed.data.signing
+              ? sealSigning(route.workspaceId, webhookId, parsed.data.signing)
+              : null,
+            eventTypes: parsed.data.eventTypes ?? null,
             tokenHash,
             nowMs: options.nowMs(),
             automationServer: options.automationServer,
@@ -607,6 +700,10 @@ export function createIncomingWebhookRoutes(options: {
                     "Incoming webhooks require this workspace's automation host to be set to your sync server. Switch the automation host in Settings first.",
                 },
                 409,
+              );
+            case "form-signing":
+              throw badRequest(
+                "A website form webhook can't require a signature or keep only some event types.",
               );
             case "invalid-collection":
               throw badRequest("Choose an owned Collection folder in this workspace.");
@@ -707,11 +804,23 @@ export function createIncomingWebhookRoutes(options: {
         webhookId,
         ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
         ...(parsed.data.paused !== undefined ? { paused: parsed.data.paused } : {}),
+        ...(parsed.data.signing !== undefined
+          ? {
+              signing:
+                parsed.data.signing &&
+                sealSigning(route.workspaceId, webhookId, parsed.data.signing),
+            }
+          : {}),
+        ...(parsed.data.eventTypes !== undefined ? { eventTypes: parsed.data.eventTypes } : {}),
         automationServerEnabled,
         nowMs: options.nowMs(),
       });
       if (!updated.ok) {
         switch (updated.reason) {
+          case "form-signing":
+            throw badRequest(
+              "A website form webhook can't require a signature or keep only some event types.",
+            );
           case "collection-shared":
             return webhookJson(
               {

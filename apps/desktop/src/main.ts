@@ -6673,11 +6673,7 @@ async function createIncomingWebhookState(
     {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        name: input.name,
-        collectionPath: input.collectionPath,
-        ...(input.form ? { form: input.form } : {}),
-      }),
+      body: JSON.stringify(input),
       signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS),
     },
   );
@@ -6716,10 +6712,7 @@ async function updateIncomingWebhookState(
     {
       method: "PATCH",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        ...(input.name !== undefined ? { name: input.name } : {}),
-        ...(input.paused !== undefined ? { paused: input.paused } : {}),
-      }),
+      body: JSON.stringify({ ...input, webhookId: undefined }),
       signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS),
     },
   );

@@ -723,7 +723,8 @@ ${created.endpointUrl}`;
     }
     case "webhookUpdate": {
       const { webhook } = result as Extract<CliResultByVerb["webhookUpdate"], { ok: true }>;
-      return `${lineSafe(webhook.name)} (${webhook.webhookId}) is ${webhook.paused ? "paused" : "taking posts"}.`;
+      const signed = webhook.signing ? `, signed with ${webhook.signing.scheme}` : "";
+      return `${lineSafe(webhook.name)} (${webhook.webhookId}) is ${webhook.paused ? "paused" : "taking posts"}${signed}.`;
     }
     case "webhookRotate": {
       const rotated = result as Extract<CliResultByVerb["webhookRotate"], { ok: true }>;
