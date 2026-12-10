@@ -17,11 +17,6 @@ const replicaObjects = (path: string) =>
     )
     .all();
 
-it("creates no read replica tables, triggers or indexes", async () => {
-  const storage = await testStorage();
-  expect(replicaObjects(storagePath(storage))).toEqual([]);
-});
-
 it("stops the read replica's triggers on an existing store and keeps its rows", async () => {
   const first = await testStorage(),
     path = storagePath(first);

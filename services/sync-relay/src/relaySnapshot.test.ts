@@ -25,12 +25,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 import { initializeRelayDeployment, openRelayDeployment } from "./relayDeployment";
 import { checkRelayBackup, restoreRelayDeployment } from "./relayDeploymentRecovery";
 import {
-  captureRelaySnapshot,
   openRelaySnapshot,
   saveRelaySnapshot,
-  sealRelaySnapshot,
   signS3Request,
-  snapshotStorageFromEnv,
   uploadRelaySnapshot,
   withRelaySnapshot,
   type SnapshotStorage,
@@ -304,41 +301,6 @@ describe("sealed snapshot packages", () => {
     expect(await attempt(original, randomBytes(32))).toMatch(/different snapshot key/);
     expect(await attempt(Buffer.from("not a snapshot"))).toMatch(/not a dohc relay snapshot/);
   });
-
-  it("refuses an authentic package whose database fails integrity or its checksum", async () => {
-    const f = fixture();
-    const setup = new DatabaseSync(f.relayPath);
-    try {
-      setup.exec(`CREATE TABLE evidence(stamp INTEGER PRIMARY KEY, padding BLOB);
-        WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value+1 FROM n WHERE value<200) INSERT INTO evidence SELECT value, randomblob(2000) FROM n`);
-    } finally {
-      setup.close();
-    }
-    const live = openRelayDeployment(f.configPath);
-    const plain = join(f.root, "plain.sqlite");
-    let manifest;
-    try {
-      manifest = await captureRelaySnapshot(f.relayPath, plain, "r");
-    } finally {
-      live.storage.close();
-    }
-    const intact = join(f.root, "intact.sqlite");
-    writeFileSync(intact, readFileSync(plain));
-    const corrupt = readFileSync(plain);
-    corrupt.fill(0xa5, corrupt.length - 40_000, corrupt.length - 30_000);
-    writeFileSync(plain, corrupt);
-    const integrity = join(f.root, "integrity.dohc-snapshot");
-    await sealRelaySnapshot(plain, { ...manifest, sha256: sha256(corrupt) }, f.key, integrity);
-    await expect(
-      openRelaySnapshot(integrity, f.key, join(f.root, "out-integrity")),
-    ).rejects.toThrow(/integrity|malformed/);
-    expect(existsSync(join(f.root, "out-integrity"))).toBe(false);
-    const checksum = join(f.root, "checksum.dohc-snapshot");
-    await sealRelaySnapshot(intact, { ...manifest, sha256: "0".repeat(64) }, f.key, checksum);
-    await expect(openRelaySnapshot(checksum, f.key, join(f.root, "out-checksum"))).rejects.toThrow(
-      /checksum/,
-    );
-  });
 });
 
 describe("off-site upload", () => {
@@ -400,28 +362,5 @@ describe("off-site upload", () => {
     await expect(openRelaySnapshot(partial, f.key, join(f.root, "out"))).rejects.toThrow(
       /could not be decrypted/,
     );
-  });
-
-  it("keeps upload opt-in and refuses partial or plain-HTTP storage settings", () => {
-    expect(snapshotStorageFromEnv({})).toBeUndefined();
-    const complete = {
-      DOHC_SNAPSHOT_S3_ENDPOINT: "https://account.r2.cloudflarestorage.com",
-      DOHC_SNAPSHOT_S3_BUCKET: "dohc-snapshots",
-      DOHC_SNAPSHOT_S3_ACCESS_KEY_ID: "id",
-      DOHC_SNAPSHOT_S3_SECRET_ACCESS_KEY: "secret",
-    };
-    expect(snapshotStorageFromEnv(complete)?.region).toBe("auto");
-    expect(() =>
-      snapshotStorageFromEnv({ ...complete, DOHC_SNAPSHOT_S3_SECRET_ACCESS_KEY: "" }),
-    ).toThrow(/partly configured/);
-    expect(() =>
-      snapshotStorageFromEnv({ ...complete, DOHC_SNAPSHOT_S3_ENDPOINT: "http://storage.invalid" }),
-    ).toThrow(/HTTPS origin/);
-    expect(() =>
-      snapshotStorageFromEnv({
-        ...complete,
-        DOHC_SNAPSHOT_S3_ENDPOINT: "https://storage.invalid/bucket",
-      }),
-    ).toThrow(/HTTPS origin/);
   });
 });

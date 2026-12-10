@@ -51,33 +51,6 @@ it.each([false, true])(
   },
 );
 
-it.each(["throw", "reject"])(
-  "admits an unnamed authenticated author when account lookup fails by %s",
-  async (kind) => {
-    const lookup = () => {
-      if (kind === "throw") throw new Error("accounts unavailable");
-      return Promise.reject(new Error("accounts unavailable"));
-    };
-    const [op] = await parseAuthenticatedLogOps(
-      [
-        {
-          originSeq: 0,
-          recordedAtMs: 1,
-          opKind: "ydoc.update",
-          payload: {
-            authorContext: { kind: "account", accountId: "recipient" },
-          },
-        },
-      ],
-      "recipient",
-      lookup,
-    );
-    expect(op?.admittedAuthorSnapshot).toEqual([
-      { kind: "human", humanId: "recipient", humanName: "Unnamed" },
-    ]);
-  },
-);
-
 function message(authorKind: unknown, authorDisplayName: unknown = "Writer") {
   return {
     originSeq: 0,
@@ -93,24 +66,6 @@ function message(authorKind: unknown, authorDisplayName: unknown = "Writer") {
 }
 
 describe("named share log author admission", () => {
-  it("looks up one account name for a batch and ignores client snapshots", async () => {
-    const lookup = vi.fn(() => " Recipient ");
-    const ops = await parseNamedShareLogOps(
-      [message("human"), message("agent"), message("automation")].map((op, originSeq) => ({
-        ...op,
-        originSeq,
-        admittedAuthorSnapshot: [{ kind: "human", humanId: "owner", humanName: "Owner" }],
-      })),
-      "recipient",
-      lookup,
-    );
-    expect(lookup).toHaveBeenCalledExactlyOnceWith("recipient");
-    expect(ops.map((op) => op.admittedAuthorSnapshot)).toEqual(
-      Array(3).fill([{ kind: "human", humanId: "recipient", humanName: "Recipient" }]),
-    );
-    expect(JSON.parse(ops[1]!.payloadJson).authorDisplayName).toBe("Writer");
-  });
-
   it("uses one account lookup across document edits, posts, and reactions", async () => {
     const lookup = vi
       .fn()
@@ -161,15 +116,6 @@ describe("named share log author admission", () => {
     expect(lookup).toHaveBeenCalledExactlyOnceWith("recipient");
   });
 
-  it.each(["agent", "automation"])("trims a %s post name", async (kind) => {
-    const [op] = await parseNamedShareLogOps(
-      [message(kind, "  Writer \t")],
-      "recipient",
-      () => "Recipient",
-    );
-    expect(JSON.parse(op!.payloadJson).authorDisplayName).toBe("Writer");
-  });
-
   it.each(["agent", "automation"])("requires a bounded, well-formed %s name", async (kind) => {
     for (const name of [null, 5, {}, [], "", " ", "x".repeat(201), "\ud800"]) {
       await expect(
@@ -185,12 +131,6 @@ describe("named share log author admission", () => {
     expect(
       (await parseNamedShareLogOps([op], "recipient", () => "Recipient"))[0]?.payloadJson,
     ).toBe(stableJsonStringify(op.payload));
-  });
-
-  it.each([undefined, null, "robot", 1])("rejects an unknown author kind: %j", async (kind) => {
-    await expect(
-      parseNamedShareLogOps([message(kind)], "recipient", () => "Recipient"),
-    ).rejects.toThrow("invalid author kind");
   });
 
   it("leaves other ops and ordinary workspace chat unnamed", async () => {

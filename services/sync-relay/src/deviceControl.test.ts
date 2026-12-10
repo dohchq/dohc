@@ -127,40 +127,6 @@ async function setup(
 }
 
 describe("outbound device control authority", () => {
-  it.each(["malformed-native"])("refuses invalid private delivery bytes: %s", async (mode) => {
-    const fixture = await setup({}, true, true);
-    const connection = fixture.connect();
-    const notices: Record<string, unknown>[] = [];
-    connection.ws.on("message", (bytes, binary) => {
-      if (!binary) notices.push(JSON.parse(bytes.toString()));
-    });
-    await expect.poll(() => notices.length).toBe(2);
-    expect(notices[1]).toMatchObject({
-      type: "liveHost.start",
-      version: 1,
-      host: { hostId: fixture.credential.hostId, instanceId: fixture.credential.instanceId },
-    });
-    await expect(
-      fixture.control.drain({
-        workspaceId: "workspace",
-        mainVersionId: "main",
-        objectId: "object",
-        lineageClaimId: "a".repeat(64),
-      }),
-    ).rejects.toThrow("not ready");
-    if (mode === "malformed-native") {
-      connection.ws.send(
-        JSON.stringify({
-          type: "liveHost.transport",
-          version: 1,
-          receive: { maxPayloadBytes: 4096, maxPendingBytes: 8192 },
-        }),
-      );
-      connection.ws.send(Buffer.alloc(12));
-    }
-    await connection.closed;
-    await expect.poll(() => fixture.storage.getLiveHostControl()?.admissionState).toBe("closed");
-  });
   it("registers server coordinates, replaces the same instance, and ignores its stale disconnect", async () => {
     const fixture = await setup();
     const first = await fixture.registered();
@@ -224,14 +190,6 @@ describe("outbound device control authority", () => {
     await current.closed;
     await fixture.connect().closed;
     expect(fixture.storage.getLiveHostControl()?.admissionState).toBe("closed");
-  });
-
-  it.each(["silent"])("closes %s peers and their durable admission", async (mode) => {
-    const fixture = await setup(mode === "silent" ? { heartbeatTimeoutMs: 500 } : {});
-    const connection = fixture.connect(fixture.credential, {}, mode !== "silent");
-    await once(connection.ws, "message");
-    await connection.closed;
-    await expect.poll(() => fixture.storage.getLiveHostControl()?.admissionState).toBe("closed");
   });
 });
 

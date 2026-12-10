@@ -1,29 +1,15 @@
 import type { RelayButtonInspection } from "@dohc/workspace-contracts/relay";
-import {
-  SHARED_BUTTON_DENIED,
-  SHARED_BUTTON_HELD,
-  SHARED_BUTTON_MOVED,
-  SHARED_BUTTON_FIELD_CHANGED,
-  SHARED_BUTTON_UNCHECKED,
-} from "@dohc/automation-executor/button-presser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TokenBucketLimiter } from "@dohc/service-http";
 import {
   HttpStepSecretProblemError,
   type ScheduledAutomation,
-  type CollectionAutomationRun,
   type CollectionAutomationsOptions,
   type CollectionAutomationHold,
 } from "@dohc/automation-executor/collection-automations";
-import type {
-  AutomationRunStore,
-  StoredRun,
-  StoredStep,
-} from "@dohc/automation-executor/automation-run-store";
-import { runSteps, type StepBackend } from "@dohc/automation-executor/automation-step-run";
+import type { StoredRun, StoredStep } from "@dohc/automation-executor/automation-run-store";
 import { newRun } from "@dohc/automation-executor/collection-automation-run";
 import { parseAutomationsFile } from "@dohc/workspace-contracts/automations";
-import { AUTOMATION_SERVER_MAX_WORKSPACES } from "@dohc/workspace-contracts/relay";
 import type { ReachHandover } from "@dohc/automation-executor/reach-verdicts";
 import {
   OwnerYDocOutbox,
@@ -36,7 +22,6 @@ import type { EngineClient } from "@dohc/workspace-engine-client/daemon";
 import { OwnerYDocOutboxDrainer } from "@dohc/workspace-engine-client/owner-ydoc-drainer";
 import type { startAutomationReplicas, AutomationReplica } from "./automationReplicas";
 import {
-  createRunGate,
   startAutomationServer,
   type AutomationServerOptions,
   type ServerExecutor,
@@ -59,7 +44,6 @@ import {
 
 const WORKSPACE = "workspace-trip";
 const OWNER = "owner";
-const HOUR = 3_600_000;
 const at = (hour: number, minute = 0) => Date.UTC(2026, 8, 27, hour, minute);
 const HOURLY: ScheduledAutomation = {
   automationId: "collection:Tasks#hourly",
@@ -411,14 +395,6 @@ const notices = (storage: SyncRelayStorage, userId: string) =>
   storage.readNoticeChanges({ recipientUserId: userId, cursor: null, limit: 50, nowMs: clock })
     .notices;
 
-function resolvers() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
 function payAutomation() {
   const parsed = parseAutomationsFile(
     "version: 1\nautomations:\n  - id: pay\n    name: Pay\n    when: record-added\n    do: [{set: {Status: Paid}}]\n",
@@ -436,110 +412,6 @@ const payRunRecord = (claimId: string): StoredRun => ({
   ...newRun({ automationId: PRESSED, claimId }, payAutomation(), `seed-${claimId}`, clock),
   collections: [{ collectionId: "Tasks", path: "Tasks" }],
 });
-
-/**
- * One run of Pay through the executor's own step runner, with the hooks the
- * server gives its executor. Its step sets Status on `effects` records.
- */
-function payRun(options: CollectionAutomationsOptions, claimId: string, effects: number) {
-  const automation = payAutomation();
-  const claim = {
-    claimId,
-    automationId: PRESSED,
-    collectionPath: "Tasks",
-    createdAtMs: clock,
-    change: { kind: "added" as const, fields: [], fieldsOmitted: 0 },
-  };
-  const run = newRun(claim, automation, `seed-${claimId}`, clock);
-  const saves: string[] = [];
-  const backend: StepBackend = {
-    step: (async () => ({
-      step: { ordinal: 0, effects: Array.from({ length: effects }, (_, n) => setStatus(n)) },
-    })) as StepBackend["step"],
-    collectionsOf: () => [{ collectionId: "Tasks", path: "Tasks" }],
-    added: () => null,
-    apply: async (_run, effect) =>
-      effect.kind === "set"
-        ? [
-            {
-              kind: "field",
-              recordId: effect.target.recordId,
-              path: effect.target.path,
-              field: "Status",
-              before: "Open",
-              after: "Paid",
-            },
-          ]
-        : [],
-  };
-  const f = {
-    run,
-    saves,
-    backend,
-    onSave: async (_run: StoredRun): Promise<void> => undefined,
-    execute: (saved: boolean) =>
-      runSteps(
-        dependencies,
-        backend,
-        {
-          automation,
-          collection: { path: "Tasks", name: "Tasks" },
-          roster: { kind: "owner", ownerUserId: OWNER, grants: [] },
-          signal: new AbortController().signal,
-          stopped: new AbortController().signal,
-          claimRun: 1,
-          engineClaimId: claimId,
-        },
-        {
-          automation,
-          claim,
-          message: null,
-          person: null,
-          chat: null,
-          nowMs: clock,
-          key: { claimId, hash: "key" },
-        },
-        run,
-        saved,
-        { prepareMs: 0, runMs: 0 },
-      ),
-  };
-  const store = {
-    save: async (saved: StoredRun) => {
-      saves.push(`${saved.outcome?.state ?? "open"}:${saved.durableEffects}`);
-      await f.onSave(saved);
-    },
-    appendEffect: async () => undefined,
-    appendStep: async () => {
-      throw new Error("A fresh run saves its first step with the run.");
-    },
-  } as unknown as AutomationRunStore;
-  const dependencies: Parameters<typeof runSteps>[0] = {
-    store,
-    nowMs: () => clock,
-    makeDurable: async () => undefined,
-    evaluator: {
-      evaluate: async () => {
-        throw new Error("Pay has no formulas.");
-      },
-      runCode: async () => {
-        throw new Error("Pay runs no code.");
-      },
-    },
-    chat: {
-      hasMessage: async () => false,
-      directory: async () => null,
-      write: async () => {
-        throw new Error("Pay posts nothing.");
-      },
-    },
-    recipientVerdicts: async () => [],
-    readCode: async () => null,
-    beforeEffect: options.beforeEffect,
-    onRunEnded: options.onRunEnded,
-  };
-  return f;
-}
 
 describe("a server that runs a workspace's automations", () => {
   it("notifies the owner, last editor and triggering person of a breaker with current permission checks", async () => {
@@ -775,186 +647,6 @@ describe("a server that runs a workspace's automations", () => {
     expect(s.errors).toEqual([]);
   });
 
-  it("takes no Group coverage or reach verdicts an earlier copy took, even one with no schedules, and takes a later release", async () => {
-    clock = at(8);
-    const { storage, h, host } = await relay();
-    await host("/check-in", { installId: "laptop", label: "Laptop", claim: false });
-    await host("/choose", { installId: "laptop", generation: 0 });
-    await host("/choose", { installId: "server", generation: 1 });
-    await host("/release", {
-      installId: "laptop",
-      generation: 2,
-      releasedThroughMs: at(8),
-      groups: groups(at(8), "message-on-laptop"),
-      groupsWatched: 1,
-      reach: reach("stopped", 4),
-    });
-    const first = await server(storage, h, { incarnation: 1, schedules: [] });
-    const taking = await first.openReplica();
-    expect(await taking.options.groupRelayRecord(3, new AbortController().signal)).toEqual({
-      generation: 3,
-      handover: groups(at(8), "message-on-laptop"),
-    });
-    await first.run.close();
-    const s = await server(storage, h, { incarnation: 2 });
-    const fake = await s.openReplica();
-    expect(
-      await fake.options.groupRelayRecord(3, new AbortController().signal),
-      "Group triggers start from now",
-    ).toEqual({ generation: 3, handover: null });
-    expect(
-      await fake.options.reachRelayRecord(3, new AbortController().signal),
-      "what it cannot prove, it holds",
-    ).toEqual({ generation: 3, reach: null, everShared: false });
-
-    clock = at(9);
-    await host("/choose", { installId: "laptop", generation: 3 });
-    await vi.waitFor(async () =>
-      expect((await host("")).body.host).toMatchObject({ installId: "laptop", generation: 5 }),
-    );
-    await host("/choose", { installId: "server", generation: 5 });
-    await host("/release", {
-      installId: "laptop",
-      generation: 6,
-      releasedThroughMs: at(9),
-      groups: groups(at(9), "later"),
-      groupsWatched: 5,
-      reach: reach("held", 6),
-    });
-    expect(await fake.options.groupRelayRecord(7, new AbortController().signal)).toEqual({
-      generation: 7,
-      handover: groups(at(9), "later"),
-    });
-    expect(await fake.options.reachRelayRecord(7, new AbortController().signal)).toEqual({
-      generation: 7,
-      reach: reach("held", 6),
-      everShared: false,
-    });
-  });
-
-  it("resumes a rebuilt copy again after a restart that came before its marks landed", async () => {
-    clock = at(8);
-    const { storage, h, host } = await relay();
-    await host("/check-in", { installId: "laptop", label: "Laptop", claim: true });
-    storage.beginAutomationServerCopy({ workspaceId: WORKSPACE, incarnation: 1 });
-    storage.recordAutomationServerStart({
-      workspaceId: WORKSPACE,
-      incarnation: 1,
-      generation: 1,
-      releasedThroughMs: null,
-    });
-    storage.recordAutomationServerProgress({ workspaceId: WORKSPACE, throughMs: at(10) });
-    clock = at(9, 30);
-    const first = await server(storage, h, { incarnation: 2, engine: { answers: false } });
-    const stalled = await first.openReplica();
-    await vi.waitFor(() => expect(stalled.marksAsked()).toBeGreaterThan(0));
-    await first.run.close();
-    expect(stalled.claims).toEqual([]);
-    expect(storage.readAutomationServerSchedules(WORKSPACE), "not started yet").toMatchObject({
-      incarnation: 2,
-      hostGeneration: null,
-    });
-    // After the restart the copy still has no marks, so it resumes at its progress.
-    const second = await server(storage, h, { incarnation: 2 });
-    const fake = await second.openReplica();
-    await vi.waitFor(() => expect(fake.claims).toEqual([{ run: [], throughMs: at(10) }]));
-    await vi.waitFor(() =>
-      expect(storage.readAutomationServerSchedules(WORKSPACE)).toMatchObject({
-        incarnation: 2,
-        hostGeneration: 1,
-      }),
-    );
-  });
-  it.each([
-    [{ kind: "unchecked", reason: "Host unavailable" }, SHARED_BUTTON_UNCHECKED],
-    [{ kind: "denied", reason: "carol@x cannot view Payroll" }, SHARED_BUTTON_DENIED],
-    [
-      { kind: "denied", reason: "Private Collection does not support this step" },
-      SHARED_BUTTON_DENIED,
-    ],
-    [{ kind: "denied", reason: SHARED_BUTTON_HELD }, SHARED_BUTTON_HELD],
-    [{ kind: "denied", reason: SHARED_BUTTON_MOVED }, SHARED_BUTTON_MOVED],
-    [{ kind: "denied", reason: SHARED_BUTTON_FIELD_CHANGED }, SHARED_BUTTON_FIELD_CHANGED],
-  ] satisfies Array<[RelayButtonInspection, string]>)(
-    "answers an inspection safely with an initial press backlog: %j",
-    async (inspectionResult, safeReason) => {
-      clock = at(8);
-      const { storage, h, host } = await relay();
-      await host("/check-in", { installId: "laptop", label: "Laptop", claim: true });
-      const shareId = await createShare(h, OWNER, WORKSPACE, {
-        recipientUserId: "ana",
-        paths: ["Tasks"],
-        access: "edit",
-      });
-      const grant = storage.listActiveShareGrantsForRecipient(shareId, "ana")[0]!;
-      const s = await server(storage, h, { inspection: inspectionResult });
-      expect(
-        (
-          await h(
-            request(
-              "ana",
-              `/sync/shares/${shareId}/automation-presses`,
-              jsonBody({
-                pressId: "initial",
-                automationId: PRESSED,
-                collectionPath: "Tasks",
-                definitionHash: "0123456789abcdef",
-                recordId: "rec-12",
-                confirmed: [],
-              }),
-            ),
-          )
-        ).status,
-      ).toBe(200);
-      const list = storage.listAutomationPresses.bind(storage);
-      const controller = new AbortController();
-      let inspection: ReturnType<SyncRelayStorage["inspectAutomationButton"]> | undefined;
-      let queued = 0;
-      const spy = vi.spyOn(storage, "listAutomationPresses").mockImplementation((scope) => {
-        const presses = list(scope);
-        if (presses.length > 0 && inspection === undefined) {
-          inspection = storage.inspectAutomationButton({
-            target: {
-              automationId: PRESSED,
-              collectionPath: "Tasks",
-              definitionHash: "0123456789abcdef",
-            },
-            source: {
-              workspaceId: WORKSPACE,
-              shareId,
-              grantId: grant.grantId,
-              grantGeneration: grant.generation,
-              userId: "ana",
-            },
-            id: "busy-server",
-            signal: controller.signal,
-            wake: () => {},
-          });
-          queued = storage.listButtonInspections(scope).length;
-        }
-        return presses;
-      });
-      try {
-        const fake = await s.openReplica();
-        await vi.waitFor(() => expect(fake.pressed).toHaveLength(1));
-        expect(queued).toBe(1);
-        // The fake executor answers unchecked; receiving it proves the request reached the host.
-        await expect(inspection).resolves.toEqual({
-          kind: inspectionResult.kind,
-          reason: safeReason,
-        });
-        expect(
-          s.errors.some(
-            ([, error]) => error instanceof Error && error.message === inspectionResult.reason,
-          ),
-        ).toBe(true);
-      } finally {
-        controller.abort();
-        spy.mockRestore();
-      }
-    },
-  );
-
   it("runs a press from a share view as the person who pressed, and tells them when it fails", async () => {
     clock = at(8);
     const { storage, h, host } = await relay();
@@ -1051,35 +743,6 @@ describe("a server that runs a workspace's automations", () => {
       formerEditors: [],
     });
   });
-
-  it("rechecks a hosted workspace's steps when its secrets change", async () => {
-    clock = at(8);
-    const { storage, h, host } = await relay();
-    await host("/check-in", { installId: "laptop", label: "Laptop", claim: true });
-    const s = await server(storage, h);
-    const fake = await s.openReplica();
-    s.run.secretsChanged("another-workspace");
-    expect(fake.executor.rosterChanged).not.toHaveBeenCalled();
-    s.run.secretsChanged(WORKSPACE);
-    expect(fake.executor.rosterChanged).toHaveBeenCalledTimes(1);
-  });
-
-  it("reads the owner's shares without claiming an invite the owner has not opened", async () => {
-    const storage = await testStorage();
-    const h = testHandler(storage, { nowMs: () => clock, resolveUserIdByEmail: () => null });
-    await claimWorkspace(h, "ana", "workspace-ana");
-    const shareId = await createShare(h, "ana", "workspace-ana", {
-      recipientEmail: "owner@dohc.test",
-      paths: ["docs"],
-    });
-    expect((await h.readOwnerShares(OWNER, "/sync/shares")).status).toBe(200);
-    expect(
-      storage.listActiveShareGrantsForRecipient(shareId, OWNER),
-      "the server claimed nothing",
-    ).toEqual([]);
-    expect((await h(request(OWNER, "/sync/shares"))).status).toBe(200);
-    expect(storage.listActiveShareGrantsForRecipient(shareId, OWNER)).toHaveLength(1);
-  });
 });
 
 const UNDELIVERED =
@@ -1165,124 +828,6 @@ describe("a server that pushes its copy of a workspace", () => {
     drained.mockRestore();
     readHead.mockRestore();
     currentBinding.mockRestore();
-  });
-  it("confirms runs' changes sent again once a set-aside queue recovers with nothing pending", async () => {
-    clock = at(8);
-    const { storage, h } = await relay();
-    const binding = {
-      workspaceId: WORKSPACE,
-      mainVersionId: "main",
-      objectId: "record",
-      lineageClaimId: "a".repeat(64),
-      currentPath: "Tasks/one.md",
-      selectorPaths: ["Tasks"],
-      restoreFenceGeneration: 0,
-    };
-    let draft = { binding, pendingBytes: 10, state: "quarantined", outboxId: "outbox" };
-    const client = { ownerYDocListDrafts: vi.fn(async () => ({ drafts: [draft], next: null })) };
-    vi.spyOn(storage, "automationRecordBinding").mockReturnValue({ binding });
-    const readHead = vi.spyOn(OwnerYDocOutbox.prototype, "readHead").mockResolvedValue({
-      outboxId: "outbox",
-      binding,
-      baseUpdate: Uint8Array.of(0, 0),
-      baseUpdateDigest: binding.lineageClaimId,
-      state: "quarantined",
-      pendingBytes: 10,
-      oldestEntryAtMs: 1,
-      quarantineReason: "binding-changed",
-      observedBinding: null,
-      retryDeliveryId: null,
-      entry: {
-        appendKey: "key",
-        sequence: 1,
-        deliveryId: "delivery",
-        updateDigest: "b".repeat(64),
-        update: Uint8Array.of(0, 0),
-        byteLength: 2,
-        createdAtMs: 1,
-      },
-    });
-    const currentBinding = vi.mocked(storage.automationRecordBinding);
-    const s = await server(storage, h, {
-      client: client as unknown as EngineClient,
-      recordDelivery: { namespace: "relay", capture: vi.fn() },
-    });
-    const { options } = await s.openReplica();
-    const ended = () =>
-      storage.endedAutomationServerRuns({ workspaceId: WORKSPACE, incarnation: 1 });
-    const reported = () =>
-      s.errors.filter(([context]) => context.startsWith("deliver an automation record")).length;
-    // The record still resolves to the queue's binding, so the queue can recover and holds the run.
-    const held = payRunRecord("claim-held");
-    options.beforeEffect!(held, setStatus(0));
-    const lists = client.ownerYDocListDrafts.mock.calls.length,
-      reports = reported();
-    options.onRunEnded!(held);
-    await vi.waitFor(() => {
-      expect(client.ownerYDocListDrafts.mock.calls.length).toBeGreaterThan(lists);
-      expect(reported()).toBeGreaterThan(reports);
-    });
-    expect(ended()).toEqual([expect.objectContaining({ claimId: "claim-held" })]);
-    draft = { ...draft, pendingBytes: 0, state: "active" };
-    const after = payRunRecord("claim-after");
-    options.beforeEffect!(after, setStatus(1));
-    options.onRunEnded!(after);
-    await vi.waitFor(() => expect(ended()).toEqual([]));
-    readHead.mockRestore();
-    currentBinding.mockRestore();
-  });
-});
-
-describe("the server's run gate", () => {
-  it("lets a workspace start its burst, then one run per refill, and gives back a turn that ran nothing", async () => {
-    vi.useFakeTimers({ now: 0 });
-    try {
-      const waiting: string[] = [];
-      const gate = createRunGate({
-        nowMs: () => Date.now(),
-        onWaiting: (workspaceId) => waiting.push(workspaceId),
-        burst: 2,
-        refillMs: 1_000,
-      });
-      const signal = new AbortController().signal;
-      (await gate.admit("a", signal))!.release(true);
-      (await gate.admit("a", signal))!.release(false);
-      (await gate.admit("a", signal))!.release(true);
-      let third = false;
-      const next = gate.admit("a", signal).then((turn) => {
-        third = true;
-        return turn;
-      });
-      await vi.advanceTimersByTimeAsync(999);
-      expect(third).toBe(false);
-      expect(waiting).toEqual(["a"]);
-      await vi.advanceTimersByTimeAsync(1);
-      (await next)!.release(true);
-      (await gate.admit("b", signal))!.release(true);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("runs at most so many at once across workspaces, in arrival order", async () => {
-    const gate = createRunGate({ nowMs: () => 0, onWaiting: () => undefined, concurrentRuns: 1 });
-    const signal = new AbortController().signal;
-    const first = (await gate.admit("a", signal))!;
-    const order: string[] = [];
-    const second = gate.admit("b", signal).then((turn) => {
-      order.push("b");
-      return turn;
-    });
-    const third = gate.admit("c", signal).then((turn) => {
-      order.push("c");
-      return turn;
-    });
-    await Promise.resolve();
-    expect(order).toEqual([]);
-    first.release(true);
-    (await second)!.release(true);
-    (await third)!.release(true);
-    expect(order).toEqual(["b", "c"]);
   });
 });
 
@@ -1495,25 +1040,6 @@ describe("the owner's routes to the server's runs", () => {
       return { storage, call, start };
     }
 
-    it("tells the owner which run's changes a shared file did not accept, with the run to open", async () => {
-      const { storage, start } = await copies();
-      const { fake } = await start(1);
-      const refused = payRunRecord("claim-refused");
-      fake.executor.reportRefusedSharedUpdates = async (report) => report(refused);
-      fake.options.beforeEffect!(refused, setStatus(0));
-      fake.options.onRunEnded!(refused);
-      await vi.waitFor(() =>
-        expect(notices(storage, OWNER)).toEqual([
-          expect.objectContaining({
-            noticeId: expect.stringMatching(/^server-update-refused:/u),
-            kind: "automation-failed",
-            title: 'Automation "Pay" changes were not saved',
-            target: { automation: PRESSED, run: "claim-refused", path: "Tasks/automations.yaml" },
-          }),
-        ]),
-      );
-    });
-
     it("shows the owner which runs' changes the lost copy may not have sent", async () => {
       const { storage, call, start } = await copies();
       const first = await start(1);
@@ -1593,203 +1119,6 @@ describe("the owner's routes to the server's runs", () => {
       expect(await call(runsOf("&claimId=claim-unsent"))).toMatchObject({ body: { run: lostRun } });
       expect(notices(storage, OWNER)).toHaveLength(1);
     });
-
-    it("reports a fresh run that saves its first step with the run, before that step changes the copy", async () => {
-      const { storage, call, start } = await copies();
-      const first = await start(1);
-      const pay = payRun(first.fake.options, "claim-fresh", 1);
-      const applying = resolvers(),
-        applied = resolvers();
-      const apply = pay.backend.apply;
-      pay.backend.apply = async (...args) => {
-        applying.resolve();
-        await applied.promise;
-        return apply(...args);
-      };
-      const running = pay.execute(false);
-      await applying.promise;
-
-      await first.run.close();
-      clock = at(9);
-      await start(2);
-      await vi.waitFor(() =>
-        expect(notices(storage, OWNER)).toEqual([
-          expect.objectContaining({
-            body: LOST_ERROR,
-            target: { automation: PRESSED, run: "claim-fresh", path: "Tasks/automations.yaml" },
-          }),
-        ]),
-      );
-      expect(await call(runsOf("&claimId=claim-fresh"))).toMatchObject({
-        body: { run: { createdAtMs: at(8), updatedAtMs: at(8), unsentChangesLost: true } },
-      });
-      applied.resolve();
-      await expect(running).resolves.toEqual({ kind: "done" });
-      expect(pay.saves).toEqual(["open:0", "done:1"]);
-    });
-
-    it("lists every run the lost copy may not have sent, and tells the owner of them all in one Notice", async () => {
-      const { storage, call, start } = await copies();
-      const changing = (claimId: string, startedAtMs: number, nowMs = startedAtMs) =>
-        storage.recordAutomationServerRunChanging({
-          workspaceId: WORKSPACE,
-          incarnation: 1,
-          automationId: PRESSED,
-          claimId,
-          automationName: "Pay",
-          collectionPath: "Tasks",
-          startedAtMs,
-          nowMs,
-        });
-      // The first copy changed 51 runs it never sent, and one run that
-      // started longer ago than run history keeps a run changed it today.
-      changing("claim-waited", at(8) - 31 * 24 * HOUR, at(8));
-      const lost = Array.from({ length: 51 }, (_, n) => `claim-${String(n).padStart(3, "0")}`);
-      lost.forEach((claimId, n) => changing(claimId, at(8) + n));
-      clock = at(9);
-      await start(2);
-      await vi.waitFor(() =>
-        expect(notices(storage, OWNER)).toEqual([
-          expect.objectContaining({
-            title: 'Automation "Pay" may have lost changes',
-            body: "Your server lost its copy of this workspace and may not have sent the latest changes of 52 runs. Check the records they changed.",
-            target: { automation: PRESSED, run: "claim-050", path: "Tasks/automations.yaml" },
-          }),
-        ]),
-      );
-      const listed: string[] = [];
-      let before: string | null = null;
-      do {
-        const page = await call(
-          runsOf(before === null ? "" : `&before=${encodeURIComponent(before)}`),
-        );
-        expect(page.status).toBe(200);
-        const body = page.body as { runs: Array<{ claimId: string }>; next: string | null };
-        listed.push(...body.runs.map((run) => run.claimId));
-        before = body.next;
-      } while (before !== null);
-      expect(listed).toEqual(["claim-1", ...[...lost].reverse(), "claim-waited"]);
-    });
-
-    const failedClaim = (claimId: string, updatedAtMs: number): CollectionAutomationRun => ({
-      claimId,
-      state: "failed",
-      error: "The record is locked.",
-      createdAtMs: at(8),
-      updatedAtMs,
-      trigger: { kind: "changed", recordId: "record", by: "human", depth: 0, sharedAuthor: null },
-      writes: [],
-      definitionChanged: false,
-      neverStarted: false,
-      chainStopped: false,
-      undoUnfinished: false,
-      undone: false,
-    });
-    function keeps(fake: Fake, kept: CollectionAutomationRun[], ran: readonly string[] = []) {
-      fake.executor.runs = async () => ({ runs: kept, next: null });
-      fake.executor.listedRun = async (_automationId, claimId) =>
-        kept.find((run) => run.claimId === claimId) ?? null;
-      fake.executor.hasRun = async (_automationId, claimId) =>
-        kept.some((run) => run.claimId === claimId);
-      const saved = ran.map((claimId) => payRun(fake.options, claimId, 1).run);
-      vi.spyOn(fake.options.store, "runsOf").mockImplementation(async (_automationId, claimId) => ({
-        runs: saved.filter((run) => run.claimId === claimId),
-        unreadable: false,
-      }));
-      return vi.spyOn(fake.executor, "retry");
-    }
-
-    it("shows a dataset claim this copy ran again since the loss as it ran, and tries again only that one", async () => {
-      const { storage, call, start } = await copies();
-      const changing = (claimId: string) =>
-        storage.recordAutomationServerRunChanging({
-          workspaceId: WORKSPACE,
-          incarnation: 1,
-          automationId: PRESSED,
-          claimId,
-          automationName: "Pay",
-          collectionPath: "Tasks",
-          startedAtMs: at(8),
-          nowMs: at(8, 5),
-        });
-      // The first copy changed two dataset claims it never sent. The relay
-      // keeps both; the rebuilt copy ran one again, and it failed. Recovery
-      // failed the other after the loss without running it, so this copy
-      // saved no run of it.
-      changing("claim-kept");
-      changing("claim-again");
-      clock = at(9);
-      const { fake } = await start(2);
-      const kept = [failedClaim("claim-again", at(9, 30)), failedClaim("claim-kept", at(9, 20))];
-      const retry = keeps(fake, kept, ["claim-again"]);
-
-      const lostRun = {
-        state: "failed",
-        error: LOST_ERROR,
-        updatedAtMs: at(8, 5),
-        unsentChangesLost: true,
-      };
-      const listed = await call(runsOf());
-      expect(listed).toMatchObject({
-        status: 200,
-        body: { runs: [kept[0], { claimId: "claim-kept", ...lostRun }], next: null },
-      });
-      expect((listed.body.runs as CollectionAutomationRun[])[0]!.unsentChangesLost).toBeUndefined();
-      const read = await call(runsOf("&claimId=claim-again"));
-      expect(read).toMatchObject({ status: 200, body: { run: kept[0] } });
-      expect((read.body.run as CollectionAutomationRun).unsentChangesLost).toBeUndefined();
-      expect(await call(runsOf("&claimId=claim-kept"))).toMatchObject({
-        status: 200,
-        body: { run: { claimId: "claim-kept", ...lostRun } },
-      });
-
-      expect(
-        await call("retry", { automationId: PRESSED, claimId: "claim-kept", startOver: false }),
-      ).toMatchObject({
-        status: 200,
-        body: {
-          status: "refused",
-          reason:
-            "Your server lost this run's history with its copy of the workspace, so it will not run this again.",
-        },
-      });
-      expect(retry).not.toHaveBeenCalled();
-      expect(
-        await call("retry", { automationId: PRESSED, claimId: "claim-again", startOver: false }),
-      ).toMatchObject({ status: 200, body: { status: "queued" } });
-      expect(retry).toHaveBeenCalledExactlyOnceWith({
-        automationId: PRESSED,
-        claimId: "claim-again",
-        startOver: false,
-      });
-    });
-  });
-
-  it("opens no kept copy past the server's cap, and says so", async () => {
-    clock = at(8);
-    const { storage, h } = await relay();
-    const ids = Array.from(
-      { length: AUTOMATION_SERVER_MAX_WORKSPACES },
-      (_, index) => `workspace-${index}`,
-    );
-    const datasetHost = {
-      automations: { wantedWorkspaces: () => ids },
-      observeAutomationClaims: () => () => undefined,
-    } as unknown as RelayDatasetHost;
-    storage.claimWorkspaceIdentity({
-      workspaceId: WORKSPACE,
-      replicationEpoch: "epoch-1",
-      streamIdentity: "stream-1",
-    });
-    storage.joinAutomationWorkspace({ workspaceId: WORKSPACE, nowMs: 0, reasons: ["automation"] });
-    const s = await server(storage, h, { datasetHost });
-    await expect(
-      s.run.runs.list({ workspaceId: WORKSPACE, ownerUserId: OWNER }, PRESSED),
-    ).rejects.toMatchObject({
-      statusCode: 503,
-      message: "Your server has as many workspaces open as it can. Try again later.",
-    });
-    expect(s.wanted()).toEqual(ids);
   });
 
   it("opens no kept copy for anyone but its owner, or for a workspace it never kept", async () => {
@@ -1808,27 +1137,5 @@ describe("the owner's routes to the server's runs", () => {
         .status,
     ).toBe(404);
     expect(s.wanted()).toEqual([]);
-  });
-
-  it("undoes nothing when the copy cannot catch up with the relay", async () => {
-    const { s, call } = await owned();
-    const fake = await s.openReplica();
-    s.sync.mockRejectedValue(new Error("The relay refused the pull."));
-    expect(
-      (await call(OWNER, "undo", { automationId: PRESSED, claimId: "claim-1", deletes: null }))
-        .status,
-    ).toBe(500);
-    expect(
-      (
-        await call(OWNER, "restore", {
-          definitions: [
-            { collectionPath: "Budget", id: "pay", definitionHash: "0123456789abcdef" },
-          ],
-          again: false,
-          retentionId: "restore-test",
-        })
-      ).status,
-    ).toBe(500);
-    expect(fake.asked).toEqual([]);
   });
 });

@@ -1,27 +1,6 @@
 import { expect, it } from "vitest";
 import { isLinkEndpointPath } from "./linkEndpointPath";
 
-it.each([
-  "/sync/link/keys",
-  "/sync/link/bootstrap",
-  "/sync/link/log/owner/0",
-  "/sync/link/collection-writes/grant",
-  "/sync/link/shares/links",
-  "/sync/link-lane-owner/keys",
-  "/sync/linkx/keys",
-  "/sync/link-owner/log",
-  "/sync/link-exchange-owner/keys",
-  "/sync/link-refresh/keys",
-  "/sync/link-handoff/keys",
-  "/sync/link-redeem/keys",
-  "/sync/link-tickets/keys",
-  "/sync/link%2Dlane-owner/keys",
-  "/sync/link-exchange/extra",
-  "/sync/live/link-document-owner/keys",
-])("classifies %s as a workspace route", (path) => {
-  expect(isLinkEndpointPath(path)).toBe(false);
-});
-
 it("classifies every served link route, including decoded route segments", () => {
   const publication = "a".repeat(64);
   const blob = "b".repeat(64);

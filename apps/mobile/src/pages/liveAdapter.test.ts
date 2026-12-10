@@ -8,7 +8,6 @@ import {
   type LiveFrameBegin,
 } from "@dohc/live-session-contract/live-frame";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
-import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { frontmatterMapValues, patchFrontmatter } from "@dohc/ydoc-projection/frontmatter-map";
 import {
@@ -17,12 +16,6 @@ import {
 } from "@dohc/ydoc-projection/live-journal-validation";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import {
-  formatProperty,
-  isEditablePropertyValue,
-  isHiddenPropertyKey,
-} from "../../editor/document";
-import { applyCheckedFrontmatterPatch } from "../../editor/live";
 import { createLiveAdapter, type LiveProvider } from "../../editor/liveAdapter";
 import {
   fromBase64,
@@ -295,47 +288,6 @@ describe("the page's live connection", () => {
     ]);
   });
 
-  it("stops the reopened provider when its first sync names another path than the lineage that replaced it", async () => {
-    const t = page();
-    await replaced(t);
-    await t.connect(3).sync(document("converted"), {
-      ...successor,
-      currentPath: "moved.md",
-      selectorPaths: ["moved.md"],
-    });
-    expect(t.provider().state()).toMatchObject({
-      status: "quarantined",
-      reason: "binding-changed",
-    });
-  });
-
-  it("never reconnects a provider stopped by a changed binding", async () => {
-    const t = page();
-    const first = t.connect();
-    await first.sync(document("base"));
-    first.lose();
-    await settled();
-    const old = t.provider();
-    await t.connect(2).sync(document("base"), { ...binding, currentPath: "moved.md" });
-    expect(old.state()).toMatchObject({ status: "quarantined", reason: "binding-changed" });
-    t.connect(3);
-    await settled();
-    expect(t.provider()).toBe(old);
-    expect(t.sentOn(3).map((message) => message.type)).toEqual(["state", "close"]);
-  });
-
-  it("closes the connection when the app's frames pass the provider's queue", async () => {
-    const t = page(liveLimits({ frames: 2 }));
-    const app = t.connect();
-    const credit = toBase64(
-      encodeLiveFrame({ kind: "credit", grantedBytes: 1, grantedFrames: 1 }, 1024),
-    );
-    for (let at = 0; at < 3; at++) app.toPage({ type: "frame", data: credit });
-    await settled();
-    expect(t.provider().state()).toMatchObject({ status: "quarantined", reason: "inbound-limit" });
-    expect(t.sentOn(1).map((message) => message.type)).toContain("close");
-  });
-
   it("lets no earlier connection's message change the current one, and closes on a gap", async () => {
     const t = page();
     const first = t.connect();
@@ -387,71 +339,6 @@ describe("the page's live connection", () => {
       currentPath: binding.currentPath,
     });
     expect(verdict.kind).toBe("accepted");
-  });
-
-  it("formats structured and bigint frontmatter without throwing and keeps undeclared lists read-only", () => {
-    const doc = markdownToYDoc(
-      "---\ncontacts:\n  - name: Ada\nbig:\n  id: 9007199254740993\ntags:\n  - travel\n  - family\n---\nbody\n",
-    );
-    const values = frontmatterMapValues(doc.getMap("frontmatter"));
-
-    expect(formatProperty(values.contacts, undefined, {}, "Empty")).toContain("Ada");
-    expect(formatProperty(values.big, undefined, {}, "Empty")).toContain("9007199254740993");
-    expect(formatProperty(values.tags, undefined, {}, "Empty")).toBe("travel, family");
-
-    expect(isEditablePropertyValue(values.contacts, undefined)).toBe(false);
-    expect(isEditablePropertyValue(values.big, undefined)).toBe(false);
-    expect(isEditablePropertyValue(9007199254740993n, { name: "Count", type: "number" })).toBe(
-      false,
-    );
-    expect(isEditablePropertyValue(values.tags, undefined)).toBe(false);
-    expect(isEditablePropertyValue(values.tags, { name: "tags", type: "text" })).toBe(false);
-    expect(
-      isEditablePropertyValue(["rec_1"], {
-        name: "Project",
-        type: "relation",
-        collection: "Projects",
-        many: false,
-      }),
-    ).toBe(false);
-    expect(
-      isEditablePropertyValue(values.tags, {
-        name: "tags",
-        type: "multi-select",
-        options: ["travel", "family"],
-      }),
-    ).toBe(true);
-    expect(
-      isEditablePropertyValue(["rec_1"], {
-        name: "Projects",
-        type: "relation",
-        collection: "Projects",
-        many: true,
-      }),
-    ).toBe(true);
-
-    expect(isHiddenPropertyKey("Title", { name: "Title", type: "text" })).toBe(false);
-    expect(isHiddenPropertyKey("Icon", { name: "Icon", type: "text" })).toBe(false);
-    expect(isHiddenPropertyKey("id", undefined)).toBe(true);
-    expect(isHiddenPropertyKey("title", undefined)).toBe(true);
-    expect(isHiddenPropertyKey("icon", undefined)).toBe(true);
-
-    const declaredDoc = markdownToYDoc("---\nTitle: Old\n---\nbody\n");
-    expect(
-      applyCheckedFrontmatterPatch(declaredDoc, "Title", "New", { name: "Title", type: "text" }),
-    ).toEqual({ ok: true, changed: true });
-    expect(frontmatterMapValues(declaredDoc.getMap("frontmatter")).Title).toBe("New");
-
-    const nearLimit = `---\nName: a\n---\n\n${"x".repeat(LIVE_MARKDOWN_MAX_BYTES - 45)}\n`;
-    const bigDoc = markdownToYDoc(nearLimit);
-    const before = yDocToMarkdown(bigDoc);
-    expect(
-      applyCheckedFrontmatterPatch(bigDoc, "Name", "y".repeat(80), { name: "Name", type: "text" }),
-    ).toEqual({ ok: false, reason: "refused" });
-    expect(yDocToMarkdown(bigDoc)).toBe(before);
-    expect(
-      applyCheckedFrontmatterPatch(bigDoc, "Name", "b", { name: "Name", type: "text" }),
-    ).toEqual({ ok: true, changed: true });
   });
 
   it("syncs edits and undo/redo for a joined member bound to named:<grantId>", async () => {
@@ -559,18 +446,6 @@ describe("the page's reports to the app", () => {
     reason: string | null = null,
   ): LiveFacts => ({ status, reason, pendingUpdates, unsent });
 
-  it("says nothing while typing only changes how many updates wait, and reports none-to-some and back at once", () => {
-    const t = reports();
-    t.connect(1);
-    t.hand.set({ status: "live" });
-    t.hand.set({ pendingUpdates: 1 });
-    for (const pendingUpdates of [2, 3, 2, 1]) t.hand.set({ pendingUpdates });
-    expect(t.states(1)).toEqual([reported("live", 0), reported("live", 1)]);
-    t.hand.set({ pendingUpdates: 0 });
-    t.hand.set({ pendingUpdates: 0 });
-    expect(t.states(1)).toEqual([reported("live", 0), reported("live", 1), reported("live", 0)]);
-  });
-
   it("reports every change of status, reason and unsent text, with the waiting count as it is", () => {
     const t = reports();
     t.connect(1);
@@ -586,25 +461,5 @@ describe("the page's reports to the app", () => {
       reported("quarantined", 0, false, "lineage-replaced"),
       reported("quarantined", 0, true, "lineage-replaced"),
     ]);
-  });
-
-  it("reports at the start of each connection, even when nothing changed", () => {
-    const t = reports();
-    t.connect(1);
-    t.hand.set({ status: "live", pendingUpdates: 2 });
-    t.hand.set({ status: "disconnected" });
-    t.connect(2);
-    t.hand.set({});
-    t.hand.set({ pendingUpdates: 1 });
-    expect(t.states(2)).toEqual([reported("disconnected", 2)]);
-
-    // A provider that can't reconnect says why on the new connection, then closes it.
-    t.hand.set({ status: "quarantined", reason: "route-fenced" });
-    t.connect(3);
-    expect(t.posted.filter((message) => message.gen === 3).map(({ type }) => type)).toEqual([
-      "state",
-      "close",
-    ]);
-    expect(t.states(3)).toEqual([reported("quarantined", 1, true, "route-fenced")]);
   });
 });

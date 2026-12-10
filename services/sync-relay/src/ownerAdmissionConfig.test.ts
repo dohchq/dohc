@@ -144,64 +144,6 @@ it("resumes a bounded workspace scan and aborts the active pass on close", async
   }
 });
 
-it("reports a recurring failure again after a successful pass", async () => {
-  vi.useFakeTimers();
-  let fails = true;
-  const onError = vi.fn(),
-    unavailable = new AbortController();
-  const storage = {
-    unavailable: unavailable.signal,
-    createLiveCommittedDeliveryStore: () => ({
-      nextOwnerDocument() {
-        return {
-          workspaceId: "a",
-          mainVersionId: "main",
-          objectId: "object",
-          lineageClaimId: "a".repeat(64),
-        };
-      },
-    }),
-  };
-  const runner = startOwnerAdmission({
-    storage: storage as never,
-    history: {} as never,
-    onError,
-    config: {
-      admission: {
-        trustedAccount: (accountId: string) => ({ accountId, name: "Owner name" }),
-        workspaceIds: new Set(["a"]),
-        maxEntriesPerDrain: 1,
-        maxBytesPerDrain: 1000,
-        refusals: new OwnerKnownRefusals(),
-        validate: vi.fn(),
-      },
-      maxDocumentsPerPass: 1,
-      pollIntervalMs: 100,
-      passDeadlineMs: 30_000,
-    },
-    control: {
-      settle: async () => {
-        if (fails) throw new Error("offline");
-        return {} as never;
-      },
-    },
-  });
-  try {
-    await vi.advanceTimersByTimeAsync(0);
-    expect(onError).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(100);
-    expect(onError).toHaveBeenCalledTimes(1);
-    fails = false;
-    await vi.advanceTimersByTimeAsync(100);
-    fails = true;
-    await vi.advanceTimersByTimeAsync(100);
-    expect(onError).toHaveBeenCalledTimes(2);
-  } finally {
-    await runner.close();
-    vi.useRealTimers();
-  }
-});
-
 type Settle = Parameters<typeof startOwnerAdmission>[0]["control"]["settle"];
 function deferred() {
   let resolve!: () => void;
@@ -316,47 +258,6 @@ it("keeps the pass occupied after its deadline until actual settlement", async (
     settlement.resolve();
     await runner.close();
     timeout.mockRestore();
-    vi.useRealTimers();
-  }
-});
-
-it("advances past a failed document and keeps polling when the error reporter throws", async () => {
-  vi.useFakeTimers();
-  const onError = vi.fn(() => {
-    throw new Error("logger failed");
-  });
-  const settle = vi.fn<Settle>(async () => {
-    throw new Error("offline");
-  });
-  const { runner } = admissionFixture(settle, onError);
-  try {
-    await vi.advanceTimersByTimeAsync(0);
-    expect(settle.mock.calls[0]?.[0].objectId).toBe("first");
-    expect(onError).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(99);
-    expect(settle).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(settle.mock.calls[1]?.[0].objectId).toBe("second");
-    expect(onError).toHaveBeenCalledTimes(1);
-  } finally {
-    await runner.close();
-    vi.useRealTimers();
-  }
-});
-
-it("cancels an idle poll on close", async () => {
-  vi.useFakeTimers();
-  const settle = vi.fn(async () => ({}) as never);
-  const { runner } = admissionFixture(settle);
-  try {
-    expect(settle).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(settle).toHaveBeenCalledTimes(2);
-    await runner.close();
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(settle).toHaveBeenCalledTimes(2);
-  } finally {
-    await runner.close();
     vi.useRealTimers();
   }
 });

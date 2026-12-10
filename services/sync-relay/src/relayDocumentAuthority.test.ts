@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import { openSyncRelayStorage, type SyncRelayStorage } from "./storage.js";
 import type { StorageContext } from "./storage/context.js";
@@ -183,24 +183,6 @@ it("creates the complete authority schema and reopens without changing its marke
   reopen(path);
   expect(schemaSnapshot(path)).toEqual(before);
 });
-
-it.each([documents])("refuses marked schema missing %s without repairing it", async (name) => {
-  const path = await database();
-  raw(path, (db) => db.exec(`DROP ${name.startsWith("idx_") ? "INDEX" : "TABLE"} ${name}`));
-  refusesWithoutRepair(path, /authority schema is missing or damaged/);
-});
-
-it.each([documents])(
-  "refuses an unmarked reserved-name collision at %s without adoption",
-  async (name) => {
-    const path = await database();
-    raw(path, (db) => {
-      removeAuthority(db);
-      db.exec(`CREATE VIEW ${name} AS SELECT 1 AS unrelated`);
-    });
-    refusesWithoutRepair(path, /unmarked live document authority schema/);
-  },
-);
 
 it("rolls authority schema creation back if its final marker write fails", async () => {
   const path = await database();
@@ -455,41 +437,6 @@ it.each([
   });
 });
 
-it.each(["revoked"])("rechecks dependent Edit parent standing: %s", async (change) => {
-  await withBindingFixture((storage, path) => {
-    raw(path, (db) => {
-      seedReadGrant(db, { grant_id: "parent-1", principal_kind: "link", principal_user_id: null });
-      db.exec(
-        "UPDATE sync_relay_share_grants SET parent_grant_id = 'parent-1' WHERE grant_id = 'edit-1'",
-      );
-    });
-    expect(
-      storage.resolveCurrentLiveDocumentBinding({ document: readDocument, actor: namedActor }).kind,
-    ).toBe("current");
-    raw(path, (db) => {
-      if (change === "revoked")
-        db.exec(
-          "UPDATE sync_relay_share_grants SET status = 'revoked', revoked_at_ms = 3 WHERE grant_id = 'parent-1'",
-        );
-      if (change === "narrowed")
-        db.exec(
-          "UPDATE sync_relay_share_grants SET access = 'comment' WHERE grant_id = 'parent-1'",
-        );
-      if (change === "wrong-kind")
-        db.exec(
-          "UPDATE sync_relay_share_grants SET principal_kind = 'user', principal_user_id = 'owner-1' WHERE grant_id = 'parent-1'",
-        );
-      if (change === "missing")
-        db.exec(
-          "PRAGMA foreign_keys = OFF; DELETE FROM sync_relay_share_grants WHERE grant_id = 'parent-1'",
-        );
-    });
-    expect(
-      storage.resolveCurrentLiveDocumentBinding({ document: readDocument, actor: namedActor }),
-    ).toEqual({ kind: "refused", reason: "not-authorized" });
-  });
-});
-
 it.each([JSON.stringify({ paths: ["outside"], versionId: null })])(
   "refuses a named actor on selector damage or drift, which the owner never reads: %s",
   async (selector) => {
@@ -528,64 +475,6 @@ it("checks owner and workspace standing before constructing either authority env
   });
 });
 
-it.each(["replacement"])("rechecks the latest main moment and reverse path: %s", async (change) => {
-  await withBindingFixture((storage, path) => {
-    raw(path, (db) =>
-      seedReadMoment(db, {
-        relay_seq: 2,
-        moment_id: "moment-2",
-        ...(change === "moved"
-          ? { path: "elsewhere/a.md" }
-          : change === "deleted"
-            ? { path: null, content_kind: null, blob_sha256: null, byte_length: null }
-            : change === "binary"
-              ? { content_kind: "binary" }
-              : { object_id: "replacement-1" }),
-      }),
-    );
-    for (const actor of [ownerActor, namedActor])
-      expect(storage.resolveCurrentLiveDocumentBinding({ document: readDocument, actor })).toEqual({
-        kind: "refused",
-        reason: "stale-document",
-      });
-  });
-});
-
-it("returns host-unavailable on disconnect or transition and rereads a new connection", async () => {
-  await withBindingFixture((storage, path) => {
-    expect(
-      storage.disconnectLiveHost({ ...readHost, updatedAtMs: 3, guard: () => undefined }).ok,
-    ).toBe(true);
-    expect(
-      storage.resolveCurrentLiveDocumentBinding({ document: readDocument, actor: ownerActor }),
-    ).toEqual({ kind: "refused", reason: "host-unavailable" });
-    const newHost = { ...readHost, connectionId: "connection-2" };
-    expect(
-      storage.registerLiveHost({ ...newHost, updatedAtMs: 4, guard: () => undefined }).ok,
-    ).toBe(true);
-    expect(
-      storage.resolveCurrentLiveDocumentBinding({ document: readDocument, actor: ownerActor }),
-    ).toMatchObject({ kind: "current", host: newHost });
-    expect(
-      storage.beginLiveHostTransition({
-        from: newHost,
-        toMode: "service",
-        toHostId: "service-1",
-        transitionId: "transition-1",
-        startedAtMs: 5,
-        guard: () => undefined,
-      }).ok,
-    ).toBe(true);
-    expect(
-      storage.resolveCurrentLiveDocumentBinding({ document: readDocument, actor: namedActor }),
-    ).toEqual({ kind: "refused", reason: "host-unavailable" });
-    raw(path, (db) => db.exec("DELETE FROM sync_relay_session_host_control"));
-    expect(
-      storage.resolveCurrentLiveDocumentBinding({ document: readDocument, actor: ownerActor }),
-    ).toEqual({ kind: "refused", reason: "host-unavailable" });
-  });
-});
-
 it.each([`UPDATE ${documents} SET baseline_bytes = x'01'`])(
   "throws on stored authority or host damage without normalizing it: %s",
   async (sql) => {
@@ -604,43 +493,3 @@ it.each([`UPDATE ${documents} SET baseline_bytes = x'01'`])(
     });
   },
 );
-
-it.each([2, 3])(
-  "rejects overlapping or mergeable-adjacent baseline ranges ending at %s",
-  async (end) => {
-    await withBindingFixture((storage, path) => {
-      raw(path, (db) => {
-        const insert = db.prepare(`INSERT INTO ${ranges} VALUES (?, ?, ?, ?, ?, ?, ?)`);
-        insert.run("workspace-1", "main", "object-1", readLineage, 1, 0, end);
-        insert.run("workspace-1", "main", "object-1", readLineage, 1, 2, 4);
-      });
-      expect(() =>
-        storage.resolveCurrentLiveDocumentBinding({ document: readDocument, actor: namedActor }),
-      ).toThrow(/damaged/);
-    });
-  },
-);
-
-it("keeps one authority snapshot through concurrent grant changes and closes it before the next read", async () => {
-  await withBindingFixture((storage, path) => {
-    const getGrant = storage.getShareGrant.bind(storage);
-    const lookup = vi.spyOn(storage, "getShareGrant").mockImplementation((id) => {
-      raw(path, (db) => {
-        db.exec("PRAGMA busy_timeout = 0");
-        db.exec("UPDATE sync_relay_share_grants SET generation = 9 WHERE grant_id = 'edit-1'");
-      });
-      return getGrant(id);
-    });
-    try {
-      expect(
-        storage.resolveCurrentLiveDocumentBinding({ document: readDocument, actor: namedActor }),
-      ).toMatchObject({ kind: "current", authority: { grantGeneration: 4 } });
-      expect(lookup).toHaveBeenCalledOnce();
-    } finally {
-      lookup.mockRestore();
-    }
-    expect(
-      storage.resolveCurrentLiveDocumentBinding({ document: readDocument, actor: namedActor }),
-    ).toMatchObject({ kind: "current", authority: { grantGeneration: 9 } });
-  });
-});

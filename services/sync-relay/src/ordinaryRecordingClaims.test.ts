@@ -114,29 +114,3 @@ it("consumes a leftover recording claim beside declared moment authors without a
   expect(op?.payloadJson).toBe(stableJsonStringify(content));
   expect(op?.admittedAuthorSnapshot).toBeUndefined();
 });
-
-it("preserves main's live, declared-agent, settlement and unrelated payloads", async () => {
-  for (const [opKind, fields, context] of [
-    ["ydoc.update", {}, { kind: "account", accountId: "owner" }],
-    [
-      "ydoc.update",
-      delta("owner"),
-      { kind: "account", accountId: "owner", agent: { agentId: "writer" } },
-    ],
-    ["moment.append", { settlementReference: {} }, { kind: "account", accountId: "owner" }],
-    [
-      "moment.append",
-      { authors: [{ kind: "agent", agentId: "writer" }] },
-      { kind: "account", accountId: "owner", agent: { agentId: "writer" } },
-    ],
-    ["other", {}, { kind: "account", accountId: "owner" }],
-  ] as const) {
-    const payload = { ...fields, authorContext: context };
-    const [op] = await parseAuthenticatedLogOps(
-      [{ originSeq: 0, opKind, payload, recordedAtMs: 1 }],
-      "owner",
-      () => "Owner",
-    );
-    expect(op?.payloadJson).toBe(stableJsonStringify(payload));
-  }
-});

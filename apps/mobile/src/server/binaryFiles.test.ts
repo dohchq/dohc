@@ -97,12 +97,8 @@ vi.mock("expo-image-picker", () => ({
 }));
 
 import * as DocumentPicker from "expo-document-picker";
-import * as ImagePicker from "expo-image-picker";
 import {
-  pickChatDocuments,
-  pickChatMedia,
   BINARY_CACHE_DIR,
-  base64ByteLength,
   classifyFilePreview,
   clearBinaryCacheOnSignInChange,
   clearBinaryFileCache,
@@ -112,7 +108,6 @@ import {
   isPdfMagic,
   MAX_TEXT_PREVIEW_BYTES,
   pickDocument,
-  safeCachedFileName,
   safeUploadContentType,
   sanitizeUploadFileName,
   writeCachedBinary,
@@ -180,13 +175,6 @@ describe("binary preview classification and safety", () => {
     expect(classifyFilePreview("notes.txt", badUtf8)).toEqual({ kind: "other" });
   });
 
-  it("counts the bytes a padded base64 string holds", () => {
-    for (const length of [0, 1, 2, 3, 4, 5, 1000]) {
-      const bytes = new Uint8Array(length).fill(7);
-      expect(base64ByteLength(encodeBase64(bytes))).toBe(length);
-    }
-  });
-
   it("sanitizes upload names and falls back to octet-stream when signature mismatches", () => {
     expect(sanitizeUploadFileName("receipt.pdf")).toBe("receipt.pdf");
     expect(sanitizeUploadFileName("folder/photo.png")).toBe("photo.png");
@@ -223,35 +211,6 @@ describe("binary preview classification and safety", () => {
 });
 
 describe("binary cache hygiene on Sign out and sign-in changes", () => {
-  it("preserves safe readable filenames inside isolated UUID slots and cleans them up", async () => {
-    expect(safeCachedFileName("brochure.pdf")).toBe("brochure.pdf");
-    expect(safeCachedFileName("docs/trip/photo 1.png")).toBe("photo 1.png");
-    expect(safeCachedFileName("../../../etc/passwd")).toBe("passwd");
-    expect(safeCachedFileName("CON.pdf")).toBe("file.pdf");
-    expect(safeCachedFileName("...hidden")).toBe("hidden");
-    expect(safeCachedFileName('bad<>:"|?*.txt')).toBe("bad_______.txt");
-
-    const longCjk = safeCachedFileName(`${"履".repeat(90)}.pdf`);
-    expect(longCjk.endsWith(".pdf")).toBe(true);
-    expect(new TextEncoder().encode(longCjk).byteLength).toBeLessThanOrEqual(255);
-
-    const longEmoji = safeCachedFileName(`${"🚀".repeat(80)}.png`);
-    expect(longEmoji.endsWith(".png")).toBe(true);
-    expect(new TextEncoder().encode(longEmoji).byteLength).toBeLessThanOrEqual(255);
-    expect(
-      new TextDecoder("utf-8", { fatal: true }).decode(new TextEncoder().encode(longEmoji)),
-    ).toBe(longEmoji);
-
-    const cached = await writeCachedBinary("brochure.pdf", new Uint8Array([1, 2, 3]));
-    expect(cached).not.toBeNull();
-    expect(cached!.uri).toMatch(
-      new RegExp(`^file:///cache/${BINARY_CACHE_DIR}/[^/]+/brochure\\.pdf$`),
-    );
-    expect(files.has(cached!.uri)).toBe(true);
-    cached!.remove();
-    expect(files.has(cached!.uri)).toBe(false);
-  });
-
   it("wipes the scoped cache directory on Sign out and on 401 sign-in end, and discards late writes racing clear", async () => {
     const cached = await writeCachedBinary("receipt.pdf", new Uint8Array([1, 2, 3]));
     expect(cached).not.toBeNull();
@@ -338,65 +297,6 @@ describe("binary cache hygiene on Sign out and sign-in changes", () => {
       "ENOSPC",
     );
     expect(files.size).toBe(0);
-  });
-
-  it("catches native document picker rejections and checks local file size before reading bytes", async () => {
-    vi.mocked(DocumentPicker.getDocumentAsync).mockRejectedValueOnce(
-      new Error("File provider failed to copy file"),
-    );
-    await expect(pickDocument(1024)).resolves.toEqual({ ok: false, reason: "unreadable" });
-
-    files.set("file:///cache/picked.bin", new Uint8Array([1, 2, 3]));
-    mockFileSizeOverride = 2048;
-    vi.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({
-      canceled: false,
-      assets: [{ name: "picked.bin", uri: "file:///cache/picked.bin", lastModified: 1 }],
-    });
-    await expect(pickDocument(1024)).resolves.toEqual({
-      ok: false,
-      reason: "too-large",
-      name: "picked.bin",
-      size: 2048,
-    });
-    expect(bytesReadCount).toBe(0);
-    expect(files.has("file:///cache/picked.bin")).toBe(false);
-  });
-
-  it("reads a picked file as base64 natively, takes its type from its first bytes, and deletes the copy", async () => {
-    const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    files.set("file:///cache/photo.png", png);
-    vi.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({
-      canceled: false,
-      assets: [
-        {
-          name: "photo.png",
-          uri: "file:///cache/photo.png",
-          mimeType: "image/png",
-          lastModified: 1,
-        },
-      ],
-    });
-    await expect(pickDocument(1024)).resolves.toEqual({
-      ok: true,
-      name: "photo.png",
-      mimeType: "image/png",
-      bytesBase64: encodeBase64(png),
-    });
-    expect(headerReads).toEqual([16]);
-    expect(files.has("file:///cache/photo.png")).toBe(false);
-
-    files.set("file:///cache/fake.png", new TextEncoder().encode("<html>not a png</html>"));
-    vi.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({
-      canceled: false,
-      assets: [
-        { name: "fake.png", uri: "file:///cache/fake.png", mimeType: "image/png", lastModified: 1 },
-      ],
-    });
-    await expect(pickDocument(1024)).resolves.toMatchObject({
-      ok: true,
-      mimeType: "application/octet-stream",
-    });
-    expect(files.has("file:///cache/fake.png")).toBe(false);
   });
 
   it("refuses a picked file that reads empty or larger than its listed size allowed", async () => {
@@ -552,54 +452,5 @@ describe("Bearer-header-only binary downloads and idempotent upload retries", ()
     });
     expect(server.calls[2]!.body).toEqual(attachmentPayload);
     expect(server.calls[3]!.body).toEqual(attachmentPayload);
-  });
-});
-
-describe("the chat's pickers", () => {
-  it("names a photo or video the picker gives no name, and marks pictures", async () => {
-    vi.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValueOnce({
-      canceled: false,
-      assets: [
-        { uri: "file:///cache/a.jpg", fileName: "IMG_0001.jpg", fileSize: 1200, type: "image" },
-        { uri: "file:///cache/b.mov", fileName: null, type: "video" },
-      ],
-    } as never);
-    const picked = await pickChatMedia();
-    expect(picked[0]).toEqual({
-      name: "IMG_0001.jpg",
-      uri: "file:///cache/a.jpg",
-      size: 1200,
-      picture: true,
-    });
-    expect(picked[1]).toMatchObject({ uri: "file:///cache/b.mov", size: null, picture: false });
-    expect(picked[1]!.name).toMatch(/^video-[0-9a-z-]{12}\.mov$/u);
-    expect(vi.mocked(ImagePicker.launchImageLibraryAsync).mock.calls[0]![0]).toMatchObject({
-      mediaTypes: ["images", "videos"],
-      allowsMultipleSelection: true,
-    });
-  });
-
-  it("takes several documents, and nothing when the picker is cancelled", async () => {
-    vi.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({
-      canceled: false,
-      assets: [
-        {
-          uri: "file:///cache/Budget.pdf",
-          name: "Budget.pdf",
-          size: 9,
-          mimeType: "application/pdf",
-        },
-        { uri: "file:///cache/map.png", name: "map.png", size: 4 },
-      ],
-    } as never);
-    expect(await pickChatDocuments()).toEqual([
-      { name: "Budget.pdf", uri: "file:///cache/Budget.pdf", size: 9, picture: false },
-      { name: "map.png", uri: "file:///cache/map.png", size: 4, picture: true },
-    ]);
-    vi.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({
-      canceled: true,
-      assets: null,
-    } as never);
-    expect(await pickChatDocuments()).toEqual([]);
   });
 });

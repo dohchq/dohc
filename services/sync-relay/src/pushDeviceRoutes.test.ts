@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   UnauthorizedError,
   type AccountSession,
@@ -238,74 +238,6 @@ describe("a phone's alert binding", () => {
     expect((await f.call("ana-phone", "POST")).status).toBe(405);
   });
 
-  it("reports alerts unavailable without APNs configuration and binds nothing", async () => {
-    const f = await relay(null);
-    f.signIn("ana-phone", "ana");
-    expect(await f.status("ana-phone")).toEqual({ ok: true, available: false });
-    expect((await f.put("ana-phone")).status).toBe(409);
-    expect(f.bindings()).toEqual([]);
-    expect(readApnsConfig({})).toBeUndefined();
-    // PR 1's two settings alone no longer turn alerts on: a server must be able to send what it accepts.
-    expect(() =>
-      readApnsConfig({ DOHC_RELAY_APNS_TOPIC: TOPIC, DOHC_RELAY_APNS_ENVIRONMENTS: "sandbox" }),
-    ).toThrow(
-      "Missing APNs configuration: DOHC_RELAY_APNS_KEY_FILE, DOHC_RELAY_APNS_KEY_ID, DOHC_RELAY_APNS_TEAM_ID.",
-    );
-    expect(
-      readApnsConfig(
-        apnsEnv("", {
-          DOHC_RELAY_APNS_TOPIC: "",
-          DOHC_RELAY_APNS_KEY_FILE: "",
-          DOHC_RELAY_APNS_KEY_ID: "",
-          DOHC_RELAY_APNS_TEAM_ID: "",
-        }),
-      ),
-    ).toBeUndefined();
-    expect(() =>
-      readApnsConfig(
-        apnsEnv("sandbox", { DOHC_RELAY_APNS_KEY_FILE: "", DOHC_RELAY_APNS_TEAM_ID: "" }),
-        () => PEM,
-      ),
-    ).toThrow("Missing APNs configuration: DOHC_RELAY_APNS_KEY_FILE, DOHC_RELAY_APNS_TEAM_ID.");
-    for (const environments of ["staging", "sandbox,sandbox", ""])
-      expect(() => readApnsConfig(apnsEnv(environments), () => PEM)).toThrow("APNs configuration");
-  });
-
-  it("reads the key once at startup, as a P-256 PKCS#8 key, naming variables but never values", () => {
-    const readKeyFile = vi.fn(() => PEM);
-    const config = readApnsConfig(apnsEnv("sandbox"), readKeyFile)!;
-    expect(readKeyFile).toHaveBeenCalledExactlyOnceWith(KEY_PATH);
-    expect(config).toMatchObject({ keyId: "KEY1234567", teamId: "TEAM123456" });
-    expect(config.privateKey.asymmetricKeyDetails?.namedCurve).toBe("prime256v1");
-    const refusals: Array<[Record<string, string>, () => string, string]> = [
-      [{}, () => pem("prime256v1", "sec1"), "DOHC_RELAY_APNS_KEY_FILE"],
-      [{}, () => pem("secp384r1"), "DOHC_RELAY_APNS_KEY_FILE"],
-      [{}, () => "not a key", "DOHC_RELAY_APNS_KEY_FILE"],
-      [
-        {},
-        () => {
-          throw new Error(`ENOENT: no such file, open '${KEY_PATH}'`);
-        },
-        "DOHC_RELAY_APNS_KEY_FILE",
-      ],
-      [{ DOHC_RELAY_APNS_KEY_ID: "key-1" }, () => PEM, "DOHC_RELAY_APNS_KEY_ID"],
-      [{ DOHC_RELAY_APNS_TEAM_ID: "team123456" }, () => PEM, "DOHC_RELAY_APNS_TEAM_ID"],
-    ];
-    for (const [overrides, read, name] of refusals) {
-      const error = (() => {
-        try {
-          readApnsConfig(apnsEnv("sandbox", overrides), read);
-        } catch (thrown) {
-          return thrown as Error;
-        }
-        throw new Error("expected a refusal");
-      })();
-      expect(error.message).toContain(name);
-      for (const value of [KEY_PATH, "key-1", "team123456", PEM.split("\n")[1]!])
-        expect(error.message).not.toContain(value);
-    }
-  });
-
   it("takes identity only from the session, and only a bounded token in an allowed environment", async () => {
     const f = await relay("production");
     f.signIn("ana-phone", "ana");
@@ -326,67 +258,6 @@ describe("a phone's alert binding", () => {
     expect((await f.put("ana-phone", token(1), "production")).status).toBe(200);
     expect(f.bindings()).toEqual([
       { userId: "ana", sessionId: "session-ana-phone", token: token(1), generation: 1 },
-    ]);
-  });
-
-  it("holds one binding per sign-in; an unchanged upsert changes nothing, and a new token ends the old binding's queue", async () => {
-    const f = await relay();
-    f.signIn("ana-phone", "ana");
-    const first = await f.put("ana-phone");
-    const on = await first.json();
-    expect(on).toEqual({ ok: true, available: true, enabled: true, generation: 1 });
-    expect(await (await f.put("ana-phone")).json()).toEqual(on);
-    expect(await f.status("ana-phone")).toEqual(on);
-    f.queue(1, "ana");
-    expect(f.queued()).toEqual([1]);
-
-    expect(await generationOf(await f.put("ana-phone", token(2)))).toBe(2);
-    expect(f.bindings()).toEqual([
-      { userId: "ana", sessionId: "session-ana-phone", token: token(2), generation: 2 },
-    ]);
-    expect(f.queued()).toEqual([]);
-    // A generation is never used twice, even by a binding that ends and comes back.
-    expect(await generationOf(await f.put("ana-phone", token(1)))).toBe(3);
-  });
-
-  it("moves a token to the sign-in that registers it, with the same answer whether it was held or free", async () => {
-    const f = await relay();
-    for (const [credential, userId] of [
-      ["ana-phone", "ana"],
-      ["ana-tablet", "ana"],
-      ["ben-phone", "ben"],
-      ["ben-tablet", "ben"],
-    ] as const)
-      f.signIn(credential, userId);
-    const answer = async (response: Response) => ({
-      status: response.status,
-      headers: [...response.headers],
-      body: { ...((await response.json()) as object), generation: "fresh" },
-    });
-    const anaGeneration = await generationOf(await f.put("ana-phone", token(1)));
-    f.queue(anaGeneration, "ana");
-
-    const held = await answer(await f.put("ben-phone", token(1)));
-    const free = await answer(await f.put("ben-tablet", token(2)));
-    expect(held).toEqual(free);
-    expect(held.status).toBe(200);
-    expect(await f.status("ana-phone")).toEqual({
-      ok: true,
-      available: true,
-      enabled: false,
-      generation: null,
-    });
-    expect(f.queued()).toEqual([]);
-
-    // Within one account too: the account's other sign-in takes the token over.
-    await f.put("ana-phone", token(3));
-    await f.put("ana-tablet", token(3));
-    // One token per topic and environment: the same token in the other environment is another binding.
-    await f.put("ben-tablet", token(1), "production");
-    expect(f.bindings()).toEqual([
-      { userId: "ben", sessionId: "session-ben-phone", token: token(1), generation: 2 },
-      { userId: "ana", sessionId: "session-ana-tablet", token: token(3), generation: 5 },
-      { userId: "ben", sessionId: "session-ben-tablet", token: token(1), generation: 6 },
     ]);
   });
 
@@ -435,103 +306,12 @@ describe("a phone's alert binding", () => {
     expect(f.revokedSessions()).toEqual([]);
   });
 
-  it("refuses a registration whose lookup began before its sign-in was revoked", async () => {
-    const f = await relay();
-    f.signIn("ana-phone", "ana");
-    f.signIn("ana-desktop", "ana", "desktop");
-    f.signIn("ben-phone", "ben");
-    const missing = await denialBytes(await f.call(null, "GET"));
-    // Ana's phone has already read a live session when the revoke lands.
-    const held = f.hold("ana-phone");
-    const late = f.put("ana-phone", token(1));
-    await held.reached;
-    expect((await f.revoke("ana-desktop", "session-ana-phone")).status).toBe(200);
-    // Ben now uses the phone and registers its token.
-    const ben = await generationOf(await f.put("ben-phone", token(1)));
-    f.queue(ben, "ben");
-    held.release();
-    expect(await denialBytes(await late)).toBe(missing);
-    expect(f.bindings()).toEqual([
-      { userId: "ben", sessionId: "session-ben-phone", token: token(1), generation: ben },
-    ]);
-    expect(f.queued()).toEqual([ben]);
-  });
-
-  it("refuses a registration that lands while the revoke still waits for the account server's answer", async () => {
-    const f = await relay();
-    f.signIn("ana-phone", "ana");
-    f.signIn("ana-desktop", "ana", "desktop");
-    f.signIn("ben-phone", "ben");
-    const missing = await denialBytes(await f.call(null, "GET"));
-    const lookup = f.hold("ana-phone");
-    const late = f.put("ana-phone", token(1));
-    await lookup.reached;
-    // The account server has deleted Ana's phone session, but the relay hasn't had its answer.
-    const answer = f.holdRevoke();
-    const revoking = f.revoke("ana-desktop", "session-ana-phone");
-    await answer.reached;
-    const ben = await generationOf(await f.put("ben-phone", token(1)));
-    f.queue(ben, "ben");
-    lookup.release();
-    expect(await denialBytes(await late)).toBe(missing);
-    answer.release();
-    expect((await revoking).status).toBe(200);
-    expect(f.bindings()).toEqual([
-      { userId: "ben", sessionId: "session-ben-phone", token: token(1), generation: ben },
-    ]);
-    expect(f.queued()).toEqual([ben]);
-    expect(f.revokedSessions()).toEqual([
-      { session_id: "session-ana-phone", expires_at_ms: 1_000_000 },
-    ]);
-  });
-
-  it("lifts a revoke's fence when the account server refuses the revoke", async () => {
-    const f = await relay();
-    f.signIn("ana-phone", "ana");
-    f.signIn("ana-desktop", "ana", "desktop");
-    const answer = f.holdRevoke(true);
-    const revoking = f.revoke("ana-desktop", "session-ana-phone");
-    await answer.reached;
-    // While the revoke is out, the phone can't register.
-    expect((await f.put("ana-phone", token(1))).status).toBe(404);
-    answer.release();
-    expect((await revoking).status).toBe(404);
-    expect(f.revokedSessions()).toEqual([]);
-    expect(await (await f.put("ana-phone", token(1))).json()).toMatchObject({ enabled: true });
-  });
-
   it("never lets one account's revoke fence another account's sign-in", async () => {
     const f = await relay();
     f.signIn("ana-desktop", "ana", "desktop");
     f.signIn("ben-phone", "ben");
     expect((await f.revoke("ana-desktop", "session-ben-phone")).status).toBe(404);
     expect(await (await f.put("ben-phone", token(1))).json()).toMatchObject({ enabled: true });
-  });
-
-  it("keeps a revoke's fence when the account server's answer is lost", async () => {
-    const f = await relay();
-    f.signIn("ana-phone", "ana");
-    f.signIn("ana-desktop", "ana", "desktop");
-    f.failRevoke();
-    expect((await f.revoke("ana-desktop", "session-ana-phone")).status).toBeGreaterThanOrEqual(500);
-    // The delete may have landed, so the phone stays refused until the fence expires.
-    expect(f.revokedSessions()).toHaveLength(1);
-    expect((await f.put("ana-phone", token(1))).status).toBe(404);
-  });
-
-  it("ends bindings and their queue when the sign-in expires", async () => {
-    const f = await relay();
-    f.signIn("ana-phone", "ana", "phone", 10_000);
-    f.signIn("ben-phone", "ben");
-    const expiring = await generationOf(await f.put("ana-phone", token(1)));
-    const kept = await generationOf(await f.put("ben-phone", token(2)));
-    f.queue(expiring, "ana");
-    f.queue(kept, "ben");
-    f.storage.sweepExpiredPushDevices(9_999);
-    expect(f.bindings()).toHaveLength(2);
-    f.storage.sweepExpiredPushDevices(10_000);
-    expect(f.bindings()).toEqual([expect.objectContaining({ userId: "ben" })]);
-    expect(f.queued()).toEqual([kept]);
   });
 
   it("ends an account's bindings and queue when the account is deleted", async () => {

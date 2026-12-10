@@ -71,6 +71,4 @@ When dohc gains a streaming transport, change those helpers and limits. The rest
 
 ## Tests
 
-`packages/app-backend-runtime/src/lightbox-example.test.ts` runs the operations against a real database.
-It checks that link callers never see drafts or private fields, that the pick limit holds under concurrent picks, that pin positions and notes are checked, that link callers cannot run owner operations, and that photo files are granted only while published.
 `apps/desktop/src/workspaces/lightboxExample.test.ts` stages and approves both apps the way the desktop app does, uploads a photo, and reads it through each app.

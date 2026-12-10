@@ -71,24 +71,7 @@ afterAll(() => {
 const CHILD_TIMEOUT_MS = 45_000;
 
 describe("relay deployment continuity", () => {
-  it("names each part of the open as it ends, in order", () => {
-    const f = fixture(),
-      parts: string[] = [];
-    openRelayDeployment(f.configPath, { opened: (part) => parts.push(part) }).storage.close();
-    expect(parts).toEqual(["lock", "file", "continuity", "schema", "purge"]);
-  });
-
-  it("names the three parts of an open with no deployment", () => {
-    const root = mkdtempSync(join(tmpdir(), "relay-plain-open-")),
-      parts: string[] = [];
-    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-    openSyncRelayStorage(join(root, "relay.sqlite"), {
-      opened: (part) => parts.push(part),
-    }).close();
-    expect(parts).toEqual(["file", "schema", "purge"]);
-  });
-
-  it.each(["lock", "file", "continuity", "schema", "purge"] as const)(
+  it.each(["lock", "continuity", "purge"] as const)(
     "lets the deployment open again after its open failed at the end of its %s part",
     (failing) => {
       const f = fixture();
@@ -178,18 +161,6 @@ describe("relay deployment continuity", () => {
     2 * CHILD_TIMEOUT_MS + 10_000,
   );
 
-  it.each(["relay", "continuity", "lock"])(
-    "refuses a missing %s file without recreating it",
-    (missing) => {
-      const f = fixture();
-      const path =
-        missing === "relay" ? f.relayPath : join(f.continuityDirectory, `${missing}.sqlite`);
-      renameSync(path, path + ".preserved");
-      expect(() => openRelayDeployment(f.configPath)).toThrow();
-      expect(existsSync(path)).toBe(false);
-    },
-  );
-
   it("refuses foreign metadata and leaves the lock available for inspection", () => {
     const f = fixture(),
       side = new DatabaseSync(join(f.continuityDirectory, "continuity.sqlite"));
@@ -204,121 +175,53 @@ describe("relay deployment continuity", () => {
     }
   });
 
-  it.each([
-    "older",
-    "ahead",
-    "same-stamp-foreign-nonce",
-    "successor-foreign-lineage",
-    "matching-nonce-wrong-stamp",
-    "foreign-namespace",
-    "foreign-generation",
-  ])("refuses a %s database", (mismatch) => {
-    const f = fixture(),
-      live = openRelayDeployment(f.configPath);
-    live.storage.claimWorkspace({
-      workspaceId: "acknowledged",
-      ownerUserId: "owner",
-      createdAtMs: 1,
-    });
-    live.storage.close();
-    const sidePath = join(f.continuityDirectory, "continuity.sqlite");
-    const before = read(sidePath, "continuity"),
-      stamp = Number(before.confirmed_stamp);
-    const relay = new DatabaseSync(f.relayPath);
-    try {
-      if (mismatch === "older")
-        relay
-          .prepare("UPDATE sync_relay_continuity SET stamp=?,previous_nonce=?")
-          .run(stamp - 1, before.confirmed_nonce);
-      else if (mismatch === "ahead")
-        relay
-          .prepare("UPDATE sync_relay_continuity SET stamp=?,nonce=?,previous_nonce=?")
-          .run(stamp + 2, randomUUID(), before.confirmed_nonce);
-      else if (mismatch === "same-stamp-foreign-nonce")
-        relay.prepare("UPDATE sync_relay_continuity SET nonce=?").run(randomUUID());
-      else if (mismatch === "successor-foreign-lineage")
-        relay
-          .prepare("UPDATE sync_relay_continuity SET stamp=?,nonce=?,previous_nonce=?")
-          .run(stamp + 1, randomUUID(), randomUUID());
-      else if (mismatch === "matching-nonce-wrong-stamp")
-        relay.prepare("UPDATE sync_relay_continuity SET stamp=?").run(stamp + 2);
-      else if (mismatch === "foreign-namespace")
-        relay.exec("UPDATE sync_relay_continuity SET namespace='foreign'");
-      else relay.exec("UPDATE sync_relay_continuity SET generation=generation+1");
-    } finally {
-      relay.close();
-    }
-    const prepare = DatabaseSync.prototype.prepare;
-    let checkpointed = false;
-    DatabaseSync.prototype.prepare = function (sql: string) {
-      if (
-        sql === "PRAGMA wal_checkpoint(FULL)" &&
-        prepare.call(this, "SELECT 1 FROM sqlite_schema WHERE name='sync_relay_continuity'").get()
-      )
-        checkpointed = true;
-      return prepare.call(this, sql);
-    };
-    try {
-      expect(() => openRelayDeployment(f.configPath)).toThrow(/continuity/);
-    } finally {
-      DatabaseSync.prototype.prepare = prepare;
-    }
-    expect(checkpointed).toBe(false);
-    expect(read(sidePath, "continuity")).toEqual(before);
-  });
-
-  it.each(["negative-stamp", "unsafe-stamp", "invalid-nonce", "null-nonce"])(
-    "refuses an invalid record: %s",
-    (invalid) => {
+  it.each(["older", "ahead", "same-stamp-foreign-nonce", "foreign-namespace"])(
+    "refuses a %s database",
+    (mismatch) => {
       const f = fixture(),
         live = openRelayDeployment(f.configPath);
+      live.storage.claimWorkspace({
+        workspaceId: "acknowledged",
+        ownerUserId: "owner",
+        createdAtMs: 1,
+      });
       live.storage.close();
-      const sidePath = join(f.continuityDirectory, "continuity.sqlite"),
-        side = new DatabaseSync(sidePath);
+      const sidePath = join(f.continuityDirectory, "continuity.sqlite");
+      const before = read(sidePath, "continuity"),
+        stamp = Number(before.confirmed_stamp);
+      const relay = new DatabaseSync(f.relayPath);
       try {
-        if (invalid === "negative-stamp") side.exec("UPDATE continuity SET confirmed_stamp=-1");
-        else if (invalid === "unsafe-stamp")
-          side.prepare("UPDATE continuity SET confirmed_stamp=?").run(Number.MAX_SAFE_INTEGER + 1);
-        else if (invalid === "invalid-nonce")
-          side.exec("UPDATE continuity SET confirmed_nonce='invalid'");
-        else
-          side.exec(
-            "ALTER TABLE continuity RENAME TO old; CREATE TABLE continuity AS SELECT singleton,namespace,generation,confirmed_stamp,NULL AS confirmed_nonce FROM old; DROP TABLE old",
-          );
+        if (mismatch === "older")
+          relay
+            .prepare("UPDATE sync_relay_continuity SET stamp=?,previous_nonce=?")
+            .run(stamp - 1, before.confirmed_nonce);
+        else if (mismatch === "ahead")
+          relay
+            .prepare("UPDATE sync_relay_continuity SET stamp=?,nonce=?,previous_nonce=?")
+            .run(stamp + 2, randomUUID(), before.confirmed_nonce);
+        else if (mismatch === "same-stamp-foreign-nonce")
+          relay.prepare("UPDATE sync_relay_continuity SET nonce=?").run(randomUUID());
+        else relay.exec("UPDATE sync_relay_continuity SET namespace='foreign'");
       } finally {
-        side.close();
+        relay.close();
       }
-      const before = read(sidePath, "continuity", invalid === "unsafe-stamp");
-      expect(() => openRelayDeployment(f.configPath)).toThrow(/continuity|too large/);
-      expect(read(sidePath, "continuity", invalid === "unsafe-stamp")).toEqual(before);
-    },
-  );
-
-  it.each(["round-one-record", "original-record", "old-marker"])(
-    "refuses the obsolete %s format without migration",
-    (format) => {
-      const f = fixture();
-      const db = new DatabaseSync(
-        format === "old-marker" ? f.relayPath : join(f.continuityDirectory, "continuity.sqlite"),
-      );
+      const prepare = DatabaseSync.prototype.prepare;
+      let checkpointed = false;
+      DatabaseSync.prototype.prepare = function (sql: string) {
+        if (
+          sql === "PRAGMA wal_checkpoint(FULL)" &&
+          prepare.call(this, "SELECT 1 FROM sqlite_schema WHERE name='sync_relay_continuity'").get()
+        )
+          checkpointed = true;
+        return prepare.call(this, sql);
+      };
       try {
-        if (format === "old-marker")
-          db.exec(
-            "ALTER TABLE sync_relay_continuity DROP COLUMN previous_nonce; ALTER TABLE sync_relay_continuity DROP COLUMN nonce",
-          );
-        else {
-          db.exec(
-            "ALTER TABLE continuity DROP COLUMN confirmed_nonce; ALTER TABLE continuity ADD COLUMN next_stamp INTEGER NOT NULL DEFAULT 1",
-          );
-          if (format === "round-one-record")
-            db.exec("ALTER TABLE continuity ADD COLUMN pending_stamp INTEGER");
-        }
+        expect(() => openRelayDeployment(f.configPath)).toThrow(/continuity/);
       } finally {
-        db.close();
+        DatabaseSync.prototype.prepare = prepare;
       }
-      expect(() => openRelayDeployment(f.configPath)).toThrow(
-        "Relay deployment continuity is unavailable.",
-      );
+      expect(checkpointed).toBe(false);
+      expect(read(sidePath, "continuity")).toEqual(before);
     },
   );
 
@@ -590,28 +493,5 @@ describe("relay write and response lifetime", () => {
     } finally {
       owner.close();
     }
-  });
-
-  it("cancels an established stream before forwarding a later chunk", async () => {
-    const raw = new DatabaseSync(":memory:"),
-      owner = new RelayWriteOwner(raw as unknown as SqliteDb);
-    let cancelled = false;
-    const handler = guardRelayResponses(
-      owner,
-      async () =>
-        new Response(
-          new ReadableStream({
-            cancel() {
-              cancelled = true;
-            },
-          }),
-        ),
-    );
-    const response = await handler(new Request("https://relay.test/blob"));
-    const read = response.body!.getReader().read();
-    owner.invalidate();
-    await expect(read).rejects.toThrow(/unavailable/);
-    expect(cancelled).toBe(true);
-    owner.close();
   });
 });

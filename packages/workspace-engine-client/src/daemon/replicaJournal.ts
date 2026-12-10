@@ -75,7 +75,7 @@ interface ReplicaJournalRow {
  * compares it. A lineage the replica held and no longer marks skips the record, and so does one the authority
  * retires as it would retire a row's; any other lineage it never saw blocks.
  */
-export interface ReplicaRestoreCancellation {
+interface ReplicaRestoreCancellation {
   readonly relayDatabaseNamespace: string;
   readonly journalCursor: number;
   readonly cancellation: {

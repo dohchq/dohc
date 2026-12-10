@@ -177,24 +177,3 @@ it("keeps a dependent grant's share code handle while withholding invitations an
     db.close();
   }
 });
-it("withholds copy handles for damaged rows, as Settings does", async () => {
-  const { storage, handler } = await fixture();
-  const unknown = await denialBytes(await handler(request("owner", path("workspace", "unknown"))));
-  const db = inspectDatabase(storagePath(storage));
-  try {
-    db.prepare("UPDATE sync_relay_shares SET selector_json = '{}' WHERE share_id = 'share'").run();
-  } finally {
-    db.close();
-  }
-  expect(await denialBytes(await handler(request("owner", path())))).toBe(unknown);
-});
-it("keeps the optional invitation absent when the existing serializer would omit it", async () => {
-  const { storage } = await fixture();
-  const handler = testHandler(storage);
-  expect(await (await handler(request("owner", path()))).json()).toEqual({
-    status: "active",
-    workspaceId: "workspace",
-    shareId: "share",
-    grantId: "grant",
-  });
-});

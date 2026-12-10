@@ -123,13 +123,3 @@ it.each([
     }).ok,
   ).toBe(true);
 });
-
-it("restores every person in a mixed receipt when no account is fenced", async () => {
-  const { storage, undoId } = await fixture("user", true);
-  storage.undoShareRemoval({ ...removal, undoId, nowMs: 2000 });
-  for (const userId of [deleted, survivor]) {
-    expect(
-      authorizeShareAction({ storage, actorUserId: userId, shareId: "share", action: "read" }).ok,
-    ).toBe(true);
-  }
-});

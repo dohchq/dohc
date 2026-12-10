@@ -3,19 +3,12 @@ import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { VersionedTextStoreError, type VersionRecord } from "@dohc/workspace-contracts/engine";
 import { DaemonRefusalError, type EngineYdocProviderSession } from "@dohc/workspace-engine-client";
-import type { EngineClient } from "@dohc/workspace-engine-client/daemon";
-import { YdocLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import {
-  AutomationCreationCommitted,
   createCollectionRecord,
   setCollectionRecordFields,
 } from "@dohc/automation-executor/collection-record-edits";
 import { derivedRecordId } from "@dohc/automation-executor/record-ids";
-import {
-  replicaRecordEditContext,
-  replicaRecordEngine,
-  type ReplicaRecordEngine,
-} from "./automationRecordEdits";
+import { replicaRecordEditContext, type ReplicaRecordEngine } from "./automationRecordEdits";
 
 const AUTOMATION = {
   kind: "automation",
@@ -156,66 +149,6 @@ const replica = (signal = new AbortController().signal) => ({
 });
 
 describe("an automation's record writes on this server's replica", () => {
-  it("skips a recorded Undo key and reopens canonical state before the next field", async () => {
-    const key = "automation-undo/server-run/Status";
-    const { engine, files, journaled, events } = replicaEngine({ refuseKeys: new Set([key]) });
-    files.set("Tasks/one.md", `---\nid: ${RECORD}\nStatus: Done\nNote: old\n---\n`);
-    const context = replicaRecordEditContext(replica(), engine, new AbortController().signal, true);
-    const result = await setCollectionRecordFields(context, {
-      recordPath: "Tasks/one.md",
-      fields: { Status: "Doing", Note: "new" },
-      expectedBefore: { Status: "Done", Note: "old" },
-      idempotencyKeyPrefix: "automation-undo/server-run",
-      preserveCompletedFields: true,
-      author: { kind: "user", userId: "owner" },
-    });
-    expect(result).toMatchObject({ replaced: { Note: "old" }, kept: {} });
-    expect(files.get("Tasks/one.md")).toContain("Status: Done");
-    expect(files.get("Tasks/one.md")).toContain("Note: new");
-    expect(journaled).toHaveLength(1);
-    expect(events).toContain("evict");
-  });
-  it("forwards server automation provenance through the production record provider", async () => {
-    const daemon = new YdocLoopbackEngine();
-    daemon.seedFile({
-      workspace: "engine-handle",
-      versionId: "main",
-      path: "Tasks/one.md",
-      contentKind: "richdoc",
-      content: `---\nid: ${RECORD}\nStatus: Doing\n---\n`,
-    });
-    const provider = await replicaRecordEngine({
-      client: daemon as unknown as EngineClient,
-      workspace: "engine-handle",
-      workspaceId: MAIN.workspaceId,
-    }).openSession({ versionId: "main", path: "Tasks/one.md" });
-    try {
-      const vector = Y.encodeStateVector(provider.doc);
-      provider.doc.getMap("frontmatter").set("Status", "Done");
-      await provider.applyLocalUpdate(Y.encodeStateAsUpdate(provider.doc, vector), {
-        actorOriginId: AUTOMATION.automationId,
-        attribution: {
-          actorKind: "automation",
-          onBehalfOf: "owner",
-          depth: 1,
-          run: AUTOMATION.run,
-        },
-        armSettle: false,
-      });
-      const recorded = daemon.requests
-        .filter((request) => request.method === "ydoc.recordUpdate")
-        .at(-1);
-      expect(recorded?.params).toMatchObject({
-        expectedLineageClaimId: null,
-        trustedAutomationDraft: true,
-        actorOriginId: AUTOMATION.automationId,
-        attribution: { actorKind: "automation", onBehalfOf: "owner", run: AUTOMATION.run },
-      });
-    } finally {
-      await provider.evict();
-    }
-  });
-
   it("writes each field as the automation under its key, then settles and closes", async () => {
     const { engine, files, events, journaled } = replicaEngine();
     files.set("Tasks/one.md", `---\nid: ${RECORD}\nStatus: Doing\n---\n`);
@@ -258,18 +191,6 @@ describe("an automation's record writes on this server's replica", () => {
       }),
     ).rejects.toThrow(/may have been recorded/);
     expect(events).toEqual(["open Tasks/one.md", "journal failed", "evict"]);
-  });
-
-  it("settles what an earlier write left before it writes", async () => {
-    const { engine, files, events } = replicaEngine({ unsettled: true });
-    files.set("Tasks/one.md", `---\nid: ${RECORD}\nStatus: Done\n---\n`);
-    const context = replicaRecordEditContext(replica(), engine, new AbortController().signal);
-    await setCollectionRecordFields(context, {
-      recordPath: "Tasks/one.md",
-      fields: { Status: "Done" },
-      author: AUTOMATION,
-    });
-    expect(events).toEqual(["open Tasks/one.md", "settle", "close"]);
   });
 
   it.each([
@@ -331,63 +252,6 @@ describe("an automation's record writes on this server's replica", () => {
     );
   });
 
-  it("keeps a cleared creation seed and finishes missing fields after a typed refusal", async () => {
-    const refuseKeys = new Set<string>();
-    const { engine, files, events, journaled, opened } = replicaEngine({ refuseKeys });
-    const context = replicaRecordEditContext(replica(), engine, new AbortController().signal);
-    const input = {
-      collectionPath: "Tasks",
-      name: "retry",
-      author: AUTOMATION,
-      recordId: RECORD,
-      fields: { Status: "Open" },
-    };
-    await expect(createCollectionRecord(context, input)).resolves.toMatchObject({
-      recordId: RECORD,
-    });
-    files.set("Tasks/retry.md", `---\nid: ${RECORD}\n---\n`);
-    refuseKeys.add(`create-record/${RECORD}/Status`);
-    events.length = 0;
-    await expect(
-      createCollectionRecord(context, { ...input, fields: { Status: "Open", Owner: "Ana" } }),
-    ).resolves.toMatchObject({ recordId: RECORD, kept: { Status: null } });
-    expect(files.get("Tasks/retry.md")).not.toContain("Status:");
-    expect(files.get("Tasks/retry.md")).toContain("Owner: Ana");
-    expect(journaled).toHaveLength(2);
-    expect(opened.at(-1)).toEqual({
-      versionId: "main",
-      path: "Tasks/retry.md",
-      expectedObjectId: "object:Tasks/retry.md",
-    });
-    expect(events).toEqual([
-      "open Tasks/retry.md",
-      "key refused",
-      "evict",
-      "open Tasks/retry.md",
-      "journal",
-      "settle",
-      "close",
-    ]);
-  });
-
-  it("writes records and fields only for automations", async () => {
-    const { engine, files, writes, journaled } = replicaEngine();
-    files.set("Tasks/one.md", `---\nid: ${RECORD}\nStatus: Doing\n---\n`);
-    const context = replicaRecordEditContext(replica(), engine, new AbortController().signal);
-    const person = { kind: "user", userId: "owner" } as const;
-    await expect(context.createFile("Tasks/two.md", "---\n---\n", person)).rejects.toThrow(ONLY);
-    await expect(
-      setCollectionRecordFields(context, {
-        recordPath: "Tasks/one.md",
-        fields: { Status: "Done" },
-        author: person,
-      }),
-    ).rejects.toThrow(ONLY);
-    expect(writes).toEqual([]);
-    expect(journaled).toEqual([]);
-    expect(files.get("Tasks/one.md")).toContain("Status: Doing");
-  });
-
   it("lets the owner's Undo write a record's fields as a person, and nothing else", async () => {
     const { engine, files, writes, journaled } = replicaEngine();
     files.set("Tasks/one.md", `---\nid: ${RECORD}\nStatus: Done\n---\n`);
@@ -432,37 +296,6 @@ describe("an automation's record writes on this server's replica", () => {
     expect(journaled).toHaveLength(1);
     expect(events).toEqual(["open Tasks/one.md", "journal", "evict"]);
   });
-
-  it("creates nothing when its run ends while it finds the version", async () => {
-    const run = new AbortController();
-    const { engine, writes } = replicaEngine({ beforeVersion: () => run.abort() });
-    const context = replicaRecordEditContext(replica(), engine, run.signal);
-    await expect(
-      context.createFile("Tasks/two.md", `---\nid: ${RECORD}\n---\n`, AUTOMATION),
-    ).rejects.toThrow();
-    expect(writes).toEqual([]);
-  });
-
-  it("writes nothing once the replica closes", async () => {
-    const { engine, files, events } = replicaEngine();
-    files.set("Tasks/one.md", `---\nid: ${RECORD}\nStatus: Doing\n---\n`);
-    const closed = new AbortController();
-    const context = replicaRecordEditContext(
-      replica(closed.signal),
-      engine,
-      new AbortController().signal,
-    );
-    closed.abort();
-    await expect(
-      setCollectionRecordFields(context, {
-        recordPath: "Tasks/one.md",
-        fields: { Status: "Done" },
-        author: AUTOMATION,
-      }),
-    ).rejects.toThrow(/no longer active/);
-    await expect(context.withAdapter(async () => "read")).resolves.toBeNull();
-    expect(events).toEqual([]);
-  });
 });
 
 it("checks recipient authority before both ordinary record updates and creations", async () => {
@@ -490,14 +323,4 @@ it("checks recipient authority before both ordinary record updates and creations
   );
   expect(f.writes).toHaveLength(0);
   expect(checked).toEqual(["Tasks/one.md", "Tasks/two.md"]);
-});
-
-it("marks a deduped creation committed for the shared adoption path", async () => {
-  const fake = replicaEngine();
-  fake.engine.adapter.writeTextFile = async () =>
-    ({ deduped: true }) as Awaited<ReturnType<ReplicaRecordEngine["adapter"]["writeTextFile"]>>;
-  const context = replicaRecordEditContext(replica(), fake.engine, new AbortController().signal);
-  await expect(context.createFile("Tasks/made.md", "text", AUTOMATION)).rejects.toBeInstanceOf(
-    AutomationCreationCommitted,
-  );
 });

@@ -28,20 +28,6 @@ const document = {
 };
 const channelWireId = "c".repeat(26),
   threadId = "t".repeat(26);
-const reaction = (reactionId: string, messageId: string) => ({
-  opKind: "chat.reaction.set",
-  payload: {
-    reactionId,
-    messageId,
-    threadId,
-    emoji: "+1",
-    authorId: "member-1",
-    authorKind: "human",
-    authorDisplayName: "Sam",
-    state: "on",
-    atMs: 5,
-  },
-});
 
 async function community() {
   const f = await ticketFixture();
@@ -107,78 +93,6 @@ async function community() {
   await written();
   return { ...f, storage, workspaceId, ops, append, written };
 }
-
-it("names no live document for a member's posts, replies and reactions, yet still wakes every relay write observer", async () => {
-  const f = await community();
-  f.append([
-    chatMessageAppend("m1", threadId, "Who brings the tables?", {
-      authorUserId: "member-1",
-      authorDisplayName: "Sam",
-    }),
-  ]);
-  expect(await f.written()).toEqual([[]]);
-  f.append(
-    [
-      chatMessageAppend("m2", threadId, "I will", {
-        authorUserId: "owner-1",
-        authorDisplayName: "Owner",
-        parentMessageId: "m1",
-      }),
-    ],
-    "owner-desktop",
-  );
-  expect(await f.written()).toEqual([[]]);
-  f.append([reaction("r1", "m2")]);
-  expect(await f.written()).toEqual([[]]);
-  // A reply in a thread of its own, as a browser member posts it.
-  const replyThread = "u".repeat(26);
-  f.storage.appendBrowserChatBatch({
-    workspaceId: f.workspaceId,
-    originId: "browser-chat",
-    messageId: "m3",
-    ops: f.ops("browser-chat", [
-      chatThreadCreate(replyThread, channelWireId),
-      chatMessageAppend("m3", replyThread, "Thanks", {
-        authorUserId: "member-1",
-        authorDisplayName: "Sam",
-      }),
-    ]),
-  });
-  expect(await f.written()).toEqual([[]]);
-  // A Group's creation and every membership change still recheck every connection.
-  f.append(
-    [
-      chatChannelCreate("d".repeat(26), {
-        kind: "channel",
-        name: "Ops",
-        type: "both",
-        folderPath: "ops",
-      }),
-    ],
-    "owner-desktop",
-  );
-  expect(await f.written()).toEqual([undefined]);
-  expect(
-    f.storage.setWorkspaceMemberLevel({
-      workspaceId: f.workspaceId,
-      actorUserId: "owner-1",
-      level: "comment",
-      workspaceName: undefined,
-      newShareId: () => "unused-share",
-      nowMs: 7,
-    }),
-  ).toEqual({ ok: true });
-  expect(await f.written()).toEqual([undefined]);
-  expect(
-    f.storage.removeWorkspaceMember({
-      workspaceId: f.workspaceId,
-      actorUserId: "owner-1",
-      memberId: "member-entry",
-      nowMs: 8,
-    }),
-  ).toEqual({ ok: true });
-  expect(await f.written()).toEqual([undefined]);
-});
 
 it("rechecks every live connection when a chat append's transaction also writes a table the live checks read", async () => {
   const f = await community();

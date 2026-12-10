@@ -33,7 +33,7 @@ import {
 } from "@dohc/workspace-contracts/chat-message-body";
 import { DIRECT_MESSAGE_BODY_MAX_BYTES } from "@dohc/security-contract/direct-messages";
 
-export const DEFAULT_RESPONSE_TIMEOUT_MS = 30_000;
+const DEFAULT_RESPONSE_TIMEOUT_MS = 30_000;
 
 interface CliExecutionResult {
   exitCode: 0 | 1;

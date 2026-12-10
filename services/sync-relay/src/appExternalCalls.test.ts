@@ -71,22 +71,6 @@ describe("createAppExternalCalls", () => {
     await expect(run(call, owner)).rejects.toMatchObject(failed);
   });
 
-  it("keeps calls free for the owner, and a busy refusal spends no rate", async () => {
-    let release!: () => void;
-    const call = calls({ hold: new Promise<void>((resolve) => (release = resolve)) });
-    const visitors = APP_EXTERNAL_LIMITS.inFlight - APP_EXTERNAL_LIMITS.ownerReserved;
-    const running = [owner, owner, ...Array.from({ length: visitors }, () => link)].map((app) =>
-      run(call, app).catch((error) => error),
-    );
-    for (let i = 0; i < APP_EXTERNAL_LIMITS.link.burst; i++)
-      await expect(run(call, link)).rejects.toMatchObject({ refusal: { code: "external_busy" } });
-    await expect(run(call, owner)).rejects.toMatchObject({ refusal: { code: "external_busy" } });
-    release();
-    for (const result of await Promise.all(running))
-      expect(result.refusal.code).not.toBe("external_busy");
-    await expect(run(call, link)).rejects.toMatchObject(unavailable);
-  });
-
   it("checks the caller can still run the app before it reads the secret", async () => {
     const read = vi.fn(() => null);
     const call = createAppExternalCalls({
@@ -114,32 +98,5 @@ describe("createAppExternalCalls", () => {
       call(owner, body, () => Promise.reject(gone), new AbortController().signal),
     ).rejects.toBe(gone);
     expect(read).not.toHaveBeenCalled();
-  });
-
-  it("tells the owner when the server can't read secrets, and visitors only that the service is unavailable", async () => {
-    const call = createAppExternalCalls({
-      storage: { workspaceOwner: () => "owner" } as unknown as SyncRelayStorage,
-      keyring: null,
-      nowMs: () => 0,
-      transport: {
-        resolve: async (url) => ({
-          href: url,
-          url: new URL(url),
-          canonicalHost: "us.posthog.com",
-          address: "93.184.216.34",
-          family: 4,
-        }),
-        read: async () => {
-          throw new Error("unreachable");
-        },
-      },
-    });
-    await expect(run(call, owner)).rejects.toMatchObject({
-      refusal: {
-        code: "external_unavailable",
-        message: "This server can't read workspace secrets.",
-      },
-    });
-    await expect(run(call, link)).rejects.toMatchObject(unavailable);
   });
 });

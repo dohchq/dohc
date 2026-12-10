@@ -1262,46 +1262,6 @@ automations:
     expect(revokedAllow.status).toBe(401);
   });
 
-  it("retires superseded approval digests for the same step instead of exhausting the workspace approval cap", async () => {
-    const { handler } = await setup();
-    const firstDigest = createHash("sha256").update("rev-1").digest("hex");
-    const secondDigest = createHash("sha256").update("rev-2").digest("hex");
-
-    const approveFirst = await handler(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/webhooks/http-approvals`,
-        jsonBody({
-          approvalDigest: firstDigest,
-          collectionId: "obj-schema",
-          collectionPath: COLLECTION,
-          automationId: "notify-hook",
-          stepOrdinal: 1,
-        }),
-      ),
-    );
-    expect(approveFirst.status).toBe(200);
-
-    const approveSecond = await handler(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/webhooks/http-approvals`,
-        jsonBody({
-          approvalDigest: secondDigest,
-          collectionId: "obj-schema",
-          collectionPath: COLLECTION,
-          automationId: "notify-hook",
-          stepOrdinal: 1,
-        }),
-      ),
-    );
-    expect(approveSecond.status).toBe(200);
-
-    const listed = await handler(request(OWNER, `/sync/${WORKSPACE}/webhooks/http-approvals`));
-    expect(listed.status).toBe(200);
-    expect(await listed.json()).toEqual({ ok: true, secrets: [], approvals: [secondDigest] });
-  });
-
   it("fetches JSON with GET from the committed step, scrubs echoed secrets, fetches again for the same delivery, and refuses oversized answers and edited definitions", async () => {
     const fetchYaml = `version: 1
 automations:

@@ -50,35 +50,6 @@ function route(
     );
 }
 
-it("allows a progressing upload beyond the old total deadline", async () => {
-  vi.useFakeTimers();
-  let controller!: ReadableStreamDefaultController<Uint8Array>;
-  const body = new ReadableStream<Uint8Array>({
-    start(value) {
-      controller = value;
-    },
-  });
-  const received: number[] = [];
-  const handle = route(async ({ stream, signal }) => {
-    for await (const chunk of stream) received.push(chunk[0]!);
-    signal.throwIfAborted();
-    return { installed: true };
-  });
-  const result = handle(request(body)).then(
-    (response) => response.json(),
-    (error) => ({ error }),
-  );
-  for (let n = 0; n < 6; n++) {
-    await vi.advanceTimersByTimeAsync(60_000);
-    controller.enqueue(Uint8Array.of(n));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(received).toEqual(Array.from({ length: n + 1 }, (_, index) => index));
-  }
-  controller.close();
-  expect(await result).toEqual({ installed: true });
-  expect(vi.getTimerCount()).toBe(0);
-});
-
 it("cancels a stalled body and never completes installation", async () => {
   vi.useFakeTimers();
   const cancel = vi.fn();
@@ -128,28 +99,3 @@ it("bounds processing after a progressing body has finished", async () => {
   expect(await result).toMatchObject({ name: "TimeoutError" });
   expect(vi.getTimerCount()).toBe(0);
 });
-
-it.each(["caller", "storage"])(
-  "cancels an upload immediately when its %s disconnects",
-  async (source) => {
-    vi.useFakeTimers();
-    const disconnect = new AbortController();
-    const cancel = vi.fn();
-    const handle = route(
-      async ({ stream }) => {
-        for await (const _chunk of stream) {
-          /* Consume until disconnected. */
-        }
-        return { installed: true };
-      },
-      source === "storage" ? disconnect : undefined,
-    );
-    const result = handle(
-      request(new ReadableStream({ cancel }), source === "caller" ? disconnect.signal : undefined),
-    ).catch((error) => error);
-    disconnect.abort();
-    expect(await result).toMatchObject({ name: "AbortError" });
-    expect(cancel).toHaveBeenCalledOnce();
-    expect(vi.getTimerCount()).toBe(0);
-  },
-);

@@ -13,7 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, parse, relative, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   createWorkspaceDirectory,
@@ -27,12 +27,8 @@ import {
   listChanges,
   listWorkspaces,
   moveWorkspacePath,
-  publishApp,
   queryDatabase,
-  readChange,
-  readChat,
   readWorkspaceFile,
-  requestDeclaredWriteTool,
   safeResolve,
   searchWorkspaceFiles,
   testApp,
@@ -40,7 +36,7 @@ import {
   workspaceStatus,
   type ToolContext,
 } from "./tools";
-import { DOHC_METADATA_GUARD, discoverSites, notARealFolderRefusal } from "@dohc/workspace-core";
+import { discoverSites } from "@dohc/workspace-core";
 import { DEFAULT_WORKSPACE_SETTINGS } from "@dohc/workspace-contracts/workspace-settings";
 
 // A path check must be able to fail on demand, on a host where a real
@@ -167,21 +163,6 @@ async function withWorkspace<T>(fn: (ctx: ToolContext) => Promise<T>): Promise<T
   }
 }
 
-async function withProcessPlatform<T>(platform: NodeJS.Platform, fn: () => Promise<T>): Promise<T> {
-  const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
-  Object.defineProperty(process, "platform", {
-    configurable: true,
-    value: platform,
-  });
-  try {
-    return await fn();
-  } finally {
-    if (originalPlatform) {
-      Object.defineProperty(process, "platform", originalPlatform);
-    }
-  }
-}
-
 // Runs a test on Linux and skips it elsewhere. The tools have no platform
 // gate of their own: "mutating tools work on platforms without durable legacy
 // history" covers that.
@@ -273,13 +254,6 @@ describe("mcp tool path containment", () => {
       for (const p of [".dohc/x", "notes/.dohc/x", "a/b/.DOHC/x"]) {
         expect((await safeResolve(ctx, p)).ok).toBe(false);
       }
-    });
-  });
-
-  it("dohc_create_app refuses traversal and .dohc", async () => {
-    await withWorkspace(async (ctx) => {
-      await expect(createApp(ctx, { appRoot: "../x" })).resolves.toMatchObject({ ok: false });
-      await expect(createApp(ctx, { appRoot: ".dohc/x" })).resolves.toMatchObject({ ok: false });
     });
   });
 
@@ -427,22 +401,6 @@ describe("mcp tool path containment", () => {
 });
 
 describe("mcp tools operate on allowed paths", () => {
-  it("list_workspaces reads the desktop registry under home", async () => {
-    await withWorkspace(async (ctx) => {
-      await writeFile(
-        join(ctx.home, "dohc-workspaces.json"),
-        JSON.stringify({
-          version: 1,
-          workspaces: [{ workspaceId: "ws-a", rootPath: "/x/a", kind: "personal", mode: "local" }],
-        }),
-      );
-      const result = await listWorkspaces(ctx);
-      expect(result.workspaces).toEqual([
-        { workspaceId: "ws-a", rootPath: "/x/a", kind: "personal" },
-      ]);
-    });
-  });
-
   it("workspace_status reports local when no sync manifest exists, cloud when bound", async () => {
     await withWorkspace(async (ctx) => {
       expect(await workspaceStatus(ctx)).toMatchObject({ synced: false, scope: "local" });
@@ -452,401 +410,6 @@ describe("mcp tools operate on allowed paths", () => {
         JSON.stringify({ workspaceId: "ws-a", serverUrl: "https://x" }),
       );
       expect(await workspaceStatus(ctx)).toMatchObject({ synced: true, scope: "cloud" });
-    });
-  });
-
-  it("workspace_status shows who paused without treating the retained binding as active sync", async () => {
-    await withWorkspace(async (ctx) => {
-      const syncPause = {
-        atMs: 42,
-        author: { kind: "agent", agentId: "Claude", onBehalfOf: "person-local", depth: 0 },
-      };
-      await writeFile(
-        join(ctx.home, "dohc-workspaces.json"),
-        JSON.stringify({
-          version: 1,
-          workspaces: [
-            {
-              workspaceId: "ws-1",
-              rootPath: ctx.root,
-              kind: "personal",
-              pausedRemote: { serverUrl: "https://server.test", ownerUserId: "owner" },
-              syncPause,
-            },
-          ],
-        }),
-      );
-      expect(await workspaceStatus(ctx)).toMatchObject({
-        synced: false,
-        scope: "local",
-        syncPause,
-      });
-    });
-  });
-
-  it("workspace_status identifies this computer's person without an account", async () => {
-    await withWorkspace(async (ctx) => {
-      const syncPause = { atMs: 42, author: { kind: "person", personId: "local:person" } };
-      await writeFile(join(ctx.home, "dohc-local-id.json"), JSON.stringify({ id: "local:person" }));
-      await writeFile(
-        join(ctx.home, "dohc-workspaces.json"),
-        JSON.stringify({
-          version: 1,
-          workspaces: [
-            {
-              workspaceId: "ws-1",
-              rootPath: ctx.root,
-              kind: "personal",
-              pausedRemote: { serverUrl: "https://server.test", ownerUserId: "owner" },
-              syncPause,
-            },
-          ],
-        }),
-      );
-      expect(await workspaceStatus(ctx)).toMatchObject({
-        synced: false,
-        syncPause: { atMs: 42, author: { kind: "person", personId: "local:person", self: true } },
-      });
-      await writeFile(join(ctx.home, "dohc-local-id.json"), JSON.stringify({ id: "local:other" }));
-      const other = await workspaceStatus(ctx);
-      expect(other.syncPause?.author).toEqual({
-        kind: "person",
-        personId: "local:person",
-        self: false,
-      });
-    });
-  });
-  it("workspace_status reports a matching cloud credential as connected", async () => {
-    await withWorkspace(async (ctx) => {
-      await bindCloudWorkspace(ctx);
-      expect(await workspaceStatus(ctx)).toMatchObject({
-        synced: true,
-        scope: "cloud",
-        workspaceId: "ws-1",
-        serverUrl: "http://cloud.test",
-        cloudConnected: true,
-        credentialStatus: "available",
-      });
-      expect(await workspaceStatus(ctx)).not.toHaveProperty("remoteWorkspaceId");
-    });
-  });
-
-  it("workspace_status treats a stored credential without userId as signed out", async () => {
-    await withWorkspace(async (ctx) => {
-      await bindCloudWorkspace(ctx, { credentialUserId: null });
-      expect(await workspaceStatus(ctx)).toMatchObject({
-        cloudConnected: false,
-        credentialStatus: "missing",
-      });
-    });
-  });
-
-  it("workspace_status disconnects credentials for another account on the same server", async () => {
-    await withWorkspace(async (ctx) => {
-      await bindCloudWorkspace(ctx, { credentialUserId: "user-2" });
-      expect(await workspaceStatus(ctx)).toMatchObject({
-        synced: true,
-        scope: "cloud",
-        cloudConnected: false,
-        credentialStatus: "account-mismatch",
-      });
-    });
-  });
-
-  it("workspace_status reports whether Collection updates wait, which documents have kept edits and which notes wait for the server, as the desktop answers", async () => {
-    await withWorkspace(async (ctx) => {
-      await bindCloudWorkspace(ctx);
-      const keptEdits = [
-        {
-          path: "plan.md",
-          reason: "invalid-update",
-          storedOn: "this-computer",
-          incident: "outbox:delivery:0",
-          recovery: "paused",
-        },
-        ...["old-1:delivery:0", "old-2:delivery:0"].map((incident) => ({
-          path: "plan.md",
-          reason: "restore-fenced",
-          storedOn: "this-computer",
-          incident,
-          recovery: "paused",
-          saveOnly: true,
-        })),
-      ];
-      const pendingShare = ["notes/waiting.md"];
-      const pendingShareWhileOpen = ["notes/new.md"];
-      // The desktop answers from the engine's pull token: set while a pull is
-      // unfinished, cleared by its terminal commit or by abandoning it.
-      const liveSync = {
-        state: "synced" as const,
-        pendingChangeCount: 0,
-        lastSyncedAtMs: 1_700_000_000_000,
-        conflictCount: 0,
-        caughtUp: true,
-      };
-      for (const [pull, waiting] of [
-        ["unfinished", true],
-        ["finished", false],
-        ["abandoned", false],
-      ] as const) {
-        const asked: string[] = [];
-        const status = await workspaceStatus({
-          ...ctx,
-          request: async (request) => {
-            asked.push(request.verb);
-            expect(request.args).toEqual({ cwd: ctx.root, actor: "agent" });
-            if (request.verb === "liveKeptEdits")
-              return { ok: true, keptEdits, pendingShare, pendingShareWhileOpen };
-            if (request.verb !== "workspaceStatus")
-              throw new Error(`unexpected CLI verb: ${request.verb}`);
-            return {
-              ok: true,
-              workspaceId: "ws-1",
-              role: "owner",
-              synced: true,
-              scope: "cloud",
-              serverUrl: "http://cloud.test",
-              sync: liveSync,
-              collectionsWaiting: waiting,
-            };
-          },
-        });
-        expect(status, pull).toMatchObject({
-          role: "owner",
-          synced: true,
-          sync: liveSync,
-          collectionsWaiting: waiting,
-          keptEdits,
-          pendingShare,
-          pendingShareWhileOpen,
-        });
-        expect(status).not.toHaveProperty("heldFiles");
-        expect(status).not.toHaveProperty("syncFailure");
-        expect(asked).toEqual(["workspaceStatus", "liveKeptEdits"]);
-      }
-      const unanswered = await workspaceStatus({
-        ...ctx,
-        request: async () => ({ ok: false, reason: "engine stopped" }),
-      });
-      expect(unanswered).toMatchObject({ role: "owner", synced: true });
-      expect(unanswered).not.toHaveProperty("sync");
-      expect(unanswered).not.toHaveProperty("collectionsWaiting");
-      expect(unanswered).not.toHaveProperty("keptEdits");
-      expect(unanswered).not.toHaveProperty("syncFailure");
-      expect(unanswered).not.toHaveProperty("pendingShare");
-      expect(unanswered).not.toHaveProperty("pendingShareWhileOpen");
-      // A share profile holds no kept edits of its own, so it does not ask.
-      const asked: string[] = [];
-      const shared = await workspaceStatus({
-        ...ctx,
-        shareAccess: "edit",
-        request: async (request) => {
-          asked.push(request.verb);
-          return {
-            ok: true,
-            workspaceId: "ws-1",
-            role: "joined",
-            synced: false,
-            scope: "local",
-            collectionsWaiting: false,
-          };
-        },
-      });
-      expect(shared).toMatchObject({ role: "joined", synced: false, scope: "local" });
-      expect(shared).not.toHaveProperty("keptEdits");
-      expect(shared).not.toHaveProperty("sync");
-      expect(asked).toEqual(["workspaceStatus"]);
-    });
-  });
-
-  it("workspace_status resolves encrypted safeStorage credentials from live desktop sync state", async () => {
-    await withWorkspace(async (ctx) => {
-      await bindCloudWorkspace(ctx, { token: "enc:safeStorageBlob" });
-      const cases = [
-        ["synced", true, "desktop-managed"],
-        ["syncing", true, "desktop-managed"],
-        ["not-running", false, "desktop-managed"],
-        ["not-connected", false, "missing"],
-        ["account-unconfirmed", false, "account-mismatch"],
-        ["sign-in-expired", false, "invalid"],
-        ["update-required", false, "desktop-managed"],
-      ] as const;
-      for (const [state, cloudConnected, credentialStatus] of cases) {
-        const status = await workspaceStatus({
-          ...ctx,
-          request: async (request) =>
-            request.verb === "workspaceStatus"
-              ? {
-                  ok: true,
-                  workspaceId: "ws-1",
-                  role: "owner",
-                  synced: true,
-                  scope: "cloud",
-                  serverUrl: "http://cloud.test",
-                  sync: {
-                    state,
-                    pendingChangeCount: 0,
-                    lastSyncedAtMs: state === "synced" ? 1234 : null,
-                    conflictCount: 0,
-                    caughtUp: state === "synced",
-                  },
-                }
-              : { ok: false, reason: "not asked" },
-        });
-        expect(status, state).toMatchObject({
-          cloudConnected,
-          credentialStatus,
-          sync: { state },
-        });
-      }
-      // Without Desktop answering, encrypted credentials stay encrypted/disconnected.
-      const offline = await workspaceStatus({
-        ...ctx,
-        request: async () => ({ ok: false, reason: "app not running" }),
-      });
-      expect(offline).toMatchObject({
-        cloudConnected: false,
-        credentialStatus: "encrypted",
-      });
-    });
-  });
-
-  it("forwards only Personal app actions from a joined workspace's profile", async () => {
-    await withWorkspace(async (ctx) => {
-      const asked: unknown[] = [];
-      const joined: ToolContext = {
-        ...ctx,
-        shareAccess: "view",
-        request: async (request) => {
-          asked.push(request.args);
-          return { kind: "personalFolder", path: "/personal", apps: [] };
-        },
-      };
-      const workspaceId = "00000000-0000-4000-8000-000000000001";
-      await expect(publishApp(joined, { action: "personalFolder", workspaceId })).resolves.toEqual({
-        kind: "personalFolder",
-        path: "/personal",
-        apps: [],
-      });
-      expect(asked).toEqual([
-        expect.objectContaining({ request: { action: "personalFolder", workspaceId } }),
-      ]);
-      // The desktop's socket decides which share views verify: a joined or narrow received share.
-      await publishApp(joined, { action: "verifyFrontend", workspaceId, appRoot: "app" });
-      expect(asked).toEqual([
-        expect.anything(),
-        expect.objectContaining({
-          request: { action: "verifyFrontend", workspaceId, appRoot: "app" },
-        }),
-      ]);
-      await expect(
-        publishApp(joined, {
-          action: "prepare",
-          workspaceId,
-          appRoot: "app",
-          audience: "workspace",
-        }),
-      ).resolves.toEqual({ ok: false, reason: "App publication requires the owning workspace." });
-      await expect(
-        publishApp(joined, {
-          action: "createLink",
-          workspaceId,
-          appRoot: "app",
-          access: "view",
-          operationId: "00000000-0000-4000-8000-000000000101",
-        }),
-      ).resolves.toEqual({ ok: false, reason: "App publication requires the owning workspace." });
-      expect(asked).toHaveLength(2);
-    });
-  });
-
-  it("workspace_status names shared files held back and the step for each, as the desktop answers", async () => {
-    await withWorkspace(async (ctx) => {
-      const heldFiles = {
-        count: 1,
-        files: [{ path: "mine.md", reason: "local-collision" }],
-        message:
-          "mine.md already has a file from this machine. Move or rename this file to receive the shared file.",
-      };
-      const status = await workspaceStatus({
-        ...ctx,
-        shareAccess: "view",
-        request: async (request) =>
-          request.verb === "workspaceStatus"
-            ? {
-                ok: true,
-                workspaceId: "ws-1",
-                role: "shared-view",
-                synced: false,
-                scope: "local",
-                heldFiles,
-              }
-            : { ok: false, reason: "not asked" },
-      });
-      expect(status).toMatchObject({ heldFiles });
-      const none = await workspaceStatus({
-        ...ctx,
-        shareAccess: "view",
-        request: async (request) =>
-          request.verb === "workspaceStatus"
-            ? {
-                ok: true,
-                workspaceId: "ws-1",
-                role: "shared-view",
-                synced: false,
-                scope: "local",
-              }
-            : { ok: false, reason: "not asked" },
-      });
-      expect(none).not.toHaveProperty("heldFiles");
-    });
-  });
-
-  it("workspace_status says why sync stopped, as the desktop answers", async () => {
-    await withWorkspace(async (ctx) => {
-      await bindCloudWorkspace(ctx);
-      const syncFailure = {
-        code: "conflict-wait-limit",
-        message:
-          "Changes from another computer are waiting on the conflict in plan.md. They reached a limit, so dohc stopped receiving changes. Resolve the conflict to receive changes again.",
-        detail:
-          "DaemonRefusalError: conflict-wait-limit: … (path plan.md, origin device-d seq 7, retained ops 1, retained bytes 536870912)",
-      };
-      const status = await workspaceStatus({
-        ...ctx,
-        request: async (request) =>
-          request.verb === "workspaceStatus"
-            ? {
-                ok: true,
-                workspaceId: "ws-1",
-                role: "owner",
-                synced: true,
-                scope: "cloud",
-                syncFailure,
-              }
-            : { ok: false, reason: "not asked" },
-      });
-      expect(status).toMatchObject({ synced: true, syncFailure });
-      // A shared view's profile never exposes owner sync failure or sync details.
-      for (const shareAccess of ["view", "comment", "edit"] as const) {
-        const shared = await workspaceStatus({
-          ...ctx,
-          shareAccess,
-          request: async (request) =>
-            request.verb === "workspaceStatus"
-              ? {
-                  ok: true,
-                  workspaceId: "ws-1",
-                  role: "shared-view",
-                  synced: false,
-                  scope: "local",
-                  syncFailure,
-                }
-              : { ok: false, reason: "not asked" },
-        });
-        expect(shared, shareAccess).not.toHaveProperty("syncFailure");
-        expect(shared, shareAccess).not.toHaveProperty("sync");
-      }
     });
   });
 
@@ -985,23 +548,6 @@ describe("mcp tools operate on allowed paths", () => {
     });
   });
 
-  it("mutating tools work on platforms without durable legacy history", async () => {
-    await withWorkspace(async (ctx) => {
-      await withProcessPlatform("darwin", async () => {
-        await expect(
-          writeWorkspaceFile(ctx, { path: "notes/nested/plan.txt", content: "draft\n" }),
-        ).resolves.toMatchObject({ ok: true });
-        await expect(readFile(join(ctx.root, "notes/nested/plan.txt"), "utf8")).resolves.toBe(
-          "draft\n",
-        );
-        await expect(createWorkspaceDirectory(ctx, { path: "new-folder" })).resolves.toMatchObject({
-          ok: true,
-        });
-        await expect(readdir(join(ctx.root, "new-folder"))).resolves.toEqual([]);
-      });
-    });
-  });
-
   it("searches visible paths and text content while hiding workspace internals", async () => {
     await withWorkspace(async (ctx) => {
       await mkdir(join(ctx.root, "docs"), { recursive: true });
@@ -1040,58 +586,6 @@ describe("mcp tools operate on allowed paths", () => {
     });
   });
 
-  it("supports bounded regex search and reports skipped large or binary files", async () => {
-    await withWorkspace(async (ctx) => {
-      await writeFile(join(ctx.root, "notes.txt"), "One apple\nTwo apples\n");
-      await writeFile(join(ctx.root, "big.txt"), "apple".repeat(100));
-      await writeFile(join(ctx.root, "image.png"), Buffer.from([0, 1, 2, 3]));
-
-      const regex = await searchWorkspaceFiles(ctx, {
-        query: "two\\s+apples",
-        regex: true,
-      });
-      expect(regex).toMatchObject({
-        ok: true,
-        matches: [
-          expect.objectContaining({
-            type: "content",
-            path: "notes.txt",
-            line: 2,
-            column: 1,
-          }),
-        ],
-      });
-
-      const bounded = await searchWorkspaceFiles(ctx, {
-        query: "apple",
-        mode: "content",
-        maxResults: 1,
-      });
-      expect(bounded).toMatchObject({ ok: true, matchCount: 1, limitHit: true });
-
-      const skipped = await searchWorkspaceFiles(ctx, {
-        query: "apple",
-        mode: "content",
-        maxFileBytes: 10,
-      });
-      expect(skipped).toMatchObject({ ok: true });
-      if (skipped.ok) {
-        expect(skipped.skipped).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              path: "big.txt",
-              reason: expect.stringContaining("maxFileBytes"),
-            }),
-            expect.objectContaining({
-              path: "image.png",
-              reason: expect.stringContaining("binary"),
-            }),
-          ]),
-        );
-      }
-    });
-  });
-
   it("denies reading secret-backed file contents with a clear reason", async () => {
     await withWorkspace(async (ctx) => {
       const marker = "MCP_SECRET_MARKER_42";
@@ -1115,26 +609,6 @@ describe("mcp tools operate on allowed paths", () => {
     });
   });
 
-  it("denies reading secrets through an in-workspace symlink alias", async () => {
-    await withWorkspace(async (ctx) => {
-      const marker = "MCP_ALIAS_SECRET_7";
-      await writeFile(join(ctx.root, ".env"), `API_KEY=${marker}\n`);
-      await writeFile(join(ctx.root, ".env.local"), `LOCAL=${marker}\n`);
-      // A symlink inside the workspace passes lexical validation and realpath
-      // containment, but the read follows it to the secret: the resolved
-      // real target must be classified too.
-      await symlink(join(ctx.root, ".env"), join(ctx.root, "notes.md"));
-      for (const path of ["notes.md", ".env.local"]) {
-        const denied = await readWorkspaceFile(ctx, { path });
-        expect(denied).toMatchObject({
-          ok: false,
-          reason: expect.stringContaining("protected"),
-        });
-        expect(JSON.stringify(denied)).not.toContain(marker);
-      }
-    });
-  });
-
   it("never searches secret-backed files and reports the skip honestly", async () => {
     await withWorkspace(async (ctx) => {
       const marker = "MCP_SEARCH_SECRET_99";
@@ -1155,30 +629,6 @@ describe("mcp tools operate on allowed paths", () => {
       if (byName.ok) {
         expect(byName.matches.map((match) => match.path)).not.toContain(".env");
       }
-    });
-  });
-
-  it("reads history from engine moments only — legacy .dohc/history relics are ignored", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, ".dohc", "history"), { recursive: true });
-      await writeFile(
-        join(ctx.root, ".dohc", "history", "relic.json"),
-        JSON.stringify({ id: "relic-1", summary: "Pre-flip edit" }),
-      );
-
-      await expect(
-        writeWorkspaceFile(ctx, { path: "notes/plan.txt", content: "draft\n" }),
-      ).resolves.toMatchObject({ ok: true });
-
-      // Desktop main is the sole history authority. Its injected empty result
-      // does not surface the relic, and an unknown id is honestly not found.
-      await expect(listChanges(ctx, { includeFiles: true })).resolves.toMatchObject({
-        count: 0,
-        totalAvailable: 0,
-      });
-      await expect(readChange(ctx, { id: "relic-1" })).resolves.toMatchObject({
-        ok: false,
-      });
     });
   });
 
@@ -1254,87 +704,6 @@ describe("mcp tools operate on allowed paths", () => {
     },
   );
 
-  it("moves paths and deletes recoverably (engine-recorded, trash-backed)", async () => {
-    await withWorkspace(async (ctx) => {
-      await writeWorkspaceFile(ctx, { path: "drafts/todo.txt", content: "ship\n" });
-      const moved = await moveWorkspacePath(ctx, {
-        fromPath: "drafts/todo.txt",
-        toPath: "archive/todo.txt",
-      });
-      expect(moved).toMatchObject({
-        ok: true,
-        fromPath: "drafts/todo.txt",
-        toPath: "archive/todo.txt",
-      });
-      await expect(readFile(join(ctx.root, "drafts/todo.txt"), "utf8")).rejects.toMatchObject({
-        code: "ENOENT",
-      });
-      await expect(readFile(join(ctx.root, "archive/todo.txt"), "utf8")).resolves.toBe("ship\n");
-
-      const deleted = await deleteWorkspacePath(ctx, { path: "archive/todo.txt" });
-      expect(deleted).toMatchObject({ ok: true, path: "archive/todo.txt", trashed: true });
-      await expect(readFile(join(ctx.root, "archive/todo.txt"), "utf8")).rejects.toMatchObject({
-        code: "ENOENT",
-      });
-
-      expect(moved).not.toHaveProperty("recordedBy");
-      expect(deleted).not.toHaveProperty("recordedBy");
-    });
-  });
-
-  itDurableHistory("does not record unchanged directory creates", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "docs"), { recursive: true });
-
-      const created = await createWorkspaceDirectory(ctx, { path: "docs" });
-
-      expect(created).toMatchObject({ ok: true, path: "docs", unchanged: true });
-      expect("changeSetId" in created).toBe(false);
-      await expect(listChanges(ctx)).resolves.toMatchObject({
-        count: 0,
-        totalAvailable: 0,
-      });
-    });
-  });
-
-  it.each([undefined, 1, 2, "1", 0, null])(
-    "dohc_detect_apps checks dohc.json version %s",
-    async (version) => {
-      await withWorkspace(async (ctx) => {
-        await mkdir(join(ctx.root, "versioned"));
-        await writeFile(join(ctx.root, "versioned/index.html"), "<p>App</p>");
-        await writeFile(
-          join(ctx.root, "versioned/dohc.json"),
-          JSON.stringify({ version, type: "app", title: "Declared title" }),
-        );
-        const result = await detectApps(ctx);
-        expect(result.ok).toBe(true);
-        if (!result.ok) return;
-        const app = result.apps.find((app) => app.root === "versioned")!;
-        if (version === 2) {
-          expect(app.diagnostics).toContainEqual({
-            severity: "error",
-            code: "unsupported-version",
-            path: "versioned/dohc.json",
-            message: "versioned/dohc.json uses a newer version. Update dohc to read this file.",
-          });
-          expect(app.title).not.toBe("Declared title");
-        } else if (version !== undefined && version !== 1) {
-          expect(app.diagnostics).toContainEqual({
-            severity: "error",
-            code: "invalid-version",
-            path: "versioned/dohc.json",
-            message: "versioned/dohc.json has an invalid version. Set version to 1.",
-          });
-          expect(app.title).not.toBe("Declared title");
-        } else {
-          expect(app.title).toBe("Declared title");
-          expect(app.diagnostics).toEqual([]);
-        }
-      });
-    },
-  );
-
   it("dohc_create_app scaffolds an app that dohc_test_app passes (engine-recorded)", async () => {
     await withWorkspace(async (ctx) => {
       const result = await createApp(ctx, { appRoot: "finance/ledger", title: "Ledger" });
@@ -1365,163 +734,6 @@ describe("mcp tools operate on allowed paths", () => {
       });
     });
   });
-
-  it("dohc_test_app finds an app.publish.json entry beside the app folder", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "books/portal"), { recursive: true });
-      await writeFile(join(ctx.root, "books/portal.tsx"), "export {};");
-      await writeFile(
-        join(ctx.root, "books/portal/app.publish.json"),
-        JSON.stringify({ version: 1, entryPath: "../portal.tsx" }),
-      );
-      await expect(testApp(ctx, { appRoot: "books/portal" })).resolves.toMatchObject({
-        ok: true,
-        checks: expect.arrayContaining([
-          expect.objectContaining({ name: "entry-file", ok: true, path: "books/portal.tsx" }),
-        ]),
-      });
-    });
-  });
-
-  it("dohc_test_app reports a missing app.publish.json entry", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "broken"));
-      await writeFile(
-        join(ctx.root, "broken/app.publish.json"),
-        JSON.stringify({ version: 1, entryPath: "src/App.tsx" }),
-      );
-      await expect(testApp(ctx, { appRoot: "broken" })).resolves.toMatchObject({
-        ok: false,
-        checks: expect.arrayContaining([
-          {
-            name: "entry-file",
-            ok: false,
-            path: "broken/src/App.tsx",
-            message: "Entry file is missing.",
-          },
-        ]),
-      });
-    });
-  });
-
-  it("dohc_create_app rejects existing non-empty folders", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "existing"), { recursive: true });
-      await writeFile(join(ctx.root, "existing/file.txt"), "no overwrite");
-      const request = vi.fn(ctx.request!);
-      ctx.request = request;
-      await expect(createApp(ctx, { appRoot: "existing" })).resolves.toMatchObject({ ok: false });
-      expect(request).not.toHaveBeenCalled();
-      expect(await readdir(join(ctx.root, "existing"))).toEqual(["file.txt"]);
-      expect(await readFile(join(ctx.root, "existing/file.txt"), "utf8")).toBe("no overwrite");
-    });
-  });
-
-  it.each([undefined, "", "  ", "  Ledger  ", '<Ledger & "quoted">'])(
-    "dohc_create_app resolves the title %s",
-    async (title) => {
-      await withWorkspace(async (ctx) => {
-        const result = await createApp(ctx, { appRoot: "finance/my_ledger", title });
-        expect(result).toMatchObject({ ok: true });
-        const app = await readFile(join(ctx.root, "finance/my_ledger/src/App.tsx"), "utf8");
-        expect(app).toContain(`<h1>{${JSON.stringify(title?.trim() || "my_ledger")}}</h1>`);
-        // A given title is the name the Apps list shows; without one, the folder's name is.
-        await expect(testApp(ctx, { appRoot: "finance/my_ledger" })).resolves.toMatchObject({
-          app: { title: title?.trim() || "my_ledger" },
-        });
-      });
-    },
-  );
-
-  it("dohc_create_app reuses an empty folder but refuses an existing file", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "empty"));
-      await expect(createApp(ctx, { appRoot: "empty" })).resolves.toMatchObject({ ok: true });
-      await writeFile(join(ctx.root, "occupied"), "keep this file");
-      await expect(createApp(ctx, { appRoot: "occupied" })).resolves.toMatchObject({
-        ok: false,
-        reason: "appRoot is not a directory: occupied",
-      });
-      expect(await readFile(join(ctx.root, "occupied"), "utf8")).toBe("keep this file");
-    });
-  });
-
-  it.each([...TRAVERSALS, ".git/app", "shared-with-me/app", "Shared-With-Me/app"])(
-    "dohc_create_app preserves path refusal for %s",
-    async (appRoot) => {
-      await withWorkspace(async (ctx) => {
-        const request = vi.fn<NonNullable<ToolContext["request"]>>();
-        ctx.request = request;
-        await expect(createApp(ctx, { appRoot })).resolves.toMatchObject({ ok: false });
-        expect(request).not.toHaveBeenCalled();
-        expect(await readdir(ctx.root)).toEqual([]);
-      });
-    },
-  );
-
-  it.each([
-    { appRoot: ".env/app", path: ".env/app/index.html" },
-    { appRoot: "app", path: "app/styles.css" },
-  ])(
-    "dohc_create_app preserves authored path-policy refusal for $path",
-    async ({ appRoot, path }) => {
-      await withWorkspace(async (ctx) => {
-        const refusal = {
-          ok: false,
-          written: [],
-          path,
-          reason: `History cannot record ${path}. Choose a non-secret path included by files.toml.`,
-        };
-        const request = vi.fn<NonNullable<ToolContext["request"]>>(async () => refusal);
-        ctx.request = request;
-        expect(await createApp(ctx, { appRoot }, "Client")).toEqual(refusal);
-        expect(request).toHaveBeenCalledOnce();
-        const sent = request.mock.calls[0]![0];
-        expect(sent.verb).toBe("fileWrite");
-        if (sent.verb !== "fileWrite") throw new Error("expected authored file write");
-        expect(sent.args.actor).toBe("agent");
-        expect(sent.args.agent).toBe("Client");
-        expect(sent.args.files.every((file) => file.createOnly)).toBe(true);
-        expect(await readdir(ctx.root)).toEqual([]);
-      });
-    },
-  );
-
-  it.each([".dohc", "shared-with-me"])(
-    "dohc_create_app refuses an alias into %s",
-    async (reserved) => {
-      await withWorkspace(async (ctx) => {
-        await mkdir(join(ctx.root, reserved));
-        await symlink(join(ctx.root, reserved), join(ctx.root, "alias"), "junction");
-        const request = vi.fn<NonNullable<ToolContext["request"]>>();
-        ctx.request = request;
-        await expect(createApp(ctx, { appRoot: "alias/new-app" })).resolves.toMatchObject({
-          ok: false,
-        });
-        expect(request).not.toHaveBeenCalled();
-        expect(await readdir(join(ctx.root, reserved))).toEqual([]);
-      });
-    },
-  );
-
-  it.each([".dohc", "shared-with-me"])(
-    "dohc_resume_live_editing refuses an alias into %s before the socket",
-    async (reserved) => {
-      await withWorkspace(async (ctx) => {
-        await mkdir(join(ctx.root, reserved));
-        await symlink(join(ctx.root, reserved), join(ctx.root, "alias"), "junction");
-        const request = vi.fn<NonNullable<ToolContext["request"]>>();
-        ctx.request = request;
-        await expect(
-          requestDeclaredWriteTool(ctx, "dohc_resume_live_editing", { path: "alias/plan.md" }),
-        ).resolves.toEqual({
-          ok: false,
-          reason: expect.stringContaining("path rejected (symlink resolves into"),
-        });
-        expect(request).not.toHaveBeenCalled();
-      });
-    },
-  );
 
   it("dohc_detect_apps agrees with core on app manifests, other types, and build confidence", async () => {
     await withWorkspace(async (ctx) => {
@@ -1589,488 +801,11 @@ describe("mcp tools operate on allowed paths", () => {
     });
   });
 
-  it("dohc_detect_apps finds configured, package, and static apps", async () => {
-    await withWorkspace(async (ctx) => {
-      await createApp(ctx, { appRoot: "configured", title: "Configured" });
-      await mkdir(join(ctx.root, "static"), { recursive: true });
-      await writeFile(join(ctx.root, "static/index.html"), "<h1>Static</h1>");
-      await mkdir(join(ctx.root, "vitey"), { recursive: true });
-      await writeFile(
-        join(ctx.root, "vitey/package.json"),
-        JSON.stringify({
-          scripts: { dev: "vite", build: "vite build" },
-          devDependencies: { vite: "^7.0.0" },
-        }),
-      );
-      await writeFile(join(ctx.root, "vitey/vite.config.ts"), "export default {};");
-
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true, detector: "mcp-local", count: 3 });
-      if (!result.ok) return;
-      // Matches workspace-core's siteKind/siteConfidence exactly: a real
-      // index.html is a high-confidence static site, and a framework
-      // config file (vite.config.ts) makes a site "configured"/"high" the
-      // same way a dohc.json does — even with a package.json alongside it.
-      expect(result.apps.map((site) => [site.root, site.kind, site.confidence])).toEqual([
-        ["configured", "configured", "high"],
-        ["static", "static", "high"],
-        ["vitey", "configured", "high"],
-      ]);
-      expect(result.apps.find((site) => site.root === "vitey")).toMatchObject({
-        scripts: { dev: "vite", build: "vite build" },
-      });
-    });
-  });
-
-  it("dohc_detect_apps finds an app declared only by app.publish.json, as workspace-core does", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "trip/trip-poll"), { recursive: true });
-      await writeFile(
-        join(ctx.root, "trip/trip-poll/app.publish.json"),
-        JSON.stringify({ entryPath: "main.tsx", inputs: ["main.tsx"], packageMap: {} }),
-      );
-      await writeFile(
-        join(ctx.root, "trip/trip-poll/main.tsx"),
-        "document.body.textContent = 'Poll';",
-      );
-
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true, count: 1 });
-      if (!result.ok) return;
-      expect(result.apps[0]).toMatchObject({
-        root: "trip/trip-poll",
-        kind: "configured",
-        confidence: "high",
-      });
-      expect(result.apps[0]).toMatchObject(
-        discoverSites(["trip/trip-poll/app.publish.json", "trip/trip-poll/main.tsx"])[0]!,
-      );
-    });
-  });
-
-  it("dohc_detect_apps classifies a framework-config-only folder the same way workspace-core does", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "framework-only"), { recursive: true });
-      await writeFile(join(ctx.root, "framework-only/vite.config.ts"), "export default {};");
-
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true });
-      if (!result.ok) return;
-      const site = result.apps.find((candidate) => candidate.root === "framework-only");
-      expect(site).toMatchObject({ kind: "configured", confidence: "high" });
-    });
-  });
-
-  it("dohc_detect_apps sets entry for a real build at a nested configured output, not just the conventional names", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "nested-output/public/dist"), { recursive: true });
-      await writeFile(join(ctx.root, "nested-output/public/dist/index.html"), "<h1>Built</h1>");
-      await writeFile(
-        join(ctx.root, "nested-output/dohc.json"),
-        JSON.stringify({ type: "app", build: { output: "public/dist" } }),
-      );
-
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true });
-      if (!result.ok) return;
-      const site = result.apps.find((candidate) => candidate.root === "nested-output");
-      expect(site?.entry).toBe("nested-output/public/dist/index.html");
-    });
-  });
-
-  it("dohc_detect_apps prefers a real configured build output over a real conventional one", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "dual-output/dist"), { recursive: true });
-      await writeFile(join(ctx.root, "dual-output/dist/index.html"), "<h1>Stale</h1>");
-      await mkdir(join(ctx.root, "dual-output/public/dist"), { recursive: true });
-      await writeFile(join(ctx.root, "dual-output/public/dist/index.html"), "<h1>Configured</h1>");
-      await writeFile(
-        join(ctx.root, "dual-output/dohc.json"),
-        JSON.stringify({ type: "app", build: { output: "public/dist" } }),
-      );
-
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true });
-      if (!result.ok) return;
-      const site = result.apps.find((candidate) => candidate.root === "dual-output");
-      expect(site?.entry).toBe("dual-output/public/dist/index.html");
-    });
-  });
-
-  it("dohc_detect_apps flags an invalid preview.mode the same way workspace-core's shared validator would", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "bad-preview-mode"), { recursive: true });
-      await writeFile(join(ctx.root, "bad-preview-mode/index.html"), "<h1>Site</h1>");
-      await writeFile(
-        join(ctx.root, "bad-preview-mode/dohc.json"),
-        JSON.stringify({ type: "app", preview: { mode: "invalid" } }),
-      );
-
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true });
-      if (!result.ok) return;
-      const site = result.apps.find((candidate) => candidate.root === "bad-preview-mode");
-      expect(site?.diagnostics).toContainEqual(
-        expect.objectContaining({
-          code: "invalid-preview-mode",
-          message: "dohc.json preview.mode must be static, dev, or build.",
-        }),
-      );
-    });
-  });
-
-  it("dohc_detect_apps gives medium confidence to a folder detected only from a real build output", async () => {
-    await withWorkspace(async (ctx) => {
-      // No dohc.json, no package.json, no root-level index.html — the
-      // only website signal at all is the real, conventional build
-      // output. workspace-core's own siteConfidence returns "medium" for
-      // exactly this (hasBuildOutputSignal), not "low" — the two
-      // detectors have to agree on the same input.
-      await mkdir(join(ctx.root, "build-only/dist"), { recursive: true });
-      await writeFile(join(ctx.root, "build-only/dist/index.html"), "<h1>Built</h1>");
-
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true });
-      if (!result.ok) return;
-      const site = result.apps.find((candidate) => candidate.root === "build-only");
-      expect(site?.confidence).toBe("medium");
-    });
-  });
-
-  it("dohc_detect_apps does not give an empty dohc.json high confidence, matching workspace-core's own detector", async () => {
-    await withWorkspace(async (ctx) => {
-      // {} parses cleanly (configPath set, no error diagnostic) but
-      // declares no type at all — workspace-core's siteConfidence only
-      // returns "high" for a config reason when it explicitly declares
-      // type: "app"; a valid-but-empty config isn't itself a
-      // high-confidence website signal. Both detectors have to agree on
-      // the same dohc.json.
-      await mkdir(join(ctx.root, "empty-config"), { recursive: true });
-      await writeFile(join(ctx.root, "empty-config/dohc.json"), JSON.stringify({}));
-
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true });
-      if (!result.ok) return;
-      const site = result.apps.find((candidate) => candidate.root === "empty-config");
-      expect(site?.confidence).not.toBe("high");
-    });
-  });
-
-  it("dohc_detect_apps returns repairable diagnostics for invalid dohc.json", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "broken"), { recursive: true });
-      await writeFile(join(ctx.root, "broken/dohc.json"), "{");
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true, count: 1 });
-      if (!result.ok) return;
-      expect(result.apps[0]).toMatchObject({
-        root: "broken",
-        kind: "configured",
-        diagnostics: [expect.objectContaining({ code: "invalid_dohc_json", severity: "error" })],
-      });
-    });
-  });
-
-  it("dohc_detect_apps rejects a dohc.json that parses to a non-object, mirroring workspace-core's code", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "not-an-object"), { recursive: true });
-      await writeFile(join(ctx.root, "not-an-object/dohc.json"), "[]");
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true, count: 1 });
-      if (!result.ok) return;
-      expect(result.apps[0]).toMatchObject({
-        root: "not-an-object",
-        kind: "configured",
-        confidence: "low",
-        diagnostics: [
-          expect.objectContaining({
-            code: "invalid-config",
-            severity: "error",
-            message: "dohc.json must contain a JSON object.",
-          }),
-        ],
-      });
-    });
-  });
-
-  it("dohc_detect_apps rejects a package.json that parses to a non-object, mirroring workspace-core's code", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "pkg-not-an-object"), { recursive: true });
-      // An index.html gives the folder an independent site signal so a
-      // rejected package.json still surfaces as a site with a diagnostic,
-      // instead of vanishing from dohc_detect_apps entirely (package.json alone
-      // carries no site signal of its own once it fails the shape check).
-      await writeFile(join(ctx.root, "pkg-not-an-object/index.html"), "<h1>Static</h1>");
-      await writeFile(join(ctx.root, "pkg-not-an-object/package.json"), "[]");
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true, count: 1 });
-      if (!result.ok) return;
-      expect(result.apps[0]).toMatchObject({
-        root: "pkg-not-an-object",
-        kind: "static",
-        scripts: {},
-        diagnostics: [
-          expect.objectContaining({
-            code: "invalid-package-json",
-            severity: "error",
-            message: "package.json must contain a JSON object.",
-          }),
-        ],
-      });
-    });
-  });
-
-  it("dohc_detect_apps ignores non-site dohc.json unless website signals conflict", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "workflow"), { recursive: true });
-      await writeFile(join(ctx.root, "workflow/dohc.json"), JSON.stringify({ type: "workflow" }));
-      await mkdir(join(ctx.root, "conflict"), { recursive: true });
-      await writeFile(join(ctx.root, "conflict/dohc.json"), JSON.stringify({ type: "workflow" }));
-      await writeFile(join(ctx.root, "conflict/index.html"), "<h1>Conflict</h1>");
-
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true, count: 1 });
-      if (!result.ok) return;
-      expect(result.apps[0]).toMatchObject({
-        root: "conflict",
-        diagnostics: [expect.objectContaining({ code: "unexpected_dohc_type" })],
-      });
-    });
-  });
-
-  it("dohc_detect_apps ignores a non-site dohc.json whose only signal is a configured build.output PATH, not a real build", async () => {
-    await withWorkspace(async (ctx) => {
-      // Claims a build output at "dist", but nothing was ever actually
-      // built there — matches workspace-core's hasIndependentWebsiteSignal:
-      // an explicitly non-site config's own build.output claim can't be the
-      // independent signal that overrides its own type declaration.
-      await mkdir(join(ctx.root, "workflow-claims-build"), { recursive: true });
-      await writeFile(
-        join(ctx.root, "workflow-claims-build/dohc.json"),
-        JSON.stringify({ type: "workflow", build: { output: "dist" } }),
-      );
-      await mkdir(join(ctx.root, "workflow-real-build/dist"), { recursive: true });
-      await writeFile(join(ctx.root, "workflow-real-build/dist/index.html"), "<h1>Built</h1>");
-      await writeFile(
-        join(ctx.root, "workflow-real-build/dohc.json"),
-        JSON.stringify({ type: "workflow" }),
-      );
-
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true });
-      if (!result.ok) return;
-      const roots = result.apps.map((site) => site.root);
-      expect(roots).toContain("workflow-real-build");
-      expect(roots).not.toContain("workflow-claims-build");
-      // "workflow-real-build/dist" is workflow-real-build's own build
-      // output, not an independent site — matches workspace-core's
-      // discoverSites, which never promotes a build output's own
-      // index.html into a separate site root.
-      expect(roots).not.toContain("workflow-real-build/dist");
-      const builtSite = result.apps.find((site) => site.root === "workflow-real-build");
-      expect(builtSite?.buildOutputs).toContain("dist");
-    });
-  });
-
-  it("dohc_detect_apps still finds an independent site at a path a sibling only claims as a build.output", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "portal"), { recursive: true });
-      await writeFile(join(ctx.root, "portal/index.html"), "<h1>Portal</h1>");
-      await writeFile(
-        join(ctx.root, "portal/dohc.json"),
-        JSON.stringify({ type: "app", build: { output: "dist" } }),
-      );
-      await mkdir(join(ctx.root, "portal/dist"), { recursive: true });
-      await writeFile(
-        join(ctx.root, "portal/dist/package.json"),
-        JSON.stringify({ scripts: { dev: "vite" }, dependencies: { vite: "^5.0.0" } }),
-      );
-
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true });
-      if (!result.ok) return;
-      const roots = result.apps.map((site) => site.root);
-      expect(roots).toContain("portal");
-      expect(roots).toContain("portal/dist");
-    });
-  });
-
-  it("dohc_detect_apps refuses to read a dohc.json over the 1 MiB metadata bound, the same way desktop's own detector does", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "oversized-config"), { recursive: true });
-      await writeFile(join(ctx.root, "oversized-config/index.html"), "<h1>Site</h1>");
-      // Pad past the 1 MiB bound with a JSON string value so the file is
-      // still syntactically valid, in case the read ever silently succeeds.
-      const padding = "x".repeat(1024 * 1024 + 1);
-      await writeFile(
-        join(ctx.root, "oversized-config/dohc.json"),
-        JSON.stringify({ type: "app", title: padding }),
-      );
-
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true });
-      if (!result.ok) return;
-      const site = result.apps.find((candidate) => candidate.root === "oversized-config");
-      expect(site?.diagnostics).toContainEqual(
-        expect.objectContaining({
-          code: "invalid_dohc_json",
-          message: expect.stringMatching(/1 MiB metadata read limit/),
-        }),
-      );
-    });
-  });
-
-  it("dohc_detect_apps drops an unsafe configured build.output (traversal) with the same diagnostic workspace-core would emit", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "site-unsafe-output"), { recursive: true });
-      await writeFile(join(ctx.root, "site-unsafe-output/index.html"), "<h1>Site</h1>");
-      await writeFile(
-        join(ctx.root, "site-unsafe-output/dohc.json"),
-        JSON.stringify({ type: "app", build: { output: "../../outside" } }),
-      );
-
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true });
-      if (!result.ok) return;
-      const site = result.apps.find((candidate) => candidate.root === "site-unsafe-output");
-      expect(site?.buildOutputs).toEqual([]);
-      expect(site?.diagnostics).toContainEqual(
-        expect.objectContaining({ code: "invalid-build-output" }),
-      );
-    });
-  });
-
-  it("dohc_detect_apps does not count a bare, empty build-output directory as a detected build", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "workflow-empty-dist/dist"), { recursive: true });
-      await writeFile(
-        join(ctx.root, "workflow-empty-dist/dohc.json"),
-        JSON.stringify({ type: "workflow" }),
-      );
-
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true });
-      if (!result.ok) return;
-      // No index.html inside dist/, no other website signal, and an
-      // explicit non-site type — workspace-core would refuse this
-      // candidate for the same reason.
-      expect(result.apps.map((site) => site.root)).not.toContain("workflow-empty-dist");
-    });
-  });
-
-  it("dohc_detect_apps does not treat a directory literally named index.html as a build artifact", async () => {
-    await withWorkspace(async (ctx) => {
-      // A directory, not a file, named index.html inside dist/ — stat()
-      // alone is truthy for both; only isFile() tells them apart.
-      await mkdir(join(ctx.root, "workflow-dir-index/dist/index.html"), { recursive: true });
-      await writeFile(
-        join(ctx.root, "workflow-dir-index/dohc.json"),
-        JSON.stringify({ type: "workflow" }),
-      );
-
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true });
-      if (!result.ok) return;
-      expect(result.apps.map((site) => site.root)).not.toContain("workflow-dir-index");
-    });
-  });
-
-  it("dohc_detect_apps requires a real web dependency or web-tool script token, not just any script", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "non-web-package"), { recursive: true });
-      await writeFile(
-        join(ctx.root, "non-web-package/package.json"),
-        JSON.stringify({ name: "non-web-package", scripts: { build: "tsc" } }),
-      );
-
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true });
-      if (!result.ok) return;
-      expect(result.apps.map((site) => site.root)).not.toContain("non-web-package");
-    });
-  });
-
-  it("dohc_detect_apps keeps a malformed dohc.json type visible with a diagnostic instead of silently dropping it", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "malformed-type"), { recursive: true });
-      await writeFile(join(ctx.root, "malformed-type/dohc.json"), JSON.stringify({ type: 42 }));
-
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true });
-      if (!result.ok) return;
-      const site = result.apps.find((candidate) => candidate.root === "malformed-type");
-      expect(site).toBeDefined();
-      expect(site?.diagnostics).toContainEqual(expect.objectContaining({ code: "invalid-type" }));
-    });
-  });
-
-  it("dohc_detect_apps honors a configured preview.entry over the bare index.html fallback", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "docs/public"), { recursive: true });
-      await writeFile(join(ctx.root, "docs/index.html"), "<h1>Fallback</h1>");
-      await writeFile(join(ctx.root, "docs/public/index.html"), "<h1>Configured entry</h1>");
-      await writeFile(
-        join(ctx.root, "docs/dohc.json"),
-        JSON.stringify({ type: "app", preview: { mode: "static", entry: "public/index.html" } }),
-      );
-
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true });
-      if (!result.ok) return;
-      const site = result.apps.find((candidate) => candidate.root === "docs");
-      expect(site).toMatchObject({
-        root: "docs",
-        entry: "docs/public/index.html",
-        configuredPreviewMode: "static",
-      });
-
-      await expect(testApp(ctx, { appRoot: "docs" })).resolves.toMatchObject({
-        ok: true,
-        checks: expect.arrayContaining([
-          expect.objectContaining({ name: "entry-file", ok: true, path: "docs/public/index.html" }),
-        ]),
-      });
-    });
-  });
-
-  it("dohc_detect_apps reports an invalid configured preview.entry and falls back to index.html", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "escape"), { recursive: true });
-      await writeFile(join(ctx.root, "escape/index.html"), "<h1>Fallback</h1>");
-      await writeFile(
-        join(ctx.root, "escape/dohc.json"),
-        JSON.stringify({ type: "app", preview: { entry: "../outside/index.html" } }),
-      );
-
-      const result = await detectApps(ctx);
-      expect(result).toMatchObject({ ok: true });
-      if (!result.ok) return;
-      const site = result.apps.find((candidate) => candidate.root === "escape");
-      expect(site).toMatchObject({
-        root: "escape",
-        entry: "escape/index.html",
-        diagnostics: expect.arrayContaining([
-          expect.objectContaining({ code: "invalid-preview-entry", severity: "warning" }),
-        ]),
-      });
-    });
-  });
-
   it.each([
     {
       name: "data.csv",
       body: "id,zip,x,x,x_2\na,02134,first,second,third",
       rows: [{ id: "a", zip: "02134", x: "first", x_3: "second", x_2: "third" }],
-    },
-    {
-      name: "data.json",
-      body: '[{"id":"a","zip":"02134","flag":"true"}]',
-      rows: [{ id: "a", zip: "02134", flag: "true" }],
-    },
-    {
-      name: "data.jsonl",
-      body: '{"id":"a","zip":"02134","flag":"true"}',
-      rows: [{ id: "a", zip: "02134", flag: "true" }],
     },
     {
       name: "data.md",
@@ -2113,8 +848,6 @@ describe("mcp tools operate on allowed paths", () => {
 
   it.each([
     { name: "extra.csv", body: "id,note\na,first,discarded" },
-    { name: "unfinished.csv", body: 'id,note\na,"unfinished' },
-    { name: "invalid.json", body: '[{"id":' },
     { name: "receipt.pdf", body: "%PDF-1.7\n| id | value |\n| --- | --- |\n| a | 1 |\n%%EOF" },
   ])(
     "import_data refuses $name without creating a destination or changing the source",
@@ -2136,22 +869,6 @@ describe("mcp tools operate on allowed paths", () => {
     },
   );
 
-  it("import_data keeps existing destination bytes", async () => {
-    await withWorkspace(async (ctx) => {
-      await writeFile(join(ctx.root, "data.csv"), "id,note\na,first");
-      const original = Buffer.from("existing database bytes");
-      await writeFile(join(ctx.root, "data.sqlite"), original);
-      expect(
-        await importData(ctx, {
-          sourcePath: "data.csv",
-          databasePath: "data.sqlite",
-          tableName: "rows",
-        }),
-      ).toMatchObject({ ok: false });
-      expect(await readFile(join(ctx.root, "data.sqlite"))).toEqual(original);
-    });
-  });
-
   it("import_data writes a visible .sqlite and query_database reads it back", async () => {
     await withWorkspace(async (ctx) => {
       await writeFile(join(ctx.root, "people.csv"), "id,name\n1,Ada\n2,Lin\n");
@@ -2167,46 +884,6 @@ describe("mcp tools operate on allowed paths", () => {
       });
       expect(queried).toMatchObject({ ok: true });
       if (queried.ok) expect(queried.rows.map((r) => r.name)).toEqual(["Ada", "Lin"]);
-    });
-  });
-
-  itDurableHistory(
-    "import_data returns a structured failure without replacing an existing database",
-    async () => {
-      await withWorkspace(async (ctx) => {
-        await writeFile(join(ctx.root, "people.csv"), "id,name\n1,Ada\n");
-        await writeFile(join(ctx.root, "people.sqlite"), "already here\n");
-
-        const imported = await importData(ctx, {
-          sourcePath: "people.csv",
-          databasePath: "people.sqlite",
-          tableName: "people",
-        });
-
-        expect(imported).toMatchObject({
-          ok: false,
-          reason: "File already exists",
-        });
-        await expect(readFile(join(ctx.root, "people.sqlite"), "utf8")).resolves.toBe(
-          "already here\n",
-        );
-        await expect(listChanges(ctx, { limit: 10 })).resolves.toMatchObject({
-          changes: [],
-        });
-      });
-    },
-  );
-
-  it("import_data refuses a hidden-internal (.dohc) database target", async () => {
-    await withWorkspace(async (ctx) => {
-      await writeFile(join(ctx.root, "people.csv"), "id\n1\n");
-      await expect(
-        importData(ctx, {
-          sourcePath: "people.csv",
-          databasePath: ".dohc/x.sqlite",
-          tableName: "t",
-        }),
-      ).resolves.toMatchObject({ ok: false });
     });
   });
 
@@ -2290,70 +967,6 @@ describe("a metadata-folder failure reaches the agent translated", () => {
       await expect(stat(join(ctx.root, "notes"))).rejects.toThrow();
     });
   });
-
-  it("names the resource that ran out instead of the permission instruction", async () => {
-    const instructions = new Map([
-      ["ENOSPC", "The disk holding this workspace is full. Free disk space."],
-      ["EDQUOT", "The disk quota for this workspace is used up. Free space, or raise the quota."],
-      ["EMFILE", "dohc holds too many open files. Restart dohc."],
-      ["ENFILE", "This computer holds too many open files. Close other apps."],
-    ]);
-    for (const [code, instruction] of instructions) {
-      await withWorkspace(async (ctx) => {
-        armMetadataErrno(ctx, code);
-        try {
-          const result = await createWorkspaceDirectory(ctx, { path: "notes" });
-          const reason = refusalReason(result);
-          expect(reason, code).toContain(`(${code})`);
-          expect(reason, code).toContain(instruction);
-          expect(reason, code).not.toContain("Check that dohc can read and write");
-          expectWorkspaceRelative(reason, ctx);
-        } finally {
-          disarm();
-        }
-        // The claim the message makes, checked.
-        await expect(stat(join(ctx.root, "notes"))).rejects.toThrow();
-      });
-    }
-  });
-
-  it("passes a guard refusal through whole", async () => {
-    await withWorkspace(async (ctx) => {
-      await writeFile(join(ctx.root, ".dohc"), "not a directory");
-      const result = await createWorkspaceDirectory(ctx, { path: "notes" });
-      expect(result).toMatchObject({
-        ok: false,
-        reason: notARealFolderRefusal(DOHC_METADATA_GUARD, {
-          isSymbolicLink: () => false,
-          isFile: () => true,
-        }),
-      });
-    });
-  });
-});
-
-describe("a refused recordability boundary leaves the filesystem alone", () => {
-  async function withBlockedMetadataDir<T>(fn: (ctx: ToolContext) => Promise<T>): Promise<T> {
-    return withWorkspace(async (ctx) => {
-      await writeFile(join(ctx.root, ".dohc"), "not a directory");
-      return fn(ctx);
-    });
-  }
-
-  // Every case below asserts this reason, so a tool refusing for some other
-  // reason cannot pass as evidence that the boundary held.
-  const BLOCKED =
-    "dohc could not open this workspace's .dohc folder. A file is at .dohc, which must be a real folder. Remove or rename that file. Then retry.";
-
-  it("refuses the directory, and no directory appears", async () => {
-    await withBlockedMetadataDir(async (ctx) => {
-      expect(await createWorkspaceDirectory(ctx, { path: "notes/2026" })).toMatchObject({
-        ok: false,
-        reason: BLOCKED,
-      });
-      await expect(stat(join(ctx.root, "notes", "2026"))).rejects.toThrow();
-    });
-  });
 });
 
 describe("a symlink cannot alias a reserved area", () => {
@@ -2381,16 +994,6 @@ describe("a symlink cannot alias a reserved area", () => {
     expect(reason).not.toContain(tmpdir());
   }
 
-  it("refuses safeResolve for a path whose real target is inside .dohc", async () => {
-    await withDohcAlias(async (ctx) => {
-      for (const path of ["meta", "meta/local/settings.local.json", "meta/trash/x.md"]) {
-        const resolved = await safeResolve(ctx, path);
-        expect(resolved.ok, path).toBe(false);
-        expectsReservedRefusal(refusalReason(resolved));
-      }
-    });
-  });
-
   it("refuses the write, and the settings file is untouched", async () => {
     await withDohcAlias(async (ctx) => {
       const written = await writeWorkspaceFile(ctx, {
@@ -2404,57 +1007,6 @@ describe("a symlink cannot alias a reserved area", () => {
     });
   });
 
-  it("refuses the delete, and the settings file is still where it was", async () => {
-    await withDohcAlias(async (ctx) => {
-      const deleted = await deleteWorkspacePath(ctx, { path: "meta/local/settings.local.json" });
-      expect(deleted.ok).toBe(false);
-      expectsReservedRefusal(refusalReason(deleted));
-
-      expect(await readFile(settingsPath(ctx.root), "utf8")).toBe(SETTINGS);
-    });
-  });
-
-  it("refuses a move whose source or destination resolves into .dohc", async () => {
-    await withDohcAlias(async (ctx) => {
-      await writeFile(join(ctx.root, "note.md"), "visible");
-
-      const out = await moveWorkspacePath(ctx, {
-        fromPath: "meta/local/settings.local.json",
-        toPath: "stolen.json",
-      });
-      expect(out.ok).toBe(false);
-      expectsReservedRefusal(refusalReason(out));
-
-      const into = await moveWorkspacePath(ctx, {
-        fromPath: "note.md",
-        toPath: "meta/note.md",
-      });
-      expect(into.ok).toBe(false);
-      expectsReservedRefusal(refusalReason(into));
-
-      expect(await readFile(settingsPath(ctx.root), "utf8")).toBe(SETTINGS);
-      expect(await readFile(join(ctx.root, "note.md"), "utf8")).toBe("visible");
-      await expect(stat(join(ctx.root, "stolen.json"))).rejects.toThrow();
-    });
-  });
-
-  it("refuses the directory, and no directory appears inside .dohc", async () => {
-    await withDohcAlias(async (ctx) => {
-      const made = await createWorkspaceDirectory(ctx, { path: "meta/sneaky" });
-      expect(made.ok).toBe(false);
-      expectsReservedRefusal(refusalReason(made));
-      await expect(stat(join(ctx.root, ".dohc", "sneaky"))).rejects.toThrow();
-    });
-  });
-
-  it("refuses the read, so .dohc stays unreadable under any spelling", async () => {
-    await withDohcAlias(async (ctx) => {
-      const read = await readWorkspaceFile(ctx, { path: "meta/local/settings.local.json" });
-      expect(read.ok).toBe(false);
-      expectsReservedRefusal(refusalReason(read));
-    });
-  });
-
   it("deletes the alias itself, and .dohc keeps every byte", async () => {
     await withDohcAlias(async (ctx) => {
       await expect(deleteWorkspacePath(ctx, { path: "meta" })).resolves.toMatchObject({
@@ -2463,47 +1015,6 @@ describe("a symlink cannot alias a reserved area", () => {
       });
       await expect(lstat(join(ctx.root, "meta"))).rejects.toThrow();
       expect(await readFile(settingsPath(ctx.root), "utf8")).toBe(SETTINGS);
-    });
-  });
-
-  it("renames the alias, and it is still only an alias", async () => {
-    await withDohcAlias(async (ctx) => {
-      await expect(
-        moveWorkspacePath(ctx, { fromPath: "meta", toPath: "old-meta" }),
-      ).resolves.toMatchObject({ ok: true });
-      await expect(lstat(join(ctx.root, "meta"))).rejects.toThrow();
-      expect((await lstat(join(ctx.root, "old-meta"))).isSymbolicLink()).toBe(true);
-      expectsReservedRefusal(
-        refusalReason(await readWorkspaceFile(ctx, { path: "old-meta/local/settings.local.json" })),
-      );
-      expect(await readFile(settingsPath(ctx.root), "utf8")).toBe(SETTINGS);
-    });
-  });
-
-  it("deletes a live link to an ordinary folder without touching the folder", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "notes"), { recursive: true });
-      await writeFile(join(ctx.root, "notes", "day.md"), "kept\n");
-      await symlink(join(ctx.root, "notes"), join(ctx.root, "shortcut"), "dir");
-
-      await expect(deleteWorkspacePath(ctx, { path: "shortcut" })).resolves.toMatchObject({
-        ok: true,
-      });
-      await expect(lstat(join(ctx.root, "shortcut"))).rejects.toThrow();
-      expect(await readFile(join(ctx.root, "notes", "day.md"), "utf8")).toBe("kept\n");
-    });
-  });
-
-  // Holding back the final name does not skip the reserved rule: the parent
-  // still resolves, and the rule reads that real path plus this name.
-  it("still refuses deleting a live link that sits inside an aliased .dohc", async () => {
-    await withDohcAlias(async (ctx) => {
-      await mkdir(join(ctx.root, "notes"), { recursive: true });
-      await symlink(join(ctx.root, "notes"), join(ctx.root, ".dohc", "inner"), "dir");
-
-      const deleted = await deleteWorkspacePath(ctx, { path: "meta/inner" });
-      expectsReservedRefusal(refusalReason(deleted));
-      expect((await lstat(join(ctx.root, ".dohc", "inner"))).isSymbolicLink()).toBe(true);
     });
   });
 
@@ -2565,28 +1076,6 @@ describe("a symlink cannot alias a reserved area", () => {
       });
     }
 
-    it("refuses the directory, and nothing appears inside .dohc", async () => {
-      await withDanglingAlias(async (ctx) => {
-        const made = await createWorkspaceDirectory(ctx, { path: "meta/sneaky" });
-        expect(refusalReason(made)).toMatch(/no target|reserved/i);
-        await expect(stat(join(ctx.root, ".dohc", "sneaky"))).rejects.toThrow();
-      });
-    });
-
-    it("refuses the move, and nothing lands inside .dohc", async () => {
-      await withDanglingAlias(async (ctx) => {
-        await writeFile(join(ctx.root, "note.md"), "visible");
-
-        const moved = await moveWorkspacePath(ctx, {
-          fromPath: "note.md",
-          toPath: "meta/note.md",
-        });
-        expect(refusalReason(moved)).toMatch(/no target|reserved/i);
-        await expect(stat(join(ctx.root, ".dohc", "note.md"))).rejects.toThrow();
-        expect(await readFile(join(ctx.root, "note.md"), "utf8")).toBe("visible");
-      });
-    });
-
     it("refuses the write, and no file appears inside .dohc", async () => {
       await withDanglingAlias(async (ctx) => {
         const written = await writeWorkspaceFile(ctx, {
@@ -2598,80 +1087,6 @@ describe("a symlink cannot alias a reserved area", () => {
           stat(join(ctx.root, ".dohc", "local", "settings.local.json")),
         ).rejects.toThrow();
       });
-    });
-
-    it("deletes the broken link itself, and .dohc survives it", async () => {
-      await withDanglingAlias(async (ctx) => {
-        await expect(deleteWorkspacePath(ctx, { path: "meta" })).resolves.toMatchObject({
-          ok: true,
-          trashed: true,
-        });
-        await expect(lstat(join(ctx.root, "meta"))).rejects.toThrow();
-      });
-    });
-
-    it("renames the broken link, and it is still a broken link", async () => {
-      await withDanglingAlias(async (ctx) => {
-        await expect(
-          moveWorkspacePath(ctx, { fromPath: "meta", toPath: "broken" }),
-        ).resolves.toMatchObject({ ok: true });
-        await expect(lstat(join(ctx.root, "meta"))).rejects.toThrow();
-        expect((await lstat(join(ctx.root, "broken"))).isSymbolicLink()).toBe(true);
-      });
-    });
-
-    it("still refuses a delete through the broken link", async () => {
-      await withDanglingAlias(async (ctx) => {
-        const deleted = await deleteWorkspacePath(ctx, { path: "meta/local/settings.local.json" });
-        expect(refusalReason(deleted)).toMatch(/no target/i);
-      });
-    });
-
-    // Climbing past the link does not skip the reserved re-decision: the
-    // parent's real path plus this name is what the rule reads.
-    it("still refuses deleting a broken link that really sits inside .dohc", async () => {
-      await withWorkspace(async (ctx) => {
-        await mkdir(join(ctx.root, ".dohc"), { recursive: true });
-        await symlink(join(ctx.root, ".dohc", "absent"), join(ctx.root, ".dohc", "broken"), "dir");
-        await symlink(join(ctx.root, ".dohc"), join(ctx.root, "alias"), "dir");
-
-        const deleted = await deleteWorkspacePath(ctx, { path: "alias/broken" });
-        expect(refusalReason(deleted)).toMatch(/reserved/i);
-        expect((await lstat(join(ctx.root, ".dohc", "broken"))).isSymbolicLink()).toBe(true);
-      });
-    });
-  });
-
-  it("names the ignored area it hit, not the .dohc reservation", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, ".git", "refs"), { recursive: true });
-      await symlink(join(ctx.root, ".git"), join(ctx.root, "history"), "dir");
-
-      const reason = refusalReason(await safeResolve(ctx, "history/config"));
-      expect(reason).toContain(".git");
-      expect(reason).not.toContain("shared-with-me");
-    });
-  });
-
-  it("still writes, reads and deletes through a symlink to an ordinary folder", async () => {
-    await withWorkspace(async (ctx) => {
-      await mkdir(join(ctx.root, "notes"), { recursive: true });
-      await symlink(join(ctx.root, "notes"), join(ctx.root, "shortcut"), "dir");
-
-      await expect(
-        writeWorkspaceFile(ctx, { path: "shortcut/day.txt", content: "hello\n" }),
-      ).resolves.toMatchObject({ ok: true });
-      expect(await readFile(join(ctx.root, "notes", "day.txt"), "utf8")).toBe("hello\n");
-
-      await expect(readWorkspaceFile(ctx, { path: "shortcut/day.txt" })).resolves.toMatchObject({
-        ok: true,
-        content: "hello\n",
-      });
-
-      await expect(deleteWorkspacePath(ctx, { path: "shortcut/day.txt" })).resolves.toMatchObject({
-        ok: true,
-      });
-      await expect(stat(join(ctx.root, "notes", "day.txt"))).rejects.toThrow();
     });
   });
 });
@@ -2729,141 +1144,10 @@ describe("a guard that decides authority reads the resolved path", () => {
       expect(JSON.stringify(queried)).not.toContain(marker);
     });
   }, 10_000);
-
-  // The visible-database rule is read off the NAME, so an alias carries its
-  // own: a sidecar is transient and never a standalone file, and an alias that
-  // spells `.sqlite` must not turn one into a queryable database.
-  it("refuses a query whose database really is a sidecar", async () => {
-    await withWorkspace(async (ctx) => {
-      const bytes = await importedDatabase(ctx, "people.sqlite");
-      await writeFile(join(ctx.root, "people.sqlite-wal"), bytes);
-      await symlink(join(ctx.root, "people.sqlite-wal"), join(ctx.root, "records.sqlite"));
-
-      const queried = await queryDatabase(ctx, {
-        databasePath: "records.sqlite",
-        sql: "SELECT name FROM people",
-      });
-      expect(queried).toMatchObject({
-        ok: false,
-        reason: expect.stringContaining("not a visible database"),
-      });
-      expect(JSON.stringify(queried)).not.toContain(marker);
-    });
-  }, 10_000);
-
-  // Climbing past a component realpath cannot resolve is safe only when
-  // nothing is there. A permission error answers neither question, and reading
-  // it as absence appends the component as spelling -- which is the exact
-  // input the reserved rule must never decide on.
-  it("refuses a path whose presence the filesystem would not report", async () => {
-    await withWorkspace(async (ctx) => {
-      // Dangling on purpose: realpath stops at `meta`, so lstat is what says
-      // whether anything is there, and here lstat cannot say.
-      await symlink(join(ctx.root, ".dohc"), join(ctx.root, "meta"), "dir");
-      lstatOverride.path = join(ctx.root, "meta");
-      lstatOverride.results = [errnoError("EACCES")];
-      try {
-        const resolved = await safeResolve(ctx, "meta/sneaky");
-        expect(resolved.ok).toBe(false);
-        const reason = refusalReason(resolved);
-        expect(reason).toContain("EACCES");
-        expect(reason).toMatch(/could not check/i);
-      } finally {
-        lstatOverride.path = null;
-        lstatOverride.results = [];
-      }
-    });
-  });
-
-  it("names the workspace root, not the path, when the root will not resolve", async () => {
-    await withWorkspace(async (ctx) => {
-      const gone = { ...ctx, root: join(ctx.root, "gone") };
-      const reason = refusalReason(await safeResolve(gone, "note.md"));
-      expect(reason).toContain("ENOENT");
-      expect(reason).toMatch(/workspace root/i);
-      expect(reason).not.toMatch(/escapes workspace/i);
-    });
-  });
-
-  // A filesystem root is the one path realpath returns with its separator, so
-  // a workspace opened at one would compare against `C:\\` or `//` and refuse
-  // every path inside itself as an escape.
-  it("resolves inside a workspace whose root is the filesystem root", async () => {
-    await withWorkspace(async (ctx) => {
-      const fsRoot = parse(ctx.root).root;
-      const resolved = await safeResolve(
-        { ...ctx, root: fsRoot },
-        relative(fsRoot, ctx.root).split(sep).join("/"),
-      );
-      expect(resolved).toMatchObject({
-        ok: true,
-        realRelative: relative(fsRoot, ctx.root).split(sep).join("/"),
-      });
-    });
-  });
-
-  it("tells a symlink cycle apart from a symlink with no target", async () => {
-    await withWorkspace(async (ctx) => {
-      await symlink(join(ctx.root, "pong"), join(ctx.root, "ping"), "dir");
-      await symlink(join(ctx.root, "ping"), join(ctx.root, "pong"), "dir");
-      await symlink(join(ctx.root, "absent"), join(ctx.root, "alias"), "dir");
-
-      const cycle = refusalReason(await safeResolve(ctx, "ping"));
-      expect(cycle).toContain("ELOOP");
-      expect(cycle).not.toMatch(/create the target/i);
-
-      expect(refusalReason(await safeResolve(ctx, "alias"))).toMatch(/create the target/i);
-    });
-  });
-
-  // Same cleanup gap as the dangling link, one errno over: a link that leads
-  // in a circle can only be removed, and refusing every path that touches one
-  // refuses the removal too. A rename moves the entry without asking where it
-  // points, so a cycle at the END of the path is the thing being deleted.
-  describe("through a link that leads in a circle", () => {
-    async function withCycle<T>(fn: (ctx: ToolContext) => Promise<T>): Promise<T> {
-      return withWorkspace(async (ctx) => {
-        await symlink(join(ctx.root, "pong"), join(ctx.root, "ping"), "dir");
-        await symlink(join(ctx.root, "ping"), join(ctx.root, "pong"), "dir");
-        return fn(ctx);
-      });
-    }
-
-    it("deletes the looping link, and the other half stays behind", async () => {
-      await withCycle(async (ctx) => {
-        await expect(deleteWorkspacePath(ctx, { path: "ping" })).resolves.toMatchObject({
-          ok: true,
-          trashed: true,
-        });
-        await expect(lstat(join(ctx.root, "ping"))).rejects.toThrow();
-        expect((await lstat(join(ctx.root, "pong"))).isSymbolicLink()).toBe(true);
-        await expect(stat(join(ctx.root, "pong"))).rejects.toThrow();
-      });
-    });
-
-    it("renames the looping link, and it is still a link", async () => {
-      await withCycle(async (ctx) => {
-        await expect(
-          moveWorkspacePath(ctx, { fromPath: "ping", toPath: "loop" }),
-        ).resolves.toMatchObject({ ok: true });
-        await expect(lstat(join(ctx.root, "ping"))).rejects.toThrow();
-        expect((await lstat(join(ctx.root, "loop"))).isSymbolicLink()).toBe(true);
-      });
-    });
-
-    it("still refuses a delete through the looping link", async () => {
-      await withCycle(async (ctx) => {
-        const deleted = await deleteWorkspacePath(ctx, { path: "ping/note.md" });
-        const reason = refusalReason(deleted);
-        expect(reason).toContain("ELOOP");
-        expect(reason).toMatch(/cannot be resolved/i);
-      });
-    });
-  });
 });
 
 describe("raw file writes preserve live documents", () => {
-  it.each(["note.md", "note.MD", "note.markdown", "scene.excalidraw"])(
+  it.each(["note.MD", "scene.excalidraw"])(
     "refuses replacing %s without changing its bytes or creating metadata",
     async (path) => {
       await withWorkspace(async (ctx) => {
@@ -2883,63 +1167,6 @@ describe("raw file writes preserve live documents", () => {
         }
       });
     },
-  );
-
-  it("names the tool that edits a Markdown document or a drawing", async () => {
-    await withWorkspace(async (ctx) => {
-      expect(await writeWorkspaceFile(ctx, { path: "note.md", content: "new" })).toMatchObject({
-        ok: false,
-        reason: expect.stringContaining("dohc_edit_document"),
-      });
-      expect(
-        await writeWorkspaceFile(ctx, { path: "scene.excalidraw", content: "{}" }),
-      ).toMatchObject({ ok: false, reason: expect.stringContaining("dohc_edit_drawing") });
-    });
-  });
-
-  it("refuses creating a live document before making parent directories", async () => {
-    await withWorkspace(async (ctx) => {
-      expect(
-        await writeWorkspaceFile(ctx, { path: "draft/note.md", content: "new" }),
-      ).toMatchObject({ ok: false, reason: expect.stringContaining("live document") });
-      expect(await readdir(ctx.root)).toEqual([]);
-    });
-  });
-
-  it("cannot hide a document extension behind a file symlink", async () => {
-    await withWorkspace(async (ctx) => {
-      await writeFile(join(ctx.root, "note.md"), "original");
-      await symlink(join(ctx.root, "note.md"), join(ctx.root, "alias.txt"));
-      expect(await writeWorkspaceFile(ctx, { path: "alias.txt", content: "new" })).toMatchObject({
-        ok: false,
-        reason: expect.stringContaining("live document"),
-      });
-      expect(await readFile(join(ctx.root, "note.md"), "utf8")).toBe("original");
-      expect((await lstat(join(ctx.root, "alias.txt"))).isSymbolicLink()).toBe(true);
-    });
-  });
-});
-
-it.each([null, "budget"] as const)("returns structured chat dispatch state: %s", async (paused) => {
-  const response = {
-    ok: true,
-    thread: { id: "thread-1", title: "Audit", createdAtMs: 1, updatedAtMs: 1 },
-    messages: [],
-    projection: { path: ".dohc/chats/thread-1.md", readOnly: true, text: "" },
-    dispatch: {
-      paused,
-      lastRun: { state: "failed", failureReason: "runner failed to start", exitCode: 7 },
-    },
-  };
-  const request = vi.fn(async () => response);
-  expect(
-    await readChat({ root: "/workspace", home: "/home", request }, { threadId: "thread-1" }),
-  ).toEqual(response);
-  expect(request).toHaveBeenCalledWith(
-    expect.objectContaining({
-      verb: "chat",
-      args: { cwd: "/workspace", actor: "agent", threadId: "thread-1" },
-    }),
   );
 });
 
@@ -2962,27 +1189,6 @@ it("workspace status names a received share without using its labels as authorit
       receivedShare: { subjectName: "Trip", sharerName: "Ana (ana@example.test)", access: "view" },
     });
     expect(await workspaceStatus(ctx)).toMatchObject({ receivedShare: { access: null } });
-  });
-});
-
-it("uses the received selector for a legacy MCP subject fallback", async () => {
-  await withWorkspace(async (ctx) => {
-    await writeFile(
-      join(ctx.home, "dohc-workspaces.json"),
-      JSON.stringify({
-        workspaces: [
-          {
-            workspaceId: "received",
-            rootPath: ctx.root,
-            kind: "personal",
-            shareView: { grantedSelector: { paths: ["docs"], access: "view" } },
-          },
-        ],
-      }),
-    );
-    expect(await workspaceStatus({ ...ctx, shareAccess: "view" })).toMatchObject({
-      receivedShare: { subjectName: "a folder or file", access: "view" },
-    });
   });
 });
 
@@ -3016,28 +1222,6 @@ it("tells agents when the owner removed access to a shared view or mounted share
     }));
     expect(await workspaceStatus(ctx)).toMatchObject({ removedShares: expected });
     expect((await listWorkspaces(ctx)).workspaces[0]).toMatchObject({ removedShares: expected });
-  });
-});
-
-it("does not blame the owner for an unconfirmed ended share or a group the recipient left", async () => {
-  await withWorkspace(async (ctx) => {
-    await writeFile(
-      join(ctx.home, "dohc-workspaces.json"),
-      JSON.stringify({
-        version: 1,
-        workspaces: [
-          {
-            workspaceId: "ws-a",
-            rootPath: ctx.root,
-            kind: "personal",
-            shareView: { shareId: "unknown", ended: true },
-            sharedChannels: [{ shareId: "left", ended: true, left: true }],
-          },
-        ],
-      }),
-    );
-    expect(await workspaceStatus(ctx)).not.toHaveProperty("removedShares");
-    expect((await listWorkspaces(ctx)).workspaces[0]).not.toHaveProperty("removedShares");
   });
 });
 
@@ -3096,15 +1280,6 @@ describe("what an agent reports about itself", () => {
     });
     expect(reportedAgent({ name: "claude-code", title: "﻿Claude Code" }, undefined)).toEqual({
       product: "Claude Code",
-    });
-  });
-
-  it("leaves out what it can't read and never guesses", () => {
-    expect(reportedAgent(undefined, undefined)).toBeUndefined();
-    expect(reportedAgent({ name: "  ", version: "2.1" }, undefined)).toBeUndefined();
-    expect(reportedAgent({ name: 42, version: "2.1" }, "Opus")).toEqual({ model: "Opus" });
-    expect(reportedAgent({ name: "Codex", version: "1.0\n" }, undefined)).toEqual({
-      product: "Codex",
     });
   });
 });

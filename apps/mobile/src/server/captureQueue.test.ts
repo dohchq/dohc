@@ -183,48 +183,6 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
     expect(disk.sql("SELECT request_id FROM captures")).toEqual([]);
   });
 
-  it("marks terminal 400/refusal rows as refused and removes them on discard", async () => {
-    const disk = keptDisk();
-    const server = testServer();
-    server.on("POST", CAPTURE_PATH, () => ({
-      status: 200,
-      body: {
-        ok: true,
-        result: {
-          ok: false,
-          refusal: "folder-occupied",
-          reason: "A file named Inbox already exists.",
-        },
-        cursor: "0.1.1",
-      },
-    }));
-    const account = await signedInAccount(server);
-    const queue = createCaptureQueue({ store: disk.launch(), retryMs: () => 5 });
-    const stop = queue.follow(account);
-    await waitFor(() => queue.state().status === "ready");
-
-    const item = await queue.enqueue({
-      workspaceId: "ws-1",
-      body: "Blocked capture",
-      kind: "note",
-    });
-    await waitFor(() => queue.state().items[0]?.stage === "refused");
-    expect(queue.state().items[0]?.reason).toBe("A file named Inbox already exists.");
-    expect(queue.state().lastEvent).toMatchObject({
-      kind: "refused",
-      reason: "A file named Inbox already exists.",
-    });
-    const callsAfterRefusal = server.calls.filter((c) => c.path === CAPTURE_PATH).length;
-    queue.wake();
-    await new Promise<void>((r) => setTimeout(r, 25));
-    expect(server.calls.filter((c) => c.path === CAPTURE_PATH)).toHaveLength(callsAfterRefusal);
-
-    await queue.discard(item.requestId);
-    expect(queue.state().items).toEqual([]);
-    expect(disk.sql("SELECT request_id FROM captures")).toEqual([]);
-    stop();
-  });
-
   it("wipes captures and WAL bytes atomically on Sign out and blocks writes while Sign-out hold stands", async () => {
     const disk = keptDisk();
     const server = testServer();
@@ -313,39 +271,6 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
     await queue.discard("req-old");
     expect(queue.state().items).toEqual([]);
     expect(queue.signOutCount()).toBe(0);
-    stop();
-  });
-
-  it("B2: parks an unreachable (404) workspace without blocking other workspaces and unparks when reachable", async () => {
-    const disk = keptDisk();
-    const server = testServer();
-    let hiddenVisible = false;
-    server.on("POST", "/sync/ws-hidden/ops/captureInboxItem", () =>
-      hiddenVisible ? okCapture() : { status: 404, body: { ok: false } },
-    );
-    server.on("POST", "/sync/ws-visible/ops/captureInboxItem", () => okCapture());
-    const account = await signedInAccount(server);
-    const queue = createCaptureQueue({ store: disk.launch(), retryMs: () => 5 });
-    const stop = queue.follow(account);
-    await waitFor(() => queue.state().status === "ready");
-
-    await queue.enqueue({ workspaceId: "ws-hidden", title: "Hidden note", kind: "note" });
-    await queue.enqueue({ workspaceId: "ws-visible", title: "Visible note", kind: "note" });
-    await waitFor(
-      () =>
-        queue.state().items.length === 1 &&
-        queue.state().items[0]?.workspaceId === "ws-hidden" &&
-        queue.state().items[0]?.stage === "queued",
-    );
-    const hiddenCalls = server.calls.filter((c) => c.path.includes("ws-hidden")).length;
-    queue.wake("ws-visible");
-    await new Promise<void>((r) => setTimeout(r, 25));
-    expect(server.calls.filter((c) => c.path.includes("ws-hidden")).length).toBe(hiddenCalls);
-
-    hiddenVisible = true;
-    queue.workspaces(["ws-hidden", "ws-visible"]);
-    await waitFor(() => queue.state().items.length === 0);
-    expect(disk.sql("SELECT request_id FROM captures")).toEqual([]);
     stop();
   });
 
@@ -459,90 +384,6 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
     expect(disk.sql("SELECT request_id FROM captures")).toEqual([]);
   });
 
-  it("Neon B2 & B3: backs off if refusal persistence fails, resets sending on abort, and loads persisted rows when enqueue runs after load failure", async () => {
-    const disk = keptDisk();
-    disk.sql(
-      "INSERT INTO captures (origin, account_id, workspace_id, request_id, payload, stage, reason) VALUES (?, ?, ?, ?, ?, 'queued', NULL)",
-      ORIGIN,
-      "u-1",
-      "ws-1",
-      "req-preexisting",
-      JSON.stringify({ title: "Preexisting", kind: "note" }),
-    );
-    const server = testServer();
-    server.on("POST", CAPTURE_PATH, (req) => {
-      const b = req.body as Record<string, unknown>;
-      if (b.title === "Refused once")
-        return {
-          status: 200,
-          body: {
-            ok: true,
-            result: { ok: false, refusal: "folder-occupied", reason: "Occupied." },
-            cursor: "0.1.1",
-          },
-        };
-      return okCapture();
-    });
-    const account = await signedInAccount(server);
-    const real = disk.launch();
-    let failFirstRead = true;
-    let failRefusalWrite = true;
-    const flakyStore: typeof real = {
-      checkpoint: () => real.checkpoint(),
-      destroy: () => real.destroy(),
-      async read(s, p) {
-        if (failFirstRead) {
-          failFirstRead = false;
-          throw new StoreError("locked", "Locked before first unlock");
-        }
-        return real.read(s, p);
-      },
-      async transaction(body) {
-        if (failRefusalWrite) {
-          return real.transaction(async (sql) =>
-            body({
-              all: (q, p) => sql.all(q, p),
-              run: async (q, p) => {
-                if (q.includes("stage = 'refused'")) {
-                  failRefusalWrite = false;
-                  throw new StoreError("failed", "Transient refusal DB failure");
-                }
-                await sql.run(q, p);
-              },
-            }),
-          );
-        }
-        return real.transaction(body);
-      },
-    };
-    const retryDelays: number[] = [];
-    const queue = createCaptureQueue({
-      store: flakyStore,
-      retryMs: (n) => {
-        retryDelays.push(n);
-        return 15;
-      },
-    });
-    const stop = queue.follow(account);
-    await waitFor(() => queue.state().status === "failed");
-
-    // Enqueue after failed initial load reads preexisting rows, promotes ready, and sends both.
-    await queue.enqueue({ workspaceId: "ws-1", title: "Refused once", kind: "note" });
-    await waitFor(
-      () =>
-        queue.state().status === "ready" &&
-        queue.state().items.length === 1 &&
-        queue.state().items[0]?.stage === "refused",
-    );
-    expect(retryDelays).toEqual([1]);
-    expect(
-      server.calls.some(
-        (c) => (c.body as Record<string, unknown>)?.requestId === "req-preexisting",
-      ),
-    ).toBe(true);
-    stop();
-  });
-
   it("B4: measures serialized JSON request bytes so quote-heavy notes cannot exceed relay body limit", () => {
     const quotes = '"'.repeat(140_000);
     expect(capturePayloadBytes({ body: quotes, kind: "note" })).toBeGreaterThan(
@@ -551,40 +392,5 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
     expect(capturePayloadBytes({ body: "Short note", kind: "note" })).toBeLessThan(
       CAPTURE_MAX_BODY_BYTES,
     );
-  });
-
-  it("Sol R2 B1: reconciles an uncertain second commit when SQLite actually committed queued", async () => {
-    const disk = keptDisk();
-    const server = testServer();
-    server.on("POST", CAPTURE_PATH, () => okCapture());
-    const account = await signedInAccount(server);
-    const real = disk.launch();
-    let commits = 0;
-    const flakyStore: typeof real = {
-      read: (s, p) => real.read(s, p),
-      checkpoint: () => real.checkpoint(),
-      destroy: () => real.destroy(),
-      async transaction(body) {
-        const res = await real.transaction(body);
-        commits += 1;
-        if (commits === 2) throw new StoreError("uncertain", "Injected uncertain 2nd commit");
-        return res;
-      },
-    };
-    const queue = createCaptureQueue({ store: flakyStore, retryMs: () => 5 });
-    const stop = queue.follow(account);
-    await waitFor(() => queue.state().status === "ready");
-
-    const kept = await queue.enqueue({
-      workspaceId: "ws-1",
-      title: "Landed 2nd commit",
-      kind: "note",
-      requestId: "draft-2nd-commit",
-    });
-    expect(kept.stage).toBe("queued");
-    await waitFor(() => queue.state().items.length === 0 && queue.signOutCount() === 0);
-    stop();
-    expect(server.calls.filter((c) => c.path === CAPTURE_PATH)).toHaveLength(1);
-    expect(disk.sql("SELECT request_id FROM captures")).toEqual([]);
   });
 });

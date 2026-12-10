@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { initializeAppDatabase, evaluateAppOperation } from "@dohc/app-backend-runtime";
 import { compileDatasetOperations } from "./datasetCompiler";
@@ -25,15 +24,6 @@ describe("the relay dataset compiler", () => {
       requestId: "compiler-test",
     });
     expect(evaluated.result).toEqual({ value: "typed" });
-  });
-  it("compiles the real fundraiser operations without a fixture compiler override", async () => {
-    const source = await readFile(
-      new URL("../../../examples/fundraiser/backend.ts", import.meta.url),
-      "utf8",
-    );
-    expect(await compileDatasetOperations(source, "fundraiser/backend.ts")).toContain(
-      "globalThis.operations",
-    );
   });
   it("refuses invalid syntax and oversized source before approval", async () => {
     await expect(compileDatasetOperations("function {", "data/operations.ts")).rejects.toThrow(

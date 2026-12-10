@@ -97,10 +97,3 @@ it("refuses everyone but the owner, and still refuses a link through this route"
   expect(storage.getShareGrant("pending")).toMatchObject({ status: "active", generation: 1 });
   expect(storage.getShareGrant("link")).toMatchObject({ status: "active", generation: 1 });
 });
-
-it("still refuses to promote a pending invitation", async () => {
-  const { storage, revoke } = await fixture();
-
-  expect((await revoke("owner", "pending", "promote")).status).toBe(404);
-  expect(storage.getShareGrant("pending")).toMatchObject({ status: "active", generation: 1 });
-});

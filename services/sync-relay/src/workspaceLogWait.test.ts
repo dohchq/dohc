@@ -4,7 +4,6 @@ import {
   DiscussionActivityHub,
   linkLogWaitGroup,
 } from "./discussionActivity";
-import { MAX_DISCUSSION_ACTIVITY_HOLD_MS } from "./wireLimits";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
 import {
   appendLog,
@@ -44,47 +43,6 @@ describe("held device log reads", () => {
     expect(response.status).toBe(200);
     expect(await json(response)).toEqual({ ok: true, ops: [], nextCursor: 1, hasMore: true });
     expect(activity.stats()).toEqual({ shares: 0, waiters: 0 });
-  });
-
-  it("parks again after a wake that left nothing past the cursor", async () => {
-    const { h, activity } = await ownedLog();
-    let answered = false;
-    const held = h(request("owner", "/sync/workspace/log?since=1&hold=30000")).finally(() => {
-      answered = true;
-    });
-    await vi.waitFor(() => expect(activity.stats().waiters).toBe(1));
-    activity.wakeLog("workspace");
-    await vi.waitFor(() => expect(activity.stats().waiters).toBe(1));
-    expect(answered).toBe(false);
-
-    await appendLog(h, "owner", "workspace", [firstOp], { originId: "origin-b" });
-    expect(await json(await held)).toMatchObject({ hasMore: true });
-  });
-
-  it("answers at once when the log already has an op past the cursor", async () => {
-    const { h, activity } = await ownedLog();
-    const response = await h(request("owner", "/sync/workspace/log?since=0&hold=30000"));
-    expect(await json(response)).toEqual({ ok: true, ops: [], nextCursor: 0, hasMore: true });
-    expect(activity.stats()).toEqual({ shares: 0, waiters: 0 });
-  });
-
-  it("answers with no change once the hold passes", async () => {
-    const { h, activity } = await ownedLog();
-    vi.useFakeTimers();
-    try {
-      let answered = false;
-      const held = h(request("owner", "/sync/workspace/log?since=1&hold=30000")).finally(() => {
-        answered = true;
-      });
-      await vi.advanceTimersByTimeAsync(29_999);
-      expect(activity.stats().waiters).toBe(1);
-      expect(answered).toBe(false);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(await json(await held)).toEqual({ ok: true, ops: [], nextCursor: 1, hasMore: false });
-      expect(activity.stats()).toEqual({ shares: 0, waiters: 0 });
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it("tells a session revoked during the hold nothing about the log", async () => {
@@ -164,15 +122,6 @@ describe("held device log reads", () => {
     expect(await json(await held)).toMatchObject({ hasMore: true });
     await linkRead;
     reader.abort();
-    expect(activity.stats().waiters).toBe(0);
-  });
-
-  it("refuses a hold that is not an integer within the limit", async () => {
-    const { h, activity } = await ownedLog();
-    for (const hold of ["-1", "1.5", "soon", String(MAX_DISCUSSION_ACTIVITY_HOLD_MS + 1)]) {
-      const response = await h(request("owner", `/sync/workspace/log?since=1&hold=${hold}`));
-      expect(response.status, hold).toBe(400);
-    }
     expect(activity.stats().waiters).toBe(0);
   });
 

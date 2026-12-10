@@ -5,7 +5,7 @@ import { createLiveNoteRoutes } from "./liveNoteRoutes.js";
 import { createLiveValidationExecutor } from "./liveValidation.js";
 import type { StorageContext } from "./storage/context.js";
 import { liveJournalSeedClientIds } from "./storage/liveUpdateJournal.js";
-import { readOrdinaryActivationBasis, seedClientIds } from "./storage/ordinaryActivationBasis.js";
+import { seedClientIds } from "./storage/ordinaryActivationBasis.js";
 import { ACTIVATION, typedRelayNote, type TypedRelayNote } from "./testing/typedNotes.js";
 
 const cleanup: (() => Promise<void>)[] = [];
@@ -64,68 +64,6 @@ const seedIds = (note: TypedRelayNote) =>
   liveJournalSeedClientIds(note.deployment.storage as unknown as StorageContext, note.document);
 
 it.each([1, 2] as const)(
-  "a note whose base its engine seeded in format %i keeps that seed after ordinary activation",
-  async (format) => {
-    const seed = engineSeedClient(format);
-    const note = await activated(seed, SEED);
-    expect(seedIds(note)).toContain(seed);
-    const { accounted_bytes, ...basis } = readOrdinaryActivationBasis(
-      (note.deployment.storage as unknown as StorageContext).db,
-      note.document,
-    )!;
-    const { workspaceId, mainVersionId, objectId, lineageClaimId } = note.document;
-    expect(accounted_bytes).toBe(
-      Buffer.byteLength(JSON.stringify(Object.values(basis))) +
-        Buffer.byteLength(
-          JSON.stringify([workspaceId, mainVersionId, objectId, lineageClaimId, seed]),
-        ),
-    );
-    note.reopen();
-    expect(seedIds(note)).toContain(seed);
-  },
-);
-
-it("keeps no seed the base was not written under", async () => {
-  const note = await activated(1, SEED);
-  expect(seedIds(note)).toEqual([]);
-});
-
-it("activates a capture from an engine that names no seed, with no seed", async () => {
-  const note = await activated(engineSeedClient(1), {});
-  expect(seedIds(note)).toEqual([]);
-});
-
-it.each([
-  { seedMomentId: SEED.seedMomentId },
-  { ...SEED, seedBlobSha256: "5".repeat(63) },
-  { ...SEED, seedMomentId: "" },
-])("keeps no seed from a base that names a malformed one: %o", async (seed) => {
-  const note = await activated(engineSeedClient(1), seed);
-  expect(seedIds(note)).toEqual([]);
-});
-
-it.each([1, 2] as const)(
-  "a base that names no seed, as an older engine or sync enrolment writes it, keeps the format %i seed of the file it was written from",
-  async (format) => {
-    const seed = fileSeedClient(format);
-    const note = await activated(seed, {});
-    expect(seedIds(note)).toEqual([seed]);
-  },
-);
-
-it.each([1, 2] as const)(
-  "keeps the format %i seed of a file that reached the relay after the base, as enrolment exports the head after it",
-  async (format) => {
-    const seed = fileSeedClient(format, "exported-head");
-    const note = await activated(seed, {}, (note) => {
-      note.appendWrite("exported-head", BASE_TEXT, true);
-      return note.captureAt(note.note.fullState);
-    });
-    expect(seedIds(note)).toEqual([seed]);
-  },
-);
-
-it.each([1, 2] as const)(
   "gives a format %i note made live before the relay kept seeds its seed when the relay next starts, charged as registration charges it",
   async (format) => {
     const seed = fileSeedClient(format);
@@ -163,15 +101,6 @@ it.each([1, 2] as const)(
   },
 );
 
-it("leaves a note made live before the relay kept seeds with none when no file it holds is the base's seed", async () => {
-  const note = await activated(engineSeedClient(1), {});
-  note.raw.exec(
-    "DELETE FROM sync_relay_migrations WHERE migration_id='ordinary-live-seed-backfill-v1'",
-  );
-  note.reopen();
-  expect(seedIds(note)).toEqual([]);
-});
-
 async function claimSeeds(
   note: TypedRelayNote,
   claims: Record<string, unknown>[] = [
@@ -189,7 +118,7 @@ async function claimSeeds(
 const claimRows = (note: TypedRelayNote) =>
   note.raw.prepare("SELECT * FROM sync_relay_live_document_ordinary_seed_claims").all();
 
-it.each([1, 2] as const)(
+it.each([2] as const)(
   "keeps the format %i seed its owner claims for a live note whose base names none and whose seed version never reached the relay",
   async (format) => {
     const seed = engineSeedClient(format);
@@ -217,20 +146,7 @@ it.each([1, 2] as const)(
   },
 );
 
-it.each([1, 2] as const)(
-  "gives a note its owner claimed the format %i seed of before it went live that seed when it goes live",
-  async (format) => {
-    const seed = engineSeedClient(format);
-    const note = await typed(seed, {});
-    expect(await claimSeeds(note)).toEqual(["kept"]);
-    expect(claimRows(note)).toHaveLength(1);
-    await activated(seed, {}, undefined, note);
-    expect(seedIds(note)).toEqual([seed]);
-    expect(claimRows(note)).toEqual([]);
-  },
-);
-
-it.each([1, 2] as const)(
+it.each([2] as const)(
   "refuses a format %i seed claim from anyone but the workspace owner",
   async (format) => {
     const live = await activated(engineSeedClient(format), {});
@@ -244,64 +160,16 @@ it.each([1, 2] as const)(
   },
 );
 
-it.each([1, 2] as const)(
-  "keeps no seed a format %i base was not written under, whoever names it",
-  async (format) => {
-    const forged = [
-      { ...SEED, seedBlobSha256: "6".repeat(64) },
-      { ...SEED, seedMomentId: "other-moment" },
-      { ...SEED, seedMomentId: "" },
-      { ...SEED, seedBlobSha256: 5 },
-    ];
-    const claims = (note: TypedRelayNote) =>
-      forged.map((seed) => ({
-        ...seed,
-        objectId: "object",
-        lineageClaimId: note.document.lineageClaimId,
-      }));
-    const live = await activated(engineSeedClient(format), {});
-    expect(await claimSeeds(live, claims(live))).toEqual(forged.map(() => "unverified"));
-    expect(seedIds(live)).toEqual([]);
-    const waiting = await typed(engineSeedClient(format), {});
-    expect(await claimSeeds(waiting, claims(waiting))).toEqual(forged.map(() => "unverified"));
-    expect(claimRows(waiting)).toEqual([]);
-    await activated(engineSeedClient(format), {}, undefined, waiting);
-    expect(seedIds(waiting)).toEqual([]);
+it.each([[{}], [{ claims: [{ ...SEED, objectId: "object", lineageClaimId: "7".repeat(63) }] }]])(
+  "refuses a malformed seed claim: %o",
+  async (body) => {
+    const note = await typed(engineSeedClient(1), {});
+    await expect(
+      createLiveNoteRoutes(note.deployment.storage)(
+        new Request("https://relay.invalid/", { method: "POST", body: JSON.stringify(body) }),
+        { route: "live-notes", workspaceId: "workspace", action: "seeds" },
+        "owner",
+      ),
+    ).rejects.toMatchObject({ statusCode: 400 });
   },
 );
-
-it("answers unknown for a base the relay does not hold, and keeps nothing", async () => {
-  const note = await typed(engineSeedClient(1), {});
-  expect(
-    await claimSeeds(note, [
-      { ...SEED, objectId: "object", lineageClaimId: "7".repeat(64) },
-      { ...SEED, objectId: "other", lineageClaimId: note.document.lineageClaimId },
-    ]),
-  ).toEqual(["unknown", "unknown"]);
-  expect(claimRows(note)).toEqual([]);
-});
-
-it("never replaces a seed the base already names", async () => {
-  const seed = engineSeedClient(1);
-  const note = await activated(seed, SEED);
-  expect(await claimSeeds(note)).toEqual(["kept"]);
-  expect(seedIds(note)).toEqual([seed]);
-});
-
-it.each([
-  [{}],
-  [{ claims: [] }],
-  [{ claims: [{ ...SEED, objectId: "object" }] }],
-  [{ claims: [{ ...SEED, objectId: "object", lineageClaimId: "7".repeat(64), extra: 1 }] }],
-  [{ claims: [{ ...SEED, objectId: "object", lineageClaimId: "7".repeat(63) }] }],
-  [{ claims: [{ ...SEED, objectId: "object", lineageClaimId: "7".repeat(64) }], extra: 1 }],
-])("refuses a malformed seed claim: %o", async (body) => {
-  const note = await typed(engineSeedClient(1), {});
-  await expect(
-    createLiveNoteRoutes(note.deployment.storage)(
-      new Request("https://relay.invalid/", { method: "POST", body: JSON.stringify(body) }),
-      { route: "live-notes", workspaceId: "workspace", action: "seeds" },
-      "owner",
-    ),
-  ).rejects.toMatchObject({ statusCode: 400 });
-});

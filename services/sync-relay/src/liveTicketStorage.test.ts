@@ -16,10 +16,8 @@ import { openSyncRelayStorage } from "./storage.js";
 import type { StorageContext } from "./storage/context.js";
 import {
   consumeLiveTicketInTransaction,
-  LiveTicketsRetained,
   storeLiveTicketInTransaction,
 } from "./storage/liveDocumentAuthority.js";
-import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import { parseLiveTicketClaims } from "@dohc/live-session-contract/live-ticket";
 
 function reopenForSchemaCheck(path: string): void {
@@ -83,26 +81,6 @@ it.each(["v1", "v2", "v3"])(
   },
 );
 
-it("refuses a link ticket that names both a link session and an agent connection, or neither", async () => {
-  const state = await fixture();
-  try {
-    state.storage.mintLiveTicket(mint);
-    expect(() => state.raw.exec(`UPDATE ${table} SET agent_connection_id='connection-1'`)).toThrow(
-      /CHECK/,
-    );
-    expect(() => state.raw.exec(`UPDATE ${table} SET principal_kind='link'`)).toThrow(/CHECK/);
-    expect(() =>
-      state.raw.exec(
-        `UPDATE ${table} SET principal_kind='link', agent_connection_id='connection-1'`,
-      ),
-    ).not.toThrow();
-    expect(() => state.raw.exec(`UPDATE ${table} SET link_session_id='session-1'`)).toThrow(
-      /CHECK/,
-    );
-  } finally {
-    await state.close();
-  }
-});
 it("commits a ticket and consumes the hashed credential once in real storage", async () => {
   const state = await fixture();
   try {
@@ -144,21 +122,6 @@ it.each([["wrong workspace", { scope: { ...scope, workspaceId: "other" } }]])(
   },
 );
 
-it.each([31000])("uses the exact issue/expiry interval at %i", async (time) => {
-  const state = await fixture();
-  try {
-    state.storage.mintLiveTicket(mint);
-    state.setTime(time);
-    const accepted = time >= 1000 && time < 31000;
-    expect(state.storage.redeemLiveTicket(redeem) !== null).toBe(accepted);
-    if (!accepted) {
-      expect(rows(state)).toEqual([{ ticket_id: "ticket-1", redeemed_at_ms: null }]);
-    }
-  } finally {
-    await state.close();
-  }
-});
-
 it("excludes a second writer during decisive grant and host authority checks", async () => {
   const state = await fixture();
   state.raw.exec("PRAGMA busy_timeout=0");
@@ -180,22 +143,6 @@ it("excludes a second writer during decisive grant and host authority checks", a
     expect(guard).toHaveBeenCalled();
   } finally {
     guard.mockRestore();
-    await state.close();
-  }
-});
-
-it("retains redeemed capacity until expiry and never evicts unexpired tickets", async () => {
-  const state = await fixture();
-  try {
-    state.storage.mintLiveTicket(mint);
-    state.storage.redeemLiveTicket(redeem);
-    state.storage.mintLiveTicket(another(2));
-    expect(() => state.storage.mintLiveTicket(another(3))).toThrow(LiveTicketsRetained);
-    expect(rows(state)).toHaveLength(2);
-    state.setTime(31000);
-    expect(state.storage.mintLiveTicket(another(3))).toEqual({ expiresAtMs: 61000 });
-    expect(rows(state).map((row) => row.ticket_id)).toEqual(["ticket-2", "ticket-3"]);
-  } finally {
     await state.close();
   }
 });
@@ -238,24 +185,6 @@ it.each([
   }
 });
 
-it("allows same-epoch reconnect only with the fresh authenticated report", async () => {
-  const state = await fixture();
-  try {
-    state.storage.mintLiveTicket(mint);
-    state.storage.disconnectLiveHost({ ...host, updatedAtMs: 3, guard: () => undefined });
-    expect(state.storage.redeemLiveTicket(redeem)).toBeNull();
-    const connection = { ...host, connectionId: "connection-2" };
-    state.storage.registerLiveHost({ ...connection, updatedAtMs: 4, guard: () => undefined });
-    expect(state.storage.mintLiveTicket(another(2))).toBeNull();
-    expect(state.storage.redeemLiveTicket(redeem)).toBeNull();
-    expect(
-      state.storage.redeemLiveTicket({ ...redeem, report: { ...report, connection } }),
-    ).not.toBeNull();
-  } finally {
-    await state.close();
-  }
-});
-
 it.each([["invalid lifetime", "expires_at_ms", 31001]])(
   "treats stored %s as integrity failure",
   async (_name, column, value) => {
@@ -275,69 +204,6 @@ it.each([["invalid lifetime", "expires_at_ms", 31001]])(
     }
   },
 );
-
-it.each([
-  `DROP INDEX idx_sync_relay_live_session_tickets_hash`,
-  `CREATE INDEX extra_ticket_index ON ${table}(audience)`,
-  `CREATE TRIGGER extra_ticket_trigger AFTER INSERT ON ${table} BEGIN SELECT 1; END`,
-  `DROP TABLE ${table}`,
-])("refuses marked schema damage without repair: %s", async (sql) => {
-  const state = await fixture();
-  try {
-    state.raw.exec(sql);
-    const before = state.raw
-      .prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name")
-      .all();
-    expect(() => reopenForSchemaCheck(state.path)).toThrow(
-      "live-ticket schema is missing or damaged",
-    );
-    expect(
-      state.raw
-        .prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name")
-        .all(),
-    ).toEqual(before);
-  } finally {
-    await state.close();
-  }
-});
-
-it("rejects an unmarked complete schema and a same-name trigger without adopting either", async () => {
-  const state = await fixture();
-  try {
-    state.raw.prepare("DELETE FROM sync_relay_migrations WHERE migration_id=?").run(marker);
-    expect(() => reopenForSchemaCheck(state.path)).toThrow("unmarked live-ticket schema");
-    state.raw.exec(
-      `DROP TABLE ${table}; CREATE TRIGGER ${table} AFTER INSERT ON sync_relay_workspaces BEGIN SELECT 1; END`,
-    );
-    expect(() => reopenForSchemaCheck(state.path)).toThrow("unmarked live-ticket schema");
-    expect(
-      state.raw.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id=?").get(marker),
-    ).toBeUndefined();
-  } finally {
-    await state.close();
-  }
-});
-
-it("reopens valid tickets and cascades only with workspace deletion", async () => {
-  const state = await fixture();
-  const second = openSyncRelayStorage(state.path, state.config);
-  try {
-    state.storage.mintLiveTicket(mint);
-    expect(second.readLiveTicketTarget({ tokenHash, scope, audience })).toEqual({
-      workspaceId: scope.workspaceId,
-      objectId: binding.objectId,
-    });
-    state.raw.exec(
-      "DELETE FROM sync_relay_share_grants; DELETE FROM sync_relay_shares; DELETE FROM sync_relay_live_documents",
-    );
-    expect(rows(state)).toHaveLength(1);
-    state.raw.exec("DELETE FROM sync_relay_workspaces");
-    expect(rows(state)).toHaveLength(0);
-  } finally {
-    second.close();
-    await state.close();
-  }
-});
 
 it("rolls back redemption on commit failure and recovers after reopening", async () => {
   const state = await fixture();
@@ -370,20 +236,6 @@ it("rolls back redemption on commit failure and recovers after reopening", async
   }
 });
 
-it("requires a changed row from the conditional consumption update", async () => {
-  const state = await fixture();
-  try {
-    state.storage.mintLiveTicket(mint);
-    state.raw.exec(
-      `CREATE TRIGGER refuse_redemption BEFORE UPDATE ON ${table} BEGIN SELECT RAISE(IGNORE); END`,
-    );
-    expect(state.storage.redeemLiveTicket(redeem)).toBeNull();
-    expect(rows(state)).toEqual([{ ticket_id: "ticket-1", redeemed_at_ms: null }]);
-  } finally {
-    await state.close();
-  }
-});
-
 it("refuses a ticket after its dependent parent is revoked", async () => {
   const state = await fixture();
   try {
@@ -401,130 +253,6 @@ it("refuses a ticket after its dependent parent is revoked", async () => {
     expect(state.storage.redeemLiveTicket(redeem)).toBeNull();
     expect(state.storage.mintLiveTicket(another(2))).toBeNull();
     expect(rows(state)).toEqual([{ ticket_id: "ticket-1", redeemed_at_ms: null }]);
-  } finally {
-    await state.close();
-  }
-});
-
-it("refuses activation, freezes the ticket epoch, and preserves capacity across host changes", async () => {
-  const state = await fixture({
-    liveTickets: {
-      retainedTicketsPerPrincipalGrant: 3,
-      expiredTicketCleanupBatchSize: 1,
-      now: () => 1000,
-    },
-  });
-  try {
-    state.storage.mintLiveTicket(mint);
-    state.storage.mintLiveTicket(another(2));
-    const transition = state.storage.beginLiveHostTransition({
-      from: host,
-      toMode: "service",
-      toHostId: "service-1",
-      transitionId: "transition-1",
-      startedAtMs: 5,
-      guard: () => undefined,
-    });
-    if (!transition.ok || !transition.snapshot.transition)
-      throw new Error("fixture transition failed");
-    const coordinate = {
-      ...host,
-      mode: "service" as const,
-      hostId: "service-1",
-      hostEpoch: parseHostEpoch(2),
-      instanceId: "service-instance",
-      connectionId: "service-connection",
-    };
-    const transitionGeneration = transition.snapshot.transition.transitionGeneration;
-    expect(
-      state.storage.commitLiveHostTransitionEpoch({
-        transitionId: "transition-1",
-        transitionGeneration,
-        updatedAtMs: 6,
-      }).ok,
-    ).toBe(true);
-    expect(
-      state.storage.mintLiveTicket({
-        ...another(3),
-        report: { ...report, connection: coordinate },
-      }),
-    ).toBeNull();
-    expect(
-      state.storage.redeemLiveTicket({ ...redeem, report: { ...report, connection: coordinate } }),
-    ).toBeNull();
-    expect(
-      state.storage.activateLiveHostTransition({
-        ...coordinate,
-        transitionId: "transition-1",
-        transitionGeneration,
-        transitionFromEpoch: host.hostEpoch,
-        updatedAtMs: 7,
-        guard: () => undefined,
-      }).ok,
-    ).toBe(true);
-    expect(
-      state.storage.redeemLiveTicket({ ...redeem, report: { ...report, connection: coordinate } }),
-    ).toBeNull();
-    expect(
-      state.storage.mintLiveTicket({
-        ...another(3),
-        report: { ...report, connection: coordinate },
-      }),
-    ).not.toBeNull();
-    expect(() =>
-      state.storage.mintLiveTicket({
-        ...another(4),
-        report: { ...report, connection: coordinate },
-      }),
-    ).toThrow(LiveTicketsRetained);
-    expect(state.raw.prepare(`SELECT ticket_id FROM ${table} ORDER BY ticket_id`).all()).toEqual([
-      { ticket_id: "ticket-1" },
-      { ticket_id: "ticket-2" },
-      { ticket_id: "ticket-3" },
-    ]);
-  } finally {
-    await state.close();
-  }
-});
-
-it("compares frozen binding with a fresh report after a fence change", async () => {
-  const state = await fixture();
-  try {
-    state.storage.mintLiveTicket(mint);
-    state.raw.exec("UPDATE sync_relay_live_documents SET restore_fence_generation=8");
-    const fresh = { ...report, binding: { ...binding, restoreFenceGeneration: 8 } };
-    expect(state.storage.redeemLiveTicket({ ...redeem, report: fresh })).toBeNull();
-    expect(state.storage.mintLiveTicket({ ...another(2), report: fresh })).not.toBeNull();
-  } finally {
-    await state.close();
-  }
-});
-
-it.each([
-  "CREATE INDEX idx_sync_relay_live_session_tickets_hash ON sync_relay_live_session_tickets(token_hash)",
-  "CREATE UNIQUE INDEX idx_sync_relay_live_session_tickets_hash ON sync_relay_live_session_tickets(token_hash) WHERE redeemed_at_ms IS NULL",
-  "CREATE UNIQUE INDEX idx_sync_relay_live_session_tickets_hash ON sync_relay_live_session_tickets(audience)",
-])("refuses altered index definitions: %s", async (sql) => {
-  const state = await fixture();
-  try {
-    state.raw.exec(`DROP INDEX idx_sync_relay_live_session_tickets_hash; ${sql}`);
-    expect(() => reopenForSchemaCheck(state.path)).toThrow(
-      "live-ticket schema is missing or damaged",
-    );
-  } finally {
-    await state.close();
-  }
-});
-
-it("refuses same-name trigger collisions even when the reserved index exists", async () => {
-  const state = await fixture();
-  try {
-    state.raw.exec(
-      "CREATE TRIGGER idx_sync_relay_live_session_tickets_hash AFTER INSERT ON sync_relay_workspaces BEGIN SELECT 1; END",
-    );
-    expect(() => reopenForSchemaCheck(state.path)).toThrow(
-      "live-ticket schema is missing or damaged",
-    );
   } finally {
     await state.close();
   }

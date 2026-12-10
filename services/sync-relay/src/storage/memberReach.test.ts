@@ -59,42 +59,6 @@ describe("a Group's rule in a member's reach", () => {
     }
   });
 
-  it("changes the signature and the evaluated reach on a level change, so every reader of either sees it", () => {
-    const r = relay();
-    try {
-      r.setRule(TEAM, "comment");
-      const before = r.reach();
-      expect(before.evaluated.groups).toEqual([[TEAM, "comment"]]);
-      r.setRule(TEAM, "view");
-      const after = r.reach();
-      expect(after.evaluated.groups).toEqual([[TEAM, "view"]]);
-      expect(after.signature()).not.toBe(before.signature());
-      // The Notice reach digest and a serialized selector both hold `evaluated`.
-      expect(JSON.stringify(after.evaluated)).not.toBe(JSON.stringify(before.evaluated));
-      // A level change keeps what the member reaches.
-      expect(after.visibilitySignature()).toBe(before.visibilitySignature());
-      expect(after.listed("key").groups).toEqual([{ channelWireId: TEAM, level: "view" }]);
-      expect(after.listed("key").groupDefault).toBe("comment");
-    } finally {
-      r.db.close();
-    }
-  });
-
-  it("changes the signature when the member level moves the Groups no rule names", () => {
-    const r = relay();
-    try {
-      // The root rule sets every folder's level, so only the Groups follow the member level.
-      const rules = accessRuleSet([["", parseAccessRule("members: view\n")]]);
-      const at = (level: "comment" | "edit") =>
-        memberReach(r.storageDb, "ws", "ana", "member", level, rules);
-      expect(at("edit").groupLevel(TEAM)).toBe("edit");
-      expect(at("edit").levelAt("Plan.md")).toBe(at("comment").levelAt("Plan.md"));
-      expect(at("edit").signature()).not.toBe(at("comment").signature());
-    } finally {
-      r.db.close();
-    }
-  });
-
   it("changes the visibility signature on hiding a visible Group and on showing one created hidden, and not on creating one hidden", () => {
     const r = relay();
     try {

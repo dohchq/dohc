@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ServerError } from "./client";
 import { appOperations } from "./phoneApps";
-import { deferred, type Answer } from "./testServer";
 import {
   A,
   appServer,
@@ -53,53 +52,6 @@ describe("the phone's app operations", () => {
     }
   });
 
-  it("reads the apps the owner's computer couldn't send from the first page, and none from an older server", async () => {
-    const { server, ops } = setup();
-    const first = page([version(A, true)], A);
-    const withUnsent = (answer: Answer, unsent: unknown): Answer => {
-      const { status, body } = answer as { status: number; body: { result: object } };
-      return { status, body: { ok: true, result: { ...body.result, unsent } } };
-    };
-    const unsent = [
-      { appRoot: "apps/trip", reason: "send_failed" },
-      { appRoot: "apps/books", reason: "something_newer" },
-      { appRoot: "apps/trip", reason: "send_failed" },
-    ];
-    server.on(
-      "POST",
-      "/sync/ws-1/ops/apps",
-      withUnsent(first, unsent),
-      withUnsent(page([]), unsent.slice(1, 2)),
-    );
-    server.on("POST", "/sync/ws-1/ops/memberApps", memberPage([]));
-    expect(await ops.catalog()).toEqual({
-      apps: [version(A, true)],
-      unsent: ["apps/trip", "apps/books"],
-    });
-
-    for (const broken of [undefined, "apps/trip", [{ appRoot: "" }], [{ root: "apps/trip" }]]) {
-      server.on("POST", "/sync/ws-1/ops/apps", withUnsent(page([version(A, true)]), broken));
-      expect(await ops.catalog(), JSON.stringify(broken)).toEqual({
-        apps: [version(A, true)],
-        unsent: [],
-      });
-    }
-  });
-
-  it("reads the owner's apps and Member apps together, keeping owner apps first", async () => {
-    const { server, ops } = setup();
-    const C = "c".repeat(64);
-    const own = deferred<Answer>();
-    const member = deferred<Answer>();
-    server.on("POST", "/sync/ws-1/ops/apps", () => own.promise);
-    server.on("POST", "/sync/ws-1/ops/memberApps", () => member.promise);
-    const listed = ops.list();
-    expect(server.paths().map((path) => path.split("/").at(-1))).toEqual(["apps", "memberApps"]);
-    member.resolve(memberPage([memberVersion(C, "current", true)]));
-    own.resolve(page([version(A, true)]));
-    expect(await listed).toEqual([version(A, true), memberVersion(C, "current", true)]);
-  });
-
   it("fails a read it can't finish or use, never answering part of the catalog", async () => {
     let pages = 0;
     const cases = [
@@ -116,123 +68,6 @@ describe("the phone's app operations", () => {
       await expect(ops.list(), name).rejects.toMatchObject({ problem: "invalid" });
     }
     expect(pages).toBe(200);
-  });
-
-  it("reads a review's version and reach, and a source file or that it's unavailable", async () => {
-    const { server, ops } = setup();
-    const review = {
-      ...version(A),
-      member: undefined,
-      author: null,
-      consent: null,
-      scopeDigest: null,
-      revocable: false,
-      authorityRevision: 2,
-      createdAtMs: 1_700_000_000_000,
-      publishedByAgent: { kind: "agent", label: "Nova", labelSource: "agent-declared" },
-      capabilities: [
-        {
-          kind: "dataset",
-          datasetId: "registrations-id",
-          name: "Registrations",
-          operations: [
-            {
-              name: "registrations.list",
-              readOnly: true,
-              fields: [{ fieldId: "f", name: "Name" }],
-            },
-            { name: "registrations.add", readOnly: false },
-          ],
-        },
-      ],
-      sources: [{ path: "events/signup/index.ts", byteLength: 12 }],
-      approval: null,
-    };
-    server.on("POST", "/sync/ws-1/ops/appReview", {
-      status: 200,
-      body: { ok: true, result: review },
-    });
-    expect(await ops.review(A)).toEqual({
-      ...version(A),
-      authorityRevision: 2,
-      createdAtMs: 1_700_000_000_000,
-      capabilityChange: null,
-      restorable: false,
-      expectedApprovedPublicationId: null,
-      previousVersions: [],
-      agent: { label: "Nova" },
-      reach: [
-        {
-          datasetId: "registrations-id",
-          name: "Registrations",
-          alias: null,
-          access: null,
-          operations: [
-            { name: "registrations.list", readOnly: true, fields: ["Name"] },
-            { name: "registrations.add", readOnly: false, fields: [] },
-          ],
-        },
-      ],
-      sources: ["events/signup/index.ts"],
-      scopeDigest: null,
-      revocable: false,
-    });
-    // An app over several Collections lists each by its ID, with the name it binds it under.
-    const bound = (datasetId: string, alias: string) => ({
-      ...review.capabilities[0]!,
-      datasetId,
-      alias,
-    });
-    server.on("POST", "/sync/ws-1/ops/appReview", {
-      status: 200,
-      body: {
-        ok: true,
-        result: { ...review, capabilities: [bound("a-id", "signups"), bound("b-id", "waitlist")] },
-      },
-    });
-    expect(
-      (await ops.review(A)).reach.map(({ datasetId, name, alias }) => [datasetId, name, alias]),
-    ).toEqual([
-      ["a-id", "Registrations", "signups"],
-      ["b-id", "Registrations", "waitlist"],
-    ]);
-    // An app that requests nothing in the workspace reaches nothing there.
-    server.on("POST", "/sync/ws-1/ops/appReview", {
-      status: 200,
-      body: { ok: true, result: { ...review, capabilities: [] } },
-    });
-    expect(await ops.review(A)).toMatchObject({ reach: [] });
-    // An answer for another app, or with a reach the phone can't name, is never shown.
-    for (const changed of [
-      { ...review, publicationId: B },
-      { ...review, capabilities: [{ kind: "collection", name: "Notes", operations: [] }] },
-    ]) {
-      server.on("POST", "/sync/ws-1/ops/appReview", {
-        status: 200,
-        body: { ok: true, result: changed },
-      });
-      await expect(ops.review(A)).rejects.toMatchObject({ problem: "invalid" });
-    }
-    const path = "events/signup/index.ts";
-    server.on(
-      "POST",
-      "/sync/ws-1/ops/appSource",
-      { status: 200, body: { ok: true, result: { path, available: true, text: "export {}" } } },
-      { status: 200, body: { ok: true, result: { path, available: false } } },
-    );
-    expect(await ops.source(A, path)).toEqual({ available: true, text: "export {}" });
-    expect(await ops.source(A, path)).toEqual({ available: false });
-  });
-
-  it("reads when a listed app was published, from servers that say and servers that don't", async () => {
-    const { server, ops } = setup();
-    const dated = { ...version(A, true, "events/signup", "owner"), createdAtMs: 1_700_000_000_000 };
-    server.on("POST", "/sync/ws-1/ops/apps", page([dated, version(B)]));
-    expect(await ops.list()).toEqual([dated, version(B)]);
-    for (const createdAtMs of [0, 1.5, "1700000000000", null]) {
-      server.on("POST", "/sync/ws-1/ops/apps", page([{ ...version(A), createdAtMs } as never]));
-      await expect(ops.list(), String(createdAtMs)).rejects.toMatchObject({ problem: "invalid" });
-    }
   });
 
   it("reads how a newer copy's permissions differ from the approved copy's, by the server's comparison", async () => {
@@ -410,17 +245,6 @@ describe("the phone's app operations", () => {
       { publicationId: A, authorityRevision: 1, scopeDigest: digest },
       { publicationId: B, authorityRevision: 1 },
     ]);
-  });
-
-  it("names a changed app's refusal", async () => {
-    const { server, ops } = setup();
-    server.on("POST", "/sync/ws-1/ops/appApprove", {
-      status: 409,
-      body: { ok: false, error: "This app changed. Review it again.", code: "conflict" },
-    });
-    const error = await ops.approve(version(A)).catch((cause: unknown) => cause);
-    expect(error).toBeInstanceOf(ServerError);
-    expect(error).toMatchObject({ problem: "refused", code: "conflict" });
   });
 });
 

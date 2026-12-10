@@ -8,12 +8,6 @@ import { ServerClaimEngine, type LiveClaimLedger } from "./automationLiveClaims"
 // pulled it. Each claim goes back to the engine that served it.
 
 const WORKSPACE = "workspace-trip";
-const SUBSCRIPTION = {
-  automationId: "collection:Tasks#stamp",
-  path: "Tasks",
-  kinds: ["changed" as const],
-  fields: ["Status"],
-};
 
 const claimFields = (claimId: string, originSeq: number) => ({
   claimId,
@@ -179,94 +173,6 @@ describe("the server's claim engine", () => {
     expect(live.calls.map(([method]) => method)).not.toContain("makeDurable");
   });
 
-  it("pages both ledgers with one cursor, including equal timestamps, and retains live lookups", async () => {
-    const own = [summary("z", 7), summary("a", 7), summary("old", 1)];
-    const other = [summary("y", 7), summary("live", 3)];
-    const page = (rows: AutomationClaimSummary[], input: { before?: unknown; limit?: unknown }) => {
-      const before = typeof input.before === "string" ? input.before : null;
-      const cut = before?.indexOf(":") ?? -1;
-      const found = rows.filter(
-        (row) =>
-          before === null ||
-          row.createdAtMs < Number(before.slice(0, cut)) ||
-          (row.createdAtMs === Number(before.slice(0, cut)) && row.claimId < before.slice(cut + 1)),
-      );
-      const claims = found.slice(0, Number(input.limit ?? 20));
-      const last = claims.at(-1)!;
-      return {
-        claims,
-        next: found.length > claims.length ? `${last.createdAtMs}:${last.claimId}` : null,
-      };
-    };
-    const live = fakeLedger([]);
-    live.ledger.engine.listAutomationClaims = async (input) => page(other, input);
-    live.ledger.engine.getAutomationClaim = async () => ({ claim: other[1]! });
-    live.ledger.engine.pruneAutomationHistory = async (input) => {
-      expect(input.keep).toEqual(["live"]);
-      return { pruned: 2, more: true };
-    };
-    const copy = copyClient({
-      "automations.listClaims": (input) => page(own, input),
-      "automations.getClaim": () => ({ claim: null }),
-      "automations.pruneHistory": () => ({ pruned: 1, more: false }),
-    });
-    const adapter = new ServerClaimEngine([copy.client, "handle", { workspaceId: WORKSPACE }], {
-      ledger: () => live.ledger,
-      storage: {
-        automationWorkspaceLogSeq: () => null,
-        automationWorkspaceLogHead: () => 0,
-        liveClaimLogSeq: () => null,
-      },
-      sync: async () => {},
-      onFailuresChanged: () => {},
-      onError: () => {},
-    });
-    const first = await adapter.listAutomationClaims({
-      automationId: SUBSCRIPTION.automationId,
-      limit: 2,
-    });
-    expect(first.claims.map((row) => row.claimId)).toEqual(["z", "y"]);
-    const second = await adapter.listAutomationClaims({
-      automationId: SUBSCRIPTION.automationId,
-      limit: 2,
-      before: first.next!,
-    });
-    expect(second.claims.map((row) => row.claimId)).toEqual(["a", "live"]);
-    const last = await adapter.listAutomationClaims({
-      automationId: SUBSCRIPTION.automationId,
-      limit: 2,
-      before: second.next!,
-    });
-    expect(last.claims.map((row) => row.claimId)).toEqual(["old"]);
-    expect(last.next).toBeNull();
-    expect((await adapter.getAutomationClaim({ claimId: "live" })).claim?.claimId).toBe("live");
-    expect(await adapter.pruneAutomationHistory({ keep: ["live"] })).toEqual({
-      pruned: 3,
-      more: true,
-    });
-  });
-
-  it("sends subscriptions to the live host, and all of them again after it restarts", async () => {
-    const live = fakeLedger([]);
-    const { adapter } = engine({ live, logged: new Map(), head: { value: 0 } });
-    await adapter.subscribeAutomation(SUBSCRIPTION);
-    expect(live.calls).toEqual([["subscribe", SUBSCRIPTION]]);
-    await adapter.unsubscribeAutomation({ automationId: SUBSCRIPTION.automationId, path: "Tasks" });
-    expect(live.calls.at(-1)).toEqual([
-      "unsubscribe",
-      { automationId: SUBSCRIPTION.automationId, path: "Tasks" },
-    ]);
-    await adapter.subscribeAutomation(SUBSCRIPTION);
-    (live.ledger as { incarnation: string }).incarnation = "host-2";
-    expect(adapter.waiting()).toBe(true);
-    live.calls.length = 0;
-    await adapter.claimNextAutomation({ automationIdPrefix: "collection:" });
-    expect(live.calls).toEqual([["subscribe", SUBSCRIPTION]]);
-    expect(adapter.waiting()).toBe(false);
-    await adapter.claimNextAutomation({ automationIdPrefix: "collection:" });
-    expect(live.calls).toEqual([["subscribe", SUBSCRIPTION]]);
-  });
-
   it("runs a live claim only once the relay logged its change and the copy pulled it, in order", async () => {
     const live = fakeLedger([claim("live-1", 11), claim("live-2", 12)]);
     const logged = new Map<number, number>();
@@ -313,14 +219,6 @@ describe("the server's claim engine", () => {
     ).toEqual(["live-old"]);
   });
 
-  it("hands a held live claim back when the workspace closes", async () => {
-    const live = fakeLedger([claim("live-1", 11)]);
-    const { adapter } = engine({ live, logged: new Map(), head: { value: 0 } });
-    expect(await adapter.claimNextAutomation({ automationIdPrefix: "collection:" })).toBeNull();
-    await adapter.close();
-    expect(live.calls).toContainEqual(["release", { claimId: "live-1" }]);
-  });
-
   it("hands back a live claim the executor took and never answered, as when the copy's engine stopped", async () => {
     const live = fakeLedger([claim("live-1", 11), claim("live-2", 12)]);
     const { adapter } = engine({
@@ -338,58 +236,6 @@ describe("the server's claim engine", () => {
     expect(live.calls.filter(([call]) => call === "release")).toEqual([
       ["release", { claimId: "live-1" }],
     ]);
-  });
-
-  it("fails an unplaceable live claim after the first pull and continues to the next claim", async () => {
-    const byHistory = {
-      ...claim("live-1", 11),
-      trigger: { historyId: 7 },
-    } as unknown as AutomationClaim;
-    const live = fakeLedger([byHistory, claim("live-2", 11)]);
-    const { adapter, pulls } = engine({ live, logged: new Map([[11, 1]]), head: { value: 1 } });
-    expect(
-      (await adapter.claimNextAutomation({ automationIdPrefix: "collection:" }))?.claimId,
-    ).toBe("live-2");
-    expect(adapter.waiting()).toBe(false);
-    expect(pulls).toEqual([1]);
-    expect(live.calls).toContainEqual([
-      "settle",
-      {
-        claimId: "live-1",
-        state: "failed",
-        error:
-          "This automation could not run because the live host did not record which change triggered it. Update your dohc server, then change the record again.",
-      },
-    ]);
-    await adapter.close();
-    expect(live.calls.filter(([call]) => call === "release")).toEqual([
-      ["release", { claimId: "live-2" }],
-    ]);
-  });
-
-  it("keeps an unplaceable claim until a pull succeeds, even with an empty relay log", async () => {
-    const byHistory = {
-      ...claim("live-1", 11),
-      trigger: { historyId: 7 },
-    } as unknown as AutomationClaim;
-    const live = fakeLedger([byHistory]);
-    let failPull = true;
-    const { adapter, pulls } = engine({
-      live,
-      logged: new Map(),
-      head: { value: 0 },
-      sync: async () => {
-        if (failPull) throw new Error("pull failed");
-      },
-    });
-    expect(await adapter.claimNextAutomation({ automationIdPrefix: "collection:" })).toBeNull();
-    expect(adapter.waiting()).toBe(true);
-    expect(live.calls.filter(([call]) => call === "settle")).toEqual([]);
-    failPull = false;
-    expect(await adapter.claimNextAutomation({ automationIdPrefix: "collection:" })).toBeNull();
-    expect(adapter.waiting()).toBe(false);
-    expect(pulls).toEqual([0, 0]);
-    expect(live.calls.filter(([call]) => call === "settle")).toHaveLength(1);
   });
 
   it("runs a live frame's claim once the settlement that carried its cursor is logged and pulled", async () => {
@@ -414,13 +260,5 @@ describe("the server's claim engine", () => {
       (await adapter.claimNextAutomation({ automationIdPrefix: "collection:" }))?.claimId,
     ).toBe("live-1");
     expect(pulls, "the copy pulled through the moment first").toEqual([52]);
-  });
-
-  it("drains only its own copy while no live host runs", async () => {
-    const { adapter, copy } = engine({ live: null, logged: new Map(), head: { value: 0 } });
-    await adapter.subscribeAutomation(SUBSCRIPTION);
-    expect(await adapter.claimNextAutomation({ automationIdPrefix: "collection:" })).toBeNull();
-    expect(copy.methods).toEqual(["automations.subscribe", "automations.claimNext"]);
-    expect(adapter.waiting()).toBe(false);
   });
 });

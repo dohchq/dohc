@@ -704,7 +704,7 @@ export function hasWebScript(pkg: PackageJson | undefined): boolean {
   });
 }
 
-export function inferSiteScripts(pkg?: PackageJson, config?: DohcSiteConfig): SiteScripts {
+function inferSiteScripts(pkg?: PackageJson, config?: DohcSiteConfig): SiteScripts {
   const scripts = packageScripts(pkg);
   const inferred: SiteScripts = {};
   for (const key of PACKAGE_SCRIPT_KEYS) {

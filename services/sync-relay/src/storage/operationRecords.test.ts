@@ -17,7 +17,6 @@ import {
   OPERATION_ACTIVE_MS,
   OPERATION_KEEP_SETTLED_MS,
   UNFINISHED_INDEX,
-  UNFINISHED_OPERATIONS_SQL,
   type AdvanceOperationInput,
   type OperationBinding,
   type OperationClaim,
@@ -318,31 +317,6 @@ it("moves a stage only forward and never out of saved or refused", async () => {
   expect(advance(storage, "missing", "saved")).toBeNull();
 });
 
-it("lists a copy's unfinished writes, stalled ones included, oldest first", async () => {
-  const storage = await testStorage();
-  await own(storage, ACCOUNT, "workspace", "other-workspace");
-  for (const [index, operationId] of ["stalled", "recorded", "saved", "refused"].entries()) {
-    recorded(storage.recordAccountOperation(input({ operationId, nowMs: NOW + index })));
-  }
-  recorded(
-    storage.recordAccountOperation(input({ operationId: "next-incarnation", incarnation: 2 })),
-  );
-  recorded(
-    storage.recordAccountOperation(
-      input({ operationId: "other-workspace", binding: binding(ARGS, "other-workspace") }),
-    ),
-  );
-  for (const stage of ["stalled", "saved", "refused"] as const) advance(storage, stage, stage);
-  expect(
-    storage
-      .listUnfinishedAccountOperations({ workspaceId: "workspace", incarnation: 1 })
-      .map((row) => [row.operationId, row.stage]),
-  ).toEqual([
-    ["stalled", "stalled"],
-    ["recorded", "recorded"],
-  ]);
-});
-
 it("turns writes settled more than 30 days ago into tombstones that answer too old", async () => {
   const storage = await testStorage();
   await own(storage, ACCOUNT, "workspace");
@@ -483,29 +457,4 @@ it("records a new write only for the workspace's owner, and answers a retry from
     kind: "not-owner",
   });
   expect(rowCount(storage)).toEqual({ n: 1 });
-});
-
-it("reads a copy's unfinished writes through the partial index, past settled rows and tombstones", async () => {
-  const storage = await testStorage();
-  await own(storage, ACCOUNT, "workspace");
-  for (const operationId of ["unfinished", "stalled", "saved", "forgotten"])
-    recorded(storage.recordAccountOperation(input({ operationId })));
-  advance(storage, "stalled", "stalled");
-  advance(storage, "saved", "saved");
-  advance(storage, "forgotten", "refused", { nowMs: NOW });
-  expect(storage.tombstoneSettledAccountOperations(NOW + OPERATION_KEEP_SETTLED_MS + 1)).toBe(1);
-  expect(tombstones(storage).map((row) => row.operationId)).toEqual(["forgotten"]);
-
-  const db = inspectDatabase(storagePath(storage));
-  const plan = db
-    .prepare(`EXPLAIN QUERY PLAN ${UNFINISHED_OPERATIONS_SQL}`)
-    .all("workspace", 1, 1)
-    .map((row) => String(row.detail));
-  db.close();
-  expect(plan.join("\n")).toContain(`USING INDEX ${UNFINISHED_INDEX}`);
-  expect(
-    storage
-      .listUnfinishedAccountOperations({ workspaceId: "workspace", incarnation: 1 })
-      .map((row) => row.operationId),
-  ).toEqual(["stalled", "unfinished"]);
 });

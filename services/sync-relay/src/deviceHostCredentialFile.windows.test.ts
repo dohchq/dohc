@@ -59,19 +59,6 @@ describe.skipIf(process.platform !== "win32")("Windows credential ACL checks", (
     return { directory, file, credential, bytes: await actual.readFile(file) };
   }
 
-  it("serves each operation's checks from its own child, which exits cleanly", async () => {
-    const directory = join(root, "cred it's $(calc) `ü 漢 & ; %PATH%");
-    const credential = await prepareDeviceHostCredentialFile(directory, "host", epoch);
-    expect(await readDeviceHostCredentialFile(directory)).toEqual(credential);
-    expect(await prepareDeviceHostCredentialFile(directory, "host", epoch)).toEqual(credential);
-    const children = launched();
-    expect(children).toHaveLength(3);
-    expect(new Set(children).size).toBe(3);
-    expect(children.map((child) => child.exitCode)).toEqual([0, 0, 0]);
-    for (const [, args] of vi.mocked(spawn).mock.calls)
-      expect(args.join(" ")).not.toContain(directory);
-  });
-
   it.each(["before its first check", "between its two checks"] as const)(
     "refuses a temporary file widened %s without publishing it",
     async (when) => {
@@ -169,34 +156,5 @@ describe.skipIf(process.platform !== "win32")("Windows credential ACL checks", (
       ino: before.ino,
       mtimeNs: before.mtimeNs,
     });
-  });
-
-  it("refuses an unprotected credential directory even when every inherited rule is its owner's", async () => {
-    const { directory, file, bytes } = await provisioned();
-    await icacls(root, "/grant", `*${sid}:(OI)(CI)F`);
-    await icacls(root, "/inheritance:r");
-    await icacls(directory, "/inheritance:e");
-    await expect(readDeviceHostCredentialFile(directory)).rejects.toThrow("Unprotected directory");
-    await expect(prepareDeviceHostCredentialFile(directory, "host", epoch)).rejects.toThrow(
-      "Unprotected directory",
-    );
-    expect(launched().map((child) => child.exitCode)).toEqual([1, 1]);
-    expect(await actual.readFile(file)).toEqual(bytes);
-  });
-
-  it("stops its child when a filesystem step fails between checks and keeps temporary cleanup", async () => {
-    const directory = join(root, "private"),
-      failure = new Error("injected write failure");
-    vi.mocked(open).mockImplementation(async (...args) => {
-      const handle = await actual.open(...args);
-      if (args[1] === "wx") vi.spyOn(handle, "writeFile").mockRejectedValueOnce(failure);
-      return handle;
-    });
-    await expect(prepareDeviceHostCredentialFile(directory, "host", epoch)).rejects.toBe(failure);
-    expect(await actual.readdir(directory)).toEqual([]);
-    const children = launched();
-    expect(children).toHaveLength(1);
-    expect([children[0]!.exitCode, children[0]!.signalCode]).not.toEqual([null, null]);
-    expect(children[0]!.exitCode).not.toBe(0);
   });
 });

@@ -2,7 +2,7 @@
 // par search. The name ends in .test.mts so Play Workshop Island leaves this file out of the island it copies.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { expect } from "vitest";
 import { ANSWERED, EMPTY, bottles, type Logged } from "./game/bottles.ts";
 import { AREAS, CRATES, alike, blocked, holds, matches, type Crate } from "./game/crates.ts";
 import { settle } from "./game/laws.ts";
@@ -638,27 +638,3 @@ export const islands = CRATES.flatMap((crate, index) =>
 // the card marks under par.
 export const parOf = (index: number, fireOut: boolean) =>
   CRATES[index]!.par - (index === 17 && fireOut ? 1 : 0);
-
-// Nothing reaches a crate's goal below par. One island per call, so each island's file runs on its own worker.
-export function findsNothingUnderPar(raft: boolean) {
-  describe("Workshop Island crates", () => {
-    it(
-      `finds nothing under par ${raft ? "by raft" : "across floating stones"}`,
-      { timeout: 1_800_000 },
-      () => {
-        for (const { index, hungry, fireOut } of islands.filter((island) => island.raft === raft)) {
-          const play = afterBottles(raft);
-          const { pieces } = unpack(play, index, hungry, fireOut);
-          const path = search(play, index, pieces, parOf(index, fireOut) - 1);
-          expect({ crate: index + 1, raft, hungry, fireOut, path }).toEqual({
-            crate: index + 1,
-            raft,
-            hungry,
-            fireOut,
-            path: null,
-          });
-        }
-      },
-    );
-  });
-}

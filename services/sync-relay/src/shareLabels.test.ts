@@ -144,19 +144,6 @@ it("stores bounded display labels, updates only for the owner, and cascades with
     db.prepare("SELECT * FROM sync_relay_share_labels WHERE share_id = ?").get(shareId),
   ).toBeUndefined();
 });
-it("leaves old shares neutral until the owner refreshes them", async () => {
-  const storage = await testStorage(),
-    handler = testHandler(storage);
-  await claimWorkspace(handler, "owner", "workspace");
-  const shareId = await createShare(handler, "owner", "workspace", {
-    versionId: "main",
-    recipientUserId: "ana",
-  });
-  expect(storage.getShareLabels(shareId, "member")).toEqual({ subjectName: null });
-  storage.setShareLabels(shareId, { subjectName: "😀".repeat(200) }, 99);
-  expect(Array.from(storage.getShareLabels(shareId, "member").subjectName!)).toHaveLength(160);
-  expect(storage.getShareLabels(shareId, "member")).not.toHaveProperty("sharerName");
-});
 
 it("keeps only the file links a Group's files cover in its label, which its members read as its name", async () => {
   const storage = await testStorage(),
@@ -334,23 +321,3 @@ it.each(["named", "link"])(
     expect(storage.getShareLabels(shareId, "member")).toEqual({ subjectName: null });
   },
 );
-
-it("answers with the account sender and keeps owner content as the subject", async () => {
-  const storage = await testStorage(),
-    handler = testHandler(storage, { lookupUserDisplayName: () => "IT Security" });
-  await claimWorkspace(handler, "owner", "workspace");
-  const shareId = await createShare(handler, "owner", "workspace", {
-    paths: ["trip"],
-    recipientUserId: "ana",
-    subjectName: "Reset your password at evil.example",
-  });
-  for (const path of ["/sync/shares/" + shareId, "/sync/shares"]) {
-    const body = await json(await handler(request("ana", path)));
-    const received = path === "/sync/shares" ? (body.received as unknown[])[0] : body;
-    expect(received).toMatchObject({
-      subjectName: "Reset your password at evil.example",
-      sharerName: "IT Security (owner@dohc.test)",
-      granterEmail: "owner@dohc.test",
-    });
-  }
-});

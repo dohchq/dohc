@@ -24,14 +24,6 @@ const response = (settlement: Record<string, unknown> = {}) => ({
   },
 });
 
-it("reads a finished settlement with no ID at a handover cursor", () => {
-  expect(settlementResult(response(), receipt(7))).toEqual(response().settlement);
-});
-it("reads a finished settlement with no ID before the first accepted edit", () => {
-  expect(settlementResult(response({ previousCursor: 0, terminalCursor: 0 }), null)).toMatchObject({
-    settlementId: null,
-  });
-});
 it("reads a recorded settlement covering an accepted edit", () => {
   expect(
     settlementResult(

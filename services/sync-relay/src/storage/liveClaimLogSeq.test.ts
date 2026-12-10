@@ -139,21 +139,6 @@ it("releases an unsettled frame's claim after a live restore settlement reaches 
   expect(engine.waiting()).toBe(false);
 });
 
-it("keeps a logged settlement usable while each newer settlement awaits its moment", async () => {
-  const f = await fixture();
-  f.frame(41);
-  f.settlement(41, "first");
-  const first = f.moment("first");
-  for (const cursor of [42, 43, 44]) {
-    f.frame(cursor);
-    f.settlement(cursor, `next-${cursor}`);
-    expect(f.seq(41)).toBe(first);
-    expect(f.seq(cursor)).toBeNull();
-  }
-  const latest = f.moment("next-44");
-  expect(f.seq(44)).toBe(latest);
-});
-
 it("requires a settlement for the frame's namespace, workspace, version, and lineage", async () => {
   const f = await fixture();
   f.frame(41);

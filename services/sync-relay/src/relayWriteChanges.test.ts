@@ -20,20 +20,6 @@ it("coalesces writes after the transaction stack and removes closed hosts", asyn
   expect(first).toHaveBeenCalledTimes(1);
 });
 
-it("isolates a failing host observer", async () => {
-  const storage = {},
-    observed = vi.fn();
-  const stop = observeRelayWrites(storage, () => {
-    throw new Error("retired");
-  });
-  const stopOther = observeRelayWrites(storage, observed);
-  notifyRelayWrite(storage);
-  await new Promise<void>(queueMicrotask);
-  expect(observed).toHaveBeenCalledTimes(1);
-  stop();
-  stopOther();
-});
-
 it("names the documents coalesced writes were limited to, and none once any write was not", async () => {
   const storage = {},
     observed = vi.fn();

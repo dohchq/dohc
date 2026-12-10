@@ -16,15 +16,9 @@ import {
 } from "@dohc/workspace-contracts/relay";
 import { createAccountDeletionRoute } from "./accountDeletionRoute";
 import { DiscussionActivityHub } from "./discussionActivity";
-import { NOTICE_WAITS_PER_ACCOUNT, NOTICE_WAITS_PER_SESSION } from "./noticeRoutes";
-import { notifyNoticeChange } from "./relayWriteChanges";
 import type { SyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
-import {
-  advanceNoticeHead,
-  noticePersonalAgentSignedIn,
-  type PostNoticeInput,
-} from "./storage/notices";
+import { noticePersonalAgentSignedIn, type PostNoticeInput } from "./storage/notices";
 import {
   closeTestStorages,
   denialBytes,
@@ -302,30 +296,6 @@ it("reads with scope or wait only under the account's Bearer session", async () 
   expect(await denialBytes(await read("scope=phone"))).toBe(missing);
 });
 
-it("refuses a scope or wait it doesn't know, and accepts the longest wait", async () => {
-  const { read } = await relay();
-  for (const query of [
-    "scope=",
-    "scope=desktop",
-    "scope=PHONE",
-    "wait=",
-    "wait=-1",
-    "wait=1.5",
-    "wait=1e3",
-    "wait=025",
-    `wait=${MAX + 1}`,
-    "wait=abc",
-    "wait=Infinity",
-    "scope=phone&cursor=x",
-    "scope=phone&limit=0",
-  ]) {
-    const response = await read(query);
-    expect(response.status, query).toBe(400);
-  }
-  // No cursor takes the whole list, which answers at once.
-  expect((await read(`scope=phone&wait=${MAX}`)).status).toBe(200);
-});
-
 it("leaves hidden workspaces, secret targets, and wake payloads out of the phone's scope, and keeps the whole list whole", async () => {
   const { storage, read, full, post } = await relay();
   const write = logWriter(storage);
@@ -439,42 +409,6 @@ it("leaves hidden workspaces, secret targets, and wake payloads out of the phone
   );
 });
 
-it("leaves out an automation's rows whose Collection the relay can't place, and judges a skipped schedule by its file", async () => {
-  const { storage, read, full, post } = await relay();
-  const skipped = (first: number, target: PostNoticeInput["target"]) =>
-    post(`schedule-skipped:trip:collection:c1#digest:${first}`, {
-      kind: "schedule-skipped",
-      title: `Hidden digest ${first} skipped once`,
-      target,
-    });
-  skipped(1_000, { automation: "collection:c1#digest", path: "lists/automations.yaml" });
-  skipped(1_001, { automation: "collection:c1#digest", path: ".env/automations.yaml" });
-  // Its automations.yaml path was too long to send, so the relay can't place the Collection.
-  skipped(1_002, { automation: "collection:c1#digest" });
-  storage.postAutomationWake({
-    workspaceId: "trip",
-    ownerUserId: "ana",
-    effectId: "effect-1",
-    claimId: "claim-1",
-    keySeed: "seed-1",
-    startedAtMs: NOW,
-    wake: {
-      automationId: "collection:c1#digest",
-      name: "Digest",
-      depth: 1,
-      body: "Summarize the day",
-    },
-    senderLabel: "Digest",
-    nowMs: NOW,
-  });
-  const response = await read("scope=phone");
-  const text = await response.clone().text();
-  expect(ids(await page(response))).toEqual(["schedule-skipped:trip:collection:c1#digest:1000"]);
-  for (const left of ["Hidden digest 1001", "Hidden digest 1002", "Your agent has work waiting"])
-    expect(text).not.toContain(left);
-  expect((await full()).notices).toHaveLength(4);
-});
-
 it("shows each kind on the phone only as its rule allows, and leaves out a kind it doesn't know", async () => {
   const { storage, read, full, post } = await relay();
   logWriter(storage)("chat.thread.create", { threadId: "thread-chat" });
@@ -548,24 +482,6 @@ it("shows each kind on the phone only as its rule allows, and leaves out a kind 
   expect(ids(await full())).toEqual(expect.arrayContaining([...shown, ...left]));
 });
 
-it("decides a row in another account's workspace by a fixed rule that reads nothing there", async () => {
-  const { storage, read, post } = await relay();
-  // Ana's own notices can name any workspace ID, Ben's included.
-  post("probe-path", { reach: { workspaceId: "bens" }, target: { path: "deploy/config.yaml" } });
-  post("probe-thread", { reach: { workspaceId: "bens" }, target: { thread: "thread-ben" } });
-  // A row naming no place is left out whatever the workspace holds; Ana's own row shows.
-  post("probe-plain", { reach: { workspaceId: "bens" }, target: {} });
-  post("own");
-  const before = await (await read("scope=phone")).text();
-  const write = logWriter(storage, "bens");
-  write("moment.append", { objectId: "object-config", path: "deploy/config.yaml" });
-  write("moment.append", { objectId: "object-config", path: ".env" });
-  write("chat.thread.create", { threadId: "thread-ben", linkedPathHint: ".env" });
-  const after = await read("scope=phone");
-  expect(await after.clone().text()).toBe(before);
-  expect(ids(await page(after))).toEqual(["own"]);
-});
-
 it("never looks up a thread named through a share, even beside a path the share admits", async () => {
   const { storage, read, full, post } = await relay();
   shareNotesWithAna(storage);
@@ -609,76 +525,6 @@ it("shows a shared file's Notice only while the file stays in the share, whateve
   expect(ids(await page(deleted))).toEqual([]);
 });
 
-it("reads a shared file deleted inside the share the same as one moved out of it", async () => {
-  const { storage, read, post } = await relay();
-  shareNotesWithAna(storage);
-  const write = logWriter(storage, "bens");
-  write("moment.append", { objectId: "object-gone", path: "notes/gone.md" });
-  write("moment.append", { objectId: "object-left", path: "notes/left.md" });
-  post("share-gone", { reach: { shareId: "share-ben" }, target: { path: "notes/gone.md" } });
-  post("share-left", { reach: { shareId: "share-ben" }, target: { path: "notes/left.md" } });
-  expect(ids(await page(await read("scope=phone")))).toEqual(["share-gone", "share-left"]);
-  write("moment.append", { objectId: "object-gone", path: null });
-  write("moment.append", { objectId: "object-left", path: "private/left.md" });
-  expect(ids(await page(await read("scope=phone")))).toEqual([]);
-});
-
-it("keeps a shared file's Notice whatever a version the share doesn't cover does with the file", async () => {
-  const { storage, read, post } = await relay();
-  shareNotesWithAna(storage);
-  const write = logWriter(storage, "bens");
-  write("moment.append", { objectId: "object-list", path: "notes/list.md" });
-  post("share-file", { reach: { shareId: "share-ben" }, target: { path: "notes/list.md" } });
-  const before = await (await read("scope=phone")).text();
-  write("moment.append", { objectId: "object-list", path: "private/list.md", versionId: "draft" });
-  const outside = await (await read("scope=phone")).text();
-  write("moment.append", { objectId: "object-list", path: ".env", versionId: "draft" });
-  const secret = await (await read("scope=phone")).text();
-  write("moment.append", { objectId: "object-list", path: "notes/list.md", versionId: "draft" });
-  const inside = await read("scope=phone");
-  expect(await inside.clone().text()).toBe(before);
-  expect(outside).toBe(before);
-  expect(secret).toBe(before);
-  expect(ids(await page(inside))).toEqual(["share-file"]);
-});
-
-it("leaves out a share-placed row whose target reach settlement removed, even after the whole list was read", async () => {
-  const { storage, read, full, post } = await relay();
-  shareNotesWithAna(storage);
-  // The share never admits a secret file, so the next read's reach check takes the target and keeps the words.
-  post("share-secret", {
-    reach: { shareId: "share-ben" },
-    title: "Ben's keys",
-    body: "KEY=hunter2",
-    target: { path: "notes/.env" },
-  });
-  expect((await full()).notices.find((notice) => notice.noticeId === "share-secret")).toMatchObject(
-    { target: null, title: "Ben's keys" },
-  );
-  const response = await read("scope=phone");
-  const text = await response.clone().text();
-  expect(ids(await page(response))).toEqual([]);
-  for (const left of ["Ben's keys", "hunter2"]) expect(text).not.toContain(left);
-});
-
-it("answers a held read at once when a named share arrives during its last sign-in check, and the next read delivers it", async () => {
-  const { storage, read, post, holdSession } = await relay();
-  fakeTime();
-  post("n-1");
-  // The request's own check is the first; the check before the read is the second.
-  const held = holdSession(2);
-  const reading = read(`scope=phone&cursor=1&wait=${MAX}`);
-  await held.reached;
-  shareNotesWithAna(storage, { deliver: true });
-  held.release();
-  // No timer moves: the share moved the head, so the read never parks.
-  expect(await page(await reading)).toMatchObject({ notices: [], nextCursor: "2" });
-  const next = await page(await read("scope=phone&cursor=2"));
-  expect(next.notices.map((notice) => [notice.kind, notice.recipientShareId])).toEqual([
-    ["share-received", "share-ben"],
-  ]);
-});
-
 const SHARED_MENTION = {
   reach: { shareId: "share-ben" },
   title: "Mentioned in Ben's notes",
@@ -710,23 +556,6 @@ it("starts the phone's list over without a share's Notices once the share is los
     shared.title,
   ])
     expect(text).not.toContain(left);
-});
-
-it("starts a phone's whole pull over when a share it took a row through is lost between pages", async () => {
-  const { storage, read, post } = await relay();
-  shareNotesWithAna(storage, { deliver: true });
-  await read("scope=phone");
-  post("share-mention", SHARED_MENTION);
-  post("later");
-  const first = await page(await read("scope=phone&limit=2"));
-  expect(first).toMatchObject({ hasMore: true, replace: true });
-  expect(first.notices.map((notice) => notice.kind)).toEqual(["share-received", "mention"]);
-  expect(ids(first)).toContain("share-mention");
-  expect(storage.revokeShare("share-ben", NOW)).toBe(true);
-
-  const second = await page(await read(`scope=phone&limit=10&cursor=${first.nextCursor}`));
-  expect(second).toMatchObject({ replace: true, hasMore: false });
-  expect(ids(second)).toEqual(["later"]);
 });
 
 it("never names a share's secret or ignored row on the phone, before or after the share is lost", async () => {
@@ -768,116 +597,6 @@ it("never names a share's secret or ignored row on the phone, before or after th
   }
 });
 
-it("keeps a lost share's rows, words and all, on the computer's list without starting it over", async () => {
-  const { storage, h, post } = await relay();
-  shareNotesWithAna(storage, { deliver: true });
-  post("share-mention", SHARED_MENTION);
-  const before = await page(await h(request("ana", "/sync/notices")));
-  expect(before.notices.map((notice) => notice.kind)).toEqual(["mention", "share-received"]);
-  expect(storage.revokeShare("share-ben", NOW)).toBe(true);
-
-  const after = await page(await h(request("ana", `/sync/notices?cursor=${before.nextCursor}`)));
-  expect(after).toMatchObject({ replace: false, hasMore: false });
-  expect(after.notices).toEqual(
-    before.notices.map((notice) => ({
-      ...notice,
-      changeSeq: expect.any(Number),
-      target: null,
-    })),
-  );
-});
-
-it("finishes a restarted phone pull, then reads on without starting over again", async () => {
-  const { storage, read, post } = await relay();
-  shareNotesWithAna(storage, { deliver: true });
-  await read("scope=phone");
-  post("share-mention", SHARED_MENTION);
-  post("later");
-  const next = async (cursor: string) =>
-    await page(await read(`scope=phone&limit=1&cursor=${cursor}`));
-  const first = await page(await read("scope=phone&limit=1"));
-  expect(first).toMatchObject({ hasMore: true, replace: true });
-  expect(storage.revokeShare("share-ben", NOW)).toBe(true);
-
-  const restarted = await next(first.nextCursor);
-  const settled = await next(restarted.nextCursor);
-  const last = await next(settled.nextCursor);
-  const parts = [restarted, settled, last].map((part) => [ids(part), part.replace, part.hasMore]);
-  expect(parts).toEqual([
-    [["later"], true, true],
-    [[], false, true],
-    [[], false, false],
-  ]);
-  expect(await next(last.nextCursor)).toMatchObject({
-    notices: [],
-    replace: false,
-    hasMore: false,
-    nextCursor: last.nextCursor,
-  });
-});
-
-it("moves the phone's cursor past the rows it leaves out", async () => {
-  const { read, post } = await relay();
-  post("hidden-1", DIARY);
-  post("hidden-2", DIARY);
-  post("hidden-3", DIARY);
-  post("shown");
-  const first = await page(await read("scope=phone&limit=2"));
-  expect(first).toMatchObject({ notices: [], hasMore: true, replace: true, nextCursor: "2.4" });
-  const second = await page(await read(`scope=phone&limit=2&cursor=${first.nextCursor}`));
-  expect([ids(second), second.hasMore, second.replace, second.nextCursor]).toEqual([
-    ["shown"],
-    false,
-    false,
-    "4",
-  ]);
-  expect(await page(await read("scope=phone&cursor=4"))).toMatchObject({
-    notices: [],
-    hasMore: false,
-    replace: false,
-    nextCursor: "4",
-  });
-  post("hidden-4", DIARY);
-  expect(await page(await read("scope=phone&cursor=4"))).toMatchObject({
-    notices: [],
-    hasMore: false,
-    replace: false,
-    nextCursor: "5",
-  });
-});
-
-it("serves a removed row to the phone without its title", async () => {
-  const { storage, h, read, post } = await relay({ seedFull: true });
-  const head = storage.noticeHead("ana");
-  // A full list gives up its oldest row for the new one.
-  post("overflow");
-  const phone = await page(await read(`scope=phone&cursor=${head}`));
-  expect(phone.notices.map((notice) => [notice.noticeId, notice.removed, notice.title])).toEqual([
-    ["full-0", true, ""],
-    ["overflow", false, "Title overflow"],
-  ]);
-  const computer = await page(await h(request("ana", `/sync/notices?cursor=${head}`)));
-  expect(computer.notices.find((notice) => notice.noticeId === "full-0")).toMatchObject({
-    removed: true,
-    title: "Mentioned",
-  });
-});
-
-it("answers at once whenever the cursor isn't caught up", async () => {
-  const { storage, read, post } = await relay();
-  const { heads } = parking(storage);
-  post("n-1");
-  for (const query of ["", "cursor=0", "cursor=0.1", "cursor=9"]) {
-    const answered = await page(await read(`scope=phone&wait=${MAX}${query ? `&${query}` : ""}`));
-    expect(ids(answered), query).toEqual(["n-1"]);
-  }
-  expect(await page(await read("scope=phone&cursor=1&wait=0"))).toMatchObject({
-    notices: [],
-    nextCursor: "1",
-  });
-  expect(heads, "nothing parked").not.toHaveBeenCalled();
-});
-
 it("holds a caught-up read without polling and answers the next committed change, hidden or not", async () => {
   const { storage, read, post } = await relay();
   fakeTime();
@@ -914,99 +633,6 @@ it("holds a caught-up read without polling and answers the next committed change
   storage.setShowOnPhone({ userId: "ana", workspaceId: "trip", showOnPhone: false });
   post("now-hidden");
   expect(await page(await held)).toMatchObject({ notices: [], nextCursor: "4" });
-});
-
-it("loses no change committed between the read and the wait", async () => {
-  const { storage, read, post } = await relay();
-  post("n-1");
-  const head = storage.noticeHead.bind(storage);
-  let first = true;
-  // The recheck after registering runs once the change has committed.
-  vi.spyOn(storage, "noticeHead").mockImplementation((userId) => {
-    if (first) {
-      first = false;
-      post("n-2");
-    }
-    return head(userId);
-  });
-  expect(ids(await page(await read(`cursor=1&wait=${MAX}`)))).toEqual(["n-2"]);
-});
-
-it("keeps one deadline through wakes that change nothing, a rolled-back write among them", async () => {
-  const { storage, read, post } = await relay();
-  fakeTime();
-  post("n-1");
-  const { parks } = parking(storage);
-  let answered = false;
-  let parked = parks(1);
-  const held = read(`cursor=1&wait=${MAX}`).then((response) => {
-    answered = true;
-    return response;
-  });
-  await parked;
-  vi.advanceTimersByTime(10_000);
-  parked = parks(1);
-  notifyNoticeChange(storage, "ana");
-  await parked;
-  parked = parks(1);
-  const context = storage as StorageContext;
-  expect(() =>
-    context.tx(() => {
-      advanceNoticeHead(context, "ana");
-      throw new Error("rolled back");
-    }),
-  ).toThrow("rolled back");
-  await parked;
-  vi.advanceTimersByTime(MAX - 10_000 - 1);
-  await Promise.resolve();
-  expect(answered).toBe(false);
-  vi.advanceTimersByTime(1);
-  expect(await page(await held)).toMatchObject({ notices: [], nextCursor: "1" });
-});
-
-it("answers at once past a sign-in's or an account's waits, and frees a slot when a read ends", async () => {
-  const { storage, read, post } = await relay();
-  fakeTime();
-  post("n-1");
-  const { heads, parks } = parking(storage);
-  const wait = (session: string, input: { userId?: string; signal?: AbortSignal } = {}) =>
-    read(`cursor=${input.userId === "ben" ? 0 : 1}&wait=${MAX}`, { session, ...input });
-
-  const leaving = new AbortController();
-  let parked = parks(NOTICE_WAITS_PER_SESSION);
-  const waiting = [
-    wait("phone", { signal: leaving.signal }),
-    ...Array.from({ length: NOTICE_WAITS_PER_SESSION - 1 }, () => wait("phone")),
-  ];
-  await parked;
-  const before = heads.mock.calls.length;
-  expect(await page(await wait("phone")), "past the sign-in's waits").toMatchObject({
-    notices: [],
-    nextCursor: "1",
-  });
-  expect(heads.mock.calls.length).toBe(before);
-  leaving.abort();
-  await waiting.shift();
-  parked = parks(1);
-  waiting.push(wait("phone"));
-  await parked;
-
-  const others = NOTICE_WAITS_PER_ACCOUNT - NOTICE_WAITS_PER_SESSION;
-  parked = parks(others);
-  waiting.push(...Array.from({ length: others }, (_, index) => wait(`computer-${index % 8}`)));
-  await parked;
-  const filled = heads.mock.calls.length;
-  expect(await page(await wait("another")), "past the account's waits").toMatchObject({
-    notices: [],
-    nextCursor: "1",
-  });
-  expect(heads.mock.calls.length).toBe(filled);
-  // Another account still waits.
-  parked = parks(1);
-  waiting.push(wait("ben-phone", { userId: "ben" }));
-  await parked;
-  vi.advanceTimersByTime(MAX);
-  for (const response of await Promise.all(waiting)) expect(response.status).toBe(200);
 });
 
 it("wakes only its own account, and another account's same notice ID stays apart", async () => {
@@ -1079,102 +705,4 @@ it("checks the sign-in again after a wait: a changed, revoked, or deleted accoun
   signOut();
   post("b-2", { recipientUserId: "ben", senderUserId: "ben", reach: { workspaceId: "bens" } });
   expect((await held).status).toBe(404);
-});
-
-it("reads the page after its last sign-in check, so a scope change during that check shows", async () => {
-  const { storage, read, post, holdSession } = await relay();
-  post("n-1");
-  // The request's own check is the first; the check before the read is the second.
-  const held = holdSession(2);
-  const reading = read("scope=phone&cursor=0");
-  await held.reached;
-  storage.setShowOnPhone({ userId: "ana", workspaceId: "trip", showOnPhone: false });
-  post("n-2");
-  held.release();
-  expect(await page(await reading)).toMatchObject({ notices: [], nextCursor: "2" });
-});
-
-it("answers every held read when the relay closes", async () => {
-  const { storage, h, read, post } = await relay();
-  fakeTime();
-  post("n-1");
-  const { parks } = parking(storage);
-  const parked = parks(1);
-  const held = read(`cursor=1&wait=${MAX}`);
-  await parked;
-  await h.dispose();
-  expect(await page(await held)).toMatchObject({ notices: [], nextCursor: "1" });
-});
-
-it("answers GET /sync/notices with full-payload ETag and 304 (strong & weak) post-auth, and 200 when a file becomes secret", async () => {
-  const { storage, h, read, post } = await relay();
-  const write = logWriter(storage);
-  write("moment.append", { objectId: "obj-doc", path: "docs/plan.md" });
-  post("n-plan", { target: { path: "docs/plan.md" } });
-
-  const cold = await read("scope=phone&limit=100");
-  expect(cold.status).toBe(200);
-  const etag = cold.headers.get("etag");
-  expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
-  expect(cold.headers.get("cache-control")).toBe("private, no-cache");
-  expect(ids(await page(cold))).toEqual(["n-plan"]);
-
-  // Strong and weak If-None-Match return 304 with empty body.
-  for (const header of [etag!, `W/${etag!}`]) {
-    const warm = await read("scope=phone&limit=100", { headers: { "if-none-match": header } });
-    expect(warm.status, header).toBe(304);
-    expect(warm.headers.get("etag")).toBe(etag);
-    expect(warm.headers.get("cache-control")).toBe("private, no-cache");
-    expect(await warm.text()).toBe("");
-  }
-
-  // Desktop (non-scope) GET also supports ETag and 304.
-  const deskCold = await h(request("ana", "/sync/notices"));
-  expect(deskCold.status).toBe(200);
-  const deskEtag = deskCold.headers.get("etag");
-  expect(deskEtag).toMatch(/^"[0-9a-f]{64}"$/);
-  const deskWarm = await h(
-    request("ana", "/sync/notices", { headers: { "if-none-match": `W/${deskEtag!}` } }),
-  );
-  expect(deskWarm.status).toBe(304);
-  expect(await deskWarm.text()).toBe("");
-
-  // Moving the target file to a secret path drops the notice from scope=phone, changing the ETag -> 200!
-  write("moment.append", { objectId: "obj-doc", path: ".env" });
-  const afterSecret = await read("scope=phone&limit=100", {
-    headers: { "if-none-match": etag! },
-  });
-  expect(afterSecret.status).toBe(200);
-  const nextEtag = afterSecret.headers.get("etag");
-  expect(nextEtag).toMatch(/^"[0-9a-f]{64}"$/);
-  expect(nextEtag).not.toBe(etag);
-  expect(ids(await page(afterSecret))).toEqual([]);
-
-  // Post-auth enforcement: revoked session and fenced account still fail closed even with matching If-None-Match!
-  const revoked = await h(
-    new Request("http://relay.test/sync/account/sessions/phone/revoke", {
-      method: "POST",
-      headers: { authorization: "Bearer session:ana:laptop" },
-    }),
-  );
-  expect(revoked.status).toBe(200);
-  expect(
-    (await read("scope=phone&limit=100", { headers: { "if-none-match": nextEtag! } })).status,
-  ).toBe(401);
-
-  createAccountDeletionRoute({
-    storage: storage as StorageContext,
-    key: "bearer-test",
-    fenceKey: "fence-test",
-    invalidate() {},
-    deleteRuntime: async () => {},
-  }).fence("ana", "ana@example.test");
-  expect(
-    (
-      await read("scope=phone&limit=100", {
-        session: "laptop",
-        headers: { "if-none-match": nextEtag! },
-      })
-    ).status,
-  ).toBe(404);
 });

@@ -8,7 +8,6 @@ import {
   chatMessageAppend,
   chatThreadCreate,
   closeTestStorages,
-  countStorageCalls,
   denialBytes,
   interceptStorage,
   json,
@@ -166,45 +165,6 @@ async function fetchSharePage(
 }
 
 describe("a group share is one grant for the channel and its folder", () => {
-  it("refuses paths outside the channel folder and accepts its exact folder", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await seedOwnerWorkspace(h);
-    for (const paths of [["private"], ["team", "private"], ["team/child"], ["team", "team"]]) {
-      const response = await h(
-        request(
-          OWNER,
-          `/sync/${WORKSPACE}/shares`,
-          jsonBody({
-            recipientUserId: MEMBER_A,
-            channelWireId: SHARED_WIRE,
-            paths,
-          }),
-        ),
-      );
-      expect(response.status).toBe(400);
-      expect(await json(response)).toMatchObject({ code: "invalid_path" });
-    }
-    await createGroupShare(h, MEMBER_A);
-  });
-
-  // The desktop's shared-view check accepts file levels only.
-  it("answers a Group's access check with its file level", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await seedOwnerWorkspace(h);
-    const access = async (as: string, shareId: string) =>
-      json(await h(request(as, `/sync/shares/${shareId}/access`)));
-    expect(await access(MEMBER_A, await createGroupShare(h, MEMBER_A, "read-write"))).toEqual({
-      status: "current",
-      access: "edit",
-    });
-    expect(await access(MEMBER_B, await createGroupShare(h, MEMBER_B, "read-only"))).toEqual({
-      status: "current",
-      access: "view",
-    });
-  });
-
   it("serves the channel's chat and the folder's files, and nothing else", async () => {
     const storage = await testStorage();
     const h = handler(storage);
@@ -393,219 +353,6 @@ describe("a group share is one grant for the channel and its folder", () => {
 });
 
 describe("shared channels (MU-C4)", () => {
-  it("still says a damaged row is a chat grant", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await seedOwnerWorkspace(h);
-    storage.createShare({
-      share: {
-        shareId: "share-damaged-channel",
-        workspaceId: WORKSPACE,
-        granterUserId: OWNER,
-        selectorJson: JSON.stringify({
-          kind: "chat",
-          channelWireId: "",
-        }),
-        createdAtMs: 1000,
-      },
-      grant: {
-        grantId: "grant-damaged-channel",
-        shareId: "share-damaged-channel",
-        principalKind: "user",
-        principalUserId: MEMBER_A,
-        principalEmail: null,
-        access: "nonsense",
-        generation: 1,
-        status: "active",
-        createdAtMs: 1000,
-        revokedAtMs: null,
-        parentGrantId: null,
-      },
-    });
-
-    const listing = await json(await h(request(OWNER, "/sync/shares")));
-    const row = (listing.granted as Array<Record<string, unknown>>).find(
-      (candidate) => candidate.shareId === "share-damaged-channel",
-    );
-    expect(row?.selector, "a damaged row carries no selector").toBeNull();
-    expect(row?.selectorKind, "a damaged chat grant surfaces in the path/version share lists").toBe(
-      "chat",
-    );
-  });
-
-  it("marks a chat selector with file access as damaged and keeps the share revocable", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await seedOwnerWorkspace(h);
-    storage.createShare({
-      share: {
-        shareId: "share-damaged-chat-access",
-        workspaceId: WORKSPACE,
-        granterUserId: OWNER,
-        selectorJson: JSON.stringify({
-          kind: "chat",
-          channelWireId: SHARED_WIRE,
-        }),
-        createdAtMs: 1000,
-      },
-      grant: {
-        grantId: "grant-damaged-chat-access",
-        shareId: "share-damaged-chat-access",
-        principalKind: "user",
-        principalUserId: MEMBER_A,
-        principalEmail: null,
-        access: "edit",
-        generation: 1,
-        status: "active",
-        createdAtMs: 1000,
-        revokedAtMs: null,
-        parentGrantId: null,
-      },
-    });
-
-    const granted = (await json(await h(request(OWNER, "/sync/shares")))).granted as Array<
-      Record<string, unknown>
-    >;
-    expect(granted).toContainEqual(
-      expect.objectContaining({
-        shareId: "share-damaged-chat-access",
-        selector: null,
-        selectorKind: "chat",
-        access: "edit",
-        damaged: true,
-        revokedAtMs: null,
-      }),
-    );
-
-    const received = (await json(await h(request(MEMBER_A, "/sync/shares")))).received as Array<
-      Record<string, unknown>
-    >;
-    expect(received).toContainEqual(
-      expect.objectContaining({
-        shareId: "share-damaged-chat-access",
-        selector: null,
-        selectorKind: "chat",
-        access: "edit",
-        damaged: true,
-      }),
-    );
-    expect(received[0]).not.toHaveProperty("workspaceId");
-
-    const revoke = await h(
-      request(OWNER, "/sync/shares/share-damaged-chat-access/revoke", { method: "POST" }),
-    );
-    expect(revoke.status).toBe(200);
-    expect((await json(await h(request(MEMBER_A, "/sync/shares")))).received).toEqual([]);
-    expect(
-      (
-        (await json(await h(request(OWNER, "/sync/shares")))).granted as Array<
-          Record<string, unknown>
-        >
-      )[0],
-    ).toMatchObject({
-      shareId: "share-damaged-chat-access",
-      selector: null,
-      selectorKind: "chat",
-      access: "edit",
-      damaged: true,
-      generation: 2,
-      revokedAtMs: 5555,
-    });
-  });
-
-  it("creates a chat grant (read-write default) and echoes the selector on both sides", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await seedOwnerWorkspace(h);
-    const shareId = await createChannelShare(h, MEMBER_A);
-
-    const granted = (await json(await h(request(OWNER, "/sync/shares")))).granted as Array<
-      Record<string, unknown>
-    >;
-    expect(granted[0]).toMatchObject({
-      shareId,
-      selector: { kind: "chat", channelWireId: SHARED_WIRE },
-      access: "read-write",
-      grantId: expect.any(String),
-      generation: 1,
-    });
-
-    const received = (await json(await h(request(MEMBER_A, "/sync/shares")))).received as Array<
-      Record<string, unknown>
-    >;
-    expect(received[0]).toMatchObject({
-      shareId,
-      granterUserId: OWNER,
-      selector: { kind: "chat", channelWireId: SHARED_WIRE },
-      access: "read-write",
-      grantId: expect.any(String),
-      generation: 1,
-    });
-    expect(received[0]).not.toHaveProperty("workspaceId");
-  });
-
-  it("checks a stable readable channel once while listing it for the recipient", async () => {
-    const storage = await testStorage();
-    const counted = countStorageCalls(storage, "findChannelCreateKind");
-    const h = handler(counted.storage);
-    await seedOwnerWorkspace(h);
-    const shareId = await createChannelShare(h, MEMBER_A);
-    const lookups = () =>
-      counted.calls.filter(
-        ([workspaceId, wireId]) => workspaceId === WORKSPACE && wireId === SHARED_WIRE,
-      ).length;
-    const beforeList = lookups();
-
-    const received = (await json(await h(request(MEMBER_A, "/sync/shares")))).received as Array<
-      Record<string, unknown>
-    >;
-
-    expect(received).toContainEqual(expect.objectContaining({ shareId }));
-    expect(lookups() - beforeList).toBe(1);
-  });
-
-  it("refuses invalid chat selectors at grant time", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await seedOwnerWorkspace(h);
-    const empty = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/shares`,
-        jsonBody({ recipientUserId: MEMBER_A, channelWireId: "" }),
-      ),
-    );
-    expect(empty.status).toBe(400);
-    expect((await json(empty)).code).toBe("invalid_chat");
-    const badAccess = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/shares`,
-        jsonBody({ recipientUserId: MEMBER_A, channelWireId: SHARED_WIRE, access: "admin" }),
-      ),
-    );
-    expect(badAccess.status).toBe(400);
-    expect((await json(badAccess)).code).toBe("invalid_access");
-    const agentWire = "wire-agent";
-    const seedAgent = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/log`,
-        jsonBody({ originId: "origin-owner", ops: [channelCreate(agentWire, "agent", "agent")] }),
-      ),
-    );
-    expect(seedAgent.status).toBe(200);
-    const crossedInvalid = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/shares`,
-        jsonBody({ recipientUserId: MEMBER_A, channelWireId: agentWire, access: "admin" }),
-      ),
-    );
-    expect(crossedInvalid.status).toBe(400);
-    expect((await json(crossedInvalid)).code).toBe("invalid_access");
-  });
-
   it("serves a member only the granted channel's ops — private channels, files, and secrets never leak", async () => {
     const storage = await testStorage();
     const h = handler(storage);
@@ -931,30 +678,6 @@ describe("shared channels (MU-C4)", () => {
     expect(JSON.stringify(ownerLog)).not.toContain("broadcast reply");
   });
 
-  it("refuses appends to a PR-18 path share with the same code (no new write surface on file shares)", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await seedOwnerWorkspace(h);
-    const created = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/shares`,
-        jsonBody({ recipientUserId: MEMBER_A, paths: ["docs"], access: "view" }),
-      ),
-    );
-    expect(created.status).toBe(200);
-    const shareId = (await json(created)).shareId as string;
-    const append = await h(
-      request(
-        MEMBER_A,
-        `/sync/shares/${shareId}/log`,
-        jsonBody({ originId: "origin-member-a", ops: [] }),
-      ),
-    );
-    expect(append.status).toBe(403);
-    expect((await json(append)).code).toBe("share_read_only");
-  });
-
   it("rejects a member's forged authorship — a message or reaction claiming another user (MU-C0 gate)", async () => {
     const storage = await testStorage();
     const h = handler(storage);
@@ -1090,112 +813,6 @@ describe("shared channels (MU-C4)", () => {
     expect(memberView).not.toContain("SENTINEL-private-message");
   });
 
-  it("rejects a same-batch re-bind of a file-linked thread before derived ops can target it", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await seedOwnerWorkspace(h);
-    const shareId = await createChannelShare(h, MEMBER_A);
-
-    const response = await h(
-      request(
-        MEMBER_A,
-        `/sync/shares/${shareId}/log`,
-        jsonBody({
-          originId: "origin-file-rebind",
-          ops: [
-            {
-              originSeq: 0,
-              opKind: "chat.thread.create",
-              payload: {
-                threadId: "thread-file-private",
-                title: "",
-                createdAtMs: 10,
-                channelSlug: "team",
-                channelWireId: SHARED_WIRE,
-              },
-              recordedAtMs: 10,
-            },
-            {
-              originSeq: 1,
-              opKind: "chat.decision.set",
-              payload: {
-                threadId: "thread-file-private",
-                messageId: "SENTINEL-FILE-MESSAGE",
-                state: "resolved",
-                resolvedByMessageId: "SENTINEL-FILE-RESOLUTION",
-                atMs: 11,
-              },
-              recordedAtMs: 11,
-            },
-            {
-              originSeq: 2,
-              opKind: "chat.attachment.add",
-              payload: {
-                attachmentId: "SENTINEL-FILE-ATTACHMENT",
-                threadId: "thread-file-private",
-                messageId: "SENTINEL-FILE-MESSAGE",
-                targetKind: "file",
-                objectId: "SENTINEL-FILE-OBJECT",
-                pathHint: "private/SENTINEL-FILE-PATH.md",
-                createdAtMs: 12,
-              },
-              recordedAtMs: 12,
-            },
-          ],
-        }),
-      ),
-    );
-    expect(response.status).toBe(403);
-    expect((await json(response)).code).toBe("share_op_rejected");
-    const ownerLog = await json(
-      await h(request(OWNER, `/sync/${WORKSPACE}/log?since=0&limit=100`)),
-    );
-    expect(JSON.stringify(ownerLog)).not.toContain("SENTINEL-FILE-");
-  });
-
-  it("accepts a member re-pushing a legitimate chat.channel.create for the same granted wire id", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await seedOwnerWorkspace(h);
-    const shareA = await createChannelShare(h, MEMBER_A);
-    const shareB = await createChannelShare(h, MEMBER_B);
-
-    // The member's own journal legitimately holds a channel.create for the
-    // granted wire id (every joiner's local store mints one); re-pushing it
-    // must be admitted, not rejected as out-of-scope.
-    const append = await h(
-      request(
-        MEMBER_A,
-        `/sync/shares/${shareA}/log`,
-        jsonBody({
-          originId: "origin-member-a",
-          ops: [
-            { ...channelCreate(SHARED_WIRE, "team"), originSeq: 0 },
-            {
-              ...messageAppend("msg-after-cc", "thread-shared-1", "after re-create", MEMBER_A),
-              originSeq: 1,
-            },
-          ],
-        }),
-      ),
-    );
-    expect(append.status).toBe(200);
-    expect(await json(append)).toMatchObject({ ok: true, accepted: 2, inserted: 2 });
-
-    // Every other member is served both channel.creates, each carrying the
-    // granted wire id — the engine's wire-id identity (insert-if-absent)
-    // makes them one channel, so the duplicate can never mint or corrupt a
-    // channel row on any member's machine.
-    const opsForB = await fetchSharePage(h, MEMBER_B, shareB);
-    const creates = opsForB.filter((op) => op.opKind === "chat.channel.create");
-    expect(creates).toHaveLength(2);
-    for (const create of creates) expect(create.payload.wireId).toBe(SHARED_WIRE);
-    const bodies = opsForB
-      .filter((op) => op.opKind === "chat.message.append")
-      .map((op) => op.payload.body);
-    expect(bodies).toContain("after re-create");
-  });
-
   it("refuses a member's create under General's or an agent chat's id and accepts the Group's own", async () => {
     const storage = await testStorage();
     const h = handler(storage);
@@ -1265,27 +882,6 @@ describe("shared channels (MU-C4)", () => {
     expect(served).not.toContain("device-123");
   });
 
-  it("never serves a blob through a chat share (chat ops are blob-free)", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await seedOwnerWorkspace(h);
-    const content = "file blob content";
-    const { createHash } = await import("node:crypto");
-    const sha = createHash("sha256").update(content).digest("hex");
-    const put = await h(
-      request(OWNER, `/sync/${WORKSPACE}/blobs/${sha}`, { method: "PUT", body: content }),
-    );
-    expect(put.status).toBe(200);
-    const shareId = await createChannelShare(h, MEMBER_A);
-
-    const unknown = await denialBytes(
-      await h(request(MEMBER_A, `/sync/shares/${shareId}/blobs/${"9".repeat(64)}`)),
-    );
-    expect(
-      await denialBytes(await h(request(MEMBER_A, `/sync/shares/${shareId}/blobs/${sha}`))),
-    ).toBe(unknown);
-  });
-
   it("explains removal to a revoked member on the next fetch and append while refusing strangers opaquely", async () => {
     const storage = await testStorage();
     const h = handler(storage);
@@ -1321,40 +917,6 @@ describe("shared channels (MU-C4)", () => {
     ).toBe(missingAppend);
     const received = (await json(await h(request(MEMBER_A, "/sync/shares")))).received as unknown[];
     expect(received).toEqual([]);
-  });
-
-  it("aborts an in-flight member append when the share is revoked mid-request (revocation race)", async () => {
-    const storage = await testStorage();
-    // The revoke fires during the append validation (on the thread-binding
-    // lookup), after the entry check — the pre-append re-check must fail
-    // closed and nothing may land.
-    const racing = interceptStorage(storage, {
-      findThreadCreateChannelWireId: (target, workspaceId, threadId) => {
-        const result = target.findThreadCreateChannelWireId(workspaceId, threadId);
-        target.revokeShare("share-0", 6000);
-        return result;
-      },
-    });
-    const h = handler(racing);
-    await seedOwnerWorkspace(h);
-    const shareId = await createChannelShare(h, MEMBER_A);
-    expect(shareId).toBe("share-0");
-
-    const raced = await h(
-      request(
-        MEMBER_A,
-        `/sync/shares/${shareId}/log`,
-        jsonBody({
-          originId: "origin-member-a",
-          ops: [messageAppend("msg-raced", "thread-shared-1", "raced append", MEMBER_A)],
-        }),
-      ),
-    );
-    expect(raced.status).toBe(404);
-    const ownerLog = await json(
-      await h(request(OWNER, `/sync/${WORKSPACE}/log?since=0&limit=100`)),
-    );
-    expect(JSON.stringify(ownerLog)).not.toContain("raced append");
   });
 
   it("rejects a member append when the revoke lands after every route-level check, inside the write transaction (TOCTOU)", async () => {

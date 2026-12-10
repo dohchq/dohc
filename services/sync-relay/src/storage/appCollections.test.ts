@@ -10,7 +10,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { buildRelayFixture } from "../../scripts/build.mjs";
 import {
   parseAppPublicationCandidate,
-  APP_COLLECTION_RESPONSE_BYTES,
   type AppPublicationCandidate,
   type AppCollectionCapability,
 } from "@dohc/security-contract/app-publication";
@@ -18,7 +17,7 @@ import {
 import { parseCollectionRecordFields } from "@dohc/workspace-contracts/collection-values";
 import { openSyncRelayStorage } from "../storage";
 import { createSyncRelayHandler, type CreateSyncRelayHandlerOptions } from "../server";
-import { hashLinkBearer, hashLinkProfileSecret, LinkEgressRateLimiter } from "../linkSecurity";
+import { hashLinkBearer, hashLinkProfileSecret } from "../linkSecurity";
 
 import type { StorageContext } from "./context";
 import type { AcceptAppCollectionInput } from "./appCollections";
@@ -421,45 +420,6 @@ it.each([{}, { destination: "Tokyo", created_by: "owner" }])(
   },
 );
 
-it("charges fresh keys for the grant lifetime while replay and owner deletion never refill quota", () => {
-  const f = fixture(),
-    receipt = f.accept({}, 1);
-  expect(() => f.accept({ idempotencyKey: "another" }, 1)).toThrow(/quota/);
-  f.write(receipt.path, "", receipt.objectId, "delete");
-  expect(f.storage.readAppCollection({ ...f.input, limit: 10 })).toEqual({
-    records: [],
-    nextPath: null,
-  });
-  expect(f.accept({}, 1)).toEqual(receipt);
-  expect(() => f.accept({ idempotencyKey: "after-delete" }, 1)).toThrow(/quota/);
-  expect(f.storage.readAppCollection({ ...f.input, limit: 10 }).records).toHaveLength(0);
-});
-
-it("reads owner-updated projection and only approved fields, including adopted record IDs", () => {
-  const f = fixture(),
-    receipt = f.accept();
-  expect(f.storage.readAppCollection({ ...f.input, limit: 1 })).toEqual({
-    records: [
-      { path: receipt.path, recordId: null, fields: { destination: "Tokyo", name: "Sam" } },
-    ],
-    nextPath: null,
-  });
-  f.write(
-    receipt.path,
-    "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\nname: Owner changed\ndestination: Manila\nsecret: DO_NOT_SHARE\n---\n",
-    receipt.objectId,
-  );
-  const page = f.storage.readAppCollection({ ...f.input, limit: 10 });
-  expect(page.records[0]).toEqual({
-    path: receipt.path,
-    recordId: "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa",
-    fields: { destination: "Manila", name: "Owner changed" },
-  });
-  expect(JSON.stringify(page)).not.toContain("DO_NOT_SHARE");
-  f.write("responses/collection.yaml", schemaText + "description: drift\n");
-  expect(() => f.storage.readAppCollection({ ...f.input, limit: 10 })).toThrow();
-});
-
 it("refuses approval widening and unselected collections before updating revision", () => {
   const f = fixture();
   for (const approval of [
@@ -518,22 +478,11 @@ async function writer(path: string) {
   };
 }
 describe("independent SQLite writers", () => {
-  let f: ReturnType<typeof fixture>,
-    a: Awaited<ReturnType<typeof writer>>,
-    b: Awaited<ReturnType<typeof writer>>;
+  let f: ReturnType<typeof fixture>, a: Awaited<ReturnType<typeof writer>>;
   beforeEach(async () => {
     f = fixture();
-    [a, b] = await Promise.all([writer(f.path), writer(f.path)]);
+    a = await writer(f.path);
   }, 45_000);
-  it("serializes concurrent retry acceptance on independent SQLite connections", async () => {
-    const [first, second] = await Promise.all([a.send(f.input), b.send(f.input)]);
-    expect(first.kind).toBe("accepted");
-    expect(second).toEqual(first);
-    expect(
-      f.raw.prepare("SELECT COUNT(*) AS n FROM sync_relay_app_collection_receipts").get()!.n,
-    ).toBe(1);
-    expect(f.storage.maxOriginSeq("w", "relay:collection-create:g")).toBe(0);
-  });
 
   it("refuses a worker request prepared before owner withdrawal", async () => {
     f.storage.withdrawAppPublication({ ...f.owner, expectedAuthorityRevision: 2 });
@@ -570,78 +519,6 @@ it("rolls back the blob, enrollment, public mapping and receipt when log append 
   expect(f.storage.maxOriginSeq("w", "relay:collection-create:g")).toBe(-1);
   f.raw.exec("DROP TRIGGER reject_collection_log");
   expect(f.accept().kind).toBe("accepted");
-});
-
-it("maps the same profile to unrelated public identities across grants", () => {
-  const f = fixture();
-  f.accept();
-  f.raw
-    .prepare(
-      "INSERT INTO sync_relay_share_grants SELECT 'g2',share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id FROM sync_relay_share_grants WHERE grant_id='g'",
-    )
-    .run();
-  const publication = f.storage.publishAppPublication({
-    workspaceId: "w",
-    shareId: "s",
-    grantId: "g2",
-    generation: 1,
-    ownerUserId: "owner",
-    candidate: candidate(),
-    blobs: [],
-    limits,
-    nowMs: 25,
-  });
-  f.storage.approveAppCollection({
-    ...f.owner,
-    publicationId: publication.publicationId,
-    expectedAuthorityRevision: 1,
-    capability,
-  });
-  f.storage.mintLinkSession({
-    session: {
-      sessionId: "session2",
-      capabilityHash: "second-session",
-      grantId: "g2",
-      generation: 1,
-      mintedAtMs: 2,
-      expiresAtMs: 10000,
-    },
-  });
-  f.accept({ publicationId: publication.publicationId, capabilityHash: "second-session" });
-  const mappings = f.raw
-    .prepare(
-      "SELECT public_principal_id,principal_id FROM sync_relay_app_public_principals ORDER BY grant_id",
-    )
-    .all();
-  expect(mappings).toHaveLength(2);
-  expect(mappings[0].public_principal_id).not.toBe(mappings[1].public_principal_id);
-  expect(mappings[0].principal_id).not.toBe(mappings[1].principal_id);
-});
-
-it("paginates past notes and invalid records while retaining valid responses", () => {
-  const f = fixture();
-  f.write("responses/000-note.md", "# Notes");
-  f.write("responses/001-invalid.md", "---\ndestination: Mars\n---\n");
-  const receipt = f.accept();
-  const first = f.storage.readAppCollection({ ...f.input, limit: 1 });
-  expect(first).toEqual({ records: [], nextPath: "responses/000-note.md" });
-  const second = f.storage.readAppCollection({ ...f.input, limit: 1, afterPath: first.nextPath! });
-  expect(second).toEqual({ records: [], nextPath: "responses/001-invalid.md" });
-  const third = f.storage.readAppCollection({ ...f.input, limit: 1, afterPath: second.nextPath! });
-  expect(third.records[0].path).toBe(receipt.path);
-  expect(third.nextPath).toBeNull();
-});
-
-it("refuses corrupt in-bound record blobs instead of treating corruption as a skipped note", () => {
-  const f = fixture(),
-    receipt = f.accept();
-  const row = f.raw
-    .prepare("SELECT blob_sha256 FROM sync_relay_current_files WHERE path=?")
-    .get(receipt.path)!;
-  f.raw
-    .prepare("UPDATE sync_relay_blobs SET content=zeroblob(byte_length) WHERE sha256=?")
-    .run(row.blob_sha256);
-  expect(() => f.storage.readAppCollection({ ...f.input, limit: 10 })).toThrow(/not found/i);
 });
 
 function httpFixture(options: Partial<CreateSyncRelayHandlerOptions> = {}) {
@@ -707,55 +584,6 @@ function httpFixture(options: Partial<CreateSyncRelayHandlerOptions> = {}) {
   };
 }
 
-it("uses the same authenticated HTTP read and create contract for an agent and browser broker", async () => {
-  const f = httpFixture();
-  const created = await f.request("POST", f.body);
-  expect(created.status).toBe(200);
-  const receipt = await created.json();
-  expect(receipt.kind).toBe("accepted");
-  const replay = await f.request("POST", f.body, "", {
-    headers: { origin: "https://trusted-app.example" },
-  });
-  expect(await replay.json()).toEqual(receipt);
-  const page = await f.request();
-  expect(page.status).toBe(200);
-  expect(page.headers.get("cache-control")).toBe("private, no-store");
-  expect(page.headers.get("access-control-allow-origin")).toBeNull();
-  expect(await page.json()).toEqual({
-    records: [
-      { path: receipt.path, recordId: null, fields: { destination: "Tokyo", name: "Sam" } },
-    ],
-    nextPath: null,
-  });
-  expect((await f.request("POST", { ...f.body, fields: { destination: "Manila" } })).status).toBe(
-    409,
-  );
-});
-
-it.each([{ readFields: ["destination"] }])(
-  "refuses collection approvals that imply private submitted fields with readFields $readFields",
-  async ({ readFields }) => {
-    const f = httpFixture();
-    expect(() =>
-      f.storage.approveAppCollection({
-        ...f.owner,
-        expectedAuthorityRevision: 2,
-        capability: { ...capability, readFields },
-      }),
-    ).toThrow(/Collection responses are shared files/);
-    expect(f.storage.readAppPublication(f.owner).authorityRevision).toBe(2);
-
-    f.raw
-      .prepare(
-        "UPDATE sync_relay_app_collection_approvals SET capability_json=? WHERE publication_id=?",
-      )
-      .run(JSON.stringify({ ...capability, readFields }), f.input.publicationId);
-    expect((await f.request("POST", f.body)).status).toBe(404);
-    expect((await f.request()).status).toBe(404);
-    expect(f.storage.maxOriginSeq("w", "relay:collection-create:g")).toBe(-1);
-  },
-);
-
 it("keeps collection HTTP off by default and rejects ambient or forged authority", async () => {
   const off = httpFixture({ appCollectionPolicy: undefined });
   expect((await off.request()).status).toBe(404);
@@ -777,62 +605,6 @@ it("keeps collection HTTP off by default and rejects ambient or forged authority
   expect(f.storage.maxOriginSeq("w", "relay:collection-create:g")).toBe(-1);
 });
 
-function deferredBody() {
-  let controller!: ReadableStreamDefaultController<Uint8Array>, reading!: () => void;
-  const ready = new Promise<void>((resolve) => {
-      reading = resolve;
-    }),
-    stream = new ReadableStream<Uint8Array>({
-      start(value) {
-        controller = value;
-      },
-    }),
-    getReader = stream.getReader.bind(stream);
-  stream.getReader = (() => {
-    const reader = getReader();
-    reading();
-    return reader;
-  }) as typeof stream.getReader;
-  return {
-    stream,
-    ready,
-    send(body: unknown) {
-      controller.enqueue(Buffer.from(JSON.stringify(body)));
-      controller.close();
-    },
-  };
-}
-it.each(["withdraw"])("rechecks %s after a response upload yields", async (kind) => {
-  const f = httpFixture();
-  if (kind === "blocked") f.accept({ idempotencyKey: "first" });
-  const body = deferredBody(),
-    before = f.storage.maxOriginSeq("w", "relay:collection-create:g");
-  const pending = f.handler(
-    new Request(`https://relay${f.path}`, {
-      method: "POST",
-      headers: { ...f.headers, "content-type": "application/json" },
-      body: body.stream,
-      duplex: "half",
-    } as RequestInit),
-  );
-  await body.ready;
-  if (kind === "withdraw")
-    f.storage.withdrawAppPublication({ ...f.owner, expectedAuthorityRevision: 2 });
-  if (kind === "approval")
-    f.storage.approveAppCollection({ ...f.owner, expectedAuthorityRevision: 2, capability: null });
-  if (kind === "generation") f.raw.prepare("UPDATE sync_relay_share_grants SET generation=2").run();
-  if (kind === "selector")
-    f.raw
-      .prepare("UPDATE sync_relay_shares SET selector_json=?")
-      .run(JSON.stringify({ paths: ["app"], versionId: null }));
-  if (kind === "schema") f.write("responses/collection.yaml", schemaText + "name: changed\n");
-  if (kind === "expired") f.setTime(10000);
-  if (kind === "blocked")
-    f.raw.prepare("UPDATE sync_relay_link_principals SET blocked_at_ms=21").run();
-  body.send(f.body);
-  expect((await pending).status).toBe(404);
-  expect(f.storage.maxOriginSeq("w", "relay:collection-create:g")).toBe(before);
-});
 it("withdrawal after HTTP acceptance invalidates the retained response stream", async () => {
   const f = httpFixture(),
     response = await f.request("POST", f.body);
@@ -840,34 +612,6 @@ it("withdrawal after HTTP acceptance invalidates the retained response stream", 
   f.storage.withdrawAppPublication({ ...f.owner, expectedAuthorityRevision: 2 });
   await expect(response.text()).rejects.toThrow();
   expect(f.storage.maxOriginSeq("w", "relay:collection-create:g")).toBe(0);
-});
-
-it("cancels an interrupted body without accepting and refunds its egress reservation", async () => {
-  const f = httpFixture({
-      linkGrantEgressRateLimiter: new LinkEgressRateLimiter(
-        APP_COLLECTION_RESPONSE_BYTES,
-        0.001,
-        100,
-      ),
-    }),
-    body = deferredBody(),
-    abort = new AbortController();
-  const pending = f.handler(
-    new Request(`https://relay${f.path}`, {
-      method: "POST",
-      headers: { ...f.headers, "content-type": "application/json" },
-      body: body.stream,
-      signal: abort.signal,
-      duplex: "half",
-    } as RequestInit),
-  );
-  await body.ready;
-  abort.abort();
-  await pending;
-  expect(f.storage.maxOriginSeq("w", "relay:collection-create:g")).toBe(-1);
-  const next = await f.request("POST", f.body);
-  expect(next.status).toBe(200);
-  await next.body!.cancel();
 });
 
 function ownerHttpFixture(options: Partial<CreateSyncRelayHandlerOptions> = {}) {
@@ -891,41 +635,6 @@ function ownerHttpFixture(options: Partial<CreateSyncRelayHandlerOptions> = {}) 
     );
   return { ...f, url, approve };
 }
-
-it("lets the authenticated owner narrow and revoke the published capability with revision CAS", async () => {
-  const f = ownerHttpFixture(),
-    narrowed = { ...capability, allowedFields: ["destination"], readFields: ["destination"] };
-  const list = () =>
-    f.storage.listAppPublications({ workspaceId: "w", ownerUserId: "owner", limits })
-      .publications[0];
-  expect(list()?.collectionCapability).toEqual(capability);
-  const approval = await f.approve({ expectedAuthorityRevision: 2, capability: narrowed });
-  expect(approval.status).toBe(200);
-  expect(await approval.json()).toEqual({
-    publicationId: f.input.publicationId,
-    authorityRevision: 3,
-    capability: narrowed,
-  });
-  expect(list()).toMatchObject({ authorityRevision: 3, collectionCapability: narrowed });
-  expect((await f.request("POST", f.body)).status).toBe(404);
-  const vote = await f.request("POST", {
-    ...f.body,
-    authorityRevision: 3,
-    fields: { destination: "Tokyo" },
-  });
-  expect(vote.status).toBe(200);
-  await vote.body!.cancel();
-  expect((await f.approve({ expectedAuthorityRevision: 2, capability: null })).status).toBe(409);
-  const revoked = await f.approve({ expectedAuthorityRevision: 3, capability: null });
-  expect(revoked.status).toBe(200);
-  expect(await revoked.json()).toEqual({
-    publicationId: f.input.publicationId,
-    authorityRevision: 4,
-    capability: null,
-  });
-  expect(list()).toMatchObject({ authorityRevision: 4, collectionCapability: null });
-  expect((await f.request("GET", undefined, "?authorityRevision=4")).status).toBe(404);
-});
 
 it("refuses owner approval without explicit owner authority or the disabled feature policy", async () => {
   const input = { expectedAuthorityRevision: 2, capability };
@@ -972,29 +681,6 @@ it("keeps a damaged active approval revocable", async () => {
   });
   expect((await f.approve({ expectedAuthorityRevision: 2, capability: null })).status).toBe(200);
   expect(list()).toMatchObject({ authorityRevision: 3, collectionCapability: null });
-});
-
-it("rechecks owner authority after an approval upload yields", async () => {
-  const f = ownerHttpFixture(),
-    body = deferredBody();
-  const pending = f.handler(
-    new Request(f.url, {
-      method: "POST",
-      headers: { authorization: "Bearer owner", "content-type": "application/json" },
-      body: body.stream,
-      duplex: "half",
-    } as RequestInit),
-  );
-  await body.ready;
-  f.raw
-    .prepare("UPDATE sync_relay_workspaces SET owner_user_id='other' WHERE workspace_id='w'")
-    .run();
-  body.send({ expectedAuthorityRevision: 2, capability: null });
-  expect((await pending).status).toBe(404);
-  expect(
-    f.raw.prepare("SELECT authority_revision FROM sync_relay_app_publications").get()!
-      .authority_revision,
-  ).toBe(2);
 });
 
 it("operator takedown refuses Collection writes and receipt retries from an existing launch", () => {

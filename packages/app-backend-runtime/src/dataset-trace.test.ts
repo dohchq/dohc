@@ -26,6 +26,18 @@ it("bounds retained traces across the host and makes room when a Collection is c
   expect(traces.list(replacement)).toEqual([]);
 });
 
+it("evicts the oldest Collection trace when a single workspace exceeds 256 traced Collections", () => {
+  const traces = createDatasetTraceBuffer();
+  const entry = traceSuccess("read", "owner", performance.now(), 0);
+  for (let i = 0; i < 256; i++) {
+    traces.record({ workspaceId: "ws-1", datasetId: `col-${i}` }, entry);
+  }
+  traces.record({ workspaceId: "ws-1", datasetId: "col-256" }, entry);
+  expect(traces.list({ workspaceId: "ws-1", datasetId: "col-0" })).toEqual([]);
+  expect(traces.list({ workspaceId: "ws-1", datasetId: "col-1" })).toEqual([entry]);
+  expect(traces.list({ workspaceId: "ws-1", datasetId: "col-256" })).toEqual([entry]);
+});
+
 it("discards traces for operations that complete after their Collection is cleared", () => {
   const traces = createDatasetTraceBuffer();
   const scope = { workspaceId: "workspace", datasetId: "collection" };

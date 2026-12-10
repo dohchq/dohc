@@ -56,7 +56,7 @@ import {
 } from "./chatsWireContract";
 import { WORKSPACE_METHOD, decodeWorkspaceResult } from "../workspace/workspaceWireContract";
 
-export class ChatsAdapterCapabilityError extends Error {
+class ChatsAdapterCapabilityError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "ChatsAdapterCapabilityError";

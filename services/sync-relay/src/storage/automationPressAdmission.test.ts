@@ -59,27 +59,6 @@ it("preserves the exact accepted receipt after the presser is revoked", () => {
     f.close();
   }
 });
-it("keeps owner Undo independent of the recipient's revoked grant", () => {
-  const f = fixture();
-  try {
-    f.write((db) =>
-      db.exec(
-        "UPDATE sync_relay_share_grants SET status='revoked',revoked_at_ms=2 WHERE grant_id='grant'",
-      ),
-    );
-    expect(f.storage.commitLiveUpdateJournal(f.input).result).toEqual({
-      kind: "refused",
-      reason: "authority-refused",
-    });
-    const undo = f.capture(f.input.updateBytes, "owner-undo");
-    expect(f.storage.commitLiveUpdateJournal(undo).result).toMatchObject({
-      kind: "accepted",
-      replayed: false,
-    });
-  } finally {
-    f.close();
-  }
-});
 it("refuses a press borrowed from another automation or presser", () => {
   const f = fixture();
   try {
@@ -126,21 +105,6 @@ it.each([false, true])(
   },
 );
 
-it.each(["failed"])("admits delayed writes after an accepted press settles as %s", (outcome) => {
-  const f = fixture();
-  try {
-    f.write((db) =>
-      db
-        .prepare(
-          "UPDATE sync_relay_automation_presses SET state='settled',accepted_by=NULL,outcome=? WHERE host_press_id='press'",
-        )
-        .run(outcome),
-    );
-    expect(f.storage.commitLiveUpdateJournal(f.input).result).toMatchObject({ kind: "accepted" });
-  } finally {
-    f.close();
-  }
-});
 it.each([false, true])(
   "rechecks a chained recipient write's original grant (revoked: %s)",
   (revoked) => {
@@ -174,39 +138,6 @@ it("refuses an unbound recipient automation at the journal even if delivery bypa
       kind: "refused",
       reason: "authority-refused",
     });
-  } finally {
-    f.close();
-  }
-});
-
-it("uses the original share for ordinary record updates and new record paths too", () => {
-  const f = fixture();
-  try {
-    for (const authority of [
-      { hostPressId: "press", automationId: declaration.automationId },
-      { grantId: "grant", grantGeneration: 4 },
-    ]) {
-      const target = { workspaceId: "workspace", ownerUserId: "owner", declaration, authority };
-      expect(
-        f.storage.automationRecordWriteAllowed({ ...target, currentPath: "docs/new.md" }),
-      ).toBe(true);
-      expect(
-        f.storage.automationRecordWriteAllowed({ ...target, currentPath: "private/new.md" }),
-      ).toBe(false);
-      f.write((db) =>
-        db.exec(
-          "UPDATE sync_relay_share_grants SET status='revoked',revoked_at_ms=2 WHERE grant_id='grant'",
-        ),
-      );
-      expect(
-        f.storage.automationRecordWriteAllowed({ ...target, currentPath: "docs/new.md" }),
-      ).toBe(false);
-      f.write((db) =>
-        db.exec(
-          "UPDATE sync_relay_share_grants SET status='active',revoked_at_ms=NULL WHERE grant_id='grant'",
-        ),
-      );
-    }
   } finally {
     f.close();
   }

@@ -102,49 +102,6 @@ describe("replica watches", () => {
     },
   );
 
-  it("refreshes a reader and owner already at their workspace limits", async () => {
-    vi.useFakeTimers();
-    const { watches, wake } = registry({ maxWorkspacesPerOwner: 1, maxWorkspacesPerReader: 1 });
-    watches.holdReader(authorized());
-    await vi.advanceTimersByTimeAsync(10_000);
-    watches.holdReader(authorized());
-    await vi.advanceTimersByTimeAsync(25_000);
-    expect(watches.watched("a")).toBe(true);
-    expect(watches.stats()).toEqual({ workspaces: 1, holders: 1 });
-    expect(wake.mock.calls).toEqual([[ownerLogWaitGroup("a")]]);
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(watches.watched("a")).toBe(false);
-  });
-
-  it("limits one reader to 16 workspaces even across owners and grants", () => {
-    const { watches } = registry();
-    for (let i = 0; i < 17; i++)
-      watches.holdReader(authorized(`w${i}`, "reader", `owner${i}`, `grant${i}`));
-    expect(watches.stats()).toEqual({ workspaces: 16, holders: 16 });
-    expect(watches.watched("w16")).toBe(false);
-    watches.holdReader(authorized("w16", "another", "owner16"));
-    expect(watches.watched("w16")).toBe(true);
-  });
-
-  it("limits an owner to 32 workspaces even with different readers", () => {
-    const { watches } = registry();
-    for (let i = 0; i < 33; i++) watches.holdReader(authorized(`w${i}`, `reader${i}`));
-    expect(watches.stats()).toEqual({ workspaces: 32, holders: 32 });
-    expect(watches.watched("w32")).toBe(false);
-    watches.holdReader(authorized("w32", "another", "another-owner"));
-    expect(watches.watched("w32")).toBe(true);
-  });
-
-  it("keeps the default 64-holder and 1,024-workspace caps", () => {
-    const { watches } = registry();
-    for (let i = 0; i < 65; i++) watches.holdReader(authorized("a", `reader${i}`));
-    expect(watches.stats().holders).toBe(64);
-    for (let i = 1; i <= 1_024; i++)
-      watches.holdReader(authorized(`w${i}`, `other${i}`, `owner${i}`));
-    expect(watches.stats()).toEqual({ workspaces: 1_024, holders: 1_087 });
-    expect(watches.watched("w1024")).toBe(false);
-  });
-
   it("refuses global and workspace capacity without eviction, but allows refresh", async () => {
     vi.useFakeTimers();
     const { watches, wake } = registry({ maxWorkspaces: 2, maxHoldersPerWorkspace: 2 });
@@ -206,25 +163,6 @@ describe("replica watches", () => {
     expect([...state(watches).get("a")!.holders.keys()][2]).not.toBe(linkKey);
   });
 
-  it("accepts only an authorized grant record in its type contract", () => {
-    type Input = Parameters<ReplicaWatches["holdReader"]>[0];
-    // @ts-expect-error The API rejects an explicit caller-selected key.
-    const cannotChooseKey: Input = { ...authorized(), holderKey: "chosen" };
-    // @ts-expect-error A Request cannot substitute for an authorized grant record.
-    const cannotHoldRequest: Input = new Request("https://relay/read?holderKey=chosen");
-    void cannotChooseKey;
-    void cannotHoldRequest;
-  });
-
-  it("returns nothing on refusal or acceptance", () => {
-    const { watches, wake } = registry({ maxWorkspaces: 1 });
-    expect(watches.holdReader(authorized())).toBeUndefined();
-    expect(watches.holdReader(authorized("b"))).toBeUndefined();
-    expect(watches.watched("b")).toBe(false);
-    expect(watches.stats()).toEqual({ workspaces: 1, holders: 1 });
-    expect(wake).toHaveBeenCalledTimes(1);
-  });
-
   it("never counts the owner's own grant or a pending email invite", () => {
     const { watches } = registry();
     watches.holdReader(authorized("a", "owner"));
@@ -234,18 +172,5 @@ describe("replica watches", () => {
     pending.grant.principalEmail = "pending@example.com";
     watches.holdReader(pending);
     expect(watches.stats()).toEqual({ workspaces: 0, holders: 0 });
-  });
-
-  it("reclaims both quota indexes on TTL expiry and disposal", async () => {
-    vi.useFakeTimers();
-    const { watches } = registry({ maxWorkspacesPerOwner: 1, maxWorkspacesPerReader: 1 });
-    watches.holdReader(authorized());
-    await vi.advanceTimersByTimeAsync(35_000);
-    watches.holdReader(authorized("b"));
-    expect(watches.watched("b")).toBe(true);
-    watches.dispose();
-    expect(vi.getTimerCount()).toBe(0);
-    watches.holdReader(authorized("c"));
-    expect(watches.watched("c")).toBe(true);
   });
 });

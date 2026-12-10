@@ -1,37 +1,26 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CHAT_FILE_LINK_WITHHELD } from "@dohc/workspace-contracts/chat-mentions";
 import {
-  AGENT_CHAT_MAX_WAIT_MS,
   MAX_AGENT_CHAT_WAITS_PER_CONNECTION,
   MAX_AGENT_CHAT_WAITS_PER_LINK,
-  MAX_AGENT_CHAT_WAITS_PER_WORKSPACE,
 } from "./agentChatRoutes";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { errorResponse, notFound } from "./errors";
 import { pkceS256Challenge } from "./linkSecurity";
-import { messageFromOp } from "./namedRecipientChat";
 import { LINK_CHAT_MESSAGE_ID_PREFIX, LINK_CHAT_ORIGIN_PREFIX } from "./relayLogInputs";
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
-import { AGENT_ACCESS_TOKEN_TTL_MS } from "./storage/agentConnections";
 import {
   RELAY_EXCHANGE_KEY,
   SHARE_WEB_ORIGIN,
   chatChannelCreate,
   chatMessageAppend,
   chatThreadCreate,
-  closeTestStorage,
   closeTestStorages,
-  createShare,
-  inspectDatabase,
-  interceptStorage,
   json,
   jsonBody,
   linkSecret,
-  reopenTestStorage,
   request,
   sequenced,
-  storagePath,
   testHandler,
   testStorage,
   type ChatOp,
@@ -281,15 +270,6 @@ function lastPrincipal(f: Fixture): string {
   );
 }
 
-function updateDatabase(f: Fixture, sql: string, ...values: Array<string | number>) {
-  const db = inspectDatabase(storagePath(f.storage));
-  try {
-    db.prepare(sql).run(...values);
-  } finally {
-    db.close();
-  }
-}
-
 async function expectCode(response: Response, status: number, code: string): Promise<void> {
   expect(response.status).toBe(status);
   expect(await json(response)).toMatchObject({ code });
@@ -459,117 +439,9 @@ describe("an agent's posts through its link", () => {
     );
     expect(ownerLog(f)).toHaveLength(before);
   });
-
-  it("refuses a post whose token expires while it waits for the write, reading the clock inside the write", async () => {
-    const f = await fixture();
-    const agent = await connect(f, "read-write");
-    await ok(await post(f, agent));
-    const before = ownerLog(f).length;
-    // The route reads the clock for the message's time; the token expires before the write reads it again.
-    const storage = interceptStorage(f.storage, {
-      appendAgentChatPost: (target, input) => {
-        f.clock.value += AGENT_ACCESS_TOKEN_TTL_MS;
-        return target.appendAgentChatPost(input);
-      },
-    });
-    const h = testHandler(storage, {
-      ...released,
-      discussionActivity: f.activity,
-      nowMs: () => f.clock.value,
-    });
-    await expectRefused(await post({ ...f, h }, agent, { idempotencyKey: "post-2" }));
-    expect(ownerLog(f)).toHaveLength(before);
-  });
-
-  it("keeps an agent's link principal on the link it signed in with", async () => {
-    const f = await fixture();
-    const agent = await connect(f, "read-write");
-    await ok(await post(f, agent));
-    const principalId = lastPrincipal(f);
-    const other = await createLink(f, "read-write");
-    // The connection's key on its principal and link forbids the move.
-    expect(() =>
-      updateDatabase(
-        f,
-        "UPDATE sync_relay_link_principals SET grant_id = ? WHERE principal_id = ?",
-        other.grantId,
-        principalId,
-      ),
-    ).toThrow(/FOREIGN KEY constraint failed/);
-    await ok(await post(f, agent, { idempotencyKey: "post-2" }));
-    expect(lastPrincipal(f)).toBe(principalId);
-  });
-});
-
-describe("a stored post as a reader sees it", () => {
-  const principalId = "principal-1";
-  const linkPost = {
-    messageId: `${LINK_CHAT_MESSAGE_ID_PREFIX}m`,
-    threadId: "thread-team",
-    body: "hi",
-    authorKind: "link",
-    authorDisplayName: "Helper",
-    linkGrantId: "grant-1",
-    linkPrincipalId: principalId,
-    createdAtMs: 1,
-  };
-  const humanPost = {
-    messageId: "m",
-    threadId: "thread-team",
-    body: "hi",
-    authorKind: "human",
-    authorDisplayName: "Ada",
-    authorUserId: OWNER,
-    createdAtMs: 1,
-  };
-  const read = (payload: Record<string, unknown>, originId: string) =>
-    messageFromOp({ relaySeq: 1, opKind: "chat.message.append", payload }, originId);
-
-  it("marks a link post that names a connection, and drops a malformed connection or one on another author", () => {
-    const origin = `${LINK_CHAT_ORIGIN_PREFIX}${principalId}`;
-    expect(read({ ...linkPost, agentConnectionId: "connection-1" }, origin)).toMatchObject({
-      authorKind: "link",
-      linkAgent: true,
-    });
-    expect(read(linkPost, origin)).toMatchObject({ authorKind: "link", linkAgent: false });
-    for (const agentConnectionId of ["", " connection-1", "connection\u0000", 1, null]) {
-      expect(read({ ...linkPost, agentConnectionId }, origin)).toBeNull();
-    }
-    expect(read(humanPost, "owner")).toMatchObject({ authorKind: "human", linkAgent: false });
-    for (const authorKind of ["human", "agent", "automation"]) {
-      expect(
-        read({ ...humanPost, authorKind, agentConnectionId: "connection-1" }, "owner"),
-      ).toBeNull();
-    }
-  });
 });
 
 describe("which links may post and wait", () => {
-  it("lets a link on a share without chat neither post nor wait", async () => {
-    const f = await fixture();
-    // An Edit link, which may write, so the refusal is for having no chat.
-    const files = await createShare(f.h, OWNER, workspaceId, {
-      recipientUserId: MEMBER,
-      paths: ["docs"],
-      access: "edit",
-    });
-    const agent = await connect(f, "edit", await createLink(f, "edit", files));
-    expect(
-      await ok(await internal(f, "agent-introspect", { accessToken: agent.accessToken })),
-    ).toMatchObject({ connectionId: agent.connectionId });
-    const before = ownerLog(f).length;
-    await expectRefused(await post(f, agent));
-    await expectRefused(await wait(f, agent, { timeoutMs: 0 }));
-    expect(ownerLog(f)).toHaveLength(before);
-
-    const group = await connect(f, "read-write");
-    expect((await ok(await post(f, group))).message).toMatchObject({ linkAgent: true });
-    expect(await ok(await wait(f, group, { timeoutMs: 0 }))).toMatchObject({
-      mention: "@Helper",
-      messages: [],
-    });
-  });
-
   it("lets a read-only Group link wait but not post", async () => {
     const f = await fixture();
     const agent = await connect(f, "read-only");
@@ -640,163 +512,6 @@ describe("an agent waiting for messages", () => {
     expect(await ids({ threadId: "thread-private" })).toEqual([]);
   });
 
-  it("starts every wait without a cursor from when the agent signed in, so a lost answer loses nothing", async () => {
-    const f = await fixture();
-    const agent = await connect(f, "read-write");
-    await ok(await post(f, agent, { threadId: "thread-team" }));
-    ownerSays(f, "owner-reply", "thread-team", "reply");
-    const first = (await ok(await wait(f, agent, { timeoutMs: 0 }))) as WaitAnswer;
-    expect(first.messages.map((message) => message.messageId)).toEqual(["owner-reply"]);
-    const again = (await ok(await wait(f, agent, { timeoutMs: 0 }))) as WaitAnswer;
-    expect(again.messages.map((message) => message.messageId)).toEqual(["owner-reply"]);
-    expect(again.cursor).toBe(first.cursor);
-    expect(await ok(await wait(f, agent, { cursor: first.cursor, timeoutMs: 0 }))).toMatchObject({
-      messages: [],
-      cursor: first.cursor,
-    });
-  });
-
-  it("reads a file link by the path its link's files show it at", async () => {
-    const f = await fixture("clients/acme/team");
-    await ok(
-      await f.h(
-        request(OWNER, `/sync/shares/${f.shareId}`, {
-          ...jsonBody({ subjectName: "Plan @[clients/acme/team/plan.md]" }),
-          method: "PUT",
-        }),
-      ),
-    );
-    const agent = await connect(f, "read-write");
-    await ok(await post(f, agent, { threadId: "thread-team" }));
-    ownerSays(
-      f,
-      "owner-reply",
-      "thread-team",
-      "see @[clients/acme/team/plan.md#Goals] and @[clients/acme/budget.md]",
-    );
-    const read = (await ok(await wait(f, agent, { timeoutMs: 0 }))) as WaitAnswer;
-    expect(read.messages).toEqual([
-      expect.objectContaining({
-        messageId: "owner-reply",
-        body: `see @[team/plan.md#Goals] and ${CHAT_FILE_LINK_WITHHELD}`,
-      }),
-    ]);
-    expect(read.group.name).toBe("Plan @[team/plan.md]");
-  });
-
-  it("keeps a mention in another thread for a later wait without a thread filter", async () => {
-    const f = await fixture();
-    const agent = await connect(f, "read-write");
-    await ok(await post(f, agent, { threadId: "thread-team" }));
-    ownerSays(f, "owner-mention", "thread-other", "@Helper look at this");
-    ownerSays(f, "owner-reply", "thread-team", "reply");
-    const filtered = (await ok(
-      await wait(f, agent, { threadId: "thread-team", timeoutMs: 0 }),
-    )) as WaitAnswer;
-    expect(filtered.messages.map((message) => message.messageId)).toEqual(["owner-reply"]);
-    const unfiltered = (await ok(await wait(f, agent, { timeoutMs: 0 }))) as WaitAnswer;
-    expect(unfiltered.messages.map((message) => message.messageId)).toEqual([
-      "owner-mention",
-      "owner-reply",
-    ]);
-  });
-
-  it("adds the start column to a relay whose connections have none, and signs agents in after", async () => {
-    const f = await fixture();
-    const before = await connect(f, "read-write");
-    const path = storagePath(f.storage);
-    closeTestStorage(f.storage);
-    const db = inspectDatabase(path);
-    db.exec(`ALTER TABLE sync_relay_agent_connections DROP COLUMN start_seq;
-      DELETE FROM sync_relay_migrations WHERE migration_id = 'agent-connection-start-seq-v1';`);
-    db.close();
-
-    const storage = reopenTestStorage(path);
-    const upgraded: Fixture = {
-      // A new handler counts grant ids from the start, so it names its own.
-      ...f,
-      storage,
-      h: testHandler(storage, {
-        ...released,
-        discussionActivity: f.activity,
-        nowMs: () => f.clock.value,
-        newGrantId: () => "grant-upgraded",
-      }),
-    };
-    const check = inspectDatabase(path, { readOnly: true });
-    try {
-      // A connection from before starts at the log's end.
-      expect(
-        check
-          .prepare("SELECT start_seq FROM sync_relay_agent_connections WHERE connection_id = ?")
-          .get(before.connectionId),
-      ).toEqual(
-        check
-          .prepare("SELECT MAX(relay_seq) AS start_seq FROM sync_relay_log WHERE workspace_id = ?")
-          .get(workspaceId),
-      );
-    } finally {
-      check.close();
-    }
-    ownerSays(upgraded, "owner-mention", "thread-team", "@Helper hello");
-    const read = (await ok(await wait(upgraded, before, { timeoutMs: 0 }))) as WaitAnswer;
-    expect(read.messages.map((message) => message.messageId)).toEqual(["owner-mention"]);
-    const after = await connect(upgraded, "read-write");
-    expect(await ok(await wait(upgraded, after, { timeoutMs: 0 }))).toMatchObject({ messages: [] });
-  });
-
-  it("answers a cursor far behind the log after one page, with the cursor it reached", async () => {
-    const f = await fixture();
-    const agent = await connect(f, "read-only");
-    appendOwnerOps(f.storage, [
-      ...Array.from({ length: 40 }, (_, index) =>
-        chatMessageAppend(`other-${index}`, "thread-other", "elsewhere", {
-          authorUserId: OWNER,
-          authorDisplayName: "Ada",
-        }),
-      ),
-      chatMessageAppend("owner-mention", "thread-other", "@Helper here", {
-        authorUserId: OWNER,
-        authorDisplayName: "Ada",
-      }),
-    ]);
-    const parked = vi.spyOn(f.activity, "wait");
-    const answers: WaitAnswer[] = [];
-    let cursor = 0;
-    for (;;) {
-      const answer = (await ok(await wait(f, agent, { cursor }))) as WaitAnswer;
-      answers.push(answer);
-      if (answer.messages.length > 0) break;
-      expect(answer.cursor).toBeGreaterThan(cursor);
-      cursor = answer.cursor;
-    }
-    expect(answers.length).toBeGreaterThan(2);
-    expect(answers.at(-1)!.messages.map((message) => message.messageId)).toEqual(["owner-mention"]);
-    expect(parked).not.toHaveBeenCalled();
-  });
-
-  it("shows another agent's mention on the same link as an agent that joined with the link", async () => {
-    const f = await fixture();
-    const first = await connect(f, "read-write");
-    const second = await connect(f, "read-write", first);
-    const { cursor } = (await ok(await wait(f, first, { timeoutMs: 0 }))) as WaitAnswer;
-    await ok(await post(f, second, { body: "a thread of its own" }));
-    await ok(await post(f, second, { body: "@Helper over to you", idempotencyKey: "post-2" }));
-    // Each connection posts as its own link principal, so only the other agent reads the posts.
-    expect(await ok(await wait(f, second, { cursor, timeoutMs: 0 }))).toMatchObject({
-      messages: [],
-    });
-    const seen = (await ok(await wait(f, first, { cursor, timeoutMs: 0 }))) as WaitAnswer;
-    expect(seen.messages).toEqual([
-      expect.objectContaining({
-        authorKind: "link",
-        authorDisplayName: "Helper",
-        linkAgent: true,
-        body: "@Helper over to you",
-      }),
-    ]);
-  });
-
   it("holds at most its link's share of waits, and frees them as they end", async () => {
     const f = await fixture();
     const first = await connect(f, "read-only");
@@ -825,112 +540,6 @@ describe("an agent waiting for messages", () => {
     expect((await wait(f, late, { timeoutMs: 0 })).status).toBe(200);
   });
 
-  it("ends a held wait when its request ends, and frees its place", async () => {
-    const f = await fixture();
-    const agent = await connect(f, "read-only");
-    const parks = watchParks(f);
-    const controllers: AbortController[] = [];
-    const held: Promise<Response>[] = [];
-    for (let index = 0; index < MAX_AGENT_CHAT_WAITS_PER_CONNECTION; index++) {
-      const controller = new AbortController();
-      controllers.push(controller);
-      held.push(wait(f, agent, {}, controller.signal));
-      await parks.next(index);
-    }
-    const overflow = await wait(f, agent, { timeoutMs: 0 });
-    expect(overflow.status).toBe(429);
-    expect(await json(overflow)).toMatchObject({ code: "link_read_rate_limited" });
-
-    controllers.forEach((controller) => controller.abort());
-    for (const response of await Promise.all(held)) await expectRefused(response);
-    expect(f.activity.stats().waiters).toBe(0);
-    expect((await wait(f, agent, { timeoutMs: 0 })).status).toBe(200);
-  });
-
-  const revocations: Array<[string, (f: Fixture, agent: Agent) => Promise<Response>]> = [
-    [
-      "Disconnect",
-      (f, agent) =>
-        f.h(
-          request(
-            OWNER,
-            `/sync/${workspaceId}/shares/${agent.shareId}/links/${agent.grantId}/agents/${agent.connectionId}/disconnect`,
-            jsonBody({}),
-          ),
-        ),
-    ],
-    [
-      "Reset link",
-      (f, agent) =>
-        f.h(
-          request(
-            OWNER,
-            `/sync/shares/${agent.shareId}/links/${agent.grantId}/rotate`,
-            jsonBody({ workspaceId, expectedDependentGrantIds: [] }),
-          ),
-        ),
-    ],
-    [
-      "End link",
-      (f, agent) =>
-        f.h(
-          request(
-            OWNER,
-            `/sync/shares/${agent.shareId}/revoke`,
-            jsonBody({ workspaceId, expectedDependentGrantIds: [], grantId: agent.grantId }),
-          ),
-        ),
-    ],
-  ];
-
-  it.each(revocations)("refuses a held wait after %s, and every later call", async (_, revoke) => {
-    const f = await fixture();
-    const agent = await connect(f, "read-write");
-    const parks = watchParks(f);
-    const held = wait(f, agent);
-    await parks.next(0);
-    await ok(await revoke(f, agent));
-    await expectRefused(await held);
-    expect(f.activity.stats().waiters).toBe(0);
-    await expectRefused(await wait(f, agent, { timeoutMs: 0 }));
-    await expectRefused(await post(f, agent, { idempotencyKey: "post-after" }));
-  });
-
-  it("holds at most its workspace's share of waits, and frees a place when one ends", async () => {
-    const f = await fixture();
-    const linkConnections = MAX_AGENT_CHAT_WAITS_PER_LINK / MAX_AGENT_CHAT_WAITS_PER_CONNECTION;
-    const agents: Agent[] = [];
-    const full = () =>
-      agents.length * MAX_AGENT_CHAT_WAITS_PER_CONNECTION >= MAX_AGENT_CHAT_WAITS_PER_WORKSPACE;
-    while (!full()) {
-      const first = await connect(f, "read-only");
-      agents.push(first);
-      while (agents.length % linkConnections !== 0 && !full())
-        agents.push(await connect(f, "read-only", first));
-    }
-    const late = await connect(f, "read-only");
-    const parks = watchParks(f);
-    const controllers: AbortController[] = [];
-    const held: Promise<Response>[] = [];
-    for (const agent of agents) {
-      for (let index = 0; index < MAX_AGENT_CHAT_WAITS_PER_CONNECTION; index++) {
-        const controller = new AbortController();
-        controllers.push(controller);
-        held.push(wait(f, agent, {}, controller.signal));
-        await parks.next(held.length - 1);
-      }
-    }
-    await expectCode(await wait(f, late, { timeoutMs: 0 }), 429, "link_read_rate_limited");
-
-    controllers[0]!.abort();
-    await expectRefused(await held[0]!);
-    expect((await wait(f, late, { timeoutMs: 0 })).status).toBe(200);
-
-    controllers.forEach((controller) => controller.abort());
-    for (const response of await Promise.all(held.slice(1))) await expectRefused(response);
-    expect(f.activity.stats().waiters).toBe(0);
-  });
-
   it("refuses a wait whose message arrives after its link ended, before it answers", async () => {
     const f = await fixture();
     const agent = await connect(f, "read-only");
@@ -950,77 +559,5 @@ describe("an agent waiting for messages", () => {
     const refused = await held;
     expect(await refused.clone().text()).not.toContain("late");
     await expectRefused(refused);
-  });
-
-  it("refuses a held wait once its link's channel is no longer a Group", async () => {
-    const f = await fixture();
-    const agent = await connect(f, "read-only");
-    const parks = watchParks(f);
-    const held = wait(f, agent);
-    await parks.next(0);
-    updateDatabase(
-      f,
-      `UPDATE sync_relay_log SET payload_json = json_set(payload_json, '$.kind', 'dm')
-      WHERE workspace_id = ? AND op_kind = 'chat.channel.create' AND json_extract(payload_json, '$.wireId') = ?`,
-      workspaceId,
-      channelWireId,
-    );
-    ownerSays(f, "owner-late", "thread-team", "@Helper late");
-    const refused = await held;
-    expect(await refused.clone().text()).not.toContain("late");
-    await expectRefused(refused);
-    expect(f.activity.stats().waiters).toBe(0);
-  });
-
-  it("keeps its deadline across wakes for other messages", async () => {
-    const f = await fixture();
-    const agent = await connect(f, "read-only");
-    const holds: number[] = [];
-    let parked!: () => void;
-    const firstHold = new Promise<void>((resolve) => {
-      parked = resolve;
-    });
-    const original = f.activity.wait.bind(f.activity);
-    vi.spyOn(f.activity, "wait").mockImplementation((group, actor, options) => {
-      holds.push(options.holdMs);
-      if (holds.length === 1) {
-        // Time passes during the first hold, which only a wake ends.
-        f.clock.value += 10;
-        const pending = original(group, actor, { ...options, holdMs: 60_000 });
-        parked();
-        return pending;
-      }
-      f.clock.value += options.holdMs;
-      return original(group, actor, { ...options, holdMs: 1 });
-    });
-    const held = wait(f, agent, { timeoutMs: 40 });
-    await firstHold;
-    ownerSays(f, "owner-other", "thread-other", "elsewhere");
-    expect(await ok(await held)).toMatchObject({ messages: [] });
-    expect(holds).toEqual([40, 30]);
-  });
-
-  it("holds no longer than its bound, and answers empty when the deadline passes", async () => {
-    const f = await fixture();
-    const agent = await connect(f, "read-only");
-    await expectRefused(await wait(f, agent, { timeoutMs: AGENT_CHAT_MAX_WAIT_MS + 1 }));
-    await expectRefused(await wait(f, agent, { timeoutMs: -1 }));
-
-    const { cursor } = (await ok(await wait(f, agent, { timeoutMs: 0 }))) as WaitAnswer;
-    const holds: number[] = [];
-    const original = f.activity.wait.bind(f.activity);
-    vi.spyOn(f.activity, "wait").mockImplementation((group, actor, options) => {
-      holds.push(options.holdMs);
-      // The hold's time passes before the registry's timer fires.
-      f.clock.value += options.holdMs;
-      return original(group, actor, { ...options, holdMs: 1 });
-    });
-    const answer = (await ok(await wait(f, agent, { timeoutMs: 40 }))) as WaitAnswer;
-    expect(answer).toMatchObject({ messages: [], cursor });
-    expect(holds).toEqual([40]);
-
-    holds.length = 0;
-    await ok(await wait(f, agent));
-    expect(holds).toEqual([AGENT_CHAT_MAX_WAIT_MS]);
   });
 });

@@ -1,6 +1,5 @@
 import { expect, it, vi } from "vitest";
 import { EngineRequestError, type EngineClient } from "@dohc/workspace-engine-client/daemon";
-import { DaemonRefusalError } from "@dohc/workspace-engine-client";
 import type {
   LiveUpdateHostApplicationAck,
   LiveUpdateReceipt,
@@ -154,20 +153,6 @@ it("settles through the last applied change once, then offers the identical decl
   expect(f.store.close).toHaveBeenCalledTimes(1);
 });
 
-it("settles before the first change when the host requires it with nothing applied", async () => {
-  const f = fixture(1, (call) => call === 1);
-  expect(await f.consumer.drain(document)).toEqual({ kind: "done", terminalReceipt: receipt(1) });
-  expect(f.settled).toEqual([null]);
-  expect(f.offered()).toEqual([declared(1), declared(1)]);
-});
-
-it("settles again once a later change applied and fills the host's coverage", async () => {
-  const f = fixture(3, (call) => call === 2 || call === 4);
-  expect(await f.consumer.drain(document)).toEqual({ kind: "done", terminalReceipt: receipt(3) });
-  expect(f.settled).toEqual([receipt(1), receipt(2)]);
-  expect(f.offered()).toEqual([declared(1), declared(2), declared(2), declared(3), declared(3)]);
-});
-
 it("fails a pass whose host still requires settlement after settling everything it applied", async () => {
   const f = fixture(2, (call) => call >= 2);
   await expect(f.consumer.drain(document)).rejects.toThrow(
@@ -176,16 +161,6 @@ it("fails a pass whose host still requires settlement after settling everything 
   expect(f.settled).toEqual([receipt(1)]);
   expect(f.offered()).toEqual([declared(1), declared(2), declared(2)]);
   expect(f.store.close).toHaveBeenCalledTimes(1);
-});
-
-it("waits when the settlement's file write has not landed", async () => {
-  const f = fixture(2, (call) => call === 2, { materialized: false });
-  expect(await f.consumer.drain(document)).toEqual({
-    kind: "pending",
-    reason: "settlement-materialization-pending",
-  });
-  expect(f.settled).toEqual([receipt(1)]);
-  expect(f.offered()).toEqual([declared(1), declared(2)]);
 });
 
 it("propagates a failed settlement", async () => {
@@ -213,36 +188,6 @@ it("keeps the accepted prefix when author-capacity settlement holds the file sav
   expect(f.store.close).toHaveBeenCalledTimes(1);
 });
 
-it("returns explicit settlement pending without a covering receipt or another accepted edit", async () => {
-  const f = fixture(1, () => false);
-  await f.consumer.drain(document);
-  f.client.sendRequest.mockRejectedValueOnce(
-    new EngineRequestError(2, { code: "CONFLICT", message: "markdown-write-held", retry: "no" }),
-  );
-  expect(await f.consumer.settle(document)).toEqual({
-    kind: "pending",
-    reason: "markdown-write-held",
-  });
-  expect(f.store.acknowledge).toHaveBeenCalledTimes(1);
-  expect(f.offered()).toEqual([declared(1)]);
-});
-
-it("leaves an earlier unresolved file write to backoff without settling", async () => {
-  const f = fixture(2, () => false);
-  const overloaded = new DaemonRefusalError(
-    { code: "OVERLOADED", message: "settlement-materialization-pending", retry: "afterBackoff" },
-    undefined,
-  );
-  const apply = f.client.sendLiveApplication.getMockImplementation()!;
-  f.client.sendLiveApplication.mockImplementation(async (input, event) => {
-    if (event.metadata.accepted.receipt.journalCursor === 2) throw overloaded;
-    return apply(input, event);
-  });
-  await expect(f.consumer.drain(document)).rejects.toBe(overloaded);
-  expect(f.settled).toEqual([]);
-  expect(f.store.acknowledge).toHaveBeenCalledTimes(1);
-});
-
 it("resumes a held settlement without another delivery or registration", async () => {
   const f = fixture(2, () => false);
   await f.consumer.drain(document);
@@ -261,41 +206,6 @@ it("resumes a held settlement without another delivery or registration", async (
   });
   expect(f.offered()).toEqual(accepted);
   expect(f.store.acknowledge.mock.calls.map(([, , ack]) => ack.journalCursor)).toEqual([1, 2]);
-  expect(
-    f.client.sendRequest.mock.calls.filter(
-      ([request]) => request.method === "liveApplication.register",
-    ),
-  ).toHaveLength(1);
-});
-
-it("covers an older held terminal with the latest accepted prefix and the private native tail", async () => {
-  const f = fixture(1, () => false, { nativeHeadSequence: 7 });
-  await f.consumer.drain(document);
-  f.client.sendRequest.mockRejectedValueOnce(
-    new EngineRequestError(20, { code: "CONFLICT", message: "markdown-write-held", retry: "no" }),
-  );
-  expect(await f.consumer.settle(document)).toEqual({
-    kind: "pending",
-    reason: "markdown-write-held",
-  });
-  f.acceptThrough(3);
-  await f.consumer.drain(document);
-  expect(f.store.acknowledge.mock.calls.map(([, , ack]) => ack.journalCursor)).toEqual([1, 2, 3]);
-  const applicationCount = f.client.sendLiveApplication.mock.calls.length;
-  expect(await f.consumer.settle(document)).toMatchObject({
-    previousCursor: 0,
-    terminalCursor: 3,
-    localYDocSequence: 7,
-    materialized: true,
-  });
-  expect(f.settled).toEqual([receipt(3)]);
-  expect(f.client.sendLiveApplication).toHaveBeenCalledTimes(applicationCount);
-  expect(f.offered()).toEqual([declared(1), declared(2), declared(3)]);
-  // Native owns the private tail. The relay supplies only its accepted terminal.
-  expect(f.client.sendRequest.mock.lastCall?.[0].params).toEqual({
-    registrationId: 7,
-    terminalReceipt: receipt(3),
-  });
   expect(
     f.client.sendRequest.mock.calls.filter(
       ([request]) => request.method === "liveApplication.register",

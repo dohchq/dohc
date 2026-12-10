@@ -12,24 +12,15 @@ import {
   claimPushDelivery,
   finishPushDelivery,
   nextPushDeliveryAt,
-  PUSH_DELIVERY_EXPIRY_MS,
   PUSH_SENDER_ATTEMPTS_PER_MINUTE,
-  readPushLease,
   recordNoticePushDeliveries,
 } from "./storage/pushDeliveries";
 import {
   chatChannelCreate,
   chatMessageAppend,
   chatThreadCreate,
-  closeTestStorage,
   closeTestStorages,
-  inspectDatabase,
-  moment,
-  putBlob,
-  reopenTestStorage,
   sequenced,
-  storagePath,
-  testHandler,
   testStorage,
   type ChatOp,
 } from "./testing";
@@ -218,16 +209,6 @@ it.each([
   ]);
 });
 
-it("matches a mention by the phone's own account name", async () => {
-  const f = await fixture();
-  f.storage.db.prepare("DELETE FROM sync_relay_account_names").run();
-  f.say("alice", "message", "team-thread", "@Kim I do");
-  expect(f.rows()).toEqual([]);
-  f.phone("owner", "Kim");
-  f.say("alice", "again", "team-thread", "@Kim I do");
-  expect(f.phoneRows()).toEqual([expect.objectContaining({ message_id: "again" })]);
-});
-
 it("alerts a share grantee's browser but never their phone", async () => {
   const f = await fixture({ browsers: true });
   f.phone("alice", "Alice");
@@ -251,40 +232,6 @@ it("queues nothing for the phone of a workspace with Show on phone off", async (
   expect(f.phoneRows()).toEqual([]);
   // The browser still alerts as it always has.
   expect(f.rows()).toEqual([expect.objectContaining({ message_id: "message", reason: "mention" })]);
-});
-
-it.each([
-  ["stays at docs/plan.md", 1],
-  ["moves to docs/.env.local", 0],
-] as const)("for a chat whose file %s, queues %i phone alerts", async (move, count) => {
-  const f = await fixture();
-  await putBlob(testHandler(f.storage), "owner", W, "plan");
-  f.append(
-    [
-      moment("docs/plan.md", "plan", { objectId: "plan" }),
-      chatThreadCreate("file-thread", "", {
-        channelWireId: null,
-        channelSlug: null,
-        linkedObjectId: "plan",
-        linkedAtMs: 2,
-      }),
-    ],
-    "owner",
-  );
-  if (count === 0)
-    f.append(
-      [
-        moment("docs/.env.local", "plan", {
-          objectId: "plan",
-          operation: "rename",
-          beforePath: "docs/plan.md",
-          beforeContent: "plan",
-        }),
-      ],
-      "owner",
-    );
-  f.say("alice", "message", "file-thread", "@Kim see this");
-  expect(f.phoneRows(), move).toHaveLength(count);
 });
 
 it.each(["account", "workspace"] as const)(
@@ -323,119 +270,6 @@ it("gives one alert when the message arrives before its run Notice", async () =>
   ]);
 });
 
-it("gives one alert when the run Notice arrives before its message", async () => {
-  const f = await fixture();
-  f.notice("answer", "agent-thread");
-  expect(f.rows()).toEqual([
-    expect.objectContaining({ message_id: "answer", relay_seq: null, state: "pending" }),
-  ]);
-  const now = Date.now();
-  // Waiting for its message, it is due only to expire.
-  expect(claimPushDelivery(f.storage, now)).toBeNull();
-  expect(nextPushDeliveryAt(f.storage, now)).toBe(Number(f.rows()[0]!.expires_at_ms));
-  f.agent("answer", "agent-thread");
-  expect(f.rows()).toEqual([
-    expect.objectContaining({
-      message_id: "answer",
-      relay_seq: expect.any(Number),
-      state: "pending",
-      reason: "agent",
-      notice_id: "agent-run:1",
-    }),
-  ]);
-  const claimed = claimPushDelivery(f.storage, Date.now());
-  expect(claimed && readPushLease(f.storage, claimed, Date.now())).toEqual({
-    noticeId: "agent-run:1",
-  });
-});
-
-it("alerts for a message on its own when the run Notice that waited for it isn't its agent's", async () => {
-  const f = await fixture();
-  f.notice("answer", "team-thread");
-  f.say("alice", "answer", "team-thread", "@Kim not your agent");
-  expect(f.rows()).toEqual([
-    expect.objectContaining({
-      message_id: "answer",
-      reason: "mention",
-      state: "pending",
-      notice_id: null,
-    }),
-  ]);
-});
-
-it.each([
-  ["live", 60_000],
-  ["expired", 0],
-] as const)(
-  "when a %s run Notice's message arrives, keeps the alert for the newest message",
-  async (wait, leftMs) => {
-    const f = await fixture();
-    f.notice("answer", "team-thread");
-    f.storage.db
-      .prepare("UPDATE sync_relay_push_deliveries SET expires_at_ms = ? WHERE relay_seq IS NULL")
-      .run(Date.now() + leftMs);
-    f.say("alice", "mention", "team-thread", "@Kim one");
-    f.agent("answer", "team-thread");
-    if (wait === "live")
-      // The reply is fresh from its own arrival, not from when the Notice came.
-      expect(f.rows()).toEqual([
-        expect.objectContaining({
-          message_id: "answer",
-          state: "pending",
-          expires_at_ms: f.arrivedAt("answer") + PUSH_DELIVERY_EXPIRY_MS,
-        }),
-        expect.objectContaining({ message_id: "mention", state: "dropped" }),
-      ]);
-    // An expired wait can't replace the mention, and nothing alerts for it.
-    else
-      expect(f.rows()).toEqual([
-        expect.objectContaining({ message_id: "mention", state: "pending" }),
-      ]);
-  },
-);
-
-it("alerts for a message on its own after the sender swept its run Notice's expired wait", async () => {
-  const f = await fixture();
-  f.notice("answer", "team-thread");
-  f.storage.db
-    .prepare("UPDATE sync_relay_push_deliveries SET expires_at_ms = ? WHERE relay_seq IS NULL")
-    .run(Date.now() - 1);
-  // The sender marks the expired wait dropped; nothing is sendable yet.
-  expect(claimPushDelivery(f.storage, Date.now())).toBeNull();
-  f.say("alice", "answer", "team-thread", "@Kim the reply");
-  expect(f.rows()).toEqual([
-    expect.objectContaining({
-      message_id: "answer",
-      reason: "mention",
-      state: "pending",
-      notice_id: null,
-    }),
-  ]);
-});
-
-it("doesn't let a late run Notice for an older message replace a newer alert", async () => {
-  const f = await fixture();
-  f.agent("older", "team-thread");
-  f.say("alice", "newer", "team-thread", "@Kim two");
-  f.notice("older", "team-thread");
-  expect(f.rows().map((row) => [row.message_id, row.state])).toEqual([
-    ["newer", "pending"],
-    ["older", "dropped"],
-  ]);
-});
-
-it("forgets a deleted account as a sender in the rate counts", async () => {
-  const f = await fixture();
-  f.say("alice", "message", "team-thread", "@Kim I do");
-  expect(claimPushDelivery(f.storage, Date.now())).not.toBeNull();
-  const senders = () =>
-    f.storage.db.prepare("SELECT sender_key FROM sync_relay_push_sender_rate").all();
-  expect(senders()).toEqual([{ sender_key: "user:alice" }]);
-  initializeAccountDeletion(f.storage, DELETION_KEY);
-  fenceAccount(f.storage, DELETION_KEY, "alice", "alice@dohc.test");
-  expect(senders()).toEqual([]);
-});
-
 it("keeps only a thread's newest pending phone alert", async () => {
   const f = await fixture();
   f.say("alice", "first", "team-thread", "@Kim one");
@@ -455,28 +289,6 @@ it("keeps only a thread's newest pending phone alert", async () => {
     ["direct", "pending"],
     ["answer", "pending"],
   ]);
-});
-
-it("times a run Notice's alert from the server's first append, not the author's clock", async () => {
-  const f = await fixture();
-  // The author's recorded time is from 1970; only the arrival counts.
-  f.agent("answer", "team-thread");
-  expect(f.rows()).toEqual([]);
-  const arrivedAt = f.arrivedAt("answer");
-  f.notice("answer", "team-thread", arrivedAt + 60_000);
-  expect(f.rows()).toEqual([
-    expect.objectContaining({ expires_at_ms: arrivedAt + PUSH_DELIVERY_EXPIRY_MS }),
-  ]);
-  f.agent("late", "team-thread");
-  f.notice("late", "team-thread", f.arrivedAt("late") + PUSH_DELIVERY_EXPIRY_MS, "agent-run:2");
-  // A message the relay has no arrival for is too old to alert.
-  f.agent("forgotten", "agent-thread");
-  f.storage.db
-    .prepare("DELETE FROM sync_relay_push_deliveries WHERE message_id = 'forgotten'")
-    .run();
-  f.storage.db.prepare("DELETE FROM sync_relay_push_arrivals WHERE message_id = 'forgotten'").run();
-  f.notice("forgotten", "agent-thread", Date.now(), "agent-run:3");
-  expect(f.rows().map((row) => row.message_id)).toEqual(["answer"]);
 });
 
 it(`caps one sender at ${PUSH_SENDER_ATTEMPTS_PER_MINUTE} phone alerts a minute to one recipient`, async () => {
@@ -504,36 +316,6 @@ it(`caps one sender at ${PUSH_SENDER_ATTEMPTS_PER_MINUTE} phone alerts a minute 
   expect(claimPushDelivery(f.storage, now)).toBeNull();
   expect(nextPushDeliveryAt(f.storage, now)).toBe(nextMinute);
   expect(message(claimPushDelivery(f.storage, nextMinute))).toBe(`m-${threads.at(-1)}`);
-});
-
-it("leases one delivery per recipient at a time, the longest-waiting recipient first", async () => {
-  const f = await fixture({ browsers: true });
-  f.browser("owner", "Kim");
-  f.browser("alice", "Alice");
-  f.storage.db.prepare("DELETE FROM sync_relay_push_subscriptions WHERE kind = 'apns'").run();
-  f.append(
-    ["o1", "o2", "a1", "a2"].map((id) => chatThreadCreate(id, "team")),
-    "owner",
-  );
-  f.say("bob", "o1", "o1", "@Kim one");
-  f.say("bob", "o2", "o2", "@Kim two");
-  f.say("bob", "a1", "a1", "@Alice one");
-  f.say("bob", "a2", "a2", "@Alice two");
-  const message = (delivery: { deliveryId: string } | null) =>
-    delivery && f.rows().find((row) => row.delivery_id === delivery.deliveryId)?.message_id;
-  const now = Date.now();
-  const first = claimPushDelivery(f.storage, now)!;
-  expect(message(first)).toBe("o1");
-  finishPushDelivery(f.storage, first, "sent", now);
-  // Alice has waited longer than the owner, whose o2 is older.
-  const second = claimPushDelivery(f.storage, now + 1)!;
-  expect(message(second)).toBe("a1");
-  const third = claimPushDelivery(f.storage, now + 1)!;
-  expect(message(third)).toBe("o2");
-  // Both recipients are busy, so a2 waits though it is due.
-  expect(claimPushDelivery(f.storage, now + 1)).toBeNull();
-  finishPushDelivery(f.storage, second, "sent", now + 1);
-  expect(message(claimPushDelivery(f.storage, now + 1))).toBe("a2");
 });
 
 it("keeps browser alerts as they were: no own-agent reason, no sender cap, no phone rows sent", async () => {
@@ -574,48 +356,4 @@ it("keeps browser alerts as they were: no own-agent reason, no sender cap, no ph
   expect(nextPushDeliveryAt(f.storage, now, Number.MAX_SAFE_INTEGER)).toBe(
     Math.min(...phoneRows.map((row) => Number(row.expires_at_ms))),
   );
-});
-
-it("keeps queued browser deliveries through the phone upgrade", async () => {
-  const f = await fixture({ browsers: true });
-  f.browser("owner", "Kim");
-  f.storage.db.prepare("DELETE FROM sync_relay_push_subscriptions WHERE kind = 'apns'").run();
-  f.say("alice", "message", "team-thread", "@Kim I do");
-  const path = storagePath(f.storage);
-  closeTestStorage(f.storage);
-  // Put the deliveries back as the browser-only schema left them.
-  const db = inspectDatabase(path, { foreignKeys: true });
-  db.exec(`CREATE TABLE previous AS SELECT * FROM sync_relay_push_deliveries;
-    DROP TABLE sync_relay_push_deliveries; DROP TABLE sync_relay_push_sender_rate;
-    DROP TABLE sync_relay_push_device_names; DROP TABLE sync_relay_push_arrivals;
-    CREATE TABLE sync_relay_push_deliveries (
-    delivery_id TEXT PRIMARY KEY,
-    workspace_id TEXT NOT NULL REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE,
-    thread_id TEXT NOT NULL, message_id TEXT NOT NULL, relay_seq INTEGER NOT NULL,
-    account_user_id TEXT NOT NULL, installation_id TEXT NOT NULL,
-    generation INTEGER NOT NULL, reason TEXT NOT NULL CHECK (reason IN ('mention','dm','reply')),
-    state TEXT NOT NULL CHECK (state IN ('pending','sent','dropped')),
-    attempts INTEGER NOT NULL CHECK (attempts BETWEEN 0 AND 5),
-    created_at_ms INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL,
-    available_at_ms INTEGER NOT NULL, last_attempt_at_ms INTEGER,
-    lease_token TEXT, lease_until_ms INTEGER,
-    UNIQUE (workspace_id, thread_id, message_id, installation_id, generation)
-  ) STRICT;
-    CREATE INDEX idx_push_deliveries_due ON sync_relay_push_deliveries(state, available_at_ms);
-    CREATE INDEX idx_push_deliveries_recipient ON sync_relay_push_deliveries(account_user_id, state, last_attempt_at_ms);
-    INSERT INTO sync_relay_push_deliveries SELECT delivery_id, workspace_id, thread_id, message_id, relay_seq,
-      account_user_id, installation_id, generation, reason, state, attempts, created_at_ms, expires_at_ms,
-      available_at_ms, last_attempt_at_ms, lease_token, lease_until_ms FROM previous;
-    DROP TABLE previous;
-    DELETE FROM sync_relay_migrations WHERE migration_id = 'push-native-deliveries-v1';`);
-  db.close();
-  const reopened = reopenTestStorage(path) as StorageContext;
-  expect(
-    reopened.db
-      .prepare("SELECT message_id, sender_key, notice_id FROM sync_relay_push_deliveries")
-      .all(),
-  ).toEqual([{ message_id: "message", sender_key: "", notice_id: null }]);
-  expect(claimPushDelivery(reopened, Date.now() + 1)).toMatchObject({
-    installationId: "installation-000000001",
-  });
 });

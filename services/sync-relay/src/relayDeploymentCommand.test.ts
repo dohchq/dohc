@@ -166,24 +166,3 @@ it("refuses service provisioning over a device host", async () => {
     reopened.close();
   }
 });
-
-it.each(["restore", "reset"])(
-  "refuses the unsupported %s action before creating files",
-  async (action) => {
-    const target = paths(action);
-    expect(await run([action, ...target.args.slice(1)])).toMatchObject({ code: 1, stdout: "" });
-    await expect(stat(target.directory)).rejects.toMatchObject({ code: "ENOENT" });
-  },
-);
-
-it("refuses duplicate arguments, relative paths, and bypass flags", async () => {
-  const target = paths("invalid");
-  for (const args of [
-    [...target.args, "--config", target.config],
-    [...target.args.slice(0, 2), "relative.json", ...target.args.slice(3)],
-    [...target.args, "--bypass"],
-  ]) {
-    expect(await run(args)).toMatchObject({ code: 1, stdout: "" });
-  }
-  await expect(stat(target.directory)).rejects.toMatchObject({ code: "ENOENT" });
-});

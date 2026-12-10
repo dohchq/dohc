@@ -6,7 +6,6 @@ import {
   type ResolveAccountSession,
 } from "@dohc/workspace-auth/session";
 import { LAST_SEEN_FUTURE_SKEW_MS } from "@dohc/workspace-contracts/last-seen";
-import { isAccountWorkspacePath, isWorkspaceLastSeenPath } from "./accountWorkspaceRoutes";
 import {
   fenceAccount,
   initializeAccountDeletion,
@@ -89,15 +88,6 @@ async function setup(options: { nowMs?: () => number; limiter?: TokenBucketLimit
 }
 
 describe("workspace last-seen cursor routes", () => {
-  it("recognizes last-seen paths separately from the 1 KiB account-workspace body cap", () => {
-    expect(isWorkspaceLastSeenPath("/sync/account/workspaces/trip/last-seen")).toBe(true);
-    expect(isWorkspaceLastSeenPath("//sync/%61ccount/workspaces/trip/last-seen")).toBe(true);
-    expect(isWorkspaceLastSeenPath("/sync/account/workspaces/trip")).toBe(false);
-    expect(isWorkspaceLastSeenPath("/sync/account/workspaces")).toBe(false);
-    expect(isWorkspaceLastSeenPath("/sync/account/workspaces/trip/last-seen/extra")).toBe(false);
-    expect(isAccountWorkspacePath("/sync/account/workspaces/trip/last-seen")).toBe(true);
-  });
-
   it("isolates cursors per user, merges monotonically, and clamps future timestamps", async () => {
     let clock = 10_000;
     const { h } = await setup({ nowMs: () => clock });

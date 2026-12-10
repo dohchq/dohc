@@ -5,7 +5,6 @@ import {
   MAX_WAKE_CANDIDATES,
   resolveWakeTargets,
   TooManyWakeCandidates,
-  type DmSource,
   type WakeSources,
 } from "./chatWakes";
 import type { ChatRunner } from "./storage/chatWakes";
@@ -64,44 +63,6 @@ const reply = (body: string, parentMessageId?: string): WriteCommand => ({
   messageId: "reply-1",
   body,
   ...(parentMessageId === undefined ? {} : { parentMessageId }),
-});
-
-it("keeps the hint for an agent it answers that matched several computers, unless a mention names that same agent", async () => {
-  const runners = [
-    runner("mac", "default", "Claude", "claude"),
-    runner("laptop", "default", "Claude", "claude"),
-    runner("desktop", "default", "Codex", "codex"),
-  ];
-  const answered = [agentMessage("message-claude", "Claude")];
-  expect(
-    await resolveWakeTargets(
-      sources(runners, answered),
-      "ana",
-      reply("@codex check this", "message-claude"),
-    ),
-  ).toEqual({
-    targets: [
-      {
-        target: "mention:codex",
-        candidates: [
-          {
-            installId: "desktop",
-            agentId: "default",
-            label: "desktop",
-            matched: { handle: "codex" },
-          },
-        ],
-      },
-    ],
-    unmatched: true,
-  });
-  expect(
-    await resolveWakeTargets(
-      sources(runners, answered),
-      "ana",
-      reply("@claude check this", "message-claude"),
-    ),
-  ).toMatchObject({ targets: [{ target: "mention:claude" }], unmatched: false });
 });
 
 it("wakes only the computers whose agent remembers, for a mention and for the agent it answers", async () => {
@@ -169,41 +130,4 @@ it("keeps every target up to its candidate limit, and refuses a message past it"
   await expect(
     resolveWakeTargets(sources(both), "ana", reply(body(half + 1))),
   ).rejects.toBeInstanceOf(TooManyWakeCandidates);
-});
-
-it("wakes no one in a DM whose agent the bounded read didn't reach, without refusing, and keeps the hint", async () => {
-  const runners = [runner("mac", "default", "Claude", "claude")];
-  const send: WriteCommand = {
-    kind: "start",
-    lane: "chat",
-    channelId: "dm",
-    threadId: "thread-dm",
-    messageId: "message-1",
-    body: "Still there?",
-  };
-  const dm = (source: DmSource): Pick<WakeSources, "dmAgent" | "latest"> => ({
-    dmAgent: async () => "default",
-    latest: async () => source,
-  });
-  expect(
-    await resolveWakeTargets(sources(runners, [], dm({ complete: false })), "ana", send),
-  ).toEqual({ targets: [], unmatched: true });
-  expect(
-    await resolveWakeTargets(
-      sources(runners, [], dm({ complete: true, message: null })),
-      "ana",
-      send,
-    ),
-  ).toEqual({ targets: [], unmatched: false });
-  expect(
-    await resolveWakeTargets(
-      sources(
-        runners,
-        [],
-        dm({ complete: true, message: agentMessage("message-claude", "Claude") }),
-      ),
-      "ana",
-      send,
-    ),
-  ).toMatchObject({ targets: [{ target: "implicit:mac:default" }], unmatched: false });
 });

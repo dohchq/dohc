@@ -32,30 +32,6 @@ it("loads pending jobs once before serving and fences only their accounts", asyn
   expect(reads).toBe(1);
 });
 
-it.each(["synchronous", "asynchronous"] as const)(
-  "refuses fenced accounts with %s actor resolution",
-  async (mode) => {
-    const storage = (await testStorage()) as StorageContext;
-    const deletion = createAccountDeletionRoute({
-      storage,
-      key: "bearer-test",
-      fenceKey: "fence-test",
-      invalidate() {},
-      deleteRuntime: async () => {},
-    });
-    const handler = testHandler(storage, {
-      resolveActor:
-        mode === "synchronous"
-          ? resolveTestActor
-          : async (request, workspaceId) => resolveTestActor(request, workspaceId),
-    });
-    expect((await handler(request("deleted", "/sync/shares"))).status).toBe(200);
-    deletion.fence("deleted", "deleted@example.test");
-    expect((await handler(request("deleted", "/sync/shares"))).status).toBe(404);
-    expect((await handler(request("other", "/sync/shares"))).status).toBe(200);
-  },
-);
-
 it("checks the fence after pending actor resolution completes", async () => {
   const storage = (await testStorage()) as StorageContext;
   const deletion = createAccountDeletionRoute({

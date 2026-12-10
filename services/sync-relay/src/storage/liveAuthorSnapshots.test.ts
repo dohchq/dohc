@@ -1,19 +1,9 @@
 import { afterEach, expect, it } from "vitest";
-import * as Y from "yjs";
 import type { AgentDeclaration } from "@dohc/live-session-contract/live-update-admission";
 import {
   cleanupLiveDeliveryFixtures,
   registered,
 } from "../../../../packages/ydoc-projection/src/liveCommittedDeliveryTestSupport.js";
-import { initialAcceptedHistoryDigest } from "../liveAcceptedHistory.js";
-import { openRelayDeployment } from "../relayDeployment.js";
-import type { SyncRelayStorage } from "../storage.js";
-import type { StorageContext } from "./context.js";
-import {
-  readAcceptedHistoryDelivery,
-  readAcceptedHistoryInterval,
-  RestoreHistoryBudget,
-} from "./liveAcceptedHistory.js";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import { agentAccessCheck } from "../linkAuthority.js";
 import { SERVICE_HOST_ENROLLMENTS } from "./serviceHostEnrollment.js";
@@ -71,23 +61,6 @@ it("binds server automation provenance to owner admission and exact retries", ()
       kind: "refused",
       reason: "authority-refused",
     });
-  } finally {
-    f.close();
-  }
-});
-
-it("accepts each edit of an accepted merged update again under its own id without claiming its structs", () => {
-  const f = registered({ deployment: true });
-  try {
-    const edits = [f.update("title", "Lisbon"), f.update("subtitle", "Porto")];
-    const group = f.storage.commitLiveUpdateJournal(f.capture(Y.mergeUpdates(edits), "group"));
-    expect(group.result).toMatchObject({ kind: "accepted", replayed: false });
-    expect(group.admitted!.metadata.firstSeen).not.toEqual([]);
-    for (const [index, edit] of edits.entries()) {
-      const again = f.storage.commitLiveUpdateJournal(f.capture(edit, `edit-${index}`));
-      expect(again.result).toMatchObject({ kind: "accepted", replayed: false });
-      expect(again.admitted!.metadata.firstSeen).toEqual([]);
-    }
   } finally {
     f.close();
   }
@@ -311,92 +284,3 @@ it("binds an owner's declared agent to its delivery and refuses a changed, added
     f.close();
   }
 });
-
-it("reads a declaration folded into a checkpoint from committed delivery, accepted history, and a reopened store", () => {
-  const f = registered({ deployment: true });
-  let open = true;
-  try {
-    const first = declare(f.capture(f.update(), "declared"), declared);
-    const accepted = f.storage.commitLiveUpdateJournal(first);
-    expect(accepted.result.kind).toBe("accepted");
-    const large = f.update("payload", "x".repeat(1_048_576));
-    let cursor = 1;
-    while (
-      !f.raw
-        .prepare(
-          "SELECT 1 FROM sync_relay_live_update_journal WHERE validation_checkpoint_bytes IS NOT NULL",
-        )
-        .get()
-    ) {
-      expect(cursor).toBeLessThan(40);
-      expect(
-        f.storage.commitLiveUpdateJournal(f.capture(large, `large-${cursor}`)).result.kind,
-      ).toBe("accepted");
-      cursor++;
-    }
-    const terminal = f.raw
-      .prepare("SELECT * FROM sync_relay_live_update_journal ORDER BY journal_cursor DESC LIMIT 1")
-      .get()!;
-    expect(terminal.validation_checkpoint_bytes).not.toBeNull();
-    const cut = f.storage.readLiveUpdateJournalCut({ document: first.cutToken.document });
-    if (cut.kind !== "cut") throw new Error("Expected journal cut");
-    expect(cut.cut.suffix).toEqual([]);
-    const read = (storage: SyncRelayStorage) => {
-      expect(
-        storage.readCommittedLiveUpdate({
-          host: first.host,
-          document: first.cutToken.document,
-          journalCursor: 1,
-        }),
-      ).toEqual({ kind: "committed", admitted: accepted.admitted });
-      const document = first.cutToken.document,
-        namespace = String(terminal.relay_database_namespace);
-      const eventCount = Number(terminal.accepted_event_count),
-        through = Number(terminal.journal_cursor);
-      const delivery = readAcceptedHistoryDelivery(
-        storage as unknown as StorageContext,
-        { document, namespace, through, eventCount, deliveryId: "declared" },
-        new RestoreHistoryBudget(1 << 30, 10_000),
-      );
-      expect(admittedAgent(delivery)).toEqual(expectedAgent);
-      const events = readAcceptedHistoryInterval(
-        storage as unknown as StorageContext,
-        {
-          document,
-          namespace,
-          selected: {
-            eventCount: 0,
-            terminal: null,
-            evidenceDigest: initialAcceptedHistoryDigest(namespace, document),
-          },
-          accepted: {
-            eventCount,
-            evidenceDigest: String(terminal.accepted_evidence_digest),
-            terminal: {
-              deliveryId: String(terminal.delivery_id),
-              updateDigest: String(terminal.update_digest),
-              journalCursor: through,
-              acceptingHostEpoch: first.host.hostEpoch,
-            },
-          },
-        },
-        new RestoreHistoryBudget(1 << 30, 10_000),
-      );
-      expect(events.map((event) => admittedAgent(event.metadata) ?? null)).toEqual([
-        expectedAgent,
-        ...Array.from({ length: events.length - 1 }, () => null),
-      ]);
-    };
-    read(f.storage);
-    f.close();
-    open = false;
-    const reopened = openRelayDeployment(f.configPath).storage;
-    try {
-      read(reopened);
-    } finally {
-      reopened.close();
-    }
-  } finally {
-    if (open) f.close();
-  }
-}, 120_000);

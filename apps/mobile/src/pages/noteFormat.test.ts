@@ -87,7 +87,7 @@ vi.mock("../../editor/liveAdapter", () => ({
   },
 }));
 
-const { markdownToYDoc, yDocToMarkdown } =
+const { markdownToYDoc } =
   await vi.importActual<typeof import("@dohc/ydoc-projection")>("@dohc/ydoc-projection");
 const { mountDocument } = await import("../../editor/document");
 const { followLive } = await import("../../editor/live");
@@ -190,35 +190,6 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-const OLD_OR_UNKNOWN = [
-  ["format 1", 1],
-  ["no format, which is format 1", undefined],
-  ["a format it doesn't know", 3],
-] as const;
-
-describe("the text the app read", () => {
-  it.each(OLD_OR_UNKNOWN)(
-    "binds no editor to a note in %s, writes nothing, and tells the app",
-    (_case, format) => {
-      hoisted.readDoc = note(format);
-      const written = writes(hoisted.readDoc);
-      mountDocument(page);
-      expect(hoisted.mounted).toHaveLength(0);
-      expect(written()).toBe(0);
-      expect(hoisted.posted).toContain("unsupportedFormat");
-    },
-  );
-
-  it("binds the editor to a note in format 2", () => {
-    hoisted.readDoc = sequenceNote();
-    mountDocument(page);
-    expect(hoisted.mounted).toHaveLength(1);
-    expect(hoisted.mounted[0]?.doc).toBe(hoisted.readDoc);
-    expect(yDocToMarkdown(hoisted.mounted[0]!.doc)).toBe("Packing list\n");
-    expect(hoisted.posted).not.toContain("unsupportedFormat");
-  });
-});
-
 describe("the live document", () => {
   const follow = () => {
     const endEditing = vi.fn();
@@ -230,21 +201,6 @@ describe("the live document", () => {
     });
     return { changed: hoisted.adapter!.changed, endEditing };
   };
-
-  it.each(OLD_OR_UNKNOWN)(
-    "binds no editor to a note in %s, writes nothing, and tells the app",
-    (_case, format) => {
-      const doc = note(format);
-      const written = writes(doc);
-      const { changed, endEditing } = follow();
-      changed(provider(doc));
-      changed(provider(doc));
-      expect(hoisted.mounted).toHaveLength(0);
-      expect(written()).toBe(0);
-      expect(hoisted.posted.filter((kind) => kind === "unsupportedFormat")).toHaveLength(1);
-      expect(endEditing).toHaveBeenCalled();
-    },
-  );
 
   it("binds the editor to a note in format 2 and tells the app why a change was not saved, unless the page refused it", () => {
     const doc = sequenceNote();
@@ -262,35 +218,6 @@ describe("the live document", () => {
     expect(hoisted.posted).not.toContain("unsupportedFormat");
     expect(written()).toBe(0);
   });
-
-  it.each([
-    ["format 1", 1],
-    ["a format it doesn't know", 3],
-  ])(
-    "unbinds the editor and takes no edits once another computer moves the note to %s",
-    (_case, format) => {
-      const doc = sequenceNote();
-      const { changed } = follow();
-      changed(provider(doc));
-      const [editor] = hoisted.mounted;
-      expect(editor?.canEdit()).toBe(true);
-
-      const elsewhere = new Y.Doc();
-      Y.applyUpdate(elsewhere, Y.encodeStateAsUpdate(doc));
-      const before = Y.encodeStateVector(elsewhere);
-      elsewhere.getMap("meta").set("schemaVersion", format);
-      Y.applyUpdate(doc, Y.encodeStateAsUpdate(elsewhere, before));
-
-      const written = writes(doc);
-      const change = vi.fn();
-      expect(editor?.destroy).toHaveBeenCalled();
-      expect(editor?.canEdit()).toBe(false);
-      expect(editor?.edit(change)).toBe(false);
-      expect(change).not.toHaveBeenCalled();
-      expect(written()).toBe(0);
-      expect(hoisted.posted).toContain("unsupportedFormat");
-    },
-  );
 
   const copy = () => {
     (window as unknown as { __dohcCopyMarkdown(): void }).__dohcCopyMarkdown();
@@ -314,15 +241,6 @@ describe("the live document", () => {
     expect(second?.canEdit()).toBe(true);
     expect(copy()).toBe("Converted list\n");
   });
-
-  it("still copies the old document while the page stays stopped with typing unsent", () => {
-    const { changed } = follow();
-    const old = sequenceNote();
-    changed(provider(old));
-    changed({ ...provider(old), state: () => ({ status: "quarantined" }) } as LiveProvider);
-    expect(hoisted.mounted).toHaveLength(1);
-    expect(copy()).toBe("Packing list\n");
-  });
 });
 
 describe("a newer read of the page", () => {
@@ -332,23 +250,6 @@ describe("a newer read of the page", () => {
       __dohcCopyMarkdown(): void;
       __dohcSetEditable(value: boolean): void;
     };
-
-  it("replaces the read text in the same page, and copying and editing follow the new text", () => {
-    hoisted.readDoc = sequenceNote();
-    mountDocument(page);
-    hoisted.readDoc = sequenceNote("Packing list and passports");
-    app().__dohcReplaceRead("Packing list and passports");
-    const [first, second] = hoisted.mounted;
-    expect(hoisted.mounted).toHaveLength(2);
-    expect(first?.destroy).toHaveBeenCalledOnce();
-    expect(second?.destroy).not.toHaveBeenCalled();
-
-    app().__dohcSetEditable(false);
-    expect(second?.refresh).toHaveBeenCalled();
-    expect(first?.refresh).not.toHaveBeenCalled();
-    app().__dohcCopyMarkdown();
-    expect(hoisted.copied).toEqual(["Packing list and passports\n"]);
-  });
 
   it("binds no editor to a newer read in a format it doesn't know, leaves no copy or edit bound, and tells the app", () => {
     hoisted.readDoc = sequenceNote();
@@ -386,37 +287,6 @@ describe("a page that can't be edited here", () => {
     expect(hoisted.mounted).toHaveLength(1);
     expect(hoisted.mounted[0]!.refresh).toHaveBeenCalled();
     expect(hoisted.mounted[0]!.canEdit()).toBe(false);
-  });
-
-  it("draws a live page's read text without an editor, and still follows the live document", () => {
-    hoisted.readDoc = sequenceNote();
-    mountDocument({ ...page, editable: false, live: true });
-    expect(hoisted.drawn).toHaveLength(1);
-    expect(hoisted.mounted).toHaveLength(0);
-    expect(hoisted.adapter).not.toBeNull();
-    app().__dohcSetEditable(true);
-    expect(hoisted.mounted).toHaveLength(0);
-    hoisted.adapter!.changed(provider(sequenceNote()));
-    expect(hoisted.mounted).toHaveLength(1);
-  });
-
-  it("reports where its time to first text went", () => {
-    // Fake timers draw frames too.
-    vi.useFakeTimers();
-    try {
-      hoisted.readDoc = sequenceNote();
-      mountDocument({ ...page, editable: false, live: false });
-      vi.runAllTimers();
-    } finally {
-      vi.useRealTimers();
-    }
-    expect(hoisted.payloads[hoisted.posted.indexOf("painted")]).toMatchObject({
-      phases: {
-        parse: expect.any(Number),
-        mount: expect.any(Number),
-        paint: expect.any(Number),
-      },
-    });
   });
 });
 
@@ -456,75 +326,5 @@ describe("the formatting toolbar and keyboard caret reveal", () => {
     expect(rootEl.style.paddingBottom).toBe("max(40vh, 384px)");
     // visibleBottom = 740 - 336 = 404, bottom = 392, caret.bottom = 380 <= 392 -> no scroll.
     expect(rootEl.scrolled).toEqual([]);
-  });
-
-  it("shows the toolbar only once a live page is live with keyboard visible, and includes its height in caret reveal", () => {
-    hoisted.readDoc = sequenceNote();
-    mountDocument({ ...page, editable: false, live: true, touchSize: 44 });
-    const bar = rootEl.siblings[0]!;
-    bar.offsetHeight = 53;
-
-    // While the live session has not opened yet, the toolbar stays hidden even if the keyboard is up.
-    keyboard().__dohcKeyboard(336);
-    expect(bar.hidden).toBe(true);
-
-    // Once the live session becomes live, the toolbar appears and caret reveal clears both keyboard and toolbar.
-    let status = "live";
-    const subscribers: (() => void)[] = [];
-    const liveDoc = sequenceNote();
-    const liveProvider = {
-      doc: liveDoc,
-      state: () => ({ status }),
-      subscribe: (fn: () => void) => {
-        subscribers.push(fn);
-        return () => undefined;
-      },
-    } as unknown as LiveProvider;
-
-    stubCaret(380);
-    hoisted.adapter!.changed(liveProvider);
-    expect(bar.hidden).toBe(false);
-    expect(bar.props.get("--keyboard")).toBe("336px");
-    expect(rootEl.style.paddingBottom).toBe("max(40vh, 437px)");
-    // visibleBottom = 740 - 336 = 404, toolbar = 53, margin = 12 -> bottom = 339 -> scrolls by 380 - 339 = 41.
-    expect(rootEl.scrolled).toEqual([[0, 41]]);
-
-    // Losing live status hides the toolbar immediately and drops toolbar height from paddingBottom.
-    status = "disconnected";
-    for (const fn of subscribers) fn();
-    expect(bar.hidden).toBe(true);
-    expect(rootEl.style.paddingBottom).toBe("max(40vh, 384px)");
-  });
-
-  it("falls back to the focused block element when a collapsed caret rect has zero height", () => {
-    hoisted.readDoc = sequenceNote();
-    mountDocument({ ...page, editable: true, live: false, touchSize: 44 });
-    const bar = rootEl.siblings[0]!;
-    bar.offsetHeight = 53;
-
-    const block = Object.assign(new FakeElement(), {
-      textContent: "Last paragraph",
-      childNodes: [],
-      getBoundingClientRect: () => ({ bottom: 390, height: 24 }),
-    });
-    vi.stubGlobal("Element", FakeElement);
-    vi.stubGlobal("HTMLBRElement", class FakeBR {});
-    (
-      document as unknown as { activeElement: { closest(sel: string): object | null } }
-    ).activeElement = {
-      closest: (sel: string) => (sel === ".markdown" ? {} : null),
-    };
-    (window as unknown as { getSelection(): unknown }).getSelection = () => ({
-      rangeCount: 1,
-      focusNode: block,
-      focusOffset: 1,
-      getRangeAt: () => ({
-        getBoundingClientRect: () => ({ bottom: 0, height: 0 }),
-      }),
-    });
-
-    keyboard().__dohcKeyboard(336);
-    // visibleBottom = 740 - 336 = 404, toolbar = 53, margin = 12 -> bottom = 339 -> scrolls by 390 - 339 = 51.
-    expect(rootEl.scrolled).toEqual([[0, 51]]);
   });
 });

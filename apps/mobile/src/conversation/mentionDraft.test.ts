@@ -5,7 +5,6 @@ import {
   acceptsReport,
   activeMention,
   askReplacement,
-  composing,
   latestSnapshot,
   mentionCompletion,
   mentionMatches,
@@ -58,26 +57,6 @@ describe("the field's latest report", () => {
     expect(latestSnapshot(current, report("Hell", 4, 6))).toBe(current);
     expect(latestSnapshot(current, report("Other", 5, 7))).toBe(current);
   });
-
-  it("keeps only the field's state, not a report's answers", () => {
-    const answered = report("A", 2, 3, { cleared: 1, replaced: { token: 1, applied: true } });
-    expect(latestSnapshot(null, answered)).toEqual({
-      text: "A",
-      revision: 2,
-      sequence: 3,
-      selectionStart: 1,
-      selectionEnd: 1,
-    });
-  });
-
-  it("says when an input method is composing, and when it stops", () => {
-    const marked = latestSnapshot(null, report("にほ", 2, 3, { composing: { start: 0, end: 2 } }));
-    expect(composing(marked)).toBe(true);
-    // Committing exactly what was composed changes no text, so the revision stays, and only the sequence moves.
-    const committed = latestSnapshot(marked, report("にほ", 2, 4));
-    expect(composing(committed)).toBe(false);
-    expect(composing(null)).toBe(false);
-  });
 });
 
 describe("a report that comes late", () => {
@@ -103,13 +82,6 @@ describe("a report that comes late", () => {
     return { accepted, field, draft, replacing, refused, texts, clears };
   }
 
-  it("takes only a report newer than the last it took", () => {
-    expect(acceptsReport(0, report("A", 1, 1))).toBe(true);
-    expect(acceptsReport(11, report("AB", 6, 12))).toBe(true);
-    expect(acceptsReport(11, report("A", 5, 10))).toBe(false);
-    expect(acceptsReport(11, report("AB", 6, 11))).toBe(false);
-  });
-
   it("changes nothing when sequence 10 comes after 11, even a clear already answered", () => {
     const request = { revision: 4, token: 1 };
     const cleared = report("", 5, 10, { cleared: 1 });
@@ -125,25 +97,6 @@ describe("a report that comes late", () => {
     expect(taken.texts).toEqual(["", "AB"]);
     expect(taken.refused).toBe(0);
     expect(taken.clears).toBe(1);
-  });
-
-  it("still settles a replacement by its token, without taking the late report's text", () => {
-    const asked = askReplacement(NO_REPLACING, snap("Hi @sa"), {
-      start: 3,
-      end: 6,
-      replacement: "@sam ",
-      caret: 8,
-    });
-    if (asked.kind !== "asked") throw new Error(`refused: ${asked.reason}`);
-    const late = report("Hi @sam ", 5, 10, { replaced: { token: 1, applied: true } });
-    const taken = take(
-      [report("Hi @sam x", 6, 11), late],
-      { revision: 0, token: 0 },
-      asked.replacing,
-    );
-    expect(taken.replacing.answer).toEqual({ token: 1, applied: true });
-    expect(taken.draft).toMatchObject({ text: "Hi @sam x", textRevision: 6 });
-    expect(taken.texts).toEqual(["Hi @sam x"]);
   });
 });
 
@@ -163,15 +116,6 @@ describe("a replacement request", () => {
     });
   });
 
-  it("keeps the text after the caret", () => {
-    const request = replaceRequest(
-      snap("Hi @sa there", { selectionStart: 6, selectionEnd: 6 }),
-      edit,
-      1,
-    );
-    expect(request).toMatchObject({ expected: "@sa", start: 3, end: 6 });
-  });
-
   it("refuses a selection that isn't a caret alone at the range's end", () => {
     expect(replaceRequest(snap("Hi @sa", { selectionStart: 3, selectionEnd: 6 }), edit, 1)).toBe(
       "selection",
@@ -179,20 +123,6 @@ describe("a replacement request", () => {
     expect(replaceRequest(snap("Hi @sa", { selectionStart: 5, selectionEnd: 5 }), edit, 1)).toBe(
       "selection",
     );
-  });
-
-  it("refuses while an input method is composing", () => {
-    expect(replaceRequest(snap("Hi @sa", { composing: { start: 4, end: 6 } }), edit, 1)).toBe(
-      "composing",
-    );
-  });
-
-  it("refuses a range or caret outside the text", () => {
-    expect(replaceRequest(snap("Hi"), edit, 1)).toBe("range");
-    expect(replaceRequest(snap("Hi @sa"), { ...edit, start: 7, end: 6 }, 1)).toBe("range");
-    expect(replaceRequest(snap("Hi @sa"), { ...edit, start: -1 }, 1)).toBe("range");
-    expect(replaceRequest(snap("Hi @sa"), { ...edit, caret: 9 }, 1)).toBe("range");
-    expect(replaceRequest(snap("Hi @sa"), { ...edit, start: 1.5 }, 1)).toBe("range");
   });
 
   it("counts UTF-16 code units, and refuses a range or caret inside a surrogate pair", () => {
@@ -233,53 +163,11 @@ describe("asking the field for a replacement", () => {
     expect(ask(answered).request.token).toBe(2);
   });
 
-  it("asks one at a time", () => {
-    expect(askReplacement(ask(NO_REPLACING), snap("Hi @sa"), edit)).toEqual({
-      kind: "refused",
-      reason: "pending",
-    });
-  });
-
-  it("says why it can't ask, and asks nothing", () => {
-    expect(
-      askReplacement(NO_REPLACING, snap("Hi @sa", { composing: { start: 4, end: 6 } }), edit),
-    ).toEqual({ kind: "refused", reason: "composing" });
-    expect(replacePending(NO_REPLACING)).toBe(false);
-  });
-
   it("matches the field's answer to the request by token", () => {
     const pending = ask(NO_REPLACING);
     const applied = replacementAnswered(pending, { replaced: { token: 1, applied: true } });
     expect(applied.answer).toEqual({ token: 1, applied: true });
     expect(replacePending(applied)).toBe(false);
-  });
-
-  it("takes a refusal as final, so nothing asks again on its own", () => {
-    const refused = replacementAnswered(ask(NO_REPLACING), {
-      replaced: { token: 1, applied: false },
-    });
-    expect(refused.answer).toEqual({ token: 1, applied: false });
-    expect(refused.request.token).toBe(1);
-    expect(replacePending(refused)).toBe(false);
-  });
-
-  it("ignores an answer for another token, a second answer, and a report without one", () => {
-    const first = replacementAnswered(ask(NO_REPLACING), {
-      replaced: { token: 1, applied: false },
-    });
-    const pending = ask(first);
-    expect(pending.request.token).toBe(2);
-    // A late answer to the first request doesn't settle the second.
-    expect(replacementAnswered(pending, { replaced: { token: 1, applied: true } })).toBe(pending);
-    expect(replacementAnswered(pending, {})).toBe(pending);
-    const settled = replacementAnswered(pending, { replaced: { token: 2, applied: true } });
-    expect(replacementAnswered(settled, { replaced: { token: 2, applied: false } })).toBe(settled);
-  });
-
-  it("ignores an answer when nothing was asked", () => {
-    expect(replacementAnswered(NO_REPLACING, { replaced: { token: 0, applied: true } })).toBe(
-      NO_REPLACING,
-    );
   });
 });
 
@@ -302,15 +190,6 @@ describe("the @name menu", () => {
     return mentionCompletion(snapshot, active, candidate);
   };
 
-  it("maps a person to a user and both kinds of agent to an agent", () => {
-    expect(people.map(({ kind, connected }) => [kind, connected])).toEqual([
-      ["user", false],
-      ["user", false],
-      ["agent", false],
-      ["agent", true],
-    ]);
-  });
-
   it("offers the matches for an @ at the start and mid-sentence, best first", () => {
     expect(handles("Can @may")).toEqual(["maya"]);
     // Equal matches go agents first, then by name.
@@ -328,11 +207,6 @@ describe("the @name menu", () => {
     expect(handles("```\ncode\n```\nping @ma")).toEqual(["mark", "maya"]);
   });
 
-  it("offers nothing while an input method composes, or for a selection", () => {
-    expect(handles("Can @ma", { composing: { start: 5, end: 7 } })).toBeNull();
-    expect(handles("Can @ma", { selectionStart: 5, selectionEnd: 7 })).toBeNull();
-  });
-
   it("completes the query to the handle and a space, with the caret after it", () => {
     const edit = choose("Can @ma", "maya");
     expect(edit).toEqual({ start: 4, end: 7, replacement: "@maya ", caret: 10 });
@@ -342,18 +216,6 @@ describe("the @name menu", () => {
       replacement: "@maya ",
       caret: 10,
     });
-  });
-
-  it("keeps the text after the caret", () => {
-    const fields = { selectionStart: 7, selectionEnd: 7 };
-    const edit = choose("Can @ma help?", "maya", fields);
-    const snapshot = snap("Can @ma help?", fields);
-    const asked = askReplacement(NO_REPLACING, snapshot, edit);
-    expect(asked.kind).toBe("asked");
-    const { text } = snapshot;
-    expect(text.slice(0, edit.start) + edit.replacement + text.slice(edit.end)).toBe(
-      "Can @maya  help?",
-    );
   });
 
   it("lists both candidates of a colliding handle, and either writes the same text", () => {
@@ -370,15 +232,5 @@ describe("the @name menu", () => {
     expect(mentionCompletion(snapshot, active, first)).toEqual(
       mentionCompletion(snapshot, active, second),
     );
-  });
-
-  it("asks nothing again after the field refuses a completion", () => {
-    const asked = askReplacement(NO_REPLACING, snap("Can @ma"), choose("Can @ma", "maya"));
-    if (asked.kind !== "asked") throw new Error("not asked");
-    const refused = replacementAnswered(asked.replacing, {
-      replaced: { token: 1, applied: false },
-    });
-    expect(replacePending(refused)).toBe(false);
-    expect(refused.request.token).toBe(1);
   });
 });

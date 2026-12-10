@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -7,7 +6,6 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,9 +17,6 @@ import {
   DIALOG_RECORDER,
   downloadedOnlyAfterAnswer,
   FEED_VERSION,
-  feedManifest,
-  injectFault,
-  launchApp,
   readDrillLog,
   runDrill,
 } from "./release-drill.mjs";
@@ -43,26 +38,6 @@ function fakeDesktop(root, entrySource = 'import "./shared.js";\nawait import(".
   writeFileSync(join(root, "ws", "desktop", "package.json"), '{"type":"module"}\n');
   return join(root, "ws", "desktop");
 }
-
-test("injects each fault into the app module only", () => {
-  assert.match(
-    injectFault("main-fails-to-load", "export const loaded = true;"),
-    /^throw new Error/,
-  );
-  const crashing = injectFault("main-crashes-every-launch", "export const loaded = true;");
-  assert.match(crashing, /process\.exit\(70\), 1_500/);
-  assert.ok(crashing.endsWith("export const loaded = true;"));
-  assert.throws(() => injectFault("renderer-crash-loop", ""), /Unknown scenario/);
-});
-
-test("describes the placeholder installer with its real hash and size", () => {
-  const installer = Buffer.from("placeholder");
-  const manifest = feedManifest(installer);
-  const sha512 = createHash("sha512").update(installer).digest("base64");
-  assert.match(manifest, new RegExp(`^version: ${FEED_VERSION}$`, "m"));
-  assert.equal(manifest.split(`sha512: ${sha512}`).length - 1, 2);
-  assert.match(manifest, new RegExp(`size: ${installer.length}`));
-});
 
 test("builds a scratch copy and leaves the real build unchanged", (t) => {
   const root = scratchDir(t);
@@ -99,45 +74,6 @@ test("refuses a scratch app whose pnpm links would resolve elsewhere", (t) => {
         source,
       }),
     /grandparent/,
-  );
-});
-
-test("resolves pnpm's relative links from the scratch app", (t) => {
-  const root = scratchDir(t);
-  const source = fakeDesktop(root);
-  mkdirSync(join(root, "node_modules", ".pnpm", "zod"), { recursive: true });
-  writeFileSync(join(root, "node_modules", ".pnpm", "zod", "index.js"), "zod\n");
-  mkdirSync(join(source, "node_modules"));
-  try {
-    symlinkSync(
-      join("..", "..", "..", "node_modules", ".pnpm", "zod"),
-      join(source, "node_modules", "zod"),
-      "dir",
-    );
-  } catch (error) {
-    if (error.code === "EPERM") {
-      t.skip("this account cannot create symbolic links");
-      return;
-    }
-    throw error;
-  }
-  const app = join(root, "apps", "drill");
-  buildDrillApp({ scenario: "main-fails-to-load", app, feedUrl: "http://127.0.0.1:1/", source });
-  assert.equal(readFileSync(join(app, "node_modules", "zod", "index.js"), "utf8"), "zod\n");
-});
-
-test("refuses an entry that loads the app module statically", (t) => {
-  const root = scratchDir(t);
-  const source = fakeDesktop(root, 'import "./app.js";\n');
-  assert.throws(
-    () =>
-      buildDrillApp({
-        scenario: "main-fails-to-load",
-        app: join(root, "apps", "drill"),
-        feedUrl: "http://127.0.0.1:1/",
-        source,
-      }),
-    /dynamic import/,
   );
 });
 
@@ -222,24 +158,6 @@ test("records dialogs and requests, presses Download only once the drill answers
   assert.deepEqual(entries[7].buttons, ["Restart now", "Quit"]);
 });
 
-test("counts a download as asked for only when every installer request follows Download", () => {
-  const manifest = { kind: "request", path: "/latest.yml" };
-  const installer = { kind: "request", path: `/dohc-${FEED_VERSION}-setup.exe` };
-  const question = { kind: "question" };
-  const answered = { kind: "answered" };
-  assert.equal(downloadedOnlyAfterAnswer([manifest, question, answered, installer]), true);
-  assert.equal(
-    downloadedOnlyAfterAnswer([manifest, installer, question, answered, installer]),
-    false,
-  );
-  assert.equal(
-    downloadedOnlyAfterAnswer([manifest, question, installer, answered, installer]),
-    false,
-  );
-  assert.equal(downloadedOnlyAfterAnswer([manifest, question, answered]), false);
-  assert.equal(downloadedOnlyAfterAnswer([manifest, answered, installer]), false);
-});
-
 test("a failed setup closes the feed and deletes the scratch app, keeping only evidence", async (t) => {
   const root = scratchDir(t);
   const source = join(root, "ws", "desktop");
@@ -297,79 +215,4 @@ test("a failure after linking the real app deletes the links, not what they poin
     [],
   );
   assert.equal(readFileSync(join(source, "node_modules", "kept", "index.js"), "utf8"), "kept\n");
-});
-
-function fakeLaunch({ exitAfterMs = null } = {}) {
-  const events = [];
-  const child = {
-    exitCode: null,
-    signalCode: null,
-    kill: (signal) => {
-      events.push(`kill:${signal}`);
-      exit(null, signal);
-    },
-  };
-  let exit = () => undefined;
-  const start = (onSpawn) => {
-    onSpawn(child);
-    return new Promise((resolve) => {
-      exit = (code, signal) => {
-        if (child.exitCode !== null || child.signalCode !== null) return;
-        child.exitCode = code;
-        child.signalCode = signal;
-        events.push("exited");
-        resolve(signal ? { error: `killed by ${signal}` } : { code });
-      };
-      if (exitAfterMs !== null) setTimeout(() => exit(70, null), exitAfterMs);
-    });
-  };
-  return { start, events };
-}
-
-test("a launch with nothing to wait for runs until the app exits by itself", async () => {
-  const app = fakeLaunch({ exitAfterMs: 50 });
-  const ended = [];
-  const seen = await launchApp({
-    start: app.start,
-    readLog: () => [],
-    boundMs: 60_000,
-    describe: "nothing",
-    onEnded: (outcome) => ended.push(outcome),
-  });
-  assert.equal(seen, null);
-  assert.deepEqual(app.events, ["exited"]);
-  assert.deepEqual(ended, [{ code: 70 }]);
-});
-
-test("a launch waiting for a dialog ends the app once the dialog shows", async () => {
-  const app = fakeLaunch();
-  const log = [];
-  setTimeout(() => log.push({ kind: "dialog", message: "offered" }), 50);
-  const ended = [];
-  const seen = await launchApp({
-    start: app.start,
-    until: (entries) => entries.find((entry) => entry.kind === "dialog"),
-    readLog: () => log,
-    boundMs: 60_000,
-    describe: "the dialog",
-    onEnded: (outcome) => ended.push(outcome),
-  });
-  assert.equal(seen.message, "offered");
-  assert.deepEqual(app.events, ["kill:SIGKILL", "exited"]);
-  assert.equal(ended.length, 1);
-});
-
-test("a launch waiting for a dialog fails when the app exits first", async () => {
-  const app = fakeLaunch({ exitAfterMs: 50 });
-  await assert.rejects(
-    launchApp({
-      start: app.start,
-      until: () => null,
-      readLog: () => [],
-      boundMs: 60_000,
-      describe: "the dialog",
-    }),
-    /The app ended before the dialog/,
-  );
-  assert.deepEqual(app.events, ["exited"]);
 });

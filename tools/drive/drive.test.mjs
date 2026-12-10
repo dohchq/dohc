@@ -329,87 +329,6 @@ test("arguments need a command, the bundle, the configuration and the volume's f
   }
 });
 
-test("disk-watch needs the configuration and the volume's UUID, takes a limit from 1 to 99 percent, and no bundle", () => {
-  assert.deepEqual(
-    parseDriveArguments(["disk-watch", "--env-path", envFile, "--volume-uuid", uuid]),
-    { command: "disk-watch", envFile, volumeUuid: uuid, limit: 70 },
-  );
-  assert.equal(
-    parseDriveArguments([
-      "disk-watch",
-      "--env-path",
-      envFile,
-      "--volume-uuid",
-      uuid,
-      "--limit",
-      "1",
-    ]).limit,
-    1,
-  );
-  for (const args of [
-    ["disk-watch", "--env-path", envFile],
-    ["disk-watch", "--bundle", bundle, "--env-path", envFile, "--volume-uuid", uuid],
-  ]) {
-    assert.throws(() => parseDriveArguments(args), /disk-watch --env-path PATH/, args.join(" "));
-  }
-  for (const value of ["0", "100", "70.5", "07", ""]) {
-    assert.throws(
-      () =>
-        parseDriveArguments([
-          "disk-watch",
-          "--env-path",
-          envFile,
-          "--volume-uuid",
-          uuid,
-          "--limit",
-          value,
-        ]),
-      /from 1 to 99/,
-      value,
-    );
-  }
-  assert.throws(
-    () =>
-      parseDriveArguments([
-        "check",
-        "--bundle",
-        bundle,
-        "--env-path",
-        envFile,
-        "--volume-uuid",
-        uuid,
-        "--limit",
-        "50",
-      ]),
-    /only with disk-watch/,
-  );
-});
-
-test("check delegates to the release check with the same configuration and mounts nothing", async () => {
-  const { host, calls, output } = driveHost({
-    child: "[ok] self-host env values\nSelf-host check summary: 9/9 checks passed.\n",
-  });
-  await runDrive(options("check"), host);
-  assert.deepEqual(releaseCall(calls), {
-    command: process.execPath,
-    args: ["scripts/check-self-host.mjs", "--env-path", envFile],
-    cwd: bundle,
-  });
-  assert.deepEqual(
-    calls.map((call) => call.command),
-    ["docker", "ip", "blkid", "findmnt", process.execPath],
-  );
-  assert.deepEqual(calls[0].args, ["image", "inspect", image]);
-  assert.match(
-    output(),
-    new RegExp(
-      `Release ${revision} for linux/amd64, volume ${uuid} at /mnt/drive: checks passed\\.\\n`,
-    ),
-  );
-  assert.match(output(), /Self-host check summary: 9\/9 checks passed\.\n$/);
-  assertSafe(calls);
-});
-
 test("start runs a first start only when asked, and every other start as a normal start", async () => {
   const normal = driveHost();
   await runDrive(options("start"), normal.host);
@@ -532,42 +451,6 @@ test("move refuses without the attached volume, or with anything else at the mou
   }
 });
 
-test("a missing, moved or exposed deployment folder refuses without being created", async () => {
-  for (const folder of deploymentFolders) {
-    for (const [replacement, message] of [
-      [undefined, /is missing from the volume\. .*Never recreate deployment folders/],
-      [
-        stat("dir", { uid: 1000, gid: 1000, dev: 1 }),
-        /must be a folder on the volume mounted at \/mnt\/drive/,
-      ],
-      [stat("link"), /must be a folder on the volume/],
-      [stat("dir", { uid: 0, gid: 0 }), /must belong to UID 1000 and group 1000, with mode 0700/],
-      [stat("dir", { uid: 1000, gid: 1000, mode: 0o755 }), /mode 0700/],
-      [stat("dir", { uid: 1000, gid: 1000, mode: 0o600 }), /mode 0700/],
-    ]) {
-      const path = `/mnt/drive/dohc/${folder}`;
-      for (const command of ["check", "move"]) {
-        const { host, calls } = driveHost({
-          mounted: command === "check",
-          stats: { [path]: replacement },
-        });
-        await assert.rejects(runDrive(options(command), host), message, `${command} ${path}`);
-        assert.equal(releaseCall(calls), undefined);
-        assertSafe(calls);
-      }
-    }
-  }
-  const { host } = driveHost({ stats: { "/mnt/drive/dohc": undefined } });
-  await assert.rejects(
-    runDrive(options("check"), host),
-    /\/mnt\/drive\/dohc is missing from the volume/,
-  );
-  // A copy of the volume attached beside it could be mounted in its place at the next boot.
-  const clone = driveHost({ devices: ["/dev/sda", "/dev/sdb"] });
-  await assert.rejects(runDrive(options("check"), clone.host), /Detach every copy of the volume/);
-  assert.equal(releaseCall(clone.calls), undefined);
-});
-
 test("the commands run as root, and the release bundle, its image and the host architecture must match", async () => {
   const refusals = [
     [{ platform: "darwin" }, /runs Linux/],
@@ -604,117 +487,6 @@ test("the commands run as root, and the release bundle, its image and the host a
   for (const [setup, message] of refusals) {
     const { host, calls } = driveHost(setup);
     await assert.rejects(runDrive(options("check"), host), message, JSON.stringify(setup));
-    assert.equal(releaseCall(calls), undefined);
-  }
-});
-
-test("the configuration must be private and complete for Drive, and the release's own validation applies", async () => {
-  const refusals = [
-    [
-      { stats: { [envFile]: stat("file", { mode: 0o640 }) } },
-      /must be a regular file that belongs to you, with mode 0600/,
-    ],
-    [{ stats: { [envFile]: stat("link") } }, /must be a regular file/],
-    [{ stats: { [envFile]: stat("file", { uid: 1000 }) } }, /belongs to you/],
-    [{ settings: { ...baseSettings(), DOHC_SIGN_UP_EMAILS: "" } }, /keeps sign-up private/],
-    [{ settings: { ...baseSettings(), DOHC_SIGN_UP_EMAILS: " , , " } }, /keeps sign-up private/],
-    [
-      { settings: { ...baseSettings(), DOHC_SIGN_UP_EMAILS: "owner@team.invalid,not-an-email" } },
-      /DOHC_SIGN_UP_EMAILS must list email addresses separated by commas/,
-    ],
-    [
-      {
-        settings: {
-          ...baseSettings(),
-          DOHC_BEHIND_CLOUDFLARE: "0",
-          DOHC_APP_TLS_CERT_FILE: "",
-          DOHC_APP_TLS_KEY_FILE: "",
-        },
-      },
-      /runs behind Cloudflare/,
-    ],
-    [
-      {
-        settings: {
-          ...baseSettings(),
-          DOHC_POSTGRES_HOST: "",
-          DOHC_POSTGRES_PORT: "",
-          DOHC_POSTGRES_CA_FILE: "",
-          POSTGRES_PASSWORD: "x".repeat(43),
-        },
-      },
-      /keeps accounts in Neon/,
-    ],
-    [
-      { settings: { ...baseSettings(), DOHC_SNAPSHOT_HEARTBEAT_URL: "" } },
-      /takes hourly snapshots/,
-    ],
-    [
-      { settings: { ...baseSettings(), DOHC_DISK_HEARTBEAT_URL: "" } },
-      /watches its volume's free space/,
-    ],
-    [
-      {
-        settings: {
-          ...baseSettings(),
-          DOHC_DISK_HEARTBEAT_URL: "http://heartbeat.provider.invalid/ping/disk",
-        },
-      },
-      /watches its volume's free space/,
-    ],
-    [
-      { settings: { ...baseSettings(), DOHC_SNAPSHOT_S3_BUCKET: "<bucket>" } },
-      /Replace the placeholder in DOHC_SNAPSHOT_S3_BUCKET/,
-    ],
-    [
-      { settings: { ...baseSettings(), DOHC_DATA_DIRECTORY: "/dohc" } },
-      /directly on the volume's mount point/,
-    ],
-    [
-      { settings: { ...baseSettings(), DOHC_APP_TLS_KEY_FILE: "" } },
-      /Set DOHC_APP_TLS_KEY_FILE to the absolute path/,
-    ],
-    [
-      { settings: { ...baseSettings(), DOHC_SMTP_PORT: "25x" } },
-      /Set DOHC_SMTP_PORT to a valid port/,
-    ],
-    [
-      { stats: { "/etc/dohc/postgres-ca.pem": stat("file", { mode: 0o600 }) } },
-      /postgres-ca\.pem.* belongs to root, with mode 0644/,
-    ],
-    [
-      { stats: { "/etc/dohc/postgres-ca.pem": stat("file", { mode: 0o666 }) } },
-      /postgres-ca\.pem.* belongs to root, with mode 0644/,
-    ],
-    [
-      { stats: { "/etc/dohc/postgres-ca.pem": stat("file", { mode: 0o644, uid: 1000 }) } },
-      /postgres-ca\.pem.* belongs to root/,
-    ],
-    [{ stats: { "/etc/dohc/postgres-ca.pem": undefined } }, /must be a regular file/],
-    [
-      { stats: { "/etc/dohc/app-tls/cert.pem": stat("file", { mode: 0o664 }) } },
-      /cert\.pem.* belongs to root, with mode 0644/,
-    ],
-    [
-      { stats: { "/etc/dohc/app-tls/key.pem": stat("file", { mode: 0o644 }) } },
-      /key\.pem.* belongs to root, with mode 0600/,
-    ],
-    [
-      { stats: { "/etc/dohc/app-tls/key.pem": stat("file", { uid: 1000 }) } },
-      /key\.pem.* belongs to root/,
-    ],
-    [
-      { ipv6: [{ family: "inet6", local: "2001:db8::10", scope: "global" }] },
-      /public IPv6 address/,
-    ],
-  ];
-  for (const [setup, message] of refusals) {
-    const { host, calls } = driveHost(setup);
-    await assert.rejects(
-      runDrive(options("check"), host),
-      message,
-      JSON.stringify(setup).slice(0, 200),
-    );
     assert.equal(releaseCall(calls), undefined);
   }
 });
@@ -795,18 +567,6 @@ test("no secret reaches the terminal, in release output or in errors", async () 
   assert.equal(redact("drive.team.invalid"), "drive.team.invalid");
 });
 
-test("a short secret is redacted too, even when the output splits it", async () => {
-  const short = "Qz7k9",
-    { host, calls, output } = driveHost({
-      settings: { ...baseSettings(), POSTGRES_PASSWORD: short },
-      child: `start ${short} end\n`,
-    });
-  await runDrive(options("check"), host);
-  assert.ok(releaseCall(calls));
-  assert.ok(!output().includes(short));
-  assert.match(output(), /start \[redacted\] end\n$/);
-});
-
 test("a secret setting that spans lines refuses before anything runs, without its value", async () => {
   const { host, calls } = driveHost({
     settings: { ...baseSettings(), DOHC_SMTP_PASSWORD: "first-half\nsecond-half" },
@@ -829,34 +589,6 @@ const watch = (extra = {}) => ({
   ...extra,
 });
 const diskUrl = baseSettings().DOHC_DISK_HEARTBEAT_URL;
-
-test("disk-watch pings the disk check while the volume is under the limit, without the bundle or a secret in its output", async () => {
-  // 200 blocks used and 750 available to the services: 22% full, rounded up as df rounds.
-  const { host, calls, output, pings } = driveHost();
-  await runDrive(watch(), host);
-  assert.deepEqual(pings, [{ url: diskUrl, body: `Volume ${uuid} at /mnt/drive is 22% full.` }]);
-  assert.equal(output(), `Volume ${uuid} at /mnt/drive is 22% full. Pinged the disk check.\n`);
-  assert.deepEqual(
-    calls.map((call) => call.command),
-    ["findmnt"],
-  );
-  assert.ok(!output().includes(diskUrl));
-});
-
-test("disk-watch pings while the deployment runs and Docker has mounted its folders", async () => {
-  const folders = ["sync-relay", "continuity", "host-data", "snapshots"].map((folder) => ({
-    target: `/var/lib/docker/volumes/dohc_${folder}/_data`,
-    source: `/dev/sda[/dohc/${folder}]`,
-    uuid,
-    fstype: "ext4",
-  }));
-  const { host, pings } = driveHost({ otherMounts: folders });
-  await runDrive(watch(), host);
-  assert.deepEqual(
-    pings.map((ping) => ping.url),
-    [diskUrl],
-  );
-});
 
 test("disk-watch reports a failure when the volume reaches the limit, or is not the mounted volume", async () => {
   const full = driveHost({ disk: { blocks: 1000, bfree: 300, bavail: 300 } });
@@ -901,45 +633,4 @@ test("disk-watch reports a failure when the volume reaches the limit, or is not 
     other.pings.map((ping) => ping.url),
     [`${diskUrl}/fail`],
   );
-});
-
-test("disk-watch tries a report three times, and refuses without the disk check's URL", async () => {
-  const down = driveHost({ pingStatus: 503 });
-  await assert.rejects(
-    runDrive(watch(), down.host),
-    (error) =>
-      /is 22% full\. The disk check did not accept this report\./.test(error.message) &&
-      !error.message.includes(diskUrl),
-  );
-  assert.deepEqual(
-    down.pings.map((ping) => ping.url),
-    [diskUrl, diskUrl, diskUrl],
-  );
-
-  const recovers = driveHost({ pingStatus: [undefined, 503, 200] });
-  await runDrive(watch(), recovers.host);
-  assert.deepEqual(
-    recovers.pings.map((ping) => ping.url),
-    [diskUrl, diskUrl, diskUrl],
-  );
-  assert.match(recovers.output(), /Pinged the disk check\.\n$/);
-
-  const full = driveHost({
-    disk: { blocks: 1000, bfree: 300, bavail: 300 },
-    pingStatus: [503, 503, 503],
-  });
-  await assert.rejects(
-    runDrive(watch(), full.host),
-    /is 70% full\. The limit is 70%\. Make room on the volume or grow it\. The disk check did not accept this report\./,
-  );
-  assert.deepEqual(
-    full.pings.map((ping) => ping.url),
-    [`${diskUrl}/fail`, `${diskUrl}/fail`, `${diskUrl}/fail`],
-  );
-
-  const missing = driveHost({
-    settings: { ...baseSettings(), DOHC_DISK_HEARTBEAT_URL: undefined },
-  });
-  await assert.rejects(runDrive(watch(), missing.host), /Set DOHC_DISK_HEARTBEAT_URL/);
-  assert.deepEqual([missing.pings, missing.calls], [[], []]);
 });

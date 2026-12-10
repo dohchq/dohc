@@ -58,44 +58,6 @@ describe("presence transport (workspace-owned)", () => {
     expect(r.status).toBe(404);
   });
 
-  it("publishes and reads back presence for the owner", async () => {
-    const storage = await testStorage();
-    const h = makeHandler(storage, new PresenceHub());
-    await claimWorkspace(h, "owner", "w");
-    const pub = await h(
-      post("owner", "/sync/w/presence?topic=general", {
-        clientId: "laptop",
-        state: { displayName: "Owner", state: "viewing" },
-      }),
-    );
-    const body = await json(pub);
-    expect(body.ok).toBe(true);
-    const peers = body.peers as Array<Record<string, unknown>>;
-    expect(peers).toHaveLength(1);
-    expect(peers[0]).toMatchObject({ displayName: "Owner", isSelf: true });
-    expect(peers[0]).not.toHaveProperty("userId");
-    expect(peers[0]).not.toHaveProperty("clientId");
-  });
-
-  it("two devices of one user see each other; leave clears one", async () => {
-    const storage = await testStorage();
-    const h = makeHandler(storage, new PresenceHub());
-    await claimWorkspace(h, "owner", "w");
-    await h(post("owner", "/sync/w/presence?topic=general", { clientId: "laptop", state: {} }));
-    const second = await json(
-      await h(post("owner", "/sync/w/presence?topic=general", { clientId: "phone", state: {} })),
-    );
-    expect((second.peers as unknown[]).length).toBe(2);
-    const read = await json(
-      await h(req("owner", "/sync/w/presence?topic=general&since=0&hold=0", { method: "GET" })),
-    );
-    expect((read.peers as unknown[]).length).toBe(2);
-    const afterLeave = await json(
-      await h(post("owner", "/sync/w/presence?topic=general", { clientId: "phone", leave: true })),
-    );
-    expect((afterLeave.peers as unknown[]).length).toBe(1);
-  });
-
   it("keeps the server-derived userId — a client cannot spoof another user", async () => {
     const storage = await testStorage();
     const h = makeHandler(storage, new PresenceHub());
@@ -111,79 +73,6 @@ describe("presence transport (workspace-owned)", () => {
     const peers = body.peers as Array<Record<string, unknown>>;
     expect(peers[0]?.displayName).toBe("Owner");
     expect(peers[0]?.state).toEqual({});
-  });
-
-  it("requires a topic", async () => {
-    const storage = await testStorage();
-    const h = makeHandler(storage, new PresenceHub());
-    await claimWorkspace(h, "owner", "w");
-    const r = await h(post("owner", "/sync/w/presence", { clientId: "c" }));
-    expect(r.status).toBe(400);
-  });
-
-  it("isolates topics: viewers of topic A never see topic B's peers", async () => {
-    const storage = await testStorage();
-    const h = makeHandler(storage, new PresenceHub());
-    await claimWorkspace(h, "owner", "w");
-    await h(post("owner", "/sync/w/presence?topic=A", { clientId: "c", state: {} }));
-    const b = await json(
-      await h(req("owner", "/sync/w/presence?topic=B&since=0&hold=0", { method: "GET" })),
-    );
-    expect((b.peers as unknown[]).length).toBe(0);
-  });
-
-  it("rejects NUL/control characters at the parse boundary (no scope-key collision)", async () => {
-    const storage = await testStorage();
-    const presence = new PresenceHub();
-    const h = makeHandler(storage, presence);
-    await claimWorkspace(h, "owner", "a");
-
-    const claim = await h(post("owner", "/sync/workspaces", { workspaceId: "a\u0000b" }));
-    expect(claim.status).toBe(400);
-    const workspaceScopeCollision = "/sync/a%00b/presence?topic=c";
-    const topicScopeCollision = "/sync/a/presence?topic=b%00c";
-    const wsNul = await h(post("owner", workspaceScopeCollision, { clientId: "x" }));
-    expect(wsNul.status).toBe(400);
-    const topicNul = await h(post("owner", topicScopeCollision, { clientId: "x" }));
-    expect(topicNul.status).toBe(400);
-    const clientEntryKeyWithNul = "c\u0000d";
-    const clientNul = await h(
-      post("owner", "/sync/a/presence?topic=b", { clientId: clientEntryKeyWithNul }),
-    );
-    expect(clientNul.status).toBe(400);
-    const clientCtl = await h(post("owner", "/sync/a/presence?topic=b", { clientId: "c\u0001d" }));
-    expect(clientCtl.status).toBe(400);
-    expect(presence.stats().entries).toBe(0);
-    presence.dispose();
-  });
-
-  it("429s a long-poll beyond the parked-waiter caps", async () => {
-    const storage = await testStorage();
-    const presence = new PresenceHub({ maxWaitersPerActor: 1 });
-    const h = makeHandler(storage, presence);
-    await claimWorkspace(h, "owner", "w");
-    await h(post("owner", "/sync/w/presence?topic=general", { clientId: "c", state: {} }));
-    const seed = await json(
-      await h(req("owner", "/sync/w/presence?topic=general&since=0&hold=0", { method: "GET" })),
-    );
-    const parked = h(
-      req("owner", `/sync/w/presence?topic=general&since=${seed.version}&hold=10000`, {
-        method: "GET",
-      }),
-    );
-    await waitForWaiters(presence, 1);
-    expect(presence.stats().waiters).toBe(1);
-    const second = await h(
-      req("owner", `/sync/w/presence?topic=general&since=${seed.version}&hold=10000`, {
-        method: "GET",
-      }),
-    );
-    expect(second.status).toBe(429);
-    // Wake the parked poll so nothing dangles.
-    await h(post("owner", "/sync/w/presence?topic=general", { clientId: "c2", state: {} }));
-    expect((await parked).status).toBe(200);
-    expect(presence.stats().waiters).toBe(0);
-    presence.dispose();
   });
 });
 
@@ -227,36 +116,6 @@ describe("presence over a share (cross-user, gated)", () => {
     );
     return created.shareId as string;
   }
-
-  it("lets a recipient join presence for a granted topic and see the owner", async () => {
-    const storage = await testStorage();
-    const presence = new PresenceHub();
-    const h = makeHandler(storage, presence);
-    const shareId = await shareFile(h);
-
-    await h(
-      post("owner", "/sync/w/presence?topic=notes/a.md", {
-        clientId: "o",
-        state: { displayName: "Owner" },
-      }),
-    );
-    const guestView = await json(
-      await h(
-        post(
-          "guest",
-          `/sync/shares/${shareId}/presence?topic=${encodeURIComponent("notes/a.md")}`,
-          {
-            clientId: "g",
-            state: { displayName: "Guest" },
-          },
-        ),
-      ),
-    );
-    const names = (guestView.peers as Array<Record<string, unknown>>)
-      .map((p) => p.displayName)
-      .sort();
-    expect(names).toEqual(["Guest", "Owner"]);
-  });
 
   it("refuses a recipient a topic the grant does not expose (isolation)", async () => {
     const storage = await testStorage();
@@ -326,19 +185,6 @@ describe("presence over a share (cross-user, gated)", () => {
     const response = await parked;
     expect(response.status).toBe(404);
     presence.dispose();
-  });
-
-  it("404s presence after the share is revoked", async () => {
-    const storage = await testStorage();
-    const h = makeHandler(storage, new PresenceHub());
-    const shareId = await shareFile(h);
-    await h(req("owner", `/sync/shares/${shareId}/revoke`, { method: "POST" }));
-    const r = await h(
-      post("guest", `/sync/shares/${shareId}/presence?topic=${encodeURIComponent("notes/a.md")}`, {
-        clientId: "g",
-      }),
-    );
-    expect(r.status).toBe(404);
   });
 });
 

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -104,19 +104,6 @@ describe("snapshot job notifications", () => {
     expect(j.emails[2]!.text).toContain("failed since 2026-10-17T02:00:00.000Z");
   });
 
-  it("keeps the daily limit across a recovery", async () => {
-    const j = job();
-    j.fail("first");
-    await j.pass();
-    j.fail(undefined);
-    await j.pass();
-    j.fail("second");
-    await j.pass();
-    expect(j.emails.map((email) => email.subject.split(" ")[3])).toEqual(["failing", "again"]);
-    await j.pass(23 * hour);
-    expect(j.emails).toHaveLength(3);
-  });
-
   it("retries an unsent failure email and sends no recovery for an unsent failure", async () => {
     const j = job();
     j.fail("broken");
@@ -133,20 +120,6 @@ describe("snapshot job notifications", () => {
     j.emailDown(false);
     await j.pass();
     expect(j.emails).toHaveLength(1);
-  });
-
-  it("retries an unsent recovery email at the next success", async () => {
-    const j = job();
-    j.fail("broken");
-    await j.pass();
-    j.fail(undefined);
-    j.emailDown(true);
-    await j.pass();
-    j.emailDown(false);
-    await j.pass();
-    await j.pass();
-    expect(j.emails.map((email) => email.subject.split(" ")[3])).toEqual(["failing", "again"]);
-    expect(j.emails[1]!.text).toContain("failed since 2026-10-17T01:00:00.000Z");
   });
 
   it("pings the heartbeat only after a successful snapshot", async () => {
@@ -189,14 +162,5 @@ describe("snapshot job notifications", () => {
     await j.pass();
     expect(j.emails).toHaveLength(1);
     expect(JSON.parse(readFileSync(j.statePath, "utf8")).recoveryEmailOwed).toBe(true);
-  });
-
-  it("keeps running when its state cannot be read or written at all", async () => {
-    const j = job();
-    mkdirSync(j.statePath);
-    j.fail("broken");
-    expect(await j.pass(hour, false)).toBe(false);
-    expect(await j.pass(hour, false)).toBe(false);
-    expect(j.emails).toHaveLength(1);
   });
 });

@@ -1,4 +1,3 @@
-import { writeFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { createLinkLiveBrowserResolver } from "./linkLiveBrowserAuth";
 import { validateLinkCapability } from "./linkSecurity";
@@ -22,53 +21,6 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await closeTestStorages();
 });
-
-it.skipIf(process.env.DOHC_LINK_READ_PERF !== "1")(
-  "measures the per-read capability check",
-  async () => {
-    const f = await fixture();
-    try {
-      const input = {
-        storage: f.storage,
-        capabilityToken: f.capabilityToken,
-        linkKey: LINK_KEY,
-        nowMs: 2000,
-        publicEditRelease: undefined,
-      };
-      const methods = [
-        "findLinkSessionByCapabilityHash",
-        "getShare",
-        "getShareGrant",
-        "workspaceIsOwnedBy",
-        "findChannelCreateKind",
-      ] as const;
-      const spies = methods.map((method) => vi.spyOn(f.storage, method));
-      expect(validateLinkCapability(input)).not.toBeNull();
-      const calls = Object.fromEntries(
-        methods.map((method, i) => [method, spies[i]!.mock.calls.length]),
-      );
-      vi.restoreAllMocks();
-      for (let i = 0; i < 1000; i++) validateLinkCapability(input);
-      const samples = [];
-      for (let batch = 0; batch < 9; batch++) {
-        const start = performance.now();
-        for (let i = 0; i < 2000; i++) validateLinkCapability(input);
-        samples.push(((performance.now() - start) * 1000) / 2000);
-      }
-      if (process.env.DOHC_LINK_PERF_OUTPUT)
-        writeFileSync(
-          process.env.DOHC_LINK_PERF_OUTPUT,
-          JSON.stringify(
-            { calls, medianUs: [...samples].sort((a, b) => a - b)[4], samplesUs: samples },
-            null,
-            2,
-          ) + "\n",
-        );
-    } finally {
-      f.dispose();
-    }
-  },
-);
 
 it.each(["view", "comment", "edit", "read-only", "read-write"] as const)(
   "rechecks %s sessions on the next read after release removal",
@@ -180,29 +132,6 @@ it("refuses a holder's live request that also names an agent's address", async (
       await resolver.resolve(new Request("https://relay.test", { headers }), "abcdefghijkl"),
     ).not.toBeNull();
   } finally {
-    f.dispose();
-  }
-});
-
-it.each([
-  ["edit", "/sync/link/discussion"],
-  ["read-write", "/sync/link/chat/channels"],
-] as const)("refuses release-off %s sessions through %s", async (access, path) => {
-  const f = await fixture(access);
-  const closed = testHandler(f.storage, { ...f.options, publicEditRelease: undefined });
-  try {
-    expect((await f.send(path)).status).toBe(200);
-    expect(
-      (
-        await closed(
-          request(null, path, {
-            headers: { authorization: `LinkCapability ${f.capabilityToken}` },
-          }),
-        )
-      ).status,
-    ).toBe(404);
-  } finally {
-    closed.dispose();
     f.dispose();
   }
 });

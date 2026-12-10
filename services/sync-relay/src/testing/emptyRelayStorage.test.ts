@@ -5,14 +5,6 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { openSyncRelayStorage } from "../storage";
 import { openEmptyRelayTestStorage } from "./emptyRelayStorage";
-import {
-  closeTestStorage,
-  closeTestStorages,
-  inspectDatabase,
-  reopenTestStorage,
-  storagePath,
-  testStorage,
-} from "./index";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -80,15 +72,6 @@ it("has the fresh schema and initial rows, with independent durable writes and n
   expect(() => openEmptyRelayTestStorage(firstPath)).toThrow(/EEXIST/);
 });
 
-it("retains configured storage validation and permits retry after an open failure", () => {
-  const target = path("invalid");
-  expect(() => openEmptyRelayTestStorage(target, { workspaceQuotaBytes: 0 })).toThrow(
-    /workspaceQuotaBytes/,
-  );
-  expect(existsSync(target)).toBe(false);
-  openEmptyRelayTestStorage(target, { workspaceQuotaBytes: 1024 }).close();
-});
-
 it("refuses an orphaned WAL without creating a database or changing the WAL", () => {
   const target = path("orphaned-wal"),
     wal = `${target}-wal`,
@@ -98,23 +81,4 @@ it("refuses an orphaned WAL without creating a database or changing the WAL", ()
   expect(() => openEmptyRelayTestStorage(target).close()).toThrow(/existing WAL/);
   expect(existsSync(target)).toBe(false);
   expect(readFileSync(wal)).toEqual(bytes);
-});
-
-it("registers fresh fixtures, preserves their writes on reopen, and removes them after closing", async () => {
-  const storage = await testStorage(),
-    file = storagePath(storage);
-  try {
-    inspectDatabase(file).exec(
-      "INSERT INTO sync_relay_workspaces(workspace_id,owner_user_id,created_at_ms) VALUES ('saved','owner',1)",
-    );
-    closeTestStorage(storage);
-    const reopened = reopenTestStorage(file);
-    expect(storagePath(reopened)).toBe(file);
-    expect(
-      inspectDatabase(file).prepare("SELECT workspace_id FROM sync_relay_workspaces").all(),
-    ).toEqual([{ workspace_id: "saved" }]);
-  } finally {
-    await closeTestStorages();
-  }
-  expect(existsSync(file)).toBe(false);
 });

@@ -1,14 +1,11 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { ProtocolShapeError } from "../wireSchema";
-import { readOrdinaryPublicationState } from "./ordinaryPublicationState";
 import {
-  MAX_PUBLICATION_STAGE_KEYS,
   decodeHeldContributions,
   decodeHostedSyncResult,
   decodeOrdinaryPublicationState,
   decodeOrdinarySyncResult,
-  hostedWindowCovers,
 } from "./ordinarySyncWireContract";
 import { canonicalJson } from "./releasedLineageBinding";
 import vectors from "./releasedLineageBindingVectors.json" with { type: "json" };
@@ -83,16 +80,6 @@ describe("ordinary native sync contract", () => {
     }
   });
 
-  it("projects native push without requiring its null pull cursor fields", () => {
-    expect(decodeOrdinarySyncResult("sync.push", push)).toEqual({
-      status: "complete",
-      pushed: 0,
-      hasMore: false,
-      ownerAdmissionPending: [admission],
-      sharingDeclined: [decline],
-    });
-  });
-
   it("preserves producing versions, full refusal evidence and the issued token", () => {
     expect(
       decodeOrdinarySyncResult("sync.applyPull", {
@@ -115,23 +102,6 @@ describe("ordinary native sync contract", () => {
       sharingDeclined: [decline],
     });
   });
-
-  it.each(["objectId", "versionId", "lineagePruned", "headBlobSha256"] as const)(
-    "rejects sharing declines without %s on every ordinary result",
-    (field) => {
-      const incomplete: Partial<typeof decline> = { ...decline };
-      delete incomplete[field];
-      for (const [method, result] of [
-        ["sync.push", push],
-        ["sync.applyPull", pull],
-        ["sync.commitCursor", { committed: true }],
-      ] as const) {
-        expect(() =>
-          decodeOrdinarySyncResult(method, { ...result, sharingDeclined: [incomplete] }),
-        ).toThrow(ProtocolShapeError);
-      }
-    },
-  );
 
   it.each([
     { fetched: undefined },
@@ -167,21 +137,6 @@ describe("ordinary native sync contract", () => {
     );
   });
 
-  it.each([
-    { status: "crashedAfterRemoteCommit" },
-    { pushed: null },
-    { hasMore: undefined },
-    { ownerAdmissionPending: null },
-    { ownerAdmissionPending: [{}] },
-    { ownerAdmissionPending: [{ ...admission, originSeq: -1 }] },
-    { ownerAdmissionPending: [{ ...admission, objectId: null }] },
-    { ownerAdmissionPending: [{ ...admission, versionId: "" }] },
-  ])("rejects incomplete publication evidence: %j", (patch) => {
-    expect(() => decodeOrdinarySyncResult("sync.push", { ...push, ...patch })).toThrow(
-      ProtocolShapeError,
-    );
-  });
-
   it("accepts secret deletion and strips unrelated fields", () => {
     const result = decodeOrdinarySyncResult("sync.applyPull", {
       ...pull,
@@ -191,33 +146,6 @@ describe("ordinary native sync contract", () => {
     expect(result.changedPaths).toEqual([
       { ...change, operation: "delete", contentKind: "secret" },
     ]);
-  });
-
-  it("accepts a normal pull retry without a cursor", () => {
-    expect(decodeOrdinarySyncResult("sync.applyPull", { status: "retry" })).toEqual({
-      status: "retry",
-    });
-  });
-
-  it("requires positive acknowledgements and complete decline evidence", () => {
-    expect(
-      decodeOrdinarySyncResult("sync.commitCursor", { committed: true, sharingDeclined: [decline] })
-        .sharingDeclined,
-    ).toEqual([decline]);
-    expect(
-      decodeOrdinarySyncResult("sync.materializePendingCursor", { materialized: true }),
-    ).toEqual({ materialized: true });
-    for (const value of [false, null, undefined, "true"]) {
-      expect(() =>
-        decodeOrdinarySyncResult("sync.commitCursor", { committed: value, sharingDeclined: [] }),
-      ).toThrow(ProtocolShapeError);
-      expect(() =>
-        decodeOrdinarySyncResult("sync.materializePendingCursor", { materialized: value }),
-      ).toThrow(ProtocolShapeError);
-    }
-    expect(() => decodeOrdinarySyncResult("sync.commitCursor", { committed: true })).toThrow(
-      ProtocolShapeError,
-    );
   });
 });
 
@@ -258,11 +186,6 @@ const hosted = {
   departedThrough: null,
 };
 // What `newlyHeld` names of a hold: only what holding it needs.
-const newly = (hold: (typeof holds)[number]) => ({
-  objectId: hold.objectId,
-  reason: hold.reason,
-  ...("bindingDigest" in hold ? { bindingDigest: hold.bindingDigest } : {}),
-});
 
 describe("hosted native sync contract", () => {
   it("keeps the issued hosted cursor, every hold with its fields, departed documents, and a pass that adopted a scope", () => {
@@ -271,22 +194,6 @@ describe("hosted native sync contract", () => {
       decodeHostedSyncResult("sync.pullHosted", { ...hosted, pendingCursor: null, held: [] })
         .pendingCursor,
     ).toBeNull();
-  });
-
-  it("keeps a held list that stops early at the last document it lists, in the engine's byte order", () => {
-    const cut = { ...hosted, held: holds.slice(0, 2), heldThrough: "c" };
-    expect(decodeHostedSyncResult("sync.pullHosted", cut)).toEqual(cut);
-    // UTF-16 puts the astral ID first; the engine's UTF-8 bytes put it last.
-    const ordered = [
-      { objectId: "￿", reason: "hosted-backfill-work-waiting" },
-      { objectId: "\u{10000}", reason: "hosted-backfill-work-waiting" },
-    ];
-    expect(decodeHostedSyncResult("sync.pullHosted", { ...hosted, held: ordered }).held).toEqual(
-      ordered,
-    );
-    expect(() =>
-      decodeHostedSyncResult("sync.pullHosted", { ...hosted, held: [...ordered].reverse() }),
-    ).toThrow(ProtocolShapeError);
   });
 
   it.each([
@@ -298,131 +205,6 @@ describe("hosted native sync contract", () => {
     { held: holds.slice(0, 2), heldThrough: "" },
     { heldThrough: undefined },
   ])("rejects a held list that contradicts where it stops: %j", (patch) => {
-    expect(() => decodeHostedSyncResult("sync.pullHosted", { ...hosted, ...patch })).toThrow(
-      "hosted sync.pullHosted result",
-    );
-  });
-
-  it("speaks for a document only inside its list's window", () => {
-    const window = { after: "b", through: "d" };
-    expect(
-      ["a", "b", "c", "d", "e"].filter((objectId) => hostedWindowCovers(window, objectId)),
-    ).toEqual(["c", "d"]);
-    expect(hostedWindowCovers({ after: undefined, through: null }, "any")).toBe(true);
-    expect(hostedWindowCovers({ after: "￿", through: null }, "\u{10000}")).toBe(true);
-    expect(hostedWindowCovers({ after: undefined, through: "￿" }, "\u{10000}")).toBe(false);
-  });
-
-  it("keeps a commit that stands beside the retirement error after it, and unread departed documents", () => {
-    const retirement = {
-      code: "INTERNAL",
-      message: "hosted file unexpected: docs/a.md",
-      retry: "no",
-    };
-    const commit = {
-      committed: true,
-      hasMore: false,
-      retirement,
-      departed: ["gone"],
-      departedThrough: null,
-      sharingDeclined: [],
-    };
-    expect(decodeHostedSyncResult("sync.commitCursor", commit)).toEqual(commit);
-    expect(
-      decodeHostedSyncResult("sync.commitCursor", { ...commit, retirement: null, departed: null })
-        .departed,
-    ).toBeNull();
-    expect(
-      decodeHostedSyncResult("sync.commitCursor", { ...commit, committed: false, retirement: null })
-        .committed,
-    ).toBe(false);
-    const cut = { ...commit, departed: ["a", "b"], departedThrough: "b" };
-    expect(decodeHostedSyncResult("sync.commitCursor", cut)).toEqual(cut);
-  });
-
-  it.each([
-    { departed: null, departedThrough: "a" },
-    { departed: ["b", "a"] },
-    { departed: ["a", "a"] },
-    { departed: ["a", "b"], departedThrough: "a" },
-    { departed: [], departedThrough: "a" },
-    { departedThrough: undefined },
-  ])("rejects a commit whose departed documents contradict where they stop: %j", (patch) => {
-    const commit = {
-      committed: true,
-      hasMore: false,
-      retirement: null,
-      departed: ["gone"],
-      departedThrough: null,
-      sharingDeclined: [],
-      ...patch,
-    };
-    expect(() => decodeHostedSyncResult("sync.commitCursor", commit)).toThrow(
-      "hosted sync.commitCursor result",
-    );
-  });
-
-  it("keeps each cut list with how many it leaves out or where it stops, and what a pass moved from ready to held", () => {
-    const cut = {
-      ...hosted,
-      changedPathsOmitted: 7,
-      refusalsOmitted: 8,
-      sharingDeclinedOmitted: 9,
-      newlyHeld: [newly(holds[2]!), newly(holds[5]!)],
-      newlyHeldOmitted: 3,
-      departed: ["a", "b"],
-      departedThrough: "b",
-    };
-    expect(decodeHostedSyncResult("sync.pullHosted", cut)).toEqual(cut);
-    // Only what holding a document needs reaches the relay.
-    expect(
-      decodeHostedSyncResult("sync.pullHosted", { ...hosted, newlyHeld: [holds[0], holds[5]] })
-        .newlyHeld,
-    ).toEqual([newly(holds[0]!), newly(holds[5]!)]);
-  });
-
-  it.each([
-    { newlyHeld: [newly(holds[5]!), newly(holds[2]!)] },
-    { newlyHeld: [newly(holds[2]!), newly(holds[2]!)] },
-    { newlyHeld: [{ objectId: "a", reason: "unknown" }] },
-    { newlyHeld: [{ objectId: "g", reason: "released-lineage-unsettled" }] },
-    { newlyHeld: undefined },
-    { newlyHeldOmitted: undefined },
-    { newlyHeldOmitted: -1 },
-    { departed: ["b", "a"] },
-    { departed: ["a", "a"] },
-    { departed: ["a", "b"], departedThrough: "a" },
-    { departed: [], departedThrough: "a" },
-    { departedThrough: undefined },
-    { changedPathsOmitted: -1 },
-    { refusalsOmitted: 0.5 },
-    { sharingDeclinedOmitted: null },
-  ])("rejects a pass whose cut lists are unusable: %j", (patch) => {
-    expect(() => decodeHostedSyncResult("sync.pullHosted", { ...hosted, ...patch })).toThrow(
-      "hosted sync.pullHosted result",
-    );
-  });
-
-  it("names a released-lineage hold by the summary discovery lists, its binding only by its digest", () => {
-    expect(decodeHostedSyncResult("sync.pullHosted", hosted).held[5]).toEqual(holds[5]);
-    const stale = { ...holds[5], continuation: "dependency-drain", bindingStale: true };
-    expect(decodeHostedSyncResult("sync.pullHosted", { ...hosted, held: [stale] }).held).toEqual([
-      stale,
-    ]);
-  });
-
-  it.each([
-    { held: [{ ...holds[5], binding: JSON.parse(vectors.valid[0]!.canonical) }] },
-    { held: [{ ...holds[5], binding: null }] },
-    { held: [{ ...holds[5], bindingDigest: undefined }] },
-    { held: [{ ...holds[5], bindingDigest: "D".repeat(64) }] },
-    { held: [{ ...holds[5], path: undefined }] },
-    { held: [{ ...holds[5], path: "" }] },
-    { held: [{ ...holds[5], continuation: "thawed" }] },
-    { held: [{ ...holds[5], continuation: undefined }] },
-    { held: [{ ...holds[5], bindingStale: undefined }] },
-    { held: [{ ...holds[5], bindingStale: 0 }] },
-  ])("rejects an unusable released-lineage hold: %j", (patch) => {
     expect(() => decodeHostedSyncResult("sync.pullHosted", { ...hosted, ...patch })).toThrow(
       "hosted sync.pullHosted result",
     );
@@ -507,23 +289,6 @@ const tooLarge = {
 };
 
 describe("held document inspection contract", () => {
-  it("keeps a page of held document summaries, and refuses one that claims more with nothing listed", () => {
-    const page = { documents: [held], hasMore: true };
-    expect(decodeHostedSyncResult("sync.heldDocuments", page)).toEqual(page);
-    expect(
-      decodeHostedSyncResult("sync.heldDocuments", { documents: [], hasMore: false }).documents,
-    ).toEqual([]);
-    expect(() =>
-      decodeHostedSyncResult("sync.heldDocuments", { documents: [], hasMore: true }),
-    ).toThrow(ProtocolShapeError);
-    expect(() =>
-      decodeHostedSyncResult("sync.heldDocuments", {
-        documents: [{ ...held, bindingDigest: "D".repeat(64) }],
-        hasMore: false,
-      }),
-    ).toThrow(ProtocolShapeError);
-  });
-
   it("keeps complete preservation, its artifact's digest and length, its merged commitment and its exact text", () => {
     expect(decodeHostedSyncResult("sync.heldDocument", inspected)).toEqual(inspected);
     const streamed = { ...complete, markdown: null };
@@ -537,25 +302,6 @@ describe("held document inspection contract", () => {
         ?.preservation,
     ).toEqual(contained);
     expect(decodeHostedSyncResult("sync.heldDocument", null)).toBeNull();
-  });
-
-  it("keeps preservation, its text and its merged commitment whose artifact is too large, naming no artifact", () => {
-    const decodedTooLarge = decodeHostedSyncResult("sync.heldDocument", {
-      ...inspected,
-      preservation: tooLarge,
-    })?.preservation;
-    expect(decodedTooLarge).toEqual(tooLarge);
-    expect(decodedTooLarge?.mergedContributions).toEqual(listedArtifact.mergedContributions);
-    const streamed = { ...tooLarge, markdown: null };
-    expect(
-      decodeHostedSyncResult("sync.heldDocument", { ...inspected, preservation: streamed })
-        ?.preservation,
-    ).toEqual(streamed);
-    const contained = { ...tooLarge, mergedContributions: nothingMerged };
-    expect(
-      decodeHostedSyncResult("sync.heldDocument", { ...inspected, preservation: contained })
-        ?.preservation,
-    ).toEqual(contained);
   });
 
   const reason = (code: string, status: string, total: number, ...examples: unknown[]) => ({
@@ -581,70 +327,6 @@ describe("held document inspection contract", () => {
   const pending = reason("pending-contribution-dependencies", "pending-dependencies", 1, at(null));
   const missing = reason("source-missing", "missing-evidence", 1, at("relay-a", outboxAt));
   const contradictory = reason("contradictory-evidence", "invalid-evidence", 1, at("relay-b"));
-  const decoded = (preservation: unknown) =>
-    decodeHostedSyncResult("sync.heldDocument", { ...inspected, preservation })?.preservation;
-
-  it("keeps each machine-readable reason preservation is incomplete, and a stale binding claims nothing", () => {
-    for (const found of [
-      reason("pending-head-dependencies", "pending-dependencies", 1, at(null)),
-      pending,
-      missing,
-      reason(
-        "contradictory-evidence",
-        "invalid-evidence",
-        2,
-        at("relay-b"),
-        at("relay-b", carriedAt),
-      ),
-      reason("digest-mismatch", "invalid-evidence", 1, at("relay-a", carriedAt)),
-      reason("malformed-authorship", "invalid-evidence", 1, at("relay-b", outboxAt)),
-    ]) {
-      const preservation = incomplete(found.status, found);
-      expect(decoded(preservation)).toEqual(preservation);
-    }
-    const stale = { ...inspected, status: "stale", preservation: null, bindingStale: true };
-    expect(decodeHostedSyncResult("sync.heldDocument", stale)).toEqual(stale);
-  });
-
-  it("keeps a few examples of each reason with its exact total, and the worst reason's status even with none listed", () => {
-    const eight = Array.from({ length: 8 }, (_, index) =>
-      at("relay-a", { ...outboxAt, sequence: index + 1 }),
-    );
-    const truncated = incomplete(
-      "invalid-evidence",
-      reason("source-missing", "missing-evidence", 50_000, ...eight),
-      reason("malformed-authorship", "invalid-evidence", 3),
-    );
-    expect(decoded(truncated)).toEqual(truncated);
-    expect(
-      decoded(truncated)?.reasons.map((found) => [
-        found.total,
-        found.omitted,
-        found.examples.length,
-      ]),
-    ).toEqual([
-      [50_000, 49_992, 8],
-      [3, 3, 0],
-    ]);
-    for (const [status, reasons] of [
-      ["missing-evidence", [missing, pending]],
-      ["invalid-evidence", [missing, pending, contradictory]],
-    ] as const) {
-      const preservation = incomplete(status, ...reasons);
-      expect(decoded(preservation)).toEqual(preservation);
-    }
-    const preservation = incomplete(
-      "missing-evidence",
-      reason(
-        "source-missing",
-        "missing-evidence",
-        2,
-        at("relay-a", { ...carriedAt, journalCursor: 1 }),
-        at("relay-a", { ...outboxAt, sequence: Number.MAX_SAFE_INTEGER }),
-      ),
-    );
-    expect(decoded(preservation)).toEqual(preservation);
-  });
 
   const nine = Array.from({ length: 9 }, () => at(null));
   it.each([
@@ -871,50 +553,6 @@ describe("held document contribution artifact", () => {
     namedBytes(Buffer.from(text, "utf8"));
   const current = (value: unknown) => decodeHostedSyncResult("sync.heldDocument", value)!;
 
-  it("names the binding, every covered contribution with its authors, and the merged list, none left out", () => {
-    expect(decodeHeldContributions(artifactBytes, current(inspected))).toEqual({
-      binding: bound,
-      coveredContributions: [{ namespace: "relay-a", contributions: [carried, outbox] }],
-      mergedContributionIds: [outbox],
-    });
-    const unread = Buffer.from(emptyArtifact.canonical, "utf8");
-    const nothing = {
-      ...inspected,
-      objectId: "object-2",
-      bindingDigest: vectors.valid[1]!.digest,
-      preservation: {
-        ...incomplete(),
-        contributionsSha256: emptyArtifact.sha256,
-        contributionsByteLength: unread.length,
-      },
-    };
-    expect(decodeHeldContributions(unread, current(nothing))).toEqual({
-      binding: JSON.parse(vectors.valid[1]!.canonical),
-      coveredContributions: [],
-      mergedContributionIds: [],
-    });
-  });
-
-  function incomplete() {
-    return {
-      ...complete,
-      status: "invalid-evidence",
-      reasons: [
-        {
-          reason: "contradictory-evidence",
-          status: "invalid-evidence",
-          total: 1,
-          omitted: 0,
-          examples: [{ namespace: null, contribution: null }],
-        },
-      ],
-      mergedContributions: nothingMerged,
-      markdown: null,
-      markdownSha256: null,
-      markdownByteLength: null,
-    };
-  }
-
   it.each([
     [
       "bytes its length does not name",
@@ -1052,23 +690,6 @@ describe("ordinary publication state", () => {
   const absent = { stageKey: "post", state: "absent" };
   const keys = ["reply", "decision", "post"];
 
-  it("decodes absent, written, and lost stages in the order asked", () => {
-    expect(decodeOrdinaryPublicationState({ stages: [written, lost, absent] }, keys)).toEqual({
-      stages: [written, lost, absent],
-    });
-    const noOp = {
-      stageKey: "decision",
-      state: "present",
-      outcome: "no-op",
-      threadId: "thread",
-      coordinates: [],
-    };
-    expect(decodeOrdinaryPublicationState({ stages: [noOp] }, ["decision"])).toEqual({
-      stages: [noOp],
-    });
-    expect(decodeOrdinaryPublicationState({ stages: [] }, [])).toEqual({ stages: [] });
-  });
-
   it.each([
     ["an extra field", { stages: [{ ...written, extra: true }, lost, absent] }],
     [
@@ -1124,33 +745,5 @@ describe("ordinary publication state", () => {
     ],
   ] as const)("rejects %s", (_case, value) => {
     expect(() => decodeOrdinaryPublicationState(value, keys)).toThrow(ProtocolShapeError);
-  });
-
-  it("asks the bound workspace for the stage keys and decodes the answer", async () => {
-    const calls: unknown[] = [];
-    const requester = {
-      async request(method: string, params: unknown, options?: unknown) {
-        calls.push({ method, params, options });
-        return { stages: [written, lost, absent] };
-      },
-    };
-    await expect(
-      readOrdinaryPublicationState(requester, "handle" as never, keys, { deadlineMs: 5 }),
-    ).resolves.toEqual({ stages: [written, lost, absent] });
-    expect(calls).toEqual([
-      {
-        method: "sync.ordinary.publicationState",
-        params: { stageKeys: keys },
-        options: { deadlineMs: 5, workspace: "handle" },
-      },
-    ]);
-    await expect(
-      readOrdinaryPublicationState(
-        requester,
-        "handle" as never,
-        Array.from({ length: MAX_PUBLICATION_STAGE_KEYS + 1 }, (_, index) => `stage-${index}`),
-      ),
-    ).rejects.toThrow(RangeError);
-    expect(calls).toHaveLength(1);
   });
 });

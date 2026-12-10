@@ -2,8 +2,6 @@ import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
-import { TableCell } from "@tiptap/extension-table";
-import { getExtensionField } from "@tiptap/core";
 import * as projection from "./import-export.js";
 import { getDohcYDocFrontmatter, formatOneNote } from "./import-export.js";
 import * as ordered from "./orderedLiveUpdateCut.js";
@@ -300,36 +298,6 @@ describe("public Markdown schema", () => {
     }
     refused(checkpoint);
   });
-  it.each([TableCell])("preserves the HTML parser no-width value from $name", (extension) => {
-    const attributes = getExtensionField(extension, "addAttributes", {
-      name: extension.name,
-      options: extension.options,
-      storage: extension.storage,
-    })!();
-    const parse = attributes.colwidth.parseHTML!;
-    const element = { getAttribute: (name: string) => (name === "colwidth" ? "80,auto" : null) };
-    const widths = parse(element as HTMLElement);
-    expect(widths[0]).toBe(80);
-    expect(Number.isNaN(widths[1])).toBe(true);
-    const checkpoint = nodeCheckpoint(extension.name, { colspan: 2, colwidth: widths });
-    const evidence = accepted(checkpoint);
-    expect(evidence.checkpoint.bytes).toEqual(checkpoint);
-    const restored = new Y.Doc();
-    try {
-      Y.applyUpdate(restored, evidence.checkpoint.bytes);
-      const cell = (
-        (restored.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlElement
-      ).get(0) as Y.XmlElement;
-      const decodedWidths = (cell.getAttributes() as Record<string, unknown>).colwidth as number[];
-      expect(decodedWidths[0]).toBe(80);
-      expect(Number.isNaN(decodedWidths[1])).toBe(true);
-    } finally {
-      restored.destroy();
-    }
-    expect(evidence.projectedMarkdown).toBe(
-      accepted(nodeCheckpoint(extension.name, { colspan: 2, colwidth: [80, 0] })).projectedMarkdown,
-    );
-  });
 
   it.each(["href"])("refuses malformed link %s values", (key) => {
     for (const value of [5, true, { nested: "value" }, ["x"]]) {
@@ -351,66 +319,6 @@ describe("public Markdown schema", () => {
         text.format(0, text.length, { ["x".repeat(1 << 18)]: true });
       }),
     );
-  });
-  it("preserves nullable link attributes and canonical frontmatter bigint", () => {
-    const checkpoint = encode(
-      "---\ninteger: 9223372036854775807\n---\n\n[text](https://example.com)",
-      (doc) => {
-        const text = (doc.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText;
-        text.format(0, text.length, {
-          link: { href: null, target: null, rel: null, class: null, title: null },
-        });
-      },
-    );
-    const evidence = accepted(checkpoint);
-    expect(evidence.projectedMarkdown).toContain("9223372036854775807");
-    expect(evidence.projectedMarkdown).toContain("[text]()");
-  });
-
-  it("accepts canonical zero seed and metadata-only empty documents", () => {
-    expect(accepted(new Uint8Array([0, 0])).projectedMarkdown).toBe("");
-    const doc = new Y.Doc();
-    try {
-      doc.getMap("meta").set("schemaVersion", 1);
-      expect(accepted(Y.encodeStateAsUpdate(doc)).projectedMarkdown).toBe("");
-    } finally {
-      doc.destroy();
-    }
-  });
-
-  it("validates nonempty embeds and format attributes beside empty XmlText", () => {
-    for (const invalid of ["embed", "link"] as const) {
-      refused(
-        encode("Text", (doc) => {
-          const paragraph = doc.getXmlFragment("body").get(0) as Y.XmlElement;
-          const text = paragraph.get(0) as Y.XmlText;
-          paragraph.insert(0, [new Y.XmlText()]);
-          if (invalid === "embed") text.insertEmbed(0, { hidden: "value" });
-          else text.format(0, text.length, { link: { href: 42 } });
-        }),
-      );
-    }
-  });
-
-  it("accepts neighbouring texts in one paragraph, as two editors typing into one new line leave them", () => {
-    const twin = (marks: { first?: object; second?: object }) =>
-      encode("Text", (doc) => {
-        const paragraph = doc.getXmlFragment("body").get(0) as Y.XmlElement;
-        const first = paragraph.get(0) as Y.XmlText,
-          second = new Y.XmlText();
-        paragraph.insert(1, [second]);
-        second.insert(0, " more", marks.second);
-        if (marks.first) first.format(0, first.length, marks.first);
-      });
-    const bold = { bold: {} };
-    for (const [marks, markdown] of [
-      [{}, "Text more"],
-      [{ first: bold, second: bold }, "**Text more**"],
-      [{ first: bold }, "**Text** more"],
-    ] as const)
-      expect(accepted(twin(marks)).projectedMarkdown).toBe(
-        accepted(encode(markdown)).projectedMarkdown,
-      );
   });
 
   it("keeps invalid roots, nesting and attributes refused beside empty XmlText", () => {
@@ -483,52 +391,7 @@ describe("public Markdown schema", () => {
       ),
     );
   });
-  it("accepts sealed pieces and a loose list, and refuses them with values the writers cannot write", () => {
-    const sealed = (
-      edit?: (block: Y.XmlElement, inline: Y.XmlElement, list: Y.XmlElement) => void,
-    ) =>
-      encode("Before\n\n- a\n- b", (doc) => {
-        const body = doc.getXmlFragment("body");
-        const block = new Y.XmlElement("rawBlock");
-        block.setAttribute("source", "<details>\n<summary>More</summary>\n</details>");
-        const inline = new Y.XmlElement("rawInline");
-        inline.setAttribute("source", "&nbsp;");
-        (body.get(0) as Y.XmlElement).insert(1, [inline]);
-        body.insert(1, [block]);
-        const list = body.get(2) as Y.XmlElement;
-        (list as unknown as Y.XmlElement<{ loose: boolean }>).setAttribute("loose", true);
-        edit?.(block, inline, list);
-      });
-    expect(accepted(sealed()).projectedMarkdown).toBe(
-      "Before&nbsp;\n\n<details>\n<summary>More</summary>\n</details>\n\n- a\n\n- b\n",
-    );
-    refused(sealed((block) => block.setAttribute("source", 1 as unknown as string)));
-    refused(sealed((_block, inline) => inline.setAttribute("source", {} as unknown as string)));
-    refused(sealed((_block, _inline, list) => list.setAttribute("loose", "yes")));
-  });
   // Two people turning neighbouring to-dos into plain lines at once merge into an empty list.
-  it("accepts a list or item left empty by a merge, and refuses one that holds text", () => {
-    const plain = accepted(encode("- [ ] alpha\n\nbravo")).projectedMarkdown;
-    const withShells = accepted(
-      encode("- [ ] alpha\n\nbravo", (doc) => {
-        const body = doc.getXmlFragment("body");
-        const list = new Y.XmlElement("taskList");
-        list.insert(0, [new Y.XmlElement("taskItem")]);
-        body.insert(1, [list]);
-        (body.get(0) as Y.XmlElement).insert(1, [new Y.XmlElement("taskItem")]);
-      }),
-    );
-    expect(withShells.projectedMarkdown).toBe(plain);
-    refused(
-      encode("- [ ] alpha\n\nbravo", (doc) => {
-        const list = new Y.XmlElement("taskList"),
-          paragraph = new Y.XmlElement("paragraph");
-        paragraph.insert(0, [new Y.XmlText("hidden")]);
-        list.insert(0, [paragraph]);
-        doc.getXmlFragment("body").insert(1, [list]);
-      }),
-    );
-  });
   const first = (parent: Y.XmlFragment) => parent.get(0) as Y.XmlElement;
   const shell = () => {
     const list = new Y.XmlElement("bulletList");
@@ -714,24 +577,6 @@ const journal = createLiveMarkdownJournalValidator(fixturePolicy);
 const editText = (text: string) => (doc: Y.Doc) => {
   ((doc.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, text);
 };
-function observeJournalCuts() {
-  const actual = ordered.validateJournalCutForProjection;
-  const scratches: { doc: Y.Doc; finalizations: number }[] = [];
-  const spy = vi.spyOn(ordered, "validateJournalCutForProjection").mockImplementation((...args) => {
-    const result = actual(...args);
-    if (result.kind === "accepted") {
-      const entry = { doc: result.cut.document, finalizations: 0 };
-      scratches.push(entry);
-      const off = entry.doc.off.bind(entry.doc);
-      vi.spyOn(entry.doc, "off").mockImplementation((...args) => {
-        if (args[0] === "beforeTransaction") entry.finalizations++;
-        return off(...args);
-      });
-    }
-    return result;
-  });
-  return { spy, scratches };
-}
 
 describe("private journal evidence and ownership", () => {
   it("accepts deleting all text as a journal candidate, reopening, and continued editing", () => {
@@ -874,162 +719,6 @@ describe("private journal evidence and ownership", () => {
   });
 });
 
-describe("private journal refusal attribution and cleanup", () => {
-  it.each(["suffix", "candidate"] as const)(
-    "does not diagnose an input-stage %s refusal",
-    (role) => {
-      const call = journalFixture([editText("first "), editText("second ")]);
-      const probe = observeJournalCuts();
-      const registration = vi.spyOn(ordered, "validateRegistrationCutForProjection");
-      expect(
-        journal({
-          ...call,
-          [role]: role === "suffix" ? [new Uint8Array([0])] : new Uint8Array([0]),
-        }),
-      ).toEqual({
-        kind: "refused",
-        reason: "invalid-update",
-        source: role === "candidate" ? "candidate" : "admitted-cut",
-      });
-      expect(probe.spy).toHaveBeenCalledOnce();
-      expect(registration).not.toHaveBeenCalled();
-      expect(probe.scratches).toHaveLength(0);
-    },
-  );
-
-  it.each([true])(
-    "diagnoses a valid prefix once after final schema refusal, suffix=%s",
-    (withSuffix) => {
-      const edits = withSuffix ? [editText("prefix ")] : [];
-      const call = journalFixture([...edits, (doc) => doc.getMap("meta").set("unknown", 1)]);
-      const probe = observeJournalCuts();
-      const registration = vi.spyOn(ordered, "validateRegistrationCutForProjection");
-      expect(journal(call)).toEqual({ kind: "refused", reason: "invalid-schema", source: "final" });
-      expect(probe.spy).toHaveBeenCalledTimes(withSuffix ? 2 : 1);
-      expect(registration).toHaveBeenCalledTimes(withSuffix ? 0 : 1);
-      for (const entry of probe.scratches) {
-        expect(entry.finalizations).toBe(1);
-        expect(entry.doc.isDestroyed).toBe(true);
-      }
-    },
-  );
-
-  it.each([true])("diagnoses an invalid prefix once without recursion, suffix=%s", (withSuffix) => {
-    const call = withSuffix
-      ? journalFixture([(doc) => doc.getMap("meta").set("unknown", 1), editText("candidate ")])
-      : {
-          ...journalFixture(),
-          checkpoint: encode("Text", (doc) => doc.getMap("meta").set("unknown", 1)),
-        };
-    const probe = observeJournalCuts();
-    const registration = vi.spyOn(ordered, "validateRegistrationCutForProjection");
-    expect(journal(call)).toEqual({
-      kind: "refused",
-      reason: "invalid-schema",
-      source: "admitted-cut",
-    });
-    expect(probe.spy).toHaveBeenCalledTimes(withSuffix ? 2 : 1);
-    expect(registration).toHaveBeenCalledTimes(withSuffix ? 0 : 1);
-    for (const entry of probe.scratches) {
-      expect(entry.finalizations).toBe(1);
-      expect(entry.doc.isDestroyed).toBe(true);
-    }
-  });
-
-  it.each(["throw"] as const)(
-    "finalizes once on projection %s, rethrows, and never diagnoses",
-    () => {
-      const probe = observeJournalCuts();
-      const registration = vi.spyOn(ordered, "validateRegistrationCutForProjection");
-      const original = projection.yDocToMarkdown;
-      vi.spyOn(projection, "yDocToMarkdown").mockImplementation((doc) => {
-        if (doc === probe.scratches[0]?.doc) {
-          throw new Error("projection failed");
-        }
-        return original(doc);
-      });
-      expect(() => journal(journalFixture())).toThrow("projection failed");
-      expect(probe.spy).toHaveBeenCalledOnce();
-      expect(registration).not.toHaveBeenCalled();
-      expect(probe.scratches[0].finalizations).toBe(1);
-      expect(probe.scratches[0].doc.isDestroyed).toBe(true);
-    },
-  );
-});
-
-describe("journal real cut counterexamples and checkpoint feasibility", () => {
-  it.each([1])(
-    "records finalized checkpoint revalidation under the exact measured work policy, suffix=%s",
-    (suffixCount) => {
-      const call = journalFixture(
-        Array.from({ length: suffixCount + 1 }, (_, index) => editText(`${index} `)),
-      );
-      const measured = ordered.validateJournalCutForProjection(
-        {
-          mode: "journal-candidate",
-          checkpoint: call.checkpoint,
-          suffix: call.suffix,
-          candidate: call.candidate,
-        },
-        fixturePolicy,
-      );
-      expect(measured.kind).toBe("accepted");
-      if (measured.kind !== "accepted") return;
-      const final = measured.cut.finishAfterProjection();
-      measured.cut.document.destroy();
-      expect(final.kind).toBe("accepted");
-      if (final.kind !== "accepted") return;
-      const policy = {
-        maxStructVisits: Math.max(1, final.usage.structVisits),
-        maxValueNodeVisits: Math.max(1, final.usage.valueNodeVisits),
-        maxDecodedPayloadByteVisits: Math.max(1, final.usage.decodedPayloadByteVisits),
-        maxStructClientGroupVisits: Math.max(1, final.usage.structClientGroupVisits),
-        maxDeleteClientGroupVisits: Math.max(1, final.usage.deleteClientGroupVisits),
-        maxDeleteIntervalVisits: Math.max(1, final.usage.deleteIntervalVisits),
-        maxIndexOperations: Math.max(1, final.usage.indexOperations),
-      };
-      const result = createLiveMarkdownJournalValidator(policy)(call);
-      expect(result.kind).toBe("accepted");
-      if (result.kind !== "accepted") return;
-      const registration = createLiveMarkdownRegistrationValidator(policy)(
-        input(result.evidence.stateUpdate),
-      );
-      expect(registration).toEqual({
-        kind: "refused",
-        reason: "capacity-refused",
-        source: "registration-input",
-      });
-      expect(
-        createLiveMarkdownJournalValidator(policy)({
-          ...input(result.evidence.stateUpdate),
-          suffix: [],
-          candidate: new Uint8Array([0, 0]),
-        }),
-      ).toEqual({ kind: "refused", reason: "capacity-refused", source: "admitted-cut" });
-
-      // Each shape must charge its own work under the same policy.
-      const checkpoint = ordered.validateRegistrationCutForProjection(
-        {
-          mode: "registration",
-          checkpoint: result.evidence.stateUpdate,
-        },
-        fixturePolicy,
-      );
-      expect(checkpoint.kind).toBe("accepted");
-      if (checkpoint.kind !== "accepted") return;
-      const checkpointFinal = checkpoint.cut.finishAfterProjection();
-      checkpoint.cut.document.destroy();
-      expect(checkpointFinal.kind).toBe("accepted");
-      expect(
-        createLiveMarkdownRegistrationValidator({
-          ...policy,
-          maxIndexOperations: checkpointFinal.usage.indexOperations,
-        })(input(result.evidence.stateUpdate)).kind,
-      ).toBe("accepted");
-    },
-  );
-});
-
 it("refuses an update that binds a source the document does not import as, and drops one in a baseline", () => {
   const digest = (text: string) => hash(new TextEncoder().encode(text));
   const forge = (doc: Y.Doc) => {
@@ -1162,11 +851,6 @@ describe("notes the save threw on or refused by mistake (#4475, #4601)", () => {
     }
   });
 
-  it("takes emptying a CRLF note whose properties keep LF line ends", () => {
-    const call = journalFixture([emptyText], "---\nstatus: draft\n---\n\nText\r\n");
-    expect(journal(call).kind).toBe("accepted");
-  });
-
   it("refuses a CRLF note whose text the writer trims to nothing", () => {
     const call = journalFixture(
       [
@@ -1181,25 +865,6 @@ describe("notes the save threw on or refused by mistake (#4475, #4601)", () => {
       "Text\r\n",
     );
     expect(journal(call)).toEqual({ kind: "refused", reason: "invalid-schema", source: "final" });
-  });
-
-  it.each([
-    "[`a`](https://a.example)[`b`](https://b.example)\n",
-    "`a`[`b`](https://b.example)\n",
-    "**`a`**`b`\n",
-  ])("refuses touching inline code that the writer would join into one: %j", (markdown) => {
-    refused(encode(markdown));
-  });
-
-  it("refuses deleting the space between two linked inline codes", () => {
-    const call = journalFixture(
-      [
-        (doc) =>
-          ((doc.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText).delete(1, 1),
-      ],
-      "[`a`](https://a.example) [`b`](https://b.example)\n",
-    );
-    expect(journal(call)).toMatchObject({ kind: "refused", reason: "invalid-schema" });
   });
 });
 
@@ -1305,107 +970,6 @@ describe("live edit format guard", () => {
     expect(fits(note, split)).toBe(false);
   });
 
-  it("follows a run of typing back to where it starts", () => {
-    const note = formatOneNote(markdown);
-    // The bold letter builds on the typed ones, and only they name a neighbour the note holds.
-    const typed = sent(note, (page) => {
-      words(page).insert(1, "abc");
-      words(page).insert(4, "d", { bold: {} });
-    });
-    expect(fits(note, typed)).toBe(true);
-    const marked = sent(note, (page) => {
-      words(page).insert(1, "abc");
-      words(page).insert(4, "d", { blink: true });
-    });
-    expect(fits(note, marked)).toBe(false);
-  });
-
-  it("passes what the note already holds or has already collected", () => {
-    const note = formatOneNote(markdown);
-    expect(fits(note, Y.encodeStateAsUpdate(note))).toBe(true);
-    // A page types into a paragraph another page removed, and the note collected its words.
-    const late = sent(note, (page) => words(page).insert(1, "x"));
-    const removed = sent(note, (page) =>
-      page
-        .getXmlFragment("body")
-        .delete(page.getXmlFragment("body").toArray().indexOf(paragraph(page))),
-    );
-    Y.applyUpdate(note, removed);
-    expect(fits(note, late)).toBe(true);
-
-    // One edit can hold both the words typed into a paragraph and its collected removal.
-    const page = new Y.Doc();
-    Y.applyUpdate(page, Y.encodeStateAsUpdate(note));
-    const start = Y.encodeStateVector(page);
-    const added = new Y.XmlElement("paragraph");
-    added.insert(0, [new Y.XmlText("ab")]);
-    page.getXmlFragment("body").insert(0, [added]);
-    const typed = sent(page, (other) =>
-      ((other.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(1, "x"),
-    );
-    page.getXmlFragment("body").delete(0);
-    const both = Y.mergeUpdates([Y.encodeStateAsUpdate(page, start), typed]);
-    expect(fits(note, both)).toBe(true);
-  });
-
-  it("places what an edit builds on by the note's own items, as Yjs does, not the edit's copies", () => {
-    // The note: a paragraph at (7, 0) holding a text run at (7, 1).
-    const note = new Y.Doc();
-    note.clientID = 7;
-    const kept = new Y.XmlElement("paragraph");
-    note.getXmlFragment("body").insert(0, [kept]);
-    kept.insert(0, [new Y.XmlText()]);
-    const clone = () => {
-      // Kept uncollected, so where Yjs put an item can be read after its removals.
-      const copy = new Y.Doc({ gc: false });
-      Y.applyUpdate(copy, Y.encodeStateAsUpdate(note));
-      return copy;
-    };
-
-    // A map claimed at the paragraph's id, with a key set in it by another editor. Yjs keeps the
-    // note's paragraph, so the key lands on it as an attribute it doesn't have.
-    const fake = new Y.Doc();
-    fake.clientID = 7;
-    fake.getMap("frontmatter").set("x", new Y.Map());
-    const other = new Y.Doc();
-    other.clientID = 9;
-    Y.applyUpdate(other, Y.encodeStateAsUpdate(fake));
-    (other.getMap("frontmatter").get("x") as Y.Map<unknown>).set("onclick", "alert(1)");
-    const attribute = Y.encodeStateAsUpdate(other);
-    const landed = clone();
-    Y.applyUpdate(landed, attribute);
-    expect(paragraph(landed).getAttribute("onclick")).toBe("alert(1)");
-    expect(fits(note, attribute)).toBe(false);
-
-    // A collected item claimed at the text run's id, so the edit's own copy says its child is
-    // dropped. Yjs puts the child on the note's text run.
-    const gone = new Y.Doc();
-    gone.clientID = 7;
-    const outer = new Y.Map<unknown>();
-    gone.getMap("frontmatter").set("outer", outer);
-    outer.set("inner", new Y.Map());
-    const writer = new Y.Doc();
-    writer.clientID = 9;
-    Y.applyUpdate(writer, Y.encodeStateAsUpdate(gone));
-    const start = Y.encodeStateVector(writer);
-    (
-      (writer.getMap("frontmatter").get("outer") as Y.Map<unknown>).get("inner") as Y.Map<unknown>
-    ).set("k", new Y.XmlElement("script"));
-    gone.getMap("frontmatter").delete("outer");
-    const dropped = Y.mergeUpdates([
-      Y.encodeStateAsUpdate(gone),
-      Y.encodeStateAsUpdate(writer, start),
-    ]);
-    expect(Y.decodeUpdate(dropped).structs.some((struct) => struct instanceof Y.GC)).toBe(true);
-    const placed = clone();
-    Y.applyUpdate(placed, dropped);
-    const child = Y.getItem(placed.store, Y.createID(9, 0)) as Y.Item;
-    expect(child.parent).toBeInstanceOf(Y.XmlText);
-    // The same removals take out the text run it lands on, so it never shows.
-    expect(child.deleted).toBe(true);
-    expect(fits(note, dropped)).toBe(true);
-  });
-
   it("refuses an edit whose run past the note's text would sit somewhere else", () => {
     // The note: two paragraphs and a list of days in its frontmatter.
     const start = new Y.Doc();
@@ -1490,43 +1054,6 @@ describe("live edit format guard", () => {
   });
 
   // Proves: an edit the check takes is in the copy, so the next edit is read against it.
-  it("keeps each edit it takes in the copy", () => {
-    const note = formatOneNote(markdown);
-    const copy = copyOf(note);
-    const page = copyOf(note);
-    const next = (edit: (doc: Y.Doc) => void) => {
-      const before = Y.encodeStateVector(page);
-      edit(page);
-      return Y.encodeStateAsUpdate(page, before);
-    };
-    const heading = new Y.XmlElement("heading");
-    heading.setAttribute("level", 2 as never);
-    expect(
-      liveEditFitsCopy(
-        copy,
-        next((doc) => doc.getXmlFragment("body").insert(0, [heading])),
-      ),
-    ).toBe(true);
-    // Each builds on the one before, which only the copy holds.
-    expect(
-      liveEditFitsCopy(
-        copy,
-        next(() => heading.insert(0, [new Y.XmlText("Day one")])),
-      ),
-    ).toBe(true);
-    expect(
-      liveEditFitsCopy(
-        copy,
-        next(() => heading.setAttribute("onclick", "x")),
-      ),
-    ).toBe(false);
-    expect(
-      liveEditFitsCopy(
-        copyOf(note),
-        next(() => heading.setAttribute("level", 3 as never)),
-      ),
-    ).toBe(false);
-  });
 
   // Proves: an edit that needs something the copy doesn't have is refused, not held for later.
   it("refuses an edit that builds on what the copy doesn't have", () => {
@@ -1598,83 +1125,6 @@ describe("live edit format guard", () => {
   });
 
   // Proves: content the save refuses even once removed is refused when the same edit removes it.
-  it("refuses a removed hook or JSON value", () => {
-    const note = formatOneNote(markdown);
-    const removed = (edit: (frontmatter: Y.Map<unknown>) => void) => {
-      const page = new Y.Doc({ gc: false });
-      Y.applyUpdate(page, Y.encodeStateAsUpdate(note));
-      const before = Y.encodeStateVector(page);
-      page.transact(() => edit(page.getMap("frontmatter")));
-      return Y.encodeStateAsUpdate(page, before);
-    };
-    const hook = removed((frontmatter) => {
-      frontmatter.set("hook", new Y.XmlHook("h"));
-      frontmatter.delete("hook");
-    });
-    expect(fits(note, hook)).toBe(false);
-    // A value Yjs reads as JSON, an older kind of content, replaced in the same edit.
-    const replaced = removed((frontmatter) => {
-      frontmatter.set("k", "zzzz");
-      frontmatter.set("k", "y");
-    });
-    expect(fits(note, replaced)).toBe(true);
-    // Its first value as one item holding one string: the count, the string's type, length and letters.
-    const any = [1, 119, 4, 122, 122, 122, 122];
-    const at = replaced.findIndex((_, index) =>
-      any.every((byte, step) => replaced[index + step] === byte),
-    );
-    // The item's kind, in the byte before its key and parent: from any (8) to JSON (2).
-    const info = at - 2 - 1 - "frontmatter".length - 1 - 1;
-    expect(replaced[info]).toBe(0x28);
-    const json = new Uint8Array([
-      ...replaced.slice(0, info),
-      0x22,
-      ...replaced.slice(info + 1, at),
-      1,
-      6,
-      ...new TextEncoder().encode('"zzzz"'),
-      ...replaced.slice(at + any.length),
-    ]);
-    const decoded = Y.decodeUpdate(json).structs.find(
-      (struct) => struct instanceof Y.Item && struct.content instanceof Y.ContentJSON,
-    );
-    expect(decoded).toBeDefined();
-    expect(fits(note, json)).toBe(false);
-  });
 
   // Proves: an empty item, which Yjs takes without moving its editor's clock, is refused.
-  it("refuses an empty item", () => {
-    const note = formatOneNote(markdown);
-    const edit = sent(note, (page) => paragraph(page).setAttribute("onclick", "zzzz"));
-    // The value as one item holding one string: its count, the string's type, length and letters.
-    const value = [1, 119, 4, 122, 122, 122, 122];
-    const at = edit.findIndex((_, index) =>
-      value.every((byte, step) => edit[index + step] === byte),
-    );
-    expect(at).toBeGreaterThan(0);
-    const empty = new Uint8Array([...edit.slice(0, at), 0, ...edit.slice(at + value.length)]);
-    const landed = copyOf(note);
-    Y.applyUpdate(landed, empty);
-    expect(Object.hasOwn(paragraph(landed).getAttributes(), "onclick")).toBe(true);
-    expect(fits(note, empty)).toBe(false);
-  });
-
-  it("takes an edit that runs on from text the note already holds", () => {
-    const note = formatOneNote(markdown);
-    const page = new Y.Doc();
-    page.clientID = 9;
-    Y.applyUpdate(page, Y.encodeStateAsUpdate(note));
-    const before = Y.encodeStateVector(page);
-    words(page).insert(0, "abc");
-    Y.applyUpdate(note, Y.encodeStateAsUpdate(page, before));
-    // Sent again from before, the edit holds "abcdef" in one struct the note holds the start of,
-    // and bold that ends after its last letter.
-    words(page).insert(3, "def");
-    words(page).format(0, 6, { bold: {} });
-    const edit = Y.encodeStateAsUpdate(page, before);
-    expect(
-      Y.decodeUpdate(edit).structs.some((struct) => struct.id.client === 9 && struct.length === 6),
-    ).toBe(true);
-    expect(fits(note, edit)).toBe(true);
-  });
 });

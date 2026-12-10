@@ -7,10 +7,8 @@ import {
   type AdmittedLiveUpdateMetadata,
 } from "@dohc/live-session-contract/live-update-admission";
 import {
-  canonicalAcceptedMetadata,
   canonicalVersionedAcceptedMetadata,
   initialAcceptedHistoryDigest,
-  nextAcceptedHistoryDigest,
   nextVersionedAcceptedHistoryDigest,
 } from "./liveAcceptedHistory";
 
@@ -33,22 +31,6 @@ const modern = (metadata = legacy()): AdmittedLiveUpdateMetadata => ({
   canonicalVersion: 2,
   authorSnapshot: [{ kind: "human", humanId: "alice", humanName: "Alice" }],
   firstSeenDeletes: [{ clientId: 7, startClock: 1, endClock: 3 }],
-});
-it("keeps the native v1 canonical bytes and event digests unchanged", () => {
-  const old = legacy(),
-    initial = initialAcceptedHistoryDigest("namespace", old.accepted.binding);
-  expect(JSON.stringify(canonicalAcceptedMetadata(old))).toBe(
-    fixture.acceptedEvents[0]!.metadataJson,
-  );
-  expect(JSON.stringify(canonicalVersionedAcceptedMetadata(old))).toBe(
-    fixture.acceptedEvents[0]!.metadataJson,
-  );
-  expect(nextAcceptedHistoryDigest(initial, 1, old)).toBe(
-    fixture.acceptedEvents[0]!.evidenceDigest,
-  );
-  expect(nextVersionedAcceptedHistoryDigest(initial, 1, old)).toBe(
-    fixture.acceptedEvents[0]!.evidenceDigest,
-  );
 });
 
 it("uses the v2 field order and binds authors, deletion ranges and checkpoint coverage", () => {

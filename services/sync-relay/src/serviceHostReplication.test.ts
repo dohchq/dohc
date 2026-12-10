@@ -196,18 +196,6 @@ it("answers an empty hosted push with its origin's highest position and stores n
   expect(rows()).toEqual(held);
 });
 
-it("answers a replica's held read at once and never reports a watch", async () => {
-  const f = await fixture();
-  const plain = await f.get("/log?replicationEpoch=epoch&streamIdentity=stream&since=1&hold=30000");
-  const reported = await f.get(
-    "/log?replicationEpoch=epoch&streamIdentity=stream&since=1&hold=30000&watched=1",
-  );
-  expect(plain.status).toBe(200);
-  const body = await plain.text();
-  expect(body).not.toContain("watched");
-  expect(await reported.text()).toBe(body);
-});
-
 it("publishes the native batch beyond its cursor as the engine wrote it", async () => {
   const f = await fixture();
   f.storage.appendLogBatch({

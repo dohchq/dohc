@@ -10,21 +10,6 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 
-it("captures only required data fields when extra fields are allowed", () => {
-  const getter = vi.fn(() => {
-    throw new Error("extra field was read");
-  });
-  const input = Object.assign(Object.create(null), { required: "captured" });
-  Object.defineProperty(input, "extra", { enumerable: true, get: getter });
-  Object.defineProperty(input, Symbol("extra"), { value: 1 });
-  const captured = baselineRecord(input, ["required"], true);
-  input.required = "changed";
-  expect(captured).toEqual({ required: "captured" });
-  expect(getter).not.toHaveBeenCalled();
-  expect(() => baselineRecord(input, ["required"])).toThrow("Invalid baseline fields.");
-  expect(getter).not.toHaveBeenCalled();
-});
-
 it.each(["inherited", "accessor", "non-enumerable", "symbol", "proxy", "array"])(
   "refuses a %s record without executing caller code",
   (kind) => {

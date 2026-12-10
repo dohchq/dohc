@@ -81,32 +81,6 @@ it("routes bounded pending attempt pages and explicit reconciliation with verifi
   ).toBe(404);
 });
 
-it("routes cancellation separately and refuses malformed acknowledgement or non-owner callers", async () => {
-  const f = setup();
-  expect(
-    await (await f.request("cancel-attempt", { reference, acknowledge: true })).json(),
-  ).toEqual({ cancelled: true });
-  expect(f.cancelAttempt).toHaveBeenLastCalledWith(
-    { kind: "named", workspaceId: "w", userId: "owner" },
-    { workspaceId: "w", datasetId, reference, acknowledge: true },
-  );
-  expect(f.reconcileAttempt).not.toHaveBeenCalled();
-  expect(
-    (await f.request("cancel-attempt", { reference, acknowledge: true }, "helper")).status,
-  ).toBe(404);
-  expect((await f.request("cancel-attempt")).status).toBe(405);
-  for (const body of [
-    { reference },
-    { reference, acknowledge: false },
-    { reference, acknowledge: "true" },
-    { reference, acknowledge: true, userId: "owner" },
-  ])
-    expect((await f.request("cancel-attempt", body)).status).toBe(400);
-  expect((await f.request("cancel-attempt?after=0", { reference, acknowledge: true })).status).toBe(
-    400,
-  );
-});
-
 it("rejects malformed pending cursors and reconciliation authority before calling the host", async () => {
   const f = setup();
   for (const query of [

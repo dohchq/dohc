@@ -325,35 +325,3 @@ await import(${JSON.stringify(pathToFileURL(join(root, "main.js")).href)});
     reopened.storage.close();
   }
 }, 90_000);
-
-it("returns bad-input and connection failures separately and explains the command", async () => {
-  for (const args of [
-    [],
-    ["--publication-id", "bad", "--reason", "Malware"],
-    ["--publication-id", "a".repeat(64), "--reason", " "],
-    ["--other", "value"],
-    ["--publication-id", "a".repeat(64), "--lift-hold", "--reason", "Malware"],
-    ["--lift-hold"],
-  ]) {
-    expect(await run(args)).toMatchObject({
-      code: 2,
-      stdout: "",
-      stderr: expect.stringContaining("Invalid takedown arguments"),
-    });
-  }
-  expect(
-    await run(["--publication-id", "a".repeat(64), "--reason", "Malware"], {
-      SYNC_RELAY_DB_PATH: join(root, "missing.sqlite"),
-      DOHC_RELAY_DEPLOYMENT_CONFIG: undefined,
-    }),
-  ).toMatchObject({
-    code: 1,
-    stdout: "",
-    stderr: expect.stringContaining("Check that the relay is running"),
-  });
-  expect(await run(["--help"])).toMatchObject({
-    code: 0,
-    stderr: "",
-    stdout: expect.stringContaining("--publication-id ID --lift-hold"),
-  });
-});

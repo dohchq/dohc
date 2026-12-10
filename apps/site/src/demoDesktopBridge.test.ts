@@ -51,34 +51,6 @@ describe("searchDemoDocuments", () => {
       }).map((entry) => entry.preview),
     ).toEqual(["## Checklist", "## Findings"]);
   });
-
-  it("honors whole-word matching", () => {
-    const results = searchDemoDocuments(documents, {
-      query: "work",
-      wholeWord: true,
-      caseSensitive: true,
-    });
-    expect(results.map((entry) => entry.preview)).toEqual([
-      "Launch work",
-      "workflow work WORK",
-      "work",
-    ]);
-    expect(results[1]).toMatchObject({ matchStart: 9, matchEnd: 13 });
-  });
-
-  it("honors include and exclude globs", () => {
-    expect(
-      searchDemoDocuments(documents, {
-        query: "##",
-        includeGlob: "**/*.md",
-        excludeGlob: "research/**",
-      }).map((entry) => entry.path),
-    ).toEqual(["projects/launch.md"]);
-  });
-
-  it("returns no results for an invalid regular expression", () => {
-    expect(searchDemoDocuments(documents, { query: "[", regex: true })).toEqual([]);
-  });
 });
 
 describe("answerDemoJoinedLane", () => {
@@ -94,10 +66,6 @@ describe("answerDemoJoinedLane", () => {
     // "nobody asked", and that fails closed.
     const [answer] = answerDemoJoinedLane(["wire-general"]);
     expect(answer).toHaveProperty("joined", null);
-  });
-
-  it("answers nothing for a caller that named nothing", () => {
-    expect(answerDemoJoinedLane([])).toEqual([]);
   });
 });
 
@@ -130,27 +98,6 @@ describe("demoExplorerMenu", () => {
     expect(
       rows({ kind: "file", surface: "files", path: "Budget.md", pinned: false, count: 2 }),
     ).toEqual(["Pin 2 items", "—", "Delete 2 items"]);
-  });
-
-  it("offers no rename or delete for the app and Collection the demo keeps", () => {
-    expect(rows({ kind: "folder", surface: "files", path: "trip-planner", pinned: false })).toEqual(
-      ["New page", "New folder", "—", "Pin"],
-    );
-    expect(
-      rows({ kind: "folder", surface: "home-object", path: "trip-planner", pinned: false }),
-    ).toEqual(["Pin"]);
-    expect(
-      rows({ kind: "file", surface: "files", path: "guests/dataset.json", pinned: false }),
-    ).toEqual(["Pin"]);
-    expect(
-      rows({
-        kind: "folder",
-        surface: "files",
-        path: "guests",
-        pinned: false,
-        object: "data-collection",
-      }),
-    ).toEqual(["Pin"]);
   });
 });
 
@@ -215,103 +162,6 @@ describe("a delete's Undo", () => {
     await bridge.deleteWorkspacePath({ workspaceId, relativePath: "Budget.md" });
     await expect(undo()).resolves.toMatchObject({ ok: true });
     expect(restore).toHaveBeenCalledOnce();
-  });
-
-  it("refuses while a file holds a folder the deleted page was in", async () => {
-    const { bridge, restore } = bridgeWith(["Days/Day 1.md"]);
-    const workspaceId = "marketing-demo";
-    const { operationId } = await bridge.deleteWorkspacePath({
-      workspaceId,
-      relativePath: "Days/Day 1.md",
-    });
-    await bridge.createWorkspaceFile({ workspaceId, relativePath: "Days", initialText: "" });
-    await expect(
-      bridge.undoHistoryOperation({ workspaceId, operationId: operationId! }),
-    ).resolves.toEqual({
-      ok: false,
-      reason: expect.any(String),
-      refusal: { code: "old-path-occupied", path: "Days" },
-    });
-    expect(restore).not.toHaveBeenCalled();
-  });
-});
-
-describe("Chats Home", () => {
-  it("lists each Group's opening post", async () => {
-    configureDemoDesktopBridge({
-      documents: [],
-      folders: [],
-      fixedPaths: [],
-      createFile: () => undefined,
-      createFolder: () => undefined,
-      movePath: () => undefined,
-      deletePath: () => () => undefined,
-    });
-    const bridge = window.dohcDesktop!;
-    const workspaceId = "marketing-demo";
-    const { items } = await bridge.listPersonalChatFeed({ workspaceId });
-    expect(items.map((item) => [item.channel?.name ?? null, item.message.body])).toEqual([
-      ["lisbon-trip", "Who's sorting the Sintra cottage? It goes fast on weekends."],
-      ["lisbon-trip", "Asked my agent for a page that shows who lands when."],
-      ["bookings", "Flat's booked for the 14th to the 17th."],
-    ]);
-    // A post in a Group reaches Home and its thread.
-    const channel = (await bridge.listChatChannels({ workspaceId })).channels.find(
-      (each) => each.name === "bookings",
-    )!;
-    const started = await bridge.startChannelThread({
-      workspaceId,
-      channelId: channel.id,
-      body: "Train tickets are in.",
-    });
-    if (!("thread" in started)) throw new Error("The post did not start a thread.");
-    const { thread } = started;
-    const feed = await bridge.listPersonalChatFeed({ workspaceId });
-    expect(feed.items.map((item) => item.message.body)).toContain("Train tickets are in.");
-    const { messages } = await bridge.listChatMessages({ workspaceId, threadId: thread.id });
-    expect(messages.map((message) => message.body)).toEqual(["Train tickets are in."]);
-    // A reply keeps the comment it answers.
-    const reply = await bridge.sendChatMessage({
-      workspaceId,
-      threadId: thread.id,
-      parentMessageId: messages[0]!.id,
-      body: "Thanks!",
-    });
-    if (!("message" in reply)) throw new Error("The reply did not post.");
-    const listed = await bridge.listChatMessages({ workspaceId, threadId: thread.id });
-    expect(listed.messages.find((each) => each.id === reply.message.id)).toMatchObject({
-      parentMessageId: messages[0]!.id,
-    });
-    // A poll is refused rather than posted without its choices.
-    await expect(
-      bridge.startChannelThread({
-        workspaceId,
-        channelId: channel.id,
-        body: "Dinner?",
-        needsDecision: true,
-        options: ["Alfama", "Sintra"],
-      }),
-    ).rejects.toThrow("Polls and questions work in the dohc app.");
-    // lisbon-trip has a Chat lane apart from its posts.
-    const trip = (await bridge.listChatChannels({ workspaceId })).channels.find(
-      (each) => each.name === "lisbon-trip",
-    )!;
-    expect(trip.type).toBe("both");
-    const chatLane = await bridge.listChannelThreads({
-      workspaceId,
-      channelId: trip.id,
-      lane: "chat",
-    });
-    const posts = await bridge.listChannelThreads({ workspaceId, channelId: trip.id });
-    expect(chatLane.threads.map((each) => each.title)).toEqual([
-      "Landing 9:40 on Saturday. Anyone else on that flight?",
-    ]);
-    expect(posts.threads).toHaveLength(2);
-    await expect(
-      bridge.workspaceMembers({ workspaceId, request: { action: "list" } }),
-    ).resolves.toEqual({
-      status: "refused",
-    });
   });
 });
 

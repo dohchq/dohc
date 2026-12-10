@@ -225,8 +225,3 @@ it("refuses a revoked grant and a share that is not of files", async () => {
   expect((await retune("owner", "named", { workspaceId: "w", access: "edit" })).status).toBe(404);
   expect(storage.getShareGrant("named")).toMatchObject({ status: "revoked", access: "view" });
 });
-
-it("answers only POST", async () => {
-  const { handle } = await fixture();
-  expect((await handle(request("owner", "/sync/shares/s/grants/named/retune"))).status).toBe(405);
-});

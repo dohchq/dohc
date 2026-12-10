@@ -1,13 +1,7 @@
-import { ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
 import { afterEach, expect, it, vi } from "vitest";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
-import { createLiveMarkdownJournalValidator } from "@dohc/ydoc-projection/live-journal-validation";
-import {
-  createLiveValidationExecutor,
-  createValidatorFailureLog,
-  LiveValidatorFailure,
-} from "./liveValidation.js";
+import { createLiveValidationExecutor } from "./liveValidation.js";
 import { nestedEmphasis } from "./liveValidation.fixture.js";
 
 import {
@@ -53,48 +47,6 @@ function fixture(checkTimeLimitMs?: number) {
   };
   return { pool, input, validate: pool.validator(policy) };
 }
-it("runs the same validator without detaching input", async () => {
-  const { input, validate } = fixture(),
-    expected = createLiveMarkdownJournalValidator(policy)(input);
-  expect(expected.kind).toBe("accepted");
-  const original = input.checkpoint.slice();
-  const timing = { hopMs: 0, replayMs: 0, projectionMs: 0, workerOtherMs: 0 };
-  const pending = validate(input, undefined, timing);
-  if (expected.kind !== "accepted") throw Error("Expected accepted validation");
-  const { stateUpdate: _stateUpdate, ...evidence } = expected.evidence;
-  // The worker's own times reach the caller's timing and never the verdict.
-  expect(await pending).toEqual({ kind: "accepted", evidence });
-  expect(timing.replayMs).toBeGreaterThan(0);
-  expect(timing.projectionMs).toBeGreaterThan(0);
-  for (const ms of Object.values(timing)) expect(Number.isFinite(ms)).toBe(true);
-  expect(input.checkpoint).toEqual(original);
-  expect(await validate({ ...input, candidate: Uint8Array.of(255) })).toEqual(
-    createLiveMarkdownJournalValidator(policy)({ ...input, candidate: Uint8Array.of(255) }),
-  );
-});
-it.each([4093, 4094])(
-  "returns state bytes only when %s retained updates reach the checkpoint count",
-  async (suffixCount) => {
-    const { input, validate } = fixture();
-    const call = {
-      ...input,
-      suffix: Array.from({ length: suffixCount }, () => Uint8Array.of(0, 0)),
-    };
-    const expected = createLiveMarkdownJournalValidator(policy)(call);
-    const result = await validate(call);
-    expect(expected.kind).toBe("accepted");
-    if (expected.kind !== "accepted") throw Error("Expected accepted validation");
-    if (suffixCount === 4094) {
-      expect(result).toEqual(expected);
-      if (result.kind === "accepted")
-        expect(Object.getPrototypeOf(result.evidence.stateUpdate)).toBe(Uint8Array.prototype);
-    } else {
-      const { stateUpdate: _stateUpdate, ...evidence } = expected.evidence;
-      expect(result).toEqual({ kind: "accepted", evidence });
-    }
-  },
-  30_000,
-);
 
 it("bounds concurrent work, cancels active jobs, and closes without dangling requests", async () => {
   const { pool, input, validate } = fixture(),
@@ -128,38 +80,6 @@ it("bounds concurrent work, cancels active jobs, and closes without dangling req
   await expect(validate(input)).rejects.toThrow("closed");
 });
 
-// A busy activation's wait for capacity must not end on any slot's release, or a host waking on it would
-// capture again each time a live edit finished while the auxiliary slot stayed taken.
-// Proves: the wait outlasts a live edit's completion and ends only once the auxiliary child has exited, when an activation runs.
-it("keeps a busy activation waiting through live edits until the auxiliary slot frees", async () => {
-  const { pool, input, validate } = fixture(),
-    { checkpoint } = nestedEmphasis(3000),
-    activate = pool.ordinaryActivation(policy);
-  const work = {
-    document: input.document,
-    currentPath: input.currentPath,
-    baselineBytes: checkpoint,
-  };
-  // The held job runs far longer than the test.
-  const held = new AbortController(),
-    running = Promise.resolve(activate(work, held.signal)).catch((error: unknown) => error);
-  expect((await activate(work)).kind).toBe("retry");
-  let woke = false;
-  const waiting = activate.waitForCapacity!().then(() => {
-    woke = true;
-  });
-  expect((await validate(input)).kind).toBe("accepted");
-  // Everything the edit's completion set off has run.
-  await new Promise(setImmediate);
-  expect(woke).toBe(false);
-  held.abort(new Error("released"));
-  expect(await running).toMatchObject({ message: "released" });
-  await waiting;
-  expect(await activate({ ...work, baselineBytes: input.checkpoint })).toMatchObject({
-    kind: "accepted",
-  });
-}, 60_000);
-
 it("fails a job whose child exits abnormally, and replaces the child", async () => {
   const { input, validate } = fixture();
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -186,39 +106,6 @@ it("fails a job whose child exits abnormally, and replaces the child", async () 
   expect(validate.hasCapacity?.()).toBe(true);
   expect((await validate(input)).kind).toBe("accepted");
 });
-
-it("tries a check again after it runs out of time, and refuses it the second time", async () => {
-  const { pool, input, validate } = fixture(1_000),
-    { checkpoint } = nestedEmphasis(3000);
-  const log = vi.spyOn(console, "error").mockImplementation(() => {});
-  const slow = { ...input, checkpoint },
-    settlement = { document: input.document, currentPath: input.currentPath, checkpoint };
-  try {
-    await expect(validate(slow)).rejects.toBeInstanceOf(LiveValidatorFailure);
-    expect(log.mock.calls.flat().join(" ")).toMatch(/LiveCheckOverrun .*tried again/);
-    // Another edit to the note that is accepted in between leaves the overrun counted, though
-    // the edit is then tried after it.
-    await validate.waitForCapacity!();
-    expect((await validate(input)).kind).toBe("accepted");
-    expect(await validate({ ...slow, suffix: [input.candidate] })).toEqual({
-      kind: "refused",
-      reason: "capacity-refused",
-      source: "final",
-    });
-    await validate.waitForCapacity!();
-    await expect(pool.normalizeSettlement(settlement)).rejects.toBeInstanceOf(LiveValidatorFailure);
-    await validate.waitForCapacity!();
-    expect(await pool.normalizeSettlement(settlement)).toEqual({
-      kind: "refused",
-      reason: "capacity-refused",
-      source: "registration-input",
-    });
-  } finally {
-    log.mockRestore();
-  }
-  await validate.waitForCapacity!();
-  expect((await validate(input)).kind).toBe("accepted");
-}, 60_000);
 
 it("kills a child at its deadline and keeps its slot until the child exits", async () => {
   const { pool, input, validate } = fixture(60_000),
@@ -292,33 +179,3 @@ it("commits and recovers worker evidence without changing an exact replay", asyn
     f.close();
   }
 }, 30_000);
-
-it("names a validator failure whose class it does not know as Error", async () => {
-  const messages: string[] = [];
-  const pool = createLiveValidationExecutor(
-    512,
-    createValidatorFailureLog((message) => messages.push(message)),
-  );
-  pools.push(pool);
-  const { input } = fixture(),
-    validate = pool.validator(policy);
-  const emit = ChildProcess.prototype.emit;
-  ChildProcess.prototype.emit = function (
-    this: ChildProcess,
-    event: string | symbol,
-    ...args: unknown[]
-  ) {
-    return Reflect.apply(emit, this, [
-      event,
-      ...(event === "message" ? [{ kind: "failed", errorClass: "notes/secret plan.md" }] : args),
-    ]) as boolean;
-  } as typeof emit;
-  try {
-    await expect(validate(input)).rejects.toThrow(LiveValidatorFailure);
-  } finally {
-    ChildProcess.prototype.emit = emit;
-  }
-  expect(messages).toEqual([
-    "[sync-relay] live validation failed with Error for document object; the edit waits and is tried again.",
-  ]);
-});

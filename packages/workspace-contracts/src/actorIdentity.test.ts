@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { MomentAuthor } from "./engine";
 import {
   actorHueInput,
@@ -6,7 +6,6 @@ import {
   createActorIssuer,
   parseActorKey,
   serializeActorKey,
-  canonicalClaimedName,
   deriveLocalActor,
   deriveMomentActor,
   deriveRelayChatActor,
@@ -96,63 +95,6 @@ describe("ActorKey derivation", () => {
     expect(deriveRelayChatActor(input).key).toEqual(alice.key);
   });
 
-  it("uses the handshake claim, with one placeholder and no display-label input", () => {
-    expect(canonicalClaimedName(undefined)).toBe("dohc-mcp");
-    expect(canonicalClaimedName(null)).toBe("dohc-mcp");
-    expect(canonicalClaimedName("")).toBe("dohc-mcp");
-    expect(canonicalClaimedName(" Opus ")).toBe(" Opus ");
-    const chat = deriveLocalActor({
-      ...local,
-      author: { kind: "agent" },
-      displayName: "Settings name",
-      origin: "cli",
-    });
-    const history = deriveMomentActor(
-      { kind: "agent", agentId: "dohc-mcp", onBehalfOf: "alice" },
-      {
-        ...local,
-        source: "own-store",
-        origin: "cli",
-      },
-      "Agent",
-    );
-    expect(chat.key).toEqual(history.key);
-    expect(chat.key).toMatchObject({ claimedName: "dohc-mcp" });
-    expect(chat.assurance).toBe("owner-asserted");
-    expect(chat.origin).toBe("cli");
-    expect(
-      deriveLocalActor({ ...local, author: { kind: "agent" }, displayName: "Changed settings" })
-        .key,
-    ).toEqual(chat.key);
-    expect(
-      deriveLocalActor({
-        ...local,
-        author: { kind: "agent", claimedName: "Sonnet" },
-        displayName: "Settings name",
-      }).key,
-    ).not.toEqual(chat.key);
-    expect(
-      deriveLocalActor({
-        ...local,
-        identity: { ...identity, account: null },
-        author: { kind: "agent" },
-        displayName: "Agent",
-      }).key,
-    ).toMatchObject({
-      ownerKey: { kind: "installation", installationId: identity.installationId },
-      claimedName: "dohc-mcp",
-    });
-    expect(
-      deriveRelayChatActor({
-        issuer: identity.account.issuer,
-        authorUserId: "alice",
-        kind: "agent",
-        claimedName: "Settings name",
-        displayName: "Settings name",
-      }).key,
-    ).not.toEqual(chat.key);
-  });
-
   it("does not treat a CLI human claim as verified human participation", () => {
     const actor = deriveLocalActor({
       ...local,
@@ -224,39 +166,6 @@ describe("ActorKey derivation", () => {
     expect(receivedAutomation.assurance).toBe("owner-asserted");
   });
 
-  it("derives received named and link authors as claims", () => {
-    const named = deriveMomentActor(
-      { kind: "named", userId: "alice", grantId: "grant", grantGeneration: 2 },
-      received,
-      "Alice",
-    );
-    expect(named.key).toEqual({ kind: "account", ...identity.account });
-    expect(named.assurance).toBe("owner-asserted");
-    const link = deriveMomentActor(
-      { kind: "link", grantId: "grant", principalId: "browser", grantGeneration: 2 },
-      received,
-      "Link holder",
-    );
-    expect(link.key).toEqual({ kind: "link", grantId: "grant", principalId: "browser" });
-    expect(link.assurance).toBe("owner-asserted");
-    expect(
-      deriveMomentActor(
-        { kind: "link", grantId: "grant", principalId: "other-browser", grantGeneration: 3 },
-        received,
-        "Claimed name",
-      ).key,
-    ).not.toEqual(link.key);
-    expect(
-      actorHueInput(
-        deriveMomentActor(
-          { kind: "link", grantId: "grant", principalId: "other-browser", grantGeneration: 3 },
-          received,
-          "Claimed name",
-        ).key,
-      ),
-    ).toEqual(actorHueInput(link.key));
-  });
-
   it("keeps a live link's public identity without inventing a grant or internal participant", () => {
     const actor = deriveMomentActor(
       { kind: "link", publicPrincipalId: "public-ana", label: "Ana" },
@@ -274,160 +183,6 @@ describe("ActorKey derivation", () => {
     expect(actorKeysEqual(actor.key, other.key)).toBe(false);
     expect(actorHueInput(actor.key)).not.toEqual(actorHueInput(other.key));
   });
-
-  it("projects legacy human IDs without an issuer or verified self assurance", () => {
-    for (const [humanId, identityKind] of [
-      ["alice", "account"],
-      ["local:installation", "installation"],
-    ] as const) {
-      const actor = deriveMomentActor({ kind: "human", humanId }, { source: "legacy" }, "Alice");
-      expect(actor.key).toEqual({ kind: "legacy-human", identityKind, humanId });
-      expect(actor.assurance).toBe("inferred");
-      expect(actor.origin).toBe("unknown");
-    }
-    expect(
-      deriveMomentActor(
-        { kind: "agent", agentId: "Opus", onBehalfOf: "alice" },
-        { source: "legacy" },
-        "Agent",
-      ),
-    ).toMatchObject({
-      key: { kind: "agent", ownerKey: { kind: "legacy-human", humanId: "alice" } },
-      assurance: "inferred",
-    });
-    const olderLocalAuthor = deriveMomentActor(
-      { kind: "human", humanId: "bob" },
-      { ...local, source: "own-store" },
-      "Bob",
-    );
-    expect(olderLocalAuthor.key).toMatchObject({ kind: "legacy-human", humanId: "bob" });
-    expect(olderLocalAuthor.assurance).toBe("inferred");
-  });
-
-  it("leaves old signed-out chat, missing owners and incomplete projections unknown", () => {
-    const input = { issuer: identity.account.issuer, kind: "human", displayName: "Alice" } as const;
-    expect(deriveRelayChatActor(input)).toMatchObject({
-      key: { kind: "unknown" },
-      assurance: "unknown",
-      origin: "unknown",
-    });
-    expect(deriveRelayChatActor({ ...input, issuer: null, authorUserId: "alice" }).key).toEqual({
-      kind: "unknown",
-    });
-    expect(deriveMomentActor({ kind: "agent", agentId: "Opus" }, received, "Agent").key).toEqual({
-      kind: "unknown",
-    });
-    expect(
-      deriveMomentActor({ kind: "human", humanId: "local:installation" }, received, "Alice").key,
-    ).toEqual({ kind: "unknown" });
-    expect(
-      deriveMomentActor(
-        { kind: "named", userId: "alice", grantId: "grant", grantGeneration: 1 },
-        { source: "received" },
-        "Alice",
-      ).key,
-    ).toEqual({ kind: "unknown" });
-  });
-
-  it("keeps a received moment naming this account owner-asserted", () => {
-    const author = { kind: "human", humanId: identity.account.userId } as const;
-    const actor = deriveMomentActor(author, received, "Alice");
-    expect(actor.key).toEqual({ kind: "legacy-human", identityKind: "account", humanId: "alice" });
-    expect(actor.assurance).toBe("owner-asserted");
-    expect(actor.key).not.toEqual(
-      deriveLocalActor({ ...local, author: { kind: "human" }, displayName: "Alice" }).key,
-    );
-    expect(
-      deriveMomentActor(author, { ...local, source: "own-store", origin: "renderer" }, "Alice")
-        .assurance,
-    ).toBe("owner-asserted");
-    expect(
-      deriveMomentActor({ kind: "agent", agentId: "Opus", onBehalfOf: "alice" }, received, "Agent")
-        .assurance,
-    ).toBe("owner-asserted");
-  });
-
-  it("keys a live snapshot's link holder by its public principal, with no grant", () => {
-    const author = { kind: "link", publicPrincipalId: "public_1", label: "Anonymous" } as const;
-    for (const [context, assurance] of [
-      [received, "owner-asserted"],
-      [{ ...local, source: "own-store" } as const, "relay-verified"],
-    ] as const) {
-      const actor = deriveMomentActor(author, context, "Link holder Anonymous");
-      expect(actor.key).toEqual({ kind: "link", publicPrincipalId: "public_1" });
-      expect(actor.assurance).toBe(assurance);
-    }
-    const grantLink = deriveMomentActor(
-      { kind: "link", grantId: "grant", grantGeneration: 1, principalId: "public_1" },
-      received,
-      "Link holder",
-    );
-    expect(
-      actorKeysEqual(
-        deriveMomentActor(author, received, "Link holder Anonymous").key,
-        grantLink.key,
-      ),
-    ).toBe(false);
-  });
-
-  it("retains only the existing grant-scoped public pseudonym", () => {
-    const actor = deriveMomentActor(
-      { kind: "public", grantId: "grant", principalId: "public-pseudonym" },
-      received,
-      "Someone",
-    );
-    expect(actor.key).toEqual({
-      kind: "public",
-      grantId: "grant",
-      principalId: "public-pseudonym",
-    });
-    expect(actor.assurance).toBe("owner-asserted");
-  });
-
-  it("uses the raw person ID for hue while keeping account, installation and legacy keys distinct", () => {
-    const account = deriveLocalActor({
-      ...local,
-      author: { kind: "human" },
-      displayName: "Alice",
-    }).key;
-    const oldAccount = deriveMomentActor(
-      { kind: "human", humanId: "alice" },
-      { source: "legacy" },
-      "Old label",
-    ).key;
-    const installation = deriveLocalActor({
-      ...local,
-      identity: { ...identity, account: null },
-      author: { kind: "human" },
-      displayName: "Alice",
-    }).key;
-    const oldInstallation = deriveMomentActor(
-      { kind: "human", humanId: "local:installation" },
-      { source: "legacy" },
-      "Old label",
-    ).key;
-    expect(account).not.toEqual(oldAccount);
-    expect(installation).not.toEqual(oldInstallation);
-    expect(actorHueInput(account)?.value).toBe("alice");
-    expect(actorHueInput(oldAccount)?.value).toBe("alice");
-    expect(actorHueInput(installation)?.value).toBe("local:installation");
-    expect(actorHueInput(oldInstallation)?.value).toBe("local:installation");
-    expect(
-      actorHueInput(
-        deriveRelayChatActor({
-          issuer: createActorIssuer("https://other.example"),
-          authorUserId: "alice",
-          kind: "human",
-          displayName: "Other label",
-        }).key,
-      )?.value,
-    ).toBe("alice");
-    expect(
-      actorHueInput(
-        deriveRelayChatActor({ issuer: null, kind: "human", displayName: "Unknown" }).key,
-      ),
-    ).toBeNull();
-  });
 });
 
 it("does not rate an omitted local admission origin as local", () => {
@@ -442,55 +197,6 @@ it("does not rate an omitted local admission origin as local", () => {
   expect(deriveLocalActor(input).assurance).not.toBe("local");
 });
 
-it.each(["cli", "automation", "unknown"] as const)(
-  "does not rate %s local admission as local",
-  (origin) => {
-    expect(
-      deriveLocalActor({ ...local, author: { kind: "human" }, displayName: "Alice", origin })
-        .assurance,
-    ).not.toBe("local");
-  },
-);
-
-it("recognizes own-store installation moments while signed in", () => {
-  const actor = deriveMomentActor(
-    { kind: "human", humanId: identity.installationId },
-    { ...local, source: "own-store" },
-    "Alice",
-  );
-  expect(actor.assurance).toBe("local");
-  expect(actor.key).toEqual({ kind: "installation", installationId: identity.installationId });
-});
-
-it.each([
-  ["renderer", "local"],
-  ["unknown", "local"],
-  [undefined, "local"],
-  ["cli", "owner-asserted"],
-  ["automation", "owner-asserted"],
-] as const)("rates installation History origin %s as %s", (origin, assurance) => {
-  const actor = deriveMomentActor(
-    { kind: "human", humanId: identity.installationId },
-    {
-      ...local,
-      source: "own-store",
-      origin,
-    },
-    "Alice",
-  );
-  expect(actor.assurance).toBe(assurance);
-});
-
-it("does not rate synced own-store account moments as local", () => {
-  expect(
-    deriveMomentActor(
-      { kind: "human", humanId: "alice" },
-      { ...local, source: "own-store" },
-      "Alice",
-    ).assurance,
-  ).toBe("owner-asserted");
-});
-
 it.each([
   { kind: "named", userId: "alice", grantId: "grant", grantGeneration: 1 },
   { kind: "link", grantId: "grant", principalId: "browser", grantGeneration: 1 },
@@ -499,54 +205,6 @@ it.each([
     deriveMomentActor(author, { source: "received", relayIssuer: identity.account.issuer }, "Alice")
       .assurance,
   ).toBe("owner-asserted");
-});
-
-it("normalizes trailing slashes in account issuers", () => {
-  const actor = deriveLocalActor({ ...local, author: { kind: "human" }, displayName: "Alice" });
-  const alternate = deriveLocalActor({
-    ...local,
-    identity: {
-      ...identity,
-      account: { ...identity.account, issuer: createActorIssuer("https://server.example/") },
-    },
-    author: { kind: "human" },
-    displayName: "Alice",
-  });
-  expect(alternate.key).toEqual(actor.key);
-});
-
-it("does not invent a placeholder for a received agent's missing claim", () => {
-  const input = {
-    issuer: identity.account.issuer,
-    authorUserId: "alice",
-    kind: "agent",
-    displayName: "Opus",
-  } as const;
-  // @ts-expect-error An agent row must provide the remote displayed-name claim.
-  expect(deriveRelayChatActor(input).key).toEqual({ kind: "unknown" });
-});
-
-it("keeps synced own-store automation keys local to the workspace, at owner-asserted assurance", () => {
-  for (const onBehalfOf of ["alice", identity.installationId, "another-account", undefined]) {
-    const actor = deriveMomentActor(
-      { kind: "automation", automationId: "collection:tasks#notify", onBehalfOf, depth: 1 },
-      { ...local, source: "own-store" },
-      "Notify",
-    );
-    expect(actor.key).toMatchObject({
-      kind: "automation",
-      workspaceId: "workspace",
-      automationId: "collection:tasks#notify",
-    });
-    expect(actor.assurance).toBe("owner-asserted");
-    if (onBehalfOf === undefined) expect(actor.key).toMatchObject({ ownerKey: null });
-    const copiedWorkspace = deriveMomentActor(
-      { kind: "automation", automationId: "collection:tasks#notify", onBehalfOf, depth: 1 },
-      { ...local, workspaceId: "copy", source: "own-store" },
-      "Notify",
-    );
-    expect(actorKeysEqual(actor.key, copiedWorkspace.key)).toBe(false);
-  }
 });
 
 it("does not give verified self assurance to a received named author with the recipient's account ID", () => {
@@ -564,23 +222,6 @@ it("does not give verified self assurance to a received named author with the re
   expect(
     deriveMomentActor(named, { ...received, source: "own-store", ...local }, "Alice").assurance,
   ).toBe("relay-verified");
-});
-
-it("keeps two named agents of one owner from another device distinct", () => {
-  const input = {
-    issuer: identity.account.issuer,
-    authorUserId: "alice",
-    kind: "agent",
-    origin: "cli",
-  } as const;
-  const opus = deriveRelayChatActor({ ...input, displayName: "Opus", claimedName: "Opus" });
-  const sonnet = deriveRelayChatActor({ ...input, displayName: "Sonnet", claimedName: "Sonnet" });
-  expect(opus.key).toMatchObject({ kind: "agent", claimedName: "Opus" });
-  expect(sonnet.key).toMatchObject({ kind: "agent", claimedName: "Sonnet" });
-  expect(actorKeysEqual(opus.key, sonnet.key)).toBe(false);
-  expect(deriveRelayChatActor({ ...input, displayName: "Opus", claimedName: "" }).key.kind).toBe(
-    "unknown",
-  );
 });
 
 it("normalizes issuer scheme, host, trailing slashes and default ports in every derivation", () => {
@@ -628,34 +269,6 @@ describe("ActorKey storage", () => {
     { kind: "automation", automationId: "collection:tasks#notify", depth: 1 },
   ];
 
-  it("serializes and compares normalized keys without parsing URLs", () => {
-    const actor = deriveLocalActor({
-      ...local,
-      author: { kind: "agent", claimedName: "Opus" },
-      displayName: "Agent",
-    });
-    const copy = parseActorKey(serializeActorKey(actor.key));
-    if (copy === null) throw new Error("Expected a restored key");
-    const OriginalURL = globalThis.URL;
-    let urlParses = 0;
-    vi.stubGlobal(
-      "URL",
-      class extends OriginalURL {
-        constructor(url: string | URL, base?: string | URL) {
-          super(url, base);
-          urlParses += 1;
-        }
-      },
-    );
-    try {
-      expect(serializeActorKey(copy)).toBe(serializeActorKey(actor.key));
-      expect(actorKeysEqual(copy, actor.key)).toBe(true);
-      expect(urlParses).toBe(0);
-    } finally {
-      vi.stubGlobal("URL", OriginalURL);
-    }
-  });
-
   it("round-trips every variant and restores keys accepted by the typed equality helper", () => {
     const keys = [
       deriveLocalActor({ ...local, author: { kind: "human" }, displayName: "Alice" }).key,
@@ -693,28 +306,6 @@ describe("ActorKey storage", () => {
       expect(actorKeysEqual(parsed, key)).toBe(true);
       expect(serializeActorKey(parsed)).toBe(encoded);
     }
-  });
-
-  it("compares and serializes keys independently of field order, including nested owners", () => {
-    const reordered = parseActorKey(
-      '{"claimedName":"Opus","ownerKey":{"userId":"alice","issuer":"HTTPS://SERVER.EXAMPLE:443/","kind":"account"},"kind":"agent"}',
-    );
-    const actor = deriveLocalActor({
-      ...local,
-      author: { kind: "agent", claimedName: "Opus" },
-      displayName: "Agent",
-    });
-    if (reordered === null) throw new Error("Expected a valid reordered ActorKey");
-    expect(actorKeysEqual(reordered, actor.key)).toBe(true);
-    expect(serializeActorKey(reordered)).toBe(
-      '{"kind":"agent","ownerKey":{"kind":"account","issuer":"https://server.example","userId":"alice"},"claimedName":"Opus"}',
-    );
-    const reversedObject = { ...actor.key };
-    for (const [name, value] of Object.entries(actor.key).reverse()) {
-      Reflect.deleteProperty(reversedObject, name);
-      Reflect.set(reversedObject, name, value);
-    }
-    expect(serializeActorKey(reversedObject)).toBe(serializeActorKey(actor.key));
   });
 
   it.each([

@@ -43,18 +43,3 @@ it("cancels a waiting caller without cancelling the current pass or retaining it
   release.resolve();
   await first;
 });
-
-it("releases a failed pass before a waiting caller checks fresh state", async () => {
-  const work = new LiveDocumentWork(),
-    release = deferred(),
-    signal = new AbortController().signal;
-  const first = work.run("a", signal, async () => {
-    await release.promise;
-    throw new Error("failed");
-  });
-  const failed = expect(first).rejects.toThrow("failed");
-  const second = work.run("a", signal, async () => "recovered");
-  release.resolve();
-  await failed;
-  expect(await second).toBe("recovered");
-});

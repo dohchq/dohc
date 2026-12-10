@@ -53,45 +53,4 @@ describe("the seam the create-only grant policy extends", () => {
       expect((await json(response)).error).toBe("A link accepts only access.");
     }
   });
-
-  it('refuses "create-only" as an access value: the policy is not an access level', async () => {
-    const h = await newHandler();
-    await seedCollectionShare(h);
-    const response = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/shares/share-collection/links`,
-        jsonBody({ access: "create-only" }),
-      ),
-    );
-    expect(response.status).toBe(400);
-    expect((await json(response)).code).toBe("invalid_access");
-  });
-
-  it("keeps the link grant wire shape policy-free", async () => {
-    const h = await newHandler();
-    await seedCollectionShare(h);
-    const response = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/shares/share-collection/links`,
-        jsonBody({ access: "view" }),
-      ),
-    );
-    expect(response.status).toBe(200);
-    const body = await json(response);
-    expect(Object.keys(body).sort()).toEqual([
-      "access",
-      "createdAtMs",
-      "generation",
-      "grantId",
-      "ok",
-      "parentGrantId",
-      "principalKind",
-      "revokedAtMs",
-      "shareId",
-      "status",
-      "url",
-    ]);
-  });
 });

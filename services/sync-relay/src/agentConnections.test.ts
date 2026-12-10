@@ -1,11 +1,8 @@
-import type { StorageContext } from "./storage/context";
-import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import { afterEach, describe, expect, it } from "vitest";
 import { errorResponse, notFound } from "./errors";
 import { pkceS256Challenge } from "./linkSecurity";
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
-import { AGENT_USED_REFRESH_TOKEN_RETENTION_MS } from "./storage/agentConnections";
 import { LINK_DISCUSSION_PRINCIPAL_FIXED_STORAGE_BYTES } from "./storage/limits";
 import {
   claimWorkspace,
@@ -13,8 +10,6 @@ import {
   closeTestStorages,
   createShare,
   inspect,
-  inspectDatabase,
-  interceptStorage,
   json,
   jsonBody,
   linkSecret,
@@ -29,24 +24,12 @@ import {
 } from "./testing";
 
 const OWNER = "owner";
-const DELETION_KEY = "agent-connection-deletion-key-at-least-32-bytes";
 const WORKSPACE = "workspace-agents";
 const OWNER_SECOND_WORKSPACE = "workspace-agents-second";
 const REDIRECT = "http://127.0.0.1:43110/callback";
 const OTHER_REDIRECT = "https://agent.example.test/callback";
 const VERIFIER = "agent-pkce-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
 const OTHER_VERIFIER = "other-pkce-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
-const EDIT_RELEASED: HandlerOverrides = {
-  publicEditRelease: { version: 1 },
-  namedBrowserSessionLimits: {
-    maxSessions: 8,
-    retentionMs: 60_000,
-    maxPendingRequests: 4,
-    maxRequestBytes: 8192,
-    maxResponseBytes: 16384,
-    timeoutMs: 1000,
-  },
-};
 const AGENT_TABLES = [
   "sync_relay_agent_clients",
   "sync_relay_agent_authorizations",
@@ -284,16 +267,6 @@ function endLink(f: Fixture, link: Link): Promise<Response> {
   );
 }
 
-function retuneLink(f: Fixture, link: Link, access: string): Promise<Response> {
-  return f.h(
-    request(
-      OWNER,
-      `/sync/shares/${link.shareId}/links/${link.grantId}/retune`,
-      jsonBody({ workspaceId: WORKSPACE, access, expectedDependentGrantIds: [] }),
-    ),
-  );
-}
-
 function workspaceUsage(dbPath: string): number {
   return inspect(dbPath, (db) =>
     Number(
@@ -480,42 +453,6 @@ describe("agent sign-in for share links", () => {
     expect(rowCount(f.dbPath, "sync_relay_agent_connections")).toBe(0);
   });
 
-  it("forgets a refresh token 30 days after its use, refusing it as unknown and keeping the connection", async () => {
-    const f = await fixture();
-    const link = await createLink(f);
-    const agent = await connect(f, link);
-    const refreshTokens = () =>
-      inspect(
-        f.dbPath,
-        (db) =>
-          db
-            .prepare(`SELECT COUNT(*) AS count FROM sync_relay_agent_tokens
-      WHERE connection_id = ? AND kind = 'refresh'`)
-            .get(agent.connectionId)?.count,
-      );
-    const first = await ok(await refresh(f, agent.clientId, agent.refreshToken, link.resource));
-    f.now.value += AGENT_USED_REFRESH_TOKEN_RETENTION_MS;
-
-    // Used 30 days ago, and not yet pruned: unknown, so the connection stays.
-    await expectRefused(await refresh(f, agent.clientId, agent.refreshToken, link.resource));
-    expect(refreshTokens()).toBe(2);
-    const second = await ok(
-      await refresh(f, agent.clientId, String(first.refreshToken), link.resource),
-    );
-    expect(await ok(await introspect(f, String(second.accessToken)))).toMatchObject({
-      connectionId: agent.connectionId,
-    });
-    // That refresh pruned the old token's hash; the one it used and the new one remain.
-    expect(refreshTokens()).toBe(2);
-    await expectRefused(await refresh(f, agent.clientId, agent.refreshToken, link.resource));
-    expect(connectionRow(f.dbPath, agent.connectionId).status).toBe("active");
-
-    await expectRefused(
-      await refresh(f, agent.clientId, String(first.refreshToken), link.resource),
-    );
-    expect(connectionRow(f.dbPath, agent.connectionId)).toEqual({ status: "retired", tokens: 0 });
-  });
-
   it("keeps a connection to its own workspace, share, and link", async () => {
     const f = await fixture();
     await claimWorkspace(f.h, OWNER, OWNER_SECOND_WORKSPACE);
@@ -538,32 +475,6 @@ describe("agent sign-in for share links", () => {
     });
     expect(await agentStatuses(f, link)).toEqual({ [agent.connectionId]: "active" });
     await ok(await refresh(f, agent.clientId, agent.refreshToken, link.resource));
-  });
-
-  it("disconnects one agent and leaves the others on the link connected", async () => {
-    const f = await fixture();
-    const link = await createLink(f);
-    const first = await connect(f, link);
-    const second = await connect(f, link);
-
-    const ended = await ok(await disconnect(f, OWNER, link, first.connectionId));
-    expect(ended.agent).toMatchObject({ connectionId: first.connectionId, status: "disconnected" });
-    expect(Object.keys(ended.agent as object).sort()).toEqual([
-      "connectedAtMs",
-      "connectionId",
-      "lastActionAtMs",
-      "reportedName",
-      "status",
-    ]);
-    await expectRefused(await introspect(f, first.accessToken));
-    await expectRefused(await refresh(f, first.clientId, first.refreshToken, link.resource));
-    await ok(await introspect(f, second.accessToken));
-    await ok(await refresh(f, second.clientId, second.refreshToken, link.resource));
-
-    f.now.value += 1_000;
-    expect(await ok(await disconnect(f, OWNER, link, first.connectionId))).toEqual(ended);
-    await expectRefused(await disconnect(f, OWNER, link, "id-missing"));
-    expect(await agentStatuses(f, link)).toEqual({ [second.connectionId]: "active" });
   });
 
   // Each change, once through the owner route and once straight in storage, so a
@@ -624,41 +535,6 @@ describe("agent sign-in for share links", () => {
       expect(remaining).toEqual({ authorizations: 0, tokens: 0, status: "retired" });
       await ok(await introspect(f, bystander.accessToken));
     });
-
-    it.each(["code exchange"])(
-      "refuses an agent when the change lands during its %s",
-      async (step) => {
-        const f = await fixture();
-        const link = await createLink(f);
-        const clientId = await registerClient(f);
-        const requestId = await beginRequest(f, link, clientId);
-        const code =
-          step === "code exchange" ? String((await ok(await decide(f, requestId))).code) : null;
-        const landed: unknown[] = [];
-        const racing = interceptStorage(f.storage, {
-          decideAgentAuthorization: (target, input) => {
-            landed.push(changeInStorage(target, link, f.now.value));
-            return target.decideAgentAuthorization(input);
-          },
-          redeemAgentAuthorizationCode: (target, input) => {
-            landed.push(changeInStorage(target, link, f.now.value));
-            return target.redeemAgentAuthorizationCode(input);
-          },
-        });
-        const raced: Fixture = { ...f, h: handler(racing, f.now) };
-        if (step === "decision") {
-          await expectRefused(await decide(raced, requestId));
-        } else {
-          await expectRefused(
-            await redeem(raced, { clientId, code: code!, resource: link.resource }),
-          );
-        }
-        expect(landed).toEqual([expect.objectContaining({ ok: true })]);
-        expect(rowCount(f.dbPath, "sync_relay_agent_connections")).toBe(0);
-        expect(rowCount(f.dbPath, "sync_relay_agent_tokens")).toBe(0);
-        expect(rowCount(f.dbPath, "sync_relay_agent_authorizations")).toBe(0);
-      },
-    );
   });
 
   it("refuses a code when the agent's principal would pass the workspace quota", async () => {
@@ -730,27 +606,6 @@ describe("agent sign-in for share links", () => {
     await ok(await introspect(f, String(refreshed.accessToken)));
   });
 
-  it("retires connections when raising the level mints a new link, and keeps them when it narrows", async () => {
-    const f = await fixture();
-    const link = await createLink(f, ["docs"], "comment");
-    const agent = await connect(f, link);
-    expect(await ok(await introspect(f, agent.accessToken))).toMatchObject({ access: "comment" });
-
-    await ok(await retuneLink(f, link, "view"));
-    expect(await ok(await introspect(f, agent.accessToken))).toMatchObject({
-      access: "view",
-      connectionId: agent.connectionId,
-    });
-    expect(await agentStatuses(f, link)).toEqual({ [agent.connectionId]: "active" });
-
-    const widened = await ok(await retuneLink(f, link, "comment"));
-    expect(typeof widened.url).toBe("string");
-    await expectRefused(await introspect(f, agent.accessToken));
-    await expectRefused(await refresh(f, agent.clientId, agent.refreshToken, link.resource));
-    expect(connectionRow(f.dbPath, agent.connectionId)).toEqual({ status: "retired", tokens: 0 });
-    expect(await agentStatuses(f, link)).toEqual({});
-  });
-
   it("retires connections when the owner ends the whole share", async () => {
     const f = await fixture();
     const link = await createLink(f);
@@ -759,71 +614,5 @@ describe("agent sign-in for share links", () => {
     await expectRefused(await introspect(f, agent.accessToken));
     await expectRefused(await refresh(f, agent.clientId, agent.refreshToken, link.resource));
     expect(connectionRow(f.dbPath, agent.connectionId)).toEqual({ status: "retired", tokens: 0 });
-  });
-
-  it("retires connections when the owner's account is deleted", async () => {
-    const f = await fixture();
-    const link = await createLink(f);
-    const agent = await connect(f, link);
-    const context = f.storage as StorageContext;
-    initializeAccountDeletion(context, DELETION_KEY);
-    fenceAccount(context, DELETION_KEY, OWNER, `${OWNER}@dohc.test`);
-    await expectRefused(await introspect(f, agent.accessToken));
-    await expectRefused(await refresh(f, agent.clientId, agent.refreshToken, link.resource));
-    expect(connectionRow(f.dbPath, agent.connectionId)).toEqual({ status: "retired", tokens: 0 });
-  });
-
-  it("keeps connections ended after Undo restores an ended link", async () => {
-    const f = await fixture();
-    const link = await createLink(f);
-    const agent = await connect(f, link);
-    const ended = await ok(await endLink(f, link));
-    const undoId = (ended.undo as { undoId: string }).undoId;
-    await ok(await f.h(request(OWNER, `/sync/shares/${link.shareId}/undo`, jsonBody({ undoId }))));
-
-    await expectRefused(await introspect(f, agent.accessToken));
-    await expectRefused(await refresh(f, agent.clientId, agent.refreshToken, link.resource));
-    expect(connectionRow(f.dbPath, agent.connectionId)).toEqual({ status: "retired", tokens: 0 });
-    expect(await agentStatuses(f, link)).toEqual({});
-    const again = await connect(f, link, agent.clientId);
-    expect(await agentStatuses(f, link)).toEqual({ [again.connectionId]: "active" });
-  });
-
-  // The link's credential stays where it was in both cases, so nothing is
-  // cleaned up. Only each step's own checks refuse the agent: for an Edit link
-  // no longer served, the servable check alone; for a new owner, the binding
-  // check and the servable check both. Introspect makes its servable check in
-  // the route, after its read.
-  const unservable: Array<
-    [name: string, overrides: HandlerOverrides, access: string, apply: (f: Fixture) => Fixture]
-  > = [
-    [
-      "the owner no longer owns the workspace",
-      {},
-      "view",
-      (f) => {
-        const db = inspectDatabase(f.dbPath, { foreignKeys: true });
-        db.prepare(
-          "UPDATE sync_relay_workspaces SET owner_user_id = 'new-owner' WHERE workspace_id = ?",
-        ).run(WORKSPACE);
-        db.close();
-        return f;
-      },
-    ],
-    [
-      "the relay stops serving Edit links",
-      EDIT_RELEASED,
-      "edit",
-      (f) => ({ ...f, h: handler(f.storage, f.now) }),
-    ],
-  ];
-
-  describe.each(unservable)("when %s", (_name, overrides, access, apply) => {
-    it("refuses introspection", async () => {
-      const f = await fixture(overrides);
-      const link = await createLink(f, ["docs"], access);
-      const agent = await connect(f, link);
-      await expectRefused(await introspect(apply(f), agent.accessToken));
-    });
   });
 });

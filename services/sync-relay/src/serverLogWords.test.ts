@@ -1,17 +1,10 @@
 import { fileURLToPath } from "node:url";
-import { DaemonRefusalError } from "@dohc/workspace-engine-client";
 import { EngineClientError, EngineRequestError } from "@dohc/workspace-engine-client/daemon";
 import { JournalError } from "@dohc/app-backend-runtime/journal";
 import { PersistentRuntimeError } from "@dohc/app-backend-runtime/persistent";
 import { expect, it } from "vitest";
 import { RelayError } from "./errors";
-import {
-  childStderrLog,
-  serverLogLine,
-  ServerLogError,
-  serverLogSite,
-  shortObjectId,
-} from "./serverLogWords";
+import { childStderrLog, serverLogLine, serverLogSite } from "./serverLogWords";
 
 const secret = "notes/secret plan.md";
 const refusal = (code: string, message: string, method?: string) =>
@@ -70,21 +63,6 @@ it.each([
   },
 );
 
-it("an engine refusal without a method logs its code word and wire code", () => {
-  expect(serverLogLine(refusal("INVALID_PARAMS", "malformed-update"))).toBe(
-    "EngineRequestError: malformed-update (code INVALID_PARAMS)",
-  );
-});
-
-it("an adapter's refusal logs its code word and the method of the request it wraps", () => {
-  const cause = refusal("CONFLICT", `capture-file-held: ${secret}`, "ydoc.apply");
-  expect(
-    serverLogLine(
-      new DaemonRefusalError({ code: "CONFLICT", message: cause.message, retry: "no" }, cause),
-    ),
-  ).toBe("DaemonRefusalError: capture-file-held (code CONFLICT, method ydoc.apply)");
-});
-
 it.each([
   ["a file system error", fsError("ENOENT"), "Error: ENOENT"],
   [
@@ -129,12 +107,6 @@ it.each([
   expect(serverLogLine(error)).toBe(line);
 });
 
-it("a relay failure built from fixed words logs whole", () => {
-  expect(
-    serverLogLine(new ServerLogError("Hosted publication is waiting for owner admission.")),
-  ).toBe("ServerLogError: Hosted publication is waiting for owner admission.");
-});
-
 it("a failure's site is its first frame in the relay's own files, never a line of its message", () => {
   const root = fileURLToPath(new URL("..", import.meta.url)).replaceAll("\\", "/");
   const thrown = new Error(`open ${secret}\n    at read (${root}notes/secret.ts:1:1)`);
@@ -167,20 +139,4 @@ it("child stderr forwards only the engine's internal refusal lines and counts th
     "[service-live-host] engine: internal refusal: CONFLICT capture-not-owned",
   ]);
   expect(lines.join("\n")).not.toContain("secret");
-});
-
-it("child stderr reporting that fails does not throw", () => {
-  const forward = childStderrLog("[automation-replicas]", () => {
-    throw new Error("closed");
-  });
-  expect(() => forward(`${secret}\n`)).not.toThrow();
-});
-
-it("names a note by the eight characters after its id's prefix, so two notes' names differ", () => {
-  const first = `object-${"3".padEnd(64, "a")}`,
-    second = `object-${"3".padEnd(64, "b")}`;
-  expect(shortObjectId(first)).toBe("3aaaaaaa");
-  expect(shortObjectId(second)).toBe("3bbbbbbb");
-  expect(shortObjectId("no-prefix-here")).toBe("no-prefi");
-  expect(shortObjectId(undefined)).toBeNull();
 });

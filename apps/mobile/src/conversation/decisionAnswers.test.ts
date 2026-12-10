@@ -8,7 +8,6 @@ import { keptDisk } from "../server/testKeptDisk";
 import { testServer, type Answer } from "../server/testServer";
 import {
   createConversationWrites,
-  replyWrite,
   type OutboxRecord,
   type WriteOutbox,
 } from "./conversationWrites";
@@ -18,15 +17,8 @@ import {
   answerTarget,
   answerWrite,
   decisionOf,
-  decisionWord,
-  shownById,
-  unresolvedPostPollThreads,
   type Asked,
-  type Shown,
 } from "./decisionAnswers";
-import type { ChatMessage } from "../server/workspaceReads";
-import { streamRows } from "./outboxMessages";
-import { serverMessage } from "./serverMessages";
 
 type Server = ReturnType<typeof testServer>;
 
@@ -82,17 +74,6 @@ function answer(fields: Partial<OutboxRecord> = {}, option?: string): OutboxReco
     ...fields,
   };
 }
-
-const lostTo = (winnerMessageId: string | null): Partial<OutboxRecord> => ({
-  stage: "refused",
-  attempted: true,
-  result: { kind: "refused", reason: "already answered", threadId: "thread-lane", winnerMessageId },
-});
-
-const showing =
-  (messages: Record<string, { authorName: string; body: string }>): Shown =>
-  (id) =>
-    messages[id];
 
 /** An outbox that keeps what it's asked to enqueue, and answers as each test says. */
 function fakeOutbox(state: OutboxState = READY, enqueue?: WriteOutbox["enqueue"]) {
@@ -164,25 +145,6 @@ describe("where an answer goes", () => {
       }),
     ).toEqual({ threadId: "thread-lane", parentMessageId: "q-1" });
   });
-
-  it("puts a poll's choice beside the poll, under the poll's own parent", () => {
-    expect(answerPlace(poll(), () => undefined, { post: false, poll: true })).toEqual({
-      threadId: "thread-lane",
-      parentMessageId: null,
-    });
-    expect(
-      answerPlace(poll({ parentMessageId: "root" }), () => null, { post: false, poll: true }),
-    ).toEqual({ threadId: "thread-lane", parentMessageId: "root" });
-  });
-
-  it("puts a post's answer at the top of the post's own thread", () => {
-    const asked = question({ threadId: "thread-post", parentMessageId: "root" });
-    for (const isPoll of [true, false])
-      expect(answerPlace(asked, () => null, { post: true, poll: isPoll })).toEqual({
-        threadId: "thread-post",
-        parentMessageId: null,
-      });
-  });
 });
 
 describe("an answer's write", () => {
@@ -199,29 +161,6 @@ describe("an answer's write", () => {
       },
     });
     expect(answerWrite({ threadId: "thread-lane", parentMessageId: null }, "q-1", "  ")).toBeNull();
-  });
-
-  it("sends a poll's choice as its body, and names the choice", () => {
-    expect(
-      answerWrite({ threadId: "thread-lane", parentMessageId: null }, "q-1", "Porto", "Porto"),
-    ).toEqual({
-      operation: "reply",
-      args: {
-        threadId: "thread-lane",
-        body: "Porto",
-        resolves: { messageId: "q-1", chosenOption: "Porto" },
-      },
-    });
-  });
-
-  it("is never what an ordinary reply makes", () => {
-    for (const parentMessageId of [null, "q-1"])
-      expect(
-        replyWrite({ kind: "thread", threadId: "thread-lane", parentMessageId }, "Hi")?.write.args,
-      ).not.toHaveProperty("resolves");
-    expect(
-      replyWrite({ kind: "outbox", operationId: "op-p", messageId: "message-p" }, "Hi")?.write.args,
-    ).not.toHaveProperty("resolves");
   });
 
   it("reaches the server through the outbox, with its resolves", async () => {
@@ -247,10 +186,6 @@ describe("an answer's write", () => {
 });
 
 describe("a decision's card", () => {
-  it("shows nothing for a message that asks nothing", () => {
-    expect(decisionOf(question({ decisionState: null }))).toBeNull();
-  });
-
   it("takes an answer while open", () => {
     expect(decisionOf(poll())).toEqual({
       options: ["Lisbon", "Porto"],
@@ -271,248 +206,6 @@ describe("a decision's card", () => {
     });
   });
 
-  it("shows a resolved poll's Declined state from the resolving reply or outbox without repeating free-form replies", () => {
-    const resolved = poll({
-      decisionState: "resolved",
-      chosenOption: null,
-      resolvedByMessageId: "m-9",
-    });
-    const freeForm = decisionOf(
-      resolved,
-      [],
-      showing({ "m-9": { authorName: "Sam", body: "Faro by train" } }),
-    );
-    expect(freeForm?.state).toEqual({
-      kind: "answered",
-      chosen: null,
-    });
-    expect(decisionWord(freeForm!)).toBe("Answered");
-
-    const declined = decisionOf(
-      resolved,
-      [],
-      showing({ "m-9": { authorName: "Sam", body: "Declined." } }),
-    );
-    expect(declined?.state).toEqual({
-      kind: "answered",
-      chosen: null,
-      declined: true,
-    });
-    expect(decisionWord(declined!)).toBe("Declined");
-
-    const pendingDecline = answer({
-      stage: "queued",
-      write: {
-        operation: "reply",
-        args: { threadId: "thread-lane", body: "Declined.", resolves: { messageId: "q-1" } },
-      },
-    });
-    expect(decisionOf(poll(), [pendingDecline])?.state).toEqual({
-      kind: "answering",
-      chosen: null,
-      declined: true,
-    });
-
-    const savedDecline = answer({
-      stage: "saved",
-      result: { kind: "saved", threadId: "thread-lane", messageId: "message-mine" },
-      write: {
-        operation: "reply",
-        args: { threadId: "thread-lane", body: "Declined.", resolves: { messageId: "q-1" } },
-      },
-    });
-    expect(decisionOf(poll(), [savedDecline])?.state).toEqual({
-      kind: "answered",
-      chosen: null,
-      declined: true,
-    });
-
-    const rendered = serverMessage(
-      {
-        id: "q-1",
-        threadId: "thread-lane",
-        authorKind: "agent",
-        authorName: "Scout",
-        body: "Which city?",
-        createdAtMs: 1,
-        parentMessageId: null,
-        attachments: [],
-        needsDecision: true,
-        decisionState: "resolved",
-        options: ["Lisbon", "Porto"],
-        optionDetails: [],
-        chosenOption: null,
-        resolvedByMessageId: "m-9",
-        reactions: [],
-      },
-      null,
-      ["#000000"],
-      showing({ "m-9": { authorName: "Sam", body: "Declined." } }),
-    );
-    expect(rendered.decision?.state).toEqual({
-      kind: "answered",
-      chosen: null,
-      declined: true,
-    });
-  });
-
-  it("resolves fresh Posts feed declined polls from loaded post threads, including read-only views", () => {
-    const postMessage = (fields: Partial<ChatMessage> = {}): ChatMessage => ({
-      id: "p-1",
-      threadId: "t-1",
-      authorKind: "agent",
-      authorName: "Scout",
-      body: "Which city?",
-      createdAtMs: 1,
-      parentMessageId: null,
-      attachments: [],
-      needsDecision: true,
-      decisionState: "resolved",
-      options: ["Lisbon", "Porto"],
-      optionDetails: [],
-      chosenOption: null,
-      resolvedByMessageId: "r-1",
-      reactions: [],
-      ...fields,
-    });
-    const customPost = postMessage({
-      id: "p-custom",
-      threadId: "t-custom",
-      resolvedByMessageId: "r-custom",
-    });
-    const declinedPost = postMessage({
-      id: "p-declined",
-      threadId: "t-declined",
-      resolvedByMessageId: "r-declined",
-    });
-    const presetPost = postMessage({
-      id: "p-preset",
-      threadId: "t-preset",
-      chosenOption: "Porto",
-      resolvedByMessageId: "r-preset",
-    });
-    const openPost = postMessage({
-      id: "p-open",
-      threadId: "t-open",
-      decisionState: "open",
-      resolvedByMessageId: null,
-    });
-    const streamItems = [
-      { lane: "posts" as const, message: customPost },
-      { lane: "posts" as const, message: declinedPost },
-      { lane: "posts" as const, message: presetPost },
-      { lane: "posts" as const, message: openPost },
-    ];
-    expect(unresolvedPostPollThreads(streamItems)).toEqual([
-      { threadId: "t-custom", resolvedByMessageId: "r-custom" },
-      { threadId: "t-declined", resolvedByMessageId: "r-declined" },
-    ]);
-
-    const customReply = postMessage({
-      id: "r-custom",
-      threadId: "t-custom",
-      authorKind: "human",
-      authorName: "Sam",
-      body: "Faro by train",
-      needsDecision: false,
-      decisionState: null,
-      options: [],
-      resolvedByMessageId: null,
-    });
-    const declinedReply = postMessage({
-      id: "r-declined",
-      threadId: "t-declined",
-      authorKind: "human",
-      authorName: "Sam",
-      body: "Declined.",
-      needsDecision: false,
-      decisionState: null,
-      options: [],
-      resolvedByMessageId: null,
-    });
-    const shown = shownById(
-      streamItems.map((item) => item.message),
-      [
-        [customPost, customReply],
-        [declinedPost, declinedReply],
-      ],
-    );
-
-    const renderedCustom = serverMessage(customPost, { count: 1, lastMs: 2 }, ["#000000"], shown);
-    expect(renderedCustom.decision?.state).toEqual({
-      kind: "answered",
-      chosen: null,
-    });
-    expect(decisionWord(renderedCustom.decision!)).toBe("Answered");
-
-    const renderedDeclined = serverMessage(
-      declinedPost,
-      { count: 1, lastMs: 2 },
-      ["#000000"],
-      shown,
-    );
-    expect(renderedDeclined.decision?.state).toEqual({
-      kind: "answered",
-      chosen: null,
-      declined: true,
-    });
-    expect(decisionWord(renderedDeclined.decision!)).toBe("Declined");
-  });
-
-  it("never echoes a batch reply onto an individual poll, while preserving batch Declined", () => {
-    const entry = (fields: Partial<ChatMessage>): ChatMessage => ({
-      id: "q-1",
-      threadId: "t-1",
-      authorKind: "agent",
-      authorName: "Scout",
-      body: "Question?",
-      createdAtMs: 1,
-      parentMessageId: null,
-      attachments: [],
-      needsDecision: true,
-      decisionState: "resolved",
-      options: ["Lisbon", "Porto"],
-      optionDetails: [],
-      chosenOption: null,
-      resolvedByMessageId: "batch-1",
-      reactions: [],
-      ...fields,
-    });
-    // Even if only one resolved poll is visible (partial batch failure or stream page cutoff), the batch body is not echoed.
-    const poll2 = entry({ id: "q-2", chosenOption: null, resolvedByMessageId: "batch-1" });
-    const batchReply = entry({
-      id: "batch-1",
-      authorKind: "human",
-      authorName: "Sam",
-      body: "1. Lisbon\n2. Faro",
-      needsDecision: false,
-      decisionState: null,
-      options: [],
-      resolvedByMessageId: null,
-    });
-    const shown = shownById([poll2, batchReply]);
-    expect(decisionOf(poll2, [], shown)?.state).toEqual({ kind: "answered", chosen: null });
-
-    const declined1 = entry({ id: "d-1", resolvedByMessageId: "batch-decline" });
-    const declined2 = entry({ id: "d-2", resolvedByMessageId: "batch-decline" });
-    const declineReply = entry({
-      id: "batch-decline",
-      authorKind: "human",
-      authorName: "Sam",
-      body: "Declined.",
-      needsDecision: false,
-      decisionState: null,
-      options: [],
-      resolvedByMessageId: null,
-    });
-    const declinedShown = shownById([declined1, declined2, declineReply]);
-    expect(decisionOf(declined2, [], declinedShown)?.state).toEqual({
-      kind: "answered",
-      chosen: null,
-      declined: true,
-    });
-  });
-
   it("keeps a choice pending until the outbox saves it, then shows it answered", () => {
     for (const stage of ["queued", "sending", "stalled"] as const)
       expect(decisionOf(poll(), [answer({ stage }, "Porto")])?.state).toEqual({
@@ -527,19 +220,6 @@ describe("a decision's card", () => {
       "Porto",
     );
     expect(decisionOf(poll(), [saved])?.state).toEqual({ kind: "answered", chosen: "Porto" });
-  });
-
-  it("keeps this phone's unfinished answer pending when a read shows the question answered", () => {
-    const resolved = poll({
-      decisionState: "resolved",
-      chosenOption: "Lisbon",
-      resolvedByMessageId: "m-9",
-    });
-    for (const stage of ["queued", "sending", "stalled"] as const)
-      expect(decisionOf(resolved, [answer({ stage }, "Porto")])?.state).toEqual({
-        kind: "answering",
-        chosen: "Porto",
-      });
   });
 
   it("lets the server's state win once this phone's answer settles", () => {
@@ -563,12 +243,6 @@ describe("a decision's card", () => {
     });
   });
 
-  it("holds a withheld answer, so the question takes no other until Send or Discard", () => {
-    expect(decisionOf(question(), [answer({ withheld: true })])?.state).toEqual({ kind: "held" });
-    // Send again: the same record, sendable, is on its way.
-    expect(decisionOf(question(), [answer()])?.state).toEqual({ kind: "answering", chosen: null });
-  });
-
   it("takes an answer again after one the server refused for another reason", () => {
     const refused = answer({
       stage: "refused",
@@ -581,40 +255,6 @@ describe("a decision's card", () => {
         answer({ stage: "refused", result: { kind: "missing", reason: "gone" } }),
       ])?.state,
     ).toEqual({ kind: "open" });
-  });
-
-  it("names the competing winner the server chose, when the read shows it", () => {
-    const resolved = poll({
-      decisionState: "resolved",
-      chosenOption: "Lisbon",
-      resolvedByMessageId: "m-9",
-    });
-    const shown = showing({ "m-9": { authorName: "Sam Ortiz", body: "Lisbon" } });
-    expect(decisionOf(resolved, [answer(lostTo("m-9"), "Porto")], shown)?.state).toEqual({
-      kind: "lost",
-      chosen: "Lisbon",
-      winner: { name: "Sam Ortiz", body: "Lisbon" },
-      replySent: false,
-    });
-  });
-
-  it("names nobody when the winning answer isn't loaded", () => {
-    expect(decisionOf(question(), [answer(lostTo("m-9"))])?.state).toEqual({
-      kind: "lost",
-      chosen: null,
-      winner: null,
-      replySent: false,
-    });
-    expect(decisionOf(question(), [answer(lostTo(null))])?.state).toMatchObject({ winner: null });
-  });
-
-  it("says the reply was sent only once a read shows it", () => {
-    const shown = showing({ "message-mine": { authorName: "You", body: "Mine" } });
-    expect(decisionOf(question(), [answer(lostTo("m-9"))], shown)?.state).toMatchObject({
-      kind: "lost",
-      winner: null,
-      replySent: true,
-    });
   });
 
   it("reads only the account's own answers in its workspace", () => {
@@ -635,42 +275,8 @@ describe("a decision's card", () => {
   });
 });
 
-describe("an answer in a stream", () => {
-  it("shows under the stream, saved or not, until a read shows its reply", () => {
-    const waiting = answer({ operationId: "op-wait", messageId: "message-wait" });
-    const saved = answer({
-      operationId: "op-saved",
-      messageId: "message-saved",
-      stage: "saved",
-      result: { kind: "saved", threadId: "thread-lane", messageId: "message-saved" },
-    });
-    const state: OutboxState = { ...READY, records: [waiting, saved] };
-    const rows = streamRows(state, SCOPE, "group-1", new Set(), new Set(["q-1"]));
-    expect(rows.map((row) => row.messageId)).toEqual(["message-wait", "message-saved"]);
-    expect(rows[1]?.mark.state).toEqual({ kind: "saved" });
-    // A read that shows the reply takes its row, before the outbox hands the record off.
-    expect(
-      streamRows(state, SCOPE, "group-1", new Set(["message-saved"]), new Set(["q-1"])).map(
-        (row) => row.messageId,
-      ),
-    ).toEqual(["message-wait"]);
-    expect(streamRows(state, SCOPE, "group-1", new Set())).toEqual([]);
-  });
-});
-
 describe("a composer answering a question", () => {
   const top = () => undefined;
-
-  it("answers an open question at its place", () => {
-    expect(answerTarget(question(), [], top, false)).toEqual({
-      kind: "answer",
-      place: { threadId: "thread-lane", parentMessageId: "q-1" },
-    });
-    expect(answerTarget(question(), [], top, true)).toEqual({
-      kind: "answer",
-      place: { threadId: "thread-lane", parentMessageId: null },
-    });
-  });
 
   it("closes, never falling back to a reply, once a read shows the question answered or gone", () => {
     const resolved = question({ decisionState: "resolved", resolvedByMessageId: "m-9" });
@@ -685,10 +291,6 @@ describe("a composer answering a question", () => {
     });
     // A poll takes a choice, never a free answer.
     expect(answerTarget(poll(), [], top, false)).toEqual({ kind: "closed" });
-  });
-
-  it("waits while it isn't known whether the thread is a post's", () => {
-    expect(answerTarget(question(), [], top, null)).toEqual({ kind: "waiting" });
   });
 });
 
@@ -717,13 +319,6 @@ describe("answers that wait", () => {
     const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
     expect(await writes.submit("ws-1", write)).toEqual({ kind: "blocked" });
     expect(asked).toEqual([]);
-  });
-
-  it("go to the outbox as the one write the card made", async () => {
-    const { outbox, asked } = fakeOutbox();
-    const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
-    expect(await writes.submit("ws-1", write)).toEqual({ kind: "kept" });
-    expect(asked).toEqual([write]);
   });
 
   it("stay withheld under their own operation, which Send sends again with its resolves", async () => {

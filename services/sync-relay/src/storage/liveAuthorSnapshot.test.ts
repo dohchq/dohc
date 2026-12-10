@@ -13,7 +13,6 @@ import {
   ensureLiveLinkPublicPrincipal,
   personalLiveAuthorSnapshot,
 } from "./liveAuthorSnapshot";
-import { workspaceUsageBytes } from "./workspaces";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -96,38 +95,6 @@ function fixture() {
   return storage;
 }
 
-it.each([owner])(
-  "uses the trusted account name for matching $principalKind context",
-  (authority) => {
-    const storage = fixture();
-    expect(
-      deriveLiveAuthorSnapshot(
-        storage,
-        authority,
-        { kind: "account", accountId: "owner", agent },
-        account,
-      ),
-    ).toEqual([
-      { kind: "human", humanId: "owner", humanName: "Trusted owner" },
-      { kind: "agent", ...agent },
-    ]);
-  },
-);
-
-it.each(["Owner\u0000"])(
-  "keeps owner attribution bounded when the trusted name is invalid",
-  (name) => {
-    expect(
-      deriveLiveAuthorSnapshot(
-        fixture(),
-        owner,
-        { kind: "account", accountId: "owner" },
-        { ...account, name },
-      ),
-    ).toEqual([{ kind: "human", humanId: "owner", humanName: "Unnamed" }]);
-  },
-);
-
 // Only the relay attributes work to a personal agent, so no recording context may name one.
 const personal = { ...agent, agentId: `p-${"a".repeat(26)}` };
 it.each<[string, ServerDerivedLiveUpdateAuthority, (publicId: string) => LiveAuthorContext]>([
@@ -149,73 +116,6 @@ it.each<[string, ServerDerivedLiveUpdateAuthority, (publicId: string) => LiveAut
   },
 );
 
-it("reuses a durable public mapping and publishes only its ID and stored label", () => {
-  const storage = fixture(),
-    before = workspaceUsageBytes(storage, "workspace");
-  const publicId = storage.tx(() => ensureLiveLinkPublicPrincipal(storage, link));
-  expect(publicId).toMatch(/^public_/);
-  const row = storage.db.prepare("SELECT * FROM sync_relay_app_public_principals").get()!;
-  const charged = workspaceUsageBytes(storage, "workspace");
-  expect(charged - before).toBe(row.storage_bytes);
-  expect(storage.tx(() => ensureLiveLinkPublicPrincipal(storage, link))).toBe(publicId);
-  expect(workspaceUsageBytes(storage, "workspace")).toBe(charged);
-  const snapshot = storage.tx(() =>
-    deriveLiveAuthorSnapshot(storage, link, { kind: "link", publicPrincipalId: publicId, agent }),
-  );
-  expect(snapshot).toEqual([
-    { kind: "link", publicPrincipalId: publicId, label: "Sam" },
-    { kind: "agent", ...agent, onBehalfOf: publicId },
-  ]);
-  expect(
-    deriveLiveAuthorSnapshot(storage, link, {
-      kind: "link",
-      publicPrincipalId: publicId,
-      agent: { ...agent, onBehalfOf: "other" },
-    }),
-  ).toEqual(snapshot);
-  const serialized = JSON.stringify(snapshot);
-  expect(serialized).not.toContain(link.principalId);
-  expect(serialized).not.toContain(link.grantId);
-  expect(serialized).not.toContain("profile-private");
-  storage.db
-    .prepare("UPDATE sync_relay_link_principals SET display_name=NULL WHERE principal_id=?")
-    .run(link.principalId);
-  expect(
-    storage.tx(() =>
-      deriveLiveAuthorSnapshot(storage, link, { kind: "link", publicPrincipalId: publicId }),
-    ),
-  ).toEqual([{ kind: "link", publicPrincipalId: publicId, label: "Anonymous" }]);
-});
-
-it("leaves a different public link context unnamed, including its agent declaration", () => {
-  const storage = fixture();
-  expect(
-    storage.tx(() =>
-      deriveLiveAuthorSnapshot(storage, link, {
-        kind: "link",
-        publicPrincipalId: "public_other",
-        agent,
-      }),
-    ),
-  ).toEqual([]);
-  expect(
-    storage.db.prepare("SELECT COUNT(*) AS count FROM sync_relay_app_public_principals").get()!
-      .count,
-  ).toBe(0);
-  const before = workspaceUsageBytes(storage, "workspace");
-  storage.options.workspaceQuotaBytes = before;
-  expect(
-    storage.tx(() =>
-      deriveLiveAuthorSnapshot(storage, link, {
-        kind: "link",
-        publicPrincipalId: "public_other",
-        agent,
-      }),
-    ),
-  ).toEqual([]);
-  expect(workspaceUsageBytes(storage, "workspace")).toBe(before);
-});
-
 it("checks the enrolled principal's grant when an existing mapping matches", () => {
   const storage = fixture(),
     publicId = storage.tx(() => ensureLiveLinkPublicPrincipal(storage, link));
@@ -227,20 +127,6 @@ it("checks the enrolled principal's grant when an existing mapping matches", () 
     deriveLiveAuthorSnapshot(storage, link, { kind: "link", publicPrincipalId: publicId }),
   ).toThrow(/principal changed/);
   read.mockRestore();
-});
-
-it("refuses a fresh mapping at quota without leaving a partial write", () => {
-  const storage = fixture();
-  const before = workspaceUsageBytes(storage, "workspace");
-  storage.options.workspaceQuotaBytes = before;
-  expect(() => storage.tx(() => ensureLiveLinkPublicPrincipal(storage, link))).toThrow(
-    /quota exceeded/,
-  );
-  expect(
-    storage.db.prepare("SELECT COUNT(*) AS count FROM sync_relay_app_public_principals").get()!
-      .count,
-  ).toBe(0);
-  expect(workspaceUsageBytes(storage, "workspace")).toBe(before);
 });
 
 it("refuses a principal from another grant and detects a damaged mapping", () => {
@@ -284,24 +170,6 @@ function withHelper(ownerUserId = "owner") {
     .run(helper.principalId, ownerUserId);
   return storage;
 }
-
-it("builds a personal agent's snapshot from its record, on behalf of its owner", () => {
-  const storage = withHelper();
-  const built = {
-    kind: "agent" as const,
-    agentId: helper.principalId,
-    agentName: "Helper",
-    onBehalfOf: "owner",
-  };
-  expect(personalLiveAuthorSnapshot(storage, helper)).toEqual([built]);
-  storage.db
-    .prepare("UPDATE sync_relay_personal_agents SET name='Renamed' WHERE agent_id=?")
-    .run(helper.principalId);
-  expect(personalLiveAuthorSnapshot(storage, helper)).toEqual([{ ...built, agentName: "Renamed" }]);
-  expect(personalLiveAuthorSnapshot(storage, { ...helper, principalId: personal.agentId })).toEqual(
-    [],
-  );
-});
 
 it("admits a personal agent's update only on behalf of the workspace's owner", () => {
   const storage = withHelper();

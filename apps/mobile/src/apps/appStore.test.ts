@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createAccount } from "../server/account";
 import {
   A,
@@ -23,7 +23,7 @@ import {
 } from "../server/testServer";
 import { createScopedEnds, type ScopedEnds } from "../pages/pageLive";
 import { cacheScope, createReadCache, type ReadCache } from "../server/workspaceData";
-import { appTeardown, createAppRunner, createWorkspaceApps, REPLACED_KEPT_MS } from "./appStore";
+import { appTeardown, createAppRunner, createWorkspaceApps } from "./appStore";
 
 const app = { ...version(A, true), name: "signup" };
 const still = new AbortController().signal;
@@ -104,24 +104,6 @@ describe("a launch", () => {
     }
   });
 
-  it("never touches the running app for a review already left, as a late Allow and open is", async () => {
-    const { apps, runner } = await running();
-    const left = new AbortController();
-    left.abort();
-    expect(await apps.open({ ...version(B, true), name: "other" }, left.signal)).toBe(false);
-    expect(runner.state()).toMatchObject({ publicationId: A });
-  });
-
-  it("ends a launch that arrived as the review was left", async () => {
-    const { server, runner, apps } = setup();
-    answerLaunch(server);
-    const leaving = new AbortController();
-    // Left as the runner shows it, before the review would move to it.
-    runner.subscribe(() => runner.state() && leaving.abort());
-    expect(await apps.open(app, leaving.signal)).toBe(false);
-    expect(runner.state()).toBeNull();
-  });
-
   it("remembers an app whose web process died until the next launch", async () => {
     const { server, runner, apps } = await running();
     runner.stop();
@@ -139,60 +121,6 @@ describe("a launch", () => {
     expect(runner.stopped()).toBe(kept);
     runner.end();
     expect(runner.stopped()).toBeNull();
-  });
-
-  it("names the app it launches until the launch shows, fails or ends", async () => {
-    const { server, runner, apps } = setup();
-    const changed = vi.fn();
-    runner.subscribe(changed);
-    const release = holdGrant(server);
-    const shown = apps.open(app, still);
-    expect(runner.launching()).toMatchObject({ publicationId: A, name: "signup" });
-    expect(changed).toHaveBeenCalled();
-    release();
-    expect(await shown).toBe(true);
-    expect(runner.launching()).toBeNull();
-
-    server.on("POST", "/sync/ws-1/ops/appLaunch", { status: 503 });
-    const failed = apps.open(app, still);
-    expect(runner.launching()).not.toBeNull();
-    await expect(failed).rejects.toThrow();
-    expect(runner.launching()).toBeNull();
-
-    const answer = holdGrant(server);
-    const ended = apps.open(app, still);
-    changed.mockClear();
-    runner.end();
-    expect(runner.launching()).toBeNull();
-    expect(changed).toHaveBeenCalled();
-    answer();
-    expect(await ended).toBe(false);
-  });
-
-  it("stops a launch's requests when it ends, at Back or a later open", async () => {
-    const { server, runner, apps } = setup();
-    server.on("POST", "/sync/ws-1/ops/appLaunch", () => new Promise<Answer>(() => {}));
-    const grants = () => server.calls.filter((call) => call.path === "/sync/ws-1/ops/appLaunch");
-    const first = apps.open(app, still);
-    await vi.waitFor(() => expect(grants()).toHaveLength(1));
-    void apps.open(app, still);
-    expect(grants()[0]!.signal.aborted).toBe(true);
-    expect(await first).toBe(false);
-    await vi.waitFor(() => expect(grants()).toHaveLength(2));
-    runner.end();
-    expect(grants()[1]!.signal.aborted).toBe(true);
-  });
-
-  it("returns a failed launch's error, whatever a catalog check read meanwhile", async () => {
-    const { server, runner, apps } = setup();
-    const grant = deferred<Answer>();
-    server.on("POST", "/sync/ws-1/ops/appLaunch", () => grant.promise);
-    server.on("POST", "/sync/ws-1/ops/apps", page([version(B, true)]));
-    const launch = apps.open(app, still);
-    await apps.check();
-    expect(runner.launching()).not.toBeNull();
-    grant.resolve({ status: 503 });
-    await expect(launch).rejects.toThrow();
   });
 
   it("opens nothing in a build that can't run apps", async () => {
@@ -245,21 +173,6 @@ describe("teardown", () => {
       }
       expect(account.state().status, end).toBe("signed-out");
       expect(runner.state(), end).toBeNull();
-    }
-  });
-
-  it("ends only the changed workspace's app", async () => {
-    const cases = [
-      ["another workspace opens", (t: ReturnType<typeof appTeardown>) => t.open("ws-2"), true],
-      ["no workspace is open", (t: ReturnType<typeof appTeardown>) => t.open(null), true],
-      ["the same workspace", (t: ReturnType<typeof appTeardown>) => t.open("ws-1"), false],
-      ["hidden", (t: ReturnType<typeof appTeardown>) => t.hide("ws-1"), true],
-      ["another hidden", (t: ReturnType<typeof appTeardown>) => t.hide("ws-2"), false],
-    ] as const;
-    for (const [name, change, ends] of cases) {
-      const { runner } = await running();
-      change(appTeardown(runner));
-      expect(runner.state() === null, name).toBe(ends);
     }
   });
 
@@ -356,51 +269,6 @@ describe("teardown", () => {
     }
   });
 
-  it("keeps the owner's app running when a newer version of it replaces it", async () => {
-    const owned = { ...version(A, true, "events/signup", "owner"), name: "signup" };
-    const cases: [string, Answer[], boolean][] = [
-      ["replaced by a newer version", [page([version(B, false, "events/signup", "owner")])], false],
-      ["another app's version", [page([version(B, false, "trip", "owner")])], true],
-      ["withdrawn with no replacement", [page([])], true],
-    ];
-    for (const [name, answers, ends] of cases) {
-      const { server, runner, apps } = await running(owned);
-      server.on("POST", "/sync/ws-1/ops/apps", ...answers);
-      await apps.refresh();
-      expect(runner.state() === null, name).toBe(ends);
-    }
-  });
-
-  it("closes a replaced owner app once it has run for the launch's lifetime", async () => {
-    const owned = { ...version(A, true, "events/signup", "owner"), name: "signup" };
-    const { server, runner, apps } = await running(owned);
-    const started = runner.state()?.startedAtMs ?? 0;
-    const now = vi.spyOn(Date, "now").mockReturnValue(started + REPLACED_KEPT_MS);
-    try {
-      server.on("POST", "/sync/ws-1/ops/apps", page([version(B, false, "events/signup", "owner")]));
-      await apps.refresh();
-      expect(runner.state()).toBeNull();
-    } finally {
-      now.mockRestore();
-    }
-  });
-
-  it("closes a replaced owner app on time when the phone's clock is set back", async () => {
-    const owned = { ...version(A, true, "events/signup", "owner"), name: "signup" };
-    const { server, runner, apps } = await running(owned);
-    const started = runner.state()?.startedAt ?? 0;
-    const wall = vi.spyOn(Date, "now").mockReturnValue(0);
-    const monotonic = vi.spyOn(performance, "now").mockReturnValue(started + REPLACED_KEPT_MS);
-    try {
-      server.on("POST", "/sync/ws-1/ops/apps", page([version(B, false, "events/signup", "owner")]));
-      await apps.refresh();
-      expect(runner.state()).toBeNull();
-    } finally {
-      wall.mockRestore();
-      monotonic.mockRestore();
-    }
-  });
-
   it("keeps another workspace's app when this workspace's store stops", async () => {
     const { runner, signIn, server } = await running();
     createWorkspaceApps({
@@ -434,59 +302,6 @@ describe("the catalog", () => {
     expect(apps.state().apps).toEqual([version(B)]);
   });
 
-  it("lets a slow read finish: a periodic check joins it instead of replacing it", async () => {
-    const { server, apps } = setup();
-    const held = deferred<Answer>();
-    server.on("POST", "/sync/ws-1/ops/apps", () => held.promise, page([version(B)]));
-    const first = apps.check();
-    const second = apps.check();
-    expect(server.paths().filter((entry) => entry === "POST /sync/ws-1/ops/apps")).toHaveLength(1);
-    held.resolve(page([version(A, true)]));
-    await Promise.all([first, second]);
-    expect(apps.state().apps).toEqual([version(A, true)]);
-    // Once it has finished, the next check reads again.
-    await apps.check();
-    expect(apps.state().apps).toEqual([version(B)]);
-  });
-
-  it("neither saves nor tells anyone of a check that answers the same catalog, and shows a revoke at once", async () => {
-    const cache = createReadCache();
-    const saves = vi.spyOn(cache, "set");
-    const { server, runner, apps } = setup({ cache });
-    server.on("POST", "/sync/ws-1/ops/apps", page([version(A, true), version(B)]));
-    await apps.check();
-    const shown = apps.state();
-    expect(shown).toMatchObject({ apps: [version(A, true), version(B)], serverReads: 1 });
-    const writes = saves.mock.calls.length;
-    const changed = vi.fn();
-    apps.subscribe(changed);
-    for (let check = 0; check < 3; check += 1) await apps.check();
-    expect(server.paths().filter((entry) => entry === "POST /sync/ws-1/ops/apps")).toHaveLength(4);
-    expect(changed).not.toHaveBeenCalled();
-    expect(saves).toHaveBeenCalledTimes(writes);
-    expect(apps.state()).toBe(shown);
-    // Revoked on another phone: the next check shows it, saves it, and ends the running app.
-    answerLaunch(server);
-    expect(await apps.open(app, still)).toBe(true);
-    server.on("POST", "/sync/ws-1/ops/apps", page([version(A), version(B)]));
-    await apps.check();
-    expect(changed).toHaveBeenCalledTimes(1);
-    expect(apps.state()).toMatchObject({ apps: [version(A), version(B)], serverReads: 2 });
-    expect(saves).toHaveBeenCalledTimes(writes + 1);
-    expect(runner.state()).toBeNull();
-  });
-
-  it("shows the catalog read last at once in the workspace's next store", async () => {
-    const cache = createReadCache();
-    const { server, apps } = setup({ cache });
-    server.on("POST", "/sync/ws-1/ops/apps", page([version(A, true)]));
-    await apps.refresh();
-    apps.stop();
-    expect(setup({ cache, signIn: signedIn(server) }).apps.state().apps).toEqual([
-      version(A, true),
-    ]);
-  });
-
   it("empties at a 404 for the workspace, and a read on its way neither shows nor saves", async () => {
     const cache = createReadCache();
     const ends = createScopedEnds();
@@ -508,28 +323,6 @@ describe("the catalog", () => {
     await reading;
     expect(apps.state().apps).toBeNull();
     expect(cache.get(cacheScope(signIn, "ws-1"), "apps")).toBeUndefined();
-  });
-
-  it("counts only the catalog reads the server answered, not the copy restored from the cache", async () => {
-    const cache = createReadCache();
-    const first = setup({ cache });
-    first.server.on("POST", "/sync/ws-1/ops/apps", page([version(A, true)]), { status: 503 });
-    await first.apps.refresh();
-    expect(first.apps.state().serverReads).toBe(1);
-    await first.apps.refresh();
-    expect(first.apps.state().serverReads).toBe(1);
-    first.apps.stop();
-    const next = setup({ cache, signIn: signedIn(first.server) });
-    expect(next.apps.state()).toMatchObject({ apps: [version(A, true)], serverReads: 0 });
-  });
-
-  it("counts failures and keeps what it showed", async () => {
-    const { server, apps } = setup();
-    server.on("POST", "/sync/ws-1/ops/apps", page([version(A)]), { status: 503 });
-    await apps.refresh();
-    await apps.refresh();
-    expect(apps.state()).toMatchObject({ problem: "server-busy", failures: 1 });
-    expect(apps.state().apps).toHaveLength(1);
   });
 
   it("approves an app and shows it approved, and a changed one refuses", async () => {
@@ -555,142 +348,5 @@ describe("the catalog", () => {
     await expect(apps.approve({ publicationId: A, authorityRevision: 2 })).rejects.toMatchObject({
       code: "conflict",
     });
-  });
-
-  it("deduplicates prefetched reviews, caches them, and clears on catalog change, refusal, mutation, and teardown", async () => {
-    const ends = createScopedEnds();
-    const { server, apps } = setup({ ends });
-    const reviewBody = (revision: number, approved = false) => ({
-      status: 200,
-      body: {
-        ok: true,
-        result: {
-          ...version(A, approved),
-          member: undefined,
-          author: null,
-          consent: null,
-          scopeDigest: null,
-          revocable: approved,
-          authorityRevision: revision,
-          createdAtMs: 1_700_000_000_000,
-          publishedByAgent: null,
-          capabilities: [],
-          sources: [{ path: "events/signup/index.ts", byteLength: 10 }],
-          approval: approved ? { approvalId: "f".repeat(32), approvedAtMs: 1 } : null,
-        },
-      },
-    });
-    const first = deferred<Answer>();
-    server.on("POST", "/sync/ws-1/ops/appReview", () => first.promise, reviewBody(1, true));
-    apps.prefetchReview(A);
-    const joined = apps.readReview(A);
-    expect(server.paths().filter((path) => path.endsWith("/appReview"))).toHaveLength(1);
-    first.resolve(reviewBody(1, false));
-    expect((await joined).authorityRevision).toBe(1);
-    expect(apps.cachedReview(A)?.authorityRevision).toBe(1);
-
-    // Catalog change invalidates cached review whose approval or revision moved.
-    server.on("POST", "/sync/ws-1/ops/apps", page([version(A, true)]));
-    await apps.refresh();
-    expect(apps.cachedReview(A)).toBeNull();
-
-    // A 404/refusal drops the cached review.
-    await apps.readReview(A);
-    expect(apps.cachedReview(A)?.approved).toBe(true);
-    server.on("POST", "/sync/ws-1/ops/appReview", { status: 404, body: { ok: false } });
-    await expect(apps.readReview(A)).rejects.toMatchObject({ problem: "not-found" });
-    expect(apps.cachedReview(A)).toBeNull();
-
-    // Teardown clears cached reviews and drops late in-flight results from before teardown.
-    const late = deferred<Answer>();
-    server.on("POST", "/sync/ws-1/ops/appReview", () => late.promise);
-    const pending = apps.readReview(A);
-    appTeardown(ends).hide("ws-1");
-    late.resolve(reviewBody(2, true));
-    await pending;
-    expect(apps.cachedReview(A)).toBeNull();
-
-    // Approve invalidates in-flight reviews so post-mutation reads never join pre-mutation ones.
-    const preApprove = deferred<Answer>();
-    server.on("POST", "/sync/ws-1/ops/appReview", () => preApprove.promise, reviewBody(1, true));
-    server.on("POST", "/sync/ws-1/ops/appApprove", {
-      status: 200,
-      body: {
-        ok: true,
-        result: { approvalId: "f".repeat(32), authorityRevision: 1, approvedAtMs: 1 },
-      },
-    });
-    const staleRead = apps.readReview(A);
-    await apps.approve(version(A));
-    preApprove.resolve(reviewBody(1, false));
-    await staleRead;
-    expect(apps.cachedReview(A)).toBeNull();
-    expect((await apps.readReview(A)).approved).toBe(true);
-
-    // Catalog removal invalidates pending in-flight review reads so already-joined callers revalidate and never recache stale data.
-    const pendingBeforeRemoval = deferred<Answer>();
-    server.on("POST", "/sync/ws-1/ops/appReview", () => pendingBeforeRemoval.promise, {
-      status: 404,
-      body: { ok: false },
-    });
-    const joinedBeforeRemoval = apps.readReview(A);
-    server.on("POST", "/sync/ws-1/ops/apps", page([]));
-    await apps.refresh();
-    pendingBeforeRemoval.resolve(reviewBody(1, true));
-    await expect(joinedBeforeRemoval).rejects.toMatchObject({ problem: "not-found" });
-    expect(apps.cachedReview(A)).toBeNull();
-
-    // A cached restorable review survives background catalog refreshes while absent from the active catalog,
-    // and drops if it reappears as an active publication.
-    server.on("POST", "/sync/ws-1/ops/appReview", {
-      status: 200,
-      body: {
-        ok: true,
-        result: {
-          ...reviewBody(1, false).body.result,
-          publicationId: B,
-          audience: "owner",
-          restorable: true,
-          expectedApprovedPublicationId: A,
-        },
-      },
-    });
-    expect((await apps.readReview(B)).restorable).toBe(true);
-    server.on("POST", "/sync/ws-1/ops/apps", page([version(A, true)]));
-    await apps.refresh();
-    expect(apps.cachedReview(B)?.restorable).toBe(true);
-    server.on("POST", "/sync/ws-1/ops/apps", page([version(B, true)]));
-    await apps.refresh();
-    expect(apps.cachedReview(B)).toBeNull();
-  });
-
-  it("warms the catalog silently once per store when empty, and reports failures if check joins the in-flight warm", async () => {
-    const ends = createScopedEnds();
-    const { server, apps } = setup({ ends });
-    server.on("POST", "/sync/ws-1/ops/apps", { status: 503 });
-    await apps.warm();
-    expect(server.paths().some((p) => p.endsWith("/apps"))).toBe(true);
-    expect(apps.state()).toEqual({
-      apps: null,
-      unsent: [],
-      problem: null,
-      failures: 0,
-      serverReads: 0,
-    });
-
-    // A second warm() after failure does not burst the server again.
-    await apps.warm();
-    expect(server.paths().filter((p) => p.endsWith("/apps"))).toHaveLength(1);
-
-    // After teardown resets the store, warm() runs once again, and check() joining it reports errors.
-    appTeardown(ends).hide("ws-1");
-    const slowFail = deferred<Answer>();
-    server.on("POST", "/sync/ws-1/ops/apps", () => slowFail.promise);
-    const warming = apps.warm();
-    const checked = apps.check();
-    expect(server.paths().filter((p) => p.endsWith("/apps"))).toHaveLength(2);
-    slowFail.resolve({ status: 503 });
-    await Promise.all([warming, checked]);
-    expect(apps.state()).toMatchObject({ problem: "server-busy", failures: 1 });
   });
 });

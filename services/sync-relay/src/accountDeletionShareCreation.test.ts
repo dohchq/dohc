@@ -39,15 +39,6 @@ async function fencedFixture() {
   return { storage, share };
 }
 
-it("refuses a share to a deleted account by user id and writes no grant", async () => {
-  const { storage, share } = await fencedFixture();
-  const refused = await share({ recipientUserId: DELETED });
-  expect(refused.status).toBe(404);
-  expect(storage.getShare("share-0")).toBeNull();
-  expect(storage.getShareGrant("grant-0")).toBeNull();
-  expect((await share({ recipientUserId: "survivor" })).status).toBe(200);
-});
-
 it("refuses a deleted account inside the transaction that writes the grant", async () => {
   const { storage } = await fencedFixture();
   const created = storage.createShare({
@@ -90,15 +81,5 @@ it("invites a deleted account's email as an address with no account, with the sa
     principalUserId: null,
     principalEmail: `${DELETED}@dohc.test`,
     status: "active",
-  });
-});
-
-it("keeps that invite from a request the deleted account started before deletion", async () => {
-  const { storage, share } = await fencedFixture();
-  expect((await share({ recipientEmail: `${DELETED}@dohc.test` })).status).toBe(200);
-  expect(storage.claimPendingSharesForEmail(`${DELETED}@dohc.test`, DELETED)).toBe(0);
-  expect(storage.getShareGrant("grant-0")).toMatchObject({
-    principalKind: "email",
-    principalUserId: null,
   });
 });

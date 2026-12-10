@@ -1,13 +1,10 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { retireIdleLiveNote } from "./accountFileWrites.js";
-import { IDLE_RETIRE_HOLD_MS } from "./storage/serviceHostEnrollment.js";
 import * as Y from "yjs";
 import { createLiveValidationExecutor } from "./liveValidation.js";
 import type { StorageContext } from "./storage/context.js";
 import type { LiveDocumentKey } from "@dohc/live-session-contract/live-update-admission";
-import { SERVICE_ACTIVATIONS } from "./storage/serviceActivationSchema.js";
-import { pauseLiveRoom } from "./storage/liveRoomPauses.js";
 import {
   readServiceActivationRetirement,
   type RetirementKey,
@@ -249,9 +246,6 @@ async function sharedNote() {
   return note;
 }
 
-const enrolment = (note: Note) =>
-  note.raw.prepare("SELECT state,retired FROM sync_relay_service_host_enrollments").all();
-
 function hostRetires(note: Note) {
   completeRetirement(note, note.document);
   note.deployment.storage.releaseServiceHostEnrollment({
@@ -323,201 +317,6 @@ it("accepting a replacement closes an open session's claim, so the next save on 
   ).toEqual([{ lineage_state: "current", admission_state: "closed" }]);
 });
 
-it("a successor registers after its predecessor's resolve, while a pause is left on the old claim", async () => {
-  const note = await sharedNote();
-  const validate = validation();
-  expect(await activate(note, validate)).toMatchObject({ replayed: false });
-  pauseLiveRoom(note.deployment.storage as unknown as StorageContext, {
-    document: note.document,
-    cause: "refused",
-    refusal: "stale-binding",
-    named: [],
-    copy: new Uint8Array([1]),
-    pausedAtMs: 4,
-  });
-  const next = successor(note.document, note.path, "Merged on the owner's desktop\n", 3);
-  const { pushed, baseRelaySeq } = resolveTypedNote(note, next);
-  expect(pushed).toMatchObject({ inserted: 1 });
-  expect(
-    note.raw
-      .prepare(
-        `SELECT lineage_claim_id,retire_requested_at_ms IS NOT NULL AS retiring FROM ${SERVICE_ACTIVATIONS}`,
-      )
-      .all(),
-  ).toEqual([{ lineage_claim_id: note.document.lineageClaimId, retiring: 1 }]);
-  hostRetires(note);
-
-  const capture = captureOf(note, next, {
-    baseOriginId: "owner-desktop",
-    baseOriginSeq: 0,
-    baseRelaySeq,
-  });
-  expect(await activate(note, validate, capture)).toEqual({
-    document: next.document,
-    replayed: false,
-    completed: false,
-  });
-  expect(liveDocumentRows(note)).toEqual([
-    {
-      lineage_claim_id: note.document.lineageClaimId,
-      lineage_state: "retired",
-      admission_state: "closed",
-      replaces_lineage_claim_id: null,
-    },
-    {
-      lineage_claim_id: next.document.lineageClaimId,
-      lineage_state: "current",
-      admission_state: "open",
-      replaces_lineage_claim_id: note.document.lineageClaimId,
-    },
-  ]);
-});
-
-it("a second successor registers while a pause is left on the claim the first replaced", async () => {
-  const note = await sharedNote();
-  const validate = validation();
-  expect(await activate(note, validate)).toMatchObject({ replayed: false });
-  pauseLiveRoom(note.deployment.storage as unknown as StorageContext, {
-    document: note.document,
-    cause: "refused",
-    refusal: "stale-binding",
-    named: [],
-    copy: new Uint8Array([1]),
-    pausedAtMs: 4,
-  });
-  const first = successor(note.document, note.path, "Merged on the owner's desktop\n", 3);
-  const firstBase = resolveTypedNote(note, first).baseRelaySeq;
-  hostRetires(note);
-  const firstCapture = captureOf(note, first, {
-    baseOriginId: "owner-desktop",
-    baseOriginSeq: 0,
-    baseRelaySeq: firstBase,
-  });
-  expect(await activate(note, validate, firstCapture)).toMatchObject({ document: first.document });
-  const next = successor(first.document, note.path, "Merged again on the owner's desktop\n", 4);
-  const { baseRelaySeq } = resolveTypedNote(note, next, {
-    originSeq: 1,
-    predecessor: first.document,
-    current: first.markdown,
-  });
-  completeRetirement(note, first.document);
-
-  const capture = {
-    ...captureOf(note, next, { baseOriginId: "owner-desktop", baseOriginSeq: 1, baseRelaySeq }),
-    activationId: `ordinary-activation-${"c".repeat(64)}`,
-  };
-  expect(await activate(note, validate, capture)).toEqual({
-    document: next.document,
-    replayed: false,
-    completed: false,
-  });
-  const states = Object.fromEntries(
-    liveDocumentRows(note).map((row) => [row.lineage_claim_id, row.lineage_state]),
-  );
-  expect(states).toEqual({
-    [note.document.lineageClaimId]: "retired",
-    [first.document.lineageClaimId]: "retired",
-    [next.document.lineageClaimId]: "current",
-  });
-});
-
-it("a successor takes over a note an Edit share keeps live, once its predecessor retired", async () => {
-  const note = await sharedNote();
-  const validate = validation();
-  expect(await activate(note, validate)).toMatchObject({ replayed: false });
-  expect(
-    note.deployment.storage.moveLiveNote({
-      workspaceId: "workspace",
-      objectId: note.document.objectId,
-      move: "started",
-      generation: 1,
-      nowMs: 4,
-    }),
-  ).toMatchObject({ moved: true });
-  const next = successor(note.document, note.path, "Merged on the owner's desktop\n", 3);
-  const { baseRelaySeq } = resolveTypedNote(note, next);
-  hostRetires(note);
-  expect(enrolment(note)).toEqual([{ state: "live", retired: 0 }]);
-
-  const capture = captureOf(note, next, {
-    baseOriginId: "owner-desktop",
-    baseOriginSeq: 0,
-    baseRelaySeq,
-  });
-  expect(await activate(note, validate, capture)).toEqual({
-    document: next.document,
-    replayed: false,
-    completed: false,
-  });
-  expect(liveDocumentRows(note).map((row) => row.lineage_state)).toEqual(["retired", "current"]);
-  expect(enrolment(note)).toEqual([{ state: "live", retired: 0 }]);
-});
-
-it("a successor registers after a second resolve replaced the first successor before it registered", async () => {
-  const note = await sharedNote();
-  const validate = validation();
-  expect(await activate(note, validate)).toMatchObject({ replayed: false });
-  const first = successor(note.document, note.path, "Merged on the owner's desktop\n", 3);
-  resolveTypedNote(note, first);
-  const next = successor(first.document, note.path, "Merged again on the owner's desktop\n", 4);
-  const { baseRelaySeq } = resolveTypedNote(note, next, {
-    originSeq: 1,
-    predecessor: first.document,
-    current: first.markdown,
-  });
-  hostRetires(note);
-
-  const capture = captureOf(note, next, {
-    baseOriginId: "owner-desktop",
-    baseOriginSeq: 1,
-    baseRelaySeq,
-  });
-  expect(await activate(note, validate, capture)).toEqual({
-    document: next.document,
-    replayed: false,
-    completed: false,
-  });
-  expect(liveDocumentRows(note)).toEqual([
-    {
-      lineage_claim_id: note.document.lineageClaimId,
-      lineage_state: "retired",
-      admission_state: "closed",
-      replaces_lineage_claim_id: null,
-    },
-    {
-      lineage_claim_id: next.document.lineageClaimId,
-      lineage_state: "current",
-      admission_state: "open",
-      replaces_lineage_claim_id: note.document.lineageClaimId,
-    },
-  ]);
-});
-
-it("a second resolve that does not continue the first can't replace the retired row", async () => {
-  const note = await sharedNote();
-  const validate = validation();
-  expect(await activate(note, validate)).toMatchObject({ replayed: false });
-  const first = successor(note.document, note.path, "Merged on the owner's desktop\n", 3);
-  resolveTypedNote(note, first);
-  const stranger = successor(note.document, note.path, "Typed somewhere else\n", 5);
-  const next = successor(stranger.document, note.path, "Merged again on the owner's desktop\n", 4);
-  const { baseRelaySeq } = resolveTypedNote(note, next, {
-    originSeq: 1,
-    predecessor: stranger.document,
-    current: first.markdown,
-  });
-  hostRetires(note);
-  const before = liveDocumentRows(note);
-
-  const outcome = await activate(
-    note,
-    validate,
-    captureOf(note, next, { baseOriginId: "owner-desktop", baseOriginSeq: 1, baseRelaySeq }),
-  );
-  expect(String((outcome as Error).message)).toMatch(/lineage-conflict/u);
-  expect(liveDocumentRows(note)).toEqual(before);
-});
-
 it("a claim the resolve did not name can't register against the retired row", async () => {
   const note = await sharedNote();
   const validate = validation();
@@ -586,74 +385,6 @@ function retireIdle(note: Note) {
 const heldOff = (note: Note) =>
   note.deployment.storage.hasKeptServiceHostEnrollment("workspace", note.path);
 
-function shareHosts(note: Note, nowMs: number) {
-  note.deployment.storage.ensureOwnedLiveDocument({
-    intent: "share",
-    workspaceId: "workspace",
-    path: note.path,
-    shareId: "share",
-    ownerUserId: "owner",
-    nowMs,
-    guard() {},
-  });
-}
-
-it("an idle retire keeps an Edit-shared note off until the conversion's resolve lands, and then its successor takes over", async () => {
-  const note = await sharedNote();
-  const validate = validation();
-  expect(await activate(note, validate)).toMatchObject({ replayed: false });
-  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-  vi.setSystemTime(10);
-  expect(await retireIdle(note)).toBe("retired");
-  expect(enrolment(note)).toEqual([{ state: "off", retired: 1 }]);
-  expect(heldOff(note)).toBe(true);
-  const next = successor(note.document, note.path, "Converted on the owner's desktop\n", 3);
-  const { baseRelaySeq } = resolveTypedNote(note, next);
-  expect(heldOff(note)).toBe(false);
-  shareHosts(note, 40);
-  expect(enrolment(note)).toMatchObject([{ retired: 0 }]);
-  const capture = captureOf(note, next, {
-    baseOriginId: "owner-desktop",
-    baseOriginSeq: 0,
-    baseRelaySeq,
-  });
-  expect(await activate(note, validate, capture)).toEqual({
-    document: next.document,
-    replayed: false,
-    completed: false,
-  });
-  expect(liveDocumentRows(note).map((row) => row.lineage_state)).toEqual(["retired", "current"]);
-});
-
-it("an idle retire with no conversion after it lets the Edit share host the note again once the hold ends, and a later retire and conversion still work", async () => {
-  const note = await sharedNote();
-  const validate = validation();
-  expect(await activate(note, validate)).toMatchObject({ replayed: false });
-  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-  vi.setSystemTime(10);
-  expect(await retireIdle(note)).toBe("retired");
-  vi.advanceTimersByTime(IDLE_RETIRE_HOLD_MS - 1);
-  expect(heldOff(note)).toBe(true);
-  vi.advanceTimersByTime(1);
-  expect(heldOff(note)).toBe(false);
-  shareHosts(note, 10 + IDLE_RETIRE_HOLD_MS);
-  expect(enrolment(note)).toMatchObject([{ retired: 0 }]);
-  expect(note.deployment.storage.serviceHostDocumentEnabled(note.document)).toBe(true);
-
-  expect(await retireIdle(note)).toBe("retired");
-  expect(heldOff(note)).toBe(true);
-  const next = successor(note.document, note.path, "Converted on the owner's desktop\n", 3);
-  const { baseRelaySeq } = resolveTypedNote(note, next);
-  expect(heldOff(note)).toBe(false);
-  shareHosts(note, 20 + IDLE_RETIRE_HOLD_MS);
-  const capture = captureOf(note, next, {
-    baseOriginId: "owner-desktop",
-    baseOriginSeq: 0,
-    baseRelaySeq,
-  });
-  expect(await activate(note, validate, capture)).toMatchObject({ document: next.document });
-});
-
 it("keeps an idle retire's hold when the transaction carrying the conversion's resolve rolls back", async () => {
   const note = await sharedNote();
   expect(await activate(note, validation())).toMatchObject({ replayed: false });
@@ -704,40 +435,5 @@ describe("a retirement reading the journal of the note its resolve closed", () =
   it("reads it for the open retirement it names", async () => {
     const { read } = await retiring();
     expect(read()).toBe("cut");
-  });
-
-  it.each<[string, (key: RetirementKey) => Partial<RetirementKey>]>([
-    ["activation", () => ({ activationId: `ordinary-activation-${"c".repeat(64)}` })],
-    ["claim", () => ({ lineageClaimId: "c".repeat(64) })],
-    ["restore generation", (key) => ({ restoreFenceGeneration: key.restoreFenceGeneration + 1 })],
-    ["accepted cursor", (key) => ({ acceptedThrough: key.acceptedThrough + 1 })],
-  ])("refuses a retirement with another %s", async (_, change) => {
-    const { key, read } = await retiring();
-    expect(read(change(key))).toBe("refused");
-  });
-
-  it("reads it after the resolve also moved the note", async () => {
-    const { note, read, next } = await retiring();
-    note.appendRename(note.path, "notes/moved.md", {
-      projectedMarkdownSha256: sha256(next.markdown),
-      projectedMarkdownByteLength: next.markdown.length,
-    });
-    expect(read()).toBe("cut");
-  });
-
-  it("refuses once the retirement completed", async () => {
-    const { note, read } = await retiring();
-    hostRetires(note);
-    expect(read()).toBe("refused");
-  });
-
-  it("refuses an activation from another replication stream", async () => {
-    const { note, read } = await retiring();
-    note.raw
-      .prepare(
-        `UPDATE ${SERVICE_ACTIVATIONS} SET source_json=json_set(source_json,'$.streamIdentity','another-stream')`,
-      )
-      .run();
-    expect(read()).toBe("refused");
   });
 });

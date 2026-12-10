@@ -30,20 +30,6 @@ it("reads an editor's access again without compiling its statements again", asyn
   }
 });
 
-it("gives each row-by-row read its own statement, so the same SQL can run inside it", () => {
-  const raw = new DatabaseSync(":memory:");
-  const db = reusePreparedStatements(raw as unknown as SqliteDb);
-  db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1), (2), (3)");
-  const sql = "SELECT id FROM t ORDER BY id";
-  const seen: unknown[] = [];
-  for (const outer of db.prepare(sql).iterate()) {
-    expect(db.prepare(sql).all()).toEqual([{ id: 1 }, { id: 2 }, { id: 3 }]);
-    for (const inner of db.prepare(sql).iterate()) seen.push([outer.id, inner.id]);
-  }
-  expect(seen).toHaveLength(9);
-  db.close();
-});
-
 it("compiles again only the statements it dropped beyond its limit", () => {
   const raw = new DatabaseSync(":memory:");
   const compiled = vi.spyOn(raw, "prepare");

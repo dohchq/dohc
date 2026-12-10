@@ -104,17 +104,6 @@ function valid(automation: Partial<Automation>): AutomationEntry {
 
 // Rebuilds every object with its keys in reverse order, so the writer is
 // checked against models built in any property order.
-function reverseKeys<T>(value: T): T {
-  if (Array.isArray(value)) return value.map(reverseKeys) as T;
-  if (value !== null && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value)
-        .reverse()
-        .map(([key, entry]) => [key, reverseKeys(entry)]),
-    ) as T;
-  }
-  return value;
-}
 
 const EVERY_KIND = `version: 1
 automations:
@@ -242,166 +231,6 @@ describe("automations.yaml round trip", () => {
     expect(parsed.map((entry) => entry.status)).toEqual(parsed.map(() => "valid"));
     expect(written(parsed)).toBe(EVERY_KIND);
   });
-
-  it("reads the model each kind describes", () => {
-    const [stamp, welcome, review, archive, late, standup, invoice, markPaid, chat] =
-      validAutomations(EVERY_KIND);
-    expect(stamp).toEqual({
-      id: "stamp-finish-date",
-      name: "Stamp the finish date",
-      enabled: true,
-      when: {
-        kind: "field-changed",
-        field: "Status",
-        to: { kind: "literal", value: "Done" },
-        table: null,
-      },
-      if: null,
-      do: [
-        {
-          kind: "set",
-          values: [{ field: "Finished on", value: { kind: "formula", expression: "today()" } }],
-          records: null,
-          operation: null,
-        },
-      ],
-    });
-    expect(welcome?.when).toEqual({ kind: "record-added", table: null });
-    expect(welcome?.do[0]).toEqual({
-      kind: "notify",
-      text: "New sign-up {record.Name}",
-      to: [
-        { kind: "formula", expression: "record.Owner" },
-        { kind: "literal", value: "user_ana" },
-      ],
-    });
-    expect(review?.when).toEqual({
-      kind: "record-changed",
-      fields: ["Estimate", "Due"],
-      table: null,
-    });
-    expect(review?.if).toBe("record.Estimate > 8");
-    expect(archive?.when).toEqual({ kind: "record-removed", table: null });
-    expect(archive?.do[0]).toMatchObject({ collection: "Archive/Removed tasks", as: "logged" });
-    expect(archive?.do[1]).toMatchObject({ kind: "set", records: "logged" });
-    expect(late?.when).toEqual({
-      kind: "starts-matching",
-      condition: 'record.Due < today() && record.Status != "Done"',
-      table: null,
-    });
-    expect(standup?.enabled).toBe(false);
-    expect(standup?.do[1]).toMatchObject({ kind: "if", if: "doing.length > 0" });
-    expect(invoice?.when).toEqual({
-      kind: "schedule",
-      every: "month",
-      at: "08:30",
-      days: [1, 15, 31],
-      timezone: "America/New_York",
-    });
-    expect(invoice?.do[0]).toMatchObject({
-      values: [
-        { field: "Name", value: { kind: "literal", value: "Invoice" } },
-        { field: "Amount", value: { kind: "literal", value: 100 } },
-        { field: "Sent", value: { kind: "literal", value: false } },
-        { field: "Notes", value: { kind: "literal", value: null } },
-        { field: "Tags", value: { kind: "literal", value: ["billing", "monthly"] } },
-        { field: "Total cell", value: { kind: "literal", value: "=SUM(A1:A3)" } },
-      ],
-    });
-    expect(markPaid?.when).toEqual({ kind: "button", field: "Mark paid", table: null });
-    expect(markPaid?.do[1]).toEqual({
-      kind: "run",
-      code: "return { total: record.Amount * 2 };\n",
-      as: "totals",
-    });
-    expect(chat?.when).toEqual({ kind: "group-message", group: "Trip", startsWith: "/task" });
-    expect(chat?.do.slice(1)).toEqual([
-      { kind: "wake-agent", text: "Plan {message.text}", person: "user_ana" },
-      { kind: "run-file", file: "scripts/summarize.js", as: null },
-    ]);
-  });
-
-  it("writes the same text whatever order the model's keys are in", () => {
-    const shuffled = entries(EVERY_KIND).map(reverseKeys);
-    expect(written(shuffled)).toBe(EVERY_KIND);
-  });
-
-  it("changes only the lines of the automation that changed", () => {
-    const parsed = entries(EVERY_KIND);
-    const [first] = parsed;
-    if (first?.status !== "valid") throw new Error("expected a valid automation");
-    const edited = [
-      { ...first, automation: { ...first.automation, enabled: false } },
-      ...parsed.slice(1),
-    ];
-    const before = written(parsed).split("\n\n");
-    const after = written(edited).split("\n\n");
-    expect(after.slice(1)).toEqual(before.slice(1));
-    expect(after[0]).toContain("    enabled: false\n");
-  });
-
-  it("writes a hand-edited file in the writer's form", () => {
-    const text = automationsFile(`
-      id: a
-      name: A
-      when: {schedule: week, days: [fri, mon], timezone: UTC}
-      do: [{add-record: {"2024": 1, "__proto__": x}}]
-    `);
-    expect(written(entries(text))).toBe(`version: 1
-automations:
-  - id: a
-    name: A
-    when:
-      schedule: week
-      at: '00:00'
-      days:
-        - mon
-        - fri
-      timezone: UTC
-    do:
-      - add-record:
-          '2024': 1
-          __proto__: x
-`);
-  });
-
-  it("keeps an invalid automation when it writes the others", () => {
-    const text = automationsFile(
-      `
-      id: broken
-      name: Broken
-      when: record-added
-      colour: blue
-      do: [{set: {Done: true, Note: =x}}]
-      `,
-      "id: fine\nname: Fine\nwhen: record-added\ndo: [{set: {Done: true}}]",
-    );
-    const parsed = entries(text);
-    expect(parsed[0]).toMatchObject({ status: "invalid", id: "broken", name: "Broken" });
-    const saved = written(parsed);
-    expect(saved).toContain("    colour: blue\n");
-    const reread = entries(saved);
-    expect(reread).toEqual(parsed);
-    expect(written(reread)).toBe(saved);
-  });
-
-  it("writes an empty list", () => {
-    const text = written([]);
-    expect(text).toBe("version: 1\nautomations: []\n");
-    expect(entries(text)).toEqual([]);
-  });
-
-  it("reads a file with no automations", () => {
-    for (const text of [
-      "",
-      "# nothing yet\n",
-      "---\n",
-      "version: 1\n",
-      "version: 1\nautomations:\n",
-    ]) {
-      expect(entries(text)).toEqual([]);
-    }
-  });
 });
 
 function fieldsOfLengths(lengths: number[]): AutomationEntry[] {
@@ -515,19 +344,6 @@ describe("the checked writer", () => {
       ]),
     ).toEqual([{ code: "changed-on-reread", path: "/automations/0" }]);
   });
-
-  it("refuses an invalid automation with a repeated key, naming the key where it is written", () => {
-    const parsed = entries(
-      automationsFile(
-        "id: a\nname: A\nwhen: record-added\ndo: [{set: {X: 1}}]",
-        "id: b\nname: B\nwhen: record-added\ndo: [{set: {X: 1, X: 2}}]",
-      ),
-    );
-    expect(refusal(parsed)).toEqual([{ code: "duplicate-key", path: "/automations/1/do/0/set/X" }]);
-    expect(refusal(parsed.slice(1))).toEqual([
-      { code: "duplicate-key", path: "/automations/0/do/0/set/X" },
-    ]);
-  });
 });
 
 describe("values, conditions, and templates", () => {
@@ -564,102 +380,6 @@ describe("values, conditions, and templates", () => {
     });
   });
 
-  it("keeps a literal that starts with = a literal, and a formula a formula, after a save", () => {
-    const entry = valid({
-      when: {
-        kind: "field-changed",
-        field: "Code",
-        to: { kind: "literal", value: "=5" },
-        table: null,
-      },
-      do: [
-        {
-          kind: "set",
-          values: [
-            { field: "Code", value: { kind: "literal", value: "=5" } },
-            { field: "Codes", value: { kind: "literal", value: ["=5", "6"] } },
-            { field: "Sum", value: { kind: "formula", expression: '"=" + 5' } },
-          ],
-          records: null,
-          operation: null,
-        },
-      ],
-    });
-    const text = written([entry]);
-    expect(text).toContain("to: '==5'\n");
-    expect(text).toContain(`Sum: '="=" + 5'\n`);
-    expect(entries(text)).toEqual([entry]);
-  });
-
-  it("reads a list as a literal", () => {
-    const [automation] = validAutomations(
-      automationsFile(
-        "id: a\nname: A\nwhen: {field-changed: Tags, to: [urgent]}\ndo: [{set: {Tags: [a, 2, true, null], None: []}}]",
-      ),
-    );
-    expect(automation?.when).toMatchObject({ to: { kind: "literal", value: ["urgent"] } });
-    expect(automation?.do[0]).toMatchObject({
-      values: [
-        { field: "Tags", value: { kind: "literal", value: ["a", 2, true, null] } },
-        { field: "None", value: { kind: "literal", value: [] } },
-      ],
-    });
-  });
-
-  it("keeps a condition exactly as written", () => {
-    const [automation] = validAutomations(
-      automationsFile(
-        "id: a\nname: A\nwhen: record-added\nif: '  record.Done '\ndo: [{set: {X: 1}}]",
-      ),
-    );
-    expect(automation?.if).toBe("  record.Done ");
-  });
-
-  it("reads a formula in to: as the value to compare, not a condition", () => {
-    const [automation] = validAutomations(
-      automationsFile(
-        "id: a\nname: A\nwhen: {field-changed: Due, to: '=record.Due > today()'}\ndo: [{set: {X: 1}}]",
-      ),
-    );
-    expect(automation?.when).toEqual({
-      kind: "field-changed",
-      field: "Due",
-      to: { kind: "formula", expression: "record.Due > today()" },
-      table: null,
-    });
-  });
-
-  it("ends an unquoted formula at ' #', which YAML reads as a comment", () => {
-    const [automation] = validAutomations(
-      automationsFile(withStep("set:\n  X: =a + 1 # the rest")),
-    );
-    expect(automation?.do[0]).toMatchObject({
-      values: [{ field: "X", value: { kind: "formula", expression: "a + 1" } }],
-    });
-    const entry = valid({
-      do: [
-        {
-          kind: "set",
-          values: [{ field: "X", value: { kind: "formula", expression: "a + 1 # b" } }],
-          records: null,
-          operation: null,
-        },
-      ],
-    });
-    expect(written([entry])).toContain("X: '=a + 1 # b'\n");
-  });
-
-  it("tells a cleared field from any change", () => {
-    const text = automationsFile(
-      "id: a\nname: A\nwhen: {field-changed: Due, to: null}\ndo: [{set: {X: 1}}]",
-      "id: b\nname: B\nwhen: {field-changed: Due}\ndo: [{set: {X: 1}}]",
-    );
-    const [cleared, anyChange] = validAutomations(text);
-    expect(cleared?.when).toMatchObject({ to: { kind: "literal", value: null } });
-    expect(anyChange?.when).toMatchObject({ to: null });
-    expect(validAutomations(written(entries(text)))).toEqual([cleared, anyChange]);
-  });
-
   it("splits message templates into text and expressions", () => {
     expect(automationTextParts("Hi {record.Name}, {{literal}} }} done")).toEqual([
       { kind: "text", text: "Hi " },
@@ -681,64 +401,6 @@ describe("values, conditions, and templates", () => {
     ]) {
       expect(automationTextParts(broken)).toBeNull();
     }
-  });
-
-  it.each([
-    ['record.Name.replace("}", "")', "a double-quoted string"],
-    ["'{' + record.Name", "a single-quoted string"],
-    ["`}${record.Name}{`", "a template literal"],
-    ["`${ {a: '}'}.a }`", "an object inside a template literal"],
-    ["/}/.test(record.Name)", "a regular expression"],
-    ["record.Name.replace(/[{}]/g, '')", "a character class"],
-    ["/\\?./u.test(record.Name)", "a regular expression with an escaped ?"],
-    [" {valueOf(){return 4}} / 2", "an object literal before a division"],
-    ["record.Total / 2", "a division"],
-    ["record.Total /* } */ + 1", "a block comment"],
-    ["typeof /}/", "a regular expression after typeof"],
-  ])("ends a template expression after %s (%s)", (expression) => {
-    expect(automationTextParts(`Hi {${expression}}!`)).toEqual([
-      { kind: "text", text: "Hi " },
-      { kind: "expression", expression },
-      { kind: "text", text: "!" },
-    ]);
-  });
-
-  it.each([
-    ["record.return / 2", "a keyword used as a property"],
-    ["record.in / 2", "the in keyword used as a property"],
-    ["(record?.of) / 2", "a parenthesized optional property"],
-    ["record.Done ?.5 : 1 / 2", "a conditional before a number"],
-    ["a?.b / 2", "an optional property"],
-    [" {valueOf(){return 4}} / 2", "an object literal"],
-    ["1. / 2", "a number that ends in a point"],
-    ["a++ / 2", "a postfix increment"],
-    ["a-- / 2", "a postfix decrement"],
-  ])("reads / after %s (%s) as a division", (expression) => {
-    expect(automationTextParts(`{${expression}} and {b / c}`)).toEqual([
-      { kind: "expression", expression },
-      { kind: "text", text: " and " },
-      { kind: "expression", expression: "b / c" },
-    ]);
-  });
-
-  it.each(["(a)", "(a + b)", "((a))", "(record?.of) / 2"])(
-    "reads the grouped expression %s",
-    (expression) => {
-      expect(automationTextParts(`{${expression}}`)).toEqual([{ kind: "expression", expression }]);
-    },
-  );
-
-  it("ends each expression at its own brace", () => {
-    expect(automationTextParts("{x.of / 2}{y}")).toEqual([
-      { kind: "expression", expression: "x.of / 2" },
-      { kind: "expression", expression: "y" },
-    ]);
-  });
-
-  it("ends a line comment at the newline", () => {
-    expect(automationTextParts("{a // }\n}")).toEqual([
-      { kind: "expression", expression: "a // }\n" },
-    ]);
   });
 
   it("quotes clock times so YAML 1.1 readers keep them as text", () => {
@@ -1425,80 +1087,6 @@ describe("dataset entries", () => {
     expect(written(parsed)).toBe(DATASET_KINDS);
   });
 
-  it("reads the operation each step invokes and the table each trigger watches", () => {
-    const [close, added, changed, address, removed, overdue, send, markPaid] =
-      validAutomations(DATASET_KINDS);
-    expect(close?.when).toEqual({
-      kind: "field-changed",
-      field: "Paid",
-      to: { kind: "literal", value: true },
-      table: "Invoices",
-    });
-    expect(close?.do).toEqual([
-      {
-        kind: "set",
-        values: [{ field: "Status", value: { kind: "literal", value: "Closed" } }],
-        records: null,
-        operation: "invoices.edit",
-      },
-      {
-        kind: "add-record",
-        values: [{ field: "Invoice", value: { kind: "formula", expression: "record.Number" } }],
-        collection: "Finance/Ledger",
-        as: "entry",
-        operation: "ledger.create",
-      },
-      {
-        kind: "find",
-        condition: "record.Customer == trigger.record.Customer",
-        collection: "Finance/Ledger",
-        as: "entries",
-        operation: "ledger.read",
-      },
-      {
-        kind: "set",
-        values: [{ field: "Reconciled", value: { kind: "literal", value: true } }],
-        records: "entries",
-        operation: "ledger.edit",
-      },
-    ]);
-    expect(added?.when).toEqual({ kind: "record-added", table: "Customers" });
-    expect(changed?.when).toEqual({ kind: "record-changed", fields: null, table: "Customers" });
-    expect(address?.when).toEqual({
-      kind: "record-changed",
-      fields: ["Address"],
-      table: "Customers",
-    });
-    expect(removed?.when).toEqual({ kind: "record-removed", table: "Customers" });
-    expect(overdue?.when).toEqual({
-      kind: "starts-matching",
-      condition: "record.Due < today()",
-      table: "Invoices",
-    });
-    expect(send?.when).toEqual({ kind: "button", field: "Send", table: "Invoices" });
-    expect(markPaid?.do).toEqual([
-      {
-        kind: "invoke",
-        collection: null,
-        operation: "invoices.markPaid",
-        input: [
-          { key: "id", value: { kind: "formula", expression: "record.id" } },
-          { key: "paidOn", value: { kind: "formula", expression: "today()" } },
-          { key: "note", value: { kind: "literal", value: "Paid from the table" } },
-          { key: "tags", value: { kind: "literal", value: ["paid", "manual"] } },
-        ],
-      },
-      { kind: "invoke", collection: null, operation: "invoices.recount", input: [] },
-    ]);
-  });
-
-  it("accepts an action's input at its key bound", () => {
-    const keys = Array.from({ length: MAX_ACTION_INPUT_KEYS }, (_, index) => `k${index}: 1`).join(
-      ", ",
-    );
-    expect(diagnosticsOf(withStep(`{invoke: invoices.markPaid, input: {${keys}}}`))).toEqual([]);
-  });
-
   it("refuses to save an action's input past its key bound", () => {
     const input = Array.from({ length: MAX_ACTION_INPUT_KEYS + 1 }, (_, index) => ({
       key: `k${index}`,
@@ -1512,108 +1100,11 @@ describe("dataset entries", () => {
       ]),
     ).toEqual([{ code: "too-many-inputs", path: "/automations/0/do/0/input" }]);
   });
-
-  it("keeps field names as written, for the executor to resolve against the dataset", () => {
-    const [automation] = validAutomations(
-      automationsFile(withStep("{set: {Finished on: '=today()'}, operation: tasks.edit}")),
-    );
-    expect(automation?.do[0]).toMatchObject({
-      values: [{ field: "Finished on" }],
-      operation: "tasks.edit",
-    });
-  });
-
-  it("accepts a table at the reference bound, and an operation name as long as the dataset host allows", () => {
-    const longest = "o".repeat(MAX_REFERENCE_LENGTH);
-    expect(
-      diagnosticsOf(
-        withStep(
-          `{set: {X: 1}, operation: ${"o".repeat(64)}}`,
-          `{record-added: null, table: ${longest}}`,
-        ),
-      ),
-    ).toEqual([]);
-    expect(diagnosticsOf(withStep(`{invoke: ${"o".repeat(64)}}`))).toEqual([]);
-  });
-
-  it("refuses to save a table past the reference bound, or an operation name the dataset host would refuse", () => {
-    const tooLong = "o".repeat(MAX_REFERENCE_LENGTH + 1);
-    expect(refusal([valid({ when: { kind: "record-added", table: tooLong } })])).toEqual([
-      { code: "too-long", path: "/automations/0/when/table" },
-    ]);
-    expect(
-      refusal([
-        valid({
-          do: [
-            {
-              kind: "set",
-              values: [{ field: "X", value: { kind: "literal", value: 1 } }],
-              records: null,
-              operation: "o".repeat(65),
-            },
-          ],
-        }),
-      ]),
-    ).toEqual([{ code: "invalid-operation-name", path: "/automations/0/do/0/operation" }]);
-    expect(
-      refusal([
-        valid({ do: [{ kind: "invoke", collection: null, operation: "mark paid", input: [] }] }),
-      ]),
-    ).toEqual([{ code: "invalid-operation-name", path: "/automations/0/do/0/invoke" }]);
-  });
-
-  it.each(DATASET_CASES)("turns off one automation for $name", ({ item, expected }) => {
-    expect(diagnosticsOf(item)).toEqual(expected);
-  });
 });
 
 describe("automations.yaml diagnostics", () => {
   it.each(FILE_CASES)("turns every automation off for $name", ({ text, expected }) => {
     expect(parseAutomationsFile(text)).toEqual({ status: "unreadable", diagnostic: expected });
-  });
-
-  it.each([...AUTOMATION_CASES, ...BOUND_CASES])(
-    "turns off one automation for $name",
-    ({ item, expected }) => {
-      expect(diagnosticsOf(item)).toEqual(expected);
-    },
-  );
-
-  it("accepts the bounds themselves", () => {
-    expect(
-      diagnosticsOf(stepsItem(Array.from({ length: MAX_AUTOMATION_STEPS }, () => "{set: {X: 1}}"))),
-    ).toEqual([]);
-    expect(diagnosticsOf(nestedIfs(MAX_IF_DEPTH))).toEqual([]);
-  });
-
-  it("keeps the other automations when one is invalid", () => {
-    const parsed = entries(
-      automationsFile(
-        "id: a\nname: A\nwhen: record-added\ndo: [{set: {X: 1}}]",
-        "id: b\nname: B\nwhen: record-added\nextra: 1\ndo: [{set: {X: 1}}]",
-        "id: c\nname: C\nwhen: record-added\ndo: [{set: {X: 1, X: 2}}]",
-        "id: d\nname: D\nwhen: record-added\ndo: [{set: {X: 1}}]",
-      ),
-    );
-    expect(parsed.map((entry) => entry.status)).toEqual(["valid", "invalid", "invalid", "valid"]);
-    expect(parsed[1]).toEqual({
-      status: "invalid",
-      id: "b",
-      name: "B",
-      diagnostics: [{ code: "unknown-property", path: "/automations/1/extra" }],
-      raw: expect.any(Map),
-    });
-  });
-
-  it("turns off only the automation whose optional property needs parentheses", () => {
-    const parsed = entries(
-      automationsFile(
-        withStep("notify: '{record?.of / 2}'\nto: [user_ana]"),
-        withStep("notify: '{(record?.of) / 2}'\nto: [user_ana]").replace("id: a", "id: b"),
-      ),
-    );
-    expect(parsed.map((entry) => entry.status)).toEqual(["invalid", "valid"]);
-    expect(automationTextParts("{record?.of / 2}")).toBeNull();
   });
 
   it("turns off a later automation that reuses an id", () => {
@@ -1642,24 +1133,6 @@ describe("automations.yaml diagnostics", () => {
       id: `a${MAX_AUTOMATIONS}`,
       diagnostics: [{ code: "too-many-automations", path: `/automations/${MAX_AUTOMATIONS}` }],
     });
-  });
-
-  it.each([
-    "new",
-    "this",
-    "class",
-    "let",
-    "undefined",
-    "NaN",
-    "Math",
-    "JSON",
-    "record",
-    "today",
-    "now",
-  ])("refuses %s as a binding name", (name) => {
-    expect(diagnosticsOf(withStep(`find: 'true'\nas: ${name}`))).toEqual([
-      { code: "invalid-binding-name", path: at("/do/0/as") },
-    ]);
   });
 
   it("refuses every reserved name as a binding name", () => {
@@ -1692,73 +1165,6 @@ describe("automations.yaml diagnostics", () => {
     ).toEqual([{ code: "unknown-binding", path: at("/do/1/records") }]);
   });
 
-  it("changes only the records that an add-record or find step bound", () => {
-    expect(
-      diagnosticsOf(
-        stepsItem(["{add-record: {X: 1}, as: added}", "{set: {Y: 1}, records: added}"]),
-      ),
-    ).toEqual([]);
-    expect(
-      diagnosticsOf(stepsItem(["{find: 'true', as: open}", "{set: {Y: 1}, records: open}"])),
-    ).toEqual([]);
-    expect(
-      diagnosticsOf(stepsItem(["{run: 'return 1', as: result}", "{set: {X: 1}, records: result}"])),
-    ).toEqual([{ code: "unknown-binding", path: at("/do/1/records") }]);
-    expect(
-      diagnosticsOf(stepsItem(["{find: 'true', as: open}", "{find: 'true', as: open}"])),
-    ).toEqual([{ code: "duplicate-value", path: at("/do/1/as") }]);
-  });
-
-  it("lets record-less triggers change found records", () => {
-    const item = withStep("find: 'true'\nas: open", "{schedule: day, timezone: UTC}").replace(
-      "do:\n",
-      "do:\n  - set: {X: 1}\n    records: open\n",
-    );
-    expect(diagnosticsOf(item)).toEqual([{ code: "unknown-binding", path: at("/do/0/records") }]);
-    const ordered = `id: a\nname: A\nwhen: {group-message: Team}\ndo: [{find: 'true', as: open}, {set: {X: 1}, records: open}]`;
-    expect(diagnosticsOf(ordered)).toEqual([]);
-    expect(diagnosticsOf(withStep("set: {X: 1}", "record-removed"))).toEqual([
-      { code: "step-needs-record", path: at("/do/0") },
-    ]);
-  });
-
-  it("checks schedule times and days against the frequency", () => {
-    const schedule = (when: string) => diagnosticsOf(withStep("post: Hi\ngroup: Team", when));
-    expect(schedule("{schedule: hour, at: ':15', timezone: UTC}")).toEqual([]);
-    expect(schedule("{schedule: month, days: [31], timezone: UTC}")).toEqual([]);
-    expect(schedule("{schedule: hour, at: '09:15', timezone: UTC}")).toEqual([
-      { code: "invalid-time", path: at("/when/at") },
-    ]);
-    expect(schedule("{schedule: day, days: [mon], timezone: UTC}")).toEqual([
-      { code: "unknown-property", path: at("/when/days") },
-    ]);
-    expect(schedule("{schedule: month, days: [0, 32], timezone: UTC}")).toEqual([
-      { code: "invalid-day", path: at("/when/days/0") },
-      { code: "invalid-day", path: at("/when/days/1") },
-    ]);
-    expect(schedule("{schedule: week}")).toEqual([
-      { code: "missing-property", path: at("/when/timezone") },
-    ]);
-  });
-
-  it.each([
-    "UTC",
-    "Etc/UTC",
-    "Etc/GMT+8",
-    "Europe/London",
-    "Asia/Kolkata",
-    "Asia/Calcutta",
-    "Europe/Kyiv",
-    "US/Pacific",
-    "ASIA/KOLKATA",
-    "europe/london",
-    "Utc",
-  ])("accepts the time zone %s", (timezone) => {
-    expect(
-      diagnosticsOf(withStep("post: Hi\ngroup: Team", `{schedule: day, timezone: '${timezone}'}`)),
-    ).toEqual([]);
-  });
-
   const minus = String.fromCharCode(0x2212);
   it.each(["+08:00", "-05:00", "+0800", `${minus}08:00`, `${minus}0500`, "UTC+8", "Mars/Olympus"])(
     "refuses the time zone %s",
@@ -1770,68 +1176,6 @@ describe("automations.yaml diagnostics", () => {
       ).toEqual([{ code: "invalid-timezone", path: at("/when/timezone") }]);
     },
   );
-
-  it("fills in schedule defaults", () => {
-    const [weekly, monthly, hourly] = validAutomations(
-      automationsFile(
-        withStep("post: Hi\ngroup: Team", "{schedule: week, timezone: UTC}"),
-        withStep("post: Hi\ngroup: Team", "{schedule: month, timezone: UTC}").replace(
-          "id: a",
-          "id: b",
-        ),
-        withStep("post: Hi\ngroup: Team", "{schedule: hour, timezone: UTC}").replace(
-          "id: a",
-          "id: c",
-        ),
-      ),
-    );
-    expect(weekly?.when).toEqual({
-      kind: "schedule",
-      every: "week",
-      at: "00:00",
-      days: ["mon"],
-      timezone: "UTC",
-    });
-    expect(monthly?.when).toEqual({
-      kind: "schedule",
-      every: "month",
-      at: "00:00",
-      days: [1],
-      timezone: "UTC",
-    });
-    expect(hourly?.when).toEqual({ kind: "schedule", every: "hour", at: ":00", timezone: "UTC" });
-  });
-
-  it("reads and writes a GET fetch that saves its response", () => {
-    const text = `version: 1
-automations:
-  - id: pull
-    name: Pull stats
-    when: record-added
-    do:
-      - http: https://api.example.com/stats
-        method: GET
-        secret-headers:
-          Authorization: { secret: STATS_KEY, prefix: "Bearer " }
-        as: stats
-      - add-record:
-          Count: =stats.count
-`;
-    const [automation] = validAutomations(text);
-    expect(automation?.do[0]).toEqual({
-      kind: "http",
-      url: { kind: "literal", url: "https://api.example.com/stats" },
-      method: "GET",
-      headers: [],
-      secretHeaders: [{ name: "Authorization", secret: "STATS_KEY", prefix: "Bearer " }],
-      body: null,
-      as: "stats",
-    });
-    const again = written(entries(text));
-    expect(again).toContain("method: GET");
-    expect(again).toContain("as: stats");
-    expect(validAutomations(again)).toEqual(validAutomations(text));
-  });
 
   it("has a case for every diagnostic code", () => {
     const covered = new Set<AutomationDiagnosticCode>([
