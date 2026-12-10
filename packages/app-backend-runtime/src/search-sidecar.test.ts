@@ -23,7 +23,8 @@ const scope = {
 };
 const schemaSql =
   "CREATE TABLE items(id INTEGER PRIMARY KEY, title TEXT NOT NULL, secret TEXT, n INTEGER);" +
-  "CREATE TABLE tags(name TEXT NOT NULL PRIMARY KEY COLLATE NOCASE, note text);";
+  "CREATE TABLE tags(name TEXT NOT NULL PRIMARY KEY COLLATE NOCASE, note text);" +
+  "CREATE TABLE places(at REAL NOT NULL PRIMARY KEY, name TEXT, label TEXT AS ('near ' || name));";
 const source = `globalThis.operations={
   write(ctx,input){ for (const [sql,params] of input.statements) ctx.db.execute(sql,params); return null; },
   search(ctx,input){ return ctx.search.fts(input.table,input.query,input.options); },
@@ -58,7 +59,7 @@ async function fixture(
       const worker = await openPersistentAppBackend({
         directory,
         schemaSql,
-        tables: ["items", "tags"],
+        tables: ["items", "tags", "places"],
         scope,
         cursor: initial,
         ...input,
@@ -153,6 +154,14 @@ describe("ctx.search.fts", () => {
       expect(ids(await s.search("items", "word")).sort()).toEqual([1, 2]);
       expect(ids(await s.search("items", "word", { columns: ["title"] }))).toEqual([2]);
       expect(ids(await s.search("items", "hidden", { columns: ["TITLE", "title"] }))).toEqual([]);
+    });
+  });
+
+  it("indexes generated text columns and records with decimal keys", async () => {
+    await fixture(async (open) => {
+      const s = session(await open());
+      await s.write([["INSERT INTO places(at,name) VALUES(?,?)", [1.5, "harbour"]]]);
+      expect(ids(await s.search("places", "near", { columns: ["label"] }))).toEqual([1.5]);
     });
   });
 
@@ -266,11 +275,11 @@ describe("ctx.search.fts", () => {
   it("drops an index that fails and keeps refusing until the worker closes", async () => {
     await fixture(async (open, root) => {
       // One word per record grows the index faster than the records, so it passes its limit,
-      // twice the Collection's 32 KiB, while the records still fit.
-      const s = session(await open({ databaseBytes: 32 * 1024 }));
+      // twice the Collection's 48 KiB, while the records still fit.
+      const s = session(await open({ databaseBytes: 48 * 1024 }));
       await s.write([
         [
-          "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<599) INSERT INTO items SELECT x, 'w'||x, NULL, x FROM n",
+          "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<999) INSERT INTO items SELECT x, 'w'||x, NULL, x FROM n",
           [],
         ],
       ]);
@@ -280,7 +289,7 @@ describe("ctx.search.fts", () => {
         input: { table: "items", query: "w1" } as never,
       };
       const first = await s.prepare(fallback);
-      expect(first.result).toMatch(/^caught: Search index .*limit.* 600$/);
+      expect(first.result).toMatch(/^caught: Search index .*limit.* 1000$/);
       expect(await readdir(join(root, "1"))).not.toContain("search.sqlite");
       // Search stays unavailable until the worker closes; the records are untouched.
       expect((await s.prepare(fallback)).result).toBe(first.result);

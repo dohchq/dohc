@@ -48,7 +48,8 @@ interface SearchRequest {
 /** Each approved table with a one-column primary key, and its other text columns. */
 export function searchSpec(db: DatabaseSync, tables: readonly string[]): IndexedTable[] {
   return tables.flatMap((table) => {
-    const info = db.prepare(`PRAGMA table_info(${quote(table)})`).all();
+    // table_xinfo also lists generated columns, which operations can read.
+    const info = db.prepare(`PRAGMA table_xinfo(${quote(table)})`).all();
     const keys = info.filter((column) => Number(column.pk) > 0);
     const columns = info
       .filter((column) => Number(column.pk) === 0 && /CHAR|CLOB|TEXT/i.test(String(column.type)))
@@ -179,9 +180,13 @@ export function createSearchSidecar(input: {
     const add = (row: Record<string, unknown>) => {
       const id = row[key];
       // A key JSON can't carry exactly, such as a blob or an unsafe integer, is never a result.
-      if (typeof id === "bigint" ? !Number.isSafeInteger(Number(id)) : typeof id !== "string")
+      if (
+        typeof id === "bigint"
+          ? !Number.isSafeInteger(Number(id))
+          : typeof id !== "string" && !Number.isFinite(id)
+      )
         return;
-      const { lastInsertRowid } = map.run(id as string | bigint);
+      const { lastInsertRowid } = map.run(id as string | bigint | number);
       // Text affinity stores numbers as text, so only text and blobs reach here.
       text.run(
         lastInsertRowid,
