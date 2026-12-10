@@ -29,6 +29,7 @@ import {
   CRATE_LINES,
   OPENING_LINES,
   TOCK_AWAKE,
+  TOCK_AWAY,
   TOCK_BUSY,
   TOCK_COPIED,
   TOCK_MEET,
@@ -80,6 +81,7 @@ import {
   isShore,
   kindOf,
   parseWorld,
+  plainWord,
   type Flags,
   type Kind,
   type Spot,
@@ -556,6 +558,13 @@ describe("Workshop Island map", () => {
 });
 
 describe("Workshop Island words", () => {
+  it("lets Tock pass on an unknown word as the island reads it, and only plain letters", () => {
+    expect(plainWord("Boat")).toBe("boat");
+    expect(plainWord("a Kite!")).toBe("kite");
+    expect(plainWord("sea glass")).toBe("sea glass");
+    for (const word of ["boat2", "café", "x-ray"]) expect(plainWord(word), word).toBeNull();
+  });
+
   it("reads what a player types generously", () => {
     expect(kindOf(world, "The old rusty Keys!").name).toBe("key");
     expect(kindOf(world, "a burning torch").name).toBe("fire");
@@ -790,6 +799,7 @@ describe("Workshop Island keeper", () => {
       TOCK_SENT,
       TOCK_BUSY,
       TOCK_NOT_NOW,
+      TOCK_AWAY,
       TOCK_COPIED,
       bell.answer,
     );

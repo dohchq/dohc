@@ -308,6 +308,13 @@ export function normalize(word: string): string {
   return parts.join(" ");
 }
 
+// The word as the island reads it, if it's only letters a to z. Tock passes on only such a word, so a Word in Things
+// can't put other instructions in the agent's chat.
+export function plainWord(word: string): string | null {
+  const plain = normalize(word);
+  return /^[a-z][a-z ]{0,23}$/.test(plain) ? plain : null;
+}
+
 export interface World {
   readonly words: ReadonlyMap<string, Kind>;
   // Entries that parsed but made no sense. Each such word arrives as a "?" parcel; the game keeps running.

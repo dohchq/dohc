@@ -315,7 +315,7 @@ export const BOTTLES: readonly BottleLines[] = [
     ],
     solved: "Hear that? Rings all the way to the workshop.",
     tock: {
-      answer: "in world.json, take heavy off bell, then approve the change.",
+      answer: "In world.json, take heavy off bell and approve. A sunk bell rises to a hungry gull.",
       ask: `In Workshop Island's folder, open world.json and remove "heavy" from bell. Then I'll approve the change.`,
     },
   },
@@ -351,12 +351,12 @@ export const BOTTLE_WAITING = "There's a bottle out there. Write bottle in Thing
 export const TOCK_MEET = "That's Tock. Wren built it. It's never once switched on.";
 export const TOCK_AWAKE: readonly string[] = [
   "Well. It's awake.",
-  "Ask Tock and it passes the job to your agent. Their chat opens beside the island.",
+  "When the island has a job for your agent, you'll see an Ask Tock button.",
 ];
 export const TOCK_SENT = "Tock's on it. Your agent's chat is beside the island.";
 export const TOCK_BUSY = "Tock's still passing on the last one. Give it a few seconds.";
 export const TOCK_NOT_NOW = "No agent? Everything here works by hand too.";
-export const TOCK_AWAY = "Tock can't reach an agent from here.";
+export const TOCK_AWAY = "Tock can't reach an agent from here. Everything still works by hand.";
 export const TOCK_COPIED =
   "Tock can't reach an agent from here. The request's copied for your agent.";
 // The morning card's job: the agent asks first, so nothing open-ended starts on a press.

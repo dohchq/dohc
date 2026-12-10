@@ -19,6 +19,8 @@ export function openOwnFile(client: AppClient, path: string): Promise<boolean> {
 // The owner's agent, through dohc: with a job, dohc posts it in the agent's chat; without one, it checks there's an
 // agent to run on, or opens Settings to add one. A host without it answers "unavailable".
 export function askAgent(client: AppClient, text?: string): Promise<AskAgentResult> {
-  const unavailable = (): AskAgentResult => "unavailable";
-  return client.askAgent?.({ text }).catch(unavailable) ?? Promise.resolve(unavailable());
+  return (
+    client.askAgent?.({ text }).catch(() => "unavailable" as const) ??
+    Promise.resolve("unavailable")
+  );
 }
