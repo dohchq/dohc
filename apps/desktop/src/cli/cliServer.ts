@@ -192,7 +192,9 @@ import {
 import { writeDirectAttachmentFile } from "../workspaces/directMessages";
 import { pathUnderRoot } from "../workspaces/workspaceRootIdentity";
 import {
+  AGENT_RUN_REFUSED,
   admitSocketCall,
+  agentRunActive,
   callerPaths,
   CliCommandError,
   cliPathRejected,
@@ -816,7 +818,6 @@ export interface CliServerOptions {
   notices?(workspaceId: string): Promise<AgentNotice[]>;
   // Settings' automation host and incoming webhooks, for the owner's own agents.
   agentSetup?: {
-    anyAgentRun(): boolean;
     readHost(workspaceId: string): Promise<ScheduleHostResult>;
     useServer(workspaceId: string, generation: number): Promise<ScheduleHostResult>;
     listWebhooks(workspaceId: string): Promise<IncomingWebhooksState>;
@@ -833,7 +834,6 @@ export interface CliServerOptions {
     deleteWebhook(workspaceId: string, webhookId: string): Promise<boolean>;
   };
   updates?: {
-    anyAgentRun(): boolean;
     check(): Promise<UpdateCheckResult>;
     download(): Promise<UpdateActionResult>;
     install(): Promise<UpdateActionResult>;
@@ -870,6 +870,8 @@ export interface CliServerOptions {
   // started from Settings, holds the workspace's run slot, or null. It is
   // read with the depth, so a write names the run it was made in.
   agentWriteRunId(workspaceId: string): string | null;
+  // Whether an agent run is active in any workspace on this computer.
+  anyAgentRun(): boolean;
   // The secret dohc gave that run's process, or null. Only a request that
   // carries it is the run's; any other caller in the workspace is not.
   dispatchedRunSecret(workspaceId: string): string | null;
@@ -974,8 +976,7 @@ function ownerSetupRefusal(context: CliWorkspaceContext, options: CliServerOptio
   if (context.readOnly)
     return "Only the owner's own agents can do this. Run it from your own workspace's folder.";
   if (!options.agentSetup) return "Workspace setup is unavailable here.";
-  if (context.run !== undefined || options.agentSetup.anyAgentRun())
-    return "Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first.";
+  if (agentRunActive("ownerSetup", context, options)) return AGENT_RUN_REFUSED.ownerSetup;
   return null;
 }
 
@@ -2370,8 +2371,6 @@ async function drawingWrite(
 
 const DIRECT_TOOLS_OFF =
   'Direct message tools are turned off. Turn on "Allow CLI and MCP direct messages" in Settings › Agents to use them.';
-const DIRECT_RUN_REFUSED =
-  "Direct message tools can't run while a workspace agent run is active or from an agent run context.";
 
 // A work link for a chat message. A path names a Collection or an app by its
 // folder, or else a file. A read-only workspace makes none: its references would not
@@ -2621,18 +2620,20 @@ async function dispatchDirect(
 ): Promise<unknown> {
   const direct = options.direct;
   if (!direct) return { ok: false as const, reason: "Direct messages are unavailable here." };
-  const agentRunning = () => Boolean(options.updates?.anyAgentRun());
-  if (runSecret !== undefined || request.args.runId !== undefined || agentRunning())
-    return { ok: false as const, reason: DIRECT_RUN_REFUSED };
+  // A request that names a run is refused at once; a run that starts later
+  // stops it at the next step.
+  const agentRunning = () =>
+    agentRunActive("direct", { runSecret, runId: request.args.runId }, options);
+  if (agentRunning()) return { ok: false as const, reason: AGENT_RUN_REFUSED.direct };
   if ((await direct.allowed()) !== true) return { ok: false as const, reason: DIRECT_TOOLS_OFF };
-  if (agentRunning()) return { ok: false as const, reason: DIRECT_RUN_REFUSED };
+  if (agentRunning()) return { ok: false as const, reason: AGENT_RUN_REFUSED.direct };
   try {
     if (request.verb === "directList") {
       const { viewerId, conversations, offline } = await direct.list();
       return { ok: true as const, viewerId, conversations, ...(offline ? { offline: true } : {}) };
     }
     const viewer = await direct.activeViewer();
-    if (agentRunning()) return { ok: false as const, reason: DIRECT_RUN_REFUSED };
+    if (agentRunning()) return { ok: false as const, reason: AGENT_RUN_REFUSED.direct };
     if (request.verb === "directRead") {
       const { conversationId, messages, more, offline } = await direct.history(
         viewer,
@@ -2681,11 +2682,11 @@ async function dispatchDirect(
       let committed = false;
       try {
         for (const file of prepared) {
-          if (agentRunning()) throw new Error(DIRECT_RUN_REFUSED);
+          if (agentRunning()) throw new Error(AGENT_RUN_REFUSED.direct);
           const uploaded = await direct.uploadAttachment!(viewer, file);
           stagedIds.push(uploaded.attachmentId);
         }
-        if (agentRunning()) throw new Error(DIRECT_RUN_REFUSED);
+        if (agentRunning()) throw new Error(AGENT_RUN_REFUSED.direct);
         const sent = await direct.send({
           viewer,
           conversationId: request.args.conversationId,
@@ -2725,7 +2726,7 @@ async function dispatchDirect(
         request.args.conversationId,
         request.args.attachmentId,
       );
-      if (agentRunning()) return { ok: false as const, reason: DIRECT_RUN_REFUSED };
+      if (agentRunning()) return { ok: false as const, reason: AGENT_RUN_REFUSED.direct };
       await writeDirectAttachmentFile(outPath, bytes);
       return {
         ok: true as const,
@@ -2768,11 +2769,8 @@ async function dispatchUpdate(
 ): Promise<unknown> {
   const updates = options.updates;
   if (!updates) return { ok: false as const, reason: "Updating dohc is unavailable here." };
-  if (runSecret !== undefined || updates.anyAgentRun())
-    return {
-      ok: false as const,
-      reason: "Agent runs can't update dohc. Finish the active agent run first.",
-    };
+  if (agentRunActive("update", { runSecret }, options))
+    return { ok: false as const, reason: AGENT_RUN_REFUSED.update };
   if (workspace?.readOnly)
     return {
       ok: false as const,
@@ -2892,15 +2890,8 @@ const DECLARED_WRITERS: {
         reason:
           "Connected agents cannot apply a run's changes. Apply it from the automation's runs in dohc, or the owner's local CLI.",
       };
-    if (
-      context.run !== undefined ||
-      options.agentWriteRunId(context.workspaceId) !== null ||
-      options.agentRunDepth(context.workspaceId) > 0
-    )
-      return {
-        ok: false as const,
-        reason: "Finish the active agent run before applying a run's changes.",
-      };
+    if (agentRunActive("applyRun", context, options))
+      return { ok: false as const, reason: AGENT_RUN_REFUSED.applyRun };
     if (context.readOnly) return { ok: false as const, reason: SHARED_VIEW_AUTOMATIONS };
     const automations = context.automations;
     if (!automations)
@@ -2942,16 +2933,8 @@ const DECLARED_WRITERS: {
           "Connected agents cannot undo an agent run. Undo from desktop History or the owner's local CLI.",
       };
     }
-    if (
-      context.run !== undefined ||
-      options.agentWriteRunId(context.workspaceId) !== null ||
-      options.agentRunDepth(context.workspaceId) > 0
-    ) {
-      return {
-        ok: false as const,
-        reason: "Finish the active agent run before undoing an agent run.",
-      };
-    }
+    if (agentRunActive("undoRun", context, options))
+      return { ok: false as const, reason: AGENT_RUN_REFUSED.undoRun };
     if (context.readOnly) {
       return {
         ok: false as const,

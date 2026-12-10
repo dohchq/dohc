@@ -196,6 +196,7 @@ it.skipIf(engine.missing)(
         dispatchedRunId: () => null,
         dispatchedRunSecret: () => null,
         agentWriteRunId: () => null,
+        anyAgentRun: () => false,
         agentRunWorkspace: () => undefined,
         connectedAgent: async () => null,
       });

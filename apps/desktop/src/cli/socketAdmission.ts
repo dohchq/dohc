@@ -2,7 +2,8 @@
 // does from a received share's folder, and what a read-only shared view or a
 // joined workspace answers it. `admitSocketCall` resolves the workspace once,
 // applies the record, checks who the caller claims to be, and says where the
-// call runs. Path and agent-run rules stay with handlers, after their port checks.
+// call runs. Each verb's path rule and the agent-run rules live here too;
+// handlers apply the run rules after their own port checks.
 import {
   DECLARED_WRITES,
   isDeclaredVerb,
@@ -613,9 +614,9 @@ const REQUEST_PATH_FIELDS = [
   "schemaPath",
   "operationsPath",
 ];
-// The socket rebases a path from the caller's folder, and checks it, in a
-// hand-written case for each verb. A declared write has no such case, so its
-// input names a path only as its path rule's `path`.
+// The socket rebases a path from the caller's folder, and checks it, by the
+// verb's rule in PATH_RULES. A declared write has no entry there, so its input
+// names a path only as its path rule's `path`.
 for (const { socket } of Object.values<DeclaredWrite>(DECLARED_WRITES)) {
   const rebased = socket.admission.paths === "rebases-path" ? "path" : undefined;
   const field = REQUEST_PATH_FIELDS.find(
@@ -823,7 +824,9 @@ const at =
   });
 const atCollection = at("collectionPath", "read");
 
-const PATH_RULES: { readonly [V in CliVerb]?: PathRule<Extract<CliRequest, { verb: V }>> } = {
+const PATH_RULES: {
+  readonly [V in Exclude<CliVerb, DeclaredWriteVerb>]?: PathRule<Extract<CliRequest, { verb: V }>>;
+} = {
   // Keep takes its path from the caller's folder, so list from there too.
   outsideChanges: answerOnly,
   drawingRead: (request, paths) => {
@@ -985,6 +988,8 @@ export async function withCallerPaths(
   context: CliWorkspaceContext,
   run: (request: CliRequest) => Promise<unknown>,
 ): Promise<unknown> {
+  // An object named by its path reads it from the caller's folder, with no
+  // spelling check or answer naming.
   if (request.verb === "accessObject") {
     const ref = request.args.ref;
     if (ref.kind !== "path") return run(request);
@@ -1041,4 +1046,38 @@ export async function withCallerPaths(
       throw new CliCommandError(mapped.error);
     throw error;
   }
+}
+
+// What a running agent may not do, side by side. The rules differ for now, and
+// making them one is a product call: owner setup refuses a run proven here or
+// any run on this computer; updates and direct messages refuse a request that
+// carries a run secret, or any run on this computer, and direct messages also
+// one that names a run; applying or undoing a run refuses a run proven here,
+// or one still writing in this workspace.
+export const AGENT_RUN_REFUSED = {
+  ownerSetup:
+    "Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first.",
+  update: "Agent runs can't update dohc. Finish the active agent run first.",
+  direct:
+    "Direct message tools can't run while a workspace agent run is active or from an agent run context.",
+  applyRun: "Finish the active agent run before applying a run's changes.",
+  undoRun: "Finish the active agent run before undoing an agent run.",
+} as const;
+
+export function agentRunActive(
+  rule: keyof typeof AGENT_RUN_REFUSED,
+  caller: { run?: CliRunCaller; workspaceId?: string; runSecret?: string; runId?: string },
+  options: CliServerOptions,
+): boolean {
+  const { run, workspaceId, runSecret, runId } = caller;
+  if (rule === "ownerSetup") return run !== undefined || options.anyAgentRun();
+  if (rule === "update" || rule === "direct")
+    return (
+      runSecret !== undefined || (rule === "direct" && runId !== undefined) || options.anyAgentRun()
+    );
+  return (
+    run !== undefined ||
+    (workspaceId !== undefined &&
+      (options.agentWriteRunId(workspaceId) !== null || options.agentRunDepth(workspaceId) > 0))
+  );
 }

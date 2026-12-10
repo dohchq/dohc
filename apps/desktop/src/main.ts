@@ -4218,19 +4218,13 @@ const activity = {
   getStatus: (workspaceId: string) =>
     withWorkspaceActivityState(workspaceId, (lease, workspace) => ({
       ...workspaceActivity.getStatus(workspace, lease.state.activity),
-      ownerLiveDelivery: ownerLive.ownerLiveDeliveryStatus(workspaceId),
-      ownerLiveDeliveryReason: ownerLive.ownerLiveDeliveryReason(workspaceId),
-      ownerLivePausedPaths: ownerLive.ownerLivePausedPaths(workspaceId),
-      ownerLiveStopFailures: ownerLive.ownerLiveStopFailures(workspaceId),
-      ownerLivePauses: ownerLive.ownerLivePauses(workspaceId),
-      ownerLiveQuarantines: ownerLive.ownerLiveQuarantines(workspaceId),
+      ...ownerLive.status(workspaceId),
       ownerPendingShare: [...ownerPendingShare.paths(workspaceId)],
       notSentWhileOpen: [...notSentWhileOpen.paths(workspaceId)],
       pendingShareWhileOpen: pendingShareWhileOpen(workspaceId),
       ...(phoneAppSender?.notSent(workspaceId).length
         ? { appsNotSent: phoneAppSender.notSent(workspaceId) }
         : {}),
-      hasOwnerLiveRefusals: ownerLive.hasOwnerLiveRefusals(workspaceId),
     })),
   recordShareViewStoreRefusal: (
     workspaceId: string,
@@ -8722,8 +8716,8 @@ const { startDesktopCliServer } = createDesktopCliServer({
   },
   notices: async (workspaceId) =>
     agentNotices((await noticeStore().list()).notices, workspaceSummaries(), workspaceId),
+  anyAgentRun,
   agentSetup: {
-    anyAgentRun,
     readHost: (workspaceId) => scheduleHostState(workspaceId),
     useServer: (workspaceId, generation) =>
       scheduleHostState(workspaceId, {
@@ -8744,7 +8738,6 @@ const { startDesktopCliServer } = createDesktopCliServer({
   beforeMove: moveAcceptedEdits.beforeMove,
   recordShareMove,
   updates: {
-    anyAgentRun,
     check: () => updateActions.check(),
     download: () => updateActions.download(),
     install: () => updateActions.install(),
@@ -11623,50 +11616,7 @@ function registerIpcHandlers(): void {
     pushRecorded: activity.pushRecorded,
     keepOutsideChange: async (workspace, path) =>
       (await requireEngineCapture(workspace, "History")).capture.keepOutsideChange(path),
-    ownerLiveStop: async (workspace, action, path, binding, acceptedCursor) => {
-      let result: Awaited<ReturnType<EngineClient["ownerYDocStopRequest"]>> | undefined;
-      try {
-        result = await requireEngineSessions().run(workspace, async (session) => {
-          const client = desktopEngine.daemon?.currentClient();
-          if (!(client instanceof EngineClient))
-            throw new Error("dohc could not change live editing. Restart dohc and try again.");
-          const request = { id: 0, workspace: session.workspace, deadlineMs: 30_000 };
-          if (action === "request") {
-            if (!binding || "lineageClaimId" in binding)
-              throw new TypeError("A Stop request names its document.");
-            return client.ownerYDocStopRequest(request, binding);
-          }
-          if (action === "retired") {
-            await client.ownerYDocStopRetired(request, binding!);
-            return undefined;
-          }
-          return undefined;
-        });
-        if (action === "release" && binding && "lineageClaimId" in binding)
-          result = await ownerLive.releaseOwnerLiveStop(workspace, binding, acceptedCursor!);
-        if (action === "clear") {
-          if (!binding || "lineageClaimId" in binding)
-            throw new TypeError("A Resume names its document.");
-          await ownerLive.clearOwnerLiveStop(workspace, binding);
-        }
-      } finally {
-        // Each step of a Stop, failed or not, and a Resume change which refused
-        // queues remain and how: a requested Stop shows as waiting at once.
-        await ownerLive
-          .refreshOwnerLiveQuarantines(workspace)
-          .catch((error) => console.error("[desktop] owner live quarantine read failed:", error));
-      }
-      if ((result?.state === "released" && !result.retirementOwed) || action === "retired") {
-        ownerLive.clearOwnerLiveStopFailure(workspace.workspaceId, {
-          objectId: result?.document.objectId ?? binding!.objectId,
-        });
-      } else if (action === "clear")
-        ownerLive.clearOwnerLiveStopFailure(workspace.workspaceId, {
-          objectId: binding!.objectId,
-        });
-      ownerLive.retryOwnerDelivery(workspace.workspaceId);
-      return result;
-    },
+    ownerLiveStop: ownerLive.ownerLiveStop,
     liveDocument: async (workspace, target) => {
       const resolved = await withEngineAdapter(workspace, (adapter) =>
         adapter.resolveFiles({ workspaceId: workspace.workspaceId, targets: [target] }),
@@ -11686,17 +11636,7 @@ function registerIpcHandlers(): void {
     retryOwnerLiveRelease: (workspace, objectId) =>
       ownerLive.retryOwnerLiveRelease(workspace, objectId),
     noteBytes: (workspace, path) => noteFileBytes(workspace.rootPath, path),
-    listOwnerLiveStops: (workspace) =>
-      requireEngineSessions().run(workspace, async (session) => {
-        const client = desktopEngine.daemon?.currentClient();
-        if (!(client instanceof EngineClient))
-          throw new Error("dohc could not read live editing. Restart dohc and try again.");
-        return client.ownerYDocStopList({
-          id: 0,
-          workspace: session.workspace,
-          deadlineMs: 30_000,
-        });
-      }),
+    listOwnerLiveStops: ownerLive.listOwnerLiveStops,
     // Who stopped or resumed each document, in this computer's engine. The window and agents share this one record.
     liveChanges: (() => {
       const withClient = <Result>(

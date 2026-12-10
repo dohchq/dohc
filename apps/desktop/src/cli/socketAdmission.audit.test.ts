@@ -297,9 +297,6 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
     absent ? OPTIONAL_CONTEXT : new Set(),
     [...REQUIRED_CONTEXT, ...OPTIONAL_CONTEXT],
   );
-  const runState = {
-    anyAgentRun: () => situation.run !== undefined,
-  };
   const given = {
     stateDir: join(scratch, "state"),
     nowMs: () => 1_700_000_000_000,
@@ -314,6 +311,7 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
     },
     agentRunDepth: () => (runHere ? 1 : 0),
     agentWriteRunId: () => (runHere ? RUN_ID : null),
+    anyAgentRun: () => situation.run !== undefined,
     dispatchedRunSecret: () => (runHere ? RUN_SECRET : null),
     dispatchedAgent: () => (runHere ? "agent-1" : null),
     dispatchedRunId: () => (runHere ? RUN_ID : null),
@@ -335,8 +333,8 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
     ...(absent
       ? {}
       : {
-          agentSetup: ported(runState, "options.agentSetup", reached, new Set()),
-          updates: ported(runState, "options.updates", reached, new Set()),
+          agentSetup: ported({}, "options.agentSetup", reached, new Set()),
+          updates: ported({}, "options.updates", reached, new Set()),
         }),
   };
   const options = ported(
