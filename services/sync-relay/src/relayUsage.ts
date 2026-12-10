@@ -3,7 +3,7 @@ import { formatStoredBytes } from "@dohc/cli/account";
 import { openRunningRelay } from "./relaySnapshot";
 
 type AccountBytes = { userId: string; bytes: number };
-export type RelayUsage = Awaited<ReturnType<typeof readRelayUsage>>;
+type RelayUsage = Awaited<ReturnType<typeof readRelayUsage>>;
 
 const accountQueries = {
   owners:
@@ -46,9 +46,9 @@ export async function readRelayUsage(relayPath: string) {
         FROM pragma_page_size(), pragma_page_count(), pragma_freelist_count()`,
       )
       .get() as Record<string, number>;
+    const [file, wal] = await Promise.all([stat(relayPath), stat(relayPath + "-wal")]);
     db.exec("COMMIT");
-    const file = (await stat(relayPath)).size;
-    return { accounts, totals, file, wal: (await stat(relayPath + "-wal")).size };
+    return { accounts, totals, file: file.size, wal: wal.size };
   } finally {
     db.close();
   }
@@ -68,8 +68,7 @@ export function formatRelayUsage({ accounts, totals: t, file, wal }: RelayUsage,
   const counted = sum(accounts.owners) + sum(accounts.messages) + sum(accounts.attachments);
   return [
     `Workspace owners: ${t.ownerCount}, with ${t.workspaces} workspaces. ${sizes.length} owners have stored bytes.`,
-    "Stored bytes per owner with any. Percentiles use the nearest rank.",
-    `  total ${bytes(sum(accounts.owners))}, median ${rank(0.5)}, 90th percentile ${rank(0.9)}, largest ${rank(1)}`,
+    `Stored bytes per owner with any, percentiles by nearest rank: total ${bytes(sum(accounts.owners))}, median ${rank(0.5)}, 90th percentile ${rank(0.9)}, largest ${rank(1)}`,
     "Direct messages, which belong to no workspace:",
     spread("message text", accounts.messages),
     spread("sent attachments", accounts.attachments),
@@ -78,7 +77,7 @@ export function formatRelayUsage({ accounts, totals: t, file, wal }: RelayUsage,
     `  workspace files ${bytes(t.blobs)}`,
     `  dataset files ${bytes(t.datasetFiles)}`,
     `  direct message attachments, sent and staged, ${bytes(t.directAttachments)}`,
-    `  ${bytes(t.blobs + t.datasetFiles + t.directAttachments)} of the ${bytes(counted)} counted toward storage limits`,
+    `  total ${bytes(t.blobs + t.datasetFiles + t.directAttachments)}, beside ${bytes(counted)} counted toward storage limits`,
     `Database: file ${bytes(file)}, write-ahead log ${bytes(wal)}, ${t.pages} pages of ${t.pageSize} bytes, ${t.freePages} free`,
     ...(top > 0 ? [`Largest ${Math.min(top, sizes.length)} owners by stored bytes:`] : []),
     ...accounts.owners.slice(0, top).map((owner) => `  ${owner.userId} ${bytes(owner.bytes)}`),

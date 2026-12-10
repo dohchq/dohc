@@ -330,8 +330,10 @@ test("usage reads the relay volume read-only, offline, with no secrets and no di
     volumes: { dohc_self_host_sync_relay: { name: "recovery_relay" }, ...config.volumes },
   };
   const calls = [];
+  let volumeMissing = false;
   const run = (args, env) => {
     calls.push({ args, env });
+    if (args[0] === "volume" && volumeMissing) throw new Error("no such volume");
     return args.includes("config") ? JSON.stringify(served) : "report";
   };
   const logged = [];
@@ -342,7 +344,8 @@ test("usage reads the relay volume read-only, offline, with no secrets and no di
     ["compose"],
   );
   assert.deepEqual(logged, ["report"]);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[1].args, ["volume", "inspect", "recovery_relay"]);
   const usage = calls.at(-1);
   assert.equal(usage.env, undefined);
   assert.deepEqual(usage.args.slice(0, 11), [
@@ -378,6 +381,17 @@ test("usage reads the relay volume read-only, offline, with no secrets and no di
   assert.throws(() => parseRecoveryArguments(["usage", join(root, "out")]));
   assert.throws(() => parseRecoveryArguments(["usage", "--top", "0"]));
   assert.throws(() => parseRecoveryArguments(["snapshot", join(root, "out"), "--top", "5"]));
+  // A missing volume is refused before docker run could create an empty one.
+  volumeMissing = true;
+  const before = calls.length;
+  await assert.rejects(
+    runRecovery(parseRecoveryArguments(["usage", "--env-path", envFile]), run, () => {}, [
+      "compose",
+    ]),
+    /no such volume/,
+  );
+  assert.ok(!calls.slice(before).some(({ args }) => args[0] === "run"));
+  volumeMissing = false;
   delete served.volumes.dohc_self_host_sync_relay;
   await assert.rejects(
     runRecovery(parseRecoveryArguments(["usage", "--env-path", envFile]), run, () => {}, [

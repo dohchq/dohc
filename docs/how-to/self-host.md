@@ -791,16 +791,12 @@ node scripts/self-host/recovery.mjs usage
 ```
 
 It reads the relay database read-only, without network access or secrets, and stops nothing.
-All figures come from one moment. The report gives:
-
-- Accounts that own workspaces, and among owners with stored bytes the total, median, 90th percentile, and largest. Percentiles use the nearest rank. An owner's bytes are those counted toward its storage limit, the same figure the account deletion preview shows.
-- Direct message text, sent attachments, and staged attachments that were never sent. These belong to no workspace.
-- File contents in workspace files, dataset files, and direct message attachments, beside the total counted toward storage limits.
-- The database file, its write-ahead log, and its page count.
+It reports what owners, direct messages, and file contents store, beside the database's own size.
+An owner's bytes are those counted toward its storage limit, the same figure the account deletion preview shows.
 
 The report names no account. Add `--top N` to list the account IDs of the N largest owners.
 Keep those IDs in your own notes, not in issues or chat.
-The command refuses a stopped relay, because opening its database would leave a file that makes `backup` refuse.
+The command refuses a stopped relay, because a read-only mount cannot create the database's write-ahead log index.
 
 ## Delete a server account
 

@@ -169,6 +169,8 @@ export async function runRecovery(options, run = docker, log = console.log, comp
   if (options.action === "usage") {
     const volume = config.volumes?.dohc_self_host_sync_relay?.name;
     if (!volume) throw new Error("This deployment has no relay volume.");
+    // Mounting a missing volume would create an empty one that the deployment's own settings then conflict with.
+    run(["volume", "inspect", volume]);
     log(
       run([
         ...hardened,

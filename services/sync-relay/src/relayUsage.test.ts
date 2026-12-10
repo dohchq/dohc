@@ -89,9 +89,12 @@ it("reports owners with stored bytes, direct messages, contents and the database
 
   const report = formatRelayUsage(usage);
   expect(report).toContain(
-    "  total 5500 bytes (5.4 KB), median 500 bytes, 90th percentile 900 bytes, largest 1000 bytes\n",
+    "percentiles by nearest rank: total 5500 bytes (5.4 KB), median 500 bytes, 90th percentile 900 bytes, largest 1000 bytes\n",
   );
-  expect(report).toContain("nearest rank");
+  // Staged attachments are not counted, so file contents sit beside the counted total, not inside it.
+  expect(report).toMatch(
+    /\n {2}total \d+ bytes \([^)]+\), beside \d+ bytes \([^)]+\) counted toward storage limits\n/,
+  );
   expect(report).not.toContain("owner-");
   expect(formatRelayUsage(usage, 2)).toContain(
     "Largest 2 owners by stored bytes:\n  owner-10 1000 bytes\n  owner-09 900 bytes",
