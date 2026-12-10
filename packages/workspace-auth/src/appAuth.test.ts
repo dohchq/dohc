@@ -91,6 +91,15 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
   const verify = (input: Verify) =>
     auth.verifyCode({ workspaceId: WORKSPACE, appScopeId: APP, clientAddress: IP, ...input });
 
+  // Moves every counted request this many minutes into the past.
+  const age = (minutes: number) =>
+    pool.query(
+      `update app_auth_limits set
+         hits = array(select hit - make_interval(mins => $1) from unnest(hits) as hit),
+         expires_at = expires_at - make_interval(mins => $1)`,
+      [minutes],
+    );
+
   function lastCode(to: string): string {
     const message = [...sent].reverse().find((entry) => entry.to === to);
     const code = message && /^\d{6}$/m.exec(message.text)?.[0];
@@ -244,23 +253,36 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
     expect(await send({ appScopeId: "app-b", email: "flood@example.test" })).toEqual({ ok: true });
 
     for (let window = 1; window < 4; window++) {
-      await pool.query(
-        "update app_auth_limits set window_ends_at = now() - interval '1 second' where window_ends_at < now() + interval '20 minutes'",
-      );
+      await age(16);
       for (let i = 0; i < 5; i++)
         expect(
           await send({ email: "flood@example.test", clientAddress: networks(10 * window + i) }),
         ).toEqual({ ok: true });
     }
-    await pool.query(
-      "update app_auth_limits set window_ends_at = now() - interval '1 second' where window_ends_at < now() + interval '20 minutes'",
-    );
+    await age(16);
     const daily = await send({ email: "flood@example.test", clientAddress: networks(99) });
     expect(daily).toMatchObject({ limit: 20, windowMinutes: 24 * 60, used: 20 });
     if (daily.ok) throw new Error("expected a refusal");
     expect(daily.message).toMatch(
       /^This address already asked this app for 20 sign-in codes in the last 24 hours, the most dohc allows\. Try again in \d+ hours\.$/,
     );
+  });
+
+  it("counts each limit over the window that ends now, not a fixed one", async () => {
+    for (let i = 0; i < 3; i++) await send({ email: "roll@example.test" });
+    await age(14);
+    for (let i = 0; i < 2; i++)
+      expect(await send({ email: "roll@example.test" })).toEqual({ ok: true });
+    const refused = await send({ email: "roll@example.test" });
+    expect(refused).toMatchObject({ limit: 5, windowMinutes: 15, used: 5 });
+    if (refused.ok) throw new Error("expected a refusal");
+    expect(refused.retryAfterSeconds).toBeGreaterThan(50);
+    expect(refused.retryAfterSeconds).toBeLessThanOrEqual(60);
+    expect(refused.message).toMatch(/Try again in 1 minute\.$/);
+    await age(2);
+    for (let i = 0; i < 3; i++)
+      expect(await send({ email: "roll@example.test" })).toEqual({ ok: true });
+    expect(await send({ email: "roll@example.test" })).toMatchObject({ limit: 5, used: 5 });
   });
 
   it("sends one inbox at most 30 codes an hour from every app, ignoring +tags", async () => {
@@ -420,7 +442,7 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
     );
     await pool.query("update app_auth_codes set expires_at = now() - interval '1 second'");
     const { rowCount: ended } = await pool.query(
-      "update app_auth_limits set window_ends_at = now() - interval '1 second' where hits = 1",
+      "update app_auth_limits set expires_at = now() - interval '1 second' where cardinality(hits) = 1",
     );
     const { rows: total } = await pool.query<{ n: number }>(
       "select count(*)::int as n from app_auth_limits",

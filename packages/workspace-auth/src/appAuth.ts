@@ -23,10 +23,11 @@ interface Limit {
   max: number;
   minutes: number;
 }
-// A code allows 5 tries and one app sends an address at most 20 codes a day,
-// so guessing gets at most 100 tries a day at a one-in-a-million code. The
-// inbox limit is above one network's, so one network can't stop an address
-// getting codes from every app.
+// Each limit counts the requests in the window that ends now. A code allows 5
+// tries and one app sends an address at most 20 codes a day, so guessing gets
+// at most 100 tries a day at a one-in-a-million code. The price is that anyone
+// who knows an address can use up its codes for one app for a day, or from two
+// networks its codes from every app for an hour. Failed checks lock no one out.
 const LIMITS = {
   sendFromNetwork: { said: "This network already asked for", max: 20, minutes: 60 },
   sendToAppAddress: { said: "This address already asked this app for", max: 5, minutes: 15 },
@@ -120,16 +121,19 @@ export function createAppAuth(options: {
     }));
     return inTransaction(pool, async (client) => {
       // Sorted, so two sends that share buckets lock them in the same order.
+      // A bucket keeps the time of each request inside its window. The oldest
+      // one leaving the window is when the next request fits.
       const { rows } = await client.query<{ bucket: string; hits: number; retry: number }>(
-        `insert into app_auth_limits as l (bucket, window_ends_at, hits)
-         select bucket, now() + make_interval(mins => minutes), 1
+        `insert into app_auth_limits as l (bucket, hits, expires_at)
+         select bucket, array[now()], now() + make_interval(mins => minutes)
          from unnest($1::text[], $2::int[]) as t (bucket, minutes)
          order by bucket
          on conflict (bucket) do update set
-           hits = case when l.window_ends_at <= now() then 1 else l.hits + 1 end,
-           window_ends_at = case when l.window_ends_at <= now()
-             then excluded.window_ends_at else l.window_ends_at end
-         returning bucket, hits, ceil(extract(epoch from window_ends_at - now()))::int as retry`,
+           hits = array(select hit from unnest(l.hits || now()) as hit
+             where hit > now() - (excluded.expires_at - now()) order by hit),
+           expires_at = excluded.expires_at
+         returning bucket, cardinality(hits) as hits,
+           ceil(extract(epoch from hits[1] + (expires_at - now()) - now()))::int as retry`,
         [checks.map((check) => check.bucket), checks.map((check) => check.limit.minutes)],
       );
       for (const { limit, bucket } of checks) {
@@ -261,13 +265,13 @@ export async function purgeAppSignInWorkspaces(
   );
 }
 
-/** Deletes expired sessions and codes, and limit windows that have ended. */
+/** Deletes expired sessions and codes, and limits with no request left in their window. */
 export async function sweepAppSignIns(pool: Pool): Promise<void> {
   await ignoringMissingTables(() =>
     pool.query(
       `with sessions as (delete from app_auth_sessions where expires_at <= now()),
          codes as (delete from app_auth_codes where expires_at <= now())
-       delete from app_auth_limits where window_ends_at <= now()`,
+       delete from app_auth_limits where expires_at <= now()`,
     ),
   );
 }

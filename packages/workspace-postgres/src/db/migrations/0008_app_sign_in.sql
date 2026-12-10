@@ -34,10 +34,12 @@ create table if not exists app_auth_codes (
 create index if not exists app_auth_codes_expires_at on app_auth_codes (expires_at);
 
 -- Sign-in limits. A bucket names a keyed hash of what it counts (an address,
--- a network address, or an app owner), never the value itself.
+-- a network address, or an app owner), never the value itself, and keeps the
+-- time of each request still inside its window. It expires when the last one
+-- leaves.
 create table if not exists app_auth_limits (
   bucket text primary key,
-  window_ends_at timestamptz not null,
-  hits integer not null check (hits >= 1)
+  hits timestamptz[] not null,
+  expires_at timestamptz not null
 );
-create index if not exists app_auth_limits_window_ends_at on app_auth_limits (window_ends_at);
+create index if not exists app_auth_limits_expires_at on app_auth_limits (expires_at);
