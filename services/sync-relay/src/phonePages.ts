@@ -7,7 +7,8 @@ import { validateUserWritePath } from "@dohc/workspace-core";
 import { hiddenFile } from "./accountFeed";
 import { badRequest, notFound, RelayError } from "./errors";
 import type { createLiveTickets } from "./liveTickets";
-import { pathShown, phoneMember, type PhoneMember } from "./phoneMember";
+import { pathShown, type PhoneMember } from "./phoneMember";
+import { memberShare } from "./storage/workspaceStanding";
 import { serviceHostReadiness, type ServiceHostReadinessHost } from "./serviceHostEnrollmentRoutes";
 import { authorizeNamedLiveEditShareGrant } from "./shareAuthorization";
 import { fileSideOf, MAX_SHARE_PATH_CHARS, pathLevel } from "./shareFilter";
@@ -248,7 +249,7 @@ export function createPhonePages(options: {
     path: string,
     objectId: string,
   ): string | null {
-    const live = phoneMember(storage, workspaceId, userId);
+    const live = memberShare(storage, workspaceId, userId, "read");
     if (
       !live ||
       live.grantId !== member.grantId ||

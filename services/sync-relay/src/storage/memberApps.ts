@@ -6,6 +6,7 @@ import type { SqliteDb } from "./types";
 import type { StorageContext } from "./context";
 import { initializeMarkedTable } from "./publicationSchema";
 import { getWorkspaceMembership, workspaceRoleOf } from "./workspaceMembers";
+import { standingFor, standingRefusalError } from "./workspaceStanding";
 import {
   assertPublishingNotHeld,
   putPublicationBlob,
@@ -103,9 +104,8 @@ export function memberAppSetting(storage: StorageContext, workspaceId: string) {
 }
 
 function requireManager(storage: StorageContext, workspaceId: string, userId: string) {
-  const role = workspaceRoleOf(storage, workspaceId, userId)?.role;
-  if (!role) throw notFound();
-  if (role === "member") throw relayError("members_forbidden");
+  const manager = standingFor(storage, workspaceId, userId, "memberApps");
+  if (!manager.ok) throw standingRefusalError(manager.reason);
 }
 
 /** Every member reads the switch, so a Member's computer can tell them sharing is off before they upload. */

@@ -3,7 +3,7 @@ import type { WorkspaceSearchResult } from "@dohc/workspace-contracts/retrieval"
 import { EngineRequestError } from "@dohc/workspace-engine-client/daemon";
 import { afterEach, describe, expect, it } from "vitest";
 import { RelayError } from "./errors";
-import { phoneMember } from "./phoneMember";
+import { memberShare } from "./storage/workspaceStanding";
 import { parsePhoneSearchArgs, searchWorkspacePages, type PhoneSearchFiles } from "./phoneSearch";
 import { closeTestStorages, testStorage } from "./testing";
 
@@ -97,8 +97,8 @@ async function memberFixture(rules: ReadonlyArray<{ folder: string; yaml: string
       }),
     ).toMatchObject({ ok: true });
   }
-  const member = phoneMember(storage, "trip", "ben");
-  if (!member) throw new Error("expected phoneMember");
+  const member = memberShare(storage, "trip", "ben", "read");
+  if (!member) throw new Error("expected memberShare");
   return member;
 }
 
