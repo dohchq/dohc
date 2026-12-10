@@ -683,6 +683,16 @@ it("preserves and delivers owner drafts across two real native replicas and auth
         },
       });
       Y.applyUpdate(rendererDoc, provider.initialUpdate);
+      // A wait on the open provider fails with what it saw, so the proof reports its stage.
+      const within = <T>(work: Promise<T>, failure: () => string) =>
+        Promise.race([
+          work,
+          new Promise<never>((_, reject) =>
+            AbortSignal.timeout(30000).addEventListener("abort", () =>
+              reject(new Error(failure())),
+            ),
+          ),
+        ]);
       async function expectProviderText(text: string, run: () => Promise<unknown>) {
         let observed!: () => void;
         const update = new Promise<void>((resolve) => {
@@ -695,7 +705,11 @@ it("preserves and delivers owner drafts across two real native replicas and auth
         try {
           await run();
           check();
-          await update;
+          await within(
+            update,
+            () =>
+              `The open provider never showed ${JSON.stringify(text)}. It shows ${JSON.stringify(yDocToMarkdown(rendererDoc))}.`,
+          );
           expect(yDocToMarkdown(provider.doc)).toBe(text);
         } finally {
           updateObserved = undefined;
@@ -743,7 +757,10 @@ it("preserves and delivers owner drafts across two real native replicas and auth
       let providerDraft: YdocOwnerDraftPendingError["draft"];
       try {
         expect(await first.pass()).toBe("empty");
-        providerDraft = await enrollmentRefresh;
+        providerDraft = await within(
+          enrollmentRefresh,
+          () => "The open provider never refreshed to owner A's enrolled draft.",
+        );
       } finally {
         ownerRefreshObserved = undefined;
       }
@@ -1048,7 +1065,12 @@ it("preserves and delivers owner drafts across two real native replicas and auth
     } catch (error) {
       console.error(
         "Owner proof failed",
-        JSON.stringify({ stage: results.stage, engineRefusals: results.engineRefusals }),
+        JSON.stringify({
+          stage: results.stage,
+          engineRefusals: results.engineRefusals,
+          deliveryRefusals: results.deliveryRefusals,
+          providerError: results.providerError,
+        }),
       );
       try {
         writeFileSync(
