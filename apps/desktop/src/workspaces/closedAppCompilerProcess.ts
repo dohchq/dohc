@@ -119,6 +119,7 @@ export async function compileClosedAppInProcess(
       sha256(await readFile(capturedRuntime.workerPath)),
     ).catch(() => null),
   ]);
+  if (signal?.aborted) throw new CompilerProcessError("cancelled", "Compiler cancelled.");
   const compiler = {
     recipe: "dohc-closed-app-v5" as const,
     version: `${version}+kit-${builtins.digest}`,

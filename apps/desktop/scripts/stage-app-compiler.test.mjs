@@ -326,6 +326,11 @@ createRoot(document.getElementById("root")!).render(<AppShell><StatCard label="S
       );
       // Approving an unchanged app reuses the build its review verified, so no compiler starts.
       assert.deepEqual(await compile(kitRequest, kitBounds), kitResult);
+      // Aborting while pre-cache checks are pending still rejects as cancelled on a cache hit.
+      const abortOnHit = new AbortController();
+      const pendingHit = compile(kitRequest, kitBounds, abortOnHit.signal);
+      abortOnHit.abort();
+      await assert.rejects(pendingHit, { name: "CompilerProcessError", reason: "cancelled" });
       // Replacing worker.mjs misses the cache and attempts to spawn a new worker.
       await writeFile(join(destination, "worker.mjs"), "changed");
       await assert.rejects(compile(kitRequest, kitBounds), {
