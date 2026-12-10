@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { runInNewContext } from "node:vm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createAppClient } from "dohc/app";
 import { bakedWaterLights, pennant, waterBase, wren } from "./game/art.ts";
 import { makeNoise } from "./game/audio.ts";
 import { EMPTY, MESSAGES, bottles } from "./game/bottles.ts";
@@ -19,25 +20,37 @@ import {
   type Opened,
 } from "./game/crates.ts";
 import { Game } from "./game/game.ts";
+import { openThings } from "./game/host.ts";
 import {
+  BEATS,
+  BOARD,
+  BOTTLE_ARRIVES,
   CRATE_LINES,
+  OPENING_LINES,
   WORK_ELSEWHERE,
   WORK_HANDOVER,
   broughtBy,
   causeOf,
   crateHint,
+  doneSteps,
   enqueue,
   hintsFor,
   meant,
+  nextCaption,
   noticeChange,
+  readMs,
+  stepOf,
   stepReaction,
   workWaits,
+  type Captions,
+  type Shown,
 } from "./game/keeper.ts";
 import { nextReaction, settle } from "./game/laws.ts";
 import { OPENING, openingScene } from "./game/opening.ts";
 import { Pace } from "./game/pace.ts";
 import { draw, restLight, worldPoint } from "./game/render.ts";
 import { islandView } from "../../apps/desktop/src/renderer/islandView.ts";
+import { parseDatasetDefinition } from "../../packages/security-contract/src/dataset.ts";
 import {
   LANDINGS,
   SPOT_TILES,
@@ -64,6 +77,7 @@ import {
   type World,
 } from "./game/world.ts";
 import {
+  FLOATING,
   Play,
   afterBottles,
   gullsFish,
@@ -716,14 +730,171 @@ describe("Workshop Island visitor", () => {
 });
 
 describe("Workshop Island keeper", () => {
-  it("keeps a reaction ahead of the beat that follows it, and lets a newer reaction replace it", () => {
+  it("puts a reaction ahead of the story, and lets a newer reaction replace it", () => {
     const line = (text: string, beat: number | null = null) => ({ text, beat });
     // The lamp lights and the beat changes on one tick: "first-light", then beat 2's intro.
     let queue = enqueue([line("old intro", 1)], [line("first-light")], 1, false);
     queue = enqueue(queue, [line("intro", 2)], 2, false);
     expect(queue.map((each) => each.text)).toEqual(["first-light", "intro"]);
     queue = enqueue(queue, [line("swim")], 2, false);
-    expect(queue.map((each) => each.text)).toEqual(["intro", "swim"]);
+    expect(queue.map((each) => each.text)).toEqual(["swim", "intro"]);
+    // A story line waiting for Next doesn't hold a reaction back.
+    const story = (text: string) => ({ text, beat: 2, wait: true });
+    queue = enqueue([story("intro"), story("more")], [line("unknown word")], 2, false);
+    expect(queue.map((each) => each.text)).toEqual(["unknown word", "intro", "more"]);
+  });
+
+  it("gives every beat a goal and a few steps, in words a newcomer reads in one go", () => {
+    const said = [...OPENING_LINES, ...BOTTLE_ARRIVES];
+    for (let beat = 1; beat <= 7; beat++) {
+      const { goal, steps, intro, hints, about } = BEATS[beat]!;
+      expect(goal, `beat ${beat}`).not.toBe("");
+      expect(steps.length, `beat ${beat}`).toBeGreaterThan(0);
+      expect(steps.length, `beat ${beat}`).toBeLessThanOrEqual(4);
+      said.push(
+        goal,
+        ...intro,
+        ...hints,
+        ...steps.map((step) => step.text),
+        ...(about ? [about] : []),
+      );
+    }
+    said.push(...BEATS[8]!.intro);
+    for (const line of said) {
+      expect(line.length, line).toBeLessThan(90);
+      // dohc's words: a Collection and its records.
+      expect(line, line).not.toMatch(/ledger|table/i);
+    }
+  });
+
+  it("marks the next step of each beat along the main route", () => {
+    const at = (play: Play, opened = -1) => {
+      const island = play.island;
+      return [island.current, stepOf(BEATS[island.current]!, island, opened)];
+    };
+    const play = new Play();
+    expect(at(play)).toEqual([1, 0]);
+    // A step the island can't see, like opening Things, is done once its button is pressed.
+    expect(at(play, 0)).toEqual([1, 1]);
+    play.write("torch");
+    const torch = play.things.at(-1)!.line;
+    expect(at(play)).toEqual([1, 2]);
+    // Put down by the barrel on the way, it's still the light this goal wants.
+    play.move(torch, "pack").move(torch, "barrel");
+    expect(at(play)).toEqual([1, 2]);
+    play.move(torch, "pack");
+    expect(at(play)).toEqual([1, 3]);
+    play.move(torch, "lamp");
+    expect(at(play)).toEqual([2, 0]);
+    // A light rewritten from something on the beach is the light this step wants; one out of reach isn't.
+    const rewritten = new Play().rewrite(2, "torch");
+    expect(at(rewritten, 0)).toEqual([1, 2]);
+    expect(at(new Play().rewrite(LINES.key, "lantern"), 0)).toEqual([1, 1]);
+    play.rewrite(LINES.tree, "stone");
+    expect(at(play)).toEqual([2, 2]);
+    play.move(LINES.tree, "pack").move(LINES.tree, "stream").move(LINES.visitor, "yard");
+    expect(at(play)).toEqual([3, 0]);
+    // Sunk with the nest broken is no nearer the gate; afloat and ashore is.
+    play.rewrite(LINES.key, "stone");
+    expect(at(play, 0)).toEqual([3, 1]);
+    play.rewrite(LINES.key, "plank");
+    expect(at(play)).toEqual([3, 2]);
+    play.rewrite(LINES.key, "key").move(LINES.key, "pack").move(LINES.key, "gate");
+    expect(at(play)).toEqual([4, 0]);
+    expect(at(play, 0)).toEqual([4, 1]);
+    play.rewrite(LINES.compass, "compass");
+    expect(at(play)).toEqual([5, 0]);
+    // Back at beat 5, its buttons count as pressed, but it has none: nothing there is ticked.
+    expect(at(play, Infinity)).toEqual([5, 0]);
+    const b6 = new Play(play.things, withFlags(FLOATING)).settled();
+    b6.move(LINES.visitor, "islet");
+    expect(at(b6)).toEqual([6, 0]);
+    // A lens deleted from Things hasn't come up off the strait floor.
+    const lensless = b6.things.filter((thing) => thing.line !== LINES.lens);
+    expect(doneSteps(BEATS[6]!, new Play(lensless, withFlags(FLOATING)).island) & 1).toBe(0);
+    b6.rewrite(LINES.lens, "plank");
+    expect(at(b6)).toEqual([6, 1]);
+    b6.rewrite(LINES.lens, "lens").move(LINES.lens, "pack").move(LINES.lens, "beacon");
+    expect(at(b6)).toEqual([6, 2]);
+    b6.move(LINES.visitor, "yard").move(LINES.compass, "pack").move(LINES.compass, "north-shore");
+    b6.rewrite(LINES.compass, "plank").move(LINES.compass, "pack").move(LINES.compass, "strait-1");
+    b6.move(LINES.visitor, "islet").rewrite(LINES.compass, "compass").move(LINES.compass, "pack");
+    b6.move(LINES.compass, "beacon");
+    expect(at(b6)).toEqual([7, 0]);
+    // The compass on the beacon before the lens still leaves the lens to do first.
+    const early = new Play(b6.things, withFlags(FLOATING)).move(LINES.lens, "islet-shore");
+    expect(at(early)).toEqual([6, 1]);
+    // The compass step shows ticked, though the lens still comes first.
+    expect(doneSteps(BEATS[6]!, early.island)).toBe(0b101);
+  });
+
+  it("holds a story line until Next, and lets a reaction cut in and hand back", () => {
+    const c: Captions = { queue: [], cut: false, next: false, beat: 1, release: 0 };
+    const story = (text: string) => ({ text, beat: 1, wait: true });
+    c.queue = [story("Ah, awake."), story("Here, what's written is true.")];
+    let shown: Shown | null = nextCaption(null, c, 0);
+    expect(shown?.text).toBe("Ah, awake.");
+    // Long past any reading time, it's still there.
+    shown = nextCaption(shown, c, 60_000);
+    expect(shown?.text).toBe("Ah, awake.");
+    c.next = true;
+    shown = nextCaption(shown, c, 60_100);
+    expect(shown?.text).toBe("Here, what's written is true.");
+    // A reaction shows over it once it's been seen, then the story line comes back.
+    c.queue.push({ text: "Splash.", beat: null });
+    shown = nextCaption(shown, c, 61_500);
+    expect(shown?.text).toBe("Splash.");
+    shown = nextCaption(shown, c, 70_000);
+    expect(shown?.text).toBe("Here, what's written is true.");
+    expect(shown?.wait).toBe(true);
+    // Its beat passing takes it down.
+    c.beat = 2;
+    expect(nextCaption(shown, c, 71_000)).toBe(null);
+    // A line that doesn't wait still goes once read.
+    c.queue.push({ text: "Nothing there to pick up.", beat: null });
+    shown = nextCaption(null, c, 80_000);
+    expect(nextCaption(shown, c, 90_000)).toBe(null);
+  });
+
+  it("shows every line of a reaction before the story line comes back", () => {
+    const c: Captions = { queue: [], cut: false, next: false, beat: 1, release: 0 };
+    c.queue = [{ text: "Ah, awake.", beat: 1, wait: true }];
+    let shown = nextCaption(null, c, 0);
+    c.queue.push(...BOARD.slice(0, 3).map((text) => ({ text, beat: null })));
+    const said: string[] = [];
+    for (let now = 1000; said.length < 4; now += 500) {
+      const next = nextCaption(shown, c, now);
+      if (next && next !== shown) said.push(next.text);
+      shown = next;
+    }
+    expect(said).toEqual([...BOARD.slice(0, 3), "Ah, awake."]);
+  });
+
+  it("stops waiting for Next once the player moves on, and still gives each line time to read", () => {
+    const c: Captions = { queue: [], cut: false, next: false, beat: 1, release: 0 };
+    const story = (text: string) => ({ text, beat: 1, wait: true });
+    c.queue = [story("Ah, awake."), story("Here, what's written is true.")];
+    let shown = nextCaption(null, c, 0);
+    c.release = 1;
+    shown = nextCaption(shown, c, 1000);
+    expect(shown?.text).toBe("Ah, awake.");
+    shown = nextCaption(shown, c, readMs("Ah, awake.") + 10);
+    expect(shown?.text).toBe("Here, what's written is true.");
+    expect(shown?.wait).toBe(false);
+    // Moving on again drops the beat's own intro, let go before and still unsaid; the rest of the story stays.
+    const [first, second] = BEATS[1]!.intro;
+    c.queue = [{ text: first!, beat: 1, wait: false }, story(second!), story("Still to tell.")];
+    c.release = 1;
+    nextCaption(shown, c, readMs("Ah, awake.") + 20);
+    expect(c.queue.map((line) => [line.text, line.wait])).toEqual([
+      [second, false],
+      ["Still to tell.", false],
+    ]);
+    // Two steps on in one go, as when the torch is written before Things is opened, drops the whole intro at once.
+    c.queue = [story(first!), story(second!), story("Still to tell.")];
+    c.release = 2;
+    nextCaption(shown, c, readMs("Ah, awake.") + 30);
+    expect(c.queue.map((line) => [line.text, line.wait])).toEqual([["Still to tell.", false]]);
   });
 
   it("answers moves off the main route", () => {
@@ -3302,5 +3473,36 @@ describe("Workshop Island's sound", () => {
     const brown = makeNoise(48000, true, seeded(3));
     expect(Math.max(...brown.map(Math.abs))).toBeLessThan(3.5);
     expect(brown.some((sample) => sample !== 0)).toBe(true);
+  });
+});
+
+describe("the island in dohc's window", () => {
+  // Open beside the island asks dohc for the Things table by the ID dataset.json gives it, the only name dohc takes.
+  it("asks dohc to open Things, and its History", async () => {
+    const sent: Record<string, unknown>[] = [];
+    let answer: ((event: MessageEvent) => void) | null = null;
+    const port = {
+      postMessage: (message: Record<string, unknown>) => sent.push(message),
+      start() {},
+      close() {},
+      set onmessage(handler: (event: MessageEvent) => void) {
+        answer = handler;
+      },
+    } as unknown as MessagePort;
+    const client = createAppClient({ port });
+    const dataset = parseDatasetDefinition(
+      JSON.parse(readFileSync(join(here, "dataset.json"), "utf8")),
+    );
+    const things = dataset.tables.find((table) => table.sqlName === "things")!.tableId;
+    for (const [input, history] of [
+      [{}, false],
+      [{ history: true }, true],
+    ] as const) {
+      const opened = openThings(client, input);
+      expect(sent.at(-1)).toMatchObject({ op: "host.openCollection", table: things, history });
+      answer!({ data: { id: sent.at(-1)!.id, ok: true, value: true } } as MessageEvent);
+      await expect(opened).resolves.toBe(true);
+    }
+    client.close();
   });
 });

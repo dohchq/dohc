@@ -110,34 +110,145 @@ body {
   pointer-events: none;
 }
 
-/* A narrow pane: the caption spans it, so it sits above the sound button. */
-@media (max-width: 520px) {
+/* A narrow pane: the caption, with Next, reaches the sound button, so it sits above it. */
+@media (max-width: 720px) {
   .island-caption {
     bottom: 48px;
   }
 }
 
-/* Where to look in dohc: a chip at the left edge, pointing at the sidebar. */
-.island-pointer {
+/* A story line waits for a click or Enter. */
+.island-caption-wait {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.island .island-next {
+  margin-left: 10px;
+  padding: 4px 8px;
+  font-size: 12px;
+  vertical-align: 1px;
+}
+
+.island-next kbd {
+  margin-left: 4px;
+  font: 500 11px/1 var(--wi-mono);
+  opacity: 0.75;
+}
+
+/* What to do: top left, clear of the cards on the right. */
+.island-goal,
+.island .island-goal-show {
   position: absolute;
   top: 12px;
   left: 12px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  max-width: calc(100% - 24px);
-  padding: 6px 6px 6px 10px;
-  border-radius: 10px;
-  background: var(--wi-card);
-  color: var(--wi-card-ink);
-  font: 600 13px/1.2 var(--wi-font);
   box-shadow: var(--wi-shadow);
-  animation: wi-nudge 1.6s ease-in-out infinite;
 }
 
-.island-pointer-arrow {
-  color: var(--wi-accent);
-  font-size: 11px;
+.island-goal {
+  width: min(300px, calc(100% - 24px));
+  box-sizing: border-box;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--wi-card);
+  color: var(--wi-card-ink);
+  font: 400 13px/1.4 var(--wi-font);
+  animation: wi-rise 220ms ease-out;
+}
+
+.island-goal-head {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.island-goal h2 {
+  margin: 0;
+  font-size: 16px;
+  text-wrap: balance;
+}
+
+.island .island-goal-head button {
+  padding: 2px 4px;
+  font-size: 12px;
+}
+
+.island-goal p {
+  margin: 4px 0 0;
+}
+
+.island-goal-count {
+  color: var(--wi-card-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.island-goal ol {
+  margin: 10px 0 0;
+  padding-left: 20px;
+}
+
+.island-goal li + li {
+  margin-top: 6px;
+}
+
+.island-goal li:not(.now) {
+  color: var(--wi-card-muted);
+}
+
+.island-goal li.now {
+  font-weight: 600;
+}
+
+/* A done step folds to one ticked line. */
+.island-goal li.done {
+  margin-left: -20px;
+  list-style: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Inside the line, so the fold's overflow keeps the tick. */
+.island-goal li.done::before {
+  content: "✓";
+  display: inline-block;
+  width: 20px;
+}
+
+.island-goal li .island-card-actions {
+  margin-top: 6px;
+  font-weight: 400;
+}
+
+.island-goal li b {
+  display: block;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--wi-card-line);
+  font-weight: 600;
+}
+
+.island-goal-about {
+  padding-top: 8px;
+  border-top: 1px solid var(--wi-card-line);
+  color: var(--wi-card-muted);
+  font-size: 12px;
+}
+
+.island .island-goal-show {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+/* A narrow pane keeps the island in view: the goal and the steps left. */
+@media (max-width: 520px) {
+  .island-goal li.done,
+  .island-goal-about {
+    display: none;
+  }
 }
 
 .island-card {
@@ -317,21 +428,6 @@ body {
   background: radial-gradient(circle at 50% 50%, rgba(250, 240, 214, 0.18), rgba(8, 12, 22, 0.86));
 }
 
-.island-keys {
-  position: absolute;
-  left: 50%;
-  /* Below the pointer row, so the two never cover each other on a narrow window. */
-  top: 60px;
-  transform: translateX(-50%);
-  margin: 0;
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: rgba(10, 16, 28, 0.6);
-  color: #f6efdf;
-  font: 500 12px/1 var(--wi-font);
-  pointer-events: none;
-}
-
 .island .island-mute {
   position: absolute;
   right: 12px;
@@ -353,12 +449,6 @@ body {
 @keyframes wi-fade {
   from {
     opacity: 0;
-  }
-}
-
-@keyframes wi-nudge {
-  50% {
-    translate: -3px 0;
   }
 }
 

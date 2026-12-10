@@ -225,6 +225,32 @@ function inIsland({ app }: Awaited<ReturnType<typeof launchDesktopApp>>, script:
   }, script);
 }
 
+// A real click in the island, routed from dohc's window as a mouse's is. dohc acts on an app's request to open a table
+// only for a press in the app.
+async function pressIsland(
+  desktop: Awaited<ReturnType<typeof launchDesktopApp>>,
+  selector: string,
+) {
+  const view = (await desktop.page
+    .locator('[data-testid="app-view-webview"]:visible')
+    .boundingBox())!;
+  const [frameX, frameY, x, y] = await desktop.app.evaluate(async ({ webContents }, selector) => {
+    const guest = webContents
+      .getAllWebContents()
+      .find((contents) => contents.getType() === "webview");
+    const frame = guest?.mainFrame.framesInSubtree.find((entry) => entry.url === "about:srcdoc");
+    if (!guest || !frame) throw Error("The app has not loaded.");
+    const corner = (await guest.mainFrame.executeJavaScript(
+      "(() => { const r = document.querySelector('iframe').getBoundingClientRect(); return [r.left, r.top]; })()",
+    )) as number[];
+    const middle = (await frame.executeJavaScript(
+      `(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`,
+    )) as number[];
+    return [...corner, ...middle];
+  }, selector);
+  await desktop.page.mouse.click(view.x + frameX! + x!, view.y + frameY! + y!);
+}
+
 // A UI audit takes Play's wait in each look; other runs take it once, as the window opens.
 const LOOKS = SHOT_DIR
   ? (["light", "dark", "reduced"] as const).flatMap((look) =>
@@ -348,8 +374,8 @@ for (const { look, width, name } of LOOKS)
       await page.keyboard.press("ArrowRight");
       await expect.poll(() => inApp(startLine)).toBe(null);
       await expect
-        .poll(() => inApp(`document.querySelector(".island-keys")?.textContent ?? null`))
-        .toBe("Walk with the arrow keys or a click. Click a thing, or press E, to pick it up.");
+        .poll(() => inApp(`document.querySelector(".island-goal h2")?.textContent ?? null`))
+        .toBe("Light the lamp.");
       await shoot(page, "workshop-island-burst");
     } finally {
       await printConsole().catch(() => {});
@@ -423,6 +449,36 @@ test("Add Workshop Island again, after its folder is gone, opens Review app: the
     await add();
     await expect(page.getByTestId("app-publication-dialog")).toBeVisible({ timeout: 120_000 });
     await shoot(page, "workshop-island-add-again-review");
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("the island's Open shows the Things table beside it", async () => {
+  test.setTimeout(240_000);
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    await trustOpenWorkspace(desktop);
+    await openExplorerView(page);
+    await page.getByRole("button", { name: "Apps actions" }).click();
+    await page.getByRole("menuitem", { name: "Add Workshop Island" }).click();
+    await expect
+      .poll(() => inIsland(desktop!, startLine).catch(() => null), { timeout: 120_000 })
+      .toBe("Press any key");
+    await pressIsland(desktop, "canvas.island-canvas");
+    const open = `document.querySelector(".island-goal li.now button")?.textContent ?? null`;
+    await expect.poll(() => inIsland(desktop!, open)).toBe("Open Things");
+    await pressIsland(desktop, ".island-goal li.now button");
+    const beside = page.getByRole("region", { name: "Editor group 2" });
+    await expect(beside.getByRole("columnheader", { name: "Word" })).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(beside.getByRole("columnheader", { name: "Where" })).toBeVisible();
+    await shoot(page, "workshop-island-open-things");
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }

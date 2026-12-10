@@ -7,9 +7,11 @@ A small night island where what's written is true. Everything the sea brought is
 - Arrow keys or WASD walk, or click where you want to go.
 - E picks a thing up or puts it down. Put things in water to see what the current does.
 - R opens the thing you're pointing at in **Things**, ready to rewrite.
+- Click the fallen tree to open its record.
+- Enter, or a click on the keeper's line, goes to the next line of the story.
 - Q shows every thing's line number. H asks the keeper for a hint. M turns the sound off.
 
-The keeper points at the dohc controls you need: **Things** in the sidebar, then its **History** panel, then this folder's `world.json`.
+**What to do**, top left, gives each part of the story's goal and steps, with buttons that open **Things**, its **History**, or the record a step is about. A puzzle step's **Hint** shows its answer.
 
 ## Crates from your work
 
