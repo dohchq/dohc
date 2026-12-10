@@ -21,6 +21,7 @@ import {
 } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
+import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useAccountStores, useSignIn } from "../account/AccountProvider";
 import { canWriteFiles } from "../server/fileWrites";
@@ -79,7 +80,14 @@ import {
 } from "./conversationWrites";
 import { PicturesProvider } from "./MessageFiles";
 import { MessageRow, PostRow } from "./MessageRow";
-import { JumpToLatest } from "./JumpToLatest";
+import {
+  JumpToLatest,
+  JumpToUnread,
+  NewLine,
+  nextUnreadSeen,
+  useUnreadOnce,
+  type UnreadSeen,
+} from "./JumpToLatest";
 import { useChatFiles, type ChatFiles } from "./useChatFiles";
 import { ComposerBar, RevealAboveComposer, useRevealAboveComposer } from "./revealAboveComposer";
 import { createDraftLanes } from "./drafts";
@@ -96,8 +104,11 @@ import {
   localMessage,
   localAuthor,
   type ConversationItem,
+  type Unread,
   serverMessage,
   segmentWords,
+  streamUnread,
+  threadUnread,
   withLinks,
 } from "./serverMessages";
 import { phoneMentions, type PhoneMention } from "./mentionDraft";
@@ -1241,6 +1252,11 @@ function Stream({
     () => (shownLane ? <LaneSwitch lane={shownLane} onChoose={chooseLane} /> : null),
     [shownLane, chooseLane],
   );
+  const unread = useUnreadOnce(
+    `${data?.workspaceId ?? ""}:${groupId}:${shownLane ?? ""}`,
+    !feed && stream !== null && items !== undefined && !state.fromCache && chats != null,
+    () => streamUnread(items ?? [], stream?.readPosition ?? null, group?.unreadCount ?? 0),
+  );
   return (
     <Conversation
       title={chatTitle(
@@ -1251,6 +1267,7 @@ function Stream({
       messages={messages}
       retry={retry}
       feed={feed}
+      unread={unread}
       {...(lanes ? { lanes } : {})}
       wakes={wakes.view}
       retryWakes={wakes.retry}
@@ -1359,6 +1376,17 @@ function Thread({
   const byIdNow = useLatest(byId);
   const answersOf = writes?.answers;
   const answers = useMemo(() => answersOf?.(() => byIdNow.current, noPosts), [answersOf, byIdNow]);
+  // Snapshot the chat list's per-thread unread count once when the thread opens, without subscribing Thread to chat-list updates.
+  const unread = useUnreadOnce(
+    `${data?.workspaceId ?? ""}:${threadId}`,
+    thread !== null && !state.fromCache,
+    () => {
+      const chats = data?.state(views.chats).value;
+      const unreadCount =
+        chats?.reduce((found, group) => found || (group.unreadByThread[threadId] ?? 0), 0) ?? 0;
+      return threadUnread(thread?.messages ?? [], unreadCount);
+    },
+  );
   const wakeTarget = useMemo<WakeTarget>(() => ({ kind: "thread", threadId }), [threadId]);
   const wakeThreads = useMemo(() => (thread ? new Set([threadId]) : null), [thread, threadId]);
   const writable = writes !== undefined && !writes.actions.blocked && !data?.joined;
@@ -1375,6 +1403,7 @@ function Thread({
       state={state}
       messages={messages}
       retry={retry}
+      unread={unread}
       wakes={wakes.view}
       retryWakes={wakes.retry}
       wakeRetries={wakes.retries}
@@ -1402,6 +1431,7 @@ const Conversation = memo(function Conversation({
   messages,
   retry,
   feed = false,
+  unread = null,
   lanes,
   wakes,
   retryWakes,
@@ -1423,6 +1453,8 @@ const Conversation = memo(function Conversation({
   retry(): void;
   /** A posts Group's feed: newest first, from the top, each post drawn as one. */
   feed?: boolean;
+  /** Where the reader's unread messages started when the conversation opened, which the New line marks. */
+  unread?: Unread | null;
   lanes?: ReactNode;
   /** The wakes of the messages its read shows, as last read, or null before a read. */
   wakes: WakeView | null;
@@ -1473,8 +1505,11 @@ const Conversation = memo(function Conversation({
   const drawn = useMemo(() => (messages ?? EMPTY_MESSAGES).map(linked), [messages, linked]);
   const drawnLocal = useMemo(() => local?.map(linked), [local, linked]);
   const items = useMemo(
-    () => (feed ? feedItems(drawn, drawnLocal) : conversationItems(drawn, Date.now(), drawnLocal)),
-    [drawn, drawnLocal, feed],
+    () =>
+      feed
+        ? feedItems(drawn, drawnLocal)
+        : conversationItems(drawn, Date.now(), drawnLocal, unread),
+    [drawn, drawnLocal, feed, unread],
   );
   // A post this phone adds goes at the feed's top, so the feed shows it there.
   const localCount = local?.length ?? 0;
@@ -1488,7 +1523,7 @@ const Conversation = memo(function Conversation({
   const anchorIndex =
     anchor === null
       ? -1
-      : items.findIndex((item) => item.type !== "day" && item.message.id === anchor);
+      : items.findIndex((item) => item.type === "message" && item.message.id === anchor);
   // Only a post shows its replies' link.
   const openReplies = useCallback(
     (entry: Message) => {
@@ -1509,15 +1544,49 @@ const Conversation = memo(function Conversation({
     },
     [data],
   );
+  // While the New line hasn't been on screen, a pill over the list goes up to it.
+  // Keep one stable viewability callback from mount in chats so LegendList always reports when the New line arrives.
+  const reduced = useReducedMotion();
+  const unreadIndex = items.findIndex((item) => item.type === "unread");
+  const tracksUnread = unreadIndex >= 0;
+  const [unreadSeen, setUnreadSeen] = useState<UnreadSeen | null>(null);
+  const viewabilityNow = useLatest({ onShown, tracksUnread, unread });
   const onViewableItemsChanged = useMemo(
     () =>
-      onShown &&
-      (({ viewableItems }: OnViewableItemsChangedInfo<ConversationItem>) =>
-        onShown(
-          viewableItems.flatMap(({ item }) => (item.type === "day" ? [] : [item.message.id])),
-        )),
-    [onShown],
+      feed
+        ? undefined
+        : ({ viewableItems }: OnViewableItemsChangedInfo<ConversationItem>) => {
+            const current = viewabilityNow.current;
+            current.onShown?.(
+              viewableItems.flatMap(({ item }) =>
+                item.type === "message" ? [item.message.id] : [],
+              ),
+            );
+            if (current.tracksUnread)
+              setUnreadSeen((seen) =>
+                nextUnreadSeen(
+                  seen,
+                  current.unread,
+                  viewableItems.some(({ item }) => item.type === "unread"),
+                ),
+              );
+          },
+    [feed, viewabilityNow],
   );
+  const jumpToUnread =
+    tracksUnread && unread && unreadSeen?.unread === unread && unreadSeen.state === "away" ? (
+      <JumpToUnread
+        count={unread.count}
+        onPress={() => {
+          setUnreadSeen({ unread, state: "seen" });
+          void list.current?.scrollToIndex({
+            index: unreadIndex,
+            animated: !reduced,
+            viewPosition: 0,
+          });
+        }}
+      />
+    ) : null;
   // Only a message the content read shows takes wakes, by its ID; one only this phone has never does. Its lines stay
   // while a read fails: the failure shows once for the conversation, below, not under every message, and no line
   // offers Try again until a read works.
@@ -1534,6 +1603,7 @@ const Conversation = memo(function Conversation({
             </Text>
           </View>
         );
+      if (item.type === "unread") return <NewLine />;
       const own =
         item.message.local === undefined ? wakes?.byMessage.get(item.message.id) : undefined;
       const wakesOf = own
@@ -1676,43 +1746,48 @@ const Conversation = memo(function Conversation({
                 firstRead
               ) : items.length === 0 ? (
                 <EmptyLine text={workspaceWords.noMessages} />
-              ) : composer === undefined ? (
-                <LegendList
-                  key={feed ? "feed" : "chat"}
-                  ref={list}
-                  data={items}
-                  extraData={wakeData}
-                  keyExtractor={keyOf}
-                  getItemType={itemType}
-                  estimatedItemSize={64}
-                  {...ends}
-                  {...(onViewableItemsChanged
-                    ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
-                    : {})}
-                  contentContainerStyle={readOnlyContent}
-                  renderItem={renderItem}
-                />
               ) : (
-                // Where writes are on, the list rides the keyboard with the composer, and its end clears the composer.
-                <KeyboardAwareLegendList
-                  key={feed ? "feed" : "chat"}
-                  ref={list}
-                  data={items}
-                  extraData={wakeData}
-                  keyExtractor={keyOf}
-                  getItemType={itemType}
-                  estimatedItemSize={64}
-                  {...ends}
-                  keyboardOffset={Math.max(0, dockOffset(insets.bottom).opened)}
-                  keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-                  onScrollBeginDrag={dismissOnDrag}
-                  keyboardShouldPersistTaps="handled"
-                  {...(onViewableItemsChanged
-                    ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
-                    : {})}
-                  contentContainerStyle={writableContent}
-                  renderItem={renderItem}
-                />
+                <View style={styles.screen}>
+                  {composer === undefined ? (
+                    <LegendList
+                      key={feed ? "feed" : "chat"}
+                      ref={list}
+                      data={items}
+                      extraData={wakeData}
+                      keyExtractor={keyOf}
+                      getItemType={itemType}
+                      estimatedItemSize={64}
+                      {...ends}
+                      {...(onViewableItemsChanged
+                        ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
+                        : {})}
+                      contentContainerStyle={readOnlyContent}
+                      renderItem={renderItem}
+                    />
+                  ) : (
+                    // Where writes are on, the list rides the keyboard with the composer, and its end clears the composer.
+                    <KeyboardAwareLegendList
+                      key={feed ? "feed" : "chat"}
+                      ref={list}
+                      data={items}
+                      extraData={wakeData}
+                      keyExtractor={keyOf}
+                      getItemType={itemType}
+                      estimatedItemSize={64}
+                      {...ends}
+                      keyboardOffset={Math.max(0, dockOffset(insets.bottom).opened)}
+                      keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+                      onScrollBeginDrag={dismissOnDrag}
+                      keyboardShouldPersistTaps="handled"
+                      {...(onViewableItemsChanged
+                        ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
+                        : {})}
+                      contentContainerStyle={writableContent}
+                      renderItem={renderItem}
+                    />
+                  )}
+                  {jumpToUnread}
+                </View>
               )}
               {feed || items.length === 0 ? null : (
                 <JumpToLatest list={list} above={composer ? composerHeight : insets.bottom} />

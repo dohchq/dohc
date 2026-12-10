@@ -33,15 +33,24 @@ import {
   type LayoutChangeEvent,
 } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
+import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccountStores, useDirectState, useSignIn } from "../account/AccountProvider";
 import { ProblemLine } from "../account/ProblemLine";
 import { HeaderButton } from "../AndroidHeader";
 import { choose } from "../confirm";
 import { dockOffset } from "../conversation/Composer";
+import {
+  JumpToUnread,
+  NewLine,
+  nextUnreadSeen,
+  useUnreadOnce,
+  type UnreadSeen,
+} from "../conversation/JumpToLatest";
 import { MessageRow } from "../conversation/MessageRow";
 import {
   conversationItems,
+  directUnread,
   personAuthor,
   timeOf,
   type ConversationItem,
@@ -394,18 +403,10 @@ export function DirectConversationScreen() {
       direct.markRead(activeId, readThrough);
   }, [direct, activeId, conversation, readThrough]);
 
-  const onViewableItemsChanged = useCallback(
-    ({ viewableItems }: OnViewableItemsChangedInfo<ConversationItem>) => {
-      const known = onScreenRef.current;
-      let added = false;
-      for (const { item } of viewableItems) {
-        if (item.type !== "message" || known.has(item.message.id)) continue;
-        known.add(item.message.id);
-        added = true;
-      }
-      if (added) updateReadThrough();
-    },
-    [updateReadThrough],
+  // Where the unread messages started when the conversation opened, kept as read marks land.
+  // Count only messages from the other person so your own newer messages don't shift the New line.
+  const unread = useUnreadOnce(activeId ?? "", messages !== null && conversation !== null, () =>
+    directUnread(messages ?? [], signIn.userId, conversation?.unread ?? 0),
   );
 
   const messageById = useMemo(
@@ -426,10 +427,37 @@ export function DirectConversationScreen() {
               return made;
             }),
             Date.now(),
+            [],
+            unread,
           )
         : [],
-    [messages, drawn, signIn.userId],
+    [messages, drawn, signIn.userId, unread],
   );
+  const unreadIndex = items.findIndex((item) => item.type === "unread");
+  const tracksUnread = unreadIndex >= 0;
+  // Until the New line has been on screen, a pill over the list goes up to it.
+  const [unreadSeen, setUnreadSeen] = useState<UnreadSeen | null>(null);
+  const unreadViewRef = useRef({ tracksUnread, unread });
+  unreadViewRef.current = { tracksUnread, unread };
+  const onViewableItemsChanged = useCallback(
+    ({ viewableItems }: OnViewableItemsChangedInfo<ConversationItem>) => {
+      const known = onScreenRef.current;
+      let added = false;
+      let shows = false;
+      for (const { item } of viewableItems) {
+        if (item.type === "unread") shows = true;
+        if (item.type !== "message" || known.has(item.message.id)) continue;
+        known.add(item.message.id);
+        added = true;
+      }
+      if (added) updateReadThrough();
+      const current = unreadViewRef.current;
+      if (current.tracksUnread)
+        setUnreadSeen((seen) => nextUnreadSeen(seen, current.unread, shows));
+    },
+    [updateReadThrough],
+  );
+  const reduced = useReducedMotion();
 
   const retryKey =
     activeId ?? (initialPick ? `pick:${initialPick.workspaceId}:${initialPick.memberId}` : null);
@@ -773,6 +801,7 @@ export function DirectConversationScreen() {
           </View>
         );
       }
+      if (item.type === "unread") return <NewLine />;
       const raw = messageById.get(item.message.id);
       return (
         <MessageRow
@@ -853,25 +882,43 @@ export function DirectConversationScreen() {
           onRetry={retryAll}
         />
       ) : (
-        <List
-          ref={listRef}
-          data={items}
-          keyExtractor={keyOf}
-          getItemType={typeOf}
-          estimatedItemSize={64}
-          alignItemsAtEnd
-          initialScrollAtEnd
-          maintainScrollAtEnd
-          maintainVisibleContentPosition
-          onViewableItemsChanged={onViewableItemsChanged}
-          viewabilityConfig={ON_SCREEN}
-          keyboardDismissMode="interactive"
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={contentContainerStyle}
-          ListHeaderComponent={listHeader}
-          ListEmptyComponent={listEmpty}
-          renderItem={renderItem}
-        />
+        <View style={styles.screen}>
+          <List
+            ref={listRef}
+            data={items}
+            keyExtractor={keyOf}
+            getItemType={typeOf}
+            estimatedItemSize={64}
+            alignItemsAtEnd
+            initialScrollAtEnd
+            maintainScrollAtEnd
+            maintainVisibleContentPosition
+            onViewableItemsChanged={onViewableItemsChanged}
+            viewabilityConfig={ON_SCREEN}
+            keyboardDismissMode="interactive"
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={contentContainerStyle}
+            ListHeaderComponent={listHeader}
+            ListEmptyComponent={listEmpty}
+            renderItem={renderItem}
+          />
+          {tracksUnread &&
+          unread &&
+          unreadSeen?.unread === unread &&
+          unreadSeen.state === "away" ? (
+            <JumpToUnread
+              count={unread.count}
+              onPress={() => {
+                setUnreadSeen({ unread, state: "seen" });
+                void listRef.current?.scrollToIndex({
+                  index: unreadIndex,
+                  animated: !reduced,
+                  viewPosition: 0,
+                });
+              }}
+            />
+          ) : null}
+        </View>
       )}
       {showFooter ? (
         <DirectComposer

@@ -3,14 +3,17 @@ import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "../server/workspaceReads";
 import {
   asPost,
-  conversationItems,
-  feedItems,
-  localMessage,
   bodyBlocks,
   bodySegments,
+  conversationItems,
+  directUnread,
+  feedItems,
   localAuthor,
+  localMessage,
   segmentWords,
   serverMessage,
+  streamUnread,
+  threadUnread,
   timeOf,
   withLinks,
 } from "./serverMessages";
@@ -403,5 +406,136 @@ describe("a server message drawn again", () => {
 
     const plain = serverMessage(entry("a2", "agent", "Nova", 1), null, fills);
     expect(plain.author).toEqual({ id: "agent:Nova", name: "Nova", kind: "agent" });
+  });
+});
+
+describe("a file link the message attached", () => {
+  const attached = (body: string, attachments: ChatMessage["attachments"]) =>
+    withLinks(serverMessage({ ...entry("m", "human", "Ice", 0), body, attachments }, null, []), [])
+      .body;
+
+  it("keeps the attached file's object, exact path first, then without edge spaces", () => {
+    expect(
+      attached("@[a.pdf] @[ b.png ] @[c.md] @[a.pdf]", [
+        { objectId: "obj-b", pathHint: "b.png" },
+        { objectId: "obj-a", pathHint: "a.pdf" },
+        { objectId: null, pathHint: "c.md" },
+      ]),
+    ).toEqual([
+      { file: "a.pdf", objectId: "obj-a" },
+      { text: " " },
+      { file: " b.png ", objectId: "obj-b" },
+      { text: " " },
+      { file: "c.md" },
+      { text: " " },
+      { file: "a.pdf", objectId: "obj-a" },
+    ]);
+  });
+
+  it("gives an exact path its attachment before a trimmed one takes it", () => {
+    expect(attached("@[ a.pdf ] @[a.pdf]", [{ objectId: "obj-a", pathHint: "a.pdf" }])).toEqual([
+      { file: " a.pdf " },
+      { text: " " },
+      { file: "a.pdf", objectId: "obj-a" },
+    ]);
+  });
+
+  it("carries its object to the picture or file row it draws as", () => {
+    const body = attached("@[trip/a.png]\n@[plan.pdf#Day 1]", [
+      { objectId: "obj-a", pathHint: "trip/a.png" },
+      { objectId: "obj-p", pathHint: "plan.pdf" },
+    ]);
+    expect(bodyBlocks(body)).toEqual([
+      { kind: "picture", path: "trip/a.png", objectId: "obj-a" },
+      { kind: "files", files: [{ path: "plan.pdf", heading: "Day 1", objectId: "obj-p" }] },
+    ]);
+  });
+});
+
+describe("the New line", () => {
+  const messages = () =>
+    [
+      entry("m1", "human", "Maya", 0),
+      entry("m2", "human", "Maya", 1),
+      entry("m3", "human", "Maya", 2),
+    ].map((item) => serverMessage(item, null, ["#000000"]));
+  const shape = (items: ReturnType<typeof conversationItems>) =>
+    items.flatMap<readonly [string, number | boolean]>((item) =>
+      item.type === "unread"
+        ? [["unread", item.count]]
+        : item.type === "message"
+          ? [[item.key, item.continued]]
+          : [],
+    );
+
+  it("sits above the first unread message, which starts its own run", () => {
+    expect(shape(conversationItems(messages(), at, [], { firstId: "m2", count: 2 }))).toEqual([
+      ["m1", false],
+      ["unread", 2],
+      ["m2", false],
+      ["m3", true],
+    ]);
+  });
+
+  it("follows the day line when the first unread message starts a day", () => {
+    const items = conversationItems(messages(), at, [], { firstId: "m1", count: 3 });
+    expect(items.slice(0, 3).map((item) => item.type)).toEqual(["day", "unread", "message"]);
+  });
+
+  it("shows nowhere without unread messages or when the message isn't loaded", () => {
+    for (const unread of [null, { firstId: "m2", count: 0 }, { firstId: "gone", count: 1 }])
+      expect(
+        conversationItems(messages(), at, [], unread).some((item) => item.type === "unread"),
+      ).toBe(false);
+  });
+
+  it("finds the stream boundary after readPosition and clamps when readPosition precedes the window", () => {
+    const stream = [
+      entry("m1", "human", "Maya", 0),
+      entry("m2", "human", "Maya", 1),
+      entry("m3", "human", "Maya", 2),
+    ].map((message) => ({
+      lane: "chat" as const,
+      message,
+      position: { lane: "chat" as const, id: message.id, createdAtMs: message.createdAtMs },
+      replyCount: 0,
+      lastReplyAtMs: null,
+    }));
+    expect(streamUnread(stream, null, 0)).toBeNull();
+    expect(streamUnread(stream, null, 3)).toEqual({ firstId: "m1", count: 3 });
+    expect(streamUnread(stream, { lane: "chat", id: "m1", createdAtMs: at }, 2)).toEqual({
+      firstId: "m2",
+      count: 2,
+    });
+    expect(
+      streamUnread(stream, { lane: "chat", id: "m3", createdAtMs: at + 120_000 }, 1),
+    ).toBeNull();
+    expect(
+      streamUnread(stream, { lane: "chat", id: "older", createdAtMs: at - 60_000 }, 5),
+    ).toEqual({
+      firstId: "m1",
+      count: 3,
+    });
+  });
+
+  it("clamps thread unread counts to the loaded window", () => {
+    const thread = [{ id: "m1" }, { id: "m2" }, { id: "m3" }];
+    expect(threadUnread(thread, 0)).toBeNull();
+    expect(threadUnread(thread, 2)).toEqual({ firstId: "m2", count: 2 });
+    expect(threadUnread(thread, 10)).toEqual({ firstId: "m1", count: 3 });
+  });
+
+  it("skips your own newer messages in a DM and clamps to loaded messages from the other person", () => {
+    const dm = [
+      { messageId: "d1", authorId: "other" },
+      { messageId: "d2", authorId: "me" },
+      { messageId: "d3", authorId: "other" },
+      { messageId: "d4", authorId: "me" },
+    ];
+    expect(directUnread(dm, "me", 0)).toBeNull();
+    expect(directUnread(dm, "me", 1)).toEqual({ firstId: "d3", count: 1 });
+    expect(directUnread(dm, "me", 2)).toEqual({ firstId: "d1", count: 2 });
+    expect(directUnread(dm, "me", 9)).toEqual({ firstId: "d1", count: 2 });
+    expect(directUnread([{ messageId: "d1", authorId: "me" }], "me", 1)).toBeNull();
   });
 });
