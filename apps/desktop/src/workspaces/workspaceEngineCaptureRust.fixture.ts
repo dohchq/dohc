@@ -142,7 +142,6 @@ export async function holdWithoutShareDelete(absolute: string): Promise<() => Pr
   };
 }
 
-// No window shows these workspaces.
 // A capture on its own real engine, with the reads desktop main bases two
 // workspace notices on. `health` first has the engine scan the
 // folder, so it counts a change whether or not the watcher has reported it.

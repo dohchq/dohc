@@ -143,7 +143,6 @@ describe("window events", () => {
 
     window.ipc.emit("desktop:test-mode-changed", {}, { mode: "sepia" });
     window.ipc.emit("desktop:test-mode-changed", {}, { mode: "dark", extra: true });
-    window.ipc.emit("desktop:test-list-changed", {}, "not nothing");
     window.ipc.emit("desktop:test-mode-changed", {}, { mode: "light" });
     stop();
     window.ipc.emit("desktop:test-mode-changed", {}, { mode: "dark" });

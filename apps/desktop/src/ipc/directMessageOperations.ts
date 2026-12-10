@@ -223,5 +223,5 @@ export const directMessageOperations = {
   },
 } as const satisfies OperationTable;
 
-/** Main tells every window, on CHANNELS.directChanged, when the account's direct conversations change on the server. */
+/** Main tells every window, through windowEvents.directChanged, when the account's direct conversations change on the server. */
 export const DirectChangedEvent = z.undefined();
