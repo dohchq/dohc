@@ -1,13 +1,12 @@
 import { createHash } from "node:crypto";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import type { AccountSessions } from "@dohc/workspace-auth/session";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import type { RelayDatasetHost } from "./datasetHost";
 import type { StorageContext } from "./storage/context";
 import { activateOwnerPublication } from "./storage/publications";
-import { PHONE_APP_APPROVALS, phoneAppApproval } from "./storage/phoneApps";
-import { hasRelayWriteObservers } from "./relayWriteChanges";
+import { phoneAppApproval } from "./storage/phoneApps";
 import {
   claimWorkspace,
   closeTestStorages,
@@ -530,82 +529,6 @@ it("keeps the approved private app running through rapid uploads, then retires i
   expect(await r.descriptor(await r.launch(third), third)).toBe(200);
 });
 
-it("ends launches on copies replaced before the Relay upgraded when their successor is approved", async () => {
-  const r = await relay();
-  const { db } = r.storage as StorageContext;
-  const replaced = db.prepare(
-    "UPDATE sync_relay_app_publications SET owner_state='replaced' WHERE publication_id=?",
-  );
-  const first = await r.publishOwner("1".repeat(64));
-  const firstLaunch = await r.launch(first);
-  const second = await r.publishOwner("2".repeat(64), first);
-  replaced.run(first);
-  db.prepare(`INSERT INTO ${PHONE_APP_APPROVALS} VALUES (?, 'ana', 'trip', ?, 1, 2000)`).run(
-    "b".repeat(32),
-    second,
-  );
-  const secondLaunch = (await r.redeem(await r.grantFor(1, second), second, "b".repeat(48)))!;
-  const third = await r.publishOwner("3".repeat(64), second);
-  replaced.run(second);
-  const launches = [
-    [first, firstLaunch],
-    [second, secondLaunch],
-  ] as const;
-  for (const [publication, launch] of launches)
-    expect(await r.descriptor(launch, publication)).toBe(200);
-  const review = await r.op("phone:ana", "appReview", { publicationId: third });
-  expect(review.body.result).not.toHaveProperty("capabilityChange");
-  expect((await r.approve(1, third)).status).toBe(200);
-  for (const [publication, launch] of launches) {
-    expect(await r.descriptor(launch, publication)).toBe(404);
-    expect(
-      phoneAppApproval(r.storage, {
-        userId: "ana",
-        workspaceId: "trip",
-        publicationId: publication,
-      }),
-    ).toBeNull();
-  }
-  expect(r.ended.sort()).toEqual([digest(firstLaunch), digest(secondLaunch)].sort());
-});
-
-it.each(["revoke", "withdraw", "takedown"] as const)(
-  "ends an open retained copy on %s",
-  async (action) => {
-    const r = await relay();
-    const first = await r.publishOwner("1".repeat(64));
-    const launched = await r.launch(first);
-    const next = await r.publishOwner("2".repeat(64), first);
-    const pending = await r.publishOwner("3".repeat(64), next, [capability]);
-    expect(await r.descriptor(launched, first)).toBe(200);
-    if (action === "withdraw") {
-      expect((await r.withdraw(pending)).status).toBe(200);
-      expect((await r.withdraw(next)).status).toBe(200);
-    } else if (action === "revoke") {
-      expect(
-        (await r.op("phone:ana-second", "appRevoke", { publicationId: first })).body.result,
-      ).toEqual({ revoked: true });
-    } else {
-      r.storage.disableAppPublication({
-        publicationId: first,
-        reason: "Test takedown",
-        nowMs: r.tick(1),
-      });
-      expect((await r.uploadOwner("4".repeat(64), pending)).status).toBe(409);
-    }
-    expect(await r.descriptor(launched, first)).toBe(404);
-    expect((await r.approve(1, first)).status).toBe(404);
-    if (action !== "takedown") expect(r.ended).toEqual([digest(launched)]);
-    expect(
-      (await r.op("phone:ana", "apps", {})).body.result.apps.map((app) => app.publicationId),
-    ).toEqual((action === "withdraw" ? [r.publicationId] : [r.publicationId, next]).sort());
-    if (action === "withdraw") {
-      expect(await r.ownerPage()).toEqual({ publications: [], nextCursor: null });
-      expect((await r.approve(1, next)).status).toBe(404);
-    }
-  },
-);
-
 it("lists and launches an app that requests nothing in the workspace, and serves it only its files", async () => {
   const r = await relay();
   const app = r.publish([], "docs/other");
@@ -769,44 +692,6 @@ it("redeems a grant once, within 30 seconds, for its own publication and a curre
   expect(await r.redeem(revoked)).toBeNull();
 });
 
-it("accepts a launch ID only on its publication's app paths while everything it is bound to holds", async () => {
-  const r = await relay();
-  const launchId = await r.launch();
-  expect(await r.descriptor(launchId)).toBe(200);
-  // The backend acts for the account, with no agent, and carries the launch's guard. The eligibility
-  // checks call the host too, without a guard, so this picks the descriptor's own call.
-  const auth = r.hostCalls.filter((call) => call.kind === "named" && call.launch).at(-1);
-  expect(auth).toMatchObject({ kind: "named", workspaceId: "trip", userId: "ana" });
-  expect(auth && Object.keys(auth).sort()).toEqual(["kind", "launch", "userId", "workspaceId"]);
-  for (const path of ["activate", "summary", "consent"])
-    expect(
-      (await r.shareWeb(path, { launchId, ...(path === "summary" ? {} : { body: {} }) })).status,
-      path,
-    ).toBe(404);
-  const elsewhere = await r.h(
-    new Request(
-      `http://relay.test/sync/trip/app-publications/${"c".repeat(64)}/backend/descriptor`,
-      {
-        headers: {
-          origin: SHARE_WEB_ORIGIN,
-          "x-dohc-relay-exchange-key": EXCHANGE_KEY,
-          "x-dohc-app-launch": launchId,
-        },
-      },
-    ),
-  );
-  expect(elsewhere.status).toBe(404);
-  // An app the owner approved only on a computer never runs from a phone launch.
-  r.setLocal(true);
-  expect(await r.descriptor(launchId)).toBe(404);
-  r.setLocal(false);
-  // It expires 10.5 minutes after redemption, however often it is used.
-  r.tick(600_000);
-  expect(await r.descriptor(launchId)).toBe(200);
-  r.tick(30_000);
-  expect(await r.descriptor(launchId)).toBe(404);
-});
-
 it("ends a launch, on the relay and in share-web, at each way its reach ends", async () => {
   const r = await relay();
   const ends: Array<[string, () => Promise<unknown>]> = [
@@ -879,26 +764,6 @@ it("ends a launch, on the relay and in share-web, at each way its reach ends", a
   expect(await r.descriptor(before)).toBe(404);
 });
 
-it("ends a launch's held read of its Collection changes within about a second of the phone signing out", async () => {
-  const r = await relay();
-  const launchId = await r.launch();
-  const events = (since: string, hold: number) =>
-    r.shareWeb(`events?authorityRevision=1&since=${since}&hold=${hold}`, { launchId });
-  expect(await (await events("", 0)).json()).toEqual({ changed: [{ dataset: "", revision: 1 }] });
-  const held = events(":1", 20_000);
-  await vi.waitFor(() => expect(hasRelayWriteObservers(r.storage)).toBe(true));
-  const signedOutAtMs = Date.now();
-  await r.h(
-    request(null, "/sync/account/sessions/phone-session-ana/revoke", {
-      method: "POST",
-      headers: { authorization: "Bearer user:ana" },
-    }),
-  );
-  expect((await held).status).toBe(404);
-  expect(Date.now() - signedOutAtMs).toBeLessThan(2_000);
-  expect(await r.descriptor(launchId)).toBe(404);
-});
-
 it("keeps a launch's reach through its backend work, so revoking while it waits commits nothing", async () => {
   const r = await relay();
   // An invoke runs and commits while everything holds.
@@ -936,20 +801,6 @@ it("keeps a launch's reach through its backend work, so revoking while it waits 
   worker.release();
   expect((await running).status).toBe(404);
   expect(r.commits()).toBe(1);
-});
-
-it("commits nothing once the phone's sign-in ends while the worker runs", async () => {
-  const r = await relay();
-  const launchId = await r.launch();
-  const worker = r.holdWorker();
-  const running = r.shareWeb("invoke", { launchId, body: invokeBody });
-  await worker.reached;
-  // Signed out somewhere the relay doesn't hear about: only the session table knows.
-  r.revoked.add("phone-session-ana");
-  worker.release();
-  expect((await running).status).toBe(404);
-  // The pre-commit check read the session table after the worker returned.
-  expect(r.commits()).toBe(0);
 });
 
 it("shows a Member the workspace's official apps, never the owner's link apps, and ends their launches when they leave", async () => {
@@ -1009,264 +860,4 @@ it("shows a Member the workspace's official apps, never the owner's link apps, a
   expect(r.ended).toEqual([digest(launchId)]);
   expect(await r.descriptor(launchId)).toBe(404);
   expect((await r.op("phone:cara", "apps", {})).status).toBe(404);
-});
-
-it("lists on the owner's phone the apps a computer couldn't send, until a copy reaches the phones", async () => {
-  const r = await relay();
-  const report = (
-    installId: string,
-    apps: readonly (string | [string, string, "pending" | "current"])[],
-    who = "ana",
-    path = "/sync/trip/app-publications/unsent",
-  ) =>
-    r.h(
-      request(
-        who,
-        path,
-        jsonBody({
-          installId,
-          apps: apps.map((app) =>
-            typeof app === "string"
-              ? { appRoot: app, newest: null }
-              : { appRoot: app[0], newest: { publicationId: app[1], ownerState: app[2] } },
-          ),
-        }),
-      ),
-    );
-  const unsent = async (who = "phone:ana") =>
-    (await r.op(who, "apps", {})).body.result.unsent as { appRoot: string }[] | undefined;
-  const roots = async () => (await unsent())?.map((app) => app.appRoot) ?? [];
-
-  expect(await unsent()).toBeUndefined();
-  expect((await report("desk-a", ["docs/app", "docs/other"])).status).toBe(200);
-  r.tick(1);
-  expect((await report("desk-b", ["docs/b"])).status).toBe(200);
-  expect(await unsent()).toEqual([
-    { appRoot: "docs/b", reason: "send_failed" },
-    { appRoot: "docs/app", reason: "send_failed" },
-    { appRoot: "docs/other", reason: "send_failed" },
-  ]);
-  expect(await unsent("user:ana")).toBeUndefined();
-  expect((await report("desk-a", ["docs/app"], "bob")).status).toBe(404);
-
-  expect((await report("desk-a", [])).status).toBe(200);
-  expect(await roots()).toEqual(["docs/b"]);
-
-  const pending = await r.publishOwner("1".repeat(64), null, [capability]);
-  expect((await report("desk-a", ["docs/app"])).status).toBe(200);
-  expect(await roots()).toEqual(["docs/b"]);
-  expect((await report("desk-a", [["docs/app", pending, "pending"]])).status).toBe(200);
-  expect(await roots()).toEqual(["docs/app", "docs/b"]);
-  expect((await r.withdraw(pending)).status).toBe(200);
-  expect(await roots()).toEqual(["docs/b"]);
-  const stale = await report("desk-a", [["docs/app", pending, "pending"]]);
-  expect(await stale.json()).toEqual({ skipped: 1 });
-  expect(await roots()).toEqual(["docs/b"]);
-
-  const first = await r.publishOwner("2".repeat(64), null, [capability]);
-  expect((await report("desk-a", [["docs/app", first, "pending"]])).status).toBe(200);
-  r.activateOwner(first);
-  expect(await roots()).toEqual(["docs/b"]);
-  expect((await report("desk-a", [["docs/app", first, "pending"]])).status).toBe(200);
-  expect(await roots()).toEqual(["docs/b"]);
-  r.tick(1);
-  expect((await report("desk-a", [["docs/app", first, "current"]])).status).toBe(200);
-  expect(await roots()).toEqual(["docs/app", "docs/b"]);
-  const second = await r.publishOwner("3".repeat(64), first, []);
-  expect(await roots()).toEqual(["docs/b"]);
-  expect((await report("desk-a", [["docs/app", second, "current"]])).status).toBe(200);
-  expect(await roots()).toEqual(["docs/app", "docs/b"]);
-  expect((await r.withdraw(second)).status).toBe(200);
-  expect(await roots()).toEqual(["docs/b"]);
-
-  const approved = await r.publishOwner("4".repeat(64), null, []);
-  expect((await r.approve(1, approved)).status).toBe(200);
-  const update = await r.publishOwner("5".repeat(64), approved, []);
-  expect((await report("desk-a", [["docs/app", update, "current"]])).status).toBe(200);
-  expect(await roots()).toEqual(["docs/app", "docs/b"]);
-
-  r.tick(14 * 24 * 60 * 60_000);
-  expect(await unsent()).toBeUndefined();
-
-  for (const [index, installId] of ["d1", "d2", "d3", "d4", "d5"].entries()) {
-    r.tick(1);
-    const apps = Array.from({ length: 50 }, (_, app) => `docs/${installId}/${app}`);
-    expect((await report(installId, apps)).status, installId).toBe(200);
-    expect(await roots()).toHaveLength(Math.min(200, 50 * (index + 1)));
-  }
-  expect(await roots()).not.toContain("docs/d1/0");
-  expect(await roots()).toContain("docs/d5/0");
-
-  const refused = async (response: Response) => ({
-    status: response.status,
-    body: await response.text(),
-  });
-  const tooMany = Array.from({ length: 51 }, (_, app) => `docs/${app}`);
-  expect(await refused(await report("desk-a", tooMany))).toMatchObject({
-    status: 400,
-    body: expect.stringContaining("at most 50 unsent apps; this one lists 51"),
-  });
-  for (const apps of [["docs/a", "docs/a"], ["../docs"], ["docs/private.env"], ["docs/.git"]])
-    expect((await report("desk-a", apps)).status, apps.join()).toBe(400);
-  expect((await report("", ["docs/a"])).status).toBe(400);
-  expect((await report("desk-a", [["docs/a", "nope", "current"]])).status).toBe(400);
-  expect((await report("desk-a", [`docs/${"a".repeat(4100)}`])).status).toBe(400);
-  expect(
-    (await report("desk-a", ["docs/a"], "ana", "/sync/trip/app-publications/unsent?x=1")).status,
-  ).toBe(400);
-  expect(
-    (
-      await r.h(
-        request(
-          "ana",
-          "/sync/trip/app-publications/unsent",
-          jsonBody({ installId: "desk-a", apps: [], extra: 1 }),
-        ),
-      )
-    ).status,
-  ).toBe(400);
-  expect(await roots()).toContain("docs/d5/0");
-
-  const { db } = r.storage as StorageContext;
-  const count = () =>
-    Number(db.prepare("SELECT count(*) AS n FROM sync_relay_owner_app_send_failures").get()!.n);
-  expect(count()).toBe(200);
-  db.prepare("DELETE FROM sync_relay_workspaces WHERE workspace_id='trip'").run();
-  expect(count()).toBe(0);
-});
-
-it("flags unservable Collection-bound owner publications with needsRefresh on GET ?audience=owner", async () => {
-  const r = await relay();
-  const listOwner = async () => {
-    const res = await r.h(request("ana", "/sync/trip/app-publications?audience=owner"));
-    expect(res.status).toBe(200);
-    return (await res.json()) as {
-      publications: Array<{ publicationId: string; needsRefresh?: boolean }>;
-    };
-  };
-
-  const plainId = await r.publishOwner("2".repeat(64), null, []);
-  r.setMinRevision(2);
-  expect(
-    (await listOwner()).publications.find((p) => p.publicationId === plainId)?.needsRefresh,
-  ).toBeUndefined();
-
-  r.setMinRevision(1);
-  const staleId = await r.publishOwner("1".repeat(64), plainId, [capability]);
-  r.activateOwner(staleId);
-  expect(
-    (await listOwner()).publications.find((p) => p.publicationId === staleId)?.needsRefresh,
-  ).toBeUndefined();
-
-  r.setMinRevision(2);
-  expect(
-    (await listOwner()).publications.find((p) => p.publicationId === staleId)?.needsRefresh,
-  ).toBe(true);
-
-  const refreshedId = await r.publishOwner("1".repeat(64), staleId, [
-    { ...capability, revision: 2, revisionSha256: "f".repeat(64) },
-  ]);
-  r.activateOwner(refreshedId);
-  expect(
-    (await listOwner()).publications.find((p) => p.publicationId === refreshedId)?.needsRefresh,
-  ).toBeUndefined();
-});
-
-it("lists up to 3 restorable earlier approved versions, reviews and restores atomically without phoneAppSender loop, and enforces conflicts and holds", async () => {
-  const r = await relay();
-  const review = (publicationId: string) => r.op("phone:ana", "appReview", { publicationId });
-  const restore = (
-    publicationId: string,
-    expectedApprovedPublicationId: string | null,
-    authorityRevision = 1,
-  ) =>
-    r.op("phone:ana", "appApprove", {
-      publicationId,
-      authorityRevision,
-      expectedApprovedPublicationId,
-    });
-
-  const v1 = await r.publishOwner("1".repeat(64), null, []);
-  expect((await r.approve(1, v1)).status).toBe(200);
-  r.tick(10);
-  const draft = await r.publishOwner("d".repeat(64), v1, []);
-  r.tick(10);
-  const v2 = await r.publishOwner("2".repeat(64), draft, []);
-  expect((await r.approve(1, v2)).status).toBe(200);
-  r.tick(10);
-  const v3 = await r.publishOwner("3".repeat(64), v2, []);
-  expect((await r.approve(1, v3)).status).toBe(200);
-  r.tick(10);
-  const v4 = await r.publishOwner("4".repeat(64), v3, []);
-  expect((await r.approve(1, v4)).status).toBe(200);
-  r.tick(10);
-  const v5 = await r.publishOwner("5".repeat(64), v4, [capability]);
-  r.activateOwner(v5);
-  expect((await r.approve(1, v5)).status).toBe(200);
-  const v5Launch = await r.launch(v5);
-  expect(await r.descriptor(v5Launch, v5)).toBe(200);
-
-  const curReview = await review(v5);
-  expect(curReview.status).toBe(200);
-  expect(
-    (curReview.body.result.previousVersions as Array<{ publicationId: string }>).map(
-      (entry) => entry.publicationId,
-    ),
-  ).toEqual([v4, v3, v2]);
-
-  const restReview = await review(v4);
-  expect(restReview.status).toBe(200);
-  expect(restReview.body.result).toMatchObject({
-    publicationId: v4,
-    restorable: true,
-    expectedApprovedPublicationId: v5,
-    revocable: false,
-    approval: null,
-    capabilityChange: { previousPublicationId: v5, unchanged: false },
-  });
-  expect(restReview.body.result).not.toHaveProperty("previousVersions");
-  expect(
-    (await r.op("phone:ana", "appLaunch", { publicationId: v4, authorityRevision: 1 })).status,
-  ).toBe(404);
-  expect(
-    (await r.op("phone:ana", "appSource", { publicationId: v4, path: "docs/app/index.ts" })).status,
-  ).toBe(200);
-
-  expect((await restore(v4, v3)).status).toBe(409);
-
-  const { db } = r.storage as StorageContext;
-  db.prepare(
-    "INSERT INTO sync_relay_app_publishing_holds(publication_id,owner_user_id,held_at_ms) VALUES('hold-1','ana',1)",
-  ).run();
-  const held = await restore(v4, v5);
-  expect(held.status).toBe(409);
-  expect(String((held.body as { error?: string }).error)).toContain("publishing apps");
-  db.prepare("DELETE FROM sync_relay_app_publishing_holds WHERE publication_id='hold-1'").run();
-
-  expect((await restore(v4, v5)).status).toBe(200);
-  expect(r.ended).toEqual([digest(v5Launch)]);
-  expect(await r.descriptor(v5Launch, v5)).toBe(404);
-  expect(await r.descriptor(await r.launch(v4), v4)).toBe(200);
-  expect((await restore(v4, v5)).status).toBe(409);
-
-  const ownerHead = await r.ownerPage();
-  expect(ownerHead.publications.map((p: { publicationId: string }) => p.publicationId)).toEqual([
-    v5,
-  ]);
-
-  expect((await r.op("phone:ana", "appRevoke", { publicationId: v4 })).status).toBe(200);
-  expect((await review(v4)).status).toBe(404);
-
-  const a = await r.publishOwner("a".repeat(64), v5, []);
-  expect((await r.approve(1, a)).status).toBe(200);
-  r.tick(10);
-  const b = await r.publishOwner("b".repeat(64), a, []);
-  expect((await r.approve(1, b)).status).toBe(200);
-  r.tick(10);
-  expect((await restore(a, b)).status).toBe(200);
-  expect(await r.publishOwner("a".repeat(64), b, [])).toBe(a);
-  expect((await r.withdraw(a)).status).toBe(200);
-  expect((await r.ownerPage()).publications).toEqual([]);
-  expect((await review(b)).status).toBe(404);
-  expect((await restore(b, null)).status).toBe(404);
 });

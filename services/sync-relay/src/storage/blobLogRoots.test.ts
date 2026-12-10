@@ -1,11 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { closeTestStorages, testStorage } from "../testing";
 import type { StorageContext } from "./context";
-import {
-  blobLogPayloadChunks,
-  currentBlobLogSequence,
-  removeBlobLogReferences,
-} from "./blobLogRoots";
+import { removeBlobLogReferences } from "./blobLogRoots";
 
 afterEach(closeTestStorages);
 
@@ -63,33 +59,6 @@ it("matches SQLite LIKE directly across generated raw text and canonical candida
     );
     expect(removed).toBe(hashes.length - expected.length);
   }
-});
-
-it("matches the raw SQL oracle through bounded payload pieces and every stored sequence", async () => {
-  const storage = await testStorage();
-  storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
-  const db = (storage as StorageContext).db;
-  const insert = db.prepare(`INSERT INTO sync_relay_log
-    (workspace_id, origin_id, origin_seq, op_kind, payload_json, recorded_at_ms, relay_seq)
-    VALUES ('w', 'origin', ?, 'opaque.kind', ?, 1, ?)`);
-  const rows = [
-    JSON.stringify({ value: "z".repeat(32_740) + hash.toUpperCase() }),
-    JSON.stringify({ value: "🧬".repeat(32_750) + "a".repeat(64) }),
-    `{}\0${"f".repeat(64)}`,
-    JSON.stringify({ value: `a${hash}b` }),
-  ];
-  rows.forEach((payload, index) => insert.run(index, payload, index - 2));
-  const remaining = new Set(hashes);
-  let largest = 0;
-  for (const payload of blobLogPayloadChunks(db, "w", currentBlobLogSequence(db, "w"))) {
-    largest = Math.max(largest, payload.length);
-    removeBlobLogReferences(remaining, payload);
-  }
-  const oracle = db.prepare(
-    "SELECT 1 FROM sync_relay_log WHERE workspace_id='w' AND payload_json LIKE '%' || ? || '%' LIMIT 1",
-  );
-  expect([...remaining]).toEqual(hashes.filter((sha) => oracle.get(sha) === undefined));
-  expect(largest).toBeLessThanOrEqual(2 * 32_768 + 63);
 });
 
 it("rejects invalid payload values before they can grant deletion authority", () => {

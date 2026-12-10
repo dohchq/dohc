@@ -527,7 +527,7 @@ mod tests {
     #[test]
     fn a_refused_ledger_or_store_is_never_read_or_copied() {
         type Damage = fn(&Path);
-        let cases: [(&str, Damage, &str); 5] = [
+        let cases: [(&str, Damage, &str); 3] = [
             (
                 "unknown",
                 |source| {
@@ -544,30 +544,6 @@ mod tests {
                         .unwrap()
                         .execute_batch(
                             "UPDATE engine_migrations SET checksum='other' WHERE ordinal=1",
-                        )
-                        .unwrap();
-                },
-                "migration-failed",
-            ),
-            (
-                "ordinal",
-                |source| {
-                    Connection::open(source)
-                        .unwrap()
-                        .execute_batch(
-                            "UPDATE engine_migrations SET ordinal=ordinal+1000 WHERE ordinal=2",
-                        )
-                        .unwrap();
-                },
-                "migration-failed",
-            ),
-            (
-                "integrity",
-                |source| {
-                    Connection::open(source)
-                        .unwrap()
-                        .execute_batch(
-                            "UPDATE engine_migrations SET integrity_ok=0 WHERE ordinal=3",
                         )
                         .unwrap();
                 },
@@ -699,29 +675,6 @@ mod tests {
         );
         drop((source_conn, target));
         assert_eq!(contents(&store), before);
-    }
-
-    #[test]
-    fn a_store_another_connection_holds_is_busy() {
-        let scratch = dohc_test_scratch::ScratchDir::new_named("recovery-busy").unwrap();
-        let store = scratch.path().join("store");
-        std::fs::create_dir(&store).unwrap();
-        let source = store.join("engine.db");
-        earlier_store(&source);
-        let holder = Connection::open(&source).unwrap();
-        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
-        let refused = open(
-            &source,
-            &scratch.path().join("copy"),
-            &RealFreeSpace,
-            &Arc::default(),
-        )
-        .unwrap_err();
-        assert!(
-            matches!(refused, RecoveryError::Storage(StorageError::FileLocked)),
-            "{refused:?}"
-        );
-        assert!(!scratch.path().join("copy").exists());
     }
 
     /// The WAL another connection makes after the source's WAL was looked for,

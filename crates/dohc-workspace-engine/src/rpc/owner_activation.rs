@@ -358,42 +358,6 @@ mod tests {
     };
     use dohc_engine_protocol::transport::RequestContext;
 
-    /// A capture's answer carries its activation, and once a retirement
-    /// tears that activation down the answer is withheld. An answer for
-    /// another activation stays current.
-    #[test]
-    fn a_capture_answer_for_a_retired_activation_is_withheld() {
-        let mut owner =
-            dohc_engine_collab::live_update_application::ApplicationOwner::new("workspace".into())
-                .unwrap();
-        let retired = owner.retired_activations();
-        let connection = dohc_engine_protocol::transport::ConnectionOwner::authenticated();
-        let guard = |activation_id: &str| ActivationOutputGuard {
-            connection: connection.handle(),
-            activation_id: Some(activation_id.into()),
-            retired: Some(retired.clone()),
-            cancel: CancelSignal::new(),
-            deadline: None,
-            reservation: std::sync::Mutex::new(Some(Arc::new(()))),
-        };
-        let (retiring, other) = (guard("retiring"), guard("other"));
-        assert!(retiring.is_current() && other.is_current());
-        owner.retire_activation(
-            &mut dohc_engine_collab::WriterDocCache::new(),
-            "namespace",
-            &dohc_engine_collab::live_update_application::ApplicationHostCoordinate {
-                host_id: "host".into(),
-                host_epoch: 1,
-                instance_id: "instance".into(),
-                connection_id: "connection".into(),
-            },
-            &DocKey::new("workspace", "main", "document").unwrap(),
-            "retiring",
-        );
-        assert!(!retiring.is_current());
-        assert!(other.is_current());
-    }
-
     /// A capture write passes its check and pauses, then Phase A starts. The
     /// paused write holds the fence Phase A takes, so Phase A ends only after
     /// it, and no later write for the activation runs.

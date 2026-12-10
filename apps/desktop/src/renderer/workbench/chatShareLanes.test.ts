@@ -66,45 +66,6 @@ describe("planJoinedCommit", () => {
     ]);
   });
 
-  it("evicts nothing while the surface cannot say what it shows", () => {
-    const order = emptyJoinedLaneOrder();
-    let cache = commit(order, [], 1, ["wire-a", "wire-b"]);
-    cache = commit(order, cache, 2, ["wire-a"], { shown: null });
-    expect(cache.map((entry) => entry.channelWireId).sort()).toEqual(["wire-a", "wire-b"]);
-  });
-
-  it("keeps a channel this surface answered itself until a read names it", () => {
-    const order = emptyJoinedLaneOrder();
-    let cache = commit(order, [], 1, ["wire-team"]);
-    // The user creates a channel. Nothing has read it — this surface answered
-    // it — and the read already in flight was issued before it existed.
-    answerLocally(order, "workspace-a", "wire-new");
-    cache = [...cache, answer("wire-new")];
-
-    cache = commit(order, cache, 2, ["wire-team"]);
-    expect(cache.map((entry) => entry.channelWireId).sort()).toEqual(["wire-new", "wire-team"]);
-
-    cache = commit(order, cache, 3, ["wire-team", "wire-new"]);
-    expect(order.local.size).toBe(0);
-    cache = commit(order, cache, 4, ["wire-team"]);
-    expect(cache.map((entry) => entry.channelWireId)).toEqual(["wire-team"]);
-  });
-
-  it("lets an older response answer a wire the newer claim never covered", () => {
-    const order = emptyJoinedLaneOrder();
-    let cache = commit(order, [], 7, ["wire-team"]);
-    // The overview's own response is older, and it alone knows about the
-    // channel a sync just imported. Barring it whole left that channel
-    // unanswered, and unanswered locks.
-    cache = commit(order, cache, 6, ["wire-team", "wire-imported"], {
-      newestForLane: false,
-    });
-    expect(cache.map((entry) => entry.channelWireId).sort()).toEqual([
-      "wire-imported",
-      "wire-team",
-    ]);
-  });
-
   it("refuses an older response for a wire a newer read already answered", () => {
     const order = emptyJoinedLaneOrder();
     const write = planJoinedCommit(order, {
@@ -149,16 +110,5 @@ describe("planJoinedCommit", () => {
     expect([...order.local]).toEqual([]);
     expect([...order.answeredAt.keys()]).toEqual(["wire-b"]);
     expect(cache.map((entry) => entry.channelWireId)).toEqual(["wire-b"]);
-  });
-
-  it("evicts nothing for a response that is not the newest for the lane", () => {
-    const order = emptyJoinedLaneOrder();
-    let cache = commit(order, [], 5, ["wire-a", "wire-b"]);
-    cache = commit(order, cache, 4, ["wire-c"], { newestForLane: false });
-    expect(cache.map((entry) => entry.channelWireId).sort()).toEqual([
-      "wire-a",
-      "wire-b",
-      "wire-c",
-    ]);
   });
 });

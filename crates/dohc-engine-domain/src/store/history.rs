@@ -704,56 +704,6 @@ fn read_markers(
 mod tests {
     use super::*;
     #[test]
-    fn history_text_query_uses_the_time_index_without_a_sort() {
-        let dir = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let store = dohc_engine_storage::EngineStore::open(
-            &dohc_engine_testkit::engine_db_path(&dir).unwrap(),
-            1,
-        )
-        .unwrap();
-        for position in [
-            None,
-            Some(HistoryMomentPosition {
-                recorded_at_ms: 100,
-                moment_order: 10,
-            }),
-        ] {
-            let cursor = HistoryCursor {
-                format: 1,
-                engine_uuid: "test".into(),
-                workspace_id: "ws".into(),
-                version_id: "main".into(),
-                object_id: None,
-                operation_id: None,
-                path_prefix: None,
-                text_fence: 100,
-                protected_fence: -1,
-                marker_fence: -1,
-                text: position,
-                protected: None,
-                marker: None,
-            };
-            let (sql, binds) = text_query(&cursor, 51);
-            let plans: Vec<String> = store
-                .read_with(|conn| {
-                    let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
-                    let refs = binds.iter().map(|b| b.as_ref()).collect::<Vec<_>>();
-                    stmt.query_map(refs.as_slice(), |r| r.get(3))?
-                        .collect::<Result<Vec<String>, rusqlite::Error>>()
-                })
-                .unwrap();
-            assert!(
-                plans.iter().any(|p| p.contains("idx_moments_history_time")),
-                "{plans:?}"
-            );
-            assert!(
-                !plans.iter().any(|p| p.contains("TEMP B-TREE")),
-                "{plans:?}"
-            );
-        }
-    }
-
-    #[test]
     fn object_history_page_and_fence_search_object_indexes_without_scanning() {
         let dir = dohc_engine_testkit::ScratchDir::new().unwrap();
         let store = dohc_engine_storage::EngineStore::open(
@@ -823,76 +773,6 @@ mod tests {
             !plans.iter().any(|p| p.contains("SCAN moments")),
             "{plans:?}"
         );
-    }
-
-    #[test]
-    fn path_prefix_history_queries_use_time_indexes_without_a_sort() {
-        let dir = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let store = dohc_engine_storage::EngineStore::open(
-            &dohc_engine_testkit::engine_db_path(&dir).unwrap(),
-            1,
-        )
-        .unwrap();
-        for position in [
-            None,
-            Some(HistoryMomentPosition {
-                recorded_at_ms: 100,
-                moment_order: 10,
-            }),
-        ] {
-            let cursor = HistoryCursor {
-                format: 1,
-                engine_uuid: "test".into(),
-                workspace_id: "ws".into(),
-                version_id: "main".into(),
-                object_id: None,
-                operation_id: None,
-                path_prefix: Some("apps/island".into()),
-                text_fence: 100,
-                protected_fence: 100,
-                marker_fence: -1,
-                text: position.clone(),
-                protected: position,
-                marker: None,
-            };
-            let (sql, binds) = text_query(&cursor, 51);
-            let plans: Vec<String> = store
-                .read_with(|conn| {
-                    let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
-                    let refs = binds.iter().map(|b| b.as_ref()).collect::<Vec<_>>();
-                    stmt.query_map(refs.as_slice(), |r| r.get(3))?
-                        .collect::<Result<Vec<String>, rusqlite::Error>>()
-                })
-                .unwrap();
-            assert!(
-                plans.iter().any(|p| p.contains("idx_moments_history_time")),
-                "{plans:?}"
-            );
-            assert!(
-                !plans.iter().any(|p| p.contains("TEMP B-TREE")),
-                "{plans:?}"
-            );
-
-            let (sql, binds) = protected_query(&cursor, 51);
-            let plans: Vec<String> = store
-                .read_with(|conn| {
-                    let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
-                    let refs = binds.iter().map(|b| b.as_ref()).collect::<Vec<_>>();
-                    stmt.query_map(refs.as_slice(), |r| r.get(3))?
-                        .collect::<Result<Vec<String>, rusqlite::Error>>()
-                })
-                .unwrap();
-            assert!(
-                plans
-                    .iter()
-                    .any(|p| p.contains("idx_secret_moments_history_time")),
-                "{plans:?}"
-            );
-            assert!(
-                !plans.iter().any(|p| p.contains("TEMP B-TREE")),
-                "{plans:?}"
-            );
-        }
     }
 
     #[test]

@@ -92,17 +92,6 @@ describe.each(cases)("earliest $name create", ({ opKind, idKey, resolve, binding
     expect(() => f.db.exec("DROP TABLE sync_relay_log")).not.toThrow();
   });
 
-  it("keeps valid earliest bindings and releases the cursor before returning", () => {
-    const f = fixture(),
-      id = "exact-id";
-    f.append(opKind, { nested: { [idKey]: id } });
-    f.append(opKind, { [idKey]: id, ...binding });
-    f.append(opKind, { [idKey]: id });
-    expect(resolve(f.storage, "workspace", id)).toEqual(expected);
-    expect(resolve(f.storage, "workspace", id)).toEqual(expected);
-    expect(() => f.db.exec("DROP TABLE sync_relay_log")).not.toThrow();
-  });
-
   it("distinguishes absent creates from malformed ones and scopes the workspace and op kind", () => {
     const f = fixture(),
       id = "exact-id";

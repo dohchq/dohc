@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { Schema, type Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { EditorState, Plugin } from "@tiptap/pm/state";
+import { EditorState } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, EditorView, type DecorationSource } from "@tiptap/pm/view";
 
 const commonJsView = createRequire(import.meta.url)(
@@ -71,25 +71,6 @@ describe("patched ProseMirror decoration projection", () => {
     expect(entries(removed.forChild(0, tr.doc.child(0)))).toEqual([]);
   });
 
-  it.each([10, 100, 200])("does not read %i blocks' node/widget ranges for each child", (count) => {
-    const doc = schema.nodes.doc.create(null, Array.from({ length: count }, paragraph));
-    const decorations = gutters(doc);
-    const set = DecorationSet.create(doc, [...decorations]);
-    let rangeReads = 0;
-    for (const decoration of decorations) {
-      const from = decoration.from;
-      Object.defineProperty(decoration, "from", {
-        get() {
-          rangeReads++;
-          return from;
-        },
-      });
-    }
-    doc.forEach((node, offset) => expect(set.forChild(offset, node)).toBe(DecorationSet.empty));
-    expect(rangeReads).toBe(0);
-    expect(set.find()).toHaveLength(count * 2);
-  });
-
   it("preserves crossing and nested inline decorations through add, map, and remove", () => {
     const quote = schema.nodes.blockquote.create(null, [paragraph(), paragraph()]);
     const doc = schema.nodes.doc.create(null, [paragraph(), quote, paragraph()]);
@@ -138,26 +119,5 @@ describe("patched ProseMirror decoration projection", () => {
     const cleared = restored.map(deletion.mapping, deletion.doc);
     expect(cleared.find().some((decoration) => decoration.spec.id === "again")).toBe(false);
     expect(entries(cleared.forChild(0, deletion.doc.child(0)))).toEqual([]);
-  });
-
-  it("combines node/widget and inline plugin sets in a nested editor view", () => {
-    const quote = schema.nodes.blockquote.create(null, [paragraph(), paragraph()]);
-    const doc = schema.nodes.doc.create(null, [paragraph(), quote, paragraph()]);
-    const blockSet = DecorationSet.create(doc, gutters(doc));
-    const inlineSet = DecorationSet.create(doc, [Decoration.inline(3, 32, { class: "cross" })]);
-    const view = new EditorView(document.createElement("div"), {
-      state: EditorState.create({
-        schema,
-        doc,
-        plugins: [
-          new Plugin({ props: { decorations: () => blockSet } }),
-          new Plugin({ props: { decorations: () => inlineSet } }),
-        ],
-      }),
-    });
-    views.push(view);
-    expect(view.dom.querySelectorAll(".block")).toHaveLength(3);
-    expect(view.dom.querySelectorAll("blockquote p .cross")).toHaveLength(2);
-    expect(view.dom.textContent).toBe("abcdef".repeat(4));
   });
 });

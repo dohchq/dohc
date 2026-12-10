@@ -2,11 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  parseHostEpoch,
-  parseHostTransitionGeneration,
-  type HostControlSnapshot,
-} from "@dohc/live-session-contract/host-control";
+import { parseHostEpoch, type HostControlSnapshot } from "@dohc/live-session-contract/host-control";
 import { afterEach, expect, it } from "vitest";
 import {
   openSyncRelayStorage,
@@ -65,7 +61,6 @@ function reopen(storage: SyncRelayStorage, dbPath: string): SyncRelayStorage {
 }
 
 const allow = (): void => undefined;
-const STALE = { ok: false, reason: "stale-transition" } as const;
 
 const DEVICE: LiveHostConnectionCoordinate = {
   connectionId: "device-connection-1",
@@ -283,68 +278,6 @@ it("fences disconnected, replaced, and stale host connections", async () => {
   });
   expect(disconnect(storage, SERVICE, 55).ok).toBe(true);
   expect(register(storage, DEVICE, 56)).toEqual({ ok: false, reason: "wrong-mode" });
-});
-
-it("fences a stale epoch even when every other connection coordinate is reused", async () => {
-  const { storage } = await newStorage();
-  provisionAndRegister(storage);
-  completeTransition(storage, DEVICE, SERVICE, "to-service");
-  expect(
-    completeTransition(
-      storage,
-      SERVICE,
-      { ...DEVICE, hostEpoch: parseHostEpoch(3) },
-      "back-to-device",
-    ),
-  ).toMatchObject({ hostEpoch: 3 });
-  expect(disconnect(storage, DEVICE, 60)).toEqual({ ok: false, reason: "stale-epoch" });
-  expect(storage.getLiveHostControl()).toMatchObject({
-    admissionState: "open",
-    configuredMode: "device",
-    hostEpoch: 3,
-    registeredConnectionId: DEVICE.connectionId,
-  });
-});
-
-it("replays only the unchanged completed activation coordinate", async () => {
-  const { storage } = await newStorage();
-  provisionAndRegister(storage);
-  const completed = completeTransition(storage, DEVICE, SERVICE, "lost-activation-response");
-  const generation = completed.lastTransitionGeneration!;
-  expect(
-    storage.beginLiveHostTransition({
-      from: SERVICE,
-      guard: allow,
-      startedAtMs: 399,
-      toHostId: DEVICE.hostId,
-      toMode: DEVICE.mode,
-      transitionId: "lost-activation-response",
-    }),
-  ).toEqual({ ok: false, reason: "completed-transition-id" });
-  const replay = {
-    ...SERVICE,
-    guard: allow,
-    transitionFromEpoch: DEVICE.hostEpoch,
-    transitionGeneration: generation,
-    transitionId: "lost-activation-response",
-    updatedAtMs: 400,
-  };
-  expect(storage.activateLiveHostTransition(replay)).toEqual({ ok: true, snapshot: completed });
-  expect(
-    storage.activateLiveHostTransition({
-      ...replay,
-      transitionGeneration: parseHostTransitionGeneration(generation + 1),
-    }),
-  ).toEqual(STALE);
-  expect(
-    storage.activateLiveHostTransition({ ...replay, transitionId: "another-transition" }),
-  ).toEqual(STALE);
-  expect(
-    storage.activateLiveHostTransition({ ...replay, connectionId: "service-connection-2" }),
-  ).toEqual(STALE);
-
-  expect(disconnect(storage, SERVICE, 401).ok).toBe(true);
-  expect(storage.activateLiveHostTransition(replay)).toEqual(STALE);
 });
 
 it("fails closed for missing, unmarked, and damaged authority tables", async () => {

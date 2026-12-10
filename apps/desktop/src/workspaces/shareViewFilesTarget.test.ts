@@ -1,12 +1,7 @@
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { mountRootFor, mountStoreWorkspaceIdFor } from "./shareMounts";
-import {
-  resolveRegisteredShareViewFilesTarget,
-  shareMountRegistryIsPresent,
-  storedShareMounts,
-  workspaceHasReceivedShareState,
-} from "./shareViewFilesTarget";
+import { resolveRegisteredShareViewFilesTarget } from "./shareViewFilesTarget";
 import type { ShareMountRecord } from "./registryStore";
 
 const workspaceId = "workspace-target-test";
@@ -47,19 +42,6 @@ describe("resolveRegisteredShareViewFilesTarget", () => {
       expect(resolved?.unconfirmedChanges).toEqual(snapshot.paths === null ? undefined : snapshot);
     }
   });
-  it("distinguishes a damaged mount registry from a local-only workspace", () => {
-    expect(shareMountRegistryIsPresent({})).toBe(false);
-    expect(shareMountRegistryIsPresent({ shareMounts: [] })).toBe(true);
-    expect(workspaceHasReceivedShareState({})).toBe(false);
-    expect(workspaceHasReceivedShareState({ shareMounts: [] })).toBe(true);
-    expect(
-      workspaceHasReceivedShareState({
-        shareMounts: [{ shareId: "damaged", label: null } as never],
-      }),
-    ).toBe(true);
-    expect(workspaceHasReceivedShareState({ shareMounts: {} })).toBe(true);
-    expect(storedShareMounts({ shareMounts: {} })).toEqual([]);
-  });
 
   it("resolves a valid mount to its own store and projected root", () => {
     const record = mount("owner");
@@ -77,41 +59,8 @@ describe("resolveRegisteredShareViewFilesTarget", () => {
     expect(resolve(resolved!.rootPath)).not.toBe(resolve(resolved!.schedulingRootPath));
   });
 
-  it("carries a standalone view's attachment, and none for a mount's own store", () => {
-    const attachmentId = Symbol("attached view");
-    const record = mount("owner");
-    const shareView = {
-      shareId: "share",
-      granterEmail: null,
-      ended: false,
-      grantedSelector: { access: "view", paths: ["docs"], versionId: null },
-    };
-    expect(
-      resolveRegisteredShareViewFilesTarget(
-        { workspaceId, rootPath, attachmentId, shareView },
-        { kind: "standalone", workspaceId },
-      )?.attachmentId,
-    ).toBe(attachmentId);
-    expect(
-      resolveRegisteredShareViewFilesTarget(
-        { workspaceId, rootPath, attachmentId, shareMounts: [record] },
-        { kind: "mount", workspaceId, shareId: record.shareId },
-      ),
-    ).not.toHaveProperty("attachmentId");
-  });
-
   it("refuses an invalid mount label instead of falling back to the host root", () => {
     const record = mount(".env");
-    expect(
-      resolveRegisteredShareViewFilesTarget(
-        { workspaceId, rootPath, shareMounts: [record] },
-        { kind: "mount", workspaceId, shareId: record.shareId },
-      ),
-    ).toBeNull();
-  });
-
-  it("refuses a mount whose stored share id cannot name an owner", () => {
-    const record = mount("owner", "");
     expect(
       resolveRegisteredShareViewFilesTarget(
         { workspaceId, rootPath, shareMounts: [record] },

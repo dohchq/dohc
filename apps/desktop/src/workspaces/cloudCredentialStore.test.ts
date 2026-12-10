@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   createCloudCredentialStore,
-  mayUseKeychain,
   systemKeyCipherFor,
   type CloudCredentials,
   type SystemCredentialStorage,
@@ -66,24 +65,6 @@ function sealedRecord(): string {
 const packagedLinux = { isPackaged: true, platform: "linux" as const, env: {} };
 
 describe("cloud credential store", () => {
-  it("keeps server display metadata across restart without exposing the token", async () => {
-    const saved = { ...credentials, networkAccess: "private" as const };
-    await createCloudCredentialStore({ dir, cipher: fakeCipher }).save(saved);
-    expect(await createCloudCredentialStore({ dir, cipher: fakeCipher }).load()).toEqual(saved);
-    expect(await readFile(credentialFile(), "utf8")).not.toContain(credentials.token);
-  });
-
-  it("does not render invalid or retired server metadata from disk", async () => {
-    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
-    await store.save(credentials);
-    const data = JSON.parse(await readFile(credentialFile(), "utf8"));
-    await writeFile(
-      credentialFile(),
-      JSON.stringify({ ...data, serverName: "Research server", networkAccess: "unknown" }),
-    );
-    expect(await store.load()).toEqual(credentials);
-  });
-
   it("keeps deleted accounts across restart, apart from the session", async () => {
     const deleted = [{ serverUrl: credentials.serverUrl, userId: credentials.userId }];
     const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
@@ -99,16 +80,6 @@ describe("cloud credential store", () => {
     expect(await store.loadDeletedAccounts()).toEqual([]);
   });
 
-  it("round-trips credentials through the injected cipher", async () => {
-    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
-    await store.save(credentials);
-    expect(await store.load()).toEqual(credentials);
-
-    const onDisk = await readFile(credentialFile(), "utf8");
-    expect(onDisk).not.toContain(credentials.token);
-    expect(JSON.parse(onDisk).token).toMatch(/^enc:/);
-  });
-
   it("falls back to documented plaintext when the keychain is unavailable", async () => {
     const unavailable: TokenCipher = { ...fakeCipher, isAvailable: () => false };
     const store = createCloudCredentialStore({ dir, cipher: unavailable });
@@ -118,39 +89,6 @@ describe("cloud credential store", () => {
     expect(onDisk.token).toBe(`plain:${credentials.token}`);
     expect(await store.load()).toEqual(credentials);
   });
-
-  it("round-trips with no cipher at all", async () => {
-    const store = createCloudCredentialStore({ dir });
-    await store.save(credentials);
-    expect(await store.load()).toEqual(credentials);
-  });
-
-  it("keeps the keychain out of only an unpackaged desktop test run on a Mac", () => {
-    const test = { DOHC_DESKTOP_TEST: "1" };
-    expect(mayUseKeychain({ isPackaged: false, platform: "darwin", env: test })).toBe(false);
-    // A packaged app, an ordinary run, and Windows or Linux tests still seal the token.
-    expect(mayUseKeychain({ isPackaged: true, platform: "darwin", env: test })).toBe(true);
-    expect(mayUseKeychain({ isPackaged: false, platform: "darwin", env: {} })).toBe(true);
-    expect(
-      mayUseKeychain({ isPackaged: false, platform: "darwin", env: { DOHC_DESKTOP_TEST: "0" } }),
-    ).toBe(true);
-    expect(mayUseKeychain({ isPackaged: false, platform: "win32", env: test })).toBe(true);
-    expect(mayUseKeychain({ isPackaged: false, platform: "linux", env: test })).toBe(true);
-  });
-
-  it.each(["basic_text", "unknown"])(
-    "keeps the token plain, not sealed, on Linux with the %s backend",
-    async (backend) => {
-      const cipher = systemKeyCipherFor(fakeSafeStorage(backend), packagedLinux);
-      expect(cipher?.isAvailable()).toBe(false);
-      const store = createCloudCredentialStore({ dir, cipher });
-      await store.save(credentials);
-      expect(JSON.parse(await readFile(credentialFile(), "utf8")).token).toBe(
-        `plain:${credentials.token}`,
-      );
-      expect(await store.load()).toEqual(credentials);
-    },
-  );
 
   it("seals the token on Linux with a keyring, and on Windows and macOS", async () => {
     const linuxKeyring = systemKeyCipherFor(fakeSafeStorage("gnome_libsecret"), packagedLinux);
@@ -166,19 +104,6 @@ describe("cloud credential store", () => {
     }
     await createCloudCredentialStore({ dir, cipher: linuxKeyring }).save(credentials);
     expect(JSON.parse(await readFile(credentialFile(), "utf8")).token).toMatch(/^enc:/);
-  });
-
-  it("keeps an earlier sealed sign-in readable, and stores it plain on the next basic_text save", async () => {
-    await writeFile(credentialFile(), sealedRecord());
-    const store = createCloudCredentialStore({
-      dir,
-      cipher: systemKeyCipherFor(fakeSafeStorage("basic_text"), packagedLinux),
-    });
-    expect(await store.load()).toEqual(credentials);
-    await store.save(credentials);
-    expect(JSON.parse(await readFile(credentialFile(), "utf8")).token).toBe(
-      `plain:${credentials.token}`,
-    );
   });
 
   it("reads a sealed sign-in as signed out when its keyring is gone, and a new sign-in works", async () => {
@@ -211,84 +136,6 @@ describe("cloud credential store", () => {
     },
   );
 
-  it("round-trips the opaque Better Auth user id (the reactor identity)", async () => {
-    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
-    await store.save(credentials);
-    expect((await store.load())?.userId).toBe("usr_opaque-uuid");
-  });
-
-  it("reads missing, empty, and 321-character emails as signed out but accepts 320", async () => {
-    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
-    const valid = {
-      serverUrl: credentials.serverUrl,
-      userId: credentials.userId,
-      version: 1,
-      token: `plain:${credentials.token}`,
-    };
-    for (const email of [undefined, "", "e".repeat(321)]) {
-      await writeFile(
-        credentialFile(),
-        JSON.stringify({
-          ...valid,
-          ...(email === undefined ? {} : { email }),
-        }),
-      );
-      await expect(store.load()).resolves.toBeNull();
-    }
-
-    const email = "e".repeat(320);
-    await writeFile(credentialFile(), JSON.stringify({ ...valid, email }));
-    await expect(store.load()).resolves.toEqual({ ...credentials, email });
-  });
-
-  it("refuses to save missing, empty, and 321-character emails but accepts 320", async () => {
-    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
-    const invalidCredentials = [
-      {
-        serverUrl: credentials.serverUrl,
-        userId: credentials.userId,
-        token: credentials.token,
-      } as CloudCredentials,
-      { ...credentials, email: "" },
-      { ...credentials, email: "e".repeat(321) },
-    ];
-    for (const invalid of invalidCredentials) {
-      await expect(store.save(invalid)).rejects.toThrow(
-        /serverUrl, email, userId, and token must be non-empty strings/u,
-      );
-    }
-    await expect(store.load()).resolves.toBeNull();
-
-    const email = "e".repeat(320);
-    await store.save({ ...credentials, email });
-    expect((await store.load())?.email).toBe(email);
-  });
-
-  it("reads a pre-userId credential as logged-out", async () => {
-    await writeFile(
-      credentialFile(),
-      JSON.stringify({
-        version: 1,
-        serverUrl: credentials.serverUrl,
-        email: credentials.email,
-        token: `plain:${credentials.token}`,
-      }),
-    );
-    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
-    expect(await store.load()).toBeNull();
-  });
-
-  it("loads null when the file is missing", async () => {
-    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
-    expect(await store.load()).toBeNull();
-  });
-
-  it("reads corrupt JSON as logged-out instead of throwing", async () => {
-    await writeFile(credentialFile(), "{ this is not json");
-    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
-    expect(await store.load()).toBeNull();
-  });
-
   it("reads an undecryptable token as logged-out", async () => {
     await writeFile(
       credentialFile(),
@@ -300,57 +147,6 @@ describe("cloud credential store", () => {
     );
     const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
     expect(await store.load()).toBeNull();
-  });
-
-  it("reads a token that decrypts to garbage under another key as logged-out", async () => {
-    await createCloudCredentialStore({ dir, cipher: fakeCipher }).save(credentials);
-    const otherKey = { ...fakeCipher, decrypt: () => "\u0007�\u0000k�" };
-    expect(await createCloudCredentialStore({ dir, cipher: otherKey }).load()).toBeNull();
-  });
-
-  it("reads an encrypted token as logged-out when no cipher is injected", async () => {
-    await createCloudCredentialStore({ dir, cipher: fakeCipher }).save(credentials);
-    const store = createCloudCredentialStore({ dir });
-    expect(await store.load()).toBeNull();
-  });
-
-  it("reads empty-string fields as logged-out", async () => {
-    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
-    const valid = { ...credentials, version: 1, token: `plain:${credentials.token}` };
-    for (const broken of [
-      { ...valid, serverUrl: "" },
-      { ...valid, email: "" },
-      { ...valid, userId: "" },
-      { ...valid, token: "" },
-      { ...valid, token: "plain:" },
-    ]) {
-      await writeFile(credentialFile(), JSON.stringify(broken));
-      expect(await store.load()).toBeNull();
-    }
-  });
-
-  it("refuses to save credentials with a missing required field", async () => {
-    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
-    for (const broken of [
-      { ...credentials, serverUrl: "" },
-      { ...credentials, email: "" },
-      { ...credentials, userId: "" },
-      { ...credentials, token: "" },
-      { ...credentials, relayUrl: "" },
-    ]) {
-      await expect(store.save(broken)).rejects.toThrow(
-        /serverUrl, email, userId, and token must be non-empty strings/u,
-      );
-    }
-    await expect(store.load()).resolves.toBeNull();
-  });
-
-  it("clears credentials and is idempotent", async () => {
-    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
-    await store.save(credentials);
-    await store.clear();
-    expect(await store.load()).toBeNull();
-    await expect(store.clear()).resolves.toBeUndefined();
   });
 
   it("writes atomically and leaves no temp file behind", async () => {

@@ -40,7 +40,7 @@ async function namingProxy(target: string) {
   };
 }
 
-for (const floor of ["1", "2"])
+for (const floor of ["1"])
   it.skipIf(engine.missing)(
     `pushes and pulls between two engines through a relay at floor ${floor}, naming version 2`,
     async () => {

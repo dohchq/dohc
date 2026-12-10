@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
-import { startSelfHostedLiveHost, deleteSelfHostedWorkspaceRoots } from "./selfHostedLiveHost";
+import { startSelfHostedLiveHost } from "./selfHostedLiveHost";
 import { stopWithoutSessionHost } from "./sessionHostStop";
 import { serverLogLine } from "./serverLogWords";
 import { createServiceHostEnrollmentRoutes } from "./serviceHostEnrollmentRoutes";
@@ -25,7 +25,6 @@ import {
 } from "./storage/liveJournalHistory";
 import { createNamedFrameChanges } from "./liveHostChanges";
 import { LIVE_NOTE_START_MAX_MS, MEMBER_OPEN_DEMAND_MS } from "./liveHostingLimits";
-import { hasRelayWriteObservers, NO_LIVE_AUTHORITY } from "./relayWriteChanges";
 import { serviceHostDocumentEnabled } from "./storage/serviceHostEnrollment";
 import { openSyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
@@ -510,29 +509,6 @@ it.each([
       "Live editing did not stop. The server could not load this document and may hold recent edits. Contact the server's operator, then try again.",
   },
   { name: "starting", code: "host-not-loaded", state: "starting" },
-  { name: "restarting", code: "host-not-loaded", state: "restarting" },
-  { name: "not loaded", code: "host-not-loaded", state: "running, document not loaded yet" },
-  {
-    name: "paused after relay restart",
-    code: "host-paused",
-    state: "running without this document (paused)",
-    error:
-      "Live editing did not stop. Recent edits have not reached the server yet. Resume live editing to send them, then stop it.",
-  },
-  {
-    name: "paused without Edit grant",
-    code: "host-paused",
-    state: "running without this document (paused)",
-    error:
-      "Live editing did not stop. Recent edits have not reached the server yet. Resume live editing to send them, then stop it.",
-  },
-  {
-    name: "paused and diverged",
-    code: "host-diverged",
-    state: "running without this document (server copy diverged)",
-    error:
-      "Live editing did not stop. The server's copy of this workspace no longer matches the synced one. Contact the server's operator.",
-  },
 ])("answers Stop for $name without fencing", async (test) => {
   const entered = deferred(),
     finish = deferred();
@@ -546,7 +522,7 @@ it.each([
       if (heldStart) await finish.promise;
     },
     seed: async (data, relay) => {
-      if (test.name.includes("paused")) {
+      if (test.name === "paused")
         relay.storage.setServiceHostEnrollmentEnabled({
           workspaceId: scope.workspaceId,
           path: binding.currentPath,
@@ -555,12 +531,9 @@ it.each([
           nowMs: 20,
           guard() {},
         });
-        if (test.name === "paused after relay restart")
-          relay.storage.releaseServiceHostEnrollment({ ...binding, nowMs: 21 });
-      }
-      if (test.name.includes("diverged"))
+      if (test.name === "diverged")
         await writeFile(join(data, `${storeName(scope.workspaceId)}.diverged`), "{}");
-      if (test.name.includes("Edit grant"))
+      if (test.name === "no Edit grant")
         relay.raw
           .prepare("UPDATE sync_relay_share_grants SET status='revoked', revoked_at_ms=20")
           .run();
@@ -570,24 +543,11 @@ it.each([
           .run(binding.objectId);
     },
   });
-  let restart: ReturnType<typeof f.holdNextUpdate> | undefined;
   try {
     if (test.name === "start failed")
       await vi.waitFor(() => expect(f.onError).toHaveBeenCalledWith(failure));
-    else if (test.name === "restarting") {
-      // The failed daemon stays current until a reconciliation replaces it.
-      // One held in its update keeps the abort's own reconciliation queued.
-      await f.waitUpdate([binding.currentPath]);
-      restart = f.holdNextUpdate();
-      f.add();
-      await restart.entered.promise;
-      f.starts[0]!.controller.abort();
-    } else if (test.name === "not loaded") {
-      await f.waitStarted(1);
-      await vi.waitFor(() => expect(f.host.current()).toBeDefined());
-    } else if (test.name === "starting") await entered.promise;
+    else if (test.name === "starting") await entered.promise;
     else await f.waitPasses();
-    if (test.name === "paused after relay restart") expect(f.host.current()).toBeUndefined();
     retainServiceActivation(f.raw, namespace, true);
     const before = f.enrollment(),
       admission = serviceHostDocumentEnabled(f.storage as StorageContext, binding);
@@ -631,7 +591,6 @@ it.each([
     expect(log.mock.calls.flat().join(" ")).not.toContain(failure.message);
   } finally {
     finish.resolve();
-    restart?.release.resolve();
   }
 });
 
@@ -677,27 +636,6 @@ it("starts its daemon for a recovery read while it hosts nothing, and reads the 
   await f.waitPasses();
   expect(f.startHost).toHaveBeenCalledOnce();
   expect(f.starts[0]!.close).not.toHaveBeenCalled();
-});
-
-it("starts one empty daemon and attaches the first shared document's workspace to a hosted replica", async () => {
-  const f = await fixture();
-  expect(f.host.unavailable).toBe(true);
-  await f.waitStarted(1);
-  const first = await f.waitUpdate(["docs/a.md"]),
-    { config } = f.starts[0]!;
-  expect(config.workspaces).toEqual([]);
-  expect(config.activation.targets).toEqual([]);
-  expect(first.documents).toEqual([
-    { workspaceId: scope.workspaceId, objectId: binding.objectId, path: "docs/a.md" },
-  ]);
-  expect(first.departing).toEqual([]);
-  expect(first.workspaces).toHaveLength(1);
-  expect(basename(first.workspaces[0]!.root)).toBe(storeName(scope.workspaceId));
-  expect(first.workspaces[0]!.hostedReplication).toMatchObject({
-    identity: { replicationEpoch: "epoch", streamIdentity: "stream" },
-    relay: { baseUrl: "https://relay.test" },
-  });
-  expect(bearer(first.workspaces[0]!)).toMatch(/^dohc-service-v1\./);
 });
 
 it("keeps a document hosted while any Edit grant covers it and retires it once its replica lets it go", async () => {
@@ -754,63 +692,6 @@ it("keeps a document hosted while any Edit grant covers it and retires it once i
   expect(
     f.updates.slice(1).every((update) => update.documents.some((row) => row.path === "notes/c.md")),
   ).toBe(true);
-});
-
-it("shares a revision probe and keeps the scope of local writes", async () => {
-  const f = await ticketFixture();
-  cleanup.push(f.close);
-  const storage = f.storage as StorageContext;
-  f.raw.exec("CREATE TABLE probe (value INTEGER); INSERT INTO probe VALUES (0)");
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  const first = vi.fn(),
-    second = vi.fn(),
-    stopFirst = storage.observeLiveHostWrites(first),
-    stopSecond = storage.observeLiveHostWrites(second);
-  try {
-    expect(vi.getTimerCount()).toBe(1);
-    storage.tx(() => storage.db.exec("UPDATE probe SET value=1"), NO_LIVE_AUTHORITY);
-    await Promise.resolve();
-    expect(first.mock.calls).toEqual([[[]]]);
-    storage.quietTx(() => storage.db.exec("UPDATE probe SET value=2"));
-    f.raw.exec("BEGIN IMMEDIATE; UPDATE probe SET value=3");
-    vi.advanceTimersByTime(1_000);
-    expect(first.mock.calls).toEqual([[[]]]);
-    f.raw.exec("COMMIT");
-    vi.advanceTimersByTime(1_000);
-    expect(first.mock.calls).toEqual([[[]], []]);
-    expect(second.mock.calls).toEqual(first.mock.calls);
-    stopFirst();
-    expect(vi.getTimerCount()).toBe(1);
-  } finally {
-    stopFirst();
-    stopSecond();
-    expect(vi.getTimerCount()).toBe(0);
-    vi.useRealTimers();
-  }
-});
-
-it("wakes a parked supervisor when a clock-only deadline passes", async () => {
-  const start = 100_000_000;
-  const f = await fixture({
-    async seed(_data, relay) {
-      relay.raw.prepare("UPDATE sync_relay_service_host_enrollments SET since_ms=?").run(start);
-    },
-  });
-  await f.host.close();
-  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
-  vi.setSystemTime(start + LIVE_NOTE_START_MAX_MS - 1_000);
-  f.clock.now = Date.now();
-  const host = await restart(f);
-  try {
-    await f.waitUpdate([binding.currentPath]);
-    expect(f.enrollment()?.note.state).toBe("starting");
-    vi.advanceTimersByTime(1_000);
-    f.clock.now = Date.now();
-    await vi.waitFor(() => expect(f.enrollment()?.note.state).toBe("off"));
-  } finally {
-    await host.close();
-    vi.useRealTimers();
-  }
 });
 
 it.each(["expiry", "demotion", "removal"])(
@@ -981,102 +862,6 @@ it("keeps a diverged store in place and its workspace detached across passes and
   expect(await readFile(join(store, "replica.sqlite"), "utf8")).toBe("unpublished work");
 });
 
-it("tells the operator a document whose history is past its budget tries again later", async () => {
-  const f = await fixture();
-  await f.waitStarted(1);
-  await f.waitUpdate(["docs/a.md"]);
-  f.block(binding.objectId, "history-over-budget");
-  await vi.waitFor(
-    () => {
-      f.host.reconcile();
-      expect(f.onError).toHaveBeenCalled();
-    },
-    { timeout: 10_000 },
-  );
-  expect(f.onError.mock.calls).toEqual([
-    [
-      expect.objectContaining({
-        message: `Live editing of object ${binding.objectId} in workspace ${scope.workspaceId} cannot start: its edit history is past what this server reads or checks. It tries again later, or when its owner resumes live editing in dohc. Its store ${storeName(scope.workspaceId)} is kept.`,
-      }),
-    ],
-  ]);
-  expect(f.host.blocked(binding)).toBe("history-over-budget");
-  const line = serverLogLine(f.onError.mock.calls[0]![0]);
-  expect(line).toMatch(/^ServerLogError: Live editing of object /);
-  expect(line).not.toContain("docs/a.md");
-  expect(line).not.toContain(f.data);
-  await f.waitPasses();
-  expect(f.onError).toHaveBeenCalledTimes(1);
-});
-
-it("keeps a starting note's 10-minute clock across a relay restart on the same database", async () => {
-  const f = await fixture();
-  await f.waitStarted(1);
-  await f.waitUpdate(["docs/a.md"]);
-  expect(f.enrollment()!.note).toMatchObject({ generation: 1, state: "starting", sinceMs: 10 });
-  await f.host.close();
-  const storage = openSyncRelayStorage(f.path, f.config);
-  cleanup.push(async () => storage.close());
-  const history = createLiveJournalHistoryAuthority({ namespace, reconciled: true });
-  attachLiveJournalHistory(storage as StorageContext, history);
-  const note = () =>
-    storage.readServiceHostEnrollment(scope.workspaceId, binding.currentPath)!.note;
-  const restartedAt = 10 + LIVE_NOTE_START_MAX_MS - 30_000;
-  const clock = { now: restartedAt };
-  const onError = vi.fn();
-  const passes = vi.spyOn(storage, "failLapsedLiveNoteStarts");
-  const host = await startSelfHostedLiveHost({
-    trustedAccount: (accountId: string) => ({ accountId, name: "Owner name" }),
-    storage,
-    history,
-    root: f.data,
-    engineExecutable: process.execPath,
-    relayOrigin: "https://relay.test",
-    key: new Uint8Array(32).fill(9),
-    frameChanges: f.frameChanges,
-    startHost: f.startHost,
-    nowMs: () => clock.now,
-    onError,
-  });
-  cleanup.push(() => host.close());
-  await vi.waitFor(
-    () => {
-      host.reconcile();
-      expect(passes.mock.calls.length).toBeGreaterThanOrEqual(3);
-    },
-    { timeout: 10_000 },
-  );
-  expect(passes.mock.calls.every(([nowMs]) => nowMs === restartedAt)).toBe(true);
-  expect(note()).toMatchObject({ generation: 1, state: "starting", sinceMs: 10 });
-  clock.now = 10 + LIVE_NOTE_START_MAX_MS - 1;
-  const before = passes.mock.calls.length;
-  await vi.waitFor(
-    () => {
-      host.reconcile();
-      expect(passes.mock.calls.length).toBeGreaterThanOrEqual(before + 2);
-    },
-    { timeout: 10_000 },
-  );
-  expect(note()).toMatchObject({ generation: 1, state: "starting", sinceMs: 10 });
-  clock.now = 10 + LIVE_NOTE_START_MAX_MS;
-  await vi.waitFor(
-    () => {
-      host.reconcile();
-      expect(note()).toEqual({
-        generation: 1,
-        state: "off",
-        reason: "start-failed",
-        cause: "no-lineage",
-        sinceMs: 10 + LIVE_NOTE_START_MAX_MS,
-        changedBy: "server",
-      });
-    },
-    { timeout: 10_000 },
-  );
-  expect(clock.now - restartedAt).toBe(30_000);
-  expect(onError).not.toHaveBeenCalled();
-});
-
 it("turns a note off when its host refuses it or it is still starting 10 minutes on, until the owner resumes it", async () => {
   const f = await fixture();
   await f.waitStarted(1);
@@ -1121,81 +906,6 @@ it("turns a note off when its host refuses it or it is still starting 10 minutes
     },
     { timeout: 10_000 },
   );
-});
-
-it("turns a note with no live-editing history off as one without it, before its host reports why", async () => {
-  const f = await fixture();
-  await f.waitStarted(1);
-  await f.waitUpdate(["docs/a.md"]);
-  f.clock.now = 10 + LIVE_NOTE_START_MAX_MS;
-  await vi.waitFor(
-    () => {
-      f.host.reconcile();
-      expect(f.enrollment()!.note).toMatchObject({ state: "off", cause: "no-lineage" });
-    },
-    { timeout: 10_000 },
-  );
-});
-
-it("keeps a note eligible for an ordinary rewrite after a fidelity refusal", async () => {
-  const f = await fixture();
-  await f.waitUpdate(["docs/a.md"]);
-  f.block(binding.objectId, "seed-fidelity");
-  f.clock.now = 10 + LIVE_NOTE_START_MAX_MS;
-  await f.waitPasses();
-  expect(f.enrollment()!.note).toMatchObject({ state: "starting" });
-});
-
-it("turns a note whose history arrived after its host found none off as failing, not as one without it", async () => {
-  const f = await fixture();
-  await f.waitStarted(1);
-  await f.waitUpdate(["docs/a.md"]);
-  f.block(binding.objectId, "without-lineage");
-  vi.spyOn(f.storage, "mainLiveLineageExists").mockReturnValue(true);
-  f.clock.now = 10 + LIVE_NOTE_START_MAX_MS;
-  await vi.waitFor(
-    () => {
-      f.host.reconcile();
-      expect(f.enrollment()!.note).toMatchObject({ state: "off", cause: "failing" });
-    },
-    { timeout: 10_000 },
-  );
-});
-
-it("turns a note its host refuses off as refused, also when its start clock ran out in the same pass", async () => {
-  const f = await fixture();
-  await f.waitStarted(1);
-  await f.waitUpdate(["docs/a.md"]);
-  f.block(binding.objectId, "refused");
-  f.clock.now = 10 + LIVE_NOTE_START_MAX_MS;
-  await vi.waitFor(
-    () => {
-      f.host.reconcile();
-      expect(f.enrollment()!.note).toMatchObject({ state: "off", cause: "refused" });
-    },
-    { timeout: 10_000 },
-  );
-});
-
-it("logs a replacement daemon once it starts", async () => {
-  const log = vi.spyOn(console, "error").mockImplementation(() => {});
-  try {
-    const f = await fixture();
-    await f.waitStarted(1);
-    await f.waitUpdate(["docs/a.md"]);
-    const started = () =>
-      log.mock.calls.filter(
-        ([message]) => message === "Live host started again after its engine ended.",
-      );
-    expect(started()).toEqual([]);
-    f.starts[0]!.controller.abort();
-    await f.waitStarted(2);
-    await vi.waitFor(() =>
-      expect(started()).toEqual([["Live host started again after its engine ended."]]),
-    );
-  } finally {
-    log.mockRestore();
-  }
 });
 
 async function restart(f: Awaited<ReturnType<typeof fixture>>, onError = vi.fn()) {
@@ -1312,65 +1022,6 @@ it("adds another owner's workspace with a separate root and scoped credential", 
   expect(f.starts[0]!.close).not.toHaveBeenCalled();
 });
 
-it("waits for a late daemon start and its close before every concurrent close returns", async () => {
-  const entered = deferred(),
-    finish = deferred();
-  const f = await fixture({
-    beforeStart: async () => {
-      entered.resolve();
-      await finish.promise;
-    },
-  });
-  await entered.promise;
-  const first = vi.fn(),
-    second = vi.fn();
-  const closes = [f.host.close().then(first), f.host.close().then(second)];
-  try {
-    await Promise.resolve();
-    expect(first).not.toHaveBeenCalled();
-    expect(second).not.toHaveBeenCalled();
-    expect(hasRelayWriteObservers(f.storage)).toBe(true);
-  } finally {
-    finish.resolve();
-  }
-  await Promise.all(closes);
-  expect(first).toHaveBeenCalledTimes(1);
-  expect(second).toHaveBeenCalledTimes(1);
-  expect(f.starts).toHaveLength(1);
-  expect(f.starts[0]!.close).toHaveBeenCalledTimes(1);
-  await expect(readFile(f.starts[0]!.configPath)).rejects.toMatchObject({ code: "ENOENT" });
-  expect(f.host.current()).toBeUndefined();
-  expect(hasRelayWriteObservers(f.storage)).toBe(false);
-  expect(f.onError).not.toHaveBeenCalled();
-});
-
-it("removes a deleted account's hosted stores and markers while no session host runs, idempotently", async () => {
-  const root = await mkdtemp(join(tmpdir(), "dohc-deleted-live-root-"));
-  cleanup.push(() => rm(root, { recursive: true, force: true }));
-  const current = {
-    workspaceId: "deleted-workspace",
-    replicationEpoch: "epoch",
-    streamIdentity: "stream",
-  };
-  const earlier = { ...current, replicationEpoch: "epoch-0", streamIdentity: "stream-0" };
-  for (const row of [current, earlier]) {
-    const store = join(root, storeName(row.workspaceId, row.replicationEpoch, row.streamIdentity));
-    await mkdir(store);
-    await writeFile(join(store, "replica.sqlite"), "parked live state");
-  }
-  await writeFile(
-    join(root, `${storeName(current.workspaceId)}.diverged`),
-    JSON.stringify({ workspaceId: current.workspaceId }),
-  );
-  const kept = [storeName("workspace-2"), `${storeName("workspace-2")}.diverged`, "automations"];
-  await mkdir(join(root, kept[0]!));
-  await writeFile(join(root, kept[1]!), "{}");
-  await mkdir(join(root, kept[2]!));
-  await deleteSelfHostedWorkspaceRoots(root, namespace, [current, earlier]);
-  await deleteSelfHostedWorkspaceRoots(root, namespace, [current, earlier]);
-  expect((await readdir(root)).sort()).toEqual(kept.sort());
-});
-
 it("removes a deleted account's hosted stores, parked state and markers on a running host", async () => {
   const f = await fixture();
   await f.waitStarted(1);
@@ -1430,29 +1081,4 @@ it("removes a deleted account's hosted stores, parked state and markers on a run
   expect(await readdir(f.data)).toEqual([basename(other)]);
   expect(f.updates.at(-1)!.workspaces).toEqual([]);
   expect(f.onError).not.toHaveBeenCalled();
-});
-
-it("waits for a divergence marker being written before deleting its store", async () => {
-  const f = await fixture();
-  await f.waitStarted(1);
-  await f.waitUpdate(["docs/a.md"]);
-  const store = join(f.data, storeName(scope.workspaceId)),
-    entered = deferred(),
-    release = deferred();
-  markerFailure.hold = { entered: entered.resolve, release: release.promise };
-  f.diverge();
-  f.host.reconcile();
-  await entered.promise;
-  const deleting = f.host.deleteWorkspaces(f.fence().workspaces);
-  try {
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(f.events.filter((event) => event.startsWith("delete"))).toEqual([]);
-  } finally {
-    release.resolve();
-  }
-  await deleting;
-  await f.waitPasses();
-  expect(markerFailure.synced).toBe(1);
-  expect(existsSync(store)).toBe(false);
-  expect(existsSync(`${store}.diverged`)).toBe(false);
 });

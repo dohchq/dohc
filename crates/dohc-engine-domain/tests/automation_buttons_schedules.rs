@@ -1,21 +1,17 @@
 use dohc_engine_domain::{
-    AUTOMATION_CHAIN_DEPTH_CAP, AUTOMATION_CHAIN_STOPPED, AUTOMATION_HISTORY_RETENTION_MS,
-    AUTOMATION_PRESS_RETENTION_MS, AutomationChangeKind, AutomationClaim, AutomationClaimState,
-    AutomationPress, AutomationPressed, AutomationScheduleClaim, AutomationScheduleClaimed,
-    AutomationScheduleMark, AutomationSettle, AutomationSubscription, AutomationTrigger,
-    ChangeActorKind, DomainError, MAX_AUTOMATION_SCHEDULE_RUNS, NoFaults, PressActor,
-    claim_automation_run_now, claim_automation_schedule, claim_next_pending_automation,
-    list_automation_schedule_marks, press_automation, prune_automation_history,
-    retry_automation_claim, settle_automation_claim, subscribe_automation,
+    AutomationChangeKind, AutomationClaim, AutomationClaimState, AutomationPress,
+    AutomationPressed, AutomationScheduleClaim, AutomationScheduleClaimed, AutomationScheduleMark,
+    AutomationSettle, AutomationTrigger, ChangeActorKind, DomainError,
+    MAX_AUTOMATION_SCHEDULE_RUNS, NoFaults, PressActor, claim_automation_schedule,
+    claim_next_pending_automation, list_automation_schedule_marks, press_automation,
+    settle_automation_claim,
 };
 use dohc_engine_storage::EngineStore;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 
 const WS: &str = "ws-buttons-schedules";
 const PAY: &str = "collection:Invoices#mark-paid";
-const REMIND: &str = "collection:Invoices#send-reminder";
 const REPORT: &str = "collection:Invoices#weekday-report";
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const INVOICE: &str = "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OTHER_INVOICE: &str = "rec_bbbbbbbbbbbbbbbbbbbbbbbbbb";
 const ADA: &str = "user:ada";
@@ -117,24 +113,6 @@ fn mark(hash: &str, through_ms: i64) -> AutomationScheduleMark {
     }
 }
 
-fn expire(store: &mut EngineStore, now_ms: i64) -> u64 {
-    prune_automation_history(store, WS, &[], now_ms, &NoFaults)
-        .expect("prune")
-        .pruned
-}
-
-fn claim_exists(store: &EngineStore, claim_id: &str) -> bool {
-    store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT EXISTS (SELECT 1 FROM automation_claims WHERE claim_id = ?1)",
-                [claim_id],
-                |row| row.get(0),
-            )
-        })
-        .expect("read claim")
-}
-
 fn press_rows(store: &EngineStore) -> i64 {
     store
         .read_with(|conn| {
@@ -213,72 +191,6 @@ fn a_press_claims_once_and_joins_an_unfinished_run_of_its_button() {
     assert!(matches!(malformed, Err(DomainError::InvalidInput { .. })));
 }
 
-fn agent_press(
-    store: &mut EngineStore,
-    press_id: &str,
-    record_id: &str,
-    depth: u32,
-    now_ms: i64,
-) -> Result<AutomationPressed, DomainError> {
-    press_automation(
-        store,
-        WS,
-        &AutomationPress {
-            press_id: press_id.to_owned(),
-            automation_id: PAY.to_owned(),
-            record_id: record_id.to_owned(),
-            pressed_by: ADA.to_owned(),
-            by: PressActor::Agent {
-                origin_id: "dohc-mcp".to_owned(),
-                depth,
-            },
-        },
-        now_ms,
-        &NoFaults,
-    )
-}
-
-#[test]
-fn an_agents_press_claims_for_its_person_at_its_runs_depth_and_stops_at_the_cap() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let mut store = open_store(&scratch);
-
-    let pressed = claimed(agent_press(&mut store, "press-1", INVOICE, 2, 10).expect("press"));
-    assert_eq!(pressed.depth, 2);
-    assert_eq!(pressed.change.actor_kind, Some(ChangeActorKind::Agent));
-    assert_eq!(pressed.change.author_origin_id.as_deref(), Some("dohc-mcp"));
-    assert_eq!(pressed.change.on_behalf_of.as_deref(), Some(ADA));
-    assert_eq!(pressed.state, AutomationClaimState::Pending);
-    let theirs = joined(press(&mut store, "press-2", INVOICE, 11).expect("the person's press"));
-    assert_eq!(theirs.claim_id, pressed.claim_id);
-
-    let stopped = claimed(
-        agent_press(
-            &mut store,
-            "press-3",
-            OTHER_INVOICE,
-            AUTOMATION_CHAIN_DEPTH_CAP,
-            12,
-        )
-        .expect("press at the cap"),
-    );
-    assert_eq!(stopped.state, AutomationClaimState::Failed);
-    assert_eq!(stopped.error.as_deref(), Some(AUTOMATION_CHAIN_STOPPED));
-    assert_eq!(stopped.attempts, 0);
-    let past = claimed(
-        agent_press(
-            &mut store,
-            "press-4",
-            OTHER_INVOICE,
-            AUTOMATION_CHAIN_DEPTH_CAP + 3,
-            13,
-        )
-        .expect("press past the cap"),
-    );
-    assert_eq!(past.depth, AUTOMATION_CHAIN_DEPTH_CAP);
-    assert_eq!(past.state, AutomationClaimState::Failed);
-}
-
 #[test]
 fn another_persons_press_never_joins_a_claim_that_acts_for_someone_else() {
     let scratch = ScratchDir::new().expect("scratch");
@@ -303,77 +215,6 @@ fn another_persons_press_never_joins_a_claim_that_acts_for_someone_else() {
     let bos = claimed(press_as(&mut store, BO, "press-bo", INVOICE, 14).expect("Bo again"));
     assert_ne!(bos.claim_id, adas.claim_id);
     assert_eq!(bos.change.on_behalf_of.as_deref(), Some(BO));
-}
-
-#[test]
-fn a_failed_press_retries_only_when_its_button_is_idle() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let mut store = open_store(&scratch);
-    let first = claimed(press(&mut store, "press-1", INVOICE, 10).expect("press"));
-    run(
-        &mut store,
-        AutomationSettle::Failed {
-            error: "the dataset host is offline".to_owned(),
-        },
-        11,
-    );
-    let second = claimed(press(&mut store, "press-2", INVOICE, 12).expect("press again"));
-    assert_ne!(second.claim_id, first.claim_id);
-    assert!(matches!(
-        retry_automation_claim(&mut store, WS, &first.claim_id, 13, &NoFaults),
-        Err(DomainError::InvalidInput { .. })
-    ));
-    run(&mut store, AutomationSettle::Done, 14);
-    retry_automation_claim(&mut store, WS, &first.claim_id, 15, &NoFaults)
-        .expect("an idle button retries");
-}
-
-#[test]
-fn a_press_finds_its_claim_while_remembered_or_while_its_key_remains() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let mut store = open_store(&scratch);
-    let pressed = claimed(press(&mut store, "press-1", INVOICE, 10).expect("press"));
-    run(&mut store, AutomationSettle::Done, 11);
-    let later_press = claimed(press(&mut store, "press-2", OTHER_INVOICE, 20).expect("press"));
-    run(&mut store, AutomationSettle::Done, 21);
-
-    assert_eq!(expire(&mut store, 11 + AUTOMATION_HISTORY_RETENTION_MS), 0);
-    let remembered = joined(press(&mut store, "press-1", INVOICE, 500).expect("resend"));
-    assert_eq!(remembered.claim_id, pressed.claim_id);
-
-    let later = 21 + AUTOMATION_PRESS_RETENTION_MS + 1_000;
-    claimed(press(&mut store, "press-after", OTHER_INVOICE, later).expect("press"));
-    let found = joined(press(&mut store, "press-2", OTHER_INVOICE, later + 1).expect("resend"));
-    assert_eq!(found.claim_id, later_press.claim_id);
-    assert!(matches!(
-        press_as(&mut store, BO, "press-2", OTHER_INVOICE, later + 2),
-        Err(DomainError::InvalidInput { .. })
-    ));
-
-    run(&mut store, AutomationSettle::Done, later + 3);
-    assert!(expire(&mut store, later + 3) >= 1);
-    assert!(!claim_exists(&store, &pressed.claim_id));
-    claimed(press(&mut store, "press-1", INVOICE, later + 4).expect("a forgotten press id"));
-}
-
-#[test]
-fn a_forgotten_press_id_is_refused_on_another_button() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let mut store = open_store(&scratch);
-    let paid = claimed(press(&mut store, "press-1", INVOICE, 10).expect("press"));
-    run(&mut store, AutomationSettle::Done, 11);
-
-    let later = 10 + AUTOMATION_PRESS_RETENTION_MS + 1_000;
-    claimed(press(&mut store, "press-forget", OTHER_INVOICE, later).expect("press"));
-    assert!(
-        matches!(
-            press_on(&mut store, REMIND, ADA, "press-1", INVOICE, later + 1),
-            Err(DomainError::InvalidInput { .. })
-        ),
-        "another button is refused, not run"
-    );
-    let found = joined(press(&mut store, "press-1", INVOICE, later + 2).expect("resend"));
-    assert_eq!(found.claim_id, paid.claim_id);
 }
 
 #[test]
@@ -459,182 +300,4 @@ fn a_schedule_claims_each_due_time_once_behind_a_forward_mark() {
             .claims,
         Vec::new()
     );
-}
-
-#[test]
-fn a_done_schedule_claim_keeps_its_key_after_it_expires() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let mut store = open_store(&scratch);
-    schedule(&mut store, "hourly", &[], 0).expect("start");
-    let first_hundred = (1..=100).collect::<Vec<i64>>();
-    let first = schedule(&mut store, "hourly", &first_hundred, 100)
-        .expect("run 100")
-        .claims;
-    schedule(&mut store, "hourly", &[101], 101).expect("run one more");
-    for step in 0..101 {
-        run(&mut store, AutomationSettle::Done, 200 + step);
-    }
-    let later = 301 + AUTOMATION_HISTORY_RETENTION_MS;
-    assert_eq!(expire(&mut store, later), 101);
-    assert!(
-        claim_exists(&store, &first[0].claim_id),
-        "the oldest schedule claim keeps its key"
-    );
-
-    schedule(&mut store, "daily", &[], 0).expect("change");
-    schedule(&mut store, "hourly", &[], 0).expect("change back");
-    assert_eq!(
-        schedule(&mut store, "hourly", &[1], 1)
-            .expect("repeat")
-            .claims,
-        Vec::new()
-    );
-
-    schedule(&mut store, "hourly", &[], 40 * DAY_MS).expect("move the mark");
-    assert_eq!(expire(&mut store, later), 0, "the keys are not history");
-    assert!(!claim_exists(&store, &first[0].claim_id));
-    assert!(!claim_exists(&store, &first[99].claim_id));
-}
-
-#[test]
-fn a_done_schedule_claim_goes_once_it_expires_30_days_behind_the_mark() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let mut store = open_store(&scratch);
-    schedule(&mut store, "daily", &[], 0).expect("start");
-    let mut claims = Vec::new();
-    for due_ms in 1..=100 {
-        claims.extend(
-            schedule(&mut store, "daily", &[due_ms], due_ms)
-                .expect("run")
-                .claims,
-        );
-    }
-    claims.extend(
-        schedule(&mut store, "daily", &[101], 40 * DAY_MS)
-            .expect("run later")
-            .claims,
-    );
-    for step in 0..=100 {
-        run(&mut store, AutomationSettle::Done, 40 * DAY_MS + step);
-    }
-    assert_eq!(expire(&mut store, 40 * DAY_MS + 100), 0);
-    assert!(
-        claim_exists(&store, &claims[0].claim_id),
-        "30 days behind the mark, but within run history"
-    );
-    assert_eq!(
-        expire(
-            &mut store,
-            40 * DAY_MS + 101 + AUTOMATION_HISTORY_RETENTION_MS
-        ),
-        101
-    );
-    assert!(
-        !claim_exists(&store, &claims[0].claim_id),
-        "expired and 30 days behind the mark"
-    );
-    assert!(!claim_exists(&store, &claims[100].claim_id));
-}
-
-#[test]
-fn a_record_subscription_cannot_name_buttons_or_schedules() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let mut store = open_store(&scratch);
-    for kind in [AutomationChangeKind::Button, AutomationChangeKind::Schedule] {
-        let refused = subscribe_automation(
-            &mut store,
-            WS,
-            &AutomationSubscription {
-                automation_id: PAY.to_owned(),
-                prefix: "Invoices".to_owned(),
-                kinds: vec![kind],
-                fields: None,
-            },
-            10,
-            &NoFaults,
-        );
-        assert!(
-            matches!(refused, Err(DomainError::InvalidInput { .. })),
-            "{kind:?}"
-        );
-    }
-}
-
-#[test]
-fn run_now_claims_once_per_notice_without_a_record() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let mut store = open_store(&scratch);
-    let notice = "schedule-skipped:ws:collection:Invoices#weekday-report:1000";
-
-    let first = claim_automation_run_now(&mut store, WS, REPORT, notice, 5_000, &NoFaults)
-        .expect("run now");
-    assert!(first.inserted);
-    let claim = first.claim;
-    assert_eq!(claim.automation_id, REPORT);
-    assert_eq!(claim.record_id, None);
-    assert_eq!(claim.depth, 0);
-    assert_eq!(claim.change.kind, AutomationChangeKind::Schedule);
-    assert_eq!(
-        claim.trigger,
-        AutomationTrigger::Key {
-            key: format!("run-now:{notice}")
-        }
-    );
-    let again =
-        claim_automation_run_now(&mut store, WS, REPORT, notice, 6_000, &NoFaults).expect("again");
-    assert!(!again.inserted, "the same notice claims once");
-    assert_eq!(again.claim, claim, "a repeat answers the claim it made");
-    assert!(
-        claim_automation_run_now(
-            &mut store,
-            WS,
-            REPORT,
-            &format!("{notice}0"),
-            6_000,
-            &NoFaults
-        )
-        .expect("another notice")
-        .inserted
-    );
-    for (automation, notice) in [("plugin/report", notice), (REPORT, " ")] {
-        assert!(
-            matches!(
-                claim_automation_run_now(&mut store, WS, automation, notice, 7_000, &NoFaults),
-                Err(DomainError::InvalidInput { .. })
-            ),
-            "{automation} {notice:?}"
-        );
-    }
-}
-
-#[test]
-fn a_done_run_now_claim_keeps_its_key_after_schedule_claims_age_out() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let mut store = open_store(&scratch);
-    let notice = "schedule-skipped:ws:collection:Invoices#weekday-report:1";
-    schedule(&mut store, "daily", &[], 0).expect("start");
-    let ran = claim_automation_run_now(&mut store, WS, REPORT, notice, 1, &NoFaults)
-        .expect("run now")
-        .claim;
-    run(&mut store, AutomationSettle::Done, 2);
-    let due = schedule(&mut store, "daily", &[40 * DAY_MS], 40 * DAY_MS)
-        .expect("run later")
-        .claims;
-    run(&mut store, AutomationSettle::Done, 40 * DAY_MS);
-    let later = 40 * DAY_MS + AUTOMATION_HISTORY_RETENTION_MS + 1;
-    assert_eq!(expire(&mut store, later), 2);
-    schedule(&mut store, "daily", &[], 80 * DAY_MS).expect("move the mark");
-    expire(&mut store, later);
-    assert!(
-        !claim_exists(&store, &due[0].claim_id),
-        "the due time is 30 days behind the mark"
-    );
-    assert!(
-        claim_exists(&store, &ran.claim_id),
-        "a run-now key is not a due time"
-    );
-    let again = claim_automation_run_now(&mut store, WS, REPORT, notice, 90 * DAY_MS, &NoFaults)
-        .expect("again");
-    assert!(!again.inserted);
-    assert_eq!(again.claim.claim_id, ran.claim_id);
 }

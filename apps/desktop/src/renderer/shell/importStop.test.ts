@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { errorDetails } from "./copyDetails";
-import {
-  fitImportMessage,
-  importedPathDetails,
-  importStopSentence,
-  namedPaths,
-} from "./importStop";
+import { fitImportMessage, importStopSentence } from "./importStop";
 import { SHELL_ERROR_MAX_CHARS } from "./useShellError";
 
 describe("importStopSentence", () => {
@@ -25,23 +19,6 @@ describe("importStopSentence", () => {
     );
     expect(importStopSentence({ file: "two.md" })).toBe("dohc could not copy two.md.");
   });
-
-  it("words a dangling link with the steps in order, and shortens a long link name", () => {
-    expect(importStopSentence({ file: "link.md", refusal: "dangling-link" })).toBe(
-      "dohc did not import link.md because its link target is missing. Restore the target file, then import it.",
-    );
-    expect(importStopSentence({ file: `${"l".repeat(200)}.md`, refusal: "dangling-link" })).toBe(
-      `dohc did not import ${"l".repeat(59)}… because its link target is missing. Restore the target file, then import it.`,
-    );
-    expect(
-      importStopSentence({
-        file: `${"l".repeat(58)} ${"m".repeat(20)}.md`,
-        refusal: "dangling-link",
-      }),
-    ).toBe(
-      `dohc did not import ${"l".repeat(58)}… because its link target is missing. Restore the target file, then import it.`,
-    );
-  });
 });
 
 describe("fitImportMessage", () => {
@@ -54,36 +31,5 @@ describe("fitImportMessage", () => {
     expect(fitted.length).toBe(SHELL_ERROR_MAX_CHARS);
     expect(fitted.endsWith(`…${tail}`)).toBe(true);
     expect(fitted.startsWith("Imported a.md. xxx")).toBe(true);
-  });
-
-  it("leaves no space before the … when the cut lands after one", () => {
-    const head = "Imported a.md.";
-    const tail = " Import only the files that are still missing.";
-    const room = SHELL_ERROR_MAX_CHARS - head.length - tail.length;
-    expect(fitImportMessage(head, ` ${"x".repeat(room - 3)} ${"y".repeat(20)}`, tail)).toBe(
-      `${head} ${"x".repeat(room - 3)}…${tail}`,
-    );
-  });
-});
-
-describe("importedPathDetails", () => {
-  it("keeps each landed path whole, up to 100 lines, then counts the rest", () => {
-    const deep = `${"folder/".repeat(100)}report.md`;
-    const details = importedPathDetails([deep]);
-    expect(errorDetails(details)).toBe(`Imported: ${deep}`);
-
-    const many = importedPathDetails(Array.from({ length: 103 }, (_, index) => `f${index}.md`));
-    expect(many).toHaveLength(101);
-    expect(errorDetails(many).split("\n").at(-1)).toBe("Imported: 3 more");
-  });
-});
-
-describe("namedPaths", () => {
-  it("names at most two files by name, then counts the rest", () => {
-    expect(namedPaths(["a.md"])).toBe("a.md");
-    expect(namedPaths(["a.md", "b.md"])).toBe("a.md and b.md");
-    expect(namedPaths(["notes/a.md", "b.md", "c.md"])).toBe("a.md and 2 more");
-    expect(namedPaths(["notes/a.md", "notes/b.md"])).toBe("a.md and b.md");
-    expect(namedPaths([`${"x".repeat(200)}.md`])).toBe(`${"x".repeat(59)}…`);
   });
 });

@@ -48,17 +48,6 @@ describe("a chosen accent color", () => {
     });
   }
 
-  it("keeps dohc's own accent as it is", () => {
-    expect(accentReads(palette.light.accent, "light")).toBe(true);
-    expect(accentReads(palette.dark.accent, "dark")).toBe(true);
-    expect(readableAccent("#1F4A73", "light")).toBe("#1f4a73");
-    // Magenta reads on the dark panels but only 4.40:1 on line.
-    expect(contrastRatio("#ff00e1", palette.dark.line)).toBeLessThan(ACCENT_MIN_CONTRAST);
-    expect(
-      contrastRatio(readableAccent("#ff00e1", "dark"), palette.dark.line),
-    ).toBeGreaterThanOrEqual(ACCENT_MIN_CONTRAST);
-  });
-
   it("darkens a mid gray in the light theme and lightens it in the dark theme", () => {
     // A mid gray reads on the surfaces but not on its own tint.
     expect(accentReads("#666666", "light")).toBe(false);

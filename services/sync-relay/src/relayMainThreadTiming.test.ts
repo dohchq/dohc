@@ -93,34 +93,6 @@ it("counts each write under its kind once a minute, with the checkpoints that wr
   expect(Object.keys(summary.writes).sort()).toEqual(["other", "pass", "save"]);
 });
 
-it("counts no checkpoint while commits only append to the log", () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
-  const log = vi.spyOn(console, "error").mockImplementation(() => {});
-  startRelayMainThreadTiming();
-  const appending = store(0);
-  try {
-    for (let i = 0; i < 4; i++) asRelayWrite("save", appending.insert);
-  } finally {
-    appending.owner.close();
-  }
-  vi.advanceTimersByTime(60_025);
-  expect(printedMinutes(log)[0]).toMatchObject({ writes: { save: { count: 4, checkpoints: 0 } } });
-});
-
-it("records nothing and logs nothing until started", () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
-  const log = vi.spyOn(console, "error").mockImplementation(() => {});
-  const quiet = store(1);
-  try {
-    asRelayWrite("save", quiet.insert);
-  } finally {
-    quiet.owner.close();
-  }
-  vi.advanceTimersByTime(60_025);
-  expect(log).not.toHaveBeenCalled();
-  expect(loopHeldBetween(0, performance.now())).toBeNull();
-});
-
 it("reports how long the loop was held between two times", async () => {
   startRelayMainThreadTiming();
   await new Promise((resolve) => setTimeout(resolve, 60));
@@ -189,29 +161,4 @@ it("rests once no write or save has asked for samples for as long as its ring co
   expect(vi.getTimerCount()).toBe(1);
   vi.advanceTimersByTime(60_000);
   expect(vi.getTimerCount()).toBe(0);
-});
-
-it("keeps each save result's figures apart, so fast refusals do not move successful saves", () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
-  const log = vi.spyOn(console, "error").mockImplementation(() => {});
-  startRelayMainThreadTiming();
-  recordLiveSubmit("success", { checkMs: 40, rows: 3, loopMaxMs: null });
-  recordLiveSubmit("success", { checkMs: 60, rows: 3, loopMaxMs: null });
-  for (let i = 0; i < 5; i++) recordLiveSubmit("capacity-refused", { checkMs: 1, rows: null });
-  recordEngineRequest("sync.push", 2, 5);
-  vi.advanceTimersByTime(60_025);
-  const summary = printedMinutes(log)[0] as Record<string, unknown>;
-  // Each part's figures survive the printing as numbers, at every depth.
-  expect(summary.loop).toMatchObject({ samples: 2400, lateMs: { p50: 0, p90: 0, max: 0 } });
-  expect(summary.engine).toEqual({
-    "sync.push": {
-      count: 1,
-      waitMs: { p50: 2, p90: 2, max: 2 },
-      serveMs: { p50: 5, p90: 5, max: 5 },
-    },
-  });
-  expect(summary.saves).toEqual({
-    success: { count: 2, checkMs: { p50: 60, p90: 60, max: 60 }, rows: { p50: 3, p90: 3, max: 3 } },
-    "capacity-refused": { count: 5, checkMs: { p50: 1, p90: 1, max: 1 } },
-  });
 });

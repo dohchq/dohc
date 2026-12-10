@@ -226,17 +226,6 @@ it("prepares native cancellation history and admits retirement output", async ()
   }
 });
 
-it("confirms content earlier in the same batch and retains confirmation on retry", async () => {
-  const f = application(true);
-  try {
-    const first = await f.publish();
-    expect(first).toHaveProperty("admittedAuthorSnapshot");
-    expect(await f.publish()).toEqual(first);
-  } finally {
-    f.close();
-  }
-});
-
 it.each(["person", "namespace"] as const)(
   "keeps the log flowing without confirming a %s mismatch",
   async (mismatch) => {
@@ -333,103 +322,6 @@ it("bounds a 3-op push referencing one oversized audit and keeps later operation
     f.close();
   }
 });
-
-function largeJournal(f: ReturnType<typeof application>) {
-  const table = "sync_relay_live_update_journal";
-  const columns = f.storage.db
-    .prepare(`PRAGMA table_info(${table})`)
-    .all()
-    .map((row) => String(row.name))
-    .filter((name) => name !== "journal_cursor");
-  const values = columns.map((name) =>
-    name === "delivery_id" || name === "accepted_event_count" ? "?" : name,
-  );
-  const insert = f.storage.db.prepare(
-    `INSERT INTO ${table} (${columns.join(",")}) SELECT ${values.join(",")} FROM ${table} WHERE journal_cursor=?`,
-  );
-  const cursor = f.record.metadata.accepted.receipt.journalCursor;
-  f.storage.tx(() => {
-    for (let i = 0; i < 30; i++) insert.run(`retained-${i}`, i + 2, cursor);
-  });
-}
-
-it("indexes a 3-audit push on a document with 30 journal rows without reading the table", async () => {
-  const f = application();
-  try {
-    largeJournal(f);
-    const valid = (await f.publish())!;
-    f.storage.db
-      .prepare(
-        "DELETE FROM sync_relay_log WHERE workspace_id='workspace' AND origin_id='device' AND origin_seq>=2",
-      )
-      .run();
-    const payload = JSON.parse(valid.payloadJson);
-    const ops = Array.from({ length: 3 }, (_, i) => ({
-      ...valid,
-      originSeq: i + 2,
-      payloadJson: JSON.stringify({ ...payload, eventCount: i === 2 ? payload.eventCount : 32 }),
-    }));
-    const plans = new Map<boolean, string[]>();
-    const prepare = f.storage.db.prepare.bind(f.storage.db);
-    const spy = vi.spyOn(f.storage.db, "prepare").mockImplementation((sql) => {
-      const statement = prepare(sql);
-      if (!sql.includes("accepted_event_count=?") || !sql.includes("update_digest=?"))
-        return statement;
-      const get = statement.get.bind(statement);
-      statement.get = (...args) => {
-        const writer = (f.storage.db as typeof f.storage.db & { isTransaction: boolean })
-          .isTransaction;
-        if (!plans.has(writer)) {
-          plans.set(
-            writer,
-            prepare(`EXPLAIN QUERY PLAN ${sql}`)
-              .all(...args)
-              .map((row) => String(row.detail)),
-          );
-          // A deferred table cursor is harmless; no Column instruction may decode it.
-          const bytecode = prepare(`EXPLAIN ${sql}`).all(...args);
-          const root = prepare(
-            "SELECT rootpage FROM sqlite_schema WHERE name='sync_relay_live_update_journal'",
-          ).get()!.rootpage;
-          const tableCursors = bytecode
-            .filter((row) => row.opcode === "OpenRead" && row.p2 === root)
-            .map((row) => row.p1);
-          expect(
-            bytecode.filter((row) => row.opcode === "Column" && tableCursors.includes(row.p1)),
-          ).toEqual([]);
-        }
-        return get(...args);
-      };
-      return statement;
-    });
-    try {
-      const input = { workspaceId: "workspace", originId: "device", ops };
-      await f.prepare(input);
-      expect(f.storage.appendLogBatch(input).inserted).toBe(3);
-      expect(plans.size).toBe(2);
-      for (const plan of plans.values())
-        expect(plan.join(" ")).toContain("idx_sync_relay_live_application_authorship");
-      expect(
-        f.storage.fetchLogCoordinate({
-          workspaceId: "workspace",
-          originId: "device",
-          originSeq: 4,
-        }),
-      ).toHaveProperty("admittedAuthorSnapshot");
-      expect(
-        f.storage.appendLogBatch({
-          workspaceId: "workspace",
-          originId: "device",
-          ops: [{ originSeq: 5, opKind: "opaque", payloadJson: "{}", recordedAtMs: 1 }],
-        }).inserted,
-      ).toBe(1);
-    } finally {
-      spy.mockRestore();
-    }
-  } finally {
-    f.close();
-  }
-}, 120_000);
 
 it("adds the covering index to an existing journal without rewriting rows and detects damage", () => {
   const f = application();

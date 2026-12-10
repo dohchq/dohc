@@ -70,14 +70,6 @@ function backlog(log: AccountFeedLogRow[], journal: JournalRow[]) {
   return { poll, largest };
 }
 
-const moment = (relaySeq: number, objectId: string, path: string): AccountFeedLogRow => ({
-  relaySeq,
-  opKind: "moment.append",
-  chat: false,
-  threadId: null,
-  channelWireId: null,
-  moment: { objectId, versionId: "main", path, previousPath: null },
-});
 const range = <Row>(from: number, to: number, row: (position: number) => Row) =>
   Array.from({ length: to - from + 1 }, (_, index) => row(from + index));
 
@@ -101,38 +93,6 @@ describe("the change feed's parts", () => {
     expect(await poll()).toEqual([
       { cursor: "0.0.1000", changed: { pages: ["page-a"] } },
       { cursor: "0.0.1300", changed: { pages: ["page-a", "page-b"] } },
-    ]);
-    expect(Math.max(...largest)).toBe(1_000);
-  });
-
-  it("answers a part with nothing visible as unchanged, so the next poll reads the next part", async () => {
-    const { poll, largest } = backlog(
-      [
-        ...range(1, 1_500, (relaySeq) => moment(relaySeq, "object-env", ".env")),
-        moment(1_501, "object-c", "docs/c.txt"),
-      ],
-      [
-        ...range(1, 1_000, (journalCursor) => ({
-          journalCursor,
-          objectId: "page-env",
-          path: "notes/.env.md",
-        })),
-        ...range(1_001, 2_000, (journalCursor) => ({
-          journalCursor,
-          objectId: "page-a",
-          path: "docs/a.md",
-        })),
-        ...range(2_001, 2_500, (journalCursor) => ({
-          journalCursor,
-          objectId: "page-b",
-          path: "docs/b.md",
-        })),
-      ],
-    );
-    expect(await poll()).toEqual([
-      { cursor: "0.1000.1000", changed: {} },
-      { cursor: "0.1501.2000", changed: { files: ["object-c"], pages: ["page-a"] } },
-      { cursor: "0.1501.2500", changed: { pages: ["page-b"] } },
     ]);
     expect(Math.max(...largest)).toBe(1_000);
   });

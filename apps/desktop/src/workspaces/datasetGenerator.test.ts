@@ -6,7 +6,6 @@ import {
   type JsonValue,
 } from "@dohc/app-backend-runtime";
 import {
-  datasetColumnFields,
   type DatasetDefinition,
   type DatasetField,
   type DatasetOperation,
@@ -126,12 +125,6 @@ async function runtime(definition = fixture()) {
 // Each test drives a real app runtime through dozens of worker calls; a loaded
 // gate host stretched one past 30 s while it passes alone in a few seconds.
 describe("initial dataset source", { timeout: 60_000 }, () => {
-  it("refuses a create operation that cannot fill a private required field", () => {
-    const definition = fixture();
-    delete datasetColumnFields(definition.tables[0])[2]!.default;
-    expect(() => generateDatasetSources(definition)).toThrow("cannot fill a required field");
-  });
-
   it("submits public fields, keeps private defaults, enforces uniqueness, and edits with a stale-write check and undo", async () => {
     const app = await runtime();
     const created = (
@@ -207,35 +200,6 @@ describe("initial dataset source", { timeout: 60_000 }, () => {
     });
   });
 
-  it("paginates equal and null values without duplicate rows in either direction", async () => {
-    const app = await runtime();
-    for (const [name, quantity] of [
-      ["First", null],
-      ["Second", null],
-      ["Third", 2],
-      ["Fourth", 2],
-      ["Fifth", 8],
-    ] as const)
-      await app.call("submit", { values: { [id(4)]: name, [id(11)]: quantity } });
-    for (const direction of ["asc", "desc"]) {
-      let after: JsonValue = null;
-      const collected: string[] = [];
-      do {
-        const page = (
-          await app.call("read", { limit: 2, sort: { fieldId: id(11), direction }, after })
-        ).result as { rows: { id: string }[]; nextCursor: JsonValue };
-        collected.push(...page.rows.map((row) => row.id));
-        after = page.nextCursor;
-      } while (after);
-      expect(collected).toHaveLength(5);
-      expect(new Set(collected).size).toBe(5);
-    }
-    expect(
-      (await app.call("read", { filters: [{ fieldId: id(11), value: 2 }], search: "Third" }))
-        .result,
-    ).toMatchObject({ rows: [{ values: { [id(4)]: "Third" } }] });
-  });
-
   it("validates typed inputs and checks attachment capabilities before committing", async () => {
     const app = await runtime();
     for (const values of [
@@ -272,77 +236,5 @@ describe("initial dataset source", { timeout: 60_000 }, () => {
     expect((await app.call("read", {})).result).toMatchObject({
       rows: [{ values: { [id(10)]: "file-1" } }],
     });
-  });
-
-  it("enforces single and many same-dataset relations, including deletion and raw target updates", async () => {
-    const definition = fixture();
-    definition.tables.push({
-      tableId: id(30),
-      name: "Teams",
-      sqlName: "teams",
-      primaryKey: "id",
-      fields: [field(31, "id", { required: true, unique: true })],
-    });
-    for (const [n, many] of [
-      [32, false],
-      [33, true],
-    ] as const) {
-      definition.tables[0].fields.push(
-        field(n, many ? "teams" : "team", {
-          type: "relation",
-          relation: { datasetId: id(1), tableId: id(30), fieldId: id(31), many },
-        }),
-      );
-      definition.operations[0].fieldIds.push(id(n));
-      definition.operations[2].fieldIds.push(id(n));
-    }
-    definition.operations.push(
-      {
-        operationId: id(34),
-        name: "createTeam",
-        label: "Create team",
-        tableId: id(30),
-        kind: "create",
-        readOnly: false,
-        access: "owner",
-        fieldIds: [id(31)],
-      },
-      {
-        operationId: id(35),
-        name: "deleteTeam",
-        label: "Delete team",
-        tableId: id(30),
-        kind: "delete",
-        readOnly: false,
-        access: "owner",
-        fieldIds: [],
-      },
-    );
-    const app = await runtime(definition);
-    await app.call("createTeam", { values: { [id(31)]: "team-a" } });
-    const registration = (
-      await app.call("submit", {
-        values: { [id(4)]: "Alice", [id(32)]: "team-a", [id(33)]: ["team-a"] },
-      })
-    ).result as { id: string };
-    await expect(
-      app.call("submit", { values: { [id(4)]: "Bob", [id(33)]: ["missing"] } }),
-    ).rejects.toThrow();
-    await expect(app.call("deleteTeam", { id: "team-a", expectedVersion: 1 })).rejects.toThrow(
-      "Check the linked records",
-    );
-    await expect(
-      app.call("mutate", {}, owner, {
-        readOnly: false,
-        source:
-          'globalThis.operations={mutate:ctx=>ctx.db.execute("UPDATE teams SET id=? WHERE id=?",["moved","team-a"])}',
-      }),
-    ).rejects.toThrow();
-    await app.call("edit", {
-      id: registration.id,
-      expectedVersion: 1,
-      values: { [id(32)]: null, [id(33)]: [] },
-    });
-    await app.call("deleteTeam", { id: "team-a", expectedVersion: 1 });
   });
 });

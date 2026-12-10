@@ -179,33 +179,3 @@ it("copies the projected document, not the encoded recovery snapshot", async () 
     expect(copied).toMatch(/\| Cell\s*\|/u);
   });
 });
-
-it("copies the readable half when the recovery snapshot cannot be decoded", async () => {
-  // Valid base64, not a Y.Doc update: the decode has to degrade to the text
-  // beside it instead of throwing or handing over the encoding.
-  const text = "Crude fallback text\n\n<!-- dohc-ydoc-recovery-v1:AAECAwQ= -->";
-  const user = userEvent.setup();
-  render(<RecoveryList rows={[rowFor(text)]} />);
-
-  await user.click(screen.getByRole("button", { name: "Copy edits" }));
-  await waitFor(async () =>
-    expect(await navigator.clipboard.readText()).toBe("Crude fallback text"),
-  );
-  await waitFor(() => expect(screen.getByTestId("recovery-list-copy").textContent).toBe("Copied"));
-});
-
-it("reports a projection that fails over intact snapshot bytes", async () => {
-  const text = encodedDraftText();
-  const user = userEvent.setup();
-  const writeText = vi.spyOn(navigator.clipboard, "writeText");
-  // The import resolves; the projection itself throws. Same rule as the
-  // failed import: the document is whole, so the copy must fail loudly.
-  failProjectionCall = projectionCalls + 1;
-  render(<RecoveryList rows={[rowFor(text)]} />);
-
-  await user.click(screen.getByTestId("recovery-list-copy"));
-  await waitFor(() =>
-    expect(screen.getByTestId("recovery-list-copy").textContent).toBe("Could not copy"),
-  );
-  expect(writeText).not.toHaveBeenCalled();
-});

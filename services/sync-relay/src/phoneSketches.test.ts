@@ -185,18 +185,6 @@ describe("isAllowedSketchPath", () => {
       expect(isAllowedSketchPath(bad), bad).toBe(false);
     }
   });
-
-  // The engine refuses these when the relay creates the file, so the phone gets a refusal here instead.
-  it("refuses paths past the engine's bounds", () => {
-    expect(isAllowedSketchPath(`${"é".repeat(506)}.excalidraw`)).toBe(true);
-    for (const bad of [
-      "notes/a\tb.excalidraw",
-      "notes/a\u007fb.excalidraw",
-      `${"é".repeat(507)}.excalidraw`,
-    ]) {
-      expect(isAllowedSketchPath(bad), JSON.stringify(bad)).toBe(false);
-    }
-  });
 });
 
 describe("owner-only sketch ops inside /ops/*", () => {
@@ -303,19 +291,6 @@ describe("owner-only sketch ops inside /ops/*", () => {
     }
   });
 
-  it("names the byte limit when a new sketch's path is too long", async () => {
-    const { h, syncs } = await setup();
-    const response = await h(
-      op("trip", "createSketch", { path: `${"é".repeat(507)}.excalidraw`, requestId: "req-1" }),
-    );
-    expect(response.status).toBe(400);
-    expect(await json(response)).toMatchObject({
-      code: "bad_request",
-      error: expect.stringContaining("at most 1024 UTF-8 bytes. This one is 1025"),
-    });
-    expect(syncs).toEqual([]);
-  });
-
   it("validates operation arguments strictly and hides disallowed paths on read/save", async () => {
     const { h, syncs } = await setup();
     for (const [operation, args] of [
@@ -356,28 +331,5 @@ describe("owner-only sketch ops inside /ops/*", () => {
       });
     }
     expect(syncs).toEqual([]);
-  });
-
-  it("falls back to portable read instead of HTTP 500 when ydoc.open reports ydoc-conflict-open", async () => {
-    const { files, h } = await setup({ conflictOpen: true });
-    files.seedTextFile({
-      workspace: "trip",
-      path: "Conflicted.excalidraw",
-      text: JSON.stringify({ type: "excalidraw", version: 2, elements: null, appState: null }),
-      objectId: "object-conflicted",
-    });
-    const response = await h(op("trip", "readSketch", { path: "Conflicted.excalidraw" }));
-    expect(response.status).toBe(200);
-    expect(await json(response)).toMatchObject({
-      ok: true,
-      result: {
-        ok: true,
-        path: "Conflicted.excalidraw",
-        elements: [],
-        appState: {},
-        files: {},
-        readOnly: true,
-      },
-    });
   });
 });

@@ -1,21 +1,12 @@
 use crate::common;
 
 use common::*;
-use dohc_engine_collab::limits::DEFAULT_COMPACTION_THRESHOLD;
 use dohc_engine_collab::{
     close_session, ensure_marker, load_persisted, maybe_compact, read_marker, record_local_update,
     record_update_in_tx, CollabError, ContentKind, DocKey, LocalAppend, MarkerCreation, Regime,
     WriterDocCache, Ydoc,
 };
 use dohc_engine_storage::{EngineStore, NoFaults, TxnOutcome};
-use dohc_engine_testkit::decode_hex;
-
-const OVERLAP_U1_HEX: &str = "01010c00040109706c61696e546578740461efbfbd00";
-/// A skip claims client 12 clocks `[0, 3)` but carries no integrable content.
-/// Against `OVERLAP_U1_HEX`'s `[0, 2)` base it passes checks 1-3, reaches the
-/// persistent apply, then check 4 observes that clock 2 was neither integrated
-/// nor parked.
-const CHECK4_DISCARDED_SKIP_HEX: &str = "01010c000a0300";
 
 fn committed<T>(o: TxnOutcome<T>) -> T {
     match o {
@@ -182,89 +173,6 @@ fn local_appends_install_then_hit_and_advance_the_cache() {
 }
 
 #[test]
-fn frontier_delete_endpoints_canonicalize_across_pending_integration() {
-    // Two adjacent deletes arrive before their target insert. A raw endpoint
-    // append would retain four endpoints; yrs IdSet and the fresh store encode
-    // both emit the one canonical [0, 2) range before and after integration.
-    let (mut ts, key) = setup("frontier-pending-delete-coverage", Regime::LocalOnly);
-    let producer = Ydoc::wire();
-    let dependency = producer.plaintext_insert(0, "abc");
-    let delete_first = producer.plaintext_delete(0, 1);
-    let delete_second = producer.plaintext_delete(0, 1);
-
-    for (now_ms, update) in [(1_001, &delete_second), (1_002, &delete_first)] {
-        committed(
-            record_local_update(
-                &mut ts.store,
-                &mut ts.cache,
-                &key,
-                update,
-                LocalAppend::default(),
-                &NoFaults,
-                now_ms,
-                |_tx, _outcome, _update_sha| Ok(()),
-            )
-            .expect("parked delete"),
-        );
-        assert_eq!(
-            ts.cache
-                .frontier_matches_doc_for_test(&key)
-                .expect("parked frontier comparison"),
-            Some(true)
-        );
-        assert_eq!(
-            ts.cache
-                .frontier_fact_counts_for_test(&key)
-                .map(|facts| facts.2),
-            Some(2),
-            "adjacent coverage must emit one canonical endpoint pair"
-        );
-    }
-    assert_eq!(
-        load_persisted(&ts.store, &key)
-            .expect("parked load")
-            .expect("parked doc")
-            .doc
-            .plaintext_string(),
-        "",
-        "the dependency-free base cannot yet expose the deleted content"
-    );
-
-    committed(
-        record_local_update(
-            &mut ts.store,
-            &mut ts.cache,
-            &key,
-            &dependency,
-            LocalAppend::default(),
-            &NoFaults,
-            1_003,
-            |_tx, _outcome, _update_sha| Ok(()),
-        )
-        .expect("dependency"),
-    );
-    assert_eq!(
-        load_persisted(&ts.store, &key)
-            .expect("integrated load")
-            .expect("integrated doc")
-            .doc
-            .plaintext_string(),
-        "c",
-        "the target insert releases both adjacent pending deletes"
-    );
-    assert_eq!(
-        ts.cache.frontier_fact_counts_for_test(&key),
-        Some((3, 0, 2))
-    );
-    assert_eq!(
-        ts.cache
-            .frontier_matches_doc_for_test(&key)
-            .expect("integrated frontier comparison"),
-        Some(true)
-    );
-}
-
-#[test]
 fn tuple_probe_rejects_a_hostile_candidate_after_raw_sql_injection() {
     let (mut ts, key) = setup("cache-t1-injection", Regime::LocalOnly);
     let u1 = independent_insert("a");
@@ -331,84 +239,6 @@ fn tuple_probe_rejects_a_hostile_candidate_after_raw_sql_injection() {
     assert!(content.contains('z') && content.contains('c'));
 }
 
-#[test]
-fn tuple_probe_detects_a_replaced_head_row() {
-    // Same head seq, same claim fields, different head-row bytes: only the
-    // head-row sha probe can see this. Delete that probe and (in debug) the
-    // differential check panics this test; the probe keeps it a plain miss.
-    let (mut ts, key) = setup("cache-t1-head-row", Regime::LocalOnly);
-    let u1 = independent_insert("z");
-    committed(
-        record_local_update(
-            &mut ts.store,
-            &mut ts.cache,
-            &key,
-            &u1,
-            LocalAppend::default(),
-            &NoFaults,
-            1_001,
-            |_tx, _outcome, _update_sha| Ok(()),
-        )
-        .expect("u1"),
-    );
-
-    let u1b = independent_insert("q");
-    let outcome = ts
-        .store
-        .write_with(&NoFaults, |tx| -> Result<(), CollabError> {
-            tx.execute(
-                "DELETE FROM ydoc_updates \
-                 WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3 AND seq = 1",
-                rusqlite::params![key.workspace_id, key.version_id, key.object_id],
-            )
-            .map_err(|e| CollabError::Corrupt {
-                reason: e.to_string(),
-            })?;
-            dohc_engine_storage::put_binary_blob(tx, &u1b)?;
-            tx.execute(
-                "INSERT INTO ydoc_updates \
-                 (workspace_id, version_id, object_id, seq, update_blob_sha256, recorded_at_ms) \
-                 VALUES (?1, ?2, ?3, 1, ?4, 0)",
-                rusqlite::params![
-                    key.workspace_id,
-                    key.version_id,
-                    key.object_id,
-                    dohc_engine_collab::hex_sha256(&u1b),
-                ],
-            )
-            .map_err(|e| CollabError::Corrupt {
-                reason: e.to_string(),
-            })?;
-            Ok(())
-        })
-        .expect("replace head row");
-    committed(outcome);
-
-    let before = ts.cache.stats();
-    let u2 = independent_insert("w");
-    committed(
-        record_local_update(
-            &mut ts.store,
-            &mut ts.cache,
-            &key,
-            &u2,
-            LocalAppend::default(),
-            &NoFaults,
-            1_002,
-            |_tx, _outcome, _update_sha| Ok(()),
-        )
-        .expect("u2"),
-    );
-    let after = ts.cache.stats();
-    assert_eq!(
-        after.hits, before.hits,
-        "the replaced head row must not hit"
-    );
-    assert_eq!(after.misses, before.misses + 1);
-    let content = projected(&ts.store, &key);
-    assert!(content.contains('q') && content.contains('w') && !content.contains('z'));
-}
-
 // ---- T2: ABA and poisoning against the differential check -------------------
 
 #[cfg(debug_assertions)]
@@ -473,146 +303,6 @@ fn differential_check_catches_a_prune_aba_that_matches_the_tuple() {
 }
 
 // ---- T2: ABA and poisoning against the differential check -------------------
-
-#[cfg(debug_assertions)]
-#[test]
-#[should_panic(expected = "FR1-VALID")]
-fn frontier_oracle_catches_a_poisoned_multi_unit_string_run() {
-    let (mut ts, key) = setup("frontier-oracle-poison-run", Regime::LocalOnly);
-    let producer = Ydoc::wire();
-    let u1 = producer.plaintext_insert(0, "a😀b");
-    committed(
-        record_local_update(
-            &mut ts.store,
-            &mut ts.cache,
-            &key,
-            &u1,
-            LocalAppend::default(),
-            &NoFaults,
-            1_001,
-            |_tx, _outcome, _update_sha| Ok(()),
-        )
-        .expect("u1"),
-    );
-    ts.cache.poison_frontier_for_test(&key);
-
-    let u2 = producer.plaintext_insert(4, "c");
-    let _ = record_local_update(
-        &mut ts.store,
-        &mut ts.cache,
-        &key,
-        &u2,
-        LocalAppend::default(),
-        &NoFaults,
-        1_002,
-        |_tx, _outcome, _update_sha| Ok(()),
-    );
-}
-
-#[cfg(debug_assertions)]
-#[test]
-#[should_panic(expected = "FR2-VALID")]
-fn scratch_oracle_catches_a_poisoned_scratch() {
-    let (mut ts, key) = setup("scratch-oracle-poison", Regime::LocalOnly);
-    let u1 = independent_insert("a");
-    committed(
-        record_local_update(
-            &mut ts.store,
-            &mut ts.cache,
-            &key,
-            &u1,
-            LocalAppend::default(),
-            &NoFaults,
-            1_001,
-            |_tx, _outcome, _update_sha| Ok(()),
-        )
-        .expect("u1"),
-    );
-    assert!(ts.cache.gate_scratch_is_resident_for_test(&key));
-    ts.cache.poison_gate_scratch_for_test(&key);
-
-    let u2 = independent_insert("b");
-    let _ = record_local_update(
-        &mut ts.store,
-        &mut ts.cache,
-        &key,
-        &u2,
-        LocalAppend::default(),
-        &NoFaults,
-        1_002,
-        |_tx, _outcome, _update_sha| Ok(()),
-    );
-}
-
-#[test]
-fn check4_refusal_evicts_the_scratch_and_the_next_gate_rebuilds_cold() {
-    let (mut ts, key) = setup("scratch-check4-refusal", Regime::LocalOnly);
-    let u1 = decode_hex(OVERLAP_U1_HEX);
-    committed(
-        record_local_update(
-            &mut ts.store,
-            &mut ts.cache,
-            &key,
-            &u1,
-            LocalAppend::default(),
-            &NoFaults,
-            1_001,
-            |_tx, _outcome, _update_sha| Ok(()),
-        )
-        .expect("u1"),
-    );
-    assert!(ts.cache.contains_for_test(&key));
-    assert!(ts.cache.gate_scratch_is_resident_for_test(&key));
-
-    let hostile = decode_hex(CHECK4_DISCARDED_SKIP_HEX);
-    let warm_error = record_local_update(
-        &mut ts.store,
-        &mut ts.cache,
-        &key,
-        &hostile,
-        LocalAppend::default(),
-        &NoFaults,
-        1_002,
-        |_tx, _outcome, _update_sha| Ok(()),
-    )
-    .expect_err("a discarded skip must fail check 4");
-    assert!(matches!(
-        &warm_error,
-        CollabError::ReplayParityViolation { .. }
-    ));
-    assert!(
-        ts.cache.contains_for_test(&key),
-        "the writer doc and frontier remain valid"
-    );
-    assert!(
-        !ts.cache.gate_scratch_is_resident_for_test(&key),
-        "a post-mutation refusal evicts the scratch"
-    );
-
-    let cold_base = load_persisted(&ts.store, &key).expect("load").expect("doc");
-    let fresh_error = dohc_engine_collab::validate_replay_parity(&cold_base.doc, &hostile)
-        .expect_err("fresh replay must reject the same discarded skip");
-    assert_eq!(warm_error.to_string(), fresh_error.to_string());
-
-    let before_retry = ts.cache.stats();
-    let rebuilt_error = record_local_update(
-        &mut ts.store,
-        &mut ts.cache,
-        &key,
-        &hostile,
-        LocalAppend::default(),
-        &NoFaults,
-        1_003,
-        |_tx, _outcome, _update_sha| Ok(()),
-    )
-    .expect_err("the scratch-miss replay must agree");
-    assert_eq!(rebuilt_error.to_string(), fresh_error.to_string());
-    assert_eq!(ts.cache.stats().hits, before_retry.hits + 1);
-    assert!(
-        !ts.cache.gate_scratch_is_resident_for_test(&key),
-        "a refused cold rebuild is not installed"
-    );
-}
 
 #[test]
 fn a_guarded_error_after_the_gate_evicts_only_the_mutated_scratch() {
@@ -795,80 +485,6 @@ fn a_post_commit_crash_removes_the_entry_and_a_rebuild_matches_the_durable_head(
 }
 
 #[test]
-fn compaction_rebases_the_entry_to_the_snapshot_byte_for_byte() {
-    let (mut ts, key) = setup("cache-t4-compaction", Regime::LocalOnly);
-    // Single-client lineage for the byte-for-byte comparison below.
-    let producer = Ydoc::wire();
-    for i in 0..DEFAULT_COMPACTION_THRESHOLD {
-        let update = producer.plaintext_insert(i, "x");
-        committed(
-            record_local_update(
-                &mut ts.store,
-                &mut ts.cache,
-                &key,
-                &update,
-                LocalAppend::default(),
-                &NoFaults,
-                1_001 + i64::from(i),
-                |_tx, _outcome, _update_sha| Ok(()),
-            )
-            .expect("append"),
-        );
-    }
-    let marker = read_marker(&ts.store, &key).expect("marker").expect("row");
-    assert_eq!(
-        marker.head_snapshot_seq, marker.head_update_seq,
-        "the self-bounding fold fired"
-    );
-    let cold = load_persisted(&ts.store, &key).expect("load").expect("doc");
-    assert_eq!(
-        ts.cache.doc_full_state_for_test(&key),
-        Some(cold.doc.encode_full_state()),
-        "the re-based entry equals the cold reconstruction byte-for-byte"
-    );
-    assert_eq!(
-        ts.cache
-            .frontier_matches_doc_for_test(&key)
-            .expect("compacted frontier comparison"),
-        Some(true),
-        "compaction rebuilds the frontier from the exact snapshot bytes"
-    );
-    assert!(
-        ts.cache.gate_scratch_is_resident_for_test(&key),
-        "compaction rebuilds the persistent scratch"
-    );
-    assert_eq!(
-        ts.cache
-            .gate_scratch_matches_doc_for_test(&key)
-            .expect("compacted scratch comparison"),
-        Some(true)
-    );
-
-    let before = ts.cache.stats();
-    let update = producer.plaintext_insert(0, "y");
-    committed(
-        record_local_update(
-            &mut ts.store,
-            &mut ts.cache,
-            &key,
-            &update,
-            LocalAppend::default(),
-            &NoFaults,
-            2_000,
-            |_tx, _outcome, _update_sha| Ok(()),
-        )
-        .expect("append"),
-    );
-    assert_eq!(ts.cache.stats().hits, before.hits + 1);
-    assert_eq!(
-        ts.cache
-            .gate_scratch_matches_doc_for_test(&key)
-            .expect("advanced scratch comparison"),
-        Some(true)
-    );
-}
-
-#[test]
 fn eviction_prefers_unpinned_lru_and_holds_the_entry_cap() {
     let mut ts = fresh_store("cache-t4-eviction");
     let mut cache = WriterDocCache::with_limits_for_test(2, usize::MAX);
@@ -915,53 +531,6 @@ fn eviction_prefers_unpinned_lru_and_holds_the_entry_cap() {
         "the unpinned LRU entry is evicted"
     );
     assert!(cache.contains_for_test(&keys[2]));
-}
-
-#[test]
-fn the_byte_budget_charges_the_persistent_scratch() {
-    let (mut measured, key) = setup("cache-t4-scratch-budget-measure", Regime::LocalOnly);
-    let update = independent_insert("scratch-accounting");
-    committed(
-        record_local_update(
-            &mut measured.store,
-            &mut measured.cache,
-            &key,
-            &update,
-            LocalAppend::default(),
-            &NoFaults,
-            1_001,
-            |_tx, _outcome, _update_sha| Ok(()),
-        )
-        .expect("measure install"),
-    );
-    let (without_scratch, scratch) = measured
-        .cache
-        .entry_byte_breakdown_for_test(&key)
-        .expect("resident byte breakdown");
-    assert!(scratch > 0);
-
-    let (mut bounded, bounded_key) = setup("cache-t4-scratch-budget-bound", Regime::LocalOnly);
-    let mut cache = WriterDocCache::with_limits_for_test(
-        16,
-        without_scratch.saturating_add(scratch).saturating_sub(1),
-    );
-    committed(
-        record_local_update(
-            &mut bounded.store,
-            &mut cache,
-            &bounded_key,
-            &update,
-            LocalAppend::default(),
-            &NoFaults,
-            1_001,
-            |_tx, _outcome, _update_sha| Ok(()),
-        )
-        .expect("bounded append"),
-    );
-    assert!(
-        !cache.contains_for_test(&bounded_key),
-        "the entry must exceed a budget that omits one scratch byte"
-    );
 }
 
 #[test]

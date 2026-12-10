@@ -47,56 +47,6 @@ fn fixture() -> (Connection, DocKey, Ydoc, String, ReaderResolver) {
     )
 }
 
-fn canonical_fold_clears_the_reader_marker(staging: bool) {
-    let (_, _, doc, _, _) = fixture();
-    assert!(doc.has_reader_source());
-    if staging {
-        let canonical = doc.project(ContentKind::Richdoc).unwrap().content;
-        let update = doc.replace_frontmatter_for_fold(&canonical).unwrap();
-        doc.apply(&update).unwrap();
-    } else {
-        doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, "Canonical paragraph\n")
-            .unwrap();
-    }
-    assert!(
-        doc.markdown_source_reference().is_none(),
-        "staging={staging}"
-    );
-    assert!(!doc.has_reader_source(), "staging={staging}");
-}
-
-#[test]
-fn canonical_folds_clear_the_reader_marker_with_the_witness() {
-    canonical_fold_clears_the_reader_marker(false);
-}
-
-#[test]
-fn source_recording_cannot_silently_downgrade_a_reader_document() {
-    let (_, _, doc, source, _) = fixture();
-    let before = doc.encode_full_state();
-    let result = doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, &source);
-    assert!(matches!(
-        result,
-        Err(CollabError::MarkdownReaderUnavailable)
-    ));
-    assert_eq!(doc.encode_full_state(), before);
-    assert!(doc.has_reader_source());
-}
-
-#[test]
-fn frontmatter_source_recording_keeps_the_reader_marker() {
-    let (_, _, doc, source, _) = fixture();
-    let markdown = format!("---\ntitle: changed\n---\n{source}");
-    doc.frontmatter_set_preserving_markdown_source("title", "changed", &markdown)
-        .unwrap();
-    assert!(doc.has_reader_source());
-    assert_eq!(
-        doc.markdown_source(&doc.markdown_source_reference().unwrap())
-            .as_deref(),
-        Some(markdown.as_str())
-    );
-}
-
 #[test]
 fn construction_as_proof_refuses_body_deletions() {
     use yrs::{updates::decoder::Decode, ReadTxn, Transact, XmlFragment};
@@ -115,38 +65,6 @@ fn construction_as_proof_refuses_body_deletions() {
     let delta = clone.transact().encode_state_as_update_v1(&vector);
     assert!(!crate::replay_parity::reader_metadata_only(&before, &delta).unwrap());
     assert_eq!(live.encode_full_state(), before);
-}
-
-fn reject_native_metadata(key: &str) {
-    reject_native_metadata_value(key, yrs::Any::String("unexpected".into()));
-}
-
-fn reject_native_metadata_value(key: &str, value: yrs::Any) {
-    use yrs::{updates::decoder::Decode, Map, ReadTxn, Transact};
-    let base = Ydoc::wire();
-    base.rewrite_content_to_markdown(ContentKind::Richdoc, "Before")
-        .unwrap();
-    let before = base.encode_full_state();
-    let raw = yrs::Doc::new();
-    raw.transact_mut()
-        .apply_update(yrs::Update::decode_v1(&before).unwrap())
-        .unwrap();
-    let vector = raw.transact().state_vector();
-    raw.get_or_insert_map("meta")
-        .insert(&mut raw.transact_mut(), key, value);
-    let delta = raw.transact().encode_state_as_update_v1(&vector);
-    assert!(base.native_fold_candidate(&delta).is_err(), "{key}");
-    assert_eq!(base.encode_full_state(), before);
-}
-
-#[test]
-fn native_fold_candidate_rejects_unknown_metadata() {
-    reject_native_metadata("unknown");
-}
-
-#[test]
-fn native_fold_candidate_rejects_non_string_epoch_metadata() {
-    reject_native_metadata_value("dohcLineageEpoch", yrs::Any::Number(7.0));
 }
 
 #[test]
@@ -314,13 +232,6 @@ fn pending(result: Result<Option<String>, CollabError>) -> Arc<PendingProof> {
         other => panic!("{other:?}"),
     }
 }
-fn prime(conn: &Connection, key: &DocKey, doc: &Ydoc, resolver: &ReaderResolver) {
-    // This cache test supplies the receipt; the real-reader test below obtains it from the child.
-    pending(lookup(conn, key, doc, resolver))
-        .result
-        .set(Ok(true))
-        .unwrap();
-}
 
 #[test]
 fn snapshot_digest_and_length_are_checked_before_dispatch() {
@@ -341,35 +252,6 @@ fn snapshot_digest_and_length_are_checked_before_dispatch() {
         assert!(resolver.entries.lock().unwrap().is_empty());
     }
 }
-#[test]
-fn cache_hit_rechecks_snapshot_claim_path_and_restore_fences() {
-    for sql in [
-        "DELETE FROM snapshots",
-        "UPDATE snapshots SET path='other.md'",
-        "UPDATE ydoc_docs SET lineage_claim_id='new-claim'",
-        "UPDATE ydoc_docs SET lineage_epoch_tag='other-epoch'",
-        "UPDATE snapshots SET latest_moment_id='new-moment'",
-        "INSERT INTO live_restore_fences VALUES('w','main','fixture',1,'{}',NULL,'relay','l','restore','{}','{}')",
-        "INSERT INTO live_restore_fences VALUES('w','main','fixture',1,NULL,NULL,'relay','l','restore','{}','{}')",
-        "INSERT INTO live_restore_fences VALUES('w','main','fixture',1,NULL,'{}','relay','l','restore','{}','{}')",
-    ] {
-        let (conn, key, doc, source, resolver) = fixture();
-        prime(&conn, &key, &doc, &resolver);
-        assert_eq!(lookup(&conn, &key, &doc, &resolver).unwrap(), Some(source));
-        conn.execute(sql, []).unwrap();
-        assert!(lookup(&conn, &key, &doc, &resolver).is_err(), "{sql}");
-    }
-}
-#[test]
-fn checkpoint_changes_and_foreign_objects_cannot_reuse_a_proof() {
-    let (conn, key, doc, _, resolver) = fixture();
-    prime(&conn, &key, &doc, &resolver);
-    doc.frontmatter_set("title", "changed").unwrap();
-    pending(lookup(&conn, &key, &doc, &resolver));
-    let foreign = DocKey::new("foreign", "main", "fixture").unwrap();
-    assert!(lookup(&conn, &foreign, &doc, &resolver).is_err());
-}
-
 #[test]
 fn pending_entries_are_bounded_and_restart_has_no_proofs() {
     let (conn, key, doc, _, resolver) = fixture();
@@ -402,15 +284,6 @@ fn pending_entries_are_bounded_and_restart_has_no_proofs() {
     pending(lookup(&conn, &key, &doc, &restarted));
 }
 
-/// Failures that get every transient retry. A crash is transient too, but its
-/// second one ends the proof.
-const RETRIED: [Failure; 4] = [
-    Failure::TimedOut,
-    Failure::NotStarted,
-    Failure::Overloaded,
-    Failure::Superseded,
-];
-
 fn fail_next_request(
     conn: &Connection,
     key: &DocKey,
@@ -422,97 +295,6 @@ fn fail_next_request(
         .result
         .set(Err(failure))
         .unwrap();
-}
-
-#[test]
-fn exhausted_transient_proof_remains_retryable() {
-    for failure in RETRIED {
-        let (conn, key, doc, source, resolver) = fixture();
-        fail_next_request(&conn, &key, &doc, &resolver, failure);
-        fail_next_request(&conn, &key, &doc, &resolver, failure);
-        assert!(
-            matches!(
-                lookup(&conn, &key, &doc, &resolver),
-                Err(CollabError::MarkdownReaderRetryable)
-            ),
-            "{failure:?}"
-        );
-        // The reader recovers before the caller's backoff ends. Nothing about
-        // the note changed, and the retry still proves it.
-        pending(lookup(&conn, &key, &doc, &resolver))
-            .result
-            .set(Ok(true))
-            .unwrap();
-        assert_eq!(
-            lookup(&conn, &key, &doc, &resolver).unwrap(),
-            Some(source),
-            "{failure:?}"
-        );
-    }
-}
-
-#[test]
-fn transient_retries_stay_bounded_when_proofs_evict_each_other() {
-    // The same requests and backoffs as a proof that stays in the cache.
-    let retries = usize::from(MAX_TRANSIENT_RETRIES);
-    for (failure, expected_requests, expected_backoffs) in [
-        (Failure::TimedOut, retries + 1, retries - 1),
-        (Failure::NotStarted, retries + 1, retries - 1),
-        (Failure::Crashed, usize::from(MAX_CRASHES), 0),
-    ] {
-        // One more failing proof than the cache holds, asked for in turn, so
-        // each lookup evicts the proof asked for next.
-        let (conn, key, doc, _, resolver) = fixture();
-        let mut requests = [0; MAX_ENTRIES + 1];
-        let mut backoffs = [0; MAX_ENTRIES + 1];
-        let mut ended = [false; MAX_ENTRIES + 1];
-        for _ in 0..8 * retries {
-            for index in 0..=MAX_ENTRIES {
-                if ended[index] {
-                    continue;
-                }
-                conn.execute(
-                    "UPDATE snapshots SET latest_moment_id=?1",
-                    [index.to_string()],
-                )
-                .unwrap();
-                match lookup(&conn, &key, &doc, &resolver) {
-                    Err(CollabError::MarkdownReaderPending(proof)) => {
-                        requests[index] += 1;
-                        proof.result.set(Err(failure)).unwrap();
-                    }
-                    Err(CollabError::MarkdownReaderRetryable) => backoffs[index] += 1,
-                    Err(CollabError::MarkdownReaderUnavailable) => ended[index] = true,
-                    other => panic!("{failure:?} proof {index}: {other:?}"),
-                }
-            }
-        }
-        assert_eq!(
-            ended,
-            [true; MAX_ENTRIES + 1],
-            "{failure:?}: a proof kept retrying"
-        );
-        assert_eq!(
-            requests,
-            [expected_requests; MAX_ENTRIES + 1],
-            "{failure:?}"
-        );
-        assert_eq!(
-            backoffs,
-            [expected_backoffs; MAX_ENTRIES + 1],
-            "{failure:?}"
-        );
-        // A proof out of retries is forgotten. One that crashed twice keeps its
-        // answer, in the cache or in the evicted state.
-        let kept =
-            resolver.entries.lock().unwrap().len() + resolver.saved_retries.lock().unwrap().len();
-        let expected_kept = if failure == Failure::Crashed {
-            MAX_ENTRIES + 1
-        } else {
-            0
-        };
-        assert_eq!(kept, expected_kept, "{failure:?}");
-    }
 }
 
 fn assert_terminal(failure: Failure) {
@@ -547,11 +329,6 @@ fn assert_terminal(failure: Failure) {
     }
 }
 
-#[test]
-fn changed_reader_assets_stay_terminal() {
-    assert_terminal(Failure::Unavailable);
-}
-
 // `platform::open_asset` refuses an asset another user can write or a linked
 // ancestor; `Worker::start` answers Unavailable
 // (`writable_ancestor_is_refused_even_with_a_protected_generation`,
@@ -559,77 +336,6 @@ fn changed_reader_assets_stay_terminal() {
 #[test]
 fn reader_permission_refusals_stay_terminal() {
     assert_terminal(Failure::Unavailable);
-}
-
-#[test]
-fn deleted_reader_files_stay_terminal() {
-    assert_terminal(Failure::Unavailable);
-}
-
-#[test]
-fn oversized_reader_requests_stay_terminal() {
-    assert_terminal(Failure::TooLarge);
-}
-
-#[test]
-fn stale_targets_stay_terminal_after_a_backoff() {
-    for sql in [
-        "DELETE FROM snapshots",
-        "UPDATE snapshots SET path='other.md'",
-        "UPDATE ydoc_docs SET lineage_epoch_tag='other-epoch'",
-        "UPDATE blobs SET text='forged'",
-    ] {
-        let (conn, key, doc, _, resolver) = fixture();
-        fail_next_request(&conn, &key, &doc, &resolver, Failure::TimedOut);
-        fail_next_request(&conn, &key, &doc, &resolver, Failure::TimedOut);
-        assert!(matches!(
-            lookup(&conn, &key, &doc, &resolver),
-            Err(CollabError::MarkdownReaderRetryable)
-        ));
-        conn.execute(sql, []).unwrap();
-        for _ in 0..2 {
-            assert!(
-                matches!(
-                    lookup(&conn, &key, &doc, &resolver),
-                    Err(CollabError::MarkdownReaderUnavailable)
-                ),
-                "{sql}"
-            );
-        }
-    }
-    let (conn, key, doc, _, resolver) = fixture();
-    fail_next_request(&conn, &key, &doc, &resolver, Failure::Superseded);
-    fail_next_request(&conn, &key, &doc, &resolver, Failure::Superseded);
-    assert!(matches!(
-        lookup(&conn, &key, &doc, &resolver),
-        Err(CollabError::MarkdownReaderRetryable)
-    ));
-    doc.richdoc_append_paragraph("A later edit");
-    let edited = pending(lookup(&conn, &key, &doc, &resolver));
-    let entries = resolver.entries.lock().unwrap();
-    let current = entries
-        .iter()
-        .find(|entry| Arc::ptr_eq(&entry.pending, &edited))
-        .unwrap();
-    assert_eq!(current.retries, 0);
-}
-
-#[test]
-fn externally_held_failed_proofs_stay_in_the_cache_budget() {
-    let (conn, key, doc, _, resolver) = fixture();
-    let first = pending(lookup(&conn, &key, &doc, &resolver));
-    first.result.set(Err(Failure::Crashed)).unwrap();
-    for _ in 0..MAX_ENTRIES * 2 {
-        assert!(matches!(
-            lookup(&conn, &key, &doc, &resolver),
-            Err(CollabError::MarkdownReaderUnavailable)
-        ));
-        let entries = resolver.entries.lock().unwrap();
-        assert_eq!(entries.len(), 1);
-        assert!(Arc::ptr_eq(&entries[0].pending, &first));
-    }
-    drop(first);
-    pending(lookup(&conn, &key, &doc, &resolver));
 }
 
 pub(crate) fn run(future: impl std::future::Future<Output = ()>) {

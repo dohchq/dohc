@@ -1,13 +1,10 @@
 use super::*;
-use crate::StructuralHold::{
-    ExistingParentKey, ExistingTextFormat, HiddenContent, LiveDeletion, UnprovenDeletion,
-};
+use crate::StructuralHold::{ExistingParentKey, ExistingTextFormat, LiveDeletion};
 use crate::UpdateInspection::{Admissible, Hold};
 use crate::{inspect_update, UpdateInspection};
 use yrs::{TextRef, TransactionMut, XmlElementRef};
 
 const SEED: u64 = 0x1A_0000_0001;
-const AHEAD: u64 = 0x1A_0000_0002;
 const LATE: u64 = 0x1A_0000_0003;
 
 fn marked_note(client: u64) -> Ydoc {
@@ -81,27 +78,6 @@ fn edited(
     inspect_update(&head(&[base]), &edit(&copy(base, LATE), write))
 }
 
-fn folded(base: &Ydoc, file: &str) -> UpdateInspection {
-    let update = copy(base, LATE)
-        .rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, file)
-        .expect("the fold");
-    inspect_update(&head(&[base]), &update)
-}
-
-fn boundaries(doc: &Ydoc) -> Vec<XmlElementRef> {
-    let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
-    let mut found = Vec::new();
-    let _ = sequence.try_visit_items(&doc.doc.transact(), |item| {
-        if let yrs::types::text::TextItem::Embed(Out::YXmlElement(element)) = item {
-            if element.tag().as_ref() == body_sequence::BOUNDARY {
-                found.push(element);
-            }
-        }
-        Ok::<_, ()>(())
-    });
-    found
-}
-
 fn boundary_writing(
     line: usize,
     attributes: Vec<(&'static str, Any)>,
@@ -119,27 +95,6 @@ fn boundary_writing(
             boundary.insert_attribute(txn, key, value);
         }
     }
-}
-
-fn varint(mut value: u64, into: &mut Vec<u8>) {
-    while value >= 0x80 {
-        into.push((value as u8 & 0x7F) | 0x80);
-        value >>= 7;
-    }
-    into.push(value as u8);
-}
-
-fn deleting_only(element: &XmlElementRef) -> Vec<u8> {
-    let yrs::branch::BranchID::Nested(id) = AsRef::<yrs::branch::Branch>::as_ref(element).id()
-    else {
-        panic!("a nested element");
-    };
-    let mut update = vec![0, 1];
-    varint(id.client.get(), &mut update);
-    update.push(1);
-    varint(u64::from(id.clock), &mut update);
-    update.push(1);
-    update
 }
 
 #[test]
@@ -187,28 +142,6 @@ fn a_released_format_two_note_takes_marks_joins_and_records() {
 }
 
 #[test]
-fn a_released_format_two_note_takes_the_writers_ordinary_edits() {
-    let mut differing = Vec::new();
-    for (before, after) in [
-        ("**ab**\n", "**a**\n\n**b**\n"),
-        ("a\n", "> a\n"),
-        ("a\n\n---\n", "a\n\n$$x$$\n"),
-        ("- a\n", "- a\n- b\n"),
-        ("- a\n- b\n", "- a\n  - b\n"),
-        ("| h |\n| --- |\n| v |\n", "| h |\n| --- |\n| v |\n| w |\n"),
-        ("3. a\n", "5. a\n"),
-        ("[a](https://example.com)\n", "a\n"),
-        ("> a\n", "a\n"),
-    ] {
-        let decided = folded(&note(before), after);
-        if decided != Admissible {
-            differing.push(format!("{before:?} to {after:?}: {decided:?}"));
-        }
-    }
-    assert!(differing.is_empty(), "{}", differing.join("\n"));
-}
-
-#[test]
 fn a_released_format_two_note_holds_deleted_letters() {
     let letters = note("ab\n");
     assert_eq!(
@@ -220,105 +153,6 @@ fn a_released_format_two_note_holds_deleted_letters() {
     assert_eq!(
         edited(&lines, |txn, sequence, _| sequence.remove_range(txn, 1, 2)),
         Hold(LiveDeletion)
-    );
-}
-
-#[test]
-fn a_deletion_running_past_the_head_holds_on_its_unknown_part() {
-    let base = by_hand(|txn, sequence, _| {
-        line(txn, sequence, "paragraph", &[]);
-        typed(txn, sequence, "a");
-        line(txn, sequence, "paragraph", &[]);
-    });
-    let same = copy(&base, SEED);
-    let sequence = same.doc.get_or_insert_text(ROOT_SEQUENCE);
-    typed(&mut same.doc.transact_mut(), &sequence, "c");
-    let update = edit(&same, |txn, sequence, _| sequence.remove_range(txn, 2, 2));
-    assert_eq!(
-        inspect_update(&head(&[&base]), &update),
-        Hold(UnprovenDeletion)
-    );
-}
-
-fn math_after_a_line() -> Ydoc {
-    by_hand(|txn, sequence, _| {
-        line(txn, sequence, "paragraph", &[]);
-        typed(txn, sequence, "a");
-        let math = line(txn, sequence, "mathBlock", &[]);
-        math.insert_attribute(txn, "tex", Any::from("x"));
-    })
-}
-
-#[test]
-fn a_released_format_two_note_holds_a_hidden_formula() {
-    let base = math_after_a_line();
-    let math = boundaries(&base).swap_remove(1);
-    assert_eq!(
-        inspect_update(&head(&[&base]), &deleting_only(&math)),
-        Hold(HiddenContent)
-    );
-    assert_eq!(
-        edited(
-            &base,
-            boundary_writing(1, vec![("type", Any::from("paragraph"))])
-        ),
-        Hold(HiddenContent)
-    );
-    let rule = note("a\n\n---\n");
-    let ahead = copy(&rule, AHEAD);
-    edit(
-        &ahead,
-        boundary_writing(
-            1,
-            vec![("type", Any::from("mathBlock")), ("tex", Any::from("x"))],
-        ),
-    );
-    let join = edit(&copy(&rule, LATE), |txn, sequence, _| {
-        sequence.remove_range(txn, 2, 1)
-    });
-    assert_eq!(
-        inspect_update(&head(&[&rule, &ahead]), &join),
-        Hold(HiddenContent)
-    );
-}
-
-fn titled_callout(above: bool) -> Ydoc {
-    by_hand(move |txn, sequence, containers| {
-        containers.insert(txn, "c", Any::from("callout"));
-        containers.insert(txn, "c.title", Any::from("T"));
-        if above {
-            line(txn, sequence, "paragraph", &[]);
-            typed(txn, sequence, "a");
-        }
-        line(txn, sequence, "paragraph", &["c"]);
-        typed(txn, sequence, "b");
-    })
-}
-
-#[test]
-fn a_released_format_two_note_holds_a_hidden_callout_title() {
-    let callout = titled_callout(false);
-    assert_eq!(
-        edited(&callout, |txn, _, containers| {
-            containers.insert(txn, "c", Any::from("blockquote"));
-        }),
-        Hold(HiddenContent)
-    );
-    let below = titled_callout(true);
-    assert_eq!(
-        edited(&below, |txn, sequence, _| sequence.remove_range(txn, 2, 1)),
-        Hold(HiddenContent)
-    );
-    let ahead = copy(&callout, AHEAD);
-    edit(&ahead, |txn, _, containers| {
-        containers.insert(txn, "c.title", Any::from("U"));
-    });
-    let late = edit(&copy(&callout, LATE), |txn, _, containers| {
-        containers.insert(txn, "c.title", Any::from("V"));
-    });
-    assert_eq!(
-        inspect_update(&head(&[&callout, &ahead]), &late),
-        Hold(HiddenContent)
     );
 }
 

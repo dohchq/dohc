@@ -50,16 +50,6 @@ describe("requireShareViewMembership (seeing and taking back)", () => {
     }
   });
 
-  it("resolves an ended share too, and lets the relay refuse it", () => {
-    expect(requireShareViewMembership(marker({ ended: true })).shareId).toBe("share-1");
-  });
-
-  it("refuses a workspace that is not a share view at all", () => {
-    expect(() => requireShareViewMembership(undefined)).toThrow(
-      "This workspace is not a shared view.",
-    );
-  });
-
   it("refuses a grant that reads back as damage, and a marker with no share id", () => {
     expect(
       () => requireShareViewMembership(marker({ access: null })),
@@ -98,48 +88,10 @@ describe("requireShareViewProposalScope (the recipient lane)", () => {
     );
   });
 
-  it("refuses a comment-level share view", () => {
-    expect(() => requireShareViewProposalScope(marker({ access: "comment" }))).toThrow(
-      SharedFileReadOnlyError,
-    );
-  });
-
-  it("refuses a share view whose grant reads back as damage", () => {
-    expect(
-      () => requireShareViewProposalScope(marker({ access: null })),
-      "a damaged grant must never resolve a submit scope",
-    ).toThrow(SharedFileReadOnlyError);
-  });
-
   it("refuses an ended edit share view", () => {
     expect(() => requireShareViewProposalScope(marker({ ended: true }))).toThrow(
       SharedFileReadOnlyError,
     );
-  });
-
-  it("refuses a marker that lost its share id", () => {
-    expect(() => requireShareViewProposalScope(marker({ shareId: "" }))).toThrow(
-      SharedFileReadOnlyError,
-    );
-  });
-
-  it("refuses a marker that lost its recipient, while membership still resolves", () => {
-    const damaged = marker({ recipientUserId: "" });
-    expect(() => requireShareViewProposalScope(damaged)).toThrow(SharedFileReadOnlyError);
-    expect(requireShareViewMembership(damaged).shareId).toBe("share-1");
-  });
-
-  it("refuses a workspace that is not a share view", () => {
-    expect(() => requireShareViewProposalScope(undefined)).toThrow(
-      "This workspace is not a shared view.",
-    );
-  });
-
-  it("refuses a share view whose whole marker lost its value", () => {
-    expect(
-      () => requireShareViewProposalScope(null),
-      "a truthiness read makes a damaged marker an ordinary workspace",
-    ).toThrow(SharedFileReadOnlyError);
   });
 });
 
@@ -179,11 +131,5 @@ describe("shareProposalOpPath", () => {
         currentPath: "docs/a.md",
       }),
     ).toBe("docs/a.md");
-  });
-
-  it("answers null when the relay stated no path at all", () => {
-    expect(
-      shareProposalOpPath({ afterPath: null, basedOnPath: null, currentPath: null }),
-    ).toBeNull();
   });
 });

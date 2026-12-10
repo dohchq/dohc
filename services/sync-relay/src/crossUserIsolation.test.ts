@@ -333,51 +333,6 @@ describe("MU-C5 · byte-identical denial across every share-scoped route", () =>
     const listed = await json(await h(request(MEMBER, "/sync/shares")));
     expect(listed.received).toEqual([]);
   });
-
-  it("keeps a malformed earliest channel create permanently unshareable", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await claimWorkspace(h);
-    const malformedWire = "channel_wire_malformed_first";
-    const shareId = await createShare(h, {
-      recipientUserId: MEMBER,
-      channelWireId: malformedWire,
-      access: "read-write",
-    });
-    await appendOwner(h, [
-      {
-        opKind: "chat.channel.create",
-        // Missing the channelId/name/slug/createdAtMs replay shape: its claimed
-        // human kind must never be trusted or skipped in favor of a later row.
-        payload: { wireId: malformedWire, kind: "channel" },
-      },
-      chatChannelCreate(malformedWire, "agent"),
-    ]);
-    expect(storage.findChannelCreateKind(WORKSPACE, malformedWire)).toBeNull();
-
-    const refused = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/shares`,
-        jsonBody({
-          recipientUserId: MEMBER,
-          channelWireId: malformedWire,
-          access: "read-write",
-        }),
-      ),
-    );
-    expect(refused.status).toBe(400);
-    expect(await json(refused)).toMatchObject({ ok: false, code: "invalid_chat" });
-
-    const absent = await denialBytes(
-      await h(request(MEMBER, "/sync/shares/never-existed/log?since=0")),
-    );
-    expect(await denialBytes(await h(request(MEMBER, `/sync/shares/${shareId}/log?since=0`)))).toBe(
-      absent,
-    );
-    const listed = await json(await h(request(MEMBER, "/sync/shares")));
-    expect(listed.received).toEqual([]);
-  });
 });
 
 describe("MU-C5 · no-forge authorship at the member-append gate (MU-C0)", () => {

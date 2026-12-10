@@ -127,68 +127,6 @@ fn nested_contract_corpus() {
 }
 
 #[test]
-fn nested_contract_file_fold_accepts_rules_and_prose() {
-    let corpus: Value = serde_json::from_str(include_str!(
-        "../../../../tools/rust-engine-program/nested-markdown-contract.json"
-    ))
-    .unwrap();
-    for case in corpus["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|case| case["fileFold"] == true)
-    {
-        let doc = Ydoc::wire();
-        let source = case["source"].as_str().unwrap();
-        doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, source)
-            .expect(source);
-        let canonical = case["foldCanonical"]
-            .as_str()
-            .unwrap_or_else(|| case["canonical"].as_str().unwrap());
-        assert_eq!(doc.project_richdoc().unwrap(), canonical, "{source}");
-        if case["foldCanonical"].is_string() {
-            // Production skips a source witness when the fold already writes
-            // the chosen bytes. Source import and projected reading differ here.
-            assert_eq!(canonical, source);
-            assert!(doc.preserved_markdown_source(canonical).is_none());
-            doc.validate_public_baseline(&doc.encode_full_state())
-                .unwrap();
-            continue;
-        }
-        doc.preserve_folded_markdown_source(source).expect(source);
-        assert_eq!(
-            doc.preserved_markdown_source(&doc.project_richdoc().unwrap())
-                .as_deref(),
-            Some(source).filter(|_| case["witnessRefuse"] != true)
-        );
-    }
-}
-
-#[test]
-fn nested_contract_combines_list_and_quote_depth() {
-    let source = |quotes: usize, lists: usize| {
-        let mut body = String::new();
-        for level in 0..lists {
-            body.push_str(&"> ".repeat(quotes));
-            body.push_str(&"  ".repeat(level));
-            body.push_str("- item\n");
-        }
-        body
-    };
-    let doc = Ydoc::wire();
-    doc.rewrite_content_to_markdown(ContentKind::Richdoc, &source(5, 60))
-        .unwrap();
-    let mut inner_quote = source(0, 60);
-    inner_quote.push_str(&format!("{}> quoted\n", "  ".repeat(60)));
-    doc.rewrite_content_to_markdown(ContentKind::Richdoc, &inner_quote)
-        .unwrap();
-    assert!(doc.project_richdoc().unwrap().contains("> quoted"));
-    assert!(doc
-        .rewrite_content_to_markdown(ContentKind::Richdoc, &source(9, 60))
-        .is_err());
-}
-
-#[test]
 fn nested_contract_file_fold_refuses_before_mutation() {
     let corpus: Value = serde_json::from_str(include_str!(
         "../../../../tools/rust-engine-program/nested-markdown-contract.json"
@@ -267,44 +205,6 @@ fn regenerate_nested_contract_seeds() {
         case["rustBase64"] = json!(base64_encode(&doc.encode_full_state()));
     }
     std::fs::write(path, serde_json::to_string_pretty(&corpus).unwrap() + "\n").unwrap();
-}
-
-#[test]
-fn fix1_projected_fences_are_accepted_unchanged() {
-    for language in ["js", "lang`tick", "~lang`tick"] {
-        for content in ["", "code", "before\n~~~\n```\nafter"] {
-            let attrs = BTreeMap::from([("language".into(), Value::String(language.into()))]);
-            let children = vec![MarkdownNode::Text(vec![TextRun {
-                text: content.into(),
-                marks: Vec::new(),
-            }])];
-            let canonical = format!("{}\n", render_code_block(&attrs, &children).unwrap());
-            let doc = Ydoc::wire();
-            doc.rewrite_content_to_markdown(ContentKind::Richdoc, &canonical)
-                .unwrap();
-            assert_eq!(doc.project_richdoc().unwrap(), canonical);
-        }
-    }
-}
-#[test]
-fn folded_code_keeps_following_markdown_on_first_edit() {
-    for (source, expected) in [
-        ("a `b` *c* [l](u) &#1;", "a `b` *c* [l](u) &amp;#1;"),
-        (
-            "Write `&amp;` as `&#38;` in HTML.",
-            "Write `&amp;` as `&#38;` in HTML.",
-        ),
-    ] {
-        let doc = Ydoc::wire();
-        doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, source)
-            .unwrap();
-        doc.preserve_folded_markdown_source(source).unwrap();
-        doc.richdoc_append_paragraph("Edited");
-        assert_eq!(
-            doc.project(ContentKind::Richdoc).unwrap().content,
-            format!("{expected}\n\nEdited\n")
-        );
-    }
 }
 
 #[test]

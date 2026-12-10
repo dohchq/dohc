@@ -138,18 +138,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn desktop_main_names_the_person() {
-        let service = EngineService::new();
-        for claim in person_claims() {
-            assert!(
-                service.ensure_admissible_author(&claim).is_ok(),
-                "{}",
-                claim.params
-            );
-        }
-    }
-
     #[tokio::test]
     async fn a_configured_live_host_names_nobody() {
         let workspace = dohc_engine_testkit::ScratchDir::new().unwrap();

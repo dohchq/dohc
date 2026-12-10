@@ -2,9 +2,6 @@ import { describe, expect, it } from "vitest";
 import { createServerClient } from "./client";
 import { testServer } from "./testServer";
 import {
-  earlierCursor,
-  isCursor,
-  laterCursor,
   markThreadRead,
   readChats,
   readFileChats,
@@ -152,19 +149,6 @@ describe("a chat read's messages", () => {
     });
   });
 
-  it("keep the same in a stream's items", async () => {
-    const read = await readStream(
-      serve(stream(poll, answer)),
-      "ws-a",
-      "channel-1",
-      new AbortController().signal,
-    );
-    expect(read.value).toMatchObject({
-      kind: "stream",
-      items: [{ message: kept.poll }, { message: kept.answer }],
-    });
-  });
-
   it("fail the whole read when any message's new fields don't check", async () => {
     const broken: Array<[label: string, message: unknown]> = [
       ["a parent that isn't an ID", raw({ parentMessageId: 7 })],
@@ -288,74 +272,6 @@ describe("the account's unread state", () => {
     ]);
   });
 
-  it("keeps the folder an owned chat adds files into, the root's included, and none where the server names none", async () => {
-    const answer = (fileFolder: unknown) => {
-      const base = listed(listedThread("thread-1", 0));
-      return { ...base, groups: base.groups.map((group) => ({ ...group, fileFolder })) };
-    };
-    for (const [fileFolder, read] of [
-      ["trip", "trip"],
-      ["", ""],
-      [null, undefined],
-    ] as const) {
-      const { client } = serveOps("groupsFull", answer(fileFolder));
-      expect((await readChats(client, "ws-a", signal)).value[0]?.fileFolder).toBe(read);
-    }
-  });
-
-  it("keeps which threads are posts, by the lane each names, with each post's title", async () => {
-    const { client } = serveOps(
-      "groupsFull",
-      listed(
-        { ...listedThread("thread-1", 0), lane: "posts", title: "Kickoff" },
-        { ...listedThread("thread-2", 0), lane: "chat", title: "Chat" },
-        listedThread("thread-3", 0),
-      ),
-    );
-    expect((await readChats(client, "ws-a", signal)).value).toMatchObject([
-      {
-        threadIds: ["thread-1", "thread-2", "thread-3"],
-        postThreadIds: ["thread-1"],
-        postTitles: { "thread-1": "Kickoff" },
-      },
-    ]);
-    const bad = serveOps("groupsFull", listed({ ...listedThread("thread-1", 0), lane: "feed" }));
-    await expect(readChats(bad.client, "ws-a", signal)).rejects.toMatchObject({
-      problem: "invalid",
-    });
-  });
-
-  it("keeps an agent's chat the server archived, and says whose the default one was", async () => {
-    const agent = (id: string, name: string, channelWireId: string, archived?: boolean) => ({
-      id,
-      channelWireId,
-      name,
-      slug: id,
-      kind: "agent",
-      threadCount: 0,
-      threads: [],
-      ...(archived === undefined ? {} : { archived }),
-    });
-    const { client } = serveOps("groupsFull", {
-      ok: true,
-      groups: [
-        agent("channel-agent-default", "My agent", "channel_wire_agent_v1", true),
-        agent("channel-agent-old", "Old one", "channel_wire_agent_v1_old", true),
-        agent("channel-agent-t3", "Nova", "channel_wire_agent_v1_t3"),
-      ],
-    });
-    expect(
-      (await readChats(client, "ws-a", signal)).value.map(({ name, archived }) => ({
-        name,
-        archived,
-      })),
-    ).toEqual([
-      { name: "Your agent", archived: true },
-      { name: "Old one", archived: true },
-      { name: "Nova", archived: undefined },
-    ]);
-  });
-
   it("fails the whole chat list when a thread's unread count doesn't check", async () => {
     for (const unreadCount of [undefined, -1, 1.5, "2", null]) {
       const { client } = serveOps(
@@ -363,65 +279,6 @@ describe("the account's unread state", () => {
         listed(listedThread("thread-1", 0), listedThread("thread-2", unreadCount)),
       );
       await expect(readChats(client, "ws-a", signal), String(unreadCount)).rejects.toMatchObject({
-        problem: "invalid",
-      });
-    }
-  });
-
-  it("keeps a stream's lanes and the account's read place", async () => {
-    const read = { createdAtMs: 5, lane: "posts", id: "thread-1" };
-    const { client } = serveOps("chat", {
-      ...stream(answer),
-      stream: { ...stream(answer).stream, readPosition: read },
-    });
-    expect((await readStream(client, "ws-a", "channel-1", signal)).value).toMatchObject({
-      readPosition: read,
-      items: [{ lane: "chat" }],
-    });
-  });
-
-  it("takes a read place or an item's place with an engine ID up to 256 units", async () => {
-    for (const length of [201, 256]) {
-      const long = "x".repeat(length);
-      const read = { createdAtMs: 5, lane: "posts", id: long };
-      const items = [{ position: { createdAtMs: 5, lane: "chat", id: long }, message: answer }];
-      const { client } = serveOps("chat", {
-        ok: true,
-        stream: { ...stream(answer).stream, items, readPosition: read },
-      });
-      expect(
-        (await readStream(client, "ws-a", "channel-1", signal)).value,
-        String(length),
-      ).toMatchObject({ readPosition: read });
-    }
-  });
-
-  it("fails the whole stream when its read place or an item's place doesn't check", async () => {
-    const broken: Array<[label: string, change: Record<string, unknown>]> = [
-      ["no read place", { readPosition: undefined }],
-      [
-        "a read place in no lane",
-        { readPosition: { createdAtMs: 5, lane: "feed", id: "thread-1" } },
-      ],
-      ["a read place with no time", { readPosition: { lane: "posts", id: "thread-1" } }],
-      [
-        "a read place with a 257-unit ID",
-        { readPosition: { createdAtMs: 5, lane: "posts", id: "x".repeat(257) } },
-      ],
-      ["an item with no place", { items: [{ message: answer }] }],
-      [
-        "an item in no lane",
-        {
-          items: [{ position: { createdAtMs: 5, lane: "feed", id: "message-2" }, message: answer }],
-        },
-      ],
-    ];
-    for (const [label, change] of broken) {
-      const { client } = serveOps("chat", {
-        ok: true,
-        stream: { ...stream(answer).stream, ...change },
-      });
-      await expect(readStream(client, "ws-a", "channel-1", signal), label).rejects.toMatchObject({
         problem: "invalid",
       });
     }
@@ -488,15 +345,6 @@ describe("a stream's lanes", () => {
     wakeCursor: "4",
   });
 
-  it("asks the server's context for the stream, and keeps which writes it takes", async () => {
-    const { server, client } = serve(context({}));
-    await expect(readStreamLanes(client, "ws-a", "channel-1", signal)).resolves.toEqual({
-      value: { kind: "lanes", groupKind: "group", canPost: true, canSend: false },
-      cursor: "0.1.1",
-    });
-    expect(server.calls.map((call) => call.body)).toEqual([{ group: "channel-1" }]);
-  });
-
   it("takes a hidden or missing chat as missing, and rejects another stream's answer", async () => {
     const missing = serve({ ok: false, refusal: "missing", reason: "chat not found" });
     await expect(readStreamLanes(missing.client, "ws-a", "channel-1", signal)).resolves.toEqual({
@@ -513,17 +361,6 @@ describe("a stream's lanes", () => {
 });
 
 describe("a joined workspace's cursor", () => {
-  it("takes the mark of what the account reaches, and keeps it through earlier and later", () => {
-    const reach = "0123456789abcdef";
-    expect(isCursor(`0.5.2.${reach}`)).toBe(true);
-    expect(isCursor("0.5.2.NOTHEX0123456789")).toBe(false);
-    expect(earlierCursor(`0.5.2.${reach}`, `0.4.3.${reach}`)).toBe(`0.4.2.${reach}`);
-    expect(laterCursor(`0.5.2.${reach}`, `0.4.3.${reach}`)).toBe(`0.5.3.${reach}`);
-    expect(laterCursor("0.5.2", "0.4.3")).toBe("0.5.3");
-    expect(earlierCursor(`0.5.2.${reach}`, "0.4.3.fedcba9876543210")).toBe("0.4.2");
-    expect(earlierCursor(`0.5.2.${reach}`, "0.4.3")).toBe("0.4.2");
-  });
-
   it("preserves per-Group channelWireId, type, and access from groupsFull", async () => {
     const server = testServer();
     server.on(

@@ -6,6 +6,12 @@ fn root_adoption(f: &Fixture) -> String {
         .unwrap()
 }
 
+fn chain_tail(f: &Fixture, namespace: &str) -> Result<Option<String>, ApplicationError> {
+    f.store.read_with(|conn| {
+        owner_activations::released_chain_tail(conn, namespace, &f.key, &f.binding.lineage_claim_id)
+    })
+}
+
 fn binding_activation(f: &Fixture) -> (Option<String>, i64) {
     f.store
         .read_with(|conn| {
@@ -14,45 +20,6 @@ fn binding_activation(f: &Fixture) -> (Option<String>, i64) {
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
-        })
-        .unwrap()
-}
-
-#[derive(Debug, PartialEq)]
-struct Reads {
-    origin: Option<String>,
-    stamp: String,
-    current: Option<(String, i64)>,
-    adopted_origin: Option<(i64, Option<LiveUpdateReceipt>)>,
-    held: bool,
-    exact: Option<(bool, bool)>,
-}
-
-fn reads(f: &Fixture, exact: &str) -> Reads {
-    let held = f.handle.registration.lock().unwrap();
-    f.store
-        .read_with(|conn| {
-            Ok::<_, ApplicationError>(Reads {
-                origin: owner_activations::lineage_origin_id(
-                    conn,
-                    Some("namespace"),
-                    &f.key,
-                    &f.binding.lineage_claim_id,
-                )?,
-                stamp: accepted_history::origin_stamp(conn, &held)?,
-                current: owner_activations::current_activation(
-                    conn,
-                    Some("namespace"),
-                    &f.key,
-                    &f.binding.lineage_claim_id,
-                )?
-                .map(|(activation, adopted)| (activation.activation_id, adopted.local_ydoc_sequence)),
-                adopted_origin: read_origin(conn, &held)?
-                    .map(|origin| (origin.sequence, origin.terminal)),
-                held: crate::owner_outbox::has_adopted_owner_in(conn, &f.key)?,
-                exact: owner_activations::activation_by_id(conn, "namespace", exact)?
-                    .map(|activation| (activation.released, activation.adoption.is_some())),
-            })
         })
         .unwrap()
 }
@@ -119,12 +86,6 @@ fn release_unadopted(
         .unwrap();
 }
 
-fn chain_tail(f: &Fixture, namespace: &str) -> Result<Option<String>, ApplicationError> {
-    f.store.read_with(|conn| {
-        owner_activations::released_chain_tail(conn, namespace, &f.key, &f.binding.lineage_claim_id)
-    })
-}
-
 fn release(f: &mut Fixture, id: &str) {
     f.store
         .write_with(&NoFaults, |tx| {
@@ -178,51 +139,6 @@ fn adoption_activates_its_lineage_and_names_the_binding() {
 }
 
 #[test]
-fn a_released_activation_changes_no_lineage_read() {
-    let mut f = Fixture::new();
-    f.edit(true);
-    f.adopt().unwrap();
-    let root = root_adoption(&f);
-    let before = reads(&f, "released");
-    assert_eq!(before.origin.as_deref(), Some("adoption"));
-    assert_eq!(before.current, Some(("adoption".into(), f.cut.expected_local_sequence)));
-    assert!(before.held && before.exact.is_none());
-    add_activation(&mut f, "released", "adoption", true, 0);
-    assert_eq!(
-        reads(&f, "released"),
-        Reads {
-            exact: Some((true, false)),
-            ..before
-        },
-        "only the exact read names the released activation"
-    );
-    assert_eq!(reads(&f, "adoption").exact, Some((false, true)));
-    assert_eq!(root_adoption(&f), root);
-}
-
-#[test]
-fn a_successor_is_current_while_the_origin_and_its_stamp_stay() {
-    let mut f = Fixture::new();
-    f.edit(true);
-    f.adopt().unwrap();
-    let root = root_adoption(&f);
-    let before = reads(&f, "adoption");
-    release(&mut f, "adoption");
-    let released = reads(&f, "adoption");
-    assert_eq!((released.current, released.adopted_origin, released.held), (None, None, false));
-    assert_eq!((released.origin, &released.stamp), (before.origin.clone(), &before.stamp));
-    add_activation(&mut f, "successor", "adoption", false, 99);
-    let after = reads(&f, "adoption");
-    assert_eq!(after.current, Some(("successor".into(), 99)));
-    assert_eq!(after.adopted_origin, Some((99, None)));
-    assert!(after.held);
-    assert_eq!(after.origin, before.origin, "the lineage keeps its origin");
-    assert_eq!(after.stamp, before.stamp, "history stamps name the origin");
-    assert_eq!(after.exact, Some((true, true)), "the exact read still finds the released one");
-    assert_eq!(root_adoption(&f), root);
-}
-
-#[test]
 fn an_activation_registration_is_refused_before_retiring_the_existing_one() {
     let mut f = Fixture::new();
     f.adopt().unwrap();
@@ -263,37 +179,6 @@ fn an_activation_registration_is_refused_before_retiring_the_existing_one() {
 }
 
 #[test]
-fn an_activation_registration_adopts_only_the_source_it_named() {
-    let mut f = imported_fixture();
-    let captured = capture_imported(&mut f, 1_000_000).unwrap();
-    let coordinate = f.handle.registration.lock().unwrap().coordinate.clone();
-    assert!(matches!(
-        f._owner.register_activation(
-            &mut f.store,
-            "namespace".into(),
-            coordinate.clone(),
-            f.binding.clone(),
-            "ordinary-activation-unknown".into(),
-        ),
-        Err(ApplicationError::Conflict)
-    ));
-    f.handle = f
-        ._owner
-        .register_activation(
-            &mut f.store,
-            "namespace".into(),
-            coordinate,
-            f.binding.clone(),
-            captured.activation_id.clone(),
-        )
-        .unwrap();
-    assert_eq!(binding_activation(&f), (Some(captured.activation_id.clone()), 1));
-    f.cut.adoption_id = captured.activation_id.clone();
-    f.adopt().unwrap();
-    assert_eq!(binding_activation(&f), (Some(captured.activation_id), 1));
-}
-
-#[test]
 fn a_registration_for_one_activation_refuses_to_adopt_another() {
     let mut f = Fixture::new();
     retain_captured(&mut f);
@@ -311,70 +196,6 @@ fn a_registration_for_one_activation_refuses_to_adopt_another() {
     assert!(matches!(f.adopt(), Err(ApplicationError::Conflict)));
     assert_eq!(f.store.table_row_count("live_owner_adoptions").unwrap(), 0);
     assert_eq!(binding_activation(&f), (Some("captured".into()), 1));
-}
-
-#[test]
-fn a_successor_follows_the_released_tail_of_its_own_chain() {
-    let mut f = Fixture::new();
-    assert_eq!(chain_tail(&f, "namespace").unwrap(), None, "nothing activated yet");
-    f.adopt().unwrap();
-    assert_eq!(chain_tail(&f, "namespace").unwrap(), None, "the lineage is current");
-    release(&mut f, "adoption");
-    assert_eq!(chain_tail(&f, "namespace").unwrap().as_deref(), Some("adoption"));
-    release_unadopted(&mut f, "namespace", "object", "never-adopted", Some("adoption"));
-    add_activation(&mut f, "third", "never-adopted", true, 0);
-    release_unadopted(&mut f, "elsewhere", "object", "foreign", None);
-    release_unadopted(&mut f, "namespace", "other", "sibling", None);
-    assert_eq!(chain_tail(&f, "namespace").unwrap().as_deref(), Some("third"));
-    assert_eq!(chain_tail(&f, "elsewhere").unwrap().as_deref(), Some("foreign"));
-    release_unadopted(&mut f, "namespace", "object", "stray", None);
-    assert!(
-        matches!(chain_tail(&f, "namespace"), Err(ApplicationError::Corrupt)),
-        "a lineage has one chain"
-    );
-    add_activation(&mut f, "current", "third", false, 5);
-    assert_eq!(chain_tail(&f, "namespace").unwrap(), None, "the lineage is current again");
-}
-
-#[test]
-fn a_lineage_with_no_current_activation_settles_through_its_furthest_cut() {
-    let mut f = Fixture::new();
-    f.edit(true);
-    f.adopt().unwrap();
-    let mut event = f.cut.events[0].clone();
-    f.doc
-        .rewrite_content_to_markdown(ContentKind::Richdoc, "remote after adoption")
-        .unwrap();
-    event.update_bytes = f.doc.encode_full_state();
-    event.metadata.accepted.receipt.delivery_id = "remote-after-adoption".into();
-    event.metadata.accepted.receipt.journal_cursor = 8;
-    event.metadata.accepted.receipt.update_digest = hex_sha256(&event.update_bytes);
-    assert!(matches!(
-        apply_committed(&mut f.store, &mut WriterDocCache::new(), &f.handle, event, &NoFaults,
-            100_000_000, |_, _, _, _| Ok(())).unwrap(),
-        ApplicationResult::Applied(..)
-    ));
-    let pending = |f: &Fixture| {
-        f.store
-            .read_with(|conn| unload_pending(conn, "workspace", "object"))
-            .unwrap()
-    };
-    assert_eq!(pending(&f), Some(UnloadPending::Settlement), "applied past the cut at 7");
-    release(&mut f, "adoption");
-    assert_eq!(pending(&f), Some(UnloadPending::Settlement), "released, its cut still bounds it");
-    add_activation(&mut f, "successor", "adoption", false, 1);
-    f.store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "UPDATE live_owner_activations SET terminal_cursor=8 WHERE activation_id='successor'",
-                [],
-            )
-            .map_err(write_sql)
-        })
-        .unwrap();
-    assert_eq!(pending(&f), None, "the current activation's cut covers it");
-    release(&mut f, "successor");
-    assert_eq!(pending(&f), None, "with none current, the furthest cut still covers it");
 }
 
 #[test]

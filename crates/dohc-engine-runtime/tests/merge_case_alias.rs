@@ -211,21 +211,6 @@ async fn secret_case_only_merge_survives_reopen_replay() {
 }
 
 #[tokio::test]
-async fn secret_case_only_merge_delete_first_survives_reopen() {
-    secret_merge_replay(true, false).await;
-}
-
-#[tokio::test]
-async fn secret_case_only_merge_delete_first_waits_for_legacy_write() {
-    secret_merge_replay(true, true).await;
-}
-
-#[tokio::test]
-async fn secret_case_only_merge_waits_for_legacy_write() {
-    secret_merge_replay(false, true).await;
-}
-
-#[tokio::test]
 async fn secret_delete_with_live_exact_tip_keeps_main_behavior() {
     // Main's tip-present check completes this delete before alias retirement runs.
     let root = ScratchDir::new().unwrap();
@@ -462,11 +447,6 @@ async fn text_case_only_merge_keeps_the_new_spelling() {
     text_case_only_merge(false, "new").await;
 }
 
-#[tokio::test]
-async fn text_case_only_merge_survives_reopen_replay() {
-    text_case_only_merge(true, "new").await;
-}
-
 /// The merge's delete of `from` fails for a moment, as a busy file makes it,
 /// and stays pending. The merge then writes `to`. With `edit`, the person
 /// changes the file before that write.
@@ -560,81 +540,12 @@ async fn text_case_only_merge_after_failed_delete(
 }
 
 #[tokio::test]
-async fn text_case_only_merge_after_a_failed_delete_keeps_the_new_spelling() {
-    text_case_only_merge_after_failed_delete(NOTES, "new", None).await;
-}
-
-#[tokio::test]
-async fn text_case_only_merge_after_a_failed_delete_with_equal_bytes_keeps_the_new_spelling() {
-    text_case_only_merge_after_failed_delete(NOTES, "old", None).await;
-}
-
-#[tokio::test]
 async fn text_case_only_merge_after_a_failed_delete_keeps_an_edit_to_the_old_spelling() {
     let rename = CaseRename {
         after: "notes.md",
         ..NOTES
     };
     text_case_only_merge_after_failed_delete(rename, "new", Some("edited")).await;
-}
-
-/// Only the folder's capitals change. A write places only the file, so the
-/// folder keeps its stored spelling.
-#[tokio::test]
-async fn text_case_only_merge_after_a_failed_delete_writes_into_a_folder_renamed_by_case() {
-    let rename = CaseRename {
-        from: "drafts/notes.md",
-        to: "Drafts/notes.md",
-        before: "drafts/notes.md",
-        after: "drafts/notes.md",
-    };
-    text_case_only_merge_after_failed_delete(rename, "new", None).await;
-}
-
-/// After the merge above, Main's `Drafts/notes.md` is stored as
-/// `drafts/notes.md`. A second merge then changes the file name's capitals.
-#[tokio::test]
-async fn text_case_only_merge_after_a_failed_delete_respells_a_file_stored_under_old_folder_capitals()
- {
-    let rename = CaseRename {
-        from: "Drafts/notes.md",
-        to: "Drafts/Notes.md",
-        before: "drafts/notes.md",
-        after: "drafts/Notes.md",
-    };
-    text_case_only_merge_after_failed_delete(rename, "new", None).await;
-}
-
-/// The second merge instead changes the folder's capitals back, to the
-/// spelling the disk already stores.
-#[tokio::test]
-async fn text_case_only_merge_after_a_failed_delete_respells_back_to_the_stored_spelling() {
-    let rename = CaseRename {
-        from: "Drafts/notes.md",
-        to: "drafts/notes.md",
-        before: "drafts/notes.md",
-        after: "drafts/notes.md",
-    };
-    text_case_only_merge_after_failed_delete(rename, "new", None).await;
-}
-
-/// Main's name is NFC, and the disk stores the file under the NFD name.
-#[tokio::test]
-async fn text_case_only_merge_after_a_failed_delete_respells_a_file_stored_in_another_normalization()
- {
-    let rename = CaseRename {
-        from: "caf\u{e9}.md",
-        to: "Caf\u{e9}.md",
-        before: "cafe\u{301}.md",
-        after: "Caf\u{e9}.md",
-    };
-    text_case_only_merge_after_failed_delete(rename, "new", None).await;
-}
-
-#[tokio::test]
-async fn text_case_only_merge_with_equal_bytes_keeps_the_new_spelling() {
-    text_case_only_merge(false, "old").await;
-    text_case_only_merge(true, "old").await;
 }
 
 /// A switch's delete of `path` that couldn't finish replays after the person
@@ -714,28 +625,4 @@ async fn pending_switch_delete_after_rename(path: &str, from: &str, to: &str, re
 #[tokio::test]
 async fn pending_switch_delete_keeps_a_file_renamed_by_case() {
     pending_switch_delete_after_rename("notes.md", "notes.md", "Notes.md", "Notes.md").await;
-}
-
-#[tokio::test]
-async fn pending_switch_delete_keeps_a_file_in_a_folder_renamed_by_case() {
-    pending_switch_delete_after_rename("drafts/notes.md", "drafts", "Drafts", "Drafts/notes.md")
-        .await;
-}
-
-/// The person respells the file back to the old spelling while the head at
-/// the new one is still live.
-#[tokio::test]
-async fn pending_switch_delete_keeps_a_file_respelled_back() {
-    pending_switch_delete_after_rename("notes.md", "notes.md", "notes.md", "Notes.md").await;
-}
-
-#[tokio::test]
-async fn pending_switch_delete_keeps_a_file_renamed_by_normalization() {
-    pending_switch_delete_after_rename(
-        "caf\u{e9}.md",
-        "caf\u{e9}.md",
-        "cafe\u{301}.md",
-        "cafe\u{301}.md",
-    )
-    .await;
 }

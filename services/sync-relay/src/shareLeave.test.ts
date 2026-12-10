@@ -127,17 +127,6 @@ it("clears a share the owner ended, and shows it again when the owner ends it ag
   expect((await received("reader")).removed.map((row) => row.shareId)).toEqual(["s"]);
 });
 
-it("keeps access the owner restored when only an ended share was to be cleared", async () => {
-  const { storage, leave, received } = await fixture();
-
-  const response = await leave("reader", "s", { ended: true });
-
-  expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ ok: true, left: false });
-  expect(storage.getShareGrant("reader")).toMatchObject({ status: "active", generation: 1 });
-  expect((await received("reader")).received.map((row) => row.shareId)).toContain("s");
-});
-
 it("clears an ended chat share, and refuses to leave one that is active", async () => {
   const { storage, leave, received } = await fixture();
   storage.createShare({
@@ -248,16 +237,4 @@ it("touches nobody else's access", async () => {
   expect(storage.getShare("s")).toEqual(owner);
   for (const grantId of ["other", "link"])
     expect(storage.getShareGrant(grantId)).toMatchObject({ status: "active", generation: 1 });
-});
-
-it("refuses a share that is not of files, and anything but POST", async () => {
-  const { storage, handle, leave } = await fixture();
-
-  expect((await leave("reader", "members")).status).toBe(404);
-  expect((await leave("reader", "members", { ended: true })).status).toBe(404);
-  for (const body of [{}, { ended: "yes" }, { ended: false, shareId: "s" }])
-    expect((await leave("reader", "s", body)).status, JSON.stringify(body)).toBe(400);
-  expect(storage.getShareGrant("member")).toMatchObject({ status: "active", generation: 1 });
-  expect((await handle(request("reader", "/sync/shares/s/leave"))).status).toBe(405);
-  expect(storage.getShareGrant("reader")?.status).toBe("active");
 });

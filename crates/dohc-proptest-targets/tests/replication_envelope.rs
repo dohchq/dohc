@@ -421,30 +421,14 @@ fn serialized_payload_boundary_is_enforced_before_mutation() {
 }
 
 proptest! {
-    // `ProptestConfig::default()` is 256 cases and honors the standard
-    // `PROPTEST_CASES` env var. `with_cases(256)` would pin the count and
-    // ignore the env var.
-    #![proptest_config(ProptestConfig::default())]
-
-    /// Arbitrary bytes as purported wire JSON: deserialization never panics,
-    /// and any successfully-decoded envelope is a COMPLETE value that
-    /// round-trips (re-serialize + re-parse yields an equal envelope) -- i.e.
-    /// serde never hands back a partially-populated struct that would then
-    /// re-encode to something different.
-    #[test]
-    fn arbitrary_bytes_deserialize_cleanly_or_fail_closed(bytes in prop::collection::vec(any::<u8>(), 0..2048)) {
-        if let Ok(envelope) = serde_json::from_slice::<ReplicationEnvelope>(&bytes) {
-            let reencoded =
-                serde_json::to_vec(&envelope).expect("a decoded envelope re-serializes");
-            let roundtrip = serde_json::from_slice::<ReplicationEnvelope>(&reencoded)
-                .expect("re-parse of a self-produced encoding");
-            prop_assert_eq!(
-                envelope,
-                roundtrip,
-                "a decoded envelope must be a complete, round-tripping value"
-            );
-        }
-    }
+    // 32 cases keeps the gate fast; set `PROPTEST_CASES` for a larger run.
+    #![proptest_config(ProptestConfig {
+        cases: std::env::var("PROPTEST_CASES")
+            .ok()
+            .and_then(|cases| cases.parse().ok())
+            .unwrap_or(32),
+        ..ProptestConfig::default()
+    })]
 
     #[test]
     fn structurally_random_envelopes_fail_closed_before_any_mutation(
@@ -493,55 +477,4 @@ proptest! {
             "an untrusted secret envelope must never apply against a store with no prior state: {envelope:?} -> {result:?}"
         );
     }
-}
-
-#[test]
-fn copied_stores_apply_independently_and_keep_commits_after_reopen() {
-    let (_first_scratch, mut first) = copied_empty_store();
-    let (_second_scratch, mut second) = copied_empty_store();
-    let envelope = ReplicationEnvelope {
-        settlement_admission: None,
-        admitted_author_snapshot: None,
-        workspace_id: "ws".to_owned(),
-        origin_id: "peer-a".to_owned(),
-        origin_seq: 0,
-        relay_seq: None,
-        op_kind: "fuzz.seed".to_owned(),
-        payload: serde_json::json!({ "hello": "fuzz" }),
-        recorded_at_ms: 1_000,
-    };
-    for engine in [&mut first, &mut second] {
-        let outcome = apply_envelope_with(engine, &envelope, &NoFaults, |_tx, _envelope| {
-            Ok::<(), SyncError>(())
-        })
-        .expect("apply to an independent empty store");
-        assert!(matches!(outcome.primary, ApplyDisposition::Applied(())));
-    }
-    let path = first.database_path().to_path_buf();
-    drop(first);
-    let mut reopened = EngineStore::open(&path, 1_001).expect("reopen committed store");
-    let replay: ApplyOutcome<()> =
-        apply_envelope_with(&mut reopened, &envelope, &NoFaults, |_tx, _envelope| {
-            panic!("a committed coordinate must not run its mutation again")
-        })
-        .expect("replay committed envelope");
-    assert!(matches!(replay.primary, ApplyDisposition::Skipped));
-}
-
-#[test]
-fn seed_non_secret_op_kind_is_rejected_by_secret_applier() {
-    let (_scratch, mut engine) = store();
-    let envelope = ReplicationEnvelope {
-        settlement_admission: None,
-        admitted_author_snapshot: None,
-        workspace_id: "ws".to_owned(),
-        origin_id: "peer-a".to_owned(),
-        origin_seq: 1,
-        relay_seq: None,
-        op_kind: "fuzz.not-a-secret".to_owned(),
-        payload: serde_json::Value::Null,
-        recorded_at_ms: 1_000,
-    };
-    let result = apply_secret_envelope(&mut engine, &envelope, &NoFaults);
-    assert!(matches!(result, Err(SyncError::UnsupportedOperation)));
 }

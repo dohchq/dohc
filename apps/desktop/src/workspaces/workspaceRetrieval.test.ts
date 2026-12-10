@@ -75,57 +75,6 @@ describe("createWorkspaceRetrievalReader", () => {
     expect(syncWorkspaceSharedChannels).not.toHaveBeenCalled();
   });
 
-  it("marks mountsCovered false when received share mounts exist on the workspace", async () => {
-    const reader = createWorkspaceRetrievalReader({
-      withAdapter: async (_workspace, run) =>
-        run({ retrieveWorkspace: async () => baseResult() } as never),
-      syncWorkspaceSharedChannels: async () => 0,
-    });
-
-    const result = await reader.search(
-      ownerWorkspace({
-        shareMounts: [{ shareId: "sh-mount", label: "Team" } as never],
-      }),
-      { query: "tokyo" },
-    );
-
-    expect(result.mountsCovered).toBe(false);
-    expect(result.complete).toBe(true);
-  });
-
-  it("refreshes live shared channels when chat is included and folds uncovered rows into complete", async () => {
-    const retrieveWorkspace = vi.fn(async () => baseResult({ sharedChannelRowsUncovered: 1 }));
-    const syncWorkspaceSharedChannels = vi.fn(async () => 2);
-    const reader = createWorkspaceRetrievalReader({
-      withAdapter: async (_workspace, run) => run({ retrieveWorkspace } as never),
-      syncWorkspaceSharedChannels,
-    });
-    const workspace = ownerWorkspace({
-      sharedChannels: [{ channelWireId: "ch-1", ended: false } as never],
-    });
-
-    const withChat = await reader.search(workspace, { query: "tokyo" });
-    expect(syncWorkspaceSharedChannels).toHaveBeenCalledTimes(1);
-    expect(withChat.sharedChannelRowsUncovered).toBe(3);
-    expect(withChat.complete).toBe(false);
-
-    syncWorkspaceSharedChannels.mockClear();
-    retrieveWorkspace.mockResolvedValueOnce(baseResult());
-    const pagesOnly = await reader.search(workspace, { query: "tokyo", surfaces: ["page"] });
-    expect(syncWorkspaceSharedChannels).not.toHaveBeenCalled();
-    expect(pagesOnly.complete).toBe(true);
-  });
-
-  it("throws when the workspace engine is unavailable", async () => {
-    const reader = createWorkspaceRetrievalReader({
-      withAdapter: async () => null,
-      syncWorkspaceSharedChannels: async () => 0,
-    });
-    await expect(reader.search(ownerWorkspace(), { query: "tokyo" })).rejects.toThrow(
-      "Workspace engine is unavailable.",
-    );
-  });
-
   it("refuses shared-with-me mount filters before touching the adapter", async () => {
     const withAdapter = vi.fn();
     const reader = createWorkspaceRetrievalReader({

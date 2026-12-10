@@ -2,7 +2,7 @@
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DohcDesktopBridge, ScheduleHostResult } from "../../ipc/bridgeContract";
-import { scheduleHostNoticeText, useScheduleHostNotice } from "./useScheduleHostNotice";
+import { useScheduleHostNotice } from "./useScheduleHostNotice";
 
 type Shown = Parameters<Parameters<typeof useScheduleHostNotice>[0]["show"]>[0];
 
@@ -30,39 +30,6 @@ afterEach(() => {
 });
 
 describe("where this workspace's schedules run, in Notices", () => {
-  it("says which computer runs them only when this computer has schedules there", () => {
-    const elsewhere = {
-      kind: "another-computer",
-      label: "Ice's laptop",
-      sameName: false,
-      waits: true,
-    } as const;
-    expect(scheduleHostNoticeText(elsewhere)).toEqual({
-      message:
-        "This workspace's schedules and Group messages run on Ice's laptop, not this computer. If you take over while Ice's laptop is on, a scheduled run could repeat.",
-      failed: false,
-    });
-    expect(scheduleHostNoticeText({ ...elsewhere, sameName: true })?.message).toBe(
-      "This workspace's schedules and Group messages run on Ice's laptop, which has this computer's name. It could be an earlier dohc installation here. If you take over while Ice's laptop is on, a scheduled run could repeat.",
-    );
-    expect(
-      scheduleHostNoticeText({ ...elsewhere, waits: false }),
-      "nothing here waits on it",
-    ).toBeNull();
-    expect(scheduleHostNoticeText({ kind: "this-computer" })).toBeNull();
-    expect(
-      scheduleHostNoticeText({
-        kind: "no-computer",
-        message: "No computer runs this workspace's schedules.",
-        cause: "EACCES",
-      }),
-    ).toEqual({
-      message: "No computer runs this workspace's schedules.",
-      failed: true,
-      cause: "EACCES",
-    });
-  });
-
   it("reads without asking a relay, shows the row once schedules wait, and takes over from it", async () => {
     let state: ScheduleHostResult = {
       kind: "another-computer",

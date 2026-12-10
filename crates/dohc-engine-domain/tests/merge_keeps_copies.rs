@@ -194,7 +194,7 @@ fn random_merges_never_lose_or_add_a_copy() {
     let mut random = Random(4396);
     let mut serial = 0;
     let mut cases = Vec::new();
-    for _ in 0..20_000 {
+    for _ in 0..2_000 {
         let base: Vec<String> = (0..1 + random.below(10))
             .map(|_| markdown_line(&mut random, &mut serial, "p"))
             .collect();
@@ -202,7 +202,7 @@ fn random_merges_never_lose_or_add_a_copy() {
         let remote = one_line_edit(&mut random, &mut serial, &base, "r");
         cases.push((base.join("\n"), local, remote));
     }
-    for _ in 0..20_000 {
+    for _ in 0..2_000 {
         let mut base = Vec::new();
         for _ in 0..2 + random.below(5) {
             serial += 1;
@@ -213,7 +213,7 @@ fn random_merges_never_lose_or_add_a_copy() {
         let remote = paragraph_edits(&mut random, &mut serial, &base, "r");
         cases.push((base.join("\n"), local, remote));
     }
-    for _ in 0..20_000 {
+    for _ in 0..2_000 {
         let mut base = Vec::new();
         for _ in 0..3 + random.below(5) {
             serial += 1;

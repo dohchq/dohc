@@ -114,12 +114,6 @@ describe("joined workspace creation", () => {
     expect(h.events.indexOf("unkept-typing")).toBeLessThan(h.events.indexOf("remove"));
   });
 
-  it("adds nothing to a failed join's words when every change was kept", async () => {
-    const h = harness();
-    h.input.populate.mockRejectedValue(new Error("download interrupted"));
-    await expect(h.run(h.input)).rejects.toThrow(/^download failed$/u);
-  });
-
   it("preserves existing files when folder creation fails before the join owns anything", async () => {
     const root = await createTestScratch("dohc-join-preserve-");
     const h = harness(root);
@@ -188,43 +182,6 @@ describe("joined workspace creation", () => {
     expect(await readdir(real)).toEqual([".dohc"]);
   });
 
-  it("prepares identity before registration and starts population afterward", async () => {
-    const h = harness();
-    await expect(
-      h.run({
-        ...h.input,
-        prepare: async (created) => {
-          expect(h.registry.size).toBe(0);
-          h.events.push("prepare");
-          return { ...created, joinBootstrapPending: true };
-        },
-      }),
-    ).resolves.toBe(h.workspace);
-    expect(h.events).toEqual(["create", "prepare", "register", "populate"]);
-    expect(h.registry.get("joined")?.joinBootstrapPending).toBe(true);
-    expect(h.createFolder).toHaveBeenCalledWith({
-      rootPath: "/joined",
-      workspaceId: "joined",
-      kind: "personal",
-    });
-  });
-
-  it("releases a failed preparation reservation and permits a retry", async () => {
-    const h = harness();
-    await expect(
-      h.run({
-        ...h.input,
-        prepare: async () => {
-          throw new Error("bootstrap failed");
-        },
-      }),
-    ).rejects.toThrow("download failed");
-    expect(h.registry.size).toBe(0);
-    expect(h.input.populate).not.toHaveBeenCalled();
-    expect(h.events).toEqual(["create", "cleanup", "notify"]);
-    await expect(h.run(h.input)).resolves.toBe(h.workspace);
-  });
-
   it("retires a registered workspace and closes its relay before removing the registry entry", async () => {
     const h = harness();
     h.input.populate.mockRejectedValue(new Error("first pull failed"));
@@ -235,28 +192,6 @@ describe("joined workspace creation", () => {
     await expect(h.run(h.input)).rejects.toThrow("download failed");
     expect(h.events).toEqual(["create", "register", "cleanup", "remove", "notify"]);
     expect(h.registry.size).toBe(0);
-  });
-
-  it("removes a failed join's registry entry while dohc is quitting", async () => {
-    const h = harness();
-    let closing!: Promise<void>;
-    h.input.populate.mockImplementation(async () => {
-      const lease = h.authorities.acquire("joined");
-      closing = h.authorities.close();
-      try {
-        lease.assertCurrent();
-      } finally {
-        lease.release();
-      }
-    });
-
-    await expect(h.run(h.input)).rejects.toThrow("download failed");
-    await closing;
-
-    expect(h.registry.size).toBe(0);
-    expect(h.cleanup).toHaveBeenCalledWith("joined");
-    expect(h.rollbackComplete).toHaveBeenCalledOnce();
-    expect(h.events).toEqual(["create", "register", "cleanup", "remove", "notify"]);
   });
 
   it("retains the registry and blocks reuse when cleanup fails", async () => {

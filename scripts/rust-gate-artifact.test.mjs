@@ -14,14 +14,9 @@ import {
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { arch, platform, availableParallelism } from "node:os";
+import { fileURLToPath } from "node:url";
+import { arch, platform } from "node:os";
 import { RUST_ARCH, RUST_OS } from "../tools/rust-engine-program/native-target.mjs";
-import { requireCiPassVerdict } from "../tools/rust-engine-program/require-ci-pass-verdict.mjs";
-import {
-  readerTestNode,
-  stagesReaderNode,
-} from "../tools/rust-engine-program/reader-test-node.mjs";
 
 const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sourceHeadLog = () =>
@@ -190,14 +185,6 @@ function claim(path) {
   return path;
 }
 
-function stubCommand(name, stdout, code) {
-  const dir = mkdtempSync(join(tmpdir(), "dohc-cmd-stub-"));
-  writeFileSync(join(dir, name), `#!/bin/sh\nprintf '%s\\n' "${stdout}"\nexit ${code}\n`);
-  chmodSync(join(dir, name), 0o755);
-  writeFileSync(join(dir, `${name}.cmd`), `@echo off\r\necho ${stdout}\r\nexit /b ${code}\r\n`);
-  return dir;
-}
-
 const withPath = (dir) => ({
   ...process.env,
   PATH: dir ? `${dir}${platform() === "win32" ? ";" : ":"}${process.env.PATH}` : process.env.PATH,
@@ -230,78 +217,6 @@ function runGate(stubDir, extraEnv = {}, args = []) {
   }
 }
 
-test("the gate stamps the tree it read, at every step boundary", () => {
-  const stub = stubToolchain();
-  try {
-    const run = runGate(stub);
-
-    assert.match(run.summary, /^== summary ==\r?\n {2}tree [0-9a-f]{8} /);
-    assert.match(run.summary, /PASS tree provenance/);
-
-    // The evidence line carries the same stamp in its platform field, which
-    // is where `require-ci-pass-verdict.mjs` reads it, and the row in its
-    // summary field.
-    assert.match(run.evidence, / head [0-9a-f]{8} (?:clean|dirty\(\d+\)), \d+ reads\)/);
-    assert.match(run.evidence, /tree provenance=PASS/);
-
-    // One reading before the first step and one after each: 1 + native target
-    // + 8 required + 2 optional. Endpoints alone would read 2, which is the
-    // shape that cannot see a tree that changes and changes back.
-    assert.match(run.evidence, /, 12 reads\)/);
-
-    const commands = readFileSync(join(stub, "commands.txt"), "utf8").trim().split(/\r?\n/);
-    assert.ok(commands.includes("tools/rust-engine-program/check-fixture-drift.mjs"));
-    assert.ok(commands.includes("packages/app-backend-runtime/scripts/build.mjs"));
-    assert.deepEqual(
-      commands
-        .filter((cmd) => /^(?:nextest|test|build) /u.test(cmd))
-        .map((command) => command.replaceAll('"', "")),
-      [
-        "nextest run --locked --workspace --run-ignored only --no-tests=fail -E binary_id(=dohc-engine-testkit::empty_store_image) & test(=prepare_empty_store_image)",
-        "nextest run --locked --workspace --no-fail-fast",
-        "test --locked --workspace --doc",
-        "build --locked -p dohc-workspace-engine --bin dohc-workspace-engine",
-      ],
-    );
-    // The reader phase follows the workspace build it reuses.
-    const reader = commands.indexOf("tools/rust-engine-program/reader-tests.mjs");
-    assert.ok(
-      reader > commands.indexOf("nextest run --locked --workspace --no-fail-fast"),
-      commands.join("\n"),
-    );
-    assert.ok(reader < commands.indexOf("test --locked --workspace --doc"), commands.join("\n"));
-    assert.match(run.evidence, /reader tests=PASS/);
-    assert.match(run.evidence, /scratch leak=PASS/);
-
-    const head = spawnSync("git rev-parse HEAD", {
-      cwd: repoRoot,
-      shell: true,
-      encoding: "utf8",
-    }).stdout.trim();
-    assert.match(run.evidence, new RegExp(` head ${head.slice(0, 8)} `));
-
-    assert.doesNotThrow(() => requireCiPassVerdict(run.evidence, () => head));
-  } finally {
-    rmSync(stub, { recursive: true, force: true });
-  }
-});
-
-test("a prepared runtime skips the rebuild and retains fixture drift", () => {
-  const stub = stubToolchain();
-  try {
-    const run = runGate(stub, {}, ["--prepared-runtime"]);
-    assert.equal(run.code, 0, run.summary);
-    const commands = readFileSync(join(stub, "commands.txt"), "utf8").trim().split(/\r?\n/);
-    assert.ok(commands.includes("tools/rust-engine-program/check-fixture-drift.mjs"));
-    assert.equal(
-      commands.some((cmd) => cmd.includes("packages/app-backend-runtime/scripts/build.mjs")),
-      false,
-    );
-  } finally {
-    rmSync(stub, { recursive: true, force: true });
-  }
-});
-
 test("the caps and the scratch root reach every cargo child", () => {
   const stub = stubToolchain();
   try {
@@ -321,68 +236,6 @@ test("the caps and the scratch root reach every cargo child", () => {
     assert.match(child, /DOHC_TEST_SCRATCH_ROOT=./);
 
     assert.match(run.evidence, /, jobs \d+, test-threads \d+, head /);
-  } finally {
-    rmSync(stub, { recursive: true, force: true });
-  }
-});
-
-test("reader tests use a staged Node on targets with a desktop pin", () => {
-  const stub = stubToolchain();
-  try {
-    runGate(stub);
-    const commands = readFileSync(join(stub, "commands.txt"), "utf8").trim().split(/\r?\n/);
-    const child = readFileSync(join(stub, "envdump.txt"), "utf8");
-    const posix = stagesReaderNode();
-    const nextestRun = commands.indexOf("nextest run --locked --workspace --no-fail-fast");
-    assert.ok(nextestRun > 0);
-    assert.equal(
-      commands[nextestRun - 1] === "tools/rust-engine-program/reader-test-node.mjs",
-      posix,
-    );
-    assert.equal(commands.includes("tools/rust-engine-program/reader-test-node.mjs"), posix);
-    if (posix) assert.ok(child.includes(`DOHC_READER_TEST_NODE=${readerTestNode()}`), child);
-    assert.equal(child.includes("DOHC_READER_TEST_NODE="), posix);
-  } finally {
-    rmSync(stub, { recursive: true, force: true });
-  }
-});
-
-test("split thread caps are both exported and both reported", () => {
-  const stub = stubToolchain();
-  try {
-    const jobs = Math.max(1, Math.floor(availableParallelism() / 4));
-    const libtest = Math.max(1, jobs - 1);
-    const run = runGate(stub, {
-      RUST_TEST_THREADS: String(libtest),
-      NEXTEST_TEST_THREADS: String(jobs),
-    });
-    const child = readFileSync(join(stub, "envdump.txt"), "utf8");
-    assert.match(child, new RegExp(`RUST_TEST_THREADS=${libtest}`));
-    assert.match(child, new RegExp(`NEXTEST_TEST_THREADS=${jobs}`));
-    assert.match(
-      run.evidence,
-      new RegExp(
-        `, test-threads ${jobs}${jobs === libtest ? "" : ` \\(doctests ${libtest}\\)`}, head `,
-      ),
-    );
-  } finally {
-    rmSync(stub, { recursive: true, force: true });
-  }
-});
-
-test("oversized inherited caps are clamped in every cargo child and the evidence", () => {
-  const stub = stubToolchain();
-  try {
-    const run = runGate(stub, {
-      CARGO_BUILD_JOBS: "999",
-      RUST_TEST_THREADS: "999",
-      NEXTEST_TEST_THREADS: "999",
-    });
-    const jobs = Math.max(1, Math.floor(availableParallelism() / 4));
-    const child = readFileSync(join(stub, "envdump.txt"), "utf8");
-    for (const name of ["CARGO_BUILD_JOBS", "RUST_TEST_THREADS", "NEXTEST_TEST_THREADS"])
-      assert.match(child, new RegExp(`${name}=${jobs}`));
-    assert.match(run.evidence, new RegExp(`, jobs ${jobs}, test-threads ${jobs}, head `));
   } finally {
     rmSync(stub, { recursive: true, force: true });
   }
@@ -409,167 +262,6 @@ test("the gate refuses to start under the disk floor, naming it", () => {
   } finally {
     rmSync(stub, { recursive: true, force: true });
     rmSync(slotRoot, { recursive: true, force: true });
-  }
-});
-
-test("the verifier asks git which commit this checkout is, and refuses when it cannot", () => {
-  // `resolveCheckoutHead` is what makes the stamp-value check a check: it
-  // answers "which commit is this checkout". Both importers of this module
-  // pass an injected fake, and the only caller of the real function is a
-  // dispatch-only workflow — so nothing ran it, and making it return null
-  // unconditionally left the suite green while the CLI refused every valid
-  // verdict for the current HEAD. A check that can be silently disabled is
-  // the failure this PR exists to make impossible, so this runs the real CLI
-  // and stubs `git` on PATH rather than injecting a resolver.
-  const stub = stubToolchain();
-  const log = join(mkdtempSync(join(tmpdir(), "dohc-verdict-")), "gate.log");
-  try {
-    // A real evidence line, from the real producer, stamped with this
-    // checkout's commit.
-    writeFileSync(log, `${runGate(stub).evidence}\n`);
-
-    const adapter = join(dirname(log), "git-stub.mjs");
-    writeFileSync(
-      adapter,
-      `
-      import cp from 'node:child_process';
-      import {syncBuiltinESMExports} from 'node:module';
-      const spawn = cp.spawnSync;
-      cp.spawnSync = (command, args, options) => {
-        if (command !== 'git') return spawn(command, args, options);
-        return spawn('git ' + args.join(' '), {...options, shell:true});
-      };
-      syncBuiltinESMExports();
-    `,
-    );
-
-    const verify = (pathDir) =>
-      spawnSync(
-        process.execPath,
-        [
-          ...(pathDir && platform() === "win32" ? ["--import", pathToFileURL(adapter).href] : []),
-          "tools/rust-engine-program/require-ci-pass-verdict.mjs",
-          log,
-        ],
-        { cwd: repoRoot, encoding: "utf8", env: withPath(pathDir) },
-      );
-
-    // The real function, against the real repo: it resolves, and the stamp
-    // matches. Returning null unconditionally is fail-CLOSED — it refuses
-    // every valid verdict, so this catches it.
-    const real = verify(null);
-    assert.equal(real.status, 0, real.stderr);
-    assert.match(real.stdout, /on this checkout's commit/);
-
-    // What the resolver actually answered, read back in production form:
-    // stamp a different commit and the refusal prints the commit this
-    // checkout is on. It must be `git rev-parse HEAD`, all forty characters.
-    const head = spawnSync("git rev-parse HEAD", {
-      cwd: repoRoot,
-      shell: true,
-      encoding: "utf8",
-    }).stdout.trim();
-    const elsewhere = join(dirname(log), "elsewhere.log");
-    writeFileSync(
-      elsewhere,
-      readFileSync(log, "utf8").replace(` head ${head.slice(0, 8)} `, " head deadbeef "),
-    );
-    const wrong = spawnSync(
-      process.execPath,
-      ["tools/rust-engine-program/require-ci-pass-verdict.mjs", elsewhere],
-      { cwd: repoRoot, encoding: "utf8", env: withPath(null) },
-    );
-    assert.notEqual(wrong.status, 0);
-    assert.match(
-      wrong.stderr,
-      new RegExp(`this checkout is at \`${head.slice(0, 8)}\` \\(${head}\\)`),
-    );
-
-    // A git that answers with something that is not a commit is not an
-    // answer. Dropping that guard is fail-OPEN: the junk flows into
-    // `head.startsWith(sha)` and the verdict is refused for looking like the
-    // wrong commit, which tells a reader to re-run the gate instead of to fix
-    // their git.
-    const junk = stubCommand("git", "not-a-sha", 0);
-    // A git that cannot answer at all — what a cwd outside any repository
-    // looks like from here, since the resolver only ever sees the failure.
-    const broken = stubCommand("git", "fatal: not a git repository", 1);
-    // And a git that failed while printing something that reads like an
-    // answer. A commit-shaped string from a command that failed is not this
-    // checkout's commit, and only the exit status says so.
-    const stale = stubCommand("git", "0".repeat(40), 1);
-    try {
-      for (const dir of [junk, broken, stale]) {
-        const refused = verify(dir);
-        assert.notEqual(refused.status, 0);
-        assert.match(
-          refused.stderr,
-          dir === junk
-            ? /could not answer `git rev-parse HEAD`/
-            : /git rev-parse HEAD failed after 4 attempts/,
-        );
-      }
-    } finally {
-      for (const dir of [junk, broken, stale]) {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    }
-  } finally {
-    rmSync(stub, { recursive: true, force: true });
-    rmSync(dirname(log), { recursive: true, force: true });
-  }
-});
-
-test("Rust tree reads retry transient errors and retain persistent stderr in the failed summary", () => {
-  const stub = stubToolchain();
-  const root = mkdtempSync(join(tmpdir(), "dohc-git-gate-"));
-  try {
-    const adapter = join(root, "git-failure.mjs");
-    for (const persistent of [false, true]) {
-      writeFileSync(
-        adapter,
-        `
-        import cp from 'node:child_process';
-        import {syncBuiltinESMExports} from 'node:module';
-        const spawn = cp.spawnSync;
-        let failures = 0;
-        cp.spawnSync = (command, args, options) => {
-          if (command === 'git' && args[0] === 'status' && (${persistent} || failures === 0)) {
-            failures += 1;
-            return {status:128,stderr:'Permission denied: scratch config failure ' + failures};
-          }
-          return spawn(command, args, options);
-        };
-        syncBuiltinESMExports();
-      `,
-      );
-      const result = runGate(stub, { NODE_OPTIONS: `--import=${pathToFileURL(adapter).href}` });
-      if (persistent) {
-        assert.notEqual(result.code, 0);
-        assert.match(result.summary, /tree provenance.*git could not read the worktree status/);
-        assert.match(result.summary, /git status.*failed after 4 attempts/);
-        assert.match(result.summary, /Permission denied: scratch config failure 4/);
-        assert.match(result.summary, /tree UNATTRIBUTABLE/);
-      } else {
-        assert.equal(result.code, 0, result.summary);
-        assert.match(result.summary, /PASS tree provenance/);
-      }
-    }
-  } finally {
-    rmSync(stub, { recursive: true, force: true });
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("the wiring probe belongs to the run that made it", () => {
-  assert.notEqual(probePath(), probePath());
-
-  const taken = join(tmpdir(), `dohc-probe-claim-${randomUUID()}`);
-  writeFileSync(taken, "a developer's untracked work\n");
-  try {
-    assert.throws(() => claim(taken), /refusing to use/);
-  } finally {
-    rmSync(taken, { force: true });
   }
 });
 

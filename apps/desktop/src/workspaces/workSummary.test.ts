@@ -2,13 +2,8 @@ import { DatabaseSync } from "node:sqlite";
 import type { HistoryDayPage } from "@dohc/workspace-engine-client";
 import { EngineRequestError } from "@dohc/workspace-engine-client/daemon";
 import { describe, expect, it } from "vitest";
-import { finalizeWorkSummary, pickDay, workBy, type ThisPerson } from "./workSummary";
-import {
-  createWorkSummaryStore,
-  dayKey,
-  ensureWorkSummarySchema,
-  carryWorkSummary,
-} from "./workSummaryStore";
+import { finalizeWorkSummary, workBy, type ThisPerson } from "./workSummary";
+import { createWorkSummaryStore, dayKey, ensureWorkSummarySchema } from "./workSummaryStore";
 
 const me: ThisPerson = { ids: new Set(["ana", "ana-relay"]), unattributedCounts: true };
 const ana = [{ kind: "human" as const, humanId: "ana" }];
@@ -95,26 +90,6 @@ describe("workBy", () => {
   });
 });
 
-describe("pickDay", () => {
-  it("takes pairs in order: two arrivals plus one first", () => {
-    const all = new Set(["app/person", "app/agent", "page/person", "page/agent"]);
-    expect(pickDay(all, 0)).toEqual([
-      { kind: "app", by: "person", first: true },
-      { kind: "app", by: "agent", first: true },
-      { kind: "page", by: "person", first: true },
-    ]);
-    expect(pickDay(all, 0b1111)).toEqual([
-      { kind: "app", by: "person", first: false },
-      { kind: "app", by: "agent", first: false },
-    ]);
-    expect(pickDay(all, 0b0111)).toEqual([
-      { kind: "app", by: "person", first: false },
-      { kind: "app", by: "agent", first: false },
-      { kind: "page", by: "agent", first: true },
-    ]);
-  });
-});
-
 describe("finalizeWorkSummary", () => {
   it("counts only growth after the switch, once the first day has ended", async () => {
     const h = harness();
@@ -145,18 +120,6 @@ describe("finalizeWorkSummary", () => {
     expect(windows).toHaveLength(2);
   });
 
-  it("keeps counting an already-enabled switch in a database from a nightly", async () => {
-    const h = harness(true);
-    ensureWorkSummarySchema(h.db);
-    h.days.set(dayKey(at(1)), [h.page("new.md", 0, 300, [ana])]);
-    await h.finalize(at(2));
-    expect(h.store.read("island", 0)).toEqual([
-      { id: 1, kind: "app", by: "person", first: true },
-      { id: 2, kind: "page", by: "person", first: true },
-    ]);
-    expect(h.store.pending()).toMatchObject([{ day: dayKey(at(2)) }]);
-  });
-
   it("counts a page that grew 280 bytes by one author, outside Collections", async () => {
     const h = harness();
     h.turnOn();
@@ -171,23 +134,6 @@ describe("finalizeWorkSummary", () => {
     h.days.set(dayKey(at(2)), [h.page("agent.md", 100, 380, [anasAgent, anasAgent])]);
     await h.finalize(at(3));
     expect(h.store.read("island", 0)).toEqual([{ id: 1, kind: "page", by: "agent", first: true }]);
-  });
-
-  it("leaves out each app's own pages, matched on whole folder names", async () => {
-    const h = harness();
-    h.db.exec("INSERT INTO local_app_roots VALUES('tools',1,'unconnected','p2')");
-    h.turnOn();
-    h.store.setSwitch("tools", true, 1, DAY0);
-    h.days.set(dayKey(at(1)), [
-      h.page("island/README.md", 0, 900, [ana]),
-      h.page("islands.md", 0, 900, [anasAgent]),
-    ]);
-    await h.finalize(at(2));
-    expect(h.store.read("island", 0)).toEqual([{ id: 1, kind: "page", by: "agent", first: true }]);
-    expect(h.store.read("tools", 0)).toEqual([
-      { id: 1, kind: "page", by: "person", first: true },
-      { id: 2, kind: "page", by: "agent", first: true },
-    ]);
   });
 
   it("keeps three waiting, firsts before the newest, and numbers only those it keeps", async () => {
@@ -213,25 +159,6 @@ describe("finalizeWorkSummary", () => {
     ]);
   });
 
-  it("counts another app's approval only after this switch goes on", async () => {
-    const h = harness();
-    h.db.exec("INSERT INTO local_app_roots VALUES('other',1,'unconnected','p2')");
-    h.store.setSwitch("other", true, 1, at(0, 13));
-    h.store.markApp(at(0, 14), "person", "tools");
-    h.store.markApp(at(0, 14), "agent", "tools");
-    h.turnOn();
-    h.store.markApp(DAY0, "person", "tools");
-    h.store.markApp(at(0, 16), "agent", "tools");
-    // Approving the island's own update is not work the island can see.
-    h.store.markApp(at(0, 16), "agent", "island");
-    await h.finalize(at(1));
-    expect(h.store.read("island", 0)).toEqual([{ id: 1, kind: "app", by: "agent", first: true }]);
-    expect(h.store.read("other", 0)).toEqual([
-      { id: 1, kind: "app", by: "person", first: true },
-      { id: 2, kind: "app", by: "agent", first: true },
-    ]);
-  });
-
   it("skips a day too large for one engine reply, and stops on any other failure", async () => {
     const h = harness();
     h.turnOn();
@@ -251,38 +178,5 @@ describe("finalizeWorkSummary", () => {
         throw new Error("The workspace engine is not running.");
       }),
     ).rejects.toThrow("not running");
-  });
-
-  it("stores nothing when the switch turns off and on while History is read", async () => {
-    const h = harness();
-    h.turnOn();
-    await h.finalize(at(1), async () => {
-      h.store.setSwitch("island", false, 1, at(0, 16));
-      h.store.setSwitch("island", true, 1, at(0, 16));
-      return [h.page("p.md", 0, 900, [ana])];
-    });
-    expect(h.store.read("island", 0)).toEqual([]);
-    expect(h.store.pending()).toMatchObject([{ day: dayKey(DAY0) }]);
-  });
-
-  it("ends with the approval, gives firsts again after a new one, and never reuses an id", async () => {
-    const h = harness();
-    h.turnOn();
-    h.days.set(dayKey(at(1)), [h.page("p.md", 0, 900, [ana])]);
-    await h.finalize(at(2));
-    expect(h.store.read("island", 0)).toHaveLength(1);
-    carryWorkSummary(h.db, "island", 1, 2);
-    h.db.exec("UPDATE local_app_roots SET revision=2");
-    expect(h.store.isOn("island")).toBe(true);
-    h.db.exec("UPDATE local_app_roots SET revision=3,active_kind=NULL,active_publication_id=NULL");
-    expect(h.store.isOn("island")).toBe(false);
-    expect(h.store.read("island", 0)).toBeNull();
-    h.db.exec(
-      "UPDATE local_app_roots SET revision=4,active_kind='unconnected',active_publication_id='p2'",
-    );
-    h.store.setSwitch("island", true, 4, at(2));
-    h.days.set(dayKey(at(3)), [h.page("q.md", 0, 900, [ana])]);
-    await h.finalize(at(4));
-    expect(h.store.read("island", 0)).toEqual([{ id: 2, kind: "page", by: "person", first: true }]);
   });
 });

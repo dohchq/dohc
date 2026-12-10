@@ -19,7 +19,7 @@ type GroupsResult = CliResultByVerb["groups"];
 type ThreadsResult = CliResultByVerb["threads"];
 type InboxResult = CliResultByVerb["inbox"];
 type NoticesResult = CliResultByVerb["notices"];
-export type ShowResult = CliResultByVerb["show"];
+type ShowResult = CliResultByVerb["show"];
 type PostResult = CliResultByVerb["post"];
 type ReplyResult = CliResultByVerb["reply"];
 type ReactResult = CliResultByVerb["react"];
@@ -98,7 +98,7 @@ function decisionCount(count: number): string {
   return count === 0 ? "none" : String(count);
 }
 
-export function renderShowMarkdown(result: ShowResult): string {
+function renderShowMarkdown(result: ShowResult): string {
   return "stream" in result ? renderStream(result.stream) : renderThreadMarkdown(result);
 }
 
@@ -138,7 +138,7 @@ function renderStream(stream: StreamResult): string {
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
-export function renderGroups(result: GroupsResult): string {
+function renderGroups(result: GroupsResult): string {
   return result.groups
     .map((group) => {
       const name = group.kind === "agent" ? lineSafe(group.slug) : lineSafe(group.name);
@@ -147,7 +147,7 @@ export function renderGroups(result: GroupsResult): string {
     .join("\n");
 }
 
-export function renderThreads(result: ThreadsResult): string {
+function renderThreads(result: ThreadsResult): string {
   const lines = [`#${result.group.slug} · ${result.group.id}`];
   for (const thread of result.threads) {
     lines.push(
@@ -159,7 +159,7 @@ export function renderThreads(result: ThreadsResult): string {
 
 // One row per notice, then its text and where it opens: a path, the message
 // or thread to show, or an automation. A row with nowhere to go says why.
-export function renderNotices(result: NoticesResult): string {
+function renderNotices(result: NoticesResult): string {
   return result.notices
     .map((notice) => {
       const sender = notice.sender?.label ? ` · ${lineSafe(notice.sender.label)}` : "";
@@ -187,7 +187,7 @@ function noticeOpensLabel(opens: NonNullable<NoticesResult["notices"][number]["o
   }
 }
 
-export function renderInbox(result: InboxResult): string {
+function renderInbox(result: InboxResult): string {
   const lines: string[] = [];
   for (const thread of result.threads) {
     lines.push(
@@ -230,7 +230,7 @@ function renderGrepLine(
   return `#${match.group.slug} ${match.threadId} ${message.messageId} ${lineSafe(renderAuthorDisplayName(message.author))} ${dateOnly(message.createdAtMs)}  ${contextMarker}${lineSafe(message.text)}`;
 }
 
-export function renderGrep(
+function renderGrep(
   result: CliResultByVerb["grep"],
   options: { filesWithMatches: boolean; context: number },
 ): string {

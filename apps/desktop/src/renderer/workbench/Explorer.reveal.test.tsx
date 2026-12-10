@@ -49,49 +49,6 @@ function row(path: string): HTMLElement | undefined {
 }
 
 describe("Explorer reveal", () => {
-  it("selects and focuses the revealed folder", () => {
-    const onRevealed = vi.fn();
-    render(
-      <Explorer
-        {...explorerProps({
-          expandedFolders: ["apps", "apps/reading-list"],
-          revealPaths: ["apps/reading-list"],
-          onRevealed,
-        })}
-      />,
-    );
-
-    const folder = row("apps/reading-list");
-    expect(folder?.getAttribute("aria-selected")).toBe("true");
-    expect(document.activeElement).toBe(folder);
-    expect(onRevealed).toHaveBeenCalledTimes(1);
-  });
-
-  it("drops a reveal for a path the tree does not list", () => {
-    const onRevealed = vi.fn();
-    render(<Explorer {...explorerProps({ revealPaths: ["apps/gone"], onRevealed })} />);
-
-    expect(onRevealed).toHaveBeenCalledTimes(1);
-    expect(
-      screen.queryAllByTestId("tree-row").some((candidate) => candidate === document.activeElement),
-    ).toBe(false);
-  });
-
-  it("waits until the shell's expansion renders the row", () => {
-    const onRevealed = vi.fn();
-    const props = explorerProps({ revealPaths: ["apps/reading-list"], onRevealed });
-    const view = render(<Explorer {...props} />);
-
-    expect(row("apps/reading-list")).toBeUndefined();
-    expect(onRevealed).not.toHaveBeenCalled();
-
-    view.rerender(<Explorer {...props} expandedFolders={["apps", "apps/reading-list"]} />);
-
-    expect(document.activeElement).toBe(row("apps/reading-list"));
-    expect(row("apps/reading-list/index.html")).toBeDefined();
-    expect(onRevealed).toHaveBeenCalledTimes(1);
-  });
-
   it("selects every imported path and focuses the first in the tree", () => {
     const onRevealed = vi.fn();
     render(

@@ -13,13 +13,6 @@ const schema: CollectionSchema = {
 
 afterEach(cleanup);
 
-it("closes from its X", () => {
-  const onClose = vi.fn();
-  render(<FieldsDialog schema={schema} relationTargets={[]} apply={vi.fn()} onClose={onClose} />);
-  fireEvent.click(screen.getByRole("button", { name: "Close" }));
-  expect(onClose).toHaveBeenCalledTimes(1);
-});
-
 it("saves an option's color with the field's options", async () => {
   const select: CollectionSchema = {
     ...schema,

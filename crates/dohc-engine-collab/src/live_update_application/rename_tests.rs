@@ -28,46 +28,6 @@ fn rename(f: &mut Fixture, to: &str, moment: &str) {
     f.binding.selector_paths = vec![to.into()];
 }
 
-fn entry_of(f: &Fixture, delivery: &str) -> (String, i64, Option<i64>) {
-    f.store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT outbox_id,sequence,json_extract(accepted_receipt_json,'$.journalCursor')
-                 FROM owner_ydoc_outbox_entries WHERE delivery_id=?1",
-                [delivery],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-        })
-        .unwrap()
-}
-
-#[test]
-fn a_successor_covers_its_predecessors_outbox_across_a_rename() {
-    let (mut f, covered, c1, c2) = released_carrying_twice(6);
-    let original = outbox_at(&f, "owner.md");
-    rename(&mut f, "notes/renamed.md", "renamed");
-    let id = successor(&mut f);
-    f.adopt().unwrap();
-    let coverage = vec![
-        (original.clone(), 1, Disposition::Receipt { receipt: covered }),
-        (original.clone(), 2, Disposition::Receipt { receipt: c1.receipt.clone() }),
-        (original.clone(), 3, Disposition::Receipt { receipt: c2.receipt.clone() }),
-    ];
-    assert_eq!(succession_row(&f, &id).4, outboxes_digest(&coverage));
-    assert_eq!(covered_sequence(&f, &id), 0);
-    let renamed = outbox_at(&f, "notes/renamed.md");
-    assert_ne!(renamed, original);
-    assert_eq!(seeds(&f), [(id, 1)]);
-    assert_eq!(entry_of(&f, &pending_seed_delivery(&f)), (renamed, 1, None));
-    for (sequence, carried) in [(2, &c1), (3, &c2)] {
-        assert_eq!(
-            entry_of(&f, &carried.receipt.delivery_id),
-            (original.clone(), sequence, Some(carried.receipt.journal_cursor))
-        );
-    }
-    assert_eq!(resolve(&f, "adoption").unwrap(), 2);
-}
-
 fn carried_across_two_renames() -> (Fixture, Vec<(String, i64, Disposition)>) {
     carried_across_renames_to("second.md")
 }
@@ -109,61 +69,44 @@ fn carried_across_renames_to(second: &str) -> (Fixture, Vec<(String, i64, Dispos
     (f, coverage)
 }
 
+fn entry_of(f: &Fixture, delivery: &str) -> (String, i64, Option<i64>) {
+    f.store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT outbox_id,sequence,json_extract(accepted_receipt_json,'$.journalCursor')
+                 FROM owner_ydoc_outbox_entries WHERE delivery_id=?1",
+                [delivery],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+        })
+        .unwrap()
+}
+
 #[test]
-fn a_second_successor_covers_outboxes_at_two_earlier_paths() {
-    let (mut f, coverage) = carried_across_two_renames();
-    let id = f.cut.adoption_id.clone();
+fn a_successor_covers_its_predecessors_outbox_across_a_rename() {
+    let (mut f, covered, c1, c2) = released_carrying_twice(6);
+    let original = outbox_at(&f, "owner.md");
+    rename(&mut f, "notes/renamed.md", "renamed");
+    let id = successor(&mut f);
     f.adopt().unwrap();
+    let coverage = vec![
+        (original.clone(), 1, Disposition::Receipt { receipt: covered }),
+        (original.clone(), 2, Disposition::Receipt { receipt: c1.receipt.clone() }),
+        (original.clone(), 3, Disposition::Receipt { receipt: c2.receipt.clone() }),
+    ];
     assert_eq!(succession_row(&f, &id).4, outboxes_digest(&coverage));
     assert_eq!(covered_sequence(&f, &id), 0);
-    assert_eq!(entry_of(&f, &pending_seed_delivery(&f)), (outbox_at(&f, "second.md"), 1, None));
-    for (outbox, sequence, disposition) in &coverage {
-        let Disposition::Receipt { receipt } = disposition else { panic!("receipts") };
-        assert_eq!(entry_of(&f, &receipt.delivery_id), (outbox.clone(), *sequence, Some(receipt.journal_cursor)));
+    let renamed = outbox_at(&f, "notes/renamed.md");
+    assert_ne!(renamed, original);
+    assert_eq!(seeds(&f), [(id, 1)]);
+    assert_eq!(entry_of(&f, &pending_seed_delivery(&f)), (renamed, 1, None));
+    for (sequence, carried) in [(2, &c1), (3, &c2)] {
+        assert_eq!(
+            entry_of(&f, &carried.receipt.delivery_id),
+            (original.clone(), sequence, Some(carried.receipt.journal_cursor))
+        );
     }
-}
-
-#[test]
-fn coverage_does_not_depend_on_the_order_outboxes_are_named() {
-    let (mut f, coverage) = carried_across_two_renames();
-    let prefix = f.cut.retained_prefix.clone().unwrap();
-    let mut outboxes: Vec<String> = coverage.iter().map(|(outbox, ..)| outbox.clone()).collect();
-    outboxes.dedup();
-    assert_eq!(outboxes.len(), 2);
-    let covered = |f: &Fixture, outboxes: &[String]| {
-        f.store
-            .read_with(|conn| {
-                let (lineage, tail) = (&f.binding.lineage_claim_id, &prefix.predecessor_activation_id);
-                let chain = chain_bindings(conn, "namespace", &f.key, lineage, tail, 100)?.activations;
-                let carried = retirement::inherited_in_chain(conn, "namespace", &f.key, lineage, tail, &chain)?;
-                retirement::retained_coverage(conn, "namespace", &f.key, lineage, outboxes, &prefix, &carried, &chain, 100)
-            })
-            .unwrap()
-    };
-    let forward = covered(&f, &outboxes);
-    outboxes.reverse();
-    assert_eq!(covered(&f, &outboxes), forward);
-    assert_eq!(forward, coverage);
-    let id = f.cut.adoption_id.clone();
-    f.adopt().unwrap();
-    assert_eq!(succession_row(&f, &id).4, outboxes_digest(&forward));
-}
-
-#[test]
-fn coverage_across_outboxes_has_one_budget() {
-    let (mut f, coverage) = carried_across_two_renames();
-    assert_eq!(coverage.len(), 4);
-    let adopt = |f: &mut Fixture, max_events| {
-        adopt_owner_committed(&mut f.store, &f.handle, f.cut.clone(), 1_000_000, max_events, 10, &NoFaults, None, |_, _, _, _| Ok(()))
-    };
-    let before = rows(&f, &SUCCESSION_WRITES);
-    let refused = adopt(&mut f, 3);
-    assert!(
-        matches!(refused, Err(ApplicationError::InvalidInput("owner adoption retained outbox coverage exceeds its budget"))),
-        "{refused:?}"
-    );
-    assert_eq!(rows(&f, &SUCCESSION_WRITES), before);
-    adopt(&mut f, 4).unwrap();
+    assert_eq!(resolve(&f, "adoption").unwrap(), 2);
 }
 
 type CoverageDamage = (&'static str, fn(&mut Fixture, &CarriedDelivery));

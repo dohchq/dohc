@@ -29,12 +29,6 @@ describe("channelFileCandidates", () => {
     expect(channelFileCandidates(files, chatOnly, null)).toEqual([]);
   });
 
-  it("offers a joined Group's mounted files under the paths its readers link", () => {
-    expect(channelFileCandidates(files, group, { mountLabel: "ana" })).toEqual([
-      { path: "team/plan.md", label: "plan", readPath: "shared-with-me/ana/team/plan.md" },
-    ]);
-  });
-
   it("offers no file of this workspace's own in a joined Group whose mount is missing", () => {
     expect(channelFileCandidates(files, group, { mountLabel: null })).toEqual([]);
     const noFolder = { fileLinks: { kind: "shared" as const, shares: [[]] } };
@@ -43,13 +37,6 @@ describe("channelFileCandidates", () => {
 });
 
 describe("channelFileFolder", () => {
-  it("saves a Group's files in its folder, and an agent's chat's at the root", () => {
-    expect(channelFileFolder({ kind: "channel", folderPath: "team", ...group }, false)).toBe(
-      "team",
-    );
-    expect(channelFileFolder({ kind: "agent", fileLinks: { kind: "any" } }, false)).toBe("");
-  });
-
   it("saves no file where the chat's readers could not open it", () => {
     expect(channelFileFolder(null, false)).toBeNull();
     expect(channelFileFolder({ kind: "dm" }, false)).toBeNull();

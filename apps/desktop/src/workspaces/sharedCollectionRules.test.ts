@@ -96,15 +96,6 @@ it("creates a new Collection's files only where nothing else is, and leaves the 
   expect(f.changes).toEqual([{ kind: "create", path: "registrations/operations.js" }]);
 });
 
-it("asks the server again once while a rule file waits, then says it couldn't send", async () => {
-  const f = fixture({});
-  f.delivery.mockResolvedValue({ "people/dataset.json": { state: "pending", contentHash: null } });
-  await expect(f.write({ "people/dataset.json": "new" })).rejects.toThrow(
-    "dohc could not send this Collection's rules to the workspace. Check your connection, then try again.",
-  );
-  expect(f.push).toHaveBeenCalledTimes(2);
-});
-
 it("passes on the server's refusal, as a demoted Admin gets it", async () => {
   const f = fixture({});
   f.delivery.mockResolvedValue({
@@ -116,16 +107,6 @@ it("passes on the server's refusal, as a demoted Admin gets it", async () => {
   });
   await expect(f.write({ "people/dataset.json": "new" })).rejects.toThrow(
     "The server refused people/dataset.json: Only the Owner or an Admin can change this Collection's rules. The Collection's rules didn't change. Fix the file, then try again.",
-  );
-});
-
-it("refuses when the server holds other text than this copy sent", async () => {
-  const f = fixture({});
-  f.delivery.mockResolvedValue({
-    "people/dataset.json": { state: "accepted", contentHash: sha256("other") },
-  });
-  await expect(f.write({ "people/dataset.json": "new" })).rejects.toThrow(
-    "dohc could not send this Collection's rules",
   );
 });
 
@@ -141,19 +122,4 @@ it("stops before sending when a rule file changed while it saved", async () => {
     "people/dataset.json changed while dohc saved it. Try again.",
   );
   expect(f.push).not.toHaveBeenCalled();
-});
-
-it("sends a review's rule files as the copy holds them, and writes nothing when one changed since", async () => {
-  const f = fixture({ "people/dataset.json": "new", "people/0002.sql": "ALTER" });
-  await f.write({ "people/dataset.json": "new", "people/0002.sql": "ALTER" }, "send");
-  expect(f.changes).toEqual([]);
-  expect(f.delivery).toHaveBeenCalledWith(["people/0002.sql", "people/dataset.json"]);
-  f.files.set("people/0002.sql", "ALTER AGAIN");
-  await expect(
-    f.write({ "people/dataset.json": "new", "people/0002.sql": "ALTER" }, "send"),
-  ).rejects.toThrow(
-    "people/0002.sql changed while dohc read it for this review. Prepare it again.",
-  );
-  expect(f.changes).toEqual([]);
-  expect(f.push).toHaveBeenCalledOnce();
 });

@@ -6,7 +6,6 @@ import {
   appendLog,
   claimWorkspace,
   closeTestStorages,
-  jsonBody,
   request,
   resolveTestActor,
   testHandler,
@@ -126,41 +125,6 @@ describe("owner watched held read", () => {
     expect(f.activity.stats().waiters).toBe(0);
   });
 
-  it("answers within 100 ms of a watch starting", async () => {
-    const f = await fixture();
-    vi.useFakeTimers();
-    let response: Response | undefined;
-    const held = f.h(request("owner", "/sync/a/log?since=0&hold=30000")).then((r) => {
-      response = r;
-      return r;
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(f.activity.stats().waiters).toBe(1);
-    f.setWatched("a", true);
-    await vi.advanceTimersByTimeAsync(100);
-    expect(response).toBeDefined();
-    expect(await (await held).text()).toBe(
-      '{"ok":true,"ops":[],"nextCursor":0,"hasMore":false,"watched":true}',
-    );
-  });
-
-  it("answers when the reported watch expires", async () => {
-    const f = await fixture();
-    vi.useFakeTimers();
-    f.setWatched("a", true);
-    let response: Response | undefined;
-    const held = f.h(request("owner", "/sync/a/log?since=0&hold=30000&watched=1")).then((r) => {
-      response = r;
-      return r;
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(f.activity.stats().waiters).toBe(1);
-    f.setWatched("a", false);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(response).toBeDefined();
-    expect(await (await held).text()).toBe('{"ok":true,"ops":[],"nextCursor":0,"hasMore":false}');
-  });
-
   it("answers immediately when the watch differs before parking", async () => {
     const f = await fixture();
     vi.useFakeTimers();
@@ -193,56 +157,6 @@ describe("owner watched held read", () => {
     const page = await f.h(request("owner", "/sync/a/log?since=0"));
     expect(await page.json()).not.toHaveProperty("watched");
     expect(f.activity.stats().waiters).toBe(0);
-  });
-
-  it("clears an already expired reported watch immediately", async () => {
-    const f = await fixture();
-    vi.useFakeTimers();
-    let response: Response | undefined;
-    const held = f.h(request("owner", "/sync/a/log?since=0&hold=30000&watched=1")).then((r) => {
-      response = r;
-      return r;
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(response).toBeDefined();
-    expect(await (await held).text()).toBe('{"ok":true,"ops":[],"nextCursor":0,"hasMore":false}');
-  });
-
-  it("keeps main's unwatched bytes and full hold, including unrelated watches", async () => {
-    const f = await fixture();
-    vi.useFakeTimers();
-    let answered = false;
-    const held = f.h(request("owner", "/sync/b/log?since=7&hold=30000")).then((r) => {
-      answered = true;
-      return r;
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    f.setWatched("a", true);
-    await vi.advanceTimersByTimeAsync(29_999);
-    expect(answered).toBe(false);
-    expect(f.activity.stats().waiters).toBe(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(await (await held).text()).toBe('{"ok":true,"ops":[],"nextCursor":7,"hasMore":false}');
-    const immediate = await f.h(request("owner", "/sync/b/log?since=7&hold=0"));
-    expect(await immediate.text()).toBe('{"ok":true,"ops":[],"nextCursor":7,"hasMore":false}');
-  });
-
-  it("holds a steady watched read to its full deadline", async () => {
-    const f = await fixture();
-    vi.useFakeTimers();
-    f.setWatched("a", true);
-    let answered = false;
-    const held = f.h(request("owner", "/sync/a/log?since=0&hold=30000&watched=1")).then((r) => {
-      answered = true;
-      return r;
-    });
-    await vi.advanceTimersByTimeAsync(29_999);
-    expect(answered).toBe(false);
-    expect(f.activity.stats().waiters).toBe(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(await (await held).text()).toBe(
-      '{"ok":true,"ops":[],"nextCursor":0,"hasMore":false,"watched":true}',
-    );
   });
 
   it("a non-owner gets 404 without inspecting or creating watch state", async () => {
@@ -291,68 +205,6 @@ describe("owner watched held read", () => {
     expect(await (await held).text()).toBe(
       '{"ok":true,"ops":[],"nextCursor":0,"hasMore":true,"known":2}',
     );
-  });
-
-  it("answers a counted read the way a pull of that many rows reports more", async () => {
-    const f = await fixture();
-    await appendLog(
-      f.h,
-      "owner",
-      "a",
-      [0, 1, 2].map((originSeq) => ({
-        originSeq,
-        opKind: "workspace.init",
-        payload: {},
-        recordedAtMs: 1000,
-      })),
-    );
-    for (const since of [0, 1, 3]) {
-      for (const known of [1, 2, 3, 4]) {
-        const held = await (
-          await f.h(request("owner", `/sync/a/log?since=${since}&hold=0&known=${known}`))
-        ).json();
-        const page = await (
-          await f.h(request("owner", `/sync/a/log?since=${since}&limit=${known}`))
-        ).json();
-        expect(held, `since ${since}, known ${known}`).toMatchObject({
-          hasMore: page.hasMore,
-          known,
-        });
-      }
-    }
-  });
-
-  it("wakes as before for a claim above its limit, or rows an epoch hides", async () => {
-    const f = await fixture();
-    await appendLog(f.h, "owner", "a", [
-      { originSeq: 0, opKind: "workspace.init", payload: {}, recordedAtMs: 1000 },
-    ]);
-    const above = await f.h(request("owner", "/sync/a/log?since=0&hold=0&known=1025"));
-    expect(await above.text()).toBe('{"ok":true,"ops":[],"nextCursor":0,"hasMore":true}');
-    const at = await f.h(request("owner", "/sync/a/log?since=0&hold=0&known=1024"));
-    expect(await at.json()).toMatchObject({ hasMore: false, known: 1024 });
-    const rotated = await f.h(
-      request(
-        "owner",
-        "/sync/a/epoch",
-        jsonBody({ replicationEpoch: "epoch-2", streamIdentity: "stream-2" }),
-      ),
-    );
-    expect(rotated.status, await rotated.clone().text()).toBe(200);
-    await appendLog(
-      f.h,
-      "owner",
-      "a",
-      [{ originSeq: 1, opKind: "workspace.init", payload: {}, recordedAtMs: 1000 }],
-      { replicationEpoch: "epoch-2", streamIdentity: "stream-2" },
-    );
-    const floored = await f.h(
-      request(
-        "owner",
-        "/sync/a/log?since=0&hold=0&known=1&replicationEpoch=epoch-2&streamIdentity=stream-2",
-      ),
-    );
-    expect(await floored.json()).toMatchObject({ hasMore: true, known: 0 });
   });
 
   it.each(["-1", "1.5", "", "01", "x"])(

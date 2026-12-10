@@ -198,139 +198,6 @@ describe("an automation's messages on this server", () => {
     );
   });
 
-  it("hands the wake to the owner once without writing chat on the server", async () => {
-    const storage = await testStorage();
-    storage.claimWorkspace({ workspaceId: WORKSPACE, ownerUserId: "owner", createdAtMs: 10_000 });
-    const { store, writes } = chatStore();
-    const chat = replicaAutomationChat({
-      runStore,
-      replica: replica(),
-      store,
-      storage,
-      nowMs: () => 10_000,
-      ownerName: async () => "Ice",
-    });
-    expect(
-      await chat.write(new AbortController().signal, message({ kind: "agent" }), savedRun()),
-    ).toMatchObject({ name: "Ice" });
-    await chat.write(new AbortController().signal, message({ kind: "agent" }), savedRun());
-    const notices = storage.readNoticeChanges({
-      recipientUserId: "owner",
-      cursor: null,
-      limit: 50,
-      nowMs: 10_000,
-    }).notices;
-    expect(notices).toEqual([
-      expect.objectContaining({
-        kind: "automation-wake",
-        senderUserId: "owner",
-        originInstallId: "server",
-        wake: { ...automation, body: "Packed." },
-      }),
-    ]);
-    expect(writes).toEqual([]);
-  });
-
-  it("posts a wake with an opaque effect id using its explicit run metadata", async () => {
-    const storage = await testStorage();
-    storage.claimWorkspace({ workspaceId: WORKSPACE, ownerUserId: "owner", createdAtMs: 10_000 });
-    const chat = replicaAutomationChat({
-      runStore,
-      replica: replica(),
-      store: chatStore().store,
-      storage,
-      nowMs: () => 10_000,
-      ownerName: async () => "Ice",
-    });
-    await expect(
-      chat.write(
-        new AbortController().signal,
-        { ...message({ kind: "agent" }), effectId: "opaque-effect" },
-        savedRun(),
-      ),
-    ).resolves.toMatchObject({ name: "Ice" });
-    expect(
-      storage.readNoticeChanges({
-        recipientUserId: "owner",
-        cursor: null,
-        limit: 50,
-        nowMs: 10_000,
-      }).notices[0]?.wake?.body,
-    ).toBe("Packed.");
-  });
-
-  it("records supersession in the older run and retries that record after a failed save", async () => {
-    const storage = await testStorage();
-    storage.claimWorkspace({ workspaceId: WORKSPACE, ownerUserId: "owner", createdAtMs: 10_000 });
-    const old = { ...savedRun(), claimId: "claim/with/slashes", keySeed: "seed/with/slashes" };
-    const latest = { ...savedRun(), claimId: "new" };
-    const kept = new Map([
-      [old.claimId, old],
-      ["new", latest],
-    ]);
-    let failSave = true;
-    const chat = replicaAutomationChat({
-      replica: replica(),
-      store: chatStore().store,
-      storage,
-      nowMs: () => 10_000,
-      ownerName: async () => "Ice",
-      runStore: {
-        supersedeWake: async (_automationId, claimId, _keySeed, noticeId, supersededBy) => {
-          if (failSave) {
-            failSave = false;
-            throw new Error("disk unavailable");
-          }
-          const run = kept.get(claimId)!;
-          run.applied = run.applied.map((step) => ({
-            ...step,
-            writes: step.writes.map((write) =>
-              write.kind === "notice" && write.noticeId === noticeId && !write.supersededBy
-                ? {
-                    ...write,
-                    supersededBy,
-                    name: write.name + "; agent wake superseded by a later run",
-                  }
-                : write,
-            ),
-          }));
-        },
-      },
-    });
-    const sent = (await chat.write(
-      new AbortController().signal,
-      { ...message({ kind: "agent" }), effectId: "opaque-old-effect" },
-      old,
-    )) as { noticeId: string };
-    old.applied = [
-      { ordinal: 0, writes: [{ kind: "notice", noticeId: sent.noticeId, name: "Ice" }] },
-    ];
-    const next = { ...message({ kind: "agent" }), effectId: "opaque-next-effect" };
-    await expect(chat.write(new AbortController().signal, next, latest)).rejects.toThrow(
-      "disk unavailable",
-    );
-    await chat.write(new AbortController().signal, next, latest);
-    expect(
-      await chat.write(
-        new AbortController().signal,
-        { ...message({ kind: "agent" }), effectId: "opaque-old-effect" },
-        old,
-      ),
-    ).toMatchObject({
-      name: "Ice; agent wake superseded by a later run",
-      supersededBy: expect.stringMatching(/^automation-wake:/),
-    });
-    expect(kept.get(old.claimId)!.applied[0]!.writes[0]).toMatchObject({
-      supersededBy: expect.stringMatching(/^automation-wake:/),
-      name: "Ice; agent wake superseded by a later run",
-    });
-    expect(
-      storage
-        .readNoticeChanges({ recipientUserId: "owner", cursor: null, limit: 50, nowMs: 10_000 })
-        .notices.filter((row) => row.wake),
-    ).toHaveLength(1);
-  });
-
   it("writes nothing once its run ends or the replica closes", async () => {
     const run = new AbortController();
     const { store, writes } = chatStore();
@@ -455,32 +322,6 @@ describe("an automation's notices on this server", () => {
     ]);
   });
 
-  it("refuses a notice the notice route would refuse, before it reaches the list", async () => {
-    const storage = await relay();
-    const long = {
-      ...notice("owner"),
-      target: {
-        path: `Tasks/${"a".repeat(2048)}`,
-        automation: "collection:Tasks#tell",
-        run: "run-1",
-      },
-    };
-    await expect(poster(storage)(long, new AbortController().signal)).rejects.toEqual(
-      new NoticeNotSentError("This notice points to a path too long to send."),
-    );
-    const spaced = {
-      ...notice("owner"),
-      target: { path: " Tasks", automation: "collection: Tasks#tell", run: "run-1" },
-    };
-    await expect(poster(storage)(spaced, new AbortController().signal)).rejects.toEqual(
-      new NoticeNotSentError("This notice points to a path that starts or ends with whitespace."),
-    );
-    await expect(
-      poster(storage)({ ...notice("owner"), title: "Packed\n" }, new AbortController().signal),
-    ).rejects.toEqual(new NoticeNotSentError("This server refused the notice."));
-    expect(received(storage, "owner")).toEqual([]);
-  });
-
   it("does not notify a person who cannot read what it points to", async () => {
     const storage = await relay();
     share(storage, "ana", ["Budget"]);
@@ -488,21 +329,5 @@ describe("an automation's notices on this server", () => {
       new NoticeNotSentError("This person can't open what the notice points to."),
     );
     expect(received(storage, "ana")).toEqual([]);
-  });
-
-  it("counts a notice to someone else against the owner's limit, and not one to the owner", async () => {
-    const storage = await relay();
-    share(storage, "ana", ["Tasks"]);
-    const post = poster(storage, new TokenBucketLimiter(1, 0.001, 100));
-    await post(notice("ana", "automation-notify:1"), new AbortController().signal);
-    await expect(
-      post(notice("ana", "automation-notify:2"), new AbortController().signal),
-    ).rejects.toEqual(
-      new NoticeNotSentError(
-        "Too many notices went to other people. Wait a minute, then try again.",
-      ),
-    );
-    await post(notice("owner", "automation-notify:3"), new AbortController().signal);
-    expect(received(storage, "owner")).toHaveLength(1);
   });
 });

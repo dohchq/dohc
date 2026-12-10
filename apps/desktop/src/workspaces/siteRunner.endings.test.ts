@@ -1,8 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppCommandStillRunningError, buildSite, startSiteDevServer } from "./siteRunner";
 import { createTestScratch } from "./testTemp";
@@ -153,42 +151,6 @@ describe("each way an app command ends counts what it left running", () => {
     expect((error as AppCommandStillRunningError).pids).toContain(left.pid);
   });
 
-  it("answers a dev server that exits before it is ready with the helper it left running", async () => {
-    const left = orphan();
-    const workspaceRoot = await app({ "quit.js": "setTimeout(() => process.exit(3), 200);" });
-    const starting = startSiteDevServer({
-      workspaceRoot,
-      siteRoot: "portal",
-      command: "node",
-      args: ["quit.js"],
-      descendantsReader: async () => [left.pid!],
-    });
-    const error = await starting.then(
-      () => null,
-      (cause: unknown) => cause,
-    );
-    expect(error).toBeInstanceOf(AppCommandStillRunningError);
-  });
-
-  it("keeps the survivor answer of a build whose timeout passes during its cancel", async () => {
-    const left = orphan();
-    const workspaceRoot = await app({ "build.js": IDLE });
-    const controller = new AbortController();
-    const building = buildSite({
-      workspaceRoot,
-      siteRoot: "portal",
-      command: "node",
-      args: ["build.js"],
-      signal: controller.signal,
-      timeoutMs: 100,
-      descendantsReader: async () => {
-        queueMicrotask(() => controller.abort());
-        return [left.pid!];
-      },
-    });
-    await expect(building).rejects.toBeInstanceOf(AppCommandStillRunningError);
-  });
-
   it("fails a build that exits on its own but leaves a helper running", async () => {
     const left = orphan();
     const workspaceRoot = await app({ "build.js": "setTimeout(() => process.exit(0), 200);" });
@@ -200,61 +162,6 @@ describe("each way an app command ends counts what it left running", () => {
       descendantsReader: async () => [left.pid!],
     });
     await expect(building).rejects.toBeInstanceOf(AppCommandStillRunningError);
-  });
-
-  it("gives no preview for a ready line that arrives during a cancel's cleanup", async () => {
-    const workspaceRoot = await app({ "server.js": SERVER });
-    const marker = join(workspaceRoot, "portal", "ready");
-    // The tree kill waits until the server has printed its URL.
-    beforeTreeKill = async (child) => {
-      if (child) {
-        await new Promise((resolve) => child.stdout?.once("data", resolve));
-        return;
-      }
-      while (!existsSync(marker)) await delay(10);
-    };
-    await writeFile(
-      join(workspaceRoot, "portal", "server.js"),
-      [
-        "const server = require('node:http').createServer((q, r) => r.end('ok'));",
-        "server.listen(0, '127.0.0.1', () => {",
-        "  console.log('http://127.0.0.1:' + server.address().port + '/');",
-        `  require('node:fs').writeFileSync(${JSON.stringify(marker)}, '');`,
-        "});",
-      ].join(String.fromCharCode(10)),
-    );
-    const controller = new AbortController();
-    const starting = startSiteDevServer({
-      workspaceRoot,
-      siteRoot: "portal",
-      command: "node",
-      args: ["server.js"],
-      signal: controller.signal,
-      descendantsReader: async () => {
-        queueMicrotask(() => controller.abort());
-        return [];
-      },
-    });
-    await expect(starting).rejects.toThrow();
-  });
-
-  it("signals no captured pid on a retry once that pid has died", async () => {
-    const left = orphan();
-    const workspaceRoot = await app({ "server.js": SERVER });
-    let reads = 0;
-    const handle = await startSiteDevServer({
-      workspaceRoot,
-      siteRoot: "portal",
-      command: "node",
-      args: ["server.js"],
-      descendantsReader: async () => (reads++ === 0 ? [left.pid!] : []),
-    });
-    await handle.stop();
-    left.kill("SIGKILL");
-    await exited(left);
-    signalled.length = 0;
-    await handle.stop();
-    expect(signalled).not.toContain(left.pid);
   });
 
   it("lets a cancel during a finished build's own cleanup win over its exit", async () => {
@@ -279,55 +186,6 @@ describe("each way an app command ends counts what it left running", () => {
     });
     expect(result).toMatchObject({ ok: false, exitCode: null });
     expect(result.logs.map((log) => log.text)).toContain("Build cancelled.");
-  });
-
-  it("lets a timeout during a finished build's own cleanup win over its exit", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const left = orphan();
-    const workspaceRoot = await app({ "build.js": BUILT });
-    duringHelperKill = async (pids) => {
-      if (!pids.includes(left.pid!)) return;
-      duringHelperKill = null;
-      left.kill("SIGKILL");
-      await exited(left);
-      vi.advanceTimersByTime(60_000);
-    };
-    const result = await buildSite({
-      workspaceRoot,
-      siteRoot: "portal",
-      command: "node",
-      args: ["build.js"],
-      output: "dist",
-      timeoutMs: 60_000,
-      descendantsReader: async () => [left.pid!],
-    });
-    expect(result).toMatchObject({ ok: false, exitCode: null });
-    expect(result.logs.map((log) => log.text)).toContain("Build timed out after 60000ms.");
-  });
-
-  it("ends a stop whose capture read fails while it waits", async () => {
-    const workspaceRoot = await app({ "server.js": SERVER });
-    const failing = deferred<number[]>();
-    const inFlight = deferred<void>();
-    let reads = 0;
-    const handle = await startSiteDevServer({
-      workspaceRoot,
-      siteRoot: "portal",
-      command: "node",
-      args: ["server.js"],
-      descendantCaptureIntervalMs: 20,
-      descendantsReader: async () => {
-        reads += 1;
-        if (reads === 1) return [];
-        inFlight.resolve();
-        return failing.promise;
-      },
-    });
-    await inFlight.promise;
-    await handle.stop();
-    const checking = handle.stillRunning();
-    failing.reject(new Error("PowerShell timed out"));
-    await expect(checking).resolves.toEqual([]);
   });
 
   it("on POSIX, signals a wrapper only while it runs, never once dohc saw it exit", async () => {

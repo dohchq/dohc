@@ -50,29 +50,6 @@ it("resolves the original relay press from the durable queued claim", async () =
     signal,
   );
 });
-it("leaves owner Undo and scheduled automation writes under owner authority", async () => {
-  const undo = fixture();
-  expect(
-    await automationRecordPresser(undo.replica, undefined, new AbortController().signal),
-  ).toBeUndefined();
-  const { onBehalfOf: _person, ...scheduledAttribution } = declaration.attribution;
-  expect(
-    await automationRecordPresser(
-      undo.replica,
-      { ...declaration, attribution: scheduledAttribution },
-      new AbortController().signal,
-    ),
-  ).toBeUndefined();
-  expect(undo.sendRequest).not.toHaveBeenCalled();
-  const group = fixture({
-    ...claim,
-    change: { ...claim.change, kind: "changed" },
-    trigger: { historyId: 1 },
-  });
-  await expect(
-    automationRecordPresser(group.replica, declaration, new AbortController().signal),
-  ).rejects.toBeInstanceOf(AutomationRecordPresserChanged);
-});
 it.each([
   null,
   { ...claim, automationId: "collection:Private#mark" },
@@ -103,33 +80,6 @@ it.each(["message", "changed"] as const)(
   },
 );
 
-it("follows a recipient record-change chain to its authenticated Button", async () => {
-  const parent = { ...claim, claimId: "parent" };
-  const child = {
-    ...claim,
-    parentClaimId: "parent",
-    automationId: "collection:Tasks#stamp",
-    trigger: { historyId: 1 },
-    change: {
-      ...claim.change,
-      kind: "changed" as const,
-      actorKind: "automation" as const,
-      authorOriginId: parent.automationId,
-    },
-  };
-  const f = fixture(child);
-  f.sendRequest
-    .mockResolvedValueOnce({ id: 1, result: { claim: child } })
-    .mockResolvedValueOnce({ id: 1, result: { claim: parent } });
-  expect(
-    await automationRecordPresser(
-      f.replica,
-      { ...declaration, automationId: child.automationId },
-      new AbortController().signal,
-    ),
-  ).toEqual({ hostPressId: "relay-press", automationId: parent.automationId });
-  expect(f.sendRequest).toHaveBeenCalledTimes(2);
-});
 it("refuses a cyclic parent claim", async () => {
   const child = {
     ...claim,

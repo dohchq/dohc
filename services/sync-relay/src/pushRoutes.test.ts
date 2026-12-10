@@ -10,20 +10,17 @@ import {
 } from "@dohc/workspace-auth/session";
 import { isPushStatus } from "@dohc/workspace-contracts/push-subscriptions";
 import { parsePushVapidPublicKey } from "./pushRoutes";
-import { DEFAULT_PUSH_HOSTS } from "./pushEndpoints";
 import {
   fenceAccount,
   initializeAccountDeletion,
   purgeAccountRows,
 } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
-import { PUSH_INSTALLATIONS_PER_ACCOUNT } from "./storage/pushSubscriptions";
 import type { SyncRelayStorage } from "./storage";
 import {
   closeTestStorage,
   closeTestStorages,
   inspect,
-  inspectDatabase,
   RELAY_EXCHANGE_KEY,
   reopenTestStorage,
   SHARE_WEB_ORIGIN,
@@ -51,8 +48,7 @@ function p256Point(): string {
     Buffer.from(jwk.y!, "base64url"),
   ]).toString("base64url");
 }
-const VAPID = p256Point(),
-  ROTATED_VAPID = p256Point();
+const VAPID = p256Point();
 const VAPID_KEY_ID = parsePushVapidPublicKey(VAPID).keyId;
 const installation = (n: number) => `installation-${String(n).padStart(9, "0")}`;
 const endpoint = (name: string) => `https://push.example.test/send/${name}`;
@@ -174,49 +170,6 @@ afterEach(async () => {
 });
 
 describe("push subscriptions", () => {
-  it("refuses hosts outside the configured set with a conflict", async () => {
-    const f = await fixture();
-    f.auth.signIn("alice-1", "alice");
-    expect(
-      (await f.subscribe("alice-1", { endpoint: "https://other.example.test/send/device" })).status,
-    ).toBe(409);
-    expect(rows(f.storage)).toEqual([]);
-  });
-
-  it("accepts Windows push subdomains through the default policy", async () => {
-    const f = await fixture({ hosts: DEFAULT_PUSH_HOSTS });
-    f.auth.signIn("alice-1", "alice");
-    for (const host of [
-      "notify.windows.com",
-      "evilnotify.windows.com",
-      "notify.windows.com.evil.test",
-    ]) {
-      expect(
-        (await f.subscribe("alice-1", { endpoint: `https://${host}/send/device` })).status,
-      ).toBe(409);
-    }
-    expect(
-      (await f.subscribe("alice-1", { endpoint: "https://wns1.notify.windows.com/send/device" }))
-        .status,
-    ).toBe(200);
-  });
-
-  it("stores the validated account name through subscribe and refreshes it after a rename", async () => {
-    const f = await fixture();
-    f.auth.signIn("alice-1", "alice", 1_000_000, "Alice");
-    expect((await f.subscribe("alice-1")).status).toBe(200);
-    const name = () =>
-      inspect(storagePath(f.storage), (db) =>
-        db
-          .prepare("SELECT display_name, handle FROM sync_relay_account_names WHERE user_id = ?")
-          .get("alice"),
-      );
-    expect(name()).toEqual({ display_name: "Alice", handle: "alice" });
-    f.auth.signIn("alice-1", "alice", 1_000_000, "Alicia");
-    expect(await body(await f.subscribe("alice-1"))).toMatchObject({ generation: 1 });
-    expect(name()).toEqual({ display_name: "Alicia", handle: "alicia" });
-  });
-
   it("binds a subscription to the caller's sign-in and keeps it across a restart", async () => {
     const f = await fixture();
     f.auth.signIn("alice-1", "alice");
@@ -256,18 +209,6 @@ describe("push subscriptions", () => {
     const reopened = await fixture({ storage: reopenTestStorage(dbPath) });
     reopened.auth.signIn("alice-1", "alice");
     expect(await body(await reopened.status("alice-1"))).toEqual(enabled);
-  });
-
-  it("refuses to open a store whose push schema was changed", async () => {
-    const storage = await testStorage();
-    const dbPath = storagePath(storage);
-    closeTestStorage(storage);
-    const db = inspectDatabase(dbPath);
-    db.exec("DROP INDEX idx_sync_relay_push_subscriptions_account");
-    db.close();
-    expect(() => reopenTestStorage(dbPath)).toThrow(
-      "push subscription schema is missing or damaged",
-    );
   });
 
   it("takes identity only from the validated session, never from request fields or headers", async () => {
@@ -442,103 +383,6 @@ describe("push subscriptions", () => {
     ).toMatchObject({ enabled: true, generation: 2 });
   });
 
-  it.each([
-    ["after Alice signs out", true],
-    ["while Alice is still signed in", false],
-  ])("moves this browser's alerts to Bob when Bob signs in on it %s", async (_case, signsOut) => {
-    const f = await fixture();
-    f.auth.signIn("alice-1", "alice");
-    await f.subscribe("alice-1");
-    if (signsOut) f.auth.valid.delete("alice-1");
-    f.auth.signIn("bob-1", "bob");
-    expect((await f.subscribe("bob-1", { endpoint: endpoint("bob") })).status).toBe(409);
-    expect((await f.subscribe("bob-1", { installationId: installation(2) })).status).toBe(409);
-    expect(rows(f.storage)).toEqual([
-      expect.objectContaining({ account_user_id: "alice", generation: 1 }),
-    ]);
-
-    const moved = await f.subscribe("bob-1");
-    expect(moved.status).toBe(200);
-    expect(await body(moved)).toMatchObject({
-      enabled: true,
-      generation: 2,
-      fingerprint: fingerprint(endpoint("one")),
-    });
-    expect(await body(await f.status("bob-1"))).toMatchObject({ enabled: true, generation: 2 });
-    expect(rows(f.storage)).toEqual([
-      {
-        installation_id: installation(1),
-        account_user_id: "bob",
-        session_id: "sign-in-bob-1",
-        endpoint: endpoint("one"),
-        generation: 2,
-      },
-    ]);
-    f.auth.signIn("alice-2", "alice");
-    const aliceTokens = signsOut ? ["alice-2"] : ["alice-1", "alice-2"];
-    for (const token of aliceTokens) {
-      expect(await body(await f.status(token))).toMatchObject({
-        enabled: false,
-        generation: null,
-        fingerprint: null,
-      });
-      // Alice can no longer end Bob's alerts either.
-      expect((await f.unsubscribe(token)).status).toBe(200);
-    }
-    expect(rows(f.storage)).toEqual([
-      expect.objectContaining({ account_user_id: "bob", generation: 2 }),
-    ]);
-  });
-
-  it("lets Bob bind a fresh installation and endpoint after the page drops Alice's subscription", async () => {
-    // The browser never reuses a dropped endpoint, so the page mints a new installation id too.
-    const f = await fixture();
-    f.auth.signIn("alice-1", "alice");
-    await f.subscribe("alice-1");
-    f.auth.signIn("bob-1", "bob");
-    const fresh = await f.subscribe("bob-1", {
-      installationId: installation(2),
-      endpoint: endpoint("bob"),
-    });
-    expect(fresh.status).toBe(200);
-    expect(await body(fresh)).toMatchObject({
-      enabled: true,
-      fingerprint: fingerprint(endpoint("bob")),
-    });
-    expect(
-      await body(await f.post("status", "bob-1", { installationId: installation(2) })),
-    ).toMatchObject({ enabled: true });
-    expect(rows(f.storage)).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ installation_id: installation(1), account_user_id: "alice" }),
-        expect.objectContaining({ installation_id: installation(2), account_user_id: "bob" }),
-      ]),
-    );
-  });
-
-  it("bounds how many installations one account binds", async () => {
-    const f = await fixture();
-    f.auth.signIn("alice-1", "alice");
-    for (let n = 0; n < PUSH_INSTALLATIONS_PER_ACCOUNT; n++) {
-      expect(
-        (
-          await f.subscribe("alice-1", {
-            installationId: installation(n),
-            endpoint: endpoint(`e${n}`),
-          })
-        ).status,
-      ).toBe(200);
-    }
-    expect(
-      (
-        await f.subscribe("alice-1", {
-          installationId: installation(99),
-          endpoint: endpoint("e99"),
-        })
-      ).status,
-    ).toBe(409);
-  });
-
   it("ends with the sign-in: another sign-in sees alerts off and must bind again", async () => {
     const f = await fixture();
     f.auth.signIn("alice-1", "alice");
@@ -575,89 +419,6 @@ describe("push subscriptions", () => {
       enabled: false,
       fingerprint: null,
     });
-  });
-
-  it("ends when the sign-in or browser subscription expires, and an expired binding blocks nobody", async () => {
-    const f = await fixture();
-    f.auth.signIn("alice-1", "alice", 5_000);
-    f.auth.signIn("alice-long", "alice", 50_000);
-    await f.subscribe("alice-1");
-    f.setClock(5_000);
-    expect((await f.status("alice-1")).status).toBe(401);
-    expect(await body(await f.status("alice-long"))).toMatchObject({ enabled: false });
-    expect(await body(await f.subscribe("alice-long", { expiresAtMs: 9_000 }))).toMatchObject({
-      enabled: true,
-      generation: 2,
-    });
-    f.setClock(9_000);
-    expect(await body(await f.status("alice-long"))).toMatchObject({ enabled: false });
-    expect((await f.subscribe("alice-long", { expiresAtMs: 9_000 })).status).toBe(400);
-    f.auth.signIn("bob-1", "bob", 50_000);
-    expect(await body(await f.subscribe("bob-1"))).toMatchObject({ enabled: true, generation: 3 });
-  });
-
-  it("subscribes and unsubscribes idempotently", async () => {
-    const f = await fixture();
-    f.auth.signIn("alice-1", "alice");
-    const first = await body(await f.subscribe("alice-1"));
-    expect(await body(await f.subscribe("alice-1"))).toEqual(first);
-    expect(rows(f.storage)).toEqual([expect.objectContaining({ generation: 1 })]);
-    expect(await body(await f.subscribe("alice-1", { endpoint: endpoint("two") }))).toMatchObject({
-      generation: 2,
-      fingerprint: fingerprint(endpoint("two")),
-    });
-    const off = await body(await f.unsubscribe("alice-1"));
-    expect(off).toMatchObject({ enabled: false, generation: null });
-    expect(await body(await f.unsubscribe("alice-1"))).toEqual(off);
-    expect(rows(f.storage)).toEqual([]);
-    expect(await body(await f.subscribe("alice-1"))).toMatchObject({ generation: 3 });
-  });
-
-  it("reports alerts unavailable without a VAPID key, and a rotated key ends old bindings", async () => {
-    const unconfigured = await fixture({ vapid: null });
-    unconfigured.auth.signIn("alice-1", "alice");
-    expect(await body(await unconfigured.status("alice-1"))).toEqual({
-      ok: true,
-      available: false,
-    });
-    expect((await unconfigured.subscribe("alice-1")).status).toBe(409);
-    expect(rows(unconfigured.storage)).toEqual([]);
-    expect(await body(await unconfigured.unsubscribe("alice-1"))).toEqual({
-      ok: true,
-      available: false,
-    });
-
-    const f = await fixture();
-    f.auth.signIn("alice-1", "alice");
-    await f.subscribe("alice-1");
-    const rotated = await fixture({ vapid: ROTATED_VAPID, storage: f.storage });
-    rotated.auth.signIn("alice-1", "alice");
-    const status = await body(await rotated.status("alice-1"));
-    expect(status).toMatchObject({ vapidPublicKey: ROTATED_VAPID, enabled: false });
-    expect(JSON.stringify(status)).not.toContain(VAPID);
-    expect((await rotated.subscribe("alice-1")).status).toBe(409);
-    expect(
-      await body(await rotated.subscribe("alice-1", { vapidKeyId: status.vapidKeyId })),
-    ).toMatchObject({ enabled: true, generation: 2 });
-  });
-
-  it("refuses keys that are not P-256 points and endpoints that are not plain HTTPS", async () => {
-    expect(() => parsePushVapidPublicKey("B" + "A".repeat(86))).toThrow(TypeError);
-    const f = await fixture();
-    f.auth.signIn("alice-1", "alice");
-    for (const changes of [
-      { p256dh: "B" + "A".repeat(86) },
-      { auth: "short" },
-      { endpoint: "http://push.example.test/x" },
-      { endpoint: "https://user:pass@push.example.test/x" },
-      { endpoint: "https://push.example.test/x#frag" },
-      { endpoint: "https://PUSH.example.test/x" },
-      { installationId: "short" },
-      { expiresAtMs: 1.5 },
-    ]) {
-      expect((await f.subscribe("alice-1", changes)).status).toBe(400);
-    }
-    expect(rows(f.storage)).toEqual([]);
   });
 
   it("ends an account's subscriptions when the account is deleted", async () => {

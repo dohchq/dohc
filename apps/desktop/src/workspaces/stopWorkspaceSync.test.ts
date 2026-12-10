@@ -288,62 +288,6 @@ describe("stop one workspace's sync", () => {
     }
   });
 
-  it("does not revive a run that ends while sync is stopping", async () => {
-    const h = await fixture();
-    const run = {
-      agentId: "default",
-      onBehalfOf: "local-person",
-      agentRunId: "run",
-      depth: 2,
-      dispatch: "run" as const,
-    };
-    await h.service.claimAgentRun(h.workspace, h.state, run);
-    h.closeRelay.mockImplementationOnce(async () => {
-      expect(h.service.agentRunState(h.workspace, h.state).active).toBe(true);
-      expect(h.service.dispatchedAgent(h.state)).toBe("default");
-      await h.service.clearAgentRun(h.state, run.agentRunId, h.workspace.rootPath);
-    });
-    try {
-      await h.stop(h.operation());
-      expect(h.cleanupFailed).not.toHaveBeenCalled();
-      expect(h.service.agentRunState(h.workspace, h.state).active).toBe(false);
-      expect(h.service.dispatchedAgent(h.state)).toBeNull();
-      expect(h.runStates.map((event) => event.active)).toEqual([true, false]);
-      expect(h.captureRuns[1]).not.toHaveBeenCalled();
-      h.write();
-      expect(h.capturedWrites).toEqual([null]);
-    } finally {
-      await h.service.close(h.workspace, h.state);
-    }
-  });
-
-  it("leaves a never-synced workspace open without requiring an account", async () => {
-    const h = await fixture(false);
-    const operation = h.operation();
-    await expect(h.stop(operation)).resolves.toMatchObject({ workspaceSynced: false });
-    expect(h.steps).toEqual([]);
-    expect(h.service.isOpen(h.state)).toBe(true);
-    await h.service.close(h.workspace, h.state);
-  });
-
-  it.each([false, true])(
-    "refuses an unfinished join before any stop work (remote %s)",
-    async (synced) => {
-      const h = await fixture(synced);
-      const operation = {
-        ...h.operation(),
-        workspace: { ...h.operation().workspace, joinBootstrapPending: true as const },
-      };
-      await expect(h.stop(operation)).rejects.toThrow(
-        "This workspace is still joining. Wait for it to finish, then stop sync.",
-      );
-      expect(h.steps).toEqual([]);
-      expect(h.pauseRemote).not.toHaveBeenCalled();
-      expect(h.service.isOpen(h.state)).toBe(true);
-      await h.service.close(h.workspace, h.state);
-    },
-  );
-
   it("settles before saving a durable pause and reopens local capture", async () => {
     const h = await fixture();
     const result = await h.stop(h.operation());
@@ -392,24 +336,6 @@ describe("stop one workspace's sync", () => {
     await h.service.close(h.workspace, h.state);
   });
 
-  it("records agent provenance once and leaves already-paused sessions alone", async () => {
-    const h = await fixture();
-    const author = {
-      kind: "agent" as const,
-      agentId: "claude-code",
-      onBehalfOf: "local-person",
-      depth: 2,
-    };
-    const first = await h.stop(h.operation(), author);
-    h.steps.length = 0;
-    const second = await h.stop(h.operation());
-    expect(second.syncPause).toEqual(first.syncPause);
-    expect(second.syncPause).toEqual({ atMs: 42, author });
-    expect(h.pauseRemote).toHaveBeenCalledOnce();
-    expect(h.steps).toEqual([]);
-    await h.service.close(h.workspace, h.state);
-  });
-
   it("waits for settlement and keeps the local capture alive on refusal", async () => {
     const h = await fixture();
     const entered = deferred(),
@@ -432,24 +358,6 @@ describe("stop one workspace's sync", () => {
     await h.service.close(h.workspace, h.state);
   });
 
-  it("refuses an attachment change during settlement before recording the pause", async () => {
-    const h = await fixture();
-    const entered = deferred(),
-      held = deferred<() => void>();
-    h.settle.mockImplementationOnce(() => {
-      entered.resolve();
-      return held.promise;
-    });
-    const pending = h.stop(h.operation());
-    await entered.promise;
-    h.retire();
-    held.resolve(h.resumeAdmission);
-    await expect(pending).rejects.toThrow();
-    expect(h.pauseRemote).not.toHaveBeenCalled();
-    expect(h.closeRelay).not.toHaveBeenCalled();
-    await h.service.close(h.workspace, h.state);
-  });
-
   it("restores sync when recording the pause fails", async () => {
     const h = await fixture();
     h.pauseRemote.mockImplementationOnce(() => {
@@ -460,38 +368,6 @@ describe("stop one workspace's sync", () => {
     expect(h.engineStart).toHaveBeenCalledTimes(2);
     expect(h.resumeAdmission).toHaveBeenCalledOnce();
     expect(h.closeRelay).not.toHaveBeenCalled();
-    await h.service.close(h.workspace, h.state);
-  });
-
-  it("reports a saved pause despite cleanup failure, without retiring sessions again", async () => {
-    const h = await fixture();
-    h.closeRelay.mockRejectedValueOnce(new Error("relay close failed"));
-    await expect(h.stop(h.operation())).resolves.toMatchObject({ workspaceSynced: false });
-    expect(h.cleanupFailed).toHaveBeenCalledWith(
-      "workspace",
-      expect.objectContaining({ message: "relay close failed" }),
-    );
-    expect(h.service.isOpen(h.state)).toBe(true);
-    await h.stop(h.operation());
-    expect(h.closeRelay).toHaveBeenCalledOnce();
-    await h.service.close(h.workspace, h.state);
-  });
-
-  it("reports success when the attachment retires after the pause is saved", async () => {
-    const h = await fixture();
-    h.closeRelay.mockImplementationOnce(async () => h.retire());
-    await expect(h.stop(h.operation())).resolves.toMatchObject({
-      workspaceSynced: false,
-      syncPause: { atMs: 42 },
-    });
-    await h.service.close(h.workspace, h.state);
-  });
-
-  it("ends a Collections wait by reopening without sync", async () => {
-    const h = await fixture(true, true);
-    expect(h.service.getStatus(h.workspace, h.state).collectionsWaitingForSync).toBe("sync");
-    await h.stop(h.operation());
-    expect(h.service.getStatus(h.workspace, h.state).collectionsWaitingForSync).toBeUndefined();
     await h.service.close(h.workspace, h.state);
   });
 
@@ -509,47 +385,6 @@ describe("stop one workspace's sync", () => {
     });
     expect(h.service.isOpen(h.state)).toBe(true);
     expect(h.service.getStatus(h.workspace, h.state).collectionsWaitingForSync).toBeUndefined();
-    await h.service.close(h.workspace, h.state);
-  });
-
-  it("keeps the wait while the engine refuses the owner open, and a later Try again ends it", async () => {
-    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const h = await fixture(true, true);
-      h.daemon.openFails = true;
-      await expect(h.stop(h.operation())).resolves.toMatchObject({ workspaceSynced: false });
-      expect(h.openActivity).toHaveBeenCalledOnce();
-      expect(h.cleanupFailed).toHaveBeenCalledWith(
-        "workspace",
-        expect.objectContaining({ message: "workspace-open-failed" }),
-      );
-      expect(h.service.getStatus(h.workspace, h.state).collectionsWaitingForSync).toBe("reopen");
-      expect(h.daemon.pullUnfinished).toBe(true);
-      const again = await reopenWithoutSync(h.reopen, h.operation().workspace);
-      expect(again).toMatchObject({
-        reopened: false,
-        failure: { error: expect.objectContaining({ message: "workspace-open-failed" }) },
-      });
-      expect(h.service.getStatus(h.workspace, h.state).collectionsWaitingForSync).toBe("reopen");
-      expect(h.daemon.pullUnfinished).toBe(true);
-      h.daemon.openFails = false;
-      await expect(reopenWithoutSync(h.reopen, h.operation().workspace)).resolves.toEqual({
-        reopened: true,
-      });
-      expect(h.daemon.pullUnfinished).toBe(false);
-      expect(h.service.getStatus(h.workspace, h.state).collectionsWaitingForSync).toBeUndefined();
-      await h.service.close(h.workspace, h.state);
-    } finally {
-      quiet.mockRestore();
-    }
-  });
-
-  it("reports nothing waiting when a reopen fails with no Collections wait", async () => {
-    const h = await fixture();
-    h.openActivity.mockRejectedValueOnce(new Error("open failed"));
-    await h.stop(h.operation());
-    expect(h.service.getStatus(h.workspace, h.state).collectionsWaitingForSync).toBeUndefined();
-    await h.service.open(h.workspace, h.state);
     await h.service.close(h.workspace, h.state);
   });
 

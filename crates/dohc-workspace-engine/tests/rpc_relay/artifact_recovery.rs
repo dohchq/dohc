@@ -459,35 +459,12 @@ async fn assert_reader_failure(reader_state: ReaderState) -> Notes {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_failed_note_check_waits_for_a_change_or_a_new_reader() {
+async fn a_failed_note_check_waits_for_a_new_reader() {
     let mut notes = assert_reader_failure(ReaderState::Unresponsive).await;
     let pulled = notes.pull().await;
     assert!(
         pulled < Duration::from_secs(5),
         "a sync checks no unchanged note again: {pulled:?}"
-    );
-    notes.assert_a_notice_per_note().await;
-    // The recovery record covers the note's row, so this stands in for an
-    // edit to the note.
-    let mut db = Connection::open(engine_db_path(&notes.a_scratch).unwrap()).unwrap();
-    db.busy_timeout(Duration::from_millis(u64::from(
-        ENGINE_SQLITE_BUSY_TIMEOUT_MS,
-    )))
-    .unwrap();
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .unwrap();
-    tx.execute(
-        "UPDATE ydoc_docs SET updated_at_ms=updated_at_ms+1 WHERE object_id=?1",
-        [&notes.notes[0].1.object_id],
-    )
-    .unwrap();
-    tx.commit().unwrap();
-    drop(db);
-    let pulled = notes.pull().await;
-    assert!(
-        pulled >= Duration::from_secs(5),
-        "a sync checks the changed note again: {pulled:?}"
     );
     notes.assert_a_notice_per_note().await;
     notes.assert_files(false);

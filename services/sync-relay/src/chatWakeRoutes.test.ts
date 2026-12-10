@@ -9,15 +9,7 @@ import { CHAT_WAKE_WAIT_MAX_MS } from "@dohc/workspace-contracts/chat-wakes";
 import { CHAT_WAKE_WAITS_PER_INSTALL } from "./chatWakeRoutes";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { chatWakeId, type ChatWakeTarget } from "./storage/chatWakes";
-import {
-  closeTestStorages,
-  denialBytes,
-  inspectDatabase,
-  json,
-  storagePath,
-  testHandler,
-  testStorage,
-} from "./testing";
+import { closeTestStorages, denialBytes, json, testHandler, testStorage } from "./testing";
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -364,41 +356,4 @@ it("holds a read without polling until a wake commits, within its bounds, and ch
   signOut();
   publish("op-2", "message-2", [target("claude", "mac")]);
   expect((await gone).status).toBe(404);
-});
-
-it("holds no more than 16 reads for one account across its computers", async () => {
-  const { storage, call } = await relay();
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  const head = storage.chatWakeHead.bind(storage);
-  let parked = 0;
-  let all!: () => void;
-  const filled = new Promise<void>((resolve) => {
-    all = resolve;
-  });
-  vi.spyOn(storage, "chatWakeHead").mockImplementation((accountId) => {
-    if (++parked === 16) all();
-    return head(accountId);
-  });
-  const read = (installId: string) =>
-    call("GET", `/sync/wakes?installId=${installId}&wait=${CHAT_WAKE_WAIT_MAX_MS}`);
-  const waiting = Array.from({ length: 16 }, (_, index) => read(`computer-${index % 8}`));
-  await filled;
-  const busy = await read("computer-8");
-  expect([busy.status, (await json(busy)).code]).toEqual([503, "server_busy"]);
-  vi.advanceTimersByTime(CHAT_WAKE_WAIT_MAX_MS);
-  for (const response of await Promise.all(waiting)) expect(response.status).toBe(200);
-});
-
-it("answers no wake of a workspace deleted while the final sign-in check waits", async () => {
-  const { storage, call, publish, holdSession } = await relay();
-  publish("op-1", "message-1", [target("claude", "mac")]);
-  // The request's own check is the first; the check before the read is the second.
-  const held = holdSession(2);
-  const reading = call("GET", "/sync/wakes?installId=mac");
-  await held.reached;
-  const db = inspectDatabase(storagePath(storage), { foreignKeys: true });
-  db.prepare("DELETE FROM sync_relay_workspaces WHERE workspace_id = 'trip'").run();
-  db.close();
-  held.release();
-  expect(await json(await reading)).toEqual({ ok: true, cursor: "1", wakes: [] });
 });

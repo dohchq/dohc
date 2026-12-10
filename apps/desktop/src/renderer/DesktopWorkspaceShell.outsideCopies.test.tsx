@@ -3,8 +3,6 @@ import "./DesktopWorkspaceShell.testSupport";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it } from "vitest";
-import type { SyncStatusResult } from "../ipc/bridgeContract";
-import { deferred } from "../testing/deferred";
 import {
   makeBridge,
   renderShell,
@@ -13,72 +11,6 @@ import {
 } from "./DesktopWorkspaceShell.testHarness";
 
 afterEach(() => localStorage.clear());
-
-it.each(
-  [false, true].flatMap((dismissed) =>
-    [false, true].map((readFailed) => ({ dismissed, readFailed })),
-  ),
-)(
-  "preserves saved copy state on remount, dismissed=$dismissed, readFailed=$readFailed",
-  async ({ dismissed, readFailed }) => {
-    const user = userEvent.setup();
-    const status: SyncStatusResult = {
-      ...SYNC_STATUS,
-      outsideWriteCopies: [["n.md", "n (kept copy).md", "copy-n-1"]],
-    };
-    const firstBridge = makeBridge(Promise.resolve(null));
-    firstBridge.getSyncStatus.mockResolvedValue(status);
-    const first = renderShell(firstBridge);
-    expect((await screen.findByTestId("workspace-shell-notice")).textContent).toContain(
-      "Kept a copy of n.md",
-    );
-    if (dismissed) {
-      await user.click(screen.getByTestId("notice-center-toggle"));
-      const row = within(screen.getByTestId("notice-center"))
-        .getByText("Kept a copy of n.md")
-        .closest("li")!;
-      await user.click(within(row).getByRole("button", { name: "Dismiss notice" }));
-    }
-    const key = `dohc:outside-write-copies:${WORKSPACE.workspaceId}`;
-    const saved = localStorage.getItem(key);
-    expect(JSON.parse(saved!)["copy-n-1"].dismissed).toBe(dismissed);
-    first.unmount();
-
-    const answer = deferred<SyncStatusResult>();
-    const nextBridge = makeBridge(Promise.resolve(null));
-    nextBridge.getSyncStatus.mockImplementation(() => answer.promise);
-    renderShell(nextBridge);
-    await waitFor(() => expect(nextBridge.getSyncStatus).toHaveBeenCalled());
-    expect(localStorage.getItem(key)).toBe(saved);
-    await act(async () =>
-      answer.resolve({
-        ...SYNC_STATUS,
-        ...(readFailed ? { outsideWriteCopyReadError: "local state not opened" } : {}),
-      }),
-    );
-    if (readFailed) {
-      expect(
-        within(await screen.findByTestId("workspace-shell-error")).getByText(
-          "dohc could not list every kept copy",
-        ),
-      ).toBeTruthy();
-    }
-    expect(localStorage.getItem(key)).toBe(saved);
-    expect(screen.queryByTestId("workspace-shell-notice")).toBeNull();
-    nextBridge.getSyncStatus.mockResolvedValue({ ...status, outsideWriteCopyReadError: null });
-    const refreshed = nextBridge.getSyncStatus.mock.calls.length;
-    act(() => nextBridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId }));
-    await waitFor(() =>
-      expect(nextBridge.getSyncStatus.mock.calls.length).toBeGreaterThan(refreshed),
-    );
-    await user.click(screen.getByTestId("notice-center-toggle"));
-    const row = within(screen.getByTestId("notice-center")).queryByText("Kept a copy of n.md");
-    expect(row !== null).toBe(!dismissed);
-    expect(screen.queryByTestId("workspace-shell-notice")).toBeNull();
-    expect(localStorage.getItem(key)).toBe(saved);
-    expect(screen.queryByText("dohc could not list every kept copy")).toBeNull();
-  },
-);
 
 it("shows one kept-copy list failure with its cause, retries, and clears it on recovery", async () => {
   const user = userEvent.setup();

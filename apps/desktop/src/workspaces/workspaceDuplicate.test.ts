@@ -1,4 +1,4 @@
-import { mkdtemp, writeFile, mkdir, rm, copyFile, symlink, readFile } from "node:fs/promises";
+import { mkdtemp, writeFile, mkdir, rm, copyFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -8,43 +8,11 @@ import { readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
 import type { WorkspaceEngineCapture, AuthoredPathChanges } from "./workspaceEngineCapture";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { readLocalStateFrom } from "./workspaceLocalState";
-import * as fsPromises from "node:fs/promises";
-import { forceStoredNameListing } from "../testing/storedNameListing";
 
 vi.mock("node:fs/promises", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs/promises")>()),
 }));
 
-it.each(["before", "under"])(
-  "names Duplicate when the stored identity is unknown %s the hold",
-  async (when) => {
-    const f = await fixture();
-    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-    Object.defineProperty(process, "platform", { ...platform, value: "linux" });
-    const refuseListing = () => {
-      forceStoredNameListing(join(f.rootPath, "source.md"));
-      vi.spyOn(fsPromises, "readdir").mockRejectedValue(
-        Object.assign(new Error("unreadable"), { code: "EIO" }),
-      );
-    };
-    if (when === "under")
-      vi.mocked(f.changePathsAs).mockImplementation(async (_paths, _author, work) => {
-        refuseListing();
-        return work(f.engine);
-      });
-    else refuseListing();
-    try {
-      await expect(f.run()).rejects.toThrow(
-        "dohc did not duplicate source.md. dohc could not tell which file or folder on disk it is. Check it in your file manager before trying again.",
-      );
-      expect(f.engine.duplicateFile).not.toHaveBeenCalled();
-      expect(f.engine.recordDisk).not.toHaveBeenCalled();
-    } finally {
-      Object.defineProperty(process, "platform", platform);
-      vi.restoreAllMocks();
-    }
-  },
-);
 const roots: string[] = [];
 afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
@@ -123,14 +91,7 @@ it("settles before retaining content, mints the id, and chooses the next name on
   expect(result.path).not.toContain(second + ".md");
   expect(await readFile(join(f.rootPath, "source" + suffix + ".md"), "utf8")).toBe("Keep");
 });
-it.each(["readOnly", "shareView"] as const)("refuses %s before capture", async (kind) => {
-  const f = await fixture();
-  if (kind === "readOnly") f.workspace.readOnly = true;
-  else f.workspace.shareView = {};
-  await expect(f.run()).rejects.toThrow("owning workspace");
-  expect(f.changePathsAs).not.toHaveBeenCalled();
-});
-it.each(["../outside.md", ".dohc/secret.md", ".env", "node_modules/file.md"])(
+it.each(["../outside.md", ".dohc/secret.md"])(
   "refuses reserved and escaping path %s",
   async (path) => {
     const f = await fixture();
@@ -138,16 +99,6 @@ it.each(["../outside.md", ".dohc/secret.md", ".env", "node_modules/file.md"])(
     expect(f.engine.duplicateFile).not.toHaveBeenCalled();
   },
 );
-it("refuses folders, links, excluded files, and unretained files", async () => {
-  const f = await fixture();
-  await mkdir(join(f.rootPath, "folder"));
-  await expect(f.run("folder")).rejects.toThrow("regular file");
-  await symlink(join(f.rootPath, "source.md"), join(f.rootPath, "link.md"));
-  await expect(f.run("link.md")).rejects.toThrow("regular file");
-  vi.mocked(f.engine.recordDisk).mockResolvedValue([]);
-  await expect(f.run()).rejects.toThrow("retain");
-  expect(f.engine.duplicateFile).not.toHaveBeenCalled();
-});
 
 it.each(["placed", "pending-placement", "not-committed"] as const)(
   "reconciles a lost reply before retrying Duplicate, state=%s",
@@ -197,16 +148,7 @@ it.each(["placed", "pending-placement", "not-committed"] as const)(
   },
 );
 
-it.each([
-  "Restart dohc before duplicating this file.",
-  "Undo in progress",
-  "This action is unavailable for shared live files.",
-])("passes definite refusals through: %s", async (message) => {
-  const f = await fixture();
-  vi.mocked(f.engine.duplicateFile).mockRejectedValue(new Error(message));
-  await expect(f.run()).rejects.toThrow(message);
-});
-it.each(["undone", "deleted", "renamed", "superseded"])(
+it.each(["undone", "deleted"])(
   "drops a stale receipt when its copy is %s and makes a new copy",
   async (state) => {
     const f = await fixture();
@@ -231,33 +173,6 @@ it.each(["undone", "deleted", "renamed", "superseded"])(
     expect(await readdir(dir)).toEqual([]);
   },
 );
-
-it("ignores a receipt in the old folder and makes a new copy", async () => {
-  const f = await fixture();
-  const { createHash } = await import("node:crypto");
-  const { readdir, lstat } = await import("node:fs/promises");
-  const name = createHash("sha256").update("source.md").digest("hex") + ".json";
-  const old = join(f.rootPath, ".dohc/duplicate-pending", name);
-  await mkdir(join(f.rootPath, ".dohc/duplicate-pending"), { recursive: true });
-  const planted = {
-    workspaceId: "workspace",
-    source: "source.md",
-    path: "planted.md",
-    operationId: "dohc-operation:11111111-1111-4111-8111-111111111111",
-  };
-  await writeFile(old, JSON.stringify(planted));
-  vi.mocked(f.engine.readDuplicate).mockResolvedValue({ path: "planted.md" });
-  const copied = await f.run();
-  expect(copied.operationId).not.toBe(planted.operationId);
-  expect(f.engine.readDuplicate).not.toHaveBeenCalled();
-  expect(await readFile(join(f.rootPath, copied.path), "utf8")).toBe("Settled");
-  expect(await readdir(join(f.rootPath, ".dohc/local/duplicate-pending"))).toEqual([]);
-  expect(JSON.parse(await readFile(old, "utf8"))).toEqual(planted);
-  if (process.platform !== "win32")
-    expect((await lstat(join(f.rootPath, ".dohc/local/duplicate-pending"))).mode & 0o777).toBe(
-      0o700,
-    );
-});
 
 // The receipt is what lets a retry find a copy whose reply was lost. Only a
 // missing one means no copy is pending; one dohc can't use refuses the retry

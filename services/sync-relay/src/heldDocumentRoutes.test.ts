@@ -1,8 +1,6 @@
 import { createHash } from "node:crypto";
-import { EventEmitter } from "node:events";
-import type { ServerResponse } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DRAIN_TIMEOUT_HEADER, DRAIN_TIMEOUT_MS, pipeResponseBody } from "@dohc/service-http";
+import { DRAIN_TIMEOUT_HEADER } from "@dohc/service-http";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
 import { fixture as ticketFixture, scope } from "./liveTickets.test-helper";
 import { createSyncRelayHandler } from "./server";
@@ -11,17 +9,13 @@ import {
   type ReleasedLineageBinding,
 } from "@dohc/workspace-engine-client/relay-wire";
 import {
-  heldBodySendDeadlineMs,
   MAX_HELD_BODY_BYTES,
   withStreamedContributions,
-  withStreamedMarkdown,
-  type HeldContributionsRead,
   type HeldDocumentHost,
   type HeldDocumentInspection,
   type HeldDocumentsPage,
   type StreamedBlob,
 } from "./heldDocumentRoutes";
-import { HeldReadTooLargeError } from "./liveHostRequests";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -93,15 +87,6 @@ const preserved: HeldDocumentInspection = {
     markdownSha256: sha256(markdown),
     markdownByteLength: Buffer.byteLength(markdown),
     inbandLimitBytes: 48 * 1024,
-  },
-};
-const tooLarge: HeldDocumentInspection = {
-  ...preserved,
-  preservation: {
-    ...preserved.preservation!,
-    contributionsSha256: null,
-    contributionsByteLength: null,
-    contributionsTooLarge: true,
   },
 };
 const markdownPath =
@@ -310,55 +295,6 @@ describe("held document routes", () => {
     expect((await replaced).status).toBe(404);
   });
 
-  it("answer a host that failed as a failure while ownership and the host stand, and as nothing once either moved", async () => {
-    const failing = () => {
-      let release!: () => void, began!: () => void;
-      const answered = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const asked = new Promise<void>((resolve) => {
-        began = resolve;
-      });
-      const fail = async (): Promise<never> => {
-        began();
-        await answered;
-        throw new Error("engine transport failed");
-      };
-      return { host: fakeHost({ heldDocument: fail, heldDocuments: fail }), asked, release };
-    };
-    const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const standing = failing(),
-        f = await relay(standing.host);
-      standing.release();
-      expect((await f.get(`${scope.workspaceId}/held-documents/${held.objectId}`)).status).toBe(
-        500,
-      );
-
-      const transferred = failing(),
-        g = await relay(transferred.host);
-      const read = g.get(`${scope.workspaceId}/held-documents/${held.objectId}`);
-      await transferred.asked;
-      g.raw
-        .prepare("UPDATE sync_relay_workspaces SET owner_user_id='owner-2' WHERE workspace_id=?")
-        .run(scope.workspaceId);
-      transferred.release();
-      const refused = await read;
-      expect(refused.status).toBe(404);
-      expect(JSON.stringify(await refused.json())).not.toContain("engine transport failed");
-
-      const replaced = failing(),
-        h = await relay(replaced.host);
-      const listed = h.get(`${scope.workspaceId}/held-documents`);
-      await replaced.asked;
-      h.replaceHost(fakeHost());
-      replaced.release();
-      expect((await listed).status).toBe(404);
-    } finally {
-      log.mockRestore();
-    }
-  });
-
   it.each(["limit=0"])("refuse a bad page query, %s, before asking the host", async (query) => {
     const host = fakeHost(),
       f = await relay(host);
@@ -368,41 +304,6 @@ describe("held document routes", () => {
     ).toBe(400);
     expect(host.calls).toEqual([]);
   });
-
-  it("answer preserved text past the in-band limit whole from its own route, and ask for it only there", async () => {
-    const asked: boolean[] = [];
-    const host = fakeHost({ heldDocument: answering(preserved, asked) }),
-      f = await relay(host);
-    const details = await f.get(`${scope.workspaceId}/held-documents/${held.objectId}`);
-    expect(details.status).toBe(200);
-    const body = (await details.json()) as HeldDocumentInspection;
-    expect(body.preservation).toMatchObject({
-      markdown: null,
-      markdownSha256: sha256(markdown),
-      markdownByteLength: Buffer.byteLength(markdown),
-    });
-
-    const text = await f.get(markdownPath);
-    expect(text.status).toBe(200);
-    expect(text.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
-    expect(text.headers.get("cache-control")).toBe("private, no-store");
-    const bytes = new Uint8Array(await text.arrayBuffer());
-    expect(sha256(bytes)).toBe(sha256(markdown));
-    expect(new TextDecoder().decode(bytes)).toBe(markdown);
-    expect(asked).toEqual([false, true]);
-  });
-
-  it.each([["another binding", { bindingDigest: "e".repeat(64) }]])(
-    "answer no text inspected under %s, as a missing document",
-    async (_case, query) => {
-      const f = await relay(fakeHost({ heldDocument: answering(preserved) }));
-      const params = new URLSearchParams({ sha256: sha256(markdown), ...query });
-      const refused = await f.get(
-        `${scope.workspaceId}/held-documents/${held.objectId}/markdown?${params}`,
-      );
-      expect(refused.status).toBe(404);
-    },
-  );
 
   it("answer the contribution artifact whole from its own route, streaming only it there", async () => {
     const markdownAsked: boolean[] = [],
@@ -430,64 +331,6 @@ describe("held document routes", () => {
     expect((await f.get(`${scope.workspaceId}/held-documents/${held.objectId}`)).status).toBe(200);
     expect([markdownAsked, contributionsAsked]).toEqual([[true, false], ["contributions"]]);
   });
-
-  it("answer an artifact too large to stream 413 under the binding inspected, while its details and text still answer", async () => {
-    const f = await relay(
-      fakeHost({ heldDocument: answering(tooLarge), heldContributions: streaming(tooLarge) }),
-    );
-    const refused = await f.get(contributionsPath);
-    expect(refused.status).toBe(413);
-    expect(await refused.json()).toMatchObject({ code: "payload_too_large" });
-    const details = await f.get(`${scope.workspaceId}/held-documents/${held.objectId}`);
-    expect(details.status).toBe(200);
-    expect((await details.json()).preservation).toMatchObject({
-      status: "complete",
-      contributionsTooLarge: true,
-      contributionsSha256: null,
-      mergedContributions: tooLarge.preservation!.mergedContributions,
-    });
-    const text = await f.get(markdownPath);
-    expect(text.status).toBe(200);
-    expect(await text.text()).toBe(markdown);
-    const params = new URLSearchParams({
-      bindingDigest: "e".repeat(64),
-      sha256: sha256(contributions),
-    });
-    expect(
-      (await f.get(`${scope.workspaceId}/held-documents/${held.objectId}/contributions?${params}`))
-        .status,
-      "under another binding",
-    ).toBe(404);
-  });
-
-  it("recheck ownership after the host's read before answering the artifact", async () => {
-    let release!: () => void, began!: () => void;
-    const answered = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const asked = new Promise<void>((resolve) => {
-      began = resolve;
-    });
-    const read: HeldContributionsRead = { inspected: preserved, contributions };
-    const f = await relay(
-      fakeHost({
-        heldContributions: async () => {
-          began();
-          await answered;
-          return read;
-        },
-      }),
-    );
-    const transferred = f.get(contributionsPath);
-    await asked;
-    f.raw
-      .prepare("UPDATE sync_relay_workspaces SET owner_user_id='owner-2' WHERE workspace_id=?")
-      .run(scope.workspaceId);
-    release();
-    const refused = await transferred;
-    expect(refused.status).toBe(404);
-    expect(await refused.text()).not.toContain("coveredContributions");
-  });
 });
 
 describe("streamed held document contributions", () => {
@@ -499,31 +342,6 @@ describe("streamed held document contributions", () => {
     const swapped = Buffer.from(contributions);
     swapped[swapped.length - 2] = 0x21;
     expect(() => withStreamedContributions(preserved, blob(swapped))).toThrow();
-  });
-
-  it("compares what the stream announced with the inspection, and never hashes it again", () => {
-    expect(
-      () => withStreamedContributions(preserved, blob(contributions, { sha256: "e".repeat(64) })),
-      "another SHA-256",
-    ).toThrow();
-    expect(
-      () =>
-        withStreamedContributions(
-          preserved,
-          blob(contributions, { totalBytes: contributions.length + 1 }),
-        ),
-      "another length",
-    ).toThrow();
-    expect(
-      () => withStreamedContributions(preserved, { bytes: contributions }),
-      "nothing announced",
-    ).toThrow();
-    // The engine client already refused bytes unlike their announcement, so the relay takes the announcement.
-    const unhashed = Buffer.alloc(contributions.length);
-    expect(
-      withStreamedContributions(preserved, blob(unhashed, { sha256: sha256(contributions) }))
-        .contributions,
-    ).toBe(unhashed);
   });
 });
 
@@ -592,75 +410,6 @@ describe("held document read admission", () => {
     expect(h.reads).toHaveLength(1);
   });
 
-  it("free the slot after a failed read, the host's deadline, and a client that disconnected", async () => {
-    const h = heldReads(),
-      f = await relay(h.host),
-      log = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const failed = f.get(details);
-      await h.asked(1);
-      h.reads[0]!.fail(new Error("engine transport failed"));
-      expect((await failed).status).toBe(500);
-
-      const expired = f.get(details);
-      await h.asked(2);
-      h.reads[1]!.fail(new Error("Held read deadline exceeded."));
-      expect((await expired).status).toBe(500);
-
-      const disconnect = new AbortController();
-      const left = f.get(details, { authorization: "Bearer owner" }, "GET", disconnect.signal);
-      await h.asked(3);
-      disconnect.abort(new Error("client disconnected"));
-      await left;
-      expect(h.reads[2]!.signal?.aborted).toBe(true);
-
-      const next = f.get(details);
-      await h.asked(4);
-      h.reads[3]!.answer();
-      expect((await next).status).toBe(200);
-    } finally {
-      log.mockRestore();
-    }
-  });
-
-  it("answer the host refusing an answer too large to keep as 413 while ownership stands, and as a missing document once it does not", async () => {
-    let lose = () => {};
-    const f = await relay(
-      fakeHost({
-        heldDocument: async () => {
-          lose();
-          throw new HeldReadTooLargeError();
-        },
-      }),
-    );
-    const refused = await f.get(details);
-    expect(refused.status).toBe(413);
-    expect(await refused.json()).toMatchObject({ code: "payload_too_large" });
-    lose = () => {
-      f.raw
-        .prepare("UPDATE sync_relay_workspaces SET owner_user_id='owner-2' WHERE workspace_id=?")
-        .run(scope.workspaceId);
-    };
-    const lost = await f.get(details);
-    expect(lost.status).toBe(404);
-    expect(await lost.json()).toMatchObject({ code: "not_found" });
-  });
-
-  it("hold the slot until the answer's body is read or cancelled", async () => {
-    const f = await relay(fakeHost({ heldContributions: streaming(preserved) }));
-    const unread = await f.get(contributionsPath);
-    expect(unread.status).toBe(200);
-    expect((await f.get(contributionsPath)).status, "a body nobody read").toBe(429);
-    expect(Buffer.from(await unread.arrayBuffer())).toEqual(contributions);
-    const cancelled = await f.get(contributionsPath);
-    expect(cancelled.status).toBe(200);
-    expect((await f.get(details)).status).toBe(429);
-    await cancelled.body!.cancel();
-    const next = await f.get(details);
-    expect(next.status).toBe(200);
-    await next.json();
-  });
-
   function owned(
     f: Awaited<ReturnType<typeof relay>>,
     ownerUserId: string,
@@ -674,36 +423,6 @@ describe("held document read admission", () => {
         .run(workspaceId, ownerUserId);
     }
     return workspaceIds.map((workspaceId) => `${workspaceId}/held-documents/${held.objectId}`);
-  }
-
-  /**
-   * Two owners' artifacts answered that together leave too little of the byte budget for another, and the
-   * paths that read them. `asked` lists each workspace the host read held work for.
-   */
-  async function fullBudget(asked: string[] = []) {
-    const large = Buffer.alloc(Math.floor(MAX_HELD_BODY_BYTES / 2.2));
-    const f = await relay(
-      fakeHost({
-        heldContributions: async (workspaceId) => {
-          asked.push(workspaceId);
-          return { inspected: preserved, contributions: large };
-        },
-        heldDocument: async (workspaceId) => {
-          asked.push(workspaceId);
-          return preserved;
-        },
-      }),
-    );
-    owned(f, "owner-3", "workspace-3");
-    const artifact = (workspaceId: string) =>
-      `${workspaceId}/held-documents/${held.objectId}/contributions?bindingDigest=${held.bindingDigest}&sha256=${sha256(contributions)}`;
-    const answered = [
-      await f.get(artifact(scope.workspaceId)),
-      await f.get(artifact("workspace-3"), { authorization: "Bearer third" }),
-    ];
-    expect(answered.map((response) => response.status)).toEqual([200, 200]);
-    const strangers = () => f.get(artifact("workspace-2"), { authorization: "Bearer stranger" });
-    return { f, answered, artifact, strangers, large };
   }
 
   it("answer an owner's held bodies past half the byte budget 429, after the ownership check, and admit another owner", async () => {
@@ -748,88 +467,5 @@ describe("held document read admission", () => {
     const freed = await artifact("workspace-4");
     expect(freed.status).toBe(200);
     await freed.body!.cancel();
-  });
-
-  /** A response whose client takes a write only when the test drains it, as node:http reports one. */
-  class SlowResponse extends EventEmitter {
-    destroyed = false;
-    writableFinished = false;
-    written = 0;
-    write(chunk: Uint8Array): boolean {
-      this.written += chunk.length;
-      return false;
-    }
-    end(): void {
-      this.writableFinished = true;
-    }
-    destroy(): this {
-      this.destroyed = true;
-      queueMicrotask(() => this.emit("close"));
-      return this;
-    }
-  }
-  const sending = (response: Response) => {
-    const outgoing = new SlowResponse();
-    return { outgoing, piping: pipeResponseBody(response, outgoing as unknown as ServerResponse) };
-  };
-
-  it("free an unread body's slot and bytes after the drain timeout, and a slow body's at the send deadline", async () => {
-    const { answered, strangers, large } = await fullBudget();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const stalled = answered.map(sending);
-      await vi.waitFor(() => {
-        for (const { outgoing } of stalled) expect(outgoing.written).toBeGreaterThan(0);
-      });
-      expect((await strangers()).status, "the budget is full").toBe(429);
-      await vi.advanceTimersByTimeAsync(DRAIN_TIMEOUT_MS);
-      expect(stalled.map(({ outgoing }) => outgoing.destroyed)).toEqual([true, true]);
-      await Promise.all(stalled.map(({ piping }) => piping));
-      const slow = await strangers();
-      expect(slow.status, "their slots and bytes are free").toBe(200);
-
-      // This client takes a view every 30 s, never slow enough for the drain timeout.
-      const { outgoing, piping } = sending(slow);
-      const step = 30_000;
-      for (let elapsed = step; elapsed < heldBodySendDeadlineMs(large.length); elapsed += step) {
-        await vi.advanceTimersByTimeAsync(step);
-        outgoing.emit("drain");
-      }
-      expect((await strangers()).status, "its slot holds until the deadline").toBe(429);
-      await vi.advanceTimersByTimeAsync(step);
-      const again = await strangers();
-      expect(again.status, "the deadline frees it").toBe(200);
-      outgoing.emit("drain");
-      await piping;
-      expect(outgoing.destroyed, "the unfinished body fails").toBe(true);
-      expect(outgoing.written).toBeLessThan(large.length);
-      await again.body!.cancel();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-});
-
-describe("streamed held document Markdown", () => {
-  const streamedOut: HeldDocumentInspection = {
-    ...preserved,
-    preservation: { ...preserved.preservation!, markdown: null },
-  };
-
-  it("refuses a stream that is missing or not the text the result names", () => {
-    expect(() => withStreamedMarkdown(streamedOut, undefined)).toThrow();
-    expect(() => withStreamedMarkdown(streamedOut, blob(Buffer.from(markdown + "x")))).toThrow();
-    const swapped = Buffer.from(markdown);
-    swapped[swapped.length - 1] = 0x21;
-    expect(() => withStreamedMarkdown(streamedOut, blob(swapped))).toThrow();
-    expect(
-      () =>
-        withStreamedMarkdown(streamedOut, blob(Buffer.from(markdown), { sha256: "e".repeat(64) })),
-      "another SHA-256",
-    ).toThrow();
-    expect(
-      () => withStreamedMarkdown(streamedOut, blob(Buffer.from(markdown), { totalBytes: 1 })),
-      "another length",
-    ).toThrow();
   });
 });

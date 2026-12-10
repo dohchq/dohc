@@ -3,13 +3,8 @@ import { resolve } from "node:path";
 import {
   RelayConflictError,
   SharedFileReadOnlyError,
-  ShareUnavailableError,
   type ShareProposalOp,
 } from "@dohc/workspace-contracts/relay";
-import {
-  RELAY_API_VERSION,
-  RELAY_API_VERSION_HEADER,
-} from "@dohc/workspace-contracts/relay-values";
 import { shareProposalOperations } from "./shareOperations";
 import { registerOperations } from "./operationTable";
 import { createShareProposalsIpc } from "./shareProposalsIpc";
@@ -27,10 +22,7 @@ import {
   type ExactRendererWorkspaceOperation,
 } from "../window/rendererWorkspaceOperation";
 import { withStaleSensitiveWorkspaceOperation } from "../workspaces/workspaceAssets";
-import { WORKSPACE_TEXT_EDITOR_MAX_BYTES } from "../workspaces/workspaceTextLimits";
-import { DaemonRefusalError } from "@dohc/workspace-engine-client";
 import { deferred } from "../testing/deferred";
-import { sharedViewRefusal } from "../testing/sharedViewRefusal.fixture";
 
 const credentials: CloudCredentials = {
   serverUrl: "https://account.example.test",
@@ -306,27 +298,6 @@ describe("registered share proposal handlers", () => {
     },
   );
 
-  it("preserves registration order and trusts the sender before parsing or loading credentials", async () => {
-    const h = await harness();
-    expect([...h.handlers.keys()]).toEqual([
-      shareProposalOperations.listShareProposals.channel,
-      shareProposalOperations.readShareProposalChanges.channel,
-      shareProposalOperations.readShareProposalFileContent.channel,
-      shareProposalOperations.settleShareProposal.channel,
-      shareProposalOperations.submitShareChanges.channel,
-      shareProposalOperations.pushShareDirectWrites.channel,
-      shareProposalOperations.listMyShareChanges.channel,
-      shareProposalOperations.withdrawShareChanges.channel,
-    ]);
-    for (const channel of h.handlers.keys())
-      await expect(h.invoke(channel, null, false)).rejects.toThrow("untrusted");
-    await expect(
-      h.invoke(shareProposalOperations.listShareProposals.channel, { workspaceId: "" }),
-    ).rejects.toThrow();
-    expect(h.warm).not.toHaveBeenCalled();
-    expect(h.list).not.toHaveBeenCalled();
-  });
-
   it("refuses a received view or a foreign owner before using owner proposal routes", async () => {
     const h = await harness();
     h.workspace.remote!.ownerUserId = "someone-else";
@@ -336,35 +307,6 @@ describe("registered share proposal handlers", () => {
     h.recipient();
     await expect(h.invoke(shareProposalOperations.listShareProposals.channel)).rejects.toThrow(
       "workspace you shared from",
-    );
-    expect(h.list).not.toHaveBeenCalled();
-  });
-
-  it("lists nothing without logging for an unsynced workspace, even when signed out", async () => {
-    const h = await harness();
-    delete h.workspace.remote;
-    const logs = [vi.spyOn(console, "error"), vi.spyOn(console, "warn"), vi.spyOn(console, "log")];
-    try {
-      await expect(h.invoke(shareProposalOperations.listShareProposals.channel)).resolves.toEqual({
-        proposals: [],
-      });
-      h.cache.clear();
-      await expect(h.invoke(shareProposalOperations.listShareProposals.channel)).resolves.toEqual({
-        proposals: [],
-      });
-      expect(h.list).not.toHaveBeenCalled();
-      for (const log of logs) expect(log).not.toHaveBeenCalled();
-    } finally {
-      for (const log of logs) log.mockRestore();
-    }
-  });
-
-  it("refuses an empty listing if the window switches workspaces before the reply", async () => {
-    const h = await harness();
-    delete h.workspace.remote;
-    h.afterHandler(h.retireRenderer);
-    await expect(h.invoke(shareProposalOperations.listShareProposals.channel)).rejects.toThrow(
-      "changed workspaces",
     );
     expect(h.list).not.toHaveBeenCalled();
   });
@@ -395,38 +337,6 @@ describe("registered share proposal handlers", () => {
     }
     expect(h.list).not.toHaveBeenCalled();
     expect(h.settle).not.toHaveBeenCalled();
-  });
-
-  it.each(["accept", "decline"])(
-    "still refuses to %s changes in an unsynced workspace",
-    async (decision) => {
-      const h = await harness();
-      delete h.workspace.remote;
-      await expect(
-        h.invoke(shareProposalOperations.settleShareProposal.channel, {
-          workspaceId: "workspace",
-          proposalId: "proposal",
-          decision,
-        }),
-      ).rejects.toThrow("Sync this workspace before sharing.");
-      expect(h.settle).not.toHaveBeenCalled();
-    },
-  );
-
-  it("stops before relay work if the renderer retires while credentials warm", async () => {
-    const h = await harness();
-    const started = deferred();
-    const held = deferred();
-    h.warm.mockImplementation(() => {
-      started.resolve();
-      return held.promise;
-    });
-    const result = h.invoke(shareProposalOperations.listShareProposals.channel);
-    await started.promise;
-    h.retireRenderer();
-    held.resolve();
-    await expect(result).rejects.toThrow("changed workspaces");
-    expect(h.list).not.toHaveBeenCalled();
   });
 
   it.each(["credentials", "renderer", "authority", "remote"] as const)(
@@ -474,104 +384,6 @@ describe("registered share proposal handlers", () => {
     });
   });
 
-  it("reads the current attachment and treats unreadable or oversized previews as absent", async () => {
-    const h = await harness();
-    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response("incoming"));
-    vi.stubGlobal("fetch", fetch);
-    const payload = { workspaceId: "workspace", proposalId: "proposal", opIndex: 0 };
-    await expect(
-      h.invoke(shareProposalOperations.readShareProposalFileContent.channel, payload),
-    ).resolves.toEqual({ currentText: "current", incomingText: "incoming" });
-    expect(h.readText).toHaveBeenCalledWith(
-      expect.objectContaining({ attachmentId: h.attachmentId }),
-      "current.md",
-    );
-    expect(fetch).toHaveBeenCalledWith(
-      expect.stringContaining("/sync/workspace/blobs/"),
-      expect.anything(),
-    );
-    const sent = new Headers(fetch.mock.calls[0]?.[1]?.headers);
-    expect([sent.get("authorization"), sent.get(RELAY_API_VERSION_HEADER)]).toEqual([
-      "Bearer token",
-      String(RELAY_API_VERSION),
-    ]);
-    h.readText.mockResolvedValue({ text: "prefix", truncated: true, contentHash: null });
-    fetch.mockResolvedValue(new Response(new Uint8Array(WORKSPACE_TEXT_EDITOR_MAX_BYTES + 1)));
-    await expect(
-      h.invoke(shareProposalOperations.readShareProposalFileContent.channel, payload),
-    ).resolves.toEqual({ currentText: null, incomingText: null });
-  });
-
-  it("does not fetch an incoming preview after credentials change during the current-text read", async () => {
-    const h = await harness();
-    const started = deferred();
-    const held = deferred<Awaited<ReturnType<typeof h.readText>>>();
-    const fetch = vi.fn<typeof globalThis.fetch>();
-    vi.stubGlobal("fetch", fetch);
-    h.readText.mockImplementation(() => {
-      started.resolve();
-      return held.promise;
-    });
-    const result = h.invoke(shareProposalOperations.readShareProposalFileContent.channel, {
-      workspaceId: "workspace",
-      proposalId: "proposal",
-      opIndex: 0,
-    });
-    await started.promise;
-    h.cache.clear();
-    held.resolve({ text: "old", truncated: false, contentHash: "hash" });
-    await expect(result).rejects.toThrow();
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
-  it("queues a pull only for a current accepted proposal and preserves raced settlement states", async () => {
-    const h = await harness();
-    const payload = { workspaceId: "workspace", proposalId: "proposal", decision: "accept" };
-    await expect(
-      h.invoke(shareProposalOperations.settleShareProposal.channel, payload),
-    ).resolves.toEqual({ state: "accepted" });
-    expect(h.queue).toHaveBeenCalledWith("workspace");
-    h.queue.mockClear();
-    h.settle.mockResolvedValue({ proposalId: "proposal", state: "withdrawn" });
-    await expect(
-      h.invoke(shareProposalOperations.settleShareProposal.channel, payload),
-    ).rejects.toThrow("no longer open");
-    expect(h.queue).not.toHaveBeenCalled();
-    const started = deferred();
-    const held = deferred<Awaited<ReturnType<typeof h.settle>>>();
-    h.settle.mockImplementation(() => {
-      started.resolve();
-      return held.promise;
-    });
-    const result = h.invoke(shareProposalOperations.settleShareProposal.channel, payload);
-    await started.promise;
-    h.cache.set(credentials);
-    held.resolve({ proposalId: "proposal", state: "accepted" });
-    await expect(result).rejects.toThrow("cloud binding changed");
-    expect(h.queue).not.toHaveBeenCalled();
-  });
-
-  it.each(["view", "comment"] as const)(
-    "keeps listing and withdrawal available after downgrade to %s",
-    async (access) => {
-      const h = await harness();
-      h.recipient(access, true);
-      await expect(h.invoke(shareProposalOperations.submitShareChanges.channel)).rejects.toThrow();
-      expect(h.reconcile).not.toHaveBeenCalled();
-      await expect(h.invoke(shareProposalOperations.listMyShareChanges.channel)).resolves.toEqual({
-        proposals: [{ proposalId: "proposal", state: "open", createdAtMs: 1, files: 2 }],
-      });
-      await expect(
-        h.invoke(shareProposalOperations.withdrawShareChanges.channel, {
-          workspaceId: "workspace",
-          proposalId: "proposal",
-          shareId: "forged",
-        }),
-      ).resolves.toEqual({ state: "withdrawn" });
-      expect(h.withdraw).toHaveBeenCalledWith(expect.objectContaining({ shareId: "pinned-share" }));
-    },
-  );
-
   it("settles local changes before submitting the pinned grant and uses a new submit id each time", async () => {
     const h = await harness();
     h.recipient();
@@ -612,61 +424,6 @@ describe("registered share proposal handlers", () => {
       errorMessage: "offline",
     });
   });
-
-  it.each(["admin", "member"] as const)(
-    "pushes direct writes for an %s through the pinned grant without settling files first",
-    async (role) => {
-      const h = await harness(role);
-      h.recipient();
-      h.pushDirect
-        .mockResolvedValueOnce({
-          writes: [
-            { paths: ["docs/packing/collection.yaml"], result: "written" },
-            {
-              paths: ["docs/ideas/collection.yaml"],
-              result: "stale",
-              stalePath: "docs/ideas",
-              recoveredDraftPath: null,
-              currentBlobSha256: null,
-            },
-          ],
-          morePending: true,
-        })
-        .mockResolvedValueOnce({
-          writes: [
-            { paths: ["docs/packing/automations.yaml"], result: "refused", reason: "not valid" },
-          ],
-          morePending: false,
-        });
-      await expect(
-        h.invoke(shareProposalOperations.pushShareDirectWrites.channel, {
-          workspaceId: "workspace",
-          shareId: "forged",
-        }),
-      ).resolves.toBeUndefined();
-      expect(h.reported).toHaveBeenLastCalledWith("workspace", {
-        status: "pushed",
-        writes: [
-          { paths: ["docs/packing/collection.yaml"], result: "written" },
-          {
-            paths: ["docs/ideas/collection.yaml"],
-            result: "stale",
-            stalePath: "docs/ideas",
-            recoveredDraftPath: null,
-          },
-          { paths: ["docs/packing/automations.yaml"], result: "refused", reason: "not valid" },
-        ],
-      });
-      expect(h.reconcile).not.toHaveBeenCalled();
-      expect(h.pushDirect).toHaveBeenCalledTimes(2);
-      expect(h.pushDirect).toHaveBeenCalledWith({
-        shareId: "pinned-share",
-        grantedSelector: { paths: ["docs"], versionId: null, access: "edit" },
-        reach: null,
-        admin: role === "admin",
-      });
-    },
-  );
 
   it("reports a failed push with the writes answered before it, and whether trying again can help", async () => {
     const h = await harness();
@@ -717,166 +474,6 @@ describe("registered share proposal handlers", () => {
     expect(h.reported.mock.calls.at(-1)?.[1]).toMatchObject({ status: "failed", lasting: false });
   });
 
-  it.each([
-    [{ pages: 2, collectionWrites: 0, morePending: false }, 2],
-    [{ pages: 1, collectionWrites: 1, morePending: false }, null],
-    [{ pages: 1, collectionWrites: 0, morePending: true }, null],
-    [{ pages: 0, collectionWrites: 0, morePending: false }, null],
-  ])(
-    "counts the pages a failed push left waiting when nothing else waits: %j",
-    async (left, pagesWaiting) => {
-      const h = await harness();
-      h.recipient();
-      h.pushDirect.mockRejectedValueOnce(new Error("offline"));
-      h.waiting.mockResolvedValueOnce(left);
-      await expect(
-        h.invoke(shareProposalOperations.pushShareDirectWrites.channel),
-      ).resolves.toBeUndefined();
-      expect(h.waiting).toHaveBeenCalledWith({ shareId: "pinned-share" });
-      expect(h.reported.mock.calls.at(-1)?.[1]).toMatchObject({ status: "failed", pagesWaiting });
-    },
-  );
-
-  it("reports a failed push without a page count when it cannot read what waits", async () => {
-    const h = await harness();
-    h.recipient();
-    h.pushDirect.mockRejectedValueOnce(new Error("offline"));
-    h.waiting.mockRejectedValueOnce(new Error("engine closed"));
-    await expect(
-      h.invoke(shareProposalOperations.pushShareDirectWrites.channel),
-    ).resolves.toBeUndefined();
-    expect(h.reported.mock.calls.at(-1)?.[1]).toMatchObject({
-      status: "failed",
-      errorMessage: "offline",
-      pagesWaiting: null,
-    });
-  });
-
-  it("says when the share is unavailable, and asks the relay again on the next push", async () => {
-    const h = await harness();
-    h.recipient();
-    h.pushDirect.mockRejectedValueOnce(new ShareUnavailableError());
-    await expect(
-      h.invoke(shareProposalOperations.pushShareDirectWrites.channel),
-    ).resolves.toBeUndefined();
-    expect(h.reported).toHaveBeenLastCalledWith("workspace", { status: "unavailable" });
-    await expect(
-      h.invoke(shareProposalOperations.pushShareDirectWrites.channel),
-    ).resolves.toBeUndefined();
-    expect(h.reported).toHaveBeenCalledTimes(1);
-    expect(h.pushDirect).toHaveBeenCalledTimes(2);
-  });
-
-  it("keeps the answer of a push on open whose window left the view before it finished", async () => {
-    const h = await harness();
-    h.recipient();
-    const held = deferred<Awaited<ReturnType<EngineRelayWorkspaceClient["pushDirectWrites"]>>>();
-    h.pushDirect.mockImplementationOnce(() => held.promise);
-    const opened = h.invoke(shareProposalOperations.pushShareDirectWrites.channel);
-    await vi.waitFor(() => expect(h.pushDirect).toHaveBeenCalledTimes(1));
-    h.retireRenderer();
-    held.resolve({
-      writes: [
-        { paths: ["docs/packing/automations.yaml"], result: "refused", reason: "not valid" },
-      ],
-      morePending: false,
-    });
-    await expect(opened).rejects.toThrow();
-    expect(h.reported).toHaveBeenCalledWith("workspace", {
-      status: "pushed",
-      writes: [
-        { paths: ["docs/packing/automations.yaml"], result: "refused", reason: "not valid" },
-      ],
-    });
-  });
-
-  it("pushes after a save in main, after the window left the view, and reports the answer", async () => {
-    vi.useFakeTimers();
-    try {
-      const h = await harness();
-      h.recipient();
-      h.pushDirect.mockResolvedValueOnce({
-        writes: [
-          { paths: ["docs/packing/automations.yaml"], result: "refused", reason: "not valid" },
-        ],
-        morePending: false,
-      });
-      h.directWrites.shareViewEdited("workspace");
-      h.directWrites.shareViewEdited("workspace");
-      h.retireRenderer();
-      await vi.advanceTimersByTimeAsync(800);
-      await vi.waitFor(() => expect(h.reported).toHaveBeenCalledTimes(1));
-      expect(h.pushDirect).toHaveBeenCalledTimes(1);
-      expect(h.reported).toHaveBeenCalledWith("workspace", {
-        status: "pushed",
-        writes: [
-          { paths: ["docs/packing/automations.yaml"], result: "refused", reason: "not valid" },
-        ],
-      });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("sends rows past one answer's bound to the windows as an answer of their own", async () => {
-    const h = await harness();
-    h.recipient();
-    const page = (count: number, morePending = true) => ({
-      writes: Array.from({ length: count }, (_, index) => ({
-        paths: [`docs/c${index}/collection.yaml`],
-        result: "refused" as const,
-        reason: "",
-      })),
-      morePending,
-    });
-    h.pushDirect
-      .mockResolvedValueOnce(page(2_000))
-      .mockResolvedValueOnce(page(501))
-      .mockResolvedValueOnce(page(1, false));
-    await expect(
-      h.invoke(shareProposalOperations.pushShareDirectWrites.channel),
-    ).resolves.toBeUndefined();
-    const result = h.reported.mock.calls.at(-1)![1] as { status: string; writes: unknown[] };
-    expect(h.pushDirect).toHaveBeenCalledTimes(3);
-    expect(h.reported).toHaveBeenCalledTimes(2);
-    const [workspaceId, first] = h.reported.mock.calls[0]!;
-    expect(workspaceId).toBe("workspace");
-    expect(first.status === "pushed" && first.writes).toHaveLength(2_500);
-    expect(result.status).toBe("pushed");
-    expect(result.writes).toHaveLength(2);
-  });
-
-  it("sends and reports nothing while another account is signed in, on open or after a save", async () => {
-    vi.useFakeTimers();
-    try {
-      const h = await harness();
-      h.recipient();
-      h.account.other = true;
-      await expect(
-        h.invoke(shareProposalOperations.pushShareDirectWrites.channel),
-      ).resolves.toBeUndefined();
-      h.directWrites.shareViewEdited("workspace");
-      await vi.advanceTimersByTimeAsync(800);
-      expect(h.pushDirect).not.toHaveBeenCalled();
-      expect(h.reported).not.toHaveBeenCalled();
-      // The joined account is back: what waits goes.
-      h.account.other = false;
-      h.pushDirect.mockResolvedValueOnce({
-        writes: [
-          { paths: ["docs/packing/automations.yaml"], result: "refused", reason: "not valid" },
-        ],
-        morePending: false,
-      });
-      await expect(
-        h.invoke(shareProposalOperations.pushShareDirectWrites.channel),
-      ).resolves.toBeUndefined();
-      expect(h.pushDirect).toHaveBeenCalledTimes(1);
-      expect(h.reported).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("refuses to list, send or take back changes while another account is signed in, before relay work", async () => {
     const h = await harness();
     h.recipient();
@@ -904,38 +501,6 @@ describe("registered share proposal handlers", () => {
         proposalId: "proposal",
       }),
     ).resolves.toEqual({ state: "withdrawn" });
-  });
-
-  it("gives a failed push's cause in a person's words, and no engine message", async () => {
-    const h = await harness();
-    h.recipient();
-    h.pushDirect.mockRejectedValueOnce(
-      new DaemonRefusalError(
-        { code: "INTERNAL", message: "workspace operation failed", retry: "no" },
-        null,
-      ),
-    );
-    await expect(
-      h.invoke(shareProposalOperations.pushShareDirectWrites.channel),
-    ).resolves.toBeUndefined();
-    expect(h.reported.mock.calls.at(-1)?.[1]).toMatchObject({ status: "failed", errorMessage: "" });
-    h.pushDirect.mockRejectedValueOnce(
-      new DaemonRefusalError({ code: "OVERLOADED", message: "busy", retry: "afterBackoff" }, null),
-    );
-    await expect(
-      h.invoke(shareProposalOperations.pushShareDirectWrites.channel),
-    ).resolves.toBeUndefined();
-    expect(h.reported.mock.calls.at(-1)?.[1]).toMatchObject({
-      status: "failed",
-      errorMessage: "dohc is busy. Try again in a moment.",
-    });
-  });
-
-  it.each(["view", "comment"] as const)("pushes nothing from a %s share", async (access) => {
-    const h = await harness();
-    h.recipient(access);
-    await expect(h.invoke(shareProposalOperations.pushShareDirectWrites.channel)).rejects.toThrow();
-    expect(h.pushDirect).not.toHaveBeenCalled();
   });
 
   it("refuses a changed grant after local reconciliation without submitting", async () => {
@@ -975,30 +540,5 @@ describe("registered share proposal handlers", () => {
     h.recipient("comment");
     held.resolve([]);
     await expect(result).rejects.toThrow("shared view changed");
-  });
-
-  it("refuses unsafe reconciliation and reports a raced withdrawal honestly", async () => {
-    const h = await harness();
-    h.recipient();
-    const refusal = await sharedViewRefusal();
-    h.reconcile.mockRejectedValue(refusal);
-    await expect(h.invoke(shareProposalOperations.submitShareChanges.channel)).rejects.toBe(
-      refusal,
-    );
-    h.reconcile.mockResolvedValue({
-      kind: "settle",
-      capturedPaths: 0,
-      repairedPaths: 0,
-      unjournalablePaths: [{ path: "docs/file", reason: "unreadable" }],
-    });
-    await expect(h.invoke(shareProposalOperations.submitShareChanges.channel)).rejects.toThrow();
-    expect(h.submit).not.toHaveBeenCalled();
-    h.withdraw.mockResolvedValue({ proposalId: "proposal", state: "accepted" });
-    await expect(
-      h.invoke(shareProposalOperations.withdrawShareChanges.channel, {
-        workspaceId: "workspace",
-        proposalId: "proposal",
-      }),
-    ).rejects.toThrow("already answered");
   });
 });

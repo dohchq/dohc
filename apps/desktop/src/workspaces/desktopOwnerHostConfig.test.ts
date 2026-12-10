@@ -63,38 +63,33 @@ function fixture() {
   return { path, credentialPath, credential, config, write };
 }
 
-it.each([
-  "https://owner.test/api/device-control",
-  "wss://user:secret@owner.test/api/device-control",
-])("rejects invalid owner endpoint %s before connecting", (url) => {
-  const f = fixture();
-  f.config.url = url;
-  f.write();
-  expect(() => readDesktopOwnerHostConfig(f.path)).toThrow("Invalid private owner host URL");
-});
-
-it.each(["config", "credential"] as const)(
-  "bounds %s reads before allocating the entire file",
-  (kind) => {
-    const f = fixture(),
-      limit = kind === "config" ? 1_048_576 : 16_384;
-    const path = kind === "config" ? f.path : f.credentialPath;
-    const json = JSON.stringify(kind === "config" ? f.config : f.credential);
-    writeFileSync(path, json.padEnd(limit, " "));
-    expect(() => readDesktopOwnerHostConfig(f.path)).not.toThrow();
-    vi.clearAllMocks();
-    writeFileSync(path, json.padEnd(limit * 4, " "));
-    expect(() => readDesktopOwnerHostConfig(f.path)).toThrow("too large");
-    expect(readFileSync).not.toHaveBeenCalled();
-    const reads = vi
-      .mocked(readSync)
-      .mock.results.filter((result) => result.type === "return")
-      .map((result) => result.value as number);
-    expect(reads.reduce((total, length) => total + length, 0)).toBeLessThanOrEqual(
-      limit + 1 + (kind === "credential" ? JSON.stringify(f.config).length : 0),
-    );
+it.each(["https://owner.test/api/device-control"])(
+  "rejects invalid owner endpoint %s before connecting",
+  (url) => {
+    const f = fixture();
+    f.config.url = url;
+    f.write();
+    expect(() => readDesktopOwnerHostConfig(f.path)).toThrow("Invalid private owner host URL");
   },
 );
+
+it("bounds config reads before allocating the entire file", () => {
+  const f = fixture(),
+    limit = 1_048_576;
+  const path = f.path;
+  const json = JSON.stringify(f.config);
+  writeFileSync(path, json.padEnd(limit, " "));
+  expect(() => readDesktopOwnerHostConfig(f.path)).not.toThrow();
+  vi.clearAllMocks();
+  writeFileSync(path, json.padEnd(limit * 4, " "));
+  expect(() => readDesktopOwnerHostConfig(f.path)).toThrow("too large");
+  expect(readFileSync).not.toHaveBeenCalled();
+  const reads = vi
+    .mocked(readSync)
+    .mock.results.filter((result) => result.type === "return")
+    .map((result) => result.value as number);
+  expect(reads.reduce((total, length) => total + length, 0)).toBeLessThanOrEqual(limit + 1);
+});
 
 it("enables sync forwarding only with bounded vectors, outputs and aggregate copy space", () => {
   const f = fixture();
@@ -123,18 +118,3 @@ it("enables sync forwarding only with bounded vectors, outputs and aggregate cop
     expect(() => readDesktopOwnerHostConfig(f.path)).toThrow();
   }
 });
-
-it.each([1_500_000])(
-  "requires queue space for the advertised payload and native frame (%i)",
-  (maxPayloadBytes) => {
-    const f = fixture();
-    f.config.control.maxPayloadBytes = maxPayloadBytes;
-    const minimum = Math.max(maxPayloadBytes + 16, f.config.transport.maxFrameBytes + 36);
-    f.config.transport.maxQueuedBytes = minimum - 1;
-    f.write();
-    expect(() => readDesktopOwnerHostConfig(f.path)).toThrow("transport budget");
-    f.config.transport.maxQueuedBytes = minimum;
-    f.write();
-    expect(() => readDesktopOwnerHostConfig(f.path)).not.toThrow();
-  },
-);

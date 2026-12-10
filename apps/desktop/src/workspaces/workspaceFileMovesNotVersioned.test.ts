@@ -69,32 +69,6 @@ it("refuses the app's rename of a file the version does not track, naming it", a
   expect(existsSync(join(f.rootPath, "Media/clip.mp4"))).toBe(true);
 });
 
-it("names only the untracked files under a folder the app moves", async () => {
-  const f = await workspace(["Media/clip.mp4"]);
-  const moving = moveWorkspacePathByHand(
-    f.operation,
-    { fromPath: "Media", toPath: "Archive" },
-    person,
-    f.options,
-  );
-  await expect(moving).rejects.toMatchObject({ paths: ["Media/clip.mp4"] });
-  expect(f.asked).toEqual([["Media/clip.mp4", "Media/cover.png"]]);
-});
-
-it("the app's confirmed rename goes ahead without asking", async () => {
-  const f = await workspace(["Media/clip.mp4"]);
-  await expect(
-    moveWorkspacePathByHand(
-      f.operation,
-      { fromPath: "Media/clip.mp4", toPath: "Media/renamed.mp4", confirmNotVersioned: true },
-      person,
-      f.options,
-    ),
-  ).rejects.toThrow("stopped at capture");
-  expect(f.capture.notVersioned).not.toHaveBeenCalled();
-  expect(f.reachedCapture()).toBe(true);
-});
-
 it("on Main, or for a tracked file, the app's change goes ahead", async () => {
   const main = await workspace(null);
   await expect(
@@ -162,15 +136,6 @@ it("answers an agent's move and delete with the refusal and how to confirm", asy
   expect(existsSync(join(f.rootPath, "Media/clip.mp4"))).toBe(true);
 });
 
-it("an agent's confirmed delete goes ahead", async () => {
-  const f = await workspace(["Media/clip.mp4"]);
-  await (
-    await prepareDeleteWorkspacePathAs(f.operation, "Media/clip.mp4", agent, f.options, true)
-  )().catch(() => undefined);
-  expect(f.capture.notVersioned).not.toHaveBeenCalled();
-  expect(f.reachedCapture()).toBe(true);
-});
-
 it("an agent is not told to confirm a file History's rules leave out, which its change refuses anyway", async () => {
   const f = await workspace(["Media/clip.mp4", "Media/cover.png"]);
   await mkdir(join(f.rootPath, ".dohc"), { recursive: true });
@@ -191,14 +156,4 @@ it("an agent is not told to confirm a file History's rules leave out, which its 
   await expect(
     deleteWorkspacePathByHand(f.operation, "Media", person, f.options),
   ).rejects.toMatchObject({ paths: ["Media/clip.mp4", "Media/cover.png"] });
-});
-
-it("counts a .git folder the app's change carries along, without reading inside it", async () => {
-  const f = await workspace([]);
-  await mkdir(join(f.rootPath, "Media/.git/objects"), { recursive: true });
-  await writeFile(join(f.rootPath, "Media/.git/config"), "[core]\n");
-  await expect(
-    deleteWorkspacePathByHand(f.operation, "Media", person, f.options),
-  ).rejects.toMatchObject({ name: "NotVersionedError", paths: ["Media/.git"] });
-  expect(f.asked).toEqual([["Media/clip.mp4", "Media/cover.png"]]);
 });

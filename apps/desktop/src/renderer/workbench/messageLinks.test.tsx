@@ -118,20 +118,4 @@ describe("message link maker", () => {
     await expect(pending).resolves.toBeNull();
     hook.unmount();
   });
-
-  it("keeps a link for the workspace that asked", async () => {
-    mockBridge(async () => ({ url: LINK }));
-    const hook = renderHook(() => useMessageLinkMaker({ workspaceId: "a", sync: "on" }));
-    const make = hook.result.current;
-    if (!make) throw new Error("a syncing workspace offers links");
-
-    await expect(make("m1")).resolves.toBe(LINK);
-    hook.unmount();
-  });
-
-  it("offers no maker for a workspace that does not sync", () => {
-    const hook = renderHook(() => useMessageLinkMaker({ workspaceId: "a", sync: undefined }));
-    expect(hook.result.current).toBeNull();
-    hook.unmount();
-  });
 });

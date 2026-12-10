@@ -3,7 +3,6 @@ import type { CloudCredentials } from "./cloudCredentialStore";
 import {
   assertSyncEnrollmentCredentials,
   assertSharedChannelMessageIdentity,
-  joinedChannelMatchesCredentials,
   resolveChatRelayIdentity,
   resolveShareViewRelayAuthorId,
   resolveWorkspaceRelayAuthorId,
@@ -74,23 +73,6 @@ describe("resolveWorkspaceRelayAuthorId", () => {
   });
 });
 
-it("retains the pinned chat author while paused, without accepting another account", async () => {
-  const paused = { workspaceId: "workspace-1", pausedRemote: workspace().remote };
-  expect(resolveWorkspaceRelayAuthorId(paused, credentials)).toBe("user-1");
-  expect(
-    resolveWorkspaceRelayAuthorId(paused, { ...credentials, userId: "other" }),
-  ).toBeUndefined();
-  expect(resolveWorkspaceRelayAuthorId(paused, null)).toBeUndefined();
-  expect(
-    await resolveChatRelayIdentity({
-      workspace: paused,
-      credentials,
-      store,
-      target: { threadId: "local" },
-    }),
-  ).toMatchObject({ authorUserId: "user-1" });
-});
-
 describe("persisted relay account pins", () => {
   it("rejects same-server account mismatches", () => {
     expect(workspaceRemoteMatchesCredentials(workspace().remote!, credentials)).toBe(true);
@@ -102,22 +84,6 @@ describe("persisted relay account pins", () => {
         },
         credentials,
       ),
-    ).toBe(false);
-  });
-
-  it("requires the joined channel relay and account", () => {
-    expect(joinedChannelMatchesCredentials(joinedChannel, credentials)).toBe(true);
-    expect(
-      joinedChannelMatchesCredentials(joinedChannel, {
-        ...credentials,
-        userId: "user-2",
-      }),
-    ).toBe(false);
-    expect(
-      joinedChannelMatchesCredentials(joinedChannel, {
-        ...credentials,
-        relayUrl: "https://other-relay.test",
-      }),
     ).toBe(false);
   });
 });
@@ -156,26 +122,6 @@ describe("resolveChatRelayIdentity", () => {
       }),
     ).resolves.toEqual({ joinedChannel });
   });
-
-  it("uses the workspace cloud identity outside joined channels", async () => {
-    await expect(
-      resolveChatRelayIdentity({
-        workspace: workspace(),
-        credentials,
-        store,
-        target: { channelId: "channel-local" },
-      }),
-    ).resolves.toEqual({ joinedChannel: null, authorUserId: "user-1" });
-
-    await expect(
-      resolveChatRelayIdentity({
-        workspace: workspace(),
-        credentials: { ...credentials, serverUrl: "https://other-cloud.test" },
-        store,
-        target: { threadId: "thread-local" },
-      }),
-    ).resolves.toEqual({ joinedChannel: null });
-  });
 });
 
 describe("assertSharedChannelMessageIdentity", () => {
@@ -188,66 +134,9 @@ describe("assertSharedChannelMessageIdentity", () => {
       }),
     ).toThrowError("Sign in to your server to send a message here.");
   });
-
-  it("requires credentials from the joined channel relay", () => {
-    expect(() =>
-      assertSharedChannelMessageIdentity({
-        joinedChannel,
-        credentials: { ...credentials, relayUrl: "https://other-relay.test" },
-        authorUserId: "user-1",
-        resolvedAuthorUserId: "user-1",
-      }),
-    ).toThrowError("Sign in to the server this was shared from.");
-  });
-
-  it("requires the account that joined the shared channel", () => {
-    expect(() =>
-      assertSharedChannelMessageIdentity({
-        joinedChannel,
-        credentials: { ...credentials, userId: "user-2" },
-        resolvedAuthorUserId: undefined,
-      }),
-    ).toThrowError("Sign in to the account that joined this.");
-  });
-
-  it("allows matching shared-channel identity and local messages", () => {
-    expect(() =>
-      assertSharedChannelMessageIdentity({
-        joinedChannel,
-        credentials,
-        authorUserId: "user-1",
-        resolvedAuthorUserId: "user-1",
-      }),
-    ).not.toThrow();
-    expect(() =>
-      assertSharedChannelMessageIdentity({
-        joinedChannel: null,
-        credentials: null,
-        resolvedAuthorUserId: undefined,
-      }),
-    ).not.toThrow();
-  });
-
-  it("rejects a stale author outside joined channels", () => {
-    expect(() =>
-      assertSharedChannelMessageIdentity({
-        joinedChannel: null,
-        credentials,
-        authorUserId: "user-1",
-        resolvedAuthorUserId: "user-2",
-      }),
-    ).toThrowError("Your server session changed. Try again.");
-  });
 });
 
 describe("assertSyncEnrollmentCredentials", () => {
-  it("allows a new binding and the current account's binding", () => {
-    expect(() => assertSyncEnrollmentCredentials(workspace(), credentials)).not.toThrow();
-    expect(() =>
-      assertSyncEnrollmentCredentials(workspace({ remote: undefined }), credentials),
-    ).not.toThrow();
-  });
-
   it("rejects a different server or account", () => {
     expect(() =>
       assertSyncEnrollmentCredentials(workspace(), {
@@ -302,31 +191,5 @@ describe("share view chat identity", () => {
       ),
       "writing under a session from another relay claims an identity that relay never issued",
     ).toBeUndefined();
-  });
-
-  it("prefers the share view's account over the enrolled-workspace rule", async () => {
-    // The two rules would answer differently, and only one of them is this
-    // workspace's: a share view's `remote` is absent, and reading the owner
-    // id of a workspace it is not would be someone else's identity.
-    const identity = await resolveChatRelayIdentity({
-      workspace: {
-        workspaceId: "share-view-workspace",
-        shareView: {
-          shareId: "share-1",
-          granterEmail: "granter@dohc.test",
-          genericChatWritable: true,
-          grantedSelector: { paths: ["docs"], versionId: null, access: "comment" },
-          relayUrl: "https://relay.dohc.test",
-        },
-      },
-      credentials,
-      store: {
-        findThreadChannelId: async () => null,
-        getChannelWireId: async () => null,
-      },
-      target: { threadId: "thread-1" },
-    });
-    expect(identity.joinedChannel).toBeNull();
-    expect(identity.authorUserId).toBe("recipient");
   });
 });

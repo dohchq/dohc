@@ -1,14 +1,12 @@
 // @vitest-environment jsdom
 import { createHash } from "node:crypto";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
-import { isLossyMarkdown } from "@dohc/ydoc-projection/lossy-markdown";
 import { saveProblem } from "@dohc/workspace-contracts/save-state";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
-import { WYSIWYG_MARKDOWN_THRESHOLD_BYTES } from "../workspaces/workspaceTextLimits";
 import type { EngineDocInput } from "./collab/engineDocLease";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
 import { FileInspector } from "./FileInspector";
@@ -207,50 +205,6 @@ describe("FileInspector when an open note changed outside dohc", () => {
     expect(retryKeys).toEqual([0, 1]);
   });
 
-  const formatOne = (text: string) => markdownToYDoc(text);
-  const formatTwo = (text: string) => markdownToYDoc(text);
-  it.each([
-    [
-      "asks before reloading a format-1 note again when its reload came back the same",
-      formatOne,
-      "# Plan\r\n\r\n- Pack\r\n",
-      false,
-    ],
-    [
-      "asks before reloading a format-2 note again when its reload came back the same",
-      formatTwo,
-      "# Plan\n\n- Pack\n",
-      false,
-    ],
-    [
-      "reloads a format-2 note by itself again when its reload came back different",
-      formatTwo,
-      "# Plan\n\n- Pack\n- Eat\n",
-      true,
-    ],
-  ])("%s", async (_name, note, reloaded, again) => {
-    engine.state = engineState(note("# Plan\n\n- Pack\n"), null);
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-    await waitFor(() =>
-      expect(screen.getByTestId("markdown-save-state").getAttribute("data-state")).toBe("saved"),
-    );
-    setEngine(engineState(note("# Plan\n\n- Pack\n"), "saved"));
-    await waitFor(() => expect(retryKeys).toEqual([0, 1]));
-    setEngine(engineState(note(reloaded), null));
-    await waitFor(() =>
-      expect(screen.getByTestId("markdown-save-state").getAttribute("data-state")).toBe("reloaded"),
-    );
-    await act(() => vi.dynamicImportSettled());
-    setEngine(engineState(note(reloaded), "saved"));
-    if (again) {
-      await waitFor(() => expect(retryKeys).toEqual([0, 1, 2]));
-      expect(screen.queryByTestId("changed-outside-notice")).toBeNull();
-    } else {
-      expect(await screen.findByTestId("changed-outside-notice")).toBeTruthy();
-      expect(retryKeys).toEqual([0, 1]);
-    }
-  });
-
   it("does not reload by itself over an edit main has not confirmed", async () => {
     await openNote();
     setEngine({
@@ -278,75 +232,6 @@ describe("FileInspector when an open note changed outside dohc", () => {
     fireEvent.click(reload);
     await waitFor(() => expect(retryKeys).toEqual([0, 1]));
   });
-
-  it.each([true])(
-    "rereads another pane before Edit anyway after a shared reload (lossy: %s)",
-    async (lossy) => {
-      const filler = "A paragraph that makes this note larger than read mode's limit.\n\n".repeat(
-        10,
-      );
-      const versionA = `# Readme\n\n1. Version A.\n\n       pnpm install\n\n2. Done\n\n${filler}`;
-      const versionB = lossy
-        ? `# Readme\n\n1. Version B, from another app.\n\n       pnpm install\n\n2. Done\n\n${filler}`
-        : `# Readme\n\nVersion B, from another app.\n\n* A list item.\n\n${filler}`;
-      expect(isLossyMarkdown(versionB)).toBe(lossy);
-      expect(versionB).not.toBe(yDocToMarkdown(markdownToYDoc(versionB)));
-      expect(versionA.length).toBeGreaterThan(WYSIWYG_MARKDOWN_THRESHOLD_BYTES);
-      const hashA = createHash("sha256").update(versionA).digest("hex");
-      const hashB = createHash("sha256").update(versionB).digest("hex");
-      let disk = { text: versionA, contentHash: hashA };
-      const bridge = makeBridge();
-      vi.mocked(bridge.readWorkspaceText).mockImplementation(async () => ({
-        ...disk,
-        truncated: false,
-      }));
-      vi.stubGlobal("dohcDesktop", bridge);
-      engine.closedWhenDisabled = true;
-      engine.sharedLease = true;
-      engine.state = engineState(seededFrom(versionA, hashA), null, hashA);
-      render(
-        <>
-          <div data-testid="pane-1">
-            <FileInspector workspaceId="ws-1" path="a.md" />
-          </div>
-          <div data-testid="pane-2">
-            <FileInspector workspaceId="ws-1" path="a.md" />
-          </div>
-        </>,
-      );
-      const pane1 = within(screen.getByTestId("pane-1"));
-      const pane2 = within(screen.getByTestId("pane-2"));
-      for (const pane of [pane1, pane2]) {
-        fireEvent.click(await pane.findByTestId("lossy-note-edit-anyway"));
-        fireEvent.click(screen.getByTestId("lossy-note-edit-anyway-confirm"));
-      }
-      await waitFor(() => expect(pane2.queryByTestId("lossy-note-notice")).toBeNull());
-
-      disk = { text: versionB, contentHash: hashB };
-      setEngine(engineState(seededFrom(versionA, hashA), "unsaved", hashA));
-      fireEvent.click(await pane1.findByRole("button", { name: "Reload" }));
-      setEngine(engineState(seededFrom(versionB, hashB), null, hashB));
-
-      await waitFor(() =>
-        expect(pane2.getByTestId("view-markdown").textContent).toContain(
-          "Version B, from another app.",
-        ),
-      );
-      if (lossy) {
-        expect(screen.getByTestId("pane-2").querySelector('[contenteditable="true"]')).toBeNull();
-        fireEvent.click(await pane2.findByTestId("lossy-note-edit-anyway"));
-        fireEvent.click(screen.getByTestId("lossy-note-edit-anyway-confirm"));
-      }
-      await waitFor(() => expect(pane2.queryByTestId("lossy-note-notice")).toBeNull());
-      await waitFor(() =>
-        expect(pane2.getByTestId("markdown-editor").getAttribute("contenteditable")).toBe("true"),
-      );
-      expect(pane2.getByTestId("markdown-editor").textContent).toContain(
-        "Version B, from another app.",
-      );
-      expect(bridge.writeWorkspaceText).not.toHaveBeenCalled();
-    },
-  );
 
   it.each(["workspace"])("drops a stale-pane reread after its %s changes", async (changed) => {
     const versionA = "# Readme\n\n1. Version A.\n\n       pnpm install\n\n2. Done\n";

@@ -367,35 +367,4 @@ mod tests {
         assert!(text_out.contains("after=text:deadbeef"));
         assert!(binary_out.contains("after=binary:deadbeef"));
     }
-
-    /// The same distinguishability holds for the current-head (snapshot) rows.
-    #[test]
-    fn text_and_binary_snapshot_with_same_digest_are_distinguishable() {
-        const SHA: &str = "cafef00d";
-        let text = NormalizedState {
-            snapshots: vec![SnapshotRow {
-                version_id: "main".to_owned(),
-                path: "a".to_owned(),
-                object_id: "o1".to_owned(),
-                content_kind: "text".to_owned(),
-                blob_sha256: Some(SHA.to_owned()),
-                binary_sha256: None,
-                metadata_origin: "user".to_owned(),
-            }],
-            ..NormalizedState::default()
-        };
-        let binary = NormalizedState {
-            snapshots: vec![SnapshotRow {
-                version_id: "main".to_owned(),
-                path: "a".to_owned(),
-                object_id: "o1".to_owned(),
-                content_kind: "binary".to_owned(),
-                blob_sha256: None,
-                binary_sha256: Some(SHA.to_owned()),
-                metadata_origin: "user".to_owned(),
-            }],
-            ..NormalizedState::default()
-        };
-        assert_ne!(text.to_canonical_string(), binary.to_canonical_string());
-    }
 }

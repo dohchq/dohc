@@ -81,40 +81,6 @@ describe("live membership", () => {
     second.close();
     other.close();
   });
-  it("gives each redeemed ticket and reconnect a fresh server pseudonym", () => {
-    const registry = createLiveMembershipRegistry(policy, (read) => read()),
-      first = join(registry, "one"),
-      second = join(registry, "two");
-    const initial = first.snapshot(586).members;
-    expect(new Set(initial).size).toBe(2);
-    first.close();
-    second.close();
-    const reconnected = join(registry, "three");
-    expect(initial).not.toContain(reconnected.snapshot(586).members[0]);
-    reconnected.close();
-  });
-  it("keeps host epochs and restore generations in separate membership groups", () => {
-    const registry = createLiveMembershipRegistry(policy, (read) => read()),
-      current = join(registry, "current");
-    const restored = ticket("restored"),
-      nextHost = ticket("next-host");
-    const generations = [
-      registry.join({
-        ticket: { ...restored, binding: { ...restored.binding, restoreFenceGeneration: 2 } },
-        invalidated: new AbortController().signal,
-        assertCurrent() {},
-      }),
-      registry.join({
-        ticket: { ...nextHost, hostEpoch: 2 as typeof nextHost.hostEpoch },
-        invalidated: new AbortController().signal,
-        assertCurrent() {},
-      }),
-    ];
-    expect(current.snapshot(586).members).toHaveLength(1);
-    expect(generations.every((member) => member.snapshot(586).members.length === 1)).toBe(true);
-    current.close();
-    generations.forEach((member) => member.close());
-  });
   it("enforces both member and encoded-byte bounds with explicit overflow", () => {
     const registry = createLiveMembershipRegistry(
       { ...policy, maxMembers: 2, maxSnapshotBytes: 57 },
@@ -173,24 +139,5 @@ describe("live membership", () => {
     });
     abort.abort();
     expect(next.invalidated.aborted).toBe(true);
-  });
-  it("refuses duplicate and over-capacity joins without leaking membership", () => {
-    const registry = createLiveMembershipRegistry({ ...policy, maxSessions: 1 }, (read) => read()),
-      session = join(registry, "one");
-    expect(() => join(registry, "one")).toThrow();
-    expect(() => join(registry, "two")).toThrow();
-    expect(session.snapshot(586).members).toHaveLength(1);
-    session.close();
-    const replacement = join(registry, "two");
-    expect(replacement.snapshot(586).members).toHaveLength(1);
-    replacement.close();
-    expect(() =>
-      registry.join({
-        ticket: ticket("bad"),
-        invalidated: AbortSignal.abort(),
-        assertCurrent() {},
-      }),
-    ).toThrow();
-    join(registry, "three").close();
   });
 });

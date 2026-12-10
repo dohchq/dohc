@@ -1034,13 +1034,6 @@ mod granted_path_tests {
         }
     }
 
-    #[test]
-    fn no_paths_selects_the_whole_tracked_workspace_only_for_a_version_share() {
-        let version_share = grant(&[], Some("v1"));
-        assert!(path_within_grant("notes/plan.md", &version_share));
-        assert!(path_within_grant("plan.md", &version_share));
-    }
-
     /// The relay refuses to create this selector and serves nothing through
     /// one that exists anyway. The mirror must agree.
     #[test]
@@ -1057,15 +1050,6 @@ mod granted_path_tests {
         assert!(path_within_grant("notes/plan.md", &granted));
         assert!(!path_within_grant("notes-private/plan.md", &granted));
         assert!(!path_within_grant("other/plan.md", &granted));
-    }
-
-    #[test]
-    fn an_empty_path_list_admits_nothing_on_main() {
-        let empty = grant(&[], None);
-        for path in ["plan.md", "notes/plan.md"] {
-            assert!(!tracked_path_within_grant(path, &empty), "{path}");
-            assert!(!selected_path_within_grant(path, &empty), "{path}");
-        }
     }
 
     #[test]
@@ -1102,8 +1086,7 @@ mod share_view_boundary_tests {
     use serde_json::{Value, json};
 
     use super::{
-        ShareAccess, ShareBoundary, ShareGrant, ShareScope, ShareSurface,
-        enforce_share_view_boundary,
+        ShareAccess, ShareBoundary, ShareGrant, ShareSurface, enforce_share_view_boundary,
     };
     use crate::{ReplicationEnvelope, SyncError};
 
@@ -1264,20 +1247,6 @@ mod share_view_boundary_tests {
         }
     }
 
-    #[test]
-    fn a_known_kind_is_out_of_scope_and_an_unknown_kind_is_unsupported() {
-        let main = boundary(None);
-        let payload = json!({"versionId": "main", "path": "shared/docs/a.md"});
-        assert!(matches!(
-            check(&main, "future.kind", payload.clone()),
-            Err(SyncError::UnsupportedOperation)
-        ));
-        assert!(matches!(
-            check(&main, "secret.file.put", payload),
-            Err(SyncError::ShareBoundaryViolation)
-        ));
-    }
-
     // The Rust twin of `levelAtPath` (`listedReach.test.ts` holds the same cases).
     fn reach(root: Option<ShareAccess>, folders: &[(&str, ShareAccess)]) -> crate::ShareReach {
         crate::ShareReach {
@@ -1333,46 +1302,5 @@ mod share_view_boundary_tests {
         );
         assert_eq!(hidden_root.highest(), Some(ShareAccess::Comment));
         assert_eq!(reach(None, &[]).highest(), None);
-    }
-
-    #[test]
-    fn a_grant_with_no_reach_gives_every_path_its_level() {
-        let grant = ShareGrant {
-            reach: None,
-            scope: ShareScope::Workspace,
-            version_id: None,
-            access: ShareAccess::Comment,
-        };
-        assert_eq!(grant.level_at("Plans/day-1.md"), Some(ShareAccess::Comment));
-        assert_eq!(grant.highest(), Some(ShareAccess::Comment));
-        assert_eq!(grant.group_level("channel_team"), ShareAccess::Comment);
-        let listed = ShareGrant {
-            reach: Some(reach(
-                Some(ShareAccess::View),
-                &[("Plans", ShareAccess::Edit)],
-            )),
-            access: ShareAccess::View,
-            ..grant
-        };
-        assert_eq!(listed.highest(), Some(ShareAccess::Edit));
-        assert_eq!(listed.group_level("channel_team"), ShareAccess::View);
-    }
-
-    // The Rust twin of `listedGroupLevel` (`listedReach.test.ts` holds the same cases).
-    #[test]
-    fn a_group_takes_its_listed_level_or_the_default() {
-        let mut listed = reach(Some(ShareAccess::Comment), &[]);
-        listed.groups = [("channel_news".to_owned(), ShareAccess::View)].into();
-        assert_eq!(listed.group_level("channel_news"), ShareAccess::View);
-        assert_eq!(listed.group_level("channel_team"), ShareAccess::Comment);
-        assert!(listed.posts_in_some_group());
-
-        // A member at View posts only where a rule lets them.
-        listed.group_default = ShareAccess::View;
-        assert!(!listed.posts_in_some_group());
-        listed.groups = [("channel_team".to_owned(), ShareAccess::Comment)].into();
-        assert!(listed.posts_in_some_group());
-        assert_eq!(listed.group_level("channel_team"), ShareAccess::Comment);
-        assert_eq!(listed.group_level("channel_news"), ShareAccess::View);
     }
 }

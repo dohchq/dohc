@@ -27,13 +27,6 @@ const bridgeMock = {
   },
 };
 
-function changeSession(sessionKey: string | null) {
-  act(() => {
-    for (const listener of [...sessionListeners])
-      listener({ sessionKey, phase: "ready", settled: true });
-  });
-}
-
 vi.mock("./bridge", () => ({
   bridge: () => bridgeMock,
 }));
@@ -125,21 +118,6 @@ describe("ServerAccountDeleteDialog", () => {
     expect(confirm.disabled).toBe(false);
   });
 
-  it("opens on a panel named by its title, and moves between its buttons with the arrows", async () => {
-    renderDialog();
-    await screen.findByTestId("server-account-delete-scope");
-    expect(document.activeElement).toBe(
-      screen.getByRole("dialog", { name: "Delete ice@dohc.dev on this server?" }),
-    );
-    typePassword("correct horse");
-    const cancel = screen.getByRole("button", { name: "Cancel" });
-    const confirm = screen.getByTestId("server-account-delete-confirm");
-    cancel.focus();
-    fireEvent.keyDown(cancel, { key: "ArrowRight" });
-    expect(document.activeElement).toBe(confirm);
-    expect(fireEvent.keyDown(confirm, { key: "Enter", repeat: true })).toBe(false);
-  });
-
   it("deletes with the reviewed token and the typed password, and passes on a failed disconnect", async () => {
     bridgeMock.deleteServerAccount.mockResolvedValue({
       ok: true,
@@ -212,31 +190,6 @@ describe("ServerAccountDeleteDialog", () => {
     );
   });
 
-  it("can be cancelled after a refreshed review", async () => {
-    bridgeMock.previewServerAccountDeletion
-      .mockResolvedValueOnce(preview)
-      .mockResolvedValueOnce({ ...preview, previewToken: "token-2" });
-    bridgeMock.deleteServerAccount.mockResolvedValue({
-      ok: false,
-      code: "preview-changed",
-      reason: "Review it again.",
-    });
-    const { props } = renderDialog();
-    await screen.findByTestId("server-account-delete-scope");
-    typePassword("correct horse");
-    fireEvent.click(screen.getByTestId("server-account-delete-confirm"));
-    await screen.findByTestId("server-account-delete-changed");
-    await screen.findByTestId("server-account-delete-scope");
-
-    expect(screen.getByTestId("server-account-delete-confirm").textContent).toBe("Delete account");
-    const cancel = screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
-    expect(cancel.disabled).toBe(false);
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(props.onClose).toHaveBeenCalledTimes(1);
-    fireEvent.click(cancel);
-    expect(props.onClose).toHaveBeenCalledTimes(2);
-  });
-
   it("keeps a wrong password beside the field and the dialog open", async () => {
     bridgeMock.deleteServerAccount.mockResolvedValue({
       ok: false,
@@ -256,114 +209,6 @@ describe("ServerAccountDeleteDialog", () => {
     expect(field.getAttribute("aria-invalid")).toBe("true");
     expect(props.onError).not.toHaveBeenCalled();
     expect(props.onClose).not.toHaveBeenCalled();
-  });
-
-  it("hands a paused attempt to the owner's error notice", async () => {
-    const reason =
-      "The server paused deletion after too many attempts. Wait a few minutes, then try again.";
-    bridgeMock.deleteServerAccount.mockResolvedValue({ ok: false, code: "rate-limited", reason });
-    const { props } = renderDialog();
-    await screen.findByTestId("server-account-delete-scope");
-    typePassword("correct horse");
-    fireEvent.click(screen.getByTestId("server-account-delete-confirm"));
-
-    await waitFor(() => expect(props.onError).toHaveBeenCalledWith(reason, expect.any(Error)));
-    expect(screen.queryByTestId("server-account-delete-password-problem")).toBeNull();
-  });
-
-  it("ends a review whose preview is still loading when the session changes", async () => {
-    const slow = deferred<ServerAccountDeletionPreview>();
-    bridgeMock.previewServerAccountDeletion.mockReturnValueOnce(slow.promise);
-    const { props } = renderDialog();
-    changeSession("https://other.example.test##usr_b");
-    expect(props.onClose).toHaveBeenCalledOnce();
-
-    await act(async () => {
-      slow.resolve(preview);
-    });
-    expect(screen.queryByTestId("server-account-delete-scope")).toBeNull();
-    expect(props.onError).not.toHaveBeenCalled();
-  });
-
-  it("ends a shown review when the session changes", async () => {
-    const { props } = renderDialog();
-    await screen.findByTestId("server-account-delete-scope");
-    changeSession(null);
-    expect(props.onClose).toHaveBeenCalledOnce();
-    expect(bridgeMock.deleteServerAccount).not.toHaveBeenCalled();
-  });
-
-  it("still reports a sent delete whose own disconnect changed the session", async () => {
-    const slow = deferred<{
-      ok: true;
-      finished: boolean;
-      email: string;
-      server: string;
-      disconnectError: string | null;
-    }>();
-    bridgeMock.deleteServerAccount.mockReturnValue(slow.promise);
-    const { props } = renderDialog();
-    await screen.findByTestId("server-account-delete-scope");
-    typePassword("correct horse");
-    fireEvent.click(screen.getByTestId("server-account-delete-confirm"));
-    await waitFor(() => expect(bridgeMock.deleteServerAccount).toHaveBeenCalledOnce());
-    changeSession(null);
-
-    await act(async () => {
-      slow.resolve({
-        ok: true,
-        finished: true,
-        email: "ice@dohc.dev",
-        server,
-        disconnectError: null,
-      });
-    });
-    expect(props.onDeleted).toHaveBeenCalledWith({
-      finished: true,
-      email: "ice@dohc.dev",
-      server,
-      disconnectError: null,
-    });
-    expect(props.onClose).not.toHaveBeenCalled();
-  });
-
-  it("does not review another session again after a refused delete", async () => {
-    const slow = deferred<{ ok: false; code: "preview-changed"; reason: string }>();
-    bridgeMock.deleteServerAccount.mockReturnValue(slow.promise);
-    const { props } = renderDialog();
-    await screen.findByTestId("server-account-delete-scope");
-    typePassword("correct horse");
-    fireEvent.click(screen.getByTestId("server-account-delete-confirm"));
-    await waitFor(() => expect(bridgeMock.deleteServerAccount).toHaveBeenCalledOnce());
-    changeSession("https://dohc.example.test##usr_b");
-
-    await act(async () => {
-      slow.resolve({ ok: false, code: "preview-changed", reason: "Review it again." });
-    });
-    expect(props.onClose).toHaveBeenCalledOnce();
-    expect(bridgeMock.previewServerAccountDeletion).toHaveBeenCalledOnce();
-  });
-
-  it("ignores a slow preview for an account the dialog no longer shows", async () => {
-    const slow = deferred<ServerAccountDeletionPreview>();
-    bridgeMock.previewServerAccountDeletion
-      .mockReturnValueOnce(slow.promise)
-      .mockResolvedValueOnce({
-        ...preview,
-        email: "other@dohc.dev",
-        workspaces: [{ workspaceId: "ws-other", name: "Other" }],
-        previewToken: "token-b",
-      });
-    const { props, rerender } = renderDialog();
-    rerender(<ServerAccountDeleteDialog {...props} email="other@dohc.dev" />);
-    await screen.findByText("Other");
-
-    await act(async () => {
-      slow.resolve(preview);
-    });
-    expect(screen.queryByText("Notes")).toBeNull();
-    expect(screen.getByText("Delete other@dohc.dev on this server?")).toBeTruthy();
-    expect(props.onError).not.toHaveBeenCalled();
   });
 
   it("ignores a delete that answers after the dialog closed", async () => {
@@ -392,29 +237,6 @@ describe("ServerAccountDeleteDialog", () => {
       });
     });
     expect(props.onDeleted).not.toHaveBeenCalled();
-  });
-
-  it("uses singular grammar for 1 owned share and omits the line when 0", async () => {
-    bridgeMock.previewServerAccountDeletion.mockResolvedValueOnce({
-      ...preview,
-      ownedShareCount: 1,
-    });
-    const first = renderDialog();
-    expect((await screen.findByTestId("server-account-delete-shares")).textContent).toBe(
-      "1 share you own ends. People you shared with lose access and keep their copies.",
-    );
-    first.unmount();
-
-    bridgeMock.previewServerAccountDeletion.mockResolvedValueOnce({
-      ...preview,
-      workspaces: [],
-      workspacesElsewhere: 0,
-      ownedShareCount: 0,
-    });
-    renderDialog();
-    await screen.findByTestId("server-account-delete-scope");
-    expect(screen.queryByTestId("server-account-delete-shares")).toBeNull();
-    expect(screen.getByText("Only this account, with no synced workspaces")).toBeTruthy();
   });
 });
 

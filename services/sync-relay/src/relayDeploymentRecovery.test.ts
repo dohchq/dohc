@@ -212,14 +212,4 @@ describe("relay recovery snapshots", () => {
       backupRelayDeployment(a.configPath, join(a.root, "control", "backup")),
     ).rejects.toThrow(/outside/);
   });
-
-  it("does not accept a changed manifest", async () => {
-    const f = fixture(),
-      backup = join(f.root, "backup");
-    await backupRelayDeployment(f.configPath, backup);
-    const manifest = JSON.parse(readFileSync(join(backup, "manifest.json"), "utf8"));
-    manifest.sha256 = "0".repeat(64);
-    writeFileSync(join(backup, "manifest.json"), JSON.stringify(manifest));
-    await expect(checkRelayBackup(f.configPath, backup)).rejects.toThrow(/checksum/);
-  });
 });

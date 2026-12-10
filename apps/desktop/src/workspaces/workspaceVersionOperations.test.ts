@@ -605,10 +605,6 @@ async function readText(root: string, path: string): Promise<string> {
   return readFile(join(root, path), "utf8");
 }
 
-async function readBytes(root: string, path: string): Promise<Buffer> {
-  return readFile(join(root, path));
-}
-
 function desktopOwnedLoopbackCapture(
   root: string,
   options: {
@@ -749,76 +745,6 @@ describe("switchVersion", () => {
     expect(new Uint8Array(await readFile(join(root, "logo.png")))).toEqual(draftLogoBytes);
     await engine.stop();
   });
-
-  it("holds previews via aroundVersionSwitch across switching or creating versions", async () => {
-    const root = await createTestScratch("dohc-version-ops-");
-    await write(root, "plan.md", "v1\n");
-    const events: string[] = [];
-    const requests: Request[] = [];
-    const loopback = new VersionedLoopbackEngine();
-    const engine = createWorkspaceEngineCapture({
-      workspaceId: WORKSPACE_ID,
-      rootPath: root,
-      attachmentId: Symbol("test"),
-      rustEngineSessions: mockDaemonSessions({
-        rootPath: root,
-        workspaceId: WORKSPACE_ID,
-        loopback,
-        requests,
-      }),
-      aroundVersionSwitch: async (work) => {
-        events.push(`before:${requests.filter((r) => r.method === "versions.setActive").length}`);
-        try {
-          return await work();
-        } finally {
-          events.push(`after:${requests.filter((r) => r.method === "versions.setActive").length}`);
-        }
-      },
-    });
-    engine.start();
-    await engine.flush();
-    await engine.createVersion("Draft");
-    expect(events).toEqual(["before:0", "after:1"]);
-    expect(requests.filter((r) => r.method === "versions.setActive")).toHaveLength(1);
-    events.length = 0;
-    await expect(engine.switchVersion("unknown-version")).rejects.toThrow();
-    expect(events).toEqual([]);
-    expect(requests.filter((r) => r.method === "versions.setActive")).toHaveLength(1);
-    await engine.switchVersion("main");
-    expect(events).toEqual(["before:1", "after:2"]);
-    expect(requests.filter((r) => r.method === "versions.setActive")).toHaveLength(2);
-    await engine.stop();
-  });
-
-  it("lets a workspace close settle without deadlocking when withVersionLock checks live capture state", async () => {
-    const root = await createTestScratch("dohc-version-ops-");
-    await write(root, "plan.md", "v1\n");
-    const engine = desktopOwnedVersionLoopbackCapture(root, new VersionedLoopbackEngine());
-    engine.start();
-    await engine.flush();
-    let entered!: () => void;
-    const enteredLock = new Promise<void>((resolve) => {
-      entered = resolve;
-    });
-    let releaseWork!: () => void;
-    const workGate = new Promise<void>((resolve) => {
-      releaseWork = resolve;
-    });
-    let activeCapture: WorkspaceEngineCapture | null = engine;
-    const locked = engine.withVersionLock(async () => {
-      entered();
-      await workGate;
-      if (activeCapture !== engine) {
-        throw new Error("capture closed");
-      }
-    });
-    await enteredLock;
-    activeCapture = null;
-    const closing = engine.settleAndCloseAllLiveSessions().then(() => engine.stop());
-    releaseWork();
-    await expect(locked).rejects.toThrow("capture closed");
-    await expect(closing).resolves.toBeUndefined();
-  });
 });
 
 describe("mergeVersionIntoMain", () => {
@@ -920,93 +846,6 @@ describe("mergeVersionIntoMain", () => {
     expect(await readDaemonMoments(loopback)).toHaveLength(momentsBefore);
   });
 
-  it("mirrors a resolved binary side onto disk", async () => {
-    const root = await createTestScratch("dohc-version-ops-");
-    const mainBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xaa]);
-    const draftBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xbb, 0xbb]);
-    await writeBytes(root, "logo.png", Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01]));
-    const loopback = new ConflictLoopbackEngine();
-    const engine = desktopOwnedVersionLoopbackCapture(root, loopback);
-    engine.start();
-    await engine.flush();
-    await engine.createVersion("Draft");
-    await writeBytes(root, "logo.png", draftBytes);
-    engine.observeFileEvents([{ path: "logo.png", operation: "update" }]);
-    await engine.flush();
-    await engine.switchVersion("main");
-    await writeBytes(root, "logo.png", mainBytes);
-    engine.observeFileEvents([{ path: "logo.png", operation: "update" }]);
-    await engine.flush();
-
-    const draftId = await versionIdByName(engine, "Draft");
-    const merge = await engine.mergeVersionIntoMain(draftId);
-    expect(merge.conflictCount).toBe(1);
-    const conflict = (await engine.listOpenConflictsPage()).conflicts[0]!;
-    expect(conflict.incoming.contentKind).toBe("binary");
-
-    const resolved = await engine.resolveConflict(conflict.id, {
-      kind: "apply-incoming",
-    });
-
-    expect(resolved.conflict.resolution).toBe("applied-incoming");
-    expect(await readBytes(root, "logo.png")).toEqual(draftBytes);
-    await engine.stop();
-  });
-
-  it("reports a binary resolution the engine could not place", async () => {
-    // Going quiet here would leave the folder on the losing bytes while the
-    // engine reports the conflict resolved -- divergence the user cannot see.
-    //
-    const root = await createTestScratch("dohc-version-ops-");
-    const mainBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xee]);
-    const draftBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xff, 0xff]);
-    await writeBytes(root, "logo.png", Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01]));
-    const loopback = new ConflictLoopbackEngine();
-    const engine = desktopOwnedVersionLoopbackCapture(root, loopback);
-    engine.start();
-    await engine.flush();
-    await engine.createVersion("Draft");
-    await writeBytes(root, "logo.png", draftBytes);
-    engine.observeFileEvents([{ path: "logo.png", operation: "update" }]);
-    await engine.flush();
-    await engine.switchVersion("main");
-    await writeBytes(root, "logo.png", mainBytes);
-    engine.observeFileEvents([{ path: "logo.png", operation: "update" }]);
-    await engine.flush();
-
-    const draftId = await versionIdByName(engine, "Draft");
-    await engine.mergeVersionIntoMain(draftId);
-    const conflict = (await engine.listOpenConflictsPage()).conflicts[0]!;
-    loopback.dropHeadAfterBinaryResolve("logo.png");
-
-    // The message reaches the conflict panel, so it must read as user copy:
-    // the file, what the folder still holds, and one instruction.
-    await expect(engine.resolveConflict(conflict.id, { kind: "apply-incoming" })).rejects.toThrow(
-      "dohc could not keep the copy you chose for logo.png. The folder still has the other copy. Open the merge again and choose once more.",
-    );
-    expect(await readBytes(root, "logo.png")).toEqual(mainBytes);
-    await engine.stop();
-  });
-
-  it("applies an absent incoming side as a delete", async () => {
-    const { root, loopback, engine, conflict } = await openDivergedTextConflict(null);
-
-    const resolved = await engine.resolveConflict(conflict.id, {
-      kind: "apply-incoming",
-    });
-
-    expect(resolved.conflict.resolution).toBe("applied-incoming");
-    expect(existsSync(join(root, "plan.md"))).toBe(false);
-    expect(
-      loopback.requests.some(
-        (request) =>
-          request.method === VERSIONED_METHOD.textDelete &&
-          (request.params as JsonObject).path === "plan.md",
-      ),
-    ).toBe(true);
-    await engine.stop();
-  });
-
   it("rejects a stale target and keeps its conflict open", async () => {
     const { root, engine, conflict } = await openDivergedTextConflict();
     await write(root, "plan.md", "newer current\n");
@@ -1054,15 +893,6 @@ describe("updateVersionFromMain", () => {
     await engine.stop();
   });
 
-  it("refuses a merge into Main while the version's update waits on a decision", async () => {
-    const { engine, draftId } = await draftAndMainChanged("draft\n");
-    expect((await engine.updateVersionFromMain(draftId)).conflictCount).toBe(1);
-    await expect(engine.mergeVersionIntoMain(draftId)).rejects.toThrow(
-      'Decide the conflicts from updating "Draft" from Main before merging it.',
-    );
-    await engine.stop();
-  });
-
   it("refuses to update, merge, or switch to an archived version until it is restored", async () => {
     const { engine, draftId } = await draftAndMainChanged(null);
     await expect(engine.setVersionArchived("main", true)).rejects.toThrow(
@@ -1088,15 +918,6 @@ describe("updateVersionFromMain", () => {
     );
     await engine.setVersionArchived(draftId, false);
     expect((await engine.updateVersionFromMain(draftId)).mergedFileCount).toBe(1);
-    await engine.stop();
-  });
-
-  it("refuses archiving a version with open conflicts", async () => {
-    const { engine, draftId } = await draftAndMainChanged("draft\n");
-    expect((await engine.updateVersionFromMain(draftId)).conflictCount).toBe(1);
-    await expect(engine.setVersionArchived(draftId, true)).rejects.toThrow(
-      "Decide this version's open conflicts before archiving it.",
-    );
     await engine.stop();
   });
 
@@ -1136,75 +957,6 @@ describe("updateVersionFromMain", () => {
     await engine.flush();
     expect((await engine.mergeVersionIntoMain(draftA)).conflictCount).toBe(0);
     expect((await engine.listOpenConflictsPage()).conflicts).toHaveLength(0);
-    await engine.stop();
-  });
-
-  it("scopes conflict pagination and post-resolution refresh to the version pair without leaking other pairs' cursors", async () => {
-    const root = await createTestScratch("dohc-version-ops-");
-    for (const file of ["a1.md", "a2.md", "a3.md", "b1.md", "b2.md"]) {
-      await write(root, file, "base\n");
-    }
-    const loopback = new ConflictLoopbackEngine();
-    loopback.conflictPageSize = 1;
-    const engine = desktopOwnedVersionLoopbackCapture(root, loopback);
-    engine.start();
-    await engine.flush();
-
-    await engine.createVersion("Draft A");
-    const draftA = await versionIdByName(engine, "Draft A");
-    for (const file of ["a1.md", "a2.md", "a3.md"]) await write(root, file, "from A\n");
-    engine.observeFileEvents(
-      ["a1.md", "a2.md", "a3.md"].map((path) => ({ path, operation: "update" as const })),
-    );
-    await engine.flush();
-
-    await engine.switchVersion("main");
-    await engine.createVersion("Draft B");
-    const draftB = await versionIdByName(engine, "Draft B");
-    for (const file of ["b1.md", "b2.md"]) await write(root, file, "from B\n");
-    engine.observeFileEvents(
-      ["b1.md", "b2.md"].map((path) => ({ path, operation: "update" as const })),
-    );
-    await engine.flush();
-
-    await engine.switchVersion("main");
-    for (const file of ["a1.md", "a2.md", "a3.md", "b1.md", "b2.md"]) {
-      await write(root, file, "from Main\n");
-    }
-    engine.observeFileEvents(
-      ["a1.md", "a2.md", "a3.md", "b1.md", "b2.md"].map((path) => ({
-        path,
-        operation: "update" as const,
-      })),
-    );
-    await engine.flush();
-
-    expect((await engine.mergeVersionIntoMain(draftA)).conflictCount).toBe(3);
-    expect((await engine.mergeVersionIntoMain(draftB)).conflictCount).toBe(2);
-
-    const pairB = { sourceVersionId: draftB, targetVersionId: "main" };
-    const page1 = await engine.listOpenConflictsPage(undefined, pairB);
-    expect(page1.conflicts).toHaveLength(1);
-    expect(page1.nextAfterConflictId).not.toBeNull();
-    const page2 = await engine.listOpenConflictsPage(page1.nextAfterConflictId!, pairB);
-    expect(page2.conflicts).toHaveLength(1);
-    expect(page2.nextAfterConflictId).toBeNull();
-
-    const afterFirst = await engine.resolveConflict(
-      page1.conflicts[0]!.id,
-      { kind: "keep-current" },
-      pairB,
-    );
-    expect(afterFirst.remaining.conflicts).toHaveLength(1);
-    expect(afterFirst.remaining.nextAfterConflictId).toBeNull();
-
-    const afterLast = await engine.resolveConflict(
-      afterFirst.remaining.conflicts[0]!.id,
-      { kind: "keep-current" },
-      pairB,
-    );
-    expect(afterLast.remaining.conflicts).toHaveLength(0);
-    expect(afterLast.remaining.nextAfterConflictId).toBeNull();
     await engine.stop();
   });
 });

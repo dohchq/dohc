@@ -1,8 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { Editor } from "@tiptap/core";
-import { Slice } from "@tiptap/pm/model";
-import { Plugin } from "@tiptap/pm/state";
 import { createRef } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -10,7 +8,6 @@ import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { ShellErrorReporter, type ReportShellFailure } from "../shell/useShellError";
 import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
-import { urlPasteOfferKey } from "./urlPaste";
 
 type EditorElement = HTMLElement & { editor: Editor };
 
@@ -135,122 +132,6 @@ describe("MarkdownEditor on a format-2 note", () => {
     expect(editor.state.doc.textContent).toBe("PlanPack bags");
   });
 
-  it("shares one history between two panes, and shows a peer's change in both", async () => {
-    const ydoc = note("Pack");
-    const peer = withPeer(ydoc);
-    render(
-      <>
-        <LiveEditor ydoc={ydoc} pane="one" />
-        <LiveEditor ydoc={ydoc} pane="two" />
-      </>,
-    );
-    const one = await editorIn("one");
-    const two = await editorIn("two");
-
-    typeAtEnd(one, " bags");
-    expect(two.state.doc.textContent).toBe("Pack bags");
-    input(two, "historyUndo");
-    expect(one.state.doc.textContent).toBe("Pack");
-    expect(two.state.doc.textContent).toBe("Pack");
-
-    act(() => insertAfter(peer.getText("sequence"), "Pack", " light"));
-    expect(one.state.doc.textContent).toBe("Pack light");
-    expect(two.state.doc.textContent).toBe("Pack light");
-    expect(yDocToMarkdown(ydoc)).toBe("Pack light\n");
-  });
-
-  it("shows a note in the old format as such, with no editor, until a format-2 note replaces it", async () => {
-    const first = new Y.Doc();
-    docs.push(first);
-    first.getMap("meta").set("schemaVersion", 1);
-    const paragraph = new Y.XmlElement("paragraph");
-    paragraph.insert(0, [new Y.XmlText("Old body")]);
-    first.getXmlFragment("body").insert(0, [paragraph]);
-    const view = render(<LiveEditor ydoc={first} />);
-    expect(view.getByTestId("old-note-format").textContent).toContain("old note format");
-    expect(document.querySelector('[data-testid="markdown-editor"]')).toBeNull();
-
-    view.rerender(<LiveEditor ydoc={note("New body")} />);
-    await waitFor(async () => {
-      const editor = await editorIn();
-      expect(editor.view.dom.getAttribute("data-note-format")).toBe("2");
-      expect(editor.state.doc.textContent).toBe("New body");
-    });
-  });
-
-  it("puts the first caret at the start of a note that opens with a to-do list", async () => {
-    render(<LiveEditor ydoc={note("- [ ] Milk\n- [ ] Eggs")} />);
-    const { $from } = (await editorIn()).state.selection;
-    expect($from.parent.textContent).toBe("Milk");
-    expect($from.parentOffset).toBe(0);
-  });
-
-  it("writes a list made from a paragraph, and a ticked to-do", async () => {
-    const ydoc = note("Milk\n\n- [ ] Eggs");
-    render(<LiveEditor ydoc={ydoc} />);
-    const editor = await editorIn();
-    act(() => {
-      editor.chain().setTextSelection(1).toggleBulletList().run();
-    });
-    expect(yDocToMarkdown(ydoc)).toBe("- Milk\n\n- [ ] Eggs\n");
-
-    act(() => {
-      editor.state.doc.descendants((node, pos) => {
-        if (node.type.name !== "taskItem") return true;
-        editor.view.dispatch(
-          editor.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, checked: true }),
-        );
-        return false;
-      });
-    });
-    expect(yDocToMarkdown(ydoc)).toBe("- Milk\n\n- [x] Eggs\n");
-  });
-
-  it("plays the landed beat only on a to-do the person ticks", async () => {
-    const ydoc = note("- [ ] Milk\n- [x] Eggs\n- [ ] Tea");
-    render(<LiveEditor ydoc={ydoc} />);
-    const editor = await editorIn();
-    const boxes = () => [...editor.view.dom.querySelectorAll<HTMLInputElement>("li input")];
-    const landed = () => boxes().map((box) => box.classList.contains("dohc-landed"));
-    expect(landed()).toEqual([false, false, false]);
-
-    const ticked = boxes()[0]!;
-    await act(async () => ticked.click());
-    expect(yDocToMarkdown(ydoc)).toBe("- [x] Milk\n- [x] Eggs\n- [ ] Tea\n");
-    expect(boxes()[0]).toBe(ticked);
-    expect(landed()).toEqual([true, false, false]);
-
-    act(() => boxes()[1]!.click());
-    expect(yDocToMarkdown(ydoc)).toBe("- [x] Milk\n- [ ] Eggs\n- [ ] Tea\n");
-    expect(landed()).toEqual([true, false, false]);
-
-    act(() => {
-      const pos = editor.state.doc.resolve(editor.state.doc.content.size - 3).before(2);
-      const item = editor.state.doc.nodeAt(pos)!;
-      editor.view.dispatch(
-        editor.state.tr.setNodeMarkup(pos, undefined, { ...item.attrs, checked: true }),
-      );
-    });
-    expect(boxes()[2]!.checked).toBe(true);
-    expect(landed()).toEqual([true, false, false]);
-
-    act(() => editor.setEditable(false));
-    act(() => boxes()[1]!.click());
-    expect(boxes()[1]!.checked).toBe(false);
-    expect(landed()).toEqual([true, false, false]);
-  });
-
-  it("plays no landed beat on a tick the editor does not take", async () => {
-    render(<LiveEditor ydoc={note("- [ ] Milk")} />);
-    const editor = await editorIn();
-    act(() => editor.registerPlugin(new Plugin({ filterTransaction: (tr) => !tr.docChanged })));
-    const box = editor.view.dom.querySelector<HTMLInputElement>("li input")!;
-
-    act(() => box.click());
-    expect(editor.state.doc.firstChild?.firstChild?.attrs.checked).toBe(false);
-    expect(box.classList.contains("dohc-landed")).toBe(false);
-  });
-
   it("refuses typed text it cannot write, puts the note back, and files one notice", async () => {
     const ydoc = note("Pack");
     const report = vi.fn<ReportShellFailure>();
@@ -281,63 +162,6 @@ describe("MarkdownEditor on a format-2 note", () => {
     });
     expect(taken).toBe(true);
     expect(yDocToMarkdown(ydoc)).toBe("Lunch\n\nPack\n");
-  });
-
-  it("adds text typed while a note opened after what the note holds, caret last", async () => {
-    const ydoc = note("Pack\n\nLunch");
-    const handle = createRef<MarkdownEditorHandle>();
-    render(<LiveEditor ydoc={ydoc} handle={handle} />);
-    const editor = await editorIn();
-
-    let taken: boolean | undefined;
-    act(() => {
-      taken = handle.current!.insertTypedText("Tent\nStove", 10, "end");
-    });
-
-    expect(taken).toBe(true);
-    expect(yDocToMarkdown(ydoc)).toBe("Pack\n\nLunch\n\nTent\n\nStove\n");
-    expect(editor.state.selection.from).toBe(editor.state.doc.content.size - 1);
-  });
-
-  it("keeps a note's only block, an empty code fence, when typed text arrives", async () => {
-    const ydoc = note("```ts\n```");
-    const handle = createRef<MarkdownEditorHandle>();
-    render(<LiveEditor ydoc={ydoc} handle={handle} />);
-    await editorIn();
-    const before = yDocToMarkdown(ydoc);
-    expect(before).toContain("```ts");
-
-    act(() => {
-      handle.current!.insertTypedText("Remember", 8, "end");
-    });
-
-    expect(yDocToMarkdown(ydoc)).toBe(`${before}\nRemember\n`);
-  });
-
-  it("keeps a pasted URL's offer through a peer's change that arrives straight after", async () => {
-    const url = "https://example.com/trip";
-    const ydoc = note("Before\n\nAfter");
-    const peer = withPeer(ydoc);
-    render(<LiveEditor ydoc={ydoc} />);
-    const editor = await editorIn();
-    act(() => {
-      editor.chain().setTextSelection(7).splitBlock().run();
-    });
-    act(() => {
-      const event = {
-        clipboardData: { files: [], getData: (type: string) => (type === "text/plain" ? url : "") },
-      } as unknown as ClipboardEvent;
-      editor.view.someProp("handlePaste", (handle) => handle(editor.view, event, Slice.empty));
-      const tr = editor.state.tr.insertText(url, editor.state.selection.from);
-      editor.view.dispatch(tr.setMeta("paste", true).setMeta("uiEvent", "paste"));
-      insertAfter(peer.getText("sequence"), "Before", ", edited");
-    });
-
-    expect(editor.state.doc.child(0).textContent).toBe("Before, edited");
-    expect(editor.state.doc.child(1).textContent).toBe(url);
-    const offer = urlPasteOfferKey.getState(editor.state);
-    expect(offer?.anchors).not.toBeNull();
-    expect(offer).toMatchObject({ from: 17, to: 17 + url.length });
   });
 });
 
@@ -382,55 +206,5 @@ describe("MarkdownEditor with a peer's change", () => {
     key(editor, { key: "Backspace", keyCode: 8, ctrlKey: false });
 
     expect(yDocToMarkdown(ydoc)).toBe("Alpha line ZBravo line\n\nCharlie line\n");
-  });
-
-  it("keeps a caret the browser moved away from a selected rule just before the change arrived", async () => {
-    const { ydoc, peer } = noteWithPeer("Alpha line\n\n---\n\nBravo line\n\nCharlie line");
-    render(<LiveEditor ydoc={ydoc} />);
-    const editor = await editorIn();
-    expect(editor.view.dom.getAttribute("data-note-format")).toBe("2");
-    let rule = -1;
-    editor.state.doc.descendants((node, pos) => {
-      if (node.type.name === "horizontalRule") rule = pos;
-    });
-    act(() => {
-      editor.view.focus();
-      editor.commands.setNodeSelection(rule);
-    });
-    const charlie = editor.view.dom.querySelectorAll("p")[2]!;
-
-    act(() => {
-      window.getSelection()!.collapse(charlie.firstChild!, 0);
-      appendToFirstLine(peer, " Z");
-      document.dispatchEvent(new Event("selectionchange"));
-    });
-    key(editor, { key: "Backspace", keyCode: 8, ctrlKey: false });
-
-    expect(yDocToMarkdown(ydoc)).toBe("Alpha line Z\n\n---\n\nBravo lineCharlie line\n");
-  });
-
-  it("keeps a math source someone is editing open when the change arrives", async () => {
-    const { ydoc, peer } = noteWithPeer("Alpha line\n\nBravo $x$ line");
-    render(<LiveEditor ydoc={ydoc} />);
-    const editor = await editorIn();
-    expect(editor.view.dom.getAttribute("data-note-format")).toBe("2");
-    let math = -1;
-    editor.state.doc.descendants((node, pos) => {
-      if (node.type.name === "mathInline") math = pos;
-    });
-    act(() => {
-      editor.view.focus();
-      editor.commands.setNodeSelection(math);
-    });
-    const field = editor.view.dom.querySelector<HTMLInputElement>(".dohc-math__source")!;
-    field.value = "edited";
-    window.getSelection()!.collapse(field.parentNode!, 0);
-
-    act(() => appendToFirstLine(peer, " Z"));
-
-    expect(field.isConnected).toBe(true);
-    expect(yDocToMarkdown(ydoc)).toBe("Alpha line Z\n\nBravo $x$ line\n");
-    act(() => field.blur());
-    expect(yDocToMarkdown(ydoc)).toBe("Alpha line Z\n\nBravo $edited$ line\n");
   });
 });

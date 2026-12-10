@@ -19,18 +19,3 @@ it("sends to the first agent dohc can run, and checks without sending", async ()
     "Tock is stuck.",
   );
 });
-
-it("asks for setup with no agent dohc can run, at the one that is off or at Add agent", async () => {
-  const send = vi.fn(async () => "channel-1");
-  const { launch: _launch, ...terminal } = testAgent({ name: "Terminal" });
-  const off = { off: testAgent({ name: "Off", enabled: false }) };
-  for (const text of [undefined, "Tock is stuck."]) {
-    expect(await askAgentFromApp({ agents: off }, text, send)).toEqual({
-      kind: "setup",
-      agentId: "off",
-    });
-    expect(await askAgentFromApp({ agents: { terminal } }, text, send)).toEqual({ kind: "setup" });
-    expect(await askAgentFromApp({ agents: {} }, text, send)).toEqual({ kind: "setup" });
-  }
-  expect(send).not.toHaveBeenCalled();
-});

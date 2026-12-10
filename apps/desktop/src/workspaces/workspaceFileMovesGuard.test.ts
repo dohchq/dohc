@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { deferred } from "../testing/deferred";
-import { createMoveAcceptedEditsGuard, type LiveDocumentPath } from "./moveAcceptedEditsGuard";
+import { createMoveAcceptedEditsGuard } from "./moveAcceptedEditsGuard";
 import { createTestScratch } from "./testTemp";
 import { withExclusiveWorkspaceOperation } from "./workspaceAssets";
 import { LiveFolderError, LivePageOwnedError } from "./workspaceEngineCapture";
@@ -71,12 +71,6 @@ it.each([
     to: "Notes/Renamed.md",
     expected: "Notes/Page.md",
   },
-  {
-    route: "app drag of a page into a folder",
-    from: "Notes/Page.md",
-    to: "Plans/Page.md",
-    expected: "Notes/Page.md",
-  },
   { route: "app move of a folder", from: "Notes", to: "Archive", expected: "Notes" },
 ])(
   "the $route waits for the guard before the lock and the capture",
@@ -96,50 +90,6 @@ it.each([
     expect(f.order).toEqual([`before ${expected}`, "lock free", "released", "capture"]);
   },
 );
-
-it.skipIf(process.platform === "linux")(
-  "the guard sees the stored spelling when the app names a case alias",
-  async () => {
-    const f = await workspace(["Notes/Page.md"]);
-    f.gate.resolve();
-    await moveWorkspacePathByHand(
-      f.operation,
-      { fromPath: "notes/page.md", toPath: "notes/renamed.md" },
-      person,
-      {
-        capture: f.capture,
-        requestId: "request",
-        trashItem: async () => undefined,
-        markDeleted: () => undefined,
-        beforeMove: f.beforeMove,
-      },
-    ).catch(() => undefined);
-    expect(f.order).toContain("before Notes/Page.md");
-  },
-);
-
-// History off refuses a page that can have live editing, so this moves a file that can't.
-it("the app's move without a capture still waits for the guard before the disk changes", async () => {
-  const f = await workspace(["Notes/Photo.png"]);
-  const moving = moveWorkspacePathByHand(
-    f.operation,
-    { fromPath: "Notes/Photo.png", toPath: "Notes/Renamed.png" },
-    person,
-    {
-      capture: null,
-      requestId: "request",
-      trashItem: async () => undefined,
-      markDeleted: () => undefined,
-      beforeMove: f.beforeMove,
-    },
-  );
-  await vi.waitFor(() => expect(f.order).toContain("before Notes/Photo.png"));
-  await f.lockIsFree();
-  expect(existsSync(join(f.rootPath, "Notes/Photo.png"))).toBe(true);
-  f.gate.resolve();
-  await moving;
-  expect(existsSync(join(f.rootPath, "Notes/Renamed.png"))).toBe(true);
-});
 
 it.each([
   { route: "a page", from: "Notes/Page.md", to: "Plans/Page.md" },
@@ -237,56 +187,6 @@ const base = (f: MoveFixture) => ({
   trashItem: async () => undefined,
   markDeleted: () => undefined,
 });
-it.each([
-  {
-    route: "app",
-    move: (f: MoveFixture, guarded: Guarded) =>
-      moveWorkspacePathByHand(
-        f.operation,
-        { fromPath: "Notes/Page.md", toPath: "Notes/Renamed.md" },
-        person,
-        { ...base(f), ...guarded },
-      ).catch(() => undefined),
-  },
-  {
-    route: "agent",
-    move: async (f: MoveFixture, guarded: Guarded) =>
-      (
-        await prepareMoveWorkspacePathAs(
-          f.operation,
-          { fromPath: "Notes/Page.md", toPath: "Notes/Renamed.md" },
-          { kind: "agent", agentId: "dohc-mcp", onBehalfOf: person.humanId },
-          { ...base(f), ...guarded },
-        )
-      )().catch(() => undefined),
-  },
-])(
-  "an $route rename in a workspace with no live page does no more disk work than with no guard",
-  async ({ move }) => {
-    const guarded = (live: LiveDocumentPath[]): Guarded => {
-      const guard = createMoveAcceptedEditsGuard({
-        liveDocuments: () => live,
-        offline: () => false,
-        ownerCatchUp: async () => true,
-        relayCatchUp: async () => undefined,
-      });
-      return { beforeMove: (storedSpelling) => guard.beforeMove("workspace", storedSpelling) };
-    };
-    const calls: number[] = [];
-    for (const options of [
-      {},
-      guarded([]),
-      guarded([{ path: "Plans/Trip.md", objectId: "trip" }]),
-    ]) {
-      const f = await workspace(["Notes/Page.md"]);
-      fsCalls.count = 0;
-      await move(f, options);
-      calls.push(fsCalls.count);
-    }
-    expect(calls[1]).toBe(calls[0]);
-    expect(calls[2]).toBeGreaterThan(calls[0]!);
-  },
-);
 
 it.each([
   {

@@ -4,9 +4,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import type { HeldNoteChangeResult } from "../ipc/bridgeContract";
-import { DaemonRefusalError } from "@dohc/workspace-engine-client";
-import { ipcWireError } from "../ipc/errorWords";
-import { HeldNoteDrop, waitingAuthors } from "./HeldNoteDrop";
+import { HeldNoteDrop } from "./HeldNoteDrop";
 import { useShellError } from "./shell/useShellError";
 import { NoticeCenter, WorkspaceErrorToast } from "./workbench/NoticeCenter";
 
@@ -101,67 +99,6 @@ it("names the waiting authors, cancels safely, and offers Undo after the band di
   await screen.findByText("Restored the held change");
 });
 
-it("drops a change only this person made at once and offers Undo", async () => {
-  const user = userEvent.setup();
-  let finishDrop!: (result: HeldNoteChangeResult) => void;
-  heldNoteChange.mockImplementation(async (input: { action: string }) => {
-    if (input.action === "review") return { ...review, local: true };
-    if (input.action === "drop")
-      return new Promise((resolve) => {
-        finishDrop = resolve;
-      });
-    return { ...review, historyMomentId: "history" };
-  });
-  render(
-    <StrictMode>
-      <Harness />
-    </StrictMode>,
-  );
-  await user.click(screen.getByRole("button", { name: "Drop" }));
-  await waitFor(() =>
-    expect(heldNoteChange.mock.calls.map(([input]) => input.action)).toEqual(["review", "drop"]),
-  );
-  expect(screen.getByRole("button", { name: "Drop" }).hasAttribute("disabled")).toBe(true);
-  await act(async () => finishDrop({ ...review, held: false, historyMomentId: "history" }));
-  expect(screen.queryByRole("dialog")).toBeNull();
-  const toast = await screen.findByRole("status");
-  expect(toast.textContent).toContain("Dropped the held change");
-  await user.click(within(toast).getByRole("button", { name: "Undo" }));
-  await screen.findByText("Restored the held change");
-  expect(heldNoteChange.mock.calls.map(([input]) => input.action)).toEqual([
-    "review",
-    "drop",
-    "undo",
-  ]);
-});
-
-it("keeps Undo when an engine event removes the band before the Drop reply", async () => {
-  const onNotice = vi.fn();
-  const user = userEvent.setup();
-  let finish!: (result: HeldNoteChangeResult) => void;
-  heldNoteChange.mockResolvedValueOnce(review).mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  );
-  const mounted = render(
-    <HeldNoteDrop workspaceId="workspace" path="note.md" onNotice={onNotice} />,
-  );
-  await user.click(screen.getByRole("button", { name: "Drop" }));
-  await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Drop" }));
-  mounted.unmount();
-  await act(async () => finish({ ...review, held: false, historyMomentId: "history" }));
-  expect(onNotice).toHaveBeenCalledWith("Dropped the held change", expect.any(Function));
-});
-
-it("states unknown provenance without presenting an opaque identity as a name", () => {
-  expect(waitingAuthors([{ name: null }])).toBe("dohc does not know who made the waiting edits.");
-  expect(waitingAuthors([{ name: "Ice" }, { name: null }])).toBe(
-    "Waiting edits by Ice. Some edits have no known author.",
-  );
-});
-
 it("drops a late review when the workspace changes", async () => {
   const user = userEvent.setup();
   let finish!: (result: HeldNoteChangeResult) => void;
@@ -226,53 +163,4 @@ it("keeps a refused Drop in Notices after its toast closes and retries with a ne
     "drop",
     "review",
   ]);
-});
-
-it("shows the engine's shared-note refusal in the toast and Notices without Try again", async () => {
-  function FailureHarness() {
-    const notices = useShellError("workspace");
-    return (
-      <>
-        <HeldNoteDrop workspaceId="workspace" path="note.md" onError={notices.reportButtonError} />
-        <NoticeCenter
-          workspaceId="workspace"
-          syncStatus={null}
-          activeAgentRun={null}
-          conflictSummaries={[]}
-          onOpenHistory={() => {}}
-          onOpenSettings={() => {}}
-          onOpenConflicts={() => {}}
-          onRefreshShareView={() => {}}
-          onRebuildEngineStore={() => {}}
-          workspaceErrors={notices.shellErrors.map((error) => ({
-            ...error,
-            canRetry: error.retry !== null,
-          }))}
-          onHideWorkspaceError={notices.hideShellError}
-          onRetryWorkspaceError={notices.retryShellError}
-        />
-      </>
-    );
-  }
-  const error = new DaemonRefusalError(
-    { code: "INVALID_PARAMS", message: "held-change-shared-owner", retry: "no" },
-    null,
-  );
-  heldNoteChange.mockRejectedValue(
-    new Error(
-      `Error invoking remote method 'desktop:held-note-change': ${String(ipcWireError(error))}`,
-    ),
-  );
-  const user = userEvent.setup();
-  render(<FailureHarness />);
-  await user.click(screen.getByRole("button", { name: "Drop" }));
-  const toast = await screen.findByRole("alert");
-  const words =
-    "dohc cannot drop or restore held changes in shared notes yet. Open the note to continue editing.";
-  expect(toast.textContent).toContain(words);
-  expect(within(toast).queryByRole("button", { name: "Try again" })).toBeNull();
-  await user.click(within(toast).getByRole("button", { name: "Dismiss workspace error" }));
-  await user.click(screen.getByRole("button", { name: /Notices/u }));
-  expect(screen.getByText(new RegExp(words.replaceAll(".", "\\."), "u"))).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
 });

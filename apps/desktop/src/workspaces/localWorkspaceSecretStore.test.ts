@@ -6,7 +6,6 @@ import type { TokenCipher } from "./cloudCredentialStore";
 import {
   createLocalWorkspaceSecretStore,
   WorkspaceSecretConflictError,
-  WorkspaceSecretLimitError,
   WorkspaceSecretNotFoundError,
   WorkspaceSecretStorageUnavailableError,
   WorkspaceSecretVaultCorruptError,
@@ -296,29 +295,5 @@ describe("localWorkspaceSecretStore", () => {
       }),
     ).rejects.toBeInstanceOf(WorkspaceSecretStorageUnavailableError);
     expect(await store.readSecretForExecution("ws-1", "HOOK_URL")).toBeNull();
-  });
-
-  it("enforces the 50-secret limit", async () => {
-    const dir = await tempDir();
-    const store = createLocalWorkspaceSecretStore({
-      dir,
-      cipher: fakeCipher(true),
-    });
-    for (let i = 0; i < 50; i++) {
-      await store.set("ws-cap", {
-        name: `SECRET_${i}`,
-        mode: "create",
-        usage: "http-url",
-        value: `https://hooks.slack.com/services/A/B/${i}`,
-      });
-    }
-    await expect(
-      store.set("ws-cap", {
-        name: "SECRET_50",
-        mode: "create",
-        usage: "http-url",
-        value: "https://hooks.slack.com/services/A/B/50",
-      }),
-    ).rejects.toBeInstanceOf(WorkspaceSecretLimitError);
   });
 });

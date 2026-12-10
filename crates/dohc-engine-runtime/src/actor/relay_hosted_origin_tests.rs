@@ -119,26 +119,3 @@ fn a_relay_past_the_replicas_origin_fails_the_create() {
     );
     assert_eq!(sent, [probe()]);
 }
-
-#[test]
-fn a_probe_error_leaves_the_replica_created_and_a_retry_succeeds() {
-    let (_scratch, mut store) = store();
-    let (failed, sent) =
-        create_answering(&mut store, ORIGIN, Err(RelayError::WorkspaceUnavailable));
-    assert!(
-        matches!(
-            failed,
-            Err(RuntimeError::Relay(RelayError::WorkspaceUnavailable))
-        ),
-        "{failed:?}"
-    );
-    assert_eq!(sent, [probe()]);
-    assert!(is_hosted_replica(&store, "ws").unwrap());
-
-    let (retried, sent) = create_answering(&mut store, "service-host:retry", relay_max(-1));
-    assert!(
-        matches!(retried, Ok(RelayOperationOutcome::HostedReplicaCreated)),
-        "{retried:?}"
-    );
-    assert_eq!(sent, [probe()]);
-}

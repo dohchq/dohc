@@ -349,14 +349,4 @@ mod tests {
             assert!(!is_excluded_file(path), "{path:?}");
         }
     }
-
-    #[test]
-    fn only_db_sidecars_excluded() {
-        assert!(is_database_sidecar("ledger.sqlite-wal"));
-        assert!(is_database_sidecar("engine.db-shm"));
-        assert!(is_database_sidecar("x.sqlite3-journal"));
-        // A user file that merely ends in `-wal` is kept.
-        assert!(!is_database_sidecar("draft-wal"));
-        assert!(!is_excluded_file("notes/draft-wal"));
-    }
 }

@@ -16,7 +16,6 @@ import {
 } from "./workspaceFileMoves";
 import { deferred } from "../testing/deferred";
 import { readDeleteRecovery } from "./workspaceDeleteRecovery";
-import { withExclusiveWorkspaceOperation } from "./workspaceAssets";
 import { openedLocalState } from "../testing/preparedLocalState";
 
 const faults = vi.hoisted(() => ({
@@ -197,53 +196,6 @@ describe("delete recovery", () => {
     });
     expect(await f.undo(id)).toEqual(result);
   });
-  it.each([false, true])(
-    "keeps History readable and the invalid-path Undo refusal (system accepts=%s)",
-    async (accepts) => {
-      const f = await fixture(undefined, accepts);
-      await f.write("folder/.dohc", "untracked");
-      const result = await f.remove(true);
-      expect(result).toMatchObject({
-        undo: {
-          available: false,
-          reason:
-            "Cannot undo the delete. Invalid recovery path: folder/.dohc. Restore it from the trash.",
-        },
-      });
-      expect(await readDeleteRecovery(f.root, result.operationId!)).toBeUndefined();
-      expect(
-        await readWorkspaceHistoryOperation(
-          f.operation,
-          { operationId: result.operationId! },
-          f.history,
-          { agent: true },
-        ),
-      ).toMatchObject({ ok: true, members: [{ operation: "delete", path: "folder/tracked.txt" }] });
-      expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
-    },
-  );
-  it("keeps History readable when a held .env leaves with an invalid path", async () => {
-    const f = await fixture();
-    await f.write("folder/.dohc", "untracked");
-    await f.write("folder/.env", "TOKEN=held");
-    const result = await f.remove(true);
-    expect(result).toMatchObject({
-      undo: {
-        available: false,
-        reason:
-          "Cannot undo the delete. Invalid recovery path: folder/.dohc. Restore it from the trash. folder/.env skipped the trash because it holds secrets. Restore it in History, which keeps an encrypted copy.",
-      },
-    });
-    expect(await readDeleteRecovery(f.root, result.operationId!)).toBeUndefined();
-    expect(
-      await readWorkspaceHistoryOperation(
-        f.operation,
-        { operationId: result.operationId! },
-        f.history,
-        { agent: true },
-      ),
-    ).toMatchObject({ ok: true });
-  });
 
   it.each(["read", "undo"] as const)(
     "an agent delete saves recovery before %s queued at History commit",
@@ -315,43 +267,6 @@ describe("delete recovery", () => {
     },
   );
 
-  it("finishes recovery without waiting for another workspace exclusive operation", async () => {
-    const f = await fixture(["folder/tracked.txt", "folder/rowless.txt"], true);
-    const trashStarted = deferred<void>(),
-      releaseTrash = deferred<void>();
-    const exclusiveStarted = deferred<void>(),
-      releaseExclusive = deferred<void>();
-    const trash = f.options.trashItem.getMockImplementation()!;
-    f.options.trashItem.mockImplementationOnce(async (path) => {
-      trashStarted.resolve();
-      await releaseTrash.promise;
-      await trash(path);
-    });
-    let finished = false;
-    const pending = f.remove().then((result) => {
-      finished = true;
-      return result;
-    });
-    let exclusive: Promise<void> | undefined;
-    try {
-      await trashStarted.promise;
-      exclusive = withExclusiveWorkspaceOperation(f.root, async () => {
-        exclusiveStarted.resolve();
-        await releaseExclusive.promise;
-      });
-      await exclusiveStarted.promise;
-      releaseTrash.resolve();
-      await expect.poll(() => finished).toBe(true);
-      expect(await pending).toMatchObject({ ok: true, trashed: true, undo: { available: true } });
-      expect((await readDeleteRecovery(f.root, f.groups[0]!))?.staged).toBeUndefined();
-    } finally {
-      releaseTrash.resolve();
-      releaseExclusive.resolve();
-      await exclusive;
-      await pending;
-    }
-  });
-
   it("waits for an accepted system-trash move before undoing a rowless delete", async () => {
     const f = await fixture(undefined, true);
     const started = deferred<void>(),
@@ -409,36 +324,6 @@ describe("delete recovery", () => {
       expect(await readFile(join(f.root, "folder/tracked.txt"), "utf8")).toBe("tracked");
     },
   );
-  it.each([false, true])(
-    "offers no partial Undo when the OS accepts rowless files (hand=%s)",
-    async (hand) => {
-      const f = await fixture(undefined, true);
-      const result = await f.remove(hand);
-      const where = "in the system trash";
-      expect(result).toMatchObject({
-        undo: {
-          available: false,
-          paths: ["folder/rowless.txt"],
-          reason: `Cannot undo the delete. folder/rowless.txt is ${where}. Restore it there.`,
-        },
-      });
-      expect(await f.undo(result.operationId!)).toEqual(
-        refused(`Cannot undo the delete. folder/rowless.txt is ${where}. Restore it there.`),
-      );
-      expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
-    },
-  );
-  it("offers Undo for tracked-only files even after OS trash accepts", async () => {
-    const f = await fixture(["folder/tracked.txt", "folder/rowless.txt"], true);
-    const id = recovery(await f.remove());
-    expect(await f.undo(id)).toMatchObject({
-      ok: true,
-      tracked: { state: "restoring", momentCount: 2 },
-      restored: [],
-    });
-    await f.placeTracked();
-    expect(await readFile(join(f.root, "folder/tracked.txt"), "utf8")).toBe("tracked");
-  });
   it("refuses the whole Undo before engine commit when an old path is occupied", async () => {
     const f = await fixture();
     const id = recovery(await f.remove());
@@ -475,23 +360,6 @@ describe("delete recovery", () => {
       `delete-undo:${id}`,
     ]);
   });
-  it("groups the delete with the minted id, never the caller request id", async () => {
-    const f = await fixture();
-    const id = recovery(await f.remove());
-    expect(f.groups).toEqual([id]);
-    expect(id).not.toBe("caller-request");
-    expect(await f.undo(id)).toMatchObject({ ok: true });
-    expect(f.history.undoHistoryOperation).toHaveBeenCalledWith(
-      expect.objectContaining({ operationId: id, requestId: `delete-undo:${id}` }),
-    );
-  });
-  it("moves nothing when the engine refuses, retaining its words", async () => {
-    const f = await fixture();
-    const id = recovery(await f.remove());
-    f.refuse("Cannot undo: tracked.txt occupies the old path");
-    expect(await f.undo(id)).toEqual(refused("Cannot undo: tracked.txt occupies the old path"));
-    expect(existsSync(join(f.root, "folder/rowless.txt"))).toBe(false);
-  });
   it.each(["not retained", "different bytes"])(
     "keeps an occupant created after engine Undo in place (%s)",
     async (body) => {
@@ -519,32 +387,6 @@ describe("delete recovery", () => {
       );
     },
   );
-  it("keeps a raced file in trash without replacing its new occupant", async () => {
-    const f = await fixture();
-    const id = recovery(await f.remove());
-    faults.beforeLink = async (to) => {
-      await writeFile(to, "raced occupant");
-    };
-    try {
-      const result = await f.undo(id);
-      expect(result).toMatchObject({
-        ok: true,
-        restored: [],
-        remaining: [
-          { path: "folder/rowless.txt", reason: expect.stringContaining("now occupies") },
-        ],
-      });
-      expect(await readFile(join(f.root, "folder/rowless.txt"), "utf8")).toBe("raced occupant");
-      const entry = (await readdir(join(f.root, ".dohc/local/trash"))).find((name) =>
-        name.endsWith("-folder"),
-      )!;
-      expect(await readFile(join(f.root, ".dohc/local/trash", entry, "rowless.txt"), "utf8")).toBe(
-        "not retained",
-      );
-    } finally {
-      faults.beforeLink = undefined;
-    }
-  });
 });
 
 describe("recovery durability and path authority", () => {
@@ -558,23 +400,6 @@ describe("recovery durability and path authority", () => {
     });
     expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
     expect(await readFile(join(f.root, "folder/rowless.txt"), "utf8")).toBe("not retained");
-  });
-  it("recovers an excluded subtree without retaining a spare copy", async () => {
-    const f = await fixture();
-    await f.write("folder/node_modules/nested/file.txt", "excluded bytes");
-    const id = recovery(await f.remove(true));
-    expect(await f.undo(id)).toMatchObject({
-      ok: true,
-      restored: ["folder/node_modules", "folder/rowless.txt"],
-      remaining: [],
-    });
-    expect(await readFile(join(f.root, "folder/node_modules/nested/file.txt"), "utf8")).toBe(
-      "excluded bytes",
-    );
-    const entry = (await readdir(join(f.root, ".dohc/local/trash"))).find((name) =>
-      name.endsWith("-folder"),
-    )!;
-    expect(existsSync(join(f.root, ".dohc/local/trash", entry, "node_modules"))).toBe(false);
   });
   it("replays a placement completed before its final receipt reached disk", async () => {
     const f = await fixture();

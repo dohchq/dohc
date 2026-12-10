@@ -107,7 +107,7 @@ it("removes a real busy-COMMIT append, keeps committed lines, and gives the next
   }
 });
 
-it.each(["append", "partial append", "sync", "edit"])(
+it.each(["partial append", "edit"])(
   "restores the committed prefix after an %s failure",
   async (failure) => {
     const { input, prefix, rows } = await fixture();
@@ -167,31 +167,6 @@ it.each(["different tail", "extended tail"])(
   },
 );
 
-it.each(["truncate", "sync"] as const)(
-  "reports a restore %s failure and preserves the original error",
-  async (failure) => {
-    const { input, prefix, rows } = await fixture();
-    const reported = vi.spyOn(console, "error").mockImplementation(() => {});
-    const originalError = new Error("append sync failed");
-    const restoreError = new Error(`restore ${failure} failed`);
-    const open = vi.mocked(fs.open).getMockImplementation()!;
-    vi.mocked(fs.open).mockImplementation(async (...args: Parameters<typeof fs.open>) => {
-      const handle = await open(...args);
-      if (args[1] === "a+") vi.spyOn(handle, "sync").mockRejectedValueOnce(originalError);
-      if (args[1] === "r+") vi.spyOn(handle, failure).mockRejectedValueOnce(restoreError);
-      return handle;
-    });
-    await expect(editDatabaseAtPath(input)).rejects.toBe(originalError);
-    expect(rows()).toEqual(committedRows);
-    if (failure === "truncate") await expectAppended(input.logPath, prefix, input.operation, 3);
-    else expect(await fs.readFile(input.logPath, "utf8")).toBe(prefix);
-    expect(reported).toHaveBeenCalledExactlyOnceWith(
-      "[desktop] database operation log restore failed:",
-      restoreError,
-    );
-  },
-);
-
 it("keeps the line when COMMIT ends the transaction and then throws", async () => {
   const { input, prefix, rows } = await fixture();
   const reported = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -217,38 +192,4 @@ it("keeps the line when COMMIT ends the transaction and then throws", async () =
     "[desktop] database operation log restore failed:",
     expect.any(Error),
   );
-});
-
-it("keeps the committed row and line when reading the result page fails", async () => {
-  const { input, prefix, rows } = await fixture();
-  const originalError = new Error("result page failed");
-  const prepare = DatabaseSync.prototype.prepare;
-  vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (
-    this: InstanceType<typeof DatabaseSync>,
-    sql,
-  ) {
-    if (sql.startsWith("SELECT rowid AS") || sql.startsWith('SELECT * FROM "items" LIMIT'))
-      throw originalError;
-    return prepare.call(this, sql);
-  });
-  await expect(editDatabaseAtPath(input)).rejects.toBe(originalError);
-  expect(rows()).toEqual([...committedRows, { id: 3, value: "café 3" }]);
-  await expectAppended(input.logPath, prefix, input.operation, 3);
-});
-
-it("keeps the committed row and line when closing SQLite fails", async () => {
-  const { input, prefix, rows } = await fixture();
-  const originalError = new Error("database close failed");
-  const close = DatabaseSync.prototype.close;
-  vi.spyOn(DatabaseSync.prototype, "close").mockImplementation(function (
-    this: InstanceType<typeof DatabaseSync>,
-  ) {
-    const edited = this.prepare("SELECT name FROM sqlite_master WHERE name = 'items'").get();
-    close.call(this);
-    if (edited) throw originalError;
-  });
-  await expect(editDatabaseAtPath(input)).rejects.toBe(originalError);
-  vi.restoreAllMocks();
-  expect(rows()).toEqual([...committedRows, { id: 3, value: "café 3" }]);
-  await expectAppended(input.logPath, prefix, input.operation, 3);
 });

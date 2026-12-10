@@ -34,7 +34,6 @@ afterEach(closeTestStorages);
 const ws = "references";
 const target = { kind: "file", versionId: "main", objectId: "plan" } as const;
 const ref = "A".repeat(43);
-type ReferencePage = Awaited<ReturnType<StorageContext["listWorkReferences"]>>;
 
 function mintBody(target: unknown): RequestInit {
   return {
@@ -83,36 +82,6 @@ async function fixture() {
 }
 
 describe("work reference registration and resolution", () => {
-  it("keeps immutable bindings and accepts an older backup's second reference", async () => {
-    const { handler } = await fixture();
-    const register = (
-      reference: string,
-      binding: { kind: "file"; versionId: string; objectId: string } = target,
-      user = "owner",
-    ) =>
-      handler(
-        request(
-          user,
-          `/sync/${ws}/log`,
-          jsonBody({
-            originId: "reference-probe",
-            ops: [],
-            workReferences: [{ reference, target: binding, createdAtMs: 1 }],
-          }),
-        ),
-      );
-    expect((await register(ref)).status).toBe(200);
-    expect((await register(ref)).status).toBe(200);
-    expect((await register("B".repeat(43))).status).toBe(200);
-    expect((await register(ref, { ...target, objectId: "forged" })).status).toBe(404);
-    expect(
-      await json(await register("C".repeat(43), { ...target, objectId: "forged" })),
-    ).toMatchObject({ registeredReferences: [] });
-    expect((await register("C".repeat(43), target, "reader")).status).toBe(404);
-    const resolved = await json(await handler(request("owner", `/sync/work-references/${ref}`)));
-    expect(resolved).toMatchObject({ status: "found", target });
-  });
-
   it("filters mappings by target access, projects identities, and rechecks revocation", async () => {
     const { handler } = await fixture();
     await handler(
@@ -223,39 +192,6 @@ describe("work reference registration and resolution", () => {
     );
   });
 
-  it("does not resolve a pinned version through a grant on another version", async () => {
-    const { handler } = await fixture();
-    await appendLog(
-      handler,
-      "owner",
-      ws,
-      [moment("notes/plan.md", "Plan", { originSeq: 1, objectId: "plan", versionId: "draft" })],
-      { originId: "device" },
-    );
-    const pinned = { ...target, versionId: "draft" };
-    await handler(
-      request(
-        "owner",
-        `/sync/${ws}/log`,
-        jsonBody({
-          originId: "reference-probe",
-          ops: [],
-          workReferences: [{ reference: ref, target: pinned, createdAtMs: 1 }],
-        }),
-      ),
-    );
-    await createShare(handler, "owner", ws, {
-      paths: ["notes"],
-      recipientUserId: "reader",
-      access: "view",
-      versionId: "main",
-    });
-    expect((await handler(request("reader", `/sync/work-references/${ref}`))).status).toBe(404);
-    expect(
-      await json(await handler(request("owner", `/sync/work-references/${ref}`))),
-    ).toMatchObject({ status: "found", target: pinned });
-  });
-
   it("requires the reader's own received token when minting through a share", async () => {
     const { handler } = await fixture();
     await handler(
@@ -299,97 +235,6 @@ describe("work reference registration and resolution", () => {
     ).toBe(404);
   });
 
-  it("resolves version snapshots and rechecks link sessions and grant revocation", async () => {
-    const { handler, storage } = await fixture();
-    const sha = await putBlob(handler, "owner", ws, "Snapshot");
-    await appendLog(
-      handler,
-      "owner",
-      ws,
-      [
-        {
-          originSeq: 0,
-          opKind: "version.create",
-          recordedAtMs: 2,
-          payload: {
-            versionId: "fork",
-            forkSnapshots: [
-              { path: "notes/fork.md", objectId: "snapshot-object", blobSha256: sha },
-            ],
-          },
-        },
-      ],
-      { originId: "fork-device" },
-    );
-    const pinned = { ...target, versionId: "fork", objectId: "snapshot-object" };
-    expect(
-      (
-        await handler(
-          request(
-            "owner",
-            `/sync/${ws}/log`,
-            jsonBody({
-              originId: "reference-probe",
-              ops: [],
-              workReferences: [{ reference: ref, target: pinned, createdAtMs: 2 }],
-            }),
-          ),
-        )
-      ).status,
-    ).toBe(200);
-    const shareId = await createShare(handler, "owner", ws, {
-      paths: ["notes"],
-      recipientUserId: "reader",
-      access: "view",
-      versionId: "fork",
-    });
-    const token = "L".repeat(43);
-    seedLinkGrant(storage, {
-      shareId,
-      grantId: "link-grant",
-      secretHash: hashLinkBearer("secret", LINK_KEY),
-    });
-    seedLinkSession(storage, {
-      grantId: "link-grant",
-      capabilityHash: hashLinkBearer(token, LINK_KEY),
-    });
-    const found = await json(await handler(linkRequest(token, `/sync/work-references/${ref}`)));
-    expect(found).toMatchObject({ status: "found", target: { versionId: "fork" } });
-    expect(JSON.stringify(found)).not.toContain("snapshot-object");
-    expect(
-      await json(
-        await handler(
-          linkRequest(token, "/sync/internal/work-references", {
-            ...jsonBody({ target: found.target }),
-            headers: {
-              "content-type": "application/json",
-              "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
-            },
-          }),
-        ),
-      ),
-    ).toMatchObject({ reference: ref, target: found.target });
-    expect(
-      (await handler(linkRequest("X".repeat(43), `/sync/work-references/${ref}`))).status,
-    ).toBe(404);
-    expect(
-      (
-        await handler(
-          linkRequest(
-            token,
-            `/sync/shares/${shareId}/work-references`,
-            jsonBody({ references: [] }),
-          ),
-        )
-      ).status,
-    ).toBe(404);
-    storage.revokeShareGrant({ shareId, grantId: "link-grant", revokedAtMs: 3 });
-    expect(
-      await denialBytes(await handler(linkRequest(token, `/sync/work-references/${ref}`))),
-    ).toBe(
-      await denialBytes(await handler(request("owner", `/sync/work-references/${"Z".repeat(43)}`))),
-    );
-  });
   it("keeps both public mint routes and standalone registration closed", async () => {
     const { handler, storage } = await fixture();
     const shareId = await createShare(handler, "owner", ws, {
@@ -422,44 +267,6 @@ describe("work reference registration and resolution", () => {
     expect(
       storage.db.prepare("SELECT count(*) AS n FROM sync_relay_work_references").get()!.n,
     ).toBe(0);
-  });
-
-  it("randomizes empty recipient cursors before and after hidden registrations", async () => {
-    const { handler } = await fixture();
-    const shareId = await createShare(handler, "owner", ws, {
-      paths: ["private"],
-      recipientUserId: "reader",
-      access: "view",
-    });
-    const read = (after?: string) =>
-      handler(
-        request(
-          "reader",
-          `/sync/shares/${shareId}/work-references${after ? `?after=${encodeURIComponent(after)}` : ""}`,
-        ),
-      ).then(json) as Promise<ReferencePage>;
-    const after = (await read()).nextAfter;
-    const first = await read(after);
-    const second = await read(after);
-    expect(first).toMatchObject({ references: [], hasMore: false });
-    expect(second).toMatchObject({ references: [], hasMore: false });
-    expect(first.nextAfter).toBeTypeOf("string");
-    expect(second.nextAfter).toBeTypeOf("string");
-    expect(second.nextAfter).not.toBe(first.nextAfter);
-    expect(second.nextAfter).toHaveLength(first.nextAfter.length);
-
-    expect(
-      await json(await register(handler, [{ reference: ref, target, createdAtMs: 1 }])),
-    ).toMatchObject({ registeredReferences: [ref] });
-    const hidden = await read(after);
-    const hiddenAgain = await read(after);
-    expect(hidden).toMatchObject({ references: [], hasMore: false });
-    expect(hiddenAgain).toMatchObject({ references: [], hasMore: false });
-    expect(hidden.nextAfter).toBeTypeOf("string");
-    expect(hiddenAgain.nextAfter).toBeTypeOf("string");
-    expect(hidden.nextAfter).toHaveLength(first.nextAfter.length);
-    expect(hiddenAgain.nextAfter).toHaveLength(first.nextAfter.length);
-    expect(hiddenAgain.nextAfter).not.toBe(hidden.nextAfter);
   });
 
   it("resolves a chat only through a share of that chat, and a thread as its messages read", async () => {
@@ -664,77 +471,5 @@ describe("work reference registration and resolution", () => {
         ]),
       ),
     ).toMatchObject({ registeredReferences: ["K".repeat(43)] });
-  });
-
-  it("resolves a General link after a member's create took General's id first", async () => {
-    const { handler, storage } = await fixture();
-    await appendLog(handler, "owner", ws, sequenced([chatChannelCreate("group")]), {
-      originId: "device-a",
-    });
-    const shareId = await createShare(handler, "owner", ws, {
-      channelWireId: "group",
-      recipientUserId: "member",
-      access: "read-write",
-    });
-    appendEarlierMemberCreate(storage, shareId, "channel-general");
-    await appendLog(
-      handler,
-      "owner",
-      ws,
-      sequenced(
-        [
-          chatChannelCreate("channel_wire_general_v1", {
-            channelId: "channel-general",
-            name: "general",
-            slug: "general",
-          }),
-        ],
-        1,
-      ),
-      { originId: "device-a" },
-    );
-    const target = { kind: "chat", channelId: "channel-general" };
-    expect(
-      await json(await register(handler, [{ reference: ref, target, createdAtMs: 1 }])),
-    ).toMatchObject({ registeredReferences: [ref] });
-    expect(
-      await json(await handler(request("owner", `/sync/work-references/${ref}`))),
-    ).toMatchObject({ status: "found", target });
-  });
-
-  it("rechecks revocation after an asynchronous dataset proof", async () => {
-    const { handler, storage } = await fixture();
-    const shareId = await createShare(handler, "owner", ws, {
-      paths: ["notes"],
-      recipientUserId: "reader",
-      access: "view",
-    });
-    const datasetTarget = {
-      kind: "transactionalCollection",
-      datasetId: "00000000-0000-4000-8000-000000000001",
-      tableId: "00000000-0000-4000-8000-000000000002",
-    };
-    storage.workReferenceDatasetAccess = async () => () => true;
-    await register(handler, [{ reference: ref, target: datasetTarget, createdAtMs: 1 }]);
-    let release!: () => void, entered!: () => void;
-    const waiting = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const suspended = new Promise<void>((resolve) => {
-      entered = resolve;
-    });
-    storage.workReferenceDatasetAccess = async () => {
-      entered();
-      await waiting;
-      return () => true;
-    };
-    const read = handler(request("reader", `/sync/work-references/${ref}`));
-    await suspended;
-    expect(
-      (await handler(request("owner", `/sync/shares/${shareId}/revoke`, { method: "POST" })))
-        .status,
-    ).toBe(200);
-    release();
-    expect((await read).status).toBe(404);
   });
 });

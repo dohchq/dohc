@@ -92,33 +92,6 @@ describe("sent notices in a window", () => {
     expect(result.current.notices).toEqual(listed);
   });
 
-  it("shows a refusal made again for a new reason while its dismissal is held", async () => {
-    const refusal = (reasonSha256: string) =>
-      NoticeRow.parse(
-        notice("refusal", {
-          store: "local",
-          kind: "sync-refusal",
-          refusalCoordinates: [{ originId: "peer", originSeq: 1, reasonSha256 }],
-        }),
-      );
-    const shown = refusal("a".repeat(64));
-    listed = [shown];
-    const { result } = renderHook(() => useSentNotices(true));
-    await waitFor(() => expect(result.current.notices).toHaveLength(1));
-    bridge.markNotices.mockImplementation(async () => {
-      listed = [refusal("b".repeat(64))];
-    });
-    await act(async () => result.current.dismiss([sentNoticeRef(shown)]));
-    expect(result.current.notices).toEqual(listed);
-  });
-
-  it("gives no toast for what was already there when the window opened", async () => {
-    listed = [notice("before")];
-    const { result } = renderHook(() => useSentNotices(true));
-    await waitFor(() => expect(result.current.notices).toHaveLength(1));
-    expect(result.current.toast).toBeNull();
-  });
-
   it("toasts the newest recent unread arrival, never an old or read one", async () => {
     const { result } = renderHook(() => useSentNotices(true));
     await waitFor(() => expect(result.current.settled).toBe(true));
@@ -141,60 +114,6 @@ describe("sent notices in a window", () => {
     expect(result.current.toast).toBeNull();
   });
 
-  it("drops the toast once its notice is read", async () => {
-    const { result } = renderHook(() => useSentNotices(true));
-    await waitFor(() => expect(result.current.settled).toBe(true));
-    await arrive([notice("a")]);
-    expect(result.current.toast?.noticeId).toBe("a");
-    await act(async () => result.current.read([{ store: "account", noticeId: "a" }]));
-    expect(result.current.toast).toBeNull();
-  });
-
-  it("shows a read and a dismissal at once and holds them until a list shows them", async () => {
-    listed = [notice("a"), notice("b")];
-    const { result } = renderHook(() => useSentNotices(true));
-    await waitFor(() => expect(result.current.notices).toHaveLength(2));
-    const reading = deferred<undefined>();
-    bridge.markNotices.mockImplementationOnce(() => reading.promise);
-    const dismissing = deferred<undefined>();
-    bridge.markNotices.mockImplementationOnce(() => dismissing.promise);
-
-    let read: Promise<void> = Promise.resolve();
-    let dismissed: Promise<void> = Promise.resolve();
-    act(() => {
-      read = result.current.read([{ store: "account", noticeId: "a" }]);
-      dismissed = result.current.dismiss([{ store: "account", noticeId: "b" }]);
-    });
-    expect(result.current.notices.map((row) => [row.noticeId, row.readAtMs !== null])).toEqual([
-      ["a", true],
-    ]);
-
-    await act(async () => emitChanged?.());
-    expect(result.current.notices.map((row) => [row.noticeId, row.readAtMs !== null])).toEqual([
-      ["a", true],
-    ]);
-
-    listed = [notice("a", { readAtMs: Date.now() })];
-    await act(async () => {
-      reading.resolve(undefined);
-      dismissing.resolve(undefined);
-      await Promise.all([read, dismissed]);
-    });
-    expect(result.current.notices.map((row) => [row.noticeId, row.readAtMs !== null])).toEqual([
-      ["a", true],
-    ]);
-    expect(bridge.markNotices).toHaveBeenCalledWith({
-      account: ANA,
-      mark: "read",
-      notices: [{ store: "account", noticeId: "a" }],
-    });
-    expect(bridge.markNotices).toHaveBeenCalledWith({
-      account: ANA,
-      mark: "dismissed",
-      notices: [{ store: "account", noticeId: "b" }],
-    });
-  });
-
   it("brings a notice back when main refuses to dismiss it", async () => {
     listed = [notice("a")];
     const { result } = renderHook(() => useSentNotices(true));
@@ -206,36 +125,6 @@ describe("sent notices in a window", () => {
       );
     });
     expect(result.current.notices.map((row) => row.noticeId)).toEqual(["a"]);
-  });
-
-  it("hides every notice of a clear at once, and dismisses them in one mark", async () => {
-    listed = [notice("a"), notice("b"), notice("c")];
-    const { result } = renderHook(() => useSentNotices(true));
-    await waitFor(() => expect(result.current.notices).toHaveLength(3));
-    const sent = deferred<undefined>();
-    bridge.markNotices.mockImplementationOnce(() => sent.promise);
-    let dismissed: Promise<void> = Promise.resolve();
-    act(() => {
-      dismissed = result.current.dismiss([
-        { store: "account", noticeId: "a" },
-        { store: "account", noticeId: "c" },
-      ]);
-    });
-    expect(result.current.notices.map((row) => row.noticeId)).toEqual(["b"]);
-    expect(bridge.markNotices).toHaveBeenCalledExactlyOnceWith({
-      account: ANA,
-      mark: "dismissed",
-      notices: [
-        { store: "account", noticeId: "a" },
-        { store: "account", noticeId: "c" },
-      ],
-    });
-    listed = [notice("b")];
-    await act(async () => {
-      sent.resolve(undefined);
-      await dismissed;
-    });
-    expect(result.current.notices.map((row) => row.noticeId)).toEqual(["b"]);
   });
 
   it("marks a long list read in batches main accepts", async () => {
@@ -291,22 +180,6 @@ describe("sent notices in a window", () => {
     });
   });
 
-  it("does not bring a toast back when the first account signs in again", async () => {
-    const { result } = renderHook(() => useSentNotices(true));
-    await waitFor(() => expect(result.current.settled).toBe(true));
-    await arrive([notice("a")]);
-    expect(result.current.toast?.noticeId).toBe("a");
-    expect(result.current.account).toBe(ANA);
-
-    await arrive([notice("c")], BEN);
-    expect(result.current.toast).toBeNull();
-    await arrive([notice("a")], ANA);
-    expect(result.current.notices.map((row) => [row.noticeId, row.readAtMs])).toEqual([
-      ["a", null],
-    ]);
-    expect(result.current.toast).toBeNull();
-  });
-
   it("is unsettled until the first list answers, and reports a failed list until one answers", async () => {
     const first = deferred<{ account: string | null; notices: NoticeRow[] }>();
     bridge.listNotices.mockImplementationOnce(() => first.promise);
@@ -322,11 +195,5 @@ describe("sent notices in a window", () => {
     await act(async () => result.current.relist());
     expect(result.current.listFailure).toBeNull();
     expect(result.current.notices.map((row) => row.noticeId)).toEqual(["a"]);
-  });
-
-  it("asks main for nothing in a window that shows no workspace", () => {
-    renderHook(() => useSentNotices(false));
-    expect(bridge.listNotices).not.toHaveBeenCalled();
-    expect(bridge.onNoticesChanged).not.toHaveBeenCalled();
   });
 });

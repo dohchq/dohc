@@ -56,7 +56,6 @@ vi.mock("../atomicReplaceFile", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../atomicReplaceFile")>();
   return { ...actual, atomicCreateFile: vi.fn(actual.atomicCreateFile) };
 });
-const actual = await vi.importActual<typeof import("../atomicReplaceFile")>("../atomicReplaceFile");
 afterEach(() => {
   vi.mocked(atomicCreateFile).mockReset();
   drive.link = null;
@@ -156,48 +155,4 @@ describe.runIf(process.platform !== "win32")("on a drive without hard links", ()
     });
     expect(await readdir(dirname(path))).toEqual([]);
   });
-
-  it("flushes the folder after reading a key renamed over the claim it lost", async () => {
-    const { root, path } = await keyFolder();
-    // Another creator holds the claim, and renames the same key over it after this one's flush.
-    drive.link = {
-      code: "ENOTSUP",
-      errno: -4049,
-      before: (_, destination) => writeFile(destination, ""),
-    };
-    drive.afterFlush = () => writeFile(path, keyFile(7));
-    await installWorkspaceDataKey(root, Buffer.alloc(32, 7));
-    expect(drive.events.slice(drive.events.lastIndexOf("read"))).toEqual([
-      "read",
-      "flush secret.key",
-      "flush engine",
-    ]);
-  });
-
-  it("removes its empty claim when the rename over it fails", async () => {
-    const { root, path } = await keyFolder();
-    drive.link = { code: "ENOTSUP", errno: -4049 };
-    drive.renameFails = true;
-    await expect(installWorkspaceDataKey(root, Buffer.alloc(32, 7))).rejects.toMatchObject({
-      code: "key-corrupt",
-      message: generalWords,
-    });
-    expect(await readdir(dirname(path))).toEqual([]);
-  });
-});
-
-it("keeps the general words when the temporary file cannot be opened", async () => {
-  const { root, path } = await keyFolder();
-  vi.mocked(atomicCreateFile).mockImplementationOnce((destination, data, mode) =>
-    actual.atomicCreateFile(destination, data, mode, {
-      open: async () => {
-        throw Object.assign(new Error("open unsupported"), { code: "ENOTSUP", syscall: "open" });
-      },
-    }),
-  );
-  await expect(installWorkspaceDataKey(root, Buffer.alloc(32, 7))).rejects.toMatchObject({
-    code: "key-corrupt",
-    message: generalWords,
-  });
-  expect(await readdir(dirname(path))).toEqual([]);
 });

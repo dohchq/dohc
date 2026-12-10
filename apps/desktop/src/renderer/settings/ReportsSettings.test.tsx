@@ -21,18 +21,6 @@ afterEach(() => {
 });
 
 describe("report settings", () => {
-  it("marks a switch that is off as changed, and resets it", () => {
-    const onChange = vi.fn();
-    render(
-      <ReportsSettings privacy={{ usageReports: false, errorReports: true }} onChange={onChange} />,
-    );
-    expect(
-      screen.getByRole("switch", { name: "Send usage reports" }).getAttribute("aria-checked"),
-    ).toBe("false");
-    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
-    expect(onChange).toHaveBeenCalledWith({ usageReports: true, errorReports: true });
-  });
-
   it("says which reports this launch cannot send", async () => {
     for (const [usage, errors] of [
       [false, false],

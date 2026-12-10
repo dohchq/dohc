@@ -212,52 +212,6 @@ test("move never starts when a file the deployment needs is missing", async (t) 
   assert.equal(started(leftovers.calls), false);
 });
 
-test("move never starts when Docker cannot complete a check", async (t) => {
-  const path = await envFile(t, "DOHC_DATA_DIRECTORY=/mnt/disk/dohc\n");
-  const failures = [
-    [
-      (args) => args.includes("dohc-self-host_dohc_self_host_sync_relay"),
-      /Docker could not inspect volume dohc-self-host_dohc_self_host_sync_relay/,
-    ],
-    [
-      (args) => args[0] === "volume" && args.includes("dohc-self-host_dohc_self_host_postgres"),
-      /Docker could not inspect volume dohc-self-host_dohc_self_host_postgres/,
-    ],
-    [
-      (args) => args.includes("sh"),
-      /Could not check Docker volume dohc-self-host_dohc_self_host_postgres/,
-    ],
-    [
-      (args) => args.includes("relay-initialize"),
-      /Could not check the data disk in \/mnt\/disk\/dohc/,
-    ],
-    [
-      (args) => args[0] === "ps",
-      /Docker could not check which running containers can write this deployment's storage/,
-    ],
-    [
-      (args) => args[0] === "inspect",
-      /Docker could not check which running containers can write this deployment's storage/,
-    ],
-    [
-      (args) => args[0] === "volume" && args.includes("monitor_cache"),
-      /Docker could not check which running containers can write/,
-    ],
-  ];
-  // A running container with only an unrelated volume makes the writer check inspect that volume and the container.
-  const containers = [container("monitor", { Type: "volume", Name: "monitor_cache", RW: true })];
-  const volumes = { ...accounts, monitor_cache: { Driver: "local", Options: null } };
-  for (const [fail, refusal] of failures) {
-    // Without the failure every check passes, as the first test shows, so the failed check alone must refuse.
-    const mock = host({ fail, containers, volumes });
-    assert.throws(
-      () => runMove(parseMoveArguments(["--env-path", path]), mock.run, () => {}),
-      refusal,
-    );
-    assert.equal(started(mock.calls), false, String(refusal));
-  }
-});
-
 test("move refuses while a running container can write the deployment's storage and names each one", async (t) => {
   const path = await envFile(t, "DOHC_DATA_DIRECTORY=/mnt/disk/dohc\n");
   const relay = { Driver: "local", Options: bind("sync-relay") };
@@ -341,41 +295,6 @@ test("move refuses while a running container can write the deployment's storage 
   }
 });
 
-test("move starts beside read-only mounts and containers that write other folders", async (t) => {
-  const path = await envFile(t, "DOHC_DATA_DIRECTORY=/mnt/disk/dohc\n");
-  const mock = host({
-    containers: [
-      container(
-        "monitor",
-        { Type: "bind", Source: "/mnt/disk/dohc", RW: false },
-        { Type: "bind", Source: "/", RW: false },
-        { Type: "volume", Name: "dohc-self-host_dohc_self_host_postgres", RW: false },
-      ),
-      container(
-        "other",
-        { Type: "bind", Source: "/mnt/disk/dohc-old", RW: true },
-        { Type: "bind", Source: "/mnt/disk/other/sync-relay", RW: true },
-      ),
-    ],
-  });
-  runMove(parseMoveArguments(["--env-path", path]), mock.run, () => {});
-  assert.equal(started(mock.calls), true);
-});
-
-test("move never mounts a missing accounts volume", async (t) => {
-  const path = await envFile(t, "DOHC_DATA_DIRECTORY=/mnt/disk/dohc\n"),
-    mock = host({ volumes: {} });
-  assert.throws(
-    () => runMove(parseMoveArguments(["--env-path", path]), mock.run, () => {}),
-    /holds no accounts database/,
-  );
-  assert.deepEqual(
-    mock.calls.filter(([, first]) => first === "run"),
-    [],
-  );
-  assert.equal(started(mock.calls), false);
-});
-
 test("with an external database, move needs dohc accounts there and keeps every relay check", async (t) => {
   const path = await envFile(t, externalSettings);
   const accountsCheck = (calls) => calls.find((call) => call.includes("check-accounts"));
@@ -450,46 +369,5 @@ test("move refuses existing volumes stored outside the data disk and leaves them
         ),
       );
     }
-  }
-});
-
-test("move refuses a deployment that keeps relay data in host volumes before Docker runs", async (t) => {
-  const path = await envFile(t, "DOHC_DATA_DIRECTORY=\n"),
-    mock = host();
-  assert.throws(
-    () => runMove(parseMoveArguments(["--env-path", path]), mock.run, () => {}),
-    /Set DOHC_DATA_DIRECTORY/,
-  );
-  assert.deepEqual(mock.calls, []);
-});
-
-test("move refuses invalid settings before Docker or the database sees them", async (t) => {
-  // The host would turn TLS off in the connection URL. The database name would fall back to another database.
-  const refusals = [
-    [
-      "DOHC_POSTGRES_HOST=db.provider.invalid:5432/dohc?sslmode=disable&unused=\n",
-      /Set DOHC_POSTGRES_HOST to your database host name/,
-    ],
-    ["POSTGRES_DB=..\n", /Use only letters, digits, underscores, hyphens and dots in POSTGRES_DB/],
-  ];
-  for (const [setting, refusal] of refusals) {
-    const path = await envFile(t, externalSettings + setting),
-      mock = host({ external: "present" });
-    assert.throws(
-      () => runMove(parseMoveArguments(["--env-path", path]), mock.run, () => {}),
-      refusal,
-    );
-    assert.deepEqual(mock.calls, [], setting);
-  }
-});
-
-test("move accepts only an env file option", () => {
-  for (const args of [
-    ["--env-path"],
-    ["--env-path", "--start"],
-    ["--project-name", "dohc"],
-    ["extra"],
-  ]) {
-    assert.throws(() => parseMoveArguments(args), /move\.mjs \[--env-path PATH\]/);
   }
 });

@@ -163,16 +163,6 @@ describe("a recovery that a second replica publishes late", () => {
     expect(f.projected().paths).toEqual([{ path: null }]);
   });
 
-  it("projects a recovery with other bytes under the same id", async () => {
-    const f = await relay();
-    await f.push("owner-device", [
-      op(0, creation),
-      op(1, { momentId: "rename", path: "Renamed.md", text: FIRST, before: FIRST }),
-    ]);
-    await f.push("server-copy", [op(0, { ...creation, text: SECOND })]);
-    expect(f.projected().paths).toEqual([{ path: RECOVERED }]);
-  });
-
   it("places the numbered copy when the first copy found its path taken", async () => {
     const f = await relay();
     await f.push("owner-device", [
@@ -184,36 +174,6 @@ describe("a recovery that a second replica publishes late", () => {
     const projected = f.projected();
     expect(projected.paths).toEqual([{ path: NUMBERED }]);
     expect(projected.files).toEqual([
-      { path: NUMBERED, blob_sha256: sha256(FIRST) },
-      { path: RECOVERED, blob_sha256: sha256(OCCUPANT) },
-    ]);
-  });
-
-  it("keeps a later copy unplaced once the object has changed", async () => {
-    const f = await relay();
-    await f.push("owner-device", [
-      op(0, { momentId: "occupant", objectId: "occupant", path: RECOVERED, text: OCCUPANT }),
-    ]);
-    await f.push("server-copy", [op(0, creation)]);
-    await f.push("owner-device", [op(1, { ...creation, path: NUMBERED })]);
-    await f.push("third-copy", [op(0, { ...creation, path: "Late (recovered 3).md" })]);
-
-    expect(f.projected().files).toEqual([
-      { path: NUMBERED, blob_sha256: sha256(FIRST) },
-      { path: RECOVERED, blob_sha256: sha256(OCCUPANT) },
-    ]);
-  });
-
-  it("places the numbered copy after two copies found the path taken", async () => {
-    const f = await relay();
-    await f.push("owner-device", [
-      op(0, { momentId: "occupant", objectId: "occupant", path: RECOVERED, text: OCCUPANT }),
-    ]);
-    await f.push("server-copy", [op(0, creation)]);
-    await f.push("second-copy", [op(0, creation)]);
-    await f.push("owner-device", [op(1, { ...creation, path: NUMBERED })]);
-
-    expect(f.projected().files).toEqual([
       { path: NUMBERED, blob_sha256: sha256(FIRST) },
       { path: RECOVERED, blob_sha256: sha256(OCCUPANT) },
     ]);

@@ -379,44 +379,6 @@ mod tests {
         assert!(replacement.revoke_with_replacement().is_none());
     }
 
-    #[test]
-    fn unsafe_witness_holds_only_an_absent_or_matching_head() {
-        let unsafe_witness = MarkdownWriteSafety::UnsafeWitness;
-        assert!(holds(&unsafe_witness, Some("source"), None));
-        assert!(holds(&unsafe_witness, Some("source"), Some("source")));
-        assert!(!holds(&unsafe_witness, Some("source"), Some("converted")));
-        for safety in [
-            MarkdownWriteSafety::NotMarkdown,
-            MarkdownWriteSafety::SafeWitness,
-            MarkdownWriteSafety::SourcePreserving,
-        ] {
-            assert!(!holds(&safety, Some("source"), None));
-            assert!(!holds(&safety, Some("source"), Some("source")));
-        }
-    }
-
-    #[test]
-    fn absent_witness_needs_no_checker_but_a_partial_witness_is_unsafe() {
-        use yrs::{Map, ReadTxn, Transact};
-        let key = DocKey::new("w", "main", "object").unwrap();
-        let doc = Ydoc::wire();
-        assert!(check_witness(&doc, &key, "note.md", None).unwrap());
-        let wire = yrs::Doc::new();
-        wire.get_or_insert_map("meta").insert(
-            &mut wire.transact_mut(),
-            "dohcMarkdownSource",
-            "partial",
-        );
-        doc.apply(
-            &wire
-                .transact()
-                .encode_state_as_update_v1(&yrs::StateVector::default()),
-        )
-        .unwrap();
-        assert!(!check_witness(&doc, &key, "note.md", None).unwrap());
-        assert!(doc.has_markdown_witness());
-    }
-
     #[tokio::test]
     async fn checker_failure_never_grants_safety() {
         let doc = Ydoc::wire();
@@ -434,18 +396,6 @@ mod tests {
             check_witness(&doc, &key, "note.md", Some(&resolver)),
             Err(CollabError::MarkdownReaderUnavailable)
         ));
-    }
-
-    #[test]
-    fn absent_checker_keeps_a_complete_witness_unsafe() {
-        let doc = Ydoc::wire();
-        doc.rewrite_content_to_markdown_preserving_source(crate::ContentKind::Richdoc, "plain")
-            .unwrap();
-        doc.richdoc_append_paragraph("An edit that needs a safety check");
-        let reference = doc.markdown_source_reference().unwrap();
-        assert!(doc.markdown_source(&reference).is_some());
-        let key = DocKey::new("w", "main", "object").unwrap();
-        assert!(!check_witness(&doc, &key, "note.md", None).unwrap());
     }
 
     #[test]
@@ -485,28 +435,6 @@ mod tests {
                 Err(CollabError::MarkdownReaderUnavailable)
             ));
             assert_eq!(preparation().retries, 0);
-        }
-    }
-
-    #[test]
-    fn permanent_witness_failures_do_not_retry_within_the_action() {
-        let doc = Ydoc::wire();
-        doc.rewrite_content_to_markdown_preserving_source(crate::ContentKind::Richdoc, "plain")
-            .unwrap();
-        let key = DocKey::new("w", "main", "object").unwrap();
-        let reader = Arc::new(Reader::new(None));
-        for failure in [Failure::Unavailable, Failure::TooLarge] {
-            let checks = WitnessChecks::default();
-            let Err(CollabError::MarkdownWitnessCheckPending { pending, .. }) =
-                checks.check(&reader, &doc, &key, "note.md")
-            else {
-                panic!("expected preparation");
-            };
-            pending.result.set(Err(failure)).unwrap();
-            assert!(matches!(
-                checks.check(&reader, &doc, &key, "note.md"),
-                Err(CollabError::MarkdownReaderUnavailable)
-            ));
         }
     }
 

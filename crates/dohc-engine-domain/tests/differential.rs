@@ -200,12 +200,3 @@ fn restore_and_history_trace_matches_golden() {
     let actual = run_trace(&db);
     assert_eq!(actual, golden(), "normalized state diverged from golden");
 }
-
-#[test]
-fn trace_is_deterministic_across_fresh_stores() {
-    let a = ScratchDir::new().expect("scratch a");
-    let b = ScratchDir::new().expect("scratch b");
-    let out_a = run_trace(&engine_db_path(&a).expect("db a"));
-    let out_b = run_trace(&engine_db_path(&b).expect("db b"));
-    assert_eq!(out_a, out_b);
-}

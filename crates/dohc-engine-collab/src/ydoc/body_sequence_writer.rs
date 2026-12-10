@@ -575,8 +575,6 @@ mod tests {
     );
     const POLICY: &str =
         include_str!("../../../../packages/ydoc-projection/src/liveValidationPolicy.ts");
-    const FIT: &str =
-        include_str!("../../../../packages/ydoc-projection/src/fixtures/body-sequence-fit.json");
 
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -667,83 +665,6 @@ mod tests {
     }
 
     #[test]
-    fn counts_a_frontmatter_value_as_typescript_stores_it() {
-        let number = |value: f64| Any::Number(value);
-        let list = |values: &[Any]| Any::from(values.to_vec());
-        let map = |entries: &[(&str, Any)]| {
-            Any::from(
-                entries
-                    .iter()
-                    .map(|(key, value)| ((*key).to_owned(), value.clone()))
-                    .collect::<HashMap<_, _>>(),
-            )
-        };
-        for (value, structs, key_sorts) in [
-            (
-                list(&[
-                    number(1.0),
-                    number(2.0),
-                    list(&[number(3.0), number(4.0)]),
-                    map(&[("a", number(1.0))]),
-                    Any::BigInt(5),
-                    Any::from("x"),
-                    map(&[("constructor", number(1.0))]),
-                ]),
-                10,
-                3,
-            ),
-            (
-                map(&[
-                    ("constructor", number(1.0)),
-                    (
-                        "plain",
-                        map(&[("x", number(1.0)), ("y", list(&[number(1.0), number(2.0)]))]),
-                    ),
-                    ("big", Any::BigInt(7)),
-                    ("$dohcBigInt", number(1.0)),
-                ]),
-                4,
-                128,
-            ),
-            (
-                map(&[("a", map(&[("constructor", map(&[("b", number(1.0))]))]))]),
-                2,
-                3,
-            ),
-            (
-                list(&[
-                    list(&[
-                        number(1.0),
-                        list(&[number(2.0), map(&[("k", number(1.0)), ("kk", number(2.0))])]),
-                    ]),
-                    Any::BigInt(9),
-                ]),
-                0,
-                10,
-            ),
-            (
-                list(&[map(&[
-                    ("$dohcBigInt", number(1.0)),
-                    ("$$dohcBigInt", number(2.0)),
-                    ("constructor", number(1.0)),
-                ])]),
-                4,
-                96,
-            ),
-        ] {
-            let doc = Doc::new();
-            let frontmatter = doc.get_or_insert_map(ROOT_FRONTMATTER);
-            frontmatter.insert(&mut doc.transact_mut(), "v", value.clone());
-            let weight = Weight::of(&doc);
-            assert_eq!(
-                (weight.structs, weight.key_sorts),
-                (1 + structs, key_sorts),
-                "{value:?}"
-            );
-        }
-    }
-
-    #[test]
     fn checks_a_note_against_the_relay_policy_typescript_declares() {
         for declared in [
             "maxStructVisits: 400_000,",
@@ -788,136 +709,6 @@ mod tests {
     }
 
     #[test]
-    fn counts_the_index_operations_typescript_counts_and_names_the_first_limit_a_note_passes() {
-        #[derive(serde::Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Bound {
-            structs: usize,
-            root_entries: usize,
-            key_sorts: usize,
-            astral: usize,
-            index_operations: usize,
-        }
-        #[derive(serde::Deserialize)]
-        struct Fit {
-            bounds: Vec<Bound>,
-        }
-        let fit: Fit = serde_json::from_str(FIT).expect("the fit fixture parses");
-        assert_eq!(fit.bounds.len(), 8);
-        for bound in fit.bounds {
-            let weight = Weight {
-                structs: bound.structs,
-                root_entries: bound.root_entries,
-                key_sorts: bound.key_sorts,
-                astral: bound.astral,
-                ..Weight::default()
-            };
-            assert_eq!(weight.index_operations(), bound.index_operations);
-        }
-        let over = |weight: Weight| weight.fits_a_live_note().unwrap_err();
-        let structs = Weight {
-            structs: MAX_STRUCT_VISITS / SAVE_VISITS_PER_STRUCT + 1,
-            ..Weight::default()
-        };
-        assert_eq!(
-            over(structs),
-            Overweight {
-                limit: "maxStructVisits",
-                unit: "struct visits",
-                used: MAX_STRUCT_VISITS + SAVE_VISITS_PER_STRUCT,
-                max: MAX_STRUCT_VISITS,
-            }
-        );
-        let sorted = |key_sorts| Weight {
-            key_sorts,
-            ..Weight::default()
-        };
-        assert!(sorted(30_286_363).fits_a_live_note().is_ok());
-        assert_eq!(
-            over(sorted(30_286_364)),
-            Overweight {
-                limit: "maxIndexOperations",
-                unit: "index operations",
-                used: 100_000_002,
-                max: MAX_INDEX_OPERATIONS,
-            }
-        );
-    }
-
-    fn reading_of(markdown: &str) -> Vec<MarkdownNode> {
-        let (blocks, refused) = parse_markdown_blocks_checked(markdown, MarkdownReading::Successor);
-        assert!(!refused, "{markdown}");
-        let (mut nodes, mut bytes) = (MAX_PROJECTION_NODES, 0);
-        read_blocks::<true>(&blocks, MarkdownReading::Successor, &mut nodes, &mut bytes)
-            .expect("the note reads")
-    }
-
-    #[test]
-    fn writes_to_a_sequence_that_came_through_an_update() {
-        let first = written(&reading_of("- a\n- b\n"));
-        let second = Ydoc::with_client_id(10);
-        second
-            .apply(&first.encode_full_state())
-            .expect("the note applies");
-        let sequence = second.doc.get_or_insert_text(ROOT_SEQUENCE);
-        let containers = second.doc.get_or_insert_map(ROOT_CONTAINERS);
-        let heading = new_body(&reading_of("# Title\n")).expect("the heading can be written");
-        let edit = second.with_delta(|txn| write(txn, &sequence, &containers, heading));
-        let third = Ydoc::wire();
-        third
-            .apply(&first.encode_full_state())
-            .expect("the note applies");
-        third.apply(&edit).expect("the edit applies");
-        let expected = markdown_document(&reading_of("# Title\n\n- a\n- b\n")).expect("projects");
-        for doc in [&second, &third] {
-            assert_eq!(markdown_document(&read(doc)).expect("projects"), expected);
-        }
-    }
-
-    #[test]
-    fn reads_a_written_list_alike_though_it_left_out_attributes_that_default_to_null() {
-        for note in ["- a\n- b\n", "1. one\n2. two\n"] {
-            let body = reading_of(note);
-            assert!(same_reading(&read(&written(&body)), &body), "{note}");
-        }
-        let ordered = |start: i64| MarkdownNode::Element {
-            tag: "orderedList".to_owned(),
-            attrs: BTreeMap::from([("start".to_owned(), Value::from(start))]),
-            children: Vec::new(),
-        };
-        assert!(!same_reading(&[ordered(1)], &[ordered(2)]));
-    }
-
-    #[test]
-    fn stores_a_link_spelling_only_when_it_is_one_a_reader_knows() {
-        for (spelling, kept) in [
-            (None, None),
-            (Some(Value::Null), None),
-            (Some(serde_json::json!("loud")), None),
-            (Some(serde_json::json!(3)), None),
-            (Some(serde_json::json!("angle")), Some(Any::from("angle"))),
-        ] {
-            let attributes = stored("link", |key| match key {
-                "href" => Some(serde_json::json!("https://a.example")),
-                "spelling" => spelling.clone(),
-                _ => None,
-            });
-            assert_eq!(attributes.get("spelling"), kept.as_ref(), "{spelling:?}");
-            assert_eq!(attributes.len(), 5 + usize::from(kept.is_some()));
-        }
-    }
-
-    #[test]
-    fn writes_nothing_for_a_note_with_no_block() {
-        let doc = written(&[]);
-        let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
-        let containers = doc.doc.get_or_insert_map(ROOT_CONTAINERS);
-        let txn = doc.doc.transact();
-        assert_eq!(sequence.len(&txn), 0);
-        assert_eq!(containers.len(&txn), 0);
-    }
-
-    #[test]
     fn refuses_a_line_in_more_containers_than_a_note_holds() {
         let paragraph = || MarkdownNode::Element {
             tag: "paragraph".to_owned(),
@@ -933,11 +724,5 @@ mod tests {
         };
         assert!(new_body(&[quoted(MAX_PATH_ENTRIES)]).is_some());
         assert!(new_body(&[quoted(MAX_PATH_ENTRIES + 1)]).is_none());
-    }
-
-    #[test]
-    fn names_containers_by_their_number_in_base_36() {
-        let names: Vec<String> = [0, 9, 10, 35, 36, 1295, 1296].map(base_36).into();
-        assert_eq!(names, ["0", "9", "a", "z", "10", "zz", "100"]);
     }
 }

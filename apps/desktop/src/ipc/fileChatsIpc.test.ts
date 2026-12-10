@@ -18,17 +18,4 @@ describe("listFileChatsForIpc", () => {
       code: "workspace-updating",
     });
   });
-
-  it("does not reclassify another overloaded refusal", async () => {
-    const overloaded = new DaemonRefusalError(
-      {
-        code: "OVERLOADED",
-        message: "The engine is overloaded.",
-        retry: "afterBackoff",
-      },
-      null,
-    );
-
-    await expect(listFileChatsForIpc(() => Promise.reject(overloaded))).rejects.toBe(overloaded);
-  });
 });

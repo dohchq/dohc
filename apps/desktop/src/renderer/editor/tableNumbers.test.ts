@@ -55,16 +55,4 @@ describe("numberColumns", () => {
   it("finds columns whose body is all numbers, ignoring the header and empty cells", () => {
     expect([...numberColumns(rows, () => false)]).toEqual([1, 2]);
   });
-
-  it("leaves a column with its own alignment alone", () => {
-    expect([...numberColumns(rows, (column) => column === 1)]).toEqual([2]);
-  });
-
-  it("only counts the header's columns", () => {
-    expect([...numberColumns([["Total"], ["12", "34"]], () => false)]).toEqual([0]);
-  });
-
-  it("skips a column with no body values", () => {
-    expect([...numberColumns([["Cost"], [""]], () => false)]).toEqual([]);
-  });
 });

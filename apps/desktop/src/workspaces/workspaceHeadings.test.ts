@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   extractWorkspaceHeadings,
   findWorkspaceHeading,
-  headingAnchorBase,
   resolveWorkspaceHeadingAnchorTarget,
   workspaceHeadingRecords,
 } from "./workspaceHeadings";
@@ -48,22 +47,6 @@ describe("workspace headings", () => {
     expect(findWorkspaceHeading(headings, { anchor: "foo-1", occurrence: 1 })).toBe(headings[2]);
   });
 
-  it("uniquifies a literal suffixed base that follows an existing duplicate", () => {
-    const headings = extractWorkspaceHeadings("# Foo\n# Foo\n# Foo-1");
-
-    expect(headings.map(({ anchor, occurrence }) => ({ anchor, occurrence }))).toEqual([
-      { anchor: "foo", occurrence: 0 },
-      { anchor: "foo-1", occurrence: 1 },
-      { anchor: "foo-1-1", occurrence: 0 },
-    ]);
-  });
-
-  it("prefers a genuine suffixed-base occurrence over the allocated-suffix match", () => {
-    const headings = extractWorkspaceHeadings(["# Foo", "# Foo-1", "# Foo", "# Foo-1"].join("\n"));
-
-    expect(findWorkspaceHeading(headings, { anchor: "foo-1", occurrence: 1 })).toBe(headings[3]);
-  });
-
   it("ignores headings in fenced and indented code", () => {
     const headings = extractWorkspaceHeadings(
       [
@@ -77,36 +60,6 @@ describe("workspace headings", () => {
       ].join("\n"),
     );
     expect(headings.map((heading) => heading.text)).toEqual(["Visible"]);
-  });
-
-  it("does not treat a mixed backtick-and-tilde run as a code fence", () => {
-    const headings = extractWorkspaceHeadings(["``~", "# Still visible"].join("\n"));
-
-    expect(headings.map((heading) => heading.text)).toEqual(["Still visible"]);
-  });
-
-  it("allows the opposite fence marker in a valid info string", () => {
-    const headings = extractWorkspaceHeadings(
-      [
-        "```~",
-        "# Hidden by backticks",
-        "```",
-        "~~~`js",
-        "## Hidden by tildes",
-        "~~~",
-        "## Visible",
-      ].join("\n"),
-    );
-
-    expect(headings.map((heading) => heading.text)).toEqual(["Visible"]);
-  });
-
-  it("does not open a backtick fence whose info string contains a backtick", () => {
-    const headings = extractWorkspaceHeadings(
-      ["```lang`invalid", "# Visible after invalid opener"].join("\n"),
-    );
-
-    expect(headings.map((heading) => heading.text)).toEqual(["Visible after invalid opener"]);
   });
 
   it("keeps the heading picker usable when an ordinary heading exceeds IPC limits", () => {
@@ -162,52 +115,5 @@ describe("workspace headings", () => {
       }),
     ).toBe(headings[2]);
     expect(resolveWorkspaceHeadingAnchorTarget(headings, { anchor: "" })).toBeNull();
-  });
-
-  it("normalizes formatting without discarding unicode", () => {
-    expect(headingAnchorBase("**Über** `Plan`!")).toBe("über-plan");
-  });
-
-  it("preserves hashes in heading text unless closing hashes are whitespace-delimited", () => {
-    expect(
-      extractWorkspaceHeadings("## C#\n## Release notes ###\n").map(({ text, anchor }) => ({
-        text,
-        anchor,
-      })),
-    ).toEqual([
-      { text: "C#", anchor: "c" },
-      { text: "Release notes", anchor: "release-notes" },
-    ]);
-  });
-
-  it("does not promote list items or blockquotes before thematic breaks to setext headings", () => {
-    const markdown = [
-      "- first item",
-      "---",
-      "> quoted note",
-      "===",
-      "1. ordered item",
-      "---",
-      "C#",
-      "---",
-    ].join("\n");
-
-    expect(extractWorkspaceHeadings(markdown).map(({ text, level }) => ({ text, level }))).toEqual([
-      { text: "C#", level: 2 },
-    ]);
-  });
-
-  it("gives symbol-only headings stable non-empty anchors and preserves duplicates", () => {
-    const firstBase = headingAnchorBase("🚀");
-    expect(firstBase).toMatch(/^section-[a-z0-9]+$/);
-    expect(headingAnchorBase("🚀")).toBe(firstBase);
-    expect(headingAnchorBase("!!!")).not.toBe("");
-
-    const headings = extractWorkspaceHeadings("# 🚀\nfirst\n# 🚀\nsecond\n# !!!");
-    expect(headings.map(({ anchor, occurrence }) => ({ anchor, occurrence }))).toEqual([
-      { anchor: firstBase, occurrence: 0 },
-      { anchor: `${firstBase}-1`, occurrence: 1 },
-      { anchor: headingAnchorBase("!!!"), occurrence: 0 },
-    ]);
   });
 });

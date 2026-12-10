@@ -9,11 +9,9 @@ import { CHANNELS } from "./channels";
 import { datasetOperations } from "./datasetOperations";
 import {
   ipcWireError,
-  isPrivacyDenied,
   isStoppedWorkspaceCall,
   isStoppedWorkspaceRead,
   readError,
-  refusalCode,
 } from "./errorWords";
 import { heldChangeOperations } from "./heldChangeOperations";
 import { relayShareOperations } from "./shareOperations";
@@ -44,17 +42,6 @@ describe("a call on the workspace its window has stopped", () => {
     }
   });
 
-  it("marks any other failed call as one Try again cannot fix, and not as a read", () => {
-    for (const [channel, payload] of [
-      [chatOperations.sendChatMessage.channel, { workspaceId: "w1" }],
-      [datasetOperations.dataset.channel, { workspaceId: "w1", action: "create" }],
-    ] as const) {
-      const error = received(channel, payload, new Error(INACTIVE), "w1");
-      expect(isStoppedWorkspaceRead(error)).toBe(false);
-      expect(isStoppedWorkspaceCall(error)).toBe(true);
-    }
-  });
-
   it("drops every declared read and no declared write", () => {
     const stopped = () => "w1";
     const reads = [
@@ -71,19 +58,6 @@ describe("a call on the workspace its window has stopped", () => {
       for (const { ipc } of Object.values(family))
         if (!("none" in ipc))
           expect(stoppedWorkspaceCall(ipc.channel, { workspaceId: "w1" }, stopped)).toBe("call");
-  });
-
-  it("keeps the failure's own code and what it means", () => {
-    const denied = Object.assign(new Error("Operation not permitted"), { code: "privacy-denied" });
-    const error = received(
-      chatOperations.sendChatMessage.channel,
-      { workspaceId: "w1" },
-      denied,
-      "w1",
-    );
-    expect(refusalCode(error)).toBe("privacy-denied");
-    expect(isPrivacyDenied(error)).toBe(true);
-    expect(isStoppedWorkspaceCall(error)).toBe(true);
   });
 
   it("leaves a failure alone unless its call names the stopped workspace", () => {

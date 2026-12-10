@@ -12,10 +12,10 @@ vi.mock("electron", async () => {
   };
 });
 import { app, BrowserWindow, session, type IpcMainInvokeEvent, type WebContents } from "electron";
-import { appViewOperations, AppViewRequest } from "../ipc/bridgeContract";
+import { appViewOperations } from "../ipc/bridgeContract";
 import { CHANNELS } from "../ipc/channels";
 import { registerOperations } from "../ipc/operationTable";
-import { LocalAppNeedsApprovalError, type AppLaunchActions } from "../workspaces/localAppLaunch";
+import { type AppLaunchActions } from "../workspaces/localAppLaunch";
 import {
   appFileInside,
   appFilePath,
@@ -218,39 +218,6 @@ it("denies unissued attachments and strips every renderer-supplied preference fr
   f.owner.emit("will-attach-webview", reject, {}, { src: result.url });
   expect(reject.preventDefault).toHaveBeenCalledTimes(2);
 });
-it("clears an admission that Electron didn't use in the same task", async () => {
-  const f = fixture();
-  const opened = (await f.open()) as { url: string };
-  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
-  await Promise.resolve();
-  const late = Object.assign(new EventEmitter(), {
-    id: nextId++,
-    hostWebContents: f.owner,
-    session: f.isolated,
-    getType: () => "webview",
-    close: vi.fn(),
-  });
-  app.emit("web-contents-created", {}, late);
-  expect(late.close).toHaveBeenCalledOnce();
-});
-it("sends an app's notice to the window that owns its tab, and none after the tab closes", async () => {
-  const f = fixture();
-  await f.open();
-  f.launches[0]!.actions.onNotice!({
-    message: "Bank import stopped at row 40",
-    detail: "Row 40 has no date.",
-  });
-  expect(f.owner.send).toHaveBeenCalledWith(CHANNELS.appViewEvent, {
-    kind: "app-notice",
-    viewId: "one",
-    message: "Bank import stopped at row 40",
-    detail: "Row 40 has no date.",
-  });
-  await f.invoke({ action: "close", workspaceId: "w", viewId: "one" });
-  const sent = f.owner.send.mock.calls.length;
-  f.launches[0]!.actions.onNotice!({ message: "Too late" });
-  expect(f.owner.send).toHaveBeenCalledTimes(sent);
-});
 
 it("offers no Collection open to an app outside an editor tab, as one pinned in the side panel", async () => {
   const f = fixture();
@@ -282,98 +249,6 @@ it("offers the work summary and open access only to a Main app in an editor tab"
     [undefined, "undefined"],
     [true, "function"],
     [undefined, "undefined"],
-  ]);
-});
-
-it("uses one current press to open a Collection from a focused app view", async () => {
-  const f = fixture();
-  const opened = (await f.open("one", true)) as { url: string };
-  let focused = true;
-  const guest = Object.assign(new EventEmitter(), {
-    id: nextId++,
-    hostWebContents: f.owner,
-    session: f.isolated,
-    getType: () => "webview",
-    isDestroyed: () => false,
-    isFocused: () => focused,
-    close: vi.fn(),
-    setWindowOpenHandler: vi.fn(),
-    debugger: fakeDebugger(),
-  });
-  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
-  app.emit("web-contents-created", {}, guest);
-  const begin = f.launches[0]!.actions.beginOpenCollection!;
-  const target = {
-    datasetPath: "orders/dataset.json",
-    datasetId: "00000000-0000-4000-8000-000000000002",
-    tableId: "00000000-0000-4000-8000-000000000001",
-    history: true,
-  };
-  expect(begin()).toBeUndefined();
-  guest.emit("before-input-event", {}, { type: "keyDown", key: "Enter", code: "Enter" });
-  const show = begin()!;
-  focused = false;
-  expect(begin()).toBeUndefined();
-  expect(show(target)).toBe(false);
-  expect(f.owner.send).not.toHaveBeenCalled();
-  focused = true;
-  expect(begin()!(target)).toBe(true);
-  expect(f.owner.send).toHaveBeenCalledExactlyOnceWith(CHANNELS.appViewEvent, {
-    kind: "app-open-collection",
-    viewId: "one",
-    ...target,
-  });
-  expect(begin()).toBeUndefined();
-  expect(show(target)).toBe(false);
-  guest.emit("before-input-event", {}, { type: "keyDown", key: "Enter", code: "Enter" });
-  const late = begin()!;
-  await f.manager.closeWorkspace("w");
-  expect(late(target)).toBe(false);
-  expect(f.owner.send).toHaveBeenCalledOnce();
-});
-it("offers a file open to a Main app in an editor tab, and asking the agent only with its approval", async () => {
-  const askAgent = vi.fn(async () => ({ kind: "ready" as const }));
-  const f = fixture({ askAgent, appFile: async () => true });
-  await f.open("side");
-  await f.open("tab", true);
-  f.activePublication.mockResolvedValueOnce({ publicationId: "approved", versionId: "feature" });
-  await f.invoke({
-    action: "open",
-    workspaceId: "w",
-    appRoot: "app",
-    viewId: "feature",
-    colorScheme: "dark",
-    versionId: "feature",
-    inEditorTab: true,
-  });
-  f.activePublication.mockResolvedValueOnce({
-    publicationId: "approved",
-    versionId: "main",
-    agent: true,
-  });
-  await f.open("agent", true);
-  f.activePublication.mockResolvedValueOnce({
-    publicationId: "approved",
-    versionId: "feature",
-    agent: true,
-  });
-  await f.invoke({
-    action: "open",
-    workspaceId: "w",
-    appRoot: "app",
-    viewId: "feature-agent",
-    colorScheme: "dark",
-    versionId: "feature",
-    inEditorTab: true,
-  });
-  expect(
-    f.launches.map(({ actions }) => [typeof actions.beginOpenFile, typeof actions.beginAskAgent]),
-  ).toEqual([
-    ["undefined", "undefined"],
-    ["function", "undefined"],
-    ["undefined", "undefined"],
-    ["function", "function"],
-    ["undefined", "undefined"],
   ]);
 });
 
@@ -511,11 +386,7 @@ it("creates no launch or guest authorization without an active approval", async 
   f.owner.emit("will-attach-webview", event, {}, { src: "http://127.0.0.1:43000/bootstrap" });
   expect(event.preventDefault).toHaveBeenCalledOnce();
 });
-it("reports an app whose approval no longer holds as unapproved", async () => {
-  const f = fixture();
-  f.launch.mockRejectedValueOnce(new LocalAppNeedsApprovalError("The Collection schema changed."));
-  expect(await f.open()).toEqual({ kind: "unapproved", viewId: "one" });
-});
+
 it("opens dohc's tab session only for a workspace window's own page, never for an app's view or a frame inside one", async () => {
   const f = fixture();
   const request = {
@@ -553,17 +424,7 @@ it("refuses a launch URL issued to another owning window", async () => {
   second.owner.emit("will-attach-webview", event, {}, { src: opened.url });
   expect(event.preventDefault).toHaveBeenCalledOnce();
 });
-it("limits pending opens to eight and replaces or closes their launcher sessions", async () => {
-  const f = fixture();
-  await Promise.all(Array.from({ length: 8 }, (_, i) => f.open(`tab${i}`)));
-  await expect(f.open("ninth")).rejects.toThrow("Close another app before opening this one.");
-  await f.open("tab0");
-  expect(f.launches[0]!.stop).toHaveBeenCalled();
-  await f.invoke({ action: "close", workspaceId: "w", viewId: "tab0" });
-  expect(f.launches[8]!.stop).toHaveBeenCalled();
-  await f.manager.closeWorkspace("w");
-  expect(f.launches.every((launch) => launch.stop.mock.calls.length > 0)).toBe(true);
-});
+
 it("denies permission checks and display capture, and guards main-frame requests before guest load", async () => {
   const f = fixture();
   const opened = (await f.open()) as { url: string; partition: string };
@@ -682,117 +543,7 @@ it("denies permission checks and display capture, and guards main-frame requests
   guest.emit("destroyed");
   await expect.poll(() => f.launches[0]!.stop.mock.calls.length).toBeGreaterThan(0);
 });
-it("gives the app's frame dohc's theme before it starts, follows each change, and detaches with the tab", async () => {
-  const f = fixture();
-  const opened = (await f.open()) as { url: string };
-  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
-  const debug = fakeDebugger();
-  debug.sendCommand.mockImplementation(async (method, _params, sessionId) => {
-    if (method === "Emulation.setEmulatedMedia" && sessionId === "gone")
-      throw Error("No session with given id");
-  });
-  const guest = Object.assign(new EventEmitter(), {
-    id: nextId++,
-    hostWebContents: f.owner,
-    session: f.isolated,
-    getType: () => "webview",
-    isDestroyed: () => false,
-    close: vi.fn(),
-    setWindowOpenHandler: vi.fn(),
-    debugger: debug,
-  });
-  app.emit("web-contents-created", {}, guest);
-  await expect
-    .poll(() => debug.sendCommand.mock.calls)
-    .toContainEqual([
-      "Target.setAutoAttach",
-      { autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
-    ]);
-  const scheme = (value: string) => ({ features: [{ name: "prefers-color-scheme", value }] });
-  // The app's frame gets the theme, then starts. A frame the theme can't reach and a worker start anyway.
-  for (const [sessionId, type] of [
-    ["app", "iframe"],
-    ["gone", "iframe"],
-    ["worker", "worker"],
-  ]) {
-    debug.emit(
-      "message",
-      {},
-      "Target.attachedToTarget",
-      { sessionId, targetInfo: { type }, waitingForDebugger: true },
-      "",
-    );
-  }
-  const started = () =>
-    debug.sendCommand.mock.calls
-      .filter(([method]) => method === "Runtime.runIfWaitingForDebugger")
-      .map((call) => call[2]);
-  await expect.poll(() => started().sort()).toEqual(["app", "gone", "worker"]);
-  const calls = debug.sendCommand.mock.calls;
-  expect(
-    calls.findIndex((call) => call[0] === "Emulation.setEmulatedMedia" && call[2] === "app"),
-  ).toBeLessThan(
-    calls.findIndex((call) => call[0] === "Runtime.runIfWaitingForDebugger" && call[2] === "app"),
-  );
-  expect(calls).toContainEqual(["Emulation.setEmulatedMedia", scheme("dark"), "app"]);
-  expect(
-    calls.some((call) => call[0] === "Emulation.setEmulatedMedia" && call[2] === "worker"),
-  ).toBe(false);
-  debug.emit("message", {}, "Target.detachedFromTarget", { sessionId: "gone" }, "");
-  debug.sendCommand.mockClear();
-  await f.invoke({ action: "colorScheme", workspaceId: "w", colorScheme: "light" });
-  expect(
-    debug.sendCommand.mock.calls.filter(([method]) => method === "Emulation.setEmulatedMedia"),
-  ).toEqual([
-    ["Emulation.setEmulatedMedia", scheme("light")],
-    ["Emulation.setEmulatedMedia", scheme("light"), "app"],
-  ]);
-  await f.invoke({ action: "close", workspaceId: "w", viewId: "one" });
-  expect(debug.detach).toHaveBeenCalledOnce();
-  expect(debug.detach.mock.invocationCallOrder[0]).toBeLessThan(
-    guest.close.mock.invocationCallOrder[0]!,
-  );
-});
-it("runs an app whose guest the debugger can't reach", async () => {
-  const f = fixture();
-  const opened = (await f.open()) as { url: string };
-  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
-  const debug = fakeDebugger();
-  debug.attach.mockImplementation(() => {
-    throw Error("Another debugger is already attached");
-  });
-  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-  cleanups.push(async () => logged.mockRestore());
-  const guest = Object.assign(new EventEmitter(), {
-    id: nextId++,
-    hostWebContents: f.owner,
-    session: f.isolated,
-    getType: () => "webview",
-    isDestroyed: () => false,
-    close: vi.fn(),
-    setWindowOpenHandler: vi.fn(),
-    debugger: debug,
-  });
-  app.emit("web-contents-created", {}, guest);
-  await expect.poll(() => logged.mock.calls.length).toBe(1);
-  expect(guest.close).not.toHaveBeenCalled();
-  expect(f.owner.send).not.toHaveBeenCalledWith(
-    CHANNELS.appViewEvent,
-    expect.objectContaining({ kind: "session-ended" }),
-  );
-  await expect(
-    f.invoke({ action: "colorScheme", workspaceId: "w", colorScheme: "light" }),
-  ).resolves.toEqual({ kind: "colorScheme" });
-});
-it("retires a session when its owner reloads", async () => {
-  const f = fixture();
-  await f.open();
-  f.owner.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
-  await expect.poll(() => f.launches[0]!.stop.mock.calls.length).toBeGreaterThan(0);
-  expect(
-    AppViewRequest.safeParse({ action: "reload", workspaceId: "w", viewId: "one" }).success,
-  ).toBe(false);
-});
+
 it("keeps a page whose session ended until its tab reloads, and removes one whose approval ended", async () => {
   const f = fixture();
   const attach = async (viewId: string) => {

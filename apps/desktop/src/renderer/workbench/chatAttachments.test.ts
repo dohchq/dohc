@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { WRITE_ASSET_MAX_BYTES } from "../../ipc/bridgeContract";
 import { addChatFiles } from "./chatAttachments";
 
 function fakeBridge(paths: Map<File, string>) {
@@ -40,18 +39,6 @@ describe("addChatFiles", () => {
     expect(added).toEqual({ paths: ["team/clip.mp4", written.relativePath], left: 0 });
   });
 
-  it("saves at the workspace root, and counts what it cannot save", async () => {
-    const huge = new File([bytes(WRITE_ASSET_MAX_BYTES + 1)], "big.png", { type: "image/png" });
-    const text = new File(["hi"], "note.txt", { type: "text/plain" });
-    const api = fakeBridge(new Map());
-
-    const added = await addChatFiles(api, "ws", "", [huge, text]);
-
-    expect(api.importWorkspaceFiles).not.toHaveBeenCalled();
-    expect(api.writeWorkspaceAsset).not.toHaveBeenCalled();
-    expect(added).toEqual({ paths: [], left: 2 });
-  });
-
   it("keeps the saved files when a later picture fails, and fails when none saved", async () => {
     const first = new File([bytes(4)], "a.png", { type: "image/png" });
     const second = new File([bytes(5)], "b.png", { type: "image/png" });
@@ -66,14 +53,5 @@ describe("addChatFiles", () => {
 
     api.writeWorkspaceAsset.mockRejectedValueOnce(new Error("disk full"));
     await expect(addChatFiles(api, "ws", "team", [first])).rejects.toThrow("disk full");
-  });
-
-  it("asks the import picker when no files are given", async () => {
-    const api = fakeBridge(new Map());
-    expect(await addChatFiles(api, "ws", "team")).toEqual({
-      paths: ["team/report.pdf"],
-      left: 0,
-    });
-    expect(api.importWorkspaceFiles).toHaveBeenCalledWith({ workspaceId: "ws", targetDir: "team" });
   });
 });

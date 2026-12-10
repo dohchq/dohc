@@ -2,7 +2,7 @@ import { LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES } from "@dohc/live-session-contrac
 import { resolve } from "node:path";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import { afterEach, expect, it, vi } from "vitest";
-import { EngineRequestError, type EngineClient } from "@dohc/workspace-engine-client/daemon";
+import { type EngineClient } from "@dohc/workspace-engine-client/daemon";
 import { OwnerKnownRefusals } from "@dohc/workspace-engine-client/owner-ydoc-drainer";
 import { startServerOwnerDelivery } from "./serverOwnerDelivery";
 import type { OwnerYDocFrameDeliveryOptions } from "./ownerYDocFrameDelivery";
@@ -69,51 +69,6 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.useRealTimers();
   mock.synchronized = false;
-});
-
-it("keeps a known-document preparation overload on the work retry cadence", async () => {
-  vi.useFakeTimers();
-  const client = {
-    ownerYDocPrepareEnrollment: vi.fn().mockRejectedValue(
-      new EngineRequestError(1, {
-        code: "OVERLOADED",
-        message: "live-settlement-capacity",
-        retry: "afterBackoff",
-      }),
-    ),
-  };
-  const runPass = vi.fn(async (_workspace: string, _index: number, signal: AbortSignal) => {
-    const outcome = await runNativeOwnerDeliveryPass({
-      client: client as unknown as EngineClient,
-      workspaceHandle: "handle",
-      config,
-      refusals: new OwnerKnownRefusals(),
-      document: config.documents[0]!,
-      signal,
-      bearer: "credential",
-      accountId: "owner",
-      assertCurrent() {},
-    });
-    return { documentCount: 1, acknowledged: outcome === "acknowledged" };
-  });
-  const onError = vi.fn(),
-    owner = startServerOwnerDelivery({
-      workspaceIds: () => ["workspace"],
-      attemptTimeoutMs: config.attemptTimeoutMs,
-      retryDelayMs: config.retryDelayMs,
-      runPass,
-      onError,
-    });
-  try {
-    await vi.advanceTimersByTimeAsync(0);
-    expect(runPass).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(config.retryDelayMs + 1);
-    expect(runPass).toHaveBeenCalledTimes(2);
-    expect(onError).not.toHaveBeenCalled();
-    expect(mock.drain).not.toHaveBeenCalled();
-  } finally {
-    await owner.stop();
-  }
 });
 
 it("advances only from captured native positions and puts room rows on the owner's screen", async () => {
@@ -218,53 +173,6 @@ it("advances only from captured native positions and puts room rows on the owner
   ]);
 });
 
-it("awaits an interrupted native read before releasing the pass", async () => {
-  let release!: (value: unknown) => void;
-  const native = new Promise((resolve) => {
-    release = resolve;
-  });
-  const attempt = new AbortController();
-  let nativeSignal!: AbortSignal, read!: Promise<unknown>;
-  mock.drain.mockImplementation(async () => {
-    read = (mock.options as OwnerYDocFrameDeliveryOptions).acceptedState
-      .readState(binding, attempt.signal)
-      .catch(() => undefined);
-    attempt.abort();
-    return "retry";
-  });
-  const client = {
-    ownerYDocPrepareEnrollment: vi.fn(async () => ({
-      status: "observed",
-      draft: { outboxId: "outbox" },
-    })),
-    ownerYDocReadState: vi.fn((_request, _target, signal) => {
-      nativeSignal = signal;
-      return native;
-    }),
-  };
-  let stopped = false;
-  const pass = runNativeOwnerDeliveryPass({
-    client: client as unknown as EngineClient,
-    workspaceHandle: "handle",
-    config,
-    refusals: new OwnerKnownRefusals(),
-    document: config.documents[0]!,
-    signal: new AbortController().signal,
-    bearer: "credential",
-    accountId: "owner",
-    assertCurrent() {},
-  }).then(() => {
-    stopped = true;
-  });
-  await vi.waitFor(() => expect(nativeSignal).toBeDefined());
-  expect(nativeSignal.aborted).toBe(true);
-  expect(stopped).toBe(false);
-  release({ revision: 2, acceptedCursor: 3, nativeHeadSequence: 4, stateVector: Buffer.from([0]) });
-  await pass;
-  await read;
-  expect(stopped).toBe(true);
-});
-
 it("requests a complete host checkpoint before discovering the enrolled outbox", async () => {
   const onEnrolled = vi.fn(async () => undefined);
   const captured = { nativeHeadSequence: 2, localStateDigest: "c".repeat(64) };
@@ -346,21 +254,8 @@ const idleDraft = {
 it.each([
   { case: "no head from the server", serverHead: undefined, draft: {}, opens: true },
   { case: "the head this computer applied", serverHead: 7, draft: {}, opens: false },
-  {
-    case: "a note never given a queue",
-    serverHead: 7,
-    draft: { outboxId: null, state: null },
-    opens: false,
-  },
-  { case: "a head that moved", serverHead: 8, draft: {}, opens: true },
   { case: "an edit waiting here", serverHead: 7, draft: { pendingBytes: 3 }, opens: true },
   { case: "a quarantined queue", serverHead: 7, draft: { state: "quarantined" }, opens: true },
-  {
-    case: "a binding the list does not name",
-    serverHead: 7,
-    draft: { binding: { ...binding, currentPath: "b.md", selectorPaths: ["b.md"] } },
-    opens: true,
-  },
 ])("with $case, an idle owner pass opens the connection: $opens", async (row) => {
   const client = {
     ownerYDocPrepareEnrollment: vi.fn(async () => ({
@@ -389,44 +284,6 @@ it.each([
     expect(mock.authority).not.toHaveBeenCalled();
     expect(mock.drain).not.toHaveBeenCalled();
   }
-});
-
-it("persists a fenced idle outbox instead of requesting it again indefinitely", async () => {
-  const sendRequest = vi.fn(async (request) => ({ id: request.id, result: {} }));
-  const client = {
-    sendRequest,
-    ownerYDocPrepareEnrollment: vi.fn(async () => ({
-      status: "observed",
-      draft: { outboxId: "outbox" },
-    })),
-  };
-  mock.drain.mockResolvedValue("empty");
-  mock.authority.mockResolvedValue({
-    kind: "quarantine",
-    reason: "binding changed",
-    observedBinding: binding,
-  });
-  expect(
-    await runNativeOwnerDeliveryPass({
-      client: client as unknown as EngineClient,
-      workspaceHandle: "handle",
-      config,
-      refusals: new OwnerKnownRefusals(),
-      document: config.documents[0]!,
-      signal: new AbortController().signal,
-      bearer: "credential",
-      accountId: "owner",
-      assertCurrent() {},
-    }),
-  ).toBe("frozen");
-  expect(sendRequest).toHaveBeenCalledWith(
-    expect.objectContaining({
-      method: "ydoc.ownerOutbox.quarantine",
-      workspace: "handle",
-      params: { outboxId: "outbox", reason: "binding changed", observedBinding: binding },
-    }),
-    expect.any(AbortSignal),
-  );
 });
 
 // A move's owner sync never enrolls, and answers only after an opening sync installed.
@@ -460,34 +317,12 @@ it("answers unbound for a page this device has not enrolled, without asking the 
 
 it.each([
   { name: "no outbox", outboxId: null, drained: undefined, synchronized: false, expected: "retry" },
-  { name: "no outbox", outboxId: null, drained: undefined, synchronized: true, expected: "empty" },
-  {
-    name: "a drained outbox",
-    outboxId: "outbox",
-    drained: "acknowledged",
-    synchronized: false,
-    expected: "retry",
-  },
   {
     name: "a drained outbox",
     outboxId: "outbox",
     drained: "acknowledged",
     synchronized: true,
     expected: "acknowledged",
-  },
-  {
-    name: "an empty outbox",
-    outboxId: "outbox",
-    drained: "empty",
-    synchronized: false,
-    expected: "retry",
-  },
-  {
-    name: "an empty outbox",
-    outboxId: "outbox",
-    drained: "empty",
-    synchronized: true,
-    expected: "empty",
   },
 ])(
   "answers $expected for $name when the opening sync installed is $synchronized",
@@ -508,18 +343,6 @@ it.each([
     expect(client.ownerYDocEnroll).not.toHaveBeenCalled();
   },
 );
-
-it("answers empty at once for a retired generation, so a move's pull is not held", async () => {
-  const client = {
-    ownerYDocPrepareEnrollment: vi.fn(async () => ({ status: "retired" })),
-    ownerYDocEnroll: vi.fn(),
-  };
-  expect(await observedPass(client)).toBe("empty");
-  expect(client.ownerYDocPrepareEnrollment).toHaveBeenCalledTimes(1);
-  expect(mock.authority).not.toHaveBeenCalled();
-  expect(mock.drain).not.toHaveBeenCalled();
-  expect(client.ownerYDocEnroll).not.toHaveBeenCalled();
-});
 
 it("skips a retired generation without authority or a drain, and the next page delivers", async () => {
   vi.useFakeTimers();

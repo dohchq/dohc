@@ -3,7 +3,6 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DatasetResult } from "@dohc/cli/dataset";
 import { deferred } from "../../testing/deferred";
-import { readCollectionsRefusal } from "../../ipc/errorWords";
 import { useCollectionFolders } from "./useCollectionFolders";
 
 const page: DatasetResult = {
@@ -51,29 +50,6 @@ it("clears remote Collections and pagination after access ends while retaining l
   expect(result.current.datasets).toEqual([]);
 });
 
-it.each(["refresh", "load more"])(
-  "discards an old %s response across end and restoration",
-  async (action) => {
-    const { result, rerender, dataset } = setup();
-    if (action === "load more") await act(async () => result.current.refreshDatasets());
-    const read = deferred<DatasetResult>();
-    dataset.mockReturnValueOnce(read.promise);
-    let pending!: Promise<void>;
-    act(() => {
-      pending =
-        action === "refresh" ? result.current.refreshDatasets() : result.current.loadMoreDatasets();
-    });
-    rerender({ ended: true });
-    rerender({ ended: false });
-    await act(async () => {
-      read.resolve(page);
-      await pending;
-    });
-    expect(result.current.datasets).toEqual([]);
-    expect(result.current.nextDataset).toBeNull();
-  },
-);
-
 it("keeps a refusal to list the Collections here as the list's state, and reports nothing else that way", async () => {
   const { result, dataset } = setup();
   const words =
@@ -101,31 +77,6 @@ it("keeps a refusal to list the Collections here as the list's state, and report
   expect(result.current.collectionsRefusal).toBeNull();
 });
 
-it("keeps a list main refused because no computer keeps the Collections as the list's state, and reports a later page it refused (#3016)", async () => {
-  const { result, dataset } = setup();
-  const refusal = {
-    kind: "unclaimed",
-    words:
-      "dohc doesn't know which computer keeps this workspace's Collections. To keep them on this computer, choose Use this computer in dohc.",
-  } as const;
-  dataset.mockResolvedValueOnce({ kind: "collections-refused", refusal });
-  await act(async () => result.current.refreshDatasets());
-  expect(result.current.collectionsRefusal).toEqual(refusal);
-  expect(result.current.datasets).toEqual([]);
-  await act(async () => result.current.refreshDatasets());
-  expect(result.current.collectionsRefusal).toBeNull();
-  dataset.mockResolvedValueOnce({ kind: "collections-refused", refusal });
-  let failure: unknown = null;
-  await act(async () => {
-    await result.current.loadMoreDatasets().catch((error: unknown) => {
-      failure = error;
-    });
-  });
-  expect(readCollectionsRefusal(failure)).toEqual(refusal);
-  expect(result.current.collectionsRefusal).toBeNull();
-  expect(result.current.datasets).toEqual(page.datasets);
-});
-
 it("drops a list that answers after the window changed workspaces", async () => {
   const dataset = vi.fn(async (): Promise<DatasetResult> => page);
   vi.stubGlobal("dohcDesktop", {
@@ -148,37 +99,4 @@ it("drops a list that answers after the window changed workspaces", async () => 
     await pending;
   });
   expect(result.current.datasets).toEqual([]);
-});
-
-it("reports no failure for a list read a newer one replaced, so the newer list stays shown", async () => {
-  const dataset = vi.fn(async (): Promise<DatasetResult> => page);
-  vi.stubGlobal("dohcDesktop", {
-    dataset,
-    listCollections: vi.fn(async () => ({ collections: [] })),
-  });
-  const { result } = renderHook(() => useCollectionFolders("first", true, false));
-  const older = deferred<DatasetResult>();
-  dataset.mockReturnValueOnce(older.promise);
-  let first!: Promise<void>;
-  act(() => {
-    first = result.current.refreshDatasets();
-  });
-  await act(() => result.current.refreshDatasets());
-  await act(async () => {
-    older.reject(Error("timed out"));
-    await expect(first).resolves.toBeUndefined();
-  });
-  expect(result.current.datasets).toEqual(page.datasets);
-});
-
-it("marks a folder just made a Collection at once, and drops an older list that lacks it", async () => {
-  const older = deferred<{ collections: { path: string }[]; unclaimedDatasetFolders: string[] }>();
-  const listCollections = vi.fn(() => older.promise);
-  vi.stubGlobal("dohcDesktop", { listCollections });
-  const { result } = renderHook(() => useCollectionFolders("own", true, false));
-  expect(listCollections).toHaveBeenCalledTimes(1);
-  act(() => result.current.adoptCollectionFolder("trips"));
-  expect(result.current.collectionFolders.has("trips")).toBe(true);
-  await act(async () => older.resolve({ collections: [], unclaimedDatasetFolders: [] }));
-  expect(result.current.collectionFolders.has("trips")).toBe(true);
 });

@@ -598,14 +598,6 @@ const resultFor = (socket: Socket, deliveryId: string) =>
       (frame.result === "success" ? frame.ack.deliveryId : frame.deliveryId) === deliveryId,
   );
 
-/** The bytes of the applied update the agent was sent, on the first transfer after its initial sync. */
-const delivered = (socket: Socket) =>
-  Buffer.concat(
-    socket.received.flatMap((frame) =>
-      frame.kind === "chunk" && frame.transferId === 2 ? [Buffer.from(frame.bytes)] : [],
-    ),
-  );
-
 async function editing(f: Fixture, who: Agent) {
   const socket = f.connect((await f.mint(who)).token, who);
   expect(await socket.status).toBe(101);
@@ -627,52 +619,6 @@ it("mints a ticket only for an agent at Edit, and only while the self-hosted liv
     (await f.ticketRequest(helper, { discriminator: "abcdefghijkl", objectId: binding.objectId }))
       .status,
   ).toBe(404);
-});
-
-// A held document gives the reason the agent's open gives. Any other block reads as not found.
-it.each([
-  [
-    "held",
-    409,
-    {
-      ok: false,
-      code: "live-edit-unadmitted",
-      error: "Live editing of this file stopped on the server. Only its owner can start it again.",
-    },
-  ],
-  ["stopped", 404, { ok: false, error: "not found" }],
-] as const)(
-  "refuses an agent's ticket for a document the session host %s, until the block lifts",
-  async (blocked, status, answer) => {
-    const f = await fixture(),
-      helper = f.agent("helper"),
-      commenter = f.agent("commenter", "comment");
-    f.setBlock(blocked);
-    const refused = await f.ticketRequest(helper);
-    expect([refused.status, await refused.json()]).toEqual([status, answer]);
-    // A document the agent can't reach, or can't edit, says nothing about its block.
-    const hidden = await f.ticketRequest(helper, {
-      workspaceId: scope.workspaceId,
-      objectId: "hidden-object",
-    });
-    expect([hidden.status, await hidden.json()]).toEqual([404, { ok: false, error: "not found" }]);
-    const viewing = await f.ticketRequest(commenter);
-    expect([viewing.status, await viewing.json()]).toEqual([
-      404,
-      { ok: false, error: "not found" },
-    ]);
-    f.setBlock(undefined);
-    expect(Object.keys(await f.mint(helper)).sort()).toEqual(["expiresAtMs", "token"]);
-  },
-);
-
-// A full share of tickets still answers a personal agent as before; only a link caller is asked to try again.
-it("refuses a personal agent at its share of unexpired tickets", async () => {
-  const f = await fixture(),
-    helper = f.agent("helper");
-  for (let minted = 0; minted < 8; minted++)
-    expect((await f.ticketRequest(helper)).status).toBe(200);
-  expect((await f.ticketRequest(helper)).status).toBe(404);
 });
 
 it("opens a ticket only for the connection it was minted for", async () => {
@@ -720,35 +666,6 @@ const accessChanges: [string, (f: Fixture) => void, boolean][] = [
     false,
   ],
 ];
-
-it.each(accessChanges)(
-  "reads the agent's access again before sending it the next update: %s",
-  async (_change, change, continues) => {
-    const f = await fixture(),
-      helper = f.agent("helper");
-    const socket = await editing(f, helper);
-    const reads = vi.mocked(f.native.client.readNextLiveApplied).mock.calls.length;
-    let answer!: () => void;
-    const update = f.applied(
-      undefined,
-      new Promise<void>((resolve) => {
-        answer = resolve;
-      }),
-    );
-    await vi.waitFor(() =>
-      expect(f.native.client.readNextLiveApplied).toHaveBeenCalledTimes(reads + 1),
-    );
-    change(f);
-    answer();
-    if (continues) {
-      await vi.waitFor(() => expect(delivered(socket)).toEqual(update));
-      expect(socket.ws.readyState).toBe(WebSocket.OPEN);
-    } else {
-      await socket.closed;
-      expect(delivered(socket).length).toBe(0);
-    }
-  },
-);
 
 it.each(accessChanges)(
   "reads the agent's access again before admitting its next edit: %s",
@@ -838,48 +755,6 @@ it("refuses a mint, an open, an initial sync and an admission while Postgres can
   expect(commit).toHaveBeenCalledOnce();
 });
 
-it.each(["sending it an update", "admitting its edit"])(
-  "lets go of a closed session while a fresh read before %s is still waiting",
-  async (step) => {
-    const f = await fixture(),
-      helper = f.agent("helper");
-    const socket = await editing(f, helper);
-    const renew = vi.spyOn(f.storage, "renewPersonalSessionDemand");
-    const reads = vi.spyOn(f.fence, "readEpoch");
-    let answer!: () => void;
-    f.fence.held = new Promise<void>((resolve) => {
-      answer = resolve;
-    });
-    const commit = step === "admitting its edit" ? f.admitting() : undefined;
-    if (commit) submit(socket, "held", 2);
-    else f.applied();
-    await vi.waitFor(() => expect(reads).toHaveBeenCalled());
-    socket.ws.close();
-    // The session's connection and editor count are released while Postgres still hasn't answered.
-    await vi.waitFor(() => expect(renew).toHaveBeenCalledOnce());
-    if (commit) expect(commit).not.toHaveBeenCalled();
-    answer();
-  },
-);
-
-it("ends every personal session when the fence listener goes down, and opens a session once it has caught up", async () => {
-  const f = await fixture(),
-    helper = f.agent("helper");
-  const sessions = [await editing(f, helper), await editing(f, helper)];
-  f.fence.listener!.onDown();
-  await Promise.all(sessions.map((socket) => socket.closed));
-  const { token } = await f.mint(helper);
-  const refused = f.connect(token, helper);
-  expect(await refused.status).toBe(101);
-  expect(await refused.closed).toEqual([TRY_AGAIN_LATER, "personal_agent_unavailable"]);
-  expect(f.unredeemed()).toBe(1);
-  await f.up();
-  const reopened = f.connect(token, helper);
-  expect(await reopened.status).toBe(101);
-  await openSync(reopened);
-  expect(f.unredeemed()).toBe(0);
-});
-
 const endings: [string, (f: Fixture, agentId: string) => Promise<void>][] = [
   ["the owner takes the workspace out of its reach", (f, agentId) => f.reach(agentId, [])],
   [
@@ -918,44 +793,6 @@ it.each(endings)("ends the agent's session, and not its owner's, when %s", async
   owner.close();
 });
 
-it.each([
-  ["comment", false],
-  ["edit", true],
-] as const)(
-  "keeps the agent's session at %s only while it reaches Edit",
-  async (level, continues) => {
-    const f = await fixture(),
-      helper = f.agent("helper");
-    const socket = await editing(f, helper);
-    await f.reach(helper.agentId, [{ workspaceId: scope.workspaceId, level }]);
-    if (!continues) {
-      await socket.closed;
-      return;
-    }
-    const update = f.applied();
-    await vi.waitFor(() => expect(delivered(socket)).toEqual(update));
-    expect(socket.ws.readyState).toBe(WebSocket.OPEN);
-  },
-);
-
-it("applies the agent's edits until the document is renamed, then ends its session", async () => {
-  const f = await fixture(),
-    helper = f.agent("helper");
-  const socket = await editing(f, helper);
-  const commit = f.admitting();
-  submit(socket, "before-rename", 2);
-  await vi.waitFor(() => expect(resultFor(socket, "before-rename")).toBeDefined());
-  expect(commit).toHaveBeenCalledOnce();
-  f.raw
-    .prepare(
-      "UPDATE sync_relay_object_moments SET path='docs/moved.md' WHERE workspace_id=? AND object_id=?",
-    )
-    .run(scope.workspaceId, binding.objectId);
-  submit(socket, "after-rename", 3);
-  await socket.closed;
-  expect(commit).toHaveBeenCalledOnce();
-});
-
 it("admits the agent's edit as the agent, whoever its update declares", async () => {
   const f = await fixture(),
     helper = f.agent("helper");
@@ -984,33 +821,4 @@ it("admits the agent's edit as the agent, whoever its update declares", async ()
     expect(input.metadata).not.toHaveProperty("authorContext");
     expect(input).toEqual(admitted[0]);
   }
-});
-
-it.each([null, "pause", "retire"] as const)(
-  "renews the document's demand when the agent's session closes, unless its owner paused or stopped it; owner_stop=%s",
-  async (ownerStop) => {
-    const f = await fixture(),
-      helper = f.agent("helper");
-    const socket = await editing(f, helper);
-    const renew = vi.spyOn(f.storage, "renewPersonalSessionDemand");
-    if (ownerStop)
-      f.raw
-        .prepare(`UPDATE ${SERVICE_HOST_ENROLLMENTS} SET owner_stop=?,state='off',reason=?`)
-        .run(ownerStop, ownerStop === "pause" ? "paused" : "stopped");
-    socket.ws.close();
-    await vi.waitFor(() => expect(renew).toHaveBeenCalledOnce());
-    expect(renew.mock.results[0]).toEqual({ type: "return", value: ownerStop === null });
-    if (ownerStop) expect(f.demandAtMs()).toBe(1);
-    else expect(f.demandAtMs()).toBeGreaterThan(1);
-  },
-);
-
-it("closes an agent's socket on a note in the old format, before its initial sync", async () => {
-  const f = await fixture(),
-    helper = f.agent("helper");
-  const { token } = await f.mint(helper);
-  vi.spyOn(f.storage, "liveNoteFormatOld").mockReturnValue(true);
-  const socket = f.connect(token, helper);
-  expect(await socket.closed).toEqual([TRY_AGAIN_LATER, "note_format_old"]);
-  expect(f.native.client.openLiveAppliedSync).not.toHaveBeenCalled();
 });

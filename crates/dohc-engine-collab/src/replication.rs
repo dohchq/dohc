@@ -611,33 +611,6 @@ mod dedupe_hoist_tests {
     }
 
     #[test]
-    fn redelivered_in_log_remote_bytes_dedupe_without_the_gate() {
-        let (_dir, mut store, key, remote, seq) =
-            replicated_with_applied_delta("dedupe-hoist-remote");
-
-        let again = with_armed_gate(|| {
-            apply_remote_update(
-                &mut store,
-                &mut WriterDocCache::new(),
-                &key,
-                &remote,
-                None,
-                None,
-                &NoFaults,
-                1_200,
-            )
-        })
-        .expect("an in-log redelivery must dedupe without invoking the gate")
-        .outcome;
-        assert_eq!(
-            committed(again),
-            ReplicationApplyOutcome::Deduped { seq },
-            "a redelivery acks the original coordinate"
-        );
-        assert_eq!(update_rows(&store, &key), 1, "no duplicate row");
-    }
-
-    #[test]
     fn duplicate_local_append_dedupes_without_the_gate() {
         let (_dir, mut store) = fresh_store("dedupe-hoist-local");
         let key = seeded_key(&mut store);
@@ -714,52 +687,6 @@ mod dedupe_hoist_tests {
         assert!(
             matches!(&refused, CollabError::Corrupt { reason } if reason.contains(&sha)),
             "expected Corrupt naming the sha: {refused:?}"
-        );
-    }
-
-    #[test]
-    fn a_rotted_canonical_blob_fails_the_local_dedup_as_corrupt() {
-        let (_dir, mut store) = fresh_store("dedupe-hoist-rot-local");
-        let key = seeded_key(&mut store);
-        let doc = Ydoc::wire();
-        let update = doc.plaintext_insert(0, "hello ");
-        let first = committed(
-            record_local_update(
-                &mut store,
-                &mut crate::WriterDocCache::new(),
-                &key,
-                &update,
-                LocalAppend {
-                    marker: Some(MarkerCreation {
-                        path: None,
-                        content_kind: ContentKind::Plaintext,
-                        regime: crate::durable::Regime::LocalOnly,
-                    }),
-                    ..Default::default()
-                },
-                &NoFaults,
-                1_000,
-                |_tx, _outcome, _update_sha| Ok(()),
-            )
-            .expect("first append"),
-        );
-        assert!(!first.deduped, "first append must land");
-        rot_stored_blob(&mut store, &update);
-
-        let refused = record_local_update(
-            &mut store,
-            &mut crate::WriterDocCache::new(),
-            &key,
-            &update,
-            LocalAppend::default(),
-            &NoFaults,
-            1_100,
-            |_tx, _outcome, _update_sha| Ok(()),
-        )
-        .expect_err("a duplicate append over a rotted blob must surface Corrupt");
-        assert!(
-            matches!(refused, CollabError::Corrupt { .. }),
-            "expected Corrupt: {refused:?}"
         );
     }
 

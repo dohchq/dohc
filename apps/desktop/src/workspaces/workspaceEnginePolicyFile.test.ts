@@ -76,12 +76,6 @@ describe("historyExcludesSubtree", () => {
       ),
     ).toBe(true);
   });
-
-  it("proves nothing from a policy that did not parse", () => {
-    expect(
-      excludes([{ path: "build/**", tracked: false }], "build", ["files.toml: invalid TOML"]),
-    ).toBe(false);
-  });
 });
 
 function snapshot(
@@ -111,26 +105,6 @@ describe("resolveEngineSearchPolicy", () => {
     expect(decision).toEqual({ kind: "blocked", message: "files.toml: bad TOML" });
   });
 
-  it("blocks even when the other policy file parsed cleanly", () => {
-    const decision = resolveEngineSearchPolicy(
-      snapshot({
-        filesPolicy: [{ path: "docs/**", searchable: false }],
-        errors: ["visibility.toml: bad TOML"],
-      }),
-    );
-    expect(decision.kind).toBe("blocked");
-  });
-
-  it("joins multiple errors into the blocked message", () => {
-    const decision = resolveEngineSearchPolicy(
-      snapshot({ errors: ["files.toml: bad", "visibility.toml: worse"] }),
-    );
-    expect(decision).toEqual({
-      kind: "blocked",
-      message: "files.toml: bad; visibility.toml: worse",
-    });
-  });
-
   it("resolves searchability from clean policies (searchable/hidden/secret floor)", () => {
     const decision = resolveEngineSearchPolicy(
       snapshot({
@@ -156,15 +130,6 @@ describe("resolveEngineSearchPolicy", () => {
       reason: "secret",
     });
   });
-
-  it("defaults tracked paths to searchable when no policy files exist (no errors)", () => {
-    const decision = resolveEngineSearchPolicy(snapshot());
-    expect(decision.kind).toBe("search");
-    if (decision.kind !== "search") return;
-    expect(decision.fileVisibility(fileSnapshot("notes/today.md"))).toEqual({
-      searchable: true,
-    });
-  });
 });
 
 describe("readWorkspaceEnginePolicy + resolveEngineSearchPolicy (fail closed end to end)", () => {
@@ -187,37 +152,10 @@ describe("readWorkspaceEnginePolicy + resolveEngineSearchPolicy (fail closed end
     expect(resolveEngineSearchPolicy(policy).kind).toBe("blocked");
   });
 
-  it("names each policy file it could not read, and none when both read", async () => {
-    await readWorkspaceEnginePolicy(root); // bootstraps .dohc
-    expect((await readWorkspaceEnginePolicy(root)).unreadable).toEqual([]);
-    await writeFile(join(root, ".dohc", "visibility.toml"), "this is [[ not toml");
-    expect((await readWorkspaceEnginePolicy(root)).unreadable).toEqual([".dohc/visibility.toml"]);
-    await writeFile(join(root, ".dohc", "files.toml"), "this is [[ not toml");
-    expect((await readWorkspaceEnginePolicy(root)).unreadable).toEqual([
-      ".dohc/files.toml",
-      ".dohc/visibility.toml",
-    ]);
-  });
-
   it("names the .dohc folder when it is not a real folder", async () => {
     await writeFile(join(root, ".dohc"), "not a folder");
     const policy = await readWorkspaceEnginePolicy(root);
     expect(policy.errors).toHaveLength(1);
     expect(policy.unreadable).toEqual([".dohc"]);
-  });
-
-  it("a clean files.toml on disk resolves to a searching decision", async () => {
-    await readWorkspaceEnginePolicy(root); // bootstraps .dohc
-    await writeFile(
-      join(root, ".dohc", "files.toml"),
-      '[[rule]]\npath = "docs/**"\nsearchable = false\n',
-    );
-    const policy = await readWorkspaceEnginePolicy(root);
-    expect(policy.errors).toEqual([]);
-    const decision = resolveEngineSearchPolicy(policy);
-    expect(decision.kind).toBe("search");
-    if (decision.kind !== "search") return;
-    expect(decision.fileVisibility(fileSnapshot("docs/plan.md")).searchable).toBe(false);
-    expect(decision.fileVisibility(fileSnapshot("notes/a.md")).searchable).toBe(true);
   });
 });

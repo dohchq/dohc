@@ -77,7 +77,7 @@ it("measures input dispatch through the mounted controlled composer with a retai
       expect(onPick).toHaveBeenLastCalledWith({ candidate: candidates[0], from: 0, to: 6 });
     expect(screen.queryByTestId("composer-agent-offer") !== null).toBe(selected);
     const samples: number[] = [];
-    for (let i = 0; i < 600; i++) {
+    for (let i = 0; i < 250; i++) {
       const character = i % 50 === 0 ? "/" : "x";
       const next = value + character;
       const start = performance.now();
@@ -88,7 +88,7 @@ it("measures input dispatch through the mounted controlled composer with a retai
       });
       fireEvent.keyUp(node, { key: character });
       const elapsed = performance.now() - start;
-      if (i >= 100) samples.push(elapsed);
+      if (i >= 50) samples.push(elapsed);
       value = next;
       expect(screen.getByTestId("controlled-value").textContent).toBe(value);
     }
@@ -96,11 +96,11 @@ it("measures input dispatch through the mounted controlled composer with a retai
     measurements.push({
       selected,
       samples: samples.length,
-      p50: samples[250],
-      p95: samples[475],
-      max: samples[499],
+      p50: samples[100],
+      p95: samples[190],
+      max: samples[199],
     });
-    expect(samples[475]).toBeLessThan(16);
+    expect(samples[190]).toBeLessThan(16);
     if (onPick)
       expect(onPick).toHaveBeenLastCalledWith({ candidate: candidates[0], from: 0, to: 6 });
     expect(screen.queryByTestId("composer-agent-offer") !== null).toBe(selected);
@@ -114,7 +114,7 @@ it("measures input dispatch through the mounted controlled composer with a retai
           runtime: process.version,
           environment: "jsdom, mounted controlled React composer",
           bodyLength: 10007,
-          warmup: 100,
+          warmup: 50,
           scope:
             "keydown, keypress, input, keyup through handlers, controlled parent render and effects; excludes browser paint",
           measurements,

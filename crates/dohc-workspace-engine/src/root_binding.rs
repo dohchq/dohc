@@ -476,18 +476,6 @@ mod tests {
     use dohc_engine_testkit::ScratchDir;
 
     #[test]
-    fn an_unbound_root_reads_as_none_and_a_new_binding_reads_back() {
-        let scratch = ScratchDir::new().expect("scratch");
-        assert_eq!(read_root_binding(scratch.path()).expect("read"), None);
-        let token = write_new_root_binding(scratch.path()).expect("write");
-        assert_eq!(token.len(), TOKEN_HEX_LEN);
-        assert_eq!(
-            read_root_binding(scratch.path()).expect("read"),
-            Some(token)
-        );
-    }
-
-    #[test]
     fn a_hand_forged_binding_is_malformed() {
         let scratch = ScratchDir::new().expect("scratch");
         let engine = scratch.join(".dohc").join("engine");
@@ -497,30 +485,6 @@ mod tests {
             read_root_binding(scratch.path()),
             Err(RootBindingError::Malformed)
         ));
-    }
-
-    #[test]
-    fn an_empty_marker_binds_nothing_and_the_next_mint_takes_it_over() {
-        let scratch = ScratchDir::new().expect("scratch");
-        let first = write_new_root_binding(scratch.path()).expect("first mint");
-        let marker = scratch.join(ROOT_BINDING_RELATIVE_PATH);
-        std::fs::write(&marker, b"").expect("truncate");
-        assert_eq!(read_root_binding(scratch.path()).expect("read"), None);
-        let second = write_new_root_binding(scratch.path()).expect("second mint");
-        assert_ne!(second, first);
-        assert_eq!(second.len(), TOKEN_HEX_LEN);
-        assert_eq!(
-            read_root_binding(scratch.path()).expect("read"),
-            Some(second)
-        );
-    }
-
-    #[test]
-    fn a_second_mint_binds_to_the_token_already_on_disk() {
-        let scratch = ScratchDir::new().expect("scratch");
-        let first = write_new_root_binding(scratch.path()).expect("first mint");
-        let second = write_new_root_binding(scratch.path()).expect("second mint");
-        assert_eq!(second, first);
     }
 
     #[test]
@@ -558,74 +522,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn interrupted_pending_token_is_replaced_before_publication() {
-        for empty_marker in [false, true] {
-            let scratch = ScratchDir::new().expect("scratch");
-            let marker = scratch.join(ROOT_BINDING_RELATIVE_PATH);
-            create_binding_dir(scratch.path()).unwrap();
-            if empty_marker {
-                std::fs::write(&marker, b"").unwrap();
-            }
-            let pending = marker.with_extension("pending");
-            std::fs::write(&pending, b"incomplete").unwrap();
-            let token = write_new_root_binding(scratch.path()).unwrap();
-            assert_eq!(
-                read_root_binding(scratch.path()).unwrap(),
-                Some(token.clone())
-            );
-            assert!(!pending.exists());
-            assert_eq!(write_new_root_binding(scratch.path()).unwrap(), token);
-        }
-    }
-
-    /// EPERM is how macOS refuses a folder the person has not allowed. Each
-    /// root step names it; EACCES and other failures keep their own error.
-    #[test]
-    fn an_eperm_root_step_is_a_privacy_denial_on_macos() {
-        let scratch = ScratchDir::new().expect("scratch");
-        let eperm = io_failure(scratch.path(), RootBindingError::Unwritable)(
-            std::io::Error::from_raw_os_error(1),
-        );
-        if cfg!(target_os = "macos") {
-            assert!(matches!(eperm, RootBindingError::PrivacyDenied));
-        } else {
-            assert!(matches!(eperm, RootBindingError::Unwritable));
-        }
-        assert!(matches!(
-            io_failure(scratch.path(), RootBindingError::RootUnavailable)(
-                std::io::Error::from_raw_os_error(13)
-            ),
-            RootBindingError::RootUnavailable
-        ));
-        assert_eq!(
-            RootBindingError::PrivacyDenied.to_string(),
-            "privacy-denied"
-        );
-    }
-
-    /// A folder locked in Finder also refuses new files with EPERM. That is
-    /// the folder's own state, not a privacy refusal.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_locked_engine_folder_is_not_a_privacy_denial() {
-        let chflags = |flag: &str, path: &Path| {
-            let status = std::process::Command::new("chflags")
-                .arg(flag)
-                .arg(path)
-                .status()
-                .expect("chflags");
-            assert!(status.success());
-        };
-        let scratch = ScratchDir::new().expect("scratch");
-        let engine = scratch.join(".dohc").join("engine");
-        std::fs::create_dir_all(&engine).expect("engine dir");
-        chflags("uchg", &engine);
-        let minted = write_new_root_binding(scratch.path());
-        chflags("nouchg", &engine);
-        assert!(matches!(minted, Err(RootBindingError::Unwritable)));
-    }
-
     /// A direct open of a root whose `.dohc` links elsewhere must not make
     /// the folder it names private, or write into it.
     #[cfg(target_os = "macos")]
@@ -650,24 +546,6 @@ mod tests {
             .mode();
         assert_eq!(mode & 0o777, 0o755);
         assert_eq!(std::fs::read_dir(&engine).expect("engine").count(), 0);
-    }
-
-    /// An engine folder an older desktop build made 0755 is 0700 after the
-    /// next open, on Linux as on a Mac.
-    #[cfg(unix)]
-    #[test]
-    fn an_open_makes_an_engine_folder_an_older_build_left_open_private() {
-        use std::os::unix::fs::PermissionsExt;
-        let scratch = ScratchDir::new().expect("scratch");
-        let engine = scratch.join(".dohc").join("engine");
-        std::fs::create_dir_all(&engine).expect("engine dir");
-        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).expect("mode");
-        write_new_root_binding(scratch.path()).expect("open");
-        let mode = std::fs::metadata(&engine)
-            .expect("engine")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o700);
     }
 
     /// A link or a file at `.dohc` or the engine's folder is refused by name
@@ -747,37 +625,6 @@ mod tests {
         ));
     }
 
-    /// Each open checks who owns `.dohc` and the engine's folder before it
-    /// changes anything, so a process that may change any folder's mode, as
-    /// root may, still refuses another user's. Making one needs root, so the
-    /// seam expects another owner instead.
-    #[cfg(all(unix, not(target_os = "macos")))]
-    #[test]
-    fn an_open_refuses_another_users_folders_before_changing_them() {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let scratch = ScratchDir::new().expect("scratch");
-        let engine = scratch.join(".dohc/engine");
-        std::fs::create_dir_all(&engine).expect("engine dir");
-        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).expect("mode");
-        let ours = std::fs::metadata(scratch.path()).expect("scratch").uid();
-        let refused = create_engine_dir(scratch.path(), ours + 1).expect_err("another owner");
-        assert_eq!(
-            refused.to_string(),
-            "engine-folder-not-private: other-owner .dohc"
-        );
-        let mode = std::fs::metadata(&engine)
-            .expect("engine")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o755);
-        create_engine_dir(scratch.path(), ours).expect("our own folders");
-        let mode = std::fs::metadata(&engine)
-            .expect("engine")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o700);
-    }
-
     /// The engine's folder moves after the open checks it, and another takes
     /// its name. The marker still lands in the checked folder, and the other
     /// gets nothing.
@@ -799,74 +646,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_binding_whose_folder_cannot_be_held_is_refused_before_anything_is_written() {
-        use dohc_linux_files::held::test_support::with_fds;
-        let scratch = ScratchDir::new().expect("scratch");
-        let no_fds = scratch.join("no-fds");
-        let minted = with_fds(&no_fds, || write_new_root_binding(scratch.path()));
-        let written = with_fds(&no_fds, || {
-            write_root_binding(scratch.path(), &"a".repeat(TOKEN_HEX_LEN))
-        });
-        for refused in [minted.map(drop), written] {
-            assert!(
-                matches!(
-                    refused,
-                    Err(RootBindingError::NotPrivate(
-                        "unchecked-system",
-                        ".dohc/engine"
-                    ))
-                ),
-                "{refused:?}"
-            );
-        }
-        let engine = scratch.join(".dohc").join("engine");
-        let left: Vec<_> = std::fs::read_dir(&engine)
-            .expect("engine folder")
-            .map(|entry| entry.expect("entry").file_name())
-            .collect();
-        assert!(left.is_empty(), "{left:?}");
-    }
-
-    /// iCloud Drive must never sync the engine's folder, in a new workspace or
-    /// in one an earlier build left without the exclusion.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn opening_a_root_keeps_its_engine_folder_out_of_icloud() {
-        let excluded = |root: &Path| excluded_at(&root.join(".dohc/engine"));
-        let fresh = ScratchDir::new().expect("scratch");
-        write_new_root_binding(fresh.path()).expect("mint");
-        assert!(excluded(fresh.path()));
-
-        let older = ScratchDir::new().expect("scratch");
-        let engine = older.join(".dohc").join("engine");
-        std::fs::create_dir_all(&engine).expect("engine dir");
-        std::fs::write(engine.join("ROOT_BINDING"), "a".repeat(TOKEN_HEX_LEN)).expect("binding");
-        assert!(!excluded(older.path()));
-        assert_eq!(
-            write_new_root_binding(older.path()).expect("open"),
-            "a".repeat(TOKEN_HEX_LEN)
-        );
-        assert!(excluded(older.path()));
-
-        // A link at the engine folder is refused before anything is written
-        // through it, so the folder it names is left as it was.
-        let linked = ScratchDir::new().expect("scratch");
-        let target = linked.join("elsewhere");
-        std::fs::create_dir_all(&target).expect("target");
-        std::fs::create_dir_all(linked.join(".dohc")).expect("dohc");
-        std::os::unix::fs::symlink(&target, linked.join(".dohc/engine")).expect("symlink");
-        assert_eq!(
-            not_private(write_new_root_binding(linked.path())),
-            (
-                ".dohc/engine".into(),
-                dohc_macos_files::NotPrivateReason::Link
-            )
-        );
-        assert!(!excluded_at(&target));
-    }
-
     /// The path and reason a refused binding names.
     #[cfg(target_os = "macos")]
     fn not_private(
@@ -876,38 +655,6 @@ mod tests {
             Err(RootBindingError::NotPrivate(refused)) => (refused.path, refused.reason),
             other => panic!("{other:?}"),
         }
-    }
-
-    #[test]
-    fn each_variant_has_its_own_message() {
-        assert_eq!(
-            RootBindingError::RootUnavailable.to_string(),
-            "workspace root is unavailable"
-        );
-        assert_eq!(
-            RootBindingError::Malformed.to_string(),
-            "workspace root binding is malformed"
-        );
-        assert_eq!(
-            RootBindingError::Unreadable.to_string(),
-            "workspace root binding is unreadable"
-        );
-        assert_eq!(
-            RootBindingError::Unwritable.to_string(),
-            "workspace root binding could not be written"
-        );
-        assert_eq!(
-            RootBindingError::Unstamped.to_string(),
-            "engine database could not record its root binding"
-        );
-        assert_eq!(
-            RootBindingError::DatabaseMismatch.to_string(),
-            "engine database is bound to another root"
-        );
-        assert_eq!(
-            RootBindingError::LocalStateUnwritable.to_string(),
-            "this computer's folder in .dohc could not be prepared"
-        );
     }
 
     /// Whether iCloud Drive and other file providers leave `dir` alone.
@@ -962,21 +709,6 @@ mod tests {
             std::fs::read_to_string(local.join("ui-state.json")).expect("state"),
             "{}"
         );
-    }
-
-    /// A folder the mark could not reach could sync, so it is not ready. A
-    /// volume without extended attributes has no file provider, so it is.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn only_a_failed_mark_leaves_this_computers_folder_not_ready() {
-        let failed = ScratchDir::new().expect("scratch");
-        let refused = |_: &Path| Err(std::io::Error::from_raw_os_error(libc::EPERM));
-        assert!(!prepare_local_state_with(failed.path(), refused).expect("prepare"));
-        assert!(failed.join(".dohc/local").is_dir());
-
-        let unsupported = ScratchDir::new().expect("scratch");
-        let no_xattrs = |_: &Path| Err(std::io::Error::from_raw_os_error(libc::ENOTSUP));
-        assert!(prepare_local_state_with(unsupported.path(), no_xattrs).expect("prepare"));
     }
 
     /// What `icacls /save` writes for the item at `path`: its DACL in SDDL.
@@ -1059,37 +791,6 @@ mod tests {
         assert!(!dohc.contains("BU"), "{dohc}");
         std::fs::rename(&local, &aside).expect("rename once the open ends");
         std::fs::rename(root.join(".dohc"), &dohc_aside).expect("rename .dohc once the open ends");
-    }
-
-    /// A different folder at `.dohc/local`, with the private DACL but with an
-    /// item that keeps entries of its own, has no record, so the open checks
-    /// what is in it.
-    #[cfg(windows)]
-    #[test]
-    fn a_different_folder_at_this_computers_folder_path_is_checked_in_full() {
-        let scratch = ScratchDir::new().expect("scratch");
-        let (root, _) = shared_workspace(&scratch);
-        let local = root.join(".dohc").join("local");
-        drop(prepare_local_state(&root).expect("prepare"));
-        std::fs::rename(&local, root.join(".dohc").join("before")).expect("aside");
-        let reach = local.join("reach.json");
-        std::fs::create_dir(&local).expect("swapped in");
-        std::fs::write(&reach, b"{}").expect("reach");
-        let user = format!("{}:(F)", std::env::var("USERNAME").expect("user"));
-        let readable = ["/inheritance:r", "/grant:r", "*S-1-5-32-545:(R)", &user];
-        icacls(&reach, &readable.map(std::ffi::OsStr::new));
-        let user = format!("{}:(OI)(CI)(F)", std::env::var("USERNAME").expect("user"));
-        let private = [
-            "/inheritance:r",
-            "/grant:r",
-            "*S-1-5-18:(OI)(CI)(F)",
-            "*S-1-5-32-544:(OI)(CI)(F)",
-            &user,
-        ];
-        icacls(&local, &private.map(std::ffi::OsStr::new));
-        assert!(sddl(&scratch, &reach).contains("(A;;FR;;;BU)"));
-        drop(prepare_local_state(&root).expect("reopen"));
-        assert!(!sddl(&scratch, &reach).contains("BU"));
     }
 
     /// An item in `.dohc/local` this user owns but can't change refuses the

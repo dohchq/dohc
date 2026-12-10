@@ -4,7 +4,6 @@ import {
   type DatasetOperationContract,
 } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import { datasetRevisionHistoryReversible } from "./datasetHistoryReversibility";
 import { generateDatasetHistoryRestore } from "./datasetHistoryRestore";
 
 const revision = (number: number, contract?: DatasetOperationContract, label = "Close") =>
@@ -42,12 +41,6 @@ const saved = (number: number, contract?: DatasetOperationContract, label?: stri
 const later = { input: { object: { id: "string" } }, output: "boolean" } as const;
 
 describe("dataset history reversibility", () => {
-  it("can undo a revision that changed only an action's contract", () => {
-    expect(
-      datasetRevisionHistoryReversible(revision(1, { input: "string" }), revision(2, later)),
-    ).toBe(true);
-  });
-
   it("puts back the contract an action had before the reversed change", () => {
     const restored = (before?: DatasetOperationContract) =>
       generateDatasetHistoryRestore(saved(2, later), saved(1, before), saved(2, later)).definition

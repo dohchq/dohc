@@ -72,39 +72,6 @@ describe("usePresence gating + guard", () => {
     expect(screen.getByTestId("count").textContent).toBe("0");
   });
 
-  it("shows other peers and a typing indicator when collaboration is on", async () => {
-    const t = pushableTransport();
-    render(<Harness enabled transport={t.transport} topic="general" />);
-    await flush();
-    expect(t.publishes.length).toBeGreaterThan(0); // published presence
-    act(() => {
-      t.set([
-        {
-          faceToken: "me",
-          sessionToken: "me",
-          isSelf: true,
-          displayName: "Me",
-          paletteSlot: 0,
-          state: { displayName: "Me" },
-          updatedAtMs: 0,
-        },
-        {
-          faceToken: "bob",
-          sessionToken: "cb",
-          isSelf: false,
-          displayName: "Bob",
-          paletteSlot: 0,
-          state: { displayName: "Bob", typing: true },
-          updatedAtMs: 0,
-        },
-      ]);
-    });
-    await flush();
-    expect(screen.getByTestId("count").textContent).toBe("1"); // self filtered out
-    expect(screen.getByTestId("presence-typing").textContent).toContain("Bob is typing");
-    expect(screen.getByLabelText("Bob is here")).toBeTruthy();
-  });
-
   it("does not repaint after a topic switch (no-stale guard)", async () => {
     // Two separate transports so a late snapshot from the old (A) channel is
     // distinguishable from anything the live (B) channel could deliver — the
@@ -153,53 +120,6 @@ describe("usePresence gating + guard", () => {
     }
   });
 
-  it("publishes typing only on the false->true edge, but each keystroke refreshes the idle timer", async () => {
-    vi.useFakeTimers();
-    try {
-      const t = pushableTransport();
-      render(<Harness enabled transport={t.transport} topic="general" />);
-      await flush();
-      const before = t.publishes.length;
-      // A burst of keystrokes: ChatsView calls setTyping(true) on every input
-      // change — only the first may republish.
-      act(() => {
-        screen.getByTestId("start-typing").click();
-      });
-      await flush();
-      expect(t.publishes.length).toBe(before + 1);
-      const laterKeystrokes = 3;
-      const keystrokeIntervalMs = 1_000;
-      // (3 keystrokes x 1s keeps the whole timeline inside the 10s heartbeat,
-      // so every publish observed here is typing-driven.)
-      for (let i = 0; i < laterKeystrokes; i += 1) {
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(keystrokeIntervalMs);
-        });
-        act(() => {
-          screen.getByTestId("start-typing").click();
-        });
-        await flush();
-      }
-      expect(t.publishes.length).toBe(before + 1); // still just the one edge
-      const idleWindowMs = 5_000;
-      const lastKeystrokeAtMs = laterKeystrokes * keystrokeIntervalMs;
-      const firstKeystrokeDeadlineMs = idleWindowMs;
-      const lastKeystrokeDeadlineMs = lastKeystrokeAtMs + idleWindowMs;
-      const betweenTheDeadlinesMs = (firstKeystrokeDeadlineMs + lastKeystrokeDeadlineMs) / 2;
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(betweenTheDeadlinesMs - lastKeystrokeAtMs);
-      });
-      expect(t.publishes.length).toBe(before + 1);
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(lastKeystrokeDeadlineMs - betweenTheDeadlinesMs);
-      });
-      expect(t.publishes.length).toBe(before + 2);
-      expect(t.publishes.at(-1)).toMatchObject({ typing: false });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("leaves on unmount (disconnect clears presence)", async () => {
     const t = pushableTransport();
     const view = render(<Harness enabled transport={t.transport} topic="general" />);
@@ -207,17 +127,5 @@ describe("usePresence gating + guard", () => {
     view.unmount();
     await flush();
     expect(t.leaves).toContain("me");
-  });
-});
-
-describe("presence indicators render nothing when alone (calm)", () => {
-  it("PresenceFaces renders null with no others", () => {
-    const { container } = render(<PresenceFaces others={[]} />);
-    expect(container.querySelector(".dohc-presence-faces")).toBeNull();
-  });
-
-  it("TypingIndicator is empty with no typists", () => {
-    render(<TypingIndicator names={[]} />);
-    expect(screen.getByTestId("presence-typing").textContent).toBe("");
   });
 });

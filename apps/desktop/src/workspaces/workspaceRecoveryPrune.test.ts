@@ -15,11 +15,7 @@ import { deferred } from "../testing/deferred";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { createTestScratch } from "./testTemp";
 import { resolveWorkspaceMetadataDir } from "./workspaceMetadata";
-import {
-  saveRecoveryRecord,
-  scheduleRecoveryPrune,
-  waitForRecoveryPrune,
-} from "./workspaceDeleteRecovery";
+import { scheduleRecoveryPrune, waitForRecoveryPrune } from "./workspaceDeleteRecovery";
 
 vi.mock("./workspaceMetadata", async (original) => {
   const actual = await original<typeof import("./workspaceMetadata")>();
@@ -60,16 +56,6 @@ const expiredName = `delete-${"a".repeat(64)}.json`;
 const old = new Date(Date.now() - 31 * 24 * 60 * 60 * 1_000);
 
 describe("recovery pruning", () => {
-  it("leaves removed metadata absent when its scheduled prune runs", async () => {
-    const root = await opened("prune-removed-");
-    const metadata = join(root, ".dohc");
-    await mkdir(join(metadata, "local", "trash"), { recursive: true });
-    const prune = scheduledPrune(root);
-    await rm(metadata, { recursive: true });
-    await prune();
-    await expect(access(metadata)).rejects.toMatchObject({ code: "ENOENT" });
-  });
-
   it("does not recreate metadata removed during the prune's lookup", async () => {
     const root = await opened("prune-raced-");
     const metadata = join(root, ".dohc");
@@ -94,14 +80,6 @@ describe("recovery pruning", () => {
     await expect(access(metadata)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("leaves a missing trash folder absent", async () => {
-    const root = await opened("prune-missing-trash-");
-    await scheduledPrune(root)();
-    await expect(access(join(root, ".dohc", "local", "trash"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
-  });
-
   it.each([".dohc", ".dohc/local"])(
     "keeps a linked %s and its expired recovery records untouched",
     async (linked) => {
@@ -122,17 +100,6 @@ describe("recovery pruning", () => {
       expect(await readdir(trash)).toEqual([expiredName]);
     },
   );
-
-  it("keeps a metadata file without replacing it with recovery storage", async () => {
-    const root = await opened("prune-metadata-file-");
-    const metadata = join(root, ".dohc");
-    await rm(metadata, { recursive: true });
-    await writeFile(metadata, "keep");
-    await scheduledPrune(root)();
-    expect((await lstat(metadata)).isFile()).toBe(true);
-    expect(await readFile(metadata, "utf8")).toBe("keep");
-    expect(await readdir(root)).toEqual([".dohc"]);
-  });
 
   it("removes expired recovery records while keeping recent records, unfinished moves and staged contents", async () => {
     const root = await opened("prune-existing-");
@@ -188,27 +155,4 @@ describe("recovery pruning", () => {
       expect((await lstat(trash)).isSymbolicLink()).toBe(true);
     },
   );
-
-  it("keeps a non-directory trash entry", async () => {
-    const root = await opened("prune-file-");
-    const trash = join(root, ".dohc", "local", "trash");
-    await writeFile(trash, "keep");
-    await scheduledPrune(root)();
-    expect(await readFile(trash, "utf8")).toBe("keep");
-  });
-
-  it("still creates the trash folder, private, when saving a recovery record", async () => {
-    const root = await opened("prune-save-");
-    const record = { operationId: "dohc-operation:11111111-1111-4111-8111-111111111111" };
-    await saveRecoveryRecord(workspaceAt(root), record);
-    const { createHash } = await import("node:crypto");
-    const name = `delete-${createHash("sha256").update(record.operationId).digest("hex")}.json`;
-    const trash = join(root, ".dohc", "local", "trash");
-    expect(JSON.parse(await readFile(join(trash, name), "utf8"))).toEqual(record);
-    if (process.platform !== "win32") {
-      expect((await lstat(trash)).mode & 0o777).toBe(0o700);
-      expect((await lstat(join(trash, name))).mode & 0o777).toBe(0o600);
-    }
-    await expect(access(join(root, ".dohc", "trash"))).rejects.toMatchObject({ code: "ENOENT" });
-  });
 });

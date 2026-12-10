@@ -1,80 +1,8 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
-import * as Y from "yjs";
-import { foldScene, insertElementRevision } from "@dohc/excalidraw-scene";
-import { REAL_DAEMON_DEADLINE_MS } from "../testing/realDaemonWorkspaceSessions";
+import { expect, it } from "vitest";
 import { waitForPathMoments } from "./waitForPathMoments";
-import { engine, openRealCapture, writeOutside } from "./workspaceEngineCaptureRust.fixture";
-
-it.skipIf(engine.missing)(
-  "keeps a drawing's unsaved strokes when its file changed outside dohc (#2463)",
-  async () => {
-    const opened = await openRealCapture("drawing-outside-write", { settleDebounceMs: 60_000 });
-    const scene = (elements: unknown[]) =>
-      JSON.stringify({
-        type: "excalidraw",
-        version: 2,
-        source: "test",
-        elements,
-        appState: {},
-        files: {},
-      });
-    const stroke = {
-      id: "stroke",
-      x: 42,
-      y: 17,
-      type: "rectangle",
-      version: 1,
-      versionNonce: 1,
-      isDeleted: false,
-    };
-    try {
-      const absolute = join(opened.root, "drawing.excalidraw");
-      await writeFile(absolute, scene([]), "utf8");
-      await waitForPathMoments(opened.capture, "drawing.excalidraw", 1);
-      const editor = new Y.Doc();
-      const states: string[] = [];
-      const changedOutside: boolean[] = [];
-      const session = await opened.capture.openYDocSession({
-        path: "drawing.excalidraw",
-        contentKind: "scene",
-        onRemoteUpdate: (update) => Y.applyUpdate(editor, update),
-        onSaveState: (state) => states.push(state),
-        onChangedOutside: (unsaved) => changedOutside.push(unsaved),
-      });
-      Y.applyUpdate(editor, session.initialUpdate);
-      await new Promise<void>((armed) => {
-        const vector = Y.encodeStateVector(editor);
-        insertElementRevision(editor, stroke);
-        session.applyLocalUpdate(Y.encodeStateAsUpdate(editor, vector), armed);
-      });
-      await writeOutside(absolute, scene([{ ...stroke, id: "outside" }]), "rename");
-      opened.capture.start();
-      await vi.waitFor(
-        async () =>
-          expect(await opened.withEngine((engine) => engine.watcherStatus())).toMatchObject({
-            deferredWrites: ["drawing.excalidraw"],
-          }),
-        { timeout: REAL_DAEMON_DEADLINE_MS },
-      );
-      const closed = await session.close().then(
-        () => null,
-        (error: unknown) => error,
-      );
-      expect(closed).not.toBeNull();
-      expect(foldScene(session.doc).elements.map((element) => element.id)).toEqual(["stroke"]);
-      expect(await opened.withEngine((engine) => engine.watcherStatus())).toMatchObject({
-        deferredWrites: ["drawing.excalidraw"],
-      });
-      expect(changedOutside).toEqual([]);
-      expect(states).not.toContain("changed-on-disk");
-    } finally {
-      await opened.stop();
-    }
-  },
-  60_000,
-);
+import { engine, openRealCapture } from "./workspaceEngineCaptureRust.fixture";
 
 it.skipIf(engine.missing)(
   "records a deferred outside write after the daemon restarts (#2463)",

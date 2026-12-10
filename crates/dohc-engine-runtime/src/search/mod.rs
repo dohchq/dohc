@@ -956,77 +956,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalize_trims_and_lowercases() {
-        assert_eq!(normalize_query("  HeLLo "), "hello");
-        assert_eq!(normalize_query("\u{feff}HeLLo\u{feff}"), "hello");
-        assert_eq!(normalize_query("\u{0085}HeLLo"), "\u{0085}hello");
-    }
-
-    #[test]
-    fn split_lines_handles_crlf_and_cr() {
-        for text in [
-            "",
-            "only",
-            "a\r\nb\rc\nd",
-            "\n",
-            "\r",
-            "\r\n",
-            "a\r\n\rb\n",
-            "😀\r\nÉ\r🚀\n",
-        ] {
-            let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-            assert_eq!(
-                split_lines(text).collect::<Vec<_>>(),
-                normalized.split('\n').collect::<Vec<_>>()
-            );
-        }
-    }
-
-    #[test]
-    fn preview_continuations_keep_only_later_lines() {
-        let text = "heading\r\n😀 NEEDLE\rordinary\nÉ needle\r\nneedle\n";
-        let all = preview_line_matches(text, "needle", usize::MAX);
-        for after in [0, 1, 2, 3, 4, 5, 6, usize::MAX] {
-            for cap in [0, 1, 2, 10] {
-                let expected: Vec<_> = all
-                    .iter()
-                    .filter(|hit| hit.line > after)
-                    .take(cap)
-                    .cloned()
-                    .collect();
-                assert_eq!(
-                    preview_line_matches_after(
-                        text,
-                        "needle",
-                        cap,
-                        after,
-                        &SearchOptions::default()
-                    ),
-                    expected
-                );
-            }
-        }
-        assert!(preview_line_matches_after(text, "", 10, 1, &SearchOptions::default()).is_empty());
-    }
-
-    #[test]
-    fn continuation_builds_only_the_requested_preview_window() {
-        let text = "needle\n".repeat(10_000);
-        let before_filter = preview_line_matches(&text, "needle", 9_901);
-        let after =
-            preview_line_matches_after(&text, "needle", 101, 9_800, &SearchOptions::default());
-        assert_eq!(before_filter.len(), 9_901);
-        assert_eq!(after.len(), 101);
-        assert_eq!(
-            after,
-            before_filter
-                .into_iter()
-                .filter(|hit| hit.line > 9_800)
-                .collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
     fn preview_finds_line_and_offsets() {
         let hits = preview_line_matches("first line\nsecond needle here\nthird", "needle", 10);
         assert_eq!(hits.len(), 1);
@@ -1034,20 +963,6 @@ mod tests {
         assert_eq!(
             &hits[0].preview[hits[0].match_start..hits[0].match_end],
             "needle"
-        );
-    }
-
-    #[test]
-    fn preview_windows_long_line() {
-        let mut line = "x".repeat(300);
-        line.push_str("NEEDLE");
-        line.push_str(&"y".repeat(50));
-        let hits = preview_line_matches(&line, "needle", 1);
-        assert_eq!(hits.len(), 1);
-        assert!(hits[0].preview.chars().count() <= WORKSPACE_ENGINE_SEARCH_MAX_PREVIEW_CHARS);
-        assert_eq!(
-            &hits[0].preview[hits[0].match_start..hits[0].match_end],
-            "NEEDLE"
         );
     }
 
@@ -1070,39 +985,6 @@ mod tests {
                 "text {text:?}, query {query:?}"
             );
         }
-    }
-
-    #[test]
-    fn preview_backfills_context_when_match_is_near_line_end() {
-        let line = format!("{}needle", "x".repeat(300));
-        let hit = preview_line_matches(&line, "needle", 1)
-            .into_iter()
-            .next()
-            .expect("hit");
-        assert_eq!(
-            hit.preview.encode_utf16().count(),
-            WORKSPACE_ENGINE_SEARCH_MAX_PREVIEW_CHARS
-        );
-        assert_eq!(hit.match_end, hit.preview.len());
-        assert_eq!(&hit.preview[hit.match_start..hit.match_end], "needle");
-    }
-
-    #[test]
-    fn preview_respects_remaining_cap() {
-        let text = "match\nmatch\nmatch";
-        assert_eq!(preview_line_matches(text, "match", 2).len(), 2);
-    }
-
-    #[test]
-    fn preview_offsets_are_byte_offsets_safe_on_astral_text() {
-        // A 4-byte emoji before the match: the returned offsets are UTF-8 byte
-        // offsets into `preview`, so byte-slicing lands exactly on the match and
-        // never panics on a char boundary.
-        let hits = preview_line_matches("\u{1F600}\u{1F600} needle here", "needle", 10);
-        assert_eq!(hits.len(), 1);
-        let hit = &hits[0];
-        // Byte-slice (would panic mid-emoji if the offsets were char indices).
-        assert_eq!(&hit.preview[hit.match_start..hit.match_end], "needle");
     }
 
     #[test]

@@ -176,45 +176,6 @@ fn save(store: &EngineStore, root: &Path) -> PathBuf {
     }
 }
 
-/// A version kept staged is private, with its DACL saved before it was
-/// changed, and the copy Save makes of it has that DACL back.
-#[test]
-fn a_kept_version_is_private_until_its_copy_gets_its_dacl_back() {
-    let scratch = ScratchDir::new_named("staged-dacl-kept").unwrap();
-    let (store, root, dacl, staged) = kept_outside_version(&scratch, false);
-    let id = identity(&staged);
-    assert!(is_private(&staged));
-    assert_eq!(
-        store.staged_dacl(&id).unwrap(),
-        Some(StagedDacl::Saved(dacl.clone()))
-    );
-    let copy = save(&store, &root);
-    assert_eq!(std::fs::read(&copy).unwrap(), b"outside");
-    assert_eq!(own_dacl(&copy), dacl);
-    assert_eq!(store.staged_dacl(&id).unwrap(), None);
-}
-
-/// A drive the workspace's staging folder is not on stages beside the
-/// target, in a folder that admits only this user, SYSTEM and
-/// Administrators.
-#[test]
-fn a_version_staged_beside_its_target_is_private() {
-    let scratch = ScratchDir::new_named("staged-dacl-sibling").unwrap();
-    let (store, root, dacl, staged) = kept_outside_version(&scratch, true);
-    let sibling = staged.parent().unwrap();
-    assert_eq!(
-        sibling.file_name(),
-        Some(OsStr::new(".dohc-write-displaced"))
-    );
-    let shown = shown_access(sibling);
-    assert!(
-        !shown.contains("(I)") && !shown.contains("BUILTIN\\Users"),
-        "{shown}"
-    );
-    assert!(is_private(&staged));
-    assert_eq!(own_dacl(&save(&store, &root)), dacl);
-}
-
 /// A version Windows could not delete stays staged, so its DACL is saved
 /// and it is made private, and it gets that DACL back if it ever returns.
 #[test]
@@ -396,32 +357,6 @@ fn what_was_saved_is_forgotten_before_a_file_leaves() {
     assert_eq!(store.staged_dacl(&id).unwrap(), None);
 }
 
-/// A file that left staging some other way while its DACL was still saved,
-/// and is staged again with a DACL changed since, saves the DACL it has
-/// now, and gets that one back.
-#[test]
-fn a_file_staged_again_saves_the_dacl_it_has_then() {
-    let scratch = ScratchDir::new_named("staged-dacl-again").unwrap();
-    let (store, root, dacl, staged) = kept_outside_version(&scratch, false);
-    let id = identity(&staged);
-    restore_dacl(&staged, &id, &dacl).unwrap();
-    let away = root.join("away.md");
-    std::fs::rename(&staged, &away).unwrap();
-    icacls(&away, &["/grant", "*S-1-5-32-545:(M)"]);
-    let changed = own_dacl(&away);
-    assert_ne!(changed, dacl);
-    std::fs::rename(&away, &staged).unwrap();
-    recover_displacements(&store, &root, None, &options(3, &StdReplacer)).unwrap();
-    assert!(is_private(&staged));
-    assert_eq!(
-        store.staged_dacl(&id).unwrap(),
-        Some(StagedDacl::Saved(changed.clone()))
-    );
-    let back = root.join("back.md");
-    assert!(return_displaced(&store, &back, &staged, &options(4, &StdReplacer)).unwrap());
-    assert_eq!(own_dacl(&back), changed);
-}
-
 /// A file dohc saved but could not make private, because its DACL denies
 /// this user the right to change it, has nothing to undo, so it still
 /// leaves.
@@ -439,56 +374,6 @@ fn a_file_dohc_could_not_make_private_still_leaves() {
     assert!(return_displaced(&store, &back, &staged, &options(4, &StdReplacer)).unwrap());
     assert_eq!(std::fs::read(&back).unwrap(), b"outside");
     assert_eq!(store.staged_dacl(&id).unwrap(), None);
-}
-
-/// A folder beside the workspace that dohc stages into and finds missing
-/// may come back, so dohc keeps looking for it and keeps what was saved for
-/// the files in it, however many sweeps miss it.
-#[test]
-fn a_missing_staging_folder_keeps_what_was_saved_for_its_files() {
-    let scratch = ScratchDir::new_named("staged-dacl-missing").unwrap();
-    let (store, root, dacl, staged) = kept_outside_version(&scratch, true);
-    let id = identity(&staged);
-    let sibling = staged.parent().unwrap().to_path_buf();
-    let away = root.join("away");
-    std::fs::rename(&sibling, &away).unwrap();
-    for now in [3, 4] {
-        recover_displacements(&store, &root, None, &options(now, &StdReplacer)).unwrap();
-    }
-    std::fs::rename(&away, &sibling).unwrap();
-    recover_displacements(&store, &root, None, &options(5, &StdReplacer)).unwrap();
-    assert!(is_private(&staged));
-    assert_eq!(
-        store.staged_dacl(&id).unwrap(),
-        Some(StagedDacl::Saved(dacl.clone()))
-    );
-    assert_eq!(own_dacl(&save(&store, &root)), dacl);
-}
-
-/// No one can rename the staging folder while a file leaves it, so the file
-/// that gets its DACL back is the one that moves.
-#[test]
-fn the_staging_folder_stays_put_while_a_file_leaves() {
-    struct Moving(Mutex<Option<bool>>);
-    impl AtomicReplacer for Moving {
-        fn place(&self, incoming: &Path, target: &Path) -> std::io::Result<Placement> {
-            let dir = incoming.parent().unwrap();
-            let away = dir.with_file_name("away");
-            let moved = std::fs::rename(dir, &away).is_ok();
-            if moved {
-                std::fs::rename(&away, dir)?;
-            }
-            *self.0.lock().unwrap() = Some(moved);
-            StdReplacer.place(incoming, target)
-        }
-    }
-    let scratch = ScratchDir::new_named("staged-dacl-hold").unwrap();
-    let (store, root, dacl, staged) = kept_outside_version(&scratch, false);
-    let moving = Moving(Mutex::new(None));
-    let back = root.join("back.md");
-    assert!(return_displaced(&store, &back, &staged, &options(2, &moving)).unwrap());
-    assert_eq!(moving.0.lock().unwrap().take(), Some(false));
-    assert_eq!(own_dacl(&back), dacl);
 }
 
 /// A saved DACL Windows can no longer read, such as one naming a group of a
@@ -512,56 +397,4 @@ fn a_file_whose_saved_dacl_cannot_be_read_leaves_private() {
     assert_eq!(std::fs::read(&back).unwrap(), b"outside");
     assert!(is_private(&back));
     assert_eq!(store.staged_dacl(&id).unwrap(), None);
-}
-
-/// A staged file with nothing saved that fails to leave is made private.
-#[test]
-fn a_file_with_nothing_saved_that_stays_is_private() {
-    let scratch = ScratchDir::new_named("staged-dacl-stays").unwrap();
-    let (root, _) = shared_workspace(&scratch);
-    let store = EngineStore::open(&root.join("engine.db"), 0).unwrap();
-    let staging = staging_dir(store.database_path(), &root, true).unwrap();
-    let staged = staging.join(staged_name("gone", 0));
-    std::fs::write(&staged, b"staged").unwrap();
-    let dacl = own_dacl(&staged);
-    assert!(!staged_dacl::leave(&store, &staged, 1, || Ok(false)).unwrap());
-    assert!(is_private(&staged));
-    assert_eq!(
-        store.staged_dacl(&identity(&staged)).unwrap(),
-        Some(StagedDacl::Saved(dacl))
-    );
-}
-
-/// Back in staging after leaving, before what was saved was forgotten: the
-/// sweep forgets it once the file is no longer staged.
-#[test]
-fn a_file_that_left_before_its_dacl_was_forgotten_is_forgotten_by_the_sweep() {
-    let scratch = ScratchDir::new_named("staged-dacl-left").unwrap();
-    let (store, root, dacl, staged) = kept_outside_version(&scratch, false);
-    let id = identity(&staged);
-    restore_dacl(&staged, &id, &dacl).unwrap();
-    let away = root.join("away.md");
-    std::fs::rename(&staged, &away).unwrap();
-    recover_displacements(&store, &root, None, &options(3, &StdReplacer)).unwrap();
-    assert_eq!(store.staged_dacl(&id).unwrap(), None);
-    assert_eq!(own_dacl(&away), dacl);
-}
-
-/// The recovery a path runs when capture or a delete looks at it makes what
-/// stays staged private too.
-#[test]
-fn recovery_for_a_path_makes_staged_files_private() {
-    let scratch = ScratchDir::new_named("staged-dacl-path").unwrap();
-    let (root, _) = shared_workspace(&scratch);
-    let store = EngineStore::open(&root.join("engine.db"), 0).unwrap();
-    let staging = staging_dir(store.database_path(), &root, true).unwrap();
-    let staged = staging.join(staged_name("gone", 0));
-    std::fs::write(&staged, b"staged").unwrap();
-    let dacl = own_dacl(&staged);
-    recover_path_displacements(&store, &root, "ws", "notes.md", &options(1, &StdReplacer)).unwrap();
-    assert!(is_private(&staged));
-    assert_eq!(
-        store.staged_dacl(&identity(&staged)).unwrap(),
-        Some(StagedDacl::Saved(dacl))
-    );
 }

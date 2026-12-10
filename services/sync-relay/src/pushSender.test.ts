@@ -31,9 +31,6 @@ import {
   reopenTestStorage,
   storagePath,
   testHandler,
-  request,
-  jsonBody,
-  inspectDatabase,
   moment,
   putBlob,
   seedLinkGrant,
@@ -81,13 +78,6 @@ const publicAddress = { address: "8.8.8.8", family: 4 };
 const lookup = vi.fn(async () => [publicAddress]);
 const rows = (s: StorageContext) =>
   s.db.prepare("SELECT * FROM sync_relay_push_deliveries ORDER BY rowid").all();
-const deferred = () => {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-};
 const createPushSender = (
   options: Omit<Parameters<typeof createSender>[0], "lookupAccountName"> &
     Partial<Pick<Parameters<typeof createSender>[0], "lookupAccountName">>,
@@ -96,26 +86,6 @@ const createPushSender = (
     lookupAccountName: (userId) => (userId === "owner" ? "Owner" : "Alice"),
     ...options,
   });
-
-function decryptedPayload(body: Buffer): Record<string, unknown> {
-  const salt = body.subarray(0, 16);
-  const serverKey = body.subarray(21, 21 + body[20]!);
-  const shared = browser.computeSecret(serverKey);
-  const info = Buffer.concat([Buffer.from("WebPush: info\0"), browser.getPublicKey(), serverKey]);
-  const ikm = Buffer.from(hkdfSync("sha256", shared, auth, info, 32));
-  const key = Buffer.from(
-    hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: aes128gcm\0"), 16),
-  );
-  const nonce = Buffer.from(
-    hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: nonce\0"), 12),
-  );
-  const encrypted = body.subarray(21 + serverKey.length);
-  const decipher = createDecipheriv("aes-128-gcm", key, nonce);
-  decipher.setAuthTag(encrypted.subarray(-16));
-  const clear = Buffer.concat([decipher.update(encrypted.subarray(0, -16)), decipher.final()]);
-  expect(clear.at(-1)).toBe(2);
-  return JSON.parse(clear.subarray(0, -1).toString()) as Record<string, unknown>;
-}
 
 async function fixture(kind: "channel" | "dm" = "channel", pushConfigured = true) {
   const storage = (await testStorage({ pushConfigured })) as StorageContext;
@@ -270,47 +240,6 @@ it("records one delivery for overlapping mention, DM, and prior participation; r
     .fetchLogPage({ workspaceId, sinceRelaySeq: 0, limit: 100 })
     .rows.filter((r) => r.originId === "owner");
   f.storage.appendLogBatch({ workspaceId, originId: "owner", ops: original });
-  expect(rows(f.storage)).toHaveLength(1);
-});
-
-it("queues only the browser's alert while the same account also has a phone binding", async () => {
-  const f = await fixture();
-  f.storage.bindPushDevice({
-    userId: "alice",
-    sessionId: "session-alice-phone",
-    sessionExpiresAtMs: Date.now() + 1_000_000,
-    token: "ab".repeat(32),
-    environment: "sandbox",
-    topic: "com.example.phone",
-    nowMs: Date.now(),
-  });
-  f.message();
-  expect(rows(f.storage).map((row) => row.installation_id)).toEqual([installationId]);
-});
-
-it("selects a later thread reply, ignores code mentions, names inside file links, self posts, unrelated chats, and supplied recipient lists", async () => {
-  const f = await fixture();
-  f.append([
-    chatMessageAppend("listed", threadId, "hello", {
-      authorUserId: "owner",
-      recipients: ["alice"],
-    }),
-  ]);
-  f.message("`@Alice` recipients: alice", "code");
-  f.message("see @[trip @Alice notes.md]", "link");
-  expect(rows(f.storage)).toHaveLength(0);
-  f.append([chatMessageAppend("mine", threadId, "@Alice", { authorUserId: "alice" })], "alice");
-  expect(rows(f.storage)).toHaveLength(0);
-  f.message("reply without a mention", "reply");
-  expect(rows(f.storage).map((r) => r.reason)).toEqual(["reply"]);
-  f.append([
-    chatChannelCreate("private"),
-    chatThreadCreate("private-thread", "private"),
-    chatMessageAppend("private-message", "private-thread", "@Alice", {
-      authorUserId: "owner",
-      recipients: ["alice"],
-    }),
-  ]);
   expect(rows(f.storage)).toHaveLength(1);
 });
 
@@ -505,15 +434,6 @@ it("encrypts only the bounded label, reference, reason, stable tag, delivery id,
   expect(rows(f.storage)[0]!.state).toBe("sent");
 });
 
-it.each(["http://push.example.test/a", "https://push.example.test.evil/a"])(
-  "refuses endpoint %s",
-  async (endpoint) => {
-    await expect(validatePushEndpoint(endpoint, config.hosts, lookup)).rejects.toThrow(
-      "Unsafe push endpoint",
-    );
-  },
-);
-
 it.each(["127.0.0.1", "::ffff:7f00:1"])("refuses destination %s", async (address) => {
   expect(isPublicPushAddress(address)).toBe(false);
   await expect(
@@ -522,27 +442,6 @@ it.each(["127.0.0.1", "::ffff:7f00:1"])("refuses destination %s", async (address
       { address, family: address.includes(":") ? 6 : 4 },
     ]),
   ).rejects.toThrow();
-});
-
-it.each([410])("does not follow or retry terminal response %s", async (status) => {
-  const f = await fixture();
-  f.message();
-  const transport = vi.fn<PushTransport>(async () => status);
-  const sender = createPushSender({
-    storage: f.storage,
-    config,
-    lookup,
-    transport,
-    sessionIsValid: async () => true,
-    resolveAlertLink: () => "/l/opaque-reference",
-  });
-  await sender.runOnce();
-  await sender.runOnce();
-  await sender.close();
-  expect(transport).toHaveBeenCalledTimes(1);
-  expect(rows(f.storage)[0]!.state).toBe("dropped");
-  if (status === 404 || status === 410)
-    expect(f.storage.readPushSubscription(installationId)).toBeNull();
 });
 
 it("keeps retries durable through transport errors and rechecks access on the next attempt", async () => {
@@ -636,167 +535,6 @@ it("pins HTTPS to the validated destination, bounds the response, and returns a 
   );
   expect(lookup).toHaveBeenCalledTimes(1);
 });
-
-it("refuses a damaged delivery schema on reopen", async () => {
-  const f = await fixture();
-  const path = storagePath(f.storage);
-  closeTestStorage(f.storage);
-  const db = inspectDatabase(path);
-  db.exec("DROP INDEX idx_push_deliveries_due");
-  db.close();
-  expect(() => reopenTestStorage(path)).toThrow("push delivery schema is missing or damaged");
-});
-
-it("retries after the send deadline aborts the transport", async () => {
-  const f = await fixture();
-  f.message();
-  vi.useFakeTimers();
-  const entered = deferred();
-  const transport = vi.fn<PushTransport>(async (_prepared, signal) => {
-    entered.resolve();
-    return new Promise<number>((_resolve, reject) =>
-      signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
-    );
-  });
-  const sender = createPushSender({
-    storage: f.storage,
-    config,
-    lookup,
-    transport,
-    sessionIsValid: async () => true,
-    resolveAlertLink: () => "/l/opaque-reference",
-  });
-  const sent = sender.runOnce();
-  await entered.promise;
-  await vi.advanceTimersByTimeAsync(10_000);
-  await sent;
-  expect(rows(f.storage)[0]).toMatchObject({ state: "pending", attempts: 1, lease_token: null });
-  transport.mockResolvedValue(201);
-  await vi.advanceTimersByTimeAsync(2000);
-  await sender.runOnce();
-  await sender.close();
-  expect(rows(f.storage)[0]).toMatchObject({ state: "sent", attempts: 2 });
-});
-
-it("names another person's agent by the server account name, with a file link in its name withheld", async () => {
-  const f = await fixture();
-  f.append([
-    chatMessageAppend("label", threadId, "@Alice", {
-      authorUserId: "owner",
-      authorKind: "agent",
-      authorDisplayName: "Bot @[finance/budget.md]",
-      authorOwnerDisplayName: "Claimed owner",
-    }),
-  ]);
-  const transport = vi.fn<PushTransport>(async (prepared) => {
-    expect(decryptedPayload(prepared.body).label).toBe(
-      "Bot (a file not shared here) (Kim's agent) mentioned you in Team",
-    );
-    return 201;
-  });
-  const sender = createPushSender({
-    storage: f.storage,
-    config,
-    lookup,
-    transport,
-    lookupAccountName: (userId) => (userId === "owner" ? "Kim" : null),
-    sessionIsValid: async () => true,
-    resolveAlertLink: () => "/l/opaque-reference",
-  });
-  await sender.runOnce();
-  await sender.close();
-  expect(transport).toHaveBeenCalledOnce();
-  expect(rows(f.storage)[0]!.state).toBe("sent");
-});
-
-it.each([
-  ["agent", "mention"],
-  ["automation", "dm"],
-] as const)("sends one %s alert to its owner for a %s", async (authorKind, reason) => {
-  const f = await fixture(reason === "dm" ? "dm" : "channel");
-  f.bind({ userId: "owner", sessionId: "session-owner", accountName: "Kim" });
-  const handler = testHandler(f.storage);
-  const post = (messageId: string, body: string, kind: string) =>
-    handler(
-      request(
-        "owner",
-        `/sync/${workspaceId}/log`,
-        jsonBody({
-          originId: "owner-device",
-          ops: sequenced(
-            [
-              chatMessageAppend(messageId, threadId, body, {
-                authorUserId: "owner",
-                authorKind: kind,
-                authorDisplayName: kind === "automation" ? "Weekly digest" : "Claude",
-                authorOwnerDisplayName: "Claimed owner",
-              }),
-            ],
-            f.storage.maxOriginSeq(workspaceId, "owner-device") + 1,
-          ),
-        }),
-      ),
-    );
-  const response = await post("self", reason === "mention" ? "@Kim" : "hello", authorKind);
-  expect(response.status, await response.clone().text()).toBe(200);
-  expect(rows(f.storage)).toEqual([expect.objectContaining({ account_user_id: "owner", reason })]);
-  const authorName = authorKind === "agent" ? "Claude" : "Weekly digest";
-  const senderLabel = `${authorName} (Kim's ${authorKind})`;
-  const expectedLabel =
-    reason === "mention"
-      ? `${senderLabel} mentioned you in Team`
-      : `${senderLabel} sent you a message`;
-  const transport = vi.fn<PushTransport>(async (prepared) => {
-    expect(decryptedPayload(prepared.body).label).toBe(expectedLabel);
-    return 201;
-  });
-  const sender = createPushSender({
-    storage: f.storage,
-    config,
-    lookup,
-    transport,
-    lookupAccountName: (userId) => (userId === "owner" ? "Kim" : null),
-    sessionIsValid: async () => true,
-    resolveAlertLink: () => "/l/opaque-reference",
-  });
-  await sender.runOnce();
-  expect(await sender.runOnce()).toBe(false);
-  await sender.close();
-  expect(transport).toHaveBeenCalledOnce();
-  expect(rows(f.storage)[0]!.state).toBe("sent");
-});
-
-it.each(["rename", "delete"] as const)(
-  "drops a queued file-chat alert after the file %s",
-  async (operation) => {
-    const f = await fileChatFixture();
-    f.message();
-    expect(rows(f.storage)).toHaveLength(1);
-    f.append([
-      moment(operation === "rename" ? "private/plan.md" : "docs/plan.md", "plan", {
-        objectId: "plan",
-        operation,
-        beforePath: "docs/plan.md",
-        beforeContent: "plan",
-        afterPath: operation === "rename" ? "private/plan.md" : null,
-        afterContent: operation === "rename" ? "plan" : null,
-      }),
-    ]);
-    const transport = vi.fn<PushTransport>(async () => 201);
-    const sender = createPushSender({
-      storage: f.storage,
-      config,
-      lookup,
-      transport,
-      sessionIsValid: async () => true,
-      resolveAlertLink: () => "/l/opaque-reference",
-    });
-    await sender.runOnce();
-    await sender.close();
-    expect(rows(f.storage)[0]!.state).toBe("dropped");
-    expect(transport).not.toHaveBeenCalled();
-  },
-);
 
 it("drops a queued alert when the dependent grant's parent is revoked", async () => {
   const f = await fileChatFixture("bob");

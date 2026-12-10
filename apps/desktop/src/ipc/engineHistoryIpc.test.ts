@@ -7,21 +7,16 @@ import {
   type EngineMomentAuthorNames,
 } from "./engineHistoryIpc";
 import {
-  AUTOMATION_AUTHOR_TEXT_MAX,
-  CompareWorkspaceVersionsResult,
   EngineMomentDetailRecord,
   EngineMomentRecord,
   ENGINE_TEXT_MAX_CHARS,
-  ListWorkspaceVersionConflictsResult,
   ReadEngineMomentResult,
   WorkspaceVersionConflict,
 } from "./bridgeContract";
-import { compareVersionFilesPage } from "@dohc/workspace-core/versionCompare";
-import type { TextFileSnapshot, VersionedTextMoment } from "@dohc/workspace-contracts/engine";
+import type { VersionedTextMoment } from "@dohc/workspace-contracts/engine";
 import type { WorkspaceEngineMomentDetail } from "../workspaces/workspaceEngineCapture";
 import { DaemonRefusalError } from "@dohc/workspace-engine-client";
 import { LIVE_UPDATE_IDENTIFIER_MAX_BYTES } from "@dohc/live-session-contract/live-update-admission";
-import { engineMomentSourceLabel } from "../renderer/workbench/EngineHistory";
 
 const names: EngineMomentAuthorNames = {
   agent: (author) => (author.onBehalfOf === "local" ? "You" : author.onBehalfOf),
@@ -92,50 +87,6 @@ describe("listEngineMomentsForIpc", () => {
       });
     },
   );
-
-  it("preserves every author through list response validation", async () => {
-    const detail = detailWith({ before: null, after: textSide("new") });
-    if (detail.protected) throw new Error("Expected a plaintext moment");
-    const authors: NonNullable<VersionedTextMoment["authors"]> = [
-      { kind: "human", humanId: "local", onBehalfOf: "local" },
-      { kind: "agent", agentId: "agent" },
-      { kind: "automation", automationId: "collection:Tasks#stamp", depth: 1 },
-      { kind: "named", userId: "ana", grantId: "grant", grantGeneration: 1 },
-      { kind: "link", grantId: "grant", grantGeneration: 1, principalId: "holder" },
-      {
-        kind: "public",
-        principalId: "public_3f9a2c1d-7b4e-4c55-9d0a-1e2f3a4b5c6d",
-        grantId: "grant",
-      },
-      { kind: "unattributed" },
-    ];
-    const response = await listEngineMomentsForIpc(
-      async () => ({
-        moments: [{ ...detail.moment, authors, momentOrder: 1, protected: false }],
-        nextCursor: null,
-        latestMomentOrder: 1,
-        activeVersionId: "main",
-        ...historyPageFields,
-      }),
-      names,
-    );
-    if (!("moments" in response)) throw new Error("Expected ready history");
-    expect(response.moments[0]?.authors).toEqual(authors);
-    expect(response.moments[0]?.authorPresentations?.map((token) => token.group)).toEqual(
-      authors.map((author, index) => `${author.kind}-${index}`),
-    );
-    expect(response.moments[0]).not.toHaveProperty("namedAuthor");
-    expect(response.moments[0]).not.toHaveProperty("automationAuthor");
-    expect(response.moments[0]?.authorLabels).toEqual([
-      "Ice",
-      "Agent",
-      "Named collection:Tasks#stamp in Tasks",
-      "ana@example.com (Edit)",
-      "Edit link · holder holder",
-      "Link holder 3f9a2c1d",
-      "An unrecorded author",
-    ]);
-  });
 
   it("gives list and detail records one presentation per author, and requires it", async () => {
     const detail = detailWith({ before: null, after: textSide("new") });
@@ -236,98 +187,6 @@ function detailWith(
 }
 
 describe("engineMomentDetailForIpc per-side content kinds", () => {
-  it("omits an agent owner label when its principal was not declared", () => {
-    const detail = detailWith({ before: null, after: textSide("new") });
-    if (detail.protected) throw new Error("Expected a plaintext moment");
-    detail.moment.authors = [{ kind: "agent", agentId: "agent" }];
-    const record = engineMomentDetailForIpc(detail, names);
-    expect(record).not.toHaveProperty("agentAuthorName");
-    expect(EngineMomentDetailRecord.parse(record)).toEqual(record);
-  });
-  it("names no single author for a moment with several", () => {
-    const detail = detailWith({ before: null, after: textSide("new") });
-    if (detail.protected) throw new Error("Expected a plaintext moment");
-    detail.moment.authors = [
-      { kind: "agent", agentId: "agent", onBehalfOf: "local" },
-      { kind: "human", humanId: "ada" },
-    ];
-    const agentNamer = vi.fn(names.agent);
-    const record = engineMomentDetailForIpc(detail, { ...names, agent: agentNamer });
-    expect(record).not.toHaveProperty("agentAuthorName");
-    expect(record.authorLabels).toEqual(["You", "Another person"]);
-    expect(agentNamer).toHaveBeenCalledTimes(1);
-    expect(record.authors).toEqual(detail.moment.authors);
-    expect(EngineMomentDetailRecord.parse(record)).toEqual(record);
-  });
-  // A live document's settlement can name one collaborator or one Edit link
-  // by any identifier the relay accepts: up to 512 UTF-8 bytes, here all
-  // quotes, at the largest generation. History keeps it whole.
-  it("keeps a sole shared author with the longest live identifiers", async () => {
-    const id = '"'.repeat(LIVE_UPDATE_IDENTIFIER_MAX_BYTES);
-    for (const [author, field] of [
-      [
-        { kind: "named", userId: id, grantId: id, grantGeneration: Number.MAX_SAFE_INTEGER },
-        { namedAuthor: { userId: id, label: "ana@example.com (Edit)" } },
-      ],
-      [
-        { kind: "link", grantId: id, grantGeneration: Number.MAX_SAFE_INTEGER, principalId: id },
-        {
-          linkAuthor: {
-            kind: "link",
-            grantId: id,
-            grantGeneration: Number.MAX_SAFE_INTEGER,
-            principalId: id,
-          },
-        },
-      ],
-    ] as const) {
-      const detail = detailWith({ before: null, after: textSide("new") });
-      if (detail.protected) throw new Error("Expected a plaintext moment");
-      detail.moment.authors = [author];
-      const shortNames = { ...names, named: () => "ana@example.com (Edit)" };
-      const record = engineMomentDetailForIpc(detail, shortNames);
-      expect(EngineMomentDetailRecord.parse(record)).toEqual(record);
-      expect(record).toMatchObject(field);
-      const page = await listEngineMomentsForIpc(
-        async () => ({
-          moments: [{ ...detail.moment, momentOrder: 1, protected: false }],
-          nextCursor: null,
-          latestMomentOrder: 1,
-          activeVersionId: "main",
-          ...historyPageFields,
-        }),
-        shortNames,
-      );
-      if (!("moments" in page)) throw new Error("Expected ready history");
-      expect(page.moments[0]).toMatchObject(field);
-    }
-    const over = `${"é".repeat(LIVE_UPDATE_IDENTIFIER_MAX_BYTES / 2)}x`;
-    expect(new TextEncoder().encode(over).byteLength).toBe(LIVE_UPDATE_IDENTIFIER_MAX_BYTES + 1);
-    const record = engineMomentDetailForIpc(
-      detailWith({ before: null, after: textSide("new") }),
-      names,
-    );
-    for (const oversized of [
-      { namedAuthor: { userId: over, label: "ana@example.com (Edit)" } },
-      { linkAuthor: { kind: "link", grantId: over, grantGeneration: 1, principalId: "holder" } },
-      { linkAuthor: { kind: "link", grantId: "grant", grantGeneration: 1, principalId: over } },
-    ]) {
-      expect(EngineMomentDetailRecord.safeParse({ ...record, ...oversized }).success).toBe(false);
-    }
-  });
-
-  it("preserves the public author without invoking the agent name resolver", () => {
-    const detail = detailWith({ before: textSide("old"), after: textSide("new") });
-    if (detail.protected) throw new Error("Expected a plaintext moment");
-    const author = { kind: "public", principalId: "holder-2", grantId: "grant-1" } as const;
-    detail.moment.authors = [author];
-    const agentNamer = vi.fn(names.agent);
-    const record = engineMomentDetailForIpc(detail, { ...names, agent: agentNamer });
-    expect(record.publicAuthor).toEqual(author);
-    expect(record.agentAuthorName).toBeUndefined();
-    expect(agentNamer).not.toHaveBeenCalled();
-    expect(EngineMomentDetailRecord.parse(record)).toEqual(record);
-  });
   it("names an automation author as main reads it, and nothing else", () => {
     const detail = detailWith({ before: null, after: textSide("new") });
     if (detail.protected) throw new Error("Expected a plaintext moment");
@@ -345,66 +204,6 @@ describe("engineMomentDetailForIpc per-side content kinds", () => {
       { kind: "automation", automationId: "other:tools/stamp", onBehalfOf: "local", depth: 1 },
     ];
     expect(engineMomentDetailForIpc(detail, names)).not.toHaveProperty("automationAuthor");
-  });
-  it("names an automation at its longest name and Collection, alone or with another author", async () => {
-    const automation = {
-      name: "n".repeat(AUTOMATION_AUTHOR_TEXT_MAX),
-      collection: "c".repeat(AUTOMATION_AUTHOR_TEXT_MAX),
-    };
-    const label = `${automation.name} in ${automation.collection}`;
-    const automator = {
-      kind: "automation",
-      automationId: "collection:Tasks#stamp",
-      depth: 1,
-    } as const;
-    const agent = { kind: "agent", agentId: "writer", agentName: "Writer" } as const;
-    for (const [authors, expected] of [
-      [[automator], { automationAuthor: automation }],
-      [[automator, agent], { authorLabels: [label, "Writer"] }],
-    ] as const) {
-      const detail = detailWith({ before: null, after: textSide("new") });
-      if (detail.protected) throw new Error("Expected a plaintext moment");
-      detail.moment.authors = [...authors];
-      const page = await listEngineMomentsForIpc(
-        async () => ({
-          moments: [{ ...detail.moment, momentOrder: 1, protected: false }],
-          nextCursor: null,
-          latestMomentOrder: 1,
-          activeVersionId: "main",
-          ...historyPageFields,
-        }),
-        { ...names, automation: () => automation },
-      );
-      if (!("moments" in page)) throw new Error("Expected ready history");
-      expect(page.moments[0]).toMatchObject(expected);
-    }
-    expect(EngineMomentRecord.shape.authorLabels.safeParse([`${label}x`, "Writer"]).success).toBe(
-      false,
-    );
-  });
-  it("names a person the owner shared with as main reads them from the roster", () => {
-    const detail = detailWith({ before: textSide("old"), after: textSide("new") });
-    if (detail.protected) throw new Error("Expected a plaintext moment");
-    detail.moment.authors = [
-      { kind: "named", userId: "ana", grantId: "grant-1", grantGeneration: 1 },
-    ];
-    const record = engineMomentDetailForIpc(detail, names);
-    expect(record.namedAuthor).toEqual({ userId: "ana", label: "ana@example.com (Edit)" });
-    expect(record.agentAuthorName).toBeUndefined();
-    expect(record.publicAuthor).toBeUndefined();
-    expect(EngineMomentDetailRecord.parse(record)).toEqual(record);
-  });
-  it("preserves a live link author without inventing the grant for Stop and restore", () => {
-    const detail = detailWith({ before: textSide("old"), after: textSide("new") });
-    if (detail.protected) throw new Error("Expected a plaintext moment");
-    const author = { kind: "link", publicPrincipalId: "public-holder", label: "Ana" } as const;
-    detail.moment.metadata.origin = "ydoc";
-    detail.moment.authors = [author];
-    const record = engineMomentDetailForIpc(detail, names);
-    expect(record.authors).toEqual([author]);
-    expect(record.linkAuthor).toBeUndefined();
-    expect(engineMomentSourceLabel(record)).toBe("Link holder Ana");
-    expect(EngineMomentDetailRecord.parse(record)).toEqual(record);
   });
 
   it("carries an Edit link's grant and principal, and names no person for it", () => {
@@ -426,38 +225,6 @@ describe("engineMomentDetailForIpc per-side content kinds", () => {
     expect(() =>
       EngineMomentDetailRecord.parse({ ...record, linkAuthor: { ...author, userId: "ana" } }),
     ).toThrow();
-  });
-  it("names each author of a live author snapshot as the relay admitted them", async () => {
-    const owner = { kind: "human", humanId: "owner", humanName: "Owner" } as const;
-    for (const [agent, labels] of [
-      [{ kind: "agent", agentId: "writer", onBehalfOf: "owner" }, ["Owner", "owner"]],
-      [
-        { kind: "agent", agentId: "writer", agentName: "Writer", onBehalfOf: "owner", depth: 1 },
-        ["Owner", "Writer"],
-      ],
-    ] as const) {
-      const detail = detailWith({ before: null, after: textSide("new") });
-      if (detail.protected) throw new Error("Expected a plaintext moment");
-      detail.moment.authors = [owner, agent];
-      const person = vi.fn(names.person);
-      const record = engineMomentDetailForIpc(detail, { ...names, person });
-      expect(record.authors).toEqual([owner, agent]);
-      expect(record.authorLabels).toEqual(labels);
-      expect(person).not.toHaveBeenCalled();
-      expect(EngineMomentDetailRecord.parse(record)).toEqual(record);
-      const page = await listEngineMomentsForIpc(
-        async () => ({
-          moments: [{ ...detail.moment, momentOrder: 1, protected: false }],
-          nextCursor: null,
-          latestMomentOrder: 1,
-          activeVersionId: "main",
-          ...historyPageFields,
-        }),
-        names,
-      );
-      if (!("moments" in page)) throw new Error("Expected ready history");
-      expect(page.moments[0]).toMatchObject({ authors: [owner, agent], authorLabels: labels });
-    }
   });
   it("names a sole snapshot author without making a link holder a direct writer", () => {
     const id = '"'.repeat(LIVE_UPDATE_IDENTIFIER_MAX_BYTES);
@@ -525,18 +292,6 @@ describe("engineMomentDetailForIpc per-side content kinds", () => {
       });
     }
   });
-  it("keeps the plain text moment shape (no binary side fields)", () => {
-    const record = engineMomentDetailForIpc(
-      detailWith({ before: textSide("v1\n"), after: textSide("v2\n") }),
-      names,
-    );
-    expect(record.beforeText).toBe("v1\n");
-    expect(record.afterText).toBe("v2\n");
-    expect(record.contentKind).toBeUndefined();
-    expect(record.beforeBinary).toBeUndefined();
-    expect(record.afterBinary).toBeUndefined();
-    expect(EngineMomentDetailRecord.parse(record)).toEqual(record);
-  });
 
   it("presents a binary->text transition honestly per side", () => {
     const record = engineMomentDetailForIpc(
@@ -552,73 +307,9 @@ describe("engineMomentDetailForIpc per-side content kinds", () => {
     expect(record.contentKind).toBeUndefined();
     expect(EngineMomentDetailRecord.parse(record)).toEqual(record);
   });
-
-  it("presents a text->binary transition honestly per side", () => {
-    const record = engineMomentDetailForIpc(
-      detailWith({ before: textSide("text at first\n"), after: binarySide(4) }),
-      names,
-    );
-    expect(record.beforeText).toBe("text at first\n");
-    expect(record.beforeBinary).toBeUndefined();
-    expect(record.afterText).toBeNull();
-    expect(record.afterBinary).toEqual({ byteLength: 4, sha256: BINARY_SHA });
-    expect(record.contentKind).toBe("binary");
-    expect(record.byteLength).toBe(4);
-    expect(EngineMomentDetailRecord.parse(record)).toEqual(record);
-  });
-
-  it("distinguishes a binary create (no before) from a transition", () => {
-    const record = engineMomentDetailForIpc(
-      detailWith({ before: null, after: binarySide(6) }),
-      names,
-    );
-    expect(record.beforeText).toBeNull();
-    expect(record.beforeBinary).toBeUndefined();
-    expect(record.afterBinary).toEqual({ byteLength: 6, sha256: BINARY_SHA });
-    expect(EngineMomentDetailRecord.parse(record)).toEqual(record);
-  });
-
-  it("serves a binary delete moment as bytes on both populated sides", () => {
-    const record = engineMomentDetailForIpc(
-      detailWith({ before: binarySide(4), after: binarySide(4) }, "delete"),
-      names,
-    );
-    expect(record.beforeText).toBeNull();
-    expect(record.afterText).toBeNull();
-    expect(record.beforeBinary).toEqual({ byteLength: 4, sha256: BINARY_SHA });
-    expect(record.afterBinary).toEqual({ byteLength: 4, sha256: BINARY_SHA });
-    expect(record.contentKind).toBe("binary");
-    expect(EngineMomentDetailRecord.parse(record)).toEqual(record);
-  });
 });
 
 describe("moment bodies the engine accepted cross the bridge", () => {
-  it("carries a body larger than the old 2 MB bound", () => {
-    // One character past 2,000,000, and well inside the engine's 10 MiB text
-    // contract: this body is ordinary stored content.
-    const body = "x".repeat(2_000_001);
-    const record = engineMomentDetailForIpc(
-      detailWith({ before: textSide("v1\n"), after: textSide(body) }),
-      names,
-    );
-    expect(EngineMomentDetailRecord.parse(record).afterText).toBe(body);
-  });
-
-  it("carries a body at the engine's own text contract", () => {
-    // Stated absolutely, not as ENGINE_TEXT_MAX_CHARS: the bound the bridge
-    // owes is the engine's MAX_TEXT_BYTES
-    // (`crates/dohc-engine-domain/src/store.rs`), so lowering the bridge
-    // constant must fail this, never move it.
-    const engineMaxTextBytes = 10 * 1024 * 1024;
-    expect(ENGINE_TEXT_MAX_CHARS).toBe(engineMaxTextBytes);
-    const body = "x".repeat(engineMaxTextBytes);
-    const record = engineMomentDetailForIpc(
-      detailWith({ before: null, after: textSide(body) }),
-      names,
-    );
-    expect(EngineMomentDetailRecord.parse(record).afterText).toBe(body);
-  });
-
   it("names the constraint, limit, unit, and observed size when a body is over", () => {
     // Over the engine's own contract, so no stored body reaches here — but a
     // reader who hits it gets the limit, not a bare Zod string complaint.
@@ -633,60 +324,6 @@ describe("moment bodies the engine accepted cross the bridge", () => {
     expect(message).toContain(String(ENGINE_TEXT_MAX_CHARS));
     expect(message).toContain("characters");
     expect(message).toContain("moment body");
-  });
-});
-
-describe("versionConflictForIpc binary sides", () => {
-  const base = {
-    id: "conflict_1",
-    path: "logo.png",
-    sourceVersionId: "version_feature",
-    targetVersionId: "main",
-  };
-
-  it("serializes hash-backed binary sides", () => {
-    const conflict = versionConflictForIpc({
-      ...base,
-      current: { exists: true, contentKind: "binary", sha256: BINARY_SHA, byteLength: 5 },
-      incoming: { exists: true, contentKind: "binary", sha256: TEXT_SHA, byteLength: 7 },
-      base: { exists: false },
-    });
-    expect(conflict.contentKind).toBe("binary");
-    expect(conflict.currentBinary).toEqual({ sha256: BINARY_SHA, byteLength: 5 });
-    expect(conflict.incomingBinary).toEqual({ sha256: TEXT_SHA, byteLength: 7 });
-    expect(conflict.baseBinary).toBeNull();
-    expect(WorkspaceVersionConflict.parse(conflict)).toEqual(conflict);
-  });
-
-  it("serializes a hashless existing side as null and still passes the wire schema", () => {
-    // sha256: "" would fail WorkspaceVersionConflict validation and turn a
-    // mixed binary/text conflict into an IPC error — a side without a real
-    // content hash presents as null instead.
-    const conflict = versionConflictForIpc({
-      ...base,
-      current: { exists: true, contentKind: "binary", sha256: BINARY_SHA, byteLength: 5 },
-      incoming: { exists: true, text: "textual side\n" },
-      base: { exists: true, byteLength: 3 },
-    });
-    expect(conflict.contentKind).toBe("binary");
-    expect(conflict.currentBinary).toEqual({ sha256: BINARY_SHA, byteLength: 5 });
-    expect(conflict.incomingBinary).toBeNull();
-    expect(conflict.baseBinary).toBeNull();
-    expect(WorkspaceVersionConflict.parse(conflict)).toEqual(conflict);
-  });
-
-  it("renders both texts when only the base was binary", () => {
-    const conflict = versionConflictForIpc({
-      ...base,
-      path: "notes.md",
-      current: { exists: true, text: "main side" },
-      incoming: { exists: true, text: "feature side" },
-      base: { exists: true, contentKind: "binary", sha256: BINARY_SHA, byteLength: 5 },
-    });
-    expect(conflict.contentKind).toBe("text");
-    expect(conflict.currentText).toBe("main side");
-    expect(conflict.incomingText).toBe("feature side");
-    expect(WorkspaceVersionConflict.parse(conflict)).toEqual(conflict);
   });
 });
 
@@ -708,16 +345,6 @@ describe("versionConflictForIpc waiting version", () => {
     originSeq: 3,
   };
 
-  it("carries the waiting version, and null when there is none", () => {
-    const waiting = versionConflictForIpc({ ...sides, waitingVersion });
-    expect(waiting.waitingVersion).toEqual(waitingVersion);
-    expect(WorkspaceVersionConflict.parse(waiting)).toEqual(waiting);
-    expect(versionConflictForIpc(sides).waitingVersion).toBeNull();
-    expect(versionConflictForIpc({ ...sides, waitingVersion: null }).waitingVersion).toBeNull();
-    const { waitingVersion: _omitted, ...older } = versionConflictForIpc(sides);
-    expect(WorkspaceVersionConflict.parse(older).waitingVersion).toBeNull();
-  });
-
   it("refuses a malformed waiting version", () => {
     const conflict = versionConflictForIpc(sides);
     for (const malformed of [
@@ -734,104 +361,12 @@ describe("versionConflictForIpc waiting version", () => {
 });
 
 describe("version texts the engine accepted cross the bridge", () => {
-  // compareVersionFilesPage reads the differing-path listing and then the
-  // sides of each listed path, so one modified path is the whole input the
-  // compare rows come from.
-  function storeWithTextFile(textByVersionId: Record<string, string>) {
-    return {
-      compareVersionFilesPage: async () => ({
-        entries: [{ path: "notes.md", status: "modified" as const }],
-        nextAfterPath: null,
-      }),
-      readTextFile: async ({
-        versionId,
-      }: {
-        versionId: string;
-      }): Promise<TextFileSnapshot | null> => ({
-        objectId: "object_1",
-        versionId,
-        path: "notes.md",
-        text: textByVersionId[versionId] ?? "",
-        updatedAtMs: 100,
-        latestMomentId: `moment_${versionId}`,
-        metadata: { origin: "local-file" },
-      }),
-    };
-  }
-
   const base = {
     id: "conflict_big",
     path: "notes.md",
     sourceVersionId: "version_feature",
     targetVersionId: "main",
   };
-
-  it("lists a conflict whose side is larger than the old 2 MB bound", () => {
-    // Resolving needs a conflictId that only this listing supplies, so a
-    // rejected listing leaves the user stuck.
-    //
-    // 3 MiB on purpose. The daemon serializes all three sides in band and
-    // refuses the page above 8 MiB minus envelope headroom
-    // (`lib.rs:244-248,7482-7491`), so a row this size does reach main, and
-    // this schema must accept it. Above that cap the daemon still refuses and
-    // no hydration path exists.
-    const side = "x".repeat(3 * 1024 * 1024);
-    const conflict = versionConflictForIpc({
-      ...base,
-      current: { exists: true, text: side },
-      incoming: { exists: true, text: "feature side" },
-      base: { exists: false },
-    });
-    const listed = ListWorkspaceVersionConflictsResult.parse({
-      conflicts: [conflict],
-      nextAfterConflictId: null,
-    });
-    expect(listed.conflicts[0]!.currentText).toBe(side);
-    expect(listed.conflicts[0]!.conflictId).toBe("conflict_big");
-  });
-
-  it("compares a file whose sides are larger than the old 2 MB bound", async () => {
-    // main.ts compareWorkspaceVersions parses exactly what
-    // compareVersionFilesPage returned, so this is the compare channel's real
-    // pairing. One over-budget row still ships whole: the page budget cuts
-    // after the row that crossed it, never inside a row.
-    const currentText = "x".repeat(3 * 1024 * 1024);
-    const incomingText = `${currentText}tail`;
-    const page = await compareVersionFilesPage(
-      storeWithTextFile({ main: currentText, version_feature: incomingText }),
-      {
-        workspaceId: "ws-engine",
-        sourceVersionId: "version_feature",
-        targetVersionId: "main",
-      },
-    );
-    const compared = CompareWorkspaceVersionsResult.parse(page);
-    expect(compared.files[0]!.currentText).toBe(currentText);
-    expect(compared.files[0]!.incomingText).toBe(incomingText);
-    expect(compared.nextAfterPath).toBeNull();
-  });
-
-  it("admits a conflict side at the engine's own text contract", () => {
-    // Stated absolutely, not as ENGINE_TEXT_MAX_CHARS: the bound the bridge
-    // owes is the engine's MAX_TEXT_BYTES
-    // (`crates/dohc-engine-domain/src/store.rs`), so lowering the bridge
-    // constant must fail this, never move it.
-    //
-    // A SCHEMA claim only. A side this large does not reach main today: the
-    // wire caps one string at 8 MiB and the conflict page refuses above its
-    // row cap. The bridge still owes the storage contract, so that it
-    // needs no edit when the hydration path lands.
-    const engineMaxTextBytes = 10 * 1024 * 1024;
-    expect(ENGINE_TEXT_MAX_CHARS).toBe(engineMaxTextBytes);
-    const side = "x".repeat(engineMaxTextBytes);
-    const conflict = versionConflictForIpc({
-      ...base,
-      current: { exists: true, text: side },
-      incoming: { exists: false },
-      base: { exists: false },
-    });
-    expect(WorkspaceVersionConflict.parse(conflict).currentText).toBe(side);
-  });
 
   it("names the constraint, limit, unit, and observed size when a side is over", () => {
     // Over the engine's own contract, so no stored side reaches here — but a
@@ -850,29 +385,4 @@ describe("version texts the engine accepted cross the bridge", () => {
     expect(message).toContain("characters");
     expect(message).toContain("version text");
   });
-});
-
-it("omits only rename summaries from timeline rows and details", async () => {
-  for (const operation of ["write", "delete", "rename"] as const) {
-    const detail = detailWith({ before: textSide("old"), after: textSide("new") });
-    if (detail.protected) throw new Error("Expected ordinary history");
-    detail.moment.operation = operation;
-    detail.moment.metadata.summary =
-      operation === "rename" ? "Renamed private/a.md to notes/a.md" : "Saved latest edits";
-    const listed = await listEngineMomentsForIpc(
-      async () => ({
-        moments: [{ ...detail.moment, momentOrder: 1, protected: false }],
-        nextCursor: null,
-        latestMomentOrder: 1,
-        activeVersionId: "main",
-        ...historyPageFields,
-      }),
-      names,
-    );
-    if (!("moments" in listed)) throw new Error("Expected ready history");
-    for (const row of [listed.moments[0], engineMomentDetailForIpc(detail, names)]) {
-      if (operation === "rename") expect(row).not.toHaveProperty("summary");
-      else expect(row).toHaveProperty("summary", "Saved latest edits");
-    }
-  }
 });

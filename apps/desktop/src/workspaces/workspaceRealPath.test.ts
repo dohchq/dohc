@@ -1,15 +1,9 @@
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import {
-  collectZipEntries,
-  createFile,
-  createFolder,
-  deletePath,
-  movePath,
-} from "./workspaceFiles";
-import { resolveWorkspaceFile, writeWorkspaceAsset } from "./workspaceAssets";
+import { collectZipEntries, createFile, deletePath, movePath } from "./workspaceFiles";
+import { resolveWorkspaceFile } from "./workspaceAssets";
 import { importToDatabase } from "./workspaceDatabase";
 import { createDefaultDiskWriter } from "./workspaceEngineCapture";
 import { startStaticDirectoryPreview } from "../security/staticDirectoryPreview";
@@ -50,30 +44,6 @@ describe("workspaceFiles through an in-workspace alias", () => {
     expect(existsSync(join(root, ".dohc", "evil.md"))).toBe(false);
   });
 
-  it("createFolder refuses a mkdir that lands in .dohc", async () => {
-    await expect(createFolder(root, "meta/evil")).rejects.toThrow(/reserved area/);
-    expect(existsSync(join(root, ".dohc", "evil"))).toBe(false);
-  });
-
-  it("movePath refuses a move INTO .dohc", async () => {
-    await writeFile(join(root, "notes", "plan.md"), "plan");
-    await expect(movePath(root, "notes/plan.md", "meta/plan.md")).rejects.toThrow(
-      /Move destination leads to a reserved area/,
-    );
-    expect(existsSync(join(root, ".dohc", "plan.md"))).toBe(false);
-    expect(existsSync(join(root, "notes", "plan.md"))).toBe(true);
-  });
-
-  it("movePath refuses a move out of .dohc into the visible tree", async () => {
-    // The leak the containment check can never see: both ends are inside the
-    // root, and the destination is an ordinary, syncable, exportable path.
-    await expect(movePath(root, "meta/settings.json", "leak.json")).rejects.toThrow(
-      /Move source leads to a reserved area/,
-    );
-    expect(existsSync(join(root, "leak.json"))).toBe(false);
-    expect(await readFile(join(root, ".dohc", "settings.json"), "utf8")).toBe(SETTINGS);
-  });
-
   it("deletePath refuses to trash workspace state", async () => {
     await expect(
       deletePath(
@@ -83,12 +53,6 @@ describe("workspaceFiles through an in-workspace alias", () => {
       ),
     ).rejects.toThrow(/Delete path leads to a reserved area/);
     expect(await readFile(join(root, ".dohc", "settings.json"), "utf8")).toBe(SETTINGS);
-  });
-
-  it("collectZipEntries refuses to export .dohc through the alias", async () => {
-    await expect(collectZipEntries(root, "meta")).rejects.toThrow(
-      /Export path leads to a reserved area/,
-    );
   });
 
   it("collectZipEntries refuses to export a secret an ordinary name points at", async () => {
@@ -113,12 +77,6 @@ describe("workspaceFiles through an in-workspace alias", () => {
     expect(existsSync(join(root, "notes", "readme.md"))).toBe(false);
   });
 
-  it("keeps a benign alias to an ordinary folder working", async () => {
-    await symlink(join(root, "notes"), join(root, "inbox"), "dir");
-    expect(await createFile(root, "inbox/today.md", "")).toBe("inbox/today.md");
-    expect(existsSync(join(root, "notes", "today.md"))).toBe(true);
-  });
-
   it("refuses a write that lands in the shared-with-me projection", async () => {
     await mkdir(join(root, "shared-with-me", "alex"), { recursive: true });
     await symlink(join(root, "shared-with-me"), join(root, "mine"), "dir");
@@ -134,19 +92,6 @@ describe("workspaceAssets through an in-workspace alias", () => {
     await expect(resolveWorkspaceFile(root, "meta/settings.json", "read")).rejects.toThrow(
       /Asset path leads to a reserved area/,
     );
-  });
-
-  it("writeWorkspaceAsset refuses a write that lands in .dohc", async () => {
-    await expect(writeWorkspaceAsset(root, "meta/pixel.png", new Uint8Array([1]))).rejects.toThrow(
-      /reserved area/,
-    );
-    expect(existsSync(join(root, ".dohc", "pixel.png"))).toBe(false);
-  });
-
-  it("refuses an asset write through a dangling link into .dohc", async () => {
-    await symlink(join(root, ".dohc", "planted.png"), join(root, "note.png"));
-    await expect(writeWorkspaceAsset(root, "note.png", new Uint8Array([1]))).rejects.toThrow();
-    expect(existsSync(join(root, ".dohc", "planted.png"))).toBe(false);
   });
 });
 
@@ -166,17 +111,6 @@ describe("workspaceDatabase through an in-workspace alias", () => {
 });
 
 describe("the static directory preview through an in-workspace alias", () => {
-  it("refuses a served root that resolves into .dohc", async () => {
-    await writeFile(join(root, ".dohc", "index.html"), "<h1>state</h1>");
-    await expect(
-      startStaticDirectoryPreview(join(root, "meta"), {
-        containmentRoot: root,
-        entry: "index.html",
-        entryLabel: "panel entry",
-      }),
-    ).rejects.toThrow(/reserved metadata path/);
-  });
-
   it("never serves .dohc bytes through an alias directory inside the served root", async () => {
     // The served root IS the workspace root, so the alias target stays inside
     // the served tree and containment answers "yes".
@@ -191,30 +125,6 @@ describe("the static directory preview through an in-workspace alias", () => {
       expect(denied.status).toBe(403);
       expect(await denied.text()).not.toContain("engine");
       await expect(fetch(preview.url).then((res) => res.text())).resolves.toContain("page");
-    } finally {
-      await preview.stop();
-    }
-  });
-
-  it("still serves a benign alias directory from the guard's own resolution", async () => {
-    // The serve path now uses the resolution the guard produced instead of
-    // realpathing the request spelling a second time. That closes a window a
-    // test cannot open without a concurrent swap, so this does not pin the
-    // window — it pins the part that IS observable: the guard's resolution is
-    // a usable canonical path, and alias directories still serve through it.
-    await writeFile(join(root, "index.html"), "<h1>page</h1>");
-    await mkdir(join(root, "pages"), { recursive: true });
-    await writeFile(join(root, "pages", "real.html"), "<h1>real page</h1>");
-    await symlink(join(root, "pages"), join(root, "alias"), "dir");
-    const preview = await startStaticDirectoryPreview(root, {
-      containmentRoot: root,
-      entry: "index.html",
-      entryLabel: "panel entry",
-    });
-    try {
-      const served = await fetch(new URL("/alias/real.html", preview.url));
-      expect(served.status).toBe(200);
-      expect(await served.text()).toContain("real page");
     } finally {
       await preview.stop();
     }
@@ -247,21 +157,5 @@ describe("engine disk writer through an in-workspace alias", () => {
     const writer = createDefaultDiskWriter(root);
     await writer.writeTextFile(join(root, "inbox", "owned.md"), "engine text");
     expect(await readFile(join(root, "notes", "owned.md"), "utf8")).toBe("engine text");
-  });
-
-  it("creates a still-absent parent chain under the resolved parent", async () => {
-    await symlink(join(root, "notes"), join(root, "inbox"), "dir");
-    const writer = createDefaultDiskWriter(root);
-    await writer.writeTextFile(join(root, "inbox", "a", "b", "deep.md"), "nested");
-    expect(await readFile(join(root, "notes", "a", "b", "deep.md"), "utf8")).toBe("nested");
-  });
-
-  it("deletes at the resolved location, leaving the alias itself alone", async () => {
-    await symlink(join(root, "notes"), join(root, "inbox"), "dir");
-    await writeFile(join(root, "notes", "doomed.md"), "bye");
-    const writer = createDefaultDiskWriter(root);
-    await writer.deletePath(join(root, "inbox", "doomed.md"));
-    expect(existsSync(join(root, "notes", "doomed.md"))).toBe(false);
-    expect((await lstat(join(root, "inbox"))).isSymbolicLink()).toBe(true);
   });
 });

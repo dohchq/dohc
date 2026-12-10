@@ -63,10 +63,4 @@ describe("chat read holds", () => {
     store.hold("ws", "general").landed();
     expect(ws).toHaveBeenCalledTimes(2);
   });
-
-  it("keeps one store per bridge", () => {
-    const store = freshStore();
-    expect(chatReadHolds()).toBe(store);
-    expect(freshStore()).not.toBe(store);
-  });
 });

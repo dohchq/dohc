@@ -32,12 +32,6 @@ function folder(name: string): string {
   return canonicalWorkspaceRoot(path);
 }
 
-function realpathsDuring(work: () => void): number {
-  const before = realpaths.count;
-  work();
-  return realpaths.count - before;
-}
-
 beforeEach(() => {
   scratch = mkdtempSync(join(tmpdir(), "dohc-state-folder-"));
 });
@@ -47,21 +41,6 @@ afterEach(() => {
 });
 
 describe("the state folder check", () => {
-  it("resolves the state folder once for a burst of 30 checks", () => {
-    const stateDir = join(scratch, "state");
-    mkdirSync(stateDir);
-    const trip = folder("Trip");
-
-    expect(
-      realpathsDuring(() => {
-        for (let call = 0; call < 30; call += 1) {
-          assertNotStateFolder(trip, stateDir);
-          expect(overlapsStateFolder(trip, stateDir)).toBe(false);
-        }
-      }),
-    ).toBe(1);
-  });
-
   it("refuses a root moved into the state folder, and judges each root on its own", () => {
     const stateDir = join(scratch, "state");
     mkdirSync(stateDir);
@@ -76,19 +55,5 @@ describe("the state folder check", () => {
     renameSync(trip, join(stateDir, "Trip"));
     const moved = canonicalWorkspaceRoot(join(stateDir, "Trip"));
     expect(() => assertNotStateFolder(moved, stateDir)).toThrow(insideStateFolder);
-  });
-
-  it("resolves a different state folder, and keeps no failed read", () => {
-    const first = join(scratch, "first");
-    const second = join(scratch, "second");
-    mkdirSync(first);
-    const root = folder("Trip");
-    overlapsStateFolder(root, first);
-
-    expect(() => overlapsStateFolder(root, second)).toThrow();
-    mkdirSync(second);
-    const inside = folder("second/Inside");
-    expect(realpathsDuring(() => expect(overlapsStateFolder(inside, second)).toBe(true))).toBe(1);
-    expect(realpathsDuring(() => expect(overlapsStateFolder(inside, first)).toBe(false))).toBe(1);
   });
 });

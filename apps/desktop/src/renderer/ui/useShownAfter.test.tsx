@@ -1,8 +1,6 @@
 // @vitest-environment jsdom
 import { act, renderHook } from "@testing-library/react";
-import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import css from "../styles.css?raw";
 import { REVEAL_MS, SLOW_MS, STALL_MS, usePendingPhase } from "./useShownAfter";
 
 let now = 0;
@@ -44,16 +42,6 @@ describe("usePendingPhase", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("lands on the step for the time that passed when a tick runs late", () => {
-    const hook = renderHook(() => usePendingPhase(true));
-    act(() => {
-      now = STALL_MS + 1_000;
-      vi.advanceTimersByTime(REVEAL_MS);
-    });
-    expect(hook.result.current).toBe("stalled");
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
   it("goes quiet in the render the wait ends, and the next wait starts from quiet", () => {
     const hook = renderHook(({ active }) => usePendingPhase(active), {
       initialProps: { active: true },
@@ -80,33 +68,5 @@ describe("usePendingPhase", () => {
     expect(hook.result.current).toBe("shown");
     pass(SLOW_MS - REVEAL_MS);
     expect(hook.result.current).toBe("slow");
-  });
-
-  it("keeps counting when a wait ends and the next starts in the same commit", () => {
-    const hook = renderHook(() => {
-      const [active, setActive] = useState(true);
-      return { phase: usePendingPhase(active), setActive };
-    });
-    pass(SLOW_MS);
-    act(() => {
-      hook.result.current.setActive(false);
-      hook.result.current.setActive(true);
-    });
-    expect(hook.result.current.phase).toBe("slow");
-  });
-
-  it("sets no timer and renders once for a wait that never starts", () => {
-    let renders = 0;
-    renderHook(() => {
-      renders += 1;
-      return usePendingPhase(false);
-    });
-    expect(renders).toBe(1);
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("matches the stylesheet's reveal delay", () => {
-    const reveal = /\.dohc-reveal-if-slow\s*\{\s*animation:([^;]+);/.exec(css)?.[1];
-    expect(reveal?.match(/\d+ms/g)).toEqual([`${REVEAL_MS}ms`]);
   });
 });

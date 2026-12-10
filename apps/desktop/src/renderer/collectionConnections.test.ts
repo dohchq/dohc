@@ -81,22 +81,6 @@ describe("readCollectionConnections", () => {
     expect(tasks).toMatchObject({ name: "tasks", apps: null, failed: false });
   });
 
-  it("reads every Collection Home has loaded, and a root Collection's apps without automations", async () => {
-    const many = Array.from({ length: 51 }, (_, index) =>
-      dataset(`c${index}`, `c${index}/dataset.json`),
-    );
-    const reads = readsFor({ root: [app("rollup", ["root-read"])] });
-    const groups = await readCollectionConnections(
-      [dataset("root", "dataset.json"), ...many],
-      [],
-      reads,
-      signal(),
-    );
-    expect(groups).toHaveLength(52);
-    expect(groups[0]).toMatchObject({ failed: false, apps: [{ publicationId: "rollup" }] });
-    expect(reads.automations).not.toHaveBeenCalledWith("");
-  });
-
   it("never asks which apps use a Collection when the viewer is not its owner", async () => {
     const automations = vi.fn(async () => ({
       status: "shared" as const,

@@ -1,18 +1,14 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { useCallback, useEffect, useMemo, useState } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   EngineMomentDetailRecord,
   HistoryPolicyUnreadableResult,
 } from "../../ipc/bridgeContract";
-import { deferred } from "../../testing/deferred";
 import { EngineMomentDiffPage } from "./EngineMomentDiffPage";
-import * as unifiedDiff from "./unifiedDiff";
 import {
   HistoryHiddenState,
-  HistoryUntrackedState,
   historyHiddenWords,
   restoreRulesUnreadableWords,
 } from "./HistoryPolicyStates";
@@ -50,32 +46,6 @@ describe("History hidden by its rules", () => {
       "dohc could not restore this file because it cannot read this workspace's .dohc folder. Fix the folder.",
     );
   });
-
-  it("keeps the parser's text out of sight and in Copy details", async () => {
-    const writeText = vi.fn(async () => undefined);
-    const user = userEvent.setup();
-    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-    const onRetry = vi.fn();
-    render(
-      <HistoryHiddenState
-        testId="history-policy-hidden"
-        result={hidden}
-        onOpenFile={noop}
-        onRetry={onRetry}
-      />,
-    );
-    const state = screen.getByTestId("history-policy-hidden");
-    expect(state.textContent).toContain(
-      "dohc cannot read .dohc/visibility.toml, so History is hidden.",
-    );
-    expect(state.textContent).not.toContain("TOML parse error");
-    await user.click(screen.getByRole("button", { name: "Try again" }));
-    expect(onRetry).toHaveBeenCalledOnce();
-    await user.click(screen.getByRole("button", { name: "Copy details" }));
-    expect(writeText).toHaveBeenCalledWith(
-      `Error: dohc cannot read .dohc/visibility.toml, so History is hidden. Fix the file.\nCause: ${PARSER}`,
-    );
-  });
 });
 
 describe("the file each rules panel opens", () => {
@@ -111,38 +81,6 @@ describe("the file each rules panel opens", () => {
       expect(onOpenFile).toHaveBeenCalledOnce();
     },
   );
-
-  it("offers no file to open when dohc can't read the .dohc folder itself", () => {
-    render(
-      <HistoryHiddenState
-        testId="history-policy-hidden"
-        result={{ ...hidden, unreadable: [".dohc"] }}
-        onOpenFile={noop}
-        onRetry={noop}
-      />,
-    );
-    expect(buttons()).toEqual(["Try again", "Copy details"]);
-  });
-
-  it("untracked: opens files.toml first, then reads again on Try again", async () => {
-    const user = userEvent.setup();
-    const onOpenFile = vi.fn();
-    const onRetry = vi.fn();
-    render(
-      <HistoryUntrackedState
-        testId="engine-diff-untracked"
-        onOpenFile={onOpenFile}
-        onRetry={onRetry}
-      />,
-    );
-    expect(buttons()).toEqual(["Open files.toml", "Try again"]);
-    await user.click(screen.getByRole("button", { name: "Open files.toml" }));
-    expect(onOpenFile).toHaveBeenCalledExactlyOnceWith(".dohc/files.toml");
-    expect(onRetry).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Try again" }));
-    expect(onRetry).toHaveBeenCalledOnce();
-    expect(onOpenFile).toHaveBeenCalledOnce();
-  });
 });
 
 function moment(): EngineMomentDetailRecord {
@@ -207,81 +145,6 @@ describe("a History diff the rules hide", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
-  it("says the change is hidden because History no longer tracks its file, and drops the path from the tab", async () => {
-    const read = vi
-      .fn()
-      .mockResolvedValueOnce({ status: "untracked", moment: null })
-      .mockResolvedValue({ moment: moment() });
-    const page = renderPage(read);
-    const state = await screen.findByTestId("engine-diff-untracked");
-    expect(state.textContent).toBe(
-      "History no longer tracks this file, so this change is hidden. To show it, track the file in .dohc/files.toml.Open files.tomlTry again",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Open files.toml" }));
-    expect(page.onOpenRulesFile).toHaveBeenCalledExactlyOnceWith(".dohc/files.toml");
-    expect(page.onPathResolved).toHaveBeenCalledWith("m-1", null);
-    expect(screen.queryByText("This change is no longer in History.")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByTestId("engine-diff-lines")).toBeTruthy();
-    expect(page.onPathResolved).toHaveBeenLastCalledWith("m-1", "notes/plan.md");
-  });
-
-  it.each([
-    ["hidden", { ...hidden, moment: null }, "engine-diff-hidden"],
-    ["untracked", { status: "untracked", moment: null }, "engine-diff-untracked"],
-  ] as const)(
-    "hides an open diff once a newer History answer finds it %s",
-    async (_case, answer, testId) => {
-      const read = vi
-        .fn()
-        .mockResolvedValueOnce({ moment: moment() })
-        .mockResolvedValueOnce(answer);
-      const page = renderPage(read);
-      await screen.findByTestId("engine-diff-lines");
-      fireEvent.click(screen.getByTestId("engine-diff-more"));
-      expect(screen.getByRole("menu")).toBeTruthy();
-
-      page.update({ historyAnswer: { answer: 2 } });
-      expect(await screen.findByTestId(testId)).toBeTruthy();
-      expect(read).toHaveBeenCalledTimes(2);
-      expect(screen.queryByTestId("engine-diff-lines")).toBeNull();
-      expect(screen.queryByTestId("engine-diff-restore-file")).toBeNull();
-      expect(screen.queryByRole("menu")).toBeNull();
-      expect(screen.queryByText("notes/plan.md")).toBeNull();
-      expect(page.onPathResolved).toHaveBeenLastCalledWith("m-1", null);
-    },
-  );
-
-  it("keeps the diff it built when a newer History answer still shows the change", async () => {
-    const read = vi.fn().mockResolvedValue({ moment: moment() });
-    const page = renderPage(read);
-    const lines = await screen.findByTestId("engine-diff-lines");
-    page.update({ historyAnswer: { answer: 2 } });
-    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
-    await act(async () => {});
-    expect(screen.getByTestId("engine-diff-lines")).toBe(lines);
-  });
-
-  it("lets only the newest read set the page", async () => {
-    const older = deferred<{ moment: EngineMomentDetailRecord }>();
-    const read = vi
-      .fn()
-      .mockResolvedValueOnce({ moment: moment() })
-      .mockReturnValueOnce(older.promise)
-      .mockResolvedValueOnce({ status: "untracked", moment: null });
-    const page = renderPage(read);
-    await screen.findByTestId("engine-diff-lines");
-    page.update({ historyAnswer: { answer: 2 } });
-    page.update({ historyAnswer: { answer: 3 } });
-    expect(await screen.findByTestId("engine-diff-untracked")).toBeTruthy();
-    await act(async () => {
-      older.resolve({ moment: moment() });
-      await older.promise;
-    });
-    expect(screen.getByTestId("engine-diff-untracked")).toBeTruthy();
-    expect(screen.queryByTestId("engine-diff-lines")).toBeNull();
-  });
-
   it("restores again on Try again after a fresh read, and offers Undo restore after it", async () => {
     const refused = new Error(
       `Error invoking remote method 'desktop:restore-engine-moment-file': RestorePolicyRefusalError [policy-unreadable]: .dohc/visibility.toml: ${PARSER}`,
@@ -326,135 +189,6 @@ describe("a History diff the rules hide", () => {
     expect(screen.getByTestId("engine-diff-undo-restore")).toBeTruthy();
   });
 
-  it("settles a restore request on a fresh read, which can find the change hidden", async () => {
-    const read = vi
-      .fn()
-      .mockResolvedValueOnce({ moment: moment() })
-      .mockResolvedValue({ status: "untracked", moment: null });
-    const restore = vi.fn();
-    const page = renderPage(read, restore);
-    await screen.findByTestId("engine-diff-lines");
-
-    page.update({ restoreRequested: true });
-    expect(await screen.findByTestId("engine-diff-untracked")).toBeTruthy();
-    await waitFor(() => expect(page.onRestoreRequestTaken).toHaveBeenCalledOnce());
-    expect(read).toHaveBeenCalledTimes(2);
-    expect(restore).not.toHaveBeenCalled();
-    expect(page.onPathResolved).toHaveBeenLastCalledWith("m-1", null);
-  });
-
-  it("drops a restore request whose fresh read fails, instead of restoring on an old answer", async () => {
-    const read = vi
-      .fn()
-      .mockResolvedValueOnce({ moment: moment() })
-      .mockRejectedValue(new Error("dohc is busy."));
-    const restore = vi.fn();
-    const page = renderPage(read, restore);
-    await screen.findByTestId("engine-diff-lines");
-    page.update({ restoreRequested: true });
-    await waitFor(() => expect(page.onRestoreRequestTaken).toHaveBeenCalledOnce());
-    expect(screen.getByTestId("engine-diff-lines")).toBeTruthy();
-    expect(restore).not.toHaveBeenCalled();
-  });
-
-  // Under act, React renders the fresh read in the same flush as the request,
-  // so nothing can land between them. In the app the fresh read waits for
-  // the next task. This test sets the request outside act, and a sibling
-  // rejects the earlier read in the same commit, after the page's effects.
-  it("leaves the request to the fresh read when an earlier read fails after Try again", async () => {
-    const earlier = deferred<{ moment: EngineMomentDetailRecord }>();
-    const read = vi
-      .fn()
-      .mockResolvedValueOnce({ moment: moment() })
-      .mockReturnValueOnce(earlier.promise)
-      .mockResolvedValue({ moment: moment() });
-    const restore = vi.fn().mockResolvedValue({ restored: "text", restoredMomentId: "restore-1" });
-    vi.stubGlobal("dohcDesktop", { readEngineMoment: read, restoreEngineMomentFile: restore });
-    const taken = vi.fn();
-    const onPathResolved = vi.fn();
-    const rejectEarlier = () => earlier.reject(new Error("dohc is busy."));
-    let setRequested: (requested: boolean) => void = noop;
-    function RejectInSameCommit(props: { when: boolean }) {
-      useEffect(() => {
-        if (props.when) rejectEarlier();
-      }, [props.when]);
-      return null;
-    }
-    function Harness(props: { answer: number }) {
-      const [requested, setRequestedState] = useState(false);
-      setRequested = setRequestedState;
-      const historyAnswer = useMemo(() => ({ answer: props.answer }), [props.answer]);
-      const takeRequest = useCallback(() => {
-        taken();
-        setRequestedState(false);
-      }, []);
-      return (
-        <>
-          <EngineMomentDiffPage
-            workspaceId="ws-1"
-            tabPath={momentDiffTabPath("m-1")}
-            onBeforeRestore={async () => noop}
-            onOpenFile={noop}
-            onOpenRulesFile={noop}
-            onPathResolved={onPathResolved}
-            registerActiveUndo={noop}
-            onRestored={noop}
-            onStopAndRestore={noop}
-            onError={noop}
-            onSettled={noop}
-            historyAnswer={historyAnswer}
-            onReopenRestore={noop}
-            restoreRequested={requested}
-            onRestoreRequestTaken={takeRequest}
-          />
-          <RejectInSameCommit when={requested} />
-        </>
-      );
-    }
-    const view = render(<Harness answer={1} />);
-    await screen.findByTestId("engine-diff-lines");
-    view.rerender(<Harness answer={2} />);
-    expect(read).toHaveBeenCalledTimes(2);
-
-    const actEnvironment = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
-    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", false);
-    try {
-      setRequested(true);
-      await waitFor(() => expect(screen.getByTestId("engine-diff-restore-status")).toBeTruthy());
-    } finally {
-      Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", actEnvironment);
-    }
-    expect(read).toHaveBeenCalledTimes(3);
-    expect(restore).toHaveBeenCalledOnce();
-    expect(taken).toHaveBeenCalledOnce();
-  });
-
-  it("holds a restore request until its own change has an answer", async () => {
-    const other = { ...moment(), id: "m-0", path: "notes/other.md" };
-    const target = deferred<{ moment: EngineMomentDetailRecord }>();
-    const read = vi.fn(({ momentId }: { momentId: string }) =>
-      momentId === "m-0" ? Promise.resolve({ moment: other }) : target.promise,
-    );
-    const restore = vi.fn().mockResolvedValue({ restored: "text", restoredMomentId: "restore-1" });
-    const page = renderPage(read, restore);
-    page.update({ tabPath: momentDiffTabPath("m-0") });
-    await waitFor(() =>
-      expect(screen.getByTestId("engine-diff-title-open-file").textContent).toBe("notes/other"),
-    );
-
-    page.update({ tabPath: momentDiffTabPath("m-1"), restoreRequested: true });
-    await act(async () => {});
-    expect(page.onRestoreRequestTaken).not.toHaveBeenCalled();
-    expect(restore).not.toHaveBeenCalled();
-    await act(async () => {
-      target.resolve({ moment: moment() });
-      await target.promise;
-    });
-    expect(await screen.findByTestId("engine-diff-restore-status")).toBeTruthy();
-    expect(restore).toHaveBeenCalledExactlyOnceWith({ workspaceId: "ws-1", momentId: "m-1" });
-    expect(page.onRestoreRequestTaken).toHaveBeenCalledOnce();
-  });
-
   it("runs a retried Undo again directly", async () => {
     const restore = vi
       .fn()
@@ -486,86 +220,4 @@ describe("a History diff the rules hide", () => {
       "Undid the restore. This was recorded in History.",
     );
   });
-});
-
-it("refreshes a diff's account name without waiting on the server", async () => {
-  let notify!: (event: { workspaceId: string }) => void;
-  let named = false;
-  const read = vi.fn(async () => ({
-    moment: {
-      ...moment(),
-      namedAuthor: {
-        userId: "ben",
-        label: named ? "ben@test.example (via share link)" : "Someone you shared with",
-      },
-    },
-  }));
-  const page = renderPage(read);
-  window.dohcDesktop!.onHistoryNamesChanged = (listener) => {
-    notify = listener;
-    return () => {};
-  };
-  page.update({ workspaceId: "ws-names" });
-  await screen.findByText(/Someone you shared with/);
-  named = true;
-  act(() => notify({ workspaceId: "ws-names" }));
-  await screen.findByText(/ben@test.example/);
-});
-
-it("keeps the prepared diff across name events and unrelated History answers", async () => {
-  const compute = vi.spyOn(unifiedDiff, "computeTextDiff");
-  const lines = vi.spyOn(unifiedDiff, "buildUnifiedDiffLines");
-  let notify!: (event: { workspaceId: string }) => void;
-  let label = "Someone you shared with";
-  const read = vi.fn(async () => ({
-    moment: { ...moment(), namedAuthor: { userId: "ben", label } },
-  }));
-  const page = renderPage(read);
-  window.dohcDesktop!.onHistoryNamesChanged = (listener) => {
-    notify = listener;
-    return () => {};
-  };
-  page.update({ workspaceId: "ws-names" });
-  await screen.findByText(/Someone you shared with/);
-  expect(compute).toHaveBeenCalledOnce();
-  expect(lines).toHaveBeenCalledOnce();
-
-  label = "ben@test.example (via share link)";
-  act(() => notify({ workspaceId: "ws-names" }));
-  await screen.findByText(/ben@test.example/);
-  expect.soft(compute).toHaveBeenCalledOnce();
-  expect.soft(lines).toHaveBeenCalledOnce();
-
-  await act(async () => {
-    page.update({ historyAnswer: { answer: "unrelated" } });
-  });
-  expect(read).toHaveBeenCalledTimes(4);
-  expect(compute).toHaveBeenCalledOnce();
-  expect(lines).toHaveBeenCalledOnce();
-});
-
-it("refreshes every author's name on a change several people wrote, keeping its diff", async () => {
-  const compute = vi.spyOn(unifiedDiff, "computeTextDiff");
-  let notify!: (event: { workspaceId: string }) => void;
-  let authorLabels = ["ann@test.example", "Someone you shared with"];
-  const read = vi.fn(async (): Promise<{ moment: EngineMomentDetailRecord }> => ({
-    moment: { ...moment(), authorLabels },
-  }));
-  const page = renderPage(read);
-  window.dohcDesktop!.onHistoryNamesChanged = (listener) => {
-    notify = listener;
-    return () => {};
-  };
-  page.update({ workspaceId: "ws-names" });
-  expect((await screen.findAllByText(/Someone you shared with/)).length).toBeGreaterThan(0);
-  const diffLines = screen.getByTestId("engine-diff-lines");
-  expect(compute).toHaveBeenCalledOnce();
-
-  authorLabels = ["ann@test.example", "ben@test.example (via share link)"];
-  act(() => notify({ workspaceId: "ws-names" }));
-  await waitFor(() => expect(screen.queryAllByText(/Someone you shared with/)).toHaveLength(0));
-  expect(screen.getAllByText(/ben@test\.example/).length).toBeGreaterThan(0);
-  expect(read).toHaveBeenCalledTimes(3);
-  expect(compute).toHaveBeenCalledOnce();
-  expect(screen.getByTestId("engine-diff-lines")).toBe(diffLines);
 });

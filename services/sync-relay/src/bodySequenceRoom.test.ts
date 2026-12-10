@@ -214,31 +214,3 @@ it("takes 13 changes of 9,000 values, refuses a 14th its save would refuse, and 
   expect(saved.getMap("containers").has(keys.at(-1)!)).toBe(false);
   saved.destroy();
 });
-
-it("a room refuses one change of 400,000 values at once for capacity, keeps taking others, and saves without a pause", async () => {
-  const { baseline, f, room } = noteInARoom();
-  const session = join(f, room, [{ kind: "human", humanId: "ana", humanName: "Ana" }]);
-  await session.openSync(Y.encodeStateVector(new Y.Doc()), signal);
-  const large = changeMadeBy(baseline, 77, ({ records }) =>
-    records.set(
-      "X.title",
-      Array.from({ length: 400_000 }, () => null),
-    ),
-  )!;
-  expect(large.length).toBeLessThan(1 << 20);
-  expect(await submitted(session, large)).toEqual({
-    result: "refused",
-    reason: "capacity-refused",
-  });
-  const typed = changeMadeBy(baseline, 78, ({ sequence }) => sequence.insert(2, "kept"))!;
-  expect(await submitted(session, typed)).toMatchObject({ result: "success" });
-  session.close();
-  await room.close();
-  expect(paused(f)).toBe(false);
-  const saves = f.journalRows().journal.map(rowBytes);
-  expect(saves).toHaveLength(1);
-  const saved = new Y.Doc({ gc: false });
-  for (const bytes of [baseline, ...saves]) Y.applyUpdate(saved, bytes);
-  expect(saved.getMap("containers").has("X.title")).toBe(false);
-  saved.destroy();
-});

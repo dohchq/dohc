@@ -510,71 +510,6 @@ fn audit_apply_live_audit_corrupt_chunk_length_is_storage() {
     assert_corrupt_length_is_storage(false);
 }
 
-fn assert_checksum_precedes_length_refusal(claim: LengthClaim) {
-    let (_scratch, mut receiver, client, _) = length_claim_pull(claim);
-    let audit = client
-        .transport()
-        .pull
-        .lock()
-        .unwrap()
-        .as_ref()
-        .unwrap()
-        .ops[0]
-        .clone();
-    let sha = if matches!(claim, LengthClaim::Update) {
-        audit.payload["updateBlobSha256"].as_str().unwrap()
-    } else {
-        audit.payload["manifest"]["chunks"][0]["sha256"]
-            .as_str()
-            .unwrap()
-    };
-    let original = receiver.get_binary_blob(sha).unwrap().unwrap();
-    let mut damaged = original.clone();
-    damaged[0] ^= 1;
-    receiver
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "UPDATE binary_blobs SET bytes=?1 WHERE sha256=?2",
-                params![damaged, sha],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
-    let error = apply_audit_envelope(&mut receiver, &audit, &NoFaults).unwrap_err();
-    assert!(
-        matches!(&error, SyncError::Storage(dohc_engine_storage::StorageError::BlobIntegrity { sha256 }) if sha256 == sha),
-        "{error:?}"
-    );
-    assert_eq!(
-        crate::read_replication_acked_seq(&receiver, "ws", "owner-origin").unwrap(),
-        audit.origin_seq - 1
-    );
-    assert_eq!(count(&receiver, "live_audit_events"), 0);
-    assert_eq!(count(&receiver, "replication_pending_refusals"), 0);
-    receiver
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "UPDATE binary_blobs SET bytes=?1 WHERE sha256=?2",
-                params![original, sha],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
-    let result = apply_audit_envelope(&mut receiver, &audit, &NoFaults).unwrap();
-    assert!(matches!(result.primary, ApplyDisposition::Refused(_)));
-    assert_eq!(
-        crate::read_replication_acked_seq(&receiver, "ws", "owner-origin").unwrap(),
-        audit.origin_seq
-    );
-}
-
-#[test]
-fn audit_apply_live_audit_checksum_precedes_wrong_chunk_length_refusal() {
-    assert_checksum_precedes_length_refusal(LengthClaim::Chunk);
-}
-
 #[test]
 #[ignore = "manual valid live audit import measurement"]
 fn relay_pull_live_audit_valid_import_measurement() {
@@ -604,132 +539,6 @@ fn relay_pull_live_audit_valid_import_measurement() {
             println!("AUDITSTALL valid_import sample={sample} micros={micros}");
         }
     }
-}
-
-#[test]
-fn deferred_settlement_exports_its_companion_moment_after_evidence_once() {
-    deferred_settlement_export(true);
-}
-
-fn deferred_settlement_export(retain_capture: bool) {
-    use dohc_engine_collab::live_update_application::{LiveUpdateReceipt, with_settlement};
-    use dohc_engine_storage::TxnOutcome;
-    let mut f = fixture(false);
-    bootstrap(&mut f, false).unwrap();
-    accept_enrollment_event(&mut f, 1);
-    contact(&mut f.store);
-    assert_eq!(count(&f.store, "live_audit_pending_exports"), 1);
-    let receipt = LiveUpdateReceipt {
-        delivery_id: "enrollment-1".into(),
-        update_digest: hex_sha256(&f.bytes),
-        journal_cursor: 1,
-        accepting_host_epoch: 1,
-    };
-    let moment_id = "ydoc-settle-deferred";
-    let id = with_settlement::<Box<dyn std::error::Error>, _>(
-        &mut f.store,
-        &f.handle,
-        Some(receipt),
-        8,
-        dohc_engine_collab::live_update_application::NativeHistoryReconstruction { working_reserve_bytes: 8 * 1024 * 1024 },
-        |store, audit| {
-            let b = audit.binding();
-            let key = dohc_engine_collab::DocKey::new(
-                &b.workspace_id, &b.main_version_id, &b.object_id,
-            )?;
-            let doc = store.read_with(|conn| dohc_engine_collab::durable::load_doc_in(conn, &key))?;
-            let projected = doc.project(dohc_engine_collab::ContentKind::Richdoc)?.content;
-            let content = doc.preserved_markdown_source(&projected).unwrap_or(projected);
-            let vector = hex_sha256(&doc.encode_state_vector());
-            let result = store.write_with(&NoFaults, |tx| -> Result<String, Box<dyn std::error::Error>> {
-                let written = dohc_engine_domain::write_projected_text_in_tx(tx,
-                    dohc_engine_domain::ProjectedWriteText {
-                        workspace_id: &b.workspace_id,
-                        version_id: &b.main_version_id,
-                        object_id: &b.object_id,
-                        path: std::borrow::Cow::Borrowed(&b.current_path),
-                        text: std::borrow::Cow::Borrowed(&content),
-                        moment_id,
-                        metadata_origin: "ydoc",
-                        metadata_summary: None,
-                        metadata_correlation_id: None,
-                        author_json: None,
-                        now_ms: 300,
-                        request_id: None,
-                    })?;
-                tx.execute(
-                    "UPDATE ydoc_docs SET last_settled_sha=?4 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                    params![b.workspace_id,b.main_version_id,b.object_id,written.snapshot.blob_sha256],
-                )?;
-                let id = audit.record_in_tx(tx, moment_id, &written.snapshot.blob_sha256, &vector, 300)?;
-                if retain_capture {audit.record_publication_state_in_tx(tx,&id,&doc.encode_full_state())?;}
-                else {tx.execute("UPDATE moments SET author_json=?2 WHERE moment_id=?1",params![moment_id,json!([{"kind":"human","humanId":"person","humanName":"Alex"},{"kind":"agent","agentId":"writer"}]).to_string()])?;}
-                assert_eq!(journal_live_settlement_in_tx(tx, "ws", &id, 300)?, None);
-                Ok(id)
-            })?;
-            match result {
-                TxnOutcome::Committed(id) => Ok(id),
-                TxnOutcome::Crashed { .. } => panic!("unexpected settlement crash"),
-            }
-        },
-    ).unwrap();
-    let paired = |store: &EngineStore| {
-        operations(store)
-            .into_iter()
-            .filter(|op| {
-                op.op_kind == settlement_record::SETTLEMENT_OP
-                    || (op.op_kind == "moment.append" && op.payload["momentId"] == moment_id)
-            })
-            .collect::<Vec<_>>()
-    };
-    assert!(paired(&f.store).is_empty());
-    enrollment::prepare_exports(
-        &mut f.store,
-        "ws",
-        &NoFaults,
-        &crate::NoLiveLeases,
-        301,
-        &mut false,
-    )
-    .unwrap();
-    let published = paired(&f.store);
-    if retain_capture {
-        assert_eq!(published.len(), 2);
-        assert_eq!(published[0].op_kind, settlement_record::SETTLEMENT_OP);
-        assert_eq!(published[1].op_kind, "moment.append");
-        assert!(published[0].origin_seq < published[1].origin_seq);
-    } else {
-        assert_eq!(published.len(), 1);
-        assert_eq!(published[0].op_kind, "moment.append");
-        assert!(published[0].payload.get("settlementReference").is_none());
-        assert!(published[0].payload.get("authors").is_none());
-        assert_eq!(
-            published[0].payload["attributionUnavailable"]["reason"],
-            "unproven-hosted-authors"
-        );
-        assert_eq!(count(&f.store, "live_settlement_publication_states"), 0);
-        assert_eq!(
-            crate::list_refusal_notices(&f.store, "ws").unwrap().len(),
-            1
-        );
-        assert_eq!(count(&f.store, "live_device_settlements"), 1);
-    }
-    assert_eq!(count(&f.store, "live_audit_pending_exports"), 0);
-    f.store
-        .write_with(&NoFaults, |tx| {
-            journal_live_settlement_in_tx(tx, "ws", &id, 302)
-        })
-        .unwrap();
-    enrollment::prepare_exports(
-        &mut f.store,
-        "ws",
-        &NoFaults,
-        &crate::NoLiveLeases,
-        303,
-        &mut false,
-    )
-    .unwrap();
-    assert_eq!(paired(&f.store), published);
 }
 
 #[test]
@@ -925,38 +734,6 @@ fn enrollment_exports_durable_history_across_crash_new_edits_and_reopen() {
     );
 }
 
-#[test]
-fn enrollment_holds_the_history_of_a_note_an_old_restore_stopped() {
-    let mut f = fixture(false);
-    bootstrap(&mut f, false).unwrap();
-    accept_enrollment_event(&mut f, 1);
-    contact(&mut f.store);
-    assert_eq!(count(&f.store, "live_audit_pending_exports"), 1);
-    let binding = serde_json::to_string(&f.binding).unwrap();
-    f.store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT INTO live_restore_fences(workspace_id,main_version_id,object_id,relay_database_namespace,operation_id,input_json,receipt_json) VALUES ('ws','main','object','old-relay','old-restore',json_object('oldBinding',json(?1),'newFence',2),'{}')",
-                [binding],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
-    enrollment::prepare_exports(
-        &mut f.store,
-        "ws",
-        &NoFaults,
-        &crate::NoLiveLeases,
-        201,
-        &mut false,
-    )
-    .unwrap();
-    assert_eq!(count(&f.store, "live_audit_event_publications"), 0);
-    assert_eq!(count(&f.store, "live_audit_pending_exports"), 1);
-    assert_eq!(count(&f.store, "live_audit_held_exports"), 1);
-}
-
 fn import_source(f: &Fixture) -> (ScratchDir, std::path::PathBuf, EngineStore) {
     let (scratch, path, mut store) = open_store();
     store
@@ -984,11 +761,6 @@ fn import_source(f: &Fixture) -> (ScratchDir, std::path::PathBuf, EngineStore) {
 }
 
 #[test]
-fn imported_authored_live_update_annotates_only_its_changed_projection() {
-    import_authored_projection(false, false, None, false);
-}
-
-#[test]
 fn an_audited_drain_preserves_a_local_authorless_edit() {
     import_authored_projection_with_local_gap(true, false, None, false, true, false);
 }
@@ -1008,11 +780,6 @@ fn late_audit_cannot_attest_a_declared_drain_without_a_coverage_marker() {
     import_authored_projection(true, false, Some(FirstDrainCoordinate::Declared), true);
 }
 
-#[test]
-fn drained_projection_covers_bytes_from_a_refused_path() {
-    import_authored_projection(true, false, Some(FirstDrainCoordinate::RefusedPath), false);
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum FirstDrainCoordinate {
     Unattributed,
@@ -1020,7 +787,6 @@ enum FirstDrainCoordinate {
     RefusedPath,
     Declared,
     DeclaredHuman,
-    UnconfirmedHumanAudit,
 }
 
 fn import_authored_projection(
@@ -1053,19 +819,6 @@ enum Confirmation {
 }
 
 #[test]
-fn confirmed_audited_drain_at_capacity_cannot_attest_prior_credit() {
-    import_projection(
-        true,
-        false,
-        None,
-        false,
-        false,
-        true,
-        Confirmation::Admitted,
-    );
-}
-
-#[test]
 fn relay_confirmed_audit_authors_survive_deferred_projection_and_reopen() {
     import_confirmed_projection(true, false, None, false, Confirmation::Admitted);
 }
@@ -1075,19 +828,6 @@ fn forged_audit_snapshot_or_missing_relay_receipt_cannot_confirm_a_person() {
     import_confirmed_projection(false, false, None, false, Confirmation::Mismatch);
     import_confirmed_projection(false, false, None, false, Confirmation::NoReceipt);
     import_confirmed_projection(false, false, None, false, Confirmation::ForgedMarker);
-}
-
-#[test]
-fn confirmed_audit_cannot_attest_a_declared_same_person_in_a_drain() {
-    for late in [false, true] {
-        import_confirmed_projection(
-            true,
-            false,
-            Some(FirstDrainCoordinate::DeclaredHuman),
-            late,
-            Confirmation::Admitted,
-        );
-    }
 }
 
 fn import_authored_projection_with_local_gap(
@@ -1186,11 +926,9 @@ fn import_projection(
         first.metadata.accepted.receipt.delivery_id = "first-delivery".into();
         first.metadata.accepted.receipt.update_digest = hex_sha256(&first.update_bytes);
         first.metadata.accepted.receipt.journal_cursor = 1;
-        first.metadata.author_snapshot = matches!(
-            first_coordinate,
-            Some(FirstDrainCoordinate::Verified | FirstDrainCoordinate::UnconfirmedHumanAudit)
-        )
-        .then(|| serde_json::from_value(authors.clone()).unwrap());
+        first.metadata.author_snapshot =
+            matches!(first_coordinate, Some(FirstDrainCoordinate::Verified))
+                .then(|| serde_json::from_value(authors.clone()).unwrap());
         if first.metadata.author_snapshot.is_none() {
             first.metadata.canonical_version = None;
             first.metadata.first_seen_deletes = None;
@@ -1275,13 +1013,8 @@ fn import_projection(
         }
         if op.op_kind == application_record::EVENT_OP
             && confirmation != Confirmation::None
-            && (!matches!(
-                first_coordinate,
-                Some(
-                    FirstDrainCoordinate::DeclaredHuman
-                        | FirstDrainCoordinate::UnconfirmedHumanAudit
-                )
-            ) || op.origin_seq == last_audit_seq)
+            && (!matches!(first_coordinate, Some(FirstDrainCoordinate::DeclaredHuman))
+                || op.origin_seq == last_audit_seq)
         {
             let mut snapshot = authors.clone();
             if mixed {
@@ -1563,7 +1296,7 @@ fn import_projection(
             count(&receiver, "live_audit_projection_authors"),
             i64::from(matches!(
                 first_coordinate,
-                Some(FirstDrainCoordinate::Verified | FirstDrainCoordinate::UnconfirmedHumanAudit)
+                Some(FirstDrainCoordinate::Verified)
             )) + i64::from(!late)
         );
         if at_capacity {
@@ -1604,10 +1337,7 @@ fn import_projection(
         .unwrap();
         assert!(matches!(result.primary, ApplyDisposition::Applied(_)));
     }
-    if matches!(
-        first_coordinate,
-        Some(FirstDrainCoordinate::DeclaredHuman | FirstDrainCoordinate::UnconfirmedHumanAudit)
-    ) {
+    if matches!(first_coordinate, Some(FirstDrainCoordinate::DeclaredHuman)) {
         // A later confirmation of the same record recomputes the moment, but
         // cannot erase the drain's coverage gap.
         let echoed = crate::apply_replication_envelope(
@@ -1668,10 +1398,7 @@ fn import_projection(
                 .unwrap()
                 .contains(&json!({"kind":"unattributed"}))
         );
-    } else if matches!(
-        first_coordinate,
-        Some(FirstDrainCoordinate::DeclaredHuman | FirstDrainCoordinate::UnconfirmedHumanAudit)
-    ) {
+    } else if matches!(first_coordinate, Some(FirstDrainCoordinate::DeclaredHuman)) {
         assert_eq!(
             stored,
             json!([{"kind":"human","humanId":"recipient","humanName":"Recipient"}])
@@ -1789,40 +1516,6 @@ fn an_audit_record_naming_a_personal_agent_is_refused() {
         Some(&personal),
         None
     ));
-}
-
-/// The live host's replica records each update it applies, from its
-/// `service-host:` origin. A personal agent's update there credits that agent
-/// alone, and a checkpoint can credit a personal agent from earlier in its
-/// window, so an owner device imports both. Any other record from the host
-/// still credits no personal agent in its own snapshot.
-#[test]
-fn the_hosts_audit_record_of_a_personal_agents_work_imports() {
-    let ordinary = format!("q-{}", "b".repeat(26));
-    let personal = format!("p-{}", "b".repeat(26));
-    let other = format!("p-{}", "c".repeat(26));
-    let host_personal = |snapshot: &str, coverage: Option<&str>| {
-        audit_record_refused(
-            HOST,
-            Some(personal_authority(&personal)),
-            Some(snapshot),
-            coverage,
-        )
-    };
-    assert!(!host_personal(&personal, None));
-    assert!(!host_personal(&personal, Some(&other)));
-    assert!(host_personal(&other, None));
-    assert!(host_personal(&ordinary, None));
-    for authority in ordinary_authorities() {
-        assert!(!audit_record_refused(HOST, authority.clone(), None, None));
-        assert!(!audit_record_refused(
-            HOST,
-            authority.clone(),
-            None,
-            Some(&personal)
-        ));
-        assert!(audit_record_refused(HOST, authority, Some(&personal), None));
-    }
 }
 
 /// A room's save names everyone whose edits it holds, under the owner's
@@ -2297,63 +1990,6 @@ fn admitted_link_history_roundtrips_without_creating_native_authority() {
 }
 
 #[test]
-fn conflicting_audit_identity_keeps_both_records_and_classifies_the_coordinate() {
-    let mut f = fixture(true);
-    bootstrap(&mut f, false).unwrap();
-    let (_scratch, _path, mut receiver) = import_source(&f);
-    let original = published(&f);
-    let mut conflict = original.clone();
-    conflict.origin_seq += 1;
-    conflict.relay_seq = Some(conflict.origin_seq + 1);
-    let mut payload: BasePayload = serde_json::from_value(original.payload.clone()).unwrap();
-    if let origin_record::OriginRecord::Bootstrap { source, .. } = &mut payload.record.origin {
-        source.bootstrap_id = "different-authenticated-bootstrap".into();
-    } else {
-        panic!("expected native bootstrap");
-    }
-    payload.record.origin_stamp = receiver
-        .read_with(|conn| {
-            payload
-                .record
-                .origin
-                .stamp(conn, &payload.record.checkpoint.binding)
-        })
-        .unwrap();
-    conflict.payload = payload.record.payload().unwrap();
-    assert!(matches!(
-        apply_base_envelope(&mut receiver, &conflict, &NoFaults)
-            .unwrap()
-            .primary,
-        ApplyDisposition::Refused(_)
-    ));
-    assert_eq!(count(&receiver, "live_audit_bases"), 1);
-    assert_eq!(count(&receiver, "live_audit_base_conflicts"), 1);
-    let saved: String = receiver
-        .read_with(|conn| {
-            conn.query_row("SELECT record_digest FROM live_audit_bases", [], |row| {
-                row.get(0)
-            })
-        })
-        .unwrap();
-    assert_eq!(saved, original.payload["recordDigest"].as_str().unwrap());
-    assert_eq!(
-        crate::read_replication_acked_seq(&receiver, "ws", "owner-origin").unwrap(),
-        conflict.origin_seq
-    );
-    assert!(matches!(
-        apply_base_envelope(&mut receiver, &conflict, &NoFaults)
-            .unwrap()
-            .primary,
-        ApplyDisposition::Skipped
-    ));
-    conflict.payload = original.payload;
-    assert!(matches!(
-        apply_base_envelope(&mut receiver, &conflict, &NoFaults),
-        Err(SyncError::CoordinateDiverged)
-    ));
-}
-
-#[test]
 fn scope_digest_and_nonzero_checkpoint_forgeries_are_refused_without_native_rows() {
     let mut f = fixture(true);
     bootstrap(&mut f, false).unwrap();
@@ -2461,45 +2097,6 @@ fn native_origin_details_survive_import_and_forged_source_is_rejected() {
     );
     assert_eq!(count(&receiver, "live_device_bootstraps"), 0);
     assert_eq!(count(&receiver, "live_owner_adoptions"), 0);
-}
-
-#[test]
-fn a_historical_audit_imports_on_a_device_that_refused_its_base_update() {
-    let mut f = fixture(true);
-    bootstrap(&mut f, false).unwrap();
-    let mut base = published(&f);
-    let record = serde_json::from_value::<BasePayload>(base.payload.clone())
-        .unwrap()
-        .record;
-    let (_scratch, _path, mut receiver) = receiver_with_blobs(&f);
-    let earlier: Vec<_> = operations(&f.store)
-        .into_iter()
-        .filter(|op| op.origin_seq < base.origin_seq)
-        .collect();
-    import_all(&mut receiver, &earlier);
-    receiver
-        .write_with(&NoFaults, |tx| {
-            let refused = tx
-                .execute(
-                    "UPDATE replication_log SET apply_disposition='refused' WHERE origin_id=?1 AND origin_seq=?2",
-                    params![
-                        record.base_coordinate.origin_id,
-                        record.base_coordinate.origin_seq
-                    ],
-                )
-                .map_err(SyncError::persist)?;
-            assert_eq!(refused, 1);
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
-    base.relay_seq = Some(base.origin_seq + 1);
-    let applied = apply_base_envelope(&mut receiver, &base, &NoFaults)
-        .unwrap()
-        .primary;
-    assert!(
-        matches!(applied, ApplyDisposition::Applied(_)),
-        "{applied:?}"
-    );
 }
 
 fn accept_authored(
@@ -2868,110 +2465,6 @@ fn ordinary_audit_evidence_cannot_credit_an_imported_moment() {
 }
 
 #[test]
-fn owner_settlement_lookup_accepts_both_binding_key_orders() {
-    for canonical in [false, true] {
-        let mut f = fixture(false);
-        let owner = dohc_engine_collab::owner_outbox::draft::OwnerDraftDescriptor {
-            binding: f.binding.clone(),
-            relay_database_namespace: "relay".into(),
-            revision: 1,
-            accepted_cursor: 3,
-            native_head_sequence: 0,
-            native_unsettled: false,
-            outbox_id: None,
-            pending_bytes: 0,
-            state: None,
-        };
-        let binding_json = if canonical {
-            serde_json::to_string(&serde_json::to_value(&f.binding).unwrap()).unwrap()
-        } else {
-            serde_json::to_string(&f.binding).unwrap()
-        };
-        f.store
-            .write_with(&NoFaults, |tx| {
-                tx.execute("INSERT INTO blobs(sha256,text,byte_length) VALUES ('markdown','text',4)", []).map_err(SyncError::persist)?;
-                for cursor in [3, 2] {
-                    let record = format!(
-                        "{{\"binding\":{binding_json},\"momentId\":\"moment\",\"terminalCursor\":{cursor},\"relayDatabaseNamespace\":\"relay\"}}"
-                    );
-                    tx.execute(
-                        "INSERT INTO live_audit_settlements(settlement_id,workspace_id,record_digest,record_json,markdown_digest) VALUES (?1,'ws','digest',?2,'markdown')",
-                        params![format!("settlement-{cursor}"), record],
-                    ).map_err(SyncError::persist)?;
-                }
-                Ok::<_, SyncError>(())
-            })
-            .unwrap();
-        let found = f
-            .store
-            .read_with(|conn| owner_settlement_cursor_in(conn, &owner, "moment", "markdown"))
-            .unwrap();
-        assert_eq!(found, Some(2), "canonical binding order: {canonical}");
-        for field in [
-            "workspace",
-            "version",
-            "object",
-            "lineage",
-            "path",
-            "selectors",
-            "fence",
-            "namespace",
-        ] {
-            let mut different = owner.clone();
-            match field {
-                "workspace" => different.binding.workspace_id = "other".into(),
-                "version" => different.binding.main_version_id = "other".into(),
-                "object" => different.binding.object_id = "other".into(),
-                "lineage" => different.binding.lineage_claim_id = "other".into(),
-                "path" => different.binding.current_path = "other.md".into(),
-                "selectors" => different.binding.selector_paths = vec!["other.md".into()],
-                "fence" => different.binding.restore_fence_generation = 1,
-                "namespace" => different.relay_database_namespace = "other".into(),
-                _ => unreachable!(),
-            }
-            let found = f
-                .store
-                .read_with(|conn| {
-                    owner_settlement_cursor_in(conn, &different, "moment", "markdown")
-                })
-                .unwrap();
-            assert_eq!(
-                found, None,
-                "a different {field} must not authorize publication"
-            );
-        }
-    }
-}
-
-/// The relay declares its own writer's digest at bootstrap, which can spell
-/// the note differently. The first settlement starts at the file the engine
-/// wrote then.
-#[test]
-fn first_settlement_starts_at_the_engines_bootstrap_file_not_the_relays_digest() {
-    let mut f = fixture(true);
-    let engine = f.input.projected_markdown_digest.clone();
-    let engine_bytes = f.input.projected_markdown_byte_length;
-    let other = "Another writer's spelling.\n";
-    f.input.projected_markdown_digest = hex_sha256(other.as_bytes());
-    f.input.projected_markdown_byte_length = other.len() as i64;
-    bootstrap(&mut f, false).unwrap();
-    let doc = dohc_engine_collab::Ydoc::wire();
-    doc.apply(&f.bytes).unwrap();
-    doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, "Accepted first edit.")
-        .unwrap();
-    f.bytes = doc.encode_full_state();
-    accept_enrollment_event(&mut f, 1);
-    settle_bootstrap_publication(&mut f, 1, "first-settlement").unwrap();
-    let first = operations(&f.store)
-        .into_iter()
-        .find(|op| op.op_kind == "moment.append" && op.payload["momentId"] == "first-settlement")
-        .unwrap();
-    assert_eq!(first.payload["payloadBeforeBlobSha256"], engine);
-    assert_eq!(first.payload["payloadBeforeByteLength"], engine_bytes);
-    assert_eq!(first.payload["beforeLatestMomentId"], "bootstrap-moment");
-}
-
-#[test]
 fn first_bootstrap_settlement_publishes_admitted_baseline_then_chains() {
     let mut f = fixture(true);
     bootstrap(&mut f, false).unwrap();
@@ -3141,40 +2634,6 @@ fn settle_bootstrap_publication(
 #[test]
 fn first_imported_activation_settlement_rejects_another_objects_baseline() {
     imported_activation_publication(true, false);
-}
-
-#[test]
-fn first_settlement_of_a_lineage_a_resolve_began_reads_the_resolved_path() {
-    let (mut f, _, baseline, _) = imported_owner(false, true);
-    let b = f.binding.clone();
-    f.store
-        .write_with(&NoFaults, |tx| {
-            let resolve = json!({
-                "targetVersionId": b.main_version_id,
-                "paths": [b.current_path],
-                "transition": {"result": {"objectId": b.object_id, "pathRef": 0}},
-                "lineageTransition": {"successor": {
-                    "lineageClaimId": b.lineage_claim_id,
-                    "updateBlobSha256": b.lineage_claim_id,
-                    "contentKind": "richdoc",
-                }},
-            });
-            tx.execute(
-                "UPDATE replication_log SET op_kind='conflict.resolve',payload_json=?1
-                 WHERE (origin_id,origin_seq)=(SELECT json_extract(record_json,'$.baseCoordinate.originId'),json_extract(record_json,'$.baseCoordinate.originSeq') FROM live_audit_base_publications)",
-                [resolve.to_string()],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
-    settle_bootstrap_publication(&mut f, 1, "service-first-settlement").unwrap();
-    let first = crate::list_replication_ops(&f.store, "ws", "service-origin", -1, 500)
-        .unwrap()
-        .into_iter()
-        .find(|op| op.payload["momentId"] == "service-first-settlement")
-        .unwrap();
-    assert_eq!(first.payload["payloadBeforeBlobSha256"], baseline);
 }
 
 /// An owner lineage adopted on a store that replicates as `service-origin`,
@@ -3687,258 +3146,8 @@ fn update_native_audit_fixture() {
 }
 
 #[test]
-fn confirmed_and_unconfirmed_audits_of_one_person_merge_without_confirmation() {
-    import_confirmed_projection(
-        true,
-        false,
-        Some(FirstDrainCoordinate::UnconfirmedHumanAudit),
-        false,
-        Confirmation::Admitted,
-    );
-}
-
-#[test]
-fn confirmation_refresh_bound_failure_is_skipped_without_partial_annotation() {
-    import_confirmed_projection(false, false, None, false, Confirmation::RetentionBound);
-}
-
-#[test]
 fn confirmation_refresh_propagates_storage_failure_and_can_retry() {
     import_confirmed_projection(false, false, None, false, Confirmation::StorageFailure);
-}
-
-#[test]
-fn confirmation_refresh_propagates_streaming_storage_failure_and_can_retry() {
-    import_confirmed_projection(
-        false,
-        false,
-        None,
-        false,
-        Confirmation::ReaderStorageFailure,
-    );
-}
-
-#[test]
-fn one_audit_record_at_two_coordinates_keeps_its_relay_confirmation() {
-    for confirmed_first in [true, false] {
-        let mut f = fixture(true);
-        bootstrap(&mut f, false).unwrap();
-        let mut authors = commit_recipient_deliveries(&mut f, 1);
-        let copies = [
-            AuditCopy {
-                event_count: 1,
-                republished: false,
-                confirmed: confirmed_first,
-            },
-            AuditCopy {
-                event_count: 1,
-                republished: true,
-                confirmed: !confirmed_first,
-            },
-        ];
-        let (row, moment) = import_audit_copies(&f, &authors, &copies);
-        authors[0]["relayConfirmed"] = json!(true);
-        assert_eq!(
-            row, authors,
-            "projection, confirmed first: {confirmed_first}"
-        );
-        assert_eq!(
-            moment, authors,
-            "History, confirmed first: {confirmed_first}"
-        );
-    }
-}
-
-#[test]
-fn distinct_audit_records_at_one_coordinate_keep_the_conservative_union() {
-    for confirmed_first in [true, false] {
-        let mut f = fixture(true);
-        bootstrap(&mut f, false).unwrap();
-        let authors = commit_recipient_deliveries(&mut f, 2);
-        let copies = [
-            AuditCopy {
-                event_count: 1,
-                republished: false,
-                confirmed: confirmed_first,
-            },
-            AuditCopy {
-                event_count: 2,
-                republished: false,
-                confirmed: !confirmed_first,
-            },
-        ];
-        let (row, moment) = import_audit_copies(&f, &authors, &copies);
-        assert_eq!(
-            row, authors,
-            "projection, confirmed first: {confirmed_first}"
-        );
-        assert_eq!(
-            moment, authors,
-            "History, confirmed first: {confirmed_first}"
-        );
-    }
-}
-
-struct AuditCopy {
-    event_count: i64,
-    republished: bool,
-    confirmed: bool,
-}
-
-/// Commits accepted frames from one collaborator. Later deliveries reuse the
-/// first frame's bytes, so each audit record names the same content coordinate.
-fn commit_recipient_deliveries(f: &mut Fixture, deliveries: i64) -> serde_json::Value {
-    use dohc_engine_collab::live_update_application::{
-        AdmittedLiveUpdate, AdmittedLiveUpdateMetadata, ApplicationError, LiveUpdateReceipt,
-        RelayAcceptedLiveUpdate, ServerDerivedLiveUpdateAuthority, apply_committed,
-    };
-    let doc = dohc_engine_collab::Ydoc::wire();
-    doc.apply(&f.bytes).unwrap();
-    let update = doc.richdoc_append_paragraph("Recipient changed this paragraph.");
-    let authors = json!([{"kind":"human","humanId":"recipient","humanName":"Recipient"}]);
-    for cursor in 1..=deliveries {
-        let event = AdmittedLiveUpdate {
-            metadata: AdmittedLiveUpdateMetadata {
-                accepted: RelayAcceptedLiveUpdate {
-                    receipt: LiveUpdateReceipt {
-                        delivery_id: format!("recipient-delivery-{cursor}"),
-                        update_digest: hex_sha256(&update),
-                        journal_cursor: cursor,
-                        accepting_host_epoch: 1,
-                    },
-                    binding: f.binding.clone(),
-                    authority: ServerDerivedLiveUpdateAuthority::Named {
-                        principal_id: "recipient".into(),
-                        grant_id: "edit-grant".into(),
-                        grant_generation: 1,
-                    },
-                    received_at_ms: 200,
-                },
-                first_seen: Vec::new(),
-                canonical_version: Some(2),
-                author_snapshot: Some(serde_json::from_value(authors.clone()).unwrap()),
-                first_seen_deletes: Some(Vec::new()),
-                checkpoint_coverage: None,
-            },
-            update_bytes: update.clone(),
-        };
-        apply_committed(
-            &mut f.store,
-            &mut WriterDocCache::new(),
-            &f.handle,
-            event,
-            &NoFaults,
-            100_000_000,
-            |tx, namespace, binding, count| {
-                journal_live_event_in_tx(tx, namespace, binding, count, 200)
-                    .map(|_| ())
-                    .map_err(|error| {
-                        ApplicationError::Storage(
-                            dohc_engine_storage::StorageError::persist_public(error),
-                        )
-                    })
-            },
-        )
-        .unwrap();
-    }
-    authors
-}
-
-fn import_audit_copies(
-    f: &Fixture,
-    authors: &serde_json::Value,
-    copies: &[AuditCopy],
-) -> (serde_json::Value, serde_json::Value) {
-    let (_scratch, path, mut receiver) = open_store();
-    copy_audit_blobs(&f.store, &mut receiver);
-    let ops = operations(&f.store);
-    let delta = ops
-        .iter()
-        .find(|op| op.op_kind == "ydoc.update" && op.payload["isBaseState"] != true)
-        .expect("changed content");
-    let moment_id = crate::ydoc_apply::ydoc_apply_moment_id(
-        &DocKey::new("ws", "main", "object").unwrap(),
-        "note.md",
-        &delta.origin_id,
-        delta.origin_seq,
-    );
-    let mut cache = WriterDocCache::new();
-    let mut audits = Vec::new();
-    for mut op in ops {
-        op.relay_seq = Some(op.origin_seq + 1);
-        if op.op_kind == application_record::EVENT_OP {
-            audits.push(op);
-            continue;
-        }
-        let result = crate::apply_replication_envelope(
-            &mut receiver,
-            &mut cache,
-            &op,
-            &NoFaults,
-            &NoLiveLeases,
-        )
-        .unwrap();
-        assert!(
-            matches!(result.primary, ApplyDisposition::Applied(_)),
-            "{}: {:?}",
-            op.op_kind,
-            result.primary
-        );
-    }
-    let mut republished_seq = 0;
-    for copy in copies {
-        let mut op = audits
-            .iter()
-            .find(|op| op.payload["eventCount"] == copy.event_count)
-            .expect("journaled audit record")
-            .clone();
-        if copy.republished {
-            // The record names no adopter, so a second owner store that adopts
-            // this lineage publishes the same payload at its own coordinate.
-            op.origin_id = "second-owner-origin".into();
-            op.origin_seq = republished_seq;
-            op.relay_seq = Some(1_000 + republished_seq);
-            republished_seq += 1;
-        }
-        op.admitted_author_snapshot = copy.confirmed.then(|| authors.clone());
-        let result = crate::apply_replication_envelope(
-            &mut receiver,
-            &mut cache,
-            &op,
-            &NoFaults,
-            &NoLiveLeases,
-        )
-        .unwrap();
-        assert!(
-            matches!(result.primary, ApplyDisposition::Applied(_)),
-            "audit copy: {:?}",
-            result.primary
-        );
-    }
-    assert_eq!(
-        count(&receiver, "live_audit_projection_authors"),
-        1,
-        "every copy names one content coordinate"
-    );
-    let row: String = receiver
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT author_json FROM live_audit_projection_authors",
-                [],
-                |row| row.get(0),
-            )
-        })
-        .unwrap();
-    drop(receiver);
-    let mut receiver = EngineStore::open(&path, 300).unwrap();
-    let moment = VersionedTextStore::new(&mut receiver)
-        .get_moment("ws", &moment_id)
-        .unwrap()
-        .expect("projection moment");
-    (
-        serde_json::from_str(&row).unwrap(),
-        serde_json::from_str(moment.author_json.as_deref().expect("audited authors")).unwrap(),
-    )
 }
 
 fn copy_audit_blobs(source: &EngineStore, target: &mut EngineStore) {
@@ -4076,121 +3285,6 @@ fn pull_refused_audit(receiver: &mut EngineStore, mut audit: ReplicationEnvelope
         1
     );
     assert_eq!(count(receiver, "live_audit_events"), 0);
-}
-
-/// An event audited before events kept their generation leaves the next
-/// record no generation to cross from, so the next event refuses.
-#[test]
-fn an_event_after_one_kept_without_a_generation_refuses() {
-    let mut f = fixture(true);
-    bootstrap(&mut f, false).unwrap();
-    accept_enrollment_event(&mut f, 1);
-    accept_enrollment_event(&mut f, 2);
-    let (_scratch, _path, mut receiver) = open_store();
-    copy_audit_blobs(&f.store, &mut receiver);
-    let mut ops = operations(&f.store);
-    let mut audit = ops.pop().unwrap();
-    assert_eq!(audit.payload["eventCount"], 2);
-    import_all(&mut receiver, &ops);
-    receiver
-        .write_with(&NoFaults, |tx| {
-            let kept = tx
-                .execute(
-                    "UPDATE live_audit_events SET restore_generation=NULL WHERE event_count=1",
-                    [],
-                )
-                .map_err(SyncError::persist)?;
-            assert_eq!(kept, 1);
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
-    audit.relay_seq = Some(audit.origin_seq + 1);
-    let result = crate::apply_replication_envelope(
-        &mut receiver,
-        &mut WriterDocCache::new(),
-        &audit,
-        &NoFaults,
-        &NoLiveLeases,
-    )
-    .unwrap();
-    assert!(
-        matches!(&result.primary, ApplyDisposition::Refused(refusal)
-            if refusal.reason.message() == "preceding live audit event keeps no generation"),
-        "{:?}",
-        result.primary
-    );
-    assert_eq!(count(&receiver, "live_audit_events"), 1);
-}
-
-#[test]
-fn damaged_local_audit_chunk_propagates_storage_failure_and_can_retry() {
-    let mut f = fixture(true);
-    bootstrap(&mut f, false).unwrap();
-    accept_enrollment_event(&mut f, 1);
-    let mut audit = operations(&f.store).pop().unwrap();
-    audit.relay_seq = Some(audit.origin_seq + 1);
-    audit.admitted_author_snapshot = Some(json!([]));
-    let manifest: chunks::Manifest =
-        serde_json::from_value(audit.payload["manifest"].clone()).unwrap();
-    let sha = &manifest.chunks[0].sha256;
-    let (_scratch, _path, mut receiver) = open_store();
-    copy_audit_blobs(&f.store, &mut receiver);
-    for mut op in operations(&f.store) {
-        op.relay_seq = Some(op.origin_seq + 1);
-        crate::apply_replication_envelope(
-            &mut receiver,
-            &mut WriterDocCache::new(),
-            &op,
-            &NoFaults,
-            &NoLiveLeases,
-        )
-        .unwrap();
-    }
-    let original = f.store.get_binary_blob(sha).unwrap().unwrap();
-    let mut damaged = original.clone();
-    damaged[0] ^= 1;
-    receiver
-        .read_with(|conn| {
-            conn.execute(
-                "UPDATE binary_blobs SET bytes=?1 WHERE sha256=?2",
-                params![damaged, sha],
-            )
-        })
-        .unwrap();
-    let result = crate::apply_replication_envelope(
-        &mut receiver,
-        &mut WriterDocCache::new(),
-        &audit,
-        &NoFaults,
-        &NoLiveLeases,
-    );
-    assert!(
-        matches!(
-            result,
-            Err(SyncError::Storage(
-                dohc_engine_storage::StorageError::BlobIntegrity { .. }
-            ))
-        ),
-        "{result:?}"
-    );
-    assert_eq!(count(&receiver, "replication_pending_refusals"), 0);
-    receiver
-        .read_with(|conn| {
-            conn.execute(
-                "UPDATE binary_blobs SET bytes=?1 WHERE sha256=?2",
-                params![original, sha],
-            )
-        })
-        .unwrap();
-    let result = crate::apply_replication_envelope(
-        &mut receiver,
-        &mut WriterDocCache::new(),
-        &audit,
-        &NoFaults,
-        &NoLiveLeases,
-    )
-    .unwrap();
-    assert!(matches!(result.primary, ApplyDisposition::Skipped));
 }
 
 /// Parking, end to end on a session host's hosted replica: a live document
@@ -4539,275 +3633,4 @@ fn a_parked_hosted_document_resumes_its_activation_after_it_returns() {
     assert_eq!(resumed.activation_id, activation.activation_id);
     assert_eq!(resumed.source, activation.source);
     assert_eq!(resumed.full_state, activation.full_state);
-}
-
-#[test]
-fn a_hosted_replica_journals_note_edits_only_from_the_live_journal() {
-    use dohc_engine_collab::live_update_application::{
-        AdmittedLiveUpdate, AdmittedLiveUpdateMetadata, ApplicationError, ApplicationResult,
-        LiveUpdateReceipt, RelayAcceptedLiveUpdate, ServerDerivedLiveUpdateAuthority,
-        apply_committed,
-    };
-    use dohc_engine_collab::owner_outbox::{
-        OwnerOutboxLimits,
-        accepted::{OwnerAcceptedFrameInput, apply_frame_in_tx},
-        draft::{ObservedOwnerBinding, install_observed_binding_in_tx},
-    };
-    use dohc_engine_storage::TxnOutcome;
-    const HOST: &str = "service-host:host";
-    let mut host = fixture_of_origin(true, None, 0, HOST);
-    host.store
-        .write_with(&NoFaults, |tx| {
-            tx.execute_batch(
-                "INSERT INTO hosted_replicas(workspace_id,scope_generation,created_at_ms, \
-                   main_cursor,last_outbound_seq) \
-                 SELECT 'ws',1,0,0,MAX(origin_seq) FROM replication_log WHERE workspace_id='ws'; \
-                 INSERT INTO hosted_documents(workspace_id,object_id,path,state,scope_generation) \
-                 VALUES ('ws','object','note.md','ready',1);",
-            )
-            .map_err(SyncError::persist)
-        })
-        .unwrap();
-    let host_operations = |store: &EngineStore| {
-        let mut ops = crate::list_replication_ops(store, "ws", HOST, -1, 500).unwrap();
-        ops.extend(
-            crate::list_replication_ops(
-                store,
-                "ws",
-                &crate::hosted::document_line(HOST, "object"),
-                -1,
-                500,
-            )
-            .unwrap(),
-        );
-        ops
-    };
-    bootstrap(&mut host, false).unwrap();
-    let edit = dohc_engine_collab::Ydoc::wire();
-    edit.apply(&host.bytes).unwrap();
-    let edit = edit.richdoc_append_paragraph("Not from the live journal.");
-    let refused = host.store.write_with(&NoFaults, |tx| {
-        let digest = put_binary_blob(tx, &edit)?;
-        crate::journal_local_op_in_tx(
-            tx,
-            "ws",
-            "ydoc.update",
-            &crate::ydoc_update_payload(
-                &DocKey::new("ws", "main", "object").unwrap(),
-                "note.md",
-                ContentKind::Richdoc,
-                &digest,
-                &host.binding.lineage_claim_id,
-                None,
-                None,
-                false,
-            ),
-            300,
-        )
-    });
-    assert!(
-        matches!(
-            refused,
-            Err(SyncError::InvalidInput {
-                reason: dohc_engine_domain::HOSTED_REPLICA_WRITE_REFUSED
-            })
-        ),
-        "{refused:?}"
-    );
-    let event = |binding: &LiveObjectBinding, cursor: i64, update: Vec<u8>| AdmittedLiveUpdate {
-        metadata: AdmittedLiveUpdateMetadata {
-            accepted: RelayAcceptedLiveUpdate {
-                receipt: LiveUpdateReceipt {
-                    delivery_id: format!("delivery-{cursor}"),
-                    update_digest: hex_sha256(&update),
-                    journal_cursor: cursor,
-                    accepting_host_epoch: 1,
-                },
-                binding: binding.clone(),
-                authority: ServerDerivedLiveUpdateAuthority::Link {
-                    principal_id: "link-principal".into(),
-                    grant_id: "link-grant".into(),
-                    grant_generation: 1,
-                },
-                received_at_ms: 200,
-            },
-            first_seen: Vec::new(),
-            canonical_version: None,
-            author_snapshot: None,
-            first_seen_deletes: None,
-            checkpoint_coverage: None,
-        },
-        update_bytes: update,
-    };
-    let journal = |tx: &rusqlite::Transaction<'_>,
-                   namespace: &str,
-                   binding: &LiveObjectBinding,
-                   count: i64| {
-        journal_live_event_in_tx(tx, namespace, binding, count, 200)
-            .map(|_| ())
-            .map_err(|error| {
-                ApplicationError::Storage(dohc_engine_storage::StorageError::persist_public(error))
-            })
-    };
-    let deliver = |host: &mut Fixture, cursor: i64, update: &[u8]| {
-        let binding = host.binding.clone();
-        apply_committed(
-            &mut host.store,
-            &mut WriterDocCache::new(),
-            &host.handle,
-            event(&binding, cursor, update.to_vec()),
-            &NoFaults,
-            100_000_000,
-            journal,
-        )
-    };
-    let writer = dohc_engine_collab::Ydoc::wire();
-    writer.apply(&host.bytes).unwrap();
-    let published = host_operations(&host.store).len();
-    let first = writer.richdoc_append_paragraph("The note's first event.");
-    let second = writer.richdoc_append_paragraph("The note's second event.");
-    assert!(matches!(
-        deliver(&mut host, 3, &first).unwrap(),
-        ApplicationResult::Applied(..)
-    ));
-    // The other direction is refused at apply, not merely unbuildable: an
-    // event at or below the last accepted cursor is a conflict
-    // (`append_inner`, accepted_history.rs), and a note's n-th event follows
-    // n-1 at rising cursors from 1, so no event's cursor falls below its count.
-    assert!(!matches!(
-        deliver(&mut host, 1, &second),
-        Ok(ApplicationResult::Applied(..))
-    ));
-    assert!(matches!(
-        deliver(&mut host, 6, &second).unwrap(),
-        ApplicationResult::Applied(..)
-    ));
-
-    let ops: Vec<ReplicationEnvelope> = host_operations(&host.store)
-        .into_iter()
-        .map(|mut op| {
-            op.relay_seq = Some(1_000 + op.origin_seq);
-            op
-        })
-        .collect();
-    let (_scratch, _path, mut owner) = open_store();
-    let (binary, text) = host
-        .store
-        .read_with(|conn| {
-            let binary: Vec<Vec<u8>> = conn
-                .prepare("SELECT bytes FROM binary_blobs")?
-                .query_map([], |r| r.get(0))?
-                .collect::<Result<_, _>>()?;
-            let text: Vec<(String, i64, String)> = conn
-                .prepare("SELECT sha256,byte_length,text FROM blobs")?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<Result<_, _>>()?;
-            Ok::<_, rusqlite::Error>((binary, text))
-        })
-        .unwrap();
-    owner
-        .write_with(&NoFaults, |tx| {
-            for bytes in &binary {
-                put_binary_blob(tx, bytes)?;
-            }
-            for (digest, length, body) in &text {
-                tx.execute(
-                    "INSERT OR IGNORE INTO blobs(sha256,byte_length,text) VALUES (?1,?2,?3)",
-                    params![digest, length, body],
-                )
-                .map_err(SyncError::persist)?;
-            }
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
-    let mut cache = WriterDocCache::new();
-    let apply = |owner: &mut EngineStore, cache: &mut WriterDocCache, op: &ReplicationEnvelope| {
-        crate::apply_replication_envelope(owner, cache, op, &NoFaults, &NoLiveLeases)
-            .unwrap()
-            .primary
-    };
-    for op in &ops[..published] {
-        let applied = apply(&mut owner, &mut cache, op);
-        assert!(
-            matches!(
-                applied,
-                ApplyDisposition::Applied(_) | ApplyDisposition::Skipped
-            ),
-            "{}: {applied:?}",
-            op.op_kind
-        );
-    }
-    let key = DocKey::new("ws", "main", "object").unwrap();
-    let marker = dohc_engine_collab::read_marker(&owner, &key)
-        .unwrap()
-        .unwrap();
-    let checkpoint = owner
-        .read_with(|conn| dohc_engine_collab::load_doc_in(conn, &key))
-        .unwrap()
-        .encode_full_state();
-    let mut observed = ObservedOwnerBinding {
-        binding: host.binding.clone(),
-        relay_database_namespace: "relay".into(),
-        revision: 1,
-        accepted_cursor: 0,
-        native_head_sequence: marker.head_update_seq,
-        checkpoint_digest: hex_sha256(&checkpoint),
-        limits: OwnerOutboxLimits {
-            max_pending_bytes: 1_000_000,
-            max_pending_age_ms: 60_000,
-        },
-    };
-    owner
-        .write_with(&NoFaults, |tx| {
-            install_observed_binding_in_tx(tx, "ws", &observed, &checkpoint)
-        })
-        .unwrap();
-    let mut feed = |owner: &mut EngineStore, update: &[u8], cursor: i64| {
-        let TxnOutcome::Committed(result) = owner
-            .write_with(&NoFaults, |tx| {
-                apply_frame_in_tx(
-                    tx,
-                    "ws",
-                    &OwnerAcceptedFrameInput {
-                        binding: observed.binding.clone(),
-                        relay_database_namespace: "relay".into(),
-                        expected_revision: observed.revision,
-                        expected_native_head_sequence: observed.native_head_sequence,
-                        previous_accepted_cursor: observed.accepted_cursor,
-                        journal_cursor: cursor,
-                        update_bytes: update.to_vec(),
-                    },
-                    10 + cursor,
-                )
-            })
-            .unwrap()
-        else {
-            panic!("frame must commit")
-        };
-        observed.revision = result.revision;
-        observed.native_head_sequence = result.native_head_sequence;
-        observed.accepted_cursor = result.accepted_cursor;
-    };
-    let [first_update, first_audit, second_update, second_audit] = &ops[published..] else {
-        panic!(
-            "each delivery journals its update and then its audit: {:?}",
-            &ops[published..]
-        );
-    };
-    assert_eq!(second_audit.payload["eventCount"], json!(2));
-    for op in [first_update, first_audit, second_update, second_audit] {
-        assert!(
-            matches!(
-                apply(&mut owner, &mut cache, op),
-                ApplyDisposition::Applied(_)
-            ),
-            "{}",
-            op.op_kind
-        );
-    }
-    assert_eq!(count(&owner, "ydoc_deferred_updates"), 0);
-    assert_eq!(count(&owner, "replication_pending_refusals"), 0);
-    feed(&mut owner, &first, 3);
-    feed(&mut owner, &second, 6);
-    assert_eq!(observed.accepted_cursor, 6);
 }

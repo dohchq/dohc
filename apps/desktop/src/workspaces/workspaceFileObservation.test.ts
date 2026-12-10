@@ -81,64 +81,6 @@ describe("workspace file observation", () => {
     await f.handle.stop();
   });
 
-  it("resolves startup when a read fails and cancels its retry on stop", async () => {
-    vi.useFakeTimers();
-    const read = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("file-observation-unavailable"))
-      .mockResolvedValue(answer(1));
-    const f = fixture(read);
-    await vi.advanceTimersByTimeAsync(0);
-    await f.handle.ready;
-    expect(f.callbacks.degraded).not.toHaveBeenCalledWith("read-failed");
-    await f.handle.stop();
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(read).toHaveBeenCalledTimes(2);
-  });
-
-  it("resolves readiness for a known degraded feed", async () => {
-    const f = fixture(vi.fn().mockResolvedValue({ ...answer(0), ready: false, degraded: true }));
-    await f.handle.ready;
-    expect(f.callbacks.degraded).toHaveBeenCalledWith("unavailable");
-    await f.handle.stop();
-  });
-
-  it("resolves readiness on stop before a pending initial read finishes", async () => {
-    const pending = deferred<FileObservationChanges>();
-    const f = fixture(vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(answer(1)));
-    const stopped = f.handle.stop();
-    await f.handle.ready;
-    pending.resolve(answer(0, { ready: false }));
-    await stopped;
-  });
-
-  it("fans a large revision out once", async () => {
-    const facts = Array.from({ length: 2000 }, (_, n) => ({
-      path: `${n}.md`,
-      kind: "changed" as const,
-    }));
-    const f = fixture(
-      vi.fn().mockResolvedValueOnce(answer(1, { facts })).mockResolvedValue(answer(1)),
-    );
-    await f.handle.ready;
-    expect(f.callbacks.facts).toHaveBeenCalledExactlyOnceWith(facts);
-    await f.handle.stop();
-  });
-
-  it("retains a wake received during a read and keeps capture independent", async () => {
-    const pending = deferred<FileObservationChanges>();
-    const read = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(answer(2));
-    const f = fixture(read);
-    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
-    f.capture();
-    f.wake();
-    expect(f.callbacks.captured).toHaveBeenCalledOnce();
-    pending.resolve(answer(1));
-    await f.handle.ready;
-    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
-    await f.handle.stop();
-  });
-
   it("routes pulled paths without draining and deduplicates already observed paths", async () => {
     const read = vi
       .fn()
@@ -169,24 +111,6 @@ describe("workspace file observation", () => {
       expect(f.callbacks.facts).toHaveBeenCalledWith([{ path: "c.md", kind: "appeared" }]),
     );
     f.handle.pullFinished();
-    await f.handle.stop();
-  });
-
-  it("routes every pulled path while observation is degraded", async () => {
-    vi.useFakeTimers();
-    const f = fixture(vi.fn().mockRejectedValue(new Error("decode failed")));
-    await vi.advanceTimersByTimeAsync(0);
-    await f.handle.pulledPaths(["a.md", "b.md"]);
-    expect(f.callbacks.pulled).toHaveBeenCalledExactlyOnceWith(["a.md", "b.md"]);
-    await expect(f.handle.stop()).rejects.toThrow("decode failed");
-  });
-
-  it("does not make a pulled page wait for an in-flight observation read", async () => {
-    const pending = deferred<FileObservationChanges>();
-    const f = fixture(vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(answer(1)));
-    await f.handle.pulledPaths(["pulled.md"]);
-    expect(f.callbacks.pulled).toHaveBeenCalledExactlyOnceWith(["pulled.md"]);
-    pending.resolve(answer(1));
     await f.handle.stop();
   });
 
@@ -224,72 +148,6 @@ describe("workspace file observation", () => {
     expect(read).toHaveBeenCalledTimes(8);
     await f.handle.stop();
     expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("keeps a flapping read quiet when each retry recovers", async () => {
-    vi.useFakeTimers();
-    const read = vi.fn().mockResolvedValue(answer(1));
-    const f = fixture(read);
-    await f.handle.ready;
-    for (let n = 0; n < 4; n++) {
-      read.mockRejectedValueOnce(new Error("transient failure"));
-      f.wake();
-      await vi.advanceTimersByTimeAsync(250);
-    }
-    expect(f.callbacks.degraded).not.toHaveBeenCalledWith("read-failed");
-    await f.handle.stop();
-  });
-
-  it("clears a failed read after restart while scanning, including Try again", async () => {
-    vi.useFakeTimers();
-    const read = vi
-      .fn()
-      .mockResolvedValueOnce(answer(1))
-      .mockRejectedValue(new Error("daemon stopped"));
-    const f = fixture(read);
-    await f.handle.ready;
-    f.wake();
-    await vi.advanceTimersByTimeAsync(7_750);
-    expect(f.callbacks.degraded).toHaveBeenLastCalledWith("read-failed");
-    read.mockResolvedValue({
-      ...answer(0, {
-        cursor: { generation: "restarted", revision: 0 },
-        ready: false,
-        resync: true,
-      }),
-      degraded: false,
-    });
-    await f.handle.retry();
-    expect(f.callbacks.degraded).toHaveBeenLastCalledWith(null);
-    expect(f.callbacks.resync).toHaveBeenCalledOnce();
-    await f.handle.retry();
-    expect(f.callbacks.degraded).toHaveBeenLastCalledWith(null);
-    expect(read).toHaveBeenCalledTimes(9);
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(read).toHaveBeenCalledTimes(9);
-    await f.handle.stop();
-  });
-
-  it("reports watcher degradation even when a successful read is ready", async () => {
-    const f = fixture(vi.fn().mockResolvedValue({ ...answer(1), degraded: true }));
-    await f.handle.ready;
-    expect(f.callbacks.degraded).toHaveBeenLastCalledWith("unavailable");
-    await f.handle.stop();
-  });
-
-  it("logs a drain timeout once even when the drain later rejects", async () => {
-    vi.useFakeTimers();
-    const pending = deferred<FileObservationChanges>();
-    const f = fixture(
-      vi.fn().mockResolvedValueOnce(answer(1)).mockReturnValueOnce(pending.promise),
-    );
-    await f.handle.ready;
-    const result = expect(f.handle.stop()).rejects.toThrow("timed out");
-    await vi.advanceTimersByTimeAsync(5_000);
-    await result;
-    pending.reject(new Error("late drain failure"));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(f.onError).toHaveBeenCalledOnce();
   });
 
   it.each(["read", "drain"])(

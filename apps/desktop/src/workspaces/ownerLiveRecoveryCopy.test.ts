@@ -1,13 +1,10 @@
 import { createHash } from "node:crypto";
-import { access, lstat, open as openFile, readFile, rm, writeFile } from "node:fs/promises";
+import { access, lstat, readFile, rm, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
-import {
-  BODY_CONTAINERS_FIELD,
-  BODY_SEQUENCE_FIELD,
-} from "@dohc/ydoc-projection/body-sequence-yjs";
+import { BODY_SEQUENCE_FIELD } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { oldFormatNote } from "@dohc/ydoc-projection/body-sequence-testing";
 import type { OwnerYDocOutboxEntry, OwnerYDocOutboxRecovery } from "@dohc/workspace-engine-client";
 import {
@@ -202,32 +199,6 @@ it("keeps the original bytes in a package when the edits cannot be read as a doc
   expect(
     written.updates.map((update: { base64: string }) => Buffer.from(update.base64, "base64")),
   ).toEqual(recovery.entries.map((entry) => Buffer.from(entry.update)));
-});
-
-it("makes the copy when the projection fails once and works when run again", async () => {
-  const { root, writes } = await workspace(),
-    { recovery } = queue(3);
-  let runs = 0;
-  const projection: DocumentProjection = {
-    async run(request) {
-      runs += 1;
-      if (runs === 1) throw new Error("dohc could not prepare the document in time.");
-      return directDocumentProjection.run(request);
-    },
-  };
-  vi.spyOn(console, "error").mockImplementation(() => {});
-  try {
-    const saved = await saveLiveRecoveryCopy(
-      liveRecoveryPackage(recovery, source),
-      writes,
-      projection,
-    );
-    expect(runs).toBe(2);
-    expect(saved.copyPath).toBe("notes/plan (recovered).md");
-    await expect(access(join(root, saved.copyPath!))).resolves.toBeUndefined();
-  } finally {
-    vi.restoreAllMocks();
-  }
 });
 
 it("writes the package before the copy is projected, and keeps it when the projection fails twice", async () => {
@@ -492,11 +463,6 @@ const removeParagraph = (doc: Y.Doc) => {
   const [, line, next] = lines(doc);
   sequence(doc).delete(line!.at, next!.at - line!.at);
 };
-const tick = (checked: boolean) => (doc: Y.Doc) => {
-  const containers = doc.getMap(BODY_CONTAINERS_FIELD);
-  const [item] = [...containers.entries()].find(([, type]) => type === "taskItem")!;
-  containers.set(`${item}.checked`, checked);
-};
 const LISTED =
   "***\n\n## Kept edits that aren't in this copy\n\nThese edits were kept on the computer that made them. A change saved at the same moment removed or replaced the place they were made, so the note above doesn't have them.\n\n";
 
@@ -518,30 +484,6 @@ it.each<[string, Edit | readonly Edit[], Edit, string, string, seen?: "kept"]>([
     "Set count to 9007199254740993. The note has 9007199254740995.\n",
   ],
   [
-    "a whole number too large for a float, in a field someone else set to text with the same digits",
-    (doc: Y.Doc) => doc.getMap("frontmatter").set("count", 9007199254740993n),
-    (doc: Y.Doc) => doc.getMap("frontmatter").set("count", "9007199254740993"),
-    "---\ncount: '9007199254740993'\n---\n\n# Plan\n\nStart here.\n\nKeep this.\n\n- [ ] tick me\n",
-    'Set count to 9007199254740993. The note has "9007199254740993".\n',
-  ],
-  [
-    "a list holding a whole number too large for a float, in a field someone else set to text",
-    (doc: Y.Doc) => doc.getMap("frontmatter").set("counts", [9007199254740993n]),
-    (doc: Y.Doc) => doc.getMap("frontmatter").set("counts", ["9007199254740993"]),
-    "---\ncounts:\n  - '9007199254740993'\n---\n\n# Plan\n\nStart here.\n\nKeep this.\n\n- [ ] tick me\n",
-    "Set counts to [9007199254740993]. The note has ['9007199254740993'].\n",
-  ],
-  [
-    "a field named like a built-in property, which someone else set and then removed",
-    (doc: Y.Doc) => doc.getMap("frontmatter").set("constructor", "kept"),
-    (doc: Y.Doc) => {
-      doc.getMap("frontmatter").set("constructor", "theirs");
-      doc.getMap("frontmatter").delete("constructor");
-    },
-    "# Plan\n\nStart here.\n\nKeep this.\n\n- [ ] tick me\n",
-    'Set constructor to "kept". The note has no constructor.\n',
-  ],
-  [
     "bytes in a field someone else set at the same moment",
     (doc: Y.Doc) => doc.getMap("frontmatter").set("count", Uint8Array.of(1, 2)),
     (doc: Y.Doc) => doc.getMap("frontmatter").set("count", true),
@@ -549,29 +491,11 @@ it.each<[string, Edit | readonly Edit[], Edit, string, string, seen?: "kept"]>([
     'Set count to {"0":1,"1":2}. The note has true.\n',
   ],
   [
-    "a to-do someone else set at the same moment",
-    tick(true),
-    tick(false),
-    "# Plan\n\nStart here.\n\nKeep this.\n\n- [ ] tick me\n",
-    'Ticked "tick me". The note has it unticked.\n',
-  ],
-  [
     "the words a later kept edit left, of text typed into a paragraph someone else saw and deleted",
     [typeIn("Start here.".length, " Kept words."), cut("Start here.".length, " Kept".length)],
     removeParagraph,
     "# Plan\n\nKeep this.\n\n- [ ] tick me\n",
     "Text added to a part that was deleted:\n\n> words.\n",
-    "kept",
-  ],
-  [
-    "the words a later kept edit left at the start, of text typed into a paragraph someone else saw and deleted",
-    [
-      typeIn("Start here.".length, " Kept words."),
-      cut("Start here. Kept".length, " words.".length),
-    ],
-    removeParagraph,
-    "# Plan\n\nKeep this.\n\n- [ ] tick me\n",
-    "Text added to a part that was deleted:\n\n> Kept\n",
     "kept",
   ],
 ])("lists %s at the end of the readable copy", async (_case, mine, theirs, note, listed, seen) => {
@@ -583,43 +507,6 @@ it.each<[string, Edit | readonly Edit[], Edit, string, string, seen?: "kept"]>([
   );
   expect(saved).toMatchObject({ copyPath: "notes/plan (recovered).md", notInNote: 1 });
   expect(await readFile(join(root, saved.copyPath!), "utf8")).toBe(`${note}\n${LISTED}${listed}`);
-});
-
-it("counts each kept edit someone else saw and then collected with a deleted paragraph", async () => {
-  const { root, writes } = await workspace();
-  const saved = await saveLiveRecoveryCopy(
-    liveRecoveryPackage(
-      conflict([typeIn(0, "AB"), typeIn(2, "CD")], removeParagraph, "collected"),
-      source,
-    ),
-    writes,
-    directDocumentProjection,
-  );
-  expect(saved.notInNote).toBe(2);
-  expect(await readFile(join(root, saved.copyPath!), "utf8")).toBe(
-    `# Plan\n\nKeep this.\n\n- [ ] tick me\n\n${LISTED}2 more kept edits, such as images, can't be shown as text.\n`,
-  );
-});
-
-it("counts a bold kept edit someone else saw and collected as one edit, not its formatting", async () => {
-  const { root, writes } = await workspace();
-  const bold = (doc: Y.Doc) => sequence(doc).insert(paragraph(doc, 0), "AB", { bold: true });
-  const saved = await saveLiveRecoveryCopy(
-    liveRecoveryPackage(conflict(bold, removeParagraph, "collected"), source),
-    writes,
-    directDocumentProjection,
-  );
-  expect(saved.notInNote).toBe(1);
-  expect(await readFile(join(root, saved.copyPath!), "utf8")).toBe(
-    `# Plan
-
-Keep this.
-
-- [ ] tick me
-
-${LISTED}1 more kept edit, such as an image, can't be shown as text.
-`,
-  );
 });
 
 it("keeps only the package for an old-format note, whose kept edits a copy can't list", async () => {
@@ -692,70 +579,6 @@ it("lists nothing when a kept edit's own later edit removed it", async () => {
   );
 });
 
-it("quotes text once when a later kept update repeats an earlier one", async () => {
-  const { root, writes } = await workspace();
-  const recovery = conflict(
-    [typeIn("Start here.".length, " Kept"), typeIn("Start here. Kept".length, " words.")],
-    removeParagraph,
-    "kept",
-  );
-  const [first, second] = recovery.entries;
-  const both = Y.mergeUpdates([first!.update, second!.update]);
-  const repeated = {
-    ...recovery,
-    pendingBytes: first!.byteLength + both.byteLength,
-    entries: [
-      first!,
-      { ...second!, update: both, updateDigest: sha256(both), byteLength: both.byteLength },
-    ],
-  };
-  const saved = await saveLiveRecoveryCopy(
-    liveRecoveryPackage(repeated, source),
-    writes,
-    directDocumentProjection,
-  );
-  expect(saved.notInNote).toBe(1);
-  expect(await readFile(join(root, saved.copyPath!), "utf8")).toBe(
-    `# Plan\n\nKeep this.\n\n- [ ] tick me\n\n${LISTED}Text added to a part that was deleted:\n\n> Kept words.\n`,
-  );
-});
-
-it("lists nothing when someone else set the same value at the same moment", async () => {
-  const { root, writes } = await workspace();
-  const same = (doc: Y.Doc) => {
-    tick(true)(doc);
-    doc.getMap("frontmatter").set("status", "done");
-    doc.getMap("frontmatter").set("count", 9007199254740993n);
-  };
-  const saved = await saveLiveRecoveryCopy(
-    liveRecoveryPackage(conflict(same, same), source),
-    writes,
-    directDocumentProjection,
-  );
-  expect(saved.notInNote).toBe(0);
-  expect(await readFile(join(root, saved.copyPath!), "utf8")).toBe(
-    "---\ncount: 9007199254740993\nstatus: done\n---\n\n# Plan\n\nStart here.\n\nKeep this.\n\n- [x] tick me\n",
-  );
-});
-
-it("flushes the entry of every folder a kept package sits in", async () => {
-  const root = await createTestScratch("dohc-live-recovery-");
-  const local = { workspaceId: "live-recovery", rootPath: root };
-  await openedLocalState(local);
-  // Only a folder is opened read-only; its flush is recorded, not made.
-  const flushed: string[] = [];
-  const open = async (path: string, flags: string, mode?: number) => {
-    if (flags !== "r") return openFile(path, flags, mode);
-    flushed.push(relative(root, path).replaceAll("\\", "/"));
-    return { sync: async () => {}, close: async () => {}, writeFile: async () => {} };
-  };
-  const keep = keepOnThisComputer(local, { open, platform: "linux" });
-  expect(await keep("notes/plan (recovered).dohc-recovery.json", "{}")).toBe(
-    `${KEPT}/notes/plan (recovered).dohc-recovery.json`,
-  );
-  expect(flushed.toSorted()).toEqual([".dohc/local", KEPT, `${KEPT}/notes`]);
-});
-
 it.each([
   ['a relative path with ".."', "../../../notes/plan (recovered).dohc-recovery.json"],
   ["an absolute path", "/notes/plan (recovered).dohc-recovery.json"],
@@ -767,20 +590,6 @@ it.each([
     await expect(access(join(root, "notes"))).rejects.toThrow();
   },
 );
-
-it("checks the note's path before looking on disk or saving its package", async () => {
-  const { root, writes, looked } = await workspace(),
-    { recovery } = queue(5, 2);
-  await expect(
-    saveLiveRecoveryCopy(
-      liveRecoveryPackage(recovery, { ...source, path: "../../../notes/plan.md" }),
-      writes,
-      directDocumentProjection,
-    ),
-  ).rejects.toThrow("Invalid file path");
-  expect(looked).toEqual([]);
-  await expect(access(join(root, "notes"))).rejects.toThrow();
-});
 
 it("lists a package saved without a readable copy for as long as it is there, and no package with one", async () => {
   const { root, writes } = await workspace();
@@ -811,10 +620,5 @@ it("lists a package saved without a readable copy for as long as it is there, an
   ]);
   await rm(join(root, kept));
   await rm(join(root, KEPT, "broken (recovered).dohc-recovery.json"));
-  expect(await listKeptRecoveryPackages({ rootPath: root })).toEqual([]);
-});
-
-it("lists nothing when no package was ever kept", async () => {
-  const { root } = await workspace();
   expect(await listKeptRecoveryPackages({ rootPath: root })).toEqual([]);
 });

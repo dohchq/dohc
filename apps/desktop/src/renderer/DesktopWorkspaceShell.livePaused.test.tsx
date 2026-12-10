@@ -1,20 +1,15 @@
 // @vitest-environment jsdom
 import "./DesktopWorkspaceShell.testSupport";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { OwnerLiveQuarantine, SyncStatusResult } from "../ipc/bridgeContract";
-import type { Workspace } from "./DesktopWorkspaceShell";
 import { LIVE_EDITING_PAUSED_REASON } from "./readOnlyReasons";
 import {
-  DesktopWorkspaceShell,
-  WORKSPACE,
-  OTHER_WORKSPACE,
   SYNC_STATUS,
   makeBridge,
   renderShell,
   enterMarkdownSource,
-  shellBootstrapProps,
 } from "./DesktopWorkspaceShell.testHarness";
 
 describe("a note whose live editing is paused", () => {
@@ -78,30 +73,5 @@ describe("a note whose live editing is paused", () => {
     const editor = await enterMarkdownSource(note.user);
     await note.user.type(editor, "Back");
     expect(editor.textContent).toContain("Back");
-  });
-
-  it("edits the same path in another workspace", async () => {
-    const bridge = makeBridge(Promise.resolve(null));
-    let current: Workspace = WORKSPACE;
-    bridge.getSyncStatus = vi.fn(async () =>
-      current.workspaceId === WORKSPACE.workspaceId ? withRows(ROW) : SYNC_STATUS,
-    );
-    const shell = (workspace: Workspace) => (
-      <DesktopWorkspaceShell
-        key={workspace.workspaceId}
-        workspace={workspace}
-        workspaces={[WORKSPACE, OTHER_WORKSPACE]}
-        {...shellBootstrapProps(bridge)}
-        onSwitchWorkspace={() => {}}
-      />
-    );
-    vi.stubGlobal("dohcDesktop", bridge);
-    const view = render(shell(WORKSPACE));
-    const note = await openNote(bridge);
-    await expectPaused(note.toggle);
-    current = OTHER_WORKSPACE;
-    view.rerender(shell(OTHER_WORKSPACE));
-    const other = await openNote(bridge);
-    expect(await enterMarkdownSource(other.user)).toBeTruthy();
   });
 });

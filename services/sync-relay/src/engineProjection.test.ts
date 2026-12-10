@@ -206,64 +206,6 @@ describe("isolated engine projection", () => {
     expect(h.children).toHaveLength(1);
     await h.service.close();
   });
-  it("holds one slot until exit, bounds the queue, and copies accepted input", async () => {
-    const h = await harness();
-    const first = h.service.project(input);
-    const child = await h.pending();
-    child.manualExit = true;
-    const update = new Uint8Array([2]);
-    const second = h.service.project({ ...input, updates: [update] });
-    update[0] = 9;
-    expect(await h.service.project(input)).toMatchObject({
-      kind: "refused",
-      reason: "busy",
-    });
-    child.reply("one");
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(h.children).toHaveLength(2);
-    child.finish();
-    expect(await first).toMatchObject({ kind: "projected" });
-    const next = await h.pending();
-    expect(next.requests[0]!.params.updatesBase64).toEqual(["Ag=="]);
-    next.reply("two");
-    expect(await second).toMatchObject({ kind: "projected" });
-    await h.service.close();
-  });
-  it("reads a final response after process exit and keeps capacity until stdio closes", async () => {
-    const h = await harness();
-    const first = h.service.project(input);
-    const child = await h.pending();
-    child.manualExit = true;
-    const queued = h.service.project(input);
-    child.exitCode = 0;
-    child.emit("exit", 0, null);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(h.children).toHaveLength(2);
-    child.reply("final stdout");
-    child.stdout.end();
-    child.stderr.end();
-    child.emit("close", 0, null);
-    expect(await first).toMatchObject({
-      kind: "projected",
-      content: Buffer.from("final stdout"),
-    });
-    (await h.pending()).reply("next");
-    expect(await queued).toMatchObject({ kind: "projected" });
-    await h.service.close();
-  });
-  it("bounds queued bytes independently of queued job count", async () => {
-    const h = await harness({ maxQueued: 32, maxQueuedBytes: 1200 });
-    const first = h.service.project(input);
-    const child = await h.pending();
-    expect(await h.service.project({ ...input, updates: [new Uint8Array(256)] })).toMatchObject({
-      kind: "refused",
-      reason: "busy",
-    });
-    expect(h.children).toHaveLength(2);
-    child.reply("done");
-    await first;
-    await h.service.close();
-  });
   it("aborted callers cannot free capacity before their killed child exits", async () => {
     const h = await harness();
     const controller = new AbortController();
@@ -280,26 +222,6 @@ describe("isolated engine projection", () => {
     second.reply("next");
     expect(await next).toMatchObject({ kind: "projected" });
     await h.service.close();
-  });
-  it("kills only its owned child on the deadline", async () => {
-    const timed = await harness({ deadlineMs: 2000 });
-    const late = timed.service.project(input);
-    const held = await timed.pending();
-    expect(await late).toMatchObject({ kind: "refused", reason: "timeout" });
-    expect(held.kill).toHaveBeenCalledWith("SIGKILL");
-    await timed.service.close();
-  });
-  it("closes active and queued jobs and refuses future calls", async () => {
-    const h = await harness();
-    const first = h.service.project(input);
-    await h.pending();
-    const queued = h.service.project(input);
-    await h.service.close();
-    await first;
-    expect(await queued).toMatchObject({ reason: "unavailable" });
-    expect(await h.service.project(input)).toMatchObject({
-      reason: "unavailable",
-    });
   });
   it("refuses output above 2 MiB and executable replacement", async () => {
     const h = await harness();

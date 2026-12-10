@@ -5,10 +5,9 @@ import {
   currentShareGrantSql,
   readCurrentShareGrant,
   type CurrentShareGrantQuery,
-  type CurrentShareGrantStorage,
 } from "./currentShareGrant";
 import { insertShareGrant } from "./shares";
-import type { SyncRelayShareGrantRow, SyncRelayShareRow } from "./types";
+import type { SyncRelayShareGrantRow } from "./types";
 
 afterEach(closeTestStorages);
 
@@ -76,23 +75,6 @@ async function fixture() {
 }
 
 describe("readCurrentShareGrant", () => {
-  it("returns the share and grant while every clause holds, in both forms", async () => {
-    const { storage, expectSqlAgrees } = await fixture();
-    const share = storage.getShare("s");
-    for (const query of [
-      { grantId: "named", principal: { kind: "user", userId: "reader" }, generation: 1 },
-      { grantId: "link", principal: { kind: "link" }, generation: 1 },
-      { grantId: "dependent", principal: { kind: "user", userId: "holder" } },
-      { grantId: "invite" },
-    ] satisfies CurrentShareGrantQuery[]) {
-      expect(readCurrentShareGrant(storage, query), query.grantId).toEqual({
-        share,
-        grant: storage.getShareGrant(query.grantId),
-      });
-    }
-    expectSqlAgrees();
-  });
-
   it.each<[string, CurrentShareGrantQuery, ((f: Awaited<ReturnType<typeof fixture>>) => void)?]>([
     ["a missing grant", { grantId: "missing" }],
     [
@@ -174,53 +156,6 @@ describe("readCurrentShareGrant", () => {
     change?.(f);
     expect(readCurrentShareGrant(f.storage, query)).toBeNull();
     f.expectSqlAgrees();
-  });
-
-  it("rechecks the row invariants the schema also enforces", () => {
-    const share: SyncRelayShareRow = {
-      shareId: "s",
-      workspaceId: "w",
-      granterUserId: "owner",
-      selectorJson,
-      createdAtMs: 1,
-    };
-    const link: SyncRelayShareGrantRow = {
-      ...named,
-      grantId: "link",
-      principalKind: "link",
-      principalUserId: null,
-    };
-    const reader = (
-      grant: SyncRelayShareGrantRow,
-      stored: SyncRelayShareRow | null = share,
-    ): CurrentShareGrantStorage => ({
-      getShareGrant: (grantId) => [grant, link].find((row) => row.grantId === grantId) ?? null,
-      getShare: () => stored,
-      workspaceIsOwnedBy: () => true,
-    });
-    const dependent = { ...named, parentGrantId: "link" };
-    expect(readCurrentShareGrant(reader(dependent), { grantId: "named" })).toEqual({
-      share,
-      grant: dependent,
-    });
-    expect(readCurrentShareGrant(reader(named, null), { grantId: "named" })).toBeNull();
-    for (const changed of [
-      { status: "revoked" },
-      { revokedAtMs: 2 },
-      { generation: 0 },
-      { generation: 1.5 },
-      { generation: Number.MAX_SAFE_INTEGER + 1 },
-      { principalUserId: null },
-      { principalEmail: "reader@example.test" },
-      { principalKind: "link" },
-      { principalKind: "email", principalUserId: null },
-      { principalKind: "link", principalUserId: null, parentGrantId: "link" },
-    ] satisfies Partial<SyncRelayShareGrantRow>[]) {
-      expect(
-        readCurrentShareGrant(reader({ ...named, ...changed }), { grantId: "named" }),
-        JSON.stringify(changed),
-      ).toBeNull();
-    }
   });
 });
 

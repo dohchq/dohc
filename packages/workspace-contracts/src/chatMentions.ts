@@ -129,7 +129,7 @@ export function scanMentionTokens(body: string, options: MentionScanOptions = {}
   return found;
 }
 
-export function resolveMentionCandidate(
+function resolveMentionCandidate(
   handle: string,
   candidates: readonly MentionCandidate[],
 ): MentionCandidate | null {
@@ -149,14 +149,6 @@ export function findMentions(
     if (candidate) found.push({ ...token, candidate });
   }
   return found;
-}
-
-export function mentionsAnyCandidate(
-  body: string,
-  candidates: readonly MentionCandidate[],
-  options: MentionScanOptions = {},
-): boolean {
-  return findMentions(body, candidates, options).length > 0;
 }
 
 function encodeReferenceComponent(value: string): string {

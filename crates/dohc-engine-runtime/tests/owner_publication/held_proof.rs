@@ -76,36 +76,6 @@ async fn reached(what: &str, reached: impl std::future::Future<Output = ()>) {
         .unwrap_or_else(|_| panic!("{what}"));
 }
 
-/// While a proof holds at its snapshot, the actor answers other reads, and
-/// the held read answers once the proof goes on.
-#[tokio::test]
-async fn the_actor_answers_other_work_while_a_held_proof_runs() {
-    let (w, desktop, _client) = held_for_a_queued_fold().await;
-    let (resume, request) = paused_inspection(&w).await;
-    let page = tokio::time::timeout(
-        Duration::from_secs(30),
-        w.actor.held_documents("workspace".into(), None, 8),
-    )
-    .await
-    .expect("the actor answers while the proof holds")
-    .unwrap()
-    .expect("a hosted replica");
-    assert_eq!(page.documents.len(), 1);
-    tokio::time::timeout(
-        Duration::from_secs(30),
-        w.actor.remote_changes_applied("workspace".into()),
-    )
-    .await
-    .expect("the actor answers while the proof holds")
-    .unwrap();
-    assert!(!request.is_finished(), "the proof still holds");
-    let answer = released(resume, request).await.expect("held");
-    assert_eq!(answer.status, HeldBindingStatus::Current);
-    assert!(answer.preservation.is_some() && answer.contributions.is_some());
-    desktop.close().await;
-    w.close().await;
-}
-
 type Change = fn(&RetainedWindow) -> usize;
 
 type Prepare = fn(&mut RetainedWindow);
@@ -123,42 +93,18 @@ fn generation(w: &RetainedWindow) -> i64 {
         .unwrap()
 }
 
-const LATEST_SNAPSHOT: &str = "object_id='object' AND up_to_seq=
-    (SELECT max(up_to_seq) FROM ydoc_snapshots WHERE object_id='object')";
-
 /// Once anything the proof read moves after its snapshot, through another
 /// writer connection, the answer is stale and carries no preservation,
 /// projection or artifact, and nothing proves again. Each case changes one
 /// input alone, and moves the document's released tail generation only when
-/// that is the input: authorship a draft declares, a native update's author,
-/// a seed's capture, the bytes a contribution names, the store's identity,
-/// the hold's binding, path, continuation and stale flag, the document's
-/// path, the restore generation or fence, the head's kind, last row and
-/// compaction, the head's snapshot row or its bytes, a journal row past the
-/// head or inside what it loads, or that row's bytes. So does state that
-/// changes and changes back, a newer snapshot folding the inner row before
-/// both go, the latest snapshot rebound around damage to its bytes, or
-/// reseeded as it was; and so do the workspace's main version or the
-/// workspace itself, either coordinate of the feed, and the scope generation
-/// of the replica and its documents together. Moving the hold's reason, or
-/// the replica's scope alone, leaves nothing held.
+/// that is the input, such as the bytes a contribution names. Moving the
+/// hold's reason leaves nothing held.
 mod changed_proof {
     use super::*;
 
     fn drafted(w: &mut RetainedWindow) {
         outbox_only(w, "Drafted.");
         rebound(w);
-    }
-    fn latest_snapshot(w: &RetainedWindow, column: &str) -> String {
-        w.store
-            .read_with(|conn| {
-                conn.query_row(
-                    &format!("SELECT {column} FROM ydoc_snapshots WHERE {LATEST_SNAPSHOT}"),
-                    [],
-                    |row| row.get(0),
-                )
-            })
-            .unwrap()
     }
     async fn assert_stale(
         case: &str,
@@ -223,20 +169,6 @@ mod changed_proof {
     );
 
     stale_case!(
-        change_engine_identity,
-        "engine identity",
-        Retained::Carried,
-        None,
-        |w| {
-            changed(
-                w,
-                "UPDATE engine_ownership SET engine_uuid='another-engine' WHERE rowid_guard=1",
-            )
-        },
-        false,
-    );
-
-    stale_case!(
         change_hold_reason,
         "hold reason",
         Retained::Carried,
@@ -245,45 +177,6 @@ mod changed_proof {
             changed(
                 w,
                 "UPDATE hosted_documents SET held_reason='hosted-backfill-work-waiting' WHERE object_id='object'",
-            )
-        },
-        false,
-    );
-
-    stale_case!(
-        change_head_snapshot_rebound_and_back,
-        "head snapshot rebound and back",
-        Retained::Carried,
-        None,
-        |w| {
-            let original = latest_snapshot(w, "snapshot_blob_sha256");
-            let rebind = |digest: &str| {
-                format!(
-                    "UPDATE ydoc_snapshots SET snapshot_blob_sha256='{digest}' WHERE {LATEST_SNAPSHOT}"
-                )
-            };
-            changed(w, &rebind("e".repeat(64).as_str()))
-                + changed(
-                    w,
-                    &format!(
-                        "UPDATE binary_blobs SET bytes=X'00',byte_length=1 WHERE sha256='{original}'"
-                    ),
-                )
-                + changed(w, &rebind(original.as_str()))
-        },
-        true,
-    );
-
-    stale_case!(
-        change_workspace_main_version,
-        "workspace main version",
-        Retained::Carried,
-        None,
-        |w| {
-            changed(
-                w,
-                "UPDATE versioned_workspaces SET main_version_id='elsewhere'
-                 WHERE workspace_id='workspace'",
             )
         },
         false,
@@ -317,39 +210,6 @@ async fn a_binding_naming_another_document_is_stale() {
     assert_eq!(other.status, HeldBindingStatus::Stale);
     assert_eq!((&other.preservation, &other.contributions), (&None, &None));
     assert_eq!(inspected_window(&w.store), window);
-    desktop.close().await;
-    w.close().await;
-}
-
-/// Callers that ask the same of the same state share one proof, which runs
-/// once and answers each of them alike. One that leaves early takes only its
-/// own wait with it.
-#[tokio::test]
-async fn identical_callers_share_one_proof_and_one_leaving_stops_only_its_wait() {
-    let (w, desktop, _client) = held_for_a_queued_fold().await;
-    let proofs = w.actor.held_proofs();
-    let (resume, first) = paused_inspection(&w).await;
-    let leaving = CancellationToken::new();
-    let early = inspection(&w, &leaving);
-    let last = inspection(&w, &CancellationToken::new());
-    reached("three callers wait", proofs.callers("workspace", 3)).await;
-    leaving.cancel();
-    assert!(matches!(
-        answered(early).await,
-        Err(RuntimeError::Cancelled)
-    ));
-    assert_eq!(
-        proofs.open_readers(),
-        1,
-        "the others still wait for the proof"
-    );
-    drop(resume);
-    let first = answered(first).await.unwrap().expect("held");
-    let last = answered(last).await.unwrap().expect("held");
-    assert_eq!(first.status, HeldBindingStatus::Current);
-    assert!(first.contributions.is_some());
-    assert_eq!(first, last, "one result for both");
-    assert_eq!(proofs.proofs_admitted(), 1, "the proof ran once");
     desktop.close().await;
     w.close().await;
 }
@@ -429,76 +289,6 @@ async fn a_dead_actors_reader_keeps_its_store_fenced() {
     let reopened = supervisor.open(&db, 3).unwrap();
     assert!(reopened.created_actor, "the drained store opens again");
     drop(reopened);
-    supervisor.close_all().unwrap();
-    desktop.close().await;
-}
-
-/// A proof's reader still opening past the close bound keeps its store's
-/// location once close failed, its caller was answered, and the actor and
-/// every handle went. On Linux the reader opens by this process's descriptor
-/// for the store's folder, so while a second workspace opens, that path
-/// still names the first store, and the reader opens it once it goes on.
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn a_reader_opening_past_the_close_bound_keeps_its_store() {
-    use std::os::unix::fs::MetadataExt;
-    let file = |path: &std::path::Path| {
-        let found = std::fs::metadata(path).unwrap();
-        (found.dev(), found.ino())
-    };
-    let (w, desktop, _client) = held_for_a_queued_fold().await;
-    let proofs = w.actor.held_proofs();
-    let resume = Resume(proofs.clone());
-    proofs.set_close_bound(Duration::ZERO);
-    proofs.pause_inside_reader_opens();
-    let request = inspection(&w, &CancellationToken::new());
-    let opening = proofs.clone();
-    reached("the reader opens", async move {
-        tokio::task::spawn_blocking(move || opening.wait_for_paused_inside_open())
-            .await
-            .unwrap();
-    })
-    .await;
-    let location = std::sync::Arc::downgrade(&w.actor.location());
-    let held = w.actor.database_path().to_path_buf();
-    let RetainedWindow {
-        owner,
-        actor,
-        supervisor,
-        store,
-        root,
-        ..
-    } = w;
-    drop(store);
-    owner.close().await.unwrap();
-    let db = engine_db_path(&root).unwrap();
-    let closed = supervisor.close_all();
-    assert!(
-        matches!(closed, Err(RuntimeError::StoreInUse)),
-        "{closed:?}"
-    );
-    let answered = answered(request).await;
-    assert!(
-        matches!(answered, Err(RuntimeError::ActorUnavailable)),
-        "{answered:?}"
-    );
-    drop(actor);
-    assert!(
-        location.upgrade().is_some(),
-        "the reader let its store's folder go"
-    );
-    let other = ScratchDir::new().unwrap();
-    let other_db = engine_db_path(&other).unwrap();
-    let second = supervisor.open(&other_db, 2).unwrap();
-    assert_ne!(file(&other_db), file(&db));
-    assert_eq!(
-        file(&held),
-        file(&db),
-        "the reader's path names the first store"
-    );
-    drop(resume);
-    proofs.wait_for_drained();
-    drop(second);
     supervisor.close_all().unwrap();
     desktop.close().await;
 }

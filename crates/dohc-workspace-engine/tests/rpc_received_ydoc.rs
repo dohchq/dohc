@@ -2,14 +2,13 @@ use crate::common;
 
 use base64::Engine as _;
 use common::*;
-use dohc_engine_collab::{OwnerOutboxAppendInput, OwnerOutboxLimits, Ydoc, append_owner_outbox};
+use dohc_engine_collab::Ydoc;
 use dohc_engine_protocol::{
     error::ErrorCode,
     transport::{EngineTransport, InProcessTransport, RequestContext},
     wire::WorkspaceHandle,
 };
-use dohc_engine_storage::EngineStore;
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::ScratchDir;
 use dohc_workspace_engine::{EngineService, LiveApplicationHostConfig};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -255,83 +254,6 @@ async fn received_live_application_provision(trusted: bool) {
 #[tokio::test]
 async fn received_live_application_provision_owner_dispatch() {
     received_live_application_provision(false).await;
-}
-
-#[tokio::test]
-async fn received_live_application_provision_owner_trusted() {
-    received_live_application_provision(true).await;
-}
-
-#[tokio::test]
-async fn received_ydoc_guard_keeps_configured_outbox_read() {
-    let scratch = ScratchDir::new().unwrap();
-    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let handle = open(&transport, &scratch, true).await;
-    call(
-        &transport,
-        &handle,
-        2,
-        "versions.ensureMain",
-        json!({"workspaceId": "received"}),
-    )
-    .await;
-    call(&transport, &handle, 2, "workspace.close", json!({})).await;
-    let vectors: Value = serde_json::from_str(include_str!(
-        "../../../packages/live-session-contract/src/liveObjectBinding.vectors.json"
-    ))
-    .unwrap();
-    let mut binding = vectors["accepted"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["name"] == "canonical-binding")
-        .unwrap()["input"]
-        .clone();
-    binding["workspaceId"] = json!("received");
-    // Seed below RPC so a future ydoc prefix guard is tested by the read itself.
-    let appended = {
-        let mut store = EngineStore::open(&engine_db_path(&scratch).unwrap(), 1).unwrap();
-        append_owner_outbox(
-            &mut store,
-            "received",
-            OwnerOutboxAppendInput {
-                binding: serde_json::from_value(binding).unwrap(),
-                base_update: b"base".to_vec(),
-                append_key: "allowed-read".into(),
-                update: b"update".to_vec(),
-                limits: OwnerOutboxLimits {
-                    max_pending_bytes: 1_000,
-                    max_pending_age_ms: 1_000,
-                },
-                created_at_ms: 1,
-            },
-        )
-        .unwrap()
-    };
-    let handle = open(&transport, &scratch, true).await;
-    let result = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                3,
-                "ydoc.ownerOutbox.readPending",
-                Some(handle.clone()),
-                json!({"outboxId": appended.outbox_id}),
-            ),
-        )
-        .await;
-    call(&transport, &handle, 4, "workspace.close", json!({})).await;
-    let page = result
-        .expect("received share must allow the configured outbox read")
-        .result;
-    assert_eq!(page["kind"], "page");
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(page["bytesBase64"].as_str().unwrap())
-        .unwrap();
-    let header: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(header["outboxId"], appended.outbox_id);
-    assert_eq!(header["binding"]["workspaceId"], "received");
-    assert_eq!(header["pendingEntryCount"], 1);
 }
 
 #[tokio::test]

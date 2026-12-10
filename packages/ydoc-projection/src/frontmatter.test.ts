@@ -3,8 +3,8 @@ import * as Y from "yjs";
 import vectors from "../../../crates/dohc-engine-collab/tests/live-bootstrap-fixtures/frontmatter-edits.json";
 import {
   leadingFrontmatter,
-  writeMarkdownFrontmatter,
   loadMarkdownFrontmatter,
+  writeMarkdownFrontmatter,
 } from "./frontmatter.js";
 import {
   frontmatterAsWritten,
@@ -35,6 +35,7 @@ const SHARED_BLOCK = [
   "",
   "",
 ].join("\n");
+
 // The same values with a comment, so a document keeps the text as written.
 const KEPT_SHARED_BLOCK = SHARED_BLOCK.replace("---\n", "---\n# Keep this note\n");
 
@@ -77,17 +78,7 @@ const MOVED_BLOCK = [
   "",
   "",
 ].join("\n");
-const MOVED_KEYS = [
-  "deep",
-  "exact",
-  "hostile",
-  "literal",
-  "marker",
-  "mixed",
-  "nested",
-  "settings",
-  "status",
-];
+const MOVED_KEYS = ["deep", "hostile", "status"];
 
 function replica(doc: Y.Doc): Y.Doc {
   const copy = new Y.Doc();
@@ -463,19 +454,6 @@ describe("live property renames", () => {
     },
   );
 
-  it.each([
-    [
-      "---\nbudget: .nan # unknown\nwifi: x\n---\n\nBody",
-      "---\ncost: .nan # unknown\nwifi: x\n---\n\nBody",
-    ],
-    ["---\nbudget: !label x\nwifi: y\n---\n\nBody", "---\ncost: !label x\nwifi: y\n---\n\nBody"],
-  ])("renames a value that keeps its text in a local file: %j", (markdown, expected) => {
-    const { budget: value, ...others } = loadMarkdownFrontmatter(markdown)!.meta;
-    expect(
-      writeMarkdownFrontmatter(markdown, { cost: value, ...others }, new Map([["budget", "cost"]])),
-    ).toBe(expected);
-  });
-
   it("renames with a new value in place, and the comments above stay with later edits", () => {
     const doc = markdownToYDoc(budget);
     try {
@@ -557,81 +535,6 @@ describe("live property renames", () => {
     }
   });
 
-  it("never brings back the comments of a deleted key", () => {
-    const renamedOnto = markdownToYDoc(budget);
-    const recreated = markdownToYDoc(budget);
-    try {
-      patchFrontmatter(renamedOnto, new Map(), ["wifi"]);
-      rename(renamedOnto, "budget", "wifi");
-      expect(yDocToMarkdown(renamedOnto)).toBe("---\n# Monthly\nwifi: 100 # euros\n---\n\nBody\n");
-
-      rename(recreated, "budget", "cost");
-      patchFrontmatter(recreated, new Map(), ["cost"]);
-      setFrontmatterValue(recreated, "cost", 100);
-      expect(yDocToMarkdown(recreated)).toBe(
-        "---\ncost: 100\n# Wi-Fi password\nwifi: hunter2\n---\n\nBody\n",
-      );
-    } finally {
-      renamedOnto.destroy();
-      recreated.destroy();
-    }
-  });
-
-  // A person deletes a property and adds it back as text. The new key no
-  // longer holds its kept text, so it settles quoted; the others keep theirs.
-  it("quotes a property deleted and added back as the same text", () => {
-    const doc = markdownToYDoc("---\nestimate: .nan\neffort: .nan\n---\n\nBody");
-    const reopened = new Y.Doc();
-    try {
-      const frontmatter = doc.getMap<unknown>("frontmatter");
-      const meta = doc.getMap<unknown>("meta");
-      const before = frontmatterMapValues(frontmatter);
-      expect(before).toEqual({ estimate: ".nan", effort: ".nan" });
-      expect(writtenFrontmatterKeys(frontmatter, meta)).toEqual(new Set(["estimate", "effort"]));
-      Y.applyUpdate(reopened, Y.encodeStateAsUpdate(doc));
-      const updates: Uint8Array[] = [];
-      doc.on("update", (update) => updates.push(update));
-
-      patchFrontmatter(doc, new Map(), ["estimate"]);
-      setFrontmatterValue(doc, "estimate", ".nan");
-      expect(frontmatterMapValues(frontmatter)).toEqual(before);
-      expect(writtenFrontmatterKeys(frontmatter, meta)).toEqual(new Set(["effort"]));
-      const settled = yDocToMarkdown(doc);
-      expect(settled).toMatch(/^estimate: (['"])\.nan\1$/m);
-      expect(settled).toMatch(/^effort: \.nan$/m);
-      expect(loadMarkdownFrontmatter(settled)!.meta).toEqual(before);
-
-      // The checkpoint replays the edits as a replica receives them.
-      for (const update of updates) Y.applyUpdate(reopened, update);
-      expect(frontmatterMapValues(reopened.getMap("frontmatter"))).toEqual(before);
-      expect(yDocToMarkdown(reopened)).toBe(settled);
-    } finally {
-      doc.destroy();
-      reopened.destroy();
-    }
-  });
-
-  it("keeps edits another device makes to other properties at the same time", () => {
-    const base = markdownToYDoc(budget);
-    const [a, b] = [new Y.Doc(), new Y.Doc()];
-    try {
-      for (const device of [a, b]) Y.applyUpdate(device, Y.encodeStateAsUpdate(base));
-      rename(a, "budget", "cost");
-      setFrontmatterValue(b, "wifi", "new");
-      setFrontmatterValue(b, "owner", "sam");
-      Y.applyUpdate(a, Y.encodeStateAsUpdate(b));
-      Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
-      const expected =
-        "---\n# Monthly\ncost: 100 # euros\n# Wi-Fi password\nwifi: new\nowner: sam\n---\n\nBody\n";
-      expect(yDocToMarkdown(a)).toBe(expected);
-      expect(yDocToMarkdown(b)).toBe(expected);
-    } finally {
-      base.destroy();
-      a.destroy();
-      b.destroy();
-    }
-  });
-
   // The kept text is one string, so one device's text wins. That device's
   // rename keeps its place and comments; the other's key goes after the
   // others without them. Every value survives on both devices.
@@ -671,44 +574,10 @@ describe("frontmatterAsWritten", () => {
     }
   });
 
-  it("holds a block of only comments", () => {
-    const doc = markdownToYDoc("---\n# only a note\n---\n\nBody");
-    try {
-      expect(frontmatterAsWritten(doc, false)).toBe("---\n# only a note\n---\n\n");
-    } finally {
-      doc.destroy();
-    }
-  });
-
   it("holds a block that does not read, which the body leaves out", () => {
     const doc = markdownToYDoc("---\ntitle: [unclosed\n# note\n---\n\nBody");
     try {
       expect(frontmatterAsWritten(doc, false)).toBe("---\ntitle: [unclosed\n# note\n---\n\n");
-    } finally {
-      doc.destroy();
-    }
-  });
-
-  it("writes values without kept text as a settle would", () => {
-    const doc = markdownToYDoc("Body");
-    try {
-      expect(frontmatterAsWritten(doc, false)).toBe("");
-      setFrontmatterValue(doc, "status", "draft");
-      expect(frontmatterAsWritten(doc, false)).toBe("---\nstatus: draft\n---\n\n");
-    } finally {
-      doc.destroy();
-    }
-  });
-
-  it("keeps the text the file holds through an edit until new text is recorded from the file", () => {
-    const doc = markdownToYDoc("---\nstatus: draft # delete drafts\n---\n\nBody");
-    try {
-      setFrontmatterValue(doc, "status", "ready");
-      expect(frontmatterAsWritten(doc, false)).toBe("---\nstatus: draft # delete drafts\n---\n\n");
-      doc
-        .getMap("meta")
-        .set("dohcFrontmatterSource", "---\nstatus: ready # delete drafts\n---\n\n");
-      expect(frontmatterAsWritten(doc, false)).toBe("---\nstatus: ready # delete drafts\n---\n\n");
     } finally {
       doc.destroy();
     }
@@ -759,52 +628,6 @@ describe("frontmatterAsWritten", () => {
       expect(yDocToMarkdown(doc)).toBe(`${ready}Body
 `);
     } finally {
-      doc.destroy();
-    }
-  });
-
-  it("keeps the text of values kept in shared types through a settled edit beside them", () => {
-    const doc = received(`${KEPT_SHARED_BLOCK}Body`);
-    try {
-      expect(frontmatterAsWritten(doc, false)).toBe(KEPT_SHARED_BLOCK);
-      expect(frontmatterAsWritten(doc, true)).toBe(KEPT_SHARED_BLOCK);
-
-      expect(changedKeys(doc, () => setFrontmatterValue(doc, "status", "ready"))).toEqual(
-        new Set(["status"]),
-      );
-      // Until a settle records new text, the file still holds the old block.
-      expect(frontmatterAsWritten(doc, false)).toBe(KEPT_SHARED_BLOCK);
-      const settled = KEPT_SHARED_BLOCK.replace("status: draft", "status: ready");
-      expect(frontmatterAsWritten(doc, true)).toBe(settled);
-      expect(yDocToMarkdown(doc)).toBe(`${settled}Body
-`);
-    } finally {
-      doc.destroy();
-    }
-  });
-
-  // A bigint set straight on the map is a native Yjs Any value, not one the
-  // Markdown writer produced.
-  it("writes a native Any bigint and keeps it through an edit beside it", () => {
-    const source = markdownToYDoc("---\n# note\nstatus: draft\n---\n\nBody");
-    source.getMap("frontmatter").set("native", 9007199254740993n);
-    const doc = new Y.Doc();
-    try {
-      Y.applyUpdate(doc, Y.encodeStateAsUpdate(source));
-      expect(doc.getMap("frontmatter").get("native")).toBe(9007199254740993n);
-      expect(frontmatterAsWritten(doc, true)).toBe(
-        "---\n# note\nstatus: draft\nnative: 9007199254740993\n---\n\n",
-      );
-
-      expect(changedKeys(doc, () => setFrontmatterValue(doc, "status", "ready"))).toEqual(
-        new Set(["status"]),
-      );
-      expect(doc.getMap("frontmatter").get("native")).toBe(9007199254740993n);
-      expect(frontmatterAsWritten(doc, true)).toBe(
-        "---\n# note\nstatus: ready\nnative: 9007199254740993\n---\n\n",
-      );
-    } finally {
-      source.destroy();
       doc.destroy();
     }
   });

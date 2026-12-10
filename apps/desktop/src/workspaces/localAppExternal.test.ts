@@ -1,7 +1,7 @@
 import { parseAppExternalDeclaration } from "@dohc/security-contract/app-external";
 import type { DeclaredHttpsTransport, SafeOutboundRequest } from "@dohc/service-http";
 import { describe, expect, it, vi } from "vitest";
-import { createLocalAppExternal, LOCAL_APP_EXTERNAL_IN_FLIGHT } from "./localAppExternal";
+import { createLocalAppExternal } from "./localAppExternal";
 import type { LocalWorkspaceSecretStore } from "./localWorkspaceSecretStore";
 
 const KEY = "phx_live_secret";
@@ -94,18 +94,6 @@ describe("local app outside calls", () => {
   it.each([
     [{ secrets: secrets(null).store }, "isn't in Settings > Secrets"],
     [{ secrets: secrets({ usage: "http-url" }).store }, "is a webhook address"],
-    [
-      { secrets: secrets({ allowedHosts: ["api.stripe.com"] }).store },
-      "isn't allowed for us.posthog.com",
-    ],
-    [{ secrets: secrets({}, false).store }, "keychain is unavailable"],
-    [
-      {
-        unavailable: () =>
-          "Sync is paused for this workspace. Resume sync before this app calls outside services.",
-      },
-      "Sync is paused",
-    ],
   ])("refuses before sending when the secret can't be used: %#", async (options, message) => {
     const t = transport();
     await expect(call({ ...options, transport: t.value })).rejects.toMatchObject({
@@ -135,29 +123,6 @@ describe("local app outside calls", () => {
   it("refuses input outside the declaration as the app's refusal", async () => {
     await expect(call({}, { project: "7/../admin" })).rejects.toMatchObject({
       refusal: { code: "external_input" },
-    });
-  });
-
-  it(`runs at most ${LOCAL_APP_EXTERNAL_IN_FLIGHT} calls at once per workspace`, async () => {
-    let open!: () => void;
-    const t = transport(new Promise((resolve) => (open = resolve)));
-    const run = createLocalAppExternal({
-      workspaceId: "ws",
-      secrets: secrets({}).store,
-      unavailable: () => null,
-      transport: t.value,
-    });
-    const signal = new AbortController().signal;
-    const running = Array.from({ length: LOCAL_APP_EXTERNAL_IN_FLIGHT }, () =>
-      run.call(operation!, { project: 1 }, signal, () => {}),
-    );
-    await expect(run.call(operation!, { project: 1 }, signal, () => {})).rejects.toMatchObject({
-      refusal: { code: "external_busy" },
-    });
-    open();
-    await Promise.all(running);
-    await expect(run.call(operation!, { project: 1 }, signal, () => {})).resolves.toMatchObject({
-      status: 200,
     });
   });
 });

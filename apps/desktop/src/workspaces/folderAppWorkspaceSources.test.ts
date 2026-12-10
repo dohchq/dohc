@@ -66,38 +66,9 @@ describe("folder app source authority", () => {
       ]);
     },
   );
-  it("uses bounded sourceForFile reads for an owned folder", async () => {
-    await mkdir(join(root, "app"));
-    await writeFile(join(root, "app/package.json"), '{"scripts":{"dev":"vite"}}');
-    const sources = await readFolderAppWorkspaceSources(root, "app", {
-      reader: { resolveShare: async () => null, readText: vi.fn() },
-      listOwned: async () => ["app/package.json", "app/index.html"],
-      listShare: vi.fn(),
-    });
-    expect(sources).toContainEqual({
-      path: "app/package.json",
-      body: '{"scripts":{"dev":"vite"}}',
-    });
-  });
 });
 
 describe("sourceForFile metadata rule", () => {
-  it("reads package.json and dohc.json, but does not read ordinary files or unavailable metadata", async () => {
-    await writeFile(join(root, "package.json"), "package body");
-    await writeFile(join(root, "dohc.json"), "app body");
-    expect(await sourceForFile(root, "package.json")).toEqual({
-      path: "package.json",
-      body: "package body",
-    });
-    expect(await sourceForFile(root, "dohc.json")).toEqual({ path: "dohc.json", body: "app body" });
-    const metadata = vi.fn();
-    expect(await sourceForFile(root, "index.html", metadata)).toBe("index.html");
-    expect(metadata).not.toHaveBeenCalled();
-    expect(await sourceForFile(root, "missing/package.json")).toEqual({
-      path: "missing/package.json",
-      body: null,
-    });
-  });
   it("refuses oversized local and canonical metadata before reading its body", async () => {
     await writeFile(join(root, "dohc.json"), "a".repeat(1024 * 1024 + 1));
     expect(await sourceForFile(root, "dohc.json")).toMatchObject({

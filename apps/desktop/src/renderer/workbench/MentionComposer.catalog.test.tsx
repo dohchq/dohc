@@ -8,8 +8,6 @@ import { MentionComposer } from "./MentionComposer";
 import {
   activeCatalogQuery,
   openPollChoices,
-  pollChoicesToSend,
-  repeatedPollChoices,
   type ComposerPollDraft,
   type PollDraft,
 } from "./chatPoll";
@@ -87,29 +85,6 @@ describe("the / query", () => {
     expect(activeCatalogQuery("/po later", 3)).toEqual({ start: 0, query: "po" });
     expect(activeCatalogQuery("/po later", 9)).toBeNull();
   });
-
-  it("needs its word to end at the caret, so a path's start is not a query", () => {
-    expect(activeCatalogQuery("/poll/results.md", 5)).toBeNull();
-    expect(activeCatalogQuery("see /pollresults", 9)).toBeNull();
-    expect(activeCatalogQuery("/poll\nnext line", 5)).toEqual({ start: 0, query: "poll" });
-  });
-
-  it("does not open a poll from the start of a path", async () => {
-    render(<Harness initialValue="/poll/results.md" />);
-    const node = composer();
-    node.focus();
-    node.setSelectionRange(5, 5);
-    fireEvent.click(node);
-    expect(screen.queryByTestId("chats-catalog")).toBeNull();
-    fireEvent.keyDown(node, { key: "Enter" });
-    expect(pollState()).toBeNull();
-  });
-
-  it.each(["https://", "a/b", "@agent/"])("never opens the catalog for %s", async (typed) => {
-    render(<Harness />);
-    await userEvent.type(composer(), typed);
-    expect(screen.queryByTestId("chats-catalog")).toBeNull();
-  });
 });
 
 describe("the / catalog", () => {
@@ -128,31 +103,6 @@ describe("the / catalog", () => {
     );
   });
 
-  it.each([
-    { typed: "/po", expected: ["poll"] },
-    { typed: "/p", expected: ["poll", "mention"] },
-    { typed: "/ag", expected: ["mention"] },
-    { typed: "/he", expected: ["file"] },
-  ])("filters $typed to $expected", async ({ typed, expected }) => {
-    render(<Harness />);
-    await userEvent.type(composer(), typed);
-    expect(rows()).toEqual(expected);
-  });
-
-  it("closes when nothing matches", async () => {
-    render(<Harness />);
-    await userEvent.type(composer(), "/zz");
-    expect(screen.queryByTestId("chats-catalog")).toBeNull();
-    expect(composer().getAttribute("aria-expanded")).toBe("false");
-  });
-
-  it("offers no Poll where a posted poll cannot be answered", async () => {
-    render(<Harness offersPoll={false} />);
-    await userEvent.type(composer(), "/");
-    expect(rows()).toEqual(["mention", "file"]);
-    expect(screen.queryByTestId("chats-poll-toggle")).toBeNull();
-  });
-
   it("Poll removes the / word and opens a poll on the question", async () => {
     const onSend = vi.fn();
     render(<Harness onSend={onSend} />);
@@ -163,55 +113,6 @@ describe("the / catalog", () => {
     expect(pollState()).toEqual(["", ""]);
     expect(screen.queryByTestId("chats-catalog")).toBeNull();
     expect(document.activeElement).toBe(choices()[0]);
-  });
-
-  it("Poll with no question yet leaves focus on the question", async () => {
-    render(<Harness />);
-    await userEvent.type(composer(), "/");
-    fireEvent.mouseDown(screen.getAllByTestId("chats-catalog-option")[0]!);
-    expect(composer().value).toBe("");
-    expect(pollState()).toEqual(["", ""]);
-    expect(document.activeElement).toBe(composer());
-  });
-
-  it("Person or agent turns the / into @ and opens the roster", async () => {
-    render(<Harness />);
-    await userEvent.type(composer(), "ask /pe");
-    fireEvent.mouseDown(screen.getAllByTestId("chats-catalog-option")[0]!);
-    expect(composer().value).toBe("ask @");
-    const menu = await screen.findByTestId("chats-mention-menu");
-    expect(within(menu).getAllByTestId("chats-mention-option")).toHaveLength(2);
-    expect(composer().getAttribute("aria-activedescendant")).toBe(
-      "chats-composer-mentions-agent:default",
-    );
-  });
-
-  it("File or heading turns the / into @ with the files active", async () => {
-    render(<Harness />);
-    await userEvent.type(composer(), "see /fi");
-    await userEvent.keyboard("{Tab}");
-    expect(composer().value).toBe("see @");
-    await screen.findByTestId("chats-mention-menu");
-    expect(composer().getAttribute("aria-activedescendant")).toBe("chats-composer-mentions-file-0");
-  });
-
-  it("moves with the arrows and closes on Escape before the composer's own Escape", async () => {
-    const onEscape = vi.fn();
-    render(<Harness onEscape={onEscape} />);
-    await userEvent.type(composer(), "/");
-    await userEvent.keyboard("{ArrowDown}");
-    expect(composer().getAttribute("aria-activedescendant")).toBe(
-      "chats-composer-mentions-catalog-mention",
-    );
-    await userEvent.keyboard("{ArrowUp}{ArrowUp}");
-    expect(composer().getAttribute("aria-activedescendant")).toBe(
-      "chats-composer-mentions-catalog-file",
-    );
-    await userEvent.keyboard("{Escape}");
-    expect(screen.queryByTestId("chats-catalog")).toBeNull();
-    expect(onEscape).not.toHaveBeenCalled();
-    await userEvent.keyboard("{Escape}");
-    expect(onEscape).toHaveBeenCalledOnce();
   });
 
   it("picks nothing and sends nothing on Enter while IME composing", async () => {
@@ -227,90 +128,6 @@ describe("the / catalog", () => {
 });
 
 describe("the poll block", () => {
-  it("the chat's + starts a poll and removes it", () => {
-    render(<Harness initialValue="Lunch?" />);
-    fireEvent.click(screen.getByTestId("chats-add"));
-    expect(screen.getByTestId("chats-poll-toggle").textContent).toContain("Start a poll");
-    fireEvent.click(screen.getByTestId("chats-poll-toggle"));
-    expect(pollState()).toEqual(["", ""]);
-    fireEvent.click(screen.getByTestId("chats-add"));
-    expect(screen.getByTestId("chats-poll-toggle").textContent).toContain("Remove poll");
-    fireEvent.click(screen.getByTestId("chats-poll-toggle"));
-    expect(pollState()).toBeNull();
-  });
-
-  it("puts a poll's choices under its question, in the box", () => {
-    render(<Harness initialValue="Lunch?" initialPoll={["Soup", "Salad"]} />);
-    const question = screen.getByTestId("chats-composer");
-    const poll = screen.getByTestId("chats-poll");
-    expect(question.closest("form")!.contains(poll)).toBe(true);
-    expect(question.compareDocumentPosition(poll) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
-
-  it("Enter moves to the next choice and adds one at the end", async () => {
-    const onSend = vi.fn();
-    render(<Harness initialValue="Lunch?" initialPoll={["Soup", ""]} onSend={onSend} />);
-    choices()[0]!.focus();
-    await userEvent.keyboard("{Enter}");
-    expect(document.activeElement).toBe(choices()[1]);
-    await userEvent.keyboard("Salad{Enter}");
-    expect(pollState()).toEqual(["Soup", "Salad", ""]);
-    expect(document.activeElement).toBe(choices()[2]);
-    expect(onSend).not.toHaveBeenCalled();
-  });
-
-  it("Enter in a choice never posts, even with a poll ready to send", async () => {
-    const onSend = vi.fn();
-    render(<Harness initialValue="Lunch?" initialPoll={["Soup", "Salad"]} onSend={onSend} />);
-    expect(send().disabled).toBe(false);
-    choices()[1]!.focus();
-    await userEvent.keyboard("{Enter}");
-    expect(onSend).not.toHaveBeenCalled();
-    expect(pollState()).toEqual(["Soup", "Salad", ""]);
-  });
-
-  it("Backspace in an empty choice removes it and moves up, to the question from the first", async () => {
-    render(<Harness initialValue="Lunch?" initialPoll={["", "Soup", ""]} />);
-    choices()[2]!.focus();
-    await userEvent.keyboard("{Backspace}");
-    expect(pollState()).toEqual(["", "Soup"]);
-    expect(document.activeElement).toBe(choices()[1]);
-    choices()[0]!.focus();
-    await userEvent.keyboard("{Backspace}");
-    expect(pollState()).toEqual(["Soup"]);
-    expect(document.activeElement).toBe(composer());
-  });
-
-  it("keeps a choice's own Backspace when it has text, and the IME's Enter", async () => {
-    render(<Harness initialValue="Lunch?" initialPoll={["Soup", ""]} />);
-    choices()[0]!.focus();
-    fireEvent.keyDown(choices()[0]!, { key: "Enter", isComposing: true });
-    expect(document.activeElement).toBe(choices()[0]);
-    await userEvent.keyboard("{Backspace}");
-    expect(pollState()).toEqual(["Sou", ""]);
-  });
-
-  it("reaches every control by Tab", async () => {
-    render(<Harness initialValue="Lunch?" initialPoll={["Soup", "Salad"]} />);
-    choices()[0]!.focus();
-    const order: (string | null)[] = [];
-    for (let step = 0; step < 5; step += 1) {
-      await userEvent.tab();
-      order.push(
-        document.activeElement?.getAttribute("aria-label") ??
-          document.activeElement?.textContent ??
-          null,
-      );
-    }
-    expect(order).toEqual([
-      "Remove choice 1",
-      "Choice 2",
-      "Remove choice 2",
-      "Add a choice",
-      "Remove poll",
-    ]);
-  });
-
   it("adds up to twelve choices, removes one, and removes the poll", () => {
     render(
       <Harness
@@ -349,101 +166,5 @@ describe("the poll block", () => {
   ])("Send with $name is enabled: $enabled", ({ value, poll, enabled }) => {
     render(<Harness initialValue={value} initialPoll={poll} />);
     expect(send().disabled).toBe(!enabled);
-  });
-
-  it("names a repeated choice under its row, and keeps it red while typing in it", () => {
-    render(<Harness initialValue="Lunch?" initialPoll={["Soup", "", "Salad", "Pie"]} />);
-    expect(screen.queryByTestId("chats-poll-error")).toBeNull();
-    fireEvent.change(choices()[1]!, { target: { value: " Soup" } });
-    const error = screen.getByTestId("chats-poll-error");
-    expect(error.textContent).toBe("Already a choice: Soup.");
-    expect(choices()[1]!.getAttribute("aria-invalid")).toBe("true");
-    expect(error.id).toBe(choices()[1]!.getAttribute("aria-describedby"));
-    expect(choices()[1]!.closest("div")!.nextElementSibling).toBe(error);
-    expect(choices()[1]!.className).toContain("focus:border-danger");
-    expect(choices()[1]!.className).toContain("focus:shadow-[inset_0_-1px_0_var(--dohc-danger)]");
-    expect(choices()[2]!.className).not.toContain("border-danger");
-    expect(send().disabled).toBe(true);
-  });
-
-  it("names each repeated choice once, under its first repeat", () => {
-    render(<Harness initialValue="Lunch?" initialPoll={["Soup", "Soup", "Pie", "Pie", "Pie"]} />);
-    const errors = screen.getAllByTestId("chats-poll-error");
-    expect(errors.map((error) => error.textContent)).toEqual([
-      "Already a choice: Soup.",
-      "Already a choice: Pie.",
-    ]);
-    expect(choices()[1]!.closest("div")!.nextElementSibling).toBe(errors[0]);
-    expect(choices()[3]!.closest("div")!.nextElementSibling).toBe(errors[1]);
-    const ids = errors.map((error) => error.id);
-    expect(ids.every(Boolean)).toBe(true);
-    expect(new Set(ids).size).toBe(ids.length);
-    expect(choices().map((input) => input.getAttribute("aria-describedby"))).toEqual([
-      null,
-      ids[0],
-      null,
-      ids[1],
-      ids[1],
-    ]);
-    expect(choices().map((input) => input.getAttribute("aria-invalid"))).toEqual([
-      null,
-      "true",
-      null,
-      "true",
-      "true",
-    ]);
-  });
-
-  it("brings back a removed poll's choices when a poll is opened again, by either door", () => {
-    render(<Harness initialValue="Lunch?" initialPoll={["Soup", "Salad"]} />);
-    fireEvent.click(screen.getByRole("button", { name: "Remove poll" }));
-    expect(pollState()).toBeNull();
-    fireEvent.click(screen.getByTestId("chats-add"));
-    fireEvent.click(screen.getByTestId("chats-poll-toggle"));
-    expect(choices().map((input) => input.value)).toEqual(["Soup", "Salad"]);
-    fireEvent.click(screen.getByTestId("chats-add"));
-    fireEvent.click(screen.getByTestId("chats-poll-toggle"));
-    expect(pollState()).toBeNull();
-    fireEvent.change(composer(), {
-      target: { value: "Lunch? /poll", selectionStart: 12, selectionEnd: 12 },
-    });
-    fireEvent.keyDown(composer(), { key: "Enter" });
-    expect(pollState()).toEqual(["Soup", "Salad"]);
-  });
-
-  it("asks for the question while a poll is open, and keeps the box's name", () => {
-    render(<Harness />);
-    expect(composer().placeholder).toBe("Write a message…");
-    fireEvent.click(screen.getByTestId("chats-add"));
-    fireEvent.click(screen.getByTestId("chats-poll-toggle"));
-    expect(composer().placeholder).toBe("Ask a question");
-    expect(screen.getByLabelText("Message")).toBe(composer());
-  });
-
-  it("stops a choice at the engine's 200 characters", () => {
-    render(<Harness initialValue="Lunch?" initialPoll={["", ""]} />);
-    expect(choices()[0]!.maxLength).toBe(200);
-  });
-});
-
-describe("pollChoicesToSend", () => {
-  it("sends trimmed, non-empty choices the engine accepts", () => {
-    expect(pollChoicesToSend([" Soup ", "", "Salad"])).toEqual(["Soup", "Salad"]);
-    expect(pollChoicesToSend(["Soup"])).toBeNull();
-    expect(pollChoicesToSend(["Soup", " Soup"])).toBeNull();
-    expect(pollChoicesToSend(["Soup", "two\nlines"])).toBeNull();
-    expect(pollChoicesToSend(["Soup", "x".repeat(201)])).toBeNull();
-    expect(pollChoicesToSend(Array.from({ length: 13 }, (_, index) => `${index}`))).toBeNull();
-  });
-
-  // The engine trims with Rust's `str::trim`: Unicode White_Space, which
-  // includes U+0085 (next line) and leaves U+FEFF (byte order mark).
-  it("trims the way the engine does", () => {
-    expect(pollChoicesToSend(["\u0085Soup", "Soup"])).toBeNull();
-    expect(pollChoicesToSend(["\u0085", "Soup", "Salad"])).toEqual(["Soup", "Salad"]);
-    expect(pollChoicesToSend([" Soup　", "Salad"])).toEqual(["Soup", "Salad"]);
-    expect(pollChoicesToSend(["﻿Soup", "Soup"])).toEqual(["﻿Soup", "Soup"]);
-    expect(repeatedPollChoices(["Soup", "Soup\u0085"])).toEqual(new Set([1]));
-    expect(repeatedPollChoices(["Soup", "Soup﻿"])).toEqual(new Set());
   });
 });

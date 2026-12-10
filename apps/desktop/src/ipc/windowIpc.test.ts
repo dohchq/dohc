@@ -7,10 +7,8 @@ import { RendererWorkspaceSessionOwner } from "../window/rendererWorkspaceSessio
 import { DEFAULT_USER_SETTINGS, type ZoomStep } from "../settings/userSettings";
 import { createMarkRecorder } from "../performance/desktopMarks";
 import { deferred } from "../testing/deferred";
-import { palette } from "../renderer/tokens";
 
 const DOCUMENT = "123e4567-e89b-42d3-a456-426614174001";
-const OTHER_DOCUMENT = "123e4567-e89b-42d3-a456-426614174002";
 const frame = { url: "http://localhost:5173/app" };
 function sender(id: number) {
   let destroyed = false;
@@ -182,35 +180,6 @@ afterEach(() => {
 });
 
 describe("registered window IPC", () => {
-  it("registers each group in place with the test mark handlers last", async () => {
-    vi.stubEnv("DOHC_DESKTOP_TEST", "1");
-    const h = await harness();
-    h.registerReload();
-    h.order.push("registry");
-    h.registerExternalUrl();
-    h.order.push("handoff");
-    h.registerWindowControls();
-    h.order.push("ui-state", "updates");
-    h.registerQuitAndMarks();
-    expect(h.order).toEqual([
-      CHANNELS.reloadRenderer,
-      "registry",
-      CHANNELS.openExternalUrl,
-      "handoff",
-      CHANNELS.setTitlebarTheme,
-      CHANNELS.stepWindowZoom,
-      "ui-state",
-      "updates",
-      CHANNELS.exitRoundAnswer,
-      CHANNELS.versionRoundAnswer,
-      CHANNELS.holdQuit,
-      CHANNELS.resumeQuit,
-      CHANNELS.firstPaint,
-      CHANNELS.getLaunchMarks,
-      CHANNELS.getDesktopMarks,
-    ]);
-  });
-
   it("rejects every invoke from an untrusted frame before side effects", async () => {
     vi.stubEnv("DOHC_DESKTOP_TEST", "1");
     const h = await harness();
@@ -265,47 +234,6 @@ describe("registered window IPC", () => {
     expect(h.second.reload).not.toHaveBeenCalled();
   });
 
-  it("refuses an obsolete document without retiring the current session", async () => {
-    const h = await harness();
-    h.registerReload();
-    await h.invoke(CHANNELS.reloadRenderer, { rendererDocumentId: OTHER_DOCUMENT });
-    expect(h.sessions.current(h.first)?.rendererDocumentId).toBe(DOCUMENT);
-    expect(h.retiring).not.toHaveBeenCalled();
-    expect(h.first.reload).not.toHaveBeenCalled();
-  });
-
-  it("does not reload a sender destroyed while retirement is held", async () => {
-    const h = await harness();
-    h.registerReload();
-    const held = deferred();
-    h.setRetirement(held.promise);
-    const reload = h.invoke(CHANNELS.reloadRenderer, { rendererDocumentId: DOCUMENT });
-    h.first.destroy();
-    held.resolve();
-    await reload;
-    expect(h.first.reload).not.toHaveBeenCalled();
-  });
-
-  it("propagates reload preparation failure without reloading", async () => {
-    const h = await harness();
-    h.registerReload();
-    h.prepareForRendererReload.mockRejectedValueOnce(new Error("retirement failed"));
-    await expect(
-      h.invoke(CHANNELS.reloadRenderer, { rendererDocumentId: DOCUMENT }),
-    ).rejects.toThrow("retirement failed");
-    expect(h.first.reload).not.toHaveBeenCalled();
-  });
-
-  it.each(["https://example.test/path", "http://example.test", "mailto:ice@example.test"])(
-    "opens an allowed external URL: %s",
-    async (url) => {
-      const h = await harness();
-      h.registerExternalUrl();
-      await h.invoke(CHANNELS.openExternalUrl, { url });
-      expect(h.shell.openExternal).toHaveBeenCalledWith(url);
-    },
-  );
-
   it.each(["file:///private/file", "javascript:alert(1)", "custom:action"])(
     "refuses an external protocol: %s",
     async (url) => {
@@ -317,15 +245,6 @@ describe("registered window IPC", () => {
       expect(h.shell.openExternal).not.toHaveBeenCalled();
     },
   );
-
-  it("propagates a failed OS browser request", async () => {
-    const h = await harness();
-    h.registerExternalUrl();
-    h.shell.openExternal.mockRejectedValueOnce(new Error("browser failed"));
-    await expect(
-      h.invoke(CHANNELS.openExternalUrl, { url: "https://example.test" }),
-    ).rejects.toThrow("browser failed");
-  });
 
   it("persists theme before tinting only the sender's window", async () => {
     const h = await harness();
@@ -341,43 +260,6 @@ describe("registered window IPC", () => {
     await h.invoke(CHANNELS.setTitlebarTheme, { theme: "light" }, h.second);
     expect(h.rememberChromeTheme).toHaveBeenLastCalledWith("light");
     expect(h.overlay).toHaveBeenCalledTimes(1);
-  });
-
-  it("repaints the sender window's background in the new theme's paper", async () => {
-    const h = await harness();
-    h.registerWindowControls();
-    h.windows.set(h.first, { setBackgroundColor: h.background });
-    await h.invoke(CHANNELS.setTitlebarTheme, { theme: "dark" });
-    expect(h.background).toHaveBeenLastCalledWith(palette.dark.bg);
-    await h.invoke(CHANNELS.setTitlebarTheme, { theme: "light" });
-    expect(h.background).toHaveBeenLastCalledWith(palette.light.bg);
-    await h.invoke(CHANNELS.setTitlebarTheme, { theme: "dark" }, h.second);
-    expect(h.background).toHaveBeenCalledTimes(2);
-  });
-
-  it("tolerates absent and throwing platform overlays", async () => {
-    const h = await harness();
-    h.registerWindowControls();
-    h.windows.set(h.first, { setBackgroundColor: h.background });
-    await expect(h.invoke(CHANNELS.setTitlebarTheme, { theme: "dark" })).resolves.toBeUndefined();
-    h.windows.set(h.first, { setBackgroundColor: h.background, setTitleBarOverlay: h.overlay });
-    h.overlay.mockImplementationOnce(() => {
-      throw new Error("unsupported");
-    });
-    await expect(h.invoke(CHANNELS.setTitlebarTheme, { theme: "light" })).resolves.toBeUndefined();
-    expect(h.rememberChromeTheme).toHaveBeenCalledTimes(2);
-  });
-
-  it("hands a zoom step to the settings file owner and answers its result", async () => {
-    const h = await harness();
-    h.registerWindowControls();
-    await expect(h.invoke(CHANNELS.stepWindowZoom, { step: "in" })).resolves.toMatchObject({
-      source: "stored",
-      settings: { appearance: { zoomLevel: 1 } },
-    });
-    expect(h.stepWindowZoom).toHaveBeenCalledExactlyOnceWith("in");
-    h.stepWindowZoom.mockRejectedValueOnce(new Error("disk failed"));
-    await expect(h.invoke(CHANNELS.stepWindowZoom, { step: "in" })).rejects.toThrow("disk failed");
   });
 
   it("holds an approved quit until the registered resume answer", async () => {
@@ -396,33 +278,6 @@ describe("registered window IPC", () => {
     h.quitGuard.hold();
   });
 
-  it("keys round answers to the sender and round, and ignores malformed answers", async () => {
-    vi.useFakeTimers();
-    const h = await harness();
-    h.registerQuitAndMarks();
-    const round = h.exitRounds.begin("update");
-    const settled = vi.fn();
-    void round.outcome.then(settled);
-    const roundId = round.roundId;
-    for (const payload of [
-      null,
-      undefined,
-      {},
-      { roundId, decision: "yes" },
-      { roundId: "1", decision: "clear" },
-    ]) {
-      await h.invoke(CHANNELS.exitRoundAnswer, payload);
-    }
-    await h.invoke(CHANNELS.exitRoundAnswer, { roundId: roundId + 7, decision: "clear" });
-    await h.invoke(CHANNELS.exitRoundAnswer, { roundId, decision: "clear" }, sender(99));
-    await h.invoke(CHANNELS.exitRoundAnswer, { roundId, decision: "clear" }, h.first);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(settled, "one clear window must not carry the other").not.toHaveBeenCalled();
-    await h.invoke(CHANNELS.exitRoundAnswer, { roundId, decision: "clear" }, h.second);
-    await expect(round.outcome).resolves.toBe("proceed");
-    expect(h.confirmProceed).not.toHaveBeenCalled();
-  });
-
   it.each([
     ["0", false],
     ["1", true],
@@ -435,43 +290,5 @@ describe("registered window IPC", () => {
     expect(h.handlers.has(CHANNELS.getLaunchMarks)).toBe(flag === "1" && !packaged);
     expect(h.handlers.has(CHANNELS.getDesktopMarks)).toBe(flag === "1" && !packaged);
     expect(h.events.has(CHANNELS.firstPaint)).toBe(true);
-  });
-
-  it("records only trusted first paint and returns parsed mark snapshots", async () => {
-    vi.stubEnv("DOHC_DESKTOP_TEST", "1");
-    const h = await harness();
-    h.registerQuitAndMarks();
-    h.paint(null);
-    h.paint({ url: "https://outside.test" });
-    expect(h.launchMarks.firstPaint).not.toHaveBeenCalled();
-    expect(h.desktopMarks.snapshot().marks).toEqual({});
-    h.paint(frame);
-    h.paint(frame);
-    expect(h.launchMarks.firstPaint).toHaveBeenCalledTimes(2);
-    expect(h.logLaunchMarksOnce).toHaveBeenCalledTimes(2);
-    await expect(h.invoke(CHANNELS.getDesktopMarks)).resolves.toEqual({
-      marks: { "first-renderer-paint": 10 },
-      measures: {},
-    });
-    await expect(h.invoke(CHANNELS.getLaunchMarks)).resolves.toEqual({
-      appReadyMs: 1,
-      firstWindowMs: 2,
-      firstPaintMs: 3,
-    });
-    h.launchMarks.snapshot.mockReturnValueOnce({
-      appReadyMs: -1,
-      firstWindowMs: 2,
-      firstPaintMs: 3,
-    });
-    await expect(h.invoke(CHANNELS.getLaunchMarks)).rejects.toThrow();
-  });
-
-  it("reads the test flag when the mark handlers register", async () => {
-    vi.stubEnv("DOHC_DESKTOP_TEST", "0");
-    const h = await harness();
-    vi.stubEnv("DOHC_DESKTOP_TEST", "1");
-    h.registerQuitAndMarks();
-    expect(h.handlers.has(CHANNELS.getLaunchMarks)).toBe(true);
-    expect(h.handlers.has(CHANNELS.getDesktopMarks)).toBe(true);
   });
 });

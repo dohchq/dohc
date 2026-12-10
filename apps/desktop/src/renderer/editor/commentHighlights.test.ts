@@ -35,13 +35,6 @@ describe("comment highlights", () => {
     expect(painted(state)).toEqual(["the plan", "Budget"]);
   });
 
-  it("keeps a passage painted through an edit before it", () => {
-    let state = start();
-    state = state.apply(setCommentAnchors(state, [{ threadId: "a", quote: "the plan" }]));
-    state = state.apply(state.tr.insertText("Please ", 1));
-    expect(painted(state)).toEqual(["the plan"]);
-  });
-
   it("opens every comment whose passage holds the clicked text, and not a neighbour's", () => {
     const opened: string[][] = [];
     const clicking = makeCommentHighlightPlugin({

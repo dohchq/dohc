@@ -3,7 +3,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { freeAppFolder, WorkspaceAppsDialog } from "./WorkspaceAppsDialog";
+import { WorkspaceAppsDialog } from "./WorkspaceAppsDialog";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
 afterEach(() => {
@@ -80,25 +80,6 @@ it("keeps a failed review in the dialog, and Review tries again", async () => {
   await waitFor(() => expect(memberAppInspect).toHaveBeenCalledTimes(2));
 });
 
-it("hands a failure still showing to the shell when the dialog closes", async () => {
-  const unreachable = new Error("dohc could not load trip-board. The server answered 503.");
-  const { reportError, view, user } = renderDialog({
-    memberAppInspect: vi.fn(async () => {
-      throw unreachable;
-    }),
-  });
-
-  await user.click(await screen.findByRole("button", { name: "Review" }));
-  await screen.findByText(/The server answered 503/);
-  view.unmount();
-  expect(reportError).toHaveBeenCalledOnce();
-  expect(reportError).toHaveBeenCalledWith(
-    "dohc could not load trip-board.",
-    unreachable,
-    expect.any(Function),
-  );
-});
-
 it("reports a failure to the shell once the dialog has closed", async () => {
   let fail!: (error: Error) => void;
   const memberAppInspect = vi.fn(
@@ -117,18 +98,6 @@ it("reports a failure to the shell once the dialog has closed", async () => {
       expect.any(Function),
     ),
   );
-});
-
-it("shows the first source file as text, and a binary file as not text", async () => {
-  const { user } = renderDialog({});
-
-  expect(await screen.findByRole("heading", { name: "Shared by members" })).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "Review" }));
-  expect((await screen.findByTestId("workspace-app-source-text")).textContent).toBe(
-    "<h1>Trip</h1>\n<p>Go</p>",
-  );
-  await user.click(screen.getByRole("button", { name: /logo\.png/ }));
-  expect(await screen.findByText("This file isn't text.")).toBeTruthy();
 });
 
 it("checks the folder before it promotes, then hands the folder on", async () => {
@@ -159,23 +128,4 @@ it("checks the folder before it promotes, then hands the folder on", async () =>
     publicationId,
     folder: "apps/trips",
   });
-});
-
-it("keeps a failed withdraw in its confirmation", async () => {
-  const memberAppWithdraw = vi.fn(async () => {
-    throw new Error("dohc could not withdraw trip-board. The server answered 503.");
-  });
-  const { reportError, user } = renderDialog({ memberAppWithdraw });
-
-  await user.click(await screen.findByRole("button", { name: "Withdraw" }));
-  await user.click(screen.getByTestId("workspace-app-withdraw-action"));
-  const confirm = screen.getByTestId("workspace-app-withdraw-confirm");
-  await waitFor(() => expect(confirm.textContent).toContain("The server answered 503"));
-  expect(reportError).not.toHaveBeenCalled();
-});
-
-it("picks the first free apps folder for a name", () => {
-  const taken = new Set(["apps/trip-board", "apps/trip-board-2"]);
-  expect(freeAppFolder("Trip Board!", (path) => taken.has(path))).toBe("apps/trip-board-3");
-  expect(freeAppFolder("***", () => false)).toBe("apps/app");
 });

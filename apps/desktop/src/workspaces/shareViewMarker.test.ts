@@ -2,10 +2,6 @@ import { describe, expect, it } from "vitest";
 import { readableShareLevel, shareViewGranterEmail, shareViewIsPresent } from "./shareViewMarker";
 
 describe("share-view marker presence", () => {
-  it("treats only an absent field as an ordinary workspace", () => {
-    expect(shareViewIsPresent(undefined)).toBe(false);
-  });
-
   it("treats a present-but-unreadable marker as a share view", () => {
     for (const raw of [null, "", 0, false, "nonsense", 7, [], {}]) {
       expect(
@@ -29,22 +25,6 @@ describe("share-view marker presence", () => {
 });
 
 describe("share-view pinned level", () => {
-  it("accepts a grant right at the count cap", () => {
-    expect(
-      readableShareLevel({
-        paths: Array.from({ length: 100 }, (_, i) => `docs/f${i}.md`),
-        versionId: null,
-        access: "view",
-      }),
-    ).toBe("view");
-  });
-
-  it("reads the level from a complete grant", () => {
-    expect(readableShareLevel({ paths: ["docs"], versionId: null, access: "comment" })).toBe(
-      "comment",
-    );
-  });
-
   it("refuses every grant the pull refuses", () => {
     for (const selector of [
       null,

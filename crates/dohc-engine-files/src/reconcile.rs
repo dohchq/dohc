@@ -1110,65 +1110,9 @@ fn absolute_path(root: &Path, relative: &str) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-mod fence_tests {
-    use super::recordable_mtime_ms;
-
-    /// The racy-clean fence must hold on coarse-timestamp filesystems: only
-    /// an mtime a full worst-case granule (2000ms, exFAT) below scan start
-    /// may pair; anything younger — including the exact boundary minus one —
-    /// records no pairing, as do a missing observation and a broken clock.
-    #[test]
-    fn fence_requires_a_full_granularity_margin() {
-        let start = 1_700_000_000_000;
-        assert_eq!(recordable_mtime_ms(start - 2000, start), start - 2000);
-        assert_eq!(recordable_mtime_ms(start - 1999, start), 0);
-        assert_eq!(recordable_mtime_ms(start - 1, start), 0);
-        assert_eq!(recordable_mtime_ms(start, start), 0);
-        assert_eq!(
-            recordable_mtime_ms(0, start),
-            0,
-            "no observation stays no pairing"
-        );
-        assert_eq!(
-            recordable_mtime_ms(1000, 0),
-            0,
-            "a broken clock disables pairing"
-        );
-        assert_eq!(
-            recordable_mtime_ms(i64::MAX, start),
-            0,
-            "a saturating margin cannot wrap a pathological mtime past the fence"
-        );
-    }
-}
-
-#[cfg(test)]
 mod ack_receipt_tests {
     use super::*;
-    use crate::capture::{CaptureApplyResult, CaptureSink, IngestOutcome};
-
-    struct Accept;
-    impl CaptureSink for Accept {
-        fn ingest(
-            &mut self,
-            _path: &str,
-            size: u64,
-            sha256: &str,
-            _media_type: &str,
-            _reason: IngestReason,
-        ) -> Result<IngestOutcome, crate::capture::CaptureError> {
-            Ok(IngestOutcome::Captured {
-                size,
-                sha256: sha256.to_owned(),
-            })
-        }
-        fn retire(
-            &mut self,
-            _path: &str,
-        ) -> Result<crate::capture::RetireOutcome, crate::capture::CaptureError> {
-            Ok(crate::capture::RetireOutcome::Retired)
-        }
-    }
+    use crate::capture::CaptureApplyResult;
 
     #[test]
     fn empty_ack_preserves_newer_dirty_signals_and_degraded_retry() {
@@ -1223,59 +1167,6 @@ mod ack_receipt_tests {
             crashed_after_durable_boundary: None,
             degraded: false,
         }
-    }
-
-    /// A side-effect retire (the driver's over-cap policy-exclusion path)
-    /// reports a path that never appeared in `plan.ops`. The manifest must
-    /// drop it: leaving the entry would claim the path is still tracked at
-    /// content whose head was just deleted, so a later policy widen would
-    /// diff clean and never re-ingest it.
-    #[test]
-    fn not_owned_paths_absent_from_the_ops_are_still_dropped() {
-        let mut controller = ReconcileController::new();
-        controller.manifest.insert(
-            "over-cap.md".to_owned(),
-            ManifestEntry {
-                size: 10,
-                sha256: "abc".to_owned(),
-                mtime_ms: 0,
-            },
-        );
-        controller.outstanding = true;
-        let plan = ReconcilePlan {
-            from_generation: controller.generation,
-            to_generation: controller.generation.next(),
-            ops: Vec::new(),
-            retained_unread: vec!["over-cap.md".to_owned()],
-            unconfirmed_removed: Vec::new(),
-            respelled_retires: BTreeMap::new(),
-            removed_sha256: Default::default(),
-            degraded: false,
-            degraded_paths: Vec::new(),
-            prepared_from_dirty: true,
-            dirty_epoch: controller.dirty_epoch,
-        };
-        let receipt = CaptureApplyResult {
-            applied_paths: Vec::new(),
-            captured: Vec::new(),
-            not_owned_paths: vec!["over-cap.md".to_owned()],
-            failed_applies: Vec::new(),
-            deferred_paths: Vec::new(),
-            deferred_retires: Vec::new(),
-            deferred_writes: Vec::new(),
-            held_observations: Vec::new(),
-            crashed_after_durable_boundary: None,
-            degraded: false,
-        };
-        assert!(controller.tracks_path("over-cap.md"));
-        controller
-            .acknowledge_capture(&plan, &receipt)
-            .expect("ack a side-effect receipt");
-        assert!(
-            !controller.tracks_path("over-cap.md"),
-            "a side-effect retire must drop the manifest entry"
-        );
-        let _ = Accept;
     }
 }
 

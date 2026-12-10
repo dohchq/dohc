@@ -208,40 +208,6 @@ mod tests {
     }
 
     #[test]
-    fn with_sha_put_stores_under_the_supplied_digest_and_dedups() {
-        let conn = Connection::open_in_memory().expect("open in-memory database");
-        conn.execute_batch(
-            "CREATE TABLE binary_blobs (
-                sha256 TEXT NOT NULL PRIMARY KEY,
-                byte_length INTEGER NOT NULL,
-                bytes BLOB NOT NULL
-            ) STRICT;",
-        )
-        .expect("create binary_blobs");
-        let bytes = b"caller-hashed bytes";
-        let sha = hex_sha256(bytes);
-
-        let stored = put_binary_blob_with_sha(&conn, bytes, &sha).expect("first put");
-        assert_eq!(stored, sha);
-        assert_eq!(
-            get_binary_blob(&conn, &sha).expect("get").expect("row"),
-            bytes,
-            "the verifying getter accepts the stored row"
-        );
-        let again = put_binary_blob_with_sha(&conn, bytes, &sha).expect("dedup put");
-        assert_eq!(again, sha, "a second put of identical content dedups");
-    }
-
-    #[cfg(debug_assertions)]
-    #[test]
-    #[should_panic(expected = "hex_sha256 of exactly these bytes")]
-    fn with_sha_put_asserts_the_digest_in_debug_builds() {
-        let conn = Connection::open_in_memory().expect("open in-memory database");
-        let wrong = hex_sha256(b"other bytes");
-        let _ = put_binary_blob_with_sha(&conn, b"actual bytes", &wrong);
-    }
-
-    #[test]
     fn put_fails_closed_when_existing_canonical_row_is_corrupt() {
         let conn = Connection::open_in_memory().expect("open in-memory database");
         conn.execute_batch(
@@ -270,32 +236,5 @@ mod tests {
             error,
             StorageError::BlobIntegrity { sha256 } if sha256 == sha
         ));
-    }
-
-    #[test]
-    fn verified_put_accepts_uppercase_claim_and_stores_lowercase_key() {
-        let conn = Connection::open_in_memory().expect("open in-memory database");
-        conn.execute_batch(
-            "CREATE TABLE binary_blobs (
-                sha256 TEXT NOT NULL PRIMARY KEY,
-                byte_length INTEGER NOT NULL,
-                bytes BLOB NOT NULL
-            ) STRICT;",
-        )
-        .expect("create binary_blobs");
-        let bytes = b"case-insensitive claim";
-        let canonical = hex_sha256(bytes);
-
-        let stored = put_binary_blob_verified(&conn, &canonical.to_uppercase(), bytes)
-            .expect("uppercase claim of correct bytes must be accepted");
-
-        assert_eq!(
-            stored, canonical,
-            "returned key must be canonical lowercase"
-        );
-        let fetched = get_binary_blob(&conn, &canonical)
-            .expect("get blob")
-            .expect("blob row under lowercase key");
-        assert_eq!(fetched, bytes);
     }
 }

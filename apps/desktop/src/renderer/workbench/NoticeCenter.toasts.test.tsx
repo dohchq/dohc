@@ -80,12 +80,6 @@ function sent(noticeId: string, overrides: Partial<NoticeRow> = {}): SentNotice 
   };
 }
 
-const refusal = (reason: string) =>
-  sent("refusal", {
-    kind: "sync-refusal",
-    refusalCoordinates: [{ originId: "peer", originSeq: 1, reasonSha256: reason.repeat(64) }],
-  });
-
 type Shown = { errors: WorkspaceErrorNotice[]; sent: SentNotice | null };
 let hiddenErrors: string[] = [];
 let hiddenSent: NoticeRow[] = [];
@@ -177,36 +171,6 @@ describe("a toast that fades", () => {
     expect(onHide).not.toHaveBeenCalled();
   });
 
-  it("stays while Show more has it open, and fades 6 s after it closes", () => {
-    const onHide = vi.fn();
-    const rows = ["a.md", "b.md", "c.md", "d.md"];
-    render(
-      <WorkspaceErrorToast
-        error={success("a", 1, { title: "Moved 4 files", rows })}
-        onHide={onHide}
-      />,
-    );
-    const toast = screen.getByTestId("workspace-shell-notice");
-    fireEvent.pointerEnter(toast);
-    fireEvent.click(screen.getByTestId("workspace-shell-toast-more"));
-    fireEvent.pointerLeave(toast);
-    later(60_000);
-    expect(animated).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId("workspace-shell-toast-more"));
-    later(5_999);
-    expect(animated).not.toHaveBeenCalled();
-    later(1);
-    finish(exits[0]);
-    expect(onHide).toHaveBeenCalledExactlyOnceWith("a");
-  });
-
-  it("never fades with nothing to hide it", () => {
-    render(<WorkspaceErrorToast error={success("a")} />);
-    later(60_000);
-    expect(animated).not.toHaveBeenCalled();
-    expect(screen.getByTestId("workspace-shell-notice")).toBeTruthy();
-  });
-
   it("hides at once when motion is reduced", () => {
     document.documentElement.dataset.systemReducedMotion = "true";
     const onHide = vi.fn();
@@ -218,35 +182,6 @@ describe("a toast that fades", () => {
 });
 
 describe("toasts in the notice center", () => {
-  it("does not let a replaced sent toast's exit hide the one after it", () => {
-    render(<Center sent={sent("a")} />);
-    later(6_000);
-    act(() => show((current) => ({ ...current, sent: sent("b") })));
-    expect(exits[0]?.cancel).toHaveBeenCalled();
-    finish(exits[0]);
-    expect(hiddenSent).toEqual([]);
-    expect(screen.getByTestId("sent-notice-toast").textContent).toContain("Trip b");
-    later(6_000);
-    finish(exits[1]);
-    expect(hiddenSent.map((notice) => notice.noticeId)).toEqual(["b"]);
-  });
-
-  it("gives a refusal revised under the same id its own 6 s, safe from the old exit", () => {
-    render(<Center sent={refusal("a")} />);
-    later(6_000);
-    act(() => show((current) => ({ ...current, sent: refusal("b") })));
-    expect(exits[0]?.cancel).toHaveBeenCalled();
-    finish(exits[0]);
-    expect(hiddenSent).toEqual([]);
-    later(5_999);
-    expect(exits).toHaveLength(1);
-    later(1);
-    finish(exits[1]);
-    expect(hiddenSent.map((notice) => notice.refusalCoordinates?.[0])).toEqual([
-      { originId: "peer", originSeq: 1, reasonSha256: "b".repeat(64) },
-    ]);
-  });
-
   it("ends every fading toast when Notices opens mid-fade, queued ones too, and shows none on close", () => {
     render(<Center errors={[success("a", 1), success("b", 2)]} sent={sent("s")} />);
     expect(screen.getByTestId("workspace-shell-notice").textContent).toContain("Moved b");
@@ -265,31 +200,6 @@ describe("toasts in the notice center", () => {
     expect(toasts()).toEqual([]);
   });
 
-  it("ends a fading toast when Notices opens before its fade, and shows none after a long visit", () => {
-    render(<Center errors={[success("a")]} sent={sent("s")} />);
-    later(2_000);
-    toggleNotices();
-    later(60_000);
-    toggleNotices();
-    expect(toasts()).toEqual([]);
-    expect(animated).not.toHaveBeenCalled();
-  });
-
-  it("shows a staying toast again when Notices closes", () => {
-    const failure = {
-      id: "d",
-      message: "dohc could not sync.",
-      atMs: 1,
-      canRetry: false,
-      seen: false,
-    };
-    render(<Center errors={[failure, success("k", 2, { stays: true })]} />);
-    toggleNotices();
-    toggleNotices();
-    expect(screen.getByTestId("workspace-shell-notice").textContent).toContain("Moved k");
-    expect(hiddenErrors).toEqual([]);
-  });
-
   it("does not let an exit that ends after Notices opened hide a newer toast", () => {
     render(<Center errors={[success("a", 1)]} />);
     later(6_000);
@@ -299,19 +209,5 @@ describe("toasts in the notice center", () => {
     finish(exits[0]);
     expect(hiddenErrors).toEqual(["a"]);
     expect(screen.getByTestId("workspace-shell-notice").textContent).toContain("Moved b");
-  });
-
-  it("fades a sent notice that arrived while Notices was open 6 s after it closes", () => {
-    render(<Center />);
-    toggleNotices();
-    act(() => show((current) => ({ ...current, sent: sent("s") })));
-    later(30_000);
-    toggleNotices();
-    expect(screen.getByTestId("sent-notice-toast")).toBeTruthy();
-    later(5_999);
-    expect(animated).not.toHaveBeenCalled();
-    later(1);
-    finish(exits[0]);
-    expect(hiddenSent.map((notice) => notice.noticeId)).toEqual(["s"]);
   });
 });

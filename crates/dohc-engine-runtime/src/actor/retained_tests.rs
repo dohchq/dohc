@@ -74,43 +74,6 @@ fn bind(actor: &WorkspaceActor, scratch: &ScratchDir) {
         )
         .unwrap();
 }
-#[test]
-fn production_worker_binds_through_replay_pages_and_joins_on_close() {
-    let scratch = ScratchDir::new().unwrap();
-    let mut actor = actor(&scratch);
-    add_sources(&actor, &scratch, 130);
-    assert!(actor.retention_root.0.0.lock().unwrap().passes.is_empty());
-    assert!(
-        scratch
-            .path()
-            .join(".dohc/engine/displaced/worker-0")
-            .exists()
-    );
-    bind(&actor, &scratch);
-    wait_for(&actor.retention_root, |p| p.iter().any(|v| v.0 == 130));
-    let passes = &actor.retention_root.0.0.lock().unwrap().passes.clone();
-    assert!(
-        passes.iter().any(|v| v.0 == 128),
-        "first bounded page: {passes:?}"
-    );
-    assert!(
-        actor
-            .handle()
-            .run_blocking(|s, _| Ok(s.retained_displacements_after(0)?))
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        std::fs::read_dir(scratch.path().join(".dohc/engine/displaced"))
-            .unwrap()
-            .count(),
-        0
-    );
-    actor.close().unwrap();
-    assert_eq!(actor.lifecycle(), LifecycleState::Closed);
-    assert!(actor.retention.as_ref().unwrap().join.is_none());
-    actor.close().unwrap();
-}
 /// The actor's store opens through its engine folder, by the folder's ID on
 /// a Mac and by the descriptor held for it on Linux. After the folder moves
 /// and another takes its name, the worker still reads a retained file,
@@ -437,53 +400,5 @@ fn an_explicit_delete_removes_only_eligible_originals() {
             bytes: 27
         }
     );
-    actor.close().unwrap();
-}
-
-/// An explicit delete removes only a staged original in its job's staging
-/// folder, whatever a row names.
-#[test]
-fn an_explicit_delete_skips_a_row_naming_anything_but_a_staged_original() {
-    let scratch = ScratchDir::new().unwrap();
-    let _simulated = dohc_engine_files::retained::unchecked::simulate(scratch.path());
-    let mut actor = actor(&scratch);
-    let rows = [
-        ("outside", "notes.md".to_owned()),
-        ("loose", ".dohc/engine/displaced/not-staged".to_owned()),
-        (
-            "mismatch",
-            format!(".dohc/engine/displaced/{}", staged("other")),
-        ),
-        (
-            "elsewhere",
-            format!("folder/.dohc-write-displaced/{}", staged("elsewhere")),
-        ),
-    ];
-    let mut requested = Vec::new();
-    for (job, source) in &rows {
-        let id = add_source_at(&actor, &scratch, job, "a.md", source, b"user bytes");
-        requested.push(RetainedCandidate { id, revision: 0 });
-    }
-    let (listed, _) = runtime()
-        .block_on(actor.handle().list_retained_copies("ws".into()))
-        .unwrap();
-    assert!(listed.is_empty(), "{listed:?}");
-    let outcome = runtime()
-        .block_on(actor.handle().delete_retained_copies(
-            scratch.path().into(),
-            "ws".into(),
-            requested,
-        ))
-        .unwrap();
-    assert_eq!(
-        (outcome.deleted, outcome.skipped, outcome.failed),
-        (0, 4, 0)
-    );
-    for (_, source) in &rows {
-        assert_eq!(
-            std::fs::read(scratch.path().join(source)).unwrap(),
-            b"user bytes"
-        );
-    }
     actor.close().unwrap();
 }

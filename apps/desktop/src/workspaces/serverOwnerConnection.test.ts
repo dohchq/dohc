@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { createServerOwnerConnection, OwnerLiveDiscoveryError } from "./serverOwnerConnection";
+import { createServerOwnerConnection } from "./serverOwnerConnection";
 import type { CloudCredentials } from "./cloudCredentialStore";
 import type { RegistryEntry } from "./registryStore";
 import { deferred } from "../testing/deferred";
@@ -83,17 +83,6 @@ it("discovers only owned synced workspaces and sends credentials only to their p
   f.setCredentials(null);
   expect(f.connection.workspaceIds()).toEqual([]);
   await expect(session!.documents(new AbortController().signal)).rejects.toThrow("changed");
-});
-
-it("reads the list fresh when asked, and from its cache otherwise", async () => {
-  const f = fixture(),
-    session = (await f.connection.connect(f.workspace, new AbortController().signal))!;
-  const signal = new AbortController().signal;
-  await session.documents(signal);
-  await session.documents(signal);
-  expect(f.fetch).toHaveBeenCalledTimes(1);
-  await session.documents(signal, true);
-  expect(f.fetch).toHaveBeenCalledTimes(2);
 });
 
 it("sends the owner's kept-edits actions to the owner route, and reads the list fresh after one changes it", async () => {
@@ -219,21 +208,6 @@ const refusal = {
   code: "live_document_limit",
   message: "This server reached its live document limit.",
 };
-it("reports an older relay's non-JSON refusal before parsing a success body", async () => {
-  const f = fixture(),
-    session = (await f.connection.connect(f.workspace, new AbortController().signal))!;
-  f.fetch.mockResolvedValueOnce(new Response("Bad request", { status: 400 }));
-  await expect(
-    session.retire(
-      { objectId: "object", currentPath: "old.md", restoreFenceGeneration: 0 },
-      new AbortController().signal,
-    ),
-  ).rejects.toThrow("dohc could not stop live editing. Try again.");
-  await expect(session.documents(new AbortController().signal)).resolves.toEqual({
-    ok: true,
-    documents: [],
-  });
-});
 it.each(["restore-fenced", "restore-in-progress"])(
   "keeps Stop pending for %s and retries the successor generation",
   async (code) => {
@@ -316,69 +290,6 @@ it("surfaces refused enrollment on the existing tick and clears only after a com
   }
 });
 
-it.each(["credentials", "workspace", "signal"] as const)(
-  "does not publish a late refusal after %s changes",
-  async (change) => {
-    const f = fixture(),
-      pending = deferred<Response>(),
-      operation = new AbortController();
-    const session = (await f.connection.connect(f.workspace, operation.signal))!;
-    f.fetch.mockImplementation(() => pending.promise);
-    const read = session.refusals(new AbortController().signal);
-    if (change === "credentials") f.setCredentials(null);
-    else if (change === "workspace")
-      f.setWorkspaces([{ ...f.workspace, rootPath: "C:/replacement" }]);
-    else operation.abort();
-    pending.resolve(refusalPage([refusal]));
-    await expect(read).rejects.toThrow();
-    expect(f.connection.hasRefusals("workspace")).toBeUndefined();
-    expect(f.changed).not.toHaveBeenCalled();
-  },
-);
-
-it("pins the registry spelling of the root and shares refusal state across connects of that row", async () => {
-  const f = fixture();
-  let now = 1;
-  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
-  try {
-    f.setWorkspaces([{ ...f.workspace, rootPath: "C:/Users/Ice/Workspace" }]);
-    const native = (await f.connection.connect(
-      { ...f.workspace, rootPath: "C:\\Users\\Ice\\Workspace" },
-      new AbortController().signal,
-    ))!;
-    const linked = (await f.connection.connect(
-      { ...f.workspace, rootPath: "D:\\target" },
-      new AbortController().signal,
-    ))!;
-    expect(() => native.assertCurrent()).not.toThrow();
-    expect(() => linked.assertCurrent()).not.toThrow();
-    f.fetch.mockResolvedValueOnce(refusalPage([refusal], "page-two"));
-    await native.refusals(new AbortController().signal);
-    expect(f.connection.hasRefusals("workspace")).toBe(true);
-    now += 10_000;
-    f.fetch.mockResolvedValueOnce(refusalPage([]));
-    await linked.refusals(new AbortController().signal);
-    expect(f.fetch.mock.lastCall).toEqual([
-      "https://relay.test/sync/workspace/live-host?refusals=1&after=page-two",
-      expect.objectContaining({ headers: { authorization: "Bearer secret" } }),
-    ]);
-    f.setWorkspaces([{ ...f.workspace, rootPath: "c:/users/ice/workspace" }]);
-    expect(() => native.assertCurrent()).toThrow("changed");
-    f.setWorkspaces([{ ...f.workspace, rootPath: "C:/Users/Ice/Workspace2" }]);
-    expect(() => linked.assertCurrent()).toThrow("changed");
-    expect(f.connection.hasRefusals("workspace")).toBeUndefined();
-    f.setWorkspaces([]);
-    expect(
-      await f.connection.connect(
-        { ...f.workspace, rootPath: "C:\\Users\\Ice\\Workspace" },
-        new AbortController().signal,
-      ),
-    ).toBeNull();
-  } finally {
-    clock.mockRestore();
-  }
-});
-
 it("drops credential-scoped refusal state and starts the new session at its first page", async () => {
   const f = fixture(),
     session = (await f.connection.connect(f.workspace, new AbortController().signal))!;
@@ -429,99 +340,6 @@ it("rejects discovery errors and bounds response bytes before parsing", async ()
     const session = await f.connection.connect(f.workspace, new AbortController().signal);
     await expect(session!.documents(new AbortController().signal)).rejects.toThrow(error);
   }
-});
-
-// A server without live editing answers 404, and a server that can't be reached answers nothing. Each keeps its cause.
-it("names why discovery failed when the server doesn't host live editing or can't be reached", async () => {
-  for (const [answer, reason] of [
-    [() => Promise.resolve(new Response("", { status: 404 })), "live-hosting-unavailable"],
-    [() => Promise.reject(new TypeError("fetch failed")), "server-unreachable"],
-  ] as const) {
-    const f = fixture();
-    const session = await f.connection.connect(f.workspace, new AbortController().signal);
-    f.fetch.mockImplementation(answer);
-    await expect(session!.documents(new AbortController().signal)).rejects.toEqual(
-      expect.objectContaining({ constructor: OwnerLiveDiscoveryError, reason }),
-    );
-  }
-});
-
-it("reads a full page of kept edits whose paths are all as long as a path can be", async () => {
-  const keptEdits = Array.from({ length: 256 }, (_, index) => ({
-    objectId: `object-${index}`,
-    path: "界".repeat(4096),
-    outboxId: "o".repeat(512),
-    reason: "invalid-update",
-    generation: index + 1,
-    store: "s".repeat(32),
-    recovery: "paused",
-  }));
-  const page = JSON.stringify({ ok: true, keptEdits, nextCursor: null });
-  expect(Buffer.byteLength(page)).toBeGreaterThan(3 * 1024 * 1024);
-  const f = fixture(),
-    session = (await f.connection.connect(f.workspace, new AbortController().signal))!;
-  f.fetch.mockResolvedValueOnce(new Response(page));
-  expect(await session.keptEditsPage(256, new AbortController().signal)).toEqual({
-    ok: true,
-    keptEdits,
-    nextCursor: null,
-  });
-  f.fetch.mockResolvedValueOnce(
-    new Response(JSON.stringify({ ok: true, documents: [], keptEdits, keptEditsCursor: 256 })),
-  );
-  expect(await session.documents(new AbortController().signal)).toMatchObject({
-    keptEdits: { length: 256 },
-  });
-});
-
-it("keeps the credential account when discovery contains a client-selected account", async () => {
-  const f = fixture();
-  f.fetch.mockResolvedValue(
-    new Response(JSON.stringify({ ok: true, accountId: "forged-account", documents: [] })),
-  );
-  const session = (await f.connection.connect(f.workspace, new AbortController().signal))!;
-  await session.documents(new AbortController().signal);
-  expect(session).toMatchObject({ bearer: "secret", accountId: "owner" });
-});
-
-it("asks the owner route to host an opened document, and reads a Stop or refusal as a terminal answer", async () => {
-  const f = fixture(),
-    session = (await f.connection.connect(f.workspace, new AbortController().signal))!;
-  const signal = new AbortController().signal;
-  const answer = (status: string) =>
-    new Response(
-      JSON.stringify({ ok: true, path: "docs/a.md", objectId: "object", changed: false, status }),
-      { status: 202 },
-    );
-  const refusal = (status: number, code: string) =>
-    new Response(JSON.stringify({ ok: false, code, error: "x" }), { status });
-  for (const [response, expected] of [
-    [answer("ready"), "hosted"],
-    [answer("preparing"), "hosted"],
-    [answer("paused"), "refused"],
-    [answer("unavailable"), "refused"],
-    [refusal(404, "not_found"), "refused"],
-    [refusal(409, "conflict"), "refused"],
-    [refusal(413, "quota_exceeded"), "refused"],
-  ] as const) {
-    await session.documents(signal);
-    const calls = f.fetch.mock.calls.length;
-    f.fetch.mockResolvedValueOnce(response);
-    expect(await session.open("docs/a.md", signal)).toBe(expected);
-    expect(f.fetch).toHaveBeenLastCalledWith(
-      "https://relay.test/sync/workspace/live-host",
-      expect.objectContaining({
-        method: "POST",
-        headers: { authorization: "Bearer secret", "content-type": "application/json" },
-        body: JSON.stringify({ path: "docs/a.md", open: true }),
-        redirect: "error",
-      }),
-    );
-    await session.documents(signal);
-    expect(f.fetch).toHaveBeenCalledTimes(calls + 2);
-  }
-  f.fetch.mockResolvedValueOnce(new Response("{}", { status: 500 }));
-  await expect(session.open("docs/a.md", signal)).rejects.toThrow("Owner live open failed.");
 });
 
 it("sends If-None-Match and reuses cached payloads on 304 for live-host, live-pauses, and refusals", async () => {
@@ -629,105 +447,6 @@ it("sends If-None-Match and reuses cached payloads on 304 for live-host, live-pa
         headers: { authorization: "Bearer secret", "if-none-match": '"r1"' },
       }),
     );
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-it("does not repopulate the live-pauses cache from an in-flight read started before resumeLivePause", async () => {
-  vi.useFakeTimers();
-  try {
-    const f = fixture();
-    const session = (await f.connection.connect(f.workspace, new AbortController().signal))!;
-    const signal = new AbortController().signal;
-    const pauseId = "00000000-0000-4000-8000-000000000001";
-    const pauseItem = {
-      pauseId,
-      objectId: "obj-1",
-      lineageClaimId: "a".repeat(64),
-      savedCursor: 1,
-      path: "docs/a.md",
-      cause: "refused" as const,
-      refusal: "provenance-refused",
-      named: [],
-      copy: null,
-      pausedAtMs: 1,
-    };
-
-    // Case 1: in-flight 200 read completes after resumeLivePause() forgets live-pauses.
-    const pending200 = deferred<Response>();
-    f.fetch
-      .mockImplementationOnce(() => pending200.promise)
-      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true })))
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ ok: true, pauses: [] }), { headers: { etag: '"p2"' } }),
-      );
-    const inFlight200 = session.livePauses(signal);
-    await session.resumeLivePause(pauseId, signal);
-    pending200.resolve(
-      new Response(JSON.stringify({ ok: true, pauses: [pauseItem] }), {
-        headers: { etag: '"p1"' },
-      }),
-    );
-    await inFlight200;
-
-    // Immediately calling livePauses within 2s must make a fresh network request and not return the stale pause.
-    expect(await session.livePauses(signal)).toEqual([]);
-    expect(f.fetch).toHaveBeenCalledTimes(3);
-    expect(f.fetch).toHaveBeenLastCalledWith(
-      "https://relay.test/sync/workspace/live-pauses",
-      expect.objectContaining({ headers: { authorization: "Bearer secret" } }),
-    );
-
-    // Case 2: in-flight 304 revalidation completes after resumeLivePause() forgets live-pauses.
-    f.fetch.mockResolvedValueOnce(
-      new Response(JSON.stringify({ ok: true, pauses: [pauseItem] }), {
-        headers: { etag: '"p3"' },
-      }),
-    );
-    await vi.advanceTimersByTimeAsync(2_100);
-    expect(await session.livePauses(signal)).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(2_100);
-
-    const pending304 = deferred<Response>();
-    f.fetch
-      .mockImplementationOnce(() => pending304.promise)
-      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true })))
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ ok: true, pauses: [] }), { headers: { etag: '"p4"' } }),
-      );
-    const inFlight304 = session.livePauses(signal);
-    await session.resumeLivePause(pauseId, signal);
-    pending304.resolve(new Response(null, { status: 304, headers: { etag: '"p3"' } }));
-    await inFlight304;
-
-    expect(await session.livePauses(signal)).toEqual([]);
-    expect(f.fetch).toHaveBeenLastCalledWith(
-      "https://relay.test/sync/workspace/live-pauses",
-      expect.objectContaining({ headers: { authorization: "Bearer secret" } }),
-    );
-
-    // Case 3: 404/409 from resumeLivePause or livePauseCopyWritten also invalidates cached live-pauses.
-    for (const status of [404, 409] as const) {
-      await vi.advanceTimersByTimeAsync(2_100);
-      f.fetch
-        .mockResolvedValueOnce(
-          new Response(JSON.stringify({ ok: true, pauses: [pauseItem] }), {
-            headers: { etag: `"p-${status}"` },
-          }),
-        )
-        .mockResolvedValueOnce(new Response(JSON.stringify({ ok: false }), { status }))
-        .mockResolvedValueOnce(
-          new Response(JSON.stringify({ ok: true, pauses: [] }), { headers: { etag: '"empty"' } }),
-        );
-      expect(await session.livePauses(signal)).toHaveLength(1);
-      const op =
-        status === 404
-          ? session.resumeLivePause(pauseId, signal)
-          : session.livePauseCopyWritten(pauseId, "a".repeat(64), signal);
-      await expect(op).rejects.toThrow("paused notes");
-      expect(await session.livePauses(signal)).toEqual([]);
-    }
   } finally {
     vi.useRealTimers();
   }

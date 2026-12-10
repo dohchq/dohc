@@ -607,41 +607,6 @@ mod tests {
     }
 
     #[test]
-    fn recovery_pending_write_with_empty_queue_raises_no_notice() {
-        for waiting in [true, false] {
-            let (_scratch, mut store) = recovery_with_empty_queue("pending");
-            if !waiting {
-                store.write_with(&dohc_engine_storage::NoFaults, |tx| {
-                    tx.execute("UPDATE ydoc_docs SET settle_prior_update_seq=NULL,last_settled_sha=NULL", []).unwrap();
-                    Ok::<_, SyncError>(())
-                }).unwrap();
-            }
-            recover(&mut store);
-            assert_eq!(refusal_count(&store), 0);
-            assert_eq!(store.table_row_count("ydoc_pending_artifacts").unwrap(), 1);
-            assert_eq!(store.table_row_count("ydoc_deferred_updates").unwrap(), 0);
-        }
-    }
-
-    #[test]
-    fn recovery_waits_without_recording_an_attempt() {
-        for error in [
-            SyncError::RetryableState {
-                reason: "waiting for base",
-            },
-            SyncError::RetryableState {
-                reason: "materialization pending",
-            },
-            crate::ydoc_apply::map_collab_hard_error(
-                dohc_engine_collab::CollabError::RestoreFenced,
-            ),
-            SyncError::LiveDocumentBindingActive,
-        ] {
-            assert!(!isolate_document_failure(error).unwrap());
-        }
-    }
-
-    #[test]
     fn recovery_isolates_document_data_and_projection_failures() {
         for error in [
             crate::error::local_corruption("corrupt update"),

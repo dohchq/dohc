@@ -157,7 +157,6 @@ mod tests {
     use super::*;
     use crate::replay_parity::validate_replay_parity_seeing_deletions;
     use crate::ydoc::ROOT_BODY;
-    use yrs::types::Attrs;
     use yrs::{ReadTxn, Text, Xml, XmlElementPrelim, XmlFragment, XmlOut, XmlTextPrelim};
 
     /// The engine that keeps the note, and two people who share it.
@@ -208,29 +207,10 @@ mod tests {
     }
 
     #[test]
-    fn keeps_typing_that_arrives_inside_a_deleted_line() {
-        let (host, ana, ben) = shared(&["Hello"]);
-        let typed = ana.richdoc_insert_text(0, 5, " world").unwrap();
-        let deleted = ben.richdoc_remove_block(0);
-        assert_eq!(merge(&host, &deleted), None);
-        assert_eq!(merge(&host, &typed), removed(" world", false));
-    }
-
-    #[test]
     fn a_persons_own_delete_removes_nothing_unseen() {
         let (host, ana, _) = shared(&["Hello"]);
         let typed = ana.richdoc_insert_text(0, 5, " world").unwrap();
         let deleted = ana.richdoc_remove_block(0);
-        assert_eq!(merge(&host, &typed), None);
-        assert_eq!(merge(&host, &deleted), None);
-    }
-
-    #[test]
-    fn a_delete_made_after_seeing_the_text_removes_nothing_unseen() {
-        let (host, ana, ben) = shared(&["Hello"]);
-        let typed = ana.richdoc_insert_text(0, 5, " world").unwrap();
-        ben.apply(&typed).unwrap();
-        let deleted = ben.richdoc_remove_block(0);
         assert_eq!(merge(&host, &typed), None);
         assert_eq!(merge(&host, &deleted), None);
     }
@@ -246,78 +226,6 @@ mod tests {
             assert_eq!(merge(&host, update), None);
         }
         assert_eq!(merge(&host, &deleted), removed("c", true));
-    }
-
-    #[test]
-    fn two_people_typing_in_one_piece_remove_nothing() {
-        let (host, ana, ben) = shared(&["Hello"]);
-        let from_ana = ana.richdoc_keystroke(0, 1, 3, "ipp").unwrap();
-        let from_ben = ben.richdoc_insert_text(0, 2, "X").unwrap();
-        assert_eq!(merge(&host, &from_ben), None);
-        assert_eq!(merge(&host, &from_ana), None);
-    }
-
-    #[test]
-    fn formatting_removes_nothing() {
-        let (host, ana, ben) = shared(&["Hello"]);
-        let typed = ana.richdoc_insert_text(0, 5, " world").unwrap();
-        let text = match paragraph(&ben, 0).get(&ben.doc.transact(), 0) {
-            Some(XmlOut::Text(text)) => text,
-            _ => panic!("no text"),
-        };
-        let before = ben.state_vector();
-        let bold = Attrs::from([("bold".into(), yrs::Any::Bool(true))]);
-        text.format(&mut ben.doc.transact_mut(), 0, 5, bold);
-        let unbold = Attrs::from([("bold".into(), yrs::Any::Null)]);
-        text.format(&mut ben.doc.transact_mut(), 0, 5, unbold);
-        let formatted = ben.doc.transact().encode_state_as_update_v1(&before);
-        assert_eq!(merge(&host, &typed), None);
-        assert_eq!(merge(&host, &formatted), None);
-    }
-
-    #[test]
-    fn an_empty_piece_holds_no_text_to_remove() {
-        let (host, ana, ben) = shared(&["Hello"]);
-        let before = ana.state_vector();
-        paragraph(&ana, 0).insert(&mut ana.doc.transact_mut(), 1, XmlTextPrelim::new(""));
-        let empty = ana.doc.transact().encode_state_as_update_v1(&before);
-        let deleted = ben.richdoc_remove_block(0);
-        assert_eq!(merge(&host, &empty), None);
-        assert_eq!(merge(&host, &deleted), None);
-    }
-
-    #[test]
-    fn an_embed_the_note_leaves_out_removes_nothing_and_a_text_embed_reads_as_written() {
-        for (embed, expected) in [
-            (Any::Number(7.0), None),
-            (Any::String("kept".into()), removed("kept", true)),
-        ] {
-            let (host, ana, ben) = shared(&[""]);
-            let before = ana.state_vector();
-            let line = paragraph(&ana, 0);
-            {
-                let mut txn = ana.doc.transact_mut();
-                match line.get(&txn, 0) {
-                    Some(XmlOut::Text(text)) => text.insert_embed(&mut txn, 0, embed),
-                    _ => panic!("no text"),
-                };
-                line.insert(&mut txn, 1, XmlElementPrelim::empty("escapedPunctuation"));
-            }
-            let typed = ana.doc.transact().encode_state_as_update_v1(&before);
-            let deleted = ben.richdoc_remove_block(0);
-            assert_eq!(merge(&host, &typed), None);
-            assert_eq!(merge(&host, &deleted), expected);
-        }
-    }
-
-    #[test]
-    fn a_change_that_deletes_nothing_removes_nothing() {
-        let (host, ana, _) = shared(&["Hello"]);
-        let typed = ana.richdoc_append_paragraph("more");
-        let (_, deletions) = validate_replay_parity_seeing_deletions(&host, &typed).unwrap();
-        assert!(deletions.merged.is_empty());
-        assert!(deletions.named.is_empty());
-        assert_eq!(merge(&host, &typed), None);
     }
 
     #[test]

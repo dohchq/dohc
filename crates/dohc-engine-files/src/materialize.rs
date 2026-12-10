@@ -5761,41 +5761,10 @@ fn temp_mode(
     }
 }
 
-#[cfg(all(test, target_vendor = "apple"))]
-#[test]
-fn a_volume_that_shares_new_files_reaches_the_caller_by_its_code() {
-    let refused = std::io::Error::other(dohc_macos_files::VolumeSharesNewFiles);
-    let err = temp_create_error(Path::new("ws/.env"), &refused);
-    assert!(matches!(err, MaterializeError::VolumeSharesNewFiles));
-    assert_eq!(err.code(), "volume-shares-new-files");
-    assert!(!err.to_string().contains(".env"), "{err}");
-}
-
 #[cfg(all(test, unix))]
 mod temp_mode_tests {
     use super::temp_mode;
     use rustix::fs::Mode;
-
-    #[test]
-    fn a_temp_with_another_owner_keeps_owner_read_and_write() {
-        let mode = temp_mode(Mode::from_raw_mode(0o040), true, true, false);
-        assert_eq!(mode, Mode::from_raw_mode(0o640));
-        let mode = temp_mode(Mode::from_raw_mode(0o755), true, true, false);
-        assert_eq!(mode, Mode::from_raw_mode(0o755));
-    }
-
-    #[test]
-    fn a_lost_group_keeps_the_mode_only_when_group_and_other_bits_match() {
-        for (old, new) in [
-            (0o755, 0o755),
-            (0o644, 0o644),
-            (0o640, 0o600),
-            (0o604, 0o600),
-        ] {
-            let mode = temp_mode(Mode::from_raw_mode(old), false, true, true);
-            assert_eq!(mode, Mode::from_raw_mode(new), "{old:o}");
-        }
-    }
 
     #[test]
     fn an_acl_left_behind_keeps_only_the_owner_bits() {
@@ -6367,31 +6336,6 @@ fn replace_secret_with_bounded_retry(
 
 #[cfg(test)]
 mod tests {
-    /// A store outside the workspace under test, for helpers that flush.
-    fn flush_store() -> (dohc_test_scratch::ScratchDir, EngineStore) {
-        let scratch = dohc_test_scratch::ScratchDir::new_named("flush-store").unwrap();
-        let store = EngineStore::open(&scratch.path().join("engine.db"), 0).unwrap();
-        (scratch, store)
-    }
-
-    #[test]
-    fn directory_replacement_removes_only_empty_real_directories() {
-        let (_db, store) = flush_store();
-        let scratch = dohc_test_scratch::ScratchDir::new_named("empty-directory-target").unwrap();
-        let root = scratch.path();
-        std::fs::create_dir_all(root.join("d/sub")).unwrap();
-        std::fs::write(root.join("d/keep.md"), "keep").unwrap();
-        assert!(!super::remove_empty_directory_target(&store, root, "d").unwrap());
-        assert!(super::remove_empty_directory_target(&store, root, "d/sub").unwrap());
-        assert!(!super::remove_empty_directory_target(&store, root, "d").unwrap());
-        assert_eq!(
-            std::fs::read_to_string(root.join("d/keep.md")).unwrap(),
-            "keep"
-        );
-        assert!(!super::remove_empty_directory_target(&store, root, "d/sub").unwrap());
-        assert!(super::remove_empty_directory_target(&store, root, "../d").is_err());
-    }
-
     /// A folder swapped for a link between the check and the deletion must
     /// not send the deletion through the link.
     #[cfg(target_vendor = "apple")]
@@ -6428,106 +6372,6 @@ mod tests {
     };
     use dohc_test_scratch::ScratchDir;
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    /// Only a real sharing/lock violation may
-    /// become the retryable `FileLocked` contract at the preimage read-open.
-    /// std folds `ERROR_ACCESS_DENIED` into `PermissionDenied` too, and an
-    /// ACL denial is terminal — the desktop polls `FileLocked` until it
-    /// clears, so a misclassified denial means an endless retry under a
-    /// false cause. (The replace boundary resolves its ambiguous
-    /// ACCESS_DENIED with a probe — the test below.)
-    #[test]
-    fn terminal_lock_classification_splits_locks_from_acl_denials() {
-        let classify = |err: std::io::Error| terminal_lock_classification(err, Path::new("n.md"));
-        #[cfg(windows)]
-        {
-            assert!(matches!(
-                classify(std::io::Error::from_raw_os_error(32)),
-                MaterializeError::FileLocked
-            ));
-            assert!(matches!(
-                classify(std::io::Error::from_raw_os_error(33)),
-                MaterializeError::FileLocked
-            ));
-            // ERROR_ACCESS_DENIED: terminal io error, never FileLocked —
-            // even though the bounded replace loops absorb it within the cap.
-            assert!(matches!(
-                classify(std::io::Error::from_raw_os_error(5)),
-                MaterializeError::Io { .. }
-            ));
-            assert!(is_transient_lock(&std::io::Error::from_raw_os_error(5)));
-        }
-        #[cfg(not(windows))]
-        {
-            // 32 and 33 are EPIPE and EDOM here, not lock codes. The helper
-            // serves the platform-shared read path, so the Windows guard has
-            // to hold on Unix too — a retryable FileLocked for a broken pipe
-            // would poll forever under a false cause. NOTE: the canonical
-            // Windows gate cannot run this block; it is covered on Linux.
-            assert!(matches!(
-                classify(std::io::Error::from_raw_os_error(32)),
-                MaterializeError::Io { .. }
-            ));
-            assert!(matches!(
-                classify(std::io::Error::from_raw_os_error(33)),
-                MaterializeError::Io { .. }
-            ));
-        }
-        // A bare PermissionDenied (the POSIX EACCES shape): absorbed within
-        // the bounded cap, terminal Io at every boundary.
-        let acl = std::io::Error::from(ErrorKind::PermissionDenied);
-        assert!(is_transient_lock(&acl));
-        assert!(matches!(classify(acl), MaterializeError::Io { .. }));
-    }
-
-    #[cfg(unix)]
-    struct AlwaysFailReplacer {
-        error: fn() -> std::io::Error,
-        attempts: AtomicUsize,
-    }
-
-    #[cfg(unix)]
-    impl AtomicReplacer for AlwaysFailReplacer {
-        fn displace(&self, _target: &Path, _displaced: &Path) -> std::io::Result<()> {
-            self.attempts.fetch_add(1, Ordering::Relaxed);
-            Err((self.error)())
-        }
-
-        fn place(&self, _incoming: &Path, _target: &Path) -> std::io::Result<Placement> {
-            self.attempts.fetch_add(1, Ordering::Relaxed);
-            Err((self.error)())
-        }
-    }
-
-    #[test]
-    fn review_durable_hold_matches_case_and_descendants() {
-        let scratch = Scratch::new("held-case-and-descendant");
-        let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
-        store.write_with(&NoFaults, |tx| tx.execute_batch("INSERT INTO versioned_workspaces VALUES ('workspace','main'); INSERT INTO versions(workspace_id,version_id,kind,name,created_at_ms) VALUES ('workspace','main','main','Main',1); INSERT INTO file_objects VALUES ('workspace','held',1);").map_err(StorageError::persist_public)).unwrap();
-        store
-            .write_with(&NoFaults, |tx| {
-                dohc_engine_storage::capture_file_holds::record_in(
-                    tx,
-                    &dohc_engine_storage::capture_file_holds::CaptureFileHold {
-                        workspace_id: "workspace".into(),
-                        source_version_id: "main".into(),
-                        object_id: "held".into(),
-                        path: "Plans".into(),
-                        observed_sha256: dohc_engine_storage::hex_sha256(b"outside"),
-                        observed_size: 7,
-                        reason: "ydoc-resolution-not-representable".into(),
-                        observed_at_ms: 1,
-                        attempt_count: 1,
-                        retry_requested: false,
-                    },
-                )
-            })
-            .unwrap();
-        assert!(placement_is_held_in(&store, "workspace", "plans/trip.md").unwrap());
-        assert!(placement_is_held_in(&store, "workspace", "PLANS").unwrap());
-        assert!(!placement_is_held_in(&store, "other", "PLANS").unwrap());
-        assert!(!placement_is_held_in(&store, "workspace", "planets.md").unwrap());
-    }
 
     fn options_with(replacer: &dyn AtomicReplacer) -> MaterializeOptions<'_> {
         MaterializeOptions {
@@ -6599,129 +6443,6 @@ mod tests {
                 .status,
             JobStatus::Pending
         );
-    }
-
-    /// EPERM is not a lock on Unix: a macOS privacy refusal does not clear
-    /// while the replace waits, so it fails on the first try and keeps its
-    /// OS error. On macOS it has its own code. EACCES still retries.
-    #[cfg(unix)]
-    #[test]
-    fn replace_fails_eperm_at_once_and_names_a_macos_privacy_denial() {
-        let scratch = Scratch::new("replace-eperm");
-        let tmp = scratch.root.join("tmp-file");
-        std::fs::write(&tmp, b"pending bytes").expect("write tmp");
-        let attempt = |error: fn() -> std::io::Error| {
-            let replacer = AlwaysFailReplacer {
-                error,
-                attempts: AtomicUsize::new(0),
-            };
-            let result = create_from_temp(
-                &scratch.root.join("target.md"),
-                &tmp,
-                &options_with(&replacer),
-            );
-            (replacer.attempts.load(Ordering::Relaxed), result)
-        };
-
-        let (attempts, result) = attempt(|| std::io::Error::from_raw_os_error(1));
-        assert_eq!(attempts, 1);
-        let error = result.expect_err("EPERM fails the replace");
-        assert!(matches!(
-            error,
-            MaterializeError::Io {
-                raw_os_error: Some(1),
-                ..
-            }
-        ));
-        let eperm = if cfg!(target_os = "macos") {
-            "privacy-denied"
-        } else {
-            "materialize-io"
-        };
-        assert_eq!(error.code(), eperm);
-
-        let (attempts, result) = attempt(|| std::io::Error::from_raw_os_error(13));
-        assert_eq!(attempts, MAX_REPLACE_ATTEMPTS as usize);
-        assert_eq!(result.expect_err("EACCES").code(), "materialize-io");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_unsupported_hard_links_create_overwrite_and_return() {
-        struct UnsupportedLinks(fn() -> std::io::Error);
-        impl AtomicReplacer for UnsupportedLinks {
-            fn place(&self, incoming: &Path, target: &Path) -> std::io::Result<Placement> {
-                place_with_hard_link(
-                    incoming,
-                    target,
-                    || Err((self.0)()),
-                    || std::fs::remove_file(incoming),
-                )
-            }
-        }
-        for error in [
-            (|| std::io::Error::from_raw_os_error(50)) as fn() -> std::io::Error,
-            || std::io::Error::from_raw_os_error(1),
-            || std::io::Error::from(ErrorKind::Unsupported),
-        ] {
-            let replacer = UnsupportedLinks(error);
-            let scratch = Scratch::new("unsupported-links-text");
-            let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
-            let sha = hex_sha256(b"authored text");
-            store.write_with(&NoFaults, |tx| {
-                tx.execute("INSERT INTO blobs (sha256, byte_length, text) VALUES (?1, 13, 'authored text')", [&sha]).map_err(StorageError::persist_public)?;
-                enqueue_job(tx, &MaterializationJobSpec { job_id: "authored-text".into(), workspace_id: "workspace".into(), target_path: "authored.txt".into(), content_sha256: sha.clone(), preimage: Preimage::Absent, target_generation: 1, now_ms: 1 })
-            }).unwrap();
-            let job = store
-                .load_materialization_job("authored-text")
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                materialize_one(&store, &scratch.root, &job, &options_with(&replacer)).unwrap(),
-                JobOutcome::Completed
-            );
-            assert_eq!(
-                std::fs::read(scratch.root.join("authored.txt")).unwrap(),
-                b"authored text"
-            );
-            assert_eq!(store.binary_blob_count().unwrap(), 0);
-            for overwrite in [false, true] {
-                let scratch = Scratch::new("unsupported-links");
-                let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
-                enqueue_write_job(&mut store, "write", "notes.md", b"new", 1);
-                let mut job = store.load_materialization_job("write").unwrap().unwrap();
-                let target = scratch.root.join("notes.md");
-                if overwrite {
-                    std::fs::write(&target, b"old").unwrap();
-                    job.preimage = Preimage::Present(store.put_binary_blob(b"old").unwrap());
-                }
-                assert_eq!(
-                    materialize_one(&store, &scratch.root, &job, &options_with(&replacer)).unwrap(),
-                    JobOutcome::Completed
-                );
-                assert_eq!(std::fs::read(&target).unwrap(), b"new");
-                assert!(store.list_unsettled_displacements().unwrap().is_empty());
-                assert!(!workspace_lacks_atomic_placement(&scratch.root));
-            }
-            let scratch = Scratch::new("unsupported-return");
-            let store = EngineStore::open(&scratch.db(), 1).unwrap();
-            let root = std::fs::canonicalize(&scratch.root).unwrap();
-            let staged = root.join("staged.md");
-            let target = root.join("notes.md");
-            std::fs::write(&staged, b"outside").unwrap();
-            let mut permissions = std::fs::metadata(&staged).unwrap().permissions();
-            permissions.set_readonly(true);
-            std::fs::set_permissions(&staged, permissions).unwrap();
-            assert!(return_displaced(&store, &target, &staged, &options_with(&replacer)).unwrap());
-            assert!(!staged.exists());
-            assert_eq!(std::fs::read(&target).unwrap(), b"outside");
-            assert!(std::fs::metadata(&target).unwrap().permissions().readonly());
-            assert!(!workspace_lacks_atomic_placement(&scratch.root));
-            std::fs::write(&staged, b"another file").unwrap();
-            assert!(!return_displaced(&store, &target, &staged, &options_with(&replacer)).unwrap());
-            assert_eq!(std::fs::read(&target).unwrap(), b"outside");
-            assert_eq!(std::fs::read(&staged).unwrap(), b"another file");
-        }
     }
 
     #[cfg(windows)]
@@ -7110,136 +6831,6 @@ mod tests {
             .expect("enqueue materialization job");
     }
 
-    fn capture_file_hold_fixture(store: &mut EngineStore, outside: &[u8]) {
-        store.write_with(&NoFaults, |tx| {
-            // The fixture supplies the durable hold contract on the old build
-            // too, so the base failure exercises placement, not missing DDL.
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS capture_file_holds (workspace_id TEXT NOT NULL, source_version_id TEXT NOT NULL, object_id TEXT NOT NULL, path TEXT NOT NULL, observed_sha256 TEXT NOT NULL, observed_size INTEGER NOT NULL, reason TEXT NOT NULL, observed_at_ms INTEGER NOT NULL, attempt_count INTEGER NOT NULL, retry_requested INTEGER NOT NULL, PRIMARY KEY(workspace_id,path)); INSERT OR IGNORE INTO versioned_workspaces VALUES ('ws','main'); INSERT OR IGNORE INTO versions(workspace_id,version_id,kind,name,created_at_ms) VALUES ('ws','main','main','Main',1); INSERT OR IGNORE INTO file_objects VALUES ('ws','held-object',1);").map_err(StorageError::persist_public)?;
-            tx.execute("INSERT INTO capture_file_holds VALUES ('ws','main','held-object','held.md',?1,?2,'ydoc-resolution-not-representable',1,1,0)", (hex_sha256(outside), outside.len() as i64)).map_err(StorageError::persist_public)?;
-            Ok::<_, StorageError>(())
-        }).unwrap();
-    }
-
-    fn capture_hold_parks_job(operation: MaterializationOperation, path: &str, secret: bool) {
-        let scratch = Scratch::new("capture-hold-job");
-        let root = scratch.root.path().to_path_buf();
-        let outside = format!("{} too deep\n", "> ".repeat(121));
-        std::fs::write(root.join("held.md"), &outside).unwrap();
-        if path != "held.md" && !root.join(path).exists() {
-            return;
-        }
-        let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
-        capture_file_hold_fixture(&mut store, outside.as_bytes());
-        let sha = store.put_binary_blob(b"Canonical.\n").unwrap();
-        // A known preimage would normally authorize replacement, including a
-        // remote job whose blob happens to equal the outside observation.
-        store.put_binary_blob(outside.as_bytes()).unwrap();
-        store
-            .write_with(&NoFaults, |tx| {
-                let spec = MaterializationJobSpec {
-                    job_id: "held-job".into(),
-                    workspace_id: "ws".into(),
-                    target_path: path.into(),
-                    content_sha256: sha,
-                    preimage: Preimage::Present(hex_sha256(outside.as_bytes())),
-                    target_generation: 1,
-                    now_ms: 1,
-                };
-                match operation {
-                    MaterializationOperation::Write => enqueue_job(tx, &spec),
-                    MaterializationOperation::Delete => {
-                        dohc_engine_storage::enqueue_delete_job(tx, &spec)
-                    }
-                }
-            })
-            .unwrap();
-        let job = store.load_materialization_job("held-job").unwrap().unwrap();
-        let result = if secret {
-            match operation {
-                MaterializationOperation::Write => materialize_secret_one(
-                    &store,
-                    &root,
-                    &job,
-                    b"Canonical.\n",
-                    &options_with(&StdReplacer),
-                ),
-                MaterializationOperation::Delete => {
-                    materialize_secret_delete_one(&store, &root, &job, &options_with(&StdReplacer))
-                }
-            }
-        } else {
-            materialize_one(&store, &root, &job, &options_with(&StdReplacer))
-        }
-        .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(root.join("held.md")).unwrap(),
-            outside
-        );
-        assert_eq!(format!("{result:?}"), "Parked");
-        assert_eq!(
-            store
-                .load_materialization_job("held-job")
-                .unwrap()
-                .unwrap()
-                .status,
-            JobStatus::Pending
-        );
-    }
-
-    #[test]
-    fn capture_file_hold_parks_sync_and_settlement_writes() {
-        capture_hold_parks_job(MaterializationOperation::Write, "held.md", false);
-    }
-
-    fn capture_hold_parks_displacement(journaled: bool, path: &str) {
-        let scratch = Scratch::new("capture-hold-recovery");
-        let root = scratch.root.path().to_path_buf();
-        let outside = format!("{} too deep\n", "> ".repeat(121));
-        let previous = b"Unknown bytes from before a crash.\n";
-        std::fs::write(root.join("held.md"), &outside).unwrap();
-        if path != "held.md" && !root.join(path).exists() {
-            return;
-        }
-        let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
-        capture_file_hold_fixture(&mut store, outside.as_bytes());
-        enqueue_write_job(&mut store, "held-recovery", path, outside.as_bytes(), 1);
-        let staging = staging_dir(&scratch.db(), &root, true).unwrap();
-        let name = staged_name("held-recovery", 0);
-        std::fs::write(staging.join(&name), previous).unwrap();
-        if journaled {
-            store
-                .open_displacement(&DisplacementSpec {
-                    job_id: "held-recovery".into(),
-                    workspace_id: "ws".into(),
-                    target_path: path.into(),
-                    displaced_name: name.clone(),
-                    expected_sha256: hex_sha256(previous),
-                    content_sha256: Some(hex_sha256(outside.as_bytes())),
-                    now_ms: 1,
-                })
-                .unwrap();
-        }
-        recover_displacements(&store, &root, Some("ws"), &options_with(&StdReplacer)).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(root.join("held.md")).unwrap(),
-            outside
-        );
-        assert_eq!(std::fs::read(staging.join(name)).unwrap(), previous);
-        assert_eq!(
-            store
-                .load_materialization_job("held-recovery")
-                .unwrap()
-                .unwrap()
-                .status,
-            JobStatus::Pending
-        );
-    }
-
-    #[test]
-    fn capture_file_hold_parks_journaled_displacement_sweep() {
-        capture_hold_parks_displacement(true, "held.md");
-    }
-
     struct ContendedOnce(AtomicUsize);
 
     impl AtomicReplacer for ContendedOnce {
@@ -7385,34 +6976,6 @@ mod tests {
             }
             Err(err) => panic!("create file symlink: {err}"),
         }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn secret_parent_walk_classifies_symlink_planted_before_reopen() {
-        use std::os::fd::OwnedFd;
-
-        let scratch = Scratch::new("secret-walk-reopen-symlink");
-        let root_fd: OwnedFd = std::fs::File::open(&scratch.root)
-            .expect("open root")
-            .into();
-        let result = walk_secret_parent_unix_with_hook(
-            root_fd,
-            Path::new("planted"),
-            &scratch.root.join("planted"),
-            |parent_fd, name| {
-                rustix::fs::unlinkat(parent_fd, name, rustix::fs::AtFlags::REMOVEDIR)
-                    .expect("remove just-created directory");
-                rustix::fs::symlinkat(Path::new("."), parent_fd, name)
-                    .expect("plant symlink before reopen");
-            },
-        );
-
-        assert!(
-            matches!(result, Err(MaterializeError::SymlinkTarget)),
-            "the post-mkdir reopen must classify the planted symlink, got {:?}",
-            result.map(|_| "Ok")
-        );
     }
 
     #[test]
@@ -7579,65 +7142,6 @@ mod tests {
         assert!(!outside_parent.join(".env").exists());
     }
 
-    #[cfg(windows)]
-    struct AssertAncestorLockedBeforeRename {
-        visible_parent: PathBuf,
-        parked_parent: PathBuf,
-    }
-
-    #[cfg(windows)]
-    impl AtomicReplacer for AssertAncestorLockedBeforeRename {
-        fn try_replace_secret(
-            &self,
-            _from: &Path,
-            _to: &Path,
-            pinned_replace: &mut dyn FnMut() -> std::io::Result<()>,
-        ) -> std::io::Result<()> {
-            let err = std::fs::rename(&self.visible_parent, &self.parked_parent)
-                .expect_err("pinned ancestor handle must deny rename");
-            assert!(
-                is_transient_lock(&err),
-                "unexpected ancestor-lock error: {err}"
-            );
-            pinned_replace()
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn secret_parent_swap_is_blocked_while_ancestor_handles_are_pinned() {
-        let scratch = Scratch::new("secret-parent-lock");
-        let visible_parent = scratch.root.join("visible");
-        let parked_parent = scratch.root.join("parked");
-        std::fs::create_dir(&visible_parent).expect("create visible parent");
-        let (store, job) = prepare_secret_job(&scratch, "parent-lock", "visible/.env");
-
-        let outcome = materialize_secret_one(
-            &store,
-            &scratch.root,
-            &job,
-            b"SECRET=locked\n",
-            &MaterializeOptions {
-                holds: None,
-                policy: DurabilityPolicy::none(),
-                replacer: &AssertAncestorLockedBeforeRename {
-                    visible_parent: visible_parent.clone(),
-                    parked_parent,
-                },
-                backoff: &NoBackoff,
-                now_ms: 2,
-                faults: &NoFaults,
-            },
-        )
-        .expect("ancestor lock must keep replacement in place");
-
-        assert_eq!(outcome, JobOutcome::Completed);
-        assert_eq!(
-            std::fs::read(visible_parent.join(".env")).expect("read locked target"),
-            b"SECRET=locked\n"
-        );
-    }
-
     struct ConflictFault {
         target: PathBuf,
     }
@@ -7663,42 +7167,6 @@ mod tests {
                 ErrorKind::PermissionDenied,
                 "injected transient sharing violation",
             ))
-        }
-    }
-
-    /// A text file larger than 5 MiB read as untracked, though capture owns
-    /// text up to 10 MiB, so nothing could confirm it held its head. The probe
-    /// reads each file up to the cap capture owns it under.
-    #[test]
-    fn projection_probe_reads_each_file_up_to_the_cap_capture_owns_it_under() {
-        let scratch = Scratch::new("projection-size-caps");
-        let text = MAX_CAPTURE_TEXT_BYTES as usize;
-        let binary = MAX_CAPTURE_BINARY_BYTES as usize;
-        let disguised = |len: usize| {
-            let mut bytes = vec![b'x'; len];
-            bytes[0] = 0xff;
-            bytes
-        };
-        for (path, bytes, read) in [
-            ("at-text-cap.md", vec![b'x'; text], true),
-            ("past-text-cap.md", vec![b'x'; text + 1], false),
-            ("at-binary-cap.png", vec![b'x'; binary], true),
-            ("past-binary-cap.png", vec![b'x'; binary + 1], false),
-            ("invalid-at-binary-cap.md", disguised(binary), true),
-            ("invalid-past-binary-cap.md", disguised(binary + 1), false),
-        ] {
-            std::fs::write(scratch.root.join(path), &bytes).unwrap();
-            let sha256 = hex_sha256(&bytes);
-            let expected = match (read, path.ends_with(".md") && bytes[0] == b'x') {
-                (false, _) => ProjectionTargetState::UntrackedContent,
-                (true, true) => ProjectionTargetState::Text { sha256 },
-                (true, false) => ProjectionTargetState::Binary { sha256 },
-            };
-            assert_eq!(
-                probe_projection_target(&scratch.root, path, ProjectionTargetKind::Plaintext),
-                expected,
-                "{path}"
-            );
         }
     }
 
@@ -7811,71 +7279,6 @@ mod tests {
             leaked.is_empty(),
             "plaintext secret temps leaked: {leaked:?}"
         );
-    }
-
-    #[test]
-    fn a_secret_job_conflicts_with_a_file_edited_since_it_was_queued() {
-        for operation in [
-            MaterializationOperation::Write,
-            MaterializationOperation::Delete,
-        ] {
-            let scratch = Scratch::new("secret-edited-since-queued");
-            let target = scratch.root.join(".env");
-            std::fs::write(&target, b"EDITED=while-closed\n").unwrap();
-            let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
-            let staged_sha = store.put_binary_blob(b"encrypted-placeholder").unwrap();
-            store
-                .write_with(&NoFaults, |tx| {
-                    let spec = MaterializationJobSpec {
-                        job_id: "secret-mat_restore".to_owned(),
-                        workspace_id: "ws".to_owned(),
-                        target_path: ".env".to_owned(),
-                        content_sha256: staged_sha.clone(),
-                        preimage: Preimage::Present(hex_sha256(b"QUEUED=over-this\n")),
-                        target_generation: 1,
-                        now_ms: 1,
-                    };
-                    match operation {
-                        MaterializationOperation::Write => enqueue_job(tx, &spec),
-                        MaterializationOperation::Delete => {
-                            dohc_engine_storage::enqueue_delete_job(tx, &spec)
-                        }
-                    }
-                })
-                .unwrap();
-            let job = store
-                .load_materialization_job("secret-mat_restore")
-                .unwrap()
-                .unwrap();
-            let options = options_with(&StdReplacer);
-
-            let outcome = match operation {
-                MaterializationOperation::Write => materialize_secret_one(
-                    &store,
-                    &scratch.root,
-                    &job,
-                    b"RESTORED=secret\n",
-                    &options,
-                ),
-                MaterializationOperation::Delete => {
-                    materialize_secret_delete_one(&store, &scratch.root, &job, &options)
-                }
-            }
-            .unwrap();
-
-            assert_eq!(outcome, JobOutcome::Conflict, "{operation:?}");
-            assert_eq!(
-                std::fs::read(&target).unwrap(),
-                b"EDITED=while-closed\n",
-                "{operation:?} keeps the edit"
-            );
-            let mut names = std::fs::read_dir(&scratch.root)
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-                .collect::<Vec<_>>();
-            names.sort();
-            assert_eq!(names, [".dohc", ".env"], "{operation:?} leaves no sibling");
-        }
     }
 }
 

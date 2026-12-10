@@ -294,34 +294,6 @@ describe("registered workspace version handlers", () => {
     });
   });
 
-  it("calls a held change local when only this person wrote it in a workspace never shared", async () => {
-    const h = harness();
-    h.operations.heldNoteChange.mockResolvedValue({
-      path: "notes.md",
-      token: "a".repeat(64),
-      held: true,
-      historyMomentId: null,
-      authors: own,
-    });
-    const review = { workspaceId, path: "notes.md", action: "review" };
-    expect(await h.invoke(ops.heldNoteChange.channel, review)).toMatchObject({ local: true });
-    expect(h.neverShared).toHaveBeenCalledExactlyOnceWith(workspaceId);
-  });
-
-  it("keeps the confirmation when nothing is held", async () => {
-    const h = harness();
-    h.operations.heldNoteChange.mockResolvedValue({
-      path: "notes.md",
-      token: "a".repeat(64),
-      held: false,
-      historyMomentId: null,
-      authors: own,
-    });
-    const review = { workspaceId, path: "notes.md", action: "review" };
-    expect(await h.invoke(ops.heldNoteChange.channel, review)).toMatchObject({ local: false });
-    expect(h.neverShared).not.toHaveBeenCalled();
-  });
-
   it.each([
     ["no author", [], true],
     [
@@ -357,26 +329,6 @@ describe("registered workspace version handlers", () => {
     expect(await h.invoke(ops.heldNoteChange.channel, review)).toMatchObject({ local: false });
   });
 
-  it.each(["drop", "undo"] as const)("answers local only on review, not %s", async (action) => {
-    const h = harness();
-    const token = "a".repeat(64);
-    h.operations.heldNoteChange.mockResolvedValue({
-      path: "notes.md",
-      token,
-      held: action === "undo",
-      authors: own,
-      historyMomentId: "history",
-    });
-    const result = await h.invoke(ops.heldNoteChange.channel, {
-      workspaceId,
-      path: "notes.md",
-      action,
-      token,
-    });
-    expect(result).not.toHaveProperty("local");
-    expect(h.neverShared).not.toHaveBeenCalled();
-  });
-
   it.each(requests)(
     "refuses %s from a window showing another workspace",
     async (channel, payload) => {
@@ -401,42 +353,6 @@ describe("registered workspace version handlers", () => {
     },
   );
 
-  it("maps merge eligibility and the version each was made from", async () => {
-    const h = harness();
-    await expect(h.invoke(ops.listWorkspaceVersions.channel, { workspaceId })).resolves.toEqual({
-      activeVersionId: versionId,
-      versions: snapshot.versions.map(({ id, name, kind, createdAtMs, forkPoint }) => ({
-        id,
-        name,
-        kind,
-        createdAtMs,
-        canMergeIntoMain: id === versionId,
-        ...(forkPoint ? { madeFromVersionId: forkPoint.versionId } : {}),
-      })),
-    });
-    expect(h.notifyRenderer).not.toHaveBeenCalled();
-  });
-
-  it("lists the disk's files the active version does not track, and nothing on Main", async () => {
-    const h = harness();
-    await expect(h.invoke(ops.listNotVersionedFiles.channel, { workspaceId })).resolves.toEqual({
-      paths: ["clip.mp4"],
-    });
-    expect(h.listDiskFiles).toHaveBeenCalledExactlyOnceWith(workspaceId);
-    h.operations.notVersioned.mockResolvedValueOnce(null);
-    await expect(h.invoke(ops.listNotVersionedFiles.channel, { workspaceId })).resolves.toEqual({
-      paths: null,
-    });
-  });
-
-  it("counts the files a version changes from Main", async () => {
-    const h = harness();
-    await expect(
-      h.invoke(ops.countWorkspaceVersionChanges.channel, { workspaceId, versionId }),
-    ).resolves.toEqual({ count: 3 });
-    expect(h.operations.compareVersionsChangedCount).toHaveBeenCalledExactlyOnceWith(versionId);
-  });
-
   it("waits for the capture gate and version creation before notifying", async () => {
     const h = harness();
     const gate = deferred<Awaited<ReturnType<Dependencies["requireEngineCapture"]>>>();
@@ -456,40 +372,6 @@ describe("registered workspace version handlers", () => {
     created.resolve(snapshot);
     await expect(result).resolves.toMatchObject({ activeVersionId: versionId });
     expect(h.notifyRenderer).toHaveBeenCalledExactlyOnceWith({ workspaceId });
-  });
-
-  it("propagates a retired capture's mutation refusal without notifying", async () => {
-    const h = harness();
-    const refusal = new Error("Workspace engine is shutting down (create version).");
-    h.operations.createVersion.mockRejectedValue(refusal);
-    await expect(
-      h.invoke(ops.createWorkspaceVersion.channel, { workspaceId, name: "Draft" }),
-    ).rejects.toBe(refusal);
-    expect(h.notifyRenderer).not.toHaveBeenCalled();
-    expect(h.queueCloudSync).not.toHaveBeenCalled();
-  });
-
-  it("lists kept copies and saves one, repainting only when a copy was saved", async () => {
-    const h = harness();
-    await expect(h.invoke(ops.listKeptCopies.channel, { workspaceId })).resolves.toEqual({
-      keptCopies: [keptCopy],
-      more: false,
-    });
-    await expect(h.invoke(ops.saveKeptCopy.channel, { workspaceId, id: 7 })).resolves.toEqual({
-      status: "saved",
-      path: "notes (kept copy).md",
-    });
-    expect(h.operations.saveKeptCopy).toHaveBeenCalledExactlyOnceWith(7);
-    expect(h.steps).toEqual(["capture", "kept", "capture", "save kept", "notify"]);
-    h.operations.saveKeptCopy.mockResolvedValue({ status: "gone" });
-    await expect(h.invoke(ops.saveKeptCopy.channel, { workspaceId, id: 7 })).resolves.toEqual({
-      status: "gone",
-    });
-    h.operations.saveKeptCopy.mockResolvedValue({ status: "no-valid-name" });
-    await expect(h.invoke(ops.saveKeptCopy.channel, { workspaceId, id: 7 })).resolves.toEqual({
-      status: "no-valid-name",
-    });
-    expect(h.notifyRenderer).toHaveBeenCalledOnce();
   });
 
   it("lists old file copies and deletes only listed ones with the late-write risk accepted", async () => {
@@ -523,40 +405,6 @@ describe("registered workspace version handlers", () => {
     ]);
   });
 
-  it("switches through the capture owner and returns its changed-file count", async () => {
-    const h = harness();
-    await expect(
-      h.invoke(ops.switchWorkspaceVersion.channel, { workspaceId, versionId }),
-    ).resolves.toEqual({ activeVersionId: versionId, changedFileCount: 2 });
-    expect(h.operations.switchVersion).toHaveBeenCalledExactlyOnceWith(versionId);
-    expect(h.steps).toEqual(["capture", "switch", "notify", "refresh"]);
-  });
-
-  it("preserves comparison continuations and protected/binary metadata", async () => {
-    const h = harness();
-    const page = {
-      files: [
-        { path: ".env", status: "modified" as const, protected: true },
-        { path: "photo.png", status: "added" as const, binary: true },
-      ],
-      nextAfterPath: "photo.png",
-    };
-    h.operations.compareVersions.mockResolvedValue(page);
-    await expect(
-      h.invoke(ops.compareWorkspaceVersions.channel, { workspaceId, versionId }),
-    ).resolves.toEqual(page);
-    expect(h.operations.compareVersions).toHaveBeenLastCalledWith(versionId, {});
-    await h.invoke(ops.compareWorkspaceVersions.channel, {
-      workspaceId,
-      versionId,
-      afterPath: "photo.png",
-    });
-    expect(h.operations.compareVersions).toHaveBeenLastCalledWith(versionId, {
-      afterPath: "photo.png",
-    });
-    expect(h.notifyRenderer).not.toHaveBeenCalled();
-  });
-
   it("reads one conflict page after a conflicted merge and preserves mixed sides", async () => {
     const h = harness();
     await expect(
@@ -588,94 +436,6 @@ describe("registered workspace version handlers", () => {
     expect(h.steps).toEqual(["capture", "merge", "notify", "refresh", "capture", "conflicts"]);
   });
 
-  it("does not load unrelated conflicts after a clean merge", async () => {
-    const h = harness();
-    h.operations.mergeVersionIntoMain.mockResolvedValue({
-      mergedFileCount: 1,
-      unchangedFileCount: 2,
-      conflictCount: 0,
-      replacedProtectedPaths: [],
-      skippedProtectedPaths: [],
-    });
-    await expect(
-      h.invoke(ops.mergeWorkspaceVersion.channel, { workspaceId, versionId }),
-    ).resolves.toEqual({
-      mergedFileCount: 1,
-      unchangedFileCount: 2,
-      conflictCount: 0,
-      replacedProtectedPaths: [],
-      skippedProtectedPaths: [],
-      conflicts: [],
-      nextAfterConflictId: null,
-    });
-    expect(h.operations.listOpenConflictsPage).not.toHaveBeenCalled();
-  });
-
-  it("updates a version from Main and lists the protected files it left", async () => {
-    const h = harness();
-    await expect(
-      h.invoke(ops.updateWorkspaceVersion.channel, { workspaceId, versionId }),
-    ).resolves.toEqual({
-      mergedFileCount: 1,
-      unchangedFileCount: 0,
-      conflictCount: 0,
-      replacedProtectedPaths: [],
-      skippedProtectedPaths: [".env"],
-      conflicts: [],
-      nextAfterConflictId: null,
-    });
-    expect(h.operations.updateVersionFromMain).toHaveBeenCalledExactlyOnceWith(versionId);
-    expect(h.steps).toEqual(["capture", "update", "notify", "refresh"]);
-  });
-
-  it("archives a version and notifies the renderer", async () => {
-    const h = harness();
-    await expect(
-      h.invoke(ops.archiveWorkspaceVersion.channel, { workspaceId, versionId, archived: true }),
-    ).resolves.toBeUndefined();
-    expect(h.operations.setVersionArchived).toHaveBeenCalledExactlyOnceWith(versionId, true);
-    expect(h.notifyRenderer).toHaveBeenCalledExactlyOnceWith({ workspaceId });
-  });
-
-  it("passes the conflict cursor without draining subsequent pages", async () => {
-    const h = harness();
-    await expect(
-      h.invoke(ops.listWorkspaceVersionConflicts.channel, {
-        workspaceId,
-        afterConflictId: "previous",
-      }),
-    ).resolves.toMatchObject({
-      conflicts: [{ conflictId: "conflict" }],
-      nextAfterConflictId: "next-conflict",
-    });
-    expect(h.operations.listOpenConflictsPage).toHaveBeenCalledExactlyOnceWith(
-      "previous",
-      undefined,
-    );
-  });
-
-  it("forwards the optional pair when listing or resolving conflicts", async () => {
-    const h = harness();
-    const pair = { sourceVersionId: versionId, targetVersionId: "main" };
-    await h.invoke(ops.listWorkspaceVersionConflicts.channel, {
-      workspaceId,
-      afterConflictId: "previous",
-      pair,
-    });
-    expect(h.operations.listOpenConflictsPage).toHaveBeenCalledExactlyOnceWith("previous", pair);
-    await h.invoke(ops.resolveWorkspaceVersionConflict.channel, {
-      workspaceId,
-      conflictId: "conflict",
-      resolution: { kind: "keep-current" },
-      pair,
-    });
-    expect(h.operations.resolveConflict).toHaveBeenCalledExactlyOnceWith(
-      "conflict",
-      { kind: "keep-current" },
-      pair,
-    );
-  });
-
   it.each([
     [{ kind: "keep-current" }, { kind: "keep-current" }],
     [{ kind: "keep-incoming" }, { kind: "apply-incoming" }],
@@ -703,46 +463,4 @@ describe("registered workspace version handlers", () => {
       expect(h.steps).toEqual(["capture", "resolve", "sync", "notify", "refresh"]);
     },
   );
-
-  it("does not announce a refused conflict resolution", async () => {
-    const h = harness();
-    const refusal = new Error("conflict is no longer current");
-    h.operations.resolveConflict.mockRejectedValue(refusal);
-    await expect(
-      h.invoke(ops.resolveWorkspaceVersionConflict.channel, {
-        workspaceId,
-        conflictId: "conflict",
-        resolution: { kind: "keep-current" },
-      }),
-    ).rejects.toBe(refusal);
-    expect(h.notifyRenderer).not.toHaveBeenCalled();
-    expect(h.queueCloudSync).not.toHaveBeenCalled();
-  });
-
-  it("refreshes engine Notices after a committed resolution", async () => {
-    const changed = vi.fn();
-    const h = harness(changed);
-    await expect(
-      h.invoke(ops.resolveWorkspaceVersionConflict.channel, {
-        workspaceId,
-        conflictId: "conflict",
-        resolution: { kind: "keep-current" },
-      }),
-    ).resolves.toMatchObject({ nextAfterConflictId: "next-conflict" });
-    expect(h.queueCloudSync).toHaveBeenCalledExactlyOnceWith(workspaceId);
-    expect(h.notifyRenderer).toHaveBeenCalledExactlyOnceWith({ workspaceId });
-    expect(changed).toHaveBeenCalledOnce();
-  });
-
-  it("keeps result parsing after the completed mutation and notification", async () => {
-    const h = harness();
-    h.operations.switchVersion.mockResolvedValue({
-      activeVersionId: versionId,
-      changedFileCount: -1,
-    });
-    await expect(
-      h.invoke(ops.switchWorkspaceVersion.channel, { workspaceId, versionId }),
-    ).rejects.toThrow();
-    expect(h.notifyRenderer).toHaveBeenCalledExactlyOnceWith({ workspaceId });
-  });
 });

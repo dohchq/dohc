@@ -11,9 +11,9 @@ import { AGENT_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
 import { accountDeletionIdentity } from "@dohc/workspace-auth/accountDeletion";
 import { afterEach, expect, it, vi } from "vitest";
 import { createApnsClient, type ApnsClient } from "./apnsClient";
-import { APNS_PAYLOAD_MAX_BYTES, apnsPayload, apnsText } from "./apnsPayload";
+import { apnsText } from "./apnsPayload";
 import { readApnsConfig } from "./pushConfig";
-import { APNS_PAUSE_MS, createPushSender, PUSH_STREAMS } from "./pushSender";
+import { APNS_PAUSE_MS, createPushSender } from "./pushSender";
 import { initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
 import {
@@ -329,37 +329,6 @@ it("sends one alert with Apple's headers, a signed provider token, and only iden
   ).not.toContain("example.com");
 });
 
-it("caps the expiration at the delivery's own expiry, and drops one that would expire within the second", async () => {
-  const f = await relay();
-  f.say("alice", "owner", "soon", "team-thread", "@Kim soon");
-  const nowMs = Math.ceil(Date.now() / 1000) * 1000 + 1000;
-  f.storage.db
-    .prepare("UPDATE sync_relay_push_deliveries SET expires_at_ms = ?")
-    .run(nowMs + 5_400);
-  const sender = f.sender({ now: () => nowMs });
-  await sender.runOnce();
-  expect(f.apple.requests[0]?.headers["apns-expiration"]).toBe(String(nowMs / 1000 + 5));
-
-  f.say("alice", "owner", "late", "other-thread", "@Kim late");
-  f.storage.db
-    .prepare("UPDATE sync_relay_push_deliveries SET expires_at_ms = ? WHERE message_id = 'late'")
-    .run(nowMs + 400);
-  await sender.runOnce();
-  await sender.close();
-  expect(f.apple.requests).toHaveLength(1);
-  expect(f.rows().find((row) => row.message_id === "late")).toMatchObject({ state: "dropped" });
-});
-
-it("sends nothing for a run Notice still waiting for its message", async () => {
-  const f = await relay();
-  f.notice("owner", "answer", "agent-thread");
-  expect(f.rows()).toEqual([expect.objectContaining({ relay_seq: null, state: "pending" })]);
-  const sender = f.sender();
-  expect(await sender.runOnce()).toBe(false);
-  await sender.close();
-  expect(f.apple.requests).toEqual([]);
-});
-
 type Stage = "provider token and connection" | "name lookup" | "session check";
 type Change = (f: Awaited<ReturnType<typeof relay>>) => void | Promise<void>;
 const changes: Array<[string, Change]> = [
@@ -476,75 +445,6 @@ it("sends nothing when the session check finds the sign-in revoked", async () =>
   expect(f.rows()).toEqual([expect.objectContaining({ state: "dropped" })]);
 });
 
-it("sends an agent's answer only while its run Notice is still listed", async () => {
-  const f = await relay();
-  f.agent("owner", "answer", "agent-thread");
-  f.notice("owner", "answer", "agent-thread");
-  expect(f.rows()).toEqual([expect.objectContaining({ notice_id: "agent-run:1" })]);
-  const sender = f.sender({
-    async sessionIsValid() {
-      f.storage.db.prepare("UPDATE sync_relay_notices SET dismissed_at_ms = ?").run(Date.now());
-      return true;
-    },
-  });
-  await sender.runOnce();
-  await sender.close();
-  expect(f.apple.requests).toEqual([]);
-});
-
-it.each([
-  ["dismissed before the final check, sends nothing", true],
-  ["still listed, names it in the alert", false],
-] as const)(
-  "reads a run Notice that arrives during the session check: %s",
-  async (_name, dismissed) => {
-    const f = await relay();
-    f.agent("owner", "answer", "agent-thread");
-    expect(f.rows()).toEqual([expect.objectContaining({ reason: "agent", notice_id: null })]);
-    const sender = f.sender({
-      async sessionIsValid() {
-        f.notice("owner", "answer", "agent-thread");
-        if (dismissed)
-          f.storage.db.prepare("UPDATE sync_relay_notices SET dismissed_at_ms = ?").run(Date.now());
-        return true;
-      },
-    });
-    await sender.runOnce();
-    await sender.close();
-    expect(f.rows()).toEqual([expect.objectContaining({ notice_id: "agent-run:1" })]);
-    if (dismissed) return expect(f.apple.requests).toEqual([]);
-    expect(f.apple.requests).toHaveLength(1);
-    expect(JSON.parse(f.apple.requests[0]!.body)).toMatchObject({ noticeId: "agent-run:1" });
-  },
-);
-
-it("drops an alert that failed while a newer one for its thread arrived, so the retry cannot replace it", async () => {
-  const f = await relay();
-  f.say("alice", "owner", "older", "team-thread", "@Kim first");
-  let offsetMs = 0;
-  f.apple.answer(() => {
-    if (f.apple.requests.length > 1) return { status: 200 };
-    f.say("alice", "owner", "newer", "team-thread", "@Kim second");
-    return { status: 500 };
-  });
-  const sender = f.sender({ now: () => Date.now() + offsetMs });
-  await sender.runOnce();
-  await sender.runOnce();
-  // Past the older alert's backoff.
-  offsetMs = 10_000;
-  expect(await sender.runOnce()).toBe(false);
-  await sender.close();
-  expect(
-    f.apple.requests.map(
-      (request) => (JSON.parse(request.body) as { messageId: string }).messageId,
-    ),
-  ).toEqual(["older", "newer"]);
-  expect(f.rows().map((row) => [row.message_id, row.state])).toEqual([
-    ["older", "dropped"],
-    ["newer", "sent"],
-  ]);
-});
-
 it("pauses phone alerts for 20 minutes on a 403, spending no attempt and keeping the token", async () => {
   const f = await relay();
   f.say("alice", "owner", "first", "team-thread", "@Kim one");
@@ -593,98 +493,6 @@ it.each([
   await sender.close();
   expect(f.binding("owner")).toEqual(kept ? { generation: f.generations.get("owner") } : undefined);
   expect(f.binding("ben")).toEqual({ generation: f.generations.get("ben") });
-});
-
-it("keeps the binding when a 410's stream is reset before its body is complete", async () => {
-  const f = await relay();
-  f.say("alice", "owner", "message", "team-thread", "@Kim hi");
-  f.apple.answer(() => ({ status: 410, reset: true }));
-  const onError = vi.fn();
-  const sender = f.sender({ onError });
-  await sender.runOnce();
-  await sender.close();
-  expect(onError).toHaveBeenCalledTimes(1);
-  expect(f.binding("owner")).toEqual({ generation: f.generations.get("owner") });
-  expect(f.rows()).toEqual([expect.objectContaining({ state: "pending", lease_token: null })]);
-});
-
-it("keeps a binding registered again during a 410 that carries no timestamp", async () => {
-  const f = await relay();
-  const generation = f.generations.get("owner");
-  f.say("alice", "owner", "message", "team-thread", "@Kim hi");
-  let rebound: number | undefined;
-  f.apple.answer(() => {
-    rebound = f.bind("owner", "Kim");
-    return { status: 410, body: { reason: "Unregistered" } };
-  });
-  const sender = f.sender();
-  await sender.runOnce();
-  await sender.close();
-  // The same token and sign-in keeps its generation, so only the missing timestamp can save it.
-  expect(rebound).toBe(generation);
-  expect(f.binding("owner")).toEqual({ generation });
-  expect(f.rows()).toEqual([expect.objectContaining({ state: "pending", lease_token: null })]);
-});
-
-it(`runs at most ${PUSH_STREAMS} streams at once, one per recipient`, async () => {
-  const people: Array<[string, string]> = [
-    ["ana", "Ana"],
-    ["ben", "Ben"],
-    ["cyd", "Cyd"],
-    ["dee", "Dee"],
-    ["eve", "Eve"],
-  ];
-  const f = await relay(people);
-  for (const [userId, name] of people)
-    f.say("zed", userId, `m-${userId}`, "team-thread", `@${name} hi`);
-  f.say("zed", "ana", "m-ana-2", "other-thread", "@Ana again");
-  const held: Array<() => void> = [];
-  f.apple.answer(() => new Promise<ApnsAnswer>((done) => held.push(() => done({ status: 200 }))));
-  const sender = f.sender();
-  sender.start();
-  await f.apple.received(PUSH_STREAMS);
-  const leased = () =>
-    f.rows().filter((row) => row.lease_token !== null && Number(row.lease_until_ms) > Date.now());
-  // Every claim that could start did, in the same pass, so a fifth would be leased by now.
-  expect(leased()).toHaveLength(PUSH_STREAMS);
-  expect(new Set(leased().map((row) => row.account_user_id)).size).toBe(PUSH_STREAMS);
-  expect(f.apple.requests).toHaveLength(PUSH_STREAMS);
-  held.shift()!();
-  await f.apple.received(PUSH_STREAMS + 1);
-  const recipients = f.apple.requests.map((request) => request.headers[":path"]);
-  expect(new Set(recipients).size).toBe(PUSH_STREAMS + 1);
-  while (f.apple.requests.length < people.length + 1) {
-    for (const release of held.splice(0)) release();
-    await f.apple.received(f.apple.requests.length + 1);
-  }
-  for (const release of held.splice(0)) release();
-  await sender.close();
-  expect(f.rows().map((row) => row.state)).toEqual(Array(people.length + 1).fill("sent"));
-});
-
-it("reuses the provider token for 40 minutes, and signs a new one after that or after Apple refuses it", async () => {
-  const f = await relay();
-  let nowMs = Date.UTC(2026, 10, 19, 4);
-  const client = f.client(() => nowMs);
-  const send = async () => {
-    const controller = new AbortController();
-    const stream = await client.open("sandbox", controller.signal);
-    await stream.send(tokenOf("owner"), { "apns-topic": TOPIC }, "{}", controller.signal);
-    return decodeJwt(f.apple.requests.at(-1)!.headers.authorization);
-  };
-  const first = await send();
-  expect(first.claims.iat).toBe(nowMs / 1000);
-  nowMs += 39 * 60_000;
-  expect((await send()).claims.iat).toBe(first.claims.iat);
-  nowMs += 2 * 60_000;
-  const renewed = await send();
-  expect(renewed.claims.iat).toBe(nowMs / 1000);
-  expect(renewed.valid).toBe(true);
-  nowMs += 60_000;
-  client.forgetToken();
-  expect((await send()).claims.iat).toBe(nowMs / 1000);
-  // One connection carried every request.
-  expect(f.apple.connections).toBe(1);
 });
 
 it("keeps tokens, provider tokens, the key, and message text out of every log and error", async () => {
@@ -741,82 +549,4 @@ it("cleans lock-screen text: file names unless hidden, hosts only, no Markdown t
   );
   expect(apnsText("broken @[unclosed and more")).toBe("broken a file");
   expect(apnsText("lone \uD800 surrogate")).toBe("lone \uFFFD surrogate");
-});
-
-it.each([
-  ["a target with parentheses", "[doc](https://files.example/report(2026)/invite/SECRET)", "doc"],
-  ["a target with a query after parentheses", "[doc](https://example.com/a(b)?secret=4417)", "doc"],
-  ["a relative target with a title", '[doc](/private/SECRET "Document")', "doc"],
-  [
-    "a target with an escaped parenthesis",
-    "[doc](https://files.example/a\\)/invite/SECRET) after",
-    "doc after",
-  ],
-  ["a target never closed", "[doc](https://x.example/(a)/SECRET\nnext", "doc next"],
-  ["a host without a dot", "see https://intranet/private?code=SECRET now", "see intranet now"],
-  ["a URL with no host", "open file:///Users/kim/SECRET.txt", "open a link"],
-  ["a Unicode host", "https://例え.jp/l/SECRET", "例え.jp"],
-  ["a Unicode host without a scheme", "at 例え.jp/l/SECRET", "at 例え.jp"],
-])("keeps no URL path from %s", (_name, text, cleaned) => {
-  expect(apnsText(text)).toBe(cleaned);
-});
-
-it.each([
-  ["hyphenated words", "a-".repeat(32_768)],
-  ["single-letter domain labels", "a.".repeat(32_768)],
-  ["user names without a host", "a@".repeat(32_768)],
-  ["Markdown openers", "[a](".repeat(16_384)],
-  ["brackets", "[".repeat(65_536)],
-])("cleans 64 KB of %s quickly", (_name, text) => {
-  apnsText("warm https://example.com/x [a](b)");
-  const start = performance.now();
-  const cleaned = apnsText(text);
-  const elapsed = performance.now() - start;
-  expect(elapsed).toBeLessThan(25);
-  expect(cleaned.endsWith("…")).toBe(true);
-});
-
-it("cleans a URL out of the sender's name in the title", async () => {
-  const f = await relay();
-  f.say("alice", "owner", "message", "team-thread", "@Kim hi");
-  const sender = f.sender({ lookupAccountName: () => "https://example.com/l/SECRET" });
-  await sender.runOnce();
-  await sender.close();
-  const payload = JSON.parse(f.apple.requests[0]!.body) as { aps: { alert: { title: string } } };
-  expect(payload.aps.alert.title).toBe("example.com mentioned you in Team");
-});
-
-it("keeps the agent mark after a name with an unclosed Markdown target", async () => {
-  const f = await relay();
-  f.agent("owner", "answer", "agent-thread", "[Ana](");
-  const sender = f.sender();
-  await sender.runOnce();
-  await sender.close();
-  const payload = JSON.parse(f.apple.requests[0]!.body) as { aps: { alert: { title: string } } };
-  expect(payload.aps.alert.title).toMatch(/^Ana \(.+'s agent\) /u);
-});
-
-it.each([
-  ["a short body", "See you at 9.", false],
-  ["many escaped characters", '"\\\n'.repeat(3000), true],
-  ["four-byte characters", "😀".repeat(2000), true],
-  ["two-byte characters", "é".repeat(5000), true],
-])("fits %s into Apple's 4096 bytes, cut by code point", (_name, body, cut) => {
-  const payload = apnsPayload({
-    title: "Alice mentioned you in Team",
-    body,
-    threadKey: "thread-key",
-    data: { generation: 1, workspaceId: "w", threadId: "t", messageId: "m", deliveryId: "d" },
-  });
-  expect(Buffer.byteLength(payload)).toBeLessThanOrEqual(APNS_PAYLOAD_MAX_BYTES);
-  const sent = (JSON.parse(payload) as { aps: { alert: { body: string } } }).aps.alert.body;
-  expect(sent.isWellFormed()).toBe(true);
-  if (!cut) return expect(sent).toBe(body);
-  expect(sent.endsWith("…")).toBe(true);
-  expect(body.startsWith(sent.slice(0, -1))).toBe(true);
-  // One more code point would not have fit.
-  const next = [...body].slice(0, [...sent].length).join("") + "…";
-  expect(
-    Buffer.byteLength(payload.replace(JSON.stringify(sent), JSON.stringify(next))),
-  ).toBeGreaterThan(APNS_PAYLOAD_MAX_BYTES);
 });

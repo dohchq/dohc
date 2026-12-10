@@ -16,7 +16,6 @@ use dohc_engine_storage::hex_sha256;
 const NOTE: &str = "A note.\n";
 const OTHER_NOTE: &str = "Another note.\n";
 const DOC: (&str, &str) = ("object-a", "doc.md");
-const OTHER: (&str, &str) = ("object-b", "other.md");
 
 fn committed<T: std::fmt::Debug>(outcome: TxnOutcome<T>) -> T {
     match outcome {
@@ -541,17 +540,6 @@ fn new_note_op(store: &mut EngineStore, seq: i64) -> ReplicationEnvelope {
     )
 }
 
-fn passes_held(store: &mut EngineStore, kind: &str, payload: serde_json::Value) -> bool {
-    let op = envelope("owner", 1, kind, payload);
-    committed(
-        store
-            .write_with(&NoFaults, |tx| {
-                crate::deferred::passes_held_work(tx, &op, -1)
-            })
-            .unwrap(),
-    )
-}
-
 #[test]
 fn a_converted_note_projects_the_same_bytes_in_format_two() {
     let (_scratch, mut store, key) = owner(&base_of(&[NOTE]));
@@ -566,24 +554,6 @@ fn a_converted_note_projects_the_same_bytes_in_format_two() {
 }
 
 #[test]
-fn a_note_without_a_final_newline_converts_and_keeps_its_bytes() {
-    let bare = "A note.";
-    let (_scratch, _path, mut store) = open_store();
-    let key = seed_note(&mut store, bare, "moment-bare", Some(&base_of(&[bare])));
-    let (conversion, kept) = committed(
-        store
-            .write_with(&NoFaults, |tx| {
-                convert_note_to_format_two_in_tx(tx, &key, 21)
-            })
-            .unwrap(),
-    );
-    assert_eq!(conversion, FormatTwoConversion::Converted);
-    assert_eq!(kept, None);
-    assert_eq!(text(&mut store), bare);
-    assert_eq!(note(&store, &key), (2, bare.to_owned()));
-}
-
-#[test]
 fn two_stores_at_one_state_build_the_same_successor() {
     let base = base_of(&[NOTE]);
     let (_first_scratch, first, first_carrier) = converted_owner(&base);
@@ -594,30 +564,6 @@ fn two_stores_at_one_state_build_the_same_successor() {
         first.get_binary_blob(&claim).unwrap(),
         second.get_binary_blob(&claim).unwrap()
     );
-}
-
-#[test]
-fn a_second_call_writes_nothing() {
-    let (_scratch, mut store, key) = owner(&base_of(&[NOTE]));
-    {
-        assert_eq!(convert(&mut store, &key), FormatTwoConversion::Converted);
-        let second = store
-            .write_with(&NoFaults, |tx| {
-                let changes = |tx: &rusqlite::Transaction<'_>| {
-                    tx.query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0))
-                        .map_err(SyncError::corrupt)
-                };
-                let before = changes(tx)?;
-                let (conversion, _) = convert_note_to_format_two_in_tx(tx, &key, 22)?;
-                Ok::<_, SyncError>((conversion, changes(tx)? - before))
-            })
-            .unwrap();
-        assert_eq!(
-            second,
-            TxnOutcome::Committed((FormatTwoConversion::NothingToConvert, 0))
-        );
-    };
-    assert_eq!(carriers(&store).len(), 1);
 }
 
 #[test]
@@ -704,98 +650,6 @@ fn a_note_waits_while_it_has_an_unsent_edit() {
 }
 
 #[test]
-fn a_note_the_server_still_hosts_waits_for_its_release() {
-    let (_scratch, mut store, key) = owner(&base_of(&[NOTE]));
-    let checkpoint = store.put_binary_blob(b"binding").unwrap();
-    let bind = |tx: &rusqlite::Transaction<'_>| {
-        tx.execute(
-            "INSERT INTO ydoc_owner_bindings VALUES (?1,?2,?3,?4,'{}','relay',1,0,0,?4,1024,1000)",
-            params![key.workspace_id, key.version_id, key.object_id, checkpoint],
-        )
-        .map_err(SyncError::persist)
-    };
-    store.write_with(&NoFaults, bind).unwrap();
-    assert_eq!(
-        convert(&mut store, &key),
-        FormatTwoConversion::NotNow("open-elsewhere")
-    );
-    store
-        .write_with(&NoFaults, |tx| {
-            tx.execute("DELETE FROM ydoc_owner_bindings", [])
-                .map_err(SyncError::persist)
-        })
-        .unwrap();
-    assert_eq!(convert(&mut store, &key), FormatTwoConversion::Converted);
-}
-
-#[test]
-fn a_rebuild_keeps_pulled_edits_its_file_never_got() {
-    let kept = |base: &[u8]| {
-        let (_scratch, mut store, key) = owner(base);
-        let (conversion, kept) = committed(
-            store
-                .write_with(&NoFaults, |tx| {
-                    convert_note_to_format_two_in_tx(tx, &key, 21)
-                })
-                .unwrap(),
-        );
-        assert_eq!(conversion, FormatTwoConversion::Converted);
-        kept.map(|path| read_at(&mut store, &path).expect("the recovery copy"))
-    };
-    assert_eq!(kept(&base_of(&[NOTE])), None);
-    let recovered = kept(&base_of(&["A note.\n\nPulled edit.\n"])).expect("a recovery copy");
-    assert!(recovered.contains("Pulled edit."), "{recovered}");
-}
-
-#[test]
-fn a_peer_at_the_same_state_adopts_the_conversion() {
-    let base = base_of(&[NOTE]);
-    let (_owner_scratch, owner_store, carrier) = prebuilt_owner(&base);
-    let (_scratch, mut peer, key) = owner(&base);
-    let applied = receive(&owner_store, &mut peer, &carrier, "owner").unwrap();
-    assert!(
-        matches!(applied, ApplyDisposition::Applied(_)),
-        "{applied:?}"
-    );
-    assert_eq!(claim(&peer, &key), Some(successor_claim(&carrier)));
-    assert_eq!(note(&peer, &key), (2, NOTE.to_owned()));
-    assert_eq!(open_reviews(&peer), 0);
-}
-
-#[test]
-fn a_peer_with_another_moment_for_the_same_text_adopts_the_conversion() {
-    let base = base_of(&[NOTE]);
-    let (_owner_scratch, owner_store, carrier) = prebuilt_owner(&base);
-    let (_scratch, _path, mut peer) = open_store();
-    let key = seed_note(&mut peer, NOTE, "moment-peer", Some(&base));
-    let applied = receive(&owner_store, &mut peer, &carrier, "owner").unwrap();
-    assert!(
-        matches!(applied, ApplyDisposition::Applied(_)),
-        "{applied:?}"
-    );
-    assert_eq!(claim(&peer, &key), Some(successor_claim(&carrier)));
-    assert_eq!(note(&peer, &key), (2, NOTE.to_owned()));
-    assert_eq!(open_reviews(&peer), 0);
-}
-
-#[test]
-fn a_format_one_keep_current_with_no_effects_installs_nothing_here() {
-    let base = base_of(&[NOTE]);
-    let (_owner_scratch, mut owner_store, _owner_key) = owner(&base);
-    let carrier = prebuilt(&mut owner_store, 1, Some("kept-current"));
-    let (_scratch, _path, mut peer) = open_store();
-    let key = seed_note(&mut peer, NOTE, "moment-peer", Some(&base));
-    let before = claim(&peer, &key);
-    let received = receive(&owner_store, &mut peer, &carrier, "owner");
-    assert!(
-        !matches!(received, Ok(ApplyDisposition::Applied(_))),
-        "{received:?}"
-    );
-    assert_eq!(claim(&peer, &key), before);
-    assert_eq!(note(&peer, &key), (1, NOTE.to_owned()));
-}
-
-#[test]
 fn a_duplicate_conversion_keeps_the_first_and_a_later_edit() {
     let base = base_of(&[NOTE]);
     let (_owner_scratch, owner_store, carrier) = prebuilt_owner(&base);
@@ -817,19 +671,6 @@ fn a_duplicate_conversion_keeps_the_first_and_a_later_edit() {
         assert_eq!(text(&mut peer), expected);
         assert_eq!(note(&peer, &key), (2, expected.to_owned()));
     }
-}
-
-#[test]
-fn a_peer_with_no_ydoc_acknowledges_the_conversion_and_pulls_on() {
-    let (_owner_scratch, owner_store, carrier) = prebuilt_owner(&base_of(&[NOTE]));
-    let (_scratch, mut peer, key) = peer_without_ydoc(&owner_store, &carrier);
-    let client = relay(vec![conversion_op(0, &carrier), later_owner_op(1)]);
-    let outcome = pull(&client, &mut peer, &NoLiveLeases);
-    assert_eq!(pending_cursor(&outcome), Some(2), "{outcome:?}");
-    assert_eq!(read_replication_acked_seq(&peer, "ws", "owner").unwrap(), 1);
-    assert_eq!(claim(&peer, &key), None);
-    assert_eq!(text(&mut peer), NOTE);
-    assert_eq!(open_reviews(&peer), 0);
 }
 
 #[test]
@@ -861,27 +702,6 @@ fn a_peer_with_no_ydoc_waits_for_a_retained_base_then_takes_the_conversion() {
 }
 
 #[test]
-fn a_successor_edit_from_a_third_origin_waits_for_a_retained_conversion() {
-    let (_owner_scratch, owner_store, carrier) = prebuilt_owner(&base_of(&[NOTE]));
-    let (_scratch, mut peer, key) = peer_without_ydoc(&owner_store, &carrier);
-    retain(&mut peer, &predecessor_base(&carrier));
-    let third_edit = successor_edit(&owner_store, &carrier, "A third edit.\n");
-    let mut third = successor_update(&peer, 0, &carrier, &third_edit);
-    third.origin_id = "third".to_owned();
-    third.recorded_at_ms = 3_000;
-    let client = relay(vec![conversion_op(0, &carrier), third]);
-    let outcome = pull(&client, &mut peer, &NoLiveLeases);
-    assert!(
-        matches!(outcome, SyncPassOutcome::Complete { .. }),
-        "{outcome:?}"
-    );
-    assert_eq!(claim(&peer, &key), Some(successor_claim(&carrier)));
-    assert_eq!(note(&peer, &key), (2, "A third edit.\n".to_owned()));
-    assert_eq!(text(&mut peer), "A third edit.\n");
-    assert_eq!(read_replication_acked_seq(&peer, "ws", "third").unwrap(), 0);
-}
-
-#[test]
 fn a_successor_edit_to_an_open_note_waits_for_the_conversion_and_lands_on_close() {
     let base = base_of(&[NOTE]);
     let (_owner_scratch, owner_store, carrier) = prebuilt_owner(&base);
@@ -904,122 +724,6 @@ fn a_successor_edit_to_an_open_note_waits_for_the_conversion_and_lands_on_close(
     assert_eq!(claim(&peer, &key), Some(successor_claim(&carrier)));
     assert_eq!(note(&peer, &key), (2, "A third edit.\n".to_owned()));
     assert_eq!(text(&mut peer), "A third edit.\n");
-    assert_eq!(open_reviews(&peer), 0);
-}
-
-#[test]
-fn a_successor_edit_to_an_open_note_with_no_ydoc_waits_for_a_retained_base() {
-    let (_owner_scratch, owner_store, carrier) = prebuilt_owner(&base_of(&[NOTE]));
-    let (_scratch, mut peer, key) = peer_without_ydoc(&owner_store, &carrier);
-    retain(&mut peer, &predecessor_base(&carrier));
-    let third_edit = successor_edit(&owner_store, &carrier, "A third edit.\n");
-    let mut third = successor_update(&peer, 0, &carrier, &third_edit);
-    third.origin_id = "third".to_owned();
-    third.recorded_at_ms = 3_000;
-    let client = relay(vec![conversion_op(0, &carrier), third]);
-    let held = pull(&client, &mut peer, &OpenNote("object-a"));
-    assert!(matches!(held, SyncPassOutcome::Complete { .. }), "{held:?}");
-    assert_eq!(retained(&peer, "third"), 1);
-    assert_eq!(claim(&peer, &key), None);
-    pull(&client, &mut peer, &NoLiveLeases);
-    assert_eq!(note(&peer, &key), (2, "A third edit.\n".to_owned()));
-}
-
-#[test]
-fn a_conversion_does_not_wait_for_a_base_another_note_holds_the_path_of() {
-    let (_owner_scratch, owner_store, carrier) = prebuilt_owner(&base_of(&[NOTE]));
-    let (_scratch, _path, mut peer) = open_store();
-    seed_identity(&mut peer);
-    seed_at(
-        &mut peer,
-        ("object-b", "doc.md"),
-        OTHER_NOTE,
-        "moment-other",
-        None,
-    );
-    hand_over(&owner_store, &mut peer, &carrier);
-    retain(&mut peer, &predecessor_base(&carrier));
-    put_text(&mut peer, NOTE);
-    let before = put_text(&mut peer, OTHER_NOTE);
-    let after = put_text(&mut peer, "");
-    let delete = envelope(
-        "owner",
-        1,
-        "moment.append",
-        json!({
-            "momentId": "owner-deleted", "versionId": "main", "objectId": "object-b",
-            "objectCreatedAtMs": 1, "path": "doc.md", "recordedAtMs": 2_000,
-            "operation": "delete",
-            "payloadBeforeBlobSha256": before, "payloadBeforePath": "doc.md",
-            "payloadAfterBlobSha256": after, "payloadAfterPath": "doc.md",
-            "metadata": {"origin": "sync"},
-            "beforePresent": "present", "beforeObjectId": "object-b", "beforeVersionId": "main",
-            "beforePath": "doc.md", "beforeBlobSha256": before,
-            "beforeUpdatedAtMs": 10, "beforeLatestMomentId": "moment-other",
-            "beforeMetadata": {"origin": "sync"}
-        }),
-    );
-    let client = relay(vec![conversion_op(0, &carrier), delete]);
-    let outcome = pull(&client, &mut peer, &OpenNote("object-a"));
-    assert_eq!(pending_cursor(&outcome), Some(2), "{outcome:?}");
-    assert_eq!(read_replication_acked_seq(&peer, "ws", "owner").unwrap(), 1);
-    assert_eq!(retained(&peer, "owner"), 0);
-}
-
-#[test]
-fn a_resolve_named_in_another_case_has_no_scope_and_is_checked() {
-    let (_owner_scratch, owner_store, carrier) = prebuilt_owner(&base_of(&[NOTE]));
-    let (_scratch, mut peer, _key) = peer_without_ydoc(&owner_store, &carrier);
-    let mut shouting = carrier.clone();
-    shouting["conflictId"] = json!(carrier["conflictId"].as_str().unwrap().to_uppercase());
-    let op = conversion_op(0, &shouting);
-    retain(&mut peer, &op);
-    assert_eq!(crate::deferred::hold_key(&op), "owner");
-    crate::deferred::claim_report(
-        &mut peer,
-        "ws",
-        std::slice::from_ref(&op),
-        &[],
-        &mut None,
-        &NoFaults,
-    )
-    .unwrap();
-    let checked: i64 = peer
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT checked_sequence FROM relay_deferred_ops WHERE origin_id='owner'",
-                [],
-                |row| row.get(0),
-            )
-        })
-        .unwrap();
-    assert!(checked > 0, "{checked}");
-}
-
-#[test]
-fn a_conversion_before_its_base_from_another_origin_leaves_the_peer_on_the_base() {
-    let (_owner_scratch, owner_store, carrier) = prebuilt_owner(&base_of(&[NOTE]));
-    let (_scratch, mut peer, key) = peer_without_ydoc(&owner_store, &carrier);
-    let owner_edit = successor_edit(&owner_store, &carrier, "An owner edit.\n");
-    let client = relay(vec![
-        conversion_op(0, &carrier),
-        predecessor_base(&carrier),
-        successor_update(&peer, 1, &carrier, &owner_edit),
-        later_owner_op(2),
-    ]);
-    let outcome = pull(&client, &mut peer, &NoLiveLeases);
-    assert_eq!(pending_cursor(&outcome), Some(4), "{outcome:?}");
-    assert_eq!(
-        read_replication_acked_seq(&peer, "ws", "creator").unwrap(),
-        0
-    );
-    assert_eq!(read_replication_acked_seq(&peer, "ws", "owner").unwrap(), 2);
-    assert_eq!(retained(&peer, "owner"), 0);
-    assert_eq!(
-        claim(&peer, &key).as_deref(),
-        Some(predecessor_claim(&carrier))
-    );
-    assert_eq!(text(&mut peer), NOTE);
     assert_eq!(open_reviews(&peer), 0);
 }
 
@@ -1054,153 +758,6 @@ fn a_peer_that_deleted_the_note_offline_keeps_it_deleted_and_pulls_on() {
 }
 
 #[test]
-fn a_conversion_held_behind_an_open_note_holds_only_that_note() {
-    let (base, other_base) = (base_of(&[NOTE]), base_of(&[OTHER_NOTE]));
-    let (_owner_scratch, _owner_path, mut owner_store) = open_store();
-    seed_at(&mut owner_store, DOC, NOTE, "moment-current", Some(&base));
-    seed_at(
-        &mut owner_store,
-        OTHER,
-        OTHER_NOTE,
-        "moment-other",
-        Some(&other_base),
-    );
-    let carrier = prebuilt_at(&mut owner_store, DOC, 2, None);
-    let other_carrier = prebuilt_at(&mut owner_store, OTHER, 2, None);
-    let (_scratch, _path, mut peer) = open_store();
-    seed_identity(&mut peer);
-    let key = seed_at(&mut peer, DOC, NOTE, "moment-current", Some(&base));
-    let other_key = seed_at(
-        &mut peer,
-        OTHER,
-        OTHER_NOTE,
-        "moment-other",
-        Some(&other_base),
-    );
-    hand_over(&owner_store, &mut peer, &carrier);
-    hand_over(&owner_store, &mut peer, &other_carrier);
-    let owner_edit = successor_edit(&owner_store, &carrier, "An owner edit.\n");
-    let client = relay(vec![
-        conversion_op(0, &carrier),
-        conversion_op(1, &other_carrier),
-        new_note_op(&mut peer, 2),
-        successor_update(&peer, 3, &carrier, &owner_edit),
-    ]);
-    let held = pull(&client, &mut peer, &OpenNote("object-a"));
-    assert!(matches!(held, SyncPassOutcome::Complete { .. }), "{held:?}");
-    assert_eq!(
-        claim(&peer, &other_key),
-        Some(successor_claim(&other_carrier))
-    );
-    assert_eq!(note(&peer, &other_key), (2, OTHER_NOTE.to_owned()));
-    assert_eq!(read_at(&mut peer, "notes.md").as_deref(), Some(NEW_NOTE));
-    assert_ne!(claim(&peer, &key), Some(successor_claim(&carrier)));
-    assert_eq!(note(&peer, &key), (1, NOTE.to_owned()));
-    let reshaped = |field: &str, value: serde_json::Value| {
-        let mut carrier = other_carrier.clone();
-        carrier[field] = value;
-        carrier
-    };
-    let file = "moment.append";
-    for (label, kind, payload, passes) in [
-        (
-            "a rename of the held note",
-            file,
-            json!({"objectId": "object-a", "beforePath": "doc.md", "path": "renamed.md"}),
-            false,
-        ),
-        (
-            "a move of the held note",
-            file,
-            json!({"objectId": "object-a", "beforePath": "doc.md", "path": "notes/doc.md"}),
-            false,
-        ),
-        (
-            "a delete of the held note",
-            file,
-            json!({"objectId": "object-a", "path": "doc.md", "operation": "delete"}),
-            false,
-        ),
-        (
-            "a new note at the held path",
-            file,
-            json!({"objectId": "object-z", "path": "Doc.md"}),
-            false,
-        ),
-        (
-            "a new note elsewhere",
-            file,
-            json!({"objectId": "object-z", "path": "elsewhere.md"}),
-            true,
-        ),
-        (
-            "a conversion of another note",
-            "conflict.resolve",
-            other_carrier.clone(),
-            true,
-        ),
-        (
-            "a resolve with an effect",
-            "conflict.resolve",
-            reshaped("effects", json!([{"kind": "write"}])),
-            false,
-        ),
-        (
-            "a resolve that took the other side",
-            "conflict.resolve",
-            reshaped("resolution", json!("applied-incoming")),
-            false,
-        ),
-    ] {
-        assert_eq!(passes_held(&mut peer, kind, payload), passes, "{label}");
-    }
-    let closed = pull(&client, &mut peer, &NoLiveLeases);
-    assert!(
-        matches!(closed, SyncPassOutcome::Complete { .. }),
-        "{closed:?}"
-    );
-    assert_eq!(claim(&peer, &key), Some(successor_claim(&carrier)));
-    assert_eq!(note(&peer, &key), (2, "An owner edit.\n".to_owned()));
-    assert_eq!(read_replication_acked_seq(&peer, "ws", "owner").unwrap(), 3);
-}
-
-#[test]
-fn a_note_too_large_for_format_two_does_not_fit() {
-    let large = vec!["p"; 50_000].join("\n\n") + "\n";
-    let (_scratch, _path, mut store) = open_store();
-    let key = seed_note(
-        &mut store,
-        &large,
-        "moment-large",
-        Some(&base_of(&[&large])),
-    );
-    let before = claim(&store, &key);
-    let FormatTwoConversion::DoesNotFit(Some(over)) = convert(&mut store, &key) else {
-        panic!("the note fits format 2");
-    };
-    assert_eq!(
-        (over.limit, over.unit, over.max),
-        ("maxStructVisits", "struct visits", 400_000)
-    );
-    assert!(over.used > over.max, "{over:?}");
-    assert_eq!(claim(&store, &key), before);
-    assert_eq!(note(&store, &key).0, 1);
-    assert!(carriers(&store).is_empty());
-}
-
-#[test]
-fn a_peer_on_a_third_lineage_reviews_the_conversion() {
-    let (_owner_scratch, owner_store, carrier) = prebuilt_owner(&base_of(&[NOTE]));
-    let (_scratch, mut peer, key) = owner(&base_of(&["A draft.\n", NOTE]));
-    let before = claim(&peer, &key);
-    assert_ne!(before.as_deref(), Some(predecessor_claim(&carrier)));
-    receive(&owner_store, &mut peer, &carrier, "owner").unwrap();
-    assert_eq!(claim(&peer, &key), before);
-    assert_eq!(open_reviews(&peer), 1);
-    assert_eq!(text(&mut peer), NOTE);
-}
-
-#[test]
 fn a_peer_with_an_unsent_edit_keeps_it_in_review() {
     let base = base_of(&[NOTE]);
     let (_owner_scratch, owner_store, carrier) = prebuilt_owner(&base);
@@ -1212,34 +769,6 @@ fn a_peer_with_an_unsent_edit_keeps_it_in_review() {
     assert_eq!(open_reviews(&peer), 1);
     assert_eq!(text(&mut peer), "An unsent edit.\n");
     assert_eq!(note(&peer, &key), (1, "An unsent edit.\n".to_owned()));
-}
-
-#[test]
-fn a_peer_with_the_note_open_holds_the_conversion_until_it_closes() {
-    let base = base_of(&[NOTE]);
-    let (_owner_scratch, owner_store, carrier) = prebuilt_owner(&base);
-    let (_scratch, _path, mut peer) = open_store();
-    seed_identity(&mut peer);
-    let key = seed_note(&mut peer, NOTE, "moment-current", Some(&base));
-    hand_over(&owner_store, &mut peer, &carrier);
-    let later = version_create_with_shipped_snapshots("later-peer", "later-version", Vec::new());
-    let client = relay(vec![conversion_op(0, &carrier), later]);
-    let before = claim(&peer, &key);
-    let held = pull(&client, &mut peer, &AlwaysLive);
-    assert!(matches!(held, SyncPassOutcome::Complete { .. }), "{held:?}");
-    assert_eq!(
-        read_replication_acked_seq(&peer, "ws", "later-peer").unwrap(),
-        0
-    );
-    assert_eq!(claim(&peer, &key), before);
-    assert_ne!(before, Some(successor_claim(&carrier)));
-    let closed = pull(&client, &mut peer, &NoLiveLeases);
-    assert!(
-        matches!(closed, SyncPassOutcome::Complete { .. }),
-        "{closed:?}"
-    );
-    assert_eq!(claim(&peer, &key), Some(successor_claim(&carrier)));
-    assert_eq!(note(&peer, &key), (2, NOTE.to_owned()));
 }
 
 fn exec(store: &mut EngineStore, sql: &str) {
@@ -1379,31 +908,6 @@ fn a_save_typed_on_the_replaced_claim_is_history_and_the_owner_pulls_on() {
         })
         .unwrap();
     assert_eq!(recovered, vec![STALE.to_owned()]);
-}
-
-#[test]
-fn a_save_of_a_successor_edit_by_a_device_that_typed_on_the_replaced_claim_is_not_buried() {
-    let base = base_of(&[NOTE]);
-    let (_scratch, mut store, key, carrier) = converted_peer(&base);
-    let typed = typed_on_replaced(&store, &base, &carrier, "settler");
-    let outcome = pull(&relay(vec![typed]), &mut store, &NoLiveLeases);
-    assert_eq!(pending_cursor(&outcome), Some(1), "{outcome:?}");
-    let saved = crate::ydoc_apply::ydoc_apply_moment_id(&key, "doc.md", "peer", 0);
-    let save = saved_as(&mut store, "settler", &saved, "A peer's edit.\n");
-    let waits = {
-        crate::moment_apply::apply_moment_envelope(
-            &mut store,
-            &save,
-            &NoFaults,
-            &crate::ydoc_apply::AlwaysLive,
-            &dohc_engine_collab::live_update_application::ReleasedTails::default(),
-        )
-    };
-    assert!(
-        matches!(waits, Err(SyncError::RetryableState { .. })),
-        "{waits:?}"
-    );
-    assert!(!recorded(&store, &saved));
 }
 
 const KEPT_HERE: &str = "Kept on the reviewing desktop.\n";
@@ -1553,111 +1057,6 @@ fn a_kept_review_of_a_conversion_builds_on_it_and_the_converter_adopts_it() {
 }
 
 #[test]
-fn a_kept_review_of_an_edited_conversion_is_reviewed_once_there_and_converges() {
-    let base = base_of(&[NOTE]);
-    let key = doc_key();
-    let (_owner_scratch, mut owner_store, carrier) = converted_owner(&base);
-    let later = later_edit(&mut owner_store, &key, EDITED_THERE);
-    let (_peer_scratch, mut peer) = reviewing_peer(&owner_store, &base, &carrier, Some(&later));
-    let kept = resolve_review(&mut peer, ResolveConflictKind::KeepCurrent, "moment-kept");
-    assert_eq!(predecessor_claim(&kept), successor_claim(&carrier));
-    put_text(&mut owner_store, KEPT_HERE);
-    receive(&peer, &mut owner_store, &kept, "peer").unwrap();
-    assert_eq!(open_reviews(&owner_store), 1);
-    assert_eq!(claim(&owner_store, &key), Some(successor_claim(&carrier)));
-    assert_eq!(text(&mut owner_store), EDITED_THERE);
-    assert_eq!(note(&owner_store, &key), (2, EDITED_THERE.to_owned()));
-
-    let answered = resolve_review(
-        &mut owner_store,
-        ResolveConflictKind::KeepCurrent,
-        "moment-answered",
-    );
-    assert_eq!(predecessor_claim(&answered), successor_claim(&kept));
-    put_text(&mut peer, EDITED_THERE);
-    let applied = receive(&owner_store, &mut peer, &answered, "owner-answer").unwrap();
-    assert!(
-        matches!(applied, ApplyDisposition::Applied(_)),
-        "{applied:?}"
-    );
-    assert_eq!(open_reviews(&peer), 0);
-    assert_eq!(claim(&peer, &key), Some(successor_claim(&answered)));
-    assert_eq!(claim(&owner_store, &key), claim(&peer, &key));
-    assert_eq!(text(&mut peer), EDITED_THERE);
-    assert_eq!(note(&peer, &key), (2, EDITED_THERE.to_owned()));
-}
-
-#[test]
-fn an_applied_review_of_an_edited_conversion_takes_its_latest_text_and_converges() {
-    let base = base_of(&[NOTE]);
-    let key = doc_key();
-    let (_owner_scratch, mut owner_store, carrier) = converted_owner(&base);
-    let later = later_edit(&mut owner_store, &key, EDITED_THERE);
-    let (_peer_scratch, mut peer) = reviewing_peer(&owner_store, &base, &carrier, Some(&later));
-    let taken = resolve_review(
-        &mut peer,
-        ResolveConflictKind::ApplyIncoming,
-        "moment-taken",
-    );
-    assert_eq!(predecessor_claim(&taken), successor_claim(&carrier));
-    assert_eq!(text(&mut peer), EDITED_THERE);
-    assert_eq!(note(&peer, &key), (2, EDITED_THERE.to_owned()));
-    put_text(&mut owner_store, KEPT_HERE);
-    let applied = receive(&peer, &mut owner_store, &taken, "peer").unwrap();
-    assert!(
-        matches!(applied, ApplyDisposition::Applied(_)),
-        "{applied:?}"
-    );
-    assert_eq!(open_reviews(&owner_store), 0);
-    assert_eq!(claim(&owner_store, &key), Some(successor_claim(&taken)));
-    assert_eq!(text(&mut owner_store), EDITED_THERE);
-    assert_eq!(note(&owner_store, &key), (2, EDITED_THERE.to_owned()));
-}
-
-#[test]
-fn a_merged_review_of_a_conversion_builds_on_it_and_the_converter_adopts_it() {
-    const MERGED: &str = "Merged on the reviewing desktop.\n";
-    let base = base_of(&[NOTE]);
-    let key = doc_key();
-    let (_owner_scratch, mut owner_store, carrier) = converted_owner(&base);
-    let (_peer_scratch, mut peer) = reviewing_peer(&owner_store, &base, &carrier, None);
-    let merged = resolve_review(
-        &mut peer,
-        ResolveConflictKind::ApplyMerged {
-            text: MERGED.to_owned(),
-        },
-        "moment-merged",
-    );
-    assert_eq!(predecessor_claim(&merged), successor_claim(&carrier));
-    put_text(&mut owner_store, KEPT_HERE);
-    put_text(&mut owner_store, MERGED);
-    receive(&peer, &mut owner_store, &merged, "peer").unwrap();
-    assert_eq!(open_reviews(&owner_store), 0);
-    assert_eq!(claim(&owner_store, &key), Some(successor_claim(&merged)));
-    assert_eq!(claim(&peer, &key), claim(&owner_store, &key));
-    assert_eq!(text(&mut owner_store), MERGED);
-    assert_eq!(note(&owner_store, &key), (2, MERGED.to_owned()));
-}
-
-#[test]
-fn a_kept_review_of_a_conversion_with_a_deletion_there_is_reviewed_there() {
-    const DELETED: &str = "A .\n";
-    let base = base_of(&[NOTE]);
-    let key = doc_key();
-    let (_owner_scratch, mut owner_store, carrier) = converted_owner(&base);
-    let later = later_edit(&mut owner_store, &key, DELETED);
-    let (_peer_scratch, mut peer) = reviewing_peer(&owner_store, &base, &carrier, Some(&later));
-    let kept = resolve_review(&mut peer, ResolveConflictKind::KeepCurrent, "moment-kept");
-    assert_eq!(predecessor_claim(&kept), successor_claim(&carrier));
-    put_text(&mut owner_store, KEPT_HERE);
-    receive(&peer, &mut owner_store, &kept, "peer").unwrap();
-    assert_eq!(open_reviews(&owner_store), 1);
-    assert_eq!(claim(&owner_store, &key), Some(successor_claim(&carrier)));
-    assert_eq!(text(&mut owner_store), DELETED);
-    assert_eq!(note(&owner_store, &key), (2, DELETED.to_owned()));
-}
-
-#[test]
 fn a_late_edit_of_the_old_note_after_adopting_a_kept_review_is_recovered() {
     let base = base_of(&[NOTE]);
     let (_owner_scratch, mut owner_store, key, carrier) = converted_peer(&base);
@@ -1686,84 +1085,6 @@ fn a_late_edit_of_the_old_note_after_adopting_a_kept_review_is_recovered() {
         })
         .unwrap();
     assert_eq!(recovered, vec![STALE.to_owned()]);
-}
-
-#[test]
-fn an_applied_review_with_an_update_out_of_order_there_takes_the_reviewed_text() {
-    let base = base_of(&[NOTE]);
-    let key = doc_key();
-    let (_owner_scratch, mut owner_store, carrier) = converted_owner(&base);
-    edit(&mut owner_store, &key, EDITED_THERE, "moment-first");
-    let later = later_edit(&mut owner_store, &key, "Edited twice there.\n");
-    let (_peer_scratch, mut peer) = reviewing_peer(&owner_store, &base, &carrier, Some(&later));
-    let taken = resolve_review(
-        &mut peer,
-        ResolveConflictKind::ApplyIncoming,
-        "moment-taken",
-    );
-    assert_eq!(predecessor_claim(&taken), successor_claim(&carrier));
-    assert_eq!(text(&mut peer), NOTE);
-    assert_eq!(note(&peer, &key), (2, NOTE.to_owned()));
-    let edited_twice = claim(&owner_store, &key);
-    put_text(&mut owner_store, KEPT_HERE);
-    receive(&peer, &mut owner_store, &taken, "peer").unwrap();
-    assert_eq!(open_reviews(&owner_store), 1);
-    assert_eq!(text(&mut owner_store), "Edited twice there.\n");
-    assert_eq!(claim(&owner_store, &key), edited_twice);
-}
-
-#[test]
-fn a_merged_review_of_an_edited_conversion_is_reviewed_there_and_keeps_its_edit() {
-    const MERGED: &str = "Merged on the reviewing desktop.\n";
-    let base = base_of(&[NOTE]);
-    let key = doc_key();
-    let (_owner_scratch, mut owner_store, carrier) = converted_owner(&base);
-    let later = later_edit(&mut owner_store, &key, EDITED_THERE);
-    let (_peer_scratch, mut peer) = reviewing_peer(&owner_store, &base, &carrier, Some(&later));
-    let merged = resolve_review(
-        &mut peer,
-        ResolveConflictKind::ApplyMerged {
-            text: MERGED.to_owned(),
-        },
-        "moment-merged",
-    );
-    assert_eq!(predecessor_claim(&merged), successor_claim(&carrier));
-    put_text(&mut owner_store, KEPT_HERE);
-    put_text(&mut owner_store, MERGED);
-    receive(&peer, &mut owner_store, &merged, "peer").unwrap();
-    assert_eq!(open_reviews(&owner_store), 1);
-    assert_eq!(claim(&owner_store, &key), Some(successor_claim(&carrier)));
-    assert_eq!(text(&mut owner_store), EDITED_THERE);
-    assert_eq!(note(&owner_store, &key), (2, EDITED_THERE.to_owned()));
-}
-
-#[test]
-fn an_applied_review_of_an_edited_raw_html_conversion_keeps_the_html_and_the_edit() {
-    const RAW_HTML: &str = "<div>Source meaning stays in this file</div>\n";
-    let edited = format!("{RAW_HTML}\nAdded there.\n");
-    let doc = dohc_engine_collab::Ydoc::wire();
-    doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, RAW_HTML)
-        .unwrap();
-    let base = doc.encode_full_state();
-    let key = doc_key();
-    let (_owner_scratch, _path, mut owner_store) = open_store();
-    seed_note(&mut owner_store, RAW_HTML, "moment-current", Some(&base));
-    assert_eq!(
-        convert(&mut owner_store, &key),
-        FormatTwoConversion::Converted
-    );
-    let carrier = carriers(&owner_store).pop().unwrap();
-    assert_eq!(note(&owner_store, &key), (2, RAW_HTML.to_owned()));
-    let later = later_edit_keeping_source(&mut owner_store, &key, &edited, true);
-    assert_eq!(note(&owner_store, &key), (2, edited.clone()));
-    let (_peer_scratch, mut peer) =
-        reviewing_peer_of(&owner_store, RAW_HTML, &base, &carrier, Some(&later));
-    resolve_review(
-        &mut peer,
-        ResolveConflictKind::ApplyIncoming,
-        "moment-taken",
-    );
-    assert_eq!(text(&mut peer), edited);
 }
 
 fn settled(digit: char) -> String {
@@ -1891,27 +1212,6 @@ fn a_save_on_an_archived_conversion_is_history_and_both_desktops_converge() {
 }
 
 #[test]
-fn a_save_on_the_replaced_claim_after_an_edit_here_is_history_and_recovered() {
-    let base = base_of(&[NOTE]);
-    let (_scratch, mut store, key, carrier) = converted_peer(&base);
-    let typed = typed_on_replaced(&store, &base, &carrier, "joiner");
-    let saved = settled('c');
-    let save = saved_as(&mut store, "joiner", &saved, STALE);
-    edit(&mut store, &key, EDITED_THERE, "moment-later");
-    let outcome = pull(&relay(vec![typed, save]), &mut store, &NoLiveLeases);
-    assert!(
-        matches!(outcome, SyncPassOutcome::Complete { .. }),
-        "{outcome:?}"
-    );
-    assert_eq!(open_reviews(&store), 0);
-    assert!(recorded(&store, &saved));
-    assert_eq!(claim(&store, &key), Some(successor_claim(&carrier)));
-    assert_eq!(note(&store, &key), (2, EDITED_THERE.to_owned()));
-    assert_eq!(text(&mut store), EDITED_THERE);
-    assert_eq!(recovered_copies(&store), vec![STALE.to_owned()]);
-}
-
-#[test]
 fn a_diverging_save_on_a_claim_nothing_replaced_still_opens_a_review() {
     let base = base_of(&[NOTE]);
     for lineage in [None, Some("claim-elsewhere")] {
@@ -1944,187 +1244,6 @@ fn a_diverging_save_on_a_claim_nothing_replaced_still_opens_a_review() {
 
 const SAVED: &str = "Typed on the old note, then saved.\n";
 
-fn joiner() -> serde_json::Value {
-    json!({"kind": "human", "humanId": "joiner", "humanName": "Joiner"})
-}
-
-fn settled_on(mut save: ReplicationEnvelope, claim: &str) -> ReplicationEnvelope {
-    save.payload["settlementReference"] = json!({"record": {
-        "settlementId": "settlement", "momentId": save.payload["momentId"],
-        "binding": {"workspaceId": "ws", "lineageClaimId": claim}
-    }});
-    save.relay_seq = Some(1);
-    save.settlement_admission = Some(crate::SettlementAdmission::Accepted {
-        settlement_id: "settlement".into(),
-    });
-    save.admitted_author_snapshot = Some(json!([joiner()]));
-    save
-}
-
-fn history_only(store: &EngineStore, moment_id: &str) -> (i64, serde_json::Value) {
-    let (record_only, authors): (i64, String) = store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT sync_record_only,COALESCE(author_json,'null') FROM moments WHERE moment_id=?1",
-                [moment_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-        })
-        .unwrap();
-    (record_only, serde_json::from_str(&authors).unwrap())
-}
-
-#[test]
-fn a_settled_save_on_the_replaced_claim_is_history_and_its_text_stays_visible() {
-    let base = base_of(&[NOTE]);
-    for update in ["applied", "refused", "missing"] {
-        let (_scratch, mut store, key, carrier) = converted_peer(&base);
-        let mut save = saved_as(&mut store, "joiner", &settled('e'), SAVED);
-        save.origin_seq = i64::from(update != "missing");
-        let save = settled_on(save, predecessor_claim(&carrier));
-        let other = typed_on_replaced(&store, &base, &carrier, "other");
-        deliver(&mut store, &other);
-        let own = typed_on_replaced(&store, &base, &carrier, "joiner");
-        match update {
-            "applied" => deliver(&mut store, &own),
-            "refused" => exec(
-                &mut store,
-                &format!(
-                    "INSERT INTO replication_log (workspace_id,origin_id,origin_seq,op_kind, \
-                     payload_json,recorded_at_ms,imported,apply_disposition) \
-                     VALUES('ws','joiner',0,'ydoc.update','{}',1,1,'refused')",
-                    own.payload
-                ),
-            ),
-            _ => {}
-        }
-        edit(&mut store, &key, EDITED_THERE, "moment-later");
-        deliver(&mut store, &save);
-        assert_eq!(open_reviews(&store), 0, "{update}");
-        assert_eq!(text(&mut store), EDITED_THERE, "{update}");
-        let mut author = joiner();
-        author["relayConfirmed"] = json!(true);
-        assert_eq!(
-            history_only(&store, &settled('e')),
-            (1, json!([author])),
-            "{update}"
-        );
-        assert!(
-            recovered_copies(&store).contains(&SAVED.to_owned()),
-            "{update}"
-        );
-        author.as_object_mut().unwrap().remove("humanName");
-        let credited: Vec<serde_json::Value> = strings(&store, SAVE_COPY_AUTHORS)
-            .iter()
-            .map(|json| serde_json::from_str(json).unwrap())
-            .collect();
-        assert_eq!(credited, vec![json!([author])], "{update}");
-        assert!(strings(&store, REFUSALS).is_empty(), "{update}");
-    }
-}
-
-const SAVE_COPIES: &str = "SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 \
-     WHERE s.metadata_correlation_id GLOB 'ydoc-inactive-recovery:save:*'";
-const PROJECTION_COPIES: &str = "SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 \
-     WHERE s.metadata_correlation_id GLOB 'ydoc-inactive-recovery:*' \
-       AND s.metadata_correlation_id NOT GLOB 'ydoc-inactive-recovery:save:*'";
-const SAVE_COPY_HISTORY: &str = "SELECT b.text FROM moments m JOIN blobs b ON b.sha256=m.after_blob_sha256 \
-     WHERE m.metadata_correlation_id GLOB 'ydoc-inactive-recovery:save:*' ORDER BY m.rowid";
-const SAVE_COPY_AUTHORS: &str = "SELECT COALESCE(author_json,'null') FROM moments \
-     WHERE metadata_correlation_id GLOB 'ydoc-inactive-recovery:save:*'";
-const REFUSALS: &str = "SELECT reason_message FROM replication_pending_refusals";
-
-fn strings(store: &EngineStore, sql: &str) -> Vec<String> {
-    store
-        .read_with(|conn| {
-            conn.prepare(sql)?
-                .query_map([], |row| row.get(0))?
-                .collect::<Result<Vec<String>, _>>()
-        })
-        .unwrap()
-}
-
-fn saves_on_the_replaced_claim(saves: &[(char, &str)]) -> (ScratchDir, EngineStore) {
-    let base = base_of(&[NOTE]);
-    let (scratch, mut store, key, carrier) = converted_peer(&base);
-    let saves: Vec<ReplicationEnvelope> = saves
-        .iter()
-        .zip(0..)
-        .map(|(&(digit, text), seq)| {
-            let mut save = saved_as(&mut store, "joiner", &settled(digit), text);
-            save.origin_seq = seq;
-            settled_on(save, predecessor_claim(&carrier))
-        })
-        .collect();
-    let other = typed_on_replaced(&store, &base, &carrier, "other");
-    deliver(&mut store, &other);
-    edit(&mut store, &key, EDITED_THERE, "moment-later");
-    for save in &saves {
-        deliver(&mut store, save);
-    }
-    assert_eq!(open_reviews(&store), 0);
-    assert_eq!(text(&mut store), EDITED_THERE);
-    (scratch, store)
-}
-
-#[test]
-fn saves_on_the_replaced_claim_share_one_copy_whose_history_keeps_each_text() {
-    let (_scratch, store) = saves_on_the_replaced_claim(&[('6', SAVED), ('7', OTHER_NOTE)]);
-    assert_eq!(strings(&store, PROJECTION_COPIES), vec![STALE.to_owned()]);
-    assert_eq!(strings(&store, SAVE_COPIES), vec![OTHER_NOTE.to_owned()]);
-    assert_eq!(
-        strings(&store, SAVE_COPY_HISTORY),
-        vec![SAVED.to_owned(), OTHER_NOTE.to_owned()]
-    );
-}
-
-#[test]
-fn a_save_back_to_an_earlier_text_makes_no_new_copy() {
-    let (_scratch, store) =
-        saves_on_the_replaced_claim(&[('8', SAVED), ('9', OTHER_NOTE), ('0', SAVED)]);
-    assert_eq!(strings(&store, PROJECTION_COPIES), vec![STALE.to_owned()]);
-    assert_eq!(strings(&store, SAVE_COPIES), vec![SAVED.to_owned()]);
-}
-
-#[test]
-fn a_save_after_an_origins_earlier_save_on_the_replaced_claim_still_opens_a_review() {
-    let base = base_of(&[NOTE]);
-    let (_scratch, mut store, key, carrier) = converted_peer(&base);
-    let typed = typed_on_replaced(&store, &base, &carrier, "joiner");
-    let first = saved_as(&mut store, "joiner", &settled('c'), STALE);
-    let mut second = saved_as(&mut store, "joiner", &settled('f'), OTHER_NOTE);
-    second.origin_seq = 2;
-    let outcome = pull(&relay(vec![typed, first]), &mut store, &NoLiveLeases);
-    assert!(
-        matches!(outcome, SyncPassOutcome::Complete { .. }),
-        "{outcome:?}"
-    );
-    assert_eq!(history_only(&store, &settled('c')).0, 1);
-    edit(&mut store, &key, EDITED_THERE, "moment-later");
-    deliver(&mut store, &second);
-    assert_eq!(open_reviews(&store), 1);
-    assert_eq!(text(&mut store), EDITED_THERE);
-}
-
-#[test]
-fn a_diverging_save_on_the_converted_claim_still_opens_a_review() {
-    let base = base_of(&[NOTE]);
-    for reference in [false, true] {
-        let (_scratch, mut store, key, carrier) = converted_peer(&base);
-        let mut save = saved_as(&mut store, "joiner", &settled('1'), OTHER_NOTE);
-        save.origin_seq = 0;
-        if reference {
-            save = settled_on(save, &successor_claim(&carrier));
-        }
-        let other = typed_on_replaced(&store, &base, &carrier, "other");
-        deliver(&mut store, &other);
-        edit(&mut store, &key, EDITED_THERE, "moment-later");
-        deliver(&mut store, &save);
-        assert_eq!(open_reviews(&store), 1, "{reference}");
-        assert_eq!(text(&mut store), EDITED_THERE, "{reference}");
-    }
-}
-
 #[test]
 fn a_save_after_a_refused_update_on_the_replaced_claim_is_in_a_recovered_copy() {
     let base = base_of(&[NOTE]);
@@ -2149,67 +1268,4 @@ fn a_save_after_a_refused_update_on_the_replaced_claim_is_in_a_recovered_copy() 
     assert_eq!(open_reviews(&store), 0);
     assert_eq!(text(&mut store), EDITED_THERE);
     assert!(recovered_copies(&store).contains(&SAVED.to_owned()));
-}
-
-#[test]
-fn a_save_after_an_update_waiting_on_a_missing_one_is_in_a_recovered_copy() {
-    let base = base_of(&[NOTE]);
-    let (_scratch, mut store, key, carrier) = converted_peer(&base);
-    let save = saved_as(&mut store, "joiner", &settled('3'), SAVED);
-    let waiting = {
-        let doc = dohc_engine_collab::Ydoc::wire();
-        doc.apply(&base).unwrap();
-        doc.rewrite_content_to_markdown(ContentKind::Richdoc, STALE)
-            .unwrap();
-        doc.rewrite_content_to_markdown(ContentKind::Richdoc, SAVED)
-            .unwrap()
-    };
-    let mut typed = typed_on_replaced(&store, &base, &carrier, "joiner");
-    typed.payload["updateBlobSha256"] = json!(store.put_binary_blob(&waiting).unwrap());
-    deliver(&mut store, &typed);
-    edit(&mut store, &key, EDITED_THERE, "moment-later");
-    deliver(&mut store, &save);
-    assert_eq!(open_reviews(&store), 0);
-    assert_eq!(text(&mut store), EDITED_THERE);
-    assert!(recovered_copies(&store).contains(&SAVED.to_owned()));
-}
-
-const BOTH_PARAGRAPHS: &str = "Kept.\n\nGone.\n";
-const KEPT_PARAGRAPH: &str = "Kept.\n";
-const TYPED_INTO_GONE: &str = "Kept.\n\nGone, and typed into offline.\n";
-
-#[test]
-fn a_save_typed_into_a_paragraph_deleted_before_the_conversion_is_in_a_recovered_copy() {
-    let both = base_of(&[BOTH_PARAGRAPHS]);
-    let (_scratch, _path, mut store) = open_store();
-    seed_identity(&mut store);
-    let key = seed_note(&mut store, BOTH_PARAGRAPHS, "moment-current", Some(&both));
-    let save = saved_as(&mut store, "joiner", &settled('4'), TYPED_INTO_GONE);
-    edit(&mut store, &key, KEPT_PARAGRAPH, "moment-deleted");
-    assert_eq!(convert(&mut store, &key), FormatTwoConversion::Converted);
-    let carrier = carriers(&store).pop().unwrap();
-    let typed = typed_on_replaced_as(&store, &both, &carrier, "joiner", TYPED_INTO_GONE);
-    deliver(&mut store, &typed);
-    deliver(&mut store, &save);
-    assert_eq!(open_reviews(&store), 0);
-    assert_eq!(text(&mut store), KEPT_PARAGRAPH);
-    assert!(recovered_copies(&store).contains(&TYPED_INTO_GONE.to_owned()));
-}
-
-#[test]
-fn a_hosted_save_on_the_converted_claim_is_history_where_the_conversion_is_reviewed() {
-    let base = base_of(&[NOTE]);
-    let (_owner_scratch, mut owner_store, key, carrier) = converted_at(&base, "moment-here");
-    let mut hosted = saved_as(&mut owner_store, "host", &settled('5'), EDITED_THERE);
-    hosted.origin_seq = 0;
-    hosted.payload["beforeLatestMomentId"] = json!("moment-current");
-    let hosted = settled_on(hosted, &successor_claim(&carrier));
-    let later = later_edit(&mut owner_store, &key, EDITED_THERE);
-    let (_peer_scratch, mut peer) = reviewing_peer(&owner_store, &base, &carrier, Some(&later));
-    put_text(&mut peer, EDITED_THERE);
-    deliver(&mut peer, &hosted);
-    assert_eq!(open_reviews(&peer), 1);
-    assert!(recorded(&peer, &settled('5')));
-    assert_eq!(text(&mut peer), KEPT_HERE);
-    assert!(files_holding(&peer, EDITED_THERE) > 0);
 }

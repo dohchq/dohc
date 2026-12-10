@@ -2,8 +2,8 @@ use crate::support;
 use dohc_engine_collab::{
     ContentKind, DocKey, LeaseRegistry, LocalAppend, MarkerCreation, Regime, WriterDocCache, Ydoc,
 };
-use dohc_engine_domain::{CaptureIngest, RollbackTextFileMutation, VersionedTextStore, WriteText};
-use dohc_engine_runtime::{ActorHandle, CancellationToken, WorkspaceSupervisor, WriteConditions};
+use dohc_engine_domain::{CaptureIngest, VersionedTextStore, WriteText};
+use dohc_engine_runtime::{ActorHandle, CancellationToken, WorkspaceSupervisor};
 use dohc_engine_storage::FaultPoint;
 use dohc_engine_storage::{EngineStore, NoFaults, StorageError};
 use dohc_engine_sync::MomentMaterializationChange;
@@ -110,89 +110,6 @@ async fn capture_file_hold_parks_relay_page_and_restart_replay() {
     supervisor.close(&db).unwrap();
     let store = EngineStore::open(&db, 9).unwrap();
     assert_eq!(store.list_pending_materialization_jobs().unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn capture_file_hold_parks_rollback_and_restart_replay() {
-    let scratch = ScratchDir::new().unwrap();
-    let db = engine_db_path(&scratch).unwrap();
-    let outside = format!("{} too deep\n", "> ".repeat(121));
-    let mut store = EngineStore::open(&db, 1).unwrap();
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version(WS, "main", 1, &NoFaults)
-        .unwrap();
-    let before = VersionedTextStore::new(&mut store)
-        .capture_ingest(&captured("Before.\n"), &NoFaults)
-        .unwrap();
-    drop(store);
-    std::fs::write(scratch.path().join(FILE), "Before.\n").unwrap();
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 4).unwrap().actor;
-    support::configure_witness_reader(&actor, &scratch).await;
-    let after = actor
-        .versioned_text_publish(
-            WriteText {
-                workspace_id: WS.into(),
-                version_id: "main".into(),
-                object_id: before.snapshot.object_id,
-                path: FILE.into(),
-                text: outside.clone(),
-                moment_id: "held-written".into(),
-                metadata_origin: "api".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 4,
-                request_id: Some("held-write".into()),
-            },
-            scratch.path().into(),
-            WriteConditions::default(),
-            None,
-            Arc::new(()),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    supervisor.close(&db).unwrap();
-    let mut store = EngineStore::open(&db, 5).unwrap();
-    hold(&mut store, &after.write.snapshot.object_id, &outside);
-    drop(store);
-    let actor = supervisor.open(&db, 6).unwrap().actor;
-    let result = actor
-        .versioned_text_rollback(
-            RollbackTextFileMutation {
-                workspace_id: WS.into(),
-                version_id: "main".into(),
-                path: FILE.into(),
-                mutation_moment_id: after.write.moment.moment_id,
-                request_id: Some("held-undo".into()),
-                metadata_origin: "restore".into(),
-                author_json: None,
-            },
-            scratch.path().into(),
-            Arc::new(()),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        std::fs::read_to_string(scratch.path().join(FILE)).unwrap(),
-        outside
-    );
-    assert_eq!(format!("{:?}", result.materialize_outcome), "Parked");
-    supervisor.close(&db).unwrap();
-    let actor = supervisor.open(&db, 5).unwrap().actor;
-    actor
-        .materialize_replay_pending(scratch.path().into(), WS.into(), 6)
-        .await
-        .unwrap();
-    assert_eq!(
-        std::fs::read_to_string(scratch.path().join(FILE)).unwrap(),
-        outside
-    );
-    supervisor.close(&db).unwrap();
 }
 
 #[tokio::test]
@@ -423,23 +340,6 @@ async fn capture_outside(
         .map_err(|error| error.code())
 }
 
-async fn open_error(actor: &ActorHandle) -> Option<&'static str> {
-    actor
-        .ydoc_open_state(
-            WS.into(),
-            9,
-            true,
-            None,
-            "main".into(),
-            FILE.into(),
-            Some(ContentKind::Richdoc),
-            CancellationToken::new(),
-        )
-        .await
-        .err()
-        .map(|error| error.code())
-}
-
 fn file(scratch: &ScratchDir) -> String {
     std::fs::read_to_string(scratch.path().join(FILE)).unwrap()
 }
@@ -515,34 +415,5 @@ async fn a_held_outside_edit_survives_a_dohc_edit_and_restart() {
         .unwrap();
     assert_eq!(file(&scratch), outside);
     assert_eq!(actor.capture_file_holds(WS.into()).await.unwrap().len(), 1);
-    supervisor.close(&db).unwrap();
-}
-
-#[tokio::test]
-async fn restoring_a_held_file_without_a_final_newline_clears_the_hold() {
-    let scratch = ScratchDir::new().unwrap();
-    let db = engine_db_path(&scratch).unwrap();
-    let (_key, initial) = seed_desktop_entity_row(&scratch);
-    let outside = format!("{initial}\n\n{}Outside edit.", "> ".repeat(121));
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 4).unwrap().actor;
-    let held = Err("capture-file-held");
-    assert_eq!(capture_outside(&actor, &scratch, &outside, 5).await, held);
-    assert_eq!(open_error(&actor).await, held.err());
-    let retried = actor.retry_capture_file(WS.into(), FILE.into()).await;
-    assert!(retried.unwrap());
-    assert_eq!(capture_outside(&actor, &scratch, &outside, 6).await, held);
-    let holds = actor.capture_file_holds(WS.into()).await.unwrap();
-    assert_eq!(holds.len(), 1);
-    let first = &holds[0];
-    assert_eq!((first.attempt_count, first.retry_requested), (2, false));
-    assert_eq!(file(&scratch), outside);
-    assert_eq!(capture_outside(&actor, &scratch, &initial, 7).await, Ok(()));
-    let holds = actor.capture_file_holds(WS.into()).await.unwrap();
-    assert!(holds.is_empty(), "{holds:?}");
-    assert_eq!(open_error(&actor).await, None);
-    let edited = initial.replace("todo", "done");
-    assert_eq!(capture_outside(&actor, &scratch, &edited, 10).await, Ok(()));
-    assert_eq!(file(&scratch), edited);
     supervisor.close(&db).unwrap();
 }

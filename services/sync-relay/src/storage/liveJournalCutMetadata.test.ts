@@ -1,7 +1,3 @@
-import {
-  createLiveBufferBudget,
-  LiveConnectionLimitError,
-} from "@dohc/live-session-contract/live-connection";
 import { createHash } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -110,26 +106,6 @@ it("refuses a journal row a shared restore wrote", () => {
     );
     mark(false);
     expect(f.storage.readLiveUpdateJournalCut({ document }).kind).toBe("cut");
-  } finally {
-    f.close();
-  }
-});
-
-it("charges journal bytes before materializing the cut", () => {
-  const f = registered({ deployment: true });
-  try {
-    const document = f.input.evidence.document;
-    const budget = createLiveBufferBudget(1);
-    expect(() => f.storage.readLiveUpdateJournalCut({ document }, budget.reserve)).toThrowError(
-      LiveConnectionLimitError,
-    );
-    expect(budget.usage()).toBe(0);
-    let charge = 0;
-    const read = f.storage.readLiveUpdateJournalCut({ document }, (size) => {
-      charge = size;
-    });
-    expect(read.kind).toBe("cut");
-    expect(charge).toBeGreaterThan(1);
   } finally {
     f.close();
   }

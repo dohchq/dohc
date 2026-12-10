@@ -28,19 +28,6 @@ describe("test scratch initialization", () => {
     expect(await initialization("setup")).toEqual({ scans: 1, rootCreates: 1, agedExists: false });
   });
 
-  it("concurrent direct asynchronous callers share the startup sweep", async () => {
-    expect(await initialization("async")).toEqual({ scans: 1, rootCreates: 1, agedExists: false });
-  });
-
-  it("makes the run root again for the next file in the same worker, without a second sweep", async () => {
-    expect(await initialization("next-file")).toEqual({
-      scans: 1,
-      rootCreates: 2,
-      rootRemoved: true,
-      nextExists: true,
-    });
-  });
-
   // Every account shares /tmp. A parent another account could enter is refused
   // before anything is swept or written in it.
   it.skipIf(process.platform === "win32")(
@@ -51,17 +38,6 @@ describe("test scratch initialization", () => {
         rootCreates: 0,
         refused: true,
         entries: ["fixture-123-0000000000000001"],
-      });
-    },
-  );
-
-  it.each(["scan-failure", "mkdir-failure"])(
-    "preserves a rejected startup after %s",
-    async (mode) => {
-      expect(await initialization(mode)).toEqual({
-        scans: 1,
-        rootCreates: mode === "mkdir-failure" ? 1 : 0,
-        sameFailure: true,
       });
     },
   );

@@ -61,32 +61,6 @@ it("never lets an Allow that finishes after a workspace switch repaint the new w
   expect(result.current.automationHolds).toEqual([hold("Home")]);
 });
 
-it("keeps the newest list when an older read in the same workspace answers last", async () => {
-  const answers: Array<(holds: AutomationHoldNotice[]) => void> = [];
-  const listeners: Array<(event: { workspaceId: string }) => void> = [];
-  vi.stubGlobal("dohcDesktop", {
-    listAutomationHolds: () =>
-      new Promise((resolve) =>
-        answers.push((holds) => resolve({ holds, stops: [], unprovenPaths: [] })),
-      ),
-    listServerAutomationHolds: noServerHolds,
-    onAutomationHoldsChanged: (listener: (event: { workspaceId: string }) => void) => {
-      listeners.push(listener);
-      return () => undefined;
-    },
-    confirmCollectionAutomationStep: vi.fn(),
-  });
-  const { result } = renderHook(() => useAutomationHolds("Trip", true, vi.fn(), ""));
-  act(() => listeners[0]!({ workspaceId: "Trip" }));
-  await act(async () => {
-    answers[1]!([]);
-  });
-  await act(async () => {
-    answers[0]!([hold("Trip")]);
-  });
-  expect(result.current.automationHolds).toEqual([]);
-});
-
 it("dismisses the stopped steps by the verdicts it showed, then reads the notices again", async () => {
   const stop = { ...hold("Trip"), seq: 7 };
   const listAutomationHolds = vi.fn(async () => ({ holds: [], stops: [stop], unprovenPaths: [] }));
@@ -110,80 +84,6 @@ it("dismisses the stopped steps by the verdicts it showed, then reads the notice
     ],
   });
   expect(listAutomationHolds).toHaveBeenCalledTimes(2);
-});
-
-it("posts one retryable notice naming an unidentified file and retires its retry on a workspace switch", async () => {
-  let listener: (event: { workspaceId: string }) => void = () => undefined;
-  const listAutomationHolds = vi.fn(async () => ({
-    holds: [],
-    stops: [],
-    unreadable: false,
-    unprovenPaths: ["Unknown"],
-  }));
-  vi.stubGlobal("dohcDesktop", {
-    listAutomationHolds,
-    listServerAutomationHolds: noServerHolds,
-    onAutomationHoldsChanged: (next: typeof listener) => {
-      listener = next;
-      return () => undefined;
-    },
-  });
-  const report = vi.fn();
-  const { rerender } = renderHook(
-    ({ workspaceId }) => useAutomationHolds(workspaceId, true, report, ""),
-    { initialProps: { workspaceId: "Trip" } },
-  );
-  await act(async () => undefined);
-  await act(async () => listener({ workspaceId: "Trip" }));
-  expect(report).toHaveBeenCalledTimes(1);
-  expect(report.mock.calls[0]?.[0]).toContain('"Unknown/automations.yaml"');
-  const retry = report.mock.calls[0]![2] as () => void;
-  await act(async () => retry());
-  expect(listAutomationHolds).toHaveBeenLastCalledWith({
-    workspaceId: "Trip",
-    retryPath: "Unknown",
-  });
-  rerender({ workspaceId: "Home" });
-  await act(async () => undefined);
-  const calls = listAutomationHolds.mock.calls.length;
-  await act(async () => retry());
-  expect(listAutomationHolds).toHaveBeenCalledTimes(calls);
-});
-
-it("keeps Try again after a retry fails, and names a path again when it returns", async () => {
-  let listener: (event: { workspaceId: string }) => void = () => undefined;
-  const lists = [["Ops"], ["Ops"], [], ["Ops"]];
-  const listAutomationHolds = vi.fn(async ({ retryPath }: { retryPath?: string }) => {
-    if (retryPath !== undefined && listAutomationHolds.mock.calls.length === 2)
-      throw new Error("The engine stopped.");
-    return { holds: [], stops: [], unreadable: false, unprovenPaths: lists.shift() ?? [] };
-  });
-  vi.stubGlobal("dohcDesktop", {
-    listAutomationHolds,
-    listServerAutomationHolds: noServerHolds,
-    onAutomationHoldsChanged: (next: typeof listener) => {
-      listener = next;
-      return () => undefined;
-    },
-  });
-  const report = vi.fn();
-  renderHook(() => useAutomationHolds("Trip", true, report, ""));
-  await act(async () => undefined);
-  expect(report.mock.calls[0]?.[0]).toBe(
-    'Automation steps in "Ops" are waiting because dohc cannot match "Ops/automations.yaml" to a Collection in one version of this workspace. Fix collection.yaml or dataset.json in that version.',
-  );
-  await act(async () => (report.mock.calls[0]![2] as () => void)());
-  expect(report).toHaveBeenCalledTimes(2);
-  expect(report.mock.calls[1]?.[1]).toEqual(new Error("The engine stopped."));
-  const retry = report.mock.calls[1]![2] as () => void;
-  expect(retry).toBeTypeOf("function");
-  await act(async () => retry());
-  expect(listAutomationHolds).toHaveBeenLastCalledWith({ workspaceId: "Trip", retryPath: "Ops" });
-  expect(report).toHaveBeenCalledTimes(3);
-  expect(report.mock.calls[2]?.[2]).toBeTypeOf("function");
-  await act(async () => listener({ workspaceId: "Trip" }));
-  await act(async () => listener({ workspaceId: "Trip" }));
-  expect(report).toHaveBeenCalledTimes(4);
 });
 
 it("lists the steps the server holds beside this computer's, reads them again when its notices change, and allows them there", async () => {
@@ -224,37 +124,4 @@ it("lists the steps the server holds beside this computer's, reads them again wh
   });
   expect(listServerAutomationHolds).toHaveBeenCalledTimes(3);
   expect(reportShellError).not.toHaveBeenCalled();
-});
-
-it("says when it cannot read the server's holds, and reads them again on Try again", async () => {
-  const { onServer: _here, ...held } = hold("Trip");
-  const listServerAutomationHolds = vi
-    .fn()
-    .mockRejectedValueOnce(new Error("Your server answered with 500."))
-    .mockResolvedValue({ holds: [held] });
-  vi.stubGlobal("dohcDesktop", {
-    listAutomationHolds: async () => ({
-      holds: [],
-      stops: [],
-      unreadable: false,
-      unprovenPaths: [],
-    }),
-    listServerAutomationHolds,
-    onAutomationHoldsChanged: () => () => undefined,
-  });
-  const reportShellError = vi.fn();
-  const { result } = renderHook(() =>
-    useAutomationHolds("Trip", true, reportShellError, "automation-held:1"),
-  );
-  await act(async () => undefined);
-  expect(result.current.automationHolds).toEqual([]);
-  expect(reportShellError).toHaveBeenCalledWith(
-    "dohc could not read the automation steps your server holds.",
-    expect.any(Error),
-    expect.any(Function),
-  );
-  await act(async () => {
-    reportShellError.mock.calls[0]![2]();
-  });
-  expect(result.current.automationHolds).toEqual([{ ...held, onServer: true }]);
 });

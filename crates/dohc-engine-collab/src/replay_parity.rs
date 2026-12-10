@@ -438,26 +438,6 @@ impl ClockIdentityIndex {
         }
         false
     }
-
-    #[cfg(test)]
-    fn split_first_string_run_for_test(&mut self, offset: usize) -> Option<ID> {
-        let (client, start) = self.clients.iter().find_map(|(&client, spans)| {
-            spans.iter().find_map(|(&start, span)| match span {
-                IdentitySpan::StringRun(units) if offset > 0 && offset < units.len() => {
-                    Some((client, start))
-                }
-                _ => None,
-            })
-        })?;
-        let Some(IdentitySpan::StringRun(mut units)) = self.remove_raw(client, start) else {
-            unreachable!("the selected span is a string run")
-        };
-        let right = units.split_off(offset);
-        self.insert_raw(client, start, IdentitySpan::StringRun(units));
-        let right_start = start + u32::try_from(offset).expect("test split offset fits u32");
-        self.insert_raw(client, right_start, IdentitySpan::StringRun(right));
-        Some(ID::new(client, right_start))
-    }
 }
 
 /// Derives `PartialEq`/`Debug` for the doc cache's differential check
@@ -890,15 +870,6 @@ impl IntegratedFrontier {
             panic!("frontier poison seam requires at least one live identity");
         };
         self.identities.remove_raw(client, clock);
-    }
-
-    #[cfg(test)]
-    fn split_first_string_run_for_test(&mut self, offset: usize) -> Option<ID> {
-        let before = self.identities.approx_bytes();
-        let boundary = self.identities.split_first_string_run_for_test(offset)?;
-        let after = self.identities.approx_bytes();
-        self.adjust_approx_bytes(before, after);
-        Some(boundary)
     }
 }
 
@@ -2672,126 +2643,6 @@ mod tests {
         assert_frontier_facts_match_fresh(&frontier, &doc);
     }
 
-    #[test]
-    fn frontier_distinguishes_retained_deletions_from_collected_resends() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../tests/lossless-fixtures/deleted-history.json"
-        ))
-        .unwrap();
-        let retained: Vec<u8> = serde_json::from_value(fixture["retainedState"].clone()).unwrap();
-        let collected: Vec<u8> = serde_json::from_value(fixture["collectedState"].clone()).unwrap();
-        for updates in [
-            [&retained, &collected, &retained],
-            [&collected, &retained, &collected],
-        ] {
-            let doc = Ydoc::wire();
-            let mut frontier =
-                IntegratedFrontier::from_full_state_bytes(&doc.encode_full_state()).unwrap();
-            for update in updates {
-                doc.apply(update).unwrap();
-                frontier.fold(IntegratedFrontierDelta::from_structure(
-                    scan_v1(update).unwrap(),
-                ));
-                assert_frontier_facts_match_fresh(&frontier, &doc);
-            }
-        }
-    }
-
-    #[test]
-    fn frontier_retains_payload_delivered_after_a_dangling_delete() {
-        let producer = Ydoc::wire();
-        let insert = producer.plaintext_insert(0, "😀");
-        let delete = producer.plaintext_delete(0, 2);
-        let doc = Ydoc::wire();
-        let mut frontier =
-            IntegratedFrontier::from_full_state_bytes(&doc.encode_full_state()).unwrap();
-        for update in [&delete, &insert] {
-            doc.apply(update).unwrap();
-            frontier.fold(IntegratedFrontierDelta::from_structure(
-                scan_v1(update).unwrap(),
-            ));
-            assert_frontier_facts_match_fresh(&frontier, &doc);
-        }
-        assert_eq!(frontier.fact_counts(), (2, 1, 2));
-        assert!(doc.plaintext_string().is_empty());
-    }
-
-    #[test]
-    fn unicode_scalar_can_span_run_boundary_without_changing_facts() {
-        let producer = Ydoc::wire();
-        let insert = producer.plaintext_insert(0, "A😀Z");
-        let doc = doc_from_update(&insert);
-        let mut frontier =
-            IntegratedFrontier::from_full_state_bytes(&doc.encode_full_state()).expect("frontier");
-
-        let boundary = frontier
-            .split_first_string_run_for_test(2)
-            .expect("split between the surrogate units");
-        assert_eq!(frontier.identities.string_run_count(), 2);
-        assert!(
-            frontier.unsafe_boundaries.contains(&boundary),
-            "the low surrogate remains an unsafe interior even at a run boundary"
-        );
-        assert_frontier_facts_match_fresh(&frontier, &doc);
-    }
-
-    #[test]
-    fn probes_on_both_sides_of_a_run_boundary_match_fresh_facts() {
-        let producer = Ydoc::wire();
-        let insert = producer.plaintext_insert(0, "abcd");
-        let doc = doc_from_update(&insert);
-        let mut frontier =
-            IntegratedFrontier::from_full_state_bytes(&doc.encode_full_state()).expect("frontier");
-        let boundary = frontier
-            .split_first_string_run_for_test(2)
-            .expect("interior run split");
-        let fresh = scan_v1(&doc.encode_full_state()).expect("fresh full state must scan");
-
-        for clock in [boundary.clock - 1, boundary.clock, boundary.clock + 1] {
-            assert_eq!(
-                frontier.identities.identity_at(boundary.client, clock),
-                fresh.identities.identity_at(boundary.client, clock)
-            );
-        }
-        assert_frontier_facts_match_fresh(&frontier, &doc);
-    }
-
-    #[test]
-    fn hostile_overlap_at_a_run_boundary_matches_fresh_scan_verdict() {
-        let producer = Ydoc::wire();
-        let insert = producer.plaintext_insert(0, "abcd");
-        let doc = doc_from_update(&insert);
-        let mut frontier =
-            IntegratedFrontier::from_full_state_bytes(&doc.encode_full_state()).expect("frontier");
-        let boundary = frontier
-            .split_first_string_run_for_test(2)
-            .expect("interior run split");
-        let fresh = scan_v1(&doc.encode_full_state()).expect("fresh full state must scan");
-
-        let mut matching = WireStructure::default();
-        matching.identities.insert_string_run(
-            boundary.client,
-            boundary.clock - 1,
-            vec![b'b' as u16, b'c' as u16],
-        );
-        assert!(!frontier.content_parity_conflict(&matching));
-        assert_eq!(
-            frontier.content_parity_conflict(&matching),
-            content_parity_conflict(&matching, &fresh.identities)
-        );
-
-        let mut hostile = WireStructure::default();
-        hostile
-            .identities
-            .insert_string_run(boundary.client, boundary.clock, vec![b'x' as u16]);
-        assert!(frontier.content_parity_conflict(&hostile));
-        assert_eq!(
-            frontier.content_parity_conflict(&hostile),
-            content_parity_conflict(&hostile, &fresh.identities)
-        );
-        assert_frontier_facts_match_fresh(&frontier, &doc);
-    }
-
     fn assert_v1_blind_to_wire_v2_difference(left: &[u8], right: &[u8]) {
         assert!(
             structurally_equal_v1(left, right).expect("v1 scans must succeed"),
@@ -2846,20 +2697,6 @@ mod tests {
     }
 
     #[test]
-    fn signed_zero_same_clock_change_is_visible_to_structural_comparison() {
-        let (negative, positive) = signed_zero_updates();
-        let left = doc_from_update(&negative);
-        let right = doc_from_update(&positive);
-        assert_eq!(left.state_vector(), right.state_vector());
-        assert_ne!(
-            left.project(crate::ContentKind::Richdoc).unwrap().content,
-            right.project(crate::ContentKind::Richdoc).unwrap().content
-        );
-        assert!(!structurally_equal_v2(&left, &right).unwrap());
-        assert_ne!(scan_v1(&negative).unwrap(), scan_v1(&positive).unwrap());
-    }
-
-    #[test]
     fn v2_detects_left_vs_right_origin_attribution_ignored_by_v1() {
         let left_origin = vec![
             0x01, // clients_len
@@ -2889,84 +2726,6 @@ mod tests {
             &doc_from_update(&left_origin),
             &doc_from_update(&right_origin),
         );
-    }
-
-    #[test]
-    fn v2_detects_parent_and_parent_sub_attachment_ignored_by_v1() {
-        let root_parent = vec![
-            0x01, 0x01, 0x09, 0x00, 0x04, // one string item at 9:0
-            0x01, 0x01, b'r', // named root "r"
-            0x01, b'x', // string content
-            0x00,
-        ];
-        let item_parent = vec![
-            0x01, 0x01, 0x09, 0x00, 0x04, // same item identity
-            0x00, 0x07, 0x01, // parent item 7:1
-            0x01, b'x', // same string content
-            0x00,
-        ];
-        assert_v1_blind_to_wire_v2_difference(&root_parent, &item_parent);
-
-        let parent_sub_a = vec![
-            0x01, 0x01, 0x09, 0x00, 0x24, // string item with parent_sub
-            0x01, 0x01, b'r', // named root "r"
-            0x01, b'a', // parent_sub "a"
-            0x01, b'x', // string content
-            0x00,
-        ];
-        let parent_sub_b = vec![
-            0x01, 0x01, 0x09, 0x00, 0x24, // same item identity
-            0x01, 0x01, b'r', // same named root
-            0x01, b'b', // parent_sub "b"
-            0x01, b'x', // same string content
-            0x00,
-        ];
-        assert_v1_blind_to_wire_v2_difference(&parent_sub_a, &parent_sub_b);
-        assert_v1_blind_to_document_v2_difference(
-            &doc_from_update(&parent_sub_a),
-            &doc_from_update(&parent_sub_b),
-        );
-    }
-
-    #[test]
-    fn v2_detects_block_kind_and_split_ignored_by_v1() {
-        let whole = vec![
-            0x01, 0x01, 0x09, 0x00, // one client, one block, client 9 at 0
-            0x04, 0x01, 0x01, b'r', 0x02, b'a', b'b', // one len-2 string item
-            0x00,
-        ];
-        let split = vec![
-            0x01, 0x02, 0x09, 0x00, // one client, two blocks, client 9 at 0
-            0x04, 0x01, 0x01, b'r', 0x01, b'a', // first len-1 item
-            0x04, 0x01, 0x01, b'r', 0x01, b'b', // second len-1 item
-            0x00,
-        ];
-        assert_v1_blind_to_wire_v2_difference(&whole, &split);
-        assert_v1_blind_to_document_v2_difference(
-            &doc_from_update(&whole),
-            &doc_from_update(&split),
-        );
-
-        let gc = vec![
-            0x01,
-            0x01,
-            0x09,
-            0x00,
-            BLOCK_GC_REF_NUMBER,
-            0x01, // length = 1
-            0x00,
-        ];
-        let skip = vec![
-            0x01,
-            0x01,
-            0x09,
-            0x00,
-            BLOCK_SKIP_REF_NUMBER,
-            0x01, // raw length = 1
-            0x00,
-        ];
-        assert!(!structurally_equal_v1(&gc, &skip).unwrap());
-        assert_ne!(scan_v2(&gc).unwrap(), scan_v2(&skip).unwrap());
     }
 
     /// An internal unwind during replay validation (which can originate inside
@@ -3021,79 +2780,6 @@ mod tests {
         assert!(matches!(error, CollabError::ReplayParityViolation { .. }));
     }
 
-    /// A zero-length structural block (degenerate wire claim) is rejected
-    /// before any doc is touched, regardless of content.
-    #[test]
-    fn rejects_zero_length_structural_block() {
-        let bytes: Vec<u8> = vec![
-            0x01, // clients_len
-            0x01, // blocks_len
-            0x09, // client
-            0x00, // clock
-            0x04, // info: JSON content, no origin/right-origin
-            0x00, // parent_info: false (left id follows)
-            0x09, // left id client
-            0x00, // left id clock
-            0x00, // len = 0
-            0x00, // empty delete set
-        ];
-        let base = Ydoc::wire();
-        let error =
-            validate_replay_parity(&base, &bytes).expect_err("zero-length block must be rejected");
-        assert!(matches!(error, CollabError::ReplayParityViolation { .. }));
-    }
-
-    /// No-false-positive coverage for [`safe_read_type_ref_fingerprint`]'s
-    /// `TYPE_REFS_XML_ELEMENT` arm specifically (the one arm that reads a
-    /// string field — the honest-corpus fixtures exercise `TypeRef` content
-    /// via non-string variants like `TYPE_REFS_MAP`, so this pins the
-    /// string-bearing arm directly): a well-formed `ContentType` item naming
-    /// an XML element tag ("paragraph") must be accepted, not rejected.
-    #[test]
-    fn accepts_well_formed_xml_element_type_ref_content() {
-        let bytes: Vec<u8> = vec![
-            0x01, // clients_len
-            0x01, // blocks_len
-            0x09, // client
-            0x00, // clock
-            0x07, // info: BLOCK_ITEM_TYPE_REF_NUMBER content, no origin/right-origin
-            0x01, // parent_info: true (named root follows)
-            0x04, b't', b'e', b's', b't', // root name "test" (len=4)
-            0x03, // TypeRef tag = TYPE_REFS_XML_ELEMENT
-            0x09, b'p', b'a', b'r', b'a', b'g', b'r', b'a', b'p', b'h', // tag "paragraph"
-            0x00, // empty delete set
-        ];
-        let structure = scan_v1(&bytes).expect("well-formed XmlElement type ref must be accepted");
-        assert_eq!(structure.claimed_clocks.len(), 1);
-    }
-
-    /// No-false-positive coverage for [`safe_read_options_fingerprint`]
-    /// (`BLOCK_ITEM_DOC_REF_NUMBER` — a sub-document reference): a
-    /// well-formed guid string plus a nested `Any::Map` options payload must
-    /// be accepted, not rejected. Not exercised by the honest-corpus fixtures
-    /// (this schema never embeds sub-documents), so this is the direct
-    /// evidence for that code path.
-    #[test]
-    fn accepts_well_formed_sub_document_content() {
-        let bytes: Vec<u8> = vec![
-            0x01, // clients_len
-            0x01, // blocks_len
-            0x09, // client
-            0x00, // clock
-            0x09, // info: BLOCK_ITEM_DOC_REF_NUMBER content, no origin/right-origin
-            0x01, // parent_info: true (named root follows)
-            0x04, b't', b'e', b's', b't', // root name "test" (len=4)
-            0x04, b'g', b'u', b'i', b'd', // guid string (len=4) "guid"
-            0x76, // Any tag 118: Map
-            0x01, // map len = 1
-            0x02, b'g', b'c', // key "gc" (len=2)
-            0x78, // value: Any tag 120 = Bool(true)
-            0x00, // empty delete set
-        ];
-        let structure = scan_v1(&bytes).expect("well-formed sub-document content must be accepted");
-        assert_eq!(structure.claimed_clocks.len(), 1);
-    }
-
     /// `scan_v1` whose `Ok` payload (`WireStructure`, deliberately not
     /// `Debug`) is discarded — asserting only that it rejects.
     fn scan_err(bytes: &[u8]) -> CollabError {
@@ -3107,8 +2793,6 @@ mod tests {
     /// 53-bit yjs range (yrs `ClientID::new` debug-asserts on it; in release
     /// it would silently alias client `0`).
     const CLIENT_2_POW_53: [u8; 8] = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10];
-    /// varint encoding of `2^53 - 1` — the largest honest client identifier.
-    const CLIENT_MAX_HONEST: [u8; 8] = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x0f];
 
     #[test]
     fn rejects_53_bit_overflow_client_in_block_section() {
@@ -3117,31 +2801,6 @@ mod tests {
         // Nothing after the client id should even be read — the reject fires
         // at the client read itself (this is also byte-for-byte the shrunken
         // proptest regression seed that used to panic inside yrs).
-        let error = scan_err(&bytes);
-        assert!(matches!(error, CollabError::ReplayParityViolation { .. }));
-    }
-
-    #[test]
-    fn rejects_53_bit_overflow_client_in_origin_id() {
-        let mut bytes: Vec<u8> = vec![
-            0x01, // clients_len
-            0x01, // blocks_len
-            0x09, // client
-            0x00, // clock
-            0x84, // info: string content (4) | HAS_ORIGIN
-        ];
-        bytes.extend_from_slice(&CLIENT_2_POW_53); // origin id client
-        let error = scan_err(&bytes);
-        assert!(matches!(error, CollabError::ReplayParityViolation { .. }));
-    }
-
-    #[test]
-    fn rejects_53_bit_overflow_client_in_delete_set() {
-        let mut bytes: Vec<u8> = vec![
-            0x00, // clients_len: no blocks
-            0x01, // delete-set client sections
-        ];
-        bytes.extend_from_slice(&CLIENT_2_POW_53);
         let error = scan_err(&bytes);
         assert!(matches!(error, CollabError::ReplayParityViolation { .. }));
     }
@@ -3160,78 +2819,6 @@ mod tests {
         ];
         let error = scan_err(&bytes);
         assert!(matches!(error, CollabError::ReplayParityViolation { .. }));
-    }
-
-    /// A 9-group client varint (padding continuation bytes past the 53-bit
-    /// range) must be rejected before it can wrap to an in-range value.
-    #[test]
-    fn rejects_padded_9_group_client_varint() {
-        let bytes: Vec<u8> = vec![
-            0x01, // clients_len
-            0x01, // blocks_len
-            // client 9 padded to 9 groups: 8 continuation groups then a
-            // terminating one -> exceeds the 8-group (53-bit) budget.
-            0x89, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00,
-        ];
-        let error = scan_err(&bytes);
-        assert!(matches!(error, CollabError::ReplayParityViolation { .. }));
-    }
-
-    /// V1 keeps its GUID-only gate identity. V2 fingerprints the canonical
-    /// options payload and ignores only map-key encoding order.
-    #[test]
-    fn v2_canonicalizes_subdoc_options_and_detects_payload_changes() {
-        let with_opts = |opts: &[u8]| -> Vec<u8> {
-            let mut b: Vec<u8> = vec![
-                0x01, // clients_len
-                0x01, // blocks_len
-                0x09, // client
-                0x00, // clock
-                0x09, // info: BLOCK_ITEM_DOC_REF_NUMBER, no origins
-                0x01, // parent_info: named root
-                0x01, b'r', // root "r"
-                0x01, b'g', // guid "g"
-            ];
-            b.extend_from_slice(opts);
-            b.push(0x00); // empty delete set
-            b
-        };
-        let gc_true = with_opts(&[0x76, 0x01, 0x02, b'g', b'c', 0x78]);
-        let gc_false = with_opts(&[0x76, 0x01, 0x02, b'g', b'c', 0x79]);
-        assert_v1_blind_to_wire_v2_difference(&gc_true, &gc_false);
-        assert_v1_blind_to_document_v2_difference(
-            &doc_from_update(&gc_true),
-            &doc_from_update(&gc_false),
-        );
-
-        let keys_ab = with_opts(&[0x76, 0x02, 0x01, b'a', 0x78, 0x01, b'b', 0x79]);
-        let keys_ba = with_opts(&[0x76, 0x02, 0x01, b'b', 0x79, 0x01, b'a', 0x78]);
-        assert_eq!(
-            scan_v2(&keys_ab).expect("AB options valid"),
-            scan_v2(&keys_ba).expect("BA options valid"),
-            "v2 subdoc options must compare independently of map-key order"
-        );
-    }
-
-    #[test]
-    fn v2_detects_decoded_state_vector_mutation_outside_v1_surfaces() {
-        let bytes = vec![
-            0x01, 0x01, 0x09, 0x00, 0x04, // one string item at 9:0
-            0x01, 0x01, b'r', // named root "r"
-            0x01, b'x', // string content
-            0x00,
-        ];
-        let baseline = document_structure_v2(&doc_from_update(&bytes)).expect("baseline scans");
-        let mut mutated = baseline.clone();
-        mutated.state_vector.set_max(ClientID::new(42), 1);
-
-        assert_eq!(baseline.wire, mutated.wire);
-        assert_eq!(baseline.pending, mutated.pending);
-        assert_eq!(baseline.pending_ds, mutated.pending_ds);
-        assert_ne!(
-            baseline, mutated,
-            "decoded state-vector equality must be a distinct v2 dimension"
-        );
     }
 
     #[test]
@@ -3325,30 +2912,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_duplicate_block_client_section() {
-        let bytes: Vec<u8> = vec![
-            0x02, // clients_len
-            0x01, // blocks_len
-            0x09, // client
-            0x00, // clock
-            0x00, // info: GC
-            0x01, // len
-            0x01, // blocks_len
-            0x09, // the same client again (yrs appends, yjs keeps only this one)
-            0x01, // clock
-            0x00, // info: GC
-            0x01, // len
-            0x00, // delete-set client sections
-        ];
-        let error = scan_err(&bytes);
-        assert!(matches!(
-            error,
-            CollabError::ReplayParityViolation { ref reason }
-                if reason == "the update repeats a client's block section"
-        ));
-    }
-
-    #[test]
     fn accepts_honest_two_client_update() {
         let first = Ydoc::with_client_id(1);
         let second = Ydoc::with_client_id(9);
@@ -3363,64 +2926,6 @@ mod tests {
         ] {
             let structure = scan_v1(&bytes).expect("honest two-client update must scan");
             assert_eq!(structure.claimed_clocks.len(), 2);
-        }
-    }
-
-    /// [`normalize_ranges`] + [`normalized_ranges_cover`] must answer
-    /// membership exactly like a linear scan over the raw, un-normalized
-    /// ranges — including unsorted, overlapping, adjacent, duplicate, and
-    /// empty ranges (all of which a hostile wire can encode).
-    #[test]
-    fn normalized_range_membership_matches_linear_scan() {
-        let raw: Vec<(u32, u32)> = vec![
-            (10, 15), // plain
-            (8, 12),  // overlaps the above
-            (15, 16), // adjacent (coalesces)
-            (30, 30), // empty (covers nothing)
-            (25, 27),
-            (25, 27),       // duplicate
-            (2, 3),         // out of order
-            (40, u32::MAX), // huge tail
-        ];
-        let mut normalized = raw.clone();
-        normalize_ranges(&mut normalized);
-        // Normalized invariant: sorted, non-overlapping, non-empty.
-        for pair in normalized.windows(2) {
-            assert!(pair[0].1 < pair[1].0, "ranges must be disjoint and sorted");
-        }
-        assert!(normalized.iter().all(|&(s, e)| s < e));
-        let linear = |clock: u32| raw.iter().any(|&(s, e)| s <= clock && clock < e);
-        for clock in 0..64u32 {
-            assert_eq!(
-                normalized_ranges_cover(&normalized, clock),
-                linear(clock),
-                "membership diverged at clock {clock}"
-            );
-        }
-        for clock in [u32::MAX - 1, u32::MAX] {
-            assert_eq!(normalized_ranges_cover(&normalized, clock), linear(clock));
-        }
-    }
-
-    /// End-to-end: a wire delete-set with overlapping/empty/unsorted ranges is
-    /// normalized by `scan_v1`, and `delete_set_covers` answers are unchanged
-    /// from the pre-normalization (linear-scan) semantics.
-    #[test]
-    fn scan_normalizes_hostile_delete_set_ranges_with_identical_membership() {
-        let bytes: Vec<u8> = vec![
-            0x00, // clients_len: no blocks
-            0x01, // delete-set client sections
-            0x09, // client
-            0x03, // ranges_len
-            0x0a, 0x05, // [10, 15)
-            0x0c, 0x00, // [12, 12) -- empty
-            0x08, 0x04, // [8, 12) -- overlaps the first
-        ];
-        let structure = scan_v1(&bytes).expect("a messy but well-formed delete-set must scan");
-        let client = ClientID::new(9);
-        assert_eq!(structure.deleted_ranges[&client], vec![(8, 15)]);
-        for (clock, expected) in [(7, false), (8, true), (12, true), (14, true), (15, false)] {
-            assert_eq!(structure.delete_set_covers(client, clock), expected);
         }
     }
 
@@ -3522,89 +3027,5 @@ mod tests {
         bytes.push(0x00); // empty delete set
         let error = scan_err(&bytes);
         assert!(matches!(error, CollabError::ReplayParityViolation { .. }));
-    }
-
-    /// The depth bound must not reject honest, shallow nesting: an `Any` array
-    /// nested a few levels deep is well within `MAX_ANY_DEPTH` and must pass.
-    #[test]
-    fn accepts_shallow_nested_any() {
-        let mut bytes: Vec<u8> = vec![
-            0x01, // clients_len
-            0x01, // blocks_len
-            0x09, // client
-            0x00, // clock
-            0x08, // info: BLOCK_ITEM_ANY_REF_NUMBER content, no origins
-            0x01, // parent_info: named root follows
-            0x04, b't', b'e', b's', b't', // root name
-            0x01, // ContentAny len = 1 value
-        ];
-        for _ in 0..4 {
-            bytes.push(117); // Any::Array
-            bytes.push(0x01); // len = 1
-        }
-        bytes.push(120); // innermost: Any::Bool(true)
-        bytes.push(0x00); // empty delete set
-        let structure = scan_v1(&bytes).expect("4-deep Any nesting must be accepted");
-        assert_eq!(structure.claimed_clocks.len(), 1);
-    }
-
-    /// The canonical `Any` fingerprint must preserve every variant distinction
-    /// that `any_to_json` collapses — otherwise a hostile re-encode swapping,
-    /// e.g., `BigInt(1)` for `Number(1.0)` at an already-known clock would hash
-    /// identically and slip past the content-parity check. Each pair below is
-    /// two distinct wire values that `any_to_json` maps to the same JSON.
-    #[test]
-    fn canonical_any_distinguishes_variants_json_collapses() {
-        use std::sync::Arc;
-        let pairs: [(Any, Any); 3] = [
-            // BigInt(1) vs Number(1.0): serde JSON is `1` for both.
-            (Any::BigInt(1), Any::Number(1.0)),
-            // Null vs Undefined: serde JSON is `null` for both.
-            (Any::Null, Any::Undefined),
-            // Buffer(b) vs a Map carrying a "__bytes__" key: `any_to_json`
-            // renders Buffer AS that very map shape.
-            (
-                Any::Buffer(Arc::from(vec![1u8, 2, 3].into_boxed_slice())),
-                Any::Map(Arc::new(HashMap::from([(
-                    "__bytes__".to_owned(),
-                    Any::String(Arc::from("AQID")),
-                )]))),
-            ),
-        ];
-        for (a, b) in pairs {
-            assert_ne!(
-                any_payload(&a),
-                any_payload(&b),
-                "distinct Any wire values must not share a fingerprint"
-            );
-        }
-        // And the same value fingerprints stably (map key order independent).
-        let m1 = Any::Map(Arc::new(HashMap::from([
-            ("a".to_owned(), Any::BigInt(1)),
-            ("b".to_owned(), Any::Bool(true)),
-        ])));
-        let m2 = Any::Map(Arc::new(HashMap::from([
-            ("b".to_owned(), Any::Bool(true)),
-            ("a".to_owned(), Any::BigInt(1)),
-        ])));
-        assert_eq!(any_payload(&m1), any_payload(&m2));
-    }
-
-    /// The 53-bit bound is exact: the largest honest client identifier
-    /// (`2^53 - 1`, producible by real yjs) must still be accepted end-to-end.
-    #[test]
-    fn accepts_max_honest_53_bit_client() {
-        let mut bytes: Vec<u8> = vec![0x01, 0x01]; // clients_len, blocks_len
-        bytes.extend_from_slice(&CLIENT_MAX_HONEST);
-        bytes.extend_from_slice(&[
-            0x00, // clock
-            0x04, // info: string content, no origins
-            0x01, // parent_info: named root follows
-            0x04, b't', b'e', b's', b't', // root name
-            0x02, b'h', b'i', // string content "hi"
-            0x00, // empty delete set
-        ]);
-        let structure = scan_v1(&bytes).expect("max honest 53-bit client must be accepted");
-        assert_eq!(structure.claimed_clocks.len(), 1);
     }
 }

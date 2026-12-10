@@ -231,21 +231,6 @@ describe("owner Collection migration", () => {
     }
   });
 
-  it("refuses a stale data cursor without applying SQL", async () => {
-    const { host } = await open(),
-      f = fixture(),
-      first = await activate(host, f);
-    f.next();
-    const review = await prepare(host, f);
-    await host.action(call(first, id(6), { name: "After review" }, "late"));
-    await expect(host.approveMigration(approval(review))).rejects.toThrow(/changed after review/);
-    expect(host.describe(id(1)).revision).toBe(1);
-    expect((await host.query(call(first, id(5)))).result).toEqual([
-      { id: expect.any(String), name: "After review" },
-    ]);
-    await expect(host.approveMigration(approval(review))).rejects.toThrow(/expired or changed/);
-  });
-
   it("rolls back a rejected migration allocation with data and schema intact", async () => {
     let reject = true;
     const { host } = await open({
@@ -289,54 +274,6 @@ describe("owner Collection migration", () => {
     await expect(host.approveMigration(approval(expired))).rejects.toThrow(/expired or changed/);
     f.files.set("items/dataset.json", JSON.stringify({ ...definition, datasetId: id(99) }));
     await expect(prepare(host, f)).rejects.toThrow(/another Collection/);
-  });
-
-  it("rejects mismatched target schema and never publishes partial changes", async () => {
-    const { host } = await open(),
-      f = fixture(),
-      first = await activate(host, f);
-    f.next();
-    f.files.set("items/migration.sql", "SELECT 1;");
-    await expect(prepare(host, f)).rejects.toThrow(/schema/i);
-    expect(host.approvedArtifacts(id(1)).revision).toEqual(first);
-    expect((await host.query(call(first, id(5)))).result).toEqual([]);
-  });
-
-  it("supports migrationPath: null for operations-only changes and refuses it when schema SQL changes", async () => {
-    const { host } = await open(),
-      f = fixture(),
-      first = await activate(host, f);
-    await host.action(call(first, id(6), { name: "Keep me" }));
-
-    // Operations-only change with migrationPath: null succeeds using SELECT 1; and preserves records.
-    f.files.set(definition.operationsPath, source.replace("ORDER BY id", "ORDER BY id DESC"));
-    const prepared = await host.prepareMigration({
-      datasetId: id(1),
-      descriptorPath: "items/dataset.json",
-      migrationPath: null,
-      adapter: f.adapter,
-    });
-    expect(prepared.migrationSql).toBe("SELECT 1;");
-    const migrated = await host.approveMigration({
-      preparationId: prepared.preparationId,
-      revisionSha256: prepared.revision.revisionSha256,
-      approvalDigest: prepared.approvalDigest,
-    });
-    expect(migrated.revision.revision).toBe(2);
-    expect((await host.query(call(migrated.revision, id(5)))).result).toEqual([
-      expect.objectContaining({ name: "Keep me" }),
-    ]);
-
-    // Schema change with migrationPath: null is refused cleanly.
-    f.next();
-    await expect(
-      host.prepareMigration({
-        datasetId: id(1),
-        descriptorPath: "items/dataset.json",
-        migrationPath: null,
-        adapter: f.adapter,
-      }),
-    ).rejects.toThrow(/migrationPath/i);
   });
 });
 

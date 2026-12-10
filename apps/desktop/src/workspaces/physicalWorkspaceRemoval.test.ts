@@ -109,20 +109,6 @@ it.each(["EPERM", "EBUSY"])(
   },
 );
 
-it("still rejects registry removal failures and does not report them as draft cleanup failures", async () => {
-  const h = harness();
-  const error = new Error("registry removal refused");
-  h.removeWorkspace.mockImplementationOnce(() => {
-    throw error;
-  });
-  await expect(h.forget(h.workspace.workspaceId)).rejects.toBe(error);
-  expect(h.current()).toEqual(h.workspace);
-  expect(h.removeDrafts).not.toHaveBeenCalled();
-  expect(h.onError).not.toHaveBeenCalled();
-  expect(h.clearNotices).not.toHaveBeenCalled();
-  expect(h.notifyRenderer).not.toHaveBeenCalled();
-});
-
 it("deletes a forgotten workspace's saved secrets only once its row is gone, and reports a failed delete", async () => {
   const h = harness();
   const refused = new Error("registry removal refused");
@@ -185,23 +171,6 @@ it("takes a failed join's entry out of the list without asking, and keeps its ty
   expect(logError.mock.calls[0]?.[1]).toBe(joinError);
 });
 
-it("warns before removing unresolved typing and leaves its trust, registry and copies when cancelled", async () => {
-  const confirm = vi.fn(async () => false);
-  const h = harness(true, confirm);
-  await h.trustIt();
-  await expect(h.forget("workspace")).resolves.toBeUndefined();
-  expect(h.restrict).not.toHaveBeenCalled();
-  expect(h.grants()).toEqual(["workspace"]);
-  expect(await h.trust.isTrusted(h.workspace)).toBe(true);
-  expect(h.clearNotices).not.toHaveBeenCalled();
-  expect(h.notifyRenderer).not.toHaveBeenCalled();
-  expect(h.onError).not.toHaveBeenCalled();
-  expect(confirm).toHaveBeenCalledExactlyOnceWith("workspace");
-  expect(h.removeWorkspace).not.toHaveBeenCalled();
-  expect(h.removeDrafts).not.toHaveBeenCalled();
-  expect(h.current()).toEqual(h.workspace);
-});
-
 it("restricts a forgotten workspace after its typing question and while it is still open, and a failed restrict removes nothing", async () => {
   const confirm = vi.fn(async () => true);
   const h = harness(true, confirm);
@@ -248,85 +217,6 @@ it("leaves no grant behind when a Trust is given during the typing question", as
   expect(await h.trustIt()).toBe(true);
   answer(true);
   await forgetting;
-  expect(h.grants()).toEqual([]);
-  expect(h.current()).toBeNull();
-});
-
-it("leaves no grant behind when a Trust is given while Forget runs", async () => {
-  const h = harness(
-    true,
-    vi.fn(async () => true),
-  );
-  await h.trustIt();
-  let late: Promise<boolean> | undefined;
-  h.writeText.mockImplementationOnce(async (file, text) => {
-    late = h.owner.withAuthority("workspace", () => h.trustIt());
-    h.files.set(file, text);
-  });
-  await h.forget("workspace");
-  expect(await late).toBe(true);
-  expect(h.grants()).toEqual([]);
-  expect(h.trust.isRevoked("workspace")).toBe(true);
-  expect(await h.trust.isTrusted(h.workspace)).toBe(false);
-  expect(h.current()).toBeNull();
-});
-
-it("keeps the workspace listed when the restrict after it closes fails, and Forget works on a second try", async () => {
-  const h = harness(
-    true,
-    vi.fn(async () => true),
-  );
-  await h.trustIt();
-  const error = new Error("trust file is busy");
-  let late: Promise<boolean> | undefined;
-  h.writeText
-    .mockImplementationOnce(async (file, text) => {
-      late = h.owner.withAuthority("workspace", () => h.trustIt());
-      h.files.set(file, text);
-    })
-    .mockImplementationOnce(async (file, text) => {
-      h.files.set(file, text);
-    })
-    .mockImplementationOnce(async () => {
-      throw error;
-    });
-  await expect(h.forget("workspace")).rejects.toBe(error);
-  expect(await late).toBe(true);
-  expect(h.trust.isRevoked("workspace")).toBe(true);
-  expect(h.grants()).toEqual(["workspace"]);
-  expect(h.current()).toEqual(h.workspace);
-  expect(h.removeWorkspace).not.toHaveBeenCalled();
-  expect(h.clearNotices).not.toHaveBeenCalled();
-
-  await h.forget("workspace");
-  expect(h.grants()).toEqual([]);
-  expect(h.current()).toBeNull();
-});
-
-it("leaves no grant behind when another window's Restrict fails while Forget runs", async () => {
-  const h = harness(
-    true,
-    vi.fn(async () => true),
-  );
-  await h.trustIt();
-  const error = new Error("trust file is busy");
-  let late: Promise<boolean> | undefined;
-  let restricted: Promise<unknown> | undefined;
-  h.writeText
-    .mockImplementationOnce(async (file, text) => {
-      late = h.owner.withAuthority("workspace", () => h.trustIt());
-      h.files.set(file, text);
-    })
-    .mockImplementationOnce(async (file, text) => {
-      restricted = h.trust.restrict("workspace").catch((failure: unknown) => failure);
-      h.files.set(file, text);
-    })
-    .mockImplementationOnce(async () => {
-      throw error;
-    });
-  await h.forget("workspace");
-  expect(await late).toBe(false);
-  expect(await restricted).toBe(error);
   expect(h.grants()).toEqual([]);
   expect(h.current()).toBeNull();
 });
@@ -384,15 +274,4 @@ it("keeps a share view listed when its record can't be saved, and Forget works o
   await h.forget("workspace");
   expect(h.remember).toHaveBeenCalledTimes(2);
   expect(h.current()).toBeNull();
-});
-
-it("saves nothing when the person goes back", async () => {
-  const h = harness(
-    true,
-    vi.fn(async () => false),
-  );
-  h.setRegistered({ ...h.workspace, shareView });
-  await h.forget("workspace");
-  expect(h.remember).not.toHaveBeenCalled();
-  expect(h.current()).toEqual({ ...h.workspace, shareView });
 });

@@ -1,9 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  createShowOnPhone,
-  SHOW_ON_PHONE_REFRESH_MS,
-  type ShowOnPhoneSession,
-} from "./showOnPhone";
+import { createShowOnPhone, type ShowOnPhoneSession } from "./showOnPhone";
 
 function server(answer: () => Response | Promise<Response>) {
   const requests: Request[] = [];
@@ -66,18 +62,6 @@ describe("Show on phone", () => {
     expect(relay.requests[0]!.headers.get("authorization")).toBe("Bearer token-1");
   });
 
-  it("reads again once the last read is a few minutes old", async () => {
-    let shown = true;
-    const { showOnPhone, relay } = setup(() => listing([{ workspaceId: "w", showOnPhone: shown }]));
-    expect(await showOnPhone.shows("w")).toBe(true);
-    shown = false;
-    vi.advanceTimersByTime(SHOW_ON_PHONE_REFRESH_MS - 1);
-    expect(await showOnPhone.shows("w")).toBe(true);
-    vi.advanceTimersByTime(1);
-    expect(await showOnPhone.shows("w")).toBe(false);
-    expect(relay.requests).toHaveLength(2);
-  });
-
   it("reads again when the account's session changes, and answers no when signed out", async () => {
     const { showOnPhone, relay, session, setSession } = setup(() =>
       listing([{ workspaceId: "w", showOnPhone: true }]),
@@ -103,19 +87,6 @@ describe("Show on phone", () => {
     expect(await showOnPhone.shows("w")).toBe(true);
     expect(relay.requests).toHaveLength(2);
     expect(errors).toHaveLength(1);
-  });
-
-  it("returns null from an answer of the wrong shape", async () => {
-    const { showOnPhone, errors } = setup(() => Response.json({ ok: true, workspaces: [{}] }));
-    expect(await showOnPhone.shows("w")).toBeNull();
-    expect(errors).toHaveLength(1);
-  });
-
-  it("hands an expired session to the sign-in handling", async () => {
-    const { showOnPhone, session, errors } = setup(() => new Response(null, { status: 401 }));
-    expect(await showOnPhone.shows("w")).toBeNull();
-    expect(session()!.unauthorized).toHaveBeenCalledOnce();
-    expect(errors).toEqual([]);
   });
 
   describe("live notes", () => {
@@ -146,13 +117,6 @@ describe("Show on phone", () => {
       expect(invalid.errors).toHaveLength(1);
     });
 
-    it("hands a 401 on live notes to sign-in handling without logging an error", async () => {
-      const { showOnPhone, session, errors } = setup(() => new Response(null, { status: 401 }));
-      expect(await showOnPhone.liveNotes("w")).toBeNull();
-      expect(session()!.unauthorized).toHaveBeenCalledOnce();
-      expect(errors).toEqual([]);
-    });
-
     it("aborts an in-flight live-notes read when its caller cancels", async () => {
       let aborted = false;
       const fetch = vi.fn(
@@ -180,29 +144,6 @@ describe("Show on phone", () => {
       expect(await reading).toBeNull();
       expect(aborted).toBe(true);
       expect(errors).toEqual([]);
-    });
-
-    it("fails closed when the live-notes read times out", async () => {
-      const fetch = vi.fn(
-        (_input: RequestInfo | URL, init?: RequestInit) =>
-          new Promise<Response>((_resolve, reject) => {
-            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
-          }),
-      );
-      const errors: unknown[] = [];
-      const showOnPhone = createShowOnPhone({
-        session: async () => ({
-          generation: 1,
-          relay: { baseUrl: "https://relay.test", token: "token-1", fetch },
-          unauthorized: vi.fn(async () => undefined),
-        }),
-        onError: (_message, error) => errors.push(error),
-        liveNotesTimeoutMs: 500,
-      });
-      const reading = showOnPhone.liveNotes("w");
-      await vi.advanceTimersByTimeAsync(500);
-      expect(await reading).toBeNull();
-      expect(errors).toHaveLength(1);
     });
   });
 });

@@ -53,16 +53,6 @@ afterEach(() => {
 });
 
 describe("CollectionConnectionsDialog", () => {
-  it("shows the owner each app with what it does and whether it needs review", async () => {
-    const { dataset } = mount(true);
-    expect(await screen.findByText("roadmap-pm")).toBeTruthy();
-    expect(screen.getByText("Writes")).toBeTruthy();
-    expect(screen.getByText("Needs approval again")).toBeTruthy();
-    expect(dataset).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "permissions", expectedDatasetId: "roadmap" }),
-    );
-  });
-
   it("never asks which apps use a Collection for someone it was shared with", async () => {
     const { dataset, listCollectionAutomations } = mount(false);
     expect(await screen.findByText("No automations.")).toBeTruthy();

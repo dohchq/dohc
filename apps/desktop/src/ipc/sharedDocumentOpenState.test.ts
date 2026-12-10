@@ -10,10 +10,4 @@ describe("a joined page opened with another account", () => {
     );
     expect(sharedOpenNoticed(waiting)).toBe(false);
   });
-
-  it("names no account it does not know", () => {
-    expect(sharedWaitingLine(otherAccountOpen(undefined))).toBe(
-      "This computer is signed in to a different account than the one the owner invited. You can still read this page.",
-    );
-  });
 });

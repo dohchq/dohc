@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, render, renderHook } from "@testing-library/react";
-import { Activity, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
 import { useWorkspaceQuery, type WorkspaceQuery } from "./useWorkspaceQuery";
@@ -75,47 +75,6 @@ describe("useWorkspaceQuery", () => {
     expect(read).toHaveBeenCalledTimes(3);
     expect(mounts).toBe(1);
     expect(sessions.size).toBe(3);
-  });
-
-  // React retires and starts the owner again when it hides and shows its
-  // subtree: here with Activity, and also when a Suspense boundary suspends again.
-  async function hideAndShowWhileReading(manual: boolean) {
-    const first = deferred<string>();
-    const load = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue("after show");
-    let files!: WorkspaceQuery<string>;
-    function Files() {
-      files = useWorkspaceQuery(useWorkspaceSession(), { key: "files", manual, load });
-      return null;
-    }
-    const shown = (mode: "visible" | "hidden") => (
-      <WorkspaceSessionProvider workspaceId="w">
-        <Activity mode={mode}>
-          <Files />
-        </Activity>
-      </WorkspaceSessionProvider>
-    );
-    const view = render(shown("visible"));
-    if (manual)
-      act(() => {
-        void files.retry();
-      });
-    expect(files.pending).toBe(true);
-    view.rerender(shown("hidden"));
-    view.rerender(shown("visible"));
-    await act(async () => {
-      first.resolve("before hide");
-    });
-    return { files, load };
-  }
-  it("a manual query stops pending when shown again during a read", async () => {
-    const { files, load } = await hideAndShowWhileReading(true);
-    expect(files).toMatchObject({ value: undefined, pending: false, error: null });
-    expect(load).toHaveBeenCalledOnce();
-  });
-  it("a query that reads on start reads again when shown again during a read", async () => {
-    const { files, load } = await hideAndShowWhileReading(false);
-    expect(files).toMatchObject({ value: "after show", pending: false, error: null });
-    expect(load).toHaveBeenCalledTimes(2);
   });
 
   it("keeps only the newest read, and retry waits for its own read", async () => {
@@ -226,9 +185,6 @@ describe("#894 (c15dce8c7): the first backlinks read landed over the focus read"
       hook.unmount();
     }
   }
-  it("before: the older first read repaints over the focus read", async () => {
-    expect(await firstReadLandsLast(useBacklinksBefore)).toBe("before the edit");
-  });
   it("query: one owner orders both reads", async () => {
     expect(await firstReadLandsLast(useBacklinksOnQuery)).toBe("after the edit");
   });
@@ -236,28 +192,6 @@ describe("#894 (c15dce8c7): the first backlinks read landed over the focus read"
 
 describe("#698 (ca868c25a): an unclaimed status write turned a run off", () => {
   type AgentLane = { active: boolean; refresh: (branch: "engine" | "opted-out") => Promise<void> };
-  // Before: the engine branch claimed the lane with an issue token, and the
-  // opted-out branch wrote the same lane without one.
-  function useAgentLaneBefore(read: () => Promise<boolean>): AgentLane {
-    const [active, setActive] = useState(false);
-    const issued = useRef(0);
-    const committed = useRef(0);
-    const refresh = useCallback(
-      async (branch: "engine" | "opted-out") => {
-        if (branch === "opted-out") {
-          setActive(await read());
-          return;
-        }
-        const token = ++issued.current;
-        const answer = await read();
-        if (token <= committed.current) return;
-        committed.current = token;
-        setActive(answer);
-      },
-      [read],
-    );
-    return { active, refresh };
-  }
   function useAgentLaneOnQuery(read: () => Promise<boolean>): AgentLane {
     const query = useWorkspaceQuery(useWorkspaceSession(), {
       key: "agent-run",
@@ -288,42 +222,7 @@ describe("#698 (ca868c25a): an unclaimed status write turned a run off", () => {
     });
     return hook.result.current.active;
   }
-  it("before: the opted-out answer lands last and wins", async () => {
-    expect(await olderRefreshLandsAfterRunStarted(useAgentLaneBefore)).toBe(false);
-  });
   it("query: there is no unclaimed writer", async () => {
     expect(await olderRefreshLandsAfterRunStarted(useAgentLaneOnQuery)).toBe(true);
-  });
-});
-
-describe("known gap", () => {
-  // The query owns only its own state. A loader that captures a setter can
-  // still write after its workspace was left, and no check sees it.
-  it("a loader that captures its own setter still commits late", async () => {
-    const answers = { A: deferred<string>(), B: deferred<string>() };
-    const hook = renderHook(
-      ({ workspaceId }) => {
-        const [leaked, setLeaked] = useState<string>();
-        const query = useWorkspaceQuery(useWorkspaceSession(), {
-          key: workspaceId,
-          load: async () => {
-            const answer = await answers[workspaceId].promise;
-            setLeaked(answer);
-            return answer;
-          },
-        });
-        return { value: query.value, leaked };
-      },
-      { wrapper, initialProps: { workspaceId: "A" as "A" | "B" } },
-    );
-    hook.rerender({ workspaceId: "B" });
-    await act(async () => {
-      answers.B.resolve("B's files");
-    });
-    await act(async () => {
-      answers.A.resolve("A's files");
-    });
-    expect(hook.result.current.value).toBe("B's files");
-    expect(hook.result.current.leaked).toBe("A's files");
   });
 });

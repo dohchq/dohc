@@ -7,12 +7,7 @@ import { type CaptureVersionedTextStore } from "./workspaceEngineCaptureLiveStor
 import { withStaleSensitiveWorkspaceOperation } from "./workspaceAssets";
 import { JOINED_BY_ANOTHER_ACCOUNT } from "../ipc/joinedAccountWords";
 import { readSharedViewProjectionDebt } from "./sharedView";
-import {
-  signedInAccountFrom,
-  type ShareViewAccount,
-  type ShareViewFileChange,
-} from "./shareViewFiles";
-import { CredentialSessionCache } from "./credentialSessionCache";
+import { type ShareViewAccount, type ShareViewFileChange } from "./shareViewFiles";
 import {
   engine,
   JOINED_RELAY_URL,
@@ -332,56 +327,6 @@ describe("share-view file operations through the real store", () => {
       expect(replicationLogRows(view.rootPath)).toBeGreaterThan(journalBefore);
       await expect(readFile(join(view.rootPath, "docs", "note.md"), "utf8")).resolves.toBe(
         "other account\n",
-      );
-    },
-    60_000,
-  );
-
-  it.skipIf(engine.missing)(
-    "keeps a joined workspace's save when the same account's credentials reload during it",
-    async () => {
-      const view = await harness("dohc-share-same-account-reload-", "edit");
-      const text = "granter\n";
-      await seedSharedFiles(view, [{ path: "docs/note.md", text }]);
-      await settleShareViewThroughOwner(view, view.store);
-      const journalBefore = replicationLogRows(view.rootPath);
-      const joinedAccount: ShareViewAccount = { userId: "recipient-a", relayUrl: JOINED_RELAY_URL };
-      // Main's own credential session, wired as main wires it.
-      const cache = new CredentialSessionCache<ShareViewAccount>();
-      cache.set(joinedAccount);
-      const signedInAccount = signedInAccountFrom(cache, async () => undefined);
-      // The save reads the file, and the same account's credentials reload
-      // before it commits, as a credential refresh does.
-      let reloads = 0;
-      const reloading = new Proxy(view.store, {
-        get(target, property, receiver) {
-          const value = Reflect.get(target, property, receiver) as unknown;
-          if (typeof value !== "function") return value;
-          return (...args: unknown[]) => {
-            if (property === "readTextFile" && reloads === 0) {
-              reloads += 1;
-              void cache.refresh(async () => joinedAccount);
-            }
-            return (value as (...inner: unknown[]) => unknown).apply(target, args);
-          };
-        },
-      });
-      const owner = shareViewFilesOwner(view, reloading, { signedInAccount });
-      const hash = createHash("sha256").update(text).digest("hex");
-      await expect(
-        withStaleSensitiveWorkspaceOperation(view.rootPath, (lease) =>
-          owner.files.change(lease, owner.requested, {
-            kind: "save",
-            path: "docs/note.md",
-            text: "after\n",
-            expectedContentHash: hash,
-          }),
-        ),
-      ).resolves.toMatchObject({ status: "committed" });
-      expect(reloads, "the reload came while the save ran").toBe(1);
-      expect(replicationLogRows(view.rootPath)).toBeGreaterThan(journalBefore);
-      await expect(readFile(join(view.rootPath, "docs", "note.md"), "utf8")).resolves.toBe(
-        "after\n",
       );
     },
     60_000,

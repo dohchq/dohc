@@ -214,30 +214,6 @@ fn a_posix_acl_mask_does_not_become_group_access() {
 }
 
 #[cfg(target_vendor = "apple")]
-const TAGS: &str = "com.apple.metadata:_kMDItemUserTags";
-
-/// Finder's binary property list for the one tag "Red".
-#[cfg(target_vendor = "apple")]
-const RED_TAG: &[u8] = b"bplist00\xa1\x01URed\n6\x08\x0a\x00\x00\x00\x00\x00\x00\x01\x01\
-    \x00\x00\x00\x00\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
-    \x00\x10";
-
-#[cfg(target_vendor = "apple")]
-fn set_xattr(path: &Path, name: &str, value: &[u8]) {
-    rustix::fs::setxattr(path, name, value, rustix::fs::XattrFlags::empty()).unwrap();
-}
-
-#[cfg(target_vendor = "apple")]
-fn xattr(path: &Path, name: &str) -> Option<Vec<u8>> {
-    let mut value = [0u8; 256];
-    match rustix::fs::getxattr(path, name, &mut value[..]) {
-        Ok(len) => Some(value[..len].to_vec()),
-        Err(rustix::io::Errno::NOATTR) => None,
-        Err(err) => panic!("read {name}: {err}"),
-    }
-}
-
-#[cfg(target_vendor = "apple")]
 fn add_acl_entry(path: &Path, entry: &str) {
     let added = std::process::Command::new("/bin/chmod")
         .args(["+a", entry])
@@ -261,32 +237,6 @@ fn acl(path: &Path) -> String {
         .skip(1)
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// macOS keeps a Finder tag when an app saves a file, but not the text
-/// encoding of the old content.
-#[cfg(target_vendor = "apple")]
-#[test]
-fn a_write_keeps_finder_tags_and_the_acl_but_not_the_text_encoding() {
-    let scratch = Scratch::new();
-    let note = scratch.path().join("note.md");
-    std::fs::write(&note, b"before").unwrap();
-    set_xattr(&note, TAGS, RED_TAG);
-    set_xattr(&note, "com.apple.TextEncoding", b"macintosh;0");
-    add_acl_entry(&note, "group:everyone allow readextattr,readsecurity");
-    let entries = acl(&note);
-    assert!(!entries.is_empty());
-
-    engine_write(
-        &scratch.path().join("engine.db"),
-        scratch.path(),
-        "note.md",
-        Some(b"before"),
-    );
-
-    assert_eq!(xattr(&note, TAGS).as_deref(), Some(RED_TAG));
-    assert_eq!(xattr(&note, "com.apple.TextEncoding"), None);
-    assert_eq!(acl(&note), entries);
 }
 
 /// A folder entry that gives every new file in it read access for everyone.

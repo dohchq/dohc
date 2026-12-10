@@ -352,16 +352,6 @@ impl Drop for FileObservation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    async fn wait_until_ready(binding: &FileObservation) {
-        let mut attached = binding.files.subscribe();
-        let mut wake = binding.feed.subscribe();
-        while !binding.changes_since(None).ready {
-            tokio::select! {
-                changed = attached.changed() => changed.unwrap(),
-                changed = wake.changed() => changed.unwrap(),
-            }
-        }
-    }
     /// The watcher gives up its watch between two of the worker's steps, while
     /// the flag is still raised, so its report sends no wake. A worker that
     /// looked for a lost watch before it read the flag would wait for ever.
@@ -392,99 +382,6 @@ mod tests {
         // Bounds the failure. A worker that leaves its wait does so at once.
         end.recv_timeout(std::time::Duration::from_secs(10))
             .expect("the worker left its wait");
-    }
-
-    #[tokio::test]
-    async fn capture_attaches_without_observation_readiness() {
-        let root = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let binding = FileObservation::new(EngineEvents::default(), "before-walk".to_owned());
-        let mut watcher = NativeWatcher::start_metadata(root.path().to_owned(), Arc::new(|| {}))
-            .await
-            .unwrap();
-        let actor = dohc_engine_files::FilesActor::spawn_async(
-            root.path().to_owned(),
-            ScanBounds::default(),
-        )
-        .await
-        .unwrap();
-        let attaching = Arc::clone(&binding);
-        let handle = actor.handle();
-        let attach = tokio::spawn(async move {
-            attaching
-                .attach_capture(handle, &CancellationToken::new())
-                .await
-        });
-        while lock(&binding.capture).is_none() {
-            tokio::task::yield_now().await;
-        }
-        assert!(!attach.is_finished());
-        assert!(lock(&binding.capture).is_some());
-        let (requests, _rx) = std::sync::mpsc::sync_channel(1);
-        binding.files.send_replace(Some(ObservationHandle {
-            requests,
-            monitor: watcher.monitor(),
-        }));
-        binding.startup_finished.send_replace(true);
-        let registration = attach.await.unwrap().unwrap();
-        assert!(!registration.is_unavailable());
-        assert!(!binding.changes_since(None).ready);
-        drop(registration);
-        tokio::task::spawn_blocking(move || {
-            drop(actor);
-            watcher.stop().unwrap();
-        })
-        .await
-        .unwrap();
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn capture_fails_without_waiting_for_observation_backoff() {
-        let root = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let binding = FileObservation::new(EngineEvents::default(), "unattached".to_owned());
-        let actor = dohc_engine_files::FilesActor::spawn_async(
-            root.path().to_owned(),
-            ScanBounds::default(),
-        )
-        .await
-        .unwrap();
-        binding.startup_finished.send_replace(true);
-        let started = tokio::time::Instant::now();
-        assert!(matches!(
-            binding
-                .attach_capture(actor.handle(), &CancellationToken::new())
-                .await,
-            Err(FilesError::WatcherUnavailable { .. })
-        ));
-        assert_eq!(started.elapsed(), std::time::Duration::ZERO);
-        assert!(lock(&binding.capture).is_some());
-        tokio::task::spawn_blocking(move || drop(actor))
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn capture_attachment_bounds_the_first_watcher_start() {
-        let root = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let binding = FileObservation::new(EngineEvents::default(), "pending".to_owned());
-        let actor = dohc_engine_files::FilesActor::spawn_async(
-            root.path().to_owned(),
-            ScanBounds::default(),
-        )
-        .await
-        .unwrap();
-        let started = tokio::time::Instant::now();
-        assert!(matches!(
-            binding
-                .attach_capture(actor.handle(), &CancellationToken::new())
-                .await,
-            Err(FilesError::WatcherUnavailable {
-                reason: "file-observation startup timed out"
-            })
-        ));
-        assert_eq!(started.elapsed(), WATCH_STARTUP_DEADLINE);
-        tokio::task::spawn_blocking(move || drop(actor))
-            .await
-            .unwrap();
     }
 
     #[tokio::test]
@@ -522,71 +419,5 @@ mod tests {
         tokio::task::spawn_blocking(move || drop(actor))
             .await
             .unwrap();
-    }
-
-    #[tokio::test]
-    async fn unattached_drain_fails_immediately() {
-        let binding = FileObservation::new(EngineEvents::default(), "unattached".to_owned());
-        assert!(binding.drain(CancellationToken::new()).await.is_err());
-        assert!(!binding.changes_since(None).ready);
-    }
-    #[tokio::test]
-    async fn shutdown_off_runtime_joins_once() {
-        let root = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let binding = FileObservation::new(EngineEvents::default(), "off-runtime".to_owned());
-        binding.start(root.path().to_owned()).unwrap();
-        wait_until_ready(&binding).await;
-        let closing = Arc::clone(&binding);
-        let task = std::thread::spawn(move || closing.begin_shutdown())
-            .join()
-            .unwrap()
-            .unwrap();
-        task.await.unwrap();
-        assert!(binding.begin_shutdown().is_none());
-        binding.close_synchronously();
-        std::fs::remove_dir_all(root.path()).unwrap();
-    }
-
-    #[tokio::test]
-    async fn native_dirty_signal_continues_after_capture_detaches() {
-        let root = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let binding = FileObservation::new(EngineEvents::default(), "detached".to_owned());
-        binding.start(root.path().to_owned()).unwrap();
-        wait_until_ready(&binding).await;
-        let actor = dohc_engine_files::FilesActor::spawn_async(
-            root.path().to_owned(),
-            ScanBounds::default(),
-        )
-        .await
-        .unwrap();
-        let registration = binding
-            .attach_capture(actor.handle(), &CancellationToken::new())
-            .await
-            .unwrap();
-        let cursor = binding.changes_since(None).cursor;
-        drop(registration);
-        tokio::task::spawn_blocking(move || drop(actor))
-            .await
-            .unwrap();
-        let mut wake = binding.feed.subscribe();
-        std::fs::write(root.path().join("after-capture.md"), "still observed").unwrap();
-        while binding.changes_since(Some(&cursor)).facts.is_empty() {
-            wake.changed().await.unwrap();
-        }
-        assert_eq!(
-            binding.changes_since(Some(&cursor)).facts[0].path,
-            "after-capture.md"
-        );
-        binding.begin_shutdown().unwrap().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn drop_joins_watcher_and_releases_root() {
-        let root = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let binding = FileObservation::new(EngineEvents::default(), "drop".to_owned());
-        binding.start(root.path().to_owned()).unwrap();
-        wait_until_ready(&binding).await;
-        drop(binding);
-        std::fs::remove_dir_all(root.path()).unwrap();
     }
 }

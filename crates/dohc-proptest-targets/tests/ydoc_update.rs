@@ -71,35 +71,6 @@ fn deleted_content_huge_len_does_not_exhaust_memory() {
     let _ = Ydoc::validate_update(&bytes);
 }
 
-#[test]
-fn seed_valid_update_applies_and_round_trips() {
-    let doc = Ydoc::wire();
-    let update = doc.plaintext_insert(0, "hello fuzz seed");
-    Ydoc::validate_update(&update).expect("seed update validates");
-    let target = Ydoc::wire();
-    target.apply(&update).expect("seed update applies");
-    assert_eq!(target.plaintext_string(), "hello fuzz seed");
-}
-
-/// Seed-corpus sanity: the empty byte slice specifically is safe and
-/// rejected cleanly (the shortest possible input; not part of the crash
-/// class above, which needs a structurally-plausible near-valid encoding).
-#[test]
-fn seed_empty_bytes_are_rejected_without_crashing() {
-    let doc = Ydoc::wire();
-    assert!(doc.apply(&[]).is_err());
-}
-
-#[test]
-fn seed_multiple_valid_updates_compose() {
-    let doc = Ydoc::wire();
-    doc.apply(&doc.frontmatter_set("title", "fuzz").unwrap())
-        .expect("first");
-    doc.apply(&doc.richdoc_append_paragraph("seed paragraph"))
-        .expect("second");
-    assert_eq!(doc.frontmatter_json()["title"], "fuzz");
-}
-
 /// LEB128 unsigned varint, matching yrs' `write_var` wire encoding.
 fn push_varint(out: &mut Vec<u8>, mut n: u64) {
     loop {

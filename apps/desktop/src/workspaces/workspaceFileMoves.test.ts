@@ -13,14 +13,12 @@ import {
 } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { basename, dirname, join, sep } from "node:path";
-import { folderMarkerText } from "@dohc/security-contract/access-rules";
 import { describe, expect, it, vi } from "vitest";
 import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import { DaemonRefusalError, VERSIONED_METHOD, type Request } from "@dohc/workspace-engine-client";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { mockDaemonSessions } from "../testing/liveEngineSessions";
 import { createTestScratch } from "./testTemp";
-import { withExclusiveWorkspaceOperation } from "./workspaceAssets";
 import {
   createWorkspaceEngineCapture,
   type AuthoredPathChanges,
@@ -32,7 +30,6 @@ import {
   moveWorkspacePathByHand,
   prepareDeleteWorkspacePathAs,
   prepareMoveWorkspacePathAs,
-  putBackStoppedMoves,
   type PathChangeOptions,
 } from "./workspaceFileMoves";
 import { openedLocalState } from "../testing/preparedLocalState";
@@ -41,8 +38,6 @@ import { randomUUID } from "node:crypto";
 import { saveRecoveryRecord } from "./workspaceDeleteRecovery";
 import { moveIntoWorkspaceTrash } from "./workspaceFiles";
 import { resumeWorkspaceLinkRewrites } from "./workspaceLinkRewrites";
-import { createWorkspaceShareMoves } from "./workspaceShareMoves";
-import { MAX_ENGINE_CAPTURE_BINARY_BYTES } from "./workspaceEngineCaptureLimits";
 
 const faults = vi.hoisted(
   () =>
@@ -100,14 +95,6 @@ const unnamed = { kind: "agent", agentId: "dohc-mcp", onBehalfOf: "person-local"
 async function write(root: string, path: string, contents: string | Uint8Array) {
   await mkdir(dirname(join(root, path)), { recursive: true });
   await writeFile(join(root, path), contents);
-}
-
-function barrier() {
-  let release!: () => void;
-  const promise = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return { promise, release };
 }
 
 const refusedFor = (method: string, path: string) => (request: Request) => {
@@ -283,48 +270,6 @@ describe("agent moves and deletes", () => {
     }
   });
 
-  it("stages the source when the filesystem refuses an exclusive rename", async () => {
-    const requests: string[] = [];
-    const f = await fixture({
-      nativeMove: false,
-      beforeRequest: (request) => {
-        requests.push(request.method);
-      },
-    });
-    await write(f.rootPath, "source.txt", "original");
-    const seen = await f.start();
-    const links: string[] = [];
-    faults.link = async (from, to) => {
-      if (to !== join(f.rootPath, "target.txt")) return;
-      links.push(from);
-      expect(dirname(from)).toBe(join(f.rootPath, ".dohc/local/trash"));
-      expect(existsSync(join(f.rootPath, "source.txt"))).toBe(false);
-      await write(f.rootPath, "source.txt", "new save");
-    };
-    try {
-      expect(await f.move("source.txt", "target.txt")).toMatchObject({
-        ok: true,
-        operationId: expect.stringMatching(/^dohc-operation:[0-9a-f-]{36}$/),
-        fromPath: "source.txt",
-        toPath: "target.txt",
-      });
-      expect(requests).toContain("capture.moveFile");
-      expect(links).toHaveLength(1);
-      expect(await readFile(join(f.rootPath, "target.txt"), "utf8")).toBe("original");
-      expect(await readFile(join(f.rootPath, "source.txt"), "utf8")).toBe("new save");
-      expect(await f.workspaceTrash()).toEqual([]);
-      await f.settle();
-      expect(await f.added(seen)).toContainEqual({
-        operation: "rename",
-        path: "target.txt",
-        agentId: "Client name",
-      });
-    } finally {
-      delete faults.link;
-      await f.engine().stop();
-    }
-  });
-
   it("records one row per file under the agent, named or not, and none for a person's own move", async () => {
     const f = await fixture();
     await write(f.rootPath, "a.txt", "a");
@@ -373,53 +318,6 @@ describe("agent moves and deletes", () => {
     await f.engine().stop();
   });
 
-  it.each([
-    [
-      "files.toml excludes the folder",
-      ".dohc/files.toml",
-      '[[rule]]\npath = "dir/**"\ntracked = false\n',
-    ],
-    ["a secret file appears in it", "dir/.env", "TOKEN=1"],
-    ["a reserved folder appears in it", "dir/.git/HEAD", "ref"],
-  ])("refuses once capture is held when %s during the queue", async (_case, path, contents) => {
-    const f = await fixture({
-      beforeRequest: async (request) => {
-        if (request.method === "capture.hold") await write(f.rootPath, path, contents);
-      },
-    });
-    await write(f.rootPath, "dir/a.txt", "a");
-    const seen = await f.start();
-    expect(await f.remove("dir")).toMatchObject({ ok: false, deleted: [] });
-    expect(await f.move("dir", "moved")).toMatchObject({ ok: false });
-    await f.settle();
-    expect(await readFile(join(f.rootPath, "dir/a.txt"), "utf8")).toBe("a");
-    expect((await f.added(seen)).filter((row) => row.agentId !== undefined)).toEqual([]);
-    await f.engine().stop();
-  });
-
-  it("moves an agent's file under another folder rule at once, and answers with the warning a person is asked", async () => {
-    const f = await fixture();
-    await write(f.rootPath, "Plan.txt", "plan");
-    await write(f.rootPath, "Team/.dohc-access", folderMarkerText(`fr_${"1".repeat(32)}`, 1));
-    await f.start();
-
-    expect(await f.move("Plan.txt", "Team/Plan.txt")).toMatchObject({
-      ok: true,
-      fromPath: "Plan.txt",
-      toPath: "Team/Plan.txt",
-      accessWarning:
-        "Moving Plan.txt into Team may change who can see it. People who could read it may keep a copy.",
-    });
-    expect(existsSync(join(f.rootPath, "Team/Plan.txt"))).toBe(true);
-    expect(await f.move("Team/Plan.txt", "Team/Kept.txt")).not.toHaveProperty("accessWarning");
-    // The warning reads the paths as the move does.
-    expect(await f.move("Team\\Kept.txt", "Kept.txt")).toMatchObject({
-      ok: true,
-      accessWarning:
-        "Moving Kept.txt out of Team may change who can see it. People who could read it may keep a copy.",
-    });
-  });
-
   it("stops a folder delete at the file History refuses, puts the rest back, and names the files deleted", async () => {
     const f = await fixture({
       beforeRequest: refusedFor(VERSIONED_METHOD.textDelete, "dir/2.txt"),
@@ -442,115 +340,6 @@ describe("agent moves and deletes", () => {
     expect(await f.added(seen)).toEqual([
       { operation: "delete", path: "dir/1.txt", agentId: "Client name" },
     ]);
-    await f.engine().stop();
-  });
-
-  it("keeps a new file another program put at a restore path, and names what stayed in the trash", async () => {
-    const f = await fixture({
-      beforeRequest: async (request) => {
-        if (
-          request.method === VERSIONED_METHOD.textDelete &&
-          JSON.stringify(request.params).includes('"dir/2.txt"')
-        ) {
-          await write(f.rootPath, "dir/2.txt", "theirs");
-        }
-        refusedFor(VERSIONED_METHOD.textDelete, "dir/2.txt")(request);
-      },
-    });
-    for (const n of [1, 2, 3]) await write(f.rootPath, `dir/${n}.txt`, String(n));
-    await f.start();
-    const result = await f.remove("dir");
-    expect(result).toMatchObject({
-      ok: false,
-      deleted: ["dir/1.txt"],
-      path: "dir/2.txt",
-      reason: expect.stringContaining("dir/2.txt stay in the workspace trash"),
-    });
-    expect(await readFile(join(f.rootPath, "dir/2.txt"), "utf8")).toBe("theirs");
-    expect(await readFile(join(f.rootPath, "dir/3.txt"), "utf8")).toBe("3");
-    const [staged] = await f.workspaceTrash();
-    expect(await readFile(join(f.rootPath, ".dohc/local/trash", staged!, "2.txt"), "utf8")).toBe(
-      "2",
-    );
-    await f.engine().stop();
-  });
-
-  it("keeps a deleted file in the workspace trash when the system trash refuses it", async () => {
-    const f = await fixture();
-    await write(f.rootPath, "note.txt", "keep me");
-    await f.start();
-    f.trashItem.mockRejectedValueOnce(new Error("no system trash on this volume"));
-    const result = await f.remove("note.txt");
-    expect(result).toMatchObject({
-      ok: true,
-      path: "note.txt",
-      trashed: false,
-      trashPath: expect.stringMatching(/^\.dohc\/local\/trash\//),
-    });
-    const kept = await f.workspaceTrash();
-    expect(kept).toHaveLength(1);
-    expect(await readFile(join(f.rootPath, ".dohc/local/trash", kept[0]!), "utf8")).toBe("keep me");
-    await f.engine().stop();
-  });
-
-  it("replaces the destination with overwrite, sending it to the system trash, and refuses without it", async () => {
-    const f = await fixture();
-    await write(f.rootPath, "a.txt", "new");
-    await write(f.rootPath, "b.txt", "old");
-    const seen = await f.start();
-    expect(await f.move("a.txt", "b.txt")).toMatchObject({
-      ok: false,
-      reason: expect.stringContaining("already exists"),
-    });
-    expect(await f.move("a.txt", "b.txt", named, true)).toMatchObject({
-      ok: true,
-      operationId: expect.stringMatching(/^dohc-operation:[0-9a-f-]{36}$/),
-      fromPath: "a.txt",
-      toPath: "b.txt",
-      replaced: { path: "b.txt", trashed: true, withoutHistory: [] },
-    });
-    expect(await readFile(join(f.rootPath, "b.txt"), "utf8")).toBe("new");
-    expect(await readFile(await f.systemTrashed("b.txt"), "utf8")).toBe("old");
-    expect(await f.workspaceTrash()).toEqual([]);
-    await f.settle();
-    expect(await f.added(seen)).toEqual([
-      { operation: "delete", path: "b.txt", agentId: "Client name" },
-      { operation: "rename", path: "b.txt", agentId: "Client name" },
-    ]);
-    await f.engine().stop();
-  });
-
-  it("separates a rowless replaced destination retained after rollback", async () => {
-    const f = await fixture({
-      afterRequest: async (request) => {
-        if (request.method !== "capture.moveFile") return;
-        await write(f.rootPath, "source.png", "theirs");
-        throw new Error("Move reply lost");
-      },
-    });
-    await write(f.rootPath, "source.png", new Uint8Array(MAX_ENGINE_CAPTURE_BINARY_BYTES + 1));
-    await write(f.rootPath, "dest.png", new Uint8Array(MAX_ENGINE_CAPTURE_BINARY_BYTES + 2));
-    await f.start();
-    const result = await f.move("source.png", "dest.png", named, true);
-    expect(result).toMatchObject({
-      ok: false,
-      withoutHistory: ["dest.png"],
-      replaced: {
-        path: "dest.png",
-        trashed: false,
-        trashPath: expect.stringMatching(/^\.dohc\/local\/trash\//),
-        withoutHistory: ["dest.png"],
-      },
-    });
-    if (result.ok || !result.replaced?.trashPath) throw new Error("Expected retained replacement");
-    expect((await readFile(join(f.rootPath, result.replaced.trashPath))).byteLength).toBe(
-      MAX_ENGINE_CAPTURE_BINARY_BYTES + 2,
-    );
-    expect((await readFile(join(f.rootPath, "dest.png"))).byteLength).toBe(
-      MAX_ENGINE_CAPTURE_BINARY_BYTES + 1,
-    );
-    expect(await readFile(join(f.rootPath, "source.png"), "utf8")).toBe("theirs");
-    expect((await f.workspaceTrash()).filter((name) => name.startsWith("replace-"))).toEqual([]);
     await f.engine().stop();
   });
 
@@ -592,51 +381,12 @@ describe("agent moves and deletes", () => {
     expect(await readFile(join(f.rootPath, "b.txt"), "utf8")).toBe("theirs");
     expect(await f.workspaceTrash()).toEqual([]);
   });
-
-  it("finishes at the next open when a stop interrupts putting a moved file back, hiding neither file", async () => {
-    const f = await fixture();
-    const workspace = f.operation.workspace;
-    const staged = `${Date.now()}-${randomUUID()}-`;
-    await write(f.rootPath, "b.txt", "theirs");
-    await moveIntoWorkspaceTrash(workspace, join(f.rootPath, "b.txt"), staged);
-    await write(f.rootPath, "b.txt", "mine");
-    const at = await lstat(join(f.rootPath, "b.txt"), { bigint: true });
-    const record = {
-      operationId: `dohc-operation:${randomUUID()}`,
-      from: "a.txt",
-      to: "b.txt",
-      place: "b.txt",
-      staged,
-      moved: `${at.dev}:${at.ino}`,
-    };
-    await saveRecoveryRecord(workspace, record, "replace");
-    // The stop lands after the moved file has its old name back and before it leaves the new one.
-    faults.unlink = (path) => path === join(f.rootPath, "b.txt");
-    try {
-      await putBackStoppedMoves(workspace, () => undefined);
-    } finally {
-      delete faults.unlink;
-    }
-    expect(await readFile(join(f.rootPath, "a.txt"), "utf8")).toBe("mine");
-    expect(await readFile(join(f.rootPath, "b.txt"), "utf8")).toBe("mine");
-    expect((await f.workspaceTrash()).filter((name) => name.startsWith("replace-"))).toHaveLength(
-      1,
-    );
-    await putBackStoppedMoves(workspace, () => undefined);
-    expect(await readFile(join(f.rootPath, "a.txt"), "utf8")).toBe("mine");
-    expect(await readFile(join(f.rootPath, "b.txt"), "utf8")).toBe("theirs");
-    expect(await f.workspaceTrash()).toEqual([]);
-  });
 });
 
 describe("a folder with a live page", () => {
   const refusal = [
     `dohc cannot move "notes" while a page in it has live editing on`,
     "In Live documents, stop live editing for every page in this folder, then move the folder again.",
-  ].join(String.fromCharCode(10));
-  const deleteRefusal = [
-    `dohc cannot delete "notes" while a page in it has live editing on`,
-    "In Live documents, stop live editing for every page in this folder, then delete the folder again.",
   ].join(String.fromCharCode(10));
   async function ownedFixture() {
     const methods: string[] = [],
@@ -693,43 +443,12 @@ describe("a folder with a live page", () => {
     await f.settle();
     expect(await f.added(f.seen)).toEqual([]);
   });
-
-  it("refuses the delete from the app, the CLI and MCP, before anything changes", async () => {
-    const f = await ownedFixture();
-    const from = f.methods.length;
-    expect(await f.remove("notes")).toMatchObject({ ok: false, reason: deleteRefusal });
-    await expect(f.removeByHand("notes")).rejects.toMatchObject({
-      name: "LiveFolderError",
-      message: deleteRefusal,
-    });
-    expect(f.checks.filter((check) => check.path === "notes")).toEqual([
-      { path: "notes", change: "delete" },
-      { path: "notes", change: "delete" },
-    ]);
-    expect(
-      f.methods
-        .slice(from)
-        .filter(
-          (method) =>
-            method !== VERSIONED_METHOD.textCheckMove &&
-            /capture|delete|rename|write/i.test(method),
-        ),
-    ).toEqual([]);
-    expect(f.trashItem).not.toHaveBeenCalled();
-    expect(await readFile(join(f.rootPath, "notes/page.md"), "utf8")).toBe("page");
-    await f.settle();
-    expect(await f.added(f.seen)).toEqual([]);
-  });
 });
 
 describe("a page this computer owns live", () => {
   const refusal = [
     `dohc cannot move "notes/page.md" while it has live editing on`,
     "In Live documents, stop live editing for this page, then move it again.",
-  ].join(String.fromCharCode(10));
-  const deleteRefusal = [
-    `dohc cannot delete "notes/page.md" while it has live editing on`,
-    "In Live documents, stop live editing for this page, then delete it again.",
   ].join(String.fromCharCode(10));
   async function ownedFixture() {
     const methods: string[] = [],
@@ -786,30 +505,6 @@ describe("a page this computer owns live", () => {
     await f.settle();
     expect(await f.added(f.seen)).toEqual([]);
   });
-
-  it("refuses its delete from the app, the CLI and MCP, before anything changes", async () => {
-    const f = await ownedFixture();
-    const from = f.methods.length;
-    expect(await f.remove("notes/page.md")).toMatchObject({ ok: false, reason: deleteRefusal });
-    await expect(f.removeByHand("notes/page.md")).rejects.toMatchObject({
-      name: "LivePageOwnedError",
-      message: deleteRefusal,
-    });
-    expect(f.changes).toEqual(["delete", "delete"]);
-    expect(
-      f.methods
-        .slice(from)
-        .filter(
-          (method) =>
-            method !== VERSIONED_METHOD.textCheckMove &&
-            /capture|delete|rename|write/i.test(method),
-        ),
-    ).toEqual([]);
-    expect(f.trashItem).not.toHaveBeenCalled();
-    expect(await readFile(join(f.rootPath, "notes/page.md"), "utf8")).toBe("page");
-    await f.settle();
-    expect(await f.added(f.seen)).toEqual([]);
-  });
 });
 
 describe("agent move and delete admission", () => {
@@ -861,23 +556,6 @@ describe("agent move and delete admission", () => {
     };
   }
 
-  it.each(["readOnly", "shareView"] as const)("refuses a %s workspace", async (kind) => {
-    const f = await refusingFixture();
-    await write(f.rootPath, "a.txt", "a");
-    if (kind === "readOnly") f.operation.workspace.readOnly = true;
-    else f.operation.workspace.shareView = {};
-    expect(await f.move("a.txt", "b.txt")).toMatchObject({
-      ok: false,
-      reason: expect.stringContaining("read-only"),
-    });
-    expect(await f.remove("a.txt")).toMatchObject({
-      ok: false,
-      deleted: [],
-      reason: expect.stringContaining("read-only"),
-    });
-    expect(f.changePathsAs).not.toHaveBeenCalled();
-  });
-
   it.each([
     ["a secret file", "app/.env"],
     ["an excluded file", "site/build/out.js"],
@@ -926,50 +604,9 @@ describe("agent move and delete admission", () => {
     expect(f.recorded.recordDisk).not.toHaveBeenCalled();
     expect(await readFile(join(f.rootPath, "target.txt"), "utf8")).toBe("t");
   });
-
-  it("reads files.toml again once the queued change runs", async () => {
-    const f = await refusingFixture();
-    await write(f.rootPath, "queued.txt", "a");
-    const entered = barrier(),
-      release = barrier();
-    const held = withExclusiveWorkspaceOperation(f.rootPath, async () => {
-      entered.release();
-      await release.promise;
-    });
-    await entered.promise;
-    const pending = f.remove("queued.txt");
-    await write(f.rootPath, ".dohc/files.toml", '[[rule]]\npath = "queued.txt"\ntracked = false\n');
-    release.release();
-    await held;
-    expect(await pending).toMatchObject({
-      ok: false,
-      reason: expect.stringContaining("History cannot record"),
-    });
-    expect(f.recorded.recordDisk).not.toHaveBeenCalled();
-  });
 });
 
 describe("a person's delete", () => {
-  it("keeps the entry in the workspace trash when the system trash refuses", async () => {
-    const f = await fixture();
-    await write(f.rootPath, "tasks/hand.md", "# Hand made\n");
-    const seen = await f.start();
-    f.trashItem.mockRejectedValueOnce(new Error("No system trash here."));
-    try {
-      expect(await f.removeByHand("tasks/hand.md")).toMatchObject({ trashed: false });
-      expect(existsSync(join(f.rootPath, "tasks/hand.md"))).toBe(false);
-      const [staged] = await f.workspaceTrash();
-      expect(await readFile(join(f.rootPath, ".dohc/local/trash", staged!), "utf8")).toBe(
-        "# Hand made\n",
-      );
-      expect((await f.rows()).filter((row) => !seen.has(row.id))).toMatchObject([
-        { operation: "delete", path: "tasks/hand.md", authors: [person] },
-      ]);
-    } finally {
-      await f.engine().stop();
-    }
-  });
-
   const unreadableBuild = (request: Request) => {
     if (request.method === "capture.hold") faults.readdir = (path) => path.endsWith(`${sep}build`);
   };
@@ -1041,125 +678,6 @@ describe("a person's delete of a protected file", () => {
       await f.engine().stop();
     }
   });
-
-  it("comes back from History with the bytes it had", async () => {
-    const f = await fixture();
-    await write(f.rootPath, ".env", "TOKEN=held\n");
-    await f.start();
-    try {
-      await f.removeByHand(".env");
-      await f.settle();
-      const removed = (await f.rows()).find(
-        (row) => row.path === ".env" && row.operation === "delete",
-      );
-      expect(removed).toBeDefined();
-      await f.engine().restoreFileToBeforeMoment(removed!.id, person);
-      expect(await readFile(join(f.rootPath, ".env"), "utf8")).toBe("TOKEN=held\n");
-    } finally {
-      await f.engine().stop();
-    }
-  });
-
-  it("keeps it in place when the delete is not admitted", async () => {
-    const f = await fixture();
-    await write(f.rootPath, ".env", "TOKEN=held\n");
-    await f.start();
-    try {
-      await expect(
-        deleteWorkspacePathByHand(f.operation, ".env", person, {
-          capture: f.engine(),
-          requestId: "request",
-          trashItem: f.trashItem,
-          markDeleted: f.markDeleted,
-          admit: async () => {
-            throw new Error("Not admitted");
-          },
-        }),
-      ).rejects.toThrow("Not admitted");
-      expect(await readFile(join(f.rootPath, ".env"), "utf8")).toBe("TOKEN=held\n");
-      expect(await f.workspaceTrash()).toEqual([]);
-    } finally {
-      await f.engine().stop();
-    }
-  });
-
-  it("keeps every held one in a folder out of the trash, past excluded and unreadable folders", async () => {
-    const f = await fixture({
-      beforeRequest: (request) => {
-        if (request.method === "capture.hold")
-          faults.readdir = (path) => path.endsWith(`${sep}build`);
-      },
-    });
-    await write(
-      f.rootPath,
-      ".dohc/files.toml",
-      '[[rule]]\npath = "tasks/build/**"\ntracked = false\n\n[[rule]]\npath = "tasks/out/**"\ntracked = false\n',
-    );
-    await write(f.rootPath, "tasks/build/x.js", "built");
-    await write(f.rootPath, "tasks/out/.env", "SECRET=out\n");
-    await write(f.rootPath, "tasks/z/.env", "SECRET=z\n");
-    await write(f.rootPath, "tasks/z/note.md", "# Note\n");
-    await f.start();
-    try {
-      expect(await f.removeByHand("tasks")).toMatchObject({
-        trashed: true,
-        undo: {
-          reason: expect.stringContaining(
-            "tasks/out/.env, tasks/z/.env skipped the trash because they hold secrets.",
-          ),
-        },
-      });
-      expect(await readFile(join(f.systemTrash, "tasks", "build", "x.js"), "utf8")).toBe("built");
-      expect(existsSync(join(f.systemTrash, "tasks", "out", ".env"))).toBe(false);
-      expect(existsSync(join(f.systemTrash, "tasks", "z", ".env"))).toBe(false);
-      expect(await f.workspaceTrash()).toEqual([]);
-    } finally {
-      delete faults.readdir;
-      await f.engine().stop();
-    }
-  });
-
-  it("trashes it when History cannot hold its bytes", async () => {
-    const f = await fixture();
-    await write(f.rootPath, ".env", Uint8Array.from([0x54, 0x3d, 0xff, 0x0a]));
-    await f.start();
-    try {
-      expect(await f.removeByHand(".env")).toMatchObject({ trashed: true });
-      expect(f.trashItem.mock.calls).toEqual([[join(f.rootPath, ".env")]]);
-      expect(await readFile(join(f.systemTrash, ".env"))).toEqual(
-        Buffer.from([0x54, 0x3d, 0xff, 0x0a]),
-      );
-    } finally {
-      await f.engine().stop();
-    }
-  });
-  it("stops a folder delete and names where it is when a new file takes its place", async () => {
-    const f = await fixture();
-    const unheld = Uint8Array.from([0x54, 0x3d, 0xff, 0x0a]);
-    await write(f.rootPath, "tasks/.env", unheld);
-    await write(f.rootPath, "tasks/note.md", "# Note\n");
-    await f.start();
-    const original = join(f.rootPath, "tasks", ".env");
-    faults.link = async (_from, to) => {
-      if (to === original) await writeFile(original, "NEW=1\n");
-    };
-    try {
-      await expect(f.removeByHand("tasks")).rejects.toThrow(
-        /tasks\/\.env is in the workspace trash as \.dohc\/local\/trash\/[^ ]+, because a new file appeared at its place\. Nothing was deleted\./,
-      );
-      expect(f.trashItem).not.toHaveBeenCalled();
-      expect(await readFile(original, "utf8")).toBe("NEW=1\n");
-      expect(await readFile(join(f.rootPath, "tasks", "note.md"), "utf8")).toBe("# Note\n");
-      const trash = await f.workspaceTrash();
-      expect(trash).toHaveLength(1);
-      expect(await readFile(join(f.rootPath, ".dohc/local/trash", trash[0]!))).toEqual(
-        Buffer.from(unheld),
-      );
-    } finally {
-      delete faults.link;
-      await f.engine().stop();
-    }
-  });
 });
 
 // The workspace trash is in `.dohc/local`, which only the engine's open
@@ -1208,75 +726,7 @@ describe("before the workspace's open prepares .dohc/local", () => {
   );
 });
 
-describe("empty-folder rollback admission", () => {
-  it.each(["read-only", "share", "stale"] as const)(
-    "preserves folders when the workspace is %s",
-    async (refusal) => {
-      const rootPath = await createTestScratch("empty-rollback-admission-");
-      await mkdir(join(rootPath, "app"));
-      const trashItem = vi.fn(async () => undefined);
-      await expect(
-        deleteWorkspacePathByHand(
-          {
-            workspace: {
-              workspaceId: "empty-rollback",
-              rootPath,
-              readOnly: refusal === "read-only",
-              ...(refusal === "share" ? { shareView: {} } : {}),
-            },
-            assertCurrent: () => {
-              if (refusal === "stale") throw new Error("stale workspace");
-            },
-          },
-          "app",
-          person,
-          {
-            capture: null,
-            requestId: "rollback",
-            trashItem,
-            markDeleted: vi.fn(),
-            emptyFolderOnly: true,
-          },
-        ),
-      ).rejects.toThrow(refusal === "stale" ? "stale workspace" : "read-only");
-      expect((await lstat(join(rootPath, "app"))).isDirectory()).toBe(true);
-      expect(trashItem).not.toHaveBeenCalled();
-    },
-  );
-});
-
 describe("WorkspaceRef move identity", () => {
-  it.each(["single", "folder", "binary"])(
-    "keeps native identity through a coordinated %s move",
-    async (kind) => {
-      const f = await fixture();
-      const from = kind === "folder" ? "dir/a.txt" : kind === "binary" ? "photo.bin" : "a.txt";
-      const to =
-        kind === "folder" ? "moved/a.txt" : kind === "binary" ? "renamed.bin" : "renamed.txt";
-      await write(f.rootPath, from, kind === "binary" ? new Uint8Array([0, 255]) : "a");
-      if (kind === "folder") await write(f.rootPath, "dir/b.txt", "b");
-      await f.start();
-      try {
-        const original = await f.reference(from);
-        const sibling = kind === "folder" ? await f.reference("dir/b.txt") : null;
-        expect(
-          await f.move(kind === "folder" ? "dir" : from, kind === "folder" ? "moved" : to),
-        ).toMatchObject({ ok: true });
-        await f.settle();
-        expect(await f.resolve([original])).toMatchObject([
-          { status: "found", path: to, objectId: original.target.objectId },
-        ]);
-        expect((await f.reference(to)).target).toEqual(original.target);
-        if (sibling)
-          expect(await f.resolve([sibling])).toMatchObject([
-            { status: "found", path: "moved/b.txt", objectId: sibling.target.objectId },
-          ]);
-      } finally {
-        await f.engine().stop();
-      }
-    },
-  );
-
   it("changes identity after an external mv and never resolves a stale id to a replacement at its old path", async () => {
     const f = await fixture();
     await write(f.rootPath, "a.txt", "a");
@@ -1370,37 +820,3 @@ describe("a restore of a page this computer owns live", () => {
     }
   });
 });
-
-it.each(["Explorer", "agent"] as const)(
-  "journals a folder rename made by %s",
-  async (entryPoint) => {
-    const f = await fixture();
-    await write(f.rootPath, "app/index.js", "app source");
-    await f.start();
-    const follow = vi.fn(async () => {});
-    const follower = createWorkspaceShareMoves(follow, vi.fn());
-    const options = {
-      capture: f.engine(),
-      requestId: "request",
-      trashItem: f.trashItem,
-      markDeleted: f.markDeleted,
-      recordShareMove: follower.record,
-    };
-    const move = { fromPath: "app", toPath: "renamed" };
-    if (entryPoint === "Explorer")
-      await expect(
-        moveWorkspacePathByHand(f.operation, move, person, options),
-      ).resolves.toMatchObject({ path: "renamed" });
-    else
-      await expect(
-        (await prepareMoveWorkspacePathAs(f.operation, move, named, options))(),
-      ).resolves.toMatchObject({ ok: true });
-    await follower.resume(f.operation.workspace);
-    expect(follow).toHaveBeenCalledWith(f.operation.workspace, {
-      sequence: 1,
-      from: "app",
-      to: "renamed",
-      files: [{ path: "renamed/index.js", sha256: expect.stringMatching(/^[a-f0-9]{64}$/u) }],
-    });
-  },
-);

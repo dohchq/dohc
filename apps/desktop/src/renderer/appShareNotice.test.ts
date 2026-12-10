@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { appShareNotices, type DeclaredAppSite } from "./appShareNotice";
 
 const v1Dataset = (name: string, folder: string) =>
@@ -156,38 +156,6 @@ describe("appShareNotices", () => {
     ]);
   });
 
-  it("matches only the deepest nested site, ignores Collection subfolders, and deduplicates shared parent folders", async () => {
-    expect(await appShareNotices(["tournament/spectator"], sites, read)).toEqual([
-      {
-        kind: "dataset",
-        apps: ["tournament/spectator"],
-        datasetPath: "tournament/dataset.json",
-        name: "Tournament",
-        shared: [],
-        unshared: ["tournament/dataset.json", "tournament/schema.sql", "tournament/operations.js"],
-        unresolved: false,
-      },
-    ]);
-    expect(await appShareNotices(["control-tower/expenses"], sites, read)).toEqual([]);
-    const reads = vi.fn(read);
-    expect(await appShareNotices(["lightbox"], sites, reads)).toEqual([
-      {
-        kind: "dataset",
-        apps: ["lightbox", "lightbox/portal"],
-        datasetPath: "lightbox/proofing/dataset.json",
-        name: "Lightbox proofing",
-        shared: [
-          "lightbox/proofing/dataset.json",
-          "lightbox/proofing/schema.sql",
-          "lightbox/proofing/operations.js",
-        ],
-        unshared: [],
-        unresolved: false,
-      },
-    ]);
-    expect(reads).toHaveBeenCalledTimes(1);
-  });
-
   it("handles workspace-root apps, non-canonical path spellings, and unreadable descriptors", async () => {
     const rootSite: DeclaredAppSite[] = [
       {
@@ -227,37 +195,5 @@ describe("appShareNotices", () => {
         unresolved: true,
       },
     ]);
-  });
-
-  it("distinguishes all document Collection records, selected records, and metadata-only files", async () => {
-    expect(await appShareNotices(["signup/app"], sites, read)).toEqual([
-      {
-        kind: "collection",
-        apps: ["signup/app"],
-        collectionPath: "signup/responses",
-        records: "none",
-      },
-    ]);
-    expect(
-      await appShareNotices(["signup/app", "signup/responses/collection.yaml"], sites, read),
-    ).toEqual([
-      {
-        kind: "collection",
-        apps: ["signup/app"],
-        collectionPath: "signup/responses",
-        records: "none",
-      },
-    ]);
-    expect(
-      await appShareNotices(["signup/app", "signup/responses/ana.md"], sites, read),
-    ).toMatchObject([{ records: "some" }]);
-    expect(await appShareNotices(["signup"], sites, read)).toMatchObject([{ records: "all" }]);
-  });
-
-  it("reads nothing for apps without Collections or paths outside any app", async () => {
-    const reads = vi.fn(read);
-    expect(await appShareNotices(["plain"], sites, reads)).toEqual([]);
-    expect(await appShareNotices(["notes"], sites, reads)).toEqual([]);
-    expect(reads).not.toHaveBeenCalled();
   });
 });

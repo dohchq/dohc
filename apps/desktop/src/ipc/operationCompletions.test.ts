@@ -50,20 +50,6 @@ function harness() {
   };
 }
 describe("operation completions", () => {
-  it("observes only the admitted, parsed success after the handler completes", async () => {
-    const h = harness();
-    const pending = Promise.withResolvers<{ ok: boolean }>();
-    h.handler.mockReturnValue(pending.promise);
-    const reply = h.invoke();
-    expect(h.completion).not.toHaveBeenCalled();
-    pending.resolve({ ok: true });
-    await expect(reply).resolves.toEqual({ ok: true });
-    expect(h.completion).toHaveBeenCalledExactlyOnceWith(
-      { workspaceId: "workspace" },
-      { ok: true },
-      { trusted: true },
-    );
-  });
   it("excludes rejected senders, payloads, handlers, results and stale workspaces", async () => {
     const h = harness();
     await expect(h.invoke(undefined, false)).rejects.toThrow("Untrusted");

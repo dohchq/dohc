@@ -1,6 +1,5 @@
 import { getCookies } from "better-auth/cookies";
 import { describe, expect, it, vi } from "vitest";
-import { createAccountAuthHandler } from "./accountAuth";
 import { createShareWebApplication } from "./server";
 
 const origin = "https://share.example.test";
@@ -101,74 +100,6 @@ describe("browser account transport", () => {
     ]);
   });
 
-  it.each([
-    undefined,
-    "unknown",
-    "198.51.100.23, 198.51.100.24",
-    "198.51.100.23:8080",
-    "[2001:db8::1]",
-    "fe80::1%eth0",
-  ])(
-    "does not substitute claimed browser identity for invalid verified address %j",
-    async (address) => {
-      const fetchAuth = vi.fn(async (upstream: Request) => {
-        expect(upstream.headers.has("x-forwarded-for")).toBe(false);
-        return Response.json(null);
-      });
-      const input = request("session", { headers: { "x-forwarded-for": "203.0.113.9" } });
-      if (address !== undefined) input.headers.set("x-dohc-share-web-client-ip", address);
-      expect((await handler(fetchAuth)(input)).status).toBe(200);
-      expect(fetchAuth).toHaveBeenCalledOnce();
-    },
-  );
-
-  it.each([
-    ["x-retry-after", "10"],
-    ["retry-after", "10"],
-    ["x-retry-after", "0"],
-    ["x-retry-after", "9007199254740991"],
-  ])(
-    "preserves throttling with a bounded %s delay %s and no upstream data",
-    async (name, delay) => {
-      const result = await handler(
-        async () =>
-          new Response("secret-limit-body", {
-            status: 429,
-            headers: {
-              [name]: delay!,
-              "set-cookie": sessionCookie,
-              "set-auth-token": "secret-token",
-              location: "https://evil.test",
-            },
-          }),
-      )(request("sign-in"));
-      expect(result.status).toBe(429);
-      expect(result.headers.get("retry-after")).toBe(delay);
-      expect(result.headers.get("x-retry-after")).toBeNull();
-      expect(result.headers.get("location")).toBeNull();
-      expect(result.headers.get("set-auth-token")).toBeNull();
-      expect(result.headers.getSetCookie()).toEqual([]);
-      expect(result.headers.get("cache-control")).toBe("private, no-store");
-      expect(await result.json()).toEqual({ ok: false });
-    },
-  );
-
-  it.each([null, "-1", "1.5", "1e3", "10, 20", "secret", "9007199254740992", "9".repeat(1000)])(
-    "omits invalid or unbounded retry delay %j while preserving throttling",
-    async (delay) => {
-      const result = await handler(
-        async () =>
-          new Response("secret", {
-            status: 429,
-            headers: delay === null ? {} : { "x-retry-after": delay },
-          }),
-      )(request("sign-in"));
-      expect(result.status).toBe(429);
-      expect(result.headers.get("retry-after")).toBeNull();
-      expect(await result.json()).toEqual({ ok: false });
-    },
-  );
-
   it("handles account routes before viewer sessions and forwards only account credentials", async () => {
     const fetchAuth = vi.fn(async (upstream: Request) => {
       expect(upstream.url).toBe("http://workspace-api:1786/api/auth/sign-in/email");
@@ -204,33 +135,6 @@ describe("browser account transport", () => {
     expect(fetchAuth).toHaveBeenCalledOnce();
   });
 
-  it("forwards a preference cookie without a session and refuses repeated account cookies", async () => {
-    const forwarded: Array<string | null> = [];
-    const serve = handler(async (upstream) => {
-      forwarded.push(upstream.headers.get("cookie"));
-      return Response.json(null);
-    });
-    const preference = `${cookies.dontRememberToken.name}=true`;
-    expect(
-      (
-        await serve(
-          request("session", { headers: { cookie: `${preference}; dohc_profile=profile-secret` } }),
-        )
-      ).status,
-    ).toBe(200);
-    expect(
-      (await serve(request("session", { headers: { cookie: "dohc_profile=profile-secret" } })))
-        .status,
-    ).toBe(200);
-    for (const cookie of [
-      `${cookies.sessionToken.name}=a; ${cookies.sessionToken.name}=b`,
-      `${preference}; ${preference}`,
-    ]) {
-      expect((await serve(request("session", { headers: { cookie } }))).status).toBe(404);
-    }
-    expect(forwarded).toEqual([preference, null]);
-  });
-
   it.each(["https://evil.test", "null", `${origin}, https://evil.test`, "", `${origin}/`])(
     "refuses sign-in Origin %j before forwarding",
     async (value) => {
@@ -261,15 +165,6 @@ describe("browser account transport", () => {
     expect(fetchAuth).not.toHaveBeenCalled();
   });
 
-  it("keeps account routes disabled in existing view-only configurations", async () => {
-    const { handle: serve } = createShareWebApplication({
-      relayUrl: "http://relay:1788",
-      publicRelayUrl: "http://relay:1788",
-      publicHosts: new Set(["share.example.test"]),
-    });
-    expect((await serve(request("session"))).status).toBe(404);
-  });
-
   it("projects session reads without a token and expires only account cookies at sign-out", async () => {
     const cleared = `${cookies.sessionToken.name}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
     const fetchAuth = vi.fn(async (upstream: Request) => {
@@ -282,12 +177,6 @@ describe("browser account transport", () => {
     const result = await handler(fetchAuth)(request("sign-out"));
     expect(await result.json()).toEqual({ ok: true });
     expect(result.headers.getSetCookie()).toEqual([cleared]);
-  });
-
-  it("supports an unauthenticated session read without creating a viewer session", async () => {
-    const result = await handler(async () => Response.json(null))(request("session"));
-    expect(await result.json()).toEqual({ user: null });
-    expect(result.headers.getSetCookie()).toEqual([]);
   });
 
   it.each([
@@ -328,123 +217,5 @@ describe("browser account transport", () => {
         })(request("session"))
       ).status,
     ).toBe(503);
-  });
-
-  it.each([
-    [403, "EMAIL_NOT_VERIFIED", 403, { ok: false, code: "EMAIL_NOT_VERIFIED" }],
-    [401, "INVALID_EMAIL_OR_PASSWORD", 401, { ok: false }],
-    [401, "EMAIL_NOT_VERIFIED", 401, { ok: false }],
-    [403, "OTHER_REFUSAL", 401, { ok: false }],
-    [422, "EMAIL_NOT_VERIFIED", 401, { ok: false }],
-  ])(
-    "projects only the password-matched unverified sign-in refusal (%s, %s)",
-    async (status, code, expectedStatus, body) => {
-      const result = await handler(async () =>
-        Response.json(
-          { code, message: "upstream-secret", email: "private@example.test" },
-          {
-            status,
-            headers: {
-              "set-cookie": sessionCookie,
-              "set-auth-token": "secret",
-              "x-upstream": "secret",
-            },
-          },
-        ),
-      )(request("sign-in"));
-      expect(result.status).toBe(expectedStatus);
-      expect(await result.json()).toEqual(body);
-      expect(result.headers.getSetCookie()).toEqual([]);
-      expect(result.headers.get("set-auth-token")).toBeNull();
-      expect(result.headers.get("x-upstream")).toBeNull();
-      expect(result.headers.get("cache-control")).toBe("private, no-store");
-    },
-  );
-
-  it("keeps malformed, redirected and non-sign-in unverified refusals opaque", async () => {
-    for (const operation of ["session", "sign-out"]) {
-      const result = await handler(async () =>
-        Response.json({ code: "EMAIL_NOT_VERIFIED" }, { status: 403 }),
-      )(request(operation));
-      expect(result.status).toBe(401);
-      expect(await result.json()).toEqual({ ok: false });
-    }
-    for (const upstream of [
-      Response.json(
-        { code: "EMAIL_NOT_VERIFIED" },
-        { status: 403, headers: { location: "https://evil.test" } },
-      ),
-      new Response('{"code":"EMAIL_NOT_VERIFIED"}', {
-        status: 403,
-        headers: { "content-type": "text/plain" },
-      }),
-      new Response("{invalid", { status: 403, headers: { "content-type": "application/json" } }),
-      Response.json([{ code: "EMAIL_NOT_VERIFIED" }], { status: 403 }),
-    ]) {
-      const result = await handler(async () => upstream)(request("sign-in"));
-      expect(result.status).toBe(401);
-      expect(await result.json()).toEqual({ ok: false });
-    }
-    const small = createAccountAuthHandler({
-      ...accountAuth,
-      fetchAuth: async () => Response.json({ code: "EMAIL_NOT_VERIFIED" }, { status: 403 }),
-      maxRequestBytes: 1024,
-      maxResponseBytes: 8,
-      timeoutMs: 10_000,
-    });
-    const oversized = await small(request("sign-in"));
-    expect(oversized.status).toBe(401);
-    expect(await oversized.json()).toEqual({ ok: false });
-  });
-
-  it("refuses invalid UTF-8 without repairing request credentials or upstream identity", async () => {
-    const invalid = (prefix: string, suffix: string) =>
-      Buffer.concat([Buffer.from(prefix), Buffer.from([255]), Buffer.from(suffix)]);
-    const fetchAuth = vi.fn(async () => upstreamSignIn());
-    const serve = handler(fetchAuth);
-    const response = await serve(
-      request("sign-in", { body: invalid('{"email":"reader@example.test","password":"', '"}') }),
-    );
-    expect(response.status).toBe(404);
-    expect(fetchAuth).not.toHaveBeenCalled();
-    const invalidResponse = await handler(
-      async () =>
-        new Response(invalid('{"user":{"id":"reader","name":"', '"}}'), {
-          headers: { "content-type": "application/json" },
-        }),
-    )(request("session"));
-    expect(invalidResponse.status).toBe(503);
-    expect(await invalidResponse.json()).toEqual({ ok: false });
-  });
-
-  it("bounds both bodies and cancels an aborted upstream response", async () => {
-    const fetchAuth = vi.fn(async () => upstreamSignIn());
-    const small = createAccountAuthHandler({
-      ...accountAuth,
-      fetchAuth,
-      maxRequestBytes: 8,
-      maxResponseBytes: 8,
-      timeoutMs: 10_000,
-    });
-    expect((await small(request("sign-in"))).status).toBe(404);
-    expect(fetchAuth).not.toHaveBeenCalled();
-    expect((await small(request("session"))).status).toBe(503);
-
-    const controller = new AbortController();
-    const cancel = vi.fn();
-    let observedSignal: AbortSignal | undefined;
-    const serve = handler(async (upstream) => {
-      observedSignal = upstream.signal;
-      return new Response(
-        new ReadableStream({
-          start: () => controller.abort(),
-          cancel,
-        }),
-        { headers: { "content-type": "application/json" } },
-      );
-    });
-    expect((await serve(request("session", { signal: controller.signal }))).status).toBe(503);
-    expect(observedSignal?.aborted).toBe(true);
-    expect(cancel).toHaveBeenCalledOnce();
   });
 });

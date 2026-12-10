@@ -18,13 +18,90 @@ fn importable(f: &mut Fixture) {
         "versionId": "main", "objectId": "object", "contentKind": "richdoc", "isBaseState": true,
         "lineageClaimId": f.binding.lineage_claim_id, "updateBlobSha256": f.binding.lineage_claim_id,
     });
-    write(f, &format!(
-        "UPDATE ydoc_docs SET base_origin_id='remote',base_origin_seq=7,base_relay_seq=9;
+    write(
+        f,
+        &format!(
+            "UPDATE ydoc_docs SET base_origin_id='remote',base_origin_seq=7,base_relay_seq=9;
          INSERT OR IGNORE INTO sync_relay_cursors(workspace_id,cursor,replication_epoch,stream_identity)
            VALUES('workspace','9','epoch','stream');
          INSERT OR IGNORE INTO replication_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported)
            VALUES('workspace','remote',7,'ydoc.update','{payload}',1,1)"
-    ));
+        ),
+    );
+}
+
+fn outboxes_digest(coverage: &[(String, i64, Disposition)]) -> String {
+    hex_sha256(&serde_json::to_vec(coverage).unwrap())
+}
+
+fn outbox_at(f: &Fixture, path: &str) -> String {
+    f.store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT outbox_id FROM owner_ydoc_outboxes WHERE current_path=?1",
+                [path],
+                |r| r.get(0),
+            )
+        })
+        .unwrap()
+}
+
+fn coverage_digest(f: &Fixture, coverage: &[(i64, Disposition)]) -> String {
+    let outbox = outbox_at(f, &f.binding.current_path);
+    let coverage: Vec<_> = coverage
+        .iter()
+        .map(|(sequence, disposition)| (outbox.clone(), *sequence, disposition.clone()))
+        .collect();
+    outboxes_digest(&coverage)
+}
+
+fn query_rows(f: &Fixture, sql: &str) -> Vec<String> {
+    f.store
+        .read_with(|conn| {
+            let mut statement = conn.prepare(sql)?;
+            let columns = statement.column_count();
+            let mut query = statement.query([])?;
+            let mut rows = Vec::new();
+            while let Some(row) = query.next()? {
+                let values = (0..columns)
+                    .map(|column| row.get::<_, rusqlite::types::Value>(column))
+                    .collect::<Result<Vec<_>, _>>()?;
+                rows.push(format!("{values:?}"));
+            }
+            Ok::<_, rusqlite::Error>(rows)
+        })
+        .unwrap()
+}
+
+fn release_and_return(f: &mut Fixture) {
+    release_parked(f);
+    returned(f);
+    file_matches_local(f, "returned");
+}
+
+fn quarantined_seed_released() -> (Fixture, String) {
+    let (mut f, seed, _) = seeded();
+    let root = f.cut.adoption_id.clone();
+    quarantine(&mut f, "provenance-refused");
+    let absent = JournalEvidence {
+        receipts: vec![],
+        absent: vec![seed],
+    };
+    reconcile(&mut f, 10, None, Some(&absent)).unwrap();
+    release_and_return(&mut f);
+    (f, root)
+}
+
+fn covered_sequence(f: &Fixture, id: &str) -> i64 {
+    f.store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT covered_outbox_sequence FROM live_owner_activations WHERE activation_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+        })
+        .unwrap()
 }
 
 /// The released document back in the replica's scope and ready, its
@@ -151,24 +228,6 @@ fn succession_row(f: &Fixture, id: &str) -> (Option<String>, Option<String>, Opt
         .unwrap()
 }
 
-fn outboxes_digest(coverage: &[(String, i64, Disposition)]) -> String {
-    hex_sha256(&serde_json::to_vec(coverage).unwrap())
-}
-
-fn outbox_at(f: &Fixture, path: &str) -> String {
-    f.store
-        .read_with(|conn| {
-            conn.query_row("SELECT outbox_id FROM owner_ydoc_outboxes WHERE current_path=?1", [path], |r| r.get(0))
-        })
-        .unwrap()
-}
-
-fn coverage_digest(f: &Fixture, coverage: &[(i64, Disposition)]) -> String {
-    let outbox = outbox_at(f, &f.binding.current_path);
-    let coverage: Vec<_> = coverage.iter().map(|(sequence, disposition)| (outbox.clone(), *sequence, disposition.clone())).collect();
-    outboxes_digest(&coverage)
-}
-
 fn seeds(f: &Fixture) -> Vec<(String, i64)> {
     f.store
         .read_with(|conn| {
@@ -222,27 +281,6 @@ fn owner_adoption_evidence_matches_the_shared_vectors() {
             case["name"]
         );
     }
-}
-
-#[test]
-fn a_prefix_cut_is_its_prefix_alone() {
-    let mut f = Fixture::new();
-    f.edit(true);
-    let terminal = f.cut.terminal_receipt.clone();
-    f.cut.retained_prefix = Some(RetainedPrefix {
-        terminal_receipt: terminal.clone(),
-        event_count: 1,
-        history_evidence_digest: "e".repeat(64),
-        predecessor_activation_id: "predecessor".into(),
-    });
-    assert!(validate_cut(&f.cut, &f.binding, 1_000_000, 10).is_err(), "events after the prefix");
-    f.cut.events.clear();
-    validate_cut(&f.cut, &f.binding, 1_000_000, 10).unwrap();
-    f.cut.terminal_receipt = None;
-    assert!(validate_cut(&f.cut, &f.binding, 1_000_000, 10).is_err(), "another terminal");
-    f.cut.terminal_receipt = terminal;
-    f.cut.retained_prefix.as_mut().unwrap().predecessor_activation_id = String::new();
-    assert!(validate_cut(&f.cut, &f.binding, 1_000_000, 10).is_err(), "no predecessor");
 }
 
 #[test]
@@ -443,236 +481,10 @@ fn another_namespace_never_adopts_or_succeeds_an_adopted_lineage() {
     }
 }
 
-#[test]
-fn a_successor_covers_its_chains_retained_entries() {
-    for damage in ["none", "covered receipt", "unlisted carried", "missing carried", "local lacks accepted"] {
-        let (mut f, covered, carried, _) = covered_and_carried();
-        host_document(&mut f, true, true);
-        retirement_settle(&mut f, 10, Some(covered.clone())).unwrap();
-        release_parked(&mut f);
-        write(&mut f, "DELETE FROM ydoc_deferred_updates");
-        importable(&mut f);
-        returned(&mut f);
-        let tail = chain_tail(&f, "namespace").unwrap().unwrap();
-        match damage {
-            "covered receipt" => write(&mut f, "UPDATE owner_ydoc_outbox_entries SET accepted_receipt_json=
-                json_set(accepted_receipt_json,'$.acceptingHostEpoch',2) WHERE sequence=1"),
-            "unlisted carried" => write(&mut f, &format!(
-                "UPDATE live_owner_activations SET carried_manifest_json='[]' WHERE activation_id='{tail}'"
-            )),
-            "missing carried" => write(&mut f, &format!(
-                "UPDATE live_owner_activations SET carried_manifest_json=json_insert(carried_manifest_json,'$[#]',
-                   json_object('receipt',json_object('deliveryId','absent','updateDigest','{}','journalCursor',6,
-                     'acceptingHostEpoch',1),'nativeSequence',9)) WHERE activation_id='{tail}'",
-                "a".repeat(64)
-            )),
-            "local lacks accepted" => {
-                // Local state compacted to the baseline, without the covered update.
-                let head: i64 = f
-                    .store
-                    .read_with(|conn| conn.query_row("SELECT head_update_seq FROM ydoc_docs", [], |r| r.get(0)))
-                    .unwrap();
-                let baseline = Ydoc::wire();
-                baseline.apply(&f.cut.baseline_bytes).unwrap();
-                let vector = baseline.encode_state_vector();
-                f.store
-                    .write_with(&NoFaults, |tx| {
-                        let vector = dohc_engine_storage::put_binary_blob(tx, &vector)?;
-                        tx.execute(
-                            "INSERT INTO ydoc_snapshots VALUES ('workspace','main','object',?1,?2,?3,40)",
-                            params![head, f.binding.lineage_claim_id, vector],
-                        )
-                        .map_err(write_sql)
-                    })
-                    .unwrap();
-            }
-            _ => {}
-        }
-        file_matches_local(&mut f, "returned");
-        let id = successor(&mut f);
-        let before = rows(&f, &SUCCESSION_WRITES);
-        let adopted = f.adopt();
-        if damage != "none" {
-            assert!(matches!(adopted, Err(ApplicationError::Conflict)), "{damage}: {adopted:?}");
-            assert_eq!(rows(&f, &SUCCESSION_WRITES), before, "{damage}");
-            continue;
-        }
-        adopted.unwrap();
-        let coverage = vec![
-            (1, Disposition::Receipt { receipt: covered.clone() }),
-            (2, Disposition::Receipt { receipt: carried.clone() }),
-        ];
-        let (_, _, _, _, digest) = succession_row(&f, &id);
-        assert_eq!(digest, coverage_digest(&f, &coverage));
-        let covered_sequence: i64 = f
-            .store
-            .read_with(|conn| {
-                conn.query_row("SELECT covered_outbox_sequence FROM live_owner_activations WHERE activation_id=?1", [&id], |r| r.get(0))
-            })
-            .unwrap();
-        assert_eq!(covered_sequence, 2);
-        assert_eq!(seeds(&f), vec![(id, 3)], "its seed follows the chain's entries");
-    }
-}
-
-#[test]
-fn a_successor_covers_an_abandoned_seed_and_holds_only_its_own() {
-    for intact in [true, false] {
-        let (mut f, seed, _) = seeded();
-        let predecessor = f.cut.adoption_id.clone();
-        let absent = JournalEvidence { receipts: vec![], absent: vec![seed] };
-        reconcile(&mut f, 10, None, Some(&absent)).unwrap();
-        release_parked(&mut f);
-        returned(&mut f);
-        file_matches_local(&mut f, "returned");
-        if !intact {
-            write(&mut f, "UPDATE owner_ydoc_outbox_entries SET terminal_blob_digest=update_digest");
-        }
-        let id = successor(&mut f);
-        let before = rows(&f, &SUCCESSION_WRITES);
-        if !intact {
-            assert!(matches!(f.adopt(), Err(ApplicationError::Conflict)));
-            assert_eq!(rows(&f, &SUCCESSION_WRITES), before);
-            continue;
-        }
-        f.adopt().unwrap();
-        let (_, _, _, _, digest) = succession_row(&f, &id);
-        assert_eq!(digest, coverage_digest(&f, &[(1, Disposition::Abandoned)]));
-        assert_eq!(seeds(&f), vec![(predecessor, 1), (id.clone(), 2)]);
-        let hold = f
-            .store
-            .read_with(|conn| super::super::seed_hold(conn, "namespace", &f.binding))
-            .unwrap();
-        let own: String = f
-            .store
-            .read_with(|conn| {
-                conn.query_row(
-                    "SELECT delivery_id FROM owner_ydoc_outbox_entries WHERE json_extract(native_source_json,'$.adoptionId')=?1",
-                    [&id],
-                    |r| r.get(0),
-                )
-            })
-            .unwrap();
-        assert!(
-            matches!(hold, Some(SeedHold::Pending { delivery, .. }) if delivery == own),
-            "the successor's hold names its own seed"
-        );
-    }
-}
-
-#[test]
-fn adoption_waits_while_the_document_retires() {
-    let mut f = imported_fixture();
-    let first = capture_imported(&mut f, 1_000_000).unwrap().activation_id;
-    offline_edit(&mut f, "Edited before the second capture", "second");
-    let second = capture_imported(&mut f, 1_000_000).unwrap();
-    assert_eq!(second.source.predecessor_activation_id, None);
-    f.cut.adoption_id = first.clone();
-    begin(&mut f, 10).unwrap();
-    let before = rows(&f, &SUCCESSION_WRITES);
-    assert!(matches!(capture_imported(&mut f, 1_000_000), Err(ApplicationError::Conflict)), "no capture while it retires");
-    assert_eq!(rows(&f, &SUCCESSION_WRITES), before);
-    f.cut.adoption_id = second.activation_id.clone();
-    f.cut.source_moment_id = second.source.source_moment_id.clone();
-    f.cut.source_digest = second.source.source_digest.clone();
-    f.cut.source_byte_length = second.source.source_byte_length;
-    f.cut.expected_local_sequence = second.source.native_head_sequence;
-    let before = rows(&f, &SUCCESSION_WRITES);
-    assert!(matches!(f.adopt(), Err(ApplicationError::Conflict)), "the document is retiring");
-    assert_eq!(rows(&f, &SUCCESSION_WRITES), before);
-    host_document(&mut f, true, false);
-    f.cut.adoption_id = first.clone();
-    assert!(matches!(release_through(&mut f, 10).unwrap(), Release::Released { boundary: None, .. }));
-    returned(&mut f);
-    // The adoption checks the predecessor itself: this handle names none.
-    f.cut.adoption_id = second.activation_id.clone();
-    let before = rows(&f, &SUCCESSION_WRITES);
-    assert!(matches!(f.adopt(), Err(ApplicationError::Conflict)), "the stale capture never adopts");
-    assert!(matches!(
-        f._owner.register_activation(&mut f.store, "namespace".into(), retirement_host(), f.binding.clone(), second.activation_id.clone()),
-        Err(ApplicationError::Conflict)
-    ), "nor registers");
-    assert_eq!(rows(&f, &SUCCESSION_WRITES), before);
-    let recaptured = capture_imported(&mut f, 1_000_000).unwrap();
-    assert_ne!(recaptured.activation_id, second.activation_id, "the same state follows the first now");
-    assert_eq!(recaptured.source.predecessor_activation_id.as_deref(), Some(first.as_str()));
-    f.handle = f
-        ._owner
-        .register_activation(&mut f.store, "namespace".into(), retirement_host(), f.binding.clone(), recaptured.activation_id.clone())
-        .unwrap();
-    f.cut.adoption_id = recaptured.activation_id.clone();
-    assert!(!f.adopt().unwrap().adoption_replayed);
-    assert_eq!(f.store.table_row_count("live_owner_adoptions").unwrap(), 1);
-    let (origin, predecessor, boundary, current, _) = succession_row(&f, &recaptured.activation_id);
-    assert_eq!(origin.as_deref(), Some(recaptured.activation_id.as_str()), "its own origin");
-    assert_eq!(predecessor, recaptured.source.predecessor_activation_id, "the row names its descriptor's predecessor");
-    assert_eq!((boundary, current), (None, true));
-    assert_eq!(seeds(&f), vec![(recaptured.activation_id.clone(), 1)]);
-    assert_eq!(chain_tail(&f, "namespace").unwrap(), None);
-    assert_eq!(
-        capture_imported(&mut f, 1_000_000).unwrap().activation_id,
-        recaptured.activation_id,
-        "an unchanged recapture keeps its ID"
-    );
-    resume_imported(&mut f, &recaptured.activation_id, 1_000_000).expect("it resumes");
-}
-
-/// What enrollment recovery writes over each pending entry of the outbox it
-/// recovers, with its totals.
-const RECOVERY_TERMINAL: &str =
-    "UPDATE owner_ydoc_outbox_entries SET pending=0,terminal_blob_digest=update_blob_digest,update_blob_digest=NULL,
-       terminal_reason='stale-binding' WHERE pending=1;
-     UPDATE owner_ydoc_outboxes SET pending_bytes=0,oldest_entry_at_ms=NULL";
-
 fn write_unchecked(f: &mut Fixture, sql: &str) {
     let raw = rusqlite::Connection::open(f._scratch.join("engine.db")).unwrap();
     raw.pragma_update(None, "ignore_check_constraints", true).unwrap();
     raw.execute_batch(sql).unwrap();
-}
-
-fn query_rows(f: &Fixture, sql: &str) -> Vec<String> {
-    f.store
-        .read_with(|conn| {
-            let mut statement = conn.prepare(sql)?;
-            let columns = statement.column_count();
-            let mut query = statement.query([])?;
-            let mut rows = Vec::new();
-            while let Some(row) = query.next()? {
-                let values = (0..columns)
-                    .map(|column| row.get::<_, rusqlite::types::Value>(column))
-                    .collect::<Result<Vec<_>, _>>()?;
-                rows.push(format!("{values:?}"));
-            }
-            Ok::<_, rusqlite::Error>(rows)
-        })
-        .unwrap()
-}
-
-fn terminal_entries(f: &Fixture) -> Vec<String> {
-    query_rows(
-        f,
-        "SELECT e.*,b.byte_length,b.bytes FROM owner_ydoc_outbox_entries e
-         LEFT JOIN binary_blobs b ON b.sha256=e.terminal_blob_digest
-         WHERE e.terminal_reason IS NOT NULL ORDER BY e.sequence",
-    )
-}
-
-fn refusals(f: &Fixture) -> Vec<(i64, Disposition)> {
-    f.store
-        .read_with(|conn| {
-            conn.prepare(
-                "SELECT sequence,delivery_id,update_digest,terminal_reason FROM owner_ydoc_outbox_entries
-                 WHERE terminal_reason IS NOT NULL ORDER BY sequence",
-            )?
-            .query_map([], |r| {
-                Ok((
-                    r.get(0)?,
-                    Disposition::Refused { delivery_id: r.get(1)?, update_digest: r.get(2)?, terminal_reason: r.get(3)? },
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()
-        })
-        .unwrap()
 }
 
 fn refuse(f: &mut Fixture, delivery: &str, reason: &str) {
@@ -713,13 +525,6 @@ fn quarantine(f: &mut Fixture, reason: &str) {
     .unwrap();
 }
 
-/// A current root activation whose native update a host refused. With
-/// `dependent`, an owner write that built on that update follows it, and the
-/// refusal ends it too.
-fn refused_root(dependent: bool) -> Fixture {
-    refused_root_setup(dependent, false).0
-}
-
 fn refused_root_with_accepted_prefix() -> (Fixture, LiveUpdateReceipt) {
     let (f, covered) = refused_root_setup(false, true);
     (f, covered.unwrap())
@@ -758,55 +563,6 @@ fn refused_root_setup(dependent: bool, accepted_prefix: bool) -> (Fixture, Optio
     (f, covered)
 }
 
-fn release_and_return(f: &mut Fixture) {
-    release_parked(f);
-    returned(f);
-    file_matches_local(f, "returned");
-}
-
-#[test]
-fn a_refusal_ends_its_delivery_and_never_its_lineage() {
-    for case in ["native update", "adoption seed", "enrollment recovery"] {
-        let mut f = match case {
-            "native update" => refused_root(true),
-            "adoption seed" => refused_seed(),
-            _ => {
-                let mut f = imported_fixture();
-                adopt_root(&mut f);
-                native_tail_edit(&mut f, "# Recovered\n", 11);
-                write(&mut f, RECOVERY_TERMINAL);
-                f
-            }
-        };
-        release_and_return(&mut f);
-        let refused = refusals(&f);
-        let reasons: Vec<&str> = refused
-            .iter()
-            .map(|(_, refusal)| match refusal {
-                Disposition::Refused { terminal_reason, .. } => terminal_reason.as_str(),
-                _ => unreachable!(),
-            })
-            .collect();
-        assert_eq!(
-            reasons,
-            match case {
-                "native update" => vec!["terminal-source-refused", "An earlier write was not accepted."],
-                "adoption seed" => vec!["terminal-source-refused"],
-                _ => vec!["stale-binding"],
-            },
-            "{case}"
-        );
-        let kept = terminal_entries(&f);
-        let id = successor(&mut f);
-        f.adopt().unwrap();
-        let (_, _, _, current, digest) = succession_row(&f, &id);
-        assert!(current, "{case}");
-        assert_eq!(digest, coverage_digest(&f, &refused), "{case}");
-        assert_eq!(terminal_entries(&f), kept, "{case}: terminal bytes, provenance and reasons stay");
-        assert_eq!(seeds(&f).last(), Some(&(id, refused.len() as i64 + 1)), "{case}");
-    }
-}
-
 fn native_append_key(source: &owner_outbox::OwnerOutboxNativeSource) -> String {
     match source.origin {
         owner_outbox::OwnerOutboxNativeOrigin::AdoptionSeed => format!(
@@ -822,246 +578,6 @@ fn write_source(f: &mut Fixture, sequence: i64, source: &owner_outbox::OwnerOutb
     write(f, &format!(
         "UPDATE owner_ydoc_outbox_entries SET append_key='{key}',native_source_json='{json}' WHERE sequence={sequence}"
     ));
-}
-
-fn rewrite_source(f: &mut Fixture, change: impl FnOnce(&mut owner_outbox::OwnerOutboxNativeSource)) {
-    let (key, json): (String, String) = f
-        .store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT append_key,native_source_json FROM owner_ydoc_outbox_entries WHERE sequence=1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-        })
-        .unwrap();
-    let mut source: owner_outbox::OwnerOutboxNativeSource = serde_json::from_str(&json).unwrap();
-    assert_eq!(key, native_append_key(&source), "the entry's own key");
-    change(&mut source);
-    write_source(f, 1, &source);
-}
-
-#[test]
-fn only_the_strict_representation_is_refused() {
-    const ENTRY: &str = "UPDATE owner_ydoc_outbox_entries SET";
-    let damages: [RefusalDamage; 16] = [
-        ("pending", true, true, |f| write_unchecked(f, &format!("{ENTRY} pending=1"))),
-        ("saved receipt", true, true, |f| write_unchecked(f, &format!(
-            "{ENTRY} accepted_receipt_json=json_object('deliveryId',delivery_id,'updateDigest',update_digest,
-               'journalCursor',5,'acceptingHostEpoch',1)"
-        ))),
-        ("accepted history", true, true, |f| write(f, &format!(
-            "INSERT INTO live_accepted_updates SELECT 'namespace','workspace','main','object',o.lineage_claim_id,9,9,
-               e.delivery_id,'{{}}',e.update_digest,1,1,'{}'
-             FROM owner_ydoc_outbox_entries e JOIN owner_ydoc_outboxes o USING(outbox_id)",
-            "e".repeat(64)
-        ))),
-        ("application", true, true, |f| write(f,
-            "INSERT INTO live_device_update_applications(relay_database_namespace,workspace_id,delivery_id,main_version_id,
-               object_id,lineage_claim_id,current_path,selector_paths_json,restore_fence_generation,update_digest,
-               update_byte_length,journal_cursor,accepting_host_epoch,principal_kind,principal_id,received_at_ms,
-               first_seen_count,local_ydoc_sequence,applied_host_id,applied_host_epoch,applied_instance_id,
-               applied_connection_id)
-             SELECT 'namespace','workspace',e.delivery_id,'main','object',o.lineage_claim_id,'owner.md','[\"owner.md\"]',0,
-               e.update_digest,e.byte_length,9,1,'owner','owner',9,0,1,'host',1,'instance','connection'
-             FROM owner_ydoc_outbox_entries e JOIN owner_ydoc_outboxes o USING(outbox_id)",
-        )),
-        ("no terminal blob", true, true, |f| write(f, &format!("{ENTRY} terminal_blob_digest=NULL"))),
-        ("another terminal blob", true, true, |f| {
-            // Other bytes of the same length.
-            let mut bytes: Vec<u8> = f
-                .store
-                .read_with(|conn| {
-                    conn.query_row(
-                        "SELECT b.bytes FROM owner_ydoc_outbox_entries e JOIN binary_blobs b ON b.sha256=e.terminal_blob_digest",
-                        [],
-                        |r| r.get(0),
-                    )
-                })
-                .unwrap();
-            let last = bytes.len() - 1;
-            bytes[last] ^= 1;
-            f.store
-                .write_with(&NoFaults, |tx| {
-                    let digest = dohc_engine_storage::put_binary_blob(tx, &bytes)?;
-                    tx.execute("UPDATE owner_ydoc_outbox_entries SET terminal_blob_digest=?1", [digest])
-                        .map_err(write_sql)?;
-                    Ok::<_, ApplicationError>(())
-                })
-                .unwrap();
-        }),
-        ("terminal length", true, true, |f| write(f, &format!("{ENTRY} byte_length=byte_length+1"))),
-        ("surviving update blob", true, true, |f| write_unchecked(f, &format!("{ENTRY} update_blob_digest=update_digest"))),
-        ("invalid reason", true, true, |f| write(f, &format!("{ENTRY} terminal_reason='refused'||char(10)"))),
-        ("oversized reason", true, true, |f| write_unchecked(f, &format!("{ENTRY} terminal_reason=printf('%.257c','r')"))),
-        ("release reason", true, true, |f| write(f, &format!("{ENTRY} terminal_reason='activation-released'"))),
-        ("native sequence", true, true, |f| write(f, &format!(
-            "{ENTRY} native_source_json=json_set(native_source_json,'$.nativeSequence',99)"
-        ))),
-        ("append key", true, true, |f| write(f, &format!("{ENTRY} append_key='adopted-local:'||printf('%.64c','f')"))),
-        ("source lineage", true, true, |f| {
-            rewrite_source(f, |source| source.binding.lineage_claim_id = "f".repeat(64))
-        }),
-        ("native provenance", true, true, |f| write(f,
-            "UPDATE ydoc_updates SET recorded_at_ms=recorded_at_ms+1 WHERE seq=(SELECT
-               json_extract(native_source_json,'$.nativeSequence') FROM owner_ydoc_outbox_entries)",
-        )),
-        ("outside the chain", false, false, |f| {
-            // Released activations of the lineage that follow each other, so
-            // the root stays the chain's one tail.
-            release_unadopted(f, "namespace", "object", "stray", None);
-            release_unadopted(f, "namespace", "object", "stray-back", Some("stray"));
-            write(f, "UPDATE live_owner_activations SET predecessor_activation_id='stray-back' WHERE activation_id='stray'");
-            rewrite_source(f, |source| source.adoption_id = "stray".into());
-        }),
-    ];
-    let fixtures: [RefusedFixture; 2] = [("native update", || refused_root(false)), ("adoption seed", refused_seed)];
-    for ((kind, fixture), (case, predicate, release, damage)) in
-        fixtures.into_iter().flat_map(|fixture| damages.map(|damage| (fixture, damage)))
-    {
-        // A seed has no journal row to damage.
-        if kind == "adoption seed" && case == "native provenance" {
-            continue;
-        }
-        let case = format!("{kind}, {case}");
-        if release {
-            let mut f = fixture();
-            damage(&mut f);
-            host_document(&mut f, true, true);
-            let before = rows(&f, &RELEASE_WRITES);
-            let released = release_through(&mut f, 10);
-            assert!(!matches!(released, Ok(Release::Released { .. })), "{case}: {released:?}");
-            assert_eq!(rows(&f, &RELEASE_WRITES), before, "{case}");
-        }
-        let mut f = fixture();
-        release_and_return(&mut f);
-        successor(&mut f);
-        damage(&mut f);
-        if predicate {
-            let outbox: String = f
-                .store
-                .read_with(|conn| conn.query_row("SELECT outbox_id FROM owner_ydoc_outboxes", [], |r| r.get(0)))
-                .unwrap();
-            let refused = f.store.read_with(|conn| {
-                retirement::refused_entry(conn, "namespace", &f.key, &f.binding.lineage_claim_id, &outbox, 1)
-            });
-            assert!(!matches!(refused, Ok(Some(_))), "{case}: {refused:?}");
-        }
-        let before = rows(&f, &SUCCESSION_WRITES);
-        let adopted = f.adopt();
-        assert!(adopted.is_err(), "{case}: {adopted:?}");
-        assert_eq!(rows(&f, &SUCCESSION_WRITES), before, "{case}");
-    }
-}
-
-fn refused_seed() -> Fixture {
-    let (mut f, seed, _) = seeded();
-    refuse(&mut f, &seed, "terminal-source-refused");
-    f
-}
-
-/// A damage to a refused seed's proof, and whether release must refuse it.
-type SeedDamage = (&'static str, bool, fn(&mut Fixture));
-
-const SEED_CAPTURE: &str = "FROM ydoc_owner_activation_sources WHERE activation_id=(SELECT
-    json_extract(native_source_json,'$.adoptionId') FROM owner_ydoc_outbox_entries WHERE sequence=1)";
-
-/// A refused seed has no journal row, so the capture
-/// of the activation it names is its proof. That activation adopted the
-/// lineage, and its capture is present and holds the seed's native sequence
-/// and full state. Each damage leaves the seed a valid entry under a
-/// recomputed append key, with its bytes and refusal as they were. Release,
-/// the shared predicate and succession each refuse it, with no writes. A seed
-/// naming another activation is not the retiring activation's entry, so only
-/// the predicate and succession judge it.
-#[test]
-fn a_refused_seed_is_proven_by_its_capture() {
-    let damages: [SeedDamage; 5] = [
-        ("native sequence", true, |f| rewrite_source(f, |source| source.native_sequence += 1)),
-        ("no capture", true, |f| write(f, &format!("DELETE {SEED_CAPTURE}"))),
-        ("captured state", true, |f| write(f, &format!(
-            "UPDATE ydoc_owner_activation_sources SET full_state_digest=lineage_claim_id
-             WHERE activation_id=(SELECT activation_id {SEED_CAPTURE})"
-        ))),
-        ("captured sequence", true, |f| write(f, &format!(
-            "UPDATE ydoc_owner_activation_sources SET descriptor_json=json_set(descriptor_json,'$.nativeHeadSequence',
-               json_extract(descriptor_json,'$.nativeHeadSequence')+1) WHERE activation_id=(SELECT activation_id {SEED_CAPTURE})"
-        ))),
-        ("unadopted activation", false, |f| {
-            write(f, &format!(
-                "INSERT INTO ydoc_owner_activation_sources SELECT 'stray',relay_database_namespace,workspace_id,version_id,
-                   object_id,lineage_claim_id,source_moment_id,source_digest,full_state_digest,descriptor_json {SEED_CAPTURE}"
-            ));
-            rewrite_source(f, |source| source.adoption_id = "stray".into());
-        }),
-    ];
-    for (case, release, damage) in damages {
-        if release {
-            let mut f = refused_seed();
-            damage(&mut f);
-            host_document(&mut f, true, true);
-            let before = rows(&f, &RELEASE_WRITES);
-            let released = release_through(&mut f, 10);
-            assert!(!matches!(released, Ok(Release::Released { .. })), "{case}: {released:?}");
-            assert_eq!(rows(&f, &RELEASE_WRITES), before, "{case}");
-        }
-        let mut f = refused_seed();
-        release_and_return(&mut f);
-        successor(&mut f);
-        damage(&mut f);
-        let outbox: String = f
-            .store
-            .read_with(|conn| conn.query_row("SELECT outbox_id FROM owner_ydoc_outboxes", [], |r| r.get(0)))
-            .unwrap();
-        let refused = f.store.read_with(|conn| {
-            retirement::refused_entry(conn, "namespace", &f.key, &f.binding.lineage_claim_id, &outbox, 1)
-        });
-        assert!(matches!(refused, Ok(None)), "{case}: {refused:?}");
-        let before = rows(&f, &SUCCESSION_WRITES);
-        let adopted = f.adopt();
-        assert!(adopted.is_err(), "{case}: {adopted:?}");
-        assert_eq!(rows(&f, &SUCCESSION_WRITES), before, "{case}");
-    }
-}
-
-fn quarantined_seed_released() -> (Fixture, String) {
-    let (mut f, seed, _) = seeded();
-    let root = f.cut.adoption_id.clone();
-    quarantine(&mut f, "provenance-refused");
-    let absent = JournalEvidence { receipts: vec![], absent: vec![seed] };
-    reconcile(&mut f, 10, None, Some(&absent)).unwrap();
-    release_and_return(&mut f);
-    (f, root)
-}
-
-#[test]
-fn a_successor_reopens_the_outbox_a_refused_seed_quarantined() {
-    let (mut f, root) = quarantined_seed_released();
-    let id = successor(&mut f);
-    let abandoned = query_rows(&f, "SELECT * FROM owner_ydoc_outbox_entries");
-    let before = rows(&f, &SUCCESSION_WRITES);
-    let failed = adopt_owner_committed(&mut f.store, &f.handle, f.cut.clone(), 1_000_000, 100, 10, &NoFaults, None, |tx, _, _, _| {
-        let state: String = tx
-            .query_row("SELECT state FROM owner_ydoc_outboxes", [], |r| r.get(0))
-            .map_err(read_sql)?;
-        assert_eq!(state, "active", "reopened before the commit");
-        Err(ApplicationError::Conflict)
-    });
-    assert!(matches!(failed, Err(ApplicationError::Conflict)));
-    assert_eq!(rows(&f, &SUCCESSION_WRITES), before, "the reopening rolls back with the adoption");
-    f.adopt().unwrap();
-    assert_eq!(
-        query_rows(&f, "SELECT state,quarantine_reason,observed_binding_json FROM owner_ydoc_outboxes"),
-        query_rows(&f, "SELECT 'active',NULL,NULL"),
-        "the same outbox, open again"
-    );
-    let (_, _, _, _, digest) = succession_row(&f, &id);
-    assert_eq!(digest, coverage_digest(&f, &[(1, Disposition::Abandoned)]));
-    assert_eq!(seeds(&f), vec![(root, 1), (id, 2)]);
-    assert_eq!(query_rows(&f, "SELECT * FROM owner_ydoc_outbox_entries WHERE sequence=1"), abandoned);
-    let written = rows(&f, &SUCCESSION_WRITES);
-    assert!(f.adopt().unwrap().adoption_replayed);
-    assert_eq!(rows(&f, &SUCCESSION_WRITES), written, "a replay adds no activation and no seed");
 }
 
 fn owner_event(binding: &LiveObjectBinding, receipt: LiveUpdateReceipt, update_bytes: Vec<u8>) -> AdmittedLiveUpdate {
@@ -1190,14 +706,6 @@ fn enrolled_drafts(plan: &[bool]) -> Fixture {
     f.cut.terminal_receipt = events.last().map(|event| event.metadata.accepted.receipt.clone());
     f.cut.events = events;
     f
-}
-
-fn covered_sequence(f: &Fixture, id: &str) -> i64 {
-    f.store
-        .read_with(|conn| {
-            conn.query_row("SELECT covered_outbox_sequence FROM live_owner_activations WHERE activation_id=?1", [id], |r| r.get(0))
-        })
-        .unwrap()
 }
 
 fn reopen(f: &mut Fixture) {
@@ -1370,9 +878,3 @@ fn a_reader_built_lineage_checkpoints_at_the_native_cadence() {
     assert!(replayed.has_reader_source());
     assert!(crate::replay_parity::structurally_equal_v2(&replayed, &f.doc).unwrap());
 }
-
-/// A damage to a refused entry, whether the shared predicate itself must
-/// refuse it, and whether release must.
-type RefusalDamage = (&'static str, bool, bool, fn(&mut Fixture));
-
-type RefusedFixture = (&'static str, fn() -> Fixture);

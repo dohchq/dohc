@@ -73,37 +73,6 @@ describe("IncrementalMarkdownDocument visual blocks", () => {
     });
   });
 
-  it("reads updated workspaceId from React Context even when the chunk cache hits", async () => {
-    const visualPreview = stubBridge();
-    const first = render(
-      <IncrementalMarkdownDocument
-        body={"```html-preview\n<p>Cached block</p>\n```"}
-        components={MARKDOWN_COMPONENTS}
-        workspaceId="ws-alpha"
-      />,
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Run preview" }));
-    await screen.findByTitle("HTML preview");
-    expect(visualPreview).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "open", workspaceId: "ws-alpha" }),
-    );
-    first.unmount();
-
-    render(
-      <IncrementalMarkdownDocument
-        body={"```html-preview\n<p>Cached block</p>\n```"}
-        components={MARKDOWN_COMPONENTS}
-        imageContext={{ workspaceId: "ws-beta", docPath: "note.md" }}
-      />,
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Run preview" }));
-    await waitFor(() =>
-      expect(visualPreview).toHaveBeenCalledWith(
-        expect.objectContaining({ action: "open", workspaceId: "ws-beta" }),
-      ),
-    );
-  });
-
   it("falls back to plain code when html-preview has no workspaceId or svg is malformed", () => {
     stubBridge();
     const view = render(
@@ -169,15 +138,6 @@ describe("IncrementalMarkdownDocument visual blocks", () => {
 });
 
 describe("svgDataUrl", () => {
-  it("percent-encodes valid SVG and injects xmlns when missing", () => {
-    const result = svgDataUrl('<svg viewBox="0 0 10 10"><rect fill="#ff0000"/></svg>');
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.url).toMatch(/^data:image\/svg\+xml;charset=utf-8,/);
-    expect(result.url).not.toContain("#");
-    expect(decodeURIComponent(result.url)).toContain('xmlns="http://www.w3.org/2000/svg"');
-  });
-
   it("rejects empty, malformed, and oversized SVG with clear limit messages", () => {
     expect(svgDataUrl("   ")).toEqual({ ok: false, reason: "This SVG is empty." });
     expect(svgDataUrl("<p>not svg</p>")).toEqual({

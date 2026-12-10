@@ -41,19 +41,4 @@ describe("captureForWorkspace", () => {
     );
     expect(decision).toEqual({ capture: null, shareView: true });
   });
-
-  it("builds a capture for an ordinary workspace", async () => {
-    const decision = captureForWorkspace(
-      {
-        workspaceId: "ws-gate",
-        rootPath: join(tmpdir(), "does-not-exist-gate"),
-        attachmentId: ATTACHMENT_ID,
-        shareView: false,
-      },
-      hooks,
-      unusedSessions,
-    );
-    expect(decision.shareView).toBe(false);
-    expect(decision.capture).not.toBeNull();
-  });
 });

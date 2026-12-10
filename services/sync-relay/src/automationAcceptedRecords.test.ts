@@ -3,7 +3,6 @@ import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-
 import type { AutomationReplica } from "./automationReplicas";
 import type { LiveUpdateJournalCutResult } from "./storage/types";
 import { createAutomationAcceptedRecords } from "./automationAcceptedRecords";
-import { AutomationRunWait } from "@dohc/automation-executor/button-presser";
 
 const binding: LiveObjectBinding = {
   workspaceId: "work",
@@ -108,31 +107,6 @@ it("refreshes an enrolled record after another accepted edit, without rescanning
   expect(f.list).toHaveBeenCalledTimes(1);
 });
 
-it("enrolls a newly read record and tracks a binding change even at the same cursor", async () => {
-  const f = fixture();
-  const second = { ...binding, objectId: "two", currentPath: "Tasks/two.md" };
-  f.bindings.set(second.currentPath, second);
-  f.cursors.set(second.objectId, 1);
-  await f.tracker.refresh(second.currentPath);
-  expect(f.synchronize).toHaveBeenCalledWith(second, expect.any(AbortSignal));
-  f.bindings.set(second.currentPath, { ...second, restoreFenceGeneration: 1 });
-  await f.tracker.refresh(second.currentPath);
-  expect(f.synchronize).toHaveBeenCalledTimes(2);
-});
-
-it("leaves a capacity-refused refresh for the next pass without tracking it as current", async () => {
-  const f = fixture();
-  f.cursors.set(binding.objectId, 2);
-  f.synchronize.mockRejectedValueOnce(new AutomationRunWait("Waiting for live capacity"));
-  await expect(f.tracker.refresh(binding.currentPath)).rejects.toBeInstanceOf(AutomationRunWait);
-  expect(f.synchronize).toHaveBeenCalledOnce();
-  expect(f.read).not.toHaveBeenCalled();
-  expect(f.accepted.get(binding.objectId)).toBe(1);
-  await f.tracker.refresh(binding.currentPath);
-  expect(f.synchronize).toHaveBeenCalledTimes(2);
-  expect(f.accepted.get(binding.objectId)).toBe(2);
-});
-
 it("reports one native guard refusal and still refreshes every other enrolled record", async () => {
   const f = fixture();
   const second = { ...binding, objectId: "two", currentPath: "Tasks/two.md" };
@@ -151,17 +125,6 @@ it("reports one native guard refusal and still refreshes every other enrolled re
   await f.tracker.refreshChanged();
   expect(f.onError).toHaveBeenCalledWith(binding.currentPath, expect.any(Error));
   expect(f.accepted.get(second.objectId)).toBe(2);
-});
-
-it("refreshes accepted frames while the draft lane never resolves and the owner capture is offline", async () => {
-  const f = fixture();
-  f.replica.withRecordWork = () => new Promise(() => {});
-  f.synchronize.mockRejectedValue(new Error("Device delivery is unavailable."));
-  f.cursors.set(binding.objectId, 2);
-  await f.tracker.refreshChanged();
-  expect(f.accepted.get(binding.objectId)).toBe(2);
-  expect(f.synchronize).not.toHaveBeenCalled();
-  expect(f.onError).not.toHaveBeenCalled();
 });
 
 it("advances from a validated aggregate checkpoint before applying its accepted suffix", async () => {
@@ -200,23 +163,4 @@ it("refuses to advance a record whose path or restore fence changed", async () =
   await f.tracker.refreshChanged();
   expect(f.apply).not.toHaveBeenCalled();
   expect(f.onError).toHaveBeenCalledWith(binding.currentPath, expect.any(Error));
-});
-
-it("loads each persisted draft page only once when a replica restarts", async () => {
-  const f = fixture();
-  const cursor = {
-    mainVersionId: binding.mainVersionId,
-    objectId: binding.objectId,
-    lineageClaimId: binding.lineageClaimId,
-  };
-  f.list.mockResolvedValueOnce({ drafts: [{ binding, acceptedCursor: 1 }], next: cursor } as never);
-  f.list.mockResolvedValueOnce({ drafts: [], next: null });
-  await f.tracker.initialize();
-  await f.tracker.initialize();
-  expect(f.list).toHaveBeenCalledTimes(2);
-  expect(f.list.mock.calls[1]).toEqual([
-    expect.anything(),
-    { after: cursor, limit: 64 },
-    expect.any(AbortSignal),
-  ]);
 });

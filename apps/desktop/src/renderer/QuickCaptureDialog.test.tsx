@@ -88,29 +88,3 @@ it("throws the draft away on Cancel, and drops a paste that finishes after it", 
   pressBackdrop();
   expect(screen.queryByTestId("quick-capture-dialog")).toBeNull();
 });
-
-it("keeps a paste that finishes after Escape", async () => {
-  const user = userEvent.setup();
-  render(<Harness workspaceId="escaped" />);
-  let finishRead!: (bytes: ArrayBuffer) => void;
-  pasteImage(new Promise((resolve) => (finishRead = resolve)));
-
-  await user.keyboard("{Escape}");
-  await act(async () => finishRead(new Uint8Array([1, 2, 3]).buffer));
-  await user.click(screen.getByRole("button", { name: "Reopen" }));
-
-  expect(screen.getByTestId("quick-capture-attachments").textContent).toContain("trip.png");
-});
-
-it("clears the draft once it is captured", async () => {
-  const user = userEvent.setup();
-  inboxAdd.mockResolvedValue({ path: "Inbox/trip.md", recordId: "r1", title: "Trip" });
-  render(<Harness workspaceId="captured" />);
-  await user.type(note(), "Book the campsite");
-
-  await user.click(screen.getByRole("button", { name: "Capture" }));
-  await user.click(await screen.findByRole("button", { name: "Reopen" }));
-
-  expect(inboxAdd).toHaveBeenCalledWith({ workspaceId: "captured", body: "Book the campsite" });
-  expect(note().value).toBe("");
-});

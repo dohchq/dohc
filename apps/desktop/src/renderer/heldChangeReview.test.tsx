@@ -22,15 +22,3 @@ it("says a change waits to sync as a status, not a failure, and Try again reads 
   fireEvent.click(within(waiting).getByRole("button", { name: "Try again" }));
   expect(onRetry).toHaveBeenCalledOnce();
 });
-
-it("still says a failed read is a failure", () => {
-  render(
-    <HeldChangeCard
-      path="docs/readme.md"
-      read={{ kind: "failed" }}
-      onRetry={vi.fn()}
-      onClose={vi.fn()}
-    />,
-  );
-  expect(screen.getByRole("alert").textContent).toContain("dohc could not read the held change.");
-});

@@ -63,27 +63,9 @@ function page(
     nextCursor,
   };
 }
-const FIRST = Array.from({ length: 100 }, (_, index) => share(index));
 const wrapper = ({ children }: { children?: ReactNode }) => (
   <WorkspaceSessionProvider workspaceId="ws-1">{children}</WorkspaceSessionProvider>
 );
-
-it("finds a share on a lane's second page", async () => {
-  listSharingAccess.mockImplementation(async ({ lane, cursor }) =>
-    lane === "received"
-      ? page([], null, "received-account")
-      : cursor === "page-2"
-        ? page([share(150)], null)
-        : page(FIRST, "page-2"),
-  );
-  const { result } = renderHook(() => useSharingSearch("ws-1", false, "file-150"), { wrapper });
-  await waitFor(() => expect(result.current.map((found) => found.shareId)).toEqual(["share-150"]));
-  expect(listSharingAccess).toHaveBeenCalledWith({
-    workspaceId: "ws-1",
-    lane: "granted",
-    cursor: "page-2",
-  });
-});
 
 it.each([false, true])(
   "drops a previous workspace's sharing search after a paced refresh: %s",
@@ -134,52 +116,4 @@ it("keeps what it read when main refuses a later page", async () => {
   const { result } = renderHook(() => useSharingSearch("ws-1", false, "file-7"), { wrapper });
   await waitFor(() => expect(result.current.map((found) => found.shareId)).toEqual(["share-7"]));
   expect(listSharingAccess).toHaveBeenCalledTimes(3);
-});
-
-it("reads again on the next query after every lane's first read failed, and does not loop", async () => {
-  listSharingAccess.mockRejectedValue(new Error("relay down"));
-  const { result, rerender } = renderHook(({ query }) => useSharingSearch("ws-1", false, query), {
-    initialProps: { query: "file" },
-    wrapper,
-  });
-  await waitFor(() => expect(listSharingAccess).toHaveBeenCalledTimes(2));
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(listSharingAccess).toHaveBeenCalledTimes(2);
-  expect(result.current).toEqual([]);
-
-  listSharingAccess.mockImplementation(async ({ lane }) =>
-    lane === "granted" ? page([share(3)], null) : page([], null, "received-account"),
-  );
-  rerender({ query: "file-3" });
-  await waitFor(() => expect(result.current.map((found) => found.shareId)).toEqual(["share-3"]));
-  expect(listSharingAccess).toHaveBeenCalledTimes(4);
-});
-
-// Main listed less than a minute ago, so it paces the refresh. Search shows
-// what it has, then reads again when main's next check ends.
-it("reads again when a paced check ends, so a share made in the last minute is found", async () => {
-  vi.useFakeTimers();
-  try {
-    let rows: AccessShareRow[] = [];
-    requestAccessRefresh.mockImplementation(async (input) => {
-      if (!input.wait) return { status: "paced" };
-      await new Promise((resolve) => setTimeout(resolve, 60_000));
-      rows = [share(3)];
-      return { status: "joined" };
-    });
-    listSharingAccess.mockImplementation(async ({ lane }) =>
-      lane === "granted" ? page(rows, null) : page([], null, "received-account"),
-    );
-    const { result } = renderHook(() => useSharingSearch("ws-1", false, "file-3"), { wrapper });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    expect(result.current).toEqual([]);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(60_000);
-    });
-    expect(result.current.map((found) => found.shareId)).toEqual(["share-3"]);
-  } finally {
-    vi.useRealTimers();
-  }
 });

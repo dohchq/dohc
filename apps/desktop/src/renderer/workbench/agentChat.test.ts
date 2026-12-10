@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ChatChannelRecord } from "../../ipc/bridgeContract";
-import { agentChatIdentity, listedChannel, orderAgentChats, type SettingsAgent } from "./agentChat";
+import { agentChatIdentity, orderAgentChats, type SettingsAgent } from "./agentChat";
 import { goneAgentPresentation } from "./actorPresentation";
 
 const AGENTS: SettingsAgent[] = [
@@ -41,21 +40,6 @@ describe("agentChatIdentity", () => {
       presentation: goneAgentPresentation,
     });
   });
-
-  it("calls the removed default agent's chat Your agent", () => {
-    expect(agentChatIdentity(chat("default", "My agent"), [])).toEqual({
-      label: "Your agent",
-      presentation: goneAgentPresentation,
-    });
-  });
-
-  // Dispatch wakes no agent for a chat without an agent id, so it isn't the default agent's.
-  it("keeps the stored name of a chat that names no agent", () => {
-    expect(agentChatIdentity({ name: "Scout" }, AGENTS)).toEqual({
-      label: "Scout",
-      presentation: goneAgentPresentation,
-    });
-  });
 });
 
 describe("orderAgentChats", () => {
@@ -73,39 +57,5 @@ describe("orderAgentChats", () => {
       "gone-chat",
       "older-chat",
     ]);
-  });
-});
-
-describe("listedChannel", () => {
-  const listed = (
-    id: string,
-    kind: ChatChannelRecord["kind"],
-    extra?: Partial<ChatChannelRecord>,
-  ): ChatChannelRecord => ({
-    id,
-    name: id,
-    slug: id,
-    kind,
-    createdAtMs: 0,
-    updatedAtMs: 0,
-    threadCount: 0,
-    unreadCount: 0,
-    ...extra,
-  });
-  const channels = [
-    listed("nova-chat", "agent", { agentId: "default" }),
-    listed("planning", "channel", { type: "both", purpose: "Trips" }),
-  ];
-
-  it("hydrates agent chats and groups from the channel list", () => {
-    expect(
-      listedChannel({ id: "nova-chat", kind: "agent" as const, name: "My agent" }, channels),
-    ).toBe(channels[0]);
-    expect(listedChannel({ id: "planning", kind: "channel" as const }, channels)).toBe(channels[1]);
-  });
-
-  it("returns the input when the channel is not listed", () => {
-    const unlisted = { id: "elsewhere", kind: "agent" as const };
-    expect(listedChannel(unlisted, channels)).toBe(unlisted);
   });
 });

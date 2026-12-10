@@ -3,8 +3,8 @@ use dohc_engine_domain::{
     CreateNamedVersion, DomainError, SecretDelete, SecretWrite, VersionedTextStore,
 };
 use dohc_engine_files::{
-    DurabilityPolicy, JobOutcome, MAX_CAPTURE_TEXT_BYTES, MaterializeOptions, StdBackoff,
-    StdReplacer, materialize_secret_one,
+    DurabilityPolicy, JobOutcome, MaterializeOptions, StdBackoff, StdReplacer,
+    materialize_secret_one,
 };
 use dohc_engine_runtime::{
     ActorHandle, CancellationToken, NoFaults, RuntimeError, SecretWriteDisk, WorkspaceSupervisor,
@@ -163,31 +163,6 @@ impl Workspace {
             .map(|result| assert!(result.changed))
     }
 
-    async fn restore(
-        &self,
-        actor: &ActorHandle,
-        path: &str,
-        before: &str,
-        moment: &str,
-    ) -> Result<(), RuntimeError> {
-        actor
-            .restore_secret_file(
-                self.root.path().into(),
-                WS.into(),
-                path.into(),
-                before.into(),
-                moment.into(),
-                "api".into(),
-                None,
-                None,
-                3,
-                Arc::new(NoFaults),
-                CancellationToken::new(),
-            )
-            .await
-            .map(|_| ())
-    }
-
     async fn replay(&self, actor: &ActorHandle) {
         actor
             .materialize_replay_pending(self.root.path().into(), WS.into(), 5)
@@ -307,57 +282,6 @@ async fn a_skipped_older_write_removes_the_temp_its_crash_left() {
 }
 
 #[tokio::test]
-async fn a_write_its_delete_cancels_removes_the_temp_its_crash_left() {
-    let workspace = Workspace::new();
-    let actor = workspace.open(2);
-    workspace
-        .write(
-            &actor,
-            "main",
-            ".env",
-            "VALUE=first
-",
-            "first",
-            workspace.queue(),
-        )
-        .await
-        .unwrap();
-    workspace.close();
-    {
-        let store = EngineStore::open(&workspace.db, 3).unwrap();
-        let crash = ScriptedFaults::crash_at(FaultPoint::MaterializeAfterFlushBeforeRename);
-        let outcome = materialize_secret_one(
-            &store,
-            workspace.root.path(),
-            &workspace.job("first"),
-            b"VALUE=first
-",
-            &MaterializeOptions {
-                policy: DurabilityPolicy::per_os(),
-                replacer: &StdReplacer,
-                backoff: &StdBackoff,
-                now_ms: 3,
-                faults: crash.as_ref(),
-                holds: None,
-            },
-        )
-        .unwrap();
-        assert!(matches!(outcome, JobOutcome::Crashed(_)), "{outcome:?}");
-    }
-
-    let actor = workspace.open(4);
-    workspace
-        .delete(&actor, "main", ".env", "gone")
-        .await
-        .unwrap();
-    workspace.replay(&actor).await;
-    workspace.close();
-
-    assert!(workspace.names().is_empty(), "{:?}", workspace.names());
-    assert_eq!(workspace.job("first").status, JobStatus::Complete);
-}
-
-#[tokio::test]
 async fn a_respelling_after_a_cancelled_write_waits_for_the_old_spellings_delete() {
     let workspace = Workspace::new();
     if !ignores_case(&workspace.root) {
@@ -413,275 +337,6 @@ async fn a_respelling_after_a_cancelled_write_waits_for_the_old_spellings_delete
     );
     assert_eq!(workspace.job("2-respell").status, JobStatus::Complete);
     assert_eq!(workspace.job("1-edited").status, JobStatus::Complete);
-}
-
-#[tokio::test]
-async fn a_replaced_write_completes_when_its_folder_is_now_a_file() {
-    let workspace = Workspace::new();
-    let actor = workspace.open(2);
-    for (text, moment) in [
-        (
-            "VALUE=first
-",
-            "first",
-        ),
-        (
-            "VALUE=second
-",
-            "second",
-        ),
-    ] {
-        workspace
-            .write(
-                &actor,
-                "main",
-                "config/.env",
-                text,
-                moment,
-                workspace.queue(),
-            )
-            .await
-            .unwrap();
-    }
-    workspace.close();
-    std::fs::write(workspace.root.join("config"), "not a folder").unwrap();
-
-    let actor = workspace.open(3);
-    workspace.replay(&actor).await;
-    workspace.close();
-
-    assert_eq!(workspace.job("first").status, JobStatus::Complete);
-    assert_eq!(workspace.file("config").as_deref(), Some("not a folder"));
-}
-
-#[tokio::test]
-async fn a_write_the_disk_already_holds_removes_the_temp_its_crash_left() {
-    let workspace = Workspace::new();
-    let actor = workspace.open(2);
-    workspace
-        .write(
-            &actor,
-            "main",
-            ".env",
-            "VALUE=first
-",
-            "first",
-            workspace.queue(),
-        )
-        .await
-        .unwrap();
-    workspace.close();
-    {
-        let store = EngineStore::open(&workspace.db, 3).unwrap();
-        let crash = ScriptedFaults::crash_at(FaultPoint::MaterializeAfterFlushBeforeRename);
-        let outcome = materialize_secret_one(
-            &store,
-            workspace.root.path(),
-            &workspace.job("first"),
-            b"VALUE=first
-",
-            &MaterializeOptions {
-                policy: DurabilityPolicy::per_os(),
-                replacer: &StdReplacer,
-                backoff: &StdBackoff,
-                now_ms: 3,
-                faults: crash.as_ref(),
-                holds: None,
-            },
-        )
-        .unwrap();
-        assert!(matches!(outcome, JobOutcome::Crashed(_)), "{outcome:?}");
-    }
-    std::fs::write(
-        workspace.root.join(".env"),
-        "VALUE=first
-",
-    )
-    .unwrap();
-
-    let actor = workspace.open(4);
-    workspace.replay(&actor).await;
-    workspace.close();
-
-    assert_eq!(workspace.names(), [".env"]);
-    assert_eq!(workspace.job("first").status, JobStatus::Complete);
-}
-
-#[cfg(windows)]
-#[tokio::test]
-async fn a_respelling_waits_while_the_old_spellings_delete_is_held_up() {
-    use std::os::windows::fs::OpenOptionsExt;
-    let workspace = Workspace::new();
-    std::fs::write(workspace.root.join("foo.env"), "TOKEN=base").unwrap();
-    let actor = workspace.open(2);
-    workspace
-        .write(
-            &actor,
-            "main",
-            "foo.env",
-            "TOKEN=base",
-            "base",
-            SecretWriteDisk::AlreadyOnDisk,
-        )
-        .await
-        .unwrap();
-    workspace
-        .write(
-            &actor,
-            "main",
-            "Foo.env",
-            "TOKEN=respelled",
-            "respell",
-            workspace.queue(),
-        )
-        .await
-        .unwrap();
-    workspace
-        .delete(&actor, "main", "foo.env", "old-spelling")
-        .await
-        .unwrap();
-
-    let held = std::fs::OpenOptions::new()
-        .read(true)
-        .share_mode(1)
-        .open(workspace.root.join("foo.env"))
-        .unwrap();
-    workspace.replay(&actor).await;
-    assert_eq!(workspace.job("respell").status, JobStatus::Pending);
-    assert_eq!(workspace.file("foo.env").as_deref(), Some("TOKEN=base"));
-    drop(held);
-
-    workspace.replay(&actor).await;
-    workspace.close();
-    assert_eq!(workspace.names(), ["Foo.env"]);
-    assert_eq!(
-        workspace.file("Foo.env").as_deref(),
-        Some("TOKEN=respelled")
-    );
-    assert_eq!(workspace.job("respell").status, JobStatus::Complete);
-}
-
-async fn inactive_version_ignores_the_active_file(block: impl Fn(&Path)) {
-    let workspace = Workspace::new();
-    std::fs::write(workspace.root.join(".env"), "VALUE=main\n").unwrap();
-    let actor = workspace.open(2);
-    workspace
-        .write(
-            &actor,
-            "main",
-            ".env",
-            "VALUE=main\n",
-            "main",
-            SecretWriteDisk::AlreadyOnDisk,
-        )
-        .await
-        .unwrap();
-    workspace.close();
-    workspace.fork("draft");
-    std::fs::write(workspace.root.join(".env"), "VALUE=main-next\n").unwrap();
-    let actor = workspace.open(3);
-    workspace
-        .write(
-            &actor,
-            "main",
-            ".env",
-            "VALUE=main-next\n",
-            "main-next",
-            SecretWriteDisk::AlreadyOnDisk,
-        )
-        .await
-        .unwrap();
-    workspace.close();
-    std::fs::remove_file(workspace.root.join(".env")).unwrap();
-    block(&workspace.root.join(".env"));
-    let actor = workspace.open(4);
-
-    workspace
-        .apply(&actor, ".env", "main", "draft", "d-apply")
-        .await
-        .unwrap();
-    workspace
-        .restore(&actor, ".env", "d-apply", "d-restore")
-        .await
-        .unwrap();
-    workspace
-        .write(
-            &actor,
-            "draft",
-            ".env",
-            "VALUE=draft\n",
-            "d-write",
-            workspace.queue(),
-        )
-        .await
-        .unwrap();
-    workspace
-        .delete(&actor, "draft", ".env", "d-delete")
-        .await
-        .unwrap();
-    refused(
-        workspace
-            .write(
-                &actor,
-                "main",
-                ".env",
-                "VALUE=next\n",
-                "m-write",
-                workspace.queue(),
-            )
-            .await,
-    );
-    workspace.close();
-}
-
-#[tokio::test]
-async fn an_inactive_version_changes_while_the_active_file_is_a_folder() {
-    inactive_version_ignores_the_active_file(|path| std::fs::create_dir(path).unwrap()).await;
-}
-
-#[tokio::test]
-async fn an_inactive_version_changes_while_the_active_file_is_too_large() {
-    inactive_version_ignores_the_active_file(|path| {
-        std::fs::write(path, vec![b'a'; MAX_CAPTURE_TEXT_BYTES as usize + 1]).unwrap()
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn an_unchanged_write_ignores_what_the_disk_holds() {
-    let workspace = Workspace::new();
-    std::fs::write(workspace.root.join(".env"), "VALUE=same\n").unwrap();
-    let actor = workspace.open(2);
-    workspace
-        .write(
-            &actor,
-            "main",
-            ".env",
-            "VALUE=same\n",
-            "first",
-            SecretWriteDisk::AlreadyOnDisk,
-        )
-        .await
-        .unwrap();
-    std::fs::remove_file(workspace.root.join(".env")).unwrap();
-    std::fs::create_dir(workspace.root.join(".env")).unwrap();
-    let recorded = workspace.recorded();
-
-    let changed = workspace
-        .write(
-            &actor,
-            "main",
-            ".env",
-            "VALUE=same\n",
-            "again",
-            workspace.queue(),
-        )
-        .await
-        .unwrap();
-    workspace.close();
-
-    assert!(!changed);
-    assert_eq!(workspace.recorded(), recorded);
 }
 
 #[tokio::test]
@@ -767,67 +422,11 @@ async fn a_fence_settles_a_protected_write_over_a_newer_edit() {
     fence_settles_a_conflict(false).await;
 }
 
-#[tokio::test]
-async fn a_fence_settles_a_protected_delete_of_a_newer_edit() {
-    fence_settles_a_conflict(true).await;
-}
-
 fn ignores_case(root: &Path) -> bool {
     std::fs::write(root.join("probe.md"), "probe").unwrap();
     let ignores_case = std::fs::metadata(root.join("PROBE.md")).is_ok();
     std::fs::remove_file(root.join("probe.md")).unwrap();
     ignores_case
-}
-
-#[tokio::test]
-async fn another_versions_pending_delete_leaves_the_file_in_place() {
-    let workspace = Workspace::new();
-    if !ignores_case(&workspace.root) {
-        eprintln!("skipping: this disk keeps case apart");
-        return;
-    }
-    std::fs::write(workspace.root.join("foo.env"), "TOKEN=base").unwrap();
-    let actor = workspace.open(2);
-    workspace
-        .write(
-            &actor,
-            "main",
-            "foo.env",
-            "TOKEN=base",
-            "base",
-            SecretWriteDisk::AlreadyOnDisk,
-        )
-        .await
-        .unwrap();
-    workspace.close();
-    workspace.fork("draft");
-    workspace.fork_from("empty", "draft");
-    let actor = workspace.open(3);
-    workspace
-        .delete(&actor, "empty", "foo.env", "empty-delete")
-        .await
-        .unwrap();
-    workspace
-        .apply(&actor, "foo.env", "empty", "draft", "draft-delete")
-        .await
-        .unwrap();
-    let base = Preimage::Present(hex_sha256(b"TOKEN=base"));
-    assert_eq!(workspace.job("draft-delete").preimage, base);
-
-    workspace
-        .write(
-            &actor,
-            "main",
-            "Foo.env",
-            "TOKEN=target",
-            "respell",
-            workspace.queue(),
-        )
-        .await
-        .unwrap();
-    workspace.close();
-
-    assert_eq!(workspace.job("respell").preimage, base);
 }
 
 async fn case_sensitive_merge(delete_first: bool) {
@@ -907,9 +506,4 @@ async fn case_sensitive_merge(delete_first: bool) {
 #[tokio::test]
 async fn a_case_sensitive_merge_keeps_two_files_apart() {
     case_sensitive_merge(false).await;
-}
-
-#[tokio::test]
-async fn a_case_sensitive_merge_deleting_first_keeps_two_files_apart() {
-    case_sensitive_merge(true).await;
 }

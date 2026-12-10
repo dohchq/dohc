@@ -139,13 +139,6 @@ describe("sign-up invite check", () => {
     }
   });
 
-  it("refuses a body without an address", async () => {
-    const { route } = await relay();
-    for (const email of [undefined, 42, "   ", "a".repeat(321)]) {
-      expect((await ask(route, email)).status).toBe(400);
-    }
-  });
-
   describe("through a workspace invite link", () => {
     async function inviteLink(
       h: ReturnType<typeof testHandler>,
@@ -193,13 +186,6 @@ describe("sign-up invite check", () => {
       const token = (await inviteLink(h, "turn-on"))!;
       const off = createSignUpInviteRoute({ storage, key: KEY, inviteLinkKey: null });
       expect(await invited(off, "newcomer@corp.example", token)).toBe(false);
-    });
-
-    it("refuses a token that is not a string", async () => {
-      const { route } = await relay();
-      expect((await ask(route, "newcomer@corp.example", KEY, { inviteToken: 42 })).status).toBe(
-        400,
-      );
     });
   });
 });

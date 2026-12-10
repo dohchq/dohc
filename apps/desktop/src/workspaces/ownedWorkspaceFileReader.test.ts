@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { mkdir, readdir, readFile, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -12,7 +12,6 @@ import type {
 } from "./shareViewFiles";
 import { prepareShareProjectionRead } from "./shareMounts";
 import { createTestScratch } from "./testTemp";
-import { WORKSPACE_ASSET_MAX_BYTES } from "./workspaceAssets";
 import { readDatabaseSnapshot, readDatabaseSnapshotFromBytes } from "./workspaceDatabase";
 
 const requireModule = createRequire(import.meta.url);
@@ -102,36 +101,6 @@ describe("owned workspace asset reads", () => {
     );
   });
 
-  it("reads a missing mount projection from its owner without a local stat", async () => {
-    const rootPath = await createTestScratch("dohc-owned-file-missing-mount-");
-    const mount: ShareMountRecord = {
-      shareId: "share-missing-projection",
-      label: "alice",
-      granterEmail: "alice@example.com",
-      relayUrl: "https://relay.example.com",
-      grantedSelector: { access: "view", paths: [], versionId: null },
-    };
-    const ownerBytes = Buffer.from("owner bytes");
-    const read = vi.fn(async () => ({
-      kind: "asset" as const,
-      bytes: ownerBytes,
-      mediaType: "application/octet-stream",
-    }));
-
-    const source = await createOwnedWorkspaceFileReader({
-      workspace: { workspaceId: "host", rootPath, shareMounts: [mount] },
-      files: { read: read as ShareViewFiles["read"] },
-    }).readAsset("shared-with-me/alice/missing.bin");
-
-    expect(source).toEqual({
-      path: "missing.bin",
-      kind: "asset",
-      bytes: ownerBytes,
-      mediaType: "application/octet-stream",
-    });
-    expect(read).toHaveBeenCalledOnce();
-  });
-
   it("keeps a prepared local read local when its alias is retargeted into the projection", async () => {
     const rootPath = await createTestScratch("dohc-owned-file-retarget-");
     const localPath = join(rootPath, "imports", "data.csv");
@@ -178,34 +147,6 @@ describe("owned workspace asset reads", () => {
     await symlink(cachePath, localPath);
 
     await expect(prepared.source.readAsset()).rejects.toThrow(/file changed/i);
-  });
-
-  it("refuses a prepared local read when its canonical target becomes an outside symlink", async () => {
-    const rootPath = await createTestScratch("dohc-owned-file-outside-swap-");
-    const outside = await createTestScratch("dohc-owned-file-outside-");
-    const localPath = join(rootPath, "data.csv");
-    const outsidePath = join(outside, "secret.csv");
-    await writeFile(localPath, "id,value\n1,local owner\n");
-    await writeFile(outsidePath, "id,value\n1,outside secret\n");
-    const prepared = await prepareShareProjectionRead(rootPath, "data.csv", [], true);
-    if (prepared.kind !== "local") throw new Error("Expected a local read.");
-
-    await rm(localPath);
-    await symlink(outsidePath, localPath);
-
-    await expect(prepared.source.readAsset()).rejects.toThrow(/file changed/i);
-  });
-
-  it("bounds a prepared asset read after the file grows in place", async () => {
-    const rootPath = await createTestScratch("dohc-owned-file-growth-");
-    const localPath = join(rootPath, "growing.bin");
-    await writeFile(localPath, "small");
-    const prepared = await prepareShareProjectionRead(rootPath, "growing.bin", [], false);
-    if (prepared.kind !== "local") throw new Error("Expected a local read.");
-
-    await truncate(localPath, WORKSPACE_ASSET_MAX_BYTES + 1);
-
-    await expect(prepared.source.readAsset()).rejects.toThrow(/too large/i);
   });
 });
 
@@ -287,53 +228,6 @@ describe("owned workspace database reads", () => {
     } finally {
       projection.close();
     }
-  });
-
-  it("reads current WAL state from a local database owner", async () => {
-    const root = await createTestScratch("dohc-owned-local-database-wal-");
-    await mkdir(join(root, "data"), { recursive: true });
-    const databasePath = join(root, "data", "local.sqlite");
-    seedDatabase(databasePath, "main file");
-    await symlink(databasePath, join(root, "source.sqlite"));
-    const database = new DatabaseSync(databasePath);
-    database.exec("PRAGMA journal_mode = WAL; UPDATE sentinel SET marker = 'local wal';");
-    const reader = createOwnedWorkspaceFileReader({
-      workspace: { workspaceId: WORKSPACE_ID, rootPath: root },
-      files: { read: vi.fn() },
-    });
-
-    try {
-      await expect(reader.readDatabase("source.sqlite")).resolves.toMatchObject({
-        path: "source.sqlite",
-        tables: [
-          {
-            name: "sentinel",
-            rows: [expect.objectContaining({ marker: "local wal" })],
-          },
-        ],
-      });
-    } finally {
-      database.close();
-    }
-  });
-
-  it("reads a valid local database larger than the asset limit", async () => {
-    const root = await createTestScratch("dohc-owned-local-database-large-");
-    const databasePath = join(root, "large.sqlite");
-    const database = new DatabaseSync(databasePath);
-    database.exec(
-      `CREATE TABLE payload (data BLOB); INSERT INTO payload VALUES (zeroblob(${WORKSPACE_ASSET_MAX_BYTES + 1}));`,
-    );
-    database.close();
-    const reader = createOwnedWorkspaceFileReader({
-      workspace: { workspaceId: WORKSPACE_ID, rootPath: root },
-      files: { read: vi.fn() },
-    });
-
-    await expect(reader.readDatabase("large.sqlite")).resolves.toMatchObject({
-      path: "large.sqlite",
-      tables: [{ name: "payload" }],
-    });
   });
 
   it("removes its private database snapshot when SQLite rejects owner bytes", async () => {

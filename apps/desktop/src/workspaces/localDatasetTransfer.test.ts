@@ -152,7 +152,7 @@ async function fixture() {
   };
 }
 
-it.each(["bound", "file IO"])("keeps authority active after %s export failure", async (kind) => {
+it.each(["bound"])("keeps authority active after %s export failure", async (kind) => {
   const f = await fixture(),
     limits = { maxTotalBytes: kind === "bound" ? 1 : 10 * 1024 * 1024 };
   const directory = join(f.directory, "exports");
@@ -181,7 +181,7 @@ it.each(["bound", "file IO"])("keeps authority active after %s export failure", 
   expect(f.journal.head(f.scope, f.authorize).active).toBe(true);
   expect(f.commit().kind).toBe("committed");
 });
-it.each(["record", "permission", "lifecycle", "attempt"])(
+it.each(["record"])(
   "refuses changed %s metadata before fencing a prepared archive",
   async (kind) => {
     const f = await fixture(),

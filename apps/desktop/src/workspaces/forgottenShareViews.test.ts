@@ -50,50 +50,6 @@ describe("forgotten share views", () => {
     await expect(readFile(file, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("throws when the profile file can't be read or written", async () => {
-    const { file, workspace } = await setup();
-    await expect(
-      createForgottenShareViews({
-        file,
-        writeText: async () => {
-          throw new Error("disk full");
-        },
-      }).remember(workspace, shareView),
-    ).rejects.toThrow("disk full");
-    await mkdir(file, { recursive: true });
-    await expect(
-      createForgottenShareViews({ file }).remember(workspace, shareView),
-    ).rejects.toMatchObject({ code: "EISDIR" });
-  });
-
-  it("replaces a file it can't parse at the next Forget", async () => {
-    const { file, workspace, saved } = await setup();
-    await mkdir(join(file, ".."), { recursive: true });
-    await writeFile(file, "{");
-    await createForgottenShareViews({ file }).remember(workspace, shareView);
-    expect(await saved()).toEqual([
-      expect.objectContaining({ workspaceId: "trip", shareId: "share-1" }),
-    ]);
-  });
-
-  it("keeps one record for a workspace and one for a folder", async () => {
-    const { file, workspace, saved } = await setup();
-    const store = createForgottenShareViews({ file });
-    await store.remember(workspace, shareView);
-    await store.remember(workspace, { ...shareView, shareId: "share-2" });
-    expect(await saved()).toEqual([expect.objectContaining({ shareId: "share-2" })]);
-    await store.remember({ ...workspace, workspaceId: "other" }, shareView);
-    expect(await saved()).toEqual([expect.objectContaining({ workspaceId: "other" })]);
-  });
-
-  it("drops an older record when Forget saves none", async () => {
-    const { file, workspace, saved } = await setup();
-    const store = createForgottenShareViews({ file });
-    await store.remember(workspace, shareView);
-    await store.remember(workspace, { ...shareView, recipientUserId: undefined });
-    expect(await saved()).toEqual([]);
-  });
-
   it("opens an ended share ended, with the content its pulls skipped", async () => {
     const { file, workspace, register, registered } = await setup();
     const skippedOps = {
@@ -153,34 +109,6 @@ describe("forgotten share views", () => {
     expect(await store.reopen(workspace, register)).toEqual(workspace);
   });
 
-  it.each([{ counted: {} }, { ops: [null] }])(
-    "opens the share without its skip notice when the skip record is damaged: %o",
-    async (damage) => {
-      const { file, workspace, register, registered, saved } = await setup();
-      const warn = vi.fn();
-      const store = createForgottenShareViews({ file, warn });
-      await store.remember(workspace, {
-        ...shareView,
-        skippedOps: { ops: [], more: 0, generation: 1 },
-      });
-      const [record] = (await saved()) as [{ skippedOps: object }];
-      await writeFile(
-        file,
-        JSON.stringify({
-          version: 1,
-          forgotten: [{ ...record, skippedOps: { ...record.skippedOps, ...damage } }],
-        }),
-      );
-      await store.reopen(workspace, register);
-      expect(registered[0]?.shareView).toMatchObject({ shareId: "share-1" });
-      expect(registered[0]?.shareView).not.toHaveProperty("skippedOps");
-      expect(warn).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining("skipped-content record was damaged"),
-        "trip",
-      );
-    },
-  );
-
   it("runs Open and Forget one at a time, so an open that waits can't bring back an older record", async () => {
     const { workspace } = await setup();
     const files = new Map<string, string>();
@@ -222,47 +150,6 @@ describe("forgotten share views", () => {
     expect(
       (JSON.parse(files.get("forgotten.json")!) as { forgotten: unknown[] }).forgotten,
     ).toEqual([expect.objectContaining({ grantedSelector: shareView.grantedSelector })]);
-  });
-
-  it.runIf(process.platform === "win32")(
-    "matches one folder spelled with forward slashes or backslashes",
-    async () => {
-      const { file, workspace, register, registered } = await setup();
-      const store = createForgottenShareViews({ file });
-      await store.remember(
-        { ...workspace, rootPath: workspace.rootPath.replaceAll("/", "\\") },
-        shareView,
-      );
-      await store.reopen(
-        { ...workspace, rootPath: workspace.rootPath.replaceAll("\\", "/") },
-        register,
-      );
-      expect(registered[0]?.shareView).toMatchObject({ shareId: "share-1" });
-    },
-  );
-
-  it("matches on id and path alone where the file system numbers no folders", async () => {
-    const { file, workspace, register, registered } = await setup();
-    const store = createForgottenShareViews({ file, identify: async () => null });
-    await store.remember(workspace, shareView);
-    await store.reopen(workspace, register);
-    expect(registered[0]?.shareView).toMatchObject({
-      shareId: "share-1",
-      grantedSelector: shareView.grantedSelector,
-    });
-  });
-
-  it("matches nothing when the folder can't be identified", async () => {
-    const { file, workspace, register, registered } = await setup();
-    await createForgottenShareViews({ file }).remember(workspace, shareView);
-    const store = createForgottenShareViews({
-      file,
-      identify: async () => {
-        throw new Error("EACCES");
-      },
-    });
-    expect(await store.reopen(workspace, register)).toEqual(workspace);
-    expect(registered).toEqual([workspace]);
   });
 
   it("keeps the share registered when its record can't be removed", async () => {

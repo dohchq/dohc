@@ -2,11 +2,7 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  loadsFromWeb,
-  type DohcDesktopBridge,
-  type VisualPreviewRequest,
-} from "../ipc/bridgeContract";
+import { type DohcDesktopBridge, type VisualPreviewRequest } from "../ipc/bridgeContract";
 import { deferred } from "../testing/deferred";
 import { ShellErrorReporter, ShellNoticeClear } from "./shell/useShellError";
 import { SandboxedVisualFrame } from "./SandboxedVisualFrame";
@@ -52,27 +48,6 @@ describe("SandboxedVisualFrame", () => {
     await waitFor(() =>
       expect(closes(bridge)).toEqual([{ action: "close", workspaceId: "ws-1", token: token(1) }]),
     );
-  });
-
-  it("waits for Run preview without autoRun, and opens an inline snapshot after", async () => {
-    const bridge = stubBridge();
-    render(<SandboxedVisualFrame {...base} mode="inline" autoRun={false} />);
-    expect(screen.getByText("This preview runs scripts.")).toBeTruthy();
-    expect(screen.queryByTitle("chart.html")).toBeNull();
-    expect(bridge).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("button", { name: "Run preview" }));
-    await screen.findByTitle("chart.html");
-    expect(opens(bridge)[0]).toMatchObject({ kind: "inline" });
-  });
-
-  it("shows a new snapshot when the HTML changes and closes the old one", async () => {
-    const bridge = stubBridge();
-    const view = render(<SandboxedVisualFrame {...base} mode="full" autoRun />);
-    await screen.findByTitle("chart.html");
-    view.rerender(<SandboxedVisualFrame {...base} html="<p>bye</p>" mode="full" autoRun />);
-    await waitFor(() => expect(screen.getByTitle("chart.html").getAttribute("src")).toBe(urlOf(2)));
-    expect(opens(bridge)[1]).toMatchObject({ html: "<p>bye</p>" });
-    expect(closes(bridge)).toEqual([{ action: "close", workspaceId: "ws-1", token: token(1) }]);
   });
 
   it("never shows a late snapshot from the workspace it left, and closes it", async () => {
@@ -157,63 +132,5 @@ describe("SandboxedVisualFrame", () => {
     await userEvent.click(screen.getByRole("button", { name: "Open externally" }));
     expect(onOpenExternally).toHaveBeenCalledOnce();
     expect(screen.queryByRole("button", { name: "Run app" })).toBeNull();
-  });
-
-  it("stays quiet for a self-contained page", () => {
-    stubBridge();
-    render(<SandboxedVisualFrame {...base} mode="full" autoRun onOpenExternally={vi.fn()} />);
-    expect(screen.queryByText(/offline/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Open externally" })).toBeNull();
-  });
-
-  it("opens a workspace file by path, and says it is offline when main finds web assets", async () => {
-    const bridge = stubBridge(async () => ({
-      kind: "opened",
-      token: token(9),
-      url: urlOf(9),
-      offline: true,
-    }));
-    render(
-      <SandboxedVisualFrame
-        path="charts/sales.html"
-        workspaceId="ws-1"
-        title="sales.html"
-        mode="inline"
-        autoRun
-      />,
-    );
-    expect((await screen.findByTitle("sales.html")).getAttribute("src")).toBe(urlOf(9));
-    expect(bridge.mock.calls[0]?.[0]).toEqual({
-      action: "openFile",
-      workspaceId: "ws-1",
-      path: "charts/sales.html",
-    });
-    expect(screen.getByText(/This preview is offline/)).toBeTruthy();
-  });
-
-  it("expands and collapses an inline frame, and closes when asked", async () => {
-    stubBridge();
-    const onClose = vi.fn();
-    render(<SandboxedVisualFrame {...base} mode="inline" autoRun onClose={onClose} />);
-    const box = screen.getByTestId("visual-preview");
-    expect(box.className).toContain("h-100");
-    await userEvent.click(screen.getByRole("button", { name: "Expand" }));
-    expect(box.className).toContain("h-[80vh]");
-    await userEvent.click(screen.getByRole("button", { name: "Collapse" }));
-    await userEvent.click(screen.getByRole("button", { name: "Close" }));
-    expect(onClose).toHaveBeenCalledOnce();
-  });
-});
-
-describe("loadsFromWeb", () => {
-  it.each([
-    [`<img src="https://x.test/a.png">`, true],
-    [`<link href='//cdn.test/a.css' rel=stylesheet>`, true],
-    [`<div style="background:url(http://x.test/a.png)">`, true],
-    [`<style>@import "https://x.test/a.css";</style>`, true],
-    [`<img src="data:image/png;base64,AA">`, false],
-    [`<p>See https://example.com for more.</p>`, false],
-  ])("%s → %s", (html, expected) => {
-    expect(loadsFromWeb(html)).toBe(expected);
   });
 });

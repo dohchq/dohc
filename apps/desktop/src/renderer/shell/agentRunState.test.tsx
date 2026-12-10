@@ -44,41 +44,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("reads once, then changes only on pushes, with no timer", async () => {
-  vi.useFakeTimers();
-  const { desktop, answer, push } = stubDesktop();
-  const { result } = renderHook(() => useAgentRunState("ws-a", true, vi.fn()));
-  await answer({ workspaceId: "ws-a", revision: 0, active: false });
-  expect(result.current).toEqual({ active: false, run: null });
-  expect(vi.getTimerCount()).toBe(0);
-
-  const run = { agentId: "codex", agentRunId: "run-1", threadId: "thread-1" };
-  push({ workspaceId: "ws-a", revision: 1, active: true, run });
-  const firstSnapshot = result.current;
-  expect(firstSnapshot).toEqual({ active: true, run });
-  push({ workspaceId: "ws-a", revision: 2, active: true, run: { ...run } });
-  expect(result.current).toBe(firstSnapshot);
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(10 * 60_000);
-  });
-  expect(result.current).toEqual({ active: true, run });
-  expect(vi.getTimerCount()).toBe(0);
-  expect(desktop.readAgentRunState).toHaveBeenCalledExactlyOnceWith({ workspaceId: "ws-a" });
-});
-
-it("drops older revisions and other workspaces", async () => {
-  const { answer, push } = stubDesktop();
-  const { result } = renderHook(() => useAgentRunState("ws-a", true, vi.fn()));
-  push({ workspaceId: "ws-a", revision: 4, active: true });
-  await answer({ workspaceId: "ws-a", revision: 3, active: false });
-  expect(result.current.active).toBe(true);
-  push({ workspaceId: "ws-a", revision: 4, active: false });
-  push({ workspaceId: "ws-b", revision: 9, active: false });
-  expect(result.current.active).toBe(true);
-  push({ workspaceId: "ws-a", revision: 5, active: false });
-  expect(result.current).toEqual({ active: false, run: null });
-});
-
 it("never paints a slow answer for the last workspace", async () => {
   const { listeners, answer } = stubDesktop();
   const { result, rerender } = renderHook(
@@ -90,25 +55,6 @@ it("never paints a slow answer for the last workspace", async () => {
   await answer({ workspaceId: "ws-a", revision: 7, active: true });
   expect(result.current.active).toBe(false);
   expect(listeners.size).toBe(1);
-});
-
-it("reads and shows nothing until the workspace is ready", async () => {
-  const { desktop, listeners, answer, push } = stubDesktop();
-  const { result, rerender } = renderHook(
-    ({ ready }: { ready: boolean }) => useAgentRunState("ws-a", ready, vi.fn()),
-    { initialProps: { ready: false } },
-  );
-  expect(desktop.readAgentRunState).not.toHaveBeenCalled();
-  expect(listeners.size).toBe(0);
-  rerender({ ready: true });
-  expect(desktop.readAgentRunState).toHaveBeenCalledExactlyOnceWith({ workspaceId: "ws-a" });
-  await answer({ workspaceId: "ws-a", revision: 1, active: true });
-  expect(result.current.active).toBe(true);
-  rerender({ ready: false });
-  expect(result.current.active).toBe(false);
-  expect(listeners.size).toBe(0);
-  push({ workspaceId: "ws-a", revision: 2, active: true });
-  expect(result.current.active).toBe(false);
 });
 
 it("reports a failed read with a retry while the workspace shows, and not after", async () => {

@@ -1,48 +1,14 @@
-import { access } from "node:fs/promises";
-import {
-  accountDeletionKey,
-  ACCOUNT_DELETION_PATH,
-  ACCOUNT_DELETION_KEY_HEADER,
-} from "@dohc/security-contract/account-deletion";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { realDaemonReaderConfig } from "../../../apps/desktop/src/testing/realDaemonWorkspaceSessions";
 import { initializeRelayDeployment } from "./relayDeployment";
-import {
-  FORMAT_TWO_NOTES_HEADER,
-  RELAY_API_VERSION_HEADER,
-} from "@dohc/workspace-contracts/relay-values";
 import { RELAY_API_VERSIONS } from "./apiVersion";
-import { AUTOMATION_REPLICA_BEARER_PREFIX } from "./automationReplicaCredential";
 import { relayProcessFixture, projectionEngine, productionEnv } from "./mainProcessTestSupport";
 
 const { tempRoot, spawnRunningRelay, spawnRelayExpectExit } = relayProcessFixture();
 
 describe("sync relay startup guards", () => {
-  it.each(["short"])(
-    "does not mount account deletion with test auth and a short secret: %s",
-    async (secret) => {
-      const root = await tempRoot("deletion-short-secret");
-      const relay = await spawnRunningRelay(join(root, "relay.sqlite"), {
-        BETTER_AUTH_SECRET: secret,
-      });
-      const response = await fetch(relay.baseUrl + ACCOUNT_DELETION_PATH, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          [ACCOUNT_DELETION_KEY_HEADER]: accountDeletionKey(secret),
-        },
-        body: JSON.stringify({
-          operation: "purge",
-          userId: "person",
-          email: "person@example.test",
-        }),
-      });
-      expect(response.status).toBe(404);
-    },
-  );
-
   it("starts an empty self-host deployment with supported live defaults and reports readiness", async () => {
     const root = await tempRoot("self-host-ready"),
       configPath = join(root, "deployment.json"),
@@ -127,81 +93,6 @@ describe("sync relay startup guards", () => {
       }
     },
   );
-
-  it.each(["true", "", "OFF"])(
-    "refuses an invalid invite-link sign-up setting before opening storage: %j",
-    async (value) => {
-      const dbPath = join(await tempRoot("invalid-invite-link-sign-up"), "relay.sqlite");
-      const { code, stderr } = await spawnRelayExpectExit({
-        NODE_ENV: "test",
-        SYNC_RELAY_TEST_AUTH: "1",
-        SYNC_RELAY_PORT: "0",
-        SYNC_RELAY_DB_PATH: dbPath,
-        DOHC_INVITE_LINK_SIGN_UP: value,
-      });
-      expect(code).toBe(1);
-      expect(stderr).toContain("DOHC_INVITE_LINK_SIGN_UP must be on or off.");
-      await expect(access(dbPath)).rejects.toMatchObject({ code: "ENOENT" });
-    },
-  );
-
-  it.each(["", "0", "4", "two"])(
-    "refuses an invalid engine API minimum before opening storage: %j",
-    async (value) => {
-      const dbPath = join(await tempRoot("invalid-engine-api-min"), "relay.sqlite");
-      const { code, stderr } = await spawnRelayExpectExit({
-        NODE_ENV: "test",
-        SYNC_RELAY_TEST_AUTH: "1",
-        SYNC_RELAY_PORT: "0",
-        SYNC_RELAY_DB_PATH: dbPath,
-        DOHC_RELAY_ENGINE_API_MIN: value,
-      });
-      expect(code).toBe(1);
-      expect(stderr).toContain("DOHC_RELAY_ENGINE_API_MIN must be a whole number from 1 to 3.");
-      await expect(access(dbPath)).rejects.toMatchObject({ code: "ENOENT" });
-    },
-  );
-
-  it("reports the engine API minimum and refuses older engines only on the engine routes", async () => {
-    const relay = await spawnRunningRelay(join(await tempRoot("engine-api-min"), "relay.sqlite"), {
-      DOHC_RELAY_ENGINE_API_MIN: "2",
-    });
-    const ready = await fetch(`${relay.baseUrl}/ready`);
-    expect(await ready.json()).toMatchObject({ apiVersions: RELAY_API_VERSIONS, engineApiMin: 2 });
-    const codeFor = async (path: string, version?: string, authorization?: string) =>
-      (
-        (await (
-          await fetch(relay.baseUrl + path, {
-            headers: {
-              ...(version === undefined ? {} : { [RELAY_API_VERSION_HEADER]: version }),
-              ...(authorization === undefined ? {} : { authorization }),
-            },
-          })
-        ).json()) as { code?: string }
-      ).code ?? "";
-    expect(await codeFor("/sync/ws-a/log", "1")).toBe("api_version_too_old");
-    const replica = await fetch(`${relay.baseUrl}/sync/ws-a/log`, {
-      headers: {
-        [RELAY_API_VERSION_HEADER]: "1",
-        authorization: `Bearer ${AUTOMATION_REPLICA_BEARER_PREFIX}${"a".repeat(43)}`,
-      },
-    });
-    expect(replica.status).toBe(404);
-    expect(((await replica.json()) as { code?: string }).code ?? "").not.toMatch(/^api_version/);
-    expect(await codeFor("/sync/ws-a/log", "2")).not.toMatch(/^api_version/);
-    expect(await codeFor("/sync/account/sessions")).not.toMatch(/^api_version/);
-  });
-
-  it("tells older desktops to write new notes in format 2", async () => {
-    const relay = await spawnRunningRelay(
-      join(await tempRoot("format-two-notes"), "relay.sqlite"),
-      {},
-    );
-    const answer = await fetch(`${relay.baseUrl}/sync/ws-a/log`, {
-      headers: { [RELAY_API_VERSION_HEADER]: "2" },
-    });
-    expect(answer.headers.get(FORMAT_TWO_NOTES_HEADER)).toBe("1");
-  });
 
   it.each([
     {

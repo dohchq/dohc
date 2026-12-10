@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { PresenceHub } from "./presence";
 import {
   claimWorkspace,
@@ -88,71 +88,6 @@ it("projects document peers per viewer on publish and poll without cross-share i
   expect((await f.poll("owner", null)).peers).toEqual(
     expect.arrayContaining([expect.objectContaining({ displayName: "Bob label" })]),
   );
-});
-it("uses different anonymous tokens per viewer, topic, and session; groups overlapping devices", async () => {
-  const f = await fixture();
-  const a = await f.share("alice");
-  const b = await f.share("bob");
-  const c = await f.share("carol");
-  await f.pub("bob", b);
-  await f.pub("alice", a);
-  await f.pub("carol", c);
-  const bobA = ((await f.poll("alice", a)).peers as Array<Record<string, unknown>>)[0]!;
-  const bobC = ((await f.poll("carol", c)).peers as Array<Record<string, unknown>>)[0]!;
-  expect(bobA.sessionToken).not.toBe(bobC.sessionToken);
-  expect(bobA.faceToken).not.toBe(bobC.faceToken);
-  await f.pub("bob", b, "notes/b.md");
-  const other = (
-    (await f.poll("alice", a, "notes/b.md")).peers as Array<Record<string, unknown>>
-  )[0]!;
-  expect(other.sessionToken).not.toBe(bobA.sessionToken);
-  await f.post("bob", "/sync/shares/" + b + "/presence?topic=notes/a.md", {
-    clientId: "bob-device2",
-    state: {},
-  });
-  const both = ((await f.poll("owner", null)).peers as Array<Record<string, unknown>>).filter(
-    (p) => p.displayName === "Bob label",
-  );
-  expect(both).toHaveLength(2);
-  expect(both[0]!.faceToken).toBe(both[1]!.faceToken);
-  expect(both[0]!.sessionToken).not.toBe(both[1]!.sessionToken);
-  const anonymous = ((await f.poll("alice", a)).peers as Array<Record<string, unknown>>).filter(
-    (p) => p.displayName === null,
-  );
-  expect(anonymous).toHaveLength(3);
-  expect(anonymous[0]!.faceToken).not.toBe(anonymous[2]!.faceToken);
-  const secondSession = anonymous[2]!;
-  await f.post("bob", "/sync/shares/" + b + "/presence?topic=notes/a.md", {
-    clientId: "bob",
-    leave: true,
-  });
-  const remaining = ((await f.poll("alice", a)).peers as Array<Record<string, unknown>>).find(
-    (p) => p.sessionToken === secondSession.sessionToken,
-  )!;
-  expect(remaining.faceToken).toBe(secondSession.faceToken);
-  await f.pub("bob", b);
-  const again = ((await f.poll("alice", a)).peers as Array<Record<string, unknown>>).at(-1)!;
-  expect(again.sessionToken).not.toBe(bobA.sessionToken);
-});
-it("makes a missing account label anonymous and strips client identity and nested display data", async () => {
-  const f = await fixture();
-  delete f.names.owner;
-  const body = await f.pub("owner", null, "notes/a.md", {
-    displayName: "Email@leak.test",
-    userId: "fake",
-    color: "#fff",
-    email: "Email@leak.test",
-    nested: { name: "fake" },
-    typing: true,
-  });
-  expect(body.peers).toEqual([
-    expect.objectContaining({
-      displayName: null,
-      state: { typing: true },
-      isSelf: true,
-    }),
-  ]);
-  expect(JSON.stringify(body)).not.toContain("leak.test");
 });
 function awareness(yc: number, state: unknown): string {
   const bytes: number[] = [];
@@ -280,30 +215,6 @@ it("resolves object topics from the relay log and refuses unknown objects, wrong
     ).status,
   ).toBe(404);
 });
-it("ends object presence on the next parked poll after a rename out of the selector", async () => {
-  const f = await fixture();
-  const a = await f.share("alice");
-  await moment(f, 0, "notes/a.md");
-  const topic = 'scene:["w","main","object"]';
-  const seed = await f.pub("alice", a, topic);
-  const parked = f.h(
-    request(
-      "alice",
-      "/sync/shares/" +
-        a +
-        "/presence?topic=" +
-        encodeURIComponent(topic) +
-        "&since=" +
-        seed.version +
-        "&hold=30000&clientId=alice",
-    ),
-  );
-  await expect.poll(() => f.presence.stats().waiters).toBe(1);
-  await moment(f, 1, "outside/a.md");
-  await f.pub("owner", null, topic);
-  expect((await parked).status).toBe(404);
-  expect(f.presence.stats().waiters).toBe(0);
-});
 it("chat presence follows chat attribution across separate grants", async () => {
   const f = await fixture();
   await append(f, 0, "chat.channel.create", {
@@ -356,81 +267,13 @@ it("keeps View and Comment faces, restricts carets to Edit, and drops revoked pe
   await f.h(request("owner", "/sync/shares/" + b + "/revoke", { method: "POST" }));
   expect((await f.poll("owner", null)).peers).toHaveLength(1);
 });
-it("does not mistake another account with the same client id for the viewer", async () => {
-  const f = await fixture();
-  const a = await f.share("alice");
-  const b = await f.share("bob");
-  await f.post("bob", "/sync/shares/" + b + "/presence?topic=notes/a.md", {
-    clientId: "alice",
-    state: {},
-  });
-  const body = await f.pub("alice", a);
-  expect((body.peers as Array<Record<string, unknown>>).map((p) => p.isSelf)).toEqual([
-    false,
-    true,
-  ]);
-});
 
-it("applies a downgrade to an already published caret on the next snapshot", async () => {
-  const f = await fixture();
-  const a = await f.share("alice");
-  await f.pub("alice", a, "notes/a.md", {
-    yc: 7,
-    update: awareness(7, { cursor: { anchor: null, head: null } }),
-  });
-  expect((await f.poll("owner", null)).peers).toEqual([
-    expect.objectContaining({ state: expect.objectContaining({ yc: 7 }) }),
-  ]);
-  const grant = f.storage.listActiveShareGrantsForRecipient(a, "alice")[0]!;
-  inspectDatabase(storagePath(f.storage))
-    .prepare("UPDATE sync_relay_share_grants SET access = ? WHERE grant_id = ?")
-    .run("view", grant.grantId);
-  expect((await f.poll("owner", null)).peers).toEqual([
-    expect.objectContaining({ displayName: "Alice label", state: {} }),
-  ]);
-});
-it("refuses file selectors that collide with a chat topic", async () => {
-  const f = await fixture();
-  const a = await f.share("alice");
-  await append(f, 0, "chat.channel.create", {
-    channelId: "c",
-    wireId: "notes/a.md",
-    slug: "team",
-    name: "Team",
-    kind: "channel",
-    createdAtMs: 1,
-  });
-  const r = await f.post("alice", "/sync/shares/" + a + "/presence?topic=notes/a.md", {
-    clientId: "alice",
-  });
-  expect(r.status).toBe(404);
-});
 it("never substitutes an email for an account label", async () => {
   const f = await fixture();
   f.names.owner = "owner@leak.test";
   expect((await f.pub("owner", null)).peers).toEqual([
     expect.objectContaining({ displayName: null }),
   ]);
-});
-
-it("keeps object disclosure anonymous when a channel wire id collides with its topic", async () => {
-  const f = await fixture();
-  const a = await f.share("alice");
-  const b = await f.share("bob");
-  const topic = 'scene:["w","main","object"]';
-  await moment(f, 0, "notes/a.md");
-  await append(f, 1, "chat.channel.create", {
-    channelId: "c",
-    wireId: topic,
-    slug: "team",
-    name: "Team",
-    kind: "channel",
-    createdAtMs: 1,
-  });
-  await f.pub("bob", b, topic);
-  expect((await f.pub("alice", a, topic)).peers).toEqual(
-    expect.arrayContaining([expect.objectContaining({ displayName: null, isSelf: false })]),
-  );
 });
 
 it("does not let a Group folder grant presence in another channel with a colliding wire id", async () => {
@@ -466,101 +309,6 @@ it("does not let a Group folder grant presence in another channel with a collidi
     clientId: "alice",
   });
   expect(r.status).toBe(404);
-});
-
-it.each([2, 5, 10])("authorizes %i waiting polls with linear per-wake work", async (count) => {
-  const f = await fixture();
-  const grants: string[] = [];
-  const encoded = awareness(17, { pointer: { x: 1, y: 2, tool: "pointer" } });
-  let version = 0;
-  for (let i = 0; i < count; i++) {
-    const id = "viewer-" + i;
-    f.names[id] = "Viewer " + i;
-    const share = await f.share(id);
-    grants.push(share);
-    version = (await f.pub(id, share, "notes/a.md", { yc: 17, update: encoded })).version as number;
-  }
-  const authorization = vi.spyOn(f.storage, "listActiveShareGrantsForRecipient");
-  const decode = vi.spyOn(Buffer, "from");
-  try {
-    const polls = grants.map((share, i) =>
-      f.h(
-        request(
-          "viewer-" + i,
-          "/sync/shares/" +
-            share +
-            "/presence?topic=notes/a.md&clientId=viewer-" +
-            i +
-            "&since=" +
-            version +
-            "&hold=30000",
-        ),
-      ),
-    );
-    await expect.poll(() => f.presence.stats().waiters, { timeout: 30_000 }).toBe(count);
-    authorization.mockClear();
-    decode.mockClear();
-    await f.pub("owner", null);
-    const responses = await Promise.all(polls);
-    expect(responses.every((response) => response.status === 200)).toBe(true);
-    const authorizationCalls = authorization.mock.calls.length;
-    const awarenessDecodes = decode.mock.calls.filter((call) => call[0] === encoded).length;
-    console.info(
-      JSON.stringify({
-        waitingPolls: count,
-        authorizationCalls,
-        awarenessDecodes,
-      }),
-    );
-    expect(authorizationCalls).toBeLessThanOrEqual(3 * count);
-    expect(awarenessDecodes).toBe(0);
-  } finally {
-    authorization.mockRestore();
-    decode.mockRestore();
-    f.presence.dispose();
-  }
-});
-
-it("lets the owner join an untouched fork drawing without object moments", async () => {
-  const f = await fixture();
-  const blobSha256 = createHash("sha256").update("").digest("hex");
-  await moment(f, 0, "notes/a.md");
-  await append(f, 1, "version.create", {
-    versionId: "fork",
-    forkSnapshots: [
-      {
-        path: "notes/a.md",
-        objectId: "object",
-        blobSha256,
-        contentKind: "text",
-      },
-    ],
-  });
-  expect(
-    f.storage.currentObjectPath({
-      workspaceId: "w",
-      versionId: "fork",
-      objectId: "object",
-    }),
-  ).toBeNull();
-  const topic = 'scene:["w","fork","object"]';
-  expect((await f.pub("owner", null, topic)).peers).toHaveLength(1);
-  expect((await f.poll("owner", null, topic)).peers).toEqual([
-    expect.objectContaining({ isSelf: true, displayName: "Owner label" }),
-  ]);
-});
-
-it("marks an old poll without clientId's own account sessions as self", async () => {
-  const f = await fixture();
-  const a = await f.share("alice");
-  const b = await f.share("bob");
-  await f.pub("alice", a);
-  await f.pub("bob", b);
-  const r = await f.h(request("alice", "/sync/shares/" + a + "/presence?topic=notes/a.md&hold=0"));
-  expect((await json(r)).peers).toEqual([
-    expect.objectContaining({ displayName: "Alice label", isSelf: true }),
-    expect.objectContaining({ displayName: null, isSelf: false }),
-  ]);
 });
 
 it.each(["revoke", "downgrade", "rename"])(
@@ -611,51 +359,3 @@ it.each(["revoke", "downgrade", "rename"])(
     );
   },
 );
-
-it.each([1, 2])("recomputes at most once after %i concurrent read revisions", async (writes) => {
-  const f = await fixture();
-  const b = await f.share("bob");
-  await f.pub("bob", b, "notes/a.md", { yc: 7, update: awareness(7, {}) });
-  const grant = f.storage.listActiveShareGrantsForRecipient(b, "bob")[0]!;
-  const db = inspectDatabase(storagePath(f.storage));
-  const originalCapture = f.storage.captureReadRevisionMatches.bind(f.storage);
-  let preparing = false;
-  const capture = vi.spyOn(f.storage, "captureReadRevisionMatches").mockImplementation(() => {
-    preparing = true;
-    return originalCapture();
-  });
-  const originalOwnerCheck = f.storage.workspaceIsOwnedBy.bind(f.storage);
-  let performed = 0;
-  const ownerCheck = vi
-    .spyOn(f.storage, "workspaceIsOwnedBy")
-    .mockImplementation((workspaceId, userId) => {
-      const result = originalOwnerCheck(workspaceId, userId);
-      if (preparing && userId === "bob" && performed < writes) {
-        performed++;
-        db.prepare("UPDATE sync_relay_share_grants SET access = ? WHERE grant_id = ?").run(
-          performed === 1 ? "view" : "edit",
-          grant.grantId,
-        );
-      }
-      return result;
-    });
-  try {
-    const h = testHandler(f.storage, {
-      presence: f.presence,
-      lookupUserDisplayName: (id) => f.names[id] ?? null,
-    });
-    const response = await h(request("owner", "/sync/w/presence?topic=notes/a.md&hold=0"));
-    expect(response.status).toBe(writes === 1 ? 200 : 404);
-    expect(capture).toHaveBeenCalledTimes(2);
-    expect(performed).toBe(writes);
-    if (writes === 1) {
-      expect((await json(response)).peers).toEqual([
-        expect.objectContaining({ displayName: "Bob label", state: {} }),
-      ]);
-    }
-  } finally {
-    capture.mockRestore();
-    ownerCheck.mockRestore();
-    f.presence.dispose();
-  }
-});

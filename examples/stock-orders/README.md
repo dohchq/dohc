@@ -38,5 +38,3 @@ They accept `after`, `limit` (1–100), `search`, `sort`, and `filters`.
 They return `{ rows: [{ id, version, values }], nextCursor }`, with values keyed by stable field ID.
 Search matches literal substrings in IDs and text fields, ignoring ASCII case; `%` and `_` are ordinary characters.
 Pagination runs in SQL.
-
-The browser test for this example is `services/share-web/e2e/stock-orders.spec.ts`.

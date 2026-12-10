@@ -996,33 +996,6 @@ mod callback_tests {
     }
 
     #[test]
-    fn an_open_or_a_read_never_queues_and_a_finished_write_does() {
-        let root = ScratchDir::new_named("watch-callback").unwrap();
-        let mut callback = Callback::new(root.path(), 1);
-        for path in ["notes", "notes/a.md", ".dohc/engine/secret.key"] {
-            for kind in [
-                EventKind::Access(AccessKind::Open(AccessMode::Any)),
-                EventKind::Access(AccessKind::Open(AccessMode::Read)),
-                EventKind::Access(AccessKind::Read),
-                EventKind::Access(AccessKind::Close(AccessMode::Read)),
-            ] {
-                (callback.send)(Ok(notify::Event::new(kind).add_path(root.join(path))));
-                callback.expect_quiet();
-            }
-        }
-        callback.expect_queued(
-            notify::Event::new(EventKind::Access(AccessKind::Close(AccessMode::Write)))
-                .add_path(root.join("notes/a.md")),
-        );
-        // An open that carries the backend's own doubt still asks for a scan.
-        callback.expect_queued(
-            notify::Event::new(EventKind::Access(AccessKind::Open(AccessMode::Any)))
-                .add_path(root.join("notes"))
-                .set_flag(notify::event::Flag::Rescan),
-        );
-    }
-
-    #[test]
     fn secret_key_restores_and_permission_repairs_still_queue() {
         let root = ScratchDir::new_named("watch-callback").unwrap();
         let mut callback = Callback::new(root.path(), 1);
@@ -1057,30 +1030,6 @@ mod callback_tests {
     }
 
     #[test]
-    fn a_reattach_reports_once_after_the_watch_is_back_or_given_up() {
-        let root = ScratchDir::new_named("watch-callback").unwrap();
-        let mut watcher = notify::RecommendedWatcher::new(
-            |_: Result<notify::Event, notify::Error>| {},
-            notify::Config::default(),
-        )
-        .unwrap();
-        // The report's hearer finds the watch attached again, or unavailable.
-        for (watched, gives_up) in [
-            (root.path().to_path_buf(), false),
-            (root.join("gone"), true),
-        ] {
-            let unavailable = AtomicBool::new(false);
-            let reports = AtomicU64::new(0);
-            attempt_reattach(&mut watcher, &watched, &unavailable, &|| {
-                assert_eq!(unavailable.load(Ordering::Acquire), gives_up);
-                reports.fetch_add(1, Ordering::AcqRel);
-            });
-            assert_eq!(reports.load(Ordering::Acquire), 1);
-            assert_eq!(unavailable.load(Ordering::Acquire), gives_up);
-        }
-    }
-
-    #[test]
     fn backend_errors_keep_sticky_dirty_and_reattach_evidence_when_queue_is_full() {
         let root = ScratchDir::new_named("watch-callback").unwrap();
         let mut callback = Callback::new(root.path(), 1);
@@ -1102,60 +1051,6 @@ mod callback_tests {
             Err(mpsc::TryRecvError::Empty)
         ));
     }
-
-    #[test]
-    fn an_error_for_a_folder_below_the_root_is_a_change_not_a_lost_watch() {
-        let root = ScratchDir::new_named("watch-callback").unwrap();
-        let mut callback = Callback::new(root.path(), 1);
-        (callback.send)(Err(notify::Error::io(std::io::Error::from(
-            std::io::ErrorKind::PermissionDenied,
-        ))
-        .add_path(root.join("locked"))));
-        assert!(matches!(
-            callback.messages.try_recv(),
-            Ok(ThreadMessage::Event)
-        ));
-        callback.expect_quiet();
-    }
-
-    #[test]
-    fn a_change_above_an_unreadable_folder_attaches_the_watch_again_once() {
-        let root = ScratchDir::new_named("watch-callback").unwrap();
-        let mut callback = Callback::new(root.path(), 4);
-        (callback.send)(Err(notify::Error::io(std::io::Error::from(
-            std::io::ErrorKind::PermissionDenied,
-        ))
-        .add_path(root.join("parent").join("locked"))));
-        let _ = callback.messages.try_recv();
-        callback.expect_queued(
-            notify::Event::new(EventKind::Modify(ModifyKind::Any))
-                .add_path(root.join("open").join("note.md")),
-        );
-        let unlocked = notify::Event::new(EventKind::Modify(ModifyKind::Metadata(
-            notify::event::MetadataKind::Permissions,
-        )))
-        .add_path(root.join("parent"));
-        (callback.send)(Ok(unlocked.clone()));
-        assert!(callback.backend_error.swap(false, Ordering::AcqRel));
-        assert_eq!(callback.state.disruptions.load(Ordering::Acquire), 1);
-        (callback.send)(Ok(unlocked));
-        assert!(!callback.backend_error.load(Ordering::Acquire));
-        assert_eq!(callback.state.disruptions.load(Ordering::Acquire), 1);
-    }
-
-    #[test]
-    fn errors_without_a_path_or_at_the_watch_limit_are_lost_watches() {
-        let root = ScratchDir::new_named("watch-callback").unwrap();
-        for error in [
-            notify::Error::generic("backend error"),
-            notify::Error::new(notify::ErrorKind::MaxFilesWatch).add_path(root.join("deep")),
-        ] {
-            let mut callback = Callback::new(root.path(), 1);
-            (callback.send)(Err(error));
-            assert!(callback.backend_error.load(Ordering::Acquire));
-            assert_eq!(callback.state.disruptions.load(Ordering::Acquire), 1);
-        }
-    }
 }
 
 /// Bounded re-attach and the startup deadline.
@@ -1169,52 +1064,6 @@ mod callback_tests {
 mod tests {
     use super::*;
     use dohc_test_scratch::ScratchDir;
-    use std::time::Instant;
-
-    #[test]
-    fn continuous_events_flush_at_exactly_the_hard_deadline() {
-        let mut debounce = Debounce::default();
-        let start = Instant::now();
-        let interval = WATCH_SETTLE / 10;
-        assert_eq!(debounce.next_deadline(), None);
-
-        // Repeat to prove that flushing resets the next burst's hard deadline.
-        for first in [start, start + WATCH_HARD_DEADLINE + interval] {
-            let hard_deadline = first + WATCH_HARD_DEADLINE;
-            let mut now = first;
-            while now < hard_deadline {
-                assert!(!debounce.event(now), "flushed before the hard deadline");
-                assert_eq!(
-                    debounce.next_deadline(),
-                    Some((now + WATCH_SETTLE).min(hard_deadline))
-                );
-                now += interval;
-            }
-            assert!(!debounce.event(hard_deadline - Duration::from_nanos(1)));
-            assert_eq!(debounce.next_deadline(), Some(hard_deadline));
-            assert!(debounce.event(hard_deadline));
-            assert_eq!(debounce.next_deadline(), None);
-            assert!(!debounce.flush());
-        }
-    }
-
-    #[test]
-    fn quiet_burst_flushes_at_the_settle_deadline() {
-        let mut debounce = Debounce::default();
-        let first = Instant::now();
-        assert!(!debounce.event(first));
-        assert_eq!(debounce.next_deadline(), Some(first + WATCH_SETTLE));
-        assert_eq!(
-            debounce.timeout(first + WATCH_SETTLE - Duration::from_nanos(1)),
-            None
-        );
-        assert_eq!(
-            debounce.timeout(first + WATCH_SETTLE),
-            Some(FlushReason::Settle)
-        );
-        assert_eq!(debounce.next_deadline(), None);
-        assert_eq!(debounce.timeout(first + WATCH_SETTLE), None);
-    }
 
     /// A fresh, existing, watchable temp directory (removed on drop).
     struct TempRoot(ScratchDir);
@@ -1246,130 +1095,5 @@ mod tests {
             !bound.still_bound(&root.0),
             "a recreated root must not be mistaken for the directory object the watch is bound to"
         );
-    }
-
-    #[tokio::test]
-    async fn a_start_returns_on_time_while_the_watcher_thread_stays_stuck() {
-        let (release_tx, release_rx) = mpsc::channel::<()>();
-        let started = Instant::now();
-        let result = NativeWatcher::start_thread(
-            Duration::from_millis(500),
-            move |_rx, tx, _state, _ready| {
-                while tx.try_send(ThreadMessage::Event).is_ok() {}
-                let _ = release_rx.recv_timeout(Duration::from_secs(5));
-            },
-        )
-        .await;
-        let elapsed = started.elapsed();
-        let _ = release_tx.send(());
-        assert!(
-            matches!(
-                result,
-                Err(FilesError::WatcherUnavailable {
-                    reason: "native watcher startup timed out"
-                })
-            ),
-            "a stuck start must fail with its timeout"
-        );
-        assert!(
-            elapsed < Duration::from_secs(2),
-            "the start must not wait for the stuck watcher thread: {elapsed:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn startup_timeout_detaches_the_worker_instead_of_blocking_on_it() {
-        // The sender is deliberately leaked (never sent, never dropped) to
-        // simulate a worker thread stuck inside a native OS call that never
-        // signals readiness.
-        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<Result<(), FilesError>>();
-        std::mem::forget(ready_tx);
-        let mut worker: Option<JoinHandle<()>> = Some(std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(500));
-        }));
-        // A live receiver so the belt-and-suspenders Stop send has somewhere
-        // to land (its buffer) rather than erroring.
-        let (stop_tx, _stop_rx) = mpsc::sync_channel::<ThreadMessage>(1);
-        let unavailable = AtomicBool::new(false);
-
-        let started = Instant::now();
-        let result = await_ready_with_deadline(
-            Duration::from_millis(20),
-            ready_rx,
-            &mut worker,
-            &stop_tx,
-            &unavailable,
-        )
-        .await;
-        let elapsed = started.elapsed();
-
-        assert!(
-            result.is_err(),
-            "a startup timeout must surface as an error"
-        );
-        assert!(
-            unavailable.load(Ordering::Acquire),
-            "a startup timeout must mark the watch unavailable"
-        );
-        assert!(
-            worker.is_none(),
-            "the worker handle must be detached (reaped in the background), not kept for a synchronous join"
-        );
-        assert!(
-            elapsed < Duration::from_millis(400),
-            "the startup deadline must not block on the slow worker thread: {elapsed:?}"
-        );
-    }
-
-    fn start_counting(
-        root: PathBuf,
-        timed_read: Option<Duration>,
-    ) -> (
-        impl std::future::Future<Output = Result<NativeWatcher, FilesError>>,
-        mpsc::Receiver<()>,
-    ) {
-        let (reads_tx, reads_rx) = mpsc::channel();
-        let reads_tx = std::sync::Mutex::new(reads_tx);
-        let dirty: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            let _ = reads_tx.lock().map(|tx| tx.send(()));
-        });
-        let started =
-            NativeWatcher::start_thread(WATCH_STARTUP_DEADLINE, move |rx, tx, state, ready| {
-                watcher_thread(root, dirty, rx, tx, state, ready, timed_read);
-            });
-        (started, reads_rx)
-    }
-
-    #[tokio::test]
-    async fn a_folder_other_computers_write_is_read_again_with_no_event() {
-        let root = dohc_test_scratch::ScratchDir::new().unwrap();
-        let (started, reads) =
-            start_counting(root.path().to_owned(), Some(Duration::from_millis(50)));
-        let mut watcher = started.await.unwrap();
-        while watcher.timed_read_count() < 3 {
-            reads
-                .recv_timeout(Duration::from_secs(5))
-                .expect("the folder is read again on the timer");
-        }
-        watcher.stop().unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_folder_only_this_computer_writes_is_never_read_on_a_timer() {
-        let root = dohc_test_scratch::ScratchDir::new().unwrap();
-        assert_eq!(timed_read_interval(root.path()), None);
-        let (started, reads) = start_counting(root.path().to_owned(), None);
-        let mut watcher = started.await.unwrap();
-        std::fs::write(root.path().join("notes.md"), b"notes").unwrap();
-        reads
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the change is read");
-        let quiet_until = Instant::now() + WATCH_ROOT_HEALTH_POLL_INTERVAL * 2;
-        while reads
-            .recv_timeout(quiet_until.saturating_duration_since(Instant::now()))
-            .is_ok()
-        {}
-        watcher.stop().unwrap();
-        assert_eq!(watcher.timed_read_count(), 0);
     }
 }

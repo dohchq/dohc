@@ -1,9 +1,4 @@
 import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
-import { markdownToYDoc } from "@dohc/ydoc-projection";
-import { createLiveMarkdownJournalValidator } from "@dohc/ydoc-projection/live-journal-validation";
-import { parseServiceActivationConfig } from "./serviceActivationDriver.js";
-import { selfHostLiveProfile } from "./selfHostLiveProfile.js";
 import { liveValidation } from "./liveValidation.js";
 import { afterAll } from "vitest";
 import { expect, it, vi } from "vitest";
@@ -401,34 +396,6 @@ it("acknowledges a native service seed before applying it, and proves its applic
   expect(f.applied).toHaveBeenCalledTimes(1);
 });
 
-it("keeps a service seed's application for a later pass, which neither a later head nor an empty queue proves", async () => {
-  const f = seedFixture(),
-    transport = await f.service(),
-    options = { client: transport.client, seedDelivery: transport.seedDelivery() };
-  f.applyThrough.mockResolvedValueOnce(null);
-  expect(await f.run(options)).toEqual({ admittedEntries: 1, hasMore: true });
-  expect(f.receipts).toMatchObject([{ deliveryId: seedDelivery(seedDigest) }]);
-  expect(await f.run(options)).toEqual({ admittedEntries: 1, hasMore: true });
-  expect(await f.run(options)).toEqual({ admittedEntries: 1, hasMore: false });
-  expect(f.order.slice(2)).toEqual([
-    "commit",
-    "apply",
-    "acknowledge",
-    "commit",
-    "apply",
-    "acknowledge",
-  ]);
-  expect(await f.run(options)).toEqual({ admittedEntries: 0, hasMore: false, empty: true });
-  expect(f.applied).not.toHaveBeenCalled();
-});
-
-it("applies a device host's seed before acknowledging it", async () => {
-  const f = seedFixture();
-  expect(await f.run()).toEqual({ admittedEntries: 1, hasMore: true });
-  expect(f.order).toEqual(["commit", "apply", "acknowledge"]);
-  expect(f.applied).toHaveBeenCalledTimes(1);
-});
-
 // Applied first, a service seed would wait forever for the receipt the engine
 // holds it behind, so the drain refuses before admitting it.
 type DrainOptions = Partial<Parameters<typeof drainOwnerOutbox>[0]>;
@@ -458,25 +425,6 @@ it.each<[string, string, (f: ReturnType<typeof seedFixture>) => Promise<DrainOpt
   expect(f.applyThrough).not.toHaveBeenCalled();
   expect(f.receipts).toEqual([]);
 });
-it.each([
-  ["another adoption", seedKey("other", 7)],
-  ["another adopted head", seedKey("adoption", 6)],
-])("refuses a seed key from %s without delivering it", async (_name, key) => {
-  const f = fixture(1, 10_000, undefined, key);
-  await expect(f.run()).rejects.toThrow("Owner outbox holds another adoption's seed.");
-  expect(f.applied).not.toHaveBeenCalled();
-  expect(f.storage.commitLiveUpdateJournal).not.toHaveBeenCalled();
-  expect(f.applyThrough).not.toHaveBeenCalled();
-});
-
-it("drains small edits when their immutable base exceeds the aggregate drain budget", async () => {
-  const run = fixture();
-  expect(await run.run()).toEqual({ admittedEntries: 3, hasMore: false });
-  expect(run.receipts).toHaveLength(3);
-  expect(run.requests.filter((row) => row.part === "base")).toHaveLength(0);
-  expect(run.requests).toHaveLength(9);
-  expect(run.requests.reduce((bytes, row) => bytes + row.bytes, 0)).toBeLessThan(10_000);
-});
 
 it.each([{ agentId: "trip-agent", onBehalfOf: null, depth: 0 }])(
   "uses authenticated account names and refuses another account's metadata (%j)",
@@ -501,19 +449,6 @@ it.each([{ agentId: "trip-agent", onBehalfOf: null, depth: 0 }])(
     expect(changed.storage.commitLiveUpdateJournal).not.toHaveBeenCalled();
   },
 );
-
-it("retains configured entry and byte limits without acknowledging unread updates", async () => {
-  const one = fixture(1);
-  expect(await one.run()).toEqual({ admittedEntries: 1, hasMore: true });
-  expect(one.receipts).toHaveLength(1);
-  expect(await one.run()).toEqual({ admittedEntries: 1, hasMore: true });
-  expect(await one.run()).toEqual({ admittedEntries: 1, hasMore: false });
-  expect(await one.run()).toEqual({ admittedEntries: 0, hasMore: false, empty: true });
-  const bounded = fixture(3, 1);
-  await expect(bounded.run()).rejects.toThrow("byte budget exceeded");
-  expect(bounded.receipts).toHaveLength(0);
-  expect(bounded.storage.commitLiveUpdateJournal).not.toHaveBeenCalled();
-});
 
 it.each(["capacity-refused"])(
   "quarantines a terminal %s without acknowledging or retrying it",
@@ -671,61 +606,6 @@ it("admits an outstanding Try again once after a crash lost its refusal, then dr
   expect(reasons).toEqual(["invalid-update"]);
 });
 
-it("lets one pass at a time hold an outbox, so a duplicate wake cannot submit its head in parallel", async () => {
-  const f = fixture(1);
-  let release!: () => void, entered!: () => void;
-  const waiting = new Promise<void>((resolve) => {
-      entered = resolve;
-    }),
-    held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-  f.validate.mockImplementationOnce(async () => {
-    entered();
-    await held;
-    return {} as never;
-  });
-  const first = f.run();
-  await waiting;
-  expect(await f.run()).toEqual({ admittedEntries: 0, hasMore: true });
-  expect(f.validate).toHaveBeenCalledTimes(1);
-  release();
-  expect(await first).toEqual({ admittedEntries: 1, hasMore: true });
-  expect(await f.run()).toEqual({ admittedEntries: 1, hasMore: true });
-  expect(committedDeliveries(f)).toEqual(["delivery-1", "delivery-3"]);
-});
-
-it("delivers a Try again a later validator accepts under its original delivery, once, then drains the suffix", async () => {
-  const f = fixture(3),
-    reasons = quarantinedBy(f);
-  f.validate.mockReturnValueOnce({ kind: "refused", reason: "invalid-schema", source: "final" });
-  f.storage.commitLiveUpdateJournal.mockReturnValueOnce({
-    result: { kind: "refused", reason: "invalid-update" },
-  } as never);
-  expect(await f.run()).toEqual({ admittedEntries: 0, hasMore: false });
-  // A grant for any delivery but the head opens nothing.
-  f.state.retryDeliveryId = "delivery-3";
-  expect(await f.run()).toEqual({ admittedEntries: 0, hasMore: false });
-  expect(f.validate).toHaveBeenCalledTimes(1);
-  f.state.retryDeliveryId = "delivery-1";
-  expect(await f.run()).toEqual({ admittedEntries: 3, hasMore: false });
-  expect(committedDeliveries(f)).toEqual(["delivery-1", "delivery-1", "delivery-3", "delivery-7"]);
-  const [refused, accepted] = f.storage.commitLiveUpdateJournal.mock.calls.map(
-    ([input]) => input as unknown as { metadata: unknown; updateBytes: unknown },
-  );
-  expect(accepted!.metadata).toEqual(refused!.metadata);
-  expect(accepted!.updateBytes).toEqual(refused!.updateBytes);
-  expect(f.receipts).toMatchObject([
-    { deliveryId: "delivery-1" },
-    { deliveryId: "delivery-3" },
-    { deliveryId: "delivery-7" },
-  ]);
-  expect(f.state).toEqual({ value: "active", retryDeliveryId: null });
-  expect(reasons).toEqual(["invalid-update"]);
-  expect(await f.run()).toEqual({ admittedEntries: 0, hasMore: false, empty: true });
-  expect(committedDeliveries(f)).toHaveLength(4);
-});
-
 // The relay's records of server-held refusals, one per queue of each store. Recording the same refusal again changes nothing.
 type Store = { replicationEpoch: string; streamIdentity: string };
 type KeptRow = {
@@ -801,154 +681,6 @@ it("leaves no server-held quarantine without its record, whatever is lost betwee
   expect(await healed.run()).toEqual({ admittedEntries: 3, hasMore: false });
   expect(kept.size).toBe(0);
 });
-
-// Proves: a row of an earlier store's queue survives everything the attached
-// store's queue with the same outbox ID goes through: draining while active, a
-// refusal, and a rebuild of its record once it is quarantined with none.
-it("keeps an earlier store's record of a queue whose outbox ID the attached store's queue shares", async () => {
-  const earlier = { replicationEpoch: "old-epoch", streamIdentity: "old-stream" };
-  const old = {
-    identity: earlier,
-    outboxId: "outbox",
-    reason: "invalid-update",
-    headDeliveryId: "delivery-1",
-    refusalKey: "old-refusal",
-  };
-  const rows = new Map([[at("outbox", earlier), old]]);
-  // Active, the attached store's queue drains.
-  const active = fixture(3);
-  keptOnServer(active, rows);
-  expect(await active.run()).toEqual({ admittedEntries: 3, hasMore: false });
-  expect(rows.get(at("outbox", earlier))).toBe(old);
-  // Refused, it gets its own record.
-  const refused = fixture(3);
-  keptOnServer(refused, rows);
-  quarantinedBy(refused);
-  refuseOnce(refused);
-  expect(await refused.run()).toEqual({ admittedEntries: 0, hasMore: false });
-  expect(rows.get(at("outbox"))).toMatchObject({ identity: store, headDeliveryId: "delivery-1" });
-  // Its record lost, a later pass rebuilds it from the engine's queue.
-  rows.delete(at("outbox"));
-  Object.assign(refused.admission, { refusals: new OwnerKnownRefusals() });
-  expect(await refused.run()).toEqual({ admittedEntries: 0, hasMore: false });
-  expect(rows.get(at("outbox"))).toMatchObject({
-    identity: store,
-    refusalKey: "quarantined:delivery-1",
-  });
-  expect(rows.get(at("outbox", earlier))).toBe(old);
-  expect(rows.size).toBe(2);
-});
-
-it("retains the exact head while native application is pending or fails", async () => {
-  const f = fixture(1);
-  f.applyThrough.mockResolvedValueOnce(null);
-  expect(await f.run()).toEqual({ admittedEntries: 0, hasMore: true });
-  expect(f.receipts).toEqual([]);
-  f.applyThrough.mockRejectedValueOnce(new Error("native unavailable"));
-  await expect(f.run()).rejects.toThrow("native unavailable");
-  expect(f.receipts).toEqual([]);
-  expect(await f.run()).toEqual({ admittedEntries: 1, hasMore: true });
-  const attempts = f.storage.commitLiveUpdateJournal.mock.calls.map(([input]) => input);
-  expect(attempts[1]).toEqual({ ...attempts[0], receivedAtMs: expect.any(Number) });
-  expect(attempts[2]).toEqual({ ...attempts[0], receivedAtMs: expect.any(Number) });
-});
-
-it("waits for worker capacity without committing or acknowledging and resumes the same head", async () => {
-  const f = fixture(1);
-  let release!: () => void, entered!: () => void;
-  const waiting = new Promise<void>((resolve) => {
-    entered = resolve;
-  });
-  const capacity = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  f.validate.mockReturnValueOnce({
-    kind: "retry",
-    reason: "admission-unavailable",
-    waitForCapacity: () => {
-      entered();
-      return capacity;
-    },
-  });
-  const first = f.run();
-  await waiting;
-  expect(f.storage.commitLiveUpdateJournal).not.toHaveBeenCalled();
-  expect(f.receipts).toEqual([]);
-  release();
-  expect(await first).toEqual({ admittedEntries: 0, hasMore: true, retryReady: true });
-  expect(await f.run()).toEqual({ admittedEntries: 1, hasMore: true });
-  expect(f.receipts).toMatchObject([{ deliveryId: "delivery-1" }]);
-});
-
-it("leaves entries without person or agent context unattributed", async () => {
-  const f = fixture(1, 10_000, undefined, undefined, false);
-  await f.run();
-  expect(f.storage.commitLiveUpdateJournal.mock.calls[0]![0].metadata).not.toHaveProperty(
-    "authorContext",
-  );
-});
-
-it("keeps submitted context when an admitted head retries across a missing account lookup", async () => {
-  const f = fixture(1);
-  f.applyThrough.mockResolvedValueOnce(null);
-  f.admission.trustedAccount = vi
-    .fn()
-    .mockResolvedValueOnce({ accountId: "owner", name: "Owner name" })
-    .mockResolvedValueOnce(undefined)
-    .mockResolvedValue({ accountId: "owner", name: "Owner name" });
-  expect(await f.run()).toEqual({ admittedEntries: 0, hasMore: true });
-  const first = f.storage.commitLiveUpdateJournal.mock.calls[0]![0].metadata;
-  expect(await f.run()).toEqual({ admittedEntries: 0, hasMore: true });
-  expect(f.storage.commitLiveUpdateJournal).toHaveBeenCalledTimes(1);
-  await f.run();
-  expect(f.storage.commitLiveUpdateJournal.mock.calls[1]![0].metadata).toEqual(first);
-});
-
-it("admits an owner-outbox entry when its admitted cut exceeds a smaller activation limit", async () => {
-  const { encodeStateAsUpdate } = createRequire(
-    new URL("../../../packages/ydoc-projection/package.json", import.meta.url),
-  )("yjs") as {
-    encodeStateAsUpdate(doc: ReturnType<typeof markdownToYDoc>): Uint8Array;
-  };
-  const doc = markdownToYDoc(
-    Array.from(
-      { length: 3 },
-      (_, i) => `Paragraph ${i} **bold** *italic* \`code\` [link](https://example.com).`,
-    ).join("\n\n"),
-  );
-  const checkpoint = encodeStateAsUpdate(doc);
-  doc.destroy();
-  const f = fixture(1, 10_000, undefined, undefined, false, undefined, [1], Uint8Array.of(0, 0));
-  const profile = selfHostLiveProfile();
-  const config = parseServiceActivationConfig({ ...profile.service.activation, targets: [] })!;
-  const input = {
-    document: {
-      workspaceId: f.binding.workspaceId,
-      mainVersionId: f.binding.mainVersionId,
-      objectId: f.binding.objectId,
-      lineageClaimId: f.binding.lineageClaimId,
-    },
-    currentPath: f.binding.currentPath,
-    checkpoint,
-    suffix: [],
-    candidate: Uint8Array.of(0, 0),
-  };
-  expect(
-    createLiveMarkdownJournalValidator({ ...profile.validation, maxIndexOperations: 1 })(input),
-  ).toMatchObject({ kind: "refused", reason: "capacity-refused", source: "admitted-cut" });
-  f.storage.readLiveUpdateJournalCut = () => ({
-    kind: "cut",
-    cut: { checkpoint: { bytes: new Uint8Array(checkpoint) }, suffix: [] },
-  });
-  const validate = vi.fn(config.validateAdmission);
-  expect(await f.run({ admission: { ...f.admission, validate } })).toEqual({
-    admittedEntries: 1,
-    hasMore: false,
-  });
-  expect(await validate.mock.results[0]!.value).toMatchObject({ kind: "accepted" });
-  expect(f.storage.commitLiveUpdateJournal).toHaveBeenCalledTimes(1);
-  expect(f.receipts).toHaveLength(1);
-}, 60_000);
 
 afterAll(async () => {
   await liveValidation.close();

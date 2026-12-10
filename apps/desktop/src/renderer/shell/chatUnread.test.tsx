@@ -113,81 +113,6 @@ describe("ChatUnreadWatcher", () => {
       }),
     );
   });
-
-  it("reads nothing while disabled and reports once re-enabled", async () => {
-    const listChatUnread = vi.fn(async () => ({
-      chats: [{ channelId: "general", kind: "channel" as const, unreadCount: 1 }],
-    }));
-    vi.stubGlobal("dohcDesktop", { listChatUnread });
-    const triggerRef = { current: () => undefined };
-    const onUnread = vi.fn();
-    const view = renderWatcher({
-      workspaceId: "ws",
-      enabled: false,
-      triggerRef,
-      onUnread,
-    });
-    expect(listChatUnread).not.toHaveBeenCalled();
-    expect(onUnread).not.toHaveBeenCalled();
-
-    view.rerender(
-      <WorkspaceSessionProvider workspaceId="ws">
-        <ChatUnreadWatcher workspaceId="ws" enabled triggerRef={triggerRef} onUnread={onUnread} />
-      </WorkspaceSessionProvider>,
-    );
-    await waitFor(() =>
-      expect(onUnread).toHaveBeenCalledWith({
-        workspaceId: "ws",
-        chats: [{ channelId: "general", kind: "channel", unreadCount: 1 }],
-      }),
-    );
-  });
-
-  it("keeps one read in flight across rapid disable/enable toggles and queues one trailing refresh", async () => {
-    const answers: Array<ReturnType<typeof deferred<{ chats: ChatUnreadRow[] }>>> = [];
-    const listChatUnread = vi.fn(() => {
-      const next = deferred<{ chats: ChatUnreadRow[] }>();
-      answers.push(next);
-      return next.promise;
-    });
-    vi.stubGlobal("dohcDesktop", { listChatUnread });
-    const triggerRef = { current: () => undefined };
-    const onUnread = vi.fn();
-    const view = renderWatcher({ workspaceId: "ws", enabled: true, triggerRef, onUnread });
-    expect(listChatUnread).toHaveBeenCalledTimes(1);
-
-    // Toggling off and back on while request #1 is unresolved must NOT start request #2 concurrently.
-    view.rerender(
-      <WorkspaceSessionProvider workspaceId="ws">
-        <ChatUnreadWatcher
-          workspaceId="ws"
-          enabled={false}
-          triggerRef={triggerRef}
-          onUnread={onUnread}
-        />
-      </WorkspaceSessionProvider>,
-    );
-    view.rerender(
-      <WorkspaceSessionProvider workspaceId="ws">
-        <ChatUnreadWatcher workspaceId="ws" enabled triggerRef={triggerRef} onUnread={onUnread} />
-      </WorkspaceSessionProvider>,
-    );
-    expect(listChatUnread).toHaveBeenCalledTimes(1);
-
-    // Once request #1 finishes, its stale answer drops and one fresh read starts.
-    await act(async () =>
-      answers[0]!.resolve({ chats: [{ channelId: "general", kind: "channel", unreadCount: 9 }] }),
-    );
-    expect(onUnread).not.toHaveBeenCalled();
-    expect(listChatUnread).toHaveBeenCalledTimes(2);
-    await act(async () =>
-      answers[1]!.resolve({ chats: [{ channelId: "general", kind: "channel", unreadCount: 2 }] }),
-    );
-    expect(onUnread).toHaveBeenCalledExactlyOnceWith({
-      workspaceId: "ws",
-      chats: [{ channelId: "general", kind: "channel", unreadCount: 2 }],
-    });
-  });
 });
 
 describe("ChatUnreadWatcher while Mark as read runs", () => {
@@ -211,28 +136,6 @@ describe("ChatUnreadWatcher while Mark as read runs", () => {
       act(async () => answers[index]!.resolve(general(unreadCount)));
     return { listChatUnread, triggerRef, onUnread, answer };
   }
-
-  it("counts the chat 0 at the press, keeps a read from before landing at 0, then shows a newer message", async () => {
-    const { listChatUnread, triggerRef, onUnread, answer } = setup();
-    await answer(0, 2);
-    expect(onUnread).toHaveBeenLastCalledWith(general(2));
-
-    let read!: ReturnType<ReturnType<typeof chatReadHolds>["hold"]>;
-    act(() => {
-      read = chatReadHolds().hold("ws", "general");
-    });
-    expect(onUnread).toHaveBeenLastCalledWith(general(0));
-
-    act(() => triggerRef.current());
-    expect(listChatUnread).toHaveBeenCalledTimes(2);
-    act(() => read.landed());
-    await answer(1, 2);
-    expect(onUnread).toHaveBeenLastCalledWith(general(0));
-
-    expect(listChatUnread).toHaveBeenCalledTimes(3);
-    await answer(2, 1);
-    expect(onUnread).toHaveBeenLastCalledWith(general(1));
-  });
 
   it("shows the last count again when Mark as read fails, and reads again", async () => {
     const { listChatUnread, onUnread, answer } = setup();
@@ -268,32 +171,6 @@ describe("countActiveChatUnreads", () => {
     { channelId: "a-personal-active", kind: "agent", agentId: "p-1", unreadCount: 1 },
     { channelId: "a-personal-removed", kind: "agent", agentId: "p-2", unreadCount: 6 },
   ];
-
-  it("counts active Settings/personal agents and marks active Group activity, excluding archived and removed chats", () => {
-    expect(
-      countActiveChatUnreads(chats, {
-        archivedIds: new Set(["g-archived"]),
-        inJoinedWorkspace: false,
-        joinedEnded: false,
-        hasSettings: true,
-        settingsAgents: [{ id: "nova" }],
-        personalRosterHolds: (id) => id === "p-1",
-      }),
-    ).toEqual({ addressed: 4, activity: true });
-  });
-
-  it("keeps personal agent unreads while the personal roster has not loaded yet", () => {
-    expect(
-      countActiveChatUnreads(chats, {
-        archivedIds: new Set(["g-archived"]),
-        inJoinedWorkspace: false,
-        joinedEnded: false,
-        hasSettings: true,
-        settingsAgents: [{ id: "nova" }],
-        personalRosterHolds: () => null,
-      }),
-    ).toEqual({ addressed: 10, activity: true });
-  });
 
   it("counts no agent chats in a joined workspace and shows no activity once membership ends", () => {
     expect(

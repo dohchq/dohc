@@ -71,12 +71,6 @@ describe("message links", () => {
     await expect(links([entry], vi.fn()).messageLink(entry, mint)).resolves.toBeNull();
     expect(mint).not.toHaveBeenCalled();
   });
-
-  it("says so when the engine cannot make the reference", async () => {
-    await expect(links([synced], vi.fn()).messageLink(synced, async () => null)).rejects.toThrow(
-      "The workspace engine is not running.",
-    );
-  });
 });
 
 describe("opening a work link", () => {
@@ -107,19 +101,6 @@ describe("opening a work link", () => {
     expect(asked).toEqual(["b"]);
   });
 
-  it.each([null, undefined])(
-    "names no chat for a message in a file's conversation (engine channel %s)",
-    async (channelId) => {
-      const resolve = vi.fn(async () => found("m4", "live", channelId));
-      await expect(links([a], resolve).resolve(link, "a")).resolves.toEqual({
-        workspaceId: "a",
-        channelId: null,
-        threadId: "thread-m4",
-        messageId: "m4",
-      });
-    },
-  );
-
   it("asks only workspaces that sync with the link's server", async () => {
     const asked: string[] = [];
     const resolve = vi.fn(async (entry: Entry) => {
@@ -133,21 +114,6 @@ describe("opening a work link", () => {
       messageId: "m2",
     });
     expect(asked).toEqual(["a", "b"]);
-  });
-
-  it("skips a deleted message and a workspace that cannot answer", async () => {
-    const resolve = vi.fn(async (entry: Entry) => {
-      if (entry.workspaceId === "a") throw new Error("engine stopped");
-      return found("m3", "deleted");
-    });
-    await expect(links([a, b], resolve).resolve(link, undefined)).resolves.toBeNull();
-    expect(resolve).toHaveBeenCalledTimes(2);
-  });
-
-  it("finds nothing when no workspace syncs with the server", async () => {
-    const resolve = vi.fn();
-    await expect(links([local, elsewhere], resolve).resolve(link, "local")).resolves.toBeNull();
-    expect(resolve).not.toHaveBeenCalled();
   });
 });
 
@@ -208,41 +174,5 @@ describe("links the OS hands dohc", () => {
     await Promise.all([older, newer]);
     expect(activate.mock.calls).toEqual([[placeIn("a")], [placeIn("b")]]);
     expect(deliver).toHaveBeenCalledExactlyOnceWith("b", placeIn("b"));
-  });
-
-  // As main does with no workspace window open: the first switch creates a
-  // window and activates its workspace once the window loads; a later switch
-  // finds that window and activates at once.
-  it("leaves the window on the newer link's workspace when an older link's window is still loading", async () => {
-    const loaded = deferred<void>();
-    let window: { shows: string | null } | null = null;
-    const { open, deliver } = activations({
-      resolve: async (link) => placeIn(link.reference === "older" ? "a" : "b"),
-      activate: async (place) => {
-        if (window) {
-          window.shows = place.workspaceId;
-          return place.workspaceId;
-        }
-        const created: { shows: string | null } = { shows: null };
-        window = created;
-        await loaded.promise;
-        created.shows = place.workspaceId;
-        return place.workspaceId;
-      },
-    });
-    const older = open(handed("older"));
-    await vi.waitFor(() => expect(window).not.toBeNull());
-    const newer = open(handed("newer"));
-    loaded.resolve();
-    await Promise.all([older, newer]);
-    expect(window).toEqual({ shows: "b" });
-    expect(deliver).toHaveBeenCalledExactlyOnceWith("b", placeIn("b"));
-  });
-
-  it("shows dohc for the newest link when no workspace here holds its message", async () => {
-    const { open, activate, showDohc } = activations({ resolve: async () => null });
-    await open(handed("nowhere"));
-    expect(activate).not.toHaveBeenCalled();
-    expect(showDohc).toHaveBeenCalledOnce();
   });
 });

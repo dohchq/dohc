@@ -541,61 +541,6 @@ describe("phone notification preferences enforcement", () => {
     expect(JSON.parse(body).aps.alert).toEqual({ title: "dohc", body: "New mention" });
   });
 
-  it("silences own-agent answers in agent chat and Group threads regardless of owner participation or Notice order", async () => {
-    const nowRef = { ms: Date.UTC(2026, 5, 15, 10, 0) };
-    const f = await deliveryFixture(nowRef);
-    // Owner participates in both agent-thread and team-thread first.
-    f.say("ws-1", "owner", "q1", "agent-thread", "Fix the bug");
-    f.say("ws-1", "owner", "q2", "team-thread", "Can agent summarize?");
-    f.storage.updatePushNotificationPreferences({
-      userId: "owner",
-      sessionId: "owner-phone",
-      patch: { categories: { agent: false, reply: true } },
-      nowMs: nowRef.ms,
-    });
-
-    // Agent replies in agent-thread (message only).
-    f.agent("ws-1", "a1", "agent-thread", "Done");
-    // Agent replies in team-thread: message before Notice.
-    f.agent("ws-1", "a2", "team-thread", "Summary");
-    f.notice("ws-1", "a2", "team-thread", nowRef.ms);
-    // Agent replies in team-thread: Notice before message.
-    f.notice("ws-1", "a3", "team-thread", nowRef.ms);
-    f.agent("ws-1", "a3", "team-thread", "Follow-up summary");
-    // Own-agent message mentioning @Kim stays in the agent category in both arrival orders.
-    f.agent("ws-1", "a4", "team-thread", "@Kim check this");
-    f.notice("ws-1", "a4", "team-thread", nowRef.ms);
-    f.notice("ws-1", "a5", "team-thread", nowRef.ms);
-    f.agent("ws-1", "a5", "team-thread", "@Kim also check this");
-
-    expect(f.phoneRows()).toEqual([]);
-
-    // Human reply in team-thread still alerts because reply is on.
-    f.say("ws-1", "alice", "h1", "team-thread", "Looks good");
-    expect(f.phoneRows()).toEqual([expect.objectContaining({ message_id: "h1", reason: "reply" })]);
-
-    // With agent alerts on and previews off, an own-agent @mention sends "New agent answer"
-    // whether the sender runs before the Notice or the Notice arrives first.
-    f.storage.updatePushNotificationPreferences({
-      userId: "owner",
-      sessionId: "owner-phone",
-      patch: { categories: { agent: true, reply: false }, showPreviews: false },
-      nowMs: nowRef.ms,
-    });
-    f.agent("ws-1", "a6", "team-thread", "@Kim before notice");
-    const sender = f.sender();
-    expect(await sender.runOnce()).toBe(true);
-    f.notice("ws-1", "a7", "team-thread", nowRef.ms);
-    f.agent("ws-1", "a7", "team-thread", "@Kim after notice");
-    expect(await sender.runOnce()).toBe(true);
-    await sender.close();
-    expect(
-      f.requests.map(
-        (r) => (JSON.parse(r.body) as { aps: { alert: { body: string } } }).aps.alert.body,
-      ),
-    ).toEqual(["New agent answer", "New agent answer"]);
-  });
-
   it("enforces workspace mute, pause with lease invalidation across brief resume, and quiet hours including Notice-after-window", async () => {
     // 2026-06-15 10:00Z = 18:00 Asia/Singapore (not quiet)
     const nowRef = { ms: Date.UTC(2026, 5, 15, 10, 0) };

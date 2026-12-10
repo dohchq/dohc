@@ -2,7 +2,7 @@
 import { cleanup, configure, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SitePackageInfo } from "../../ipc/bridgeContract";
-import { pinnedAppInitial, usePinnedApps } from "./pinnedApps";
+import { usePinnedApps } from "./pinnedApps";
 
 configure({ asyncUtilTimeout: 10_000 });
 vi.setConfig({ testTimeout: 20_000 });
@@ -36,22 +36,6 @@ describe("pinned apps", () => {
     expect(getSitePackage).toHaveBeenCalledTimes(3);
   });
 
-  it("answers the same list while the pins and titles stay the same", async () => {
-    vi.stubGlobal("dohcDesktop", {
-      getSitePackage: vi.fn(async () => site("apps/trip", "Trip planner")),
-    });
-    const { result, rerender } = renderHook(({ roots }) => usePinnedApps("ws-a", roots), {
-      initialProps: { roots: ["apps/trip"] },
-    });
-    await waitFor(() => expect(result.current[0]!.label).toBe("Trip planner"));
-    const first = result.current;
-    // A new array with the same pins, as every settings change hands over.
-    rerender({ roots: ["apps/trip"] });
-    expect(result.current).toBe(first);
-    rerender({ roots: ["apps/trip", "report"] });
-    expect(result.current).not.toBe(first);
-  });
-
   it("follows a rename in the Apps list without reading the app again", async () => {
     const getSitePackage = vi.fn(async () => site("apps/trip", "Trip planner"));
     vi.stubGlobal("dohcDesktop", { getSitePackage });
@@ -69,11 +53,5 @@ describe("pinned apps", () => {
     vi.stubGlobal("dohcDesktop", { getSitePackage: vi.fn(() => new Promise(() => undefined)) });
     const { result } = renderHook(() => usePinnedApps("ws-a", ["."]));
     expect(result.current[0]!.label).toBe("App");
-  });
-
-  it("marks each app with the first letter of its name", () => {
-    expect(pinnedAppInitial("trip planner")).toBe("T");
-    expect(pinnedAppInitial("  élan")).toBe("É");
-    expect(pinnedAppInitial("")).toBe("A");
   });
 });

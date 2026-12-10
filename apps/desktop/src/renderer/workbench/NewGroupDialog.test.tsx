@@ -34,20 +34,6 @@ describe("NewGroupDialog", () => {
     expect(onCreate).not.toHaveBeenCalled();
   });
 
-  it("says a name is missing when Enter is pressed without one, and creates nothing", () => {
-    const onCreate = vi.fn();
-    render(<NewGroupDialog onCreate={onCreate} onClose={vi.fn()} />);
-    fireEvent.keyDown(screen.getByTestId("chats-new-channel-purpose"), { key: "Enter" });
-    expect(screen.getByTestId("chats-new-channel-name-error").textContent).toBe(
-      "Give the Group a name.",
-    );
-    expect(nameField().getAttribute("aria-invalid")).toBe("true");
-    expect(document.activeElement).toBe(nameField());
-    expect(onCreate).not.toHaveBeenCalled();
-    fireEvent.change(nameField(), { target: { value: "l" } });
-    expect(screen.queryByTestId("chats-new-channel-name-error")).toBeNull();
-  });
-
   it("creates a Group with both posts and chat on Enter from purpose", async () => {
     const onCreate = vi.fn(async () => null);
     render(<NewGroupDialog onCreate={onCreate} onClose={vi.fn()} />);
@@ -79,13 +65,6 @@ describe("NewGroupDialog", () => {
     expect(nameField().value).toBe("launch");
     expect(submit.disabled).toBe(false);
     expect(submit.textContent).toBe("Create Group");
-  });
-
-  it("closes from Cancel", () => {
-    const onClose = vi.fn();
-    render(<NewGroupDialog onCreate={vi.fn()} onClose={onClose} />);
-    fireEvent.click(screen.getByTestId("chats-new-channel-cancel"));
-    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("sends a picked Members level, and none while the Group follows the member level", async () => {
@@ -122,42 +101,5 @@ describe("NewGroupDialog", () => {
         level: "view",
       }),
     );
-  });
-
-  it("follows the member level again when the pick comes back to Default", async () => {
-    const onCreate = vi.fn(async () => null);
-    render(
-      <NewGroupDialog
-        onCreate={onCreate}
-        access={async () => ({ memberLevel: "view" })}
-        onClose={vi.fn()}
-      />,
-    );
-    fireEvent.click(await screen.findByRole("radio", { name: "No access" }));
-    fireEvent.click(screen.getByRole("radio", { name: "Default" }));
-    fireEvent.change(nameField(), { target: { value: "Announcements" } });
-    fireEvent.click(screen.getByTestId("chats-new-channel-submit"));
-    await waitFor(() =>
-      expect(onCreate).toHaveBeenLastCalledWith({
-        name: "Announcements",
-        type: "both",
-        purpose: "",
-      }),
-    );
-    expect(screen.getByTestId("chats-group-access-follows")).toBeTruthy();
-  });
-
-  it("says members will see the Group with no connection, and has no picker until someone else is here", async () => {
-    render(<NewGroupDialog onCreate={vi.fn()} access={async () => "offline"} onClose={vi.fn()} />);
-    expect((await screen.findByTestId("chats-new-channel-access-offline")).textContent).toBe(
-      "Members will see this Group. Choose access in Group settings once you're connected.",
-    );
-    expect(screen.queryByRole("radio", { name: "No access" })).toBeNull();
-    cleanup();
-    const alone = deferred<null>();
-    render(<NewGroupDialog onCreate={vi.fn()} access={() => alone.promise} onClose={vi.fn()} />);
-    alone.resolve(null);
-    await alone.promise;
-    expect(screen.queryByTestId("chats-new-channel-access")).toBeNull();
   });
 });

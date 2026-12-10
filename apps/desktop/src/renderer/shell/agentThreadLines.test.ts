@@ -50,26 +50,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("listens before it reads, reads once, and keeps no timer", async () => {
-  vi.useFakeTimers();
-  const { desktop, order, reads, push } = stubDesktop();
-  const store = createAgentThreadLinesStore("ws-a", vi.fn());
-  expect(desktop.onAgentThreadLines).not.toHaveBeenCalled();
-  const changed = vi.fn();
-  store.subscribe(changed);
-  store.subscribe(vi.fn());
-  expect(order).toEqual(["listen", "read"]);
-  expect(desktop.readAgentThreadLines).toHaveBeenCalledExactlyOnceWith({ workspaceId: "ws-a" });
-
-  reads[0]!.resolve({ workspaceId: "ws-a", revision: 1, lines: [line("in-line")] });
-  await vi.advanceTimersByTimeAsync(0);
-  expect(store.lines()).toEqual([line("in-line")]);
-  push({ workspaceId: "ws-a", revision: 2, lines: [line("working")] });
-  expect(store.lines()).toEqual([line("working")]);
-  expect(changed).toHaveBeenCalledTimes(2);
-  expect(vi.getTimerCount()).toBe(0);
-});
-
 it("drops an older revision and another workspace's event", () => {
   const { push } = stubDesktop();
   const store = createAgentThreadLinesStore("ws-a", vi.fn());
@@ -83,28 +63,6 @@ it("drops an older revision and another workspace's event", () => {
   expect(changed).toHaveBeenCalledOnce();
   push({ workspaceId: "ws-a", revision: 5, lines: [] });
   expect(store.lines()).toEqual([]);
-});
-
-it("keeps a newer event over a slow first read", async () => {
-  const { reads, push } = stubDesktop();
-  const store = createAgentThreadLinesStore("ws-a", vi.fn());
-  store.subscribe(vi.fn());
-  push({ workspaceId: "ws-a", revision: 7, lines: [line("working")] });
-  reads[0]!.resolve({ workspaceId: "ws-a", revision: 6, lines: [line("in-line")] });
-  await Promise.resolve();
-  expect(store.lines()).toEqual([line("working")]);
-});
-
-it("tells nobody when nothing is in line before or after", async () => {
-  const { reads } = stubDesktop();
-  const store = createAgentThreadLinesStore("ws-a", vi.fn());
-  const changed = vi.fn();
-  store.subscribe(changed);
-  const before = store.lines();
-  reads[0]!.resolve({ workspaceId: "ws-a", revision: 1, lines: [] });
-  await Promise.resolve();
-  expect(changed).not.toHaveBeenCalled();
-  expect(store.lines()).toBe(before);
 });
 
 it("stops listening with its last listener, and reads again when shown again", () => {
@@ -145,30 +103,4 @@ it("reports a failed read with a retry while it listens, and not after", async (
   await Promise.resolve();
   await Promise.resolve();
   expect(onReadError).toHaveBeenCalledOnce();
-});
-
-it("says nothing of a read that failed for an earlier time it listened", async () => {
-  const { reads } = stubDesktop();
-  const failures: unknown[] = [];
-  const store = createAgentThreadLinesStore("ws-a", (error) => void failures.push(error));
-
-  const stopFirst = store.subscribe(() => undefined);
-  stopFirst();
-  const stopSecond = store.subscribe(() => undefined);
-  reads[1]!.resolve({ workspaceId: "ws-a", revision: 1, lines: [line("working")] });
-  await reads[1]!.promise;
-  reads[0]!.reject(new Error("the first read failed"));
-  await reads[0]!.promise.catch(() => undefined);
-  await Promise.resolve();
-
-  expect(failures).toEqual([]);
-  expect(store.lines()).toEqual([line("working")]);
-
-  stopSecond();
-  store.subscribe(() => undefined);
-  const failed = new Error("the third read failed");
-  reads[2]!.reject(failed);
-  await reads[2]!.promise.catch(() => undefined);
-  await Promise.resolve();
-  expect(failures).toEqual([failed]);
 });

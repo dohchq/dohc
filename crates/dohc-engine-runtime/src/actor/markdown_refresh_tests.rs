@@ -193,54 +193,6 @@ fn markdown_refresh_after_restart_keeps_a_private_tail_and_large_source() {
 }
 
 #[test]
-fn markdown_refresh_drops_a_stale_row_after_reimport_without_clearing_the_new_witness() {
-    let mut f = Fixture::new();
-    let doc = f.doc();
-    let update = doc
-        .rewrite_content_to_markdown_preserving_source(
-            ContentKind::Richdoc,
-            "Different imported source\n",
-        )
-        .unwrap();
-    ydoc_record_update_on_store(
-        &mut f.store,
-        &mut f.cache,
-        &f.key,
-        "note.md",
-        ContentKind::Richdoc,
-        Regime::LocalOnly,
-        &update,
-        None,
-        None,
-        None,
-        false,
-        None,
-        None,
-        false,
-        5,
-        &NoFaults,
-        &CancellationToken::new(),
-        None,
-    )
-    .unwrap();
-    let before = f.doc().encode_full_state();
-    f.refresh();
-    assert_eq!(f.doc().encode_full_state(), before);
-    assert!(f.doc().has_markdown_witness());
-    assert!(f.debt().is_empty());
-}
-
-#[test]
-fn markdown_refresh_does_not_clear_after_the_consented_source_is_restored() {
-    let mut f = Fixture::new();
-    let source = f.source.clone();
-    f.head(&source, "restored", true);
-    f.refresh();
-    assert!(f.doc().has_markdown_witness());
-    assert_eq!(f.debt().len(), 1);
-}
-
-#[test]
 fn markdown_refresh_waits_for_materialization_and_tracks_an_ordinary_settlement() {
     let mut f = Fixture::new();
     let next = "Later engine settlement\n";

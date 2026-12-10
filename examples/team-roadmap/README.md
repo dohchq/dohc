@@ -53,9 +53,7 @@ Some things to know before you share it:
 4. Share `eng-triage` with each engineer by name. Then give each engineer's share a data grant for `listItems`, `triageItem`, and `updateStatus` with `dohc dataset setGrant`. `dohc dataset describe` lists the operation IDs.
 5. Share `exec-rollup` with leadership. Share links don't get change events, so leaders select **Refresh** for the latest totals.
 
-## Tests and benchmark
-
-[team-roadmap-example.test.ts](../../packages/app-backend-runtime/src/team-roadmap-example.test.ts) calls each app's operations through that app's own binding, against one Collection, through the real host, worker, and QuickJS sandbox. It doesn't render the screens. It checks that changes from product and engineering show up in the rollup, that every operation outside an app's binding or a person's grant is refused without a history entry, and that each change records the person and app behind it.
+## Benchmark
 
 The benchmark seeds 5,000 items and runs a mixed read and write load at 10 and 30 concurrent callers. It prints latency percentiles, throughput, and where the time goes: host SQLite and JS, worker SQLite, QuickJS start, guest code, checkpoints, and IPC. It doesn't run in CI. From `packages/app-backend-runtime`:
 

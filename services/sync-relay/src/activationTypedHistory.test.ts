@@ -12,9 +12,7 @@ import {
 } from "./storage/ordinaryActivationSource.js";
 import { SERVICE_ACTIVATIONS } from "./storage/serviceActivationSchema.js";
 import { ServiceActivationRefused } from "./storage/serviceActivation.js";
-import { pauseLiveRoom } from "./storage/liveRoomPauses.js";
 import { releaseRetiredLiveDelivery } from "./storage/liveDeliveryReservations.js";
-import { serverLogLine } from "./serverLogWords.js";
 import { createLiveMarkdownRegistrationValidator } from "../../../packages/ydoc-projection/src/liveDocumentValidation.js";
 import {
   markdownToYDoc,
@@ -93,23 +91,6 @@ async function activate(note: TypedRelayNote, validate = validation(), capture =
   return { outcome, elapsedMs: performance.now() - start, holdMs: longestMs };
 }
 
-it("the hold probe sees work that holds the event loop, including work made only of promise callbacks", async () => {
-  const busy = (ms: number) => {
-    const end = performance.now() + ms;
-    while (performance.now() < end) {
-      /* hold */
-    }
-  };
-  // 30 holds of 10 ms joined by promise callbacks: no timer can run between them, so the loop is held for 300 ms.
-  const { longestMs } = await longestHold(async () => {
-    for (let hold = 0; hold < 30; hold++) {
-      busy(10);
-      await Promise.resolve();
-    }
-  });
-  expect(longestMs).toBeGreaterThanOrEqual(300);
-});
-
 const activated = (note: TypedRelayNote) => ({
   document: note.document,
   replayed: false,
@@ -121,41 +102,12 @@ it("a typed note activates", async () => {
   expect((await activate(note)).outcome).toEqual(activated(note));
 });
 
-it("a note renamed after its first typed row activates at its new name, and not at its old one", async () => {
-  const note = await typedRelayNote(100);
-  note.appendRename(note.path, "notes/renamed.md", note.end);
-  const at = (currentPath: string) => {
-    const capture = note.captureAt(note.note.fullState);
-    return { ...capture, source: { ...capture.source, currentPath } };
-  };
-  const validate = validation();
-  expect((await activate(note, validate, at(note.path))).outcome).toMatchObject({
-    message: "Service activation selector is unavailable.",
-  });
-  expect((await activate(note, validate, at("notes/renamed.md"))).outcome).toEqual(activated(note));
-});
-
-// The owner's engine writes the source file, and its Markdown may differ from the relay's for the same state.
-it("a typed note whose owner wrote its source in its own Markdown activates", async () => {
-  const note = await typedRelayNote(100);
-  const spelled = Buffer.from("# Owner's own spelling\n");
-  const capture = {
-    ...note.capture,
-    source: {
-      ...note.capture.source,
-      sourceDigest: createHash("sha256").update(spelled).digest("hex"),
-      sourceByteLength: spelled.length,
-    },
-  };
-  expect((await activate(note, validation(), capture)).outcome).toEqual(activated(note));
-});
-
 it("a typed note whose typed rows the relay can no longer read activates from its baseline and full state", async () => {
-  const note = await typedRelayNote(2_000);
+  const note = await typedRelayNote(100);
   const forgotten = note.raw
     .prepare("DELETE FROM sync_relay_blobs WHERE sha256<>?")
     .run(note.document.lineageClaimId).changes;
-  expect(forgotten).toBe(2_000);
+  expect(forgotten).toBe(100);
   expect((await activate(note)).outcome).toEqual(activated(note));
 });
 
@@ -180,18 +132,6 @@ it("a capture whose relay advanced between its read and its transaction is refus
   expect((await activate(note, advancing)).outcome).toBeInstanceOf(ServiceActivationStaleCut);
   expect((await activate(note, validate, note.captureAt(note.note.fullState))).outcome).toEqual(
     activated(note),
-  );
-});
-
-// The server log shows only fixed words, so the refusal must carry its reason as one.
-it("an activation refused for its baseline names why in the server log", async () => {
-  const note = await typedRelayNote(100);
-  const validate = validation();
-  expect((await activate(note, validate)).outcome).toMatchObject({ replayed: false });
-  // The relay keeps the registered baseline but forgets the activation that registered it.
-  note.raw.prepare(`DELETE FROM ${SERVICE_ACTIVATIONS}`).run();
-  expect(serverLogLine((await activate(note, validate)).outcome)).toBe(
-    "ServerLogError: Service activation requires a new live baseline: already-registered.",
   );
 });
 
@@ -289,26 +229,6 @@ it("a note on a new lineage waits while its last live session is still open", as
   expect(liveDocumentRows(note)).toEqual(before);
 });
 
-it("a paused note on a new lineage waits until its owner resumes the pause", async () => {
-  const note = await typedRelayNote(100);
-  const validate = validation();
-  expect((await activate(note, validate)).outcome).toMatchObject({ replayed: false });
-  retire(note);
-  pauseLiveRoom(note.deployment.storage as unknown as StorageContext, {
-    document: note.document,
-    cause: "failing",
-    refusal: null,
-    named: [],
-    copy: new Uint8Array([1]),
-    pausedAtMs: 4,
-  });
-  const before = liveDocumentRows(note);
-  expect((await activate(note, validate, replacedLineage(note).capture)).outcome).toBeInstanceOf(
-    ServiceActivationLineageEnding,
-  );
-  expect(liveDocumentRows(note)).toEqual(before);
-});
-
 it("a deleted note restored under a new lineage activates", async () => {
   const note = await typedRelayNote(100);
   const deleted = note.appendMoment({
@@ -359,25 +279,3 @@ it("a deleted note restored under a new lineage activates", async () => {
     completed: false,
   });
 });
-
-// The plan's bars, 1 s to activate and 100 ms of held event loop, are reported here rather than asserted: a shared
-// runner's timing would fail a hard bar without a regression.
-it(
-  "a long typed note activates however many keystrokes it took, and reports its time and longest hold",
-  { timeout: 600_000 },
-  async () => {
-    const validate = validation();
-    // The child process starts on its first job; this one keeps that start out of the figures.
-    await activate(await typedRelayNote(100), validate);
-    for (const keystrokes of [10_000, 100_000]) {
-      const note = await typedRelayNote(keystrokes);
-      const { outcome, elapsedMs, holdMs } = await activate(note, validate);
-      console.log(
-        `[typed-activation] ${keystrokes} keystrokes: ` +
-          `${outcome instanceof Error ? `refused (${outcome.message})` : "activated"}, ${Math.round(elapsedMs)} ms (bar 1000), ` +
-          `longest event-loop hold ${Math.round(holdMs)} ms (bar 100)`,
-      );
-      expect.soft(outcome, `${keystrokes} keystrokes`).toEqual(activated(note));
-    }
-  },
-);

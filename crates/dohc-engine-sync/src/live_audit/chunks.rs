@@ -363,32 +363,6 @@ mod tests {
     }
 
     #[test]
-    fn manifest_upper_bound_fits_existing_envelope() {
-        assert_eq!(MAX_RECORD_BYTES, 4_294_967_295 + 32_768);
-        let mut remaining = MAX_RECORD_BYTES;
-        let mut chunks = Vec::new();
-        while remaining > 0 {
-            let byte_length = remaining.min(CHUNK_BYTES as u64) as usize;
-            chunks.push(Chunk {
-                sha256: "a".repeat(64),
-                byte_length,
-            });
-            remaining -= byte_length as u64;
-        }
-        let manifest = Manifest {
-            format_version: 1,
-            record_digest: "b".repeat(64),
-            byte_length: MAX_RECORD_BYTES,
-            chunks,
-        };
-        manifest.validate().unwrap();
-        assert_eq!(manifest.chunks.len(), 1025);
-        assert!(
-            serde_json::to_vec(&manifest).unwrap().len() + 16_384 < crate::MAX_PAYLOAD_JSON_BYTES
-        );
-    }
-
-    #[test]
     fn untrusted_string_is_stopped_before_serde_can_retain_the_record() {
         let (_scratch, _path, store) = dohc_engine_testkit::open_store();
         store

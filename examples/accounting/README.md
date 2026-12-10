@@ -112,9 +112,6 @@ These limits come from dohc, not from this example. The example works inside the
 | `json_each` | Allowed | Operations still read JSON arrays with a recursive query, written before dohc allowed `json_each`. |
 | App backend calls | 30 at once, then 1 every 2 seconds, per app session | Bank posting batches rows into one call, and undo reverses up to 100 entries in one call. |
 
-## Tests
+## Benchmark
 
-- `packages/app-backend-runtime/src/accounting-example.test.ts` checks the rules above.
 - `packages/app-backend-runtime/src/accounting-benchmark.test.ts` posts 10,000 journal lines and imports 2,500 bank rows, then times the reports.
-- `services/share-web/e2e/accounting-books.spec.ts` drives the owner app in a browser.
-- `services/share-web/e2e/accounting-portal.spec.ts` opens the accountant link, tries writes, and revokes it.

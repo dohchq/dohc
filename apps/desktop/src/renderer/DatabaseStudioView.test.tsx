@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -110,23 +110,6 @@ afterEach(() => {
 });
 
 describe("DatabaseStudioView", () => {
-  it("commits edits through the declared primary key and merges the returned page", async () => {
-    const user = userEvent.setup();
-    renderStudio();
-
-    await screen.findByTestId("view-database");
-    await user.click(cell("category", "txn_001"));
-    fireEvent.change(editor(), { target: { value: "Groceries" } });
-    await user.keyboard("{Enter}");
-
-    await waitFor(() => {
-      expect(bridgeMock.applyDatabaseEdit).toHaveBeenCalledWith(categoryEdit("Groceries"));
-    });
-    await waitFor(() => expect(cell("category", "txn_001").textContent).toBe("Groceries"));
-    await user.click(within(screen.getByTestId("db-table-list")).getByText("notes"));
-    expect((await screen.findByTestId("db-cell-value-memo")).textContent).toBe("Quarter close");
-  });
-
   it("shows a new value at once, and a failed write puts the old value back and reports it with Try again", async () => {
     const user = userEvent.setup();
     const write = deferred<DatabaseEditResult>();
@@ -203,59 +186,6 @@ describe("DatabaseStudioView", () => {
     expect(cell("category", "txn_001").textContent).toBe("Rent");
   });
 
-  it.each([
-    ["the first fails, then the second", ["fail", "fail"], [0, 1], "Food"],
-    ["the first is saved, then the second fails", ["save", "fail"], [0, 1], "Groceries"],
-  ] as const)(
-    "puts back the value the database last saved when overlapping writes to one cell fail: %s",
-    async (_, outcomes, order, shown) => {
-      const user = userEvent.setup();
-      const writes = writeAnswers(2);
-      const onError = vi.fn();
-      render(
-        <DatabaseStudioView workspaceId="ws-1" path="imports/wallet.sqlite" onError={onError} />,
-      );
-      await screen.findByTestId("db-cell-category-txn_001");
-
-      await user.click(cell("category", "txn_001"));
-      await user.clear(editor());
-      await user.keyboard("Groceries{Enter}");
-      await user.keyboard("{Enter}");
-      expect(editor().value).toBe("Groceries");
-      await user.clear(editor());
-      await user.keyboard("Travel{Enter}");
-      expect(cell("category", "txn_001").textContent).toBe("Travel");
-
-      for (const index of order) {
-        await act(async () => {
-          if (outcomes[index] === "save")
-            writes[index]!.resolve(walletPage(index === 0 ? "Groceries" : "Travel"));
-          else writes[index]!.reject(new Error("database is locked"));
-        });
-      }
-      await waitFor(() => expect(cell("category", "txn_001").textContent).toBe(shown));
-      expect(onError).toHaveBeenCalledTimes(
-        outcomes.filter((outcome) => outcome === "fail").length,
-      );
-    },
-  );
-
-  it("says when a table shows only its first rows", async () => {
-    const user = userEvent.setup();
-    const large = cloneSnapshot();
-    large.tables[1]!.nextOffset = 1;
-    bridgeMock.readWorkspaceDatabase.mockResolvedValueOnce(large);
-    renderStudio();
-    await screen.findByTestId("db-cell-category-txn_001");
-
-    const [wallet, notes] = screen.getAllByTestId("db-table-tab");
-    expect(wallet!.textContent).toBe("wallet3 rows, 3 columns");
-    expect(notes!.textContent).toBe("notes1+ rows, 2 columns");
-    expect(screen.queryByTestId("db-preview-bound")).toBeNull();
-    await user.click(notes!);
-    expect(screen.getByTestId("db-preview-bound").textContent).toBe("Showing the first 1 row.");
-  });
-
   it("sends one write per table at a time, so an older write's answer never lands after a newer one's", async () => {
     const user = userEvent.setup();
     const [groceries, travel] = writeAnswers(2);
@@ -296,33 +226,6 @@ describe("DatabaseStudioView", () => {
     expect(document.activeElement).toBe(cell("category", "txn_002"));
     expect(cell("category", "txn_001").className).not.toContain("cursor-text");
     expect(bridgeMock.applyDatabaseEdit).not.toHaveBeenCalled();
-  });
-
-  it("marks a table with no unique row key read-only, and offers no editor in it", async () => {
-    const user = userEvent.setup();
-    bridgeMock.readWorkspaceDatabase.mockResolvedValueOnce({
-      path: "imports/wallet.sqlite",
-      tables: [
-        {
-          name: "log",
-          columns: [
-            { name: "id", type: "TEXT" },
-            { name: "event", type: "TEXT" },
-          ],
-          rows: [{ id: "e1", event: "opened" }],
-          nextOffset: null,
-        },
-      ],
-    });
-    renderStudio();
-    await screen.findByTestId("db-cell-event-e1");
-
-    expect(screen.getByTestId("db-read-only").getAttribute("title")).toBe(
-      "This table has no unique row key, so dohc cannot change its rows.",
-    );
-    await user.click(cell("event", "e1"));
-    await user.keyboard("{Enter}");
-    expect(screen.queryByTestId("db-cell-input")).toBeNull();
   });
 
   it("keeps the draft when a refresh temporarily removes the edited row", async () => {

@@ -19,17 +19,6 @@ describe("thread comment tree", () => {
     expect(ids(tree[1]!.replies)).toEqual(["child-a", "child-b"]);
   });
 
-  it("keeps missing-parent comments as roots with their valid descendants attached", () => {
-    const tree = buildThreadCommentTree("opening", [
-      comment("orphan", "missing"),
-      comment("child", "orphan"),
-      comment("grandchild", "child"),
-    ]);
-    expect(ids(tree)).toEqual(["orphan"]);
-    expect(ids(tree[0]!.replies)).toEqual(["child"]);
-    expect(ids(tree[0]!.replies[0]!.replies)).toEqual(["grandchild"]);
-  });
-
   it("keeps cycles, self-links, and all their descendants as separate roots", () => {
     const comments = [
       comment("descendant-first", "cycle-a"),

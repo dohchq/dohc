@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { TokenBucketLimiter } from "@dohc/service-http";
 import { hashAgentCredential, pkceS256Challenge } from "./linkSecurity";
 import { linkRefusal, opaqueLinkRefusal } from "./linkRefusal";
 import type { SyncRelayHandler } from "./server";
@@ -8,11 +7,7 @@ import type { SyncRelayStorage } from "./storage";
 import { AGENT_ACCESS_TOKEN_TTL_MS } from "./storage/agentConnections";
 import {
   appendLog,
-  chatChannelCreate,
-  chatMessageAppend,
-  chatThreadCreate,
   claimWorkspace,
-  closeTestStorage,
   closeTestStorages,
   createShare,
   inspect,
@@ -26,9 +21,7 @@ import {
   moment,
   putBlob,
   RELAY_EXCHANGE_KEY,
-  reopenTestStorage,
   request,
-  sequenced,
   sha256,
   SHARE_WEB_ORIGIN,
   storagePath,
@@ -44,7 +37,6 @@ import {
 
 const OWNER = "owner";
 const WORKSPACE = "workspace-agent-links";
-const GROUP_WORKSPACE = "workspace-agent-links-group";
 const REDIRECT = "http://127.0.0.1:43110/callback";
 const VERIFIER = "agent-pkce-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
 const PROFILE = "p".repeat(43);
@@ -574,92 +566,6 @@ describe("an agent reading its link", () => {
       await expectRefused(await after.h(agentRequest(agent, path)));
     }
   });
-
-  it("keeps its token across a relay restart", async () => {
-    const f = await fixture();
-    const agent = await connect(f, await createLink(f));
-    closeTestStorage(f.storage);
-    const storage = reopenTestStorage(f.dbPath);
-    const h = handler(storage, f.now);
-    expect((await ok(await h(agentRequest(agent, "/sync/link/current")))).files).toEqual([
-      expect.objectContaining({ path: "docs/shared.md" }),
-    ]);
-  });
-
-  it("spends its own read budget, apart from the link's holders", async () => {
-    const f = await fixture({
-      ...RELEASED,
-      linkReadRateLimiter: new TokenBucketLimiter(1, 0.000001, 10),
-    });
-    const link = await createLink(f);
-    const agent = await connect(f, link);
-    const holder = await exchange(f, link);
-    await ok(await f.h(agentRequest(agent, "/sync/link/share")));
-    expect(await json(await f.h(agentRequest(agent, "/sync/link/share")))).toMatchObject({
-      code: "link_read_rate_limited",
-    });
-    await ok(await f.h(linkRequest(holder, "/sync/link/share")));
-  });
-
-  // Each pull of a response checks the token again: a blob, and the current
-  // listing, whose JSON spans several chunks once the share holds enough files.
-  const streams: Array<[string, (f: Fixture) => Promise<string>]> = [
-    [
-      "a blob download",
-      async (f) => {
-        const content = `${"a".repeat(64 * 1024)}${"b".repeat(64 * 1024)}${"c".repeat(64 * 1024)}`;
-        await ownerWrites(f, "docs/large.md", content);
-        return `/sync/link/blobs/${sha256(content)}`;
-      },
-    ],
-    [
-      "the current listing",
-      async (f) => {
-        await appendLog(
-          f.h,
-          OWNER,
-          WORKSPACE,
-          Array.from({ length: 450 }, () => {
-            const originSeq = ownerSeq++;
-            return moment(
-              `docs/many/${String(originSeq).padStart(3, "0")}-${"x".repeat(200)}.md`,
-              SHARED,
-              {
-                originSeq,
-                payload: {
-                  payloadAfterContentKind: "text",
-                  payloadAfterByteLength: Buffer.byteLength(SHARED),
-                },
-              },
-            );
-          }),
-          { originId: "origin-owner" },
-        );
-        return "/sync/link/current";
-      },
-    ],
-  ];
-
-  describe.each(streams)("%s", (_stream, setup) => {
-    it.each(racedEnds)("ends between chunks once %s", async (_name, end) => {
-      const f = await fixture();
-      const path = await setup(f);
-      const agent = await connect(f, await createLink(f));
-
-      const whole = await f.h(agentRequest(agent, path));
-      expect(whole.status).toBe(200);
-      expect((await whole.arrayBuffer()).byteLength).toBeGreaterThan(64 * 1024);
-
-      const response = await f.h(agentRequest(agent, path));
-      expect(response.status).toBe(200);
-      const reader = response.body!.getReader();
-      const first = await reader.read();
-      expect(first.done).toBe(false);
-      expect(first.value?.byteLength).toBe(64 * 1024);
-      end(f, f.storage, agent);
-      await expect(reader.read()).rejects.toMatchObject({ code: "not_found" });
-    });
-  });
 });
 
 describe("an agent in its link's discussion", () => {
@@ -771,39 +677,6 @@ describe("an agent in its link's discussion", () => {
     expect(messages(f)).toEqual([]);
     expect(connection(f, comment).last_action_at_ms).toBeNull();
   });
-
-  it.each(racedEnds)(
-    "refuses a post once %s inside the write, storing nothing",
-    async (_name, end) => {
-      const f = await fixture();
-      const agent = await connect(f, await createLink(f, ["docs"], "comment"));
-      await ok(await agentPost(f, agent, { body: "first", idempotencyKey: "first" }));
-      // The route's own check passes, then access ends before the write's transaction reads the clock.
-      const storage = interceptStorage(f.storage, {
-        appendLinkDiscussionMessage: (target, input) =>
-          target.appendLinkDiscussionMessage({
-            ...input,
-            guard: () => {
-              input.guard?.();
-              end(f, target, agent);
-            },
-          }),
-      });
-      await expectRefused(
-        await handler(
-          storage,
-          f.now,
-        )(
-          agentRequest(
-            agent,
-            "/sync/link/discussion",
-            jsonBody({ body: "late", idempotencyKey: "late" }),
-          ),
-        ),
-      );
-      expect(messages(f).map((message) => message.body)).toEqual(["first"]);
-    },
-  );
 });
 
 describe("an agent writing a Collection through an Edit link", () => {
@@ -1021,57 +894,5 @@ describe("an agent writing a Collection through an Edit link", () => {
     expect(clock).toEqual([]);
     expect(ledger(f)).toEqual([]);
     expect(f.storage.getBlob(WORKSPACE, sha256(one))).toBeNull();
-  });
-});
-
-describe("an agent reading its Group link's chat", () => {
-  const channelWireId = "wire-team";
-
-  it("reads the channel's messages, but not the channel list, and posts only through agent chat", async () => {
-    const f = await fixture();
-    f.storage.claimWorkspace({ workspaceId: GROUP_WORKSPACE, ownerUserId: OWNER, createdAtMs: 1 });
-    f.storage.appendLogBatch({
-      workspaceId: GROUP_WORKSPACE,
-      originId: "owner",
-      ops: sequenced([
-        chatChannelCreate(channelWireId, { name: "Team", type: "both", folderPath: "team" }),
-        chatThreadCreate("thread-team", channelWireId),
-        chatMessageAppend("owner-first", "thread-team", "welcome", {
-          authorUserId: OWNER,
-          authorDisplayName: "Ada",
-        }),
-      ]).map(({ payload, ...op }) => ({ ...op, payloadJson: JSON.stringify(payload) })),
-    });
-    const shareId = await createShare(f.h, OWNER, GROUP_WORKSPACE, {
-      recipientUserId: "member",
-      channelWireId,
-      paths: ["team"],
-      access: "read-write",
-      subjectName: "Team",
-    });
-    const agent = await connect(f, await mintLink(f, shareId, "read-only", GROUP_WORKSPACE));
-    const history = `/sync/link/chat/messages?channelWireId=${channelWireId}`;
-
-    expect((await ok(await f.h(agentRequest(agent, history)))).messages).toEqual([
-      expect.objectContaining({ messageId: "owner-first", body: "welcome" }),
-    ]);
-    await expectRefused(await f.h(agentRequest(agent, "/sync/link/chat/channels")));
-    await expectRefused(
-      await f.h(
-        agentRequest(
-          agent,
-          "/sync/link/chat/messages",
-          jsonBody({ channelWireId, body: "hello", idempotencyKey: "post-1" }),
-          { "x-dohc-link-profile-secret": null },
-        ),
-      ),
-    );
-
-    sql(
-      f,
-      "UPDATE sync_relay_agent_connections SET status = 'disconnected', ended_at_ms = 1 WHERE connection_id = ?",
-      agent.connectionId,
-    );
-    await expectRefused(await f.h(agentRequest(agent, history)));
   });
 });

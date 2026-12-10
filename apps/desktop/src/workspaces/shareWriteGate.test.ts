@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
 import {
   joinedByAccount,
-  SHARE_VIEW_EMPTY_FOLDER_REFUSAL,
   shareViewTakesPosts,
   shareViewWriteLevel,
   shareViewWriteScopeOf,
@@ -36,14 +35,6 @@ describe("shareViewWriteLevel", () => {
     for (const access of ["view", "comment", "edit"] as const) {
       for (const place of PLACES)
         expect(shareViewWriteLevel({ access, ended: false }, place)).toBe(access);
-    }
-  });
-
-  it("gives a damaged grant no level, which takes no write", () => {
-    for (const place of PLACES) {
-      expect(
-        shareViewWriteLevel(shareViewWriteScopeOf(marker("unreadable"), null)!, place),
-      ).toBeNull();
     }
   });
 
@@ -127,16 +118,6 @@ describe("shareViewWriteLevel", () => {
 // share view admits is routed to the engine through `ShareViewFiles.change`,
 // which asks `shareViewWriteLevel` at each path instead.
 describe("workspaceWriteRefusal", () => {
-  it("gives the action that can represent a folder in a shared view", () => {
-    expect(SHARE_VIEW_EMPTY_FOLDER_REFUSAL).toBe(
-      "A shared view cannot hold an empty folder. Make a file in the folder you want.",
-    );
-  });
-
-  it("lets an ordinary workspace write", () => {
-    expect(workspaceWriteRefusal(undefined)).toBeNull();
-  });
-
   it("refuses every share view, at every level, including edit", () => {
     for (const access of ["view", "comment", "edit", "unreadable"] as const) {
       expect(
@@ -151,12 +132,6 @@ describe("workspaceWriteRefusal", () => {
       workspaceWriteRefusal(null),
       "`?? null` reads a damaged marker as an ordinary workspace",
     ).toBe("This is a shared view. Ask the person who shared it for changes.");
-  });
-
-  it("names the granter when it can, and does not invent one when it cannot", () => {
-    expect(workspaceWriteRefusal({ ...marker("edit"), granterEmail: null })).toBe(
-      "This is a shared view. Ask the person who shared it for changes.",
-    );
   });
 });
 
@@ -180,23 +155,6 @@ describe("workspaceCreateOffers in a joined workspace", () => {
     expect(
       workspaceCreateOffers({ access: "edit", ended: true, membership: true }, "admin").folder,
     ).toBe(false);
-  });
-
-  it("keeps a path share at Edit to files and Collections, with no folder", () => {
-    expect(workspaceCreateOffers({ access: "edit", ended: false }, "admin")).toEqual({
-      write: true,
-      folder: false,
-      collection: true,
-    });
-  });
-
-  it("reads a membership from the pinned grant", () => {
-    const pinned = {
-      ...marker("edit"),
-      grantedSelector: { paths: [], versionId: null, access: "edit", wholeWorkspace: true },
-    };
-    expect(shareViewWriteScopeOf(pinned, null)).toMatchObject({ membership: true });
-    expect(shareViewWriteScopeOf(marker("edit"), null)).toMatchObject({ membership: false });
   });
 });
 

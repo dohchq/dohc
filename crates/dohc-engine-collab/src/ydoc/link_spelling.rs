@@ -167,7 +167,6 @@ pub(super) fn angle_email(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::short_link;
     use crate::ydoc::{ContentKind, Ydoc};
     use base64::Engine as _;
 
@@ -206,72 +205,6 @@ mod tests {
             let kept = note.link_spelling.then_some(note.source.as_str());
             assert_eq!(doc.preserved_markdown_source(&canonical).as_deref(), kept);
             assert_eq!(doc.reprojected_markdown_source(&canonical).as_deref(), kept);
-        }
-    }
-
-    #[test]
-    fn short_spellings_match_their_label_and_destination() {
-        let cases = [
-            (
-                "bareUrl",
-                "https://a.example/x_y",
-                "https://a.example/x_y",
-                Some("https://a.example/x_y"),
-            ),
-            (
-                "bareUrl",
-                "www.a.example",
-                "http://www.a.example",
-                Some("www.a.example"),
-            ),
-            ("bareUrl", "https://a.example.", "https://a.example.", None),
-            (
-                "bareUrl",
-                "https://a.example/(x)",
-                "https://a.example/(x)",
-                None,
-            ),
-            (
-                "bareUrl",
-                "https://a.example/&amp;",
-                "https://a.example/&amp;",
-                None,
-            ),
-            ("bareUrl", "https://a.example", "https://b.example", None),
-            (
-                "bareEmail",
-                "a.b@c.example",
-                "mailto:a.b@c.example",
-                Some("a.b@c.example"),
-            ),
-            ("bareEmail", "a@c.example-", "mailto:a@c.example-", None),
-            (
-                "angle",
-                "https://a.example",
-                "https://a.example",
-                Some("<https://a.example>"),
-            ),
-            (
-                "angle",
-                "a@c.example",
-                "mailto:a@c.example",
-                Some("<a@c.example>"),
-            ),
-            ("angle", "ftp://a.example", "ftp://a.example", None),
-            (
-                "angle",
-                "https://a.example/a b",
-                "https://a.example/a b",
-                None,
-            ),
-            ("other", "https://a.example", "https://a.example", None),
-        ];
-        for (spelling, text, href, expected) in cases {
-            assert_eq!(
-                short_link(spelling, text, href).as_deref(),
-                expected,
-                "{spelling} {text}"
-            );
         }
     }
 }

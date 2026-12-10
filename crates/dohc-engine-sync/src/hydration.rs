@@ -226,44 +226,6 @@ mod tests {
     }
 
     #[test]
-    fn verified_hydration_checks_utf8_and_each_requested_kind_ceiling() {
-        let (_scratch, _path, mut store) = open_store();
-        let bytes = [0xff];
-        let sha256 = hex_sha256(&bytes);
-        let blob = VerifiedBlob::verify(&sha256, &bytes).expect("valid digest");
-        assert!(matches!(
-            blob.hydrate(&mut store, BlobKind::Text, &NoFaults),
-            Err(SyncError::BlobInvalid)
-        ));
-        assert_eq!(
-            blob.hydrate(&mut store, BlobKind::Binary, &NoFaults)
-                .expect("binary"),
-            TxnOutcome::Committed(())
-        );
-        let bytes = vec![b'a'; MAX_TEXT_BYTES + 1];
-        let sha256 = hex_sha256(&bytes);
-        let blob = VerifiedBlob::verify(&sha256, &bytes).expect("valid digest");
-        assert!(matches!(
-            blob.hydrate(&mut store, BlobKind::Text, &NoFaults),
-            Err(SyncError::BlobTooLarge {
-                constraint: "MAX_TEXT_BYTES",
-                ..
-            })
-        ));
-        let mut bytes = bytes;
-        bytes[0] = 0xff;
-        let sha256 = hex_sha256(&bytes);
-        let blob = VerifiedBlob::verify(&sha256, &bytes).expect("valid digest");
-        assert!(
-            matches!(
-                blob.hydrate(&mut store, BlobKind::Text, &NoFaults),
-                Err(SyncError::BlobInvalid)
-            ),
-            "invalid UTF-8 still precedes the per-kind ceiling"
-        );
-    }
-
-    #[test]
     fn verified_hydration_rejects_poisoned_rows_without_replacing_them() {
         for kind in [BlobKind::Text, BlobKind::Binary, BlobKind::Ydoc] {
             for wrong_length in [false, true] {

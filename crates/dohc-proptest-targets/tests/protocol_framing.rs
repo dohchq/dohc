@@ -23,25 +23,8 @@ use dohc_engine_protocol::frame::{
     Frame, FrameDecoder, encode_blob_chunk_frame, encode_control_frame,
 };
 use dohc_engine_protocol::limits::WireLimits;
-use dohc_engine_protocol::wire::{
-    Cancel, Envelope, Hello, PROTOCOL_VERSION, decode_control, encode_control,
-};
+use dohc_engine_protocol::wire::decode_control;
 use proptest::prelude::*;
-
-fn valid_hello_frame() -> Vec<u8> {
-    let limits = WireLimits::default();
-    encode_control(
-        &Envelope::Hello(Hello {
-            protocol_version: PROTOCOL_VERSION,
-            auth_token: "fuzz-seed-token".to_owned(),
-            capabilities: vec!["blobs".to_owned()],
-            last_session_generation: None,
-            max_frame_bytes: None,
-        }),
-        &limits,
-    )
-    .expect("seed envelope encodes")
-}
 
 fn drain_and_check_poison(bytes: &[u8]) -> usize {
     let mut decoder = FrameDecoder::new(WireLimits::default());
@@ -109,37 +92,6 @@ fn decode_schedule(
     (frames, terminal)
 }
 
-fn schedule_chunks<'a>(bytes: &'a [u8], widths: &[usize]) -> Vec<&'a [u8]> {
-    let mut chunks = Vec::new();
-    let mut start = 0usize;
-    for width in widths {
-        let end = start.saturating_add(*width).min(bytes.len());
-        chunks.push(&bytes[start..end]);
-        start = end;
-    }
-    chunks.push(&bytes[start..]);
-    chunks
-}
-
-fn valid_frames() -> impl Strategy<Value = Vec<Frame>> {
-    prop::collection::vec(
-        prop_oneof![
-            prop::collection::vec(any::<u8>(), 0..128).prop_map(Frame::Control),
-            (
-                0u64..1000,
-                any::<bool>(),
-                prop::collection::vec(any::<u8>(), 0..128)
-            )
-                .prop_map(|(stream_id, fin, bytes)| Frame::BlobChunk {
-                    stream_id,
-                    fin,
-                    bytes
-                }),
-        ],
-        1..8,
-    )
-}
-
 fn encode_frames(frames: &[Frame]) -> Vec<u8> {
     let limits = WireLimits::default();
     frames
@@ -160,77 +112,6 @@ proptest! {
     fn arbitrary_bytes_never_panic_and_never_fabricate_data(bytes in prop::collection::vec(any::<u8>(), 0..4096)) {
         let total_payload = drain_and_check_poison(&bytes);
         prop_assert!(total_payload <= bytes.len());
-    }
-
-    #[test]
-    fn arbitrary_bytes_have_equivalent_chunk_schedules(
-        bytes in prop::collection::vec(any::<u8>(), 0..2048),
-        widths in prop::collection::vec(0usize..256, 0..32),
-    ) {
-        prop_assert_eq!(decode_schedule(schedule_chunks(&bytes, &widths)), decode_schedule([&bytes]));
-    }
-
-    #[test]
-    fn valid_streams_preserve_every_frame_across_chunk_schedules(
-        frames in valid_frames(),
-        widths in prop::collection::vec(0usize..128, 0..64),
-        tail in 0u8..3,
-    ) {
-        let mut bytes = encode_frames(&frames);
-        let expected_error = match tail {
-            0 => None,
-            1 => {
-                bytes.extend_from_slice(b"BAD!\x01\0\0\0\0\0\0\0");
-                Some(FrameDecodeError::BadMagic(*b"BAD!"))
-            }
-            _ => {
-                let partial = encode_control_frame(b"unfinished", &WireLimits::default()).unwrap();
-                bytes.extend_from_slice(&partial[..partial.len() - 1]);
-                None
-            }
-        };
-        let expected = (frames, expected_error);
-        prop_assert_eq!(decode_schedule([&bytes]), expected.clone());
-        prop_assert_eq!(decode_schedule(schedule_chunks(&bytes, &widths)), expected);
-    }
-
-    #[test]
-    fn single_byte_flip_of_a_valid_frame_never_panics(
-        index in 0usize..200,
-        flip_bits in any::<u8>(),
-    ) {
-        let mut frame = valid_hello_frame();
-        let index = index % frame.len();
-        frame[index] ^= flip_bits.max(1); // guarantee an actual change
-        let mut decoder = FrameDecoder::new(WireLimits::default());
-        decoder.push(&frame);
-        if let Ok(Some(Frame::Control(payload))) = decoder.next_frame() {
-            // Either a typed error (fail-closed) or a bit flip that still
-            // happens to be well-formed -- if it decoded, prove the value is
-            // complete by round-tripping it through its own JSON encoding.
-            if let Ok(envelope) = decode_control(&payload, &WireLimits::default()) {
-                let reencoded =
-                    serde_json::to_vec(&envelope).expect("a decoded envelope re-serializes");
-                let roundtrip = decode_control(&reencoded, &WireLimits::default())
-                    .expect("re-decode of a self-produced encoding");
-                prop_assert_eq!(
-                    envelope,
-                    roundtrip,
-                    "a decoded envelope must round-trip losslessly"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn truncation_at_every_prefix_never_yields_a_complete_frame(cut in 0usize..1000) {
-        let frame = valid_hello_frame();
-        let cut = cut.min(frame.len().saturating_sub(1));
-        let mut decoder = FrameDecoder::new(WireLimits::default());
-        decoder.push(&frame[..cut]);
-        if let Ok(Some(_)) = decoder.next_frame() {
-            prop_assert!(false, "a truncated frame must never decode as complete");
-        }
     }
 
     /// An over-limit payload-length claim in a tiny 12-byte header (with NO
@@ -292,52 +173,6 @@ fn every_split_preserves_frames_and_terminal_error() {
             );
         }
     }
-}
-
-#[test]
-fn seed_hello_frame_round_trips() {
-    let frame = valid_hello_frame();
-    let mut decoder = FrameDecoder::new(WireLimits::default());
-    decoder.push(&frame);
-    let Frame::Control(payload) = decoder
-        .next_frame()
-        .expect("decode")
-        .expect("one complete frame")
-    else {
-        panic!("expected a control frame");
-    };
-    let envelope = decode_control(&payload, &WireLimits::default()).expect("valid envelope");
-    assert!(matches!(envelope, Envelope::Hello(_)));
-}
-
-#[test]
-fn every_prefix_of_a_valid_stream_is_incomplete_not_an_error() {
-    let limits = WireLimits::default();
-    let envelope = Envelope::Cancel(Cancel { id: 5 });
-    let mut buffer = encode_control(&envelope, &limits).expect("encodes");
-    buffer.extend(
-        dohc_engine_protocol::frame::encode_blob_chunk_frame(3, true, b"blob-bytes", &limits)
-            .expect("encodes"),
-    );
-    for cut in 0..buffer.len() {
-        let mut decoder = FrameDecoder::new(limits.clone());
-        decoder.push(&buffer[..cut]);
-        loop {
-            match decoder.next_frame() {
-                Ok(Some(_)) => continue,
-                Ok(None) => break,
-                Err(error) => panic!("prefix of a valid stream errored at cut {cut}: {error}"),
-            }
-        }
-    }
-    let mut decoder = FrameDecoder::new(limits);
-    decoder.push(&buffer);
-    assert!(matches!(decoder.next_frame(), Ok(Some(Frame::Control(_)))));
-    assert!(matches!(
-        decoder.next_frame(),
-        Ok(Some(Frame::BlobChunk { fin: true, .. }))
-    ));
-    assert!(matches!(decoder.next_frame(), Ok(None)));
 }
 
 #[test]

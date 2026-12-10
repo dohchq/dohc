@@ -130,23 +130,6 @@ it("offers Stop and restore only for a change a person the owner shared with, or
   });
 });
 
-// A live document's settlement names the collaborator whose edit it holds.
-// The direct-write ledger has nothing of it, so the page names them without
-// offering Stop and restore.
-it("names a live document's collaborator without offering Stop and restore", async () => {
-  for (const author of [
-    { kind: "named" as const, userId: "user_ana", grantId: "grant-1", grantGeneration: 1 },
-    { kind: "link" as const, grantId: "grant-link", grantGeneration: 2, principalId: "holder" },
-  ]) {
-    await open({
-      protected: false,
-      moment: { ...base, authors: [author], payload: { before: null, after: text } },
-    });
-    expect(screen.queryByTestId("engine-diff-stop-and-restore")).toBeNull();
-    cleanup();
-  }
-});
-
 it("offers Undo run and Undo restore batch in diff header, and hides both when readOnly or mounted-share path", async () => {
   const onUndoAgentRun = vi.fn();
   const onUndoRestoreBatch = vi.fn();

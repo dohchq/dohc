@@ -90,25 +90,12 @@ pub struct CaptureApplyProbe {
 
 #[cfg(any(test, feature = "harness"))]
 impl CaptureApplyProbe {
-    #[cfg(test)]
-    pub(crate) fn with_observation_root(root: PathBuf) -> Self {
-        Self {
-            observation_root: Some(root),
-            ..Self::default()
-        }
-    }
-
     pub fn pause_next_open_install(&self) {
         self.open_install_armed.store(true, Ordering::Release);
     }
 
     pub async fn wait_until_open_install_paused(&self) {
         self.open_install_reached.notified().await;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn paused_open_actor(&self) -> Option<ActorHandle> {
-        crate::lock(&self.open_install_actor).clone()
     }
 
     pub fn release_open_install(&self) {

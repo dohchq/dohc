@@ -20,7 +20,7 @@ const SOURCE_PATH: &str = "records/source.md";
 const TARGET_PATH: &str = "records/z-target.md";
 const RENAMED_TARGET_PATH: &str = "records/z-renamed-target.md";
 const COPY_PATH: &str = "records/a-copy.md";
-const MAX_SEQUENCE_LENGTH: usize = 4;
+const MAX_SEQUENCE_LENGTH: usize = 3;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum Event {

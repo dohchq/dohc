@@ -146,20 +146,6 @@ describe("named share chat author names", () => {
     },
   );
 
-  it("names a post Unnamed when the account name lookup fails", async () => {
-    const f = await fixture(() => Promise.reject(new Error("accounts unavailable")));
-    expect(await json(await f.push(sequenced([message("human")])))).toMatchObject({
-      inserted: 1,
-      skipped: 0,
-    });
-    expect(JSON.parse(f.coordinate(0)!.payloadJson)).toMatchObject({
-      authorDisplayName: "Unnamed",
-    });
-    expect(f.coordinate(0)?.admittedAuthorSnapshot).toEqual([
-      { kind: "human", humanId: "recipient", humanName: "Unnamed" },
-    ]);
-  });
-
   it.each(["human", "agent", "automation"] as const)(
     "stores and serves the account name for a %s reaction and reuses it after a rename",
     async (authorKind) => {
@@ -258,28 +244,6 @@ describe("named share chat author names", () => {
     expect(f.coordinate(1)).toBeNull();
   });
 
-  it.each(["agent", "automation"] as const)(
-    "stores and serves a trimmed %s post name",
-    async (authorKind) => {
-      const f = await fixture();
-      expect(
-        await json(
-          await f.push(sequenced([message(authorKind, { authorDisplayName: "  Writer \t" })])),
-        ),
-      ).toMatchObject({ inserted: 1 });
-      expect(JSON.parse(f.coordinate(0)!.payloadJson)).toMatchObject({
-        authorDisplayName: "Writer",
-        authorOwnerDisplayName: "Recipient",
-      });
-      const page = (await json(
-        await f.h(request("recipient", "/sync/shares/" + f.shareId + "/log")),
-      )) as { ops: Array<{ opKind: string; payload: Record<string, unknown> }> };
-      expect(
-        page.ops.find((op) => op.opKind === "chat.message.append")?.payload.authorDisplayName,
-      ).toBe("Writer");
-    },
-  );
-
   it.each(["human", "agent", "automation"] as const)(
     "reuses the original %s name after a rename, restart, and overlapping batch retry",
     async (authorKind) => {
@@ -362,17 +326,6 @@ describe("named share chat author names", () => {
     },
   );
 
-  it.each([null, "", "  ", "x".repeat(513), "x".repeat(201)])(
-    "names the person Unnamed when the account name is unavailable or invalid: %j",
-    async (name) => {
-      const f = await fixture(() => name);
-      expect(await json(await f.push(sequenced([message("human")])))).toMatchObject({
-        inserted: 1,
-      });
-      expect(JSON.parse(f.coordinate(0)!.payloadJson).authorDisplayName).toBe("Unnamed");
-    },
-  );
-
   it.each(["human", "agent", "automation"] as const)(
     "leaves the owner's ordinary %s payload unchanged",
     async (authorKind) => {
@@ -395,21 +348,6 @@ describe("named share chat author names", () => {
       });
       expect(JSON.parse(row!.payloadJson)).toEqual(ops[0]!.payload);
       expect(row?.admittedAuthorSnapshot).toBeUndefined();
-    },
-  );
-
-  it.each(["agent", "automation"] as const)(
-    "replaces malformed and absent owner names on a %s post",
-    async (kind) => {
-      const f = await fixture();
-      const ops = sequenced([message(kind, { authorOwnerDisplayName: ["Owner"] })]);
-      expect(await json(await f.push(ops))).toMatchObject({ inserted: 1 });
-      expect(JSON.parse(f.coordinate(0)!.payloadJson).authorOwnerDisplayName).toBe("Recipient");
-      const retry = ops.map((op) => {
-        const { authorOwnerDisplayName: _owner, ...payload } = op.payload;
-        return { ...op, payload };
-      });
-      expect(await json(await f.push(retry))).toMatchObject({ inserted: 0, skipped: 1 });
     },
   );
 

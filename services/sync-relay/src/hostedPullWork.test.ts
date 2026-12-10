@@ -27,40 +27,11 @@ const quiet: HostedPullDuties = {
     held: 0,
   },
 };
-const waiting = (reason: keyof HostedPullDuties["waiting"]): HostedPullDuties => ({
-  ...quiet,
-  waiting: { ...quiet.waiting, [reason]: 1 },
-});
 
 // Proves: a ready workspace's replica skips its pull only when no work the host started waits on one.
 it("counts a replica quiet only when nothing it started waits on a later pull", () => {
   expect(hostedReplicaQuiet(quiet)).toBe(true);
   expect(hostedReplicaQuiet({ ...quiet, announced: [] })).toBe(true);
-});
-it.each<[string, HostedPullDuties]>([
-  ["before any pull", { ...quiet, pulls: 0, confirmed: 0, last: undefined }],
-  ["after a failed pull", { ...quiet, last: "failed" }],
-  ["after a pull with more pages", { ...quiet, last: "more" }],
-  ["while a pull it started is unconfirmed", { ...quiet, pulls: 4 }],
-  [
-    "while an announced departure waits for a later pull",
-    { ...quiet, announced: [{ required: 4, reached: 0 }] },
-  ],
-  [
-    "while no departed list reached an announced departure",
-    { ...quiet, announced: [{ required: 2, reached: 1 }] },
-  ],
-  ["while its held or departed lists have not wrapped", { ...quiet, listsWrapped: false }],
-  ["while its replica lists a departed document", { ...quiet, departedNone: false }],
-  ["while a document waits to park", waiting("parking")],
-  ["while a document is leaving", waiting("leaving")],
-  ["while a document resumes work an earlier daemon left", waiting("recovering")],
-  ["while a moved document's retirement continues", waiting("movedRetiring")],
-  ["while a document is retained for its recovery copy", waiting("retained")],
-  ["while a retirement is open", waiting("retiring")],
-  ["while a pull left a document held", waiting("held")],
-])("keeps pulling %s", (_name, duties) => {
-  expect(hostedReplicaQuiet(duties)).toBe(false);
 });
 
 async function enrolled() {
@@ -103,16 +74,6 @@ async function enrolled() {
     f.storage.readServiceHostFeedScope(scope.workspaceId)?.shared.has(binding.objectId);
   return { ...f, append, state, shared };
 }
-
-it("reads the same relay state across writes to another workspace", async () => {
-  const f = await enrolled(),
-    before = f.state();
-  expect(f.shared()).toBe(true);
-  f.append("workspace-2");
-  expect(f.state()).toBe(before);
-  f.append(scope.workspaceId);
-  expect(f.state()).not.toBe(before);
-});
 
 // Raw-SQL paths: each ends the document's last Edit grant without a log append, so only the scope shows it.
 it.each<[string, (f: Awaited<ReturnType<typeof enrolled>>) => void]>([

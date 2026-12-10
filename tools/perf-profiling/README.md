@@ -285,9 +285,7 @@ Eight keys alternate short and 25 ms fixture handlers to exercise uncensored tim
 The smoke waits for the final slow key's Event Timing report before stopping the trace.
 It retains the trace and validation receipt, closes its own process, and removes the temporary profile.
 
-Run `node --test tools/perf-profiling/packaged-presence.test.mjs tools/perf-profiling/presence-owner.test.mjs tools/perf-profiling/presence-typing-trace.test.mjs tools/perf-profiling/presence-packaged-fixture.test.mjs` for the rule tests and a dry TLS/relay setup smoke.
-The dry smoke uses a small canonical snapshot specimen and launches no desktop or live typing workload.
-The full packaged-harness suite includes these tests. The orchestrator owns packaged measurements and the final performance verdict.
+The orchestrator owns packaged measurements and the final performance verdict.
 
 Run `node --test tools/perf-profiling/packaged-benchmark.test.mjs` for CLI, lifecycle, fixture, and summary checks. The fixture contract check imports the automation executor, so build `@dohc/app-backend-runtime` first, as the JS gate does.
 These tests also run through the canonical root test command. They do not launch the GUI workload.

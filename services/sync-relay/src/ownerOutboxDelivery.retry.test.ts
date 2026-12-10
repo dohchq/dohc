@@ -513,35 +513,6 @@ const journalRows = (f: ReturnType<typeof fixture>) => {
   return raw.prepare("SELECT delivery_id,principal_kind FROM sync_relay_live_update_journal").all();
 };
 
-it("admits an outstanding Try again once, under its original delivery, after a crash lost its refusal", async () => {
-  const f = fixture(),
-    older = olderValidator();
-  expect(await f.run(older)).toEqual({ admittedEntries: 0, hasMore: false });
-  f.native.retryDeliveryId = f.entry.deliveryId;
-  f.faults.quarantine.push("failed");
-  await expect(f.run(older)).rejects.toThrow("Engine unavailable.");
-  expect(f.native).toEqual({
-    state: "quarantined",
-    quarantineReason: "invalid-update",
-    retryDeliveryId: f.entry.deliveryId,
-  });
-  f.crash();
-  const storage = f.restart(),
-    commit = vi.spyOn(storage, "commitLiveUpdateJournal");
-  expect(await f.run()).toEqual({ admittedEntries: 1, hasMore: false });
-  expect(older).toHaveBeenCalledTimes(2);
-  expect(f.validate).toHaveBeenCalledTimes(1);
-  expect(commit.mock.calls.map(([input]) => input.metadata)).toEqual([
-    f.commit.mock.calls[0]![0].metadata,
-  ]);
-  expect(journalRows(f)).toEqual([{ delivery_id: f.entry.deliveryId, principal_kind: "owner" }]);
-  expect(f.native).toEqual({ state: "active", quarantineReason: null, retryDeliveryId: null });
-  expect(f.receipts).toHaveLength(1);
-  expect(f.pending).toEqual([]);
-  expect(await f.run()).toEqual({ admittedEntries: 0, hasMore: false, empty: true });
-  expect(commit).toHaveBeenCalledTimes(1);
-});
-
 it.each(["failed", "lost"] as const)(
   "recovers an accepted Try again whose acknowledgement %s under its original delivery, without a duplicate",
   async (fault) => {

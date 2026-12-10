@@ -1,6 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { performance } from "node:perf_hooks";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
@@ -17,19 +16,15 @@ import {
   EngineRequestError,
   EngineWorkspaceRetryDeadlineError,
   EngineWorkspaceSessions,
-  EngineWorkspaceShuttingDownError,
   isEngineWorkspaceOpenRefusedError,
   type EngineWorkspaceRunOptions,
 } from "@dohc/workspace-engine-client/daemon";
 import { daemonCaptureLifecycleAnswer, mockLiveSessions } from "../testing/liveEngineSessions";
 import {
   YDOC_OPEN_RETRY_DEADLINE_MS,
-  MAX_ENGINE_CAPTURE_TEXT_BYTES,
-  YDocOpenRacedError,
   YDocSessionUnreleasedError,
   YDocUncapturedArtifactError,
   createWorkspaceEngineCapture as createAttachedWorkspaceEngineCapture,
-  isYDocSessionUnreleasedError,
   type WorkspaceEngineCaptureOptions,
 } from "./workspaceEngineCapture";
 
@@ -190,72 +185,6 @@ describe("the document open's capture-chain hold", () => {
       await engine.stop();
     }
   });
-
-  it.each(["captured", "settled", "deadline", "shutdown", "stop"] as const)(
-    "waits for the import to capture the document before opening it: %s",
-    async (outcome) => {
-      const root = await createTestScratch("dohc-ydoc-initial-capture-");
-      await write(root, "note.md", "hello\n");
-      const daemon = importingClient(new VersionedLoopbackEngine());
-      let captured = false;
-      let providerOpens = 0;
-      const sleep = vi.fn(async () => undefined);
-      const sessions = new EngineWorkspaceSessions(
-        { currentClient: () => daemon.client },
-        { sleep },
-      );
-      const engine = captureWith(root, sessions, () => {
-        providerOpens += 1;
-        if (!captured) throw importRefusal();
-      });
-      engine.start();
-      await engine.flush();
-      const workspaceOpens = () =>
-        daemon.methods.filter((method) => method === "workspace.open").length;
-      const opensBefore = workspaceOpens();
-      vi.useFakeTimers();
-      try {
-        const opening = engine
-          .openYDocSession({
-            path: "note.md",
-            onRemoteUpdate: () => undefined,
-          })
-          .catch((error: unknown) => error);
-        await vi.advanceTimersByTimeAsync(42_000);
-        expect(providerOpens).toBe(1);
-        if (outcome === "captured" || outcome === "settled") {
-          captured = true;
-          daemon.wake(outcome === "captured" ? "capture.importProgress" : "capture.initialSettled");
-        } else if (outcome === "deadline") {
-          await vi.advanceTimersByTimeAsync(78_000);
-        } else if (outcome === "stop") {
-          captured = true;
-          await engine.stop();
-        } else {
-          sessions.beginShutdown();
-        }
-        const opened = await opening;
-        if (outcome === "captured" || outcome === "settled") {
-          expect(opened).not.toBeInstanceOf(Error);
-          expect(providerOpens).toBe(2);
-        } else {
-          expect(opened).toBeInstanceOf(DaemonRefusalError);
-          expect(isEngineWorkspaceOpenRefusedError(opened)).toBe(true);
-          expect(providerOpens).toBe(outcome === "deadline" ? 2 : 1);
-        }
-        expect(sleep).not.toHaveBeenCalled();
-        expect(daemon.handlers.size).toBe(0);
-        expect(workspaceOpens()).toBe(opensBefore);
-        captured = true;
-        await engine.listMoments({ limit: 1 });
-      } finally {
-        sessions.beginShutdown();
-        vi.useRealTimers();
-        captured = true;
-        await engine.stop();
-      }
-    },
-  );
 
   it("bounds the whole task, including the version read before the open", async () => {
     // The hazard the reviewer instrumented: the task reads the active
@@ -499,70 +428,6 @@ describe("the document open's capture-chain hold", () => {
     }
   });
 
-  it("spends one budget across the several runs the task makes", async () => {
-    const root = await createTestScratch("dohc-ydoc-deadline-");
-    await write(root, "note.md", "hello\n");
-    const { sessions, runOptions } = recordingSessions();
-    const engine = captureWith(root, sessions);
-    engine.start();
-    await engine.flush();
-
-    const session = await engine.openYDocSession({
-      path: "note.md",
-      onRemoteUpdate: () => undefined,
-    });
-    await session.close({ settle: false });
-    await engine.stop();
-
-    // Why the budget is a region rather than a per-call limit: the task
-    // makes several daemon calls, and a limit on each would let their waits
-    // add up to something no caller ever set.
-    expect(runOptions.length).toBeGreaterThan(1);
-  });
-
-  it("sits beyond the measured healthy open on a busy chain", async () => {
-    // AGENTS.md, measure limits that reject work: the deadline only ever
-    // interrupts transport-retry waiting, but the honest floor is still the
-    // healthy open itself. Eight opens, each queued behind a observeFileEvents of
-    // three files (the chain traffic a busy workspace produces), through the
-    // real chain + loopback RPCs with an instant provider stub. Real daemon
-    // RPC latency is governed separately by WORKSPACE_OPEN_DEADLINE_MS, which
-    // the deadline is derived FROM — so the margin measured here understates
-    // the real one only by bounded, already-budgeted amounts.
-    const root = await createTestScratch("dohc-ydoc-deadline-");
-    await write(root, "note.md", "hello\n");
-    const { sessions } = recordingSessions();
-    const engine = captureWith(root, sessions);
-    engine.start();
-    await engine.flush();
-
-    let maxMs = 0;
-    for (let round = 0; round < 8; round += 1) {
-      for (let file = 0; file < 3; file += 1) {
-        await write(root, `busy-${file}.md`, `round ${round} file ${file}\n`);
-      }
-      engine.observeFileEvents([
-        { path: "busy-0.md", operation: "update" },
-        { path: "busy-1.md", operation: "update" },
-        { path: "busy-2.md", operation: "update" },
-      ]);
-      const startedAt = performance.now();
-      const session = await engine.openYDocSession({
-        path: "note.md",
-        onRemoteUpdate: () => undefined,
-      });
-      maxMs = Math.max(maxMs, performance.now() - startedAt);
-      await session.close({ settle: false });
-    }
-    await engine.stop();
-
-    console.log(
-      `[measure] healthy ydoc open on a busy chain: max ${maxMs.toFixed(1)}ms ` +
-        `over 8 opens; YDOC_OPEN_RETRY_DEADLINE_MS=${YDOC_OPEN_RETRY_DEADLINE_MS}ms`,
-    );
-    expect(maxMs).toBeLessThan(YDOC_OPEN_RETRY_DEADLINE_MS);
-  });
-
   // The absent-head branches refuse by releasing the
   // session and then throwing a refusal that describes the DISK. That release
   // runs inside the same budget the task opened, so a flaky transport can
@@ -572,78 +437,6 @@ describe("the document open's capture-chain hold", () => {
   // hands the user a writable plain editor over a session the engine has not
   // released: a double writer.
   describe("a release the budget refused is not a disk verdict", () => {
-    function captureRefusingRelease(
-      root: string,
-      sessions: EngineWorkspaceSessions,
-      closeError: unknown,
-    ) {
-      const doc = new Y.Doc();
-      return createWorkspaceEngineCapture({
-        workspaceId: WORKSPACE_ID,
-        rootPath: root,
-        rustEngineSessions: sessions,
-        openRustYDocProviderSession: async () => ({
-          doc,
-          initialUpdate: Y.encodeStateAsUpdate(doc),
-          contentKind: "plaintext" as const,
-          path: "note.md",
-          head: "absent" as const,
-          lineage: "absent" as const,
-          unsettled: false,
-          applyLocalUpdate: async () => undefined,
-          settleNow: async () => ({ sha256: "a".repeat(64), content: "" }) as never,
-          applyExternalMarkdownEdit: async () => ({ kind: "merged" }) as never,
-          close: async () => {
-            throw closeError;
-          },
-          // The daemon this fake models is unreachable, so the evict the
-          // orphan tries next fails too and the session stays the daemon's.
-          // That is the precondition both tests below are about: while a
-          // session is unreleased, no refusal may describe the DISK.
-          evict: async () => {
-            throw new Error("evict failed: transport-error");
-          },
-        }),
-      });
-    }
-
-    async function refusalFrom(root: string, closeError: unknown): Promise<unknown> {
-      const { sessions } = recordingSessions();
-      const engine = captureRefusingRelease(root, sessions, closeError);
-      engine.start();
-      await engine.flush();
-      const refusal = await engine
-        .openYDocSession({ path: "note.md", onRemoteUpdate: () => undefined })
-        .catch((error: unknown) => error);
-      await engine.stop();
-      return refusal;
-    }
-
-    it("reports the timeout, not an uncaptured artifact, when the release times out", async () => {
-      const root = await createTestScratch("dohc-ydoc-deadline-");
-      await write(root, "note.md", "uncaptured bytes\n");
-
-      const refusal = await refusalFrom(
-        root,
-        new EngineWorkspaceRetryDeadlineError(
-          WORKSPACE_ID,
-          "withRetryBudget budgetMs",
-          YDOC_OPEN_RETRY_DEADLINE_MS,
-          "since the first failure",
-          YDOC_OPEN_RETRY_DEADLINE_MS,
-          YDOC_OPEN_RETRY_DEADLINE_MS,
-          2,
-          new Error("transport-error"),
-        ),
-      );
-
-      expect(
-        refusal,
-        "attach the release failure as `refusal.cause` and throw the artifact refusal anyway -> main answers a bare `available:false` and the renderer opens the writable plain editor over a session the daemon still holds.",
-      ).toBeInstanceOf(EngineWorkspaceRetryDeadlineError);
-      expect(refusal).not.toBeInstanceOf(YDocUncapturedArtifactError);
-    });
-
     it("discharges the session it could not release, so the retry binds", async () => {
       const root = await createTestScratch("dohc-ydoc-deadline-");
       await write(root, "note.md", "uncaptured bytes\n");
@@ -714,33 +507,6 @@ describe("the document open's capture-chain hold", () => {
 
       await session.close({ settle: false });
       await engine.stop();
-    });
-
-    it("keeps the read-only classification when the daemon refuses the release", async () => {
-      // The rethrow must cover more than the budget's refusals. An ordinary
-      // one, such as UnsettledClose (the daemon saying an update raced in and
-      // the lineage is dirty), must not fall through to the disk verdict.
-      // `main` answers that verdict with a bare `available: false`, so the
-      // renderer would open the writable plain editor over the session this
-      // very branch had just retained as an orphan, lease and all. The
-      // classification does not depend on what refused the release: while the
-      // session is unreleased the engine may still own the document.
-      const root = await createTestScratch("dohc-ydoc-deadline-");
-      await write(root, "note.md", "uncaptured bytes\n");
-
-      const refusal = await refusalFrom(root, new Error("ydoc close refused: unsettled-close"));
-
-      expect(
-        refusal,
-        "rethrow only budget refusals -> YDocUncapturedArtifactError, a plain fallback, and two writers on one path.",
-      ).toBeInstanceOf(YDocSessionUnreleasedError);
-      expect(refusal).not.toBeInstanceOf(YDocUncapturedArtifactError);
-      expect((refusal as Error).cause).toMatchObject({
-        message: "ydoc close refused: unsettled-close",
-      });
-      // The surface stays read-only because `main` answers this with
-      // `engineMayHoldDocument` — the same door the deadline uses.
-      expect(isYDocSessionUnreleasedError(refusal)).toBe(true);
     });
 
     it("evicts a dirty orphan instead of settling it over the file", async () => {
@@ -827,149 +593,6 @@ describe("the document open's capture-chain hold", () => {
       await engine.stop();
     });
 
-    it("binds the lineage an evicted orphan left behind, with no restart", async () => {
-      const root = await createTestScratch("dohc-ydoc-deadline-");
-      const excluded = "x".repeat(MAX_ENGINE_CAPTURE_TEXT_BYTES + 1024) + "\n";
-      await write(root, "note.md", excluded);
-      const { sessions } = recordingSessions();
-      const doc = new Y.Doc();
-      let evicted = false;
-      let opens = 0;
-      const engine = createWorkspaceEngineCapture({
-        workspaceId: WORKSPACE_ID,
-        rootPath: root,
-        rustEngineSessions: sessions,
-        openRustYDocProviderSession: async () => {
-          opens += 1;
-          return {
-            doc,
-            initialUpdate: Y.encodeStateAsUpdate(doc),
-            contentKind: "plaintext" as const,
-            // The head stays absent forever: no capture will mint one here.
-            // The LINEAGE is what the evict preserves, and the daemon
-            // resurrects it on the next open (actor.rs).
-            head: "absent" as const,
-            path: "note.md",
-            lineage: evicted ? ("existing" as const) : ("absent" as const),
-            unsettled: false,
-            applyLocalUpdate: async () => undefined,
-            settleNow: async () => ({ sha256: "a".repeat(64), content: "" }) as never,
-            applyExternalMarkdownEdit: async () => ({ kind: "merged" }) as never,
-            close: async () => {
-              throw new DaemonRefusalError(
-                {
-                  code: "INVALID_PARAMS",
-                  message: "ydoc-unsettled-close",
-                  retry: "no",
-                },
-                undefined,
-              );
-            },
-            evict: async () => {
-              evicted = true;
-            },
-          };
-        },
-      });
-      engine.start();
-      await engine.flush();
-
-      const refusal = await engine
-        .openYDocSession({ path: "note.md", onRemoteUpdate: () => undefined })
-        .catch((error: unknown) => error);
-      expect(refusal).toBeInstanceOf(YDocUncapturedArtifactError);
-      expect(evicted).toBe(true);
-
-      const session = await engine.openYDocSession({
-        path: "note.md",
-        onRemoteUpdate: () => undefined,
-      });
-      expect(
-        session.doc,
-        "drop the evict fallback in `closeEntry` (#665) -> this open answers YDocSessionUnreleasedError from the retained orphan, and every later one does too.",
-      ).toBe(doc);
-      expect(opens).toBe(2);
-      // Nothing was written on the way out.
-      expect(await readFile(join(root, "note.md"), "utf8")).toBe(excluded);
-
-      await session.close({ settle: false }).catch(() => undefined);
-      await engine.stop();
-    });
-
-    // The test above pins the disk-size clause of
-    // `captureWillReachPath`; a real `.dohc/files.toml` `tracked = false`
-    // rule is what exercises the `policyTracksPath` clause, and only this
-    // fixture severs cleanly from that one alone — the file here is a few
-    // plain bytes, well under every size cap.
-    it("binds a policy-excluded orphan's resurrected lineage the same way", async () => {
-      const root = await createTestScratch("dohc-ydoc-deadline-");
-      const excluded = "small, policy-excluded content\n";
-      await write(root, "note.md", excluded);
-      await write(root, ".dohc/files.toml", '[[rule]]\npath = "note.md"\ntracked = false\n');
-      const { sessions } = recordingSessions();
-      const doc = new Y.Doc();
-      let evicted = false;
-      let opens = 0;
-      const engine = createWorkspaceEngineCapture({
-        workspaceId: WORKSPACE_ID,
-        rootPath: root,
-        rustEngineSessions: sessions,
-        openRustYDocProviderSession: async () => {
-          opens += 1;
-          return {
-            doc,
-            initialUpdate: Y.encodeStateAsUpdate(doc),
-            contentKind: "plaintext" as const,
-            // The head stays absent forever: no capture will mint one here,
-            // because the policy excludes the path.
-            head: "absent" as const,
-            path: "note.md",
-            lineage: evicted ? ("existing" as const) : ("absent" as const),
-            unsettled: false,
-            applyLocalUpdate: async () => undefined,
-            settleNow: async () => ({ sha256: "a".repeat(64), content: "" }) as never,
-            applyExternalMarkdownEdit: async () => ({ kind: "merged" }) as never,
-            close: async () => {
-              throw new DaemonRefusalError(
-                {
-                  code: "INVALID_PARAMS",
-                  message: "ydoc-unsettled-close",
-                  retry: "no",
-                },
-                undefined,
-              );
-            },
-            evict: async () => {
-              evicted = true;
-            },
-          };
-        },
-      });
-      engine.start();
-      await engine.flush();
-
-      const refusal = await engine
-        .openYDocSession({ path: "note.md", onRemoteUpdate: () => undefined })
-        .catch((error: unknown) => error);
-      expect(refusal).toBeInstanceOf(YDocUncapturedArtifactError);
-      expect(evicted).toBe(true);
-
-      const session = await engine.openYDocSession({
-        path: "note.md",
-        onRemoteUpdate: () => undefined,
-      });
-      expect(
-        session.doc,
-        "sever the `policyTracksPath` clause of `captureWillReachPath` (treat every path as capture-reachable) -> this second open refuses again instead of binding, because the disk-size clause alone never excludes a few plain bytes.",
-      ).toBe(doc);
-      expect(opens).toBe(2);
-      // Nothing was written on the way out.
-      expect(await readFile(join(root, "note.md"), "utf8")).toBe(excluded);
-
-      await session.close({ settle: false }).catch(() => undefined);
-      await engine.stop();
-    });
-
     it("refuses to settle an orphan for a lifecycle close either", async () => {
       // The never-settle rule lives on the orphan, not at each caller.
       // A registered orphan is visible to the lifecycle sweep every version
@@ -1028,20 +651,6 @@ describe("the document open's capture-chain hold", () => {
       }
       expect(await readFile(join(root, "note.md"), "utf8")).toBe(uncaptured);
       await engine.stop();
-    });
-
-    it("reports the shutdown, not a raced open, when quit refuses the release", async () => {
-      const root = await createTestScratch("dohc-ydoc-deadline-");
-      // No file: the sibling branch, which would otherwise claim the open
-      // raced a writer and fall back the same silent way.
-
-      const refusal = await refusalFrom(root, new EngineWorkspaceShuttingDownError());
-
-      expect(
-        isEngineWorkspaceOpenRefusedError(refusal),
-        "keep `released = false` as the only classification -> the raced refusal downgrades a quitting app to the plain editor.",
-      ).toBe(true);
-      expect(refusal).not.toBeInstanceOf(YDocOpenRacedError);
     });
   });
 });

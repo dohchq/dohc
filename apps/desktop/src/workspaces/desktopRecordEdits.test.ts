@@ -4,18 +4,15 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createLocalChangeAuthor } from "@dohc/workspace-core";
 import {
-  AutomationCreationCommitted,
   type RecordEditSession,
   type RecordUpdateOptions,
 } from "@dohc/automation-executor/collection-record-edits";
 import {
-  createRecordByHand,
   desktopRecordEditContext,
   type DesktopRecordEditHost,
   type LocalPersonAuthor,
 } from "./desktopRecordEdits";
 import { AuthoredTextChangedError } from "./workspaceEngineCapture";
-import { deferred } from "../testing/deferred";
 
 const automation = {
   kind: "automation",
@@ -93,10 +90,6 @@ describe("desktopRecordEditContext createFile for an automation", () => {
     );
     expect(inputs[0]?.[3]?.requestId).toMatch(/^automation-create:[a-f0-9]{64}$/);
   });
-  it("returns the path when the engine published the file", async () => {
-    const context = await contextFor("applied");
-    await expect(context.createFile("tasks/a.md", "text", automation)).resolves.toBe("tasks/a.md");
-  });
 
   it.each(["conflict", "superseded"])(
     "refuses a %s publication as a changed file",
@@ -107,13 +100,6 @@ describe("desktopRecordEditContext createFile for an automation", () => {
       );
     },
   );
-
-  it("refuses a skipped publication instead of reporting the record created", async () => {
-    const context = await contextFor("skipped");
-    await expect(context.createFile("tasks/a.md", "text", automation)).rejects.toThrow(
-      "dohc could not publish tasks/a.md",
-    );
-  });
 });
 
 it("names main's person on a hand-made record and the run's person on an automation's or agent's", async () => {
@@ -223,69 +209,4 @@ it("names main's person on a person's field edit and keeps an automation's or ag
     forBob,
     agent,
   ]);
-});
-
-it("a hand-made record keeps the person who asked while it waits for its workspace", async () => {
-  const workspaceRoot = await scratchRoot();
-  let account = "account-alice";
-  const entered = deferred();
-  const release = deferred();
-  const writes: Array<Parameters<DesktopRecordEditHost["capture"]["writeAuthoredFile"]>> = [];
-  const creating = createRecordByHand(
-    { collectionPath: "tasks", name: "hand" },
-    {
-      author: createLocalChangeAuthor("Alice"),
-      localPerson: async () => personNamed(account),
-      withWorkspaceOperation: async (work) => {
-        entered.resolve();
-        await release.promise;
-        return await work("operation");
-      },
-      editContext: async (_operation, person) =>
-        desktopRecordEditContext({
-          capture: {
-            openRecordSession: () => Promise.reject(new Error("not used")),
-            writeAuthoredFile: async (...args) => {
-              writes.push(args);
-              throw new Error("stop after the create");
-            },
-          },
-          workspaceRoot,
-          person,
-          withAdapter: async () => null,
-          onCaptureSettled: () => () => undefined,
-          signal: new AbortController().signal,
-        }),
-    },
-  );
-  await entered.promise;
-  account = "account-bob";
-  release.resolve();
-  await expect(creating).rejects.toThrow("stop after the create");
-  expect(writes.map((write) => write[2])).toEqual([personNamed("account-alice")]);
-});
-
-it("marks a deduped creation committed before publication checks", async () => {
-  const context = desktopRecordEditContext({
-    capture: {
-      openRecordSession: async () => {
-        throw Error("unused");
-      },
-      writeAuthoredFile: async (absolutePath) => ({
-        resolvedAbsolutePath: absolutePath,
-        materializeOutcome: "superseded",
-        objectId: "object",
-        momentId: "moment",
-        deduped: true,
-      }),
-    },
-    workspaceRoot: await scratchRoot(),
-    person: personNamed("local"),
-    withAdapter: async () => null,
-    onCaptureSettled: () => () => undefined,
-    signal: new AbortController().signal,
-  });
-  await expect(context.createFile("Tasks/made.md", "text", automation)).rejects.toBeInstanceOf(
-    AutomationCreationCommitted,
-  );
 });

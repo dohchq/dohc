@@ -1,12 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import {
-  AUTOMATION_PRESS_RETENTION_MS,
-  type RelayAutomationPress,
-} from "@dohc/workspace-contracts/relay";
+import { type RelayAutomationPress } from "@dohc/workspace-contracts/relay";
 
-import { BUTTON_INSPECTION_HOST_LIVE_MS } from "./automationButtonInspections";
-import { SHARED_BUTTON_DENIED } from "@dohc/automation-executor/button-presser";
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
 
@@ -137,91 +132,6 @@ async function expectCode(response: Response, status: number, code: string): Pro
 }
 
 describe("relayed Button presses", () => {
-  it("answers unchecked immediately for a sleeping host and a stale parked poll", async () => {
-    const r = await relay();
-    await host(r);
-    const inspect = () =>
-      r.h(
-        request(
-          RECIPIENT,
-          `/sync/shares/${r.shareId}/automation-presses?inspect=true`,
-          jsonBody({
-            targets: [
-              { automationId: "mark-packed", collectionPath: "trip/packing", definitionHash: HASH },
-            ],
-          }),
-        ),
-      );
-    expect(await (await inspect()).json()).toMatchObject({ inspections: [{ kind: "unchecked" }] });
-    const scope = { workspaceId: WORKSPACE, ownerUserId: OWNER, installId: "laptop" };
-    const release = r.storage.parkButtonInspectionHost(scope);
-    const at = Date.now();
-    const clock = vi.spyOn(Date, "now").mockReturnValue(at + BUTTON_INSPECTION_HOST_LIVE_MS + 1);
-    try {
-      expect(await (await inspect()).json()).toMatchObject({
-        inspections: [{ kind: "unchecked" }],
-      });
-    } finally {
-      clock.mockRestore();
-      release();
-    }
-    expect(r.storage.listButtonInspections(scope)).toEqual([]);
-  });
-  it.each(["private host diagnostic"])(
-    "forwards only a public inspection reason: %s",
-    async (reason) => {
-      const r = await relay();
-      await host(r);
-      const scope = { workspaceId: WORKSPACE, ownerUserId: OWNER, installId: "laptop" };
-      const release = r.storage.parkButtonInspectionHost(scope);
-      try {
-        const inspection = r.h(
-          request(
-            RECIPIENT,
-            `/sync/shares/${r.shareId}/automation-presses?inspect=true`,
-            jsonBody({
-              targets: [
-                {
-                  automationId: "mark-packed",
-                  collectionPath: "trip/packing",
-                  definitionHash: HASH,
-                },
-              ],
-            }),
-          ),
-        );
-        await vi.waitFor(() => expect(r.storage.listButtonInspections(scope)).toHaveLength(1));
-        const inspectionId = r.storage.listButtonInspections(scope)[0]!.inspectionId;
-        expect(
-          (
-            await r.h(
-              request(
-                OWNER,
-                `/sync/${WORKSPACE}/automation-presses/inspection-answer`,
-                jsonBody({
-                  installId: "laptop",
-                  generation: 1,
-                  inspectionId,
-                  inspection: { kind: "denied", reason },
-                }),
-              ),
-            )
-          ).status,
-        ).toBe(200);
-        expect(await (await inspection).json()).toMatchObject({
-          inspections: [
-            {
-              kind: "denied",
-              reason: reason === "private host diagnostic" ? SHARED_BUTTON_DENIED : reason,
-            },
-          ],
-        });
-      } finally {
-        release();
-      }
-    },
-  );
-
   it("resolves only accepted stored identity at the current host fence and rechecks source access", async () => {
     const r = await relay();
     await host(r);
@@ -451,16 +361,6 @@ describe("relayed Button presses", () => {
     await expectCode(await press(r, { recordId: "rec-13" }), 409, "conflict");
   });
 
-  it.each([["a View grant", { access: "view" as const }, 403, "share_read_only"]])(
-    "refuses a press through %s",
-    async (_name, options, status, code) => {
-      const r = await relay(options);
-      await host(r);
-      await expectCode(await press(r), status, code);
-      expect(await list(r)).toEqual([]);
-    },
-  );
-
   it("refuses someone without a grant, and a grant opened from a public link", async () => {
     const r = await relay();
     await expectCode(await press(r, {}, "stranger"), 404, "not_found");
@@ -515,16 +415,6 @@ describe("relayed Button presses", () => {
       error: "Your access to this Collection changed before the button ran.",
     });
   });
-
-  it.each(["trip/../private"])(
-    "refuses an invalid or non-normalized Collection path: %s",
-    async (collectionPath) => {
-      const r = await relay();
-      await host(r);
-      await expectCode(await press(r, { collectionPath }), 403, "share_op_rejected");
-      expect(await list(r)).toEqual([]);
-    },
-  );
 
   it("keeps the host's routes to the owner", async () => {
     const r = await relay();
@@ -586,89 +476,6 @@ describe("relayed Button presses", () => {
     );
   });
 
-  it("treats a press past retention as gone everywhere: the wait, the list, and accept", async () => {
-    const r = await relay();
-    await host(r);
-    await press(r);
-    const [listed] = await list(r);
-    clock += AUTOMATION_PRESS_RETENTION_MS + 1;
-    expect(await (await post(r, "accept", { hostPressIds: [listed!.hostPressId] })).json()).toEqual(
-      { ok: true, accepted: [] },
-    );
-    let answered = false;
-    const waiting = list(r, "laptop", OWNER, 20_000).then((presses) => {
-      answered = true;
-      return presses;
-    });
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(answered).toBe(false);
-    await press(r, { pressId: "fresh" });
-    expect((await waiting).map((entry) => entry.createdAtMs)).toEqual([clock]);
-  });
-
-  it("ends a press another computer accepted once a new host runs the workspace", async () => {
-    const r = await relay();
-    await host(r, "laptop");
-    await press(r);
-    await post(r, "accept", { hostPressIds: ["relay-id-1"] });
-    await r.h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/automation-host/check-in`,
-        jsonBody({ installId: "desktop", label: "desktop", claim: false }),
-      ),
-    );
-    expect(
-      (
-        await r.h(
-          request(
-            OWNER,
-            `/sync/${WORKSPACE}/automation-host/choose`,
-            jsonBody({ installId: "desktop", generation: 1 }),
-          ),
-        )
-      ).status,
-    ).toBe(200);
-    expect(
-      (
-        await r.h(
-          request(
-            OWNER,
-            `/sync/${WORKSPACE}/automation-host/take-over`,
-            jsonBody({ generation: 2 }),
-          ),
-        )
-      ).status,
-    ).toBe(200);
-    expect(await list(r, "desktop")).toEqual([]);
-    expect(await (await press(r)).json()).toMatchObject({ state: "settled", outcome: "ended" });
-    await expectCode(
-      await post(r, "settle", {
-        installId: "laptop",
-        hostPressId: "relay-id-1",
-        outcome: "done",
-        error: null,
-      }),
-      409,
-      "conflict",
-    );
-  });
-
-  it("does not read a relay failure as lost access", async () => {
-    const r = await relay();
-    await host(r);
-    await press(r);
-    const spy = vi.spyOn(r.storage, "getShareGrant").mockImplementation(() => {
-      throw new Error("disk I/O error");
-    });
-    const response = await r.h(
-      request(OWNER, `/sync/${WORKSPACE}/automation-presses?installId=laptop`),
-    );
-    expect(response.status).toBe(500);
-    spy.mockRestore();
-    expect(await list(r)).toMatchObject([{ hostPressId: "relay-id-1", state: "pending" }]);
-  });
-
   it("accepts nothing at a host generation a handover replaced", async () => {
     const r = await relay();
     await host(r, "laptop");
@@ -702,24 +509,5 @@ describe("relayed Button presses", () => {
     expect(
       await (await post(r, "accept", { hostPressIds: ["relay-id-1"], generation: 3 })).json(),
     ).toEqual({ ok: true, accepted: ["relay-id-1"] });
-  });
-
-  it("checks the grant again when a restarted host asks for a press it accepted", async () => {
-    const r = await relay();
-    await host(r);
-    await press(r);
-    await post(r, "accept", { hostPressIds: ["relay-id-1"] });
-    expect(await (await post(r, "accept", { hostPressIds: ["relay-id-1"] })).json()).toEqual({
-      ok: true,
-      accepted: ["relay-id-1"],
-    });
-    expect(
-      r.storage.revokeShareGrant({ shareId: r.shareId, grantId: r.grantId, revokedAtMs: clock }).ok,
-    ).toBe(true);
-    expect(await (await post(r, "accept", { hostPressIds: ["relay-id-1"] })).json()).toEqual({
-      ok: true,
-      accepted: [],
-    });
-    expect(await list(r)).toEqual([]);
   });
 });

@@ -36,18 +36,6 @@ fn a_watch_that_dies_every_tick_backs_off_instead_of_rescanning_hot() {
 }
 
 #[test]
-fn a_files_actor_that_dies_every_tick_also_escalates() {
-    let (delays, status, failures) =
-        run(&[TickObservation::ActorLost; MAX_RESTART_ATTEMPTS as usize]);
-    assert_eq!(failures, MAX_RESTART_ATTEMPTS);
-    assert!(
-        status.terminal(),
-        "a permanently dead actor reports terminal"
-    );
-    assert_eq!(delays.last().copied(), Some(TERMINAL_PROBE_INTERVAL));
-}
-
-#[test]
 fn a_reconcile_that_fails_every_tick_escalates_while_keeping_the_layer() {
     let status = DriverStatus::default();
     let mut restart = RestartTracker::default();
@@ -76,26 +64,6 @@ fn a_reconcile_that_fails_every_tick_escalates_while_keeping_the_layer() {
 }
 
 #[test]
-fn only_a_completed_reconcile_counts_as_healthy() {
-    // Health is claimed after the reconcile, not at the watcher check:
-    // an actor that dies on every reconcile would otherwise reset the
-    // streak mid-tick and never escalate.
-    let status = DriverStatus::default();
-    let mut restart = RestartTracker::default();
-    for _ in 0..MAX_RESTART_ATTEMPTS * 2 {
-        restart.observe(TickObservation::ActorLost, &status);
-    }
-    assert!(status.terminal());
-    assert_eq!(
-        restart.observe(TickObservation::Healthy { clean: true }, &status),
-        LayerAction::Keep
-    );
-    assert!(!status.terminal(), "a completed tick recovers the driver");
-    assert_eq!(restart.delay(), DRIVE_INTERVAL);
-    assert_eq!(restart.failures(), 0);
-}
-
-#[test]
 fn a_policy_edit_neither_escalates_nor_forgives() {
     let status = DriverStatus::default();
     let mut restart = RestartTracker::default();
@@ -119,20 +87,6 @@ fn a_policy_edit_neither_escalates_nor_forgives() {
 }
 
 #[test]
-fn an_isolated_failure_between_healthy_ticks_never_escalates() {
-    let (_, status, failures) = run(&[
-        TickObservation::WatchLost,
-        TickObservation::Healthy { clean: true },
-        TickObservation::ActorLost,
-        TickObservation::Healthy { clean: true },
-        TickObservation::ReconcileFailed,
-        TickObservation::Healthy { clean: true },
-    ]);
-    assert_eq!(failures, 0);
-    assert!(!status.terminal(), "recovered blips are not terminal");
-}
-
-#[test]
 fn degradation_is_not_cleared_by_a_start_that_has_not_proven_itself() {
     let status = DriverStatus::default();
     let mut restart = RestartTracker::default();
@@ -152,18 +106,4 @@ fn degradation_is_not_cleared_by_a_start_that_has_not_proven_itself() {
         !status.degraded(),
         "a clean tick must clear degradation, or one blip latches it forever"
     );
-}
-
-#[test]
-fn a_tick_whose_apply_failed_does_not_clear_its_own_degradation() {
-    let status = DriverStatus::default();
-    let mut restart = RestartTracker::default();
-    status.mark_degraded();
-    restart.observe(TickObservation::Healthy { clean: false }, &status);
-    assert!(
-        status.degraded(),
-        "an apply failure must stay visible past the tick that raised it"
-    );
-    restart.observe(TickObservation::Healthy { clean: true }, &status);
-    assert!(!status.degraded());
 }

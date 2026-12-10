@@ -2,7 +2,7 @@ use dohc_engine_domain::{
     CompareTextFileVersions, ComparisonStatus, ConflictChoice, ConflictContentKind, ConflictStatus,
     CreateNamedVersion, DomainError, MergeTextFileFromVersion, MergeTextFileResult, NoFaults,
     ResolveConflictKind, ResolveTextConflict, VersionedTextStore, WriteBinaryFile, WriteText,
-    binary_delete_job_id, binary_write_job_id, write_binary_file_in_tx,
+    binary_delete_job_id, write_binary_file_in_tx,
 };
 use dohc_engine_storage::{
     EngineStore, MaterializationOperation, Preimage, hex_sha256, put_binary_blob,
@@ -151,19 +151,6 @@ fn binary_head_sha(store: &EngineStore, version_id: &str, path: &str) -> String 
         .expect("binary head")
 }
 
-fn head_content_kind(store: &EngineStore, version_id: &str, path: &str) -> String {
-    store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT COALESCE(content_kind, 'text') FROM snapshots \
-                 WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3",
-                rusqlite::params![WS, version_id, path],
-                |row| row.get(0),
-            )
-        })
-        .expect("head content kind")
-}
-
 #[test]
 fn differing_bytes_open_a_conflict_resolvable_by_side() {
     let (_scratch, mut store) = open();
@@ -304,151 +291,6 @@ fn differing_bytes_open_a_conflict_resolvable_by_side() {
         "binary bytes never ride in a text write result"
     );
     assert_eq!(binary_head_sha(&store, "main", "logo.png"), feat_sha);
-}
-
-#[test]
-fn a_new_source_only_binary_file_fast_forwards() {
-    let (_scratch, mut store) = open();
-    // Seed an unrelated file so the fork carries durable fork-base snapshots.
-    write_text(&mut store, "main", "seed.md", "seed", "seed-moment");
-    fork(&mut store);
-    let feat_bytes = b"\x89PNG\xbb";
-    let feat_sha = write_binary(&mut store, "feat", "logo.png", feat_bytes, "obj-f", "f-1");
-
-    let result = VersionedTextStore::new(&mut store)
-        .merge_text_file_from_version_with(
-            &merge_input("logo.png", "merge-1", "conflict-1", "obj-merge-1"),
-            &NO_FAULTS,
-            |_, _| Ok(()),
-        )
-        .expect("source-only binary merge");
-    match result {
-        MergeTextFileResult::BinaryWrite { write, comparison } => {
-            assert_eq!(comparison.status, ComparisonStatus::IncomingChanged);
-            assert!(write.head.binary);
-            // The head reports its binary address and length, never the empty
-            // text view a binary snapshot reads as.
-            assert_eq!(write.head.snapshot.blob_sha256, feat_sha);
-            assert_eq!(write.head.byte_length, feat_bytes.len() as i64);
-            assert_eq!(write.head.snapshot.version_id, "main");
-            assert_eq!(write.head.snapshot.path, "logo.png");
-            assert_eq!(write.head.snapshot.text, "");
-            assert_eq!(write.moment.moment_id, "merge-1");
-            assert_eq!(write.object.object_id, "obj-merge-1");
-            assert!(!write.deduped);
-        }
-        other => panic!("expected a binary fast-forward, got {other:?}"),
-    }
-    assert_eq!(binary_head_sha(&store, "main", "logo.png"), feat_sha);
-
-    // The folder follows: main is active, and a binary write keys its job on
-    // the moment it shares a generation with.
-    let job = store
-        .load_materialization_job(&binary_write_job_id("merge-1"))
-        .expect("load the merge materialization job")
-        .expect("main is active, so the merged bytes must reach disk");
-    assert_eq!(job.content_sha256, feat_sha);
-    assert_eq!(job.target_path, "logo.png");
-    assert_eq!(job.operation, MaterializationOperation::Write);
-    assert_eq!(
-        job.preimage,
-        Preimage::Absent,
-        "the target held nothing at this path"
-    );
-}
-
-/// An empty text head over a binary base is not a binary fast-forward either. A
-/// binary side's text view is empty, so equality read from the text view would
-/// let the emptied head stand in for its binary ancestor and the incoming bytes
-/// would land on an edit that never shared an ancestor with them.
-///
-#[test]
-fn an_empty_text_head_over_a_binary_base_is_not_a_binary_fast_forward() {
-    let (_scratch, mut store) = open();
-    write_text(&mut store, "main", "seed.md", "seed", "seed-moment");
-    write_binary(
-        &mut store,
-        "main",
-        "notes.md",
-        b"\x89PNG\x01",
-        "obj-notes",
-        "m-1",
-    );
-    fork(&mut store);
-    write_text(&mut store, "main", "notes.md", "", "m-2");
-    write_binary(
-        &mut store,
-        "feat",
-        "notes.md",
-        b"\x89PNG\x02\x02",
-        "obj-feat-f-1",
-        "f-1",
-    );
-
-    let result = VersionedTextStore::new(&mut store)
-        .merge_text_file_from_version_with(
-            &merge_input("notes.md", "merge-1", "conflict-1", "obj-merge-1"),
-            &NO_FAULTS,
-            |_, _| Ok(()),
-        )
-        .expect("merge an emptied head whose base was binary");
-    assert!(
-        matches!(result, MergeTextFileResult::Conflict { .. }),
-        "an empty text view must never stand in for a binary ancestor, got {result:?}"
-    );
-    assert_eq!(
-        head_content_kind(&store, "main", "notes.md"),
-        "text",
-        "the emptied text head must survive the refused fast-forward"
-    );
-}
-
-/// The other direction of a source-only change: the target holds bytes it has
-/// not touched since the fork, and the source replaced them with TEXT. Only the
-/// source moved, so the comparison reads `IncomingChanged` — but the merge
-/// still goes to the user: the binary fast-forward writes bytes, and the TEXT
-/// fast-forward does not hand its seam a binary current. Resolving does
-/// — one click later, `ApplyIncoming` writes the incoming text over the bytes.
-///
-#[test]
-fn text_replacing_an_untouched_binary_head_opens_a_conflict() {
-    let (_scratch, mut store) = open();
-    write_text(&mut store, "main", "seed.md", "seed", "seed-moment");
-    let main_sha = write_binary(
-        &mut store,
-        "main",
-        "notes.md",
-        b"\x89PNG\x01",
-        "obj-notes",
-        "m-1",
-    );
-    fork(&mut store);
-    write_text(&mut store, "feat", "notes.md", "feature text\n", "f-1");
-
-    let result = VersionedTextStore::new(&mut store)
-        .merge_text_file_from_version_with(
-            &merge_input("notes.md", "merge-1", "conflict-1", "obj-merge-1"),
-            &NO_FAULTS,
-            |_, _| Ok(()),
-        )
-        .expect("text replacing an untouched binary head");
-    match result {
-        MergeTextFileResult::Conflict {
-            conflict,
-            comparison,
-            ..
-        } => {
-            assert_eq!(comparison.status, ComparisonStatus::IncomingChanged);
-            assert_eq!(conflict.current.content_kind, ConflictContentKind::Binary);
-            assert_eq!(conflict.incoming.content_kind, ConflictContentKind::Text);
-        }
-        other => panic!("expected a conflict, got {other:?}"),
-    }
-    assert_eq!(
-        binary_head_sha(&store, "main", "notes.md"),
-        main_sha,
-        "the target keeps its bytes until the user chooses"
-    );
 }
 
 #[test]

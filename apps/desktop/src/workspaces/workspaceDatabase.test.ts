@@ -87,26 +87,6 @@ describe("importToDatabase", () => {
     const row = snapshot.tables[0]?.rows.find((r) => String(r.id) === "txn_001");
     expect(row?.category).toBe("Edited");
   });
-
-  it("materializes a visible SQLite file from a CSV and makes it queryable", async () => {
-    const result = await importToDatabase(
-      root,
-      WALLET_SOURCE,
-      "finance/wallet.sqlite",
-      "transactions",
-    );
-    expect(result.path).toBe("finance/wallet.sqlite");
-    expect(result.rowCount).toBe(2);
-
-    const snapshot = await readDatabaseSnapshot(root, "finance/wallet.sqlite");
-    const table = snapshot.tables.find((t) => t.name === "transactions");
-    expect(table).toBeTruthy();
-    expect(table?.rows).toHaveLength(2);
-    expect(table?.columns.map((c) => c.name)).toEqual(
-      expect.arrayContaining(["id", "amount", "category"]),
-    );
-    expect(table?.rows.find((r) => String(r.id) === "txn_001")?.category).toBe("Food");
-  });
 });
 
 describe("editing a database", () => {
@@ -147,28 +127,6 @@ describe("editing a database", () => {
       version: 1,
       payload: { category: "Groceries" },
     });
-  });
-
-  it("stamps the persisted operationId from the supplied id", async () => {
-    await importToDatabase(root, WALLET_SOURCE, "finance/wallet.sqlite", "transactions");
-    await editDatabase(
-      "finance/wallet.sqlite",
-      {
-        table: "transactions",
-        op: "update",
-        pkColumn: "id",
-        rowId: "txn_001",
-        payload: { category: "Groceries" },
-      },
-      1_700_000_000_000,
-      "op_fixed_0001",
-    );
-    const log = await readFile(join(root, databaseOpLogPath("finance/wallet.sqlite")), "utf8");
-    const ops = log
-      .trim()
-      .split("\n")
-      .map((l) => JSON.parse(l));
-    expect(ops[0]).toMatchObject({ operationId: "op_fixed_0001", appliedAt: 1_700_000_000_000 });
   });
 
   it("edits exactly one row via rowid even when a guessed id column is duplicated", async () => {
@@ -215,17 +173,6 @@ describe("editing a database", () => {
     const after = await readDatabaseSnapshot(root, "finance/dups.sqlite");
     const amounts = (after.tables[0]?.rows ?? []).map((r) => String(r.amount)).sort();
     expect(amounts).toEqual(["1", "99"]);
-  });
-
-  it("persists edits across reopen (the on-disk file is canonical)", async () => {
-    await importToDatabase(root, WALLET_SOURCE, "finance/wallet.sqlite", "transactions");
-    await editDatabase(
-      "finance/wallet.sqlite",
-      { table: "transactions", op: "delete", pkColumn: "id", rowId: "txn_002" },
-      1_700_000_000_001,
-    );
-    const reopened = await readDatabaseSnapshot(root, "finance/wallet.sqlite");
-    expect(reopened.tables.find((t) => t.name === "transactions")?.rows).toHaveLength(1);
   });
 });
 

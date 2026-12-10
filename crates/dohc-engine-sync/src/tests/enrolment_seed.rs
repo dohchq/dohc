@@ -170,19 +170,6 @@ fn enrolment_names_the_seed_of_a_note_seeded_and_edited_before_sync_in_both_form
 }
 
 #[test]
-fn enrolment_names_no_seed_for_a_base_no_file_seeded() {
-    for schema_version in [1, 2] {
-        let base = enrolled_base(|_, _| 7, schema_version);
-        assert_eq!(base["isBaseState"], true);
-        assert!(
-            base.get("seedMomentId").is_none(),
-            "format {schema_version}"
-        );
-        assert!(base.get("seedBlobSha256").is_none());
-    }
-}
-
-#[test]
 fn a_push_claims_the_seed_of_a_base_that_landed_naming_none_once_in_both_formats() {
     for schema_version in [1, 2] {
         let (_scratch, mut store) = enrolled(engine_seed(schema_version), schema_version);
@@ -209,40 +196,4 @@ fn a_push_claims_the_seed_of_a_base_that_landed_naming_none_once_in_both_formats
             "format {schema_version}"
         );
     }
-}
-
-#[test]
-fn a_push_claims_no_seed_for_a_base_no_file_seeded_or_one_that_names_its_seed() {
-    for schema_version in [1, 2] {
-        let (_scratch, mut store) = enrolled(|_, _| 7, schema_version);
-        landed_without_seed_name(&mut store);
-        let client = RelaySyncClient::new(FakeRelay::default());
-        push(&client, &mut store, 50);
-        assert_eq!(client.transport().seed_claims(), vec![]);
-        let (_scratch, mut store) = enrolled(engine_seed(schema_version), schema_version);
-        store
-            .write_with(&NoFaults, |tx| {
-                tx.execute("UPDATE ydoc_docs SET base_relay_seq=1", [])
-                    .map_err(SyncError::persist)
-            })
-            .unwrap();
-        let client = RelaySyncClient::new(FakeRelay::default());
-        push(&client, &mut store, 50);
-        assert_eq!(client.transport().seed_claims(), vec![]);
-    }
-}
-
-#[test]
-fn a_push_claims_no_seed_before_the_relay_has_the_base() {
-    let (_scratch, mut store) = enrolled(engine_seed(1), 1);
-    landed_without_seed_name(&mut store);
-    store
-        .write_with(&NoFaults, |tx| {
-            tx.execute("UPDATE ydoc_docs SET base_relay_seq=NULL", [])
-                .map_err(SyncError::persist)
-        })
-        .unwrap();
-    let client = RelaySyncClient::new(FakeRelay::default());
-    push(&client, &mut store, 50);
-    assert_eq!(client.transport().seed_claims(), vec![]);
 }

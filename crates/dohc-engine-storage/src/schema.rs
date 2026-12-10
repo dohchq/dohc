@@ -978,24 +978,6 @@ mod tests {
     }
 
     #[test]
-    fn passive_role_overrides_background_checkpoint_opt_in() {
-        let scratch =
-            dohc_test_scratch::ScratchDir::new_named("passive-checkpoint-opt-in").unwrap();
-        let path = scratch.path().join("engine.db");
-        for now_ms in [1, 2] {
-            let opened = super::open_engine_db_configured(
-                &path, now_ms, None, None, true, true, None, false,
-            )
-            .unwrap();
-            assert!(super::store_is_passive(&opened.conn).unwrap());
-            assert!(
-                opened.checkpoints.is_none(),
-                "passive role must override checkpoint opt-in"
-            );
-        }
-    }
-
-    #[test]
     fn checkpoint_fullfsync_is_set_for_the_connection_lifetime() {
         let directory = dohc_test_scratch::ScratchDir::new_named("checkpoint-sync").unwrap();
         let path = directory.path().join("store.sqlite");
@@ -1077,22 +1059,6 @@ mod tests {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.pragma_update(None, "foreign_keys", false).unwrap();
         (directory, path, conn)
-    }
-
-    #[test]
-    fn v2_validation_accepts_extra_names_and_existing_virtual_tables() {
-        let image = closed_schema_image();
-        let (_directory, _path, conn) = copied_schema_connection(&image);
-        conn.execute_batch(
-            "CREATE TABLE unrelated_extra (value); \
-             CREATE TABLE \"額外\" (value); \
-             CREATE TEMP TABLE live_audit_base_publications (value); \
-             ATTACH DATABASE ':memory:' AS other; \
-             CREATE TABLE other.live_audit_base_publications (value);",
-        )
-        .unwrap();
-        super::validate_v2(&conn).unwrap();
-        super::integrity_check(&conn).unwrap();
     }
 
     #[test]

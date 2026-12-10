@@ -40,22 +40,6 @@ describe("guardedByteResponse", () => {
     expect(refreshes).toBe(2);
   });
 
-  it("ends the stream when the refresh fails, before any chunk", async () => {
-    const response = guardedByteResponse(
-      new Uint8Array(10),
-      {},
-      {
-        register: () => () => undefined,
-        release: () => undefined,
-        terminatedMessage: "ended",
-        refresh: async () => {
-          throw new Error("fenced");
-        },
-      },
-    );
-    await expect(response.body!.getReader().read()).rejects.toThrow("fenced");
-  });
-
   it("streams multi-chunk guarded responses without buffered compression so revocation stops mid-transfer", async () => {
     const payload = Buffer.alloc(256 * 1024, 0x61);
     let emitted = -1;

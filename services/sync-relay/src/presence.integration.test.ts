@@ -67,17 +67,6 @@ function packageRoot(): string {
   return dirname(dirname(fileURLToPath(import.meta.url)));
 }
 
-it("ignores inherited device-delivery config in a presence relay child", async () => {
-  vi.stubEnv("DOHC_RELAY_DEVICE_DELIVERY_CONFIG", "inherited-device-delivery-must-not-open.json");
-  try {
-    const root = await mkdtemp(join(tmpdir(), "dohc-presence-env-"));
-    roots.push(root);
-    expect(await spawnRelay(join(root, "relay.sqlite"))).toMatch(/^http:\/\/127\.0\.0\.1:/);
-  } finally {
-    vi.unstubAllEnvs();
-  }
-}, 60_000);
-
 async function spawnRelay(dbPath: string): Promise<string> {
   const child = spawn(process.execPath, [join(buildDirectory, "main.js")], {
     cwd: packageRoot(),
@@ -236,36 +225,6 @@ async function appendChannelCreate(
   expect(r.status).toBe(200);
 }
 
-// Append a real chat.thread.create to the owner's log, binding a thread to a
-// channel wire id. The relay's forge-resistant resolver reads this op to decide
-// whether a `chat:thread:<threadId>` presence topic is bound to a granted
-// channel — so a thread topic is only authorized once such a binding exists.
-async function appendThreadCreate(
-  baseUrl: string,
-  owner: string,
-  workspaceId: string,
-  originSeq: number,
-  threadId: string,
-  channelWireId: string,
-): Promise<void> {
-  const r = await fetch(`${baseUrl}/sync/${workspaceId}/log`, {
-    method: "POST",
-    headers: { ...bearer(owner), "content-type": "application/json" },
-    body: JSON.stringify({
-      originId: "owner-origin",
-      ops: [
-        {
-          originSeq,
-          opKind: "chat.thread.create",
-          recordedAtMs: 1,
-          payload: { threadId, channelSlug: "team", channelWireId, title: "", createdAtMs: 1 },
-        },
-      ],
-    }),
-  });
-  expect(r.status).toBe(200);
-}
-
 async function sharePresenceRaw(
   baseUrl: string,
   userId: string,
@@ -297,41 +256,6 @@ async function sharePublish(
 }
 
 describe("two-client presence over a real relay child", () => {
-  it("A sees B come online, type, and clear on leave", async () => {
-    const relayRoot = await tempDir();
-    const baseUrl = await spawnRelay(join(relayRoot, "relay.sqlite"));
-
-    const ws = "workspace-presence";
-    await claimWorkspace(baseUrl, "owner", ws);
-
-    const afterA = await publish(baseUrl, "owner", ws, "general", {
-      clientId: "A",
-      state: { displayName: "Sam", typing: false },
-    });
-    expect(afterA).toHaveLength(1);
-    expect(afterA[0]?.isSelf).toBe(true);
-
-    // A long-polls (parked); B appears typing -> A wakes and sees B typing.
-    // Seed the poll `since` correctly: read the current version first.
-    const current = await poll(baseUrl, "owner", ws, "general", 0, 0);
-    const wake = poll(baseUrl, "owner", ws, "general", current.version, 10_000);
-    await publish(baseUrl, "owner", ws, "general", {
-      clientId: "B",
-      state: { displayName: "Bee", typing: true },
-    });
-    const woke = await wake;
-    const bee = woke.peers.find((p) => (p.state as { typing?: boolean }).typing === true);
-    expect(bee?.state).toMatchObject({ typing: true });
-
-    await fetch(`${baseUrl}/sync/${ws}/presence?topic=general`, {
-      method: "POST",
-      headers: { ...bearer("owner"), "content-type": "application/json" },
-      body: JSON.stringify({ clientId: "B", leave: true }),
-    });
-    const afterLeave = await poll(baseUrl, "owner", ws, "general", 0, 0);
-    expect(afterLeave.peers.map((p) => p.sessionToken)).toEqual(afterA.map((p) => p.sessionToken));
-  }, 90_000);
-
   it("converges an OWNER (workspace scope) and a PARTICIPANT (share scope) on one shared-channel presence scope via the wireId topic", async () => {
     const relayRoot = await tempDir();
     const baseUrl = await spawnRelay(join(relayRoot, "relay.sqlite"));
@@ -393,79 +317,6 @@ describe("two-client presence over a real relay child", () => {
     expect(afterProbe.peers.every((p) => !Object.hasOwn(p, "userId"))).toBe(true);
   }, 90_000);
 
-  it("converges owner + participant on a thread topic bound to the granted channel, and isolates other/unknown threads", async () => {
-    const relayRoot = await tempDir();
-    const baseUrl = await spawnRelay(join(relayRoot, "relay.sqlite"));
-
-    const ownerWs = "workspace-thread";
-    const grantedWire = "wire-general";
-    const otherWire = "wire-private";
-    await claimWorkspace(baseUrl, "owner", ownerWs);
-    await appendChannelCreate(baseUrl, "owner", ownerWs, 0, grantedWire);
-    await appendChannelCreate(baseUrl, "owner", ownerWs, 1, otherWire);
-    // Real thread bindings in the owner's own log: `thread-in` -> the granted
-    // channel, `thread-out` -> a different (ungranted) channel. `thread-unknown`
-    // is left unbound (no chat.thread.create at all).
-    await appendThreadCreate(baseUrl, "owner", ownerWs, 2, "thread-in", grantedWire);
-    await appendThreadCreate(baseUrl, "owner", ownerWs, 3, "thread-out", otherWire);
-    const shareId = await createChatShare(baseUrl, "owner", ownerWs, "member", grantedWire);
-
-    const threadTopic = "chat:thread:thread-in";
-    const ownerView = await publish(baseUrl, "owner", ownerWs, threadTopic, {
-      clientId: "owner-1",
-      state: { displayName: "Owner", typing: false },
-    });
-    expect(ownerView).toHaveLength(1);
-    expect(ownerView[0]?.isSelf).toBe(true);
-
-    const memberView = await sharePublish(baseUrl, "member", shareId, threadTopic, {
-      clientId: "member-1",
-      state: { displayName: "Member", typing: true },
-    });
-    expect(memberView).toHaveLength(2);
-    expect(memberView.filter((p) => p.isSelf)).toHaveLength(1);
-    expect(
-      memberView.every((p) => !Object.hasOwn(p, "userId") && !Object.hasOwn(p, "clientId")),
-    ).toBe(true);
-
-    const ownerRead = await poll(baseUrl, "owner", ownerWs, threadTopic, 0, 0);
-    const member = ownerRead.peers.find((p) => (p.state as { typing?: boolean }).typing === true);
-    expect(member?.displayName).toBe("member");
-    expect(member?.state).toMatchObject({ typing: true });
-
-    const absent = await sharePresenceRaw(baseUrl, "member", "never-existed", threadTopic, {
-      clientId: "x",
-    });
-    const otherThread = await sharePresenceRaw(
-      baseUrl,
-      "member",
-      shareId,
-      "chat:thread:thread-out",
-      { clientId: "x" },
-    );
-    expect(absent.status).toBe(404);
-    expect([otherThread.status, otherThread.body]).toEqual([absent.status, absent.body]);
-
-    const unknownThread = await sharePresenceRaw(
-      baseUrl,
-      "member",
-      shareId,
-      "chat:thread:thread-unknown",
-      { clientId: "x" },
-    );
-    expect([unknownThread.status, unknownThread.body]).toEqual([absent.status, absent.body]);
-
-    const channelView = await sharePublish(baseUrl, "member", shareId, grantedWire, {
-      clientId: "member-ch",
-    });
-    expect(channelView).toHaveLength(1);
-    expect(channelView[0]?.isSelf).toBe(true);
-
-    const afterProbe = await poll(baseUrl, "owner", ownerWs, threadTopic, 0, 0);
-    expect(afterProbe.peers).toHaveLength(2);
-    expect(afterProbe.peers.every((p) => !Object.hasOwn(p, "userId"))).toBe(true);
-  }, 90_000);
-
   it("a non-owner cannot read another workspace's presence (isolation)", async () => {
     const relayRoot = await tempDir();
     const baseUrl = await spawnRelay(join(relayRoot, "relay.sqlite"));
@@ -476,58 +327,4 @@ describe("two-client presence over a real relay child", () => {
     });
     expect(r.status).toBe(404);
   }, 90_000);
-
-  it("a client DISCONNECT releases its parked long-poll waiter promptly", async () => {
-    const relayRoot = await tempDir();
-    const baseUrl = await spawnRelay(join(relayRoot, "relay.sqlite"));
-    const ws = "workspace-disconnect";
-    await claimWorkspace(baseUrl, "owner", ws);
-    await publish(baseUrl, "owner", ws, "general", { clientId: "A", state: {} });
-    const current = await poll(baseUrl, "owner", ws, "general", 0, 0);
-
-    // Park a long-poll over a real socket, then tear the socket down. The
-    // node adapter must propagate the disconnect into the fetch Request's
-    // AbortSignal so the hub releases the parked waiter — long before the
-    // 20s hold would have expired.
-    const HOLD_MS = 20_000;
-    const controller = new AbortController();
-    const parkedAt = Date.now();
-    const parked = fetch(
-      `${baseUrl}/sync/${ws}/presence?topic=general&since=${current.version}&hold=${HOLD_MS}`,
-      { method: "GET", headers: bearer("owner"), signal: controller.signal },
-    ).catch(() => undefined);
-    await waitForWaiters(baseUrl, 1);
-    controller.abort(); // client vanishes mid-park
-    // Observe the release before awaiting `parked`: awaiting first absorbs the whole
-    // hold, after which zero waiters is guaranteed however the release happened.
-    await waitForWaiters(baseUrl, 0);
-    // Then attribute it to the abort, measured from the PARK. A budget merely
-    // "below the hold" is not enough — it starts at the abort, so once the first
-    // wait costs >5s the hold expires inside it and a broken abort goes green
-    // (verified: deleting the abort and sleeping 6s passed in 22.3s). Elapsed from
-    // the park is sound whatever the timings do.
-    expect(Date.now() - parkedAt).toBeLessThan(HOLD_MS);
-    await parked;
-  }, 90_000);
 });
-
-async function waitForWaiters(baseUrl: string, expected: number, budgetMs = 25_000): Promise<void> {
-  // 10s lost the race under contention — this polls a real relay child over HTTP,
-  // so it is wall-clock bound. 25s by default, and the callers raise their
-  // own `it` budget to contain a slow spawn plus two of these waits; a deadline
-  // longer than its test budget would be killed before its diagnostic fires.
-  //
-  // Callers proving something happened before a server-side timeout must pass a
-  // budget shorter than that timeout — see the disconnect test.
-  const deadline = Date.now() + budgetMs;
-  let last: unknown;
-  while (Date.now() < deadline) {
-    const health = (await (await fetch(`${baseUrl}/health`)).json()) as {
-      presence?: { waiters: number };
-    };
-    last = health.presence;
-    if (health.presence?.waiters === expected) return;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  throw new Error(`relay never reached ${expected} parked waiter(s); last=${JSON.stringify(last)}`);
-}

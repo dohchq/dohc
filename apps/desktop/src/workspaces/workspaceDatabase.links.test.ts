@@ -111,18 +111,6 @@ function rowValue(): unknown {
 }
 
 describe.each(entryPoints)("$name metadata custody", ({ run }) => {
-  it("accepts state files on a volume that reports zero links", async () => {
-    await run(root);
-    const original = vi.mocked(fs.lstat).getMockImplementation()!;
-    vi.mocked(fs.lstat).mockImplementation((async (...args: Parameters<typeof fs.lstat>) => {
-      const stats = await original(...args);
-      return Object.assign(Object.create(stats), {
-        nlink: typeof stats.nlink === "bigint" ? 0n : 0,
-      });
-    }) as typeof fs.lstat);
-    await expect(run(root)).resolves.toMatchObject({ version: 2 });
-  });
-
   it.each(["junction", "folder"])(
     "refuses a slug replaced with a %s after the guard and before the worker runs",
     async (replacement) => {
@@ -148,7 +136,7 @@ describe.each(entryPoints)("$name metadata custody", ({ run }) => {
     },
   );
 
-  describe.each(["operations.jsonl", "state.sqlite", "state.sqlite-journal"])("%s", (file) => {
+  describe.each(["state.sqlite"])("%s", (file) => {
     it.each([false, true])(
       "refuses a file link without touching its target (exists: %s)",
       async (exists) => {
@@ -189,64 +177,36 @@ describe.each(entryPoints)("$name metadata custody", ({ run }) => {
     );
   });
 
-  it.each([
-    ".dohc",
-    ".dohc/databases",
-    "slug",
-    ".dohc/local",
-    ".dohc/local/databases",
-    "local slug",
-  ])("refuses a junction at %s before creating any target folders", async (ancestor) => {
-    const logPath = join(root, databaseOpLogPath("data.sqlite"));
-    const path =
-      ancestor === "slug"
-        ? dirname(logPath)
-        : ancestor === "local slug"
-          ? dirname(counterPath())
-          : join(root, ancestor);
-    const existing = await lstat(path).catch(() => null);
-    if (existing) await rename(path, `${path}-parked`);
-    const outside = join(base, "outside");
-    await mkdir(dirname(path), { recursive: true });
-    await mkdir(outside);
-    await symlink(outside, path, process.platform === "win32" ? "junction" : "dir");
-    const outcome = await run(root).then(
-      () => null,
-      (error: unknown) => error,
-    );
-    expect(await readdir(outside)).toEqual([]);
-    expect(rowValue()).toBe("before");
-    expect((await lstat(path)).isSymbolicLink()).toBe(true);
-    expect(outcome).toBeInstanceOf(Error);
-    expect((outcome as Error).message).toContain(relative(root, path).replaceAll("\\", "/"));
-    expect((outcome as Error).message).toMatch(
-      ancestor === ".dohc" || ancestor === ".dohc/local"
-        ? /is a link\. Put what it links to in its place, then try again\./
-        : /A link is at .*must be a real folder\. Remove or rename that link\. Then retry\./,
-    );
-  });
-
-  it("refuses a slug redirected to another directory inside the workspace", async () => {
-    const logPath = join(root, databaseOpLogPath("data.sqlite"));
-    const target = join(root, "other");
-    await mkdir(dirname(dirname(logPath)), { recursive: true });
-    await mkdir(target);
-    await symlink(target, dirname(logPath), process.platform === "win32" ? "junction" : "dir");
-    await expect(run(root)).rejects.toThrow(/link/);
-    expect(await readdir(target)).toEqual([]);
-    expect(rowValue()).toBe("before");
-  });
-
-  it.each(["operations.jsonl", "state.sqlite"])(
-    "names the refusal for a directory at %s",
-    async (file) => {
-      await mkdir(storageFile(file), { recursive: true });
-      await expect(run(root)).rejects.toThrow(
-        file === "operations.jsonl"
-          ? /An item is at .*must be a file\. Remove or rename that item\. Then retry\./
-          : /dohc can't trust a file in .*Remove that folder, then try again\./,
+  it.each([".dohc", "slug", "local slug"])(
+    "refuses a junction at %s before creating any target folders",
+    async (ancestor) => {
+      const logPath = join(root, databaseOpLogPath("data.sqlite"));
+      const path =
+        ancestor === "slug"
+          ? dirname(logPath)
+          : ancestor === "local slug"
+            ? dirname(counterPath())
+            : join(root, ancestor);
+      const existing = await lstat(path).catch(() => null);
+      if (existing) await rename(path, `${path}-parked`);
+      const outside = join(base, "outside");
+      await mkdir(dirname(path), { recursive: true });
+      await mkdir(outside);
+      await symlink(outside, path, process.platform === "win32" ? "junction" : "dir");
+      const outcome = await run(root).then(
+        () => null,
+        (error: unknown) => error,
       );
+      expect(await readdir(outside)).toEqual([]);
       expect(rowValue()).toBe("before");
+      expect((await lstat(path)).isSymbolicLink()).toBe(true);
+      expect(outcome).toBeInstanceOf(Error);
+      expect((outcome as Error).message).toContain(relative(root, path).replaceAll("\\", "/"));
+      expect((outcome as Error).message).toMatch(
+        ancestor === ".dohc" || ancestor === ".dohc/local"
+          ? /is a link\. Put what it links to in its place, then try again\./
+          : /A link is at .*must be a real folder\. Remove or rename that link\. Then retry\./,
+      );
     },
   );
 

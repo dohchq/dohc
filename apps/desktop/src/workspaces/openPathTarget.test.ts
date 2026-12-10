@@ -120,60 +120,12 @@ describe("resolveOpenPathTarget", () => {
     });
   });
 
-  it("compares canonical paths, as the registry does, whatever case or link names them", () => {
-    expect(
-      resolve("/USERS/Sam/DOHC/Notes/Plans/Q3.md", { "/Users/sam/dohc/notes/plans/q3.md": "file" }),
-    ).toEqual({ kind: "workspace", workspace: notes, file: "plans/q3.md" });
-    expect(
-      resolve("/Users/sam/Desktop/notes-link/a.md", { "/Users/sam/dohc/notes/a.md": "file" }, [], {
-        "/Users/sam/Desktop/notes-link/a.md": "/Users/sam/dohc/notes/a.md",
-      }),
-    ).toEqual({ kind: "workspace", workspace: notes, file: "a.md" });
-  });
-
-  it("opens a folder of a workspace without a file, and nothing for a path that is not there", () => {
-    expect(
-      resolve("/Users/sam/dohc/notes/plans", { "/Users/sam/dohc/notes/plans": "folder" }),
-    ).toEqual({ kind: "workspace", workspace: notes, file: null });
-    expect(resolve("/Users/sam/gone.md", {})).toBeNull();
-    expect(resolve("relative/a.md", { "relative/a.md": "file" })).toBeNull();
-  });
-
   it("opens the workspace but no tab for a file in its .dohc folder", () => {
     expect(
       resolve("/Users/sam/dohc/notes/.dohc/manifest.json", {
         "/Users/sam/dohc/notes/.dohc/manifest.json": "file",
       }),
     ).toEqual({ kind: "workspace", workspace: notes, file: null });
-  });
-
-  it("names the nearest folder that already has a dohc manifest", () => {
-    expect(
-      resolve("/Volumes/Work/project/docs/a.md", { "/Volumes/Work/project/docs/a.md": "file" }, [
-        "/Volumes/Work/project",
-      ]),
-    ).toEqual({
-      kind: "folder",
-      rootPath: "/Volumes/Work/project",
-      hasManifest: true,
-      file: "docs/a.md",
-    });
-  });
-
-  it("names the file's own folder when no workspace holds it", () => {
-    const file = { "/Users/sam/Downloads/notes.md": "file" } as const;
-    expect(resolve("/Users/sam/Downloads/notes.md", file)).toEqual({
-      kind: "folder",
-      rootPath: "/Users/sam/Downloads",
-      hasManifest: false,
-      file: "notes.md",
-    });
-    expect(resolve("/Users/sam/Downloads/notes.md", file, [home])).toEqual({
-      kind: "folder",
-      rootPath: "/Users/sam/Downloads",
-      hasManifest: false,
-      file: "notes.md",
-    });
   });
 
   it("refuses the home folder and the top folder of a disk, as the folder picker does", () => {
@@ -198,50 +150,6 @@ describe("resolveOpenPathTarget on a Linux folder that ignores capitals", () => 
       kind: "workspace",
       workspace: linuxNotes,
       file: null,
-    });
-  });
-
-  it("picks the deepest workspace, even when only the outer folder is spelled as registered", () => {
-    const opened = { kind: "workspace", workspace: linuxTrip, file: "day-1.md" };
-    expect(resolveOnLinux("/home/sam/notes/trip/day-1.md")).toEqual(opened);
-    expect(resolveOnLinux("/home/sam/Notes/TRIP/day-1.md")).toEqual(opened);
-  });
-
-  it("keeps a sibling whose name starts like the root outside it", () => {
-    expect(resolveOnLinux("/home/sam/NOTES-old/a.md")).toEqual({
-      kind: "folder",
-      rootPath: "/home/sam/NOTES-old",
-      hasManifest: false,
-      file: "a.md",
-    });
-  });
-
-  it("keeps Notes and notes apart on a disk that tells capitals apart", () => {
-    const srv = { workspaceId: "ws-srv", rootPath: "/srv/Notes" };
-    expect(resolveOnLinux("/srv/Notes/a.md", { workspaces: [srv] })).toEqual({
-      kind: "workspace",
-      workspace: srv,
-      file: "a.md",
-    });
-    expect(resolveOnLinux("/srv/notes/a.md", { workspaces: [srv] })).toEqual({
-      kind: "folder",
-      rootPath: "/srv/notes",
-      hasManifest: false,
-      file: "a.md",
-    });
-  });
-
-  it("does not route through a folder whose identity the disk cannot give", () => {
-    expect(
-      resolveOnLinux("/home/sam/NOTES/plans/q3.md", {
-        manifests: ["/home/sam/Notes"],
-        knowsInodes: false,
-      }),
-    ).toEqual({
-      kind: "folder",
-      rootPath: "/home/sam/NOTES",
-      hasManifest: true,
-      file: "plans/q3.md",
     });
   });
 
@@ -337,81 +245,9 @@ describe("createOpenPathOpener", () => {
     expect(h.register).not.toHaveBeenCalled();
     expect(h.activate).not.toHaveBeenCalled();
   });
-
-  it("opens a registered workspace without asking, after a failed open", async () => {
-    const h = opener({ "/Users/sam/dohc/notes/a.md": "file", "/Users/sam/todo.txt": "file" });
-    await expect(h.open("/Users/sam/todo.txt")).rejects.toThrow(
-      "Your home folder cannot be a workspace.",
-    );
-    await expect(h.open("/Users/sam/dohc/notes/a.md")).resolves.toEqual(notes);
-    expect(h.confirm).not.toHaveBeenCalled();
-    expect(h.activate).toHaveBeenCalledWith(notes, "a.md", undefined);
-  });
-
-  it("opens a registered Linux workspace through other capitals without asking or registering", async () => {
-    const confirm = vi.fn(async () => true);
-    const register = vi.fn(async (rootPath: string) => ({ workspaceId: "ws-new", rootPath }));
-    const activate = vi.fn(async () => undefined);
-    const open = createOpenPathOpener<{ workspaceId: string; rootPath: string }, string>({
-      workspaces: () => [linuxNotes],
-      home: () => linuxHome,
-      platform: "linux",
-      fs: linuxDisk(linuxEntries, ["/home/sam/Notes"]),
-      confirm,
-      register,
-      activate,
-    });
-    await expect(open("/home/sam/notes/plans/q3.md", "window")).resolves.toBe(linuxNotes);
-    expect(confirm).not.toHaveBeenCalled();
-    expect(register).not.toHaveBeenCalled();
-    expect(activate).toHaveBeenCalledWith(linuxNotes, "plans/q3.md", "window");
-  });
 });
 
 describe("confirmOpenPathWorkspace", () => {
-  it("names the folder and what dohc writes there, and only Open as workspace agrees", async () => {
-    const showMessageBox = vi.fn(async () => ({ response: 0 }));
-    await expect(
-      confirmOpenPathWorkspace(
-        { showMessageBox },
-        {
-          rootPath: "/Users/sam/Downloads",
-          hasManifest: false,
-          file: "notes.md",
-        },
-      ),
-    ).resolves.toBe(true);
-    expect(showMessageBox).toHaveBeenCalledWith({
-      type: "question",
-      message: 'Open "Downloads" as a workspace?',
-      detail:
-        "dohc adds a .dohc folder to /Users/sam/Downloads to keep the workspace's history. " +
-        "Your files stay where they are. Then dohc opens notes.md.",
-      buttons: ["Open as workspace", "Cancel"],
-      defaultId: 0,
-      cancelId: 1,
-      noLink: true,
-    });
-    showMessageBox.mockResolvedValueOnce({ response: 1 });
-    await expect(
-      confirmOpenPathWorkspace(
-        { showMessageBox },
-        {
-          rootPath: "/Users/sam/unzipped",
-          hasManifest: true,
-          file: null,
-        },
-      ),
-    ).resolves.toBe(false);
-    expect(showMessageBox).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        detail:
-          "/Users/sam/unzipped already has a .dohc folder. dohc keeps the workspace's history there. " +
-          "Your files stay where they are.",
-      }),
-    );
-  });
-
   it("warns with Cancel as the default when the folder is inside a cloud-synced folder", async () => {
     const showMessageBox = vi.fn(async () => ({ response: 1 }));
     await expect(

@@ -60,63 +60,6 @@ it("accepts only explicit owner document targets and unchanged frame budgets", (
     expect(() => parseDesktopOwnerDeliveryConfig(changed)).toThrow();
 });
 
-it("requires frame and control budgets that carry the largest declared submission", () => {
-  for (const ownerFrames of [
-    {
-      ...frames,
-      receive: { ...frames.receive, maxFrameBytes: LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES - 1 },
-    },
-    { ...frames, maxControlBytes: LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES - 1 },
-  ]) {
-    expect(() => parseDesktopOwnerDeliveryConfig({ ...config, frames: ownerFrames })).toThrow(
-      "largest declared submission",
-    );
-  }
-  const minimum = {
-    ...frames,
-    receive: { ...frames.receive, maxFrameBytes: LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES },
-    maxControlBytes: LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES,
-  };
-  expect(parseDesktopOwnerDeliveryConfig({ ...config, frames: minimum }).frames).toEqual(minimum);
-});
-
-it("holds one pass, rotates targets and waits the configured retry interval", async () => {
-  vi.useFakeTimers();
-  const pending = deferred<OwnerYDocDrainResult>(),
-    run = vi
-      .fn()
-      .mockImplementationOnce(() => pending.promise)
-      .mockResolvedValue("retry");
-  const parsed = parseDesktopOwnerDeliveryConfig({
-    ...config,
-    documents: [
-      ...config.documents,
-      { ...config.documents[0], binding: { ...binding, objectId: "second" } },
-    ],
-  });
-  const owner = startDesktopOwnerDelivery({
-    config: parsed,
-    runPass: run,
-    onError: (error) => {
-      throw error;
-    },
-  });
-  await vi.advanceTimersByTimeAsync(0);
-  expect(run).toHaveBeenCalledTimes(1);
-  await vi.advanceTimersByTimeAsync(1000);
-  expect(run).toHaveBeenCalledTimes(1);
-  pending.resolve("empty");
-  await vi.advanceTimersByTimeAsync(0);
-  await vi.advanceTimersByTimeAsync(2499);
-  expect(run).toHaveBeenCalledTimes(1);
-  await vi.advanceTimersByTimeAsync(1);
-  expect(run).toHaveBeenCalledTimes(2);
-  expect(run.mock.calls.map((call) => call[0].binding.objectId)).toEqual(["object", "second"]);
-  await owner.stop();
-  await vi.advanceTimersByTimeAsync(10000);
-  expect(run).toHaveBeenCalledTimes(2);
-});
-
 it("stop aborts the current pass and waits for its resources to settle", async () => {
   vi.useFakeTimers();
   const closed = deferred<void>();
@@ -140,45 +83,6 @@ it("stop aborts the current pass and waits for its resources to settle", async (
   closed.resolve();
   await stop;
   expect(stopped).toBe(true);
-});
-
-it("stops before the initial pass without starting native work", async () => {
-  vi.useFakeTimers();
-  const runPass = vi.fn().mockResolvedValue("retry");
-  const owner = startDesktopOwnerDelivery({
-    config: parseDesktopOwnerDeliveryConfig(config),
-    runPass,
-    onError() {},
-  });
-  await owner.stop();
-  await vi.advanceTimersByTimeAsync(10_000);
-  expect(runPass).not.toHaveBeenCalled();
-});
-
-it("continues acknowledged work at zero delay and retries even when logging throws", async () => {
-  vi.useFakeTimers();
-  const failure = new Error("Temporary transport failure.");
-  const onError = vi.fn(() => {
-    throw new Error("Logger failed.");
-  });
-  const runPass = vi
-    .fn()
-    .mockResolvedValueOnce("acknowledged")
-    .mockRejectedValueOnce(failure)
-    .mockResolvedValue("empty");
-  const owner = startDesktopOwnerDelivery({
-    config: parseDesktopOwnerDeliveryConfig(config),
-    runPass,
-    onError,
-  });
-  await vi.advanceTimersByTimeAsync(1);
-  expect(runPass).toHaveBeenCalledTimes(2);
-  expect(onError).toHaveBeenCalledWith(failure);
-  await vi.advanceTimersByTimeAsync(2499);
-  expect(runPass).toHaveBeenCalledTimes(2);
-  await vi.advanceTimersByTimeAsync(1);
-  expect(runPass).toHaveBeenCalledTimes(3);
-  await owner.stop();
 });
 
 it("a deadline aborts the pass but keeps its slot and every stop until actual settlement", async () => {

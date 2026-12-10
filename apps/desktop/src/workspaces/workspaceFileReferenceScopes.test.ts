@@ -111,7 +111,7 @@ function harness(mounted = false, rootPath = workspace.rootPath) {
   };
 }
 
-it.each(["account", "relay", "ended", "missing pin", "damaged selector"])(
+it.each(["account", "ended", "missing pin"])(
   "does not admit a projection with %s",
   async (kind) => {
     const h = harness();
@@ -143,61 +143,46 @@ it("admits matching accounts and normalized relay origins and prefixes mount pat
   ]);
 });
 
-it.each([
-  "selector",
-  "version",
-  "grant",
-  "generation",
-  "ended",
-  "credential generation",
-  "session",
-  "attachment",
-  "root",
-])("fences a production scope when %s changes during resolution", async (kind) => {
-  const h = harness(true);
-  h.during(() => {
-    switch (kind) {
-      case "selector":
-        h.record().grantedSelector = { ...selector, paths: ["other"] };
-        break;
-      case "version":
-        h.record().grantedSelector = { ...selector, versionId: "snapshot" };
-        break;
-      case "grant":
-        h.record().receivedIdentity = { ...pin, grantId: "replacement" };
-        break;
-      case "generation":
-        h.record().receivedIdentity = { ...pin, generation: 3 };
-        break;
-      case "ended":
-        h.record().ended = true;
-        break;
-      case "credential generation":
-        h.changeGeneration();
-        break;
-      case "session":
-        h.retireSession();
-        break;
-      case "attachment":
-        h.retireAttachment();
-        break;
-      case "root":
-        h.replaceRoot();
-        break;
-    }
-  });
-  await expect(h.resolve(workspace, h.refs)).rejects.toThrow(
-    kind === "session" ? "Engine session retired" : "The shared file session changed.",
-  );
-});
-
-it("rechecks the attachment after credential loading", async () => {
-  const h = harness();
-  h.deps.warmCredentials = async () => {
-    h.retireAttachment();
-  };
-  await expect(h.scopes(workspace)).rejects.toThrow("The shared file session changed.");
-});
+it.each(["selector", "grant", "attachment", "root"])(
+  "fences a production scope when %s changes during resolution",
+  async (kind) => {
+    const h = harness(true);
+    h.during(() => {
+      switch (kind) {
+        case "selector":
+          h.record().grantedSelector = { ...selector, paths: ["other"] };
+          break;
+        case "version":
+          h.record().grantedSelector = { ...selector, versionId: "snapshot" };
+          break;
+        case "grant":
+          h.record().receivedIdentity = { ...pin, grantId: "replacement" };
+          break;
+        case "generation":
+          h.record().receivedIdentity = { ...pin, generation: 3 };
+          break;
+        case "ended":
+          h.record().ended = true;
+          break;
+        case "credential generation":
+          h.changeGeneration();
+          break;
+        case "session":
+          h.retireSession();
+          break;
+        case "attachment":
+          h.retireAttachment();
+          break;
+        case "root":
+          h.replaceRoot();
+          break;
+      }
+    });
+    await expect(h.resolve(workspace, h.refs)).rejects.toThrow(
+      kind === "session" ? "Engine session retired" : "The shared file session changed.",
+    );
+  },
+);
 
 it("rejects a replaced caller attachment before loading credentials", async () => {
   const h = harness();

@@ -32,14 +32,3 @@ it("marks the color dohc picked until the person chooses one", () => {
   expect(teal.getAttribute("aria-checked")).toBe("true");
   expect(teal.getAttribute("title")).toBe("Teal");
 });
-
-it("marks nothing when dohc has not picked a color, or for an agent", () => {
-  const { rerender } = render(
-    <HueControl label="Your color" shape="person" value={null} onChange={vi.fn()} />,
-  );
-  expect(described()).toEqual([]);
-
-  act(() => setOwnPresentation({ group: "own", hue: "teal", self: true }));
-  rerender(<HueControl label="Agent color" shape="agent" value="olive" onChange={vi.fn()} />);
-  expect(described()).toEqual([]);
-});

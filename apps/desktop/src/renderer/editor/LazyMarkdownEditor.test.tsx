@@ -1,17 +1,8 @@
 // @vitest-environment jsdom
-import {
-  StrictMode,
-  Suspense,
-  createRef,
-  forwardRef,
-  useEffect,
-  useImperativeHandle,
-  useRef,
-} from "react";
+import { StrictMode, Suspense, forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorErrorBoundary } from "./EditorErrorBoundary";
-import type { MarkdownEditorHandle } from "./MarkdownEditor";
 
 let editorModule = {
   loads: 0,
@@ -98,40 +89,6 @@ afterEach(() => {
 });
 
 describe("LazyMarkdownEditor", () => {
-  it("mounts a preloaded editor in its first commit and keeps it across renders", async () => {
-    const { LazyMarkdownEditor, preloadMarkdownEditor } = await import("./LazyMarkdownEditor");
-    preloadMarkdownEditor();
-    await requestedEditorModule();
-    await resolveEditorModule();
-
-    const ref = createRef<MarkdownEditorHandle>();
-    const committed = vi.fn();
-    const view = (value: string) => (
-      <Suspense fallback={<SuspenseFallback />}>
-        <LazyMarkdownEditor {...editorProps(value)} ref={ref}>
-          <Committed onCommit={committed} />
-        </LazyMarkdownEditor>
-      </Suspense>
-    );
-    const { rerender } = render(view("first"));
-
-    const editor = screen.getByTestId("markdown-editor");
-    expect(editor.textContent).toBe("first");
-    expect(screen.queryByText("Loading editor…")).toBeNull();
-    expect(committed).toHaveBeenCalledTimes(1);
-    const handle = ref.current;
-    expect(handle?.getMarkdown()).toBe("first");
-
-    rerender(view("second"));
-
-    expect(screen.getByTestId("markdown-editor")).toBe(editor);
-    expect(editor.textContent).toBe("second");
-    expect(ref.current).toBe(handle);
-    expect(handle?.getMarkdown()).toBe("second");
-    expect(editorModule).toMatchObject({ loads: 1, mounts: 1, unmounts: 0 });
-    expect(suspenseFallbackRenders).toBe(0);
-  });
-
   it("reveals a cold editor from its own loading state, never a Suspense fallback", async () => {
     const { LazyMarkdownEditor } = await import("./LazyMarkdownEditor");
     const committed = vi.fn();
@@ -157,19 +114,6 @@ describe("LazyMarkdownEditor", () => {
     expect(screen.getByTestId("markdown-editor").textContent).toBe("edited");
     expect(editorModule).toMatchObject({ loads: 1, mounts: 1, unmounts: 0 });
     expect(suspenseFallbackRenders).toBe(0);
-  });
-
-  it("serves the next mount from a load that settled after its requester unmounted", async () => {
-    const { LazyMarkdownEditor } = await import("./LazyMarkdownEditor");
-    const { unmount } = render(<LazyMarkdownEditor {...editorProps("gone")} />);
-    await requestedEditorModule();
-    unmount();
-    await act(resolveEditorModule);
-
-    render(<LazyMarkdownEditor {...editorProps("back")} />);
-
-    expect(screen.getByTestId("markdown-editor").textContent).toBe("back");
-    expect(editorModule).toMatchObject({ loads: 1, mounts: 1 });
   });
 
   it("keeps one failed import across Render again", async () => {

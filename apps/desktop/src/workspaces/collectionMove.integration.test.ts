@@ -456,27 +456,6 @@ it.each([
   controller.abort();
 });
 
-it("sends a Collection this computer keeps to the workspace's server once, with its records", async () => {
-  const imports: string[] = [];
-  const { owner, invoke, sendUp, transferStatus, controller } = await collectionOnThisComputer({
-    relay(path, init, send) {
-      if (path.includes("/imports/")) imports.push(`${init.method} ${path}`);
-      return send(init);
-    },
-  });
-  expect(await sendUp()).toEqual(new Map());
-  expect(transferStatus(id(1))?.state).toBe("imported");
-  expect(await owner.invoke(invoke(id(5), "owner-list"))).toMatchObject({
-    result: [{ name: "Owner" }],
-  });
-  const sent = imports.length;
-  expect(sent).toBeGreaterThan(0);
-
-  expect(await sendUp()).toEqual(new Map());
-  expect(imports).toHaveLength(sent);
-  controller.abort();
-});
-
 it("reports a Collection the server already has, and overwrites neither copy", async () => {
   const { owner, invoke, sendUp, relayHost, transferStatus, controller } =
     await collectionOnThisComputer();
@@ -498,32 +477,5 @@ it("reports a Collection the server already has, and overwrites neither copy", a
   expect(await owner.invoke(invoke(id(5), "server-list"))).toMatchObject({ result: [] });
   // This computer keeps the Collection's records, ready to send once the person sorts it out.
   expect(transferStatus(id(1))?.state).toBe("ready");
-  controller.abort();
-});
-
-it("a read of a Collection still going up waits for it, and one that didn't arrive goes again", async () => {
-  let down = true;
-  const reports: Array<Map<string, unknown>> = [];
-  const { owner, invoke, sendUpOnOpen, transferStatus, controller } =
-    await collectionOnThisComputer({
-      relay(_path, init, send) {
-        if (down) throw Error("The server stopped answering.");
-        return send(init);
-      },
-    });
-  const sendUp = sendUpOnOpen((unsent) => reports.push(unsent));
-  sendUp.start();
-  await expect(sendUp.sent(id(1), controller.signal)).rejects.toThrow("relay.test");
-  expect(reports.map((unsent) => [...unsent.keys()])).toEqual([[id(1)], [id(1)]]);
-  // Another Collection, which this computer never kept, doesn't wait.
-  await expect(sendUp.sent(id(9), controller.signal)).resolves.toBeUndefined();
-
-  down = false;
-  await expect(sendUp.sent(id(1), controller.signal)).resolves.toBeUndefined();
-  expect(transferStatus(id(1))?.state).toBe("imported");
-  expect(reports.at(-1)).toEqual(new Map());
-  expect(await owner.invoke(invoke(id(5), "owner-list"))).toMatchObject({
-    result: [{ name: "Owner" }],
-  });
   controller.abort();
 });

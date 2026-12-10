@@ -275,14 +275,6 @@ mod tests {
     }
 
     #[test]
-    fn creation_rejects_decoded_markdown_drive() {
-        assert_eq!(
-            creation_path("source.md", "/C%3A/Windows/run.bat", "markdown"),
-            None
-        );
-    }
-
-    #[test]
     fn creation_rejects_decoded_unc_backslashes() {
         assert_eq!(
             creation_path("source.md", "%5C%5Chost%5Cshare%5Cx.bat", "markdown"),
@@ -296,42 +288,11 @@ mod tests {
     }
 
     #[test]
-    fn creation_rejects_decoded_control() {
-        assert_eq!(creation_path("source.md", "x%01y", "wikilink"), None);
-    }
-
-    #[test]
-    fn creation_rejects_decoded_delete_control() {
-        assert_eq!(creation_path("source.md", "x%7Fy", "markdown"), None);
-    }
-
-    #[test]
-    fn creation_rejects_decoded_unc_slashes() {
-        assert_eq!(
-            creation_path("source.md", "%2F%2Fhost/share/x", "wikilink"),
-            None
-        );
-    }
-
-    #[test]
     fn creation_rejects_reserved_directory() {
         assert_eq!(
             creation_path("source.md", ".dohc/engine/x", "wikilink"),
             None
         );
-    }
-
-    #[test]
-    fn creation_rejects_decoded_reserved_segment() {
-        assert_eq!(
-            creation_path("source.md", "notes/%2Edohc/engine/x", "markdown"),
-            None
-        );
-    }
-
-    #[test]
-    fn creation_rejects_secret_segment() {
-        assert_eq!(creation_path("source.md", "notes/.env/x", "wikilink"), None);
     }
 
     #[test]

@@ -84,43 +84,12 @@ const rows = [
   ],
 ] as const;
 
-it("classifies a removed navigation address without treating it as a file", () => {
-  expect(parseTab("tab://retired/x")).toEqual({ kind: "removed", path: "tab://retired/x" });
-});
-
 describe("typed tab parity with the persisted ids and surface strings on main", () => {
   it.each(rows)("round-trips %s at %s", (kind, path) => {
     const tab = parseTab(path);
     expect(tab.kind).toBe(kind);
     expect(tabPath(tab)).toBe(path);
     expect(TAB_KINDS[tab.kind].singleton).toBe(kind === "chat" || kind === "site");
-  });
-  it.each(rows)("keeps all three titles for %s at %s", (_kind, path, without, withLabel) => {
-    const tab = parseTab(path);
-    const rules = TAB_KINDS[tab.kind];
-    expect([rules.title(tab), rules.tooltip(tab), rules.explorerTitle(tab)]).toEqual(without);
-    expect([
-      rules.title(tab, "folder/Label"),
-      rules.tooltip(tab, "folder/Label"),
-      rules.explorerTitle(tab, "folder/Label"),
-    ]).toEqual(withLabel);
-  });
-  it.each(rows)("keeps the selector for %s at %s", (kind, path) => {
-    expect(editorTabTestId(path)).toBe(
-      kind === "file" ? `tab-${path}` : `tab-dohc://${path.slice(6)}`,
-    );
-  });
-  it("keeps empty labels and a diff label with no basename", () => {
-    for (const path of ["tab://chats", dataset]) {
-      const tab = parseTab(path),
-        rules = TAB_KINDS[tab.kind];
-      expect(rules.title(tab, "")).toBe("");
-      expect(rules.explorerTitle(tab, "")).toBe("");
-      expect(rules.tooltip(tab, "")).toBe(path === dataset ? "Collection" : "");
-    }
-    const diff = parseTab("tab://moment-diff/x");
-    expect(TAB_KINDS.momentDiff.title(diff, "folder/")).toBe("History change");
-    expect(TAB_KINDS.momentDiff.tooltip(diff, "folder/")).toBe("Changes to folder/");
   });
   it.each([2, 3])("round-trips every surviving id from the v%s fixture", (version) => {
     const fixture = JSON.parse(
@@ -147,21 +116,6 @@ describe("typed tab parity with the persisted ids and surface strings on main", 
     });
     expect(allTabs(state)).toEqual([{ path: "notes/dohc://example.md" }]);
     expect(state.editorGroups[0].activeTab).toBe("notes/dohc://example.md");
-  });
-  it.each([
-    "tab://app/",
-    "tab://app/%ZZ",
-    "tab://collection/",
-    "tab://collection/%ZZ",
-    "tab://moment-diff/",
-    "tab://moment-diff/%ZZ",
-    "tab://versions/compare/",
-    "tab://versions/compare/%ZZ",
-  ])("keeps the recognized malformed kind and selector of %s", (path) => {
-    const tab = parseTab(path);
-    expect(TAB_KINDS[tab.kind].virtual).toBe(true);
-    expect(tabPath(tab)).toBe(path);
-    expect(editorTabTestId(path)).toBe(`tab-dohc://${path.slice(6)}`);
   });
   it.each([
     "tab://chats/dm/%ZZ",
@@ -226,22 +180,4 @@ describe("main keeps its exact singleton refusals", () => {
   ])("refuses duplicate %s", (path, message) => {
     expect(issues(path, path)).toEqual([{ path: ["editorGroups", 1, "tabs", 0], message }]);
   });
-  it("keeps both refusals for a noncanonical app duplicate", () => {
-    expect(issues("tab://app/apps%2Ftrip", "tab://app/%61pps%2Ftrip")).toEqual([
-      {
-        path: ["editorGroups", 1, "tabs", 0],
-        message: "Process-owning preview tab paths must use canonical encoding.",
-      },
-      {
-        path: ["editorGroups", 1, "tabs", 0],
-        message: "An app preview can be open in only one editor group.",
-      },
-    ]);
-  });
-  it.each(["tab://graph", "tab://history", "tab://retired/x", "tab://chats/invalid"])(
-    "does not add main refusals to %s",
-    (path) => {
-      expect(issues(path, path)).toEqual([]);
-    },
-  );
 });

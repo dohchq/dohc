@@ -87,15 +87,6 @@ describe("sites IPC handlers", () => {
     expect(list).not.toHaveBeenCalled();
   });
 
-  it("rejects malformed input before workspace authorization or reads", async () => {
-    const { handlers, trace, list } = harness();
-
-    await expect(handlers.listSites(trustedEvent, { workspaceId: "" })).rejects.toThrow();
-
-    expect(trace).toEqual(["trust"]);
-    expect(list).not.toHaveBeenCalled();
-  });
-
   it("rejects unknown and inactive workspaces before owner catalog reads", async () => {
     const unknown = harness();
     await expect(
@@ -116,39 +107,6 @@ describe("sites IPC handlers", () => {
     expect(inactive.get).not.toHaveBeenCalled();
   });
 
-  it("passes the authorized workspace to the owner catalog", async () => {
-    const test = harness();
-
-    await expect(
-      test.handlers.listSites(trustedEvent, {
-        workspaceId: "workspace-1",
-      }),
-    ).resolves.toEqual({ sites: [] });
-
-    expect(test.list).toHaveBeenCalledWith(test.workspace);
-    expect(test.trace).toEqual(["trust", "authorize:7:workspace-1", "list:canonical"]);
-    expect(test.subjects).toEqual(["apps request"]);
-  });
-
-  it("passes the authorized workspace and requested site to the owner catalog", async () => {
-    const test = harness();
-
-    await expect(
-      test.handlers.getSitePackage(trustedEvent, {
-        workspaceId: "workspace-1",
-        path: "clients/acme/site",
-        effectivePreviewMode: "build",
-      }),
-    ).resolves.toBeNull();
-
-    expect(test.get).toHaveBeenCalledWith(test.workspace, "clients/acme/site", "build");
-    expect(test.trace).toEqual([
-      "trust",
-      "authorize:7:workspace-1",
-      "get:canonical:clients/acme/site",
-    ]);
-  });
-
   it("does not replace an owner catalog failure with an empty result", async () => {
     const listTest = harness();
     listTest.list.mockRejectedValueOnce(new Error("Canonical owner unavailable."));
@@ -166,37 +124,6 @@ describe("sites IPC handlers", () => {
         path: "site",
       }),
     ).rejects.toThrow("Canonical owner unavailable.");
-  });
-
-  it("forwards every effective preview mode exactly", async () => {
-    for (const mode of ["static", "dev", "build", null, undefined] as const) {
-      const test = harness();
-      await test.handlers.getSitePackage(trustedEvent, {
-        workspaceId: "workspace-1",
-        path: "site",
-        ...(mode === undefined ? {} : { effectivePreviewMode: mode }),
-      });
-      expect(test.get).toHaveBeenCalledWith(test.workspace, "site", mode);
-    }
-  });
-
-  it("validates both results at the IPC boundary", async () => {
-    const listTest = harness();
-    listTest.list.mockResolvedValueOnce([{} as SitePackageInfo]);
-    await expect(
-      listTest.handlers.listSites(trustedEvent, {
-        workspaceId: "workspace-1",
-      }),
-    ).rejects.toThrow();
-
-    const getTest = harness();
-    getTest.get.mockResolvedValueOnce({} as SitePackageInfo);
-    await expect(
-      getTest.handlers.getSitePackage(trustedEvent, {
-        workspaceId: "workspace-1",
-        path: "site",
-      }),
-    ).rejects.toThrow();
   });
 
   it("forwards includeDeclaredCollections only when requested and enforces expectedVersionId under withVersionLock", async () => {

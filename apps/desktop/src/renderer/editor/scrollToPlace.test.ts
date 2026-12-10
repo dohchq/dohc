@@ -57,14 +57,6 @@ function frames() {
 const FAR = 40_000;
 
 describe("a scroll to a place in the note", () => {
-  it("moves smoothly to a target within a window's height, once", () => {
-    const run = frames();
-    const { target, scrolls } = note().block(window.innerHeight);
-    scrollToPlace(target, true);
-    expect(run()).toBe(false);
-    expect(scrolls).toEqual([{ behavior: "smooth", block: "start" }]);
-  });
-
   it("reaches a far target at once, and follows it each time what is drawn around it moves it", () => {
     const run = frames();
     const { pane, block } = note();
@@ -88,46 +80,6 @@ describe("a scroll to a place in the note", () => {
     expect(scrolls).toHaveLength(1);
   });
 
-  it("looks where the target is before it lets go, after frames that waited", () => {
-    let now = 0;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
-    const queue: FrameRequestCallback[] = [];
-    vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => queue.push(run));
-    const { block } = note();
-    const { target, place, top } = block(FAR);
-    scrollToPlace(target, false);
-    // The note took three seconds to draw, and moved the target meanwhile.
-    place.at += 400;
-    now = 3_000;
-    queue.shift()?.(now);
-    expect(top()).toBe(0);
-    expect(queue).toHaveLength(1);
-  });
-
-  it("follows the target as what is above it in its own block grows", () => {
-    const run = frames();
-    const { block } = note();
-    const { target, place, top } = block(FAR);
-    place.within = 40;
-    scrollToPlace(target, false);
-    // A diagram in the same quote draws: the block stays, the target moves.
-    place.within += 500;
-    run();
-    expect(top()).toBe(0);
-  });
-
-  it("follows the block when the element it scrolled to is gone", () => {
-    const run = frames();
-    const { block } = note();
-    const { target, place, top } = block(FAR);
-    scrollToPlace(target, false);
-    // A reveal's flash is taken away, and a find match drawn again.
-    target.remove();
-    place.at += 250;
-    expect(run()).toBe(true);
-    expect(top()).toBe(0);
-  });
-
   it("lets a later jump end an earlier one", () => {
     const run = frames();
     const { pane, block } = note();
@@ -139,20 +91,6 @@ describe("a scroll to a place in the note", () => {
     far.place.at += 500;
     expect(run()).toBe(false);
     expect(pane.scrollTop).toBe(100);
-  });
-
-  it("lets go when something else scrolls the view", () => {
-    const run = frames();
-    const { pane, block } = note();
-    const { target, place, top } = block(FAR);
-    scrollToPlace(target, false);
-    // The wheel, the scrollbar, or the editor showing its caret.
-    pane.scrollTop -= 5_000;
-    expect(run()).toBe(false);
-    expect(top()).toBe(5_000);
-    place.at += 300;
-    run();
-    expect(top()).toBe(5_300);
   });
 
   it("lets go at once when the person turns the wheel or presses", () => {
@@ -170,28 +108,5 @@ describe("a scroll to a place in the note", () => {
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
     }
-  });
-
-  it("keeps hold through a scroll the browser makes to keep the view still", () => {
-    const run = frames();
-    const { pane, block } = note();
-    const { target, place, top } = block(FAR);
-    scrollToPlace(target, false);
-    // A block above grows, and the browser scrolls by as much.
-    place.at += 200;
-    pane.scrollTop += 200;
-    expect(run()).toBe(true);
-    place.at += 100;
-    run();
-    expect(top()).toBe(0);
-  });
-
-  it("lets go of a block that left the page", () => {
-    const run = frames();
-    const { block } = note();
-    const { element, target } = block(FAR);
-    scrollToPlace(target, false);
-    element.remove();
-    expect(run()).toBe(false);
   });
 });

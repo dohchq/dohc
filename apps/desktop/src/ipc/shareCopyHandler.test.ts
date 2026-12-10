@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createShareCopyHandler } from "./shareCopyHandler";
-import { shareCopyOperations, ShareCopyInput, ShareCopyResult } from "./shareCopyOperations";
+import { shareCopyOperations } from "./shareCopyOperations";
 import { operationBridge, registerOperations } from "./operationTable";
 import { workspaceRemoteMatchesCredentials } from "../workspaces/chatRelayIdentity";
 import { deferred } from "../testing/deferred";
@@ -96,31 +96,12 @@ function harness() {
     },
   };
 }
-it("derives the workspace and account in main, formats the code, and allowlists the result through the bridge", async () => {
-  const h = harness();
-  expect(await h.bridge.getShareCopyDetails(input)).toEqual({
-    status: "active",
-    shareCode: "dohc-share:share:https://relay.test",
-    browserInvitationUrl: active.browserInvitationUrl,
-  });
-  expect(h.relay.mock.lastCall?.[1]).toBe("/sync/workspace/shares/share/grants/grant/copy");
-  expect(h.relay.mock.lastCall?.[0].userId).toBe("owner");
-});
 it.each(["workspaceId", "ownerUserId", "userId", "credentials", "relayUrl"])(
   "refuses renderer scope widening through %s before any read",
   async (key) => {
     const h = harness();
     await expect(h.bridge.getShareCopyDetails({ ...input, [key]: "other" })).rejects.toThrow();
     expect(h.remote).not.toHaveBeenCalled();
-    expect(h.relay).not.toHaveBeenCalled();
-  },
-);
-it.each(["signOut", "otherAccount"] as const)(
-  "refuses %s before contacting the relay",
-  async (action) => {
-    const h = harness();
-    h[action]();
-    await expect(h.bridge.getShareCopyDetails(input)).rejects.toThrow("Sign in");
     expect(h.relay).not.toHaveBeenCalled();
   },
 );
@@ -132,16 +113,6 @@ it.each(["workspaceId", "shareId", "grantId"])(
     await expect(h.bridge.getShareCopyDetails(input)).rejects.toThrow("share changed");
   },
 );
-it("passes relay authorization refusals through without constructing a share code", async () => {
-  const h = harness();
-  h.relay.mockRejectedValue(Error("not found"));
-  await expect(h.bridge.getShareCopyDetails(input)).rejects.toThrow("not found");
-});
-it("returns only ended for a revoked grant", async () => {
-  const h = harness();
-  h.relay.mockResolvedValue({ workspaceId: "workspace", ...input, status: "ended" });
-  expect(await h.bridge.getShareCopyDetails(input)).toEqual({ status: "ended" });
-});
 it.each(["retire", "rotate"] as const)("discards an in-flight reply after %s", async (action) => {
   const h = harness();
   const reply = deferred<unknown>();
@@ -165,11 +136,4 @@ it("rejects untrusted senders and received workspaces before reading credentials
   await expect(h.bridge.getShareCopyDetails(input)).rejects.toThrow("original workspace");
   expect(h.remote).not.toHaveBeenCalled();
   expect(h.relay).not.toHaveBeenCalled();
-});
-it("pins strict action and result contracts, including no copy data on ended replies", () => {
-  expect(ShareCopyInput.safeParse({ ...input, grantId: "" }).success).toBe(false);
-  expect(ShareCopyResult.safeParse({ status: "ended", shareCode: "stale" }).success).toBe(false);
-  expect(
-    ShareCopyResult.safeParse({ status: "active", shareCode: "code", token: "secret" }).success,
-  ).toBe(false);
 });

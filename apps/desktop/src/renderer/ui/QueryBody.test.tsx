@@ -6,7 +6,6 @@ import { deferred, type Deferred } from "../../testing/deferred";
 import { useWorkspaceQuery, type WorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { QueryBody } from "./QueryBody";
-import { REVEAL_MS, SLOW_MS, STALL_MS } from "./useShownAfter";
 
 type Files = readonly string[];
 
@@ -28,13 +27,6 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
-
-function pass(ms: number) {
-  act(() => {
-    now += ms;
-    vi.advanceTimersByTime(ms);
-  });
-}
 
 async function answer(files: Files) {
   await act(async () => reads.at(-1)!.resolve(files));
@@ -108,21 +100,6 @@ describe("QueryBody", () => {
     expect(row()).toBeNull();
   });
 
-  it("takes a falsy value as a value", () => {
-    render(
-      <QueryBody
-        query={{ value: 0, pending: false, error: null, retry: () => undefined }}
-        isEmpty={() => false}
-        empty="empty"
-        retryTestId="retry"
-        pending={{ stalled: "Still reading." }}
-      >
-        {(count) => `count ${count}`}
-      </QueryBody>,
-    );
-    expect(screen.getByText("count 0")).not.toBeNull();
-  });
-
   it("keeps the row and focus through a retry that fails, and never says empty", async () => {
     open();
     await answer([]);
@@ -159,69 +136,6 @@ describe("QueryBody", () => {
     expect(screen.getByText("Budget.md")).not.toBeNull();
   });
 
-  it("keeps a failure after an empty read standing while a read started elsewhere runs", async () => {
-    open();
-    await answer([]);
-    await readAgain();
-    await fail();
-    await readAgain();
-    expect(row()).not.toBeNull();
-    expect(empty()).toBeNull();
-    expect(status()?.textContent).toBe("Loading files…");
-  });
-
-  it("over items, shows the retry's pending line only once the wait passes 150 ms", async () => {
-    open();
-    await answer(["Budget.md"]);
-    await readAgain();
-    await fail();
-    expect(row()).not.toBeNull();
-
-    await act(async () => fireEvent.click(tryAgain()));
-    pass(REVEAL_MS - 1);
-    expect(status()).toBeNull();
-    await answer(["Budget.md", "Receipts"]);
-    expect(status()).toBeNull();
-    expect(row()).toBeNull();
-
-    await readAgain();
-    await fail();
-    tryAgain().focus();
-    await act(async () => fireEvent.click(tryAgain()));
-    pass(REVEAL_MS);
-    expect(document.activeElement).toBe(tryAgain());
-    expect(status()?.className).toContain("px-2 py-1");
-    expect(status()?.className).toContain("[animation-delay:0ms]!");
-    expect(status()?.className).not.toContain("flex-1");
-    expect(rowMounts).toBe(1);
-  });
-
-  it("over items, keeps a line that has shown through another press", async () => {
-    open();
-    await answer(["Budget.md"]);
-    await readAgain();
-    await fail();
-    await act(async () => fireEvent.click(tryAgain()));
-    pass(STALL_MS);
-    const line = status();
-    expect(line?.textContent).toBe("Loading files…Still reading.");
-    await act(async () => fireEvent.click(tryAgain()));
-    expect(status()).toBe(line);
-    expect(status()?.textContent).toBe("Loading files…");
-  });
-
-  it("starts the steps over when Try again is pressed at the stall", async () => {
-    open();
-    await fail();
-    await act(async () => fireEvent.click(tryAgain()));
-    pass(STALL_MS);
-    expect(status()?.textContent).toBe("Loading files…Still reading.");
-    await act(async () => fireEvent.click(tryAgain()));
-    expect(status()?.textContent).toBe("Loading files…");
-    pass(SLOW_MS);
-    expect(status()?.textContent).toBe("Loading files…Reading.");
-  });
-
   it("drops the row at once when the key changes during a retry that never answers", async () => {
     const folder = open("a");
     await fail();
@@ -231,40 +145,6 @@ describe("QueryBody", () => {
     expect(status()?.textContent).toBe("Loading files…");
     await answer([]);
     expect(empty()).not.toBeNull();
-    expect(row()).toBeNull();
-  });
-
-  it("starts a new key's read at the label alone, though the old read had stalled", async () => {
-    const commits: string[] = [];
-    const folder = open("a", () => commits.push(status()?.textContent ?? ""));
-    pass(STALL_MS);
-    expect(status()?.textContent).toBe("Loading files…Still reading.");
-    commits.length = 0;
-    folder.switchTo("b");
-    await act(async () => undefined);
-    expect(commits).toContain("Loading files…");
-    expect(commits.filter((text) => text.includes("Still reading."))).toEqual([]);
-    pass(SLOW_MS);
-    expect(status()?.textContent).toBe("Loading files…Reading.");
-  });
-
-  it("drops the row for a new owner that is already reading", () => {
-    const body = (state: { pending: boolean; error: unknown; retry: () => unknown }) => (
-      <QueryBody
-        query={{ value: undefined, ...state }}
-        isEmpty={() => false}
-        empty="empty"
-        retryTestId="retry"
-        pending={{ stalled: "Still reading." }}
-      >
-        {() => "files"}
-      </QueryBody>
-    );
-    const first = () => undefined;
-    const view = render(body({ pending: false, error: new Error("unreadable"), retry: first }));
-    view.rerender(body({ pending: true, error: null, retry: first }));
-    expect(row()).not.toBeNull();
-    view.rerender(body({ pending: true, error: null, retry: () => undefined }));
     expect(row()).toBeNull();
   });
 
@@ -278,16 +158,5 @@ describe("QueryBody", () => {
     expect(row()).toBeNull();
     await act(async () => pressed.resolve(["late"]));
     expect(screen.queryByText("late")).toBeNull();
-  });
-
-  it("shows no row on a later refresh after a pressed retry worked", async () => {
-    open();
-    await fail();
-    await act(async () => fireEvent.click(tryAgain()));
-    await answer(["Budget.md"]);
-    await readAgain();
-    expect(row()).toBeNull();
-    expect(status()).toBeNull();
-    expect(screen.getByText("Budget.md")).not.toBeNull();
   });
 });

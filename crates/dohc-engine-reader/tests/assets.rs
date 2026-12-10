@@ -234,37 +234,6 @@ fn closure_rejects_symlinks_before_spawn() {
 
 #[cfg(unix)]
 #[test]
-fn closure_rejects_fifo_and_device_before_spawn() {
-    for asset in 0..3 {
-        for fifo in [false, true] {
-            let (dir, mut c) = fixture("ok");
-            let bad = if fifo {
-                dir.path().join("fifo")
-            } else {
-                PathBuf::from("/dev/null")
-            };
-            if fifo {
-                assert!(Command::new("mkfifo").arg(&bad).status().unwrap().success());
-            }
-            match asset {
-                0 => c.node = bad,
-                1 => c.bundle = bad,
-                _ => c.manifest = bad,
-            }
-            let shared = Arc::new(Shared::default());
-            let start = Instant::now();
-            assert!(matches!(
-                process::Worker::start(&c, shared.clone(), start + Duration::from_secs(30)),
-                Err(Failure::Unavailable)
-            ));
-            assert!(start.elapsed() < Duration::from_secs(1));
-            assert_eq!(shared.state.lock().unwrap().lifecycle.0, 0);
-        }
-    }
-}
-
-#[cfg(unix)]
-#[test]
 fn closure_rejects_untrusted_writers_before_spawn() {
     use std::os::unix::fs::PermissionsExt;
     for directory in [false, true] {

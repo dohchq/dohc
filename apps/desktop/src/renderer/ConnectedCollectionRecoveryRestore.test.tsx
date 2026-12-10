@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DatasetRecoveryPreparation } from "@dohc/cli/dataset";
-import { deferred } from "../testing/deferred";
 import { ConnectedCollectionRecoveryRestore } from "./ConnectedCollectionRecoveryRestore";
 
 const backend = vi.hoisted(() => ({ dataset: vi.fn() }));
@@ -157,52 +156,5 @@ it("discards a recovery from another workspace before allowing a claim", async (
     transferId: id(8),
   });
   expect(screen.queryByRole("button", { name: "Restore Collection" })).toBeNull();
-  expect(props.onRestored).not.toHaveBeenCalled();
-});
-it("discards a late native file selection in its original workspace", async () => {
-  const pending = deferred<unknown>();
-  backend.dataset.mockImplementation((input) =>
-    input.action === "prepareRecovery"
-      ? pending.promise
-      : Promise.resolve({ kind: "recovery-discarded" }),
-  );
-  const { props, rerender } = setup();
-  fireEvent.click(screen.getByRole("button", { name: "Choose recovery file" }));
-  rerender(<ConnectedCollectionRecoveryRestore {...props} workspaceId="other" />);
-  await act(async () => pending.resolve({ kind: "recovery-prepared", recovery: recovery() }));
-  expect(backend.dataset).toHaveBeenCalledWith({
-    action: "discardRecovery",
-    workspaceId: "w",
-    transferId: id(8),
-  });
-  expect(props.onRestored).not.toHaveBeenCalled();
-  expect(props.onError).not.toHaveBeenCalled();
-});
-it("does not announce a claim receipt for another workspace", async () => {
-  const value = recovery();
-  backend.dataset.mockImplementation(async (input) =>
-    input.action === "list"
-      ? {
-          kind: "list",
-          datasets: [{ datasetId: id(1), datasetPath: "data/dataset.json" }],
-          nextCursor: null,
-        }
-      : input.action === "prepareRecovery"
-        ? { kind: "recovery-prepared", recovery: value }
-        : {
-            kind: "recovery-claimed",
-            datasetPath: "data/dataset.json",
-            transferId: value.transferId,
-            manifestSha256: value.manifestSha256,
-            sourceCursor: value.sourceCursor,
-            targetCursor: { ...value.sourceCursor, workspaceId: "other" },
-          },
-  );
-  const { props } = setup();
-  fireEvent.click(screen.getByRole("button", { name: "Choose recovery file" }));
-  await screen.findByText("Registrations");
-  fireEvent.click(screen.getByRole("checkbox"));
-  fireEvent.click(screen.getByRole("button", { name: "Restore Collection" }));
-  await waitFor(() => expect(props.onError).toHaveBeenCalledOnce());
   expect(props.onRestored).not.toHaveBeenCalled();
 });

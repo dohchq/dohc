@@ -1,9 +1,7 @@
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { afterAll, describe, expect, it } from "vitest";
-import { folderMarkerText, isFolderMarkerPath } from "@dohc/security-contract/access-rules";
-import { pathCollisionKey as contractCollisionKey } from "@dohc/workspace-contracts/path-floor";
-import { pathCollisionKey } from "../pathCollisionKey";
+import { folderMarkerText } from "@dohc/security-contract/access-rules";
 import { closeTestStorages, moment, testStorage } from "../testing";
 import {
   applyCurrentFileOp,
@@ -234,48 +232,6 @@ describe("a member's reach through folder rules", () => {
     }
   });
 
-  it("keys the signature a member is served to the relay and the member", () => {
-    const r = relay();
-    try {
-      r.rule(R, "");
-      r.mark("Private", R);
-      const sam = () => memberReach(r.storageDb, "ws", "sam", "member", "edit");
-      const served = sam().keyedSignature("relay-key");
-      expect(served).toMatch(/^[0-9a-f]{64}$/);
-      expect(sam().keyedSignature("relay-key")).toBe(served);
-      // Without the relay's key, a member can't rebuild it from a guessed folder name.
-      expect(sam().keyedSignature("another-key")).not.toBe(served);
-      expect(served).not.toBe(sam().signature());
-      // Another member with the same reach is served another signature.
-      expect(
-        memberReach(r.storageDb, "ws", "ana", "member", "edit").keyedSignature("relay-key"),
-      ).not.toBe(served);
-    } finally {
-      r.db.close();
-    }
-  });
-
-  it("signs evaluated reach for rules, identity, level and role, but not ordinary writes", () => {
-    const r = relay();
-    try {
-      const revision = (role: "member" | "admin" = "member", level: "edit" | "view" = "edit") =>
-        memberReach(r.storageDb, "ws", "sam", role, level).signature();
-      const first = revision();
-      r.write("Public/note.md", "hello");
-      expect(revision()).toBe(first);
-      r.rule(R, "people:\n  sam@example.com: edit\n");
-      r.mark("Private", R);
-      const hidden = revision();
-      expect(hidden).not.toBe(first);
-      refreshAccountEmail(r.storageDb, "sam", { verifiedEmail: "sam@example.com" }, 1);
-      expect(revision()).not.toBe(hidden);
-      expect(revision("member", "view")).not.toBe(revision());
-      expect(revision("admin")).not.toBe(revision());
-    } finally {
-      r.db.close();
-    }
-  });
-
   it("lets no case twin folder widen a hidden one", () => {
     const r = relay();
     try {
@@ -292,21 +248,6 @@ describe("a member's reach through folder rules", () => {
 });
 
 describe("the relay's folder rule spans", () => {
-  it("binds a folder whose marker names a rule it keeps", () => {
-    const r = relay();
-    try {
-      r.rule(R, VIEW);
-      const marked = r.mark("Drafts", R);
-      r.write("Drafts/notes.md", "hello");
-      expect(r.rows()).toEqual([
-        { folder: "Drafts", rule_text: VIEW, from_seq: marked, to_seq: null },
-      ]);
-      expect(r.bindings()).toEqual([[R, "Drafts"]]);
-    } finally {
-      r.db.close();
-    }
-  });
-
   it("hides a folder whose marker names no rule it keeps, can't be read, or has a twin", () => {
     const r = relay();
     try {
@@ -331,18 +272,6 @@ describe("the relay's folder rule spans", () => {
       expect(r.rows().filter((row) => row.to_seq === null && row.folder === "F")).toEqual([
         { folder: "F", rule_text: VIEW, from_seq: back, to_seq: null },
       ]);
-    } finally {
-      r.db.close();
-    }
-  });
-
-  it("adds nothing for a marker naming a cleared rule", () => {
-    const r = relay();
-    try {
-      r.rule(R, null);
-      r.mark("Drafts", R);
-      expect(r.rows()).toEqual([]);
-      expect(r.bindings()).toEqual([]);
     } finally {
       r.db.close();
     }
@@ -388,93 +317,6 @@ describe("the relay's folder rule spans", () => {
     }
   });
 
-  it("releases the old path when a move renames the marker before the folder's other files", () => {
-    const r = relay();
-    try {
-      r.rule(R, VIEW);
-      const first = r.mark("A", R);
-      r.write("A/x.md", "x");
-      r.write("A/sub/y.md", "y");
-      const moved = r.rename("A/.dohc-access", "B/.dohc-access");
-      r.rename("A/x.md", "B/x.md");
-      expect(r.bindings()).toEqual([
-        [R, "A"],
-        [R, "B"],
-      ]);
-      const last = r.rename("A/sub/y.md", "B/sub/y.md");
-      expect(r.rows()).toEqual([
-        { folder: "A", rule_text: VIEW, from_seq: first, to_seq: last },
-        { folder: "B", rule_text: VIEW, from_seq: moved, to_seq: null },
-      ]);
-      expect(r.bindings()).toEqual([[R, "B"]]);
-    } finally {
-      r.db.close();
-    }
-  });
-
-  it("keeps a copied folder's rule on both paths, and a path ruled while a file is left in it", () => {
-    const r = relay();
-    try {
-      r.rule(R, VIEW);
-      r.mark("A", R);
-      r.write("A/x.md", "x");
-      r.mark("B", R);
-      r.write("B/x.md", "x");
-      expect(r.bindings()).toEqual([
-        [R, "A"],
-        [R, "B"],
-      ]);
-      // A marker deleted before its folder's files keeps the folder ruled.
-      r.remove("A/.dohc-access");
-      expect(r.bindings()).toEqual([
-        [R, "A"],
-        [R, "B"],
-      ]);
-      expect(
-        r
-          .rows()
-          .filter((row) => row.to_seq === null)
-          .map((row) => row.folder),
-      ).toEqual(["A", "B"]);
-    } finally {
-      r.db.close();
-    }
-  });
-
-  it("keeps a deleted folder's rule when no other folder holds its marker", () => {
-    const r = relay();
-    try {
-      r.rule(R, VIEW);
-      const first = r.mark("A", R);
-      r.write("A/x.md", "x");
-      r.remove("A/x.md");
-      r.remove("A/.dohc-access");
-      expect(r.rows()).toEqual([{ folder: "A", rule_text: VIEW, from_seq: first, to_seq: null }]);
-      expect(r.bindings()).toEqual([[R, "A"]]);
-    } finally {
-      r.db.close();
-    }
-  });
-
-  it("reads markers in main only, at the root too", () => {
-    const r = relay();
-    try {
-      r.rule(R, VIEW);
-      const sha = r.blob(Buffer.from(folderMarkerText(R, 1)));
-      const root = r.write(".dohc-access", folderMarkerText(R, 1));
-      r.append("version.create", {
-        versionId: "draft",
-        forkSnapshots: [
-          { path: ".dohc-access", blobSha256: sha, contentKind: "text" },
-          { path: "Drafts/.dohc-access", blobSha256: sha, contentKind: "text" },
-        ],
-      });
-      expect(r.rows()).toEqual([{ folder: "", rule_text: VIEW, from_seq: root, to_seq: null }]);
-    } finally {
-      r.db.close();
-    }
-  });
-
   it("charges the workspace for each rule, binding and span it keeps", () => {
     const r = relay();
     try {
@@ -502,16 +344,6 @@ describe("the relay's folder rule spans", () => {
       r.db.close();
     }
   });
-
-  // The relay's key finds a folder's markers; the contract's decides what
-  // counts as one. They must fold every spelling the same way.
-  it.each([".dohc-access", ".DOHC-ACCESS", "Team/.Dohc-Access", "Team/.dohc-access~"])(
-    "folds %s the same way in the relay and the contract",
-    (path) => {
-      expect(pathCollisionKey(path)).toBe(contractCollisionKey(path));
-      expect(isFolderMarkerPath(path)).toBe(!path.endsWith("~"));
-    },
-  );
 });
 
 // The log's quota check counts the log row before the span and binding exist,

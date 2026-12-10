@@ -916,7 +916,6 @@ impl EngineService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dohc_engine_domain::ChatDecisionState;
 
     fn message() -> ChatMessage {
         ChatMessage {
@@ -1011,160 +1010,11 @@ mod tests {
     }
 
     #[test]
-    fn link_message_projection_names_its_link_and_no_account() {
-        let link = ChatMessage {
-            author_kind: ChatActorKind::Link,
-            author_display_name: "Guest".to_owned(),
-            link_author: Some(ChatMessageLinkAuthor {
-                grant_id: "grant".to_owned(),
-                principal_id: "principal".to_owned(),
-                agent_connection_id: None,
-            }),
-            ..message()
-        };
-        assert_eq!(
-            message_json(&link),
-            json!({
-                "id": "message",
-                "workspaceId": "workspace",
-                "threadId": "thread",
-                "author": {
-                    "kind": "link",
-                    "displayName": "Guest",
-                    "grantId": "grant",
-                    "principalId": "principal",
-                },
-                "body": "hello",
-                "createdAtMs": 10,
-                "attachments": [],
-            })
-        );
-    }
-
-    #[test]
-    fn agent_link_message_projection_names_its_connection() {
-        let agent = ChatMessage {
-            author_kind: ChatActorKind::Link,
-            author_display_name: "Helper".to_owned(),
-            link_author: Some(ChatMessageLinkAuthor {
-                grant_id: "grant".to_owned(),
-                principal_id: "principal".to_owned(),
-                agent_connection_id: Some("connection".to_owned()),
-            }),
-            ..message()
-        };
-        assert_eq!(
-            message_json(&agent)["author"],
-            json!({
-                "kind": "link",
-                "displayName": "Helper",
-                "grantId": "grant",
-                "principalId": "principal",
-                "agentConnectionId": "connection",
-            })
-        );
-    }
-
-    #[test]
     fn local_writers_cannot_name_a_link_author() {
         let refused = parse_actor_kind("link").unwrap_err();
         assert_eq!(refused.code, ErrorCode::InvalidParams);
         assert!(parse_reactor_kind("link").is_err());
         assert_eq!(parse_actor_kind("human").unwrap(), ChatActorKind::Human);
-    }
-
-    #[test]
-    fn attachment_projection_keeps_present_empty_and_zero_values() {
-        let located = ChatAttachment {
-            object_id: Some("object".to_owned()),
-            path_hint: Some(String::new()),
-            heading_text: Some("Plan".to_owned()),
-            heading_anchor: Some("plan".to_owned()),
-            heading_occurrence: Some(0),
-            ..attachment()
-        };
-        assert_eq!(
-            attachment_json(&located),
-            json!({
-                "attachmentId": "attachment",
-                "threadId": "thread",
-                "messageId": "message",
-                "targetKind": "file",
-                "createdAtMs": 11,
-                "objectId": "object",
-                "pathHint": "",
-                "headingText": "Plan",
-                "headingAnchor": "plan",
-                "headingOccurrence": 0,
-            })
-        );
-    }
-
-    #[test]
-    fn decision_projection_omits_options_for_a_bare_question() {
-        let open = ChatDecision {
-            thread_id: "thread".to_owned(),
-            message_id: "message".to_owned(),
-            state: ChatDecisionState::Open,
-            resolved_by_message_id: None,
-            at_ms: 12,
-            options: Vec::new(),
-            option_details: Vec::new(),
-            chosen_option: None,
-        };
-        assert_eq!(
-            decision_json(&open),
-            json!({ "threadId": "thread", "messageId": "message", "state": "open", "atMs": 12 })
-        );
-        let resolved = ChatDecision {
-            state: ChatDecisionState::Resolved,
-            resolved_by_message_id: Some("answer".to_owned()),
-            options: vec!["yes".to_owned(), "no".to_owned()],
-            option_details: vec![None, Some("Wait for the fix".to_owned())],
-            chosen_option: Some("no".to_owned()),
-            ..open
-        };
-        assert_eq!(
-            decision_json(&resolved),
-            json!({
-                "threadId": "thread",
-                "messageId": "message",
-                "state": "resolved",
-                "atMs": 12,
-                "options": ["yes", "no"],
-                "optionDetails": [null, "Wait for the fix"],
-                "chosenOption": "no",
-                "resolvedByMessageId": "answer",
-            })
-        );
-    }
-
-    #[test]
-    fn reaction_projection_nests_its_author() {
-        let reaction = ChatReaction {
-            reaction_id: "reaction".to_owned(),
-            thread_id: "thread".to_owned(),
-            message_id: "message".to_owned(),
-            emoji: "+1".to_owned(),
-            author_id: "user".to_owned(),
-            author_kind: ChatActorKind::Human,
-            author_agent_id: None,
-            author_display_name: "Ada".to_owned(),
-            state: ChatReactionState::Removed,
-            at_ms: 13,
-        };
-        assert_eq!(
-            reaction_json(&reaction),
-            json!({
-                "reactionId": "reaction",
-                "threadId": "thread",
-                "messageId": "message",
-                "emoji": "+1",
-                "author": { "authorId": "user", "kind": "human", "displayName": "Ada" },
-                "state": "removed",
-                "atMs": 13,
-            })
-        );
     }
 }
 

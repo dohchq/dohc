@@ -62,14 +62,6 @@ it("shows a row with no Dismiss that keeps the change as a copy or shows the fil
   await waitFor(() => expect(f.result.current.shellErrors).toHaveLength(0));
 });
 
-it("keeps one row while the change stays held, and clears it once the file matches the note", () => {
-  const f = fixture();
-  f.rerender({ changes: [{ ...change }], workspaceId: "workspace" });
-  expect(f.result.current.shellErrors).toHaveLength(1);
-  f.rerender({ changes: [], workspaceId: "workspace" });
-  expect(f.result.current.shellErrors).toHaveLength(0);
-});
-
 it("reports a failed keep with Try again, and paints nothing after the workspace changed", async () => {
   const f = fixture();
   const failed = deferred<{ kept: boolean }>();

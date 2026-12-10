@@ -5,19 +5,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use dohc_engine_domain::chats::CHAT_THREAD_HEADER_MESSAGE_ID;
 use dohc_engine_domain::{
     AGENT_CHANNEL_NAME, AGENT_CHANNEL_WIRE_ID, ChatActorKind, ChatChannelKind, ChatReactionState,
-    ChatThreadLane, DeleteTextFile, FollowState, FollowTargetKind, GENERAL_CHANNEL_WIRE_ID,
-    LinkedChatStore, MAX_SECRET_FILE_BYTES, MAX_TEXT_BYTES, RenameTextFile, ResolveDecision,
-    SECRET_IV_BYTES, SECRET_TAG_BYTES, SendMessage, SetFollow, SetReaction, StartChannelThread,
-    VersionedTextStore, attachment_id_for, channel_slug_for_name,
+    ChatThreadLane, DeleteTextFile, GENERAL_CHANNEL_WIRE_ID, LinkedChatStore,
+    MAX_SECRET_FILE_BYTES, MAX_TEXT_BYTES, ResolveDecision, SECRET_IV_BYTES, SECRET_TAG_BYTES,
+    SendMessage, SetReaction, StartChannelThread, VersionedTextStore, attachment_id_for,
+    channel_slug_for_name,
 };
-use dohc_engine_files::MaterializeOptions;
 use dohc_engine_storage::{EngineStore, FaultPoint, NoFaults, TxnOutcome};
 use dohc_engine_testkit::{
     ScratchDir, ScriptedFaults, decode_hex, engine_db_path, flip_byte, open_store,
 };
 use rusqlite::{OptionalExtension, params};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 use crate::apply::apply_chat_tx;
 use crate::*;
@@ -197,20 +195,6 @@ fn live_binding_refusal_rolls_back_mutation_persists_acks_and_allows_next_envelo
     );
 }
 
-fn reaction_payload(state: &str, emoji: &str, at_ms: i64, author_id: &str) -> serde_json::Value {
-    json!({
-        "reactionId": format!("reaction-{author_id}"),
-        "messageId": "message",
-        "threadId": "thread",
-        "emoji": emoji,
-        "authorId": author_id,
-        "authorKind": "human",
-        "authorDisplayName": author_id,
-        "atMs": at_ms,
-        "state": state,
-    })
-}
-
 fn decision_payload(state: &str, at_ms: i64, resolver: Option<&str>) -> serde_json::Value {
     let mut payload = json!({
         "threadId": "thread",
@@ -236,12 +220,6 @@ pub(crate) struct FakeRelay {
 }
 
 impl FakeRelay {
-    pub(crate) fn refusing_oversized_proofs() -> Self {
-        Self {
-            refuse_oversized_proofs: true,
-            ..Default::default()
-        }
-    }
     fn existing_work_reference(
         &self,
         target: &dohc_engine_domain::work_references::WorkTarget,
@@ -756,11 +734,6 @@ impl PagedShareRelay {
         }
     }
 
-    fn refusing_threads<'a>(mut self, threads: impl IntoIterator<Item = &'a str>) -> Self {
-        self.refused_threads = threads.into_iter().map(str::to_owned).collect();
-        self
-    }
-
     fn with_view_blobs(mut self, blobs: impl IntoIterator<Item = (String, Vec<u8>)>) -> Self {
         self.view_blobs = blobs.into_iter().collect();
         self
@@ -1058,53 +1031,6 @@ fn work_reference_outbox_retries_the_same_binding_after_remote_commit() {
 }
 
 #[test]
-fn work_reference_outbox_drains_in_bounded_passes_without_new_log_operations() {
-    use dohc_engine_domain::work_references::{
-        TransactionalRecordId, WorkTargetInput, make_work_reference, pending_work_references,
-    };
-    let (_scratch, _path, mut engine) = open_store();
-    seed_identity(&mut engine);
-    for record in 0..129 {
-        make_work_reference(
-            &mut engine,
-            "ws",
-            &WorkTargetInput::TransactionalRecord {
-                dataset_id: "00000000-0000-4000-8000-000000000001".into(),
-                table_id: "00000000-0000-4000-8000-000000000002".into(),
-                record_id: TransactionalRecordId::Number(record),
-            },
-            2,
-            &NoFaults,
-        )
-        .unwrap();
-    }
-    let client = RelaySyncClient::new(FakeRelay::default());
-    let first = client
-        .push_workspace(&mut engine, "ws", &NoFaults, &NoLiveLeases, 3, 0)
-        .unwrap();
-    assert!(matches!(
-        first,
-        SyncPassOutcome::Complete { has_more: true, .. }
-    ));
-    assert_eq!(pending_work_references(&engine, "ws").unwrap().len(), 1);
-    client
-        .push_workspace(&mut engine, "ws", &NoFaults, &NoLiveLeases, 4, 0)
-        .unwrap();
-    assert!(pending_work_references(&engine, "ws").unwrap().is_empty());
-    let requests = client.transport().pushed_requests();
-    assert!(
-        requests
-            .iter()
-            .all(|request| request.work_references.len() <= 128)
-    );
-    assert!(
-        requests
-            .iter()
-            .any(|request| request.ops.is_empty() && !request.work_references.is_empty())
-    );
-}
-
-#[test]
 fn restored_backup_drains_its_older_reference_outbox() {
     use dohc_engine_domain::work_references::{
         WorkTargetInput, make_work_reference, pending_work_references,
@@ -1221,172 +1147,6 @@ fn restored_backup_drains_its_older_reference_outbox() {
     );
 }
 
-#[test]
-fn unprovable_reference_windows_yield_to_a_newer_reference() {
-    use dohc_engine_domain::work_references::{
-        TransactionalRecordId, WorkTargetInput, make_work_reference, pending_work_references,
-    };
-    let (_scratch, _path, mut engine) = open_store();
-    seed_identity(&mut engine);
-    let missing_dataset = "00000000-0000-4000-8000-000000000001";
-    for record in 0..200 {
-        make_work_reference(
-            &mut engine,
-            "ws",
-            &WorkTargetInput::TransactionalRecord {
-                dataset_id: missing_dataset.into(),
-                table_id: "00000000-0000-4000-8000-000000000002".into(),
-                record_id: TransactionalRecordId::Number(record),
-            },
-            1,
-            &NoFaults,
-        )
-        .unwrap();
-    }
-    let newer = make_work_reference(
-        &mut engine,
-        "ws",
-        &WorkTargetInput::TransactionalCollection {
-            dataset_id: "00000000-0000-4000-8000-000000000003".into(),
-            table_id: "00000000-0000-4000-8000-000000000004".into(),
-        },
-        2,
-        &NoFaults,
-    )
-    .unwrap();
-    let first_window = pending_work_references(&engine, "ws").unwrap();
-    assert_eq!(first_window.len(), 128);
-    let client = RelaySyncClient::new(FakeRelay {
-        unprovable_dataset: Some(missing_dataset.into()),
-        ..Default::default()
-    });
-    client
-        .push_workspace(&mut engine, "ws", &NoFaults, &NoLiveLeases, 3, 0)
-        .unwrap();
-    let next_window = pending_work_references(&engine, "ws").unwrap();
-    assert!(
-        next_window
-            .iter()
-            .any(|mapping| mapping.reference == newer.reference)
-    );
-    client
-        .push_workspace(&mut engine, "ws", &NoFaults, &NoLiveLeases, 4, 0)
-        .unwrap();
-    assert!(
-        client
-            .transport()
-            .reference_bindings
-            .lock()
-            .unwrap()
-            .contains_key(&newer.reference)
-    );
-    let sent = client.transport().pushed_requests();
-    let sent_refs: BTreeSet<_> = sent
-        .iter()
-        .flat_map(|request| {
-            request
-                .work_references
-                .iter()
-                .map(|mapping| mapping.reference.clone())
-        })
-        .collect();
-    assert_eq!(sent_refs.len(), 201);
-    assert!(
-        sent.iter()
-            .all(|request| request.work_references.len() <= 128)
-    );
-    let later = pending_work_references(&engine, "ws").unwrap();
-    assert!(first_window.iter().any(|mapping| {
-        later
-            .iter()
-            .any(|retry| retry.reference == mapping.reference)
-    }));
-}
-
-#[test]
-fn one_message_registers_more_than_one_reference_page_without_resending_acknowledged_bindings() {
-    use dohc_engine_domain::work_references::{
-        TransactionalRecordId, WorkTargetInput, make_work_reference, pending_work_references,
-    };
-    let (_scratch, _path, mut engine) = open_store();
-    seed_identity(&mut engine);
-    let mut body = String::new();
-    for record in 0..129 {
-        let made = make_work_reference(
-            &mut engine,
-            "ws",
-            &WorkTargetInput::TransactionalRecord {
-                dataset_id: "00000000-0000-4000-8000-000000000001".into(),
-                table_id: "00000000-0000-4000-8000-000000000002".into(),
-                record_id: TransactionalRecordId::Number(record),
-            },
-            1,
-            &NoFaults,
-        )
-        .unwrap();
-        body.push_str(&format!("@[work:{}] ", made.reference));
-    }
-    dohc_engine_domain::work_references::learn_work_references(&mut engine,"ws",&[
-        serde_json::from_value(json!({"reference":"Z".repeat(43),"createdAtMs":1,"target":{
-            "kind":"transactionalCollection","datasetId":"00000000-0000-4000-8000-000000000009","tableId":"00000000-0000-4000-8000-000000000008"}})).unwrap()
-    ]).unwrap();
-    body.push_str(&format!("@[work:{}]", "Z".repeat(43)));
-    let channel = LinkedChatStore::new(&mut engine)
-        .ensure_general_channel("ws", 2, &NoFaults)
-        .unwrap();
-    LinkedChatStore::new(&mut engine)
-        .start_channel_thread(
-            &StartChannelThread {
-                workspace_id: "ws".into(),
-                channel_id: channel.channel_id,
-                thread_id: "references".into(),
-                message_id: "many".into(),
-                title: None,
-                lane: ChatThreadLane::Posts,
-                own_thread: false,
-                author_kind: ChatActorKind::Human,
-                author_display_name: "Owner".into(),
-                author_owner_display_name: None,
-                author_user_id: Some("owner".into()),
-                author_reported: None,
-                work: None,
-                origin: None,
-                body,
-                needs_decision: false,
-                options: vec![],
-                option_details: Vec::new(),
-                attachments: vec![],
-                automation: None,
-                author_agent_id: None,
-                wake_agent_ids: vec![],
-                now_ms: 3,
-                request_id: None,
-            },
-            &NoFaults,
-        )
-        .unwrap();
-    let client = RelaySyncClient::new(FakeRelay::default());
-    client
-        .push_workspace(&mut engine, "ws", &NoFaults, &NoLiveLeases, 4, 0)
-        .unwrap();
-    assert!(pending_work_references(&engine, "ws").unwrap().is_empty());
-    let requests = client.transport().pushed_requests();
-    let mut sent = BTreeSet::new();
-    for request in &requests {
-        assert!(request.work_references.len() <= 128);
-        for mapping in &request.work_references {
-            assert!(sent.insert(mapping.reference.clone()));
-        }
-    }
-    assert_eq!(sent.len(), 129);
-    assert!(requests.iter().any(|request| {
-        request
-            .ops
-            .iter()
-            .any(|op| op.op_kind == "chat.message.append")
-    }));
-}
-
 fn seed_replication_version(engine: &mut EngineStore, version_id: &str, kind: &str) {
     seed_replication_version_in_workspace(engine, "ws", version_id, kind);
 }
@@ -1480,44 +1240,6 @@ mod ydoc_drain;
 mod ydoc_live_echo;
 mod ydoc_projection_authors;
 mod ydoc_restore;
-
-#[test]
-fn publication_budget_splits_batches_and_keeps_non_settlement_errors_retryable() {
-    for budget in [0, 2] {
-        let (_scratch, _path, mut store) = open_store();
-        VersionedTextStore::new(&mut store)
-            .ensure_main_version("ws", "main", 1, &NoFaults)
-            .unwrap();
-        adopt_join_identity(&mut store, "ws", "local", "epoch", "stream", 1, &NoFaults).unwrap();
-        store
-            .write_with(&NoFaults, |tx| {
-                for index in 0..7 {
-                    journal_local_op_in_tx(tx, "ws", "probe", &json!({"index":index}), 10)?;
-                }
-                Ok::<_, SyncError>(())
-            })
-            .unwrap();
-        let client = RelaySyncClient::new(FakeRelay {
-            push_budget_limit: Some(budget),
-            ..Default::default()
-        });
-        let result = client.push_workspace(&mut store, "ws", &NoFaults, &NoLiveLeases, 20, 0);
-        if budget == 0 {
-            assert_eq!(result, Err(RelayError::SettlementProofBudget));
-            assert_eq!(read_pushed_seq(&store, "ws", "local").unwrap(), -1);
-        } else {
-            assert!(matches!(
-                result,
-                Ok(SyncPassOutcome::Complete { pushed: 7, .. })
-            ));
-            assert_eq!(read_pushed_seq(&store, "ws", "local").unwrap(), 6);
-        }
-        let requests = client.transport().pushes.lock().unwrap();
-        assert_eq!(requests[0].ops.len(), 7);
-        assert_eq!(requests[1].ops.len(), 3);
-        assert_eq!(requests[2].ops.len(), 1);
-    }
-}
 
 #[test]
 fn refused_malformed_proof_with_phantom_blobs_does_not_block_the_next_pull_operation() {

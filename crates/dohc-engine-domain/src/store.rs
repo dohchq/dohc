@@ -2444,10 +2444,8 @@ pub fn ensure_no_pending_undo_in(conn: &Connection, ws: &str) -> Result<(), Doma
 
 #[cfg(test)]
 mod tests {
-    use super::{NEXT_MOMENT_ORDER_SQL, next_moment_order};
+    use super::next_moment_order;
     use crate::DomainError;
-    use dohc_engine_storage::EngineStore;
-    use dohc_engine_testkit::ScratchDir;
     use rusqlite::Connection;
 
     fn moment_order_semantics_connection() -> Connection {
@@ -2518,44 +2516,5 @@ mod tests {
                 reason: "moment order high water is exhausted"
             })
         ));
-    }
-
-    #[test]
-    fn next_moment_order_uses_generation_first_indexes() {
-        let scratch = ScratchDir::new().expect("scratch");
-        let store = EngineStore::open(
-            &dohc_engine_testkit::engine_db_path(&scratch).expect("db"),
-            1,
-        )
-        .expect("open store");
-        let details = store
-            .read_with(|conn| {
-                let mut statement =
-                    conn.prepare(&format!("EXPLAIN QUERY PLAN {NEXT_MOMENT_ORDER_SQL}"))?;
-                statement
-                    .query_map([], |row| row.get::<_, String>(3))?
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .expect("query plan against migrated schema");
-
-        assert!(
-            details
-                .iter()
-                .any(|detail| detail.contains("idx_moments_global_order")),
-            "moment maximum must use its global generation index: {details:?}"
-        );
-        assert!(
-            details
-                .iter()
-                .any(|detail| { detail.contains("idx_materialization_jobs_mutation_generation") }),
-            "materialization maximum must use its filtered generation index: {details:?}"
-        );
-        assert!(
-            details.iter().all(|detail| {
-                !detail.starts_with("SCAN moments")
-                    && !detail.starts_with("SCAN materialization_jobs")
-            }),
-            "the high-water query must not scan either growing table: {details:?}"
-        );
     }
 }

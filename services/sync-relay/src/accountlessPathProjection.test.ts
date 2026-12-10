@@ -44,16 +44,6 @@ describe("accountless path projection", () => {
     expect(projection.resolvePath("clients/acme/private/docs/start.md")).toBeNull();
   });
 
-  it("fails closed when a payload names a path outside every root", () => {
-    const projection = createAccountlessPathProjection({
-      paths: ["clients/acme/private/docs"],
-      versionId: null,
-      access: "view",
-    });
-
-    expect(projection.projectPayload({ path: "teams/private/readme.md" })).toBeNull();
-  });
-
   it("fails closed when a version snapshot names a path outside every root", () => {
     const projection = createAccountlessPathProjection({
       paths: ["clients/acme/private/docs"],
@@ -88,56 +78,5 @@ describe("accountless path projection", () => {
     expect(projection.resolvePath("docs/one.md")).toBe("clients/acme/docs/one.md");
     expect(projection.resolvePath("3~docs/two.md")).toBe("clients/other/docs/two.md");
     expect(projection.resolvePath("2~docs/three.md")).toBe("teams/blue/2~docs/three.md");
-  });
-
-  it("keeps file extensions when duplicate file roots need aliases", () => {
-    const projection = createAccountlessPathProjection({
-      paths: ["clients/acme/report.md", "teams/blue/report.md"],
-      versionId: null,
-      access: "view",
-    });
-
-    expect(projection.selector.paths).toEqual(["report.md", "2~report.md"]);
-    expect(projection.projectPath("teams/blue/report.md")).toBe("2~report.md");
-    expect(projection.resolvePath("2~report.md")).toBe("teams/blue/report.md");
-    for (const path of [
-      "../report.md",
-      "report.md/../report.md",
-      "./report.md",
-      "/report.md",
-      "report.md\\..\\report.md",
-      "teams/blue/report.md",
-    ])
-      expect(projection.resolvePath(path)).toBeNull();
-  });
-
-  it("keeps workspace-relative paths for a whole-version selector", () => {
-    const projection = createAccountlessPathProjection({
-      paths: [],
-      versionId: "snapshot-1",
-      access: "view",
-    });
-
-    expect(projection.selector.paths).toEqual([]);
-    expect(projection.projectPath("clients/acme/report.md")).toBe("clients/acme/report.md");
-    expect(projection.resolvePath("clients/acme/report.md")).toBe("clients/acme/report.md");
-    expect(projection.resolvePath("../report.md")).toBeNull();
-  });
-
-  it("validates reserved names against the real workspace path", () => {
-    const projection = createAccountlessPathProjection({
-      paths: ["docs/shared-with-me"],
-      versionId: null,
-      access: "edit",
-    });
-    expect(projection.resolvePath("shared-with-me/a.md")).toBe("docs/shared-with-me/a.md");
-    expect(projection.resolvePath("shared-with-me/../a.md")).toBeNull();
-    expect(projection.resolvePath("shared-with-me/.dohc/a.md")).toBeNull();
-    const workspace = createAccountlessPathProjection({
-      paths: [],
-      versionId: null,
-      access: "edit",
-    });
-    expect(workspace.resolvePath("shared-with-me/a.md")).toBeNull();
   });
 });

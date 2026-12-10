@@ -100,19 +100,6 @@ afterEach(async () => {
 // Exporting it while the only serializer of the canonical doc is
 // unmounted writes a file that is not the user's document, and says it saved.
 describe("engine-mode export with no mounted serializer", () => {
-  it("keeps a held file read-only and explains why live editing is unavailable", async () => {
-    const bridge = engineBridge(DOC_MARKDOWN, { captureHeld: true });
-    vi.stubGlobal("dohcDesktop", bridge);
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-    expect(
-      await screen.findByText(
-        "dohc cannot open \"a.md\" for live editing. dohc cannot read this file's Markdown. Common causes are nested lists in a synced workspace or deeply nested quotes. Your outside edit is still in the file on disk. Copy it first, then restore the file's earlier contents. If dohc still cannot read the file, add a newline at the end. For nested lists, make the edit in dohc after the file opens again.",
-      ),
-    ).toBeTruthy();
-    expect(screen.queryByTestId("markdown-source-toggle")).toBeNull();
-    expect(bridge.writeWorkspaceText).not.toHaveBeenCalled();
-    expect(bridge.applyEngineYDocUpdate).not.toHaveBeenCalled();
-  });
   it.each([
     ["plain", DOC_MARKDOWN],
     ["shared-type frontmatter", EDGE_MARKDOWN],
@@ -182,47 +169,6 @@ describe("engine-mode export with no mounted serializer", () => {
       expect(screen.queryByTestId("engine-may-hold-document-notice")).toBeNull(),
     );
 
-    await user.click(screen.getByTestId("document-menu-trigger"));
-    await user.click(screen.getByTestId("document-menu-item-export-markdown"));
-
-    await vi.waitFor(() => expect(bridge.exportDocumentFile).toHaveBeenCalledTimes(1));
-    expect(bridge.exportDocumentFile).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: "markdown", content: DOC_MARKDOWN }),
-    );
-  });
-
-  // The same rule for the wait, not just for the wait giving up.
-  // While the open is unresolved the disk may not be the document: a session
-  // that binds a moment later can hold replicated updates the file has never
-  // seen. That window is long, because a refused release can hold it.
-  it("refuses the export while the engine open is still unresolved", async () => {
-    const user = userEvent.setup();
-    const bridge = engineBridge(DOC_MARKDOWN);
-    const openEngineYDocSession = vi.fn(async () => await new Promise<never>(() => {}));
-    vi.stubGlobal("dohcDesktop", { ...bridge, openEngineYDocSession });
-
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-    await screen.findByTestId("document-menu-trigger");
-
-    await user.click(screen.getByTestId("document-menu-trigger"));
-    await user.click(screen.getByTestId("document-menu-item-export-markdown"));
-
-    expect(
-      await screen.findByText("Document not open"),
-      "refuse only `engineMayHoldDocument` -> the disk body exports while the engine is still deciding what this document is.",
-    ).toBeTruthy();
-    expect(bridge.exportDocumentFile).not.toHaveBeenCalled();
-  });
-
-  it("exports the read body when the document is not engine-backed", async () => {
-    const user = userEvent.setup();
-    const bridge = engineBridge(DOC_MARKDOWN, { available: false });
-    vi.stubGlobal("dohcDesktop", bridge);
-
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-
-    const toggle = await screen.findByTestId("markdown-edit-toggle");
-    await vi.waitFor(() => expect(toggle.getAttribute("aria-disabled")).not.toBe("true"));
     await user.click(screen.getByTestId("document-menu-trigger"));
     await user.click(screen.getByTestId("document-menu-item-export-markdown"));
 

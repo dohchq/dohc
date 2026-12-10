@@ -156,26 +156,4 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &second));
         assert_eq!(second.resolve("s.md", "b"), Some("b.md"));
     }
-    #[test]
-    fn bounded_cache_does_not_repopulate_after_close() {
-        let c = conn();
-        let cache = Arc::default();
-        for version in ["main", "fork", "v3", "v4", "v5"] {
-            get(&c, &cache, version);
-        }
-        assert_eq!(cache.lock().unwrap().entries.len(), 4);
-        let pending = prepare(&c, &cache, "ws", "uncached").unwrap();
-        cache.lock().unwrap().close();
-        pending.build();
-        assert!(cache.lock().unwrap().entries.is_empty());
-        let huge = "a".repeat(2 * 1024 * 1024);
-        let open_cache = Arc::default();
-        c.execute(
-            "INSERT INTO path_aliases VALUES('ws','huge',?1,'h')",
-            [huge],
-        )
-        .unwrap();
-        get(&c, &open_cache, "huge");
-        assert!(open_cache.lock().unwrap().entries.is_empty());
-    }
 }

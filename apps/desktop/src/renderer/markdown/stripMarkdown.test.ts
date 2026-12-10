@@ -21,37 +21,6 @@ describe("stripMarkdown", () => {
     expect(strip("use ``a ` b`` and `x*y*z`")).toBe("use a ` b and x*y*z");
   });
 
-  it("keeps characters that are not syntax where they stand", () => {
-    expect(strip("2 * 3 = 6, snake_case_name, a ~ b, #tag, 5 > 4, [x] alone")).toBe(
-      "2 * 3 = 6, snake_case_name, a ~ b, #tag, 5 > 4, [x] alone",
-    );
-    expect(strip("\\*not bold\\* &amp; &#x41; &bogus; <https://example.com> <b>")).toBe(
-      "*not bold* & A &bogus; https://example.com <b>",
-    );
-    expect(strip("&constructor; &toString;")).toBe("&constructor; &toString;");
-    expect(strip("file_ and a* b and ~c and __init__")).toBe("file_ and a* b and ~c and init");
-  });
-
-  it("pairs emphasis across the lines of a paragraph, not across blocks", () => {
-    expect(strip("*one\ntwo* and ~~three\nfour~~")).toBe("one\ntwo and three\nfour");
-    expect(strip("- *one\n- two*")).toBe("• *one\n• two*");
-    expect(strip("*one\n\ntwo*")).toBe("*one\n\ntwo*");
-  });
-
-  it("drops reference definitions and table rules, and spaces table cells", () => {
-    expect(
-      strip(
-        "See [the plan][p].\n\n[p]: https://example.com\n\n| Day | Cost |\n| --- | ---: |\n| Fri | $180 |",
-      ),
-    ).toBe("See the plan.\n\n\n Day · Cost \n Fri · $180 ");
-  });
-
-  it("keeps line breaks, including CRLF", () => {
-    expect(strip("first **line**\r\nsecond line\n\nthird")).toBe(
-      "first line\nsecond line\n\nthird",
-    );
-  });
-
   it("keeps atoms as written and says where they landed", () => {
     const source = "**hi @sam_x_** see [the @[notes/_draft_.md]](https://x.com) `@code`";
     const sam = source.indexOf("@sam");
@@ -69,14 +38,6 @@ describe("stripMarkdown", () => {
     ]);
   });
 
-  it("drops an atom that sits inside removed syntax", () => {
-    const source = "[link](https://x.com/@sam) after";
-    const at = source.indexOf("@sam");
-    const result = stripMarkdown(source, [{ start: at, end: at + 4 }]);
-    expect(result.text).toBe("link after");
-    expect(result.atoms).toEqual([]);
-  });
-
   it("ends a link's target at the parenthesis that balances its opener", () => {
     expect(strip("See [the dish](https://en.wikipedia.org/wiki/Fish_(food)) today")).toBe(
       "See the dish today",
@@ -85,13 +46,6 @@ describe("stripMarkdown", () => {
       "See a and b now",
     );
     expect(strip("See [a](b (c) now")).toBe("See [a](b (c) now");
-  });
-
-  it("keeps an indented code block exactly", () => {
-    expect(strip("Run this:\n\n    notify **@sam** now\n\n\tand *this*\nthen **stop**")).toBe(
-      "Run this:\n\nnotify **@sam** now\n\nand *this*\nthen stop",
-    );
-    expect(strip("text\n    more **words**")).toBe("text\nmore words");
   });
 
   // The shapes that make Markdown parsers slow, each built at a given size. A

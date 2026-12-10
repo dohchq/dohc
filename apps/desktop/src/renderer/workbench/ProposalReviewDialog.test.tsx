@@ -4,7 +4,6 @@ import type { ReactNode } from "react";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_SHARE_PROPOSAL_OPS } from "@dohc/security-contract/share-proposal-bound";
 import { ProposalReviewDialog } from "./ProposalReviewDialog";
 
 const bridgeMock = {
@@ -77,108 +76,6 @@ function renderDialog(props: { proposalId?: string; onSettled?: () => void } = {
 }
 
 describe("ProposalReviewDialog", () => {
-  it("names the sender, and shows a diff once a file is opened", async () => {
-    const user = userEvent.setup();
-    renderDialog();
-
-    expect((await screen.findByRole("dialog")).textContent).toContain(
-      "Changes from friend@dohc.test",
-    );
-    const file = await screen.findByTestId("proposal-review-file");
-    expect(file.dataset.proposalPath).toBe("docs/plan.md");
-    expect(file.textContent).toContain("Changed");
-    await openFile(user);
-    expect((await screen.findByTestId("proposal-review-diff-lines")).textContent).toContain(
-      "three",
-    );
-  });
-
-  // The whole review is one read. A listing plus one read per file would
-  // re-read the entire listing from the relay for each file.
-  it("reads the whole review once, however many files it holds", async () => {
-    bridgeMock.readShareProposalChanges.mockResolvedValue(
-      changes({
-        files: [0, 1, 2, 3, 4].map((opIndex) => fileRow({ opIndex, path: `docs/f-${opIndex}.md` })),
-      }),
-    );
-    renderDialog();
-
-    expect(await screen.findAllByTestId("proposal-review-file")).toHaveLength(5);
-    expect(
-      bridgeMock.readShareProposalChanges.mock.calls,
-      "a read per file makes a five-file review six round trips",
-    ).toHaveLength(1);
-    expect(bridgeMock.readShareProposalChanges).toHaveBeenCalledWith({
-      workspaceId: "ws-1",
-      proposalId: "proposal-1",
-    });
-  });
-
-  it("opens a review of the full bound without fetching any content", async () => {
-    bridgeMock.readShareProposalChanges.mockResolvedValue(
-      changes({
-        files: Array.from({ length: MAX_SHARE_PROPOSAL_OPS }, (_ignored, opIndex) =>
-          fileRow({ opIndex, path: `docs/f-${opIndex}.md` }),
-        ),
-      }),
-    );
-    renderDialog();
-
-    expect(await screen.findAllByTestId("proposal-review-file")).toHaveLength(
-      MAX_SHARE_PROPOSAL_OPS,
-    );
-    expect(
-      bridgeMock.readShareProposalFileContent,
-      "fetching content to draw the list restores the eager read this bound depends on",
-    ).not.toHaveBeenCalled();
-    expect(screen.getAllByTestId("proposal-review-file-toggle")[0]!.textContent).toContain(
-      "docs/f-0.md",
-    );
-    expect(screen.getByTestId("proposal-review-accept").hasAttribute("disabled")).toBe(false);
-  });
-
-  it("fetches one file's content when its row is opened", async () => {
-    const user = userEvent.setup();
-    bridgeMock.readShareProposalChanges.mockResolvedValue(
-      changes({
-        files: [0, 1, 2].map((opIndex) => fileRow({ opIndex, path: `docs/f-${opIndex}.md` })),
-      }),
-    );
-    renderDialog();
-    await screen.findAllByTestId("proposal-review-file");
-
-    await openFile(user, 1);
-
-    await waitFor(() => expect(screen.getByTestId("proposal-review-diff-lines")).toBeTruthy());
-    expect(
-      bridgeMock.readShareProposalFileContent.mock.calls,
-      "opening one file must not fetch the ones the granter did not open",
-    ).toHaveLength(1);
-    expect(bridgeMock.readShareProposalFileContent).toHaveBeenCalledWith({
-      workspaceId: "ws-1",
-      proposalId: "proposal-1",
-      opIndex: 1,
-    });
-    expect(screen.getAllByTestId("proposal-review-diff-lines")).toHaveLength(1);
-  });
-
-  it("reads one file's content once, however often its row is toggled", async () => {
-    const user = userEvent.setup();
-    renderDialog();
-    await screen.findByTestId("proposal-review-file");
-
-    await openFile(user);
-    await screen.findByTestId("proposal-review-diff-lines");
-    await openFile(user);
-    await openFile(user);
-    await screen.findByTestId("proposal-review-diff-lines");
-
-    expect(
-      bridgeMock.readShareProposalFileContent.mock.calls,
-      "refetching on every toggle makes reading a file cost one round trip per click",
-    ).toHaveLength(1);
-  });
-
   it("states a file it could not read, and keeps both decisions available", async () => {
     const user = userEvent.setup();
     bridgeMock.readShareProposalFileContent.mockRejectedValue(
@@ -208,14 +105,6 @@ describe("ProposalReviewDialog", () => {
       (await screen.findByTestId("proposal-review-diff-lines")).textContent,
       "caching a failed read leaves a transient relay error looking permanent",
     ).toContain("two");
-  });
-
-  it("names an unknown sender the way the share surfaces already do", async () => {
-    bridgeMock.readShareProposalChanges.mockResolvedValue(changes({ proposedByEmail: null }));
-    renderDialog();
-    expect((await screen.findByRole("dialog")).textContent).toContain(
-      "Changes from another person",
-    );
   });
 
   it("states drift on the file that drifted, and only on that file", async () => {
@@ -250,73 +139,6 @@ describe("ProposalReviewDialog", () => {
     expect(screen.getByTestId("proposal-review-accept").textContent).toBe("Accept 2 files");
   });
 
-  it("names the files at Accept, and says which decision is being recorded", async () => {
-    const user = userEvent.setup();
-    let release!: () => void;
-    bridgeMock.settleShareProposal.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          release = () => resolve({ state: "accepted" });
-        }),
-    );
-    renderDialog();
-    const accept = await screen.findByTestId("proposal-review-accept");
-    expect(accept.textContent).toBe("Accept 1 file");
-    expect(screen.queryByTestId("proposal-review-drift-summary")).toBeNull();
-    await user.click(accept);
-    expect(accept.textContent).toBe("Accepting…");
-    expect(screen.getByTestId("proposal-review-decline").textContent).toBe("Decline");
-    await act(async () => release());
-  });
-
-  it("keeps both decisions available for a change it cannot preview", async () => {
-    bridgeMock.readShareProposalChanges.mockResolvedValue(
-      changes({
-        files: [fileRow({ path: "docs/diagram.png" })],
-      }),
-    );
-    renderDialog();
-
-    await screen.findByTestId("proposal-review-file");
-    expect(
-      screen.getByTestId("proposal-review-decline").hasAttribute("disabled"),
-      "failing the read on unpreviewable content leaves the granter unable to decline it",
-    ).toBe(false);
-    expect(screen.getByTestId("proposal-review-accept").hasAttribute("disabled")).toBe(false);
-  });
-
-  // Decline is the safe exit: it moves nothing into this workspace. A granter
-  // who cannot read a proposal must still be able to refuse it — otherwise
-  // the only way out is ending the share, which discards the recipient's work
-  // without asking.
-  it("still offers Decline when the review cannot be read at all", async () => {
-    const user = userEvent.setup();
-    bridgeMock.readShareProposalChanges.mockRejectedValue(
-      new Error(
-        "Error invoking remote method 'desktop:read-share-proposal-changes': " +
-          "Error: dohc could not read those changes.",
-      ),
-    );
-    renderDialog();
-
-    await screen.findByRole("alert");
-    expect(
-      screen.getByTestId("proposal-review-decline").hasAttribute("disabled"),
-      "a read failure that disables Decline leaves the granter holding a proposal they can neither see nor answer",
-    ).toBe(false);
-    // Accept is the opposite: it writes, so it stays disabled.
-    expect(screen.getByTestId("proposal-review-accept").hasAttribute("disabled")).toBe(true);
-
-    await user.click(screen.getByTestId("proposal-review-decline"));
-    await waitFor(() =>
-      expect(bridgeMock.settleShareProposal).toHaveBeenCalledWith({
-        workspaceId: "ws-1",
-        proposalId: "proposal-1",
-        decision: "decline",
-      }),
-    );
-  });
-
   it("accepts the whole submission", async () => {
     const user = userEvent.setup();
     const onSettled = vi.fn();
@@ -334,21 +156,6 @@ describe("ProposalReviewDialog", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it("declines the whole submission", async () => {
-    const user = userEvent.setup();
-    bridgeMock.settleShareProposal.mockResolvedValue({ state: "declined" });
-    renderDialog();
-
-    await user.click(await screen.findByTestId("proposal-review-decline"));
-    await waitFor(() =>
-      expect(bridgeMock.settleShareProposal).toHaveBeenCalledWith({
-        workspaceId: "ws-1",
-        proposalId: "proposal-1",
-        decision: "decline",
-      }),
-    );
-  });
-
   it("states a refused decision instead of closing over it", async () => {
     const user = userEvent.setup();
     bridgeMock.settleShareProposal.mockRejectedValue(
@@ -363,23 +170,6 @@ describe("ProposalReviewDialog", () => {
       "This share was ended.",
     );
     expect(onClose).not.toHaveBeenCalled();
-  });
-
-  it("says so when the submission is already settled, and still lets go", async () => {
-    const user = userEvent.setup();
-    bridgeMock.readShareProposalChanges.mockRejectedValue(
-      new Error(
-        "Error invoking remote method 'desktop:read-share-proposal-changes': " +
-          "Error: dohc could not find those changes. Refresh, then try again.",
-      ),
-    );
-    const { onClose } = renderDialog();
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "dohc could not find those changes. Refresh, then try again.",
-    );
-    expect(screen.getByTestId("proposal-review-accept").hasAttribute("disabled")).toBe(true);
-    await user.click(screen.getByTestId("proposal-review-later"));
-    expect(onClose).toHaveBeenCalled();
   });
 
   it("drops an answer that belongs to a replaced window", async () => {

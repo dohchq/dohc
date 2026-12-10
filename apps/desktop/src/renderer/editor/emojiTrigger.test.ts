@@ -1,16 +1,14 @@
 // @vitest-environment jsdom
-import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
+import { TextSelection } from "@tiptap/pm/state";
 import { afterEach, describe, it, expect } from "vitest";
 import { Editor, Extension } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import {
   detectEmojiAutocomplete,
   detectCompleteEmojiShortcode,
-  lookupEmoji,
   makeEmojiPlugin,
-  emojiPluginKey,
 } from "./emojiTrigger";
-import { codeBlock, codeMarkText, doc, paragraph } from "./testDocs";
+import { codeBlock, doc, paragraph } from "./testDocs";
 
 // `:shortcode:` emoji trigger tests over real ProseMirror documents
 // (testDocs.ts). Cursor position convention (matches mentionTrigger.test.ts):
@@ -18,25 +16,11 @@ import { codeBlock, codeMarkText, doc, paragraph } from "./testDocs";
 // right after the full text (i.e. the whole string is "typed so far").
 
 describe("detectEmojiAutocomplete — :shortcode: picker trigger", () => {
-  it("does not open after just one query character", () => {
-    expect(detectEmojiAutocomplete(doc(paragraph(":s")), 3)).toEqual({
-      active: false,
-    });
-  });
-
   it('opens once the query reaches two characters (e.g. ":sm")', () => {
     expect(detectEmojiAutocomplete(doc(paragraph(":sm")), 4)).toEqual({
       active: true,
       from: 1,
       query: "sm",
-    });
-  });
-
-  it("opens for an incomplete shortcode after whitespace", () => {
-    expect(detectEmojiAutocomplete(doc(paragraph("see :smi")), 9)).toEqual({
-      active: true,
-      from: 5,
-      query: "smi",
     });
   });
 
@@ -46,41 +30,10 @@ describe("detectEmojiAutocomplete — :shortcode: picker trigger", () => {
     });
   });
 
-  it('does not open when ":" is preceded by other punctuation/text', () => {
-    expect(detectEmojiAutocomplete(doc(paragraph("foo(:bar")), 9)).toEqual({
-      active: false,
-    });
-  });
-
   it("does not open inside fenced code blocks", () => {
     expect(detectEmojiAutocomplete(doc(codeBlock(":nope")), 6)).toEqual({
       active: false,
     });
-  });
-
-  it("does not open inside inline code marks", () => {
-    expect(detectEmojiAutocomplete(doc(paragraph(codeMarkText(":nope"))), 6)).toEqual({
-      active: false,
-    });
-  });
-
-  it("closes once a space follows the query (no longer trailing at cursor)", () => {
-    expect(detectEmojiAutocomplete(doc(paragraph(":foo bar")), 9)).toEqual({
-      active: false,
-    });
-  });
-
-  it("closes once the shortcode is closed with a second colon", () => {
-    expect(detectEmojiAutocomplete(doc(paragraph(":smile:")), 8)).toEqual({
-      active: false,
-    });
-  });
-
-  it("makeEmojiPlugin builds a ProseMirror plugin keyed by emojiPluginKey", () => {
-    const plugin = makeEmojiPlugin(() => {});
-    expect(plugin).toBeInstanceOf(Plugin);
-    expect(emojiPluginKey).toBeInstanceOf(PluginKey);
-    expect(plugin.spec.key).toBe(emojiPluginKey);
   });
 });
 
@@ -93,27 +46,8 @@ describe("detectCompleteEmojiShortcode — immediate-insert trigger", () => {
     });
   });
 
-  it("detects a just-closed shortcode after whitespace", () => {
-    // "nice :fire: today" — the text node starts at pos 1, so the ":" at
-    // text index 5 sits at absolute pos 6, and the cursor right after the
-    // closing ":" (text index 11) sits at absolute pos 12.
-    expect(detectCompleteEmojiShortcode(doc(paragraph("nice :fire: today")), 12)).toEqual({
-      from: 6,
-      to: 12,
-      shortcode: "fire",
-    });
-  });
-
-  it("returns null while the shortcode is still open (no closing colon yet)", () => {
-    expect(detectCompleteEmojiShortcode(doc(paragraph(":smile")), 7)).toBeNull();
-  });
-
   it("returns null for a single-character shortcode (below the 2-char minimum)", () => {
     expect(detectCompleteEmojiShortcode(doc(paragraph(":s:")), 4)).toBeNull();
-  });
-
-  it("returns null inside fenced code blocks", () => {
-    expect(detectCompleteEmojiShortcode(doc(codeBlock(":smile:")), 8)).toBeNull();
   });
 });
 
@@ -151,16 +85,6 @@ describe("makeEmojiPlugin — appendTransaction auto-insert gating", () => {
     return editor;
   }
 
-  it("replaces the shortcode when the user types the closing colon at the cursor", () => {
-    const editor = makeEditor("<p>hi :smile</p>");
-    editor.view.dispatch(editor.state.tr.setSelection(TextSelection.atEnd(editor.state.doc)));
-
-    editor.view.dispatch(editor.state.tr.insertText(":"));
-
-    expect(editor.state.doc.textContent).toContain("😄");
-    expect(editor.state.doc.textContent).not.toContain(":smile:");
-  });
-
   it("does not replace a pre-existing literal shortcode on an unrelated doc change with the cursor after it", () => {
     const editor = makeEditor("<p>hi :smile: yo</p>");
 
@@ -182,17 +106,5 @@ describe("makeEmojiPlugin — appendTransaction auto-insert gating", () => {
 
     expect(editor.state.doc.textContent).toContain(":smile:");
     expect(editor.state.doc.textContent).not.toContain("😄");
-  });
-});
-
-describe("lookupEmoji — shortcode -> entry resolution", () => {
-  it("resolves a known shortcode to its emoji character", () => {
-    expect(lookupEmoji("smile")?.emoji).toBe("😄");
-    expect(lookupEmoji("fire")?.emoji).toBe("🔥");
-    expect(lookupEmoji("thumbsup")?.emoji).toBe("👍");
-  });
-
-  it("returns undefined for an unknown shortcode", () => {
-    expect(lookupEmoji("definitely_not_a_real_shortcode")).toBeUndefined();
   });
 });

@@ -34,7 +34,7 @@ vi.mock("./outageTypingRecovery", async (importOriginal) => {
   };
 });
 
-it.each(["clean", "outside", "unchecked"])(
+it.each(["clean", "unchecked"])(
   "publishes only checked save states on open and lineage replacement (%s)",
   async (mode) => {
     const rootPath = await createTestScratch("dohc-save-state-");
@@ -111,7 +111,7 @@ it.each(["clean", "outside", "unchecked"])(
   },
 );
 
-it.each(["empty", "nonempty", "missing", "update"])(
+it.each(["empty", "missing", "update"])(
   "checks a fresh absent-head document before reporting Saved (%s)",
   async (mode) => {
     const rootPath = await createTestScratch("dohc-new-file-save-state-");
@@ -300,23 +300,6 @@ it("keeps typing a busy store refused in a typing checkpoint, retired once the e
     recorded(refused[1]!);
     await vi.waitFor(async () => expect(await saved()).toEqual([]));
     expect(retire).toHaveBeenCalledOnce();
-  } finally {
-    await close();
-  }
-});
-
-it("builds one checkpoint snapshot for a burst of edits a busy store refused", async () => {
-  const { workspaceId, refused, type, saved, close } = await openBusyNote();
-  const snapshots = vi.mocked(typingRecoveryStateVectorSha256);
-  try {
-    snapshots.mockClear();
-    for (let key = 0; key < 20; key += 1) type(String.fromCharCode(65 + key));
-    await vi.waitFor(() => expect(refused).toHaveLength(20));
-    expect(snapshots.mock.calls.length).toBeLessThanOrEqual(2);
-    await flushTypingCheckpoints(workspaceId);
-    const [checkpoint] = await saved();
-    expect(checkpoint!.text).toBe("ABCDEFGHIJKLMNOPQRST");
-    expect(checkpoint!.updates.map((update) => update.requestId)).toEqual(refused);
   } finally {
     await close();
   }

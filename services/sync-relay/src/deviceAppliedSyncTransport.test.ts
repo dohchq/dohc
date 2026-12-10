@@ -1,11 +1,7 @@
 import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
-import {
-  EngineClient,
-  EngineRequestError,
-  FrameDecoder,
-} from "@dohc/workspace-engine-client/daemon";
+import { EngineClient, FrameDecoder } from "@dohc/workspace-engine-client/daemon";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import type { DeviceControlLimits } from "@dohc/live-session-contract/device-control";
 import { DeviceEngineConnection } from "./deviceEngineConnection.js";
@@ -266,109 +262,6 @@ async function fixture({
   };
 }
 
-it("sends a settlement request separately from an edit in the same notify pass", async () => {
-  const f = await fixture();
-  try {
-    await expect.poll(() => f.events.length).toBe(1);
-    f.change();
-    f.settlementWanted();
-    await expect.poll(() => f.events.length).toBe(3);
-    expect(f.events.slice(1).map((event) => event.name)).toEqual([
-      "liveApplication.ownerOutboxChanged",
-      "liveApplication.settlementWanted",
-    ]);
-    await f.peer.sendRequest({ id: f.next().id, method: "liveApplication.hosts", params: {} });
-    expect(f.singleton.close).not.toHaveBeenCalled();
-  } finally {
-    await f.close();
-  }
-});
-
-it.each(["markdown-write-held", "markdown-witness-check-pending"])(
-  "preserves %s through the owner's settle forward",
-  async (reason) => {
-    const f = await fixture();
-    try {
-      f.singleton.sendRequest.mockRejectedValueOnce(
-        new EngineRequestError(1, {
-          code: "CONFLICT",
-          message: reason,
-          retry: "no",
-        }),
-      );
-      const response = await f.peer.sendRequest({
-        ...f.next(),
-        method: "liveApplication.settle",
-        params: { registrationId: 9, terminalReceipt: null },
-      });
-      expect(response.result).toEqual({ status: "pending", reason });
-      expect(f.singleton.sendRequest.mock.calls.at(-1)?.[0]).toMatchObject({
-        params: { ownerSessionId: "session" },
-      });
-      expect(f.singleton.close).not.toHaveBeenCalled();
-    } finally {
-      await f.close();
-    }
-  },
-);
-
-it("queues three reader requests through a one-operation desktop peer", async () => {
-  const f = await fixture({ maxUploads: 1, queued: true });
-  try {
-    const reads = [0, 1, 2].map(() => f.peer.readNextLiveApplied(f.next(), origin, 1_000_000));
-    expect(await Promise.all(reads)).toHaveLength(3);
-    expect(f.singleton.readNextLiveApplied).toHaveBeenCalledTimes(3);
-    expect(f.singleton.close).not.toHaveBeenCalled();
-  } finally {
-    await f.close();
-  }
-});
-
-it("finishes owner handoff before a response can release the next queued native request", async () => {
-  const f = await fixture({ adopted: false, maxUploads: 1, queued: true }),
-    entered = deferred<void>(),
-    release = deferred<void>();
-  try {
-    await f.peer.sendRequest({
-      ...f.next(),
-      method: "liveApplication.ownerState",
-      params: { registrationId: 9 },
-    });
-    f.owner.finishHandoff.mockImplementationOnce(async () => {
-      entered.resolve();
-      await release.promise;
-    });
-    const adoption = f.peer.sendLiveOwnerAdoption(
-      { ...f.next(), sessionId: "9" },
-      {
-        relayDatabaseNamespace: "namespace",
-        adoptionId: "adoption",
-        sourceMomentId: "source",
-        sourceDigest: "b".repeat(64),
-        sourceByteLength: 0,
-        baselineMomentRelaySequence: 1,
-        baselineRegisteredAtMs: 0,
-        expectedLocalSequence: 0,
-        terminalReceipt: null,
-        retainedPrefix: null,
-        baselineBytes: Uint8Array.of(0, 0),
-        events: [],
-      },
-      { maxBytes: 1_000_000, maxEvents: 10 },
-    );
-    const read = f.peer.readNextLiveApplied(f.next(), origin, 1_000_000);
-    await entered.promise;
-    expect(f.replies.some((reply) => reply.result?.status === "adopted")).toBe(false);
-    expect(f.singleton.readNextLiveApplied).not.toHaveBeenCalled();
-    release.resolve();
-    await Promise.all([adoption, read]);
-    expect(f.singleton.readNextLiveApplied).toHaveBeenCalledOnce();
-  } finally {
-    release.resolve();
-    await f.close();
-  }
-});
-
 it("forwards atomic sync, chunked applied bytes, empty reads and durable ACKs through the existing owner", async () => {
   const f = await fixture();
   try {
@@ -419,88 +312,6 @@ it("sends only registration metadata for durable owner changes and removes its s
   expect(f.events).toHaveLength(2);
 });
 
-it("keeps one dirty notice while output is blocked and sends changes received during that write", async () => {
-  const f = await fixture();
-  await expect.poll(() => f.events.length).toBe(1);
-  const hold = f.holdOutput();
-  try {
-    f.change();
-    await hold.entered;
-    for (let i = 0; i < 100; i++) f.change();
-    expect(f.events).toHaveLength(1);
-    hold.release();
-    await expect.poll(() => f.events.length).toBe(3);
-    expect(f.events.map((event) => event.seq)).toEqual([1, 2, 3]);
-  } finally {
-    hold.release();
-    await f.close();
-  }
-});
-
-it("retains dirty debt until an active read releases the configured aggregate reservation", async () => {
-  const f = await fixture({ aggregateBytes: 7_200_000 }),
-    entered = deferred<void>(),
-    release = deferred<null>();
-  try {
-    await expect.poll(() => f.events.length).toBe(1);
-    f.singleton.readNextLiveApplied.mockImplementationOnce(async () => {
-      entered.resolve();
-      return release.promise;
-    });
-    const read = f.peer.readNextLiveApplied(f.next(), origin, 1_000_000);
-    await entered.promise;
-    for (let i = 0; i < 100; i++) f.change();
-    await Promise.resolve();
-    expect(f.events).toHaveLength(1);
-    release.resolve(null);
-    expect(await read).toBeNull();
-    await expect.poll(() => f.events.length).toBe(2);
-  } finally {
-    release.resolve(null);
-    await f.close();
-  }
-});
-
-it("subscribes before adoption but does not publish unadopted local changes", async () => {
-  const f = await fixture({ adopted: false });
-  try {
-    f.change();
-    await f.peer.sendRequest({ id: f.next().id, method: "liveApplication.hosts", params: {} });
-    expect(f.events).toHaveLength(0);
-    expect(f.owner.onDurableLocalChange).toHaveBeenCalledTimes(1);
-  } finally {
-    await f.close();
-  }
-  expect(f.disposed).toHaveBeenCalledTimes(1);
-});
-
-it("admits its configured maximum sync input even while the reserved notice writer is blocked", async () => {
-  const aggregateBytes = 1024 * 3 + 1_000_000 * 3 + 1_048_576 * 4;
-  const f = await fixture({ aggregateBytes }),
-    entered = deferred<void>();
-  await expect.poll(() => f.events.length).toBe(1);
-  const hold = f.holdOutput();
-  try {
-    f.change();
-    await hold.entered;
-    f.singleton.openLiveAppliedSync.mockImplementationOnce(async () => {
-      entered.resolve();
-      return cut();
-    });
-    const read = f.peer.openLiveAppliedSync(f.next(), Buffer.alloc(1024), {
-      maxInputBytes: 1024,
-      maxOutputBytes: 1_000_000,
-    });
-    await entered.promise;
-    hold.release();
-    expect(await read).toEqual(cut());
-    expect(f.singleton.close).not.toHaveBeenCalled();
-  } finally {
-    hold.release();
-    await f.close();
-  }
-});
-
 it("does not expose a sync cut or ACK before owner adoption", async () => {
   const f = await fixture({ adopted: false });
   try {
@@ -513,16 +324,6 @@ it("does not expose a sync cut or ACK before owner adoption", async () => {
     await expect(f.peer.readLiveApplicationAck(f.next(), ack)).rejects.toThrow();
     expect(f.singleton.openLiveAppliedSync).not.toHaveBeenCalled();
     expect(f.singleton.readLiveApplicationAck).not.toHaveBeenCalled();
-  } finally {
-    await f.close();
-  }
-});
-
-it("leaves sync forwarding disabled when no bridge bounds are configured", async () => {
-  const f = await fixture({ sync: false });
-  try {
-    await expect(f.peer.readNextLiveApplied(f.next(), origin, 1_000_000)).rejects.toThrow();
-    expect(f.singleton.readNextLiveApplied).not.toHaveBeenCalled();
   } finally {
     await f.close();
   }

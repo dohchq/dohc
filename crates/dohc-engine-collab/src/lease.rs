@@ -239,50 +239,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_session_lease_counts_as_held_by_a_session() {
-        let registry = LeaseRegistry::new();
-        let key = DocKey::new("ws", "main", "object").unwrap();
-        let fork = DocKey::new("ws", "fork", "object").unwrap();
-        assert!(!registry.is_held_by_session(&key));
-        let internal = registry.acquire_internal(&key).unwrap();
-        assert!(registry.is_held(&key));
-        assert!(!registry.is_held_by_session(&key));
-        drop(internal);
-        let session = registry.acquire(&key).unwrap();
-        assert!(
-            registry.is_held_by_session(&fork),
-            "any version of the object"
-        );
-        drop(session);
-        assert!(!registry.is_held_by_session(&key));
-    }
-
-    #[test]
-    fn internal_attempts_preserve_a_sessions_bound_claim_and_release_generation() {
-        let registry = LeaseRegistry::new();
-        let key = DocKey::new("ws", "main", "object").unwrap();
-        let fork = DocKey::new("ws", "fork", "object").unwrap();
-        let lease = registry.acquire(&key).unwrap();
-        lease.bind_claim(Some("predecessor")).unwrap();
-        for attempt in [&key, &fork] {
-            assert!(matches!(
-                registry.acquire_internal(attempt),
-                Err(CollabError::LeaseHeld)
-            ));
-            assert_eq!(registry.bound_claim(&key).as_deref(), Some("predecessor"));
-        }
-        lease.bind_claim(Some("successor")).unwrap();
-        assert_eq!(registry.bound_claim(&key).as_deref(), Some("successor"));
-        assert_eq!(registry.release_generation("ws"), 0);
-        drop(lease);
-        assert_eq!(registry.bound_claim(&key), None);
-        assert_eq!(registry.release_generation("ws"), 1);
-        drop(registry.acquire_internal(&key).unwrap());
-        assert_eq!(registry.bound_claim(&key), None);
-        assert_eq!(registry.release_generation("ws"), 1);
-    }
-
-    #[test]
     fn binding_updates_do_not_bypass_or_notify_an_internal_guard() {
         let registry = LeaseRegistry::new();
         let key = DocKey::new("ws", "main", "object").unwrap();

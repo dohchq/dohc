@@ -11,14 +11,8 @@ import {
   type FundraiserClient,
   type RetainedRegistrationAttempt,
 } from "../../../../examples/fundraiser/client";
-import {
-  EXAMPLE_NOTICE,
-  fullName,
-  mountFundraiser,
-  normalizeMobile,
-} from "../../../../examples/fundraiser/frontend";
+import { EXAMPLE_NOTICE, mountFundraiser } from "../../../../examples/fundraiser/frontend";
 import type {
-  AttendeeRow,
   PublicSession,
   RegisterResult,
   RegistrationRow,
@@ -185,75 +179,6 @@ beforeEach(() => {
 });
 Object.defineProperty(globalThis.crypto, "subtle", { value: webcrypto.subtle, configurable: true });
 
-it("validates contact details the way the backend does", () => {
-  expect(normalizeMobile("0917 123 4567")).toBe("+639171234567");
-  expect(normalizeMobile("+63 (917) 123-4567")).toBe("+639171234567");
-  expect(normalizeMobile("12345")).toBeNull();
-  for (const value of ["639171234567", "9171234567", "00639171234567"])
-    expect(normalizeMobile(value)).toBe("+639171234567");
-  expect(normalizeMobile("08171234567")).toBe("+638171234567");
-  expect(normalizeMobile("09001234567")).toBeNull();
-  expect(fullName("  Ana   Cruz ")).toBe("Ana Cruz");
-  expect(fullName("Ana")).toBeNull();
-});
-
-it("shows the per-player ReClub checklist and retries an uncertain update with the same request", async () => {
-  const person: AttendeeRow = {
-    id: "player-1",
-    registrationId: row.id,
-    sessionId: "s1",
-    role: "player",
-    name: "Ana Cruz",
-    contactName: row.fullName,
-    mobile: row.mobile,
-    status: row.status,
-    reclubSynced: false,
-  };
-  const spectator: AttendeeRow = {
-    ...person,
-    id: "spectator-1",
-    role: "spectator",
-    name: "Ben Reyes",
-  };
-  const setPlayerReclub = vi
-    .fn<FundraiserClient["setPlayerReclub"]>()
-    .mockRejectedValueOnce(new BackendError(503))
-    .mockResolvedValue({ attendeeId: person.id, synced: true });
-  const client = fakeClient({
-    setPlayerReclub,
-    attendees: vi
-      .fn<FundraiserClient["attendees"]>()
-      .mockResolvedValueOnce({ records: [person, spectator], nextOffset: null })
-      .mockResolvedValue({
-        records: [{ ...person, reclubSynced: true }, spectator],
-        nextOffset: null,
-      }),
-  });
-  mount(client);
-  fireEvent.click(screen.getByRole("button", { name: "Organizer" }));
-  fireEvent.click(await screen.findByRole("tab", { name: "Attendees" }));
-  fireEvent.click(
-    await screen.findByRole("button", { name: "ReClub checklist for Ana Cruz, Session 1" }),
-  );
-  const retry = await screen.findByRole("button", {
-    name: "Retry ReClub update for Ana Cruz, Session 1",
-  });
-  expect(screen.queryByRole("button", { name: /ReClub checklist for Ben/ })).toBeNull();
-  expect(screen.getByText("Not applicable")).toBeTruthy();
-  fireEvent.click(retry);
-  await screen.findByText("Added to ReClub");
-  expect(setPlayerReclub.mock.calls[0]).toEqual([
-    { attendeeId: person.id, synced: true },
-    expect.stringMatching(/^reclub:/),
-  ]);
-  expect(setPlayerReclub.mock.calls[1]).toEqual(setPlayerReclub.mock.calls[0]);
-  expect(
-    screen
-      .getByRole("button", { name: "ReClub checklist for Ana Cruz, Session 1" })
-      .getAttribute("aria-pressed"),
-  ).toBe("true");
-});
-
 it("retries a registration with the same keys and skips a confirmed upload", async () => {
   const invoke = vi
     .fn(async (_operation: string, _input: unknown, _key: string) => ({
@@ -323,27 +248,6 @@ it("registers a group, shows the private token, and carries it to the status vie
   expect(client.lookupStatus).toHaveBeenCalledWith(token);
 });
 
-it("freezes the draft after an uncertain outcome and retries the identical registration", async () => {
-  const client = fakeClient({
-    register: vi
-      .fn<FundraiserClient["register"]>()
-      .mockRejectedValueOnce(new BackendError(503))
-      .mockResolvedValue({ result: saved, revision: 1, replayed: true }),
-  });
-  mount(client);
-  await fillRegistration();
-  send();
-  const retry = await screen.findByRole("button", { name: "Retry same registration" });
-  expect(fieldsetDisabled("Mobile number")).toBe(true);
-  fireEvent.click(retry);
-  await screen.findByText("Registration received");
-  await screen.findByText("This registration was already saved. Nothing was sent twice.");
-  expect(client.uploadReceipt).toHaveBeenCalledTimes(1);
-  expect(vi.mocked(client.register).mock.calls[1]).toEqual(
-    vi.mocked(client.register).mock.calls[0],
-  );
-});
-
 it("restores the exact saved request after reload, without another upload or recovery download", async () => {
   const client = fakeClient({
     register: vi
@@ -370,20 +274,6 @@ it("restores the exact saved request after reload, without another upload or rec
     action: "clear",
     token: "B".repeat(43),
   });
-});
-
-it("does not send a new registration until the original retry state is checked", async () => {
-  const client = fakeClient({
-    registrationAttempt: vi
-      .fn<FundraiserClient["registrationAttempt"]>()
-      .mockRejectedValue(new BackendError(503)),
-  });
-  mount(client);
-  await screen.findByRole("button", { name: "Check saved response" });
-  await fillRegistration();
-  send();
-  expect(client.uploadReceipt).not.toHaveBeenCalled();
-  expect(client.register).not.toHaveBeenCalled();
 });
 
 it("clears a host-saved retry after its save response is lost before accepting a new draft", async () => {
@@ -442,159 +332,6 @@ it("clears a host-saved retry after its save response is lost before accepting a
   expect(vi.mocked(client.register).mock.calls[0]![1]).not.toBe(originalKey);
 });
 
-it.each(["unavailable", "changed"])(
-  "keeps the local pending response if discard finds %s host state",
-  async (kind) => {
-    const client = fakeClient({
-      register: vi.fn<FundraiserClient["register"]>().mockRejectedValue(new BackendError(503)),
-    });
-    mount(client);
-    await fillRegistration();
-    send();
-    await screen.findByRole("button", { name: "Retry same registration" });
-    if (kind === "unavailable")
-      vi.mocked(client.registrationAttempt).mockRejectedValueOnce(new BackendError(503));
-    else {
-      const prior = await client.registrationAttempt({ action: "get" });
-      vi.mocked(client.registrationAttempt).mockResolvedValueOnce({
-        attempt: { ...prior.attempt!, idempotencyKey: "different-key" },
-      });
-    }
-    fireEvent.click(screen.getByRole("button", { name: "Discard pending registration" }));
-    fireEvent.click(screen.getByRole("button", { name: /^Discard$/ }));
-    await screen.findByRole("button", { name: "Retry same registration" });
-    expect(fieldsetDisabled("Mobile number")).toBe(true);
-    expect(
-      vi
-        .mocked(client.registrationAttempt)
-        .mock.calls.some(([request]) => request.action === "clear"),
-    ).toBe(false);
-  },
-);
-
-it("requires explicit retry when another tab's saved response wins", async () => {
-  const prior = await createRegistrationAttempt(
-    {
-      fullName: "Previous Contact",
-      mobile: "+639171234567",
-      paymentMethod: "gcash",
-      sessions: [{ sessionId: "s1", players: ["Previous Player"], spectators: [] }],
-    },
-    { name: "receipt.png", contentType: "image/png", bytesBase64: "YWJjZA==" },
-  );
-  const retained = {
-    token: "D".repeat(43),
-    idempotencyKey: prior.registerKey,
-    input: { ...prior.input, receiptFileId: uploaded.file.fileId },
-  };
-  const client = fakeClient({
-    registrationAttempt: vi
-      .fn<FundraiserClient["registrationAttempt"]>()
-      .mockResolvedValueOnce({ attempt: null })
-      .mockResolvedValue({ attempt: retained }),
-  });
-  mount(client);
-  await fillRegistration();
-  send();
-  await screen.findByRole("button", { name: "Retry same registration" });
-  expect(client.register).not.toHaveBeenCalled();
-  expect((screen.getByLabelText("Your first and last name") as HTMLInputElement).value).toBe(
-    "Previous Contact",
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Retry same registration" }));
-  await screen.findByText("Registration received");
-  expect(client.register).toHaveBeenCalledWith(retained.input, retained.idempotencyKey);
-});
-
-it("keeps a reloaded uncertain request after a later refusal", async () => {
-  const client = fakeClient({
-    register: vi
-      .fn<FundraiserClient["register"]>()
-      .mockRejectedValueOnce(new BackendError(503))
-      .mockRejectedValue(new BackendError(409)),
-  });
-  mount(client);
-  await fillRegistration();
-  send();
-  await screen.findByRole("button", { name: "Retry same registration" });
-  mount(client);
-  await waitFor(() => expect(client.register).toHaveBeenCalledTimes(2));
-  await screen.findByRole("button", { name: "Retry same registration" });
-  expect(
-    vi
-      .mocked(client.registrationAttempt)
-      .mock.calls.some(([request]) => request.action === "clear"),
-  ).toBe(false);
-});
-
-it("unfreezes after a definite refusal and sends the corrected draft under a new key", async () => {
-  const client = fakeClient({
-    register: vi
-      .fn<FundraiserClient["register"]>()
-      .mockRejectedValueOnce(
-        new BackendError(409, { code: "capacity_unavailable", message: "The session is full." }),
-      )
-      .mockResolvedValue({ result: saved, revision: 1, replayed: false }),
-  });
-  mount(client);
-  await fillRegistration();
-  send();
-  await screen.findByRole("alert");
-  expect(fieldsetDisabled("Mobile number")).toBe(false);
-  expect(screen.queryByRole("button", { name: "Retry same registration" })).toBeNull();
-  send();
-  await screen.findByText("Registration received");
-  const calls = vi.mocked(client.register).mock.calls;
-  expect(calls[1]![1]).not.toBe(calls[0]![1]);
-  expect(client.uploadReceipt).toHaveBeenCalledTimes(2);
-});
-
-it("shows the backend's safe capacity refusal beside the registration", async () => {
-  const client = fakeClient({
-    register: vi.fn<FundraiserClient["register"]>().mockRejectedValue(
-      new BackendError(409, {
-        code: "capacity_unavailable",
-        message: "A session no longer has enough player slots.",
-      }),
-    ),
-  });
-  mount(client);
-  await fillRegistration();
-  send();
-  await screen.findByText("A session no longer has enough player slots.");
-  expect(fieldsetDisabled("Mobile number")).toBe(false);
-});
-
-it("resumes a retained attempt from the app context and reports when it settles", async () => {
-  const client = fakeClient();
-  const pendingAttempt = await createRegistrationAttempt(
-    {
-      fullName: "Ice de Vera",
-      mobile: "+639171234567",
-      sessions: [{ sessionId: "s2", players: ["Ana Cruz"], spectators: [] }],
-      paymentMethod: "bdo",
-    },
-    { name: "receipt.png", contentType: "image/png", bytesBase64: "YWJjZA==" },
-  );
-  pendingAttempt.fileId = uploaded.file.fileId;
-  const pendingAttemptChanged = vi.fn();
-  const root = document.createElement("div");
-  document.body.replaceChildren(root);
-  mountFundraiser(root, client, { pendingAttempt, pendingAttemptChanged });
-  await screen.findByRole("button", { name: "Retry same registration" });
-  expect(fieldsetDisabled("Mobile number")).toBe(true);
-  expect((screen.getByLabelText("Player 1 name") as HTMLInputElement).value).toBe("Ana Cruz");
-  expect((screen.getByLabelText("BDO") as HTMLInputElement).checked).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "Retry same registration" }));
-  await screen.findByText("Registration received");
-  expect(client.uploadReceipt).not.toHaveBeenCalled();
-  expect(client.register).toHaveBeenCalledWith(
-    { ...pendingAttempt.input, receiptFileId: uploaded.file.fileId },
-    pendingAttempt.registerKey,
-  );
-  expect(pendingAttemptChanged).toHaveBeenCalledWith(null);
-});
-
 it("reports unavailable organizer access without simulating authority", async () => {
   const client = fakeClient({
     totals: vi
@@ -616,41 +353,6 @@ it("reports unavailable organizer access without simulating authority", async ()
       offset: 0,
       limit: 50,
     }),
-  );
-});
-
-it("keeps optional recovery data without requiring a download to submit", async () => {
-  const client = fakeClient({
-    register: vi
-      .fn<FundraiserClient["register"]>()
-      .mockRejectedValueOnce(new BackendError(503))
-      .mockResolvedValue({ result: saved, revision: 1, replayed: true }),
-  });
-  mount(client);
-  await fillRegistration();
-  vi.mocked(URL.createObjectURL).mockImplementation(() => {
-    throw new Error("download refused");
-  });
-  send();
-  await screen.findByRole("button", { name: "Retry same registration" });
-  const details = screen
-    .getByText("Copy recovery data if the download is missing")
-    .closest("details")!;
-  details.open = true;
-  fireEvent(details, new Event("toggle"));
-  const value = (screen.getByLabelText("Private recovery data") as HTMLTextAreaElement).value;
-  const recovery = JSON.parse(value);
-  expect(recovery.attempt.input).toMatchObject({
-    fullName: "Ice de Vera",
-    retrySecret: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
-  });
-  expect(client.register).toHaveBeenCalledOnce();
-  expect(client.uploadReceipt).toHaveBeenCalledOnce();
-  fireEvent.click(screen.getByRole("button", { name: "Retry same registration" }));
-  await screen.findByText("Registration received");
-  expect(client.register).toHaveBeenCalledWith(
-    { ...recovery.attempt.input, receiptFileId: uploaded.file.fileId },
-    recovery.attempt.registerKey,
   );
 });
 

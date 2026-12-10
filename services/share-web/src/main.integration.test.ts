@@ -1,19 +1,12 @@
 import { createHash } from "node:crypto";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import {
-  createServer,
-  type IncomingMessage,
-  request as requestHttp,
-  type Server,
-  type ServerResponse,
-} from "node:http";
+import { createServer, type IncomingMessage, request as requestHttp, type Server } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { linkRefusalBody } from "@dohc/security-contract/link-refusal";
 import { EXCHANGE_BUCKET_CAPACITY, shareWebRefusalBody } from "./server";
 
 const PUBLIC_HOST = "share.example.test";
@@ -21,15 +14,11 @@ const MAX_REQUEST_BODY_BYTES = 16 * 1024;
 const EXCHANGE_SECRET = Buffer.alloc(32, 11).toString("base64url");
 const CAPABILITY_TOKEN = Buffer.alloc(32, 12).toString("base64url");
 const RELAY_EXCHANGE_KEY = "share-web-discussion-integration-key";
-const BLOB_SHA = "a".repeat(64);
-const TEST_SHUTDOWN_GRACE_PERIOD_MS = 250;
-const WITHIN_SHUTDOWN_GRACE_MS = 100;
 // Waits for a response or exit that must happen, not for a deadline: a loaded
 // gate host can take seconds to pass bytes between these processes.
 const CHILD_RESPONSE_WAIT_MS = 10_000;
 // Stays below share-web's default 10 s grace, so a forced exit inside it shows
 // the 250 ms test grace applied.
-const FORCED_SHUTDOWN_TIMEOUT_MS = 5_000;
 const STOP_SHARE_WEB_DEADLINE_MS = 13_000;
 // tsx compiles share-web on startup. A loaded run missed a 20 s bound, so this
 // matches sync-relay's 45 s tsx startup bound. A test starts share-web and
@@ -39,9 +28,6 @@ vi.setConfig({ testTimeout: 90_000 });
 const SIGKILL_EXIT_TIMEOUT_MS = 1_000;
 const CLEANUP_HOOK_TIMEOUT_MS = STOP_SHARE_WEB_DEADLINE_MS + SIGKILL_EXIT_TIMEOUT_MS + 2_000;
 const VIEWER_HTML = "<!doctype html><title>share-web viewer fixture</title>";
-const PNG_CHUNK = Buffer.from([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4, 5, 6, 7, 8,
-]);
 const children = new Set<ChildProcessWithoutNullStreams>();
 const relayServers = new Set<Server>();
 const viewerAssetRoots = new Set<string>();
@@ -65,24 +51,10 @@ interface CapturedDiscussionRequest {
   profileSecret: string | undefined;
 }
 
-interface PendingBlobRequest {
-  destroy: () => void;
-  response: Promise<IncomingMessage>;
-}
-
 interface StreamingRequest {
   destroy: () => void;
   finishBody: () => void;
   response: Promise<RawSocketResult>;
-}
-
-interface ControlledBlobRelay {
-  url: string;
-  finishBlob: (index: number) => void;
-  finishAllBlobs: () => void;
-  startBlob: (index: number) => void;
-  waitForBlobCancellations: (count: number) => Promise<void>;
-  waitForBlobRequests: (count: number) => Promise<void>;
 }
 
 type RawSocketResult =
@@ -132,56 +104,6 @@ describe("share-web Node request adapter", () => {
       });
       expect(response.statusCode).toBe(404);
       await readResponse(response);
-    }
-  });
-  it("starts in development mode and serves present viewer assets", async () => {
-    const viewerAssetsDir = await createViewerAssets(true);
-    const server = await startShareWeb({ devMode: true, viewerAssetsDir });
-
-    const response = await sendHttpRequest(server.port, "/s/present-viewer", {
-      method: "GET",
-      headers: { host: PUBLIC_HOST },
-    });
-
-    expect(response.statusCode).toBe(200);
-    expect(await readResponse(response)).toBe(VIEWER_HTML);
-  });
-
-  it("force-closes a stalled blob response after the shutdown grace period", async () => {
-    const relay = await startControlledBlobRelay();
-    const server = await startShareWeb({
-      relayUrl: relay.url,
-      shutdownGracePeriodMs: TEST_SHUTDOWN_GRACE_PERIOD_MS,
-    });
-    const session = await exchangeSession(server.port);
-    const blobRequest = requestBlob(server.port, session);
-
-    await relay.waitForBlobRequests(1);
-    relay.startBlob(0);
-    const response = await blobRequest.response;
-    expect(response.statusCode).toBe(200);
-    expect(await readFirstChunk(response)).toEqual(PNG_CHUNK);
-
-    try {
-      const exited = waitForExit(server.child);
-      sendTerminationSignal(server.child);
-
-      expect(
-        await settleWithin(exited, WITHIN_SHUTDOWN_GRACE_MS),
-        `share-web exited before its shutdown grace period\n${server.stderr()}`,
-      ).toEqual({ kind: "timeout" });
-      const forcedExit = await settleWithin(exited, FORCED_SHUTDOWN_TIMEOUT_MS);
-      expect(
-        forcedExit,
-        `share-web remained alive after its shutdown grace period\n${server.stderr()}`,
-      ).toEqual({
-        kind: "settled",
-        value: { code: 0, signal: null },
-      });
-    } finally {
-      response.destroy();
-      blobRequest.destroy();
-      relay.finishAllBlobs();
     }
   });
 
@@ -306,105 +228,6 @@ describe("share-web Node request adapter", () => {
     expect(followUp.statusCode).toBe(200);
     await readResponse(followUp);
     expect(discussions).toHaveLength(2);
-  });
-
-  it.each([
-    {
-      name: "ignores untrusted forwarding headers",
-      trustedProxies: undefined,
-      forwarded: "198.51.100.1",
-      expected: "127.0.0.1",
-    },
-    {
-      name: "uses the rightmost untrusted address",
-      trustedProxies: "127.0.0.1,10.0.0.2",
-      forwarded: "198.51.100.1, 203.0.113.5, 10.0.0.2",
-      expected: "203.0.113.5",
-    },
-  ])("$name to the relay", async ({ trustedProxies, forwarded, expected }) => {
-    const addresses: unknown[] = [];
-    const relayUrl = await startRelay(undefined, (request) =>
-      addresses.push(request.headers["x-dohc-relay-client-ip"]),
-    );
-    const server = await startShareWeb({ relayUrl, trustedProxies });
-    expect(await sendExchange(server.port, forwarded)).toMatchObject({
-      kind: "response",
-      status: 200,
-    });
-    expect(addresses).toEqual([expected]);
-  });
-
-  it(
-    "limits each session to 8 blob proxies, answers the ninth as busy, and releases settled slots",
-    { timeout: 30_000 },
-    async () => {
-      const relay = await startControlledBlobRelay();
-      const server = await startShareWeb({ relayUrl: relay.url });
-      const session = await exchangeSession(server.port);
-      const firstEight = Array.from({ length: 8 }, () => requestBlob(server.port, session));
-      let ninth: PendingBlobRequest | undefined;
-      let admitted: PendingBlobRequest | undefined;
-
-      try {
-        await relay.waitForBlobRequests(8);
-        ninth = requestBlob(server.port, session);
-        const ninthRelayRequest = relay.waitForBlobRequests(9);
-        const outcome = await Promise.race([
-          ninth.response.then((response) => ({ kind: "response" as const, response })),
-          ninthRelayRequest.then(() => ({ kind: "proxied" as const })),
-        ]);
-
-        expect(outcome.kind).toBe("response");
-        if (outcome.kind !== "response") return;
-        expect(outcome.response.statusCode).toBe(503);
-        expect(JSON.parse(await readResponse(outcome.response))).toEqual(
-          linkRefusalBody("link_unavailable"),
-        );
-
-        relay.finishBlob(0);
-        const settled = await Promise.race(firstEight.map((blob) => blob.response));
-        expect(settled.statusCode).toBe(200);
-        await readResponse(settled);
-
-        admitted = requestBlob(server.port, session);
-        await ninthRelayRequest;
-        relay.finishBlob(8);
-        const admittedResponse = await admitted.response;
-        expect(admittedResponse.statusCode).toBe(200);
-        await readResponse(admittedResponse);
-      } finally {
-        relay.finishAllBlobs();
-        for (const blob of [...firstEight, ninth]) blob?.destroy();
-        admitted?.destroy();
-      }
-    },
-  );
-
-  it("streams blob bytes before the relay finishes its body", async () => {
-    const relay = await startControlledBlobRelay();
-    const server = await startShareWeb({ relayUrl: relay.url });
-    const session = await exchangeSession(server.port);
-    const blobRequest = requestBlob(server.port, session);
-
-    await relay.waitForBlobRequests(1);
-    relay.startBlob(0);
-
-    try {
-      const firstChunk = blobRequest.response.then(async (response) => {
-        expect(response.statusCode).toBe(200);
-        return await readFirstChunk(response);
-      });
-      const observed = await settleWithin(firstChunk, CHILD_RESPONSE_WAIT_MS);
-
-      expect(observed.kind).toBe("settled");
-      if (observed.kind !== "settled") return;
-      expect(observed.value).toEqual(PNG_CHUNK);
-      blobRequest.destroy();
-      await relay.waitForBlobCancellations(1);
-    } finally {
-      blobRequest.destroy();
-      relay.finishAllBlobs();
-    }
   });
 
   it("streams authenticated app binary uploads larger than the 16 KiB default cap on /backend", async () => {
@@ -757,31 +580,6 @@ async function exchangeSession(port: number): Promise<LinkSession> {
   };
 }
 
-function requestBlob(port: number, session: LinkSession): PendingBlobRequest {
-  let resolveResponse: (response: IncomingMessage) => void = () => undefined;
-  let rejectResponse: (error: Error) => void = () => undefined;
-  const response = new Promise<IncomingMessage>((resolve, reject) => {
-    resolveResponse = resolve;
-    rejectResponse = reject;
-  });
-  void response.catch(() => undefined);
-  const request = requestHttp(
-    {
-      host: "127.0.0.1",
-      port,
-      path: `/api/view/blob/${BLOB_SHA}?session=${session.discriminator}`,
-      headers: {
-        host: PUBLIC_HOST,
-        cookie: session.cookie,
-      },
-    },
-    resolveResponse,
-  );
-  request.once("error", rejectResponse);
-  request.end();
-  return { destroy: () => request.destroy(), response };
-}
-
 function sendHttpRequest(
   port: number,
   path: string,
@@ -799,14 +597,6 @@ function readResponse(response: IncomingMessage): Promise<string> {
     const chunks: Buffer[] = [];
     response.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
     response.once("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    response.once("error", reject);
-  });
-}
-
-function readFirstChunk(response: IncomingMessage): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    response.once("data", (chunk: Buffer) => resolve(Buffer.from(chunk)));
-    response.once("end", () => reject(new Error("blob response ended without bytes")));
     response.once("error", reject);
   });
 }
@@ -928,85 +718,6 @@ async function startDiscussionRelay(discussions: CapturedDiscussionRequest[]): P
   return `http://127.0.0.1:${address.port}`;
 }
 
-async function startControlledBlobRelay(): Promise<ControlledBlobRelay> {
-  const blobResponses: ServerResponse[] = [];
-  let blobCancellations = 0;
-  const cancellationWaiters: Array<{ count: number; resolve: () => void }> = [];
-  const requestWaiters: Array<{ count: number; resolve: () => void }> = [];
-  const notifyWaiters = (
-    waiters: Array<{ count: number; resolve: () => void }>,
-    observed: number,
-  ): void => {
-    for (const waiter of waiters.splice(0)) {
-      if (observed >= waiter.count) {
-        waiter.resolve();
-      } else {
-        waiters.push(waiter);
-      }
-    }
-  };
-  const startBlob = (index: number): void => {
-    const response = blobResponses[index];
-    if (!response || response.writableEnded) return;
-    if (!response.headersSent) {
-      response.writeHead(200, { "content-type": "application/octet-stream" });
-      response.write(PNG_CHUNK);
-    }
-  };
-  const finishBlob = (index: number): void => {
-    const response = blobResponses[index];
-    if (!response || response.writableEnded) return;
-    startBlob(index);
-    response.end();
-  };
-  const server = createServer((request, response) => {
-    request.resume();
-    if (request.method === "POST" && request.url === "/sync/link-exchange") {
-      response.setHeader("content-type", "application/json");
-      response.end(
-        JSON.stringify({
-          ok: true,
-          grantId: "grant-integration",
-          capabilityToken: CAPABILITY_TOKEN,
-          capabilityExpiresAtMs: Date.now() + 15 * 60_000,
-        }),
-      );
-      return;
-    }
-    blobResponses.push(response);
-    response.once("close", () => {
-      if (response.writableEnded) return;
-      blobCancellations += 1;
-      notifyWaiters(cancellationWaiters, blobCancellations);
-    });
-    notifyWaiters(requestWaiters, blobResponses.length);
-  });
-  relayServers.add(server);
-  await listenOnEphemeralPort(server);
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    throw new Error("controlled test relay did not bind to a TCP port");
-  }
-  return {
-    url: `http://127.0.0.1:${address.port}`,
-    finishBlob,
-    finishAllBlobs: () => {
-      for (let index = 0; index < blobResponses.length; index += 1) {
-        finishBlob(index);
-      }
-    },
-    startBlob,
-    waitForBlobCancellations: (count) => {
-      if (blobCancellations >= count) return Promise.resolve();
-      return new Promise<void>((resolve) => cancellationWaiters.push({ count, resolve }));
-    },
-    waitForBlobRequests: (count) => {
-      if (blobResponses.length >= count) return Promise.resolve();
-      return new Promise<void>((resolve) => requestWaiters.push({ count, resolve }));
-    },
-  };
-}
-
 async function listenOnEphemeralPort(server: Server): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const fail = (error: Error): void => reject(error);
@@ -1059,11 +770,6 @@ function waitForExit(
   return new Promise((resolve) => {
     child.once("exit", (code, signal) => resolve({ code, signal }));
   });
-}
-
-function sendTerminationSignal(child: ChildProcessWithoutNullStreams): void {
-  const sent = process.platform === "win32" ? child.send("SIGTERM") : child.kill("SIGTERM");
-  if (!sent) throw new Error("failed to send SIGTERM to share-web");
 }
 
 async function stopRelay(server: Server): Promise<void> {

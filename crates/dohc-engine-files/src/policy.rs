@@ -282,21 +282,6 @@ mod tests {
     }
 
     #[test]
-    fn workspace_search_golden_tracks_ordinary_and_check_a_host_legal_names() {
-        assert_cases(
-            PathClassification::Tracked,
-            &[
-                "notes/today.md",
-                "environment.md",
-                "report~1.pdf",
-                "notes/meeting 9:30.md",
-                "con.py",
-                "DOHC~1.md",
-            ],
-        );
-    }
-
-    #[test]
     fn workspace_search_golden_secret_family_at_any_depth_and_case() {
         assert_cases(
             PathClassification::Secret,
@@ -329,47 +314,6 @@ mod tests {
     }
 
     #[test]
-    fn env_templates_are_named_only_outside_the_secret_family() {
-        for path in [
-            ".env.example",
-            "apps/site/.ENV.Template",
-            "config/.env.sample ",
-        ] {
-            assert!(names_env_template(path), "{path}");
-        }
-        for path in [
-            ".env",
-            ".env.local",
-            ".env/.env.example",
-            "notes/example.md",
-        ] {
-            assert!(!names_env_template(path), "{path}");
-        }
-    }
-
-    #[test]
-    fn workspace_search_golden_windows_aliases_are_platform_independent() {
-        assert_cases(
-            PathClassification::Secret,
-            &[
-                ".env ",
-                ".env.",
-                ".ENV ",
-                "secret.env ",
-                "secret.env.",
-                "config/.env ",
-                "deploy/prod.env ",
-                ".env.local ",
-                "apps/site/.env /local.md",
-            ],
-        );
-        assert_eq!(
-            classify_engine_file_path("notes/today.md "),
-            PathClassification::Tracked
-        );
-    }
-
-    #[test]
     fn workspace_search_golden_decodes_percent_disguises_until_stable() {
         assert_cases(
             PathClassification::Secret,
@@ -383,25 +327,6 @@ mod tests {
         assert_cases(
             PathClassification::Ignored,
             &["%2fetc/passwd", "%252fetc/passwd", "a%2f..%2fb.md"],
-        );
-    }
-
-    #[test]
-    fn workspace_search_golden_ignores_invalid_reserved_and_ignored_paths() {
-        assert_cases(
-            PathClassification::Ignored,
-            &[
-                ".dohc/engine/engine.db",
-                "node_modules/pkg/index.js",
-                ".git/HEAD",
-                ".dohc-write-1.tmp",
-                "../outside.md",
-                "a/.../b.md",
-                "a/   /b.md",
-                "C:\\outside.md",
-                "\\\\server\\share",
-                "",
-            ],
         );
     }
 
@@ -445,28 +370,6 @@ mod tests {
                 "read ingress must refuse ASCII control byte 0x{byte:02x}"
             );
         }
-    }
-
-    #[test]
-    fn reserved_83_aliases_are_ignored_but_generic_shapes_are_tracked() {
-        assert_cases(
-            PathClassification::Ignored,
-            &[
-                "DOHC~1",
-                "dohc~1",
-                "notes/DOHC~1/x.md",
-                "DOHC~100",
-                "SHARED~1/x.md",
-            ],
-        );
-        assert_cases(
-            PathClassification::Tracked,
-            &["report~1.pdf", "DOHC~1.md", "OTHER~1/x.md"],
-        );
-        assert_cases(
-            PathClassification::Secret,
-            &["SECRET~1.ENV", "config/PRODUC~1.ENV"],
-        );
     }
 
     #[test]

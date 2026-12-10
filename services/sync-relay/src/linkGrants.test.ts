@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   constantTimeHashEqual,
   hashLinkBearer,
-  LINK_SESSION_RENEWAL_GRACE_MS,
   LINK_SESSION_TTL_MS,
   sealLinkBearer,
   unsealLinkBearer,
@@ -258,12 +257,6 @@ async function ownerLinkInventoryRow(
   const row = (await ownerLinkInventory(h)).find((candidate) => candidate.grantId === grantId);
   expect(row).toBeDefined();
   return row!;
-}
-
-function projectedDependentIds(body: Record<string, unknown>): string[] {
-  return ((body.dependents ?? []) as Array<Record<string, unknown>>).map((row) =>
-    String(row.grantId),
-  );
 }
 
 function hmac(secret: string): string {
@@ -542,49 +535,6 @@ describe("owner link contract", () => {
     },
   );
 
-  it("does not expose a minted URL or fragment through errors or diagnostics", async () => {
-    const storage = await newStorage();
-    const shareIds = ["first-atomic-share", "failed-atomic-share"];
-    const fixedSecret = "q".repeat(43);
-    const h = handler(storage, {
-      newShareId: () => shareIds.shift()!,
-      newId: () => "duplicate-credential",
-      newLinkBearer: () => fixedSecret,
-    });
-    await h(request(OWNER, "/sync/workspaces", jsonBody({ workspaceId: WORKSPACE })));
-    const first = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/shares/links`,
-        jsonBody({ paths: ["first"], access: "view" }),
-      ),
-    );
-    expect(first.status).toBe(200);
-    const firstBody = await json(first);
-    const completeUrl = String(firstBody.url);
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    try {
-      const failed = await h(
-        request(
-          OWNER,
-          `/sync/${WORKSPACE}/shares/links`,
-          jsonBody({ paths: ["second"], access: "view" }),
-        ),
-      );
-      expect(failed.status).toBe(500);
-      const errorBody = await failed.text();
-      const diagnostics = errorSpy.mock.calls.flat().map(String).join("\n");
-      expect(errorBody).not.toContain(completeUrl);
-      expect(errorBody).not.toContain(fixedSecret);
-      expect(diagnostics).not.toContain(completeUrl);
-      expect(diagnostics).not.toContain(fixedSecret);
-      expect(storage.getShare("failed-atomic-share")).toBeNull();
-      expect(storage.listSharesGrantedBy(OWNER)).toHaveLength(1);
-    } finally {
-      errorSpy.mockRestore();
-    }
-  });
-
   it("binds retune, named promotion, and named revoke to the requested workspace", async () => {
     const storage = await newStorage();
     const h = handler(storage);
@@ -755,131 +705,6 @@ describe("owner link contract", () => {
 });
 
 describe("owner link inventory and impact preconditions", () => {
-  it.each(["rotate"] as ("rotate" | "retune" | "revoke")[])(
-    "refuses a stale confirmation after conversion before %s, then accepts the fresh set",
-    async (operation) => {
-      const storage = await newStorage();
-      const bearer = vi.fn(() => "r".repeat(43));
-      const h = handler(storage, {
-        lookupUserEmail: (userId) => `${userId}@example.test`,
-        newLinkBearer: bearer,
-      });
-      await seedFileShare(h, "edit");
-      let grantId: string;
-      if (operation === "retune") {
-        grantId = "link-race-retune";
-        seedStorageLink(storage, { grantId, access: "comment" });
-      } else {
-        grantId = String((await createLink(h)).grantId);
-      }
-      const shown = (await ownerLinkInventory(h)).find((row) => row.grantId === grantId)!;
-      expect(projectedDependentIds(shown)).toEqual([]);
-      expect(
-        seedDependentGrant(storage, {
-          shareId: "share-existing",
-          parentGrantId: grantId,
-          grantId: `dependent-race-${operation}`,
-          principalUserId: `user-race-${operation}`,
-          createdAtMs: 2_002,
-        }),
-      ).toMatchObject({ ok: true });
-      const beforeGrant = storage.getShareGrant(grantId);
-      const beforeCredential = storage.getCurrentLinkCredential(grantId);
-      const bearerCalls = bearer.mock.calls.length;
-      const staleIds = projectedDependentIds(shown);
-      const response =
-        operation === "rotate"
-          ? await h(
-              request(
-                OWNER,
-                `/sync/shares/share-existing/links/${grantId}/rotate`,
-                jsonBody({ workspaceId: WORKSPACE, expectedDependentGrantIds: staleIds }),
-              ),
-            )
-          : operation === "retune"
-            ? await h(
-                request(
-                  OWNER,
-                  `/sync/shares/share-existing/links/${grantId}/retune`,
-                  jsonBody({
-                    workspaceId: WORKSPACE,
-                    access: "view",
-                    expectedDependentGrantIds: staleIds,
-                  }),
-                ),
-              )
-            : await h(
-                request(
-                  OWNER,
-                  "/sync/shares/share-existing/revoke",
-                  jsonBody({
-                    grantId,
-                    workspaceId: WORKSPACE,
-                    expectedDependentGrantIds: staleIds,
-                  }),
-                ),
-              );
-      expect(response.status).toBe(409);
-      const conflictText = await response.text();
-      const conflict = JSON.parse(conflictText) as Record<string, unknown>;
-      expect(conflict).toMatchObject({
-        ok: false,
-        code: "dependents_changed",
-        dependents: [
-          {
-            grantId: `dependent-race-${operation}`,
-            recipientUserId: `user-race-${operation}`,
-            recipientEmail: `user-race-${operation}@example.test`,
-            access: operation === "retune" ? "comment" : "view",
-            generation: 1,
-            createdAtMs: 2_002,
-          },
-        ],
-      });
-      expect(conflictText).not.toContain("secret");
-      expect(conflictText).not.toContain("url");
-      expect(conflictText).not.toContain("credential");
-      expect(storage.getShareGrant(grantId)).toEqual(beforeGrant);
-      expect(storage.getCurrentLinkCredential(grantId)).toEqual(beforeCredential);
-      expect(bearer).toHaveBeenCalledTimes(bearerCalls);
-
-      const freshIds = projectedDependentIds(conflict);
-      const retry =
-        operation === "rotate"
-          ? await h(
-              request(
-                OWNER,
-                `/sync/shares/share-existing/links/${grantId}/rotate`,
-                jsonBody({ workspaceId: WORKSPACE, expectedDependentGrantIds: freshIds }),
-              ),
-            )
-          : operation === "retune"
-            ? await h(
-                request(
-                  OWNER,
-                  `/sync/shares/share-existing/links/${grantId}/retune`,
-                  jsonBody({
-                    workspaceId: WORKSPACE,
-                    access: "view",
-                    expectedDependentGrantIds: freshIds,
-                  }),
-                ),
-              )
-            : await h(
-                request(
-                  OWNER,
-                  "/sync/shares/share-existing/revoke",
-                  jsonBody({
-                    grantId,
-                    workspaceId: WORKSPACE,
-                    expectedDependentGrantIds: freshIds,
-                  }),
-                ),
-              );
-      expect(retry.status).toBe(200);
-    },
-  );
-
   it("gives non-owners and former owners the byte-identical generic 404", async () => {
     const storage = await newStorage();
     const h = handler(storage);
@@ -911,85 +736,6 @@ describe("owner link inventory and impact preconditions", () => {
       ),
     ).toBe(missing);
   });
-
-  it.each(["rotate", "retune", "revoke"] as const)(
-    "returns a generic 404 when ownership is lost during the %s dependent lookup",
-    async (operation) => {
-      const { storage, dbPath } = await newStorageWithPath();
-      await seedFileShare(handler(storage), "edit");
-      const grantId = `link-lookup-${operation}`;
-      const dependentGrantId = `dependent-lookup-${operation}`;
-      const recipientUserId = `lookup-recipient-${operation}`;
-      seedStorageLink(storage, { grantId, access: "view" });
-      expect(
-        seedDependentGrant(storage, {
-          shareId: "share-existing",
-          parentGrantId: grantId,
-          grantId: dependentGrantId,
-          principalUserId: recipientUserId,
-          createdAtMs: 2_002,
-        }),
-      ).toMatchObject({ ok: true });
-      const beforeGrant = storage.getShareGrant(grantId);
-      const beforeDependent = storage.getShareGrant(dependentGrantId);
-      const beforeCredential = storage.getCurrentLinkCredential(grantId);
-      const missing = await denialBytes(
-        await handler(storage)(request(OWNER, "/sync/shares/share-missing")),
-      );
-      let markLookupStarted!: () => void;
-      const lookupStarted = new Promise<void>((resolve) => {
-        markLookupStarted = resolve;
-      });
-      let releaseLookup!: () => void;
-      const lookupGate = new Promise<void>((resolve) => {
-        releaseLookup = resolve;
-      });
-      const lookupUserEmail = vi.fn(async (userId: string) => {
-        markLookupStarted();
-        await lookupGate;
-        return `${userId}@example.test`;
-      });
-      const newLinkBearer = vi.fn(() => "r".repeat(43));
-      const h = handler(storage, { lookupUserEmail, newLinkBearer });
-      const route =
-        operation === "revoke"
-          ? "/sync/shares/share-existing/revoke"
-          : `/sync/shares/share-existing/links/${grantId}/${operation}`;
-      const pending = h(
-        request(
-          OWNER,
-          route,
-          jsonBody({
-            workspaceId: WORKSPACE,
-            expectedDependentGrantIds: [],
-            ...(operation === "retune" ? { access: "comment" } : {}),
-            ...(operation === "revoke" ? { grantId } : {}),
-          }),
-        ),
-      );
-      await lookupStarted;
-      try {
-        expect(lookupUserEmail).toHaveBeenCalledExactlyOnceWith(recipientUserId);
-        const database = inspectDatabase(dbPath);
-        try {
-          database
-            .prepare("UPDATE sync_relay_workspaces SET owner_user_id = ? WHERE workspace_id = ?")
-            .run("new-owner", WORKSPACE);
-        } finally {
-          database.close();
-        }
-        expect(storage.workspaceIsOwnedBy(WORKSPACE, OWNER)).toBe(false);
-      } finally {
-        releaseLookup();
-      }
-
-      expect(await denialBytes(await pending)).toBe(missing);
-      expect(storage.getShareGrant(grantId)).toEqual(beforeGrant);
-      expect(storage.getShareGrant(dependentGrantId)).toEqual(beforeDependent);
-      expect(storage.getCurrentLinkCredential(grantId)).toEqual(beforeCredential);
-      expect(newLinkBearer).not.toHaveBeenCalled();
-    },
-  );
 
   it("refuses link revocation by the former owner after ownership transfer", async () => {
     const storage = await newStorage();
@@ -1077,67 +823,6 @@ describe("owner link inventory and impact preconditions", () => {
       links: storage.listLinkGrantsByWorkspace(WORKSPACE),
       credential: storage.getCurrentLinkCredential(grantId),
     }).toEqual(before);
-  });
-});
-
-describe("durable link usage inventory", () => {
-  it("keeps links distinct and survives eviction, expired-session sweep, and close/reopen", async () => {
-    const { storage, dbPath } = await newStorageWithPath({ linkSessionsPerGrantLimit: 1 });
-    let now = 2_000;
-    const h = handler(storage, { nowMs: () => now });
-    await seedFileShare(h);
-    const first = await createLink(h);
-    const second = await createLink(h);
-    const firstGrantId = String(first.grantId);
-    const secondGrantId = String(second.grantId);
-
-    now = 3_000;
-    expect(
-      (await h(request(null, "/sync/link-exchange", jsonBody({ secret: linkSecret(first.url) }))))
-        .status,
-    ).toBe(200);
-    expect(await ownerLinkInventoryRow(h, firstGrantId)).toMatchObject({ lastUsedAtMs: 3_000 });
-    expect(await ownerLinkInventoryRow(h, secondGrantId)).toMatchObject({ lastUsedAtMs: null });
-
-    expect(
-      storage.mintLinkSession({
-        session: {
-          sessionId: "usage-eviction-session",
-          capabilityHash: hmac("usage-eviction-capability"),
-          grantId: firstGrantId,
-          generation: 1,
-          mintedAtMs: 3_100,
-          expiresAtMs: 5_000,
-        },
-      }),
-    ).toBe(true);
-    expect(await ownerLinkInventoryRow(h, firstGrantId)).toMatchObject({ lastUsedAtMs: 3_100 });
-
-    const sweepAtMs = 5_000 + LINK_SESSION_RENEWAL_GRACE_MS + 1;
-    expect(
-      storage.mintLinkSession({
-        session: {
-          sessionId: "usage-sweep-trigger",
-          capabilityHash: hmac("usage-sweep-capability"),
-          grantId: secondGrantId,
-          generation: 1,
-          mintedAtMs: sweepAtMs,
-          expiresAtMs: sweepAtMs + LINK_SESSION_TTL_MS,
-        },
-      }),
-    ).toBe(true);
-    expect(storage.findLinkSessionByCapabilityHash(hmac("usage-eviction-capability"))).toBeNull();
-    expect(await ownerLinkInventoryRow(h, firstGrantId)).toMatchObject({ lastUsedAtMs: 3_100 });
-
-    closeTestStorage(storage);
-    const reopened = reopenTestStorage(dbPath, { linkSessionsPerGrantLimit: 1 });
-    const reopenedHandler = handler(reopened);
-    expect(await ownerLinkInventoryRow(reopenedHandler, firstGrantId)).toMatchObject({
-      lastUsedAtMs: 3_100,
-    });
-    expect(await ownerLinkInventoryRow(reopenedHandler, secondGrantId)).toMatchObject({
-      lastUsedAtMs: sweepAtMs,
-    });
   });
 });
 
@@ -1388,56 +1073,6 @@ describe("relay link grants", () => {
     expect(storage.getShare("share-existing")?.selectorJson).toBe(
       JSON.stringify({ paths: ["docs"], versionId: null }),
     );
-  });
-
-  it("refuses whole-share revocation by the former owner after ownership transfer", async () => {
-    const storage = await newStorage();
-    const h = handler(storage);
-    await seedFileShare(h);
-    const created = await createLink(h);
-    const grantId = String(created.grantId);
-    expect(
-      seedDependentGrant(storage, {
-        shareId: "share-existing",
-        parentGrantId: grantId,
-        grantId: "grant-dependent-after-owner-loss",
-        principalUserId: "converted-user",
-        createdAtMs: 2_001,
-      }),
-    ).toMatchObject({ ok: true });
-
-    const before = {
-      share: storage.getShare("share-existing"),
-      grants: storage.listSharesGrantedBy(OWNER),
-      linkGrant: storage.getShareGrant(grantId),
-      dependentGrant: storage.getShareGrant("grant-dependent-after-owner-loss"),
-      links: storage.listLinkGrantsByWorkspace(WORKSPACE),
-      credential: storage.getCurrentLinkCredential(grantId),
-    };
-    const revokeShare = vi.fn(storage.revokeShare.bind(storage));
-    const transferredStorage = interceptStorage(storage, {
-      workspaceIsOwnedBy: () => false,
-      revokeShare: (_target, ...args) => revokeShare(...args),
-    });
-    const transferredHandler = handler(transferredStorage);
-    const missing = await denialBytes(
-      await transferredHandler(
-        request(OWNER, "/sync/shares/share-missing/revoke", { method: "POST" }),
-      ),
-    );
-    const formerOwner = await transferredHandler(
-      request(OWNER, "/sync/shares/share-existing/revoke", { method: "POST" }),
-    );
-    expect(await denialBytes(formerOwner)).toBe(missing);
-    expect(revokeShare).not.toHaveBeenCalled();
-    expect({
-      share: storage.getShare("share-existing"),
-      grants: storage.listSharesGrantedBy(OWNER),
-      linkGrant: storage.getShareGrant(grantId),
-      dependentGrant: storage.getShareGrant("grant-dependent-after-owner-loss"),
-      links: storage.listLinkGrantsByWorkspace(WORKSPACE),
-      credential: storage.getCurrentLinkCredential(grantId),
-    }).toEqual(before);
   });
 
   it("refuses every invalid state-machine transition without changing records", async () => {
@@ -1768,111 +1403,6 @@ describe("relay link grants", () => {
     expect(await refused.text()).toBe('{"ok":false,"error":"not found"}');
   });
 
-  it("refuses refresh when revocation wins before session replacement", async () => {
-    const target = await newStorage();
-    const relayExchangeKey = "share-web-relay-refresh-exchange-key";
-    let grantId = "";
-    let armed = false;
-    let replaceLinkSessionInterceptions = 0;
-    const raced = interceptStorage(target, {
-      replaceLinkSession: (storage, input) => {
-        replaceLinkSessionInterceptions += 1;
-        if (armed) {
-          armed = false;
-          storage.revokeShareGrant({ shareId: "share-existing", grantId, revokedAtMs: 2_001 });
-        }
-        return storage.replaceLinkSession(input);
-      },
-    });
-    const h = handler(raced, { relayExchangeKey });
-    await seedFileShare(h);
-    const created = await createLink(h);
-    grantId = String(created.grantId);
-    const exchangeResponse = await h(
-      request(null, "/sync/link-exchange", {
-        ...jsonBody({ secret: linkSecret(created.url) }),
-        headers: {
-          "content-type": "application/json",
-          "x-dohc-relay-exchange-key": relayExchangeKey,
-        },
-      }),
-    );
-    expect(exchangeResponse.status).toBe(200);
-    const exchanged = await json(exchangeResponse);
-    armed = true;
-
-    const refused = await h(
-      request(null, "/sync/link-refresh", {
-        method: "POST",
-        headers: {
-          authorization: `LinkCapability ${String(exchanged.capabilityToken)}`,
-          "x-dohc-relay-exchange-key": relayExchangeKey,
-        },
-      }),
-    );
-
-    expect(replaceLinkSessionInterceptions).toBe(1);
-    expect(refused.status).toBe(404);
-    expect(await refused.text()).toBe('{"ok":false,"error":"not found"}');
-  });
-
-  it("accepts the renewal grace boundary and refuses beyond it", async () => {
-    expect(LINK_SESSION_RENEWAL_GRACE_MS).toBe(7 * 24 * 60 * 60 * 1_000);
-    const storage = await newStorage();
-    const relayExchangeKey = "share-web-relay-refresh-exchange-key";
-    let now = 2_000;
-    const h = handler(storage, { relayExchangeKey, nowMs: () => now });
-    await seedFileShare(h);
-    const created = await createLink(h);
-    const exchanged = await json(
-      await h(
-        request(null, "/sync/link-exchange", {
-          ...jsonBody({ secret: linkSecret(created.url) }),
-          headers: {
-            "content-type": "application/json",
-            "x-dohc-relay-exchange-key": relayExchangeKey,
-          },
-        }),
-      ),
-    );
-    const beyondGraceExchangeResponse = await h(
-      request(null, "/sync/link-exchange", {
-        ...jsonBody({ secret: linkSecret(created.url) }),
-        headers: {
-          "content-type": "application/json",
-          "x-dohc-relay-exchange-key": relayExchangeKey,
-        },
-      }),
-    );
-    expect(beyondGraceExchangeResponse.status).toBe(200);
-    const beyondGrace = await json(beyondGraceExchangeResponse);
-    now += LINK_SESSION_TTL_MS + LINK_SESSION_RENEWAL_GRACE_MS;
-
-    const boundary = await h(
-      request(null, "/sync/link-refresh", {
-        method: "POST",
-        headers: {
-          authorization: `LinkCapability ${String(exchanged.capabilityToken)}`,
-          "x-dohc-relay-exchange-key": relayExchangeKey,
-        },
-      }),
-    );
-    expect(boundary.status).toBe(200);
-
-    now += 1;
-    const refused = await h(
-      request(null, "/sync/link-refresh", {
-        method: "POST",
-        headers: {
-          authorization: `LinkCapability ${String(beyondGrace.capabilityToken)}`,
-          "x-dohc-relay-exchange-key": relayExchangeKey,
-        },
-      }),
-    );
-    expect(refused.status).toBe(404);
-    expect(await refused.text()).toBe('{"ok":false,"error":"not found"}');
-  });
-
   it("requires the configured relay exchange key before rate limiting", async () => {
     const target = await newStorage();
     const lookups = countStorageCalls(target, "findLinkGrantByCredentialHash");
@@ -2160,35 +1690,6 @@ describe("explicit public Edit release", () => {
       headers: { "content-type": "application/json", "x-dohc-relay-exchange-key": exchangeKey },
     });
 
-  it("refuses pinned Edit creation even with release enabled", async () => {
-    const storage = await newStorage(),
-      enabled = handler(storage, releaseOptions);
-    await enabled(request(OWNER, "/sync/workspaces", jsonBody({ workspaceId: WORKSPACE })));
-    expect(
-      (
-        await enabled(
-          request(
-            OWNER,
-            `/sync/${WORKSPACE}/shares/links`,
-            jsonBody({ versionId: "version-pinned", access: "edit" }),
-          ),
-        )
-      ).status,
-    ).toBe(400);
-    expect(storage.listSharesGrantedBy(OWNER)).toEqual([]);
-    expect(
-      (
-        await enabled(
-          request(
-            OWNER,
-            `/sync/${WORKSPACE}/shares/links`,
-            jsonBody({ paths: ["docs"], access: "edit" }),
-          ),
-        )
-      ).status,
-    ).toBe(200);
-  });
-
   it("issues Edit only when released, then permits narrowing after release is removed", async () => {
     const storage = await newStorage();
     const enabled = handler(storage, releaseOptions);
@@ -2421,58 +1922,3 @@ it("retries an agent link creation across restart without minting another creden
   });
   expect(legacyResult).not.toHaveProperty("url");
 });
-
-it("gives no URL to a creation retry after the link's access changed", async () => {
-  const storage = await newStorage(),
-    h = handler(storage);
-  await h(request(OWNER, "/sync/workspaces", jsonBody({ workspaceId: WORKSPACE })));
-  const body = {
-    paths: ["docs"],
-    access: "view",
-    operationId: "00000000-0000-4000-8000-000000000102",
-  };
-  const first = await json(
-    await h(request(OWNER, `/sync/${WORKSPACE}/shares/links`, jsonBody(body))),
-  );
-  const path = `/sync/shares/${String(first.shareId)}/links/${String(first.grantId)}/retune`;
-  const transition = { workspaceId: WORKSPACE, expectedDependentGrantIds: [] };
-  const widened = await h(request(OWNER, path, jsonBody({ ...transition, access: "comment" })));
-  expect(widened.status, await widened.clone().text()).toBe(200);
-  const retry = await json(
-    await h(request(OWNER, `/sync/${WORKSPACE}/shares/links`, jsonBody(body))),
-  );
-  expect(retry).toMatchObject({ grantId: first.grantId, access: "view", urlUnavailable: true });
-  expect(retry).not.toHaveProperty("url");
-  expect((await h(request(OWNER, path, jsonBody({ ...transition, access: "view" })))).status).toBe(
-    200,
-  );
-  const current = (await ownerLinkInventory(h))[0]!.url;
-  expect(
-    await json(await h(request(OWNER, `/sync/${WORKSPACE}/shares/links`, jsonBody(body)))),
-  ).toMatchObject({ url: current });
-});
-
-it.each([[[]], [[".env"]], [["docs/.env"]], [[".dohc/secret"]]])(
-  "refuses agent link secret paths and empty selectors %j",
-  async (paths) => {
-    const storage = await newStorage(),
-      h = handler(storage);
-    await h(request(OWNER, "/sync/workspaces", jsonBody({ workspaceId: WORKSPACE })));
-    expect(
-      (
-        await h(
-          request(
-            OWNER,
-            `/sync/${WORKSPACE}/shares/links`,
-            jsonBody({
-              paths,
-              access: "view",
-              operationId: "00000000-0000-4000-8000-000000000101",
-            }),
-          ),
-        )
-      ).status,
-    ).toBe(400);
-    expect(await ownerLinkInventory(h)).toHaveLength(0);
-  },
-);

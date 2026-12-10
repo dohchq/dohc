@@ -129,7 +129,7 @@ import {
   type WorkTargetInput,
 } from "../daemon/workReferences";
 
-export class VersionedAdapterCapabilityError extends Error {
+class VersionedAdapterCapabilityError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "VersionedAdapterCapabilityError";

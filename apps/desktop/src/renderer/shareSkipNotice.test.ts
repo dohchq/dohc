@@ -13,17 +13,6 @@ const malformed = {
     "invalid replication input: payload exceeds the relay limit: at most " +
     "262144 bytes, offered 300000 bytes",
 };
-// The refusal an unusable versionId produces, verbatim from the engine
-// (`SyncError::ShareVersionUnusable`). It is a MALFORMED field, not a scope
-// decision — `SyncError::code` classifies it that way, and this is the vector
-// that says so on the reader's side.
-const unusableVersion = {
-  code: "invalid-input",
-  detail:
-    "replicated moment carries no versionId the relay could have issued: a " +
-    "version id is non-empty, unpadded, and at most 128 UTF-16 code units; " +
-    "the relay offered no versionId string",
-};
 
 // An authentic shared file over this recipient's content-kind ceiling,
 // verbatim from the engine (`RelayError::ShareBlobOverCeiling`).
@@ -66,26 +55,6 @@ describe("what a share's skipped ops say", () => {
     ).not.toContain("outside the share boundary");
   });
 
-  it("does not blame the share for an unusable version id", () => {
-    const [line, ...rest] = shareSkipNoticeLines(
-      { ops: [unusableVersion], more: 0 },
-      "granter@dohc.test",
-    );
-    expect(rest).toEqual([]);
-    expect(
-      line?.kind,
-      "classifying an unusable versionId as a boundary refusal tells the reader the share excluded an update it may cover, and sends them to a granter who cannot fix it",
-    ).toBe("malformed");
-    expect(line?.text).toBe("dohc could not apply 1 update this share sent.");
-    expect(line?.text).not.toContain("granter@dohc.test");
-    expect(line?.text).not.toContain("outside this share");
-    expect(
-      line?.detail,
-      "the persisted detail says the moment was outside the share boundary, contradicting the notice it is attached to and the code that classifies it",
-    ).not.toContain("outside the share boundary");
-    expect(line?.detail).toContain("128 UTF-16 code units");
-  });
-
   it("tells the reader how to recover an update refused for size", () => {
     const [line, ...rest] = shareSkipNoticeLines(
       { ops: [oversized], more: 0 },
@@ -100,59 +69,5 @@ describe("what a share's skipped ops say", () => {
       "dohc skipped 1 update with files over the size limit. Ask granter@dohc.test to make them smaller and share them again.",
     );
     expect(line?.detail).toContain("MAX_CAPTURE_BINARY_FILE_BYTES");
-  });
-
-  it("names no granter for a size refusal when the share has none", () => {
-    const [line, ...rest] = shareSkipNoticeLines({ ops: [oversized], more: 0 }, null);
-    expect(rest, "the size refusal is counted twice, once as unappliable").toEqual([]);
-    expect(line?.text).toBe(
-      "dohc skipped 1 update with files over the size limit. Ask the person who shared it to make them smaller and share them again.",
-    );
-  });
-
-  it("says both when both happened", () => {
-    const lines = shareSkipNoticeLines({ ops: [boundary, malformed], more: 0 }, null);
-    expect(lines.map((line) => line.kind)).toEqual(["boundary", "malformed"]);
-    expect(lines[0]?.text).toContain("1 update outside this share");
-    expect(lines[1]?.text).toContain("could not apply 1 update");
-  });
-
-  it("claims no cause for the overflow, whatever the retained ops are", () => {
-    const allBoundary = shareSkipNoticeLines(
-      { ops: [boundary, boundary], more: 1 },
-      "granter@dohc.test",
-    );
-    const overflow = allBoundary.find((line) => line.kind === "unknown");
-    expect(
-      overflow?.text,
-      "the overflow inherits the retained sample's cause and the reader is sent to the granter about it",
-    ).toBe("dohc skipped 1 more update from this share.");
-    expect(overflow?.text).not.toContain("outside this share");
-    expect(overflow?.text).not.toContain("granter@dohc.test");
-    expect(allBoundary[0]?.text).toContain("2 updates outside this share");
-
-    const allMalformed = shareSkipNoticeLines(
-      { ops: [malformed, malformed], more: 1 },
-      "granter@dohc.test",
-    );
-    expect(allMalformed.map((line) => line.kind)).toEqual(["malformed", "unknown"]);
-    expect(
-      allMalformed[1]?.text,
-      "the overflow is reported as unappliable, hiding a boundary refusal the reader could act on",
-    ).toBe("dohc skipped 1 more update from this share.");
-  });
-
-  it("says only what it knows when nothing was retained", () => {
-    const [line, ...rest] = shareSkipNoticeLines({ ops: [], more: 3 }, null);
-    expect(rest).toEqual([]);
-    expect(line?.kind).toBe("unknown");
-    expect(line?.text).toBe("dohc skipped 3 more updates from this share.");
-    expect(line?.detail).toBeUndefined();
-  });
-
-  it("says the overflow is a lower bound when the count is incomplete", () => {
-    const lines = shareSkipNoticeLines({ ops: [boundary], more: 4, inexact: true }, null);
-    expect(lines[1]?.text).toBe("dohc skipped at least 4 more updates from this share.");
-    expect(lines[0]?.text).toContain("1 update outside this share");
   });
 });

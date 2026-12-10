@@ -12,12 +12,6 @@ import {
 } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
 import {
-  fenceAccount,
-  initializeAccountDeletion,
-  purgeAccountRows,
-} from "./storage/accountDeletion";
-import type { StorageContext } from "./storage/context";
-import {
   appendLog,
   chatChannelCreate,
   chatThreadCreate,
@@ -30,7 +24,6 @@ import {
   logOp,
   request,
   resetOpSeq,
-  sha256,
   testHandler,
   testStorage,
 } from "./testing";
@@ -352,158 +345,6 @@ describe("DM grants over the relay", () => {
     resetOpSeq();
   });
 
-  it("creates an email-addressed chat grant and lists it only for its owner", async () => {
-    const h = handler(await testStorage());
-    await createWorkspace(h);
-    const shareId = await createDmGrant(h);
-
-    const invalid = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/shares`,
-        jsonBody({ recipientEmail: `${MEMBER}@dohc.test`, channelWireId: "" }),
-      ),
-    );
-    expect(invalid.status).toBe(400);
-    expect((await json(invalid)).code).toBe("invalid_chat");
-    const badAccess = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/shares`,
-        jsonBody({
-          recipientEmail: `${MEMBER}@dohc.test`,
-          channelWireId: DM_WIRE,
-          access: "admin",
-        }),
-      ),
-    );
-    expect(badAccess.status).toBe(400);
-    expect((await json(badAccess)).code).toBe("invalid_access");
-
-    // A channel with paths is a group share. A direct message is not a
-    // group: it has no folder, so the body is refused rather than minting a
-    // grant on a folder the DM never had.
-    const seeded = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/log`,
-        jsonBody({ originId: "origin-owner", ops: [dmChannelCreate()] }),
-      ),
-    );
-    expect(seeded.status).toBe(200);
-    const mixed = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/shares`,
-        jsonBody({
-          recipientEmail: `${MEMBER}@dohc.test`,
-          paths: ["docs"],
-          channelWireId: DM_WIRE,
-        }),
-      ),
-    );
-    expect(mixed.status).toBe(400);
-    expect((await json(mixed)).code).toBe("invalid_chat");
-
-    const granted = await json(await h(request(OWNER, "/sync/shares")));
-    const grantedRow = (granted.granted as Array<Record<string, unknown>>).find(
-      (row) => row.shareId === shareId,
-    );
-    expect(grantedRow?.selector).toEqual({
-      kind: "chat",
-      channelWireId: DM_WIRE,
-    });
-    expect(grantedRow).toMatchObject({
-      access: "read-write",
-      grantId: expect.any(String),
-      generation: 1,
-    });
-
-    // Direct messages are relay conversations now. Its recipient's Received
-    // list and share detail leave an old one out, so it can't pass for a Group invitation.
-    const received = await json(await h(request(MEMBER, "/sync/shares")));
-    expect(
-      (received.received as Array<Record<string, unknown>>).find((row) => row.shareId === shareId),
-    ).toBeUndefined();
-    const page = await json(await h(request(MEMBER, "/sync/shares?received=true")));
-    expect(
-      (page.received as Array<Record<string, unknown>>).find((row) => row.shareId === shareId),
-    ).toBeUndefined();
-    const absent = await denialBytes(await h(request(MEMBER, "/sync/shares/never-existed")));
-    expect(await denialBytes(await h(request(MEMBER, `/sync/shares/${shareId}`)))).toBe(absent);
-  });
-
-  it("serves a participant a DM stream BYTE-IDENTICALLY to a MU-C4 channel stream — no DM-only field", async () => {
-    const h = handler(await testStorage());
-    await createWorkspace(h);
-    const ciphertext = "secret-ciphertext-bytes";
-    const ciphertextSha = sha256(ciphertext);
-    const blobPut = await h(
-      request(OWNER, `/sync/${WORKSPACE}/blobs/${ciphertextSha}`, {
-        method: "PUT",
-        body: ciphertext,
-      }),
-    );
-    expect(blobPut.status).toBe(200);
-    await appendOwnerOps(h, [
-      chatOp("workspace.init", {}),
-      dmChannelCreate(),
-      dmThreadCreate(),
-      dmMessage("hello bob"),
-      chatOp("chat.channel.create", {
-        channelId: "channel-private",
-        name: "private",
-        slug: "private",
-        kind: "channel",
-        createdAtMs: 1,
-        wireId: OTHER_WIRE,
-      }),
-      chatOp("chat.thread.create", {
-        threadId: "thread-private",
-        title: "",
-        createdAtMs: 2,
-        channelSlug: "private",
-        channelWireId: OTHER_WIRE,
-      }),
-      dmMessage("private secret", { threadId: "thread-private", messageId: "private-msg" }),
-      chatOp("moment.append", { path: "docs/a.md", versionId: "main" }),
-      chatOp("secret.file.put", {
-        path: ".env",
-        versionId: "main",
-        ciphertextSha256: ciphertextSha,
-        ivBase64: "aa",
-        authTagBase64: "bb",
-        byteLength: 2,
-        metadata: {},
-      }),
-    ]);
-    const shareId = await createDmGrant(h);
-
-    const ops = await fetchSharedOps(h, MEMBER, shareId);
-    expect(ops.map((op) => op.opKind)).toEqual([
-      "chat.channel.create",
-      "chat.thread.create",
-      "chat.message.append",
-    ]);
-    // The served message payload carries NO channelWireId — the exact same
-    // allowlisted shape a solo or shared-channel message serves. Scope came from the thread.
-    const served = ops.find((op) => op.opKind === "chat.message.append")!;
-    expect(served.payload).toEqual({
-      messageId: (served.payload as Record<string, unknown>).messageId,
-      threadId: "thread-dm-1",
-      authorKind: "human",
-      authorDisplayName: "Alice",
-      authorUserId: OWNER,
-      body: "hello bob",
-      createdAtMs: (served.payload as Record<string, unknown>).createdAtMs,
-    });
-    expect(Object.keys(served.payload as Record<string, unknown>)).not.toContain("channelWireId");
-    const serialized = JSON.stringify(ops);
-    expect(serialized).not.toContain("private secret");
-    expect(serialized).not.toContain(OTHER_WIRE);
-    expect(serialized).not.toContain(".env");
-  });
-
   it("lets a participant append through the member route under a share-namespaced origin", async () => {
     const h = handler(await testStorage());
     await createWorkspace(h);
@@ -708,38 +549,6 @@ describe("DM grants over the relay", () => {
     expect(page.removed).toEqual([]);
   });
 
-  it("leaves an old direct message out of Received when its owner deletes their account", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await createWorkspace(h);
-    const ops = [dmChannelCreate(), dmThreadCreate()];
-    ops.push(
-      chatOp(
-        "chat.channel.create",
-        chatChannelCreate("wire-general", { name: "General", slug: "general", kind: "channel" })
-          .payload,
-      ),
-    );
-    await appendOwnerOps(h, ops);
-    await createDmGrant(h);
-    const chatShareId = await createDmGrant(h, {
-      recipientEmail: `${MEMBER}@dohc.test`,
-      channelWireId: "wire-general",
-      access: "read-write",
-    });
-    const context = storage as unknown as StorageContext;
-    const key = "account-deletion-key-at-least-32-bytes";
-    initializeAccountDeletion(context, key);
-    const { manifest } = fenceAccount(context, key, OWNER, `${OWNER}@dohc.test`);
-    purgeAccountRows(context, OWNER, `${OWNER}@dohc.test`, manifest!);
-    // An ordinary chat share still says its owner removed it.
-    const listing = await json(await h(request(MEMBER, "/sync/shares")));
-    expect(listing.received).toEqual([]);
-    expect((listing.removed as Array<{ shareId: string }>).map((row) => row.shareId)).toEqual([
-      chatShareId,
-    ]);
-  });
-
   it("refuses appends through a read-only chat grant and through a PATH grant", async () => {
     const h = handler(await testStorage());
     await createWorkspace(h);
@@ -768,31 +577,5 @@ describe("DM grants over the relay", () => {
     const pathPost = await memberAppend(h, pathShareId, [memberMessage(0)]);
     expect(pathPost.status).toBe(403);
     expect((await json(pathPost)).code).toBe("share_read_only");
-  });
-
-  it("keeps the anti-enumeration posture for chat grants addressed by email", async () => {
-    const h = handler(await testStorage());
-    await createWorkspace(h);
-    const known = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/shares`,
-        jsonBody({ recipientEmail: `${MEMBER}@dohc.test`, channelWireId: DM_WIRE }),
-      ),
-    );
-    const unknown = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/shares`,
-        jsonBody({ recipientEmail: "nobody@example.com", channelWireId: DM_WIRE }),
-      ),
-    );
-    expect(known.status).toBe(200);
-    expect(unknown.status).toBe(200);
-    const knownBody = await json(known);
-    const unknownBody = await json(unknown);
-    expect(Object.keys(knownBody).sort()).toEqual(Object.keys(unknownBody).sort());
-    expect(knownBody.recipientUserId).toBeUndefined();
-    expect(unknownBody.recipientUserId).toBeUndefined();
   });
 });

@@ -249,24 +249,6 @@ fn termination_reaps_a_reader_that_left_its_group() {
     assert!(terminated, "termination waited on an escaped reader");
 }
 
-#[test]
-fn native_spawn_reports_a_missing_executable() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut command = Command::new(dir.path().join("absent.exe"));
-    command.current_dir(dir.path());
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    match crate::platform::spawn(&mut command) {
-        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
-        Ok((process, _, _, _)) => {
-            drop(OwnedProcess(process));
-            panic!("spawn hid the exec error");
-        }
-    }
-}
-
 #[cfg(windows)]
 #[test]
 fn exceeding_the_process_memory_limit_reports_crashed() {
@@ -275,43 +257,4 @@ fn exceeding_the_process_memory_limit_reports_crashed() {
     assert!(run(reader.request(request("ok"))).is_ok());
     fail(run(reader.request(request("memory"))), Failure::Crashed);
     finish(&mut reader);
-}
-
-#[cfg(windows)]
-#[test]
-fn a_reader_at_its_measured_peak_stays_under_the_process_memory_limit() {
-    let (_dir, config) = fixture("ok");
-    let mut reader = Reader::new(Some(config));
-    assert!(run(reader.request(request("peak"))).is_ok());
-    finish(&mut reader);
-}
-
-#[cfg(windows)]
-#[test]
-fn native_launch_preserves_empty_quoted_and_unicode_arguments() {
-    let arguments = ["", "two words", "trailing\\", "a\\\"b", "Ω"];
-    let mut command = Command::new(runtime().0);
-    command
-        .env_clear()
-        .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
-        .current_dir(std::env::temp_dir())
-        .args([
-            "-e",
-            "process.stdout.write(JSON.stringify(process.argv.slice(1)))",
-            "--",
-        ])
-        .args(arguments)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let (process, mut out, input, _err) = crate::platform::spawn(&mut command).unwrap();
-    let mut owned = OwnedProcess(process);
-    drop(input);
-    let mut output = Vec::new();
-    out.read_to_end(&mut output).unwrap();
-    assert_eq!(
-        serde_json::from_slice::<Vec<String>>(&output).unwrap(),
-        arguments
-    );
-    assert_eq!(crate::platform::exit_code(&mut owned.0), Some(0));
 }

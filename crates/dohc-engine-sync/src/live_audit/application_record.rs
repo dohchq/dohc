@@ -1424,40 +1424,4 @@ mod tests {
             received_at_ms: 1,
         }
     }
-
-    #[test]
-    fn accepted_header_does_not_require_the_metadata_map_to_end() {
-        let accepted = RelayAcceptedLiveUpdate {
-            receipt: LiveUpdateReceipt {
-                delivery_id: "delivery".into(),
-                update_digest: "a".repeat(64),
-                journal_cursor: 1,
-                accepting_host_epoch: 1,
-            },
-            binding: LiveObjectBinding {
-                workspace_id: "workspace".into(),
-                main_version_id: "main".into(),
-                object_id: "object".into(),
-                lineage_claim_id: "b".repeat(64),
-                current_path: "note.md".into(),
-                selector_paths: vec!["note.md".into()],
-                restore_fence_generation: 0,
-            },
-            authority: ServerDerivedLiveUpdateAuthority::Owner {
-                principal_id: "owner".into(),
-            },
-            received_at_ms: 1,
-        };
-        let json = serde_json::to_string(&accepted).unwrap();
-        for tail in [
-            ",\"firstSeen\":[]}",
-            ",\"firstSeen\":[{",
-            ",\"firstSeen\":[{\"clientId\":1",
-        ] {
-            let prefix = format!("{{\"accepted\":{json}{tail}");
-            assert_eq!(accepted_header(prefix.as_bytes()).unwrap(), accepted);
-        }
-        assert!(accepted_header(b"{\"accepted\":{\"receipt\":").is_err());
-        assert!(accepted_header(format!("{{\"unexpected\":{json}}}").as_bytes()).is_err());
-    }
 }

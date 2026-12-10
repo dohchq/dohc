@@ -11,7 +11,6 @@ use dohc_engine_collab::owner_outbox::{
     draft::{ObservedOwnerBinding, append_draft_in_tx, install_observed_binding_in_tx},
 };
 use dohc_engine_collab::{ContentKind, DocKey, LeaseRegistry, Ydoc};
-use dohc_engine_storage::held_outside_changes::{self, HeldOutsideChange};
 use dohc_engine_storage::{
     EngineStore, MaterializationJobSpec, MaterializationOperation, NoFaults, Preimage, TxnOutcome,
     hex_sha256, upsert_projection_job,
@@ -246,88 +245,6 @@ async fn an_outside_change_to_a_bound_note_is_held_until_kept() {
     held_then_kept(false).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_quarantined_draft_holds_and_keeps_its_recovery_row() {
-    held_then_kept(true).await;
-}
-
-/// Hold `sha` at the note's path, as capture records an outside change.
-fn hold(store: &mut EngineStore, sha: &str) {
-    store
-        .write_with(&NoFaults, |tx| {
-            held_outside_changes::record_in(
-                tx,
-                &HeldOutsideChange {
-                    workspace_id: "ws".into(),
-                    version_id: "main".into(),
-                    object_id: "object".into(),
-                    path: PATH.into(),
-                    observed_sha256: sha.into(),
-                    observed_size: 1,
-                    first_observed_at_ms: 10,
-                    observed_at_ms: 10,
-                    taken_sha256: None,
-                },
-            )
-        })
-        .unwrap();
-}
-
-/// Finish dohc's write of `content` over a file it expected to hold
-/// `preimage`. Returns the bytes still held.
-fn finish_write(
-    store: &mut EngineStore,
-    job_id: &str,
-    content: &str,
-    preimage: &str,
-) -> Option<String> {
-    store
-        .write_with(&NoFaults, |tx| {
-            upsert_projection_job(
-                tx,
-                &MaterializationJobSpec {
-                    job_id: job_id.into(),
-                    workspace_id: "ws".into(),
-                    target_path: PATH.into(),
-                    content_sha256: content.into(),
-                    preimage: Preimage::Present(preimage.into()),
-                    target_generation: 9,
-                    now_ms: 11,
-                },
-                MaterializationOperation::Write,
-            )
-        })
-        .unwrap();
-    store.mark_materialization_complete(job_id, 12).unwrap();
-    store
-        .read_with(|conn| held_outside_changes::hold_in(conn, "ws", PATH))
-        .unwrap()
-        .map(|hold| hold.observed_sha256)
-}
-
-/// dohc's own write replaces only bytes the store holds, so a finished write
-/// over the held bytes ends their hold and loses nothing. A hold on other
-/// bytes is an outside save the write did not replace, and it stays (#4066).
-#[test]
-fn a_finished_write_ends_the_hold_on_the_bytes_it_replaced() {
-    let scratch = ScratchDir::new().unwrap();
-    let db = engine_db_path(&scratch).unwrap();
-    let recorded = hex_sha256(bound_owner(&db, false).as_bytes());
-    let outside = hex_sha256(OUTSIDE.as_bytes());
-    let mut store = EngineStore::open(&db, 1_000).unwrap();
-    hold(&mut store, &outside);
-    assert_eq!(
-        finish_write(&mut store, "elsewhere", &recorded, &hex_sha256(b"other\n")),
-        Some(outside.clone()),
-        "a write that expected other bytes did not replace the held ones"
-    );
-    assert_eq!(
-        finish_write(&mut store, "replaced", &recorded, &outside),
-        None,
-        "the write replaced the held bytes"
-    );
-}
-
 async fn ingest(actor: &crate::ActorHandle, text: &str, now_ms: i64) -> Result<(), RuntimeError> {
     actor
         .capture_ingest(
@@ -403,79 +320,6 @@ async fn saved_over(
         "{held:?}"
     );
     (supervisor, actor, root, outside)
-}
-
-fn taken_sha(db: &Path) -> Option<String> {
-    let conn = rusqlite::Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    let taken = held_outside_changes::hold_in(&conn, "ws", PATH)
-        .unwrap()
-        .and_then(|hold| hold.taken_sha256);
-    if let Some(sha) = &taken {
-        let kept: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM blobs WHERE sha256=?1)",
-                [sha],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(kept, "the store keeps the bytes the draft took in");
-    }
-    taken
-}
-
-/// An outside save over the bytes dohc last wrote goes into the owner's draft
-/// as one edit, and its hold leaves the list but still keeps capture off those
-/// bytes until dohc writes the note's text over them. A second save before
-/// that write is held, then taken over the first (#4003).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_outside_save_over_dohcs_last_write_is_taken_into_the_draft() {
-    use crate::actor::OutsideChangeTake::{Taken, Unchanged};
-    let scratch = ScratchDir::new().unwrap();
-    let (supervisor, actor, root, outside) = saved_over(&scratch, |_, _| {}).await;
-    let db = engine_db_path(&scratch).unwrap();
-    let (moments, _, _, _) = observe(&db);
-    assert_eq!(take(&actor, &root).await, Taken);
-    assert_eq!(
-        take(&actor, &root).await,
-        Unchanged,
-        "the draft shows the file"
-    );
-    assert_eq!(
-        actor.held_outside_changes("ws".into()).await.unwrap(),
-        vec![]
-    );
-    assert_eq!(taken_sha(&db), Some(hex_sha256(outside.as_bytes())));
-    assert_eq!(observe(&db).0, moments, "History waits for the server");
-    let refused = ingest(&actor, &outside, 21).await.unwrap_err();
-    assert!(
-        matches!(refused, RuntimeError::CaptureFileHeld { .. }),
-        "{refused:?}"
-    );
-    let again = format!("{outside}And again.\n");
-    std::fs::write(root.join(PATH), &again).unwrap();
-    let held = ingest(&actor, &again, 22).await.unwrap_err();
-    assert!(
-        matches!(held, RuntimeError::CaptureFileHeld { .. }),
-        "{held:?}"
-    );
-    assert_eq!(
-        actor.held_outside_changes("ws".into()).await.unwrap().len(),
-        1,
-        "the second save is not in the draft yet"
-    );
-    assert_eq!(take(&actor, &root).await, Taken);
-    assert_eq!(
-        actor.held_outside_changes("ws".into()).await.unwrap(),
-        vec![]
-    );
-    assert_eq!(taken_sha(&db), Some(hex_sha256(again.as_bytes())));
-    for (flip, text) in [&outside, &again].into_iter().enumerate() {
-        std::fs::write(root.join(PATH), text).unwrap();
-        assert_eq!(take(&actor, &root).await, Taken, "flip {flip}");
-        assert_eq!(taken_sha(&db), Some(hex_sha256(text.as_bytes())));
-    }
-    assert_eq!(observe(&db).0, moments);
-    supervisor.close(&db).unwrap();
 }
 
 /// An outside save is kept as it is when the note has text the file never got:

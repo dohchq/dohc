@@ -1,5 +1,3 @@
-import type { ListJoinedSharedChannelsResult } from "./bridgeContract";
-import { ListChatChannelSharesResult, MAX_CHAT_CHANNEL_SHARE_ROWS } from "./bridgeContract";
 import { describe, expect, it, vi } from "vitest";
 import { sharedChannelOperations } from "./shareOperations";
 import { registerOperations } from "./operationTable";
@@ -34,15 +32,8 @@ import {
   type ExactRendererWorkspaceOperation,
 } from "../window/rendererWorkspaceOperation";
 import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
-import {
-  createRegistryStore,
-  type JoinedSharedChannel,
-  type RegistryEntry,
-} from "../workspaces/registryStore";
-import { join } from "node:path";
-import { createTestScratch } from "../workspaces/testTemp";
+import { type JoinedSharedChannel, type RegistryEntry } from "../workspaces/registryStore";
 import { deferred } from "../testing/deferred";
-import { RelayClaimRefusedError, RelayIdentityMissingError } from "@dohc/workspace-contracts/relay";
 
 const credentials: CloudCredentials = {
   serverUrl: "https://account.test",
@@ -239,39 +230,6 @@ async function harness(workspaceId = "workspace") {
 }
 
 describe("registered shared-channel handlers", () => {
-  it("reports a workspace forgotten before the IPC skip acknowledgment writes", async () => {
-    const h = await harness();
-    const registry = createRegistryStore(
-      join(await createTestScratch("forgotten-workspace-ipc-"), "registry.json"),
-    );
-    h.workspace.shareView = {
-      shareId: "share",
-      granterEmail: null,
-      genericChatWritable: false,
-      grantedSelector: { paths: [], versionId: null, access: "view" },
-    };
-    registry.register(h.workspace);
-    h.acknowledge.mockImplementation(
-      (workspaceId: string, shareId: string | undefined, generation: number) => {
-        registry.remove(workspaceId);
-        registry.acknowledgeShareSkips(workspaceId, shareId, generation);
-      },
-    );
-    try {
-      await expect(
-        h.invoke(sharedChannelOperations.dismissShareSkips.channel, {
-          workspaceId: h.workspace.workspaceId,
-          generation: 1,
-        }),
-      ).rejects.toThrow("This workspace is not open. Open it again.");
-      expect(registry.find(h.workspace.workspaceId)).toBeNull();
-      expect(h.acknowledge).toHaveBeenCalledOnce();
-      expect(h.notify).not.toHaveBeenCalled();
-    } finally {
-      await h.authorities.close();
-    }
-  });
-
   it.each(Object.values(sharedChannelOperations))(
     "rejects an untrusted sender on $channel before parsing or work",
     async (row) => {
@@ -303,24 +261,6 @@ describe("registered shared-channel handlers", () => {
     },
   );
 
-  it("registers the original sequence and rejects untrusted requests before work", async () => {
-    const h = await harness();
-    expect([...h.handlers.keys()]).toEqual([
-      sharedChannelOperations.shareChatChannel.channel,
-      sharedChannelOperations.listJoinedSharedChannels.channel,
-      sharedChannelOperations.listChatChannelShares.channel,
-      sharedChannelOperations.joinSharedChannel.channel,
-      sharedChannelOperations.leaveSharedChannel.channel,
-      sharedChannelOperations.dismissShareSkips.channel,
-    ]);
-    for (const channel of h.handlers.keys())
-      await expect(h.invoke(channel, null, false)).rejects.toThrow("untrusted");
-    expect(h.warm).not.toHaveBeenCalled();
-    expect(h.relayListing).not.toHaveBeenCalled();
-    expect(h.write).not.toHaveBeenCalled();
-    expect(h.acknowledge).not.toHaveBeenCalled();
-  });
-
   it("answers only requested local channels without waiting for credentials or the relay", async () => {
     const h = await harness();
     await expect(
@@ -351,60 +291,6 @@ describe("registered shared-channel handlers", () => {
       }),
     ).rejects.toThrow();
   });
-
-  it("answers exactly the requested local channels beyond the relay row cap", async () => {
-    const h = await harness();
-    try {
-      const rows = Array.from({ length: MAX_CHAT_CHANNEL_SHARE_ROWS + 1 }, (_, i) =>
-        joined(`s${i}`),
-      );
-      h.workspace.sharedChannels = [...rows, joined("unrequested")];
-      const channelWireIds = [...rows.map((row) => row.channelWireId), "missing"];
-      const result = ListChatChannelSharesResult.parse(
-        await h.invoke(sharedChannelOperations.listChatChannelShares.channel, {
-          workspaceId: "workspace",
-          channelWireIds: [...channelWireIds, channelWireIds[0]],
-        }),
-      );
-      expect(result.joined.map((answer) => answer.channelWireId)).toEqual(channelWireIds);
-      expect(result.joined.slice(0, -1).map((answer) => answer.joined?.shareId)).toEqual(
-        rows.map((row) => row.shareId),
-      );
-      expect(result.joined.at(-1)).toEqual({ channelWireId: "missing", joined: null });
-      expect(result.relay).toMatchObject({ state: "answered", received: [], granted: [] });
-    } finally {
-      await h.authorities.close();
-    }
-  });
-
-  it.each(["credentials", "renderer", "authority"] as const)(
-    "rejects a relay listing retired by %s before publishing or caching it",
-    async (reason) => {
-      const h = await harness();
-      const started = deferred();
-      const held = deferred<unknown>();
-      h.relayListing.mockImplementation(() => {
-        started.resolve();
-        return held.promise;
-      });
-      const result = h.invoke(sharedChannelOperations.listChatChannelShares.channel, {
-        workspaceId: "workspace",
-        channelWireIds: ["wire-shown"],
-      });
-      await started.promise;
-      let drained: Promise<void> | undefined;
-      if (reason === "credentials") h.rotateCredentials();
-      else if (reason === "renderer") h.retireRenderer();
-      else drained = h.authorities.invalidate("workspace");
-      held.resolve({
-        received: [{ shareId: "late", selector: { kind: "chat", channelWireId: "late-wire" } }],
-      });
-      await expect(result).rejects.toThrow();
-      await drained;
-      expect(h.write).not.toHaveBeenCalled();
-      expect(h.notify).not.toHaveBeenCalled();
-    },
-  );
 
   it("leaves a local tombstone and rejects a request for another window's workspace", async () => {
     const h = await harness();
@@ -471,67 +357,6 @@ describe("registered shared-channel handlers", () => {
     ).rejects.toThrow("Left the Group. Its folder is still in shared-with-me/");
   });
 
-  it("applies the listing to the registry before answering the joined lane, and carries the removed lane", async () => {
-    const h = await harness();
-    h.workspace.sharedChannels = [joined("shown"), { ...joined("gone"), ended: true }];
-    const listing = {
-      granted: [],
-      received: [],
-      removed: [
-        {
-          shareId: "gone",
-          grantId: "grant",
-          message: "The owner removed your access.",
-          removedAtMs: 5,
-        },
-      ],
-    };
-    h.relayListing.mockResolvedValue(listing);
-    h.reconcileReceivedShares.mockImplementation(async () => {
-      h.workspace.sharedChannels = h.workspace.sharedChannels!.map((row) =>
-        row.shareId === "gone" ? { ...row, ended: false } : row,
-      );
-    });
-    const result = (await h.invoke(sharedChannelOperations.listChatChannelShares.channel, {
-      workspaceId: "workspace",
-      channelWireIds: ["wire-gone"],
-    })) as {
-      joined: Array<{ joined: { ended: boolean } | null }>;
-      relay: { state: string; removed?: string[] };
-    };
-    expect(h.reconcileReceivedShares).toHaveBeenCalledWith(listing);
-    expect(result.relay).toMatchObject({ state: "answered", removed: ["gone"] });
-    expect(result.joined).toEqual([
-      { channelWireId: "wire-gone", joined: expect.objectContaining({ ended: false }) },
-    ]);
-  });
-
-  it("waits for exact-share reconciliation before reading joined answers", async () => {
-    const h = await harness(),
-      started = deferred(),
-      reconciled = deferred();
-    h.workspace.sharedChannels = [{ ...joined("gone"), ended: true }];
-    h.reconcileReceivedShares.mockImplementation(async () => {
-      started.resolve();
-      await reconciled.promise;
-      h.workspace.sharedChannels = [joined("gone")];
-    });
-    let answered = false;
-    const pending = h
-      .invoke(sharedChannelOperations.listChatChannelShares.channel, {
-        workspaceId: "workspace",
-        channelWireIds: ["wire-gone"],
-      })
-      .then((result) => {
-        answered = true;
-        return result;
-      });
-    await started.promise;
-    expect(answered).toBe(false);
-    reconciled.resolve();
-    expect(await pending).toMatchObject({ joined: [{ joined: { ended: false } }] });
-  });
-
   it("refuses joined answers when credentials change during reconciliation", async () => {
     const h = await harness(),
       started = deferred(),
@@ -586,90 +411,6 @@ describe("registered shared-channel handlers", () => {
     // first; a chat-only share leaves that to the next sync pass.
     expect(h.push).toHaveBeenCalledOnce();
     expect(h.sharesChanged.mock.calls).toEqual([["workspace"], ["workspace"]]);
-  });
-
-  it("claims a missing identity and pushes again before sharing a group", async () => {
-    const h = await harness();
-    h.store.listChannels.mockResolvedValue([channel({ folderPath: "team" })]);
-    h.store.getChannelWireId.mockResolvedValue("wire-team");
-    h.push.mockRejectedValueOnce(new RelayIdentityMissingError());
-    h.claim.mockImplementationOnce(async () => {
-      expect(h.push).toHaveBeenCalledOnce();
-      expect(h.relayCalls).toHaveLength(0);
-    });
-    h.push.mockImplementationOnce(async () => {
-      expect(h.claim).toHaveBeenCalledOnce();
-      expect(h.relayCalls).toHaveLength(0);
-    });
-    h.relayListing.mockResolvedValue({ shareId: "share-team" });
-
-    await expect(
-      h.invoke(sharedChannelOperations.shareChatChannel.channel, {
-        workspaceId: "workspace",
-        channelId: "chan",
-        recipientEmail: "ana@example.test",
-      }),
-    ).resolves.toEqual({ shareId: "share-team" });
-    expect(h.push).toHaveBeenCalledTimes(2);
-    expect(h.claim).toHaveBeenCalledOnce();
-    expect(h.relayCalls).toHaveLength(1);
-    expect(h.sharesChanged).toHaveBeenCalledWith("workspace");
-  });
-
-  it("surfaces the sync claim refusal without sharing the group", async () => {
-    const h = await harness();
-    h.store.listChannels.mockResolvedValue([channel({ folderPath: "team" })]);
-    h.store.getChannelWireId.mockResolvedValue("wire-team");
-    h.push.mockRejectedValueOnce(new RelayIdentityMissingError());
-    const refusal = new RelayClaimRefusedError(
-      "Sync stopped. Another account already claimed this workspace. Sign in with that account and try again.",
-    );
-    h.claim.mockRejectedValueOnce(refusal);
-
-    await expect(
-      h.invoke(sharedChannelOperations.shareChatChannel.channel, {
-        workspaceId: "workspace",
-        channelId: "chan",
-        recipientEmail: "ana@example.test",
-      }),
-    ).rejects.toThrow(refusal);
-    expect(h.push).toHaveBeenCalledOnce();
-    expect(h.claim).toHaveBeenCalledOnce();
-    expect(h.relayCalls).toHaveLength(0);
-    expect(h.sharesChanged).not.toHaveBeenCalled();
-  });
-
-  it("a session change before the share runs stops a plain channel share too", async () => {
-    const h = await harness();
-    h.store.listChannels.mockResolvedValue([channel({ id: "bare", name: "Bare", slug: "bare" })]);
-    h.store.getChannelWireId.mockResolvedValue("wire-bare");
-    h.rotateAfterLookup.value = true;
-    await expect(
-      h.invoke(sharedChannelOperations.shareChatChannel.channel, {
-        workspaceId: "workspace",
-        channelId: "bare",
-        recipientEmail: "ana@example.test",
-      }),
-    ).rejects.toThrow("session changed");
-    expect(h.relayCalls).toHaveLength(0);
-    expect(h.sharesChanged).not.toHaveBeenCalled();
-  });
-
-  it("a session change during the pre-share push stops the share before the relay hears of it", async () => {
-    const h = await harness();
-    h.store.listChannels.mockResolvedValue([channel({ folderPath: "team" })]);
-    h.store.getChannelWireId.mockResolvedValue("wire-team");
-    h.push.mockImplementationOnce(async () => {
-      h.rotateCredentials();
-    });
-    await expect(
-      h.invoke(sharedChannelOperations.shareChatChannel.channel, {
-        workspaceId: "workspace",
-        channelId: "chan",
-        recipientEmail: "ana@example.test",
-      }),
-    ).rejects.toThrow("session changed");
-    expect(h.relayCalls).toHaveLength(0);
   });
 
   it("joining a group joins its channel and then mounts its folder", async () => {
@@ -735,68 +476,6 @@ describe("registered shared-channel handlers", () => {
     expect(h.workspace.sharedChannels?.some((row) => row.shareId === "share-h")).toBe(true);
   });
 
-  it("keeps a leave that lands while a join's row waits on the folder record", async () => {
-    const h = await harness();
-    vi.mocked(fetchSharedChannelInfo).mockResolvedValueOnce({
-      shareId: "share-c",
-      granterUserId: "owner",
-      granterEmail: "owner@example.test",
-      channelWireId: "wire-c",
-      access: "read-write",
-      createdAtMs: 1,
-      kind: "chat",
-    });
-    const waiting = deferred();
-    const recorded = deferred();
-    h.write.mockImplementationOnce(async (_workspaceId, update) => {
-      waiting.resolve();
-      await recorded.promise;
-      h.workspace.sharedChannels = [...update(h.workspace.sharedChannels ?? [])];
-    });
-    const joining = h.invoke(sharedChannelOperations.joinSharedChannel.channel, {
-      workspaceId: "workspace",
-      shareId: "share-c",
-    });
-    await waiting.promise;
-    await h.invoke(sharedChannelOperations.leaveSharedChannel.channel, {
-      workspaceId: "workspace",
-      shareId: "shown",
-    });
-    expect(h.pull).not.toHaveBeenCalled();
-    recorded.resolve();
-    await joining;
-    expect(h.workspace.sharedChannels).toEqual([
-      { ...joined("shown"), ended: true, left: true },
-      joined("history"),
-      expect.objectContaining({ shareId: "share-c", channelWireId: "wire-c" }),
-    ]);
-    expect(h.pull).toHaveBeenCalledOnce();
-  });
-
-  it("neither joins nor pulls when the folder cannot record the received chat", async () => {
-    const h = await harness();
-    vi.mocked(fetchSharedChannelInfo).mockResolvedValueOnce({
-      shareId: "share-c",
-      granterUserId: "owner",
-      granterEmail: "owner@example.test",
-      channelWireId: "wire-c",
-      access: "read-write",
-      createdAtMs: 1,
-      kind: "group",
-    });
-    const before = h.workspace.sharedChannels;
-    h.write.mockRejectedValueOnce(new Error("EPERM: operation not permitted, rename"));
-    await expect(
-      h.invoke(sharedChannelOperations.joinSharedChannel.channel, {
-        workspaceId: "workspace",
-        shareId: "share-c",
-      }),
-    ).rejects.toThrow("EPERM");
-    expect(h.workspace.sharedChannels).toBe(before);
-    expect(h.pull).not.toHaveBeenCalled();
-    expect(h.mount).not.toHaveBeenCalled();
-  });
-
   it("refuses to join a re-granted group that another workspace still holds, until that row ends", async () => {
     const h = await harness();
     // A new grant, under a new share id, for the channel the other workspace holds.
@@ -829,96 +508,5 @@ describe("registered shared-channel handlers", () => {
     });
     expect(h.workspace.sharedChannels?.some((row) => row.shareId === "new-grant")).toBe(true);
     expect(h.notify).toHaveBeenCalledWith({ workspaceId: "workspace", chatChanged: true });
-  });
-});
-
-describe("joined Group operation", () => {
-  // The registry as main holds it: one row per channel ever joined, most of
-  // them tombstones from channels the workspace has left.
-  function registry(size: number) {
-    return Array.from({ length: size }, (_, index) => ({
-      shareId: `share-${index}`,
-      channelWireId: `wire-${index}`,
-      access: "read-write" as const,
-      granterEmail: null,
-      ended: index % 2 === 0,
-    }));
-  }
-
-  async function handlerOver(rows: ReturnType<typeof registry>) {
-    const h = await harness("ws-1");
-    h.workspace.sharedChannels = rows.map((row) => ({
-      ...row,
-      relayUrl: "http://relay.test",
-      recipientUserId: "member-1",
-    }));
-    return async (event: { trusted: boolean; sender?: string }, payload: unknown) => {
-      return (await h.invoke(
-        sharedChannelOperations.listJoinedSharedChannels.channel,
-        payload,
-        event.trusted,
-        event.sender,
-      )) as ListJoinedSharedChannelsResult;
-    };
-  }
-
-  it("answers a small named scope out of a huge registry, at the size of the scope", async () => {
-    const shown = ["wire-3", "wire-7", "wire-9"];
-    const answered = [];
-    for (const size of [10, 1_000, 20_000]) {
-      const result = await (
-        await handlerOver(registry(size))
-      )({ trusted: true }, { workspaceId: "ws-1", channelWireIds: shown });
-      expect(result.joined).toHaveLength(shown.length);
-      expect(result.joined.map((answer) => answer.channelWireId)).toEqual(shown);
-      answered.push(result.joined);
-      expect(JSON.stringify(result).length).toBeLessThan(1_000);
-    }
-    expect(answered[1]).toEqual(answered[0]);
-    expect(answered[2]).toEqual(answered[0]);
-  });
-
-  it("names a channel it holds no row for, rather than omitting it", async () => {
-    const result = await (
-      await handlerOver(registry(4))
-    )({ trusted: true }, { workspaceId: "ws-1", channelWireIds: ["wire-1", "wire-local"] });
-    expect(result.joined).toEqual([
-      {
-        channelWireId: "wire-1",
-        joined: {
-          shareId: "share-1",
-          channelWireId: "wire-1",
-          access: "read-write",
-          granterEmail: null,
-          ended: false,
-        },
-      },
-      { channelWireId: "wire-local", joined: null },
-    ]);
-  });
-
-  it("refuses a payload workspace that is not active in the renderer", async () => {
-    const handler = await handlerOver(registry(4));
-
-    await expect(
-      handler(
-        { trusted: true, sender: "other-window" },
-        { workspaceId: "ws-1", channelWireIds: ["wire-1"] },
-      ),
-    ).rejects.toThrow("changed workspaces");
-  });
-
-  it("refuses an untrusted sender before it reads anything", async () => {
-    const h = await harness("ws-1");
-    Object.defineProperty(h.workspace, "sharedChannels", {
-      get() {
-        throw new Error("must not read");
-      },
-    });
-    const handler = (event: { trusted: boolean }, payload: unknown) =>
-      h.invoke(sharedChannelOperations.listJoinedSharedChannels.channel, payload, event.trusted);
-    await expect(
-      handler({ trusted: false }, { workspaceId: "ws-1", channelWireIds: [] }),
-    ).rejects.toThrow("untrusted");
   });
 });

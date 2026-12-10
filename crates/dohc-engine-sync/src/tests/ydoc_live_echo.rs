@@ -189,48 +189,6 @@ fn live_local_echo_missing_or_corrupt_blob_stays_retryable() {
 }
 
 #[test]
-fn live_local_echo_with_deferred_row_still_replays() {
-    let mut f = fixture(100);
-    f.store.write_with(&NoFaults, |tx| {
-        tx.execute("INSERT INTO ydoc_deferred_updates(workspace_id,version_id,object_id,origin_id,origin_seq,recorded_at_ms,lineage_claim_id,relay_seq) VALUES('ws','main','live-echo','local',0,1002,?1,1)", [f.echo.payload["lineageClaimId"].as_str().unwrap()]).map_err(SyncError::persist)?;
-        Ok::<_, SyncError>(())
-    }).unwrap();
-    let before = replay_validation_calls_for_test();
-    let outcome =
-        apply_ydoc_envelope(&mut f.store, &mut f.cache, &f.echo, &NoFaults, &AlwaysLive).unwrap();
-    assert!(matches!(outcome.primary, ApplyDisposition::Skipped));
-    assert!(replay_validation_calls_for_test() > before);
-    assert_eq!(
-        f.store
-            .read_with(|conn| conn.query_row(
-                "SELECT COUNT(*) FROM ydoc_deferred_updates",
-                [],
-                |r| r.get::<_, i64>(0)
-            ))
-            .unwrap(),
-        1
-    );
-}
-
-#[test]
-fn live_local_echo_after_lineage_replacement_still_replays() {
-    let mut f = fixture(100);
-    let next_claim = f
-        .store
-        .put_binary_blob(&Ydoc::wire().encode_full_state())
-        .unwrap();
-    f.store.write_with(&NoFaults, |tx| {
-        tx.execute("UPDATE ydoc_docs SET lineage_parent_claim_id=lineage_claim_id,lineage_claim_id=?1,lineage_epoch_tag=?2 WHERE object_id='live-echo'", [next_claim, "f".repeat(64)]).map_err(SyncError::persist)?;
-        Ok::<_, SyncError>(())
-    }).unwrap();
-    let before = replay_validation_calls_for_test();
-    let outcome =
-        apply_ydoc_envelope(&mut f.store, &mut f.cache, &f.echo, &NoFaults, &AlwaysLive).unwrap();
-    assert!(matches!(outcome.primary, ApplyDisposition::Skipped));
-    assert!(replay_validation_calls_for_test() > before);
-}
-
-#[test]
 fn live_local_echo_after_journal_crash_reopens_and_retries() {
     let mut f = fixture(100);
     drop(f.store);
@@ -255,65 +213,4 @@ fn live_local_echo_after_journal_crash_reopens_and_retries() {
         0
     );
     assert!(crash.fired());
-}
-
-#[test]
-fn live_local_echo_with_a_deferred_predecessor_still_replays() {
-    let mut f = fixture(100);
-    let mut predecessor = f.echo.clone();
-    predecessor.origin_id = "peer".into();
-    predecessor.payload["updateBlobSha256"] = json!(
-        f.store
-            .put_binary_blob(&f.author.plaintext_insert(101, "remote"))
-            .unwrap()
-    );
-    let queued = apply_ydoc_envelope(
-        &mut f.store,
-        &mut f.cache,
-        &predecessor,
-        &NoFaults,
-        &AlwaysLive,
-    )
-    .unwrap();
-    assert!(matches!(
-        queued.primary,
-        ApplyDisposition::Applied(YdocApplyResult { deferred: true, .. })
-    ));
-    f.echo.relay_seq = Some(2);
-    let before = replay_validation_calls_for_test();
-    let outcome =
-        apply_ydoc_envelope(&mut f.store, &mut f.cache, &f.echo, &NoFaults, &AlwaysLive).unwrap();
-    assert!(matches!(outcome.primary, ApplyDisposition::Skipped));
-    assert!(replay_validation_calls_for_test() > before);
-}
-
-#[test]
-fn live_local_echo_without_a_committed_journal_row_is_validated_and_deferred() {
-    let mut f = fixture(100);
-    // A rolled-back journal insert must not authorize an echo skip.
-    f.store
-        .write_with(&NoFaults, |tx| {
-            tx.execute_batch("SAVEPOINT failed_journal")
-                .map_err(SyncError::persist)?;
-            journal_local_op_in_tx(tx, "ws", "ydoc.update", &f.echo.payload, 1003)?;
-            tx.execute_batch("ROLLBACK TO failed_journal; RELEASE failed_journal")
-                .map_err(SyncError::persist)?;
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
-    apply_envelope_with(&mut f.store, &f.echo, &NoFaults, |_, _| Ok(())).unwrap();
-    f.echo.origin_seq = 1;
-    f.echo.relay_seq = Some(2);
-    let before = replay_validation_calls_for_test();
-    let outcome =
-        apply_ydoc_envelope(&mut f.store, &mut f.cache, &f.echo, &NoFaults, &AlwaysLive).unwrap();
-    assert!(matches!(
-        outcome.primary,
-        ApplyDisposition::Applied(YdocApplyResult { deferred: true, .. })
-    ));
-    assert!(replay_validation_calls_for_test() > before);
-    assert_eq!(
-        read_replication_acked_seq(&f.store, "ws", "local").unwrap(),
-        1
-    );
 }

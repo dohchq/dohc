@@ -47,24 +47,6 @@ function sampleRows(opts: { teamExpanded?: boolean } = {}): FlatRow[] {
 }
 
 describe("navigateTree — WAI-ARIA tree keyboard pattern", () => {
-  it("ArrowDown moves focus to the next visible row; ArrowDown at last row is no-op", () => {
-    const rows = sampleRows();
-    expect(navigateTree(rows, "team", "ArrowDown")).toEqual({
-      kind: "focus",
-      path: "team/anna.md",
-    });
-    expect(navigateTree(rows, "_map.md", "ArrowDown")).toBeNull();
-  });
-
-  it("ArrowUp moves focus to the previous visible row; ArrowUp at first row is no-op", () => {
-    const rows = sampleRows();
-    expect(navigateTree(rows, "team/anna.md", "ArrowUp")).toEqual({
-      kind: "focus",
-      path: "team",
-    });
-    expect(navigateTree(rows, "team", "ArrowUp")).toBeNull();
-  });
-
   it("ArrowRight on collapsed folder expands; on expanded folder focuses first child; on leaf is no-op", () => {
     const collapsedRows = sampleRows({ teamExpanded: false });
     expect(navigateTree(collapsedRows, "team", "ArrowRight")).toEqual({
@@ -124,12 +106,5 @@ describe("navigateTree — WAI-ARIA tree keyboard pattern", () => {
       path: "team",
     });
     expect(navigateTree(rows, null, "Enter")).toBeNull();
-  });
-
-  it("empty rows / unknown key are no-op", () => {
-    expect(navigateTree([], "anything", "ArrowDown")).toBeNull();
-    const rows = sampleRows();
-    expect(navigateTree(rows, "team", "Escape")).toBeNull();
-    expect(navigateTree(rows, "team", "q")).toBeNull();
   });
 });

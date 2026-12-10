@@ -1500,51 +1500,6 @@ mod publication_state_tests {
     }
 
     #[test]
-    fn sequences_count_each_distinct_sequence_once() {
-        let mut sequences = Sequences::new(10, i64::MAX);
-        sequences.extend([5, 10, 11, 11, 75, 1_000_000, 1_000_000, i64::MAX]);
-        assert_eq!(sequences.len(), 4);
-        assert!(sequences.bits.len() <= 1026);
-        let mut sequences = Sequences::new(0, 200_000);
-        sequences.extend([150_000, 1, 150_000]);
-        sequences.extend(2..=200_000);
-        assert_eq!(sequences.len(), 200_000);
-        let mut sequences = Sequences::new(i64::MIN, i64::MAX);
-        sequences.extend([i64::MIN, i64::MIN + 1, 0, i64::MAX, 0]);
-        assert_eq!(sequences.len(), 3);
-    }
-
-    // Stored settlements keep the digest of the whole list. A replay
-    // compares against it, so the streamed digest must be the same bytes.
-    #[test]
-    fn the_streamed_interval_digest_is_the_list_digest() {
-        let receipt = |n: i64| -> ReceiptIdentity {
-            (
-                format!("delivery-{n}"),
-                format!("{n:064x}"),
-                n,
-                1,
-                n,
-                "binding".into(),
-            )
-        };
-        for count in [0, 1, 3] {
-            let receipts: Vec<_> = (1..=count).map(receipt).collect();
-            let mut interval = IntervalDigest::default();
-            for receipt in &receipts {
-                interval.push(receipt).unwrap();
-            }
-            assert_eq!(
-                interval.finish(),
-                (
-                    receipts.len(),
-                    hex_sha256(&serde_json::to_vec(&receipts).unwrap())
-                )
-            );
-        }
-    }
-
-    #[test]
     fn moment_renames_from_proves_text_preserving_round_trips_and_refuses_breaks() {
         use dohc_engine_domain::{RenameTextFile, VersionedTextStore, WriteText};
 

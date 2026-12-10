@@ -28,7 +28,7 @@ export function isWorkspaceRefSource(value: unknown): value is WorkspaceRefSourc
 }
 
 /** Native identity and display labels. A reference grants no access. */
-export interface WorkspaceRef<Target extends WorkspaceRefTarget = WorkspaceRefTarget> {
+interface WorkspaceRef<Target extends WorkspaceRefTarget = WorkspaceRefTarget> {
   readonly source: WorkspaceRefSource;
   readonly target: Target;
   readonly labels: {
@@ -39,38 +39,3 @@ export interface WorkspaceRef<Target extends WorkspaceRefTarget = WorkspaceRefTa
 }
 
 export type WorkspaceFileRef = WorkspaceRef<Extract<WorkspaceRefTarget, { kind: "file" }>>;
-
-/** Labels can change without changing the referenced object. */
-export function workspaceRefsEqual(left: WorkspaceRef, right: WorkspaceRef): boolean {
-  if (
-    !isWorkspaceRefSource(left.source) ||
-    !isWorkspaceRefSource(right.source) ||
-    left.target.kind !== right.target.kind
-  )
-    return false;
-  if (
-    "workspaceId" in left.source
-      ? !("workspaceId" in right.source) || left.source.workspaceId !== right.source.workspaceId
-      : "workspaceId" in right.source || left.source.receivedSource !== right.source.receivedSource
-  )
-    return false;
-  const other = right.target;
-  switch (left.target.kind) {
-    case "file":
-      return other.kind === "file" && left.target.objectId === other.objectId;
-    case "channel":
-      return other.kind === "channel" && left.target.channelId === other.channelId;
-    case "thread":
-      return other.kind === "thread" && left.target.threadId === other.threadId;
-    case "dataset":
-      return other.kind === "dataset" && left.target.datasetId === other.datasetId;
-    case "table":
-      return (
-        other.kind === "table" &&
-        left.target.datasetId === other.datasetId &&
-        left.target.tableId === other.tableId
-      );
-    case "version":
-      return other.kind === "version" && left.target.versionId === other.versionId;
-  }
-}

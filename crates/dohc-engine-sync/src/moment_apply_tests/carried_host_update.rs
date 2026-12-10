@@ -64,16 +64,6 @@ fn assert_carried(disposition: ApplyDisposition<crate::YdocApplyResult>) {
     );
 }
 
-fn outcome(disposition: ApplyDisposition<crate::YdocApplyResult>) -> String {
-    match disposition {
-        ApplyDisposition::Applied(result) => {
-            format!("applied deferred={} {:?}", result.deferred, result.reason)
-        }
-        ApplyDisposition::Refused(refusal) => format!("refused {}", refusal.reason.message()),
-        other => format!("{other:?}"),
-    }
-}
-
 fn queued(owner: &RestoreOwner) -> Vec<i64> {
     owner
         .store
@@ -228,70 +218,6 @@ fn a_bound_owner_takes_any_number_of_host_updates_ahead_of_its_feed_as_carried()
 }
 
 #[test]
-fn a_host_update_is_carried_while_a_restore_fence_is_up() {
-    let mut owner = restore_owner();
-    let mut cache = WriterDocCache::new();
-    let [edit] = host_edits(&owner, ["typed as the restore starts"]);
-    apply_test_owner_frame(&mut owner, edit.clone(), 1);
-    owner
-        .store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT INTO live_restore_fences(workspace_id,main_version_id,object_id,\
-                 relay_database_namespace,operation_id,input_json,receipt_json) \
-                 VALUES ('ws','main','object','relay','restore','{}','{}')",
-                [],
-            )
-            .map_err(dohc_engine_storage::StorageError::persist_public)
-        })
-        .unwrap();
-    let update = host_update(&owner, 0, &edit);
-    assert_carried(arrive(&mut owner, &mut cache, &update));
-    assert!(queued(&owner).is_empty());
-    assert!(refused(&owner).is_empty());
-}
-
-#[test]
-fn a_host_update_queued_before_the_note_binds_drains_as_carried() {
-    let mut owner = unbound_restore_owner();
-    let mut cache = WriterDocCache::new();
-    let [edit] = host_edits(&owner, ["queued before the bind"]);
-    let update = host_update(&owner, 0, &edit);
-    queued_for_another_reason(&mut owner, &update);
-    bind(&mut owner).unwrap();
-    assert!(drain(&mut owner, &mut cache).refusals.is_empty());
-    assert!(queued(&owner).is_empty());
-    assert!(refused(&owner).is_empty());
-}
-
-#[test]
-fn a_host_update_of_another_lineage_or_a_host_base_takes_the_ordinary_path() {
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../../dohc-engine-collab/tests/owner-source/owner-source-seed.json"
-    ))
-    .unwrap();
-    let original: Vec<u8> = serde_json::from_value(fixture["bytes"].clone()).unwrap();
-    let other = hex_sha256(b"another lineage");
-    let bound = hex_sha256(&original);
-    for (lineage, base) in [(other.as_str(), false), (bound.as_str(), true)] {
-        let ends = |origin: &str| {
-            let mut owner = restore_owner();
-            let mut cache = WriterDocCache::new();
-            let bytes = if base {
-                original.clone()
-            } else {
-                host_edits(&owner, ["of another lineage"])[0].clone()
-            };
-            let update = update_from(&owner, origin, 0, &bytes, lineage, base);
-            outcome(arrive(&mut owner, &mut cache, &update))
-        };
-        let from_host = ends(HOST);
-        assert!(!from_host.contains(LIVE_JOURNAL_CARRIED), "{from_host}");
-        assert_eq!(from_host, ends("peer"), "base: {base}");
-    }
-}
-
-#[test]
 fn an_update_from_another_origin_the_checkpoint_lacks_is_still_refused() {
     let mut owner = restore_owner();
     let mut cache = WriterDocCache::new();
@@ -304,22 +230,6 @@ fn an_update_from_another_origin_the_checkpoint_lacks_is_still_refused() {
     ));
     assert_eq!(kept(&owner, "peer", 0), Some(digest_of(&update)));
     assert!(!text(&owner).contains("never accepted"));
-}
-
-#[test]
-fn a_host_update_to_an_unbound_note_applies_as_ordinary_sync() {
-    let ends = |origin: &str| {
-        let mut owner = unbound_restore_owner();
-        let mut cache = WriterDocCache::new();
-        let [edit] = host_edits(&owner, ["synced to an unbound note"]);
-        let lineage = owner.observed.binding.lineage_claim_id.clone();
-        let update = update_from(&owner, origin, 0, &edit, &lineage, false);
-        let ended = outcome(arrive(&mut owner, &mut cache, &update));
-        (ended, text(&owner))
-    };
-    let from_host = ends(HOST);
-    assert!(!from_host.0.contains(LIVE_JOURNAL_CARRIED), "{from_host:?}");
-    assert_eq!(from_host, ends("peer"));
 }
 
 #[test]

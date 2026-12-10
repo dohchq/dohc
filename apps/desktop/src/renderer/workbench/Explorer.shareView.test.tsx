@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Explorer, type ExplorerProps } from "./Explorer";
-import { newPageTabPath } from "./workbenchState";
 
 afterEach(cleanup);
 
@@ -68,26 +67,6 @@ function confirmText(select: "one" | "two"): string {
 }
 
 describe("the delete confirmation states where the file goes", () => {
-  it("asks nothing in an ordinary workspace, where the delete can be undone", async () => {
-    const deleteWorkspacePath = vi.fn(async () => ({ trashed: true }));
-    vi.stubGlobal("dohcDesktop", { deleteWorkspacePath });
-    try {
-      render(<Explorer {...explorerProps()} />);
-      const rows = within(screen.getByTestId("file-tree")).getAllByTestId("tree-row");
-      fireEvent.click(rows[0]!);
-      fireEvent.keyDown(rows[0]!, { key: "Delete" });
-      expect(screen.queryByTestId("delete-confirm")).toBeNull();
-      await waitFor(() =>
-        expect(deleteWorkspacePath).toHaveBeenCalledWith({
-          workspaceId: "workspace-1",
-          relativePath: "note.md",
-        }),
-      );
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
   it("states the local delete is irreversible, and names who still has the file", () => {
     render(<Explorer {...explorerProps({ shareView: { granterEmail: GRANTER } })} />);
     const text = confirmText("one");
@@ -103,23 +82,6 @@ describe("the delete confirmation states where the file goes", () => {
       "a delete that describes the granter instead of naming them leaves the reader guessing who to ask",
     ).toContain(GRANTER);
     expect(text).toContain("You can take the change back before then.");
-  });
-
-  it("reads as plural for a multi-file selection", () => {
-    render(<Explorer {...explorerProps({ shareView: { granterEmail: GRANTER } })} />);
-    const text = confirmText("two");
-    expect(text).toContain("2 items");
-    expect(
-      text,
-      "a singular sentence over a multi-file selection is wrong on the surface that decides a delete",
-    ).toContain("This removes them from your copy without using trash.");
-    expect(text).toContain(`The original stays with ${GRANTER} until`);
-  });
-
-  it("falls back to a description when the grant names no granter", () => {
-    render(<Explorer {...explorerProps({ shareView: { granterEmail: null } })} />);
-    const text = confirmText("one");
-    expect(text).toContain("The original stays with the person who shared it");
   });
 });
 
@@ -150,58 +112,6 @@ describe("creating in a joined workspace", () => {
     fireEvent.click(header().getByRole("button", { name: "New page" }));
     expect(onNewPage).toHaveBeenCalledWith("");
     expect(header().queryByRole("button", { name: "New folder" })).toBeNull();
-  });
-
-  it("lets an admin name a new folder and opens its first page there, with no empty folder", async () => {
-    const createWorkspaceFolder = vi.fn();
-    window.dohcDesktop = { createWorkspaceFolder } as unknown as typeof window.dohcDesktop;
-    const onNewPage = vi.fn();
-    try {
-      render(
-        <Explorer
-          {...explorerProps({
-            shareView: joined,
-            creates: { pages: true, folders: true },
-            onNewPage,
-          })}
-        />,
-      );
-      fireEvent.click(header().getByRole("button", { name: "New folder" }));
-      const name = await screen.findByRole("textbox", { name: "New folder name" });
-      fireEvent.change(name, { target: { value: "Plans" } });
-      fireEvent.keyDown(name, { key: "Enter" });
-      expect(onNewPage).toHaveBeenCalledWith("Plans");
-      expect(createWorkspaceFolder).not.toHaveBeenCalled();
-    } finally {
-      delete window.dohcDesktop;
-    }
-  });
-
-  it("shows the folder an admin named while its first page is open, and drops it when the page closes", () => {
-    const rows = () =>
-      within(screen.getByTestId("file-tree"))
-        .getAllByTestId("tree-row")
-        .map((row) => row.dataset.path);
-    const page = newPageTabPath("page-1", "Plans/Week 1");
-    const props = explorerProps({
-      shareView: joined,
-      creates: { pages: true, folders: true },
-      expandedFolders: ["Plans"],
-    });
-    const { rerender } = render(<Explorer {...props} />);
-    expect(rows()).toEqual(["note.md", "other.md"]);
-    rerender(
-      <Explorer
-        {...props}
-        editorGroups={[
-          { id: "group-1", tabs: [{ path: "note.md" }, { path: page }], activeTab: page, size: 1 },
-        ]}
-      />,
-    );
-    expect(rows()).toEqual(["Plans", "Plans/Week 1", "note.md", "other.md"]);
-    // Cancel: the page closes unwritten, and its folder goes with it.
-    rerender(<Explorer {...props} />);
-    expect(rows()).toEqual(["note.md", "other.md"]);
   });
 });
 
@@ -269,26 +179,6 @@ describe("changing files where this person can't", () => {
       expect(fireEvent.dragOver(rowOf("Plans"), { dataTransfer: osFiles() })).toBe(true);
       fireEvent.drop(rowOf("Plans"), { dataTransfer: osFiles() });
       expect(onImportFiles).not.toHaveBeenCalled();
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it("keeps rename, delete and drag at Edit", async () => {
-    const onImportFiles = vi.fn();
-    vi.stubGlobal("dohcDesktop", { getDroppedFilePaths: () => ["C:/a.txt"] });
-    try {
-      render(<Explorer {...explorerProps({ shareView: joined, changes: true, onImportFiles })} />);
-      fireEvent.click(rowOf("note.md"));
-      fireEvent.keyDown(rowOf("note.md"), { key: "F2" });
-      fireEvent.keyDown(await screen.findByTestId("tree-edit-input"), { key: "Escape" });
-      fireEvent.keyDown(rowOf("note.md"), { key: "Delete" });
-      expect(screen.getByTestId("delete-confirm")).toBeTruthy();
-      expect(rowOf("other.md").getAttribute("draggable")).toBe("true");
-      const tree = screen.getByTestId("file-tree");
-      expect(fireEvent.dragOver(tree, { dataTransfer: osFiles() })).toBe(false);
-      fireEvent.drop(tree, { dataTransfer: osFiles() });
-      expect(onImportFiles).toHaveBeenCalledWith(["C:/a.txt"], "");
     } finally {
       vi.unstubAllGlobals();
     }

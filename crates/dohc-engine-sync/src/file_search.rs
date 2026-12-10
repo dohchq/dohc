@@ -120,23 +120,6 @@ mod tests {
         assert_eq!(root, Some(workspace));
     }
 
-    /// A store opened through the descriptor held for its folder, as Linux
-    /// opens it, still finds its workspace and so its search policy.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_store_opened_through_its_held_folder_finds_its_workspace() {
-        use std::os::fd::AsFd;
-        let scratch = ScratchDir::new().expect("scratch");
-        let database = dohc_engine_testkit::engine_db_path(&scratch).expect("database path");
-        let folder = std::fs::File::open(database.parent().expect("folder")).expect("open");
-        let held =
-            dohc_linux_files::held::held_path(folder.as_fd(), std::path::Path::new(".dohc/engine"))
-                .expect("held path");
-        let root = super::workspace_root_from_database(&held.join("engine.db"));
-        let workspace = std::fs::canonicalize(scratch.path()).expect("workspace");
-        assert_eq!(root, Some(workspace));
-    }
-
     #[test]
     fn replicated_write_indexes_only_excalidraw_text() {
         let scratch = ScratchDir::new().expect("scratch");

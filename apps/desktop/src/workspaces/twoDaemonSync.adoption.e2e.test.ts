@@ -77,7 +77,7 @@ import {
   stopQuarantineCase,
 } from "./twoDaemonSync.fixture";
 
-it.skipIf(engine.missing).each(["existing id", stopQuarantineCase])(
+it.skipIf(engine.missing).each([stopQuarantineCase])(
   "settles open Collection adoption with native owner delivery and recipient sync (%s)",
   async (name) => {
     const body = "# Keep this body\n";

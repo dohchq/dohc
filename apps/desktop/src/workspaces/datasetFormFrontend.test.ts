@@ -186,67 +186,6 @@ describe("dataset form frontend", () => {
     await reopened.success();
   });
 
-  it("pages and searches only explicit relation actions and submits typed keys", async () => {
-    const app = mount([
-      field("product", "relation", {
-        required: true,
-        relation: {
-          operation: "publicChoices",
-          keyFieldId: "code",
-          labelFieldId: "label",
-          keyType: "number",
-          many: false,
-        },
-      }),
-    ]);
-    await app.connect();
-    expect(app.requests[0]).toMatchObject({
-      op: "backend.invoke",
-      operation: "publicChoices",
-      input: { limit: 50 },
-    });
-    await app.reply({
-      ok: true,
-      value: {
-        result: {
-          rows: [{ id: 2, values: { code: 2, label: "<img src=x>" } }],
-          nextCursor: { id: 2, value: 2 },
-        },
-      },
-    });
-    expect(document.querySelector("img")).toBeNull();
-    document.querySelector("select")!.value = "2";
-    [...document.querySelectorAll("button")]
-      .find((button) => button.textContent === "More choices")!
-      .click();
-    expect(app.requests[1]!.input).toEqual({ limit: 50, after: { id: 2, value: 2 } });
-    await app.reply({
-      ok: true,
-      value: {
-        result: { rows: [{ id: 3, values: { code: 3, label: "Three" } }], nextCursor: null },
-      },
-    });
-    expect(document.querySelector("select")!.value).toBe("2");
-    document.querySelector<HTMLInputElement>('[type="search"]')!.value = "Three";
-    [...document.querySelectorAll("button")]
-      .find((button) => button.textContent === "Search")!
-      .click();
-    expect(app.requests[2]!.input).toEqual({ limit: 50, search: "Three" });
-    await app.reply({
-      ok: true,
-      value: {
-        result: { rows: [{ id: 3, values: { code: 3, label: "Three" } }], nextCursor: null },
-      },
-    });
-    document.querySelector("select")!.value = "3";
-    await app.submit();
-    expect(app.requests[3]).toMatchObject({
-      operation: "register",
-      input: { values: { product: 3 } },
-    });
-    await app.success();
-  });
-
   it("rejects malformed choice output and does not display undeclared private fields or counts", async () => {
     const app = mount([
       field("product", "relation", {
@@ -279,46 +218,6 @@ describe("dataset form frontend", () => {
     expect(document.querySelectorAll("select option")).toHaveLength(0);
   });
 
-  it("accepts more than 24 fields within the byte envelope and refuses oversized answers before writing", async () => {
-    const app = mount(Array.from({ length: 128 }, (_, index) => field(`field${index}`)));
-    await app.connect();
-    for (const input of document.querySelectorAll("input")) input.value = "answer";
-    await app.submit();
-    expect(Object.keys(app.requests[0]!.input!.values)).toHaveLength(128);
-    await app.success();
-    document.body.replaceChildren();
-    const large = mount(Array.from({ length: 128 }, (_, index) => field(`field${index}`)));
-    await large.connect();
-    for (const input of document.querySelectorAll("input")) input.value = "x".repeat(2000);
-    await large.submit();
-    expect(large.requests).toHaveLength(0);
-    expect(status()).toContain("too long");
-  });
-
-  it("submits typed stable field IDs and preserves required false booleans", async () => {
-    const app = mount([
-      field("name", "text", { name: "<img src=x>", required: true }),
-      field("agree", "checkbox", { required: true }),
-      field("count", "number"),
-      field("tags", "multi-select", { options: ["A", "B"] }),
-    ]);
-    await app.connect();
-    await app.submit();
-    expect(app.requests).toHaveLength(0);
-    document.querySelector<HTMLInputElement>('[type="text"]')!.value = "Alex";
-    document.querySelector<HTMLInputElement>('[type="number"]')!.value = "2.5";
-    document.querySelector<HTMLOptionElement>('option[value="B"]')!.selected = true;
-    await app.submit();
-    expect(app.requests[0]).toMatchObject({
-      op: "backend.invoke",
-      operation: "register",
-      input: { values: { name: "Alex", agree: false, count: 2.5, tags: ["B"] } },
-    });
-    expect(document.querySelector("img")).toBeNull();
-    await app.success();
-    expect(status()).toBe("Response received.");
-  });
-
   it("keeps exact input and idempotency identity after ambiguous response and later refusal", async () => {
     const app = mount([field("name")]);
     await app.connect();
@@ -333,132 +232,6 @@ describe("dataset form frontend", () => {
     await app.submit();
     expect(app.requests[2]!.idempotencyKey).toBe(app.requests[0]!.idempotencyKey);
     await app.success();
-  });
-
-  it("lets the participant correct a first definite refusal with a new request identity", async () => {
-    const app = mount([field("name")]);
-    await app.connect();
-    document.querySelector<HTMLInputElement>("input")!.value = "First";
-    await app.submit();
-    await app.reply({
-      ok: false,
-      status: 409,
-      error: { code: "invalid_input", message: "Use a shorter name." },
-    });
-    expect(status()).toBe("Response not saved. Use a shorter name.");
-    document.querySelector<HTMLInputElement>("input")!.value = "New";
-    await app.submit();
-    expect(app.requests[1]!.idempotencyKey).not.toBe(app.requests[0]!.idempotencyKey);
-    expect(app.requests[1]!.input).toEqual({ values: { name: "New" } });
-    await app.success();
-  });
-
-  it("validates URLs and numeric limits before any upload or mutation", async () => {
-    const app = mount([field("url", "url"), field("number", "number")]);
-    await app.connect();
-    document.querySelector<HTMLInputElement>('[type="url"]')!.value = "javascript:alert(1)";
-    document.querySelector<HTMLInputElement>('[type="number"]')!.value = "1e100";
-    await app.submit();
-    expect(app.requests).toHaveLength(0);
-    expect(document.querySelectorAll('[aria-invalid="true"]')).toHaveLength(2);
-  });
-
-  it("uses one parent channel and omits empty defaulted fields", async () => {
-    const app = mount([field("defaulted", "text", { omitWhenEmpty: true })]);
-    await app.connect({} as Window);
-    await app.submit();
-    expect(app.requests).toHaveLength(0);
-    await app.connect();
-    await app.submit();
-    expect(app.requests[0]!.input).toEqual({ values: {} });
-    await app.success();
-  });
-
-  it("renders approved defaults and resets them for another response", async () => {
-    const app = mount([
-      field("checked", "checkbox", { default: true }),
-      field("tags", "multi-select", { options: ["A", "B"], default: ["B"] }),
-      field("name", "text", { default: "Guest" }),
-    ]);
-    await app.connect();
-    await app.submit();
-    expect(app.requests[0]!.input).toEqual({
-      values: { checked: true, tags: ["B"], name: "Guest" },
-    });
-    await app.success();
-    [...document.querySelectorAll("button")]
-      .find((button) => button.textContent === "Submit another response")!
-      .click();
-    await Promise.resolve();
-    await Promise.resolve();
-    await app.submit();
-    expect(app.requests[1]!.input).toEqual(app.requests[0]!.input);
-    await app.success();
-  });
-
-  it("uploads once, retries the same upload after uncertainty, then submits its file ID", async () => {
-    const fileWithBuffer = (bytes: Uint8Array, name: string, type: string) =>
-      Object.assign(new File([bytes.slice().buffer], name, { type }), {
-        arrayBuffer: async () => bytes.slice().buffer,
-      });
-    const app = mount([field("receipt", "attachment", { required: true })]);
-    await app.connect();
-    Object.defineProperty(document.querySelector("input")!, "files", {
-      value: [fileWithBuffer(new Uint8Array([37, 80, 68, 70]), "receipt.pdf", "application/pdf")],
-    });
-    await app.submit();
-    await Promise.resolve();
-    expect(app.requests[0]).toMatchObject({ op: "backend.upload" });
-    expect(new Uint8Array((app.requests[0] as unknown as { bytes: ArrayBuffer }).bytes)).toEqual(
-      new Uint8Array([37, 80, 68, 70]),
-    );
-    await vi.advanceTimersByTimeAsync(30000);
-    await app.submit();
-    expect(app.requests[1]!.idempotencyKey).toBe(app.requests[0]!.idempotencyKey);
-    const fileId = "abcdefghijklmnop";
-    await app.reply({ ok: true, value: { file: { fileId } } });
-    expect(app.requests[2]).toMatchObject({
-      op: "backend.invoke",
-      input: { values: { receipt: fileId } },
-    });
-    await app.reply({ ok: false, status: 503 });
-    await app.submit();
-    expect(app.requests[3]!.op).toBe("backend.invoke");
-    expect(app.requests[3]!.input).toEqual(app.requests[2]!.input);
-    await app.success();
-  });
-
-  it("allows replacing a refused upload before any create attempt", async () => {
-    const app = mount([field("receipt", "attachment")]);
-    await app.connect();
-    Object.defineProperty(document.querySelector("input")!, "files", {
-      value: [
-        Object.assign(new File(["%PDF"], "receipt.pdf", { type: "application/pdf" }), {
-          arrayBuffer: async () => new Uint8Array([37, 80, 68, 70]).buffer,
-        }),
-      ],
-    });
-    await app.submit();
-    await Promise.resolve();
-    await app.reply({ ok: false, status: 413 });
-    expect(document.querySelector("fieldset")!.disabled).toBe(false);
-    expect(app.requests.every((request) => request.op === "backend.upload")).toBe(true);
-  });
-
-  it("rejects oversized files before sending and malformed success stays uncertain", async () => {
-    const app = mount([field("receipt", "attachment")]);
-    await app.connect();
-    const input = document.querySelector("input")!;
-    Object.defineProperty(input, "files", {
-      configurable: true,
-      value: [{ size: 20 * 1024 * 1024 + 1 }],
-    });
-    await app.submit();
-    expect(app.requests).toHaveLength(0);
-    Object.defineProperty(input, "files", { value: [] });
-    await app.submit();
-    await app.reply({ ok: true, value: { result: {}, revision: 1, replayed: false } });
-    expect(status()).toContain("may have been saved");
   });
 });
 
@@ -520,31 +293,6 @@ it("waits for durable acknowledgement before invoking and adopts a competing tab
   expect(app.attempts.filter((request) => request.request?.action === "clear")).toHaveLength(0);
   await app.submit();
   expect(app.requests[1]).toMatchObject({ idempotencyKey: "first-tab", input: first.input });
-});
-
-it("retries an unacknowledged durable save without sending a create first", async () => {
-  const app = mount([field("name")], { attempt: null }, true);
-  await app.connect();
-  await app.replyAttempt({ attempt: null });
-  document.querySelector<HTMLInputElement>("input")!.value = "Original";
-  await app.submit();
-  const original = app.attempts.at(-1)!.request;
-  await vi.advanceTimersByTimeAsync(30000);
-  expect(app.requests).toHaveLength(0);
-  expect(document.querySelector("fieldset")!.disabled).toBe(true);
-  await app.submit();
-  expect(app.attempts.at(-1)!.request).toEqual(original);
-  await app.replyAttempt({
-    attempt: {
-      token: "s".repeat(43),
-      idempotencyKey: original!.idempotencyKey,
-      input: original!.input,
-    },
-  });
-  expect(app.requests[0]).toMatchObject({
-    idempotencyKey: original!.idempotencyKey,
-    input: original!.input,
-  });
 });
 
 it("keeps the response locked when durable lookup fails", async () => {

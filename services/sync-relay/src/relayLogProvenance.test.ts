@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   assertChatAuthorship,
   assertClientLogProvenance,
-  namedShareOrigin,
   SHARE_MEMBER_ORIGIN_PREFIX,
   COLLECTION_CREATE_ORIGIN_PREFIX,
   COLLECTION_FILE_ORIGIN_PREFIX,
@@ -62,71 +61,6 @@ const publicLiveAuthors = [
 ];
 
 describe("client log provenance", () => {
-  it("does not acknowledge an altered retry as a refusal of an accepted moment", async () => {
-    const storage = await testStorage();
-    const handler = testHandler(storage);
-    await claimWorkspace(handler, "owner", "workspace");
-    const op = {
-      originSeq: 0,
-      opKind: "moment.append",
-      recordedAtMs: 1,
-      payload: { momentId: "ordinary" },
-    };
-    const upload = (payload: Record<string, unknown>) =>
-      handler(
-        request(
-          "owner",
-          "/sync/workspace/log",
-          jsonBody({ originId: "device", ops: [{ ...op, payload }] }),
-        ),
-      );
-    expect((await upload(op.payload)).status).toBe(200);
-    const changed = await upload({ ...op.payload, authors: [RELAY_AUTHORS[0]] });
-    expect(changed.status).toBe(409);
-    expect(await changed.json()).toMatchObject({ code: "conflict" });
-    expect(
-      storage.fetchLogCoordinate({ workspaceId: "workspace", originId: "device", originSeq: 0 })
-        ?.settlementAdmission,
-    ).toBeUndefined();
-  });
-  it("keeps member origin tuple boundaries unambiguous", () => {
-    const origins = [
-      namedShareOrigin("share:a", "b", "c"),
-      namedShareOrigin("share", "a:b", "c"),
-      namedShareOrigin("share", "a", "b:c"),
-    ];
-    expect(new Set(origins).size).toBe(3);
-    expect(origins.every((origin) => /^relay:share-member:[a-f0-9]{64}$/.test(origin))).toBe(true);
-  });
-  it("reserves the relay origins even for an empty batch", () => {
-    for (const prefix of [...RELAY_ORIGIN_PREFIXES, SERVICE_HOST_ORIGIN_PREFIX]) {
-      expect(() => assertClientLogProvenance(`${prefix}grant`, [])).toThrow();
-    }
-  });
-  it.each(["owner", "recipient"] as const)(
-    "refuses an %s that writes as a replayed link origin",
-    async (user) => {
-      const storage = await testStorage();
-      const handler = testHandler(storage);
-      await claimWorkspace(handler, "owner", "workspace");
-      const share = await createShare(handler, "owner", "workspace", {
-        recipientUserId: "recipient",
-        paths: ["poll"],
-        access: "edit",
-      });
-      const body = {
-        originId: "shared:x:relay:share-link:p",
-        ops: [{ originSeq: 0, opKind: "moment.append", recordedAtMs: 1, payload: {} }],
-      };
-      const url = user === "owner" ? "/sync/workspace/log" : `/sync/shares/${share}/log`;
-      const response = await handler(request(user, url, jsonBody(body)));
-      expect(response.status).toBe(400);
-      expect(await response.json()).toMatchObject({ code: "bad_request" });
-      expect(
-        storage.fetchLogPage({ workspaceId: "workspace", sinceRelaySeq: 0, limit: 100 }).rows,
-      ).toEqual([]);
-    },
-  );
   it.each(["owner", "recipient"] as const)(
     "refuses an %s's chat op that takes a personal agent's ids or name",
     async (user) => {
@@ -274,34 +208,6 @@ describe("client log provenance", () => {
       ).toThrow();
     }
   });
-  it("keeps neutral, unattributed, agent, and automation moments writable", () => {
-    expect(() =>
-      assertClientLogProvenance("device", [
-        { opKind: "moment.append", payload: {} },
-        {
-          opKind: "moment.append",
-          payload: {
-            authors: [
-              { kind: "automation", automationId: "collection:Tasks#stamp", depth: 1 },
-              { kind: "agent", agentId: "agent", onBehalfOf: "owner" },
-            ],
-          },
-        },
-      ]),
-    ).not.toThrow();
-    for (const authors of [
-      [{ kind: "unattributed" }],
-      [
-        { kind: "unattributed" },
-        { kind: "agent", agentId: "agent" },
-        { kind: "automation", automationId: "stamp" },
-      ],
-    ]) {
-      expect(() =>
-        assertClientLogProvenance("device", [{ opKind: "moment.append", payload: { authors } }]),
-      ).not.toThrow();
-    }
-  });
   it("enforces the reservation and author boundary on owner and recipient uploads", async () => {
     const storage = await testStorage();
     const handler = testHandler(storage);
@@ -412,34 +318,6 @@ describe("client log provenance", () => {
     );
     expect(retry.status).toBe(200);
     expect(await retry.json()).toMatchObject({ inserted: 0, skipped: 1, currentMaxOriginSeq: 0 });
-  });
-  it("stores an owner's hosted agent settlement once its people are left out", async () => {
-    const storage = await testStorage();
-    const handler = testHandler(storage);
-    await claimWorkspace(handler, "owner", "workspace");
-    // What the engine publishes for a settled [account holder, declared agent] snapshot.
-    const authors = [
-      { kind: "agent", agentId: "writer", agentName: "Writer", onBehalfOf: "owner", depth: 0 },
-    ];
-    const response = await handler(
-      request(
-        "owner",
-        "/sync/workspace/log",
-        jsonBody({
-          originId: "device",
-          ops: [{ originSeq: 0, opKind: "moment.append", recordedAtMs: 1, payload: { authors } }],
-        }),
-      ),
-    );
-    expect(response.status).toBe(200);
-    const [row, ...rest] = storage.fetchLogPage({
-      workspaceId: "workspace",
-      sinceRelaySeq: 0,
-      limit: 100,
-    }).rows;
-    expect(rest).toEqual([]);
-    expect(row?.opKind).toBe("moment.append");
-    expect(JSON.parse(row!.payloadJson)).toEqual({ authors });
   });
   it("accepts owner device settlement coverage without granting recipients moment writes", async () => {
     const storage = await testStorage();

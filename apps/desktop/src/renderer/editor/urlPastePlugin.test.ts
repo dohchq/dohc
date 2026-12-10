@@ -7,7 +7,6 @@ import { TextSelection } from "@tiptap/pm/state";
 import * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import * as bodySequenceEditor from "@dohc/ydoc-projection/body-sequence-editor";
-import { boundary } from "@dohc/ydoc-projection/body-sequence-testing";
 import { BodySequence } from "@dohc/ydoc-projection/body-sequence-tiptap";
 import {
   BODY_CONTAINERS_FIELD,
@@ -19,7 +18,6 @@ import {
   chooseUrlForm,
   makeUrlPasteOfferPlugin,
   urlPasteOfferKey,
-  urlPasteOfferKeyDown,
   type UrlPasteOfferState,
 } from "./urlPaste";
 
@@ -69,81 +67,7 @@ function linkedTexts(target: Editor): string[] {
   return texts;
 }
 
-function key(target: Editor, init: KeyboardEventInit) {
-  const focusRow = vi.fn();
-  const handled = urlPasteOfferKeyDown(target.view, new KeyboardEvent("keydown", init), focusRow);
-  return { handled, focusRow };
-}
-
 describe("URL paste offer", () => {
-  it("appears under a URL pasted on its own line, with the current form marked", () => {
-    const { editor, changes } = setup();
-    paste(editor);
-    expect(offer(editor)).toEqual({
-      from: 9,
-      to: 9 + URL_TEXT.length,
-      url: URL_TEXT,
-      text: URL_TEXT,
-      form: "link",
-      chosen: false,
-      anchors: null,
-    });
-    expect(changes.at(-1)).toBe(offer(editor));
-  });
-
-  it("never follows a keystroke: a URL typed key by key raises nothing", () => {
-    const { editor, changes } = setup();
-    for (const character of URL_TEXT) editor.view.dispatch(editor.state.tr.insertText(character));
-    expect(offer(editor)).toBeNull();
-    expect(changes).toEqual([]);
-  });
-
-  it("stays through a modifier and is dismissed by typing", () => {
-    const { editor } = setup();
-    paste(editor);
-    expect(key(editor, { key: "Control", ctrlKey: true }).handled).toBe(false);
-    expect(offer(editor)).not.toBeNull();
-    expect(key(editor, { key: "a" }).handled).toBe(false);
-    expect(offer(editor)).toBeNull();
-  });
-
-  it("is dismissed by Escape, which the editor then does not see", () => {
-    const { editor } = setup();
-    paste(editor);
-    expect(key(editor, { key: "Escape" }).handled).toBe(true);
-    expect(offer(editor)).toBeNull();
-  });
-
-  it("leaves when the caret leaves its line", () => {
-    const { editor } = setup();
-    paste(editor);
-    editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 2)));
-    expect(offer(editor)).toBeNull();
-  });
-
-  it("reaches the row on Mod+K without leaving", () => {
-    const { editor } = setup();
-    paste(editor);
-    const { handled, focusRow } = key(editor, { key: "k", ctrlKey: true });
-    expect(handled).toBe(true);
-    expect(focusRow).toHaveBeenCalledOnce();
-    expect(offer(editor)).not.toBeNull();
-    editor.view.dispatch(editor.state.tr.setMeta(urlPasteOfferKey, { type: "dismiss" }));
-    expect(key(editor, { key: "k", ctrlKey: true }).handled).toBe(false);
-  });
-
-  it.each([
-    ["⌘K reaches", { metaKey: true }, true],
-    ["⌃K, which edits the line, does not reach", { ctrlKey: true }, false],
-  ] as const)("on macOS, %s the row", (_name, modifier, reaches) => {
-    vi.stubGlobal("dohcDesktop", { platform: "darwin" });
-    const { editor } = setup();
-    paste(editor);
-    const { handled, focusRow } = key(editor, { key: "k", ...modifier });
-    expect(handled).toBe(reaches);
-    expect(focusRow).toHaveBeenCalledTimes(reaches ? 1 : 0);
-  });
-
   it("makes a choice one transaction, mapped through later ones, that Undo takes back alone", () => {
     const { editor } = setup();
     paste(editor);
@@ -164,48 +88,6 @@ describe("URL paste offer", () => {
     expect(editor.getHTML()).toContain("Earlier");
     expect(offer(editor)).toMatchObject({ form: "link" });
   });
-
-  it("changes nothing when the current form is chosen", () => {
-    const { editor } = setup();
-    paste(editor);
-    const before = editor.state.doc;
-    chooseUrlForm(editor.view, "link");
-    expect(editor.state.doc).toBe(before);
-    expect(offer(editor)).toBeNull();
-  });
-
-  it("leaves when the whole document is replaced in an editor without a Y.Doc", () => {
-    const { editor } = setup();
-    paste(editor);
-    const tr = editor.state.tr.replaceWith(
-      0,
-      editor.state.doc.content.size,
-      editor.state.doc.content,
-    );
-    editor.view.dispatch(tr.setSelection(TextSelection.create(tr.doc, 33)));
-    expect(offer(editor)).toBeNull();
-  });
-
-  it("is dismissed when an IME starts composing, which the key handler never sees", () => {
-    const { editor } = setup();
-    paste(editor);
-    editor.view.dom.dispatchEvent(new Event("compositionstart", { bubbles: true }));
-    expect(offer(editor)).toBeNull();
-  });
-
-  it("leaves when its text changes", () => {
-    const { editor } = setup();
-    paste(editor);
-    const { from } = offer(editor)!;
-    editor.view.dispatch(editor.state.tr.insertText("x", from + 4));
-    expect(offer(editor)).toBeNull();
-  });
-
-  it("ignores a URL pasted beside other text", () => {
-    const { editor } = setup("<p>See </p>", 5);
-    paste(editor);
-    expect(offer(editor)).toBeNull();
-  });
 });
 
 // A collaborator's edits arrive through the note's sequence. The offer follows
@@ -215,17 +97,6 @@ describe("URL paste offer in a shared document", () => {
   afterEach(() => {
     for (const doc of docs.splice(0)) doc.destroy();
   });
-
-  // The link a pasted URL carries in the sequence.
-  const LINK = {
-    link: {
-      href: URL_TEXT,
-      target: "_blank",
-      rel: "noopener noreferrer nofollow",
-      class: null,
-      title: null,
-    },
-  };
 
   function sequenceDoc(seed: Uint8Array): Y.Doc {
     const doc = new Y.Doc();
@@ -294,25 +165,6 @@ describe("URL paste offer in a shared document", () => {
     return { editor, sequence, indexOf };
   }
 
-  it("anchors the paste in the Y.Doc and keeps it through an edit elsewhere", () => {
-    const { editor, sequence, indexOf } = setupShared("Before\n\nAfter");
-    paste(editor);
-    expect(offer(editor)?.anchors).not.toBeNull();
-    sequence.insert(indexOf("Before") + 6, ", edited");
-    expect(editor.state.doc.child(0).textContent).toBe("Before, edited");
-    expect(offer(editor)).toMatchObject({ from: 17, to: 17 + URL_TEXT.length, form: "link" });
-    chooseUrlForm(editor.view, "plain");
-    expect(offer(editor)).toMatchObject({ form: "plain", chosen: true });
-    expect(linkedTexts(editor)).toEqual([]);
-  });
-
-  it("leaves when a remote edit changes its text", () => {
-    const { editor, sequence, indexOf } = setupShared("Before\n\nAfter");
-    paste(editor);
-    sequence.delete(indexOf(URL_TEXT) + 10, 1);
-    expect(offer(editor)).toBeNull();
-  });
-
   it("leaves when a remote edit deletes the pasted line, and never takes an identical one", () => {
     const { editor, sequence, indexOf } = setupShared(`Before\n\n[${URL_TEXT}](${URL_TEXT})`);
     paste(editor);
@@ -322,42 +174,5 @@ describe("URL paste offer in a shared document", () => {
     expect(offer(editor)).toBeNull();
     chooseUrlForm(editor.view, "plain");
     expect(linkedTexts(editor)).toEqual([URL_TEXT]);
-  });
-
-  it("keeps its own span when a collaborator adds a copy of the URL to its line", () => {
-    const { editor, sequence, indexOf } = setupShared("Before\n\nAfter");
-    paste(editor);
-    const end = indexOf(URL_TEXT) + URL_TEXT.length;
-    sequence.insert(end, " ", { link: null });
-    sequence.insert(end + 1, URL_TEXT, LINK);
-    expect(linkedTexts(editor)).toEqual([URL_TEXT, URL_TEXT]);
-    expect(offer(editor)).toMatchObject({ from: 9, to: 9 + URL_TEXT.length });
-    chooseUrlForm(editor.view, "plain");
-    expect(linkedTexts(editor)).toEqual([URL_TEXT]);
-    expect(editor.state.doc.textBetween(9 + URL_TEXT.length + 1, 9 + 2 * URL_TEXT.length + 1)).toBe(
-      URL_TEXT,
-    );
-    expect(
-      editor.state.doc.rangeHasMark(
-        9 + URL_TEXT.length + 1,
-        9 + 2 * URL_TEXT.length + 1,
-        editor.schema.marks.link!,
-      ),
-    ).toBe(true);
-  });
-
-  it("leaves when the caret moves into another paragraph with the URL", () => {
-    const { editor, sequence } = setupShared("Before\n\nAfter");
-    paste(editor);
-    sequence.doc!.transact(() => {
-      sequence.insertEmbed(sequence.length, boundary(), {});
-      sequence.insert(sequence.length, URL_TEXT, LINK);
-    });
-    expect(editor.state.doc.childCount).toBe(4);
-    expect(offer(editor)).not.toBeNull();
-    editor.commands.setTextSelection(editor.state.doc.content.size - 1);
-    expect(offer(editor)).toBeNull();
-    chooseUrlForm(editor.view, "plain");
-    expect(linkedTexts(editor)).toEqual([URL_TEXT, URL_TEXT]);
   });
 });

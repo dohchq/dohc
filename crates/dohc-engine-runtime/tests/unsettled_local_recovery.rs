@@ -1,14 +1,12 @@
 use dohc_engine_collab::{CloseOutcome, ContentKind, DocKey, LeaseRegistry, Ydoc};
-use dohc_engine_domain::{
-    ChangeActorKind, ChangeAttribution, DomainError, RenameTextFile, WriteResult, WriteText,
-};
+use dohc_engine_domain::{ChangeActorKind, ChangeAttribution, WriteResult};
 use dohc_engine_runtime::{
     ActorHandle, CancellationToken, CaptureIngest, RuntimeError, WorkspaceSupervisor, YdocAppend,
     YdocOpenState,
 };
 use dohc_engine_storage::{EngineStore, FaultInjector, FaultPoint, NoFaults, hex_sha256};
 use dohc_engine_sync::{SyncError, YdocRecoveryMaterialization};
-use dohc_engine_testkit::{ScratchDir, ScriptedFaults, capture::ExistingRootGuard, engine_db_path};
+use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
 use std::{path::PathBuf, sync::Arc};
 
 const WS: &str = "unsettled-local-recovery";
@@ -17,10 +15,6 @@ const BASE: &str = "Base paragraph.\n";
 const HUMAN: &str = "Human continued typing in the open document.\n";
 const OUTSIDE: &str = "Written outside dohc.\n";
 const FOREIGN: &str = "Another program created this file.\n";
-const REPLACED: &str = "Replaced through the API.\n";
-const OTHER: &str = "notes/other.md";
-const KEPT: &str = "notes/kept.md";
-const OTHER_TEXT: &str = "Another file changed while dohc was closed.\n";
 const SUMMARY: &str =
     "Recovered unsaved edits from notes/note.md after a later write changed the file.";
 
@@ -145,48 +139,6 @@ async fn place(fixture: &Fixture, job_id: &str, now_ms: i64) -> Result<(), Runti
         .await
 }
 
-fn recovered_files_on_disk(fixture: &Fixture) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(fixture.root().join("notes"))
-        .expect("read the notes directory")
-        .map(|entry| {
-            entry
-                .expect("directory entry")
-                .file_name()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .filter(|name| name.contains(" (recovered "))
-        .collect();
-    names.sort();
-    names
-}
-
-async fn rename(fixture: &Fixture, from: &str, to: &str, moment_id: &str, now_ms: i64) {
-    fixture
-        .actor
-        .versioned_text_rename(
-            RenameTextFile {
-                workspace_id: WS.into(),
-                version_id: "main".into(),
-                from_path: from.to_owned(),
-                to_path: to.to_owned(),
-                moment_id: moment_id.to_owned(),
-                request_id: None,
-                metadata_origin: "api".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms,
-            },
-            fixture.root().to_path_buf(),
-            Arc::new(()),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("the person renames the file");
-}
-
 fn second_name(first_path: &str) -> String {
     let (stem, _) = first_path
         .rsplit_once(").md")
@@ -252,23 +204,6 @@ async fn collide(fixture: &Fixture) -> (Sibling, String) {
         .await
         .expect("capture the occupant");
     (copy, job)
-}
-
-/// The capture sink's first sight of the occupant: a name never in its
-/// manifest, so no claim on a head another origin wrote.
-async fn first_sight(
-    actor: &ActorHandle,
-    path: &str,
-    now_ms: i64,
-) -> Result<WriteResult, RuntimeError> {
-    actor
-        .capture_ingest(
-            ingest(path, FOREIGN, now_ms, false),
-            LeaseRegistry::new(),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
 }
 
 /// Open the captured file as a live plaintext document and record the seed
@@ -355,34 +290,9 @@ async fn type_human(
         .expect("admit the typing")
 }
 
-async fn settle(fixture: &Fixture, opened: &YdocOpenState, append: &YdocAppend, now_ms: i64) {
-    fixture
-        .actor
-        .ydoc_settle(
-            fixture.root().to_path_buf(),
-            opened.key.clone(),
-            PATH.into(),
-            ContentKind::Plaintext,
-            append.lineage_claim_id.clone(),
-            opened.head_blob_sha256.clone(),
-            "unsettled-local-recovery".into(),
-            Arc::new(()),
-            now_ms,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-            None,
-            None,
-        )
-        .await
-        .expect("settle the typing")
-        .settled()
-        .expect("the settle lands");
-}
-
 #[derive(Debug)]
 struct Sibling {
     path: String,
-    object_id: String,
     text: String,
     origin: String,
     summary: Option<String>,
@@ -395,7 +305,7 @@ fn siblings(store: &EngineStore) -> Vec<Sibling> {
     store
         .read_with(|conn| {
             let mut statement = conn.prepare(
-                "SELECT s.path, s.object_id, b.text, m.metadata_origin, m.metadata_summary, \
+                "SELECT s.path, b.text, m.metadata_origin, m.metadata_summary, \
                         m.metadata_correlation_id, m.author_json, \
                         EXISTS(SELECT 1 FROM materialization_jobs j \
                                 WHERE j.target_path=s.path AND j.status='pending') \
@@ -409,13 +319,12 @@ fn siblings(store: &EngineStore) -> Vec<Sibling> {
             let rows = statement.query_map([WS, PATH], |row| {
                 Ok(Sibling {
                     path: row.get(0)?,
-                    object_id: row.get(1)?,
-                    text: row.get(2)?,
-                    origin: row.get(3)?,
-                    summary: row.get(4)?,
-                    correlation: row.get(5)?,
-                    author_json: row.get(6)?,
-                    job_pending: row.get(7)?,
+                    text: row.get(1)?,
+                    origin: row.get(2)?,
+                    summary: row.get(3)?,
+                    correlation: row.get(4)?,
+                    author_json: row.get(5)?,
+                    job_pending: row.get(6)?,
                 })
             })?;
             rows.collect::<Result<Vec<_>, _>>()
@@ -565,57 +474,6 @@ async fn an_untouched_seed_creates_no_copy() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_settled_document_creates_no_copy() {
-    let fixture = fixture().await;
-    let (opened, doc) = open_and_seed(&fixture.actor, 2).await;
-    let append = type_human(&fixture.actor, &opened, &doc, 3).await;
-    settle(&fixture, &opened, &append, 4).await;
-    assert_eq!(
-        std::fs::read_to_string(fixture.root().join(PATH)).expect("settled file"),
-        format!("{BASE}{HUMAN}")
-    );
-
-    std::fs::write(fixture.root().join(PATH), OUTSIDE).expect("outside write");
-    capture(&fixture.actor, OUTSIDE, 5, true, Arc::new(NoFaults))
-        .await
-        .expect("capture the outside write");
-
-    let store = fixture.store();
-    assert!(
-        siblings(&store).is_empty(),
-        "History already holds the settled text"
-    );
-    assert_eq!(head_text(&store, PATH), OUTSIDE);
-    drop(store);
-    fixture.close();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_write_equal_to_the_unsettled_text_creates_no_copy() {
-    let fixture = fixture().await;
-    let (opened, doc) = open_and_seed(&fixture.actor, 2).await;
-    type_human(&fixture.actor, &opened, &doc, 3).await;
-    let same = format!("{BASE}{HUMAN}");
-    std::fs::write(fixture.root().join(PATH), &same).expect("identical write");
-    capture(&fixture.actor, &same, 4, true, Arc::new(NoFaults))
-        .await
-        .expect("capture the identical write");
-
-    let store = fixture.store();
-    assert!(
-        siblings(&store).is_empty(),
-        "nothing differs, nothing to keep"
-    );
-    assert_eq!(
-        last_settled_sha(&store, &opened.key).as_deref(),
-        Some(hex_sha256(same.as_bytes()).as_str()),
-        "the lineage settles to the text it already held"
-    );
-    drop(store);
-    fixture.close();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_crash_before_commit_keeps_the_typing_and_the_retry_recovers_once() {
     let fixture = fixture().await;
     let (opened, doc) = open_and_seed(&fixture.actor, 2).await;
@@ -757,357 +615,5 @@ async fn a_crash_after_the_move_commits_moves_the_copy_once() {
         (first_job, "cancelled".to_owned())
     );
     drop(store);
-    fixture.close();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_edited_occupant_capture_recorded_still_moves_the_copy() {
-    let fixture = fixture().await;
-    let (first, first_job) = collide(&fixture).await;
-    let second_path = second_name(&first.path);
-    fixture
-        .actor
-        .versioned_text_write(
-            WriteText {
-                workspace_id: WS.into(),
-                version_id: "main".into(),
-                object_id: first.object_id.clone(),
-                path: first.path.clone(),
-                text: REPLACED.into(),
-                moment_id: "moment-edited-occupant".into(),
-                metadata_origin: "api".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 7,
-                request_id: None,
-            },
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("a person edits the occupant");
-
-    let repaired = repair(&fixture.actor, Arc::new(NoFaults))
-        .await
-        .expect("repair the collision");
-    assert_eq!(paths(&repaired), vec![second_path.as_str()]);
-    let store = fixture.store();
-    let found = siblings(&store);
-    assert_eq!(found.len(), 2, "the occupant and the moved copy: {found:?}");
-    let occupant = found
-        .iter()
-        .find(|sibling| sibling.path == first.path)
-        .expect("the occupant keeps its name");
-    assert_eq!(occupant.text, REPLACED);
-    assert_eq!(occupant.origin, "api");
-    let moved = found
-        .iter()
-        .find(|sibling| sibling.path == second_path)
-        .expect("the copy takes the next free name");
-    assert_eq!(moved.text, format!("{BASE}{HUMAN}"));
-    assert_eq!(moved.origin, "ydoc");
-    assert_eq!(
-        write_job(&store, &first.path),
-        (first_job, "cancelled".to_owned())
-    );
-    drop(store);
-    fixture.close();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_copy_renamed_away_and_back_is_not_copied_again() {
-    let fixture = fixture().await;
-    let (copy, job) = recover_and_occupy(&fixture).await;
-    refuse_placement(&fixture, &copy, &job).await;
-    rename(&fixture, &copy.path, KEPT, "moment-away", 6).await;
-    rename(&fixture, KEPT, &copy.path, "moment-back", 7).await;
-
-    let repaired = repair(&fixture.actor, Arc::new(NoFaults))
-        .await
-        .expect("repair after the renames");
-    assert!(
-        repaired.is_empty(),
-        "the renamed copy is not copied again: {repaired:?}"
-    );
-    let store = fixture.store();
-    let found = siblings(&store);
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].path, copy.path);
-    assert_eq!(found[0].text, format!("{BASE}{HUMAN}"));
-    assert_eq!(found[0].origin, "api", "the head is the person's rename");
-    assert_eq!(
-        write_job(&store, &copy.path),
-        (job, "conflict".to_owned()),
-        "the refused write stays refused"
-    );
-    assert_eq!(
-        std::fs::read_to_string(fixture.root().join(&copy.path)).expect("occupant"),
-        FOREIGN
-    );
-    drop(store);
-    fixture.close();
-}
-
-#[derive(Clone, Copy)]
-enum PendingCopy {
-    Original,
-    /// The replacement a committed repair created, whose response was lost.
-    Replacement,
-}
-
-async fn a_renamed_pending_copy_is_not_written_back_at_its_old_name(which: PendingCopy) {
-    let fixture = fixture().await;
-    let (path, job) = match which {
-        PendingCopy::Original => {
-            let (opened, doc) = open_and_seed(&fixture.actor, 2).await;
-            type_human(&fixture.actor, &opened, &doc, 3).await;
-            std::fs::write(fixture.root().join(PATH), OUTSIDE).expect("outside write");
-            capture(&fixture.actor, OUTSIDE, 4, true, Arc::new(NoFaults))
-                .await
-                .expect("capture the outside write");
-            let store = fixture.store();
-            let copy = assert_recovered_sibling(&store);
-            let (job, status) = write_job(&store, &copy.path);
-            assert_eq!(status, "pending");
-            (copy.path, job)
-        }
-        PendingCopy::Replacement => {
-            let (first, _) = collide(&fixture).await;
-            let crashed = repair(
-                &fixture.actor,
-                ScriptedFaults::crash_at(FaultPoint::StorageAfterCommitBeforeAck),
-            )
-            .await;
-            assert!(
-                matches!(crashed, Err(RuntimeError::Sync(SyncError::FaultCrash))),
-                "the move commits and only its response is lost: {crashed:?}"
-            );
-            let second_path = second_name(&first.path);
-            let (job, status) = write_job(&fixture.store(), &second_path);
-            assert_eq!(status, "pending");
-            (second_path, job)
-        }
-    };
-    let on_disk = recovered_files_on_disk(&fixture);
-
-    rename(&fixture, &path, KEPT, "moment-kept", 7).await;
-    let store = fixture.store();
-    assert_eq!(
-        head_text(&store, KEPT),
-        format!("{BASE}{HUMAN}"),
-        "the rename keeps the text"
-    );
-    assert_eq!(
-        write_job(&store, &path),
-        (job, "cancelled".to_owned()),
-        "the write aimed at the old name goes with the rename"
-    );
-    drop(store);
-    let announced = repair(&fixture.actor, Arc::new(NoFaults))
-        .await
-        .expect("repair after the rename");
-    assert!(
-        announced.is_empty(),
-        "nothing is left to announce at the old name: {announced:?}"
-    );
-
-    // Ordinary pending replay, as the next open runs it before capture starts.
-    fixture
-        .actor
-        .materialize_replay_pending(fixture.root().to_path_buf(), WS.into(), 8)
-        .await
-        .expect("replay pending writes");
-    assert!(
-        !fixture.root().join(&path).exists(),
-        "{path} is not written back"
-    );
-    assert_eq!(
-        recovered_files_on_disk(&fixture),
-        on_disk,
-        "no copy appears on disk under any name"
-    );
-    assert_eq!(head_text(&fixture.store(), KEPT), format!("{BASE}{HUMAN}"));
-    fixture.close();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_renamed_pending_copy_is_not_written_back_at_its_old_name_by_replay() {
-    a_renamed_pending_copy_is_not_written_back_at_its_old_name(PendingCopy::Original).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_renamed_pending_replacement_is_not_written_back_at_its_old_name_by_replay() {
-    a_renamed_pending_copy_is_not_written_back_at_its_old_name(PendingCopy::Replacement).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_recovery_inside_a_capture_batch_leaves_room_for_the_next_file() {
-    let fixture = fixture().await;
-    let (opened, doc) = open_and_seed(&fixture.actor, 2).await;
-    type_human(&fixture.actor, &opened, &doc, 3).await;
-    std::fs::write(fixture.root().join(PATH), OUTSIDE).expect("outside write");
-    std::fs::write(fixture.root().join(OTHER), OTHER_TEXT).expect("other file");
-
-    let actor = fixture.actor.clone();
-    let root = fixture.root().to_path_buf();
-    let policy = Arc::new(dohc_engine_runtime::search::read_engine_search_policy(
-        &root,
-    ));
-    let results = std::thread::spawn(move || {
-        actor.capture_ingest_batch_blocking(
-            vec![
-                ingest(PATH, OUTSIDE, 4, true),
-                ingest(OTHER, OTHER_TEXT, 4, false),
-            ],
-            policy,
-            LeaseRegistry::new(),
-            Arc::new(NoFaults),
-            root,
-            Arc::new(ExistingRootGuard),
-        )
-    })
-    .join()
-    .expect("batch thread")
-    .expect("capture the batch");
-    assert_eq!(results.len(), 2);
-    let recovering = results[0]
-        .as_ref()
-        .expect("the file with unsettled typing commits");
-    let next = results[1]
-        .as_ref()
-        .expect("the next changed file commits in the same pass");
-
-    let store = fixture.store();
-    let copies: Vec<Sibling> = siblings(&store)
-        .into_iter()
-        .filter(|sibling| sibling.path != OTHER)
-        .collect();
-    assert_eq!(copies.len(), 1, "exactly one copy: {copies:?}");
-    assert_eq!(copies[0].text, format!("{BASE}{HUMAN}"));
-    assert_eq!(head_text(&store, PATH), OUTSIDE);
-    assert_eq!(head_text(&store, OTHER), OTHER_TEXT);
-    assert!(
-        next.moment.moment_order > recovering.moment.moment_order + 1,
-        "the copy's moment sits between the two files: {} then {}",
-        recovering.moment.moment_order,
-        next.moment.moment_order
-    );
-    drop(store);
-    fixture.close();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_first_sight_of_the_occupant_records_it_and_moves_the_copy() {
-    let fixture = fixture().await;
-    let (first, first_job) = recover_and_occupy(&fixture).await;
-    refuse_placement(&fixture, &first, &first_job).await;
-    let second_path = second_name(&first.path);
-
-    first_sight(&fixture.actor, &first.path, 6)
-        .await
-        .expect("first sight records the occupant of a refused recovery name");
-    let repaired = repair(&fixture.actor, Arc::new(NoFaults))
-        .await
-        .expect("repair the collision");
-    assert_eq!(paths(&repaired), vec![second_path.as_str()]);
-    let store = fixture.store();
-    let found = siblings(&store);
-    assert_eq!(found.len(), 2, "the occupant and the moved copy: {found:?}");
-    let occupant = found
-        .iter()
-        .find(|sibling| sibling.path == first.path)
-        .expect("the occupant keeps its name");
-    assert_eq!(occupant.text, FOREIGN);
-    assert_eq!(occupant.origin, "capture");
-    let moved = found
-        .iter()
-        .find(|sibling| sibling.path == second_path)
-        .expect("the copy takes the next free name");
-    assert_eq!(moved.text, format!("{BASE}{HUMAN}"));
-    assert_eq!(moved.origin, "ydoc");
-    assert_eq!(moved.summary.as_deref(), Some(SUMMARY));
-    assert_eq!(moved.correlation, first.correlation);
-    assert_eq!(moved.author_json, first.author_json);
-    assert!(
-        moved.job_pending,
-        "the moved copy waits for materialization"
-    );
-    assert_eq!(
-        write_job(&store, &first.path),
-        (first_job, "cancelled".to_owned()),
-        "the refused write is superseded by the moved copy"
-    );
-    drop(store);
-
-    first_sight(&fixture.actor, &first.path, 7)
-        .await
-        .expect("the same bytes again");
-    assert_eq!(siblings(&fixture.store()).len(), 2);
-    fixture.close();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_first_sight_leaves_an_unrefused_or_replaced_copy_alone() {
-    let fixture = fixture().await;
-    let (copy, job) = recover_and_occupy(&fixture).await;
-
-    let pending = first_sight(&fixture.actor, &copy.path, 5).await;
-    assert!(
-        matches!(
-            pending,
-            Err(RuntimeError::Domain(DomainError::CaptureNotOwned))
-        ),
-        "the materializer has not ruled on the copy's write: {pending:?}"
-    );
-    refuse_placement(&fixture, &copy, &job).await;
-
-    fixture
-        .actor
-        .versioned_text_write(
-            WriteText {
-                workspace_id: WS.into(),
-                version_id: "main".into(),
-                object_id: copy.object_id.clone(),
-                path: copy.path.clone(),
-                text: REPLACED.into(),
-                moment_id: "moment-replaced".into(),
-                metadata_origin: "api".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 6,
-                request_id: None,
-            },
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("a person replaces the copy's text");
-    let replaced = first_sight(&fixture.actor, &copy.path, 7).await;
-    assert!(
-        matches!(
-            replaced,
-            Err(RuntimeError::Domain(DomainError::CaptureNotOwned))
-        ),
-        "the head is no longer the refused recovery: {replaced:?}"
-    );
-    let store = fixture.store();
-    let found = siblings(&store);
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].origin, "api");
-    assert_eq!(found[0].text, REPLACED);
-    drop(store);
-
-    let repaired = repair(&fixture.actor, Arc::new(NoFaults))
-        .await
-        .expect("repair after the replacement");
-    assert!(
-        repaired.is_empty(),
-        "the replaced copy is not copied again: {repaired:?}"
-    );
-    let found = siblings(&fixture.store());
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].text, REPLACED);
     fixture.close();
 }

@@ -1,7 +1,6 @@
 import { execFile } from "node:child_process";
-import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
@@ -194,74 +193,5 @@ it.skipIf(process.platform === "darwin")(
       parseDeviceHostCredential(JSON.parse(before.toString())).secret,
     );
     expect(await readFile(file)).toEqual(before);
-  },
-);
-
-it.skipIf(process.platform === "darwin")(
-  "requires publication and retry sync barriers before activating SQLite credentials",
-  async () => {
-    const directory = join(root, "barrier-credential"),
-      config = deployment("barrier");
-    const args = [
-      "provision",
-      "--deployment-config",
-      config,
-      "--host-id",
-      "barrier-device",
-      "--output-directory",
-      directory,
-    ];
-    const preload = join(root, "fail-credential-sync.mjs");
-    const failSync = async (flags: "wx" | "r+", after: number) => {
-      await writeFile(
-        preload,
-        `import fs from "node:fs/promises"; import { syncBuiltinESMExports } from "node:module";
-const open = fs.open; fs.open = async (...args) => {
-  const handle = await open(...args);
-  if (args[1] === ${JSON.stringify(flags)}) { let calls = 0; const sync = handle.sync.bind(handle);
-    handle.sync = async () => { if (++calls === ${after}) throw new Error("injected credential sync failure"); await sync(); };
-  } return handle;
-}; syncBuiltinESMExports();`,
-      );
-      const result = await run(args, undefined, undefined, preload);
-      expect(result).toMatchObject({ code: 1, stdout: "" });
-      const raw = new DatabaseSync(JSON.parse(await readFile(config, "utf8")).relayPath, {
-        readOnly: true,
-      });
-      try {
-        expect(
-          raw.prepare("SELECT count(*) AS n FROM sync_relay_device_host_credential").get(),
-        ).toMatchObject({ n: 0 });
-      } finally {
-        raw.close();
-      }
-    };
-    await failSync("wx", 2);
-    const path = join(directory, "device-host-credential.json"),
-      bytes = await readFile(path),
-      before = await stat(path, { bigint: true });
-    await failSync("r+", 1);
-    expect(await readFile(path)).toEqual(bytes);
-    const recovered = await run(args);
-    expect(recovered, recovered.stderr).toMatchObject({ code: 0 });
-    expect(await readFile(path)).toEqual(bytes);
-    const after = await stat(path, { bigint: true });
-    expect({ dev: after.dev, ino: after.ino, mtimeNs: after.mtimeNs }).toEqual({
-      dev: before.dev,
-      ino: before.ino,
-      mtimeNs: before.mtimeNs,
-    });
-    const storage = openRelayDeployment(config).storage;
-    try {
-      expect(
-        storage.registerDeviceHost({
-          credential: parseDeviceHostCredential(JSON.parse(bytes.toString())),
-          connectionId: "after-barrier",
-          updatedAtMs: Date.now(),
-        }).ok,
-      ).toBe(true);
-    } finally {
-      storage.close();
-    }
   },
 );

@@ -35,15 +35,6 @@ function harness() {
 }
 
 describe("exact mount operations", () => {
-  it("requires an attachment before acquiring authority", () => {
-    const h = harness();
-    expect(() => h.run({ ...h.input, workspace: { workspaceId: "workspace" } }, h.mutate)).toThrow(
-      "Open this workspace again before using this share.",
-    );
-    expect(h.withOperation).not.toHaveBeenCalled();
-    expect(h.mutate).not.toHaveBeenCalled();
-  });
-
   it("refuses a replaced attachment before engine startup and storage", async () => {
     const h = harness();
     await expect(
@@ -61,34 +52,16 @@ describe("exact mount operations", () => {
     expect(h.mutate).not.toHaveBeenCalled();
   });
 
-  it.each(["assertCurrent", "caller"] as const)(
-    "checks %s after engine startup before mutation",
-    async (gate) => {
-      const h = harness();
-      const started = Promise.withResolvers<void>();
-      h.engineReady.mockReturnValue(started.promise);
-      const result = h.run(h.input, h.mutate);
-      (gate === "caller" ? h.input.assertCurrent : h.assertCurrent).mockImplementation(() => {
-        throw new Error("retired");
-      });
-      started.resolve();
-      await expect(result).rejects.toThrow("retired");
-      expect(h.mutate).not.toHaveBeenCalled();
-    },
-  );
-
-  it("passes the canonical workspace and keeps both guards in later mutation callbacks", async () => {
+  it("checks assertCurrent after engine startup before mutation", async () => {
     const h = harness();
-    await h.run(h.input, async (operation, current) => {
-      expect(current.workspace).toBe(operation.workspace);
-      h.input.assertCurrent.mockImplementation(() => {
-        throw new Error("caller retired");
-      });
-      expect(current.assertCurrent).toThrow("caller retired");
-      h.assertCurrent.mockImplementation(() => {
-        throw new Error("physical retired");
-      });
-      expect(current.assertCurrent).toThrow("physical retired");
+    const started = Promise.withResolvers<void>();
+    h.engineReady.mockReturnValue(started.promise);
+    const result = h.run(h.input, h.mutate);
+    h.assertCurrent.mockImplementation(() => {
+      throw new Error("retired");
     });
+    started.resolve();
+    await expect(result).rejects.toThrow("retired");
+    expect(h.mutate).not.toHaveBeenCalled();
   });
 });

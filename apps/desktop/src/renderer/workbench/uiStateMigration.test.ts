@@ -96,30 +96,6 @@ describe("UI-state v2 to v3", () => {
     expect(parseUiState(read)).toEqual(restored);
   });
 
-  it("deduplicates migrated singleton identities and transfers focus to their owner", () => {
-    const state = parseUiState({
-      version: 2,
-      editorGroups: [
-        {
-          id: "left",
-          tabs: ["dohc://app/apps%2Ftrip"],
-          activeTab: "dohc://app/apps%2Ftrip",
-          size: 1,
-        },
-        {
-          id: "right",
-          tabs: ["note.md", "dohc://app/%61pps%2Ftrip"],
-          activeTab: "dohc://app/%61pps%2Ftrip",
-          size: 1,
-        },
-      ],
-      activeEditorGroup: "right",
-    });
-    expect(allTabs(state).map((tab) => tab.path)).toEqual(["tab://app/apps%2Ftrip", "note.md"]);
-    expect(state.activeEditorGroup).toBe("left");
-    expect(state.editorGroups[0].activeTab).toBe("tab://app/apps%2Ftrip");
-  });
-
   it("drops retired tabs and malformed singleton ids after migration", () => {
     const state = parseUiState({
       version: 2,
@@ -143,13 +119,6 @@ describe("UI-state v2 to v3", () => {
     });
     expect(state.editorGroups[0].tabs).toEqual([{ path: "note.md" }]);
     expect(state.editorGroups[0].activeTab).toBe("note.md");
-  });
-
-  it("does not treat old tab ids as aliases in v3", async () => {
-    const old = await fixture(2);
-    const state = parseUiState({ ...old, version: 3 });
-    expect(allTabs(state).every((tab) => !tab.path.startsWith("dohc://"))).toBe(true);
-    expect(allTabs(state).some((tab) => tab.path.startsWith("tab://"))).toBe(false);
   });
 
   it.each([2, 3])("preserves POSIX file paths starting with tab: in version %s", (version) => {

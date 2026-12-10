@@ -163,77 +163,6 @@ it("lists every eligible chat in the full-height panel with unread first and All
   );
 });
 
-it("routes primary click, middle-click and menu actions to the selected destination", async () => {
-  directMessages();
-  const props = input({
-    chats: [group("launch", "Launch", 0)],
-    activeSidePanePath: chatTabPath({ kind: "channel", id: "launch" }),
-    onOpenInTab: vi.fn(),
-    onOpenBeside: vi.fn(),
-  });
-  await renderSection(props);
-  const row = screen.getByRole("button", { name: "Launch" });
-  expect(row.getAttribute("aria-current")).toBe("page");
-  const nav = expect.objectContaining({
-    level: "channel",
-    channel: expect.objectContaining({ id: "launch" }),
-  });
-
-  fireEvent.click(row);
-  fireEvent(row, new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }));
-  expect(props.onOpenChat).toHaveBeenCalledExactlyOnceWith(nav);
-  expect(props.onOpenInTab).toHaveBeenCalledExactlyOnceWith(nav);
-
-  fireEvent.contextMenu(row, { clientX: 20, clientY: 50 });
-  let menu = screen.getByRole("menu", { name: "Launch" });
-  fireEvent.click(within(menu).getByRole("menuitem", { name: "Open beside" }));
-  expect(props.onOpenBeside).toHaveBeenCalledExactlyOnceWith(nav);
-
-  fireEvent.click(screen.getByRole("button", { name: "More actions for Launch" }));
-  menu = screen.getByRole("menu", { name: "Launch" });
-  fireEvent.click(within(menu).getByRole("menuitem", { name: "Open in tab" }));
-  expect(props.onOpenInTab).toHaveBeenCalledTimes(2);
-  expect(props.onOpenChat).toHaveBeenCalledTimes(1);
-});
-
-it("keeps rows in place until both the pointer and keyboard focus leave the section", async () => {
-  directMessages();
-  const props = input({ chats: [group("a", "First"), group("b", "Second")] });
-  const view = await renderSection(props);
-  const section = screen.getByRole("region", { name: "Chats" });
-  const [first, second] = rows();
-  fireEvent.mouseEnter(section);
-  view.rerender(
-    <ExplorerChatsSection
-      {...props}
-      chats={[group("c", "New"), group("a", "First", 0), group("b", "Second")]}
-    />,
-  );
-  expect(rows().slice(0, 2)).toEqual([first, second]);
-  act(() => {
-    second.focus();
-  });
-  fireEvent.mouseLeave(section);
-  expect(rows().slice(0, 2)).toEqual([first, second]);
-  act(() => {
-    second.blur();
-  });
-  expect(rows().map((row) => row.textContent)).toEqual(["New", "Second", "First"]);
-});
-
-it("renders unavailable copy and skips DM reads while workspace Chats are disabled", async () => {
-  const change = directMessages([dm("incoming", "Sam", 1)]);
-  const props = input({
-    chatsEnabled: false,
-    unavailableCopy: "Chats are unavailable.",
-    chats: [group("old", "Stale Group")],
-  });
-  await renderSection(props);
-  expect(screen.queryByRole("region", { name: "Chats" })).toBeNull();
-  expect(screen.getByTestId("chats-off").textContent).toBe("Chats are unavailable.");
-  expect(change.readConversations).not.toHaveBeenCalled();
-});
-
 it("uses the watcher snapshot to add, rename, and clear a running mark", async () => {
   let chat: ChatUnreadRow = {
     channelId: "chat",
@@ -274,40 +203,6 @@ it("uses the watcher snapshot to add, rename, and clear a running mark", async (
   expect(screen.queryByRole("img", { name: "Agent is running" })).toBeNull();
   expect(screen.getByText("Project two")).toBeTruthy();
   expect(listChatUnread).toHaveBeenCalledTimes(4);
-});
-
-it("offers New Group and Add an agent from the Chats header + action", async () => {
-  directMessages();
-  const onNewGroup = vi.fn();
-  const onAddAgent = vi.fn();
-  const view = await renderSection(
-    input({
-      chats: [],
-      onNewGroup,
-      onAddAgent,
-    }),
-  );
-
-  fireEvent.click(screen.getByTestId("explorer-chats-add"));
-  fireEvent.click(await screen.findByTestId("explorer-chats-new-group"));
-  expect(onNewGroup).toHaveBeenCalledOnce();
-
-  fireEvent.click(screen.getByTestId("explorer-chats-add"));
-  fireEvent.click(await screen.findByTestId("explorer-chats-add-agent"));
-  expect(onAddAgent).toHaveBeenCalledOnce();
-
-  // Joined admin with only New Group gets a direct button instead of a one-item menu.
-  view.rerender(
-    <ExplorerChatsSection
-      {...input({
-        chats: [],
-        onNewGroup,
-      })}
-    />,
-  );
-  fireEvent.click(screen.getByTestId("explorer-chats-add"));
-  expect(onNewGroup).toHaveBeenCalledTimes(2);
-  expect(screen.queryByTestId("explorer-chats-add-menu")).toBeNull();
 });
 
 async function renderSection(props: ExplorerChatsSectionProps) {

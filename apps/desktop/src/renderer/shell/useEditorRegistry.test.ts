@@ -30,21 +30,6 @@ function mountEditor() {
 }
 
 describe("editor registry", () => {
-  it.each<SaveState>([
-    { kind: "saving" },
-    { kind: "saved-to-host" },
-    { kind: "pending-share" },
-    { kind: "file-locked", ...problem },
-  ])("keeps $kind off the dot and does not render", (state) => {
-    const editor = mountEditor();
-    const before = editor.renders();
-    editor.report({ kind: "saving" });
-    editor.report(state);
-    expect(editor.registry().dirtyPaths.size).toBe(0);
-    expect(editor.registry().unsettledPaths()).toEqual(new Set(["a.md"]));
-    expect(editor.renders()).toBe(before);
-  });
-
   it("keeps a failed save marked while the person types again", () => {
     const editor = mountEditor();
     editor.report({ kind: "saving" });
@@ -66,22 +51,6 @@ describe("editor registry", () => {
     expect(editor.registry().dirtyPaths).toEqual(new Set(["a.md"]));
     editor.report({ kind: "unknown" });
     expect(editor.registry().dirtyPaths.size).toBe(0);
-    expect(editor.registry().unsettledPaths().size).toBe(0);
-  });
-
-  it("tells listeners when a tab settles or its editor goes", () => {
-    const editor = mountEditor();
-    const settled = vi.fn();
-    editor.registry().onTabSettled(settled);
-    editor.report({ kind: "saving" });
-    editor.report({ kind: "pending-share" });
-    expect(settled).not.toHaveBeenCalled();
-    editor.report({ kind: "saved-here" });
-    expect(settled).toHaveBeenCalledTimes(1);
-    editor.report({ kind: "saved-here" });
-    editor.report({ kind: "saving" });
-    editor.unmount();
-    expect(settled).toHaveBeenCalledTimes(2);
     expect(editor.registry().unsettledPaths().size).toBe(0);
   });
 

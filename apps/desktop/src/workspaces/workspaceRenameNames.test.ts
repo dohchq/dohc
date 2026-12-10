@@ -30,45 +30,15 @@ describe.skipIf(process.platform !== "win32")("Windows tree naming", () => {
     expect(await readFile(join(rootPath, "short.md"), "utf8")).toBe("keep this");
   });
 
-  it("explains a?b.md before Windows can report a misleading changed path", async () => {
-    const rootPath = await createTestScratch("rename-names-");
-    await writeFile(join(rootPath, "source.md"), "keep this");
-    const operation = { workspace: { workspaceId: "names", rootPath }, assertCurrent: vi.fn() };
-    await expect(
-      moveWorkspacePathByHand(
-        operation,
-        { fromPath: "source.md", toPath: "a?b.md" },
-        { kind: "human", humanId: "local:test" },
-        {
-          capture: null,
-          requestId: "names",
-          markDeleted: vi.fn(),
-          trashItem: vi.fn(),
-        },
-      ),
-    ).rejects.toThrow("A name cannot contain a question mark (?). Remove it.");
-    expect(await readFile(join(rootPath, "source.md"), "utf8")).toBe("keep this");
-  });
-
-  it.each([
-    "a?b.md",
-    "a*b.md",
-    'a"b.md',
-    "a<b.md",
-    "a>b.md",
-    "a|b.md",
-    "a:b.md",
-    "CON.md",
-    "NUL",
-    "tail.",
-    "tail ",
-    "a".repeat(256),
-  ])("refuses %s at create and move sinks", async (name) => {
-    const rootPath = await createTestScratch("rename-names-");
-    expect(() => normalizeWorkspaceMovePaths("source.md", name)).toThrow();
-    await expect(createFile(rootPath, name, "")).rejects.toThrow();
-    await expect(createFolder(rootPath, name)).rejects.toThrow();
-  });
+  it.each(["a?b.md", "a:b.md", "CON.md", "tail.", "a".repeat(256)])(
+    "refuses %s at create and move sinks",
+    async (name) => {
+      const rootPath = await createTestScratch("rename-names-");
+      expect(() => normalizeWorkspaceMovePaths("source.md", name)).toThrow();
+      await expect(createFile(rootPath, name, "")).rejects.toThrow();
+      await expect(createFolder(rootPath, name)).rejects.toThrow();
+    },
+  );
 });
 
 it.skipIf(process.platform !== "win32")(

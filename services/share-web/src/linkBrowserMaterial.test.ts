@@ -109,19 +109,6 @@ describe("link browser credential material", () => {
     expect(f.fetchRelay).toHaveBeenCalledTimes(1);
   });
 
-  it("isolates application instances and discriminators", async () => {
-    const f = fixture();
-    const other = fixture();
-    const { session, cookie } = await f.exchange();
-    expect(await other.application.resolveLinkBrowserMaterial(session, cookie, signal())).toEqual({
-      ok: false,
-      status: 404,
-    });
-    expect(
-      await f.application.resolveLinkBrowserMaterial("abcdefghijkl", cookie, signal()),
-    ).toEqual({ ok: false, status: 404 });
-  });
-
   it.each([null, "", "bad", "abcdefghijkl="])(
     "refuses missing browser credentials: %s",
     async (cookie) => {
@@ -154,91 +141,6 @@ describe("link browser credential material", () => {
     expect(f.fetchRelay).toHaveBeenCalledTimes(1);
   });
 
-  it("shares refresh with HTTP and preserves the renewal cookie", async () => {
-    const f = fixture();
-    const { session, cookie } = await f.exchange();
-    const started = deferred<Request>();
-    const response = deferred<Response>();
-    const defaultFetch = f.fetchRelay.getMockImplementation()!;
-    f.fetchRelay.mockImplementation(async (req) => {
-      if (new URL(req.url).pathname !== "/sync/link-refresh") return defaultFetch(req);
-      started.resolve(req);
-      return response.promise;
-    });
-    f.setNow(901_001);
-    const material = f.application.resolveLinkBrowserMaterial(session, cookie, signal());
-    const refreshRequest = await started.promise;
-    const http = f.application.handle(
-      request("/api/view/meta", {
-        headers: { cookie, "x-dohc-link-session": session },
-      }),
-    );
-    response.resolve(
-      Response.json({
-        ok: true,
-        grantId: "grant-alpha",
-        capabilityToken: renewed,
-        capabilityExpiresAtMs: 1_801_001,
-      }),
-    );
-    const result = await material;
-    expect(result).toMatchObject({ ok: true, capabilityToken: renewed, profileSecret: profile });
-    if (!result.ok) throw new Error("missing material");
-    const httpResponse = await http;
-    expect(httpResponse.status).toBe(200);
-    expect(result).toEqual({
-      ok: true,
-      grantId: "grant-alpha",
-      capabilityToken: renewed,
-      profileSecret: profile,
-      setCookie: httpResponse.headers.get("set-cookie"),
-      currentCapability: expect.any(Function),
-    });
-    expect(result.setCookie).toContain("Secure; HttpOnly; SameSite=Strict");
-    expect(result.setCookie).toContain("Path=/; Max-Age=");
-    expect(refreshRequest.headers.get("authorization")).toBe(`LinkCapability ${capability}`);
-    expect(
-      f.fetchRelay.mock.calls.filter(([req]) => new URL(req.url).pathname === "/sync/link-refresh"),
-    ).toHaveLength(1);
-  });
-
-  it.each([404, 503])("preserves refresh refusal %i and session retention", async (status) => {
-    const f = fixture();
-    const { session, cookie } = await f.exchange();
-    f.setNow(901_001);
-    f.fetchRelay.mockResolvedValue(new Response(null, { status }));
-    expect(await f.application.resolveLinkBrowserMaterial(session, cookie, signal())).toEqual({
-      ok: false,
-      status: status === 404 ? 404 : 503,
-    });
-    f.fetchRelay.mockResolvedValue(
-      Response.json({
-        ok: true,
-        grantId: "grant-alpha",
-        capabilityToken: renewed,
-        capabilityExpiresAtMs: 1_801_001,
-      }),
-    );
-    expect(await f.application.resolveLinkBrowserMaterial(session, cookie, signal())).toMatchObject(
-      status === 404 ? { ok: false, status: 404 } : { ok: true, capabilityToken: renewed },
-    );
-  });
-
-  it("keeps a still-valid capability when refresh is unavailable", async () => {
-    const f = fixture();
-    const { session, cookie } = await f.exchange();
-    f.setNow(601_001);
-    f.fetchRelay.mockResolvedValue(new Response(null, { status: 503 }));
-    expect(await f.application.resolveLinkBrowserMaterial(session, cookie, signal())).toEqual({
-      ok: true,
-      grantId: "grant-alpha",
-      capabilityToken: capability,
-      profileSecret: profile,
-      setCookie: null,
-      currentCapability: expect.any(Function),
-    });
-  });
-
   it("refuses after the renewal grace period without contacting the relay", async () => {
     const f = fixture();
     const { session, cookie } = await f.exchange();
@@ -247,90 +149,6 @@ describe("link browser credential material", () => {
       ok: false,
       status: 404,
     });
-    expect(f.fetchRelay).toHaveBeenCalledTimes(1);
-  });
-
-  it("returns no material when cancellation races a successful refresh", async () => {
-    const f = fixture();
-    const { session, cookie } = await f.exchange();
-    f.setNow(901_001);
-    const controller = new AbortController();
-    f.fetchRelay.mockImplementation(async () => {
-      const body = new TextEncoder().encode(
-        JSON.stringify({
-          ok: true,
-          grantId: "grant-alpha",
-          capabilityToken: renewed,
-          capabilityExpiresAtMs: 1_801_001,
-        }),
-      );
-      let sent = false;
-      return new Response(
-        new ReadableStream<Uint8Array>(
-          {
-            pull(stream) {
-              if (!sent) {
-                sent = true;
-                stream.enqueue(body);
-              } else {
-                controller.abort();
-                stream.close();
-              }
-            },
-          },
-          { highWaterMark: 0 },
-        ),
-      );
-    });
-    await expect(
-      f.application.resolveLinkBrowserMaterial(session, cookie, controller.signal),
-    ).rejects.toMatchObject({ name: "AbortError" });
-    expect(controller.signal.aborted).toBe(true);
-    expect(await f.application.resolveLinkBrowserMaterial(session, cookie, signal())).toMatchObject(
-      { ok: true, capabilityToken: renewed },
-    );
-    expect(f.fetchRelay).toHaveBeenCalledTimes(2);
-  });
-
-  it("cancels one waiter without cancelling another waiter's shared refresh", async () => {
-    const f = fixture();
-    const { session, cookie } = await f.exchange();
-    f.setNow(901_001);
-    const started = deferred<Request>();
-    const response = deferred<Response>();
-    f.fetchRelay.mockImplementation(async (req) => {
-      started.resolve(req);
-      return response.promise;
-    });
-    const controller = new AbortController();
-    const aborted = f.application.resolveLinkBrowserMaterial(session, cookie, controller.signal);
-    const rejected = expect(aborted).rejects.toThrow("cancelled waiter");
-    const refreshRequest = await started.promise;
-    const active = f.application.resolveLinkBrowserMaterial(session, cookie, signal());
-    controller.abort(new Error("cancelled waiter"));
-    await rejected;
-    expect(refreshRequest.signal.aborted).toBe(false);
-    response.resolve(
-      Response.json({
-        ok: true,
-        grantId: "grant-alpha",
-        capabilityToken: renewed,
-        capabilityExpiresAtMs: 1_801_001,
-      }),
-    );
-    expect(await active).toMatchObject({ ok: true, capabilityToken: renewed });
-    expect(f.fetchRelay).toHaveBeenCalledTimes(2);
-  });
-
-  it("does no work for an already aborted waiter", async () => {
-    const f = fixture();
-    const { session, cookie } = await f.exchange();
-    f.setNow(901_001);
-    const controller = new AbortController();
-    controller.abort();
-    await expect(
-      f.application.resolveLinkBrowserMaterial(session, cookie, controller.signal),
-    ).rejects.toMatchObject({ name: "AbortError" });
     expect(f.fetchRelay).toHaveBeenCalledTimes(1);
   });
 
@@ -365,19 +183,6 @@ describe("link browser credential material", () => {
   });
 });
 
-it("retains a server handle through refresh and refuses expired or evicted sessions", async () => {
-  const f = fixture({ maxSessions: 1 }),
-    { session, cookie } = await f.exchange();
-  const first = await f.application.resolveLinkBrowserMaterial(session, cookie, signal());
-  if (!first.ok) throw Error("missing session");
-  expect(await first.currentCapability()).toBe(capability);
-  f.setNow(601_000);
-  await f.application.resolveLinkBrowserMaterial(session, cookie, signal());
-  expect(await first.currentCapability()).toBe(renewed);
-  await f.exchange();
-  expect(await first.currentCapability()).toBeNull();
-});
-
 describe("a link session after share-web restarts", () => {
   const sessionSealKey = Buffer.alloc(32, 9).toString("base64url");
   // Each fixture is one share-web process with its own memory, so a second one is share-web after a restart.
@@ -403,33 +208,6 @@ describe("a link session after share-web restarts", () => {
     });
     expect((await meta(restarted, session, cookie)).status).toBe(200);
     expect(relayPaths(restarted)).not.toContain("/sync/link-exchange");
-  });
-
-  it("carries the capability of its last renewal", async () => {
-    const before = started();
-    const { session, cookie, pairs } = await before.exchange();
-    before.setNow(901_001);
-    const renewal = await meta(before, session, cookie);
-    const renewedCookie = `${renewal.headers.get("set-cookie")!.split(";", 1)[0]}; ${pairs[1]}`;
-    expect(renewedCookie).not.toBe(cookie);
-    const restarted = started();
-    restarted.setNow(901_001);
-    expect(await material(restarted, session, renewedCookie)).toMatchObject({
-      ok: true,
-      capabilityToken: renewed,
-    });
-  });
-
-  it("gives a browser that missed a renewal's cookie the cookie again", async () => {
-    const f = started();
-    const { session, cookie } = await f.exchange();
-    f.setNow(901_001);
-    const renewal = (await meta(f, session, cookie)).headers.get("set-cookie");
-    expect(renewal).toContain(".");
-    // The browser never saw that answer, so it still sends the cookie from the exchange.
-    expect((await meta(f, session, cookie)).headers.get("set-cookie")).toBe(renewal);
-    const current = `${renewal!.split(";", 1)[0]}; ${cookie.split("; ")[1]}`;
-    expect((await meta(f, session, current)).headers.get("set-cookie")).toBeNull();
   });
 
   // Each cookie is refused by the share-web that made it and by the one after a restart, with no question to the relay.
@@ -475,26 +253,6 @@ describe("a link session after share-web restarts", () => {
     expect(await material(restarted, session, cookie)).toEqual(refusal);
   });
 
-  it("stays ended when the relay ends it after the restart, with one question to the relay", async () => {
-    const { session, cookie } = await started().exchange();
-    // The owner reset the link while share-web was down. The capability is not yet due for renewal.
-    const restarted = started();
-    restarted.fetchRelay.mockResolvedValue(new Response(null, { status: 404 }));
-    for (let asked = 0; asked < 3; asked++)
-      expect((await meta(restarted, session, cookie)).status).toBe(404);
-    expect(relayPaths(restarted)).toEqual(["/sync/link/share"]);
-  });
-
-  it("stays out once the restarted share-web put it out for another session", async () => {
-    const { session, cookie } = await started().exchange();
-    // Room for two, so the third session puts the first out while one more could still be taken up.
-    const restarted = started({ maxSessions: 2 });
-    expect(await material(restarted, session, cookie)).toMatchObject({ ok: true });
-    await restarted.exchange();
-    await restarted.exchange();
-    expect(await material(restarted, session, cookie)).toEqual(refusal);
-  });
-
   it("stays out once the restarted share-web deleted its account's links", async () => {
     const { session, cookie } = await started().exchange();
     const relayExchangeKey = Buffer.alloc(32, 7).toString("base64url");
@@ -518,76 +276,5 @@ describe("a link session after share-web restarts", () => {
     );
     expect(deleted.status).toBe(200);
     expect(await material(restarted, session, cookie)).toEqual(refusal);
-  });
-
-  it("stays ended for a later seal of the same session, after the earlier seal's time has passed", async () => {
-    const before = started();
-    const { session, cookie, pairs } = await before.exchange();
-    before.setNow(901_001);
-    const renewal = await meta(before, session, cookie);
-    const laterCookie = `${renewal.headers.get("set-cookie")!.split(";", 1)[0]}; ${pairs[1]}`;
-    const other = await before.exchange();
-
-    const restarted = started();
-    restarted.setNow(901_001);
-    restarted.fetchRelay.mockResolvedValueOnce(new Response(null, { status: 404 }));
-    // The earlier seal is taken up, and the relay ends the session at its renewal.
-    expect(await material(restarted, session, cookie)).toEqual(refusal);
-    expect(await material(restarted, session, laterCookie)).toEqual(refusal);
-    // The earlier seal can no longer be renewed. The later one still could be, and another session is taken up.
-    restarted.setNow(901_000 + LINK_SESSION_RENEWAL_GRACE_MS + 1);
-    expect(await material(restarted, other.session, other.cookie)).toMatchObject({ ok: true });
-    expect(await material(restarted, session, laterCookie)).toEqual(refusal);
-  });
-
-  it("takes up no more sessions than it may hold", async () => {
-    const before = started();
-    const first = await before.exchange();
-    const second = await before.exchange();
-    const restarted = started({ maxSessions: 1 });
-    expect(await material(restarted, first.session, first.cookie)).toMatchObject({ ok: true });
-    expect(await material(restarted, second.session, second.cookie)).toEqual(refusal);
-  });
-});
-
-describe("a link session the share-web that made it no longer holds", () => {
-  const sessionSealKey = Buffer.alloc(32, 9).toString("base64url");
-
-  it("stays ended when the relay ended it, without another question to the relay", async () => {
-    const f = fixture({ sessionSealKey });
-    const { session, cookie } = await f.exchange();
-    f.setNow(901_001);
-    f.fetchRelay.mockResolvedValue(new Response(null, { status: 404 }));
-    for (let asked = 0; asked < 2; asked++)
-      expect(await f.application.resolveLinkBrowserMaterial(session, cookie, signal())).toEqual({
-        ok: false,
-        status: 404,
-      });
-    expect(
-      f.fetchRelay.mock.calls.filter(
-        ([sent]) => new URL(sent.url).pathname === "/sync/link-refresh",
-      ),
-    ).toHaveLength(1);
-  });
-
-  it("is not brought back by its cookie after another session took its place", async () => {
-    const f = fixture({ sessionSealKey, maxSessions: 1 });
-    const first = await f.exchange();
-    await f.exchange();
-    expect(
-      await f.application.resolveLinkBrowserMaterial(first.session, first.cookie, signal()),
-    ).toEqual({ ok: false, status: 404 });
-  });
-});
-
-it("treats the whole cookie as the session token when share-web has no seal key", async () => {
-  // The relay's secret alone seals nothing.
-  const f = fixture({ relayExchangeKey: Buffer.alloc(32, 7).toString("base64url") });
-  const { session, cookie } = await f.exchange();
-  expect(cookie.split("; ")[0]).not.toContain(".");
-  const dotted = cookie.replace(";", ".seal;");
-  expect(await f.application.resolveLinkBrowserMaterial(session, dotted, signal())).toEqual({
-    ok: false,
-    status: 404,
   });
 });

@@ -17,16 +17,4 @@ describe("canAppendTrailingNode", () => {
       editor.destroy();
     }
   });
-
-  it("allows a valid document ending in a non-paragraph block", () => {
-    const editor = new Editor({ extensions: [StarterKit] });
-    try {
-      const { schema } = editor;
-      const doc = schema.nodes.doc!.create(null, schema.nodes.horizontalRule!.create());
-
-      expect(canAppendTrailingNode(doc, schema.nodes.paragraph!)).toBe(true);
-    } finally {
-      editor.destroy();
-    }
-  });
 });

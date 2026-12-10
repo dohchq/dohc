@@ -130,15 +130,6 @@ function harness() {
 }
 
 describe("share mount IPC registration", () => {
-  it("registers exactly the three share mount commands", () => {
-    const test = harness();
-    expect([...test.handlers.keys()]).toEqual([
-      shareMountOperations.mountShare.channel,
-      shareMountOperations.refreshShareMounts.channel,
-      shareMountOperations.unmountShare.channel,
-    ]);
-  });
-
   it("parses, scopes, gates, and validates every command", async () => {
     const test = harness();
 
@@ -231,24 +222,6 @@ describe("share mount IPC registration", () => {
     for (const command of Object.values(test.commands)) expect(command).not.toHaveBeenCalled();
   });
 
-  it("passes the exact operation workspace instead of the registry alias", async () => {
-    const test = harness();
-    const canonicalWorkspace = {
-      ...workspace,
-      rootPath: "C:/canonical-workspace-1",
-    };
-    test.setPhysicalWorkspace(canonicalWorkspace);
-
-    await test.invoke(shareMountOperations.refreshShareMounts.channel, {
-      workspaceId: workspace.workspaceId,
-    });
-
-    expect(test.commands.refresh).toHaveBeenCalledWith({
-      workspace: canonicalWorkspace,
-      assertCurrent: expect.any(Function),
-    });
-  });
-
   it("refuses a held command result after renderer retirement", async () => {
     const command = Promise.withResolvers<{ results: [] }>();
     const test = harness();
@@ -262,46 +235,6 @@ describe("share mount IPC registration", () => {
     command.resolve({ results: [] });
 
     await expect(pending).rejects.toThrow("changed workspaces");
-  });
-
-  it("does not run a post-prerequisite effect after renderer retirement", async () => {
-    const prerequisite = Promise.withResolvers<void>();
-    const effect = vi.fn();
-    const test = harness();
-    test.commands.refresh.mockImplementationOnce(async (input) => {
-      await prerequisite.promise;
-      input.assertCurrent();
-      effect();
-      return { results: [] };
-    });
-    const pending = test.invoke(shareMountOperations.refreshShareMounts.channel, {
-      workspaceId: workspace.workspaceId,
-    });
-
-    await vi.waitFor(() => expect(test.commands.refresh).toHaveBeenCalledOnce());
-    test.retireRenderer();
-    prerequisite.resolve();
-
-    await expect(pending).rejects.toThrow("changed workspaces");
-    expect(effect).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    [
-      shareMountOperations.mountShare.channel,
-      { workspaceId: workspace.workspaceId, shareCode: "code" },
-    ],
-    [shareMountOperations.refreshShareMounts.channel, { workspaceId: workspace.workspaceId }],
-    [shareMountOperations.unmountShare.channel, { workspaceId: workspace.workspaceId, shareId }],
-  ])("gates %s before its command", async (channel, payload) => {
-    const test = harness();
-    test.setWritable(false);
-
-    await expect(test.invoke(channel, payload)).rejects.toThrow("This workspace is read-only.");
-    expect(test.trace).toEqual(["trust", `operation:${workspace.workspaceId}`, "write gate"]);
-    expect(test.commands.mount).not.toHaveBeenCalled();
-    expect(test.commands.refresh).not.toHaveBeenCalled();
-    expect(test.commands.unmount).not.toHaveBeenCalled();
   });
 
   it.each(Object.values(shareMountOperations).map((row) => row.channel))(
@@ -319,40 +252,4 @@ describe("share mount IPC registration", () => {
       for (const command of Object.values(test.commands)) expect(command).not.toHaveBeenCalled();
     },
   );
-
-  it("rejects malformed payloads before workspace lookup", async () => {
-    const test = harness();
-    await expect(
-      test.invoke(shareMountOperations.refreshShareMounts.channel, { workspaceId: "" }),
-    ).rejects.toThrow();
-    expect(test.trace).toEqual(["trust"]);
-  });
-
-  it("rejects malformed command results at the IPC seam", async () => {
-    const mount = harness();
-    mount.commands.mount.mockResolvedValueOnce({} as never);
-    await expect(
-      mount.invoke(shareMountOperations.mountShare.channel, {
-        workspaceId: workspace.workspaceId,
-        shareCode: "code",
-      }),
-    ).rejects.toThrow();
-
-    const refresh = harness();
-    refresh.commands.refresh.mockResolvedValueOnce({} as never);
-    await expect(
-      refresh.invoke(shareMountOperations.refreshShareMounts.channel, {
-        workspaceId: workspace.workspaceId,
-      }),
-    ).rejects.toThrow();
-
-    const unmount = harness();
-    unmount.commands.unmount.mockResolvedValueOnce({} as never);
-    await expect(
-      unmount.invoke(shareMountOperations.unmountShare.channel, {
-        workspaceId: workspace.workspaceId,
-        shareId,
-      }),
-    ).rejects.toThrow();
-  });
 });

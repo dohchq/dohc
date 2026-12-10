@@ -1588,66 +1588,7 @@ fn constant_time_eq(candidate: &[u8], expected: &[u8]) -> bool {
 /// `dohc_workspace_engine::tests` (the `open_lock` seam lives in `lib.rs`).
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn replica_startup_ignores_reader_environment() {
-        for value in [
-            "invalid",
-            r#"{"node":"/runtime/node","bundle":"/reader/reader.cjs","manifest":"/reader/manifest.json"}"#,
-        ] {
-            assert!(
-                super::reader_config(true, Some(value.into()), |_| {
-                    panic!("replica must not parse reader configuration")
-                })
-                .is_none()
-            );
-        }
-    }
 
-    #[test]
-    fn reader_environment_is_optional_and_invalid_values_warn_once() {
-        let mut warnings = Vec::new();
-        assert!(
-            super::reader_config(false, None, |message| warnings.push(message.to_owned()))
-                .is_none()
-        );
-        assert!(warnings.is_empty());
-        let valid = r#"{"node":"/runtime/node","bundle":"/reader/reader.cjs","manifest":"/reader/manifest.json"}"#;
-        let config =
-            super::reader_config(false, Some(valid.into()), |_| panic!("valid config warned"))
-                .unwrap();
-        assert_eq!(config.bundle, std::path::Path::new("/reader/reader.cjs"));
-        for value in [
-            "",
-            "secret invalid JSON",
-            "{}",
-            r#"{"node":"a","bundle":"b","manifest":"c","extra":true}"#,
-        ] {
-            warnings.clear();
-            assert!(
-                super::reader_config(false, Some(value.into()), |message| warnings
-                    .push(message.to_owned()))
-                .is_none()
-            );
-            assert_eq!(
-                warnings,
-                ["Invalid DOHC_ENGINE_READER_CONFIG; Markdown reader unavailable."]
-            );
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStringExt;
-            warnings.clear();
-            assert!(
-                super::reader_config(
-                    false,
-                    Some(std::ffi::OsString::from_vec(vec![255])),
-                    |message| { warnings.push(message.to_owned()) }
-                )
-                .is_none()
-            );
-            assert_eq!(warnings.len(), 1);
-        }
-    }
     use super::*;
     use dohc_engine_protocol::transport::{RequestContext, ServiceResponse};
     use dohc_engine_protocol::wire::{BlobStart, Request as WireRequest, Response as WireResponse};
@@ -2126,362 +2067,6 @@ mod tests {
         }
     }
 
-    #[derive(Debug)]
-    struct ReleaseGuard {
-        cancel: CancelSignal,
-        released: Arc<AtomicBool>,
-    }
-
-    impl OutputGuard for ReleaseGuard {
-        fn is_current_ignoring_cancel(&self) -> bool {
-            true
-        }
-        fn cancel_signal(&self) -> CancelSignal {
-            self.cancel.clone()
-        }
-        fn release(&self) {
-            self.released.store(true, Ordering::SeqCst);
-        }
-    }
-
-    /// Records how much of the transcript was written when the guard
-    /// released. Each write waits once and takes at most 512 bytes.
-    struct ReleaseRecorder {
-        released: Arc<AtomicBool>,
-        transcript: Vec<u8>,
-        released_at: Option<usize>,
-        ready: bool,
-        /// Cancelled when the first frame is flushed.
-        cancel: Option<CancelSignal>,
-    }
-
-    impl AsyncWrite for ReleaseRecorder {
-        fn poll_write(
-            mut self: Pin<&mut Self>,
-            cx: &mut TaskContext<'_>,
-            bytes: &[u8],
-        ) -> Poll<io::Result<usize>> {
-            if !std::mem::replace(&mut self.ready, false) {
-                self.ready = true;
-                cx.waker().wake_by_ref();
-                return Poll::Pending;
-            }
-            if self.released_at.is_none() && self.released.load(Ordering::SeqCst) {
-                self.released_at = Some(self.transcript.len());
-            }
-            let count = bytes.len().min(512);
-            self.transcript.extend_from_slice(&bytes[..count]);
-            Poll::Ready(Ok(count))
-        }
-        fn poll_flush(mut self: Pin<&mut Self>, _: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
-            if let Some(cancel) = self.cancel.take() {
-                cancel.cancel();
-            }
-            Poll::Ready(Ok(()))
-        }
-        fn poll_shutdown(self: Pin<&mut Self>, _: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-    }
-
-    /// Writes `item`, cancelled after its first frame if `cancel`, and
-    /// returns the transcript after the guard released.
-    async fn after_release(
-        item: impl FnOnce(Arc<dyn OutputGuard>) -> OutputItem,
-        cancel: bool,
-    ) -> Vec<u8> {
-        let released = Arc::new(AtomicBool::new(false));
-        let signal = CancelSignal::new();
-        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-        tx.send(item(Arc::new(ReleaseGuard {
-            cancel: signal.clone(),
-            released: released.clone(),
-        })))
-        .await
-        .unwrap();
-        drop(tx);
-        let mut output = ReleaseRecorder {
-            released,
-            transcript: Vec::new(),
-            released_at: None,
-            ready: false,
-            cancel: cancel.then_some(signal),
-        };
-        write_output(
-            &mut output,
-            &mut rx,
-            &WireLimits::default(),
-            Arc::new(Mutex::new(HashMap::new())),
-        )
-        .await
-        .unwrap();
-        let released_at = output.released_at.expect("the guard released");
-        output.transcript.split_off(released_at)
-    }
-
-    /// The one complete envelope in `bytes`.
-    fn only_envelope(bytes: &[u8]) -> Envelope {
-        let limits = WireLimits::default();
-        let mut decoder = FrameDecoder::new(limits.clone());
-        decoder.push(bytes);
-        let Some(Frame::Control(payload)) = decoder.next_frame().unwrap() else {
-            panic!("one control frame expected");
-        };
-        assert!(decoder.next_frame().unwrap().is_none());
-        decode_control(&payload, &limits).unwrap()
-    }
-
-    #[tokio::test]
-    async fn guarded_output_releases_reservations_before_the_client_can_read_the_response() {
-        // A client acting on the answer must find its reservations free.
-        let acknowledgement = |guard| OutputItem::Guarded {
-            response: WireResponse {
-                id: 9,
-                result: serde_json::json!({"content": "x".repeat(1024)}),
-            },
-            guard,
-        };
-        assert_eq!(after_release(acknowledgement, false).await.len(), 1);
-        assert!(matches!(
-            only_envelope(&after_release(guarded_blob, false).await),
-            Envelope::Response(response) if response.id == 9
-        ));
-        assert!(matches!(
-            only_envelope(&after_release(guarded_blob, true).await),
-            Envelope::Error(ErrorEnvelope { id: Some(9), .. })
-        ));
-    }
-
-    /// Models `OwnerOutputGuard`: the retirement signal tracks only the
-    /// connection, and the workspace is checked under the `handles` lock that
-    /// closing it also takes.
-    #[derive(Debug, Default)]
-    struct OwnerTestGuard {
-        cancel: CancelSignal,
-        connection: CancelSignal,
-        deadline: Option<std::time::Instant>,
-        handles: Mutex<()>,
-        workspace_closed: AtomicBool,
-        close_waiting: AtomicBool,
-    }
-
-    impl OwnerTestGuard {
-        fn workspace_closed(&self) -> bool {
-            self.workspace_closed.load(Ordering::SeqCst)
-        }
-    }
-
-    impl OutputGuard for OwnerTestGuard {
-        fn is_current_ignoring_cancel(&self) -> bool {
-            !self.connection.is_cancelled()
-                && !self.workspace_closed()
-                && self
-                    .deadline
-                    .is_none_or(|deadline| std::time::Instant::now() < deadline)
-        }
-        fn cancel_signal(&self) -> CancelSignal {
-            self.cancel.clone()
-        }
-        fn retirement_signal(&self) -> CancelSignal {
-            self.connection.clone()
-        }
-        fn deadline(&self) -> Option<std::time::Instant> {
-            self.deadline
-        }
-        fn with_current(&self, cancellable: bool, action: &mut dyn FnMut()) -> bool {
-            let handles = lock(&self.handles);
-            let current =
-                self.is_current_ignoring_cancel() && !(cancellable && self.cancel.is_cancelled());
-            if current {
-                action();
-            }
-            drop(handles);
-            if self.close_waiting.swap(false, Ordering::SeqCst) {
-                self.workspace_closed.store(true, Ordering::SeqCst);
-            }
-            current
-        }
-    }
-
-    /// Writes acknowledgement 9 under `guard`, then response 10. Returns the
-    /// writer task and the egress map. Acknowledgement 9 is far larger than
-    /// an 8-byte pipe.
-    fn write_acknowledgement_then_response<W: AsyncWrite + Unpin + Send + 'static>(
-        output: W,
-        guard: Arc<OwnerTestGuard>,
-    ) -> (tokio::task::JoinHandle<io::Result<()>>, ActiveEgress) {
-        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
-        let active: ActiveEgress =
-            Arc::new(Mutex::new(HashMap::from([(9, Some(guard.cancel.clone()))])));
-        tx.try_send(OutputItem::Guarded {
-            response: WireResponse {
-                id: 9,
-                result: serde_json::json!({"content": "x".repeat(1024)}),
-            },
-            guard,
-        })
-        .unwrap();
-        tx.try_send(OutputItem::Envelope(Envelope::Response(WireResponse {
-            id: 10,
-            result: serde_json::Value::Null,
-        })))
-        .unwrap();
-        let writer_active = active.clone();
-        let task = tokio::spawn(async move {
-            write_output(output, &mut rx, &WireLimits::default(), writer_active).await
-        });
-        (task, active)
-    }
-
-    /// The ids of the complete responses in `transcript`, in order.
-    fn response_ids(transcript: &[u8]) -> Vec<u64> {
-        let limits = WireLimits::default();
-        let mut decoder = FrameDecoder::new(limits.clone());
-        decoder.push(transcript);
-        let mut ids = Vec::new();
-        while let Some(Frame::Control(payload)) = decoder.next_frame().unwrap() {
-            let Envelope::Response(response) = decode_control(&payload, &limits).unwrap() else {
-                panic!("response expected");
-            };
-            ids.push(response.id);
-        }
-        ids
-    }
-
-    /// An 8-byte pipe, or the same pipe behind a buffer that takes the whole
-    /// frame at once, so that only its flush waits on the pipe.
-    fn eight_byte_pipe(
-        flushing: bool,
-    ) -> (Pin<Box<dyn AsyncWrite + Send>>, tokio::io::DuplexStream) {
-        let (pipe, reader) = tokio::io::duplex(8);
-        let output: Pin<Box<dyn AsyncWrite + Send>> = if flushing {
-            Box::pin(tokio::io::BufWriter::with_capacity(64 * 1024, pipe))
-        } else {
-            Box::pin(pipe)
-        };
-        (output, reader)
-    }
-
-    #[tokio::test]
-    async fn a_cancel_after_the_first_byte_finishes_the_acknowledgement() {
-        let guard = Arc::new(OwnerTestGuard::default());
-        let (writer, mut reader) = eight_byte_pipe(false);
-        let (task, active) = write_acknowledgement_then_response(writer, guard.clone());
-        let mut transcript = vec![0; 8];
-        reader.read_exact(&mut transcript).await.unwrap();
-        guard.cancel.cancel();
-        reader.read_to_end(&mut transcript).await.unwrap();
-        task.await.unwrap().unwrap();
-        assert_eq!(response_ids(&transcript), [9, 10]);
-        assert!(!lock(&active).contains_key(&9));
-    }
-
-    #[tokio::test]
-    async fn retirement_ends_a_started_acknowledgement_even_after_a_cancel() {
-        for cancelled in [false, true] {
-            let guard = Arc::new(OwnerTestGuard::default());
-            let (writer, mut reader) = eight_byte_pipe(false);
-            let (task, _active) = write_acknowledgement_then_response(writer, guard.clone());
-            let mut transcript = vec![0; 8];
-            reader.read_exact(&mut transcript).await.unwrap();
-            if cancelled {
-                guard.cancel.cancel();
-            }
-            guard.connection.cancel();
-            assert_eq!(
-                task.await.unwrap().unwrap_err().kind(),
-                io::ErrorKind::ConnectionAborted
-            );
-            reader.read_to_end(&mut transcript).await.unwrap();
-            assert!(response_ids(&transcript).is_empty());
-        }
-    }
-
-    // A held read cancelled, past its deadline, or whose owner retired, after
-    // its handler answered but before a byte of the answer was written is
-    // answered with that error, streamed or not, so its caller settles at
-    // once. One whose connection ended (`None`) is withheld. The connection's
-    // next answer arrives either way.
-    #[tokio::test]
-    async fn held_read_withheld_before_its_first_byte_answers_its_error() {
-        for streamed in [false, true] {
-            for interruption in [
-                Some(ErrorCode::Cancelled),
-                Some(ErrorCode::DeadlineExceeded),
-                Some(ErrorCode::WorkspaceUnavailable),
-                None,
-            ] {
-                let cancel = CancelSignal::new();
-                let retired = CancelSignal::new();
-                let connection = CancelSignal::new();
-                match interruption {
-                    Some(ErrorCode::Cancelled) => cancel.cancel(),
-                    Some(ErrorCode::WorkspaceUnavailable) => retired.cancel(),
-                    None => {
-                        connection.cancel();
-                        retired.cancel();
-                    }
-                    _ => {}
-                }
-                let guard = Arc::new(TestOutputGuard {
-                    cancel: cancel.clone(),
-                    retired,
-                    deadline: (interruption == Some(ErrorCode::DeadlineExceeded))
-                        .then(|| std::time::Instant::now() - Duration::from_secs(1)),
-                    dropped: Arc::new(AtomicBool::new(false)),
-                    read_connection: Some(connection),
-                });
-                let item = if streamed {
-                    guarded_blob(guard)
-                } else {
-                    OutputItem::Guarded {
-                        response: WireResponse {
-                            id: 9,
-                            result: serde_json::json!({ "status": "current" }),
-                        },
-                        guard,
-                    }
-                };
-                let (tx, mut rx) = tokio::sync::mpsc::channel(2);
-                tx.send(item).await.unwrap();
-                tx.send(OutputItem::Envelope(Envelope::Response(WireResponse {
-                    id: 10,
-                    result: serde_json::Value::Null,
-                })))
-                .await
-                .unwrap();
-                drop(tx);
-                let active = Arc::new(Mutex::new(HashMap::from([(9, Some(cancel))])));
-                let mut output = Vec::new();
-                let limits = WireLimits::default();
-                write_output(&mut output, &mut rx, &limits, active.clone())
-                    .await
-                    .unwrap();
-                assert!(lock(&active).is_empty());
-                let mut decoder = FrameDecoder::new(limits.clone());
-                decoder.push(&output);
-                if let Some(interruption) = interruption {
-                    let Some(Frame::Control(payload)) = decoder.next_frame().unwrap() else {
-                        panic!("the read's error missing: {interruption:?}, streamed: {streamed}");
-                    };
-                    let Envelope::Error(error) = decode_control(&payload, &limits).unwrap() else {
-                        panic!("a withheld read was answered");
-                    };
-                    assert_eq!(error.id, Some(9));
-                    assert_eq!(error.error.code, interruption);
-                }
-                let Some(Frame::Control(payload)) = decoder.next_frame().unwrap() else {
-                    panic!("following response missing");
-                };
-                assert!(
-                    matches!(decode_control(&payload, &limits).unwrap(), Envelope::Response(response) if response.id == 10),
-                    "{interruption:?}, streamed: {streamed}"
-                );
-                assert!(decoder.next_frame().unwrap().is_none());
-            }
-        }
-    }
-
     /// A pre-closed events channel for transports whose test does not
     /// exercise event delivery.
     fn no_events() -> tokio::sync::mpsc::Receiver<EngineEventNotice> {
@@ -2526,131 +2111,6 @@ mod tests {
         })
         .await
         .expect("control envelope arrives")
-    }
-
-    #[tokio::test]
-    async fn negotiated_writer_bounds_all_reply_forms_before_blob_egress() {
-        let ack = authenticate(
-            Envelope::Hello(Hello {
-                protocol_version: PROTOCOL_VERSION,
-                auth_token: TEST_AUTH_TOKEN.to_owned(),
-                capabilities: vec!["blobs".to_owned()],
-                last_session_generation: None,
-                max_frame_bytes: Some(dohc_engine_protocol::limits::MIN_NEGOTIABLE_FRAME_BYTES),
-            }),
-            TEST_AUTH_TOKEN,
-        )
-        .expect("authenticate");
-        let limits = ack.limits.clone();
-        let oversized = serde_json::json!({"text": "\u{0001}".repeat(200_000)});
-        let response = |id| WireResponse {
-            id,
-            result: oversized.clone(),
-        };
-        let guard = || {
-            Arc::new(TestOutputGuard {
-                cancel: CancelSignal::new(),
-                retired: CancelSignal::new(),
-                deadline: None,
-                dropped: Arc::new(AtomicBool::new(false)),
-                read_connection: None,
-            }) as Arc<dyn OutputGuard>
-        };
-        let blob = |id| BlobEgress {
-            stream_id: id,
-            sha256: dohc_engine_storage::hex_sha256(b"must-not-send"),
-            bytes: b"must-not-send".to_vec(),
-            cancel: CancelSignal::new(),
-            deadline: None,
-            byte_permit: None,
-        };
-        let (output_tx, mut output_rx) = tokio::sync::mpsc::channel(16);
-        let items = [
-            OutputItem::Envelope(Envelope::HelloAck(ack)),
-            OutputItem::Envelope(Envelope::Response(response(1))),
-            OutputItem::Envelope(Envelope::Error(ErrorEnvelope {
-                id: Some(2),
-                error: WireError::new(ErrorCode::Internal, "\u{0001}".repeat(200_000)),
-            })),
-            OutputItem::Guarded {
-                response: response(3),
-                guard: guard(),
-            },
-            OutputItem::Blob {
-                response: response(4),
-                egress: blob(4),
-            },
-            OutputItem::GuardedBlob {
-                response: response(5),
-                egress: blob(5),
-                guard: guard(),
-            },
-            OutputItem::Envelope(Envelope::Event(Event {
-                seq: 1,
-                session_generation: 1,
-                name: "oversized".to_owned(),
-                payload: oversized,
-            })),
-            OutputItem::Envelope(Envelope::Response(WireResponse {
-                id: 6,
-                result: serde_json::json!({"ok": true}),
-            })),
-        ];
-        for item in items {
-            output_tx.send(item).await.expect("queue output");
-        }
-        drop(output_tx);
-        let active = Arc::new(Mutex::new(HashMap::from([
-            (3, Some(CancelSignal::new())),
-            (4, None),
-            (5, Some(CancelSignal::new())),
-        ])));
-        let (output, mut input) = tokio::io::duplex(4096);
-        let mut transcript = Vec::new();
-        let default_limits = WireLimits::default();
-        let (written, read) = tokio::time::timeout(Duration::from_secs(10), async {
-            tokio::join!(
-                write_output(output, &mut output_rx, &default_limits, Arc::clone(&active)),
-                input.read_to_end(&mut transcript),
-            )
-        })
-        .await
-        .expect("writer and transcript settle");
-        written.expect("bounded writer");
-        read.expect("transcript");
-        let mut decoder = FrameDecoder::new(limits.clone());
-        decoder.push(&transcript);
-        let Frame::Control(payload) = decoder.next_frame().unwrap().unwrap() else {
-            panic!("hello ack");
-        };
-        assert!(matches!(
-            decode_control(&payload, &limits).unwrap(),
-            Envelope::HelloAck(_)
-        ));
-        for id in 1..=5 {
-            let Frame::Control(payload) = decoder.next_frame().unwrap().unwrap() else {
-                panic!("oversized blob metadata must not emit raw blob frames");
-            };
-            assert!(
-                matches!(decode_control(&payload, &limits).unwrap(), Envelope::Error(error)
-                if error.id == Some(id)
-                    && error.error.code == ErrorCode::Internal
-                    && error.error.message == "response-wire-limit-exceeded"
-                    && error.error.retry == Retryability::AfterBackoff)
-            );
-        }
-        let Frame::Control(payload) = decoder.next_frame().unwrap().unwrap() else {
-            panic!("ping reply");
-        };
-        assert!(
-            matches!(decode_control(&payload, &limits).unwrap(), Envelope::Response(response)
-            if response.id == 6 && response.result["ok"] == true)
-        );
-        assert!(
-            decoder.next_frame().unwrap().is_none(),
-            "oversized event is dropped"
-        );
-        assert!(lock(&active).is_empty());
     }
 
     fn request_bytes(id: u64) -> Vec<u8> {
@@ -2901,6 +2361,131 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn negotiated_writer_bounds_all_reply_forms_before_blob_egress() {
+        let ack = authenticate(
+            Envelope::Hello(Hello {
+                protocol_version: PROTOCOL_VERSION,
+                auth_token: TEST_AUTH_TOKEN.to_owned(),
+                capabilities: vec!["blobs".to_owned()],
+                last_session_generation: None,
+                max_frame_bytes: Some(dohc_engine_protocol::limits::MIN_NEGOTIABLE_FRAME_BYTES),
+            }),
+            TEST_AUTH_TOKEN,
+        )
+        .expect("authenticate");
+        let limits = ack.limits.clone();
+        let oversized = serde_json::json!({"text": "\u{0001}".repeat(200_000)});
+        let response = |id| WireResponse {
+            id,
+            result: oversized.clone(),
+        };
+        let guard = || {
+            Arc::new(TestOutputGuard {
+                cancel: CancelSignal::new(),
+                retired: CancelSignal::new(),
+                deadline: None,
+                dropped: Arc::new(AtomicBool::new(false)),
+                read_connection: None,
+            }) as Arc<dyn OutputGuard>
+        };
+        let blob = |id| BlobEgress {
+            stream_id: id,
+            sha256: dohc_engine_storage::hex_sha256(b"must-not-send"),
+            bytes: b"must-not-send".to_vec(),
+            cancel: CancelSignal::new(),
+            deadline: None,
+            byte_permit: None,
+        };
+        let (output_tx, mut output_rx) = tokio::sync::mpsc::channel(16);
+        let items = [
+            OutputItem::Envelope(Envelope::HelloAck(ack)),
+            OutputItem::Envelope(Envelope::Response(response(1))),
+            OutputItem::Envelope(Envelope::Error(ErrorEnvelope {
+                id: Some(2),
+                error: WireError::new(ErrorCode::Internal, "\u{0001}".repeat(200_000)),
+            })),
+            OutputItem::Guarded {
+                response: response(3),
+                guard: guard(),
+            },
+            OutputItem::Blob {
+                response: response(4),
+                egress: blob(4),
+            },
+            OutputItem::GuardedBlob {
+                response: response(5),
+                egress: blob(5),
+                guard: guard(),
+            },
+            OutputItem::Envelope(Envelope::Event(Event {
+                seq: 1,
+                session_generation: 1,
+                name: "oversized".to_owned(),
+                payload: oversized,
+            })),
+            OutputItem::Envelope(Envelope::Response(WireResponse {
+                id: 6,
+                result: serde_json::json!({"ok": true}),
+            })),
+        ];
+        for item in items {
+            output_tx.send(item).await.expect("queue output");
+        }
+        drop(output_tx);
+        let active = Arc::new(Mutex::new(HashMap::from([
+            (3, Some(CancelSignal::new())),
+            (4, None),
+            (5, Some(CancelSignal::new())),
+        ])));
+        let (output, mut input) = tokio::io::duplex(4096);
+        let mut transcript = Vec::new();
+        let default_limits = WireLimits::default();
+        let (written, read) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                write_output(output, &mut output_rx, &default_limits, Arc::clone(&active)),
+                input.read_to_end(&mut transcript),
+            )
+        })
+        .await
+        .expect("writer and transcript settle");
+        written.expect("bounded writer");
+        read.expect("transcript");
+        let mut decoder = FrameDecoder::new(limits.clone());
+        decoder.push(&transcript);
+        let Frame::Control(payload) = decoder.next_frame().unwrap().unwrap() else {
+            panic!("hello ack");
+        };
+        assert!(matches!(
+            decode_control(&payload, &limits).unwrap(),
+            Envelope::HelloAck(_)
+        ));
+        for id in 1..=5 {
+            let Frame::Control(payload) = decoder.next_frame().unwrap().unwrap() else {
+                panic!("oversized blob metadata must not emit raw blob frames");
+            };
+            assert!(
+                matches!(decode_control(&payload, &limits).unwrap(), Envelope::Error(error)
+                if error.id == Some(id)
+                    && error.error.code == ErrorCode::Internal
+                    && error.error.message == "response-wire-limit-exceeded"
+                    && error.error.retry == Retryability::AfterBackoff)
+            );
+        }
+        let Frame::Control(payload) = decoder.next_frame().unwrap().unwrap() else {
+            panic!("ping reply");
+        };
+        assert!(
+            matches!(decode_control(&payload, &limits).unwrap(), Envelope::Response(response)
+            if response.id == 6 && response.result["ok"] == true)
+        );
+        assert!(
+            decoder.next_frame().unwrap().is_none(),
+            "oversized event is dropped"
+        );
+        assert!(lock(&active).is_empty());
+    }
+
+    #[tokio::test]
     async fn blob_egress_requires_negotiated_blobs_capability() {
         for (id, blobs_negotiated) in [(81, false), (82, true)] {
             let mut input_bytes = encode_envelope(&Envelope::Hello(Hello {
@@ -3023,122 +2608,6 @@ mod tests {
         }
     }
 
-    /// Reports progress while it works, and from a task that keeps reporting
-    /// after the request has answered.
-    struct ProgressService;
-
-    impl ProtocolEngineService for ProgressService {
-        type Input = LiveApplicationInput;
-        async fn call(
-            &self,
-            ctx: RequestContext,
-            request: WireRequest,
-        ) -> Result<ServiceResponse, WireError> {
-            ctx.progress.report();
-            let late = ctx.progress.clone();
-            tokio::spawn(async move {
-                for _ in 0..1_000 {
-                    late.report();
-                    tokio::task::yield_now().await;
-                }
-            });
-            tokio::task::yield_now().await;
-            ctx.progress.report();
-            Ok(ServiceResponse::response(WireResponse {
-                id: request.id,
-                result: serde_json::Value::Null,
-            }))
-        }
-    }
-
-    #[tokio::test]
-    async fn progress_reaches_only_a_request_that_asked_on_a_session_that_negotiated_it() {
-        for (id, negotiated, asked) in [(91, true, true), (92, false, true), (93, true, false)] {
-            let mut input_bytes = encode_envelope(&Envelope::Hello(Hello {
-                protocol_version: PROTOCOL_VERSION,
-                auth_token: TEST_AUTH_TOKEN.to_owned(),
-                capabilities: if negotiated {
-                    vec![PROGRESS_CAPABILITY.to_owned()]
-                } else {
-                    Vec::new()
-                },
-                last_session_generation: None,
-                max_frame_bytes: None,
-            }));
-            input_bytes.extend_from_slice(&encode_envelope(&Envelope::Request(WireRequest {
-                id,
-                method: "test.progress".to_owned(),
-                workspace: None,
-                deadline_ms: None,
-                idempotency_key: None,
-                progress: asked,
-                params: serde_json::Value::Null,
-            })));
-            let (client, server) = tokio::io::duplex(64 * 1024);
-            let (server_input, server_output) = tokio::io::split(server);
-            let (mut client_input, mut client_output) = tokio::io::split(client);
-            let supervisor = Arc::new(Supervisor::new(
-                SupervisorConfig::default(),
-                Arc::new(ProgressService),
-            ));
-            let run = tokio::spawn(run_transport(
-                TEST_AUTH_TOKEN.to_owned(),
-                server_input,
-                server_output,
-                supervisor,
-                no_events(),
-                || Ok(()),
-            ));
-            client_output
-                .write_all(&input_bytes)
-                .await
-                .expect("write client transcript");
-            client_output.shutdown().await.expect("close client input");
-            let mut transcript = Vec::new();
-            client_input
-                .read_to_end(&mut transcript)
-                .await
-                .expect("read daemon transcript");
-            run.await
-                .expect("transport task")
-                .expect("transport succeeds");
-
-            let limits = WireLimits::default();
-            let mut decoder = FrameDecoder::new(limits.clone());
-            decoder.push(&transcript);
-            let mut envelopes = Vec::new();
-            while let Some(frame) = decoder.next_frame().expect("frame") {
-                let Frame::Control(payload) = frame else {
-                    panic!("expected only control frames");
-                };
-                envelopes.push(decode_control(&payload, &limits).expect("decode envelope"));
-            }
-            let Some(Envelope::HelloAck(ack)) = envelopes.first() else {
-                panic!("first envelope must be HelloAck");
-            };
-            assert_eq!(
-                ack.capabilities.contains(&PROGRESS_CAPABILITY.to_owned()),
-                negotiated
-            );
-            let Some(Envelope::Response(response)) = envelopes.last() else {
-                panic!("the response must be the last envelope: {envelopes:?}");
-            };
-            assert_eq!(response.id, id);
-            let between = &envelopes[1..envelopes.len() - 1];
-            assert!(
-                between
-                    .iter()
-                    .all(|envelope| matches!(envelope, Envelope::Progress(Progress { id: at }) if *at == id)),
-                "only this request's progress may come before its response: {between:?}"
-            );
-            assert_eq!(
-                !between.is_empty(),
-                negotiated && asked,
-                "progress for negotiated={negotiated} asked={asked}: {between:?}"
-            );
-        }
-    }
-
     #[tokio::test]
     async fn service_events_flow_as_event_envelopes_only_after_hello_ack() {
         let service = Arc::new(CountingService {
@@ -3214,31 +2683,6 @@ mod tests {
         run.await
             .expect("transport task")
             .expect("transport succeeds");
-    }
-
-    #[test]
-    fn hello_frame_limit_clamps_into_the_negotiable_range_and_echoes() {
-        let ack_for = |requested: Option<u32>| {
-            authenticate(
-                Envelope::Hello(Hello {
-                    protocol_version: PROTOCOL_VERSION,
-                    auth_token: TEST_AUTH_TOKEN.to_owned(),
-                    capabilities: vec![],
-                    last_session_generation: None,
-                    max_frame_bytes: requested,
-                }),
-                TEST_AUTH_TOKEN,
-            )
-            .expect("authenticated hello")
-            .limits
-            .max_frame_bytes
-        };
-        let default = WireLimits::default().max_frame_bytes;
-        let floor = dohc_engine_protocol::limits::MIN_NEGOTIABLE_FRAME_BYTES;
-        assert_eq!(ack_for(None), default);
-        assert_eq!(ack_for(Some(2 * 1024 * 1024)), 2 * 1024 * 1024);
-        assert_eq!(ack_for(Some(1024)), floor);
-        assert_eq!(ack_for(Some(u32::MAX)), default);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

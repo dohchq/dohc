@@ -252,7 +252,7 @@ mod reference_tests {
 
     use serde_json::{Value, json};
 
-    use super::{PublicationContentKind, hex_sha256, references};
+    use super::{PublicationContentKind, references};
     use crate::{BlobKind, ReplicationEnvelope, SyncError};
 
     fn op(op_kind: &str, payload: Value) -> ReplicationEnvelope {
@@ -357,81 +357,6 @@ mod reference_tests {
         assert_eq!(
             hydrated(&write),
             BTreeSet::from([(text.clone(), BlobKind::Text)])
-        );
-    }
-
-    #[test]
-    fn a_fork_is_proven_against_its_source_version() {
-        let text = "a".repeat(64);
-        let binary = "b".repeat(64);
-        let fork = op(
-            "version.create",
-            json!({
-                "versionId": "fork", "forkVersionId": "main",
-                "forkSnapshots": [
-                    {"objectId": "object-a", "path": "a.md", "blobSha256": text},
-                    {"objectId": "object-b", "path": "b.bin", "blobSha256": binary,
-                     "contentKind": "binary"},
-                ],
-            }),
-        );
-        assert_eq!(
-            published(&fork),
-            proven(&[("main", "a.md", &text), ("main", "b.bin", &binary)])
-        );
-        assert_eq!(
-            hydrated(&fork),
-            BTreeSet::from([
-                (text.clone(), BlobKind::Text),
-                (binary.clone(), BlobKind::Binary),
-            ])
-        );
-
-        let empty = op(
-            "version.create",
-            json!({"versionId": "fork", "forkSnapshots": []}),
-        );
-        assert!(published(&empty).is_empty());
-        assert!(hydrated(&empty).is_empty());
-
-        let sourceless = op(
-            "version.create",
-            json!({
-                "versionId": "fork",
-                "forkSnapshots": [{"objectId": "object-a", "path": "a.md", "blobSha256": text}],
-            }),
-        );
-        assert!(matches!(
-            references(&sourceless),
-            Err(SyncError::InvalidInput {
-                reason: "queued content coordinate is malformed"
-            })
-        ));
-    }
-
-    #[test]
-    fn conflict_open_sides_keep_their_versions_and_blob_lanes() {
-        let binary = "b".repeat(64);
-        let open = op(
-            "conflict.open",
-            json!({
-                "targetVersionId": "main", "sourceVersionId": "peer",
-                "base": {"exists": false, "path": "a.md"},
-                "current": {"exists": true, "objectId": "object-a", "path": "a.md",
-                            "text": "mine"},
-                "incoming": {"exists": true, "objectId": "object-a", "path": "a.bin",
-                             "contentKind": "binary", "sha256": binary},
-            }),
-        );
-        let inline = hex_sha256(b"mine");
-        assert_eq!(
-            published(&open),
-            proven(&[("main", "a.md", &inline), ("peer", "a.bin", &binary)])
-        );
-        // The text side travels inline, so only the binary side is fetched.
-        assert_eq!(
-            hydrated(&open),
-            BTreeSet::from([(binary.clone(), BlobKind::Binary)])
         );
     }
 

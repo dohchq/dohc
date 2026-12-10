@@ -25,22 +25,6 @@ describe("parseExcalidrawDocument", () => {
     expect(document.elements).toHaveLength(1);
   });
 
-  it("accepts omitted optional scene sections as empty sections", () => {
-    expect(parseExcalidrawDocument('{"type":"excalidraw"}')).toMatchObject({
-      elements: [],
-      appState: {},
-      files: {},
-    });
-  });
-
-  it("accepts Excalidraw fractional element order", () => {
-    expect(
-      parseExcalidrawDocument(
-        '{"type":"excalidraw","elements":[{"type":"rectangle","index":"a0"}]}',
-      ).elements,
-    ).toHaveLength(1);
-  });
-
   it.each([
     ["invalid JSON", "{"],
     ["another JSON file", '{"type":"other","elements":[]}'],

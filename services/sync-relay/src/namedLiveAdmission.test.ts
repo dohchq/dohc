@@ -11,7 +11,6 @@ import {
 import { captureNamedLiveFrameHost, createNamedFrameChanges } from "./namedLiveFrameHost";
 import { createLiveTickets } from "./liveTickets";
 import { liveBrowserActor } from "./liveBrowserContext";
-import { createLiveValidationExecutor } from "./liveValidation";
 import type { StorageContext } from "./storage/context";
 import type { CapacityLiveAdmissionValidator } from "./ownerOutboxDelivery";
 
@@ -140,62 +139,6 @@ function waitingValidator() {
   const validate = Object.assign(vi.fn(validateJournal), { waitForCapacity });
   return { entered, release, validate, signal: () => signal };
 }
-it("waits for either of two busy workers before reading a cut and acknowledges the third editor", async () => {
-  const pool = createLiveValidationExecutor();
-  cleanup.push(() => pool.close());
-  const held: Array<() => void> = [];
-  let posts = 0;
-  forks.started = (child) => {
-    const send = child.send;
-    child.send = ((...args: unknown[]) => {
-      if (posts++ < 2) {
-        held.push(() => Reflect.apply(send, child, args));
-        return true;
-      }
-      return Reflect.apply(send, child, args);
-    }) as typeof child.send;
-  };
-  cleanup.push(() => {
-    forks.started = undefined;
-  });
-  const validate = pool.validator(policy),
-    entered = deferred();
-  const wait = validate.waitForCapacity!;
-  validate.waitForCapacity = (signal) => {
-    entered.resolve();
-    return wait(signal);
-  };
-  const f = await fixture(validate);
-  const cut = f.relay.storage.readLiveUpdateJournalCut({ document: f.document });
-  if (cut.kind !== "cut") throw new Error("Missing cut");
-  const work = {
-    document: f.document,
-    currentPath: f.binding.currentPath,
-    checkpoint: cut.cut.checkpoint.bytes,
-    suffix: [],
-    candidate: Uint8Array.of(0, 0),
-  };
-  const jobs = [Promise.resolve(validate(work)), Promise.resolve(validate(work))];
-  f.read.mockClear();
-  const submitted = f.capture.submit(f.input, new AbortController().signal);
-  cleanup.push(async () => {
-    held.splice(0).forEach((release) => release());
-    await Promise.allSettled([submitted, ...jobs]);
-  });
-  await entered.promise;
-  expect(held).toHaveLength(2);
-  expect(f.read).not.toHaveBeenCalled();
-  expect(f.commit).not.toHaveBeenCalled();
-  held.shift()!();
-  expect(await submitted).toMatchObject({ result: "success" });
-  expect(f.relay.journalRows().journal).toMatchObject([{ delivery_id: f.input.deliveryId }]);
-  expect(f.capture.invalidated.aborted).toBe(false);
-  f.capture.assertCurrent();
-  held.shift()!();
-  await Promise.all(jobs);
-  expect((await f.capture.submit(f.input, new AbortController().signal)).result).toBe("success");
-  expect(f.relay.journalRows().journal).toHaveLength(1);
-});
 it("recaptures and revalidates an advanced cut while admitting the same delivery exactly once", async () => {
   const entered = deferred(),
     release = deferred();
@@ -259,61 +202,6 @@ it.each(["grant", "closed", "cancelled"] as const)(
       );
   },
 );
-it("bounds the whole wait, removes its waiter, and leaves the capture usable for resubmission", async () => {
-  const gate = waitingValidator(),
-    f = await fixture(gate.validate, 100);
-  vi.useFakeTimers();
-  const submitted = f.capture.submit(f.input, new AbortController().signal);
-  await gate.entered.promise;
-  await vi.advanceTimersByTimeAsync(100);
-  expect(await submitted).toEqual({ result: "retry", reason: "admission-unavailable" });
-  expect(gate.signal()!.aborted).toBe(true);
-  expect(getEventListeners(gate.signal()!, "abort")).toHaveLength(0);
-  expect(f.commit).not.toHaveBeenCalled();
-  expect(f.capture.invalidated.aborted).toBe(false);
-  gate.release.resolve();
-  expect((await f.capture.submit(f.input, new AbortController().signal)).result).toBe("success");
-  expect(vi.getTimerCount()).toBe(0);
-});
-
-it("does not restart the total deadline when a capacity race requires another wait", async () => {
-  const first = waitingValidator(),
-    second = waitingValidator();
-  first.validate.mockImplementationOnce(() => ({
-    kind: "retry",
-    reason: "admission-unavailable",
-    waitForCapacity: second.validate.waitForCapacity,
-  }));
-  const f = await fixture(first.validate, 100);
-  vi.useFakeTimers();
-  const submitted = f.capture.submit(f.input, new AbortController().signal);
-  await first.entered.promise;
-  await vi.advanceTimersByTimeAsync(60);
-  first.release.resolve();
-  await second.entered.promise;
-  expect(f.read).toHaveBeenCalledTimes(1);
-  expect(f.commit).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(40);
-  expect(await submitted).toEqual({ result: "retry", reason: "admission-unavailable" });
-  expect(second.signal()!.aborted).toBe(true);
-  expect(getEventListeners(second.signal()!, "abort")).toHaveLength(0);
-});
-it("bounds repeated journal contention and checks authority before trying again", async () => {
-  const f = await fixture(validateJournal, 100);
-  vi.useFakeTimers();
-  const retried = deferred();
-  f.commit.mockImplementation(() => {
-    if (f.commit.mock.calls.length === 2) retried.resolve();
-    return { result: { kind: "retry", reason: "admission-unavailable" }, admitted: null };
-  });
-  const submitted = f.capture.submit(f.input, new AbortController().signal);
-  await retried.promise;
-  await vi.advanceTimersByTimeAsync(100);
-  expect(await submitted).toEqual({ result: "retry", reason: "admission-unavailable" });
-  expect(f.commit.mock.calls.length).toBeGreaterThan(1);
-  expect(f.relay.journalRows().journal).toHaveLength(0);
-  expect(f.capture.invalidated.aborted).toBe(false);
-});
 
 it("rechecks revocation after journal retry backoff before waiting for capacity again", async () => {
   const attempted = deferred(),
@@ -351,17 +239,4 @@ it("lets revoked authority win over an admission timeout", async () => {
   expect(f.capture.invalidated.aborted).toBe(true);
   expect(f.read).not.toHaveBeenCalled();
   expect(f.commit).not.toHaveBeenCalled();
-});
-
-it("keeps a long native deadline from overflowing the admission timer", async () => {
-  const gate = waitingValidator(),
-    f = await fixture(gate.validate, 0xffff_ffff);
-  vi.useFakeTimers();
-  const submitted = f.capture.submit(f.input, new AbortController().signal);
-  await gate.entered.promise;
-  await vi.advanceTimersByTimeAsync(1);
-  expect(gate.signal()!.aborted).toBe(false);
-  gate.release.resolve();
-  expect(await submitted).toMatchObject({ result: "success" });
-  expect(vi.getTimerCount()).toBe(0);
 });

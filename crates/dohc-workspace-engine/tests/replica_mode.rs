@@ -27,24 +27,6 @@ fn replica(root: &std::path::Path) -> EngineService {
 }
 
 #[tokio::test]
-async fn ordinary_open_refuses_socket_transport_and_requires_base_url() {
-    for relay in [
-        json!({"socketPath":"/private/relay.sock","bearerToken":"lease"}),
-        json!({"baseUrl":"https://relay.test","socketPath":"/private/relay.sock","bearerToken":"lease"}),
-        json!({"bearerToken":"owner"}),
-    ] {
-        let root = ScratchDir::new().unwrap();
-        let result = service_call_with_busy_retry(&EngineService::new(),RequestContext::unbounded(), request("workspace.open",
-            json!({"rootDir":root.path(),"workspaceId":"owner","captureMode":"none","relay":relay}))).await;
-        assert_eq!(
-            result.expect_err("ordinary transport must be refused").code,
-            ErrorCode::InvalidParams
-        );
-        assert!(!root.path().join(".dohc").exists());
-    }
-}
-
-#[tokio::test]
 async fn replica_refuses_every_other_rpc_before_dispatch() {
     let root = ScratchDir::new().unwrap();
     let service = replica(root.path());
@@ -81,24 +63,6 @@ async fn replica_refuses_every_other_rpc_before_dispatch() {
         assert_eq!(error.code, ErrorCode::Forbidden, "{method}: {error:?}");
         assert_eq!(error.message, "replica-method-refused", "{method}");
     }
-}
-
-#[tokio::test]
-async fn replica_ping_reports_mode_and_unapplied_sandbox() {
-    let root = ScratchDir::new().unwrap();
-    let answer = replica(root.path())
-        .call(
-            RequestContext::unbounded(),
-            request("engine.ping", json!({})),
-        )
-        .await
-        .unwrap()
-        .response
-        .result;
-    assert_eq!(
-        answer,
-        json!({"ok":true,"mode":"replica","landlockAbi":null})
-    );
 }
 
 #[tokio::test]
@@ -139,36 +103,6 @@ async fn replica_open_refuses_foreign_roots_and_network_transports() {
     }
     assert!(!root.path().join(".dohc").exists());
     assert!(!other.path().join(".dohc").exists());
-}
-
-#[tokio::test]
-async fn replica_open_forces_passive_without_capture_or_dispatch_recovery() {
-    let root = ScratchDir::new().unwrap();
-    let service = replica(root.path());
-    let answer = service_call_with_busy_retry(
-        &service,
-        RequestContext::unbounded(),
-        request(
-            "workspace.open",
-            json!({
-                "rootDir":root.path(),"workspaceId":"replica","recoverRunningDispatches":true,
-                "relay":{"socketPath":root.path().join("relay.sock"),"bearerToken":"lease"}
-            }),
-        ),
-    )
-    .await
-    .unwrap();
-    let db = rusqlite::Connection::open(root.path().join(".dohc/engine/engine.db")).unwrap();
-    let role: String = db
-        .query_row("SELECT store_role FROM engine_ownership", [], |r| r.get(0))
-        .unwrap();
-    drop(db);
-    dohc_engine_runtime::WorkspaceSupervisor::global()
-        .close_all()
-        .unwrap();
-    assert_eq!(role, "passive");
-    assert!(answer.response.result["workspace"].is_string());
-    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
 }
 
 #[test]

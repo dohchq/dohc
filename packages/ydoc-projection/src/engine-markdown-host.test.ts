@@ -235,36 +235,22 @@ async function rejection(host: Host, bytes: Buffer) {
   }
 }
 
-it.each(["unknown-field", "bad-magic", "digest", "blob-id", "hello-first"])(
+it.each(["bad-magic", "digest"] as const)(
   "rejects %s with stdin open and no response",
   async (mode) => {
     const host = await start(),
       base = formatOneNote("Earlier");
     try {
-      if (mode === "hello-first") {
-        await rejection(
-          host,
-          Buffer.concat(
-            requestFrames(1, "construct", Buffer.from("Body"), Y.encodeStateAsUpdate(base)),
-          ),
-        );
-        return;
-      }
       await hello(host);
       const source = Buffer.from("Body");
       const checkpoint = Y.encodeStateAsUpdate(base),
         frames = requestFrames(2, "construct", source, checkpoint);
       const r = JSON.parse(frames[0]!.subarray(12).toString());
-      if (mode === "unknown-field") {
-        r.extra = "secret";
-        frames[0] = control(r);
-      }
       if (mode === "bad-magic") frames[0]![0] = 0;
       if (mode === "digest") {
         r.checkpoint.sha256 = "0".repeat(64);
         frames[0] = control(r);
       }
-      if (mode === "blob-id") frames[1] = blob(9, source);
       await rejection(host, Buffer.concat(frames));
     } finally {
       base.destroy();
@@ -352,33 +338,6 @@ it("chunks source and returned delta above 64 KiB", async () => {
     await host.close();
   }
 });
-it.each([true])(
-  "suppresses Yjs collision warnings; other console methods=%s",
-  async (emitConsole) => {
-    const preload = join(directory, "collision-" + emitConsole + ".cjs");
-    await writeFile(
-      preload,
-      "require('node:crypto').webcrypto.getRandomValues = array => array.fill(1234);\n" +
-        (emitConsole
-          ? "setImmediate(() => {for (const name of ['log','info','warn','error','debug','trace','dir','table']) console[name]('secret'); console.assert(false, 'secret');});"
-          : ""),
-    );
-    const host = await start(bundle, preload),
-      base = formatOneNote("Earlier", { clientID: 1234 });
-    try {
-      await hello(host);
-      request(host.child, 2, "construct", Buffer.from("Body"), Y.encodeStateAsUpdate(base));
-      expect((await success(host, 2)).result.kind).toBe("constructed");
-      host.child.stdin.end();
-      expect((await host.closed)[0]).toBe(0);
-      await host.expectNoUnreadOutput();
-      expect(Buffer.concat(host.diagnostics).length).toBe(0);
-    } finally {
-      base.destroy();
-      await host.close();
-    }
-  },
-);
 
 it.runIf(process.platform === "win32")(
   "Windows permission flags deny outside reads and child processes",

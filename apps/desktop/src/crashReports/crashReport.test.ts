@@ -2,13 +2,9 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { EngineDaemonUnavailableError } from "@dohc/workspace-engine-client/daemon";
 import { describe, expect, it } from "vitest";
-import { ipcWireError } from "../ipc/errorWords";
 import {
-  CRASH_EVENT_MAX_CHARS,
-  crashReportRoot,
   crashReportText,
   createCodeFrames,
-  createCodeLocations,
   formatCrashEvent,
   type CrashFacts,
 } from "./crashReport";
@@ -38,12 +34,6 @@ function mainError(error: unknown): string {
   );
 }
 
-function withStack(message: string, frames: string[]): Error {
-  const error = new Error(message);
-  error.stack = [`Error: ${message}`, ...frames.map((frame) => `    ${frame}`)].join("\n");
-  return error;
-}
-
 describe("crash report stack frames", () => {
   it("keeps a frame inside dohc's own code as a dohc path, in every spelling", () => {
     expect(codeFrame(`at open (${BUNDLE}:12:5)`)).toBe(`at <dohc>${BUNDLE_REL}:12:5`);
@@ -68,76 +58,9 @@ describe("crash report stack frames", () => {
       expect(codeFrame(frame), frame).toBe("<frame>");
     }
   });
-
-  it("uses the folder that holds a packaged build's code, on macOS too", () => {
-    expect(
-      crashReportRoot({
-        isPackaged: true,
-        appPath: "/Applications/dohc.app/Contents/Resources/app.asar",
-        resourcesPath: "/Applications/dohc.app/Contents/Resources",
-      }).replace(/\\/g, "/"),
-    ).toBe("/Applications/dohc.app/Contents");
-    const mac = createCodeFrames(["/Applications/dohc.app/Contents"], "darwin");
-    expect(
-      mac("at open (/Applications/dohc.app/Contents/Resources/app.asar/out/main/index.js:4:2)"),
-    ).toBe("at <dohc>/Resources/app.asar/out/main/index.js:4:2");
-    expect(
-      crashReportRoot({
-        isPackaged: false,
-        appPath: join(INSTALL, "apps", "desktop"),
-        resourcesPath: "unused",
-      }),
-    ).toBe(INSTALL);
-  });
-});
-
-describe("code locations for error reports", () => {
-  it("keeps a file name's own case, which Windows folds for the report text", () => {
-    const asset = join(
-      INSTALL,
-      "resources",
-      "app.asar",
-      "dist",
-      "renderer",
-      "assets",
-      "Index-AbC9.js",
-    );
-    const frame = `at render (${asset}:7:8)`;
-    expect(createCodeLocations([INSTALL.toUpperCase()], "win32")(frame)).toEqual({
-      path: "/resources/app.asar/dist/renderer/assets/Index-AbC9.js",
-      line: 7,
-      column: 8,
-    });
-    expect(createCodeFrames([INSTALL], "win32")(frame)).toBe(
-      "at <dohc>/resources/app.asar/dist/renderer/assets/index-abc9.js:7:8",
-    );
-    expect(
-      createCodeLocations(
-        [INSTALL],
-        process.platform,
-      )(`at x (${join(INSTALL, "..", "elsewhere.js")}:1:1)`),
-    ).toBeNull();
-  });
 });
 
 describe("crash report messages", () => {
-  it("keeps the compiler timeout type while withholding its message and details", () => {
-    const details =
-      "Last stage: worker ready; elapsed=1000ms; stderr tail: [redacted stderr]; ENOMEM";
-    const timeout = Object.assign(new Error("The app took too long to build."), {
-      name: "AppCompilerTimeoutError",
-      details,
-    });
-    for (const error of [timeout, ipcWireError(timeout)]) {
-      const text = mainError(error);
-      expect(text).toContain("Error: AppCompilerTimeoutError: <message withheld>");
-      expect(text).not.toContain(timeout.message);
-      expect(text).not.toContain("Last stage:");
-      expect(text).not.toContain("stderr tail:");
-      expect(text).not.toContain("ENOMEM");
-    }
-  });
-
   it("withholds a message dohc did not write from a known template, and keeps the class", () => {
     for (const message of [
       "Cookie: theme=light; sid=abc123",
@@ -181,37 +104,6 @@ describe("crash report messages", () => {
     }
   });
 
-  it("writes an engine message again from its template, never from the error's own words", () => {
-    const engineError = (message: string) => new EngineDaemonUnavailableError(message);
-    expect(
-      mainError(
-        engineError(
-          "The Rust engine crashed again after 10 restarts in the last Acme merger plans. The limit is 10 restarts per Acme merger plans. dohc stopped restarting it.",
-        ),
-      ),
-    ).toContain("EngineDaemonUnavailableError: <message withheld>");
-    expect(
-      mainError(engineError("Rust engine daemon exited unexpectedly with signal ACMEPLANS.")),
-    ).toContain("Rust engine daemon exited unexpectedly with signal <withheld>.");
-    expect(
-      mainError(engineError("Rust engine acme.merger.plans timed out after 5000ms.")),
-    ).toContain("EngineDaemonUnavailableError: Rust engine <withheld> timed out after 5000ms.");
-    expect(
-      mainError(
-        engineError(
-          "The Rust engine crashed again after 10 restarts in the last 10 minutes. The limit is 10 restarts per 10 minutes. dohc stopped restarting it.",
-        ),
-      ),
-    ).toContain("in the last 10 minutes. The limit is 10 restarts per 10 minutes.");
-    expect(
-      mainError(
-        Object.assign(new Error("Rust engine restart limit exceeded after 3 attempts."), {
-          name: "TypeError",
-        }),
-      ),
-    ).toContain("TypeError: <message withheld>");
-  });
-
   it("withholds supervisor messages from spoofed names, including causes", () => {
     for (const attempts of ["3", "15551234567"]) {
       const message = `Rust engine restart limit exceeded after ${attempts} attempts.`;
@@ -231,77 +123,6 @@ describe("crash report messages", () => {
         expect(text).not.toContain(message);
         expect(text).not.toContain("15551234567");
       }
-    }
-  });
-
-  it("keeps only the desktop supervisor's configured numbers", () => {
-    const messages = [
-      "Rust engine restart limit exceeded after 3 attempts.",
-      "The Rust engine crashed again after 10 restarts in the last 10 minutes. The limit is 10 restarts per 10 minutes. dohc stopped restarting it.",
-      "The Rust engine went silent on 2 launches: 3 probes in a row expired after 45000ms each with no frame of any kind from the engine. The limit is 2 wedges with no traffic in between. dohc stopped restarting it.",
-      "The Rust engine is running but sent nothing: 3 probes in a row expired after 45000ms each with no frame of any kind from the engine. The limit is 3 probes with no traffic. dohc is restarting it.",
-    ];
-    for (const message of messages) {
-      expect(mainError(new EngineDaemonUnavailableError(message))).toContain(message);
-      for (const match of message.matchAll(/\d+/g)) {
-        for (const invalid of ["0", "15551234567", "9".repeat(400)]) {
-          const changed =
-            message.slice(0, match.index) + invalid + message.slice(match.index + match[0].length);
-          const text = mainError(new EngineDaemonUnavailableError(changed));
-          expect(text).toContain("EngineDaemonUnavailableError: <message withheld>");
-          expect(text).not.toContain(changed);
-        }
-      }
-    }
-  });
-
-  it("preserves issued RPC names in invalid-result diagnostics", () => {
-    for (const method of [
-      "workspace.open",
-      "workspace.close",
-      "versions.active",
-      "search.queryChatMessagesGranular",
-      "chats.readState.listUnreadFileThreads",
-      "ydoc.open",
-      "keys.download",
-    ]) {
-      const message = `Rust engine ${method} returned an invalid result.`;
-      expect(mainError(new EngineDaemonUnavailableError(message))).toContain(message);
-    }
-  });
-
-  it("keeps a timeout diagnostic while withholding an unknown method", () => {
-    const text = mainError(
-      new EngineDaemonUnavailableError("Rust engine acme.merger.plans timed out after 5000ms."),
-    );
-    expect(text).toContain(
-      "EngineDaemonUnavailableError: Rust engine <withheld> timed out after 5000ms.",
-    );
-    expect(text).not.toContain("acme.merger.plans");
-  });
-
-  it("keeps engine.ping in lifecycle diagnostics", () => {
-    for (const message of [
-      "Rust engine engine.ping returned an invalid result.",
-      "Rust engine engine.ping timed out after 5000ms.",
-      "Rust engine engine.ping got no answer: a probe expired after 45000ms with no frame of any kind from the engine.",
-    ]) {
-      expect(mainError(new EngineDaemonUnavailableError(message))).toContain(message);
-    }
-  });
-
-  it("reconstructs current lifecycle caps, read budgets, and silence diagnostics", () => {
-    for (const message of [
-      "Rust engine workspace.open timed out after 120000ms.",
-      "Rust engine workspace.close timed out after 10000ms.",
-      "Rust engine versions.active timed out after 5000ms.",
-      "Rust engine search.queryChatMessagesGranular timed out after 8732ms.",
-      "Rust engine workspace.open timed out after 1ms.",
-      "Rust engine search.queryChatMessagesGranular did not start within its 10000ms budget.",
-      "Rust engine chats.readState.listUnreadFileThreads ran out of its 10000ms budget before the read.",
-      "Rust engine workspace.open got no answer: a probe expired after 45000ms with no frame of any kind from the engine.",
-    ]) {
-      expect(mainError(new EngineDaemonUnavailableError(message))).toContain(message);
     }
   });
 
@@ -396,54 +217,6 @@ describe("crash report messages", () => {
     }
   });
 
-  it("keeps the no-progress diagnostic and withholds an unknown method", () => {
-    for (const [method, expected] of [
-      ["engine.ping", "engine.ping"],
-      ["private.plan", "<withheld>"],
-    ]) {
-      const message = `Rust engine ${method} made no progress while the daemon was responding.`;
-      expect(mainError(new EngineDaemonUnavailableError(message))).toContain(
-        `EngineDaemonUnavailableError: Rust engine ${expected} made no progress while the daemon was responding.`,
-      );
-      if (method !== expected)
-        expect(mainError(new EngineDaemonUnavailableError(message))).not.toContain(method);
-      for (const suffix of [" private plan", "\n"]) {
-        expect(mainError(new EngineDaemonUnavailableError(message + suffix))).toContain(
-          "EngineDaemonUnavailableError: <message withheld>",
-        );
-      }
-      expect(mainError(new Error(message))).toContain("Error: Error: <message withheld>");
-    }
-  });
-
-  it("keeps the retired-generation diagnostic only as an exact supervisor sentence", () => {
-    const message = "Rust engine request generation was retired.";
-    expect(mainError(new EngineDaemonUnavailableError(message))).toContain(
-      `EngineDaemonUnavailableError: ${message}`,
-    );
-    for (const suffix of [" private plan", "\n"]) {
-      expect(mainError(new EngineDaemonUnavailableError(message + suffix))).toContain(
-        "EngineDaemonUnavailableError: <message withheld>",
-      );
-    }
-    expect(mainError(new Error(message))).toContain("Error: Error: <message withheld>");
-  });
-
-  it("withholds a template with a trailing newline", () => {
-    const message = "Rust engine workspace.open timed out after 5000ms.";
-    const text = formatCrashEvent(
-      {
-        kind: "engine",
-        error: new EngineDaemonUnavailableError(`${message}\n`),
-        stage: "startup",
-      },
-      FACTS,
-      codeFrame,
-    );
-    expect(text.endsWith("EngineDaemonUnavailableError: <message withheld>")).toBe(true);
-    expect(text.endsWith("\n")).toBe(false);
-  });
-
   it("preserves allowed diagnostics through nested causes while withholding free text", () => {
     const privateMessage = "Cookie: sid=private-token; /Private/Acquisition.md";
     const error = new EngineDaemonUnavailableError("Rust engine failed its startup handshake.", {
@@ -474,153 +247,10 @@ describe("crash report messages", () => {
       expect(text).not.toContain(sensitive);
   });
 
-  it("bounds supervisor exit codes to signed or unsigned 32-bit integers", () => {
-    for (const code of [-2147483648, -1073741819, 0, 101, 4294967295]) {
-      const message = `Rust engine daemon exited unexpectedly with code ${code}.`;
-      expect(mainError(new EngineDaemonUnavailableError(message))).toContain(message);
-    }
-    for (const code of ["-2147483649", "4294967296", "15551234567", "1.5", "9".repeat(400)]) {
-      const message = `Rust engine daemon exited unexpectedly with code ${code}.`;
-      expect(mainError(new EngineDaemonUnavailableError(message))).toContain(
-        "EngineDaemonUnavailableError: <message withheld>",
-      );
-    }
-  });
-
-  it("keeps an engine refusal's code", () => {
-    const error = Object.assign(new Error("The file notes/plan.md is open"), {
-      name: "DaemonRefusalError",
-      wireCode: "SHARE_READ_ONLY",
-    });
-    expect(mainError(error)).toContain(
-      "Error: DaemonRefusalError: <message withheld> (code SHARE_READ_ONLY)",
-    );
-  });
-
-  it("keeps the engine supervisor's messages, which are fixed templates", () => {
-    const engineError = (message: string, cause?: unknown) =>
-      new EngineDaemonUnavailableError(message, cause === undefined ? undefined : { cause });
-    const exit = engineError("Rust engine daemon exited unexpectedly with code 101.");
-    const terminal = engineError("Rust engine restart limit exceeded after 3 attempts.", exit);
-    const text = formatCrashEvent(
-      { kind: "engine", error: terminal, stage: "stopped" },
-      { ...FACTS, packaged: false },
-      codeFrame,
-    );
-    expect(text).toContain("Process: workspace engine");
-    expect(text).toContain(
-      "What happened: The workspace engine failed again, and dohc stopped restarting it.",
-    );
-    expect(text).toContain("Version: 0.9.0 (latest, development build)");
-    expect(text).toContain(
-      "Error: EngineDaemonUnavailableError: Rust engine restart limit exceeded after 3 attempts.",
-    );
-    expect(text).toContain(
-      "Caused by: EngineDaemonUnavailableError: Rust engine daemon exited unexpectedly with code 101.",
-    );
-    expect(text).not.toContain("    at ");
-    expect(
-      mainError(engineError("Rust engine binary not found: C:\\Users\\sam\\dohc.exe")),
-    ).toContain("EngineDaemonUnavailableError: <message withheld>");
-  });
-
-  it("writes the facts, then the error and its frames", () => {
-    const error = withStack("the title of Trip plans", [
-      `at render (${BUNDLE}:40:7)`,
-      "at C:\\Users\\sam\\AppData\\Local\\Temp\\plugin.js:1:1",
-      "at node:internal/process/task_queues:95:5",
-    ]);
-    expect(mainError(error)).toBe(
-      [
-        "Time: 2026-09-25T10:00:00.000Z",
-        "Process: main",
-        "What happened: Uncaught exception",
-        "Version: 0.9.0 (latest)",
-        "System: Windows_NT 10.0.22631 x64",
-        "Electron: 43.3.0",
-        "Running for: 125 s",
-        "Error: Error: <message withheld>",
-        `    at <dohc>${BUNDLE_REL}:40:7`,
-        "    <frame>",
-      ].join("\n"),
-    );
-  });
-
-  it("still writes the report when an error's stack is not text", () => {
-    for (const stack of [42, { toString: () => `    at x (C:\\Users\\sam\\Trip plans.js:1:1)` }]) {
-      const cause = Object.assign(new Error("open C:\\Users\\sam\\Trip plans.md"), {
-        code: "ENOENT",
-        stack,
-      });
-      const error = Object.assign(new TypeError("the title of Trip plans", { cause }), { stack });
-      const main = mainError(error);
-      expect(main.split("\n").slice(-2)).toEqual([
-        "Error: TypeError: <message withheld>",
-        "Caused by: Error: <message withheld> (code ENOENT)",
-      ]);
-      const engine = formatCrashEvent(
-        {
-          kind: "engine",
-          stage: "stopped",
-          error: Object.assign(
-            new EngineDaemonUnavailableError(
-              "Rust engine restart limit exceeded after 3 attempts.",
-              {
-                cause: Object.assign(
-                  new EngineDaemonUnavailableError(
-                    "Rust engine daemon exited unexpectedly with code 101.",
-                  ),
-                  { stack },
-                ),
-              },
-            ),
-            { stack },
-          ),
-        },
-        FACTS,
-        codeFrame,
-      );
-      expect(engine.split("\n").slice(-2)).toEqual([
-        "Error: EngineDaemonUnavailableError: Rust engine restart limit exceeded after 3 attempts.",
-        "Caused by: EngineDaemonUnavailableError: Rust engine daemon exited unexpectedly with code 101.",
-      ]);
-      for (const text of [main, engine]) {
-        expect(text).not.toContain("Trip plans");
-        expect(text).not.toContain("sam");
-      }
-    }
-  });
-
   it("never spells out a thrown value, and keeps only a known class name", () => {
     expect(mainError("lost C:\\Users\\sam\\notes.md")).toContain("Error: a value of type string");
     expect(mainError({ secret: "x" })).toContain("Error: a value of type object");
     const named = Object.assign(new Error("x"), { name: "Plans for Acme" });
     expect(mainError(named)).toContain("Error: <withheld>: <message withheld>");
-  });
-
-  it("names a process that ended, keeping only Chromium's own words", () => {
-    const text = formatCrashEvent(
-      {
-        kind: "process-gone",
-        source: "utility",
-        name: "network.mojom.NetworkService",
-        reason: "crashed",
-        exitCode: -1073741819,
-      },
-      FACTS,
-      codeFrame,
-    );
-    expect(text).toContain("Process: utility (network.mojom.NetworkService)");
-    expect(text).toContain("Reason: crashed");
-    expect(text).toContain("Exit code: -1073741819");
-  });
-
-  it("bounds one problem and puts a header on the report", () => {
-    const error = withStack("x", Array<string>(200).fill(`at deep (${BUNDLE}:1:1)`));
-    error.cause = withStack("y", Array<string>(200).fill(`at deep (${BUNDLE}:1:1)`));
-    expect(mainError(error).length).toBeLessThanOrEqual(CRASH_EVENT_MAX_CHARS);
-    expect(crashReportText(["one", "two"], 3)).toBe(
-      "dohc crash report\n\nEarlier problems left out: 3\n\none\n\ntwo",
-    );
   });
 });

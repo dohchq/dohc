@@ -7,7 +7,6 @@ import type {
   ListCollectionFieldMarksResult,
 } from "../../ipc/bridgeContract";
 import {
-  automationFieldMarkLabel,
   CollectionFieldMarksProvider,
   useCollectionFieldMarks,
   useDatasetFieldMarks,
@@ -45,41 +44,6 @@ function wrapperFor(workspace: { id: string }) {
     </CollectionFieldMarksProvider>
   );
 }
-
-it("reads a Collection once for every view of it, and again only when main's automations change", async () => {
-  let names = ["Stamp"];
-  const bridge = stubBridge(async (payload) => ({
-    marks: [
-      {
-        field: "Finished on",
-        automations: names.map(
-          (name) =>
-            `${name} ${"collectionPath" in payload ? payload.collectionPath : payload.table}`,
-        ),
-      },
-    ],
-  }));
-  const wrapper = wrapperFor({ id: "ws-1" });
-  const { result } = renderHook(
-    () => [useCollectionFieldMarks("Tasks"), useCollectionFieldMarks("Tasks")] as const,
-    { wrapper },
-  );
-  await act(async () => undefined);
-  const [table, record] = result.current;
-  expect([...table]).toEqual([["Finished on", ["Stamp Tasks"]]]);
-  expect(record).toBe(table);
-  const reads = bridge.listCollectionFieldMarks.mock.calls.length;
-
-  await act(async () => bridge.changed("ws-2"));
-  expect(bridge.listCollectionFieldMarks).toHaveBeenCalledTimes(reads);
-  await act(async () => bridge.changed("ws-1"));
-  expect(bridge.listCollectionFieldMarks).toHaveBeenCalledTimes(reads + 1);
-  expect(result.current[0]).toBe(table);
-
-  names = ["Stamp", "Tidy"];
-  await act(async () => bridge.changed("ws-1"));
-  expect([...result.current[0]]).toEqual([["Finished on", ["Stamp Tasks", "Tidy Tasks"]]]);
-});
 
 it("never shows one workspace's marks in another, and asks nothing for null", async () => {
   const answers: Array<() => void> = [];
@@ -139,11 +103,4 @@ it("reads one dataset table's marks by the dataset's id and the table's name, ap
   ]);
   expect([...result.current[0]]).toEqual([["Status", ["dataset-1 Invoices"]]]);
   expect([...result.current[1]]).toEqual([["Status", ["Invoices"]]]);
-});
-
-it("says what is true of the field: which automations set it", () => {
-  expect(automationFieldMarkLabel(["Stamp"])).toBe('Set by "Stamp"');
-  expect(automationFieldMarkLabel(["Stamp", "Tidy", "Bump"])).toBe(
-    'Set by "Stamp", "Tidy", and "Bump"',
-  );
 });

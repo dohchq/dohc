@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { realpathSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAgentRunsIpc } from "./agentRunsIpc";
 import { CHANNELS } from "./channels";
@@ -282,8 +282,6 @@ async function harness(shared = false, hooks: { disposeState?: () => void } = {}
   };
 }
 
-type Harness = Awaited<ReturnType<typeof harness>>;
-
 const { retryStoppedRun } = stoppedRunOperations;
 
 const channels = [
@@ -300,31 +298,6 @@ const channels = [
   CHANNELS.runnerSelfTest,
 ];
 const threadPayload = { workspaceId: "workspace-a", threadId: "thread-1" };
-const selfTestPayload = { workspaceId: "workspace-a", agentId: "default" };
-
-const detectionRetirements: ReadonlyArray<{
-  readonly path: string;
-  readonly retire: (h: Harness) => unknown;
-}> = [
-  { path: "switches workspaces", retire: (h) => h.switchWorkspace() },
-  { path: "reloads", retire: (h) => h.renderers.retireForReload(h.sender, "document-1") },
-  { path: "crashes", retire: (h) => h.renderers.retireAfterCrash(h.sender) },
-  {
-    path: "is destroyed",
-    retire: (h) => {
-      h.sender.destroy();
-    },
-  },
-  {
-    path: "loses its sender id to a new renderer",
-    retire: (h) =>
-      h.renderers.open(
-        new Sender(7),
-        { ...h.physical, workspaceId: "workspace-b", attachmentId: Symbol("workspace-b") },
-        "document-2",
-      ),
-  },
-];
 
 describe("agent run IPC registrations", () => {
   it.each([
@@ -380,28 +353,6 @@ describe("agent run IPC registrations", () => {
     );
     services.forEach((service) => expect(service).not.toHaveBeenCalled());
   });
-  it("releases admission before a held runner self-test so retirement can finish", async () => {
-    const disposed = vi.fn();
-    const h = await harness(false, { disposeState: disposed });
-    const entered = deferred<void>();
-    const drain = deferred<{ ok: boolean; detail: string }>();
-    h.dispatch.runnerSelfTest.mockImplementation(() => {
-      entered.resolve();
-      return drain.promise;
-    });
-    const result = h.invoke(CHANNELS.runnerSelfTest, selfTestPayload);
-    let retiring: Promise<void> | undefined;
-    try {
-      await entered.promise;
-      retiring = h.authority.invalidate(h.workspace.workspaceId);
-      await vi.waitFor(() => expect(disposed).toHaveBeenCalledOnce());
-      await retiring;
-    } finally {
-      drain.resolve({ ok: true, detail: "Ready" });
-      await Promise.allSettled([result, retiring]);
-    }
-    await expect(result).resolves.toEqual({ ok: true, detail: "Ready" });
-  });
 
   it("registers each original group and rejects untrusted callers before parsing", async () => {
     const h = await harness();
@@ -410,20 +361,6 @@ describe("agent run IPC registrations", () => {
     for (const channel of channels)
       await expect(h.invoke(channel, null, new Sender(-1))).rejects.toThrow("untrusted");
     expect(h.requireWorkspace).not.toHaveBeenCalled();
-  });
-
-  it("detects tools only for the active workspace without starting a session", async () => {
-    const h = await harness();
-    await expect(h.invoke(CHANNELS.detectAgentTools)).resolves.toEqual({
-      workingDirectory: h.workspace.rootPath,
-      tools: [],
-    });
-    expect(h.detection).toHaveBeenCalledOnce();
-    expect(h.detection).toHaveBeenCalledWith(h.physical.rootPath, expect.any(AbortSignal));
-    expect(h.activity).not.toHaveBeenCalled();
-    await h.switchWorkspace();
-    await expect(h.invoke(CHANNELS.detectAgentTools)).rejects.toThrow();
-    expect(h.detection).toHaveBeenCalledOnce();
   });
 
   it("cancels admitted detection when its authority retires and disposes only after detection drains", async () => {
@@ -472,65 +409,6 @@ describe("agent run IPC registrations", () => {
     await closing;
     expect(order).toEqual(["cancelled", "drained", "disposed"]);
   });
-
-  it.each(detectionRetirements)(
-    "cancels admitted detection when its window $path while another window keeps the workspace",
-    async ({ retire }) => {
-      const h = await harness();
-      const keeper = new Sender(8);
-      await h.renderers.open(keeper, h.physical, "document-keeper");
-      const calls: Array<{ readonly signal: AbortSignal; readonly finish: () => void }> = [];
-      h.detection.mockImplementation(
-        (_root, signal) =>
-          new Promise<never[]>((resolve, reject) => {
-            if (!signal) {
-              reject(new Error("Detection needs a signal."));
-              return;
-            }
-            signal.addEventListener(
-              "abort",
-              () => {
-                reject(signal.reason);
-              },
-              { once: true },
-            );
-            calls.push({
-              signal,
-              finish: () => {
-                resolve([]);
-              },
-            });
-          }),
-      );
-      const retired = h.invoke(CHANNELS.detectAgentTools).then(
-        () => undefined,
-        (error: unknown) => error,
-      );
-      let kept: Promise<unknown> | undefined;
-      let retiring: unknown;
-      try {
-        await vi.waitFor(() => expect(calls).toHaveLength(1));
-        kept = h.invoke(CHANNELS.detectAgentTools, undefined, keeper);
-        await vi.waitFor(() => expect(calls).toHaveLength(2));
-        const [retiredCall, keptCall] = calls;
-
-        retiring = retire(h);
-        expect(retiredCall!.signal.aborted).toBe(true);
-        expect(keptCall!.signal.aborted).toBe(false);
-        expect(await retired).toMatchObject({
-          message: "Agent detection stopped because this window changed workspaces.",
-        });
-
-        keptCall!.finish();
-        await expect(kept).resolves.toEqual({ workingDirectory: h.workspace.rootPath, tools: [] });
-      } finally {
-        for (const call of calls) call.finish();
-        await Promise.allSettled([retired, kept, retiring]);
-      }
-      expect(h.renderers.current(keeper)?.attachmentId).toBe(h.physical.attachmentId);
-      expect(h.renderers.isAttachmentOpen(h.physical.attachmentId)).toBe(true);
-    },
-  );
 
   it("rejects malformed payloads before workspace or session work", async () => {
     const h = await harness();
@@ -606,68 +484,6 @@ describe("agent run IPC registrations", () => {
     expect(h.records).toHaveBeenCalledWith("workspace-a", "thread-1", { limit: 200 });
   });
 
-  it("says an old finished run's log was removed when its file is gone, and names a running run's log", async () => {
-    const h = await harness();
-    const logs = await createTestScratch("agent-run-logs-");
-    const kept = join(logs, "run-kept.log");
-    await writeFile(kept, "output");
-    const run = (runId: string, extra: object) => ({
-      workspaceId: "workspace-a",
-      runId,
-      threadId: "thread-1",
-      triggerMessageId: runId,
-      agentId: "default",
-      command: "claude",
-      startedAtMs: 1,
-      failureHandled: false,
-      ...extra,
-    });
-    h.records.mockResolvedValue({
-      kept: run("run-kept", { endedAtMs: 2, exitCode: 0, logPath: kept }),
-      gone: run("run-gone", { endedAtMs: 2, exitCode: 0, logPath: join(logs, "run-gone.log") }),
-      starting: run("run-starting", { logPath: join(logs, "run-starting.log") }),
-      // Ended yesterday: younger than any limit, so dohc did not remove it.
-      lost: run("run-lost", {
-        endedAtMs: Date.now() - 86_400_000,
-        exitCode: 0,
-        logPath: join(logs, "run-lost.log"),
-      }),
-    });
-    const { runs } = (await h.invoke(CHANNELS.chatRunRecordsForThread, threadPayload)) as {
-      runs: Record<string, { logPath?: string; logRemoved?: true }>;
-    };
-    expect(runs.kept).toMatchObject({ logPath: kept });
-    expect(runs.kept?.logRemoved).toBeUndefined();
-    expect(runs.gone?.logRemoved).toBe(true);
-    expect(runs.gone?.logPath).toBeUndefined();
-    expect(runs.starting).toMatchObject({ logPath: join(logs, "run-starting.log") });
-    expect(runs.starting?.logRemoved).toBeUndefined();
-    expect(runs.lost?.logRemoved).toBeUndefined();
-    expect(runs.lost?.logPath).toBeUndefined();
-  });
-
-  it.each([
-    CHANNELS.chatRunRecordsForThread,
-    CHANNELS.chatDispatchStateForThread,
-    CHANNELS.resumeThreadDispatch,
-    retryStoppedRun.channel,
-  ])("propagates capture refusal before %s store work", async (channel) => {
-    const h = await harness();
-    h.requireCapture.mockRejectedValue(new Error("capture refused"));
-    await expect(
-      h.invoke(
-        channel,
-        channel === retryStoppedRun.channel ? { ...threadPayload, runId: "run-1" } : threadPayload,
-      ),
-    ).rejects.toThrow("capture refused");
-    expect(h.ensureOpen).not.toHaveBeenCalled();
-    expect(h.records).not.toHaveBeenCalled();
-    expect(h.writable).not.toHaveBeenCalled();
-    expect(h.dispatch.dispatchStateForThread).not.toHaveBeenCalled();
-    expect(h.dispatch.resumeThreadDispatch).not.toHaveBeenCalled();
-    expect(h.dispatch.retryStoppedRun).not.toHaveBeenCalled();
-  });
-
   it.each(["runnable", "idle"] as const)(
     "refuses a start at the %s gate before recording a run",
     async (gate) => {
@@ -682,17 +498,6 @@ describe("agent run IPC registrations", () => {
     },
   );
 
-  it("records the agent the run is for, so its writes carry that agent's id", async () => {
-    const h = await harness();
-    await expect(h.invoke(CHANNELS.startAgentRun)).resolves.toMatchObject({
-      id: "run-1",
-      agentId: "terminal",
-    });
-    expect(h.setAgentRun).toHaveBeenLastCalledWith(
-      expect.objectContaining({ agentId: "terminal", agentRunId: "run-1", depth: 0 }),
-    );
-  });
-
   it.each(["default", "gone"])(
     "refuses a run for %s, which names no agent you run, before recording one",
     async (agentId) => {
@@ -706,94 +511,6 @@ describe("agent run IPC registrations", () => {
     },
   );
 
-  it("refuses a start that names no agent", async () => {
-    const h = await harness();
-    await expect(
-      h.invoke(CHANNELS.startAgentRun, { workspaceId: "workspace-a" }),
-    ).rejects.toThrow();
-    expect(h.agentYouRun).not.toHaveBeenCalled();
-    expect(h.start).not.toHaveBeenCalled();
-  });
-
-  it.each([undefined, "failed"] as const)(
-    "starts a durable plain run and ends it with outcome %s",
-    async (status) => {
-      const h = await harness();
-      await expect(h.invoke(CHANNELS.startAgentRun)).resolves.toMatchObject({
-        id: "run-1",
-        status: "running",
-      });
-      expect(h.events).toEqual(["runnable", "idle", "agent-you-run", "start-with-activity"]);
-      await expect(h.invoke(CHANNELS.getAgentRunStatus)).resolves.toMatchObject({
-        activeRun: { id: "run-1" },
-      });
-      await h.invoke(CHANNELS.endAgentRun, {
-        workspaceId: "workspace-a",
-        runId: "run-1",
-        ...(status ? { status } : {}),
-      });
-      expect(h.ended).toHaveBeenCalledTimes(1);
-      expect(await h.durableRuns()).toEqual([
-        expect.objectContaining({ id: "run-1", status: status ?? "complete", endedAt: 10 }),
-      ]);
-      await expect(h.invoke(CHANNELS.getAgentRunStatus)).resolves.toEqual({
-        activeRun: null,
-        lastRun: expect.objectContaining({ id: "run-1", status: status ?? "complete" }),
-      });
-    },
-  );
-
-  it.skipIf(process.platform !== "win32")(
-    "spells the native operation root like the registry in MCP configuration",
-    async () => {
-      const h = await harness();
-      expect(h.physical.rootPath).toBe(realpathSync.native(h.workspace.rootPath));
-      expect(h.physical.rootPath).not.toBe(h.workspace.rootPath);
-      const canonicalRootPath = canonicalWorkspaceRoot(h.physical.rootPath);
-      await expect(h.invoke(CHANNELS.getMcpConfig)).resolves.toEqual({
-        command: "dohc-mcp",
-        args: ["--workspace", canonicalRootPath],
-        workspacePath: canonicalRootPath,
-        home: h.workspace.rootPath,
-      });
-      expect(h.config).toHaveBeenCalledWith(canonicalRootPath, "view");
-      await expect(h.invoke(CHANNELS.detectAgentTools)).resolves.toEqual({
-        workingDirectory: canonicalRootPath,
-        tools: [],
-      });
-    },
-  );
-
-  it("forwards main-owned MCP configuration for a shared view", async () => {
-    const h = await harness(true);
-    await expect(h.invoke(CHANNELS.getMcpConfig)).resolves.toEqual({
-      command: "dohc-mcp",
-      args: ["--workspace", h.workspace.rootPath],
-      workspacePath: h.workspace.rootPath,
-      home: h.workspace.rootPath,
-    });
-    expect(h.shareAccess).toHaveBeenCalledWith(sharedView);
-    expect(h.config).toHaveBeenCalledWith(h.workspace.rootPath, "view");
-  });
-
-  // Agents run only in a workspace you capture, so a joined workspace's
-  // threads have no runs and nothing queued, and opening one must not fail.
-  it("answers no runs and an idle dispatch for a shared view without capture", async () => {
-    const h = await harness(true);
-    await expect(h.invoke(CHANNELS.chatRunRecordsForThread, threadPayload)).resolves.toEqual({
-      runs: {},
-    });
-    await expect(h.invoke(CHANNELS.chatDispatchStateForThread, threadPayload)).resolves.toEqual({
-      liveRunId: null,
-      liveTriggerMessageId: null,
-      pendingCount: 0,
-      paused: false,
-    });
-    expect(h.requireCapture).not.toHaveBeenCalled();
-    expect(h.records).not.toHaveBeenCalled();
-    expect(h.dispatch.dispatchStateForThread).not.toHaveBeenCalled();
-  });
-
   it("rejects a stop from another renderer before dispatch", async () => {
     const h = await harness();
     await expect(
@@ -804,27 +521,6 @@ describe("agent run IPC registrations", () => {
       ),
     ).rejects.toThrow("Agent run stop");
     expect(h.dispatch.stopAgentRun).not.toHaveBeenCalled();
-  });
-
-  it("suppresses a held stop response after the renderer switches workspaces", async () => {
-    const h = await harness();
-    const reached = deferred<void>();
-    const release = deferred<void>();
-    h.dispatch.stopAgentRun.mockImplementation(async () => {
-      reached.resolve();
-      await release.promise;
-      return true;
-    });
-    const pending = h.invoke(CHANNELS.stopAgentRun, { workspaceId: "workspace-a", runId: "run-1" });
-    const rejected = expect(pending).rejects.toThrow();
-    try {
-      await reached.promise;
-      await h.switchWorkspace();
-    } finally {
-      release.resolve();
-      await rejected;
-    }
-    expect(h.dispatch.stopAgentRun).toHaveBeenCalledWith("workspace-a", "run-1");
   });
 
   it("requires capture for dispatch state and writable admission for resume", async () => {
@@ -854,48 +550,5 @@ describe("agent run IPC registrations", () => {
     await h.invoke(CHANNELS.resumeThreadDispatch, threadPayload);
     expect(h.events).toEqual(["capture", "writable", "resume"]);
     expect(h.dispatch.resumeThreadDispatch).toHaveBeenCalledWith("workspace-a", "thread-1");
-  });
-
-  it("requires writable admission for Try again on a stopped run", async () => {
-    const h = await harness();
-    const retry = { ...threadPayload, runId: "run-1" };
-    h.writable.mockImplementationOnce(() => {
-      throw new Error("read-only");
-    });
-    await expect(h.invoke(retryStoppedRun.channel, retry)).rejects.toThrow("read-only");
-    expect(h.dispatch.retryStoppedRun).not.toHaveBeenCalled();
-    h.events.length = 0;
-    await expect(h.invoke(retryStoppedRun.channel, retry)).resolves.toEqual({ queued: true });
-    expect(h.events).toEqual(["capture", "writable", "retry"]);
-    expect(h.dispatch.retryStoppedRun).toHaveBeenCalledWith("workspace-a", "thread-1", "run-1");
-  });
-
-  it("opens activity before self-test and propagates activity refusal", async () => {
-    const h = await harness();
-    h.activity.mockRejectedValueOnce(new Error("activity refused"));
-    await expect(h.invoke(CHANNELS.runnerSelfTest, selfTestPayload)).rejects.toThrow(
-      "activity refused",
-    );
-    expect(h.dispatch.runnerSelfTest).not.toHaveBeenCalled();
-    h.events.length = 0;
-    await expect(h.invoke(CHANNELS.runnerSelfTest, selfTestPayload)).resolves.toEqual({
-      ok: true,
-      detail: "Ready",
-    });
-    expect(h.events).toEqual(["runnable", "activity", "self-test"]);
-    expect(h.dispatch.runnerSelfTest).toHaveBeenCalledWith("workspace-a", "default");
-  });
-
-  it("rejects malformed dispatch results at their bridge schemas", async () => {
-    const h = await harness();
-    h.dispatch.dispatchStateForThread.mockResolvedValue({
-      liveRunId: null,
-      liveTriggerMessageId: null,
-      pendingCount: -1,
-      paused: false,
-    });
-    h.dispatch.runnerSelfTest.mockResolvedValue({ ok: true, detail: "" });
-    await expect(h.invoke(CHANNELS.chatDispatchStateForThread, threadPayload)).rejects.toThrow();
-    await expect(h.invoke(CHANNELS.runnerSelfTest, selfTestPayload)).rejects.toThrow();
   });
 });

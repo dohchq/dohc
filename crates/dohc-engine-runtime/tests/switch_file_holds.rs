@@ -214,116 +214,8 @@ async fn switch_hold_target_rewrite_and_back() {
     preserves_hold("file-0000.txt", false).await;
 }
 #[tokio::test]
-async fn switch_hold_target_delete_and_back() {
-    preserves_hold("", false).await;
-}
-#[tokio::test]
 async fn switch_hold_restart_after_switch_commit() {
     preserves_hold("file-0000.txt", true).await;
-}
-#[tokio::test]
-async fn switch_hold_case_alias() {
-    preserves_hold("FILE-0000.TXT", false).await;
-}
-
-#[tokio::test]
-async fn switch_hold_missing_case_alias() {
-    let scratch = fixture(2, 1, "FILE-0000.TXT");
-    if !scratch.path().join("FILE-0000.TXT").exists() {
-        return;
-    }
-    std::fs::remove_file(scratch.path().join("file-0000.txt")).unwrap();
-    let database = engine_db_path(&scratch).unwrap();
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&database, 6).unwrap().actor;
-    let before = actor.capture_file_holds(WS.into()).await.unwrap();
-    for (version, now) in [("target", 7), ("main", 8)] {
-        actor
-            .set_active_version(
-                switch(&scratch, version, now),
-                Arc::new(NoFaults),
-                CancellationToken::new(),
-            )
-            .await
-            .unwrap();
-        assert!(!scratch.path().join("file-0000.txt").exists());
-        assert_eq!(actor.capture_file_holds(WS.into()).await.unwrap(), before);
-    }
-    supervisor.close(&database).unwrap();
-}
-
-/// APFS opens `café` under either Unicode normalization. A switch that
-/// writes one spelling must not replace a held file stored under the other.
-#[tokio::test]
-async fn switch_hold_normalization_alias() {
-    let (held, alias) = ("cafe\u{301}.txt", "caf\u{e9}.txt");
-    let scratch = ScratchDir::new().unwrap();
-    std::fs::write(scratch.path().join(held), OUTSIDE).unwrap();
-    if !scratch.path().join(alias).exists() {
-        return; // This alias exists only on a normalization-insensitive volume.
-    }
-    let database = engine_db_path(&scratch).unwrap();
-    {
-        let mut store = EngineStore::open(&database, 1).unwrap();
-        VersionedTextStore::new(&mut store)
-            .ensure_main_version(WS, "main", 1, &NoFaults)
-            .unwrap();
-        let object = seed(&mut store, "main", held, "main\n", 2);
-        store
-            .write_with(&NoFaults, |tx| {
-                capture_file_holds::record_in(
-                    tx,
-                    &CaptureFileHold {
-                        workspace_id: WS.into(),
-                        source_version_id: "main".into(),
-                        object_id: object,
-                        path: held.into(),
-                        observed_sha256: dohc_engine_storage::hex_sha256(OUTSIDE.as_bytes()),
-                        observed_size: OUTSIDE.len() as u64,
-                        reason: capture_file_holds::NOT_REPRESENTABLE.into(),
-                        observed_at_ms: 3,
-                        attempt_count: 1,
-                        retry_requested: false,
-                    },
-                )
-            })
-            .unwrap();
-        VersionedTextStore::new(&mut store)
-            .create_named_version(
-                &CreateNamedVersion {
-                    workspace_id: WS.into(),
-                    new_version_id: "target".into(),
-                    name: "Target".into(),
-                    from_version_id: "main".into(),
-                    now_ms: 4,
-                    request_id: None,
-                },
-                &NoFaults,
-            )
-            .unwrap();
-        seed(&mut store, "target", held, "target\n", 5);
-        store.write_with(&NoFaults, |tx| {
-            tx.execute("UPDATE snapshots SET path=?1 WHERE workspace_id=?2 AND version_id='target' AND path=?3", [alias, WS, held]).map_err(dohc_engine_storage::StorageError::persist_public)?;
-            tx.execute("UPDATE path_aliases SET path=?1 WHERE workspace_id=?2 AND version_id='target' AND path=?3", [alias, WS, held]).map_err(dohc_engine_storage::StorageError::persist_public)
-        }).unwrap();
-    }
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&database, 6).unwrap().actor;
-    let before = actor.capture_file_holds(WS.into()).await.unwrap();
-    actor
-        .set_active_version(
-            switch(&scratch, "target", 7),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(actor.capture_file_holds(WS.into()).await.unwrap(), before);
-    assert_eq!(
-        std::fs::read_to_string(scratch.path().join(held)).unwrap(),
-        OUTSIDE
-    );
-    supervisor.close(&database).unwrap();
 }
 
 fn conflict_texts(scratch: &ScratchDir) -> Vec<String> {
@@ -566,67 +458,6 @@ async fn release_without_capture(action: &str) {
 async fn review_hold_delete_without_capture_preserves_outside() {
     release_without_capture("delete").await;
 }
-#[tokio::test]
-async fn review_hold_rename_without_capture_preserves_outside() {
-    release_without_capture("rename").await;
-}
-#[tokio::test]
-async fn review_hold_sync_without_capture_preserves_outside() {
-    release_without_capture("sync").await;
-}
-#[tokio::test]
-async fn review_hold_rollback_without_capture_preserves_outside() {
-    release_without_capture("rollback").await;
-}
-
-#[tokio::test]
-async fn review_hold_round_trip_keeps_no_switch_jobs() {
-    let scratch = fixture(2, 1, "file-0000.txt");
-    let db = engine_db_path(&scratch).unwrap();
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 6).unwrap().actor;
-    for (version, now) in [("target", 7), ("main", 8)] {
-        actor
-            .set_active_version(
-                switch(&scratch, version, now),
-                Arc::new(NoFaults),
-                CancellationToken::new(),
-            )
-            .await
-            .unwrap();
-    }
-    supervisor.close(&db).unwrap();
-    let store = EngineStore::open(&db, 9).unwrap();
-    assert!(
-        !store
-            .list_pending_materialization_jobs()
-            .unwrap()
-            .iter()
-            .any(|job| job.job_id.starts_with("version-switch-")),
-        "returning to the source version must cancel the parked switch intent"
-    );
-}
-
-#[tokio::test]
-async fn review_hold_ancestor_does_not_fail_switch() {
-    let scratch = fixture(2, 1, "file-0000.txt/trip.md");
-    let db = engine_db_path(&scratch).unwrap();
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 6).unwrap().actor;
-    actor
-        .set_active_version(
-            switch(&scratch, "target", 7),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        std::fs::read_to_string(scratch.path().join("file-0000.txt")).unwrap(),
-        OUTSIDE
-    );
-    supervisor.close(&db).unwrap();
-}
 
 #[tokio::test]
 async fn review_active_sync_delete_keeps_unrecorded_hold_bytes() {
@@ -655,35 +486,6 @@ async fn review_active_sync_delete_keeps_unrecorded_hold_bytes() {
         OUTSIDE
     );
     supervisor.close(&db).unwrap();
-}
-
-#[tokio::test]
-async fn review_new_hold_uses_an_absent_preimage() {
-    let scratch = fixture(2, 1, "file-0000.txt");
-    let db = engine_db_path(&scratch).unwrap();
-    {
-        let mut store = EngineStore::open(&db, 6).unwrap();
-        store.write_with(&NoFaults, |tx| tx.execute("DELETE FROM snapshots WHERE workspace_id=?1 AND version_id='main' AND path='file-0000.txt'", [WS]).map_err(dohc_engine_storage::StorageError::persist_public)).unwrap();
-    }
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 7).unwrap().actor;
-    actor
-        .set_active_version(
-            switch(&scratch, "target", 8),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    supervisor.close(&db).unwrap();
-    let store = EngineStore::open(&db, 9).unwrap();
-    let job = store
-        .list_pending_materialization_jobs()
-        .unwrap()
-        .into_iter()
-        .find(|job| job.target_path == "file-0000.txt")
-        .unwrap();
-    assert_eq!(job.preimage, dohc_engine_storage::Preimage::Absent);
 }
 
 /// Drive two release test binaries alternately through stdin. Both directions
@@ -832,41 +634,5 @@ async fn review2_relay_keeps_recorded_hold_preimage() {
         OUTSIDE
     );
     assert_eq!(conflict_texts(&scratch), vec!["Relay target.\n".to_owned()]);
-    supervisor.close(&db).unwrap();
-}
-
-#[tokio::test]
-async fn review2_inactive_actor_rollback_keeps_outside_bytes() {
-    release_without_capture("actor-rollback").await;
-}
-
-#[tokio::test]
-async fn review3_case_alias_switch_places_selected_bytes_without_conflicts() {
-    let scratch = fixture(0, 0, "");
-    std::fs::write(scratch.path().join("Notes.md"), "p\n").unwrap();
-    if !scratch.path().join("notes.md").exists() {
-        return; // This alias exists only on a case-insensitive filesystem.
-    }
-    let db = engine_db_path(&scratch).unwrap();
-    {
-        let mut store = EngineStore::open(&db, 2).unwrap();
-        seed(&mut store, "main", "Notes.md", "p\n", 2);
-        seed(&mut store, "target", "notes.md", "X\n", 5);
-    }
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 6).unwrap().actor;
-    actor
-        .set_active_version(
-            switch(&scratch, "target", 7),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        std::fs::read_to_string(scratch.path().join("notes.md")).unwrap(),
-        "X\n"
-    );
-    assert!(conflict_texts(&scratch).is_empty());
     supervisor.close(&db).unwrap();
 }

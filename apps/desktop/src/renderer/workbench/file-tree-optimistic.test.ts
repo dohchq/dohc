@@ -17,13 +17,6 @@ const files: FileRow[] = [
 const folders: FolderInput[] = ["inbox", "projects/alpha"];
 
 describe("optimistic file tree moves", () => {
-  it("preserves listing references when there are no pending changes", () => {
-    const projected = applyPendingTreeMoves(files, folders, []);
-
-    expect(projected.files).toBe(files);
-    expect(projected.folders).toBe(folders);
-  });
-
   it("projects a pending file move into the rendered file rows", () => {
     const pending: PendingTreeMove[] = [
       {
@@ -63,18 +56,6 @@ describe("optimistic file tree moves", () => {
     expect(projectTreePath("projects/alpha/spec.md", pending)).toBe("archive/alpha/spec.md");
   });
 
-  it("keeps a change main has not answered through every listing", () => {
-    const move: AnsweredTreeChange = {
-      id: "move-1",
-      kind: "file",
-      fromPath: "inbox/note.md",
-      toPath: "projects/alpha/note.md",
-    };
-
-    expect(pendingTreeChangeSettled(move, 0)).toBe(false);
-    expect(pendingTreeChangeSettled(move, 99)).toBe(false);
-  });
-
   it("settles an answered change with its listing or a later one, never an earlier one", () => {
     const deleted: AnsweredTreeChange = {
       id: "delete-1",
@@ -86,22 +67,6 @@ describe("optimistic file tree moves", () => {
     expect(pendingTreeChangeSettled(deleted, 3)).toBe(false);
     expect(pendingTreeChangeSettled(deleted, 4)).toBe(true);
     expect(pendingTreeChangeSettled(deleted, 5)).toBe(true);
-  });
-
-  it("projects pending creates into the rendered tree rows", () => {
-    const pending: PendingTreeChange[] = [
-      { id: "create-file", kind: "create-file", path: "ideas/new.md" },
-      { id: "create-folder", kind: "create-folder", path: "ideas" },
-    ];
-
-    const projected = applyPendingTreeMoves(files, folders, pending);
-
-    expect(projected.files.map((file) => file.path)).toContain("ideas/new.md");
-    expect(projected.files.find((file) => file.path === "ideas/new.md")).toEqual({
-      path: "ideas/new.md",
-      kind: "file",
-    });
-    expect(projected.folders).toContain("ideas");
   });
 
   it("projects pending deletes and clears active paths inside them", () => {

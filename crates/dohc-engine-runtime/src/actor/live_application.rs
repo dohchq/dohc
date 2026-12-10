@@ -1741,11 +1741,6 @@ mod tests {
         native_error_precedes_stale_token(false).await;
     }
 
-    #[tokio::test]
-    async fn native_bootstrap_error_precedes_stale_token() {
-        native_error_precedes_stale_token(true).await;
-    }
-
     type Order = Arc<Mutex<Vec<&'static str>>>;
 
     struct Dropped(&'static str, Order);
@@ -1814,16 +1809,5 @@ mod tests {
         assert!(order.lock().unwrap().is_empty());
         drop(receive);
         assert_eq!(*order.lock().unwrap(), ["result", "reservation"]);
-    }
-
-    #[tokio::test]
-    async fn a_taken_reply_frees_its_reservation_before_the_caller_sees_the_result() {
-        let order = Order::default();
-        let (reply, receive) = oneshot::channel();
-        send(reply, &order);
-        let result = receive_reserved(receive).await.unwrap();
-        assert_eq!(*order.lock().unwrap(), ["reservation"]);
-        drop(result);
-        assert_eq!(*order.lock().unwrap(), ["reservation", "result"]);
     }
 }

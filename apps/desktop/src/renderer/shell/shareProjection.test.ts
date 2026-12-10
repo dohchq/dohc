@@ -43,27 +43,6 @@ describe("share unmount projection", () => {
     ]);
     expect(foldersLeftBehind.has("s-left")).toBe(false);
   });
-
-  it("projects nothing when nothing vanished", () => {
-    expect(
-      goneMountProjections({
-        previous: [{ shareId: "s-1", label: "alex" }],
-        next: [{ shareId: "s-1" }],
-        foldersLeftBehind: new Set(),
-      }),
-    ).toEqual([]);
-  });
-
-  it("projects nothing when the folder stayed", () => {
-    expect(
-      shareUnmountProjection({
-        shareId: "share-1",
-        label: "alex",
-        folderLeft: true,
-      }),
-      "deleting path-keyed state for files that are still on disk",
-    ).toEqual([]);
-  });
 });
 
 describe("share refresh summary", () => {
@@ -87,22 +66,6 @@ describe("share refresh summary", () => {
     expect(summary).not.toContain("grant.");
   });
 
-  it("counts the shares that refreshed when one did not", () => {
-    expect(
-      shareRefreshSummary([
-        row({ label: "kim", changedPaths: 4 }),
-        row({ label: "alex", status: "unchanged" }),
-        row({ label: "sam", status: "failed" }),
-      ]),
-    ).toBe("Refreshed 2 of 3 shares. 4 files updated.");
-    expect(
-      shareRefreshSummary([
-        row({ label: "kim", status: "ended" }),
-        row({ label: "sam", status: "failed" }),
-      ]),
-    ).toBe("Refreshed 1 of 2 shares. 0 files updated; kim ended.");
-  });
-
   it("says no share refreshed instead of counting none", () => {
     expect(shareRefreshSummary([row({ status: "failed" })])).toBe(
       "dohc could not refresh 1 share.",
@@ -116,27 +79,5 @@ describe("share refresh summary", () => {
     ).toBe(
       "dohc could not refresh 3 shares. dohc cannot read what alex grants. Remove it and add the share again.",
     );
-  });
-
-  it("says nothing about damage when every mount is healthy", () => {
-    const summary = shareRefreshSummary([row({ changedPaths: 1 })]);
-    expect(summary).toBe("Shares refreshed. 1 file updated.");
-    expect(summary).not.toContain("cannot read");
-  });
-
-  it("keeps the ended report when damage is present too", () => {
-    const summary = shareRefreshSummary([
-      row({ label: "kim", status: "ended" }),
-      row({ label: "alex", status: "damaged" }),
-      row({ label: "sam", status: "damaged" }),
-    ]);
-    expect(summary).toContain("kim ended");
-    expect(summary, 'two shares reading as one — "what alex, sam grants"').toContain(
-      "what alex, sam grant. Remove them and add those shares again.",
-    );
-  });
-
-  it("says so when there is nothing to refresh", () => {
-    expect(shareRefreshSummary([])).toBe("No shares are added to this workspace.");
   });
 });

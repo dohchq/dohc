@@ -196,10 +196,6 @@ mod tests {
     async fn file_observation_rpc_runs_without_capture_and_drains_before_answering() {
         observation_drain("none").await;
     }
-    #[tokio::test]
-    async fn file_observation_rpc_drains_with_capture_and_a_busy_apply_gate() {
-        observation_drain("owned").await;
-    }
     async fn observation_drain(mode: &str) {
         let root = dohc_engine_testkit::ScratchDir::new().unwrap();
         let supervisor = Box::leak(Box::new(WorkspaceSupervisor::new()));

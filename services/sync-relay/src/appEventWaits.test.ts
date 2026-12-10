@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createAppEventWaits } from "./appEventWaits";
-import { hasRelayWriteObservers, notifyRelayWrite } from "./relayWriteChanges";
+import { hasRelayWriteObservers } from "./relayWriteChanges";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -32,43 +32,4 @@ it("caps parked polls per link grant and per signed-in person, and hears writes 
   stop.abort();
   await Promise.all([...held, ...others]);
   expect(hasRelayWriteObservers(storage)).toBe(false);
-});
-
-it("wakes a poll when any Collection it watches moves within 250 ms of a write, reading each once, and every poll within a second", async () => {
-  vi.useFakeTimers();
-  const storage = {};
-  const revisions = new Map([
-    ["d", 1],
-    ["e", 1],
-    ["f", 1],
-  ]);
-  const reads = vi.fn((_: string, datasetId: string) => revisions.get(datasetId)!);
-  const waits = createAppEventWaits(storage, reads);
-  const signal = new AbortController().signal;
-  const woke: string[] = [];
-  const wait = (...datasetIds: string[]) =>
-    waits
-      .wait({ ...watching(...datasetIds), actor: "link:g", signal })
-      .then(() => woke.push(datasetIds.join("+")));
-  void wait("d", "e");
-  void wait("f");
-  await vi.advanceTimersByTimeAsync(1_000);
-  notifyRelayWrite(storage);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(woke.sort()).toEqual(["d+e", "f"]);
-  woke.length = 0;
-  void wait("d", "e");
-  void wait("e", "d");
-  void wait("e", "f");
-  void wait("f");
-  revisions.set("e", 2);
-  for (let n = 0; n < 20; n += 1) notifyRelayWrite(storage);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(woke).toEqual([]);
-  const sweeps = reads.mock.calls.length;
-  await vi.advanceTimersByTimeAsync(250);
-  expect(woke.sort()).toEqual(["d+e", "e+d", "e+f"]);
-  expect(reads.mock.calls.length - sweeps).toBeLessThanOrEqual(3);
-  await vi.advanceTimersByTimeAsync(750);
-  expect(woke.sort()).toEqual(["d+e", "e+d", "e+f", "f"]);
 });

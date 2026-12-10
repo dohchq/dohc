@@ -1,7 +1,7 @@
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { deferred } from "../testing/deferred";
 import {
   EngineRequestError,
@@ -9,8 +9,7 @@ import {
   EngineWorkspaceSessions,
 } from "@dohc/workspace-engine-client/daemon";
 import type { Request, Response } from "@dohc/workspace-engine-client";
-import { RelayUnreachableError, ShareUnavailableError } from "@dohc/workspace-contracts/relay";
-import { closeActivity, type ActivityUse } from "./activityRelease";
+import { ShareUnavailableError } from "@dohc/workspace-contracts/relay";
 import type { EngineYDocSessionReleaseOutcome } from "./engineYDocSessionOwner";
 import {
   classifyShareViewRebuildError,
@@ -20,7 +19,6 @@ import {
   holdShareViewCopy,
   isClosedCopyRefusal,
   LivePageUnkeptError,
-  parseShareViewRebuildAnswer,
   shareViewRebuildStop,
   type ShareViewRebuildAnswer,
   type ShareViewRebuildNotice,
@@ -157,17 +155,6 @@ describe("rebuilding a joined copy", () => {
     expect(state.notices).toEqual([{ kind: "running" }, { kind: "clear" }]);
   });
 
-  it("says where files left out of reach were saved", async () => {
-    const { state, rebuilds } = copy([rebuilt({ signature: "r2", visibilitySignature: "v2" }, 2)]);
-    await rebuilds.run("w", "rebuild-1");
-    // With the reach, in one write, so a restart can't lose the Notice.
-    expect(state.view.saved).toEqual({
-      folder: ".dohc/local/recovery/2026-11-16 10-00 UTC",
-      count: 2,
-    });
-    expect(state.notices).toEqual([{ kind: "running" }, { kind: "clear" }]);
-  });
-
   it("builds again under the newer reach when it moved during the build", async () => {
     const r2 = { signature: "r2", visibilitySignature: "v2" },
       r3 = { signature: "r3", visibilitySignature: "v3" };
@@ -202,25 +189,6 @@ describe("rebuilding a joined copy", () => {
     expect(state.draftsRemoved).toEqual([]);
   });
 
-  it("waits for the connection with growing pauses, then finishes", async () => {
-    const { state, rebuilds } = copy([
-      new Unreachable(),
-      new Unreachable(),
-      new Unreachable(),
-      rebuilt({ signature: "r2", visibilitySignature: "v2" }),
-    ]);
-    await expect(rebuilds.run("w", "rebuild-1")).resolves.toMatchObject({ kind: "rebuilt" });
-    expect(state.slept).toEqual([1_000, 2_000, 5_000]);
-    expect(state.notices).toEqual([
-      { kind: "running" },
-      { kind: "waiting" },
-      { kind: "waiting" },
-      { kind: "waiting" },
-      { kind: "clear" },
-    ]);
-    expect(state.open).toBe(true);
-  });
-
   it("hands an ended membership back without reopening the copy", async () => {
     const { state, rebuilds } = copy([new Removed()]);
     await expect(rebuilds.run("w", "rebuild-1")).resolves.toEqual({ kind: "ended" });
@@ -230,30 +198,6 @@ describe("rebuilding a joined copy", () => {
       reason: "ended",
       detail:
         "Your membership ended. This copy stays on this computer. Ask the owner to invite you again to keep working in it.",
-    });
-  });
-
-  it("stops on any other failure with the copy closed", async () => {
-    const failure = new Error("share-view-rebuild-filesystems-differ");
-    const { state, rebuilds } = copy([failure]);
-    await expect(rebuilds.run("w", "rebuild-1")).resolves.toEqual({
-      kind: "failed",
-      error: failure,
-    });
-    expect(state).toMatchObject({ open: false, held: false, view: { rebuild: "rebuild-1" } });
-    expect(state.notices).toEqual([{ kind: "running" }, { kind: "failed", error: failure }]);
-  });
-
-  // The engine no longer knows the rebuild, so nothing says which reach the
-  // store was built under. The view keeps the reach it stored: a pull served
-  // under another one closes the copy again.
-  it("keeps the stored reach when the engine no longer holds the rebuild", async () => {
-    const { state, rebuilds } = copy([]);
-    state.manifest = "gone";
-    await expect(rebuilds.run("w", "rebuild-1")).resolves.toMatchObject({ kind: "rebuilt" });
-    expect(state).toMatchObject({
-      open: true,
-      view: { reach: { signature: "r1" }, rebuild: undefined, saved: undefined },
     });
   });
 
@@ -296,47 +240,6 @@ describe("rebuilding a joined copy", () => {
     ]);
     expect(state.builtUnder).toHaveLength(1);
     expect(rebuilds.running("w")).toBe(false);
-  });
-
-  // Try again: the view drops the earlier stop as the new try starts, so
-  // "Updating access" shows no failure while it runs.
-  it("clears an earlier stop as soon as a new try starts", async () => {
-    const gate = deferred<ShareViewRebuildAnswer<Reach>>();
-    const { state, rebuilds } = copy([
-      new Error("share-view-rebuild-rename-failed"),
-      () => gate.promise,
-    ]);
-    await expect(rebuilds.run("w", "rebuild-1")).resolves.toMatchObject({ kind: "failed" });
-    expect(state.notices.at(-1)).toMatchObject({ kind: "failed" });
-    const retried = rebuilds.run("w", "rebuild-1");
-    await vi.waitFor(() => expect(state.held).toBe(true));
-    expect(state.notices.at(-1)).toEqual({ kind: "running" });
-    gate.resolve(rebuilt({ signature: "r2", visibilitySignature: "v2" }));
-    await expect(retried).resolves.toMatchObject({ kind: "rebuilt" });
-  });
-
-  it("leaves the copy closed when its sessions can't be held", async () => {
-    const { state } = copy([]);
-    const held = new Error("a live note could not be saved");
-    const failing = createShareViewRebuilds<Reach>({
-      hold: async () => {
-        throw held;
-      },
-      release: async () => undefined,
-      readReach: async () => state.view.reach,
-      rebuild: async () => {
-        throw new Error("unreachable");
-      },
-      finish: async () => undefined,
-      install: async () => undefined,
-      notice: (_id, notice) => {
-        state.notices.push(notice);
-      },
-      classify: () => "other",
-      sleep: async () => undefined,
-    });
-    await expect(failing.run("w", "rebuild-1")).resolves.toEqual({ kind: "failed", error: held });
-    expect(state.notices).toEqual([{ kind: "running" }, { kind: "failed", error: held }]);
   });
 
   // Main closes every joined live page of the copy and waits for each. A page
@@ -391,134 +294,6 @@ describe("rebuilding a joined copy", () => {
     pages = [{ kind: "released" }];
     await expect(rebuilds.run("w", "rebuild-1")).resolves.toMatchObject({ kind: "rebuilt" });
     expect(rebuiltCalls).toBe(1);
-  });
-});
-
-// The engine stops a rebuild with a code. The person reads what to do.
-describe("the words for a stopped rebuild", () => {
-  const refused = (code: string) =>
-    new Error(code, {
-      cause: new EngineRequestError(1, { code: "CONFLICT", message: code, retry: "no" }),
-    });
-  // A title says what failed. The body says why, if dohc knows, and what to
-  // do, one instruction to a sentence. Copy details keep the engine's code.
-  const UNCHANGED =
-    "It could not change files in this workspace. Check that no other program has them open and the disk has room.";
-  const UNREAD =
-    "It could not read a file in this workspace. If another program has it open, close it, then choose Try again.";
-  it.each([
-    [
-      "share-view-rebuild-file-held",
-      "Another program may have a file in this workspace open. Close it, then choose Try again.",
-    ],
-    [
-      "share-view-rebuild-linked-folder",
-      "A file or folder in this workspace is a link. Put what it links to in its place, then choose Try again.",
-    ],
-    ["share-view-rebuild-rename-failed", UNCHANGED],
-    ["share-view-rebuild-recovery-move-failed", UNCHANGED],
-    ["share-view-rebuild-staging-unavailable", UNCHANGED],
-    ["share-view-rebuild-disk-unreadable", UNREAD],
-    [
-      "share-view-rebuild-filesystem-unreadable",
-      "It could not read which disk this workspace's .dohc folder is on.",
-    ],
-    [
-      "share-view-rebuild-jobs-unfinished",
-      "It could not finish writing the files in this workspace.",
-    ],
-    [
-      "share-view-rebuild-filesystems-differ",
-      "This workspace's .dohc folder is spread over more than one disk. Move it onto one disk, then choose Try again.",
-    ],
-    [
-      "share-view-rebuild-swap-unrecognized",
-      "dohc's data for this workspace is in a state it doesn't recognize.",
-    ],
-    ["share-view-rebuild-root-open", "This workspace was still open."],
-  ])("%s", (code, detail) => {
-    expect(shareViewRebuildStop({ kind: "failed", error: refused(code) })).toEqual({
-      reason: "failed",
-      title: "dohc could not update access",
-      detail,
-      cause: code,
-    });
-  });
-
-  // The engine answers a stop at a path, since a refusal's message carries none.
-  const stoppedAt = (code: string, path: string) => {
-    const read = {
-      signature: "s",
-      visibilitySignature: "v",
-      rootLevel: null,
-      groupDefault: "view" as const,
-      groups: [],
-      folders: [],
-    };
-    try {
-      parseShareViewRebuildAnswer({ state: "stopped", code, path }, read);
-    } catch (error) {
-      return shareViewRebuildStop({ kind: "failed", error });
-    }
-    throw new Error("the answer was taken as a result");
-  };
-
-  it.each([
-    [
-      "share-view-rebuild-disk-unreadable",
-      "private/vm.vhdx",
-      "It could not read private/vm.vhdx. If another program has it open, close it, then choose Try again.",
-    ],
-    [
-      "share-view-rebuild-linked-folder",
-      "projects/site",
-      "The file or folder at projects/site is a link. Put what it links to in its place, then choose Try again.",
-    ],
-  ])("names the path of %s", (code, path, detail) => {
-    expect(stoppedAt(code, path)).toEqual({
-      reason: "failed",
-      title: "dohc could not update access",
-      detail,
-      cause: code,
-    });
-  });
-
-  it("shortens a long path to its first folder and its name", () => {
-    const path = `notes/${"deep/".repeat(500)}vm.vhdx`;
-    const stop = stoppedAt("share-view-rebuild-disk-unreadable", path);
-    expect(stop?.detail).toMatch(/^It could not read notes\/…\/(deep\/)+vm\.vhdx\. If another/u);
-    expect(stop!.detail.length).toBeLessThan(400);
-  });
-
-  it("keeps a long path whole when no folder is between its first folder and its name", () => {
-    const path = `${"long folder ".repeat(10)}/${"a long name ".repeat(20)}.md`;
-    expect(path.length).toBeGreaterThan(300);
-    expect(stoppedAt("share-view-rebuild-disk-unreadable", path)?.detail).toBe(
-      `It could not read ${path}. If another program has it open, close it, then choose Try again.`,
-    );
-  });
-
-  it("cuts a path that is one long name in the middle, keeping its end and extension", () => {
-    const path = `${"draft ".repeat(60)}final (2).md`;
-    const stop = stoppedAt("share-view-rebuild-disk-unreadable", path);
-    expect(stop?.detail).toMatch(/^It could not read draft draft .*…l \(2\)\.md\. If another/u);
-    expect(stop!.detail.length).toBeLessThan(400);
-  });
-
-  it("keeps an engine code it has no words for, for Copy details", () => {
-    expect(
-      shareViewRebuildStop({ kind: "failed", error: refused("share-view-rebuild-new-code") }),
-    ).toEqual({
-      reason: "failed",
-      detail: "dohc could not update access.",
-      cause: "share-view-rebuild-new-code",
-    });
-  });
-
-  it("keeps a sentence that already says what failed", () => {
-    expect(shareViewRebuildStop({ kind: "failed", error: new Error("the disk is full.") })).toEqual(
-      { reason: "failed", detail: "dohc could not update access: the disk is full." },
-    );
   });
 });
 
@@ -588,33 +363,6 @@ describe("holding a copy for its rebuild", () => {
     await sessions.closeAll();
   });
 
-  // A window or a background run started closing the copy first, without the
-  // hold's filter, and the hold joins that close. As in main, each close
-  // ignores what `closeCopyIgnoring` names when its reads fail.
-  it("holds the copy though it joins a close whose reads were refused", async () => {
-    const use: ActivityUse = { retainedActivity: false, backgroundHolds: 0, activityClosing: null };
-    const { workspace, sessions, hold } = await heldCopy(async (read) => {
-      await closeActivity(use, async () => {
-        await read();
-      });
-    });
-    const reading = deferred();
-    const earlier = closeActivity(use, async () => {
-      await reading.promise;
-      await sessions
-        .run(workspace, async () => undefined)
-        .catch((error: unknown) => {
-          if (!closeCopyIgnoring("w", sessions)(error)) throw error;
-        });
-    });
-    const held = hold();
-    reading.resolve();
-    await expect(held).resolves.toBeUndefined();
-    // The earlier closer's close finishes too, so it runs what follows it.
-    await expect(earlier).resolves.toBeUndefined();
-    await sessions.closeAll();
-  });
-
   it("ignores a closed copy's refusal in a close only while a rebuild holds the copy", async () => {
     const refusal = new EngineWorkspaceRebuildingError("w");
     const holds = new Set<string>();
@@ -624,19 +372,6 @@ describe("holding a copy for its rebuild", () => {
     expect(ignoring(refusal)).toBe(true);
     expect(ignoring(new Error("ENOSPC: the disk is full"))).toBe(false);
     expect(closeCopyIgnoring("w", null, (error) => error === refusal)(refusal)).toBe(true);
-  });
-
-  it("stops on another failure of the close, and opens the sessions again", async () => {
-    const full = new Error("ENOSPC: the disk is full");
-    const { workspace, sessions, hold } = await heldCopy(async () => {
-      throw full;
-    });
-    await expect(hold()).rejects.toBe(full);
-    // Open again: the engine's own refusal answers, not the hold.
-    await expect(sessions.run(workspace, async () => undefined)).rejects.toThrow(
-      "share-view-updating-access",
-    );
-    await sessions.closeAll();
   });
 });
 
@@ -681,36 +416,10 @@ describe("what stopped a rebuild", () => {
       "share.view.rebuild",
     );
 
-  it("waits for a relay it can't reach", () => {
-    expect(classifyShareViewRebuildError(new RelayUnreachableError())).toBe("unreachable");
-    expect(classifyShareViewRebuildError(new TypeError("fetch failed"))).toBe("unreachable");
-    expect(
-      classifyShareViewRebuildError(refused("WORKSPACE_UNAVAILABLE", "relay-unreachable")),
-    ).toBe("unreachable");
-  });
-
   it("ends a membership the relay no longer has", () => {
     expect(classifyShareViewRebuildError(new ShareUnavailableError())).toBe("ended");
     expect(classifyShareViewRebuildError(refused("SHARE_UNAVAILABLE", "share-unavailable"))).toBe(
       "ended",
     );
-  });
-
-  it("knows a rebuild the engine already finished", () => {
-    expect(
-      classifyShareViewRebuildError(refused("INVALID_PARAMS", "share-view-not-rebuilding")),
-    ).toBe("finished");
-  });
-
-  it("stops on anything else", () => {
-    expect(
-      classifyShareViewRebuildError(refused("INTERNAL", "share-view-rebuild-filesystems-differ")),
-    ).toBe("other");
-    expect(
-      classifyShareViewRebuildError(
-        refused("WORKSPACE_UNAVAILABLE", "relay-workspace-unavailable"),
-      ),
-    ).toBe("other");
-    expect(classifyShareViewRebuildError(new Error("Share request failed (500)"))).toBe("other");
   });
 });

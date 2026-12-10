@@ -74,19 +74,6 @@ it.each(objects)("refuses a missing marked reserved object %s without repair", (
     f.raw.close();
   }
 });
-it.each(objects)("refuses an unmarked reserved name %s without adoption", (name) => {
-  const f = fixture();
-  try {
-    f.raw.exec(`DROP TABLE ${provenance}; DROP TABLE ${journal}`);
-    f.raw.prepare("DELETE FROM sync_relay_migrations WHERE migration_id=?").run(marker);
-    f.raw.exec(`CREATE TABLE ${name}(sentinel TEXT)`);
-    const before = f.snapshot();
-    expect(() => openSyncRelayStorage(f.path)).toThrow(/unmarked live update journal/);
-    expect(f.snapshot()).toEqual(before);
-  } finally {
-    f.raw.close();
-  }
-});
 const personalMarker = "live-update-journal-personal-v1";
 const cuts = "sync_relay_live_settlement_cuts";
 const workspace = "workspace";

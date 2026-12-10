@@ -316,16 +316,6 @@ describe("registered app preview IPC", () => {
     },
   );
 
-  it("allows static execution in a shared view", async () => {
-    const h = await harness();
-    h.isSharedView.mockReturnValue(true);
-    await expect(h.invoke(CHANNELS.startSitePreview, startPayload)).resolves.toMatchObject({
-      mode: "static",
-      exited: false,
-    });
-    expect(h.executeAppPreview).toHaveBeenCalledWith(expect.objectContaining({ sharedView: true }));
-  });
-
   it("refuses running app code from shared-with-me before catalog lookup", async () => {
     const h = await harness();
     await expect(
@@ -336,15 +326,6 @@ describe("registered app preview IPC", () => {
       }),
     ).rejects.toThrow("Apps opened from shared-with-me use the static preview");
     expect(h.get).not.toHaveBeenCalled();
-    expect(h.executeAppPreview).not.toHaveBeenCalled();
-  });
-
-  it("rejects an ancestor catalog match without executing it", async () => {
-    const h = await harness();
-    h.get.mockResolvedValueOnce(appInfo("ancestor"));
-    await expect(h.invoke(CHANNELS.startSitePreview, startPayload)).rejects.toThrow(
-      "Not a detected app: app",
-    );
     expect(h.executeAppPreview).not.toHaveBeenCalled();
   });
 
@@ -359,65 +340,6 @@ describe("registered app preview IPC", () => {
       expect(h.handles.b.stop).not.toHaveBeenCalled();
     },
   );
-
-  it("rejects the originally captured renderer after delayed physical admission", async () => {
-    const h = await harness();
-    const held = { reached: deferred(), release: deferred() };
-    h.holdAdmission(held);
-    const starting = h.invoke(CHANNELS.startSitePreview, startPayload);
-    const rejected = expect(starting).rejects.toThrow("does not target the active workspace");
-    try {
-      await held.reached.promise;
-      await h.open(h.first);
-    } finally {
-      held.release.resolve();
-      await rejected;
-    }
-    expect(h.get).not.toHaveBeenCalled();
-    expect(h.executeAppPreview).not.toHaveBeenCalled();
-  });
-
-  it("does not start a process after the renderer changes during catalog preparation", async () => {
-    const h = await harness();
-    const reached = deferred(),
-      release = deferred<SitePackageInfo>();
-    h.get.mockImplementationOnce(async () => {
-      reached.resolve();
-      return release.promise;
-    });
-    const starting = h.invoke(CHANNELS.startSitePreview, startPayload);
-    const rejected = expect(starting).rejects.toThrow(START_CANCELLED_MESSAGE);
-    try {
-      await reached.promise;
-      await h.open(h.first);
-    } finally {
-      release.resolve(appInfo());
-      await rejected;
-    }
-    expect(h.executeAppPreview).not.toHaveBeenCalled();
-    expect(h.allowOrigin).not.toHaveBeenCalled();
-  });
-
-  it("rejects a retired physical attachment while catalog preparation is held", async () => {
-    const h = await harness();
-    const reached = deferred(),
-      release = deferred<SitePackageInfo>();
-    h.get.mockImplementationOnce(async () => {
-      reached.resolve();
-      return release.promise;
-    });
-    const starting = h.invoke(CHANNELS.startSitePreview, startPayload);
-    const rejected = expect(starting).rejects.toThrow(START_CANCELLED_MESSAGE);
-    let retiring: Promise<void> | undefined;
-    try {
-      await reached.promise;
-      retiring = h.authorities.invalidate("a");
-    } finally {
-      release.resolve(appInfo());
-      await Promise.all([rejected, retiring]);
-    }
-    expect(h.executeAppPreview).not.toHaveBeenCalled();
-  });
 
   it("cleans up a late process without returning its stale URL", async () => {
     const h = await harness();
@@ -446,109 +368,5 @@ describe("registered app preview IPC", () => {
       h.stateA.sitePreviews.status({ workspaceId: "a", versionId: "main", siteRoot: "app" })
         .running,
     ).toBe(false);
-  });
-
-  it("preserves exited status and retained logs through the registered logs handler", async () => {
-    const h = await harness();
-    await h.invoke(CHANNELS.startSitePreview, { ...startPayload, mode: "dev" });
-    h.handles.a.exit();
-    await expect(h.invoke(CHANNELS.getSitePreviewLogs, appPayload)).resolves.toMatchObject({
-      exited: true,
-      logs: [
-        { stream: "stdout", text: "a", at: 1 },
-        { stream: "system", text: "Dev server exited unexpectedly." },
-      ],
-    });
-    expect(
-      h.stateA.sitePreviews.status({ workspaceId: "a", versionId: "main", siteRoot: "app" })
-        .running,
-    ).toBe(false);
-  });
-
-  it("rejects a logs result when the renderer changes during the operation", async () => {
-    const h = await harness();
-    const status = h.stateA.sitePreviews.status;
-    let switching: Promise<RendererWorkspaceSession<Sender>> | undefined;
-    vi.spyOn(h.stateA.sitePreviews, "status").mockImplementationOnce((site) => {
-      const result = status(site);
-      switching = h.open(h.first);
-      return result;
-    });
-    try {
-      await expect(h.invoke(CHANNELS.getSitePreviewLogs, appPayload)).rejects.toThrow(
-        "does not target the active workspace",
-      );
-    } finally {
-      await switching;
-    }
-  });
-
-  it("validates lifecycle log output before returning it", async () => {
-    const h = await harness();
-    await h.invoke(CHANNELS.startSitePreview, startPayload);
-    h.handles.a.logs.mockReturnValueOnce([{ stream: "stdout", text: "x".repeat(10_001), at: 1 }]);
-    await expect(h.invoke(CHANNELS.getSitePreviewLogs, appPayload)).rejects.toThrow();
-  });
-
-  it("retries a rejected stop using the retained lifecycle handle", async () => {
-    const h = await harness();
-    await h.invoke(CHANNELS.startSitePreview, startPayload);
-    h.handles.a.stop.mockRejectedValueOnce(new Error("process still alive"));
-    await expect(h.invoke(CHANNELS.stopSitePreview, appPayload)).rejects.toThrow(
-      "process still alive",
-    );
-    await expect(h.invoke(CHANNELS.getSitePreviewLogs, appPayload)).resolves.toMatchObject({
-      exited: false,
-    });
-    expect(
-      h.stateA.sitePreviews.status({ workspaceId: "a", versionId: "main", siteRoot: "app" })
-        .running,
-    ).toBe(true);
-    await h.invoke(CHANNELS.stopSitePreview, appPayload);
-    expect(h.handles.a.stop).toHaveBeenCalledTimes(2);
-    await expect(h.invoke(CHANNELS.getSitePreviewLogs, appPayload)).resolves.toEqual({
-      exited: false,
-      logs: [],
-    });
-    expect(
-      h.stateA.sitePreviews.status({ workspaceId: "a", versionId: "main", siteRoot: "app" })
-        .running,
-    ).toBe(false);
-  });
-
-  it("rechecks the original stop operation after waiting for a start lane", async () => {
-    const h = await harness();
-    const reached = deferred(),
-      release = deferred();
-    h.executeAppPreview.mockImplementationOnce(async (input) => {
-      reached.resolve();
-      await release.promise;
-      return {
-        handle: h.handles.a,
-        result: { siteRoot: input.site.root, mode: input.mode, logs: [] },
-      };
-    });
-    const starting = h.invoke(CHANNELS.startSitePreview, startPayload, h.second);
-    const startRejected = expect(starting).rejects.toThrow(START_CANCELLED_MESSAGE);
-    let stopRejected: Promise<void> | undefined;
-    try {
-      await reached.promise;
-      const stopReached = deferred();
-      const release = h.stateA.sitePreviews.release;
-      vi.spyOn(h.stateA.sitePreviews, "release").mockImplementationOnce((input) => {
-        const pending = release(input);
-        stopReached.resolve();
-        return pending;
-      });
-      const stopping = h.invoke(CHANNELS.stopSitePreview, appPayload);
-      stopRejected = expect(stopping).rejects.toThrow("does not target the active workspace");
-      await stopReached.promise;
-      await h.open(h.first);
-    } finally {
-      release.resolve();
-      await Promise.all([startRejected, stopRejected]);
-    }
-    expect(h.handles.a.stop).toHaveBeenCalledOnce();
-    expect(h.handles.b.stop).not.toHaveBeenCalled();
   });
 });

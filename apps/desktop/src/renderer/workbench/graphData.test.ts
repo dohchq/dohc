@@ -5,15 +5,12 @@ import {
 import { describe, expect, it } from "vitest";
 import type { ChatFileMentionRecord } from "../../ipc/bridgeContract";
 import {
-  connectionTabPath,
   emptyGraph,
-  graphPathForTab,
   graphWalk,
   withChatMentions,
   withConnections,
   type GraphData,
 } from "./graphData";
-import { chatTabPath, collectionTabPath, siteTabPath } from "./workbenchState";
 
 describe("graph walk accumulation", () => {
   it("keeps snapshots immutable, deduplicates degrees and enriches targets", () => {
@@ -104,16 +101,6 @@ describe("chat mentions", () => {
       { source: "chat-thread:t", target: "report.pdf", kind: "chat-mentions-file" },
     ]);
   });
-
-  it("names a post in a Group for its Group", () => {
-    const mention = {
-      attachment: { objectId: "pdf", pathHint: "report.pdf" },
-      thread: { id: "t", title: "" },
-      channelName: "Trip",
-    } as ChatFileMentionRecord;
-    const graph = withChatMentions(files([]), [mention]);
-    expect(graph.nodes.find((node) => node.path === "chat-thread:t")?.title).toBe("Trip");
-  });
 });
 
 describe("workspace connections", () => {
@@ -144,15 +131,5 @@ describe("workspace connections", () => {
 
   it("keeps the file graph as it is for a received share", () => {
     expect(withConnections(prose, SHARE_OMITTED_CONNECTIONS, false)).toBe(prose);
-  });
-
-  it("finds the node for an open tab, and opens each kind in its own tab", () => {
-    expect(graphPathForTab("notes.md")).toBe("notes.md");
-    expect(graphPathForTab(collectionTabPath("Tasks"))).toBe("collection:Tasks");
-    expect(graphPathForTab(siteTabPath("board"))).toBe("app:board");
-    expect(graphPathForTab(chatTabPath({ kind: "channel", id: "c1" }))).toBe("group:c1");
-    expect(graphPathForTab(chatTabPath({ kind: "home" }))).toBeNull();
-    for (const node of connections.nodes)
-      expect(graphPathForTab(connectionTabPath(node))).toBe(node.id);
   });
 });

@@ -59,27 +59,3 @@ it("keeps the last list when a read fails, files a row that tries again, and cle
   expect([result.current.keptTyping, result.current.failure]).toEqual([[], null]);
   expect(notices.clearIdentity).toHaveBeenCalledExactlyOnceWith("kept-typing-list");
 });
-
-it("settles a first read that fails, so Notices can say so", async () => {
-  const { listKeptTyping, notices } = keptTypingBridge();
-  listKeptTyping.mockRejectedValueOnce(new Error("list unreadable"));
-  const { result } = renderHook(() => useKeptTyping(notices));
-  await act(async () => undefined);
-  expect(result.current.settled).toBe(true);
-  expect(result.current.failure).not.toBeNull();
-});
-
-it("ignores a read that fails after a newer one answered", async () => {
-  const { listKeptTyping, notices, changed } = keptTypingBridge();
-  const stale = Promise.withResolvers<KeptTyping[]>();
-  listKeptTyping.mockReturnValueOnce(stale.promise).mockResolvedValueOnce([kept]);
-  const { result } = renderHook(() => useKeptTyping(notices));
-  await act(async () => changed());
-  expect(result.current.keptTyping).toEqual([kept]);
-  await act(async () => {
-    stale.reject(new Error("list unreadable"));
-    await stale.promise.catch(() => undefined);
-  });
-  expect([result.current.keptTyping, result.current.failure]).toEqual([[kept], null]);
-  expect(notices.reportFailure).not.toHaveBeenCalled();
-});

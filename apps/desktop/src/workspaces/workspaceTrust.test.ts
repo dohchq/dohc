@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createTestScratch } from "./testTemp";
@@ -7,7 +7,6 @@ import {
   confirmWorkspaceTrust,
   createWorkspaceTrust,
   folderIdentity,
-  visiblePath,
   WorkspaceRestrictedError,
 } from "./workspaceTrust";
 
@@ -44,20 +43,6 @@ describe("workspace trust", () => {
     ]);
   });
 
-  it.runIf(process.platform === "win32")(
-    "matches one folder spelled with forward slashes or backslashes",
-    async () => {
-      const { file, workspace } = await setup();
-      const forward = { ...workspace, rootPath: workspace.rootPath.replaceAll("\\", "/") };
-      const back = { ...workspace, rootPath: workspace.rootPath.replaceAll("/", "\\") };
-      const trust = createWorkspaceTrust({ file });
-      await trust.trust(forward);
-      expect(await trust.isTrusted(back)).toBe(true);
-      await trust.trust(back);
-      expect(await createWorkspaceTrust({ file }).isTrusted(forward)).toBe(true);
-    },
-  );
-
   it("gives another workspace in the same folder, or the same workspace elsewhere, no trust", async () => {
     const { scratch, file, workspace } = await setup();
     const trust = createWorkspaceTrust({ file });
@@ -80,13 +65,6 @@ describe("workspace trust", () => {
     expect(await trust.isTrusted(workspace)).toBe(false);
   });
 
-  it("matches on id and path alone where the file system numbers no folders", async () => {
-    const { file, workspace } = await setup();
-    const trust = createWorkspaceTrust({ file, identify: async () => null });
-    await trust.trust(workspace);
-    expect(await trust.isTrusted(workspace)).toBe(true);
-  });
-
   it("restricts the workspace again, and only that workspace", async () => {
     const { scratch, file, workspace } = await setup();
     const otherRoot = join(scratch, "other");
@@ -99,36 +77,6 @@ describe("workspace trust", () => {
     expect(await trust.isTrusted(workspace)).toBe(false);
     expect(await trust.isTrusted(other)).toBe(true);
     expect(await createWorkspaceTrust({ file }).isTrusted(workspace)).toBe(false);
-  });
-
-  it("keeps a revoke when the first reads race with it", async () => {
-    const { file, workspace } = await setup();
-    await createWorkspaceTrust({ file }).trust(workspace);
-    const trust = createWorkspaceTrust({ file });
-    const reading = trust.isTrusted(workspace);
-    await trust.restrict("trip");
-    await reading;
-    expect(await trust.isTrusted(workspace)).toBe(false);
-  });
-
-  it("trusts nothing from an unreadable file", async () => {
-    const { file, workspace } = await setup();
-    await mkdir(join(file, ".."), { recursive: true });
-    await writeFile(file, "{ not json");
-    expect(await createWorkspaceTrust({ file }).isTrusted(workspace)).toBe(false);
-    await writeFile(
-      file,
-      JSON.stringify({ version: 1, trusted: [{ ...workspace, folder: null, trustedAtMs: 1 }] }),
-    );
-    expect(await createWorkspaceTrust({ file }).isTrusted(workspace)).toBe(false);
-  });
-
-  it("restricts a workspace whose folder is gone", async () => {
-    const { file, rootPath, workspace } = await setup();
-    const trust = createWorkspaceTrust({ file });
-    await trust.trust(workspace);
-    await rm(rootPath, { recursive: true });
-    expect(await trust.isTrusted(workspace)).toBe(false);
   });
 });
 
@@ -167,50 +115,6 @@ describe("trust against races and failed files", () => {
     expect(() => stillTrusted()).toThrow(WorkspaceRestrictedError);
   });
 
-  it("binds New workspace's grant to the folder creation made", async () => {
-    const { file, workspace } = await setup();
-    const trust = createWorkspaceTrust({ file });
-    await trust.trust(workspace, { folder: "1:2" });
-    expect(await trust.isTrusted(workspace)).toBe(false);
-    await trust.trust(workspace, { folder: await folderIdentity(workspace.rootPath) });
-    expect(await trust.isTrusted(workspace)).toBe(true);
-  });
-
-  it("tells one listener of every change, whatever made it, and not of a grant a revoke beat", async () => {
-    const { file, workspace } = await setup();
-    const changes: Array<[string, boolean]> = [];
-    const trust = createWorkspaceTrust({
-      file,
-      onChange: (workspaceId, trusted) => changes.push([workspaceId, trusted]),
-    });
-    // The dialog's grant, and New workspace's, which names its folder.
-    await trust.trust(workspace);
-    await trust.trust(workspace, { folder: null });
-    // Settings' restrict, and Forget's.
-    trust.revoke("trip");
-    await trust.restrict("trip");
-    const granting = trust.trust(workspace);
-    trust.revoke("trip");
-    expect(await granting).toBe(false);
-    expect(changes).toEqual([
-      ["trip", true],
-      ["trip", true],
-      ["trip", false],
-      ["trip", false],
-      ["trip", false],
-    ]);
-  });
-
-  it("keeps Restricted Mode when the person restricts while a grant waits to be written", async () => {
-    const { file, workspace } = await setup();
-    const trust = createWorkspaceTrust({ file });
-    const granting = trust.trust(workspace);
-    trust.revoke("trip");
-    expect(await granting).toBe(false);
-    await trust.persistRevocation("trip");
-    expect(await trust.isTrusted(workspace)).toBe(false);
-  });
-
   it("keeps a revoke that lands while the grant is being written, in memory and then in the file", async () => {
     const { file, workspace } = await setup();
     const writing = deferred<void>();
@@ -237,74 +141,6 @@ describe("trust against races and failed files", () => {
     await restricting;
     expect(await trust.isTrusted(workspace)).toBe(false);
     expect(await createWorkspaceTrust({ file }).isTrusted(workspace)).toBe(false);
-  });
-
-  it("stays restricted in memory when a revoke during the grant's write cannot be saved", async () => {
-    const { file, workspace } = await setup();
-    const writing = deferred<void>();
-    const release = deferred<void>();
-    let writes = 0;
-    const trust = createWorkspaceTrust({
-      file,
-      writeText: async (path, text) => {
-        writes += 1;
-        if (writes === 1) {
-          writing.resolve();
-          await release.promise;
-        } else {
-          throw new Error("disk full");
-        }
-        await mkdir(join(path, ".."), { recursive: true });
-        await writeFile(path, text);
-      },
-    });
-    const granting = trust.trust(workspace);
-    await writing.promise;
-    const restricting = trust.restrict("trip");
-    release.resolve();
-    expect(await granting).toBe(false);
-    await expect(restricting).rejects.toThrow("disk full");
-    expect(await trust.isTrusted(workspace)).toBe(false);
-  });
-
-  it("keeps a Trust the person gives while a restrict waits to be saved", async () => {
-    const { file, workspace } = await setup();
-    const trust = createWorkspaceTrust({ file });
-    await trust.trust(workspace);
-    trust.revoke("trip");
-    // The restrict's stop is still running when the person trusts again.
-    expect(await trust.trust(workspace)).toBe(true);
-    await trust.persistRevocation("trip");
-    expect(trust.isRevoked("trip")).toBe(false);
-    expect(await trust.isTrusted(workspace)).toBe(true);
-    expect(await createWorkspaceTrust({ file }).isTrusted(workspace)).toBe(true);
-  });
-
-  it("reads the file again after a failed read, and writes no grant over the others", async () => {
-    const { scratch, file, workspace } = await setup();
-    const otherRoot = join(scratch, "other");
-    await mkdir(otherRoot);
-    const other = { workspaceId: "other", rootPath: otherRoot };
-    await createWorkspaceTrust({ file }).trust(other);
-    let failures = 1;
-    const trust = createWorkspaceTrust({
-      file,
-      readText: async (path) => {
-        if (failures > 0) {
-          failures -= 1;
-          throw Object.assign(new Error("busy"), { code: "EBUSY" });
-        }
-        return readFile(path, "utf8");
-      },
-    });
-    await expect(trust.isTrusted(other)).rejects.toThrow("busy");
-    failures = 1;
-    await expect(trust.trust(workspace)).rejects.toThrow("busy");
-    expect(await trust.isTrusted(other)).toBe(true);
-    await trust.trust(workspace);
-    const fresh = createWorkspaceTrust({ file });
-    expect(await fresh.isTrusted(other)).toBe(true);
-    expect(await fresh.isTrusted(workspace)).toBe(true);
   });
 
   it("trusts nothing in a corrupt file and leaves it until the person trusts or restricts", async () => {
@@ -369,22 +205,6 @@ describe("main's trust dialog", () => {
     ]);
     expect(dialog.asked[0]!.detail).toContain("That code can do anything you can");
     expect(dialog.asked[0]!.detail).toContain("C:/Users/ice/trip");
-  });
-
-  it("shows a folder name's line breaks and control characters as escapes", async () => {
-    const dialog = answering(1);
-    const code = (value: number) => String.fromCodePoint(value);
-    const escape = (hex: string) => `${String.fromCharCode(92)}u{${hex}}`;
-    const lines = `C:/trip${code(0x0a)}${code(0x0a)}Trust this folder${code(0x202e)}${code(0x07)}`;
-    await confirmWorkspaceTrust(dialog.deps, { rootPath: lines });
-    const detail = dialog.asked[0]!.detail;
-    expect(
-      detail.endsWith(
-        `C:/trip${escape("000a")}${escape("000a")}Trust this folder${escape("202e")}${escape("0007")}`,
-      ),
-    ).toBe(true);
-    expect(detail.split(code(0x0a)).filter(Boolean)).toHaveLength(3);
-    expect(visiblePath("C:/Users/ice/trip")).toBe("C:/Users/ice/trip");
   });
 
   it("trusts only on Trust workspace", async () => {

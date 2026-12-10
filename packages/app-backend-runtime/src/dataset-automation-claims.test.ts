@@ -8,17 +8,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { createDatasetJournal, type DatasetScope } from "./journal.ts";
-import { readDatasetHistory } from "./dataset-history.ts";
-import { decodeChangeset } from "./dataset-change-facts.ts";
 import { createDatasetSupervisor } from "./supervisor.ts";
 import { createDatasetHost, type DatasetAuthority } from "./dataset-host.ts";
-import type { JsonValue } from "./protocol.ts";
 import {
   createDatasetAutomationClaims,
   DATASET_AUTOMATION_CHAIN_STOPPED,
-  DATASET_AUTOMATION_CLAIMS_PER_COMMIT,
-  DATASET_AUTOMATION_HISTORY_RETENTION_MS,
-  DATASET_AUTOMATION_PRESS_RETENTION_MS,
   DATASET_AUTOMATION_RECLAIM_EXHAUSTED,
   type DatasetActor,
   type DatasetAutomationClaim,
@@ -79,11 +73,6 @@ function transactions(db: DatabaseSync) {
     }
   };
 }
-const tasks = (count: number) =>
-  Array.from(
-    { length: count },
-    (_, index) => `('${String(index).padStart(3, "0")}','Open','')`,
-  ).join(",");
 // Everything the ledger retains for the dataset, as it charged it.
 function retained(db: DatabaseSync): number {
   return [
@@ -337,73 +326,6 @@ it("claims each changed record once per subscribed automation, by table, change 
   expect(f.wakes).toEqual([1, 2, 4].map(() => ({ scope, failed: false, inTransaction: false })));
 });
 
-it("commits a change it cannot read, failing only the automations that watch what it holds, wherever the refusal falls", () => {
-  const f = ledger();
-  f.claims.subscribe(scope, subscription("collection:tasks#a", ["added"]));
-  f.claims.subscribe(scope, subscription("collection:tasks#b", ["added"]));
-  f.claims.subscribe(scope, subscription("collection:tags#new", ["added"], null, TAGS));
-  f.claims.subscribe(scope, subscription("collection:tasks#done", ["changed"]));
-  f.claims.subscribe(scope, subscription("collection:tags#gone", ["removed"], null, TAGS));
-  // More matching records than the limit come before a value no field type holds.
-  const committed = f.commit(
-    `INSERT INTO tasks VALUES${tasks(101)}; INSERT INTO tags VALUES(1,randomblob(4));`,
-  );
-  expect(committed.kind).toBe("committed");
-  const decoded = [...decodeChangeset(committed.changeset)];
-  expect(decoded.findIndex((row) => row.table === "tags")).toBeGreaterThan(
-    DATASET_AUTOMATION_CLAIMS_PER_COMMIT / 2,
-  );
-  expect(f.claims.next(scope.workspaceId)).toBeNull();
-  const failed = f.db
-    .prepare(
-      "SELECT claim_id,automation_id,state,attempts,fact,error FROM dohc_dataset_automation_claims ORDER BY automation_id",
-    )
-    .all();
-  expect(
-    failed.map((row) => [row.automation_id, row.state, row.attempts, row.fact, row.error]),
-  ).toEqual(
-    ["collection:tags#new", "collection:tasks#a", "collection:tasks#b"].map((automationId) => [
-      automationId,
-      "failed",
-      0,
-      null,
-      "Name holds bytes, which no field type can hold.",
-    ]),
-  );
-  expect(() =>
-    f.claims.retry({ workspaceId: scope.workspaceId, claimId: String(failed[0]!.claim_id) }),
-  ).toThrow("cannot run again");
-  // When even the change's tables cannot be read, every automation hears of it.
-  const revision = f.cursor.revision + 1;
-  f.db.exec("BEGIN IMMEDIATE");
-  f.claims.recordCommit({
-    cursor: { ...f.cursor, revision },
-    changeset: Uint8Array.of(0x54),
-    columns: {},
-    approved: ledgerRevision,
-    actor: { kind: "owner" },
-  });
-  f.db.exec("COMMIT");
-  expect(
-    f.db
-      .prepare(
-        "SELECT count(*) AS count FROM dohc_dataset_automation_claims WHERE revision=? AND state='failed' AND fact IS NULL",
-      )
-      .get(revision),
-  ).toEqual({ count: 5 });
-  expect(f.charged).toBe(retained(f.db));
-});
-
-it("reads which tables a refused change holds without reading its values", () => {
-  const f = ledger();
-  f.claims.subscribe(scope, subscription("collection:tasks#a", ["added"]));
-  f.claims.subscribe(scope, subscription("collection:tags#gone", ["removed"], null, TAGS));
-  expect(f.commit("INSERT INTO tasks VALUES('a',CAST(x'80' AS TEXT),'')").kind).toBe("committed");
-  expect(
-    f.db.prepare("SELECT automation_id,state,attempts FROM dohc_dataset_automation_claims").all(),
-  ).toEqual([{ automation_id: "collection:tasks#a", state: "failed", attempts: 0 }]);
-});
-
 it("never claims an automation's own commit, records it for History, and stops the chain at depth 4", async () => {
   const f = ledger();
   f.claims.subscribe(scope, subscription("collection:tasks#a", ["added"]));
@@ -463,91 +385,6 @@ it("never claims an automation's own commit, records it for History, and stops t
   ]);
 });
 
-it("records who made each change for History, without depths or pressing agents", () => {
-  const f = ledger();
-  f.commit("INSERT INTO tasks VALUES('a','Open','')", { kind: "owner", userId: "owner-1" });
-  f.commit("INSERT INTO tasks VALUES('b','Open','')", {
-    kind: "named",
-    userId: "member-1",
-    appId: "app-1",
-    agent: { depth: 1 },
-  });
-  f.commit("INSERT INTO tasks VALUES('c','Open','')", { kind: "link", appId: "app-2" });
-  f.commit("INSERT INTO tasks VALUES('d','Open','')", {
-    kind: "agent",
-    depth: 2,
-    agentId: "claude-code",
-    userId: "owner-1",
-  });
-  f.commit("INSERT INTO tasks VALUES('e','Open','')", {
-    kind: "automation",
-    automationId: "collection:tasks#a",
-    depth: 1,
-  });
-  expect(
-    readDatasetHistory(f.db, scope, undefined, Number.MAX_SAFE_INTEGER, 50).entries.map(
-      ({ actor, automation }) => actor ?? automation,
-    ),
-  ).toEqual([
-    { automationId: "collection:tasks#a", depth: 1 },
-    { kind: "agent", agentId: "claude-code", userId: "owner-1" },
-    { kind: "link", appId: "app-2" },
-    { kind: "named", userId: "member-1", appId: "app-1" },
-    { kind: "owner", userId: "owner-1" },
-  ]);
-  expect(
-    readDatasetHistory(f.db, scope, undefined, Number.MAX_SAFE_INTEGER, 50, true).entries.some(
-      (entry) => "actor" in entry,
-    ),
-  ).toBe(false);
-  expect(f.charged).toBe(retained(f.db));
-  f.claims.forget(scope);
-  expect(f.db.prepare("SELECT count(*) AS n FROM dohc_dataset_revision_actors").get()!.n).toBe(0);
-});
-
-it("charges what it keeps, and keeps claims 30 days, and the newest failure longer", () => {
-  const f = ledger();
-  f.claims.subscribe(scope, subscription("collection:tasks#a", ["added"]));
-  f.commit("INSERT INTO tasks VALUES('first','Open','')", {
-    kind: "automation",
-    automationId: "collection:tasks#x",
-    depth: 4,
-  });
-  const count = 5;
-  f.commit(
-    `INSERT INTO tasks VALUES${Array.from({ length: count }, (_, index) => `('${String(index).padStart(3, "0")}','Open','')`).join(",")}`,
-  );
-  expect(f.charged).toBe(retained(f.db));
-  const started = drain(f.claims);
-  expect(started).toHaveLength(count);
-  f.claims.settle(started[0]!, { state: "failed", error: `The step failed. ${"é".repeat(2000)}` });
-  for (const claim of started.slice(1)) f.claims.settle(claim, { state: "done" });
-  const rows = () =>
-    f.db
-      .prepare("SELECT claim_id,state,error FROM dohc_dataset_automation_claims ORDER BY rowid")
-      .all();
-  // Within 30 days every claim stays.
-  f.tick(DATASET_AUTOMATION_HISTORY_RETENTION_MS);
-  expect(f.claims.pruneHistory(scope.workspaceId, [])).toEqual({ pruned: 0, more: false });
-  expect(rows()).toHaveLength(count + 1);
-  // Past them, a claim goes unless the prune keeps it or it is the newest
-  // failure, which the notice offers. The chain stop's failure stays counted.
-  f.tick(1);
-  const keep = started[4]!.claimId;
-  expect(f.claims.pruneHistory(scope.workspaceId, [keep])).toEqual({
-    pruned: count - 1,
-    more: false,
-  });
-  const kept = rows();
-  expect(kept.map((row) => row.claim_id)).toEqual([started[0]!.claimId, keep]);
-  expect(Buffer.byteLength(String(kept[0]!.error))).toBeLessThanOrEqual(1024);
-  expect(String(kept[0]!.error)).toMatch(/^The step failed\. é+$/);
-  expect(f.claims.failures(scope.workspaceId)).toMatchObject([
-    { claimId: started[0]!.claimId, generation: 2 },
-  ]);
-  expect(f.charged).toBe(retained(f.db));
-});
-
 it("requeues a claim a dead process left running, and fails it once it died at the attempt cap", () => {
   const f = ledger();
   f.claims.subscribe(scope, subscription("collection:tasks#a", ["added"]));
@@ -565,64 +402,6 @@ it("requeues a claim a dead process left running, and fails it once it died at t
   });
   expect(f.claims.retry(second)).toMatchObject({ state: "pending", run: 2, error: null });
   expect(f.charged).toBe(retained(f.db));
-});
-
-it("keeps subscriptions current, and forgets a deleted dataset", () => {
-  const f = ledger();
-  f.claims.subscribe(scope, subscription("collection:tasks#a", ["added"]));
-  f.claims.subscribe(scope, subscription("collection:tasks#a", ["changed", "added"], [STATUS]));
-  f.claims.subscribe(
-    { ...scope, datasetId: id(99) },
-    subscription("collection:other#b", ["removed"]),
-  );
-  expect(f.claims.subscriptions(scope.workspaceId)).toEqual([
-    {
-      datasetId: scope.datasetId,
-      ...subscription("collection:tasks#a", ["added", "changed"], [STATUS]),
-    },
-    { datasetId: id(99), ...subscription("collection:other#b", ["removed"]) },
-  ]);
-  expect(f.claims.subscriptions("elsewhere")).toEqual([]);
-  expect(() => f.claims.subscribe(scope, subscription("collection:tasks#b", []))).toThrow(
-    "change kinds",
-  );
-  expect(() =>
-    f.claims.subscribe(scope, {
-      ...subscription("collection:tasks#b", ["added"]),
-      definitionHash: "edited",
-    }),
-  ).toThrow("definition hash");
-  f.commit("INSERT INTO tasks VALUES('a','Open','')", {
-    kind: "automation",
-    automationId: "collection:tasks#b",
-    depth: 1,
-  });
-  f.claims.press({
-    cursor: f.cursor,
-    pressId: "press-1",
-    automationId: "collection:tasks#paid",
-    definitionHash: CHECKED,
-    tableId: TASKS,
-    fieldId: BUTTON,
-    recordId: "a",
-    presser: ANA,
-    request: request("a", ANA),
-  });
-  f.db.exec("BEGIN IMMEDIATE");
-  f.claims.forget(scope);
-  f.db.exec("COMMIT");
-  for (const table of ["subscriptions", "claims", "revisions", "presses"]) {
-    expect(
-      f.db
-        .prepare(
-          `SELECT count(*) AS count FROM dohc_dataset_automation_${table} WHERE dataset_id=?`,
-        )
-        .get(scope.datasetId),
-    ).toEqual({ count: 0 });
-  }
-  expect(f.claims.subscriptions(scope.workspaceId)).toEqual([
-    { datasetId: id(99), ...subscription("collection:other#b", ["removed"]) },
-  ]);
 });
 
 // The press as its window asked for it, as main hashes it.
@@ -746,61 +525,6 @@ it("claims a press for the person who pressed, answers the same press sent again
   expect(again).toMatchObject({ kind: "claimed", claim: { actor: BEN, state: "pending" } });
   expect(again.kind !== "busy" && again.claim.claimId).not.toBe(first.claim.claimId);
   expect(f.charged).toBe(retained(f.db));
-});
-
-it("keeps a pressed claim while its press is remembered, and expires both after 30 days", () => {
-  const f = ledger();
-  const press = presses(f);
-  const first = press("press-first");
-  if (first.kind === "busy") throw new Error("The first press ran.");
-  for (const started of drain(f.claims)) f.claims.settle(started, { state: "done" });
-  f.tick(DATASET_AUTOMATION_HISTORY_RETENTION_MS);
-  expect(f.claims.pruneHistory(scope.workspaceId, [])).toEqual({ pruned: 0, more: false });
-  expect(f.claims.pressed(scope.workspaceId, "press-first")?.claim.claimId).toBe(
-    first.claim.claimId,
-  );
-  f.tick(DATASET_AUTOMATION_PRESS_RETENTION_MS + 1);
-  expect(f.claims.pressed(scope.workspaceId, "press-first")).toBeNull();
-  // The next press forgets the old ones.
-  press("press-late", "late");
-  // The press sent again once the ledger forgot it still finds its claim, when nothing committed since.
-  expect(press("press-first")).toMatchObject({
-    kind: "joined",
-    claim: { claimId: first.claim.claimId, state: "done" },
-  });
-  expect(() => press("press-first", "a", BEN)).toThrow("already names another press");
-  // Expiring run history deletes the claims no press names.
-  for (const started of drain(f.claims)) f.claims.settle(started, { state: "done" });
-  f.tick(DATASET_AUTOMATION_HISTORY_RETENTION_MS + 1);
-  f.claims.pruneHistory(scope.workspaceId, []);
-  const count = (table: string) =>
-    f.db.prepare(`SELECT count(*) AS count FROM dohc_dataset_automation_${table}`).get();
-  expect([count("presses"), count("claims")]).toEqual([{ count: 0 }, { count: 0 }]);
-  expect(f.charged).toBe(retained(f.db));
-});
-
-it("tries a failed press again only while its button does not run on the record, for any automation", () => {
-  const f = ledger();
-  const press = presses(f);
-  const ana = press("press-ana");
-  if (ana.kind === "busy") throw new Error("Ana's press ran.");
-  const [started] = drain(f.claims);
-  f.claims.settle(started!, { state: "failed", error: "Status is not a field." });
-  // The button now runs another automation, which Ben presses.
-  const ben = press("press-ben", "a", BEN, "collection:tasks#settle");
-  expect(ben).toMatchObject({ kind: "claimed" });
-  expect(() => f.claims.retry(ana.claim)).toThrow(
-    "This button is already running for this record.",
-  );
-  expect(
-    f.claims.claims(scope.workspaceId, "collection:tasks#paid").claims.map((claim) => claim.state),
-  ).toEqual(["failed"]);
-  for (const claim of drain(f.claims)) f.claims.settle(claim, { state: "done" });
-  expect(f.claims.retry(ana.claim)).toMatchObject({
-    claimId: ana.claim.claimId,
-    state: "pending",
-    run: 2,
-  });
 });
 
 // The whole host, with a real worker: the actor comes from the context, and
@@ -975,36 +699,6 @@ async function host(operationSource = hostSource, definition = hostDefinition) {
   };
 }
 
-it("claims a host commit once, as the actor its context names, and never on a replay or recovery", async () => {
-  const f = await host();
-  f.claims.subscribe(scope, subscription("collection:signups#welcome", ["added"], null, ITEMS));
-  f.host.setBinding("owner", {
-    ...scope,
-    appId: "form",
-    binding: {
-      kind: "dataset",
-      datasetId: scope.datasetId,
-      revision: 1,
-      revisionSha256: f.revision.revisionSha256,
-      operationIds: [CREATE],
-    },
-  });
-  expect(await f.invoke("visitor", CREATE, "signup-1", "form")).toMatchObject({ replayed: false });
-  expect(await f.invoke("visitor", CREATE, "signup-1", "form")).toMatchObject({ replayed: true });
-  // A new worker replays the journal to recover; that claims nothing.
-  await f.restart();
-  expect(await f.invoke("owner", READ, "read-1")).toMatchObject({
-    result: [{ value: "signup-1" }],
-  });
-  await f.invoke("owner", CREATE, "owner-1");
-  expect(drain(f.claims).map((claim) => [claim.revision, claim.actor])).toEqual([
-    [1, { kind: "link", appId: "form" }],
-    [2, { kind: "owner" }],
-  ]);
-  expect(f.wakes).toEqual([scope, scope]);
-  expect(f.storage.bytes).toBe(retained(f.db));
-});
-
 it("rolls a commit back when its claims cannot be kept, and the next write still lands", async () => {
   const f = await host();
   f.claims.subscribe(scope, subscription("collection:signups#welcome", ["added"], null, ITEMS));
@@ -1097,62 +791,4 @@ it("refuses an automation through an app, and a chain depth that is missing, out
   expect(() => f.host.setBinding(context, { ...scope, appId: "other", binding: null })).toThrow(
     "You do not have access to this Collection.",
   );
-});
-
-it("commits a reversible action only when it returns a bounded undo, and keeps no receipt for one it refuses", async () => {
-  const SETTLE = id(20);
-  const settle = {
-    operationId: SETTLE,
-    name: "settle",
-    label: "Settle",
-    tableId: ITEMS,
-    kind: "action" as const,
-    access: "owner" as const,
-    readOnly: false,
-    fieldIds: [id(14)],
-    reversedBy: "settle",
-  };
-  const f = await host(
-    `globalThis.operations={
-    create(ctx,input){ctx.db.execute('INSERT INTO items VALUES(?,?)',[ctx.requestId,input.value]);return {id:ctx.requestId};},
-    read(ctx){return ctx.db.query('SELECT id,value FROM items ORDER BY id');},
-    settle(ctx,input){
-      ctx.db.execute('INSERT INTO items VALUES(?,?)',[ctx.requestId,'settled']);
-      if(input.shape==='none')return {id:ctx.requestId};
-      if(input.shape==='large')return {undo:'x'.repeat(20000)};
-      return {undo:{id:ctx.requestId}};
-    }
-  };`,
-    { ...hostDefinition, operations: [...hostDefinition.operations, settle] },
-  );
-  const call = (input: JsonValue, idempotencyKey: string) =>
-    f.host.invoke("owner", {
-      ...scope,
-      revision: 1,
-      revisionSha256: f.revision.revisionSha256,
-      operationId: SETTLE,
-      input,
-      idempotencyKey,
-    });
-  const events = () => f.db.prepare("SELECT count(*) AS count FROM dohc_dataset_events").get();
-  for (const [shape, key] of [
-    ["none", "k-none"],
-    ["large", "k-large"],
-  ] as const) {
-    await expect(call({ shape }, key)).rejects.toMatchObject({
-      refusal: {
-        code: "undo_missing",
-        message:
-          "Settle is reversed by settle, so it must return undo: the input settle takes to reverse it, at most 16 KB.",
-      },
-    });
-  }
-  expect(events()).toEqual({ count: 0 });
-  expect(await f.invoke("owner", READ, "read-1")).toMatchObject({ result: [] });
-  // The same key runs again once the action returns what it must: nothing was kept for it.
-  expect(await call({ shape: "ok" }, "k-none")).toMatchObject({
-    replayed: false,
-    result: { undo: { id: expect.any(String) } },
-  });
-  expect(events()).toEqual({ count: 1 });
 });

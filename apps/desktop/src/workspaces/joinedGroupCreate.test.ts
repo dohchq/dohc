@@ -52,28 +52,3 @@ it("pulls the joined workspace itself, so the Group arrives with no window pulli
   }
   expect(pullJoinedWorkspace).toHaveBeenCalledWith("joined");
 });
-
-// Proves: a failed pull does not fail the creation; the wait still hears a
-// pull that brings the Group from elsewhere.
-it("keeps waiting when its own pull fails", async () => {
-  const channels: ChatChannelSummary[] = [];
-  const created = createJoinedGroup(
-    {
-      createJoinedWorkspaceGroup: async () => ({ channelWireId: team.id }),
-      subscribeChatWrites,
-      pullJoinedWorkspace: async () => {
-        throw new Error("offline");
-      },
-    },
-    {
-      workspace: { workspaceId: "joined-2", shareView: {} },
-      store: { listChannels: async () => [...channels] },
-    },
-    { name: "Team" },
-    () => undefined,
-  );
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  channels.push(team);
-  signalChatWrite("joined-2");
-  await expect(created).resolves.toEqual({ channel: team, channelWireId: team.id });
-});

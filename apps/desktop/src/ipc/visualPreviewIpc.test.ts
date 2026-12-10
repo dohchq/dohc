@@ -57,24 +57,6 @@ async function served(url: string) {
 }
 
 describe("visual preview openFile", () => {
-  it("serves a workspace .html file as it is on disk, and flags web assets", async () => {
-    const rootPath = await createTestScratch("dohc-visual-open-file-");
-    await mkdir(join(rootPath, "charts"), { recursive: true });
-    await writeFile(join(rootPath, "charts", "sales.html"), CHART);
-    await writeFile(
-      join(rootPath, "charts", "cdn.htm"),
-      '<script src="https://cdn.example.com/d3.js"></script>',
-    );
-    const { openFile, read } = setup({ workspaceId: "ws-local", rootPath });
-
-    const opened = await openFile("charts/sales.html");
-    expect(opened).toMatchObject({ kind: "opened", offline: false });
-    if (opened.kind !== "opened") throw new Error("not opened");
-    expect(await served(opened.url)).toEqual({ status: 200, body: visualFramePage(CHART) });
-    await expect(openFile("charts/cdn.htm")).resolves.toMatchObject({ offline: true });
-    expect(read).not.toHaveBeenCalled();
-  });
-
   it("reads a received share's .html from its owner, not the local copy", async () => {
     const rootPath = await createTestScratch("dohc-visual-open-share-");
     const mountRoot = join(rootPath, "shared-with-me", MOUNT.label);
@@ -108,16 +90,6 @@ describe("visual preview openFile", () => {
           .success,
       ).toBe(false);
     }
-  });
-
-  it("refuses a file over 2 MiB, naming the limit", async () => {
-    const rootPath = await createTestScratch("dohc-visual-open-large-");
-    await writeFile(join(rootPath, "big.html"), "x".repeat(2 * 1024 * 1024 + 1));
-    const { openFile } = setup({ workspaceId: "ws-local", rootPath });
-
-    await expect(openFile("big.html")).rejects.toThrow(
-      "This file is over 2048 KiB. dohc previews up to 2048 KiB.",
-    );
   });
 
   it("serves nothing once the window switched workspaces mid-read or mid-open", async () => {

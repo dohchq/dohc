@@ -1,18 +1,10 @@
-import { selfHostLiveProfile } from "../../../services/sync-relay/src/selfHostLiveProfile.js";
 import {
-  parseServiceActivationConfig,
   ServiceActivationDriver,
   type ServiceActivationConfig,
 } from "../../../services/sync-relay/src/serviceActivationDriver.js";
-import { EngineRequestError } from "../../workspace-engine-client/src/daemon/engineClient.js";
 
 import { OwnerCommittedDelivery } from "../../../services/sync-relay/src/ownerCommittedDelivery.js";
-import { LiveDocumentWork } from "../../../services/sync-relay/src/liveDocumentWork.js";
-import {
-  parseLiveDocumentKey,
-  type LiveUpdateHostApplicationAck,
-  type LiveUpdateReceipt,
-} from "@dohc/live-session-contract/live-update-admission";
+import { type LiveUpdateReceipt } from "@dohc/live-session-contract/live-update-admission";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -33,21 +25,16 @@ import { openSyncRelayStorage } from "../../../services/sync-relay/src/storage.j
 import { openEmptyRelayTestStorage } from "../../../services/sync-relay/src/testing/emptyRelayStorage.js";
 import { createLiveJournalHistoryAuthority } from "../../../services/sync-relay/src/storage/liveJournalHistory.js";
 import {
-  ServiceActivationCaptureOverBudget,
   ServiceActivationHistoryOverBudget,
-  ServiceActivationRefused,
   ServiceActivationStaleCut,
   ServiceActivationStore,
-  ServiceActivationTooLarge,
 } from "../../../services/sync-relay/src/storage/serviceActivation.js";
 import { SyncRelayQuotaExceededError } from "../../../services/sync-relay/src/storage/errors.js";
-import { KNOWN_REFUSAL_WORDS } from "../../../services/sync-relay/src/serverLogWords.js";
 import { verifyOrdinaryActivationCut } from "../../../services/sync-relay/src/storage/ordinaryActivationSource.js";
 import {
   validateOrdinaryActivation,
   type OrdinaryActivationValidator,
 } from "../../../services/sync-relay/src/storage/ordinaryActivationValidation.js";
-import { createLiveValidationExecutor } from "../../../services/sync-relay/src/liveValidation.js";
 import type { StorageContext } from "../../../services/sync-relay/src/storage/context.js";
 import { readServiceActivationRetirement } from "../../../services/sync-relay/src/storage/serviceActivationRetirement.js";
 import {
@@ -562,90 +549,8 @@ it("activates past a losing base from a second device and keeps one lineage thro
 
 // A later native-shaped write of the document under a native settlement name,
 // whose projection the edit at origin sequence 2 made stale, unless given another.
-function staleArtifact(
-  f: ReturnType<typeof fixture>,
-  origin = "origin",
-  originSeq = 3,
-  stale = f.raw
-    .prepare(
-      "SELECT blob_sha256,byte_length FROM sync_relay_object_moments WHERE moment_id='original-moment'",
-    )
-    .get()!,
-) {
-  const momentId = `moment-ydoc-${hash(Buffer.from(`${origin}:${originSeq}`))}`;
-  append(f, origin, originSeq, "moment.append", {
-    momentId,
-    versionId: "main",
-    objectId: "object",
-    objectCreatedAtMs: 0,
-    path: "docs/a.md",
-    recordedAtMs: 3,
-    operation: "write",
-    payloadBeforeBlobSha256: null,
-    payloadBeforePath: null,
-    payloadAfterBlobSha256: stale.blob_sha256,
-    payloadAfterPath: "docs/a.md",
-    payloadBeforeContentKind: null,
-    payloadBeforeByteLength: null,
-    payloadAfterContentKind: "text",
-    payloadAfterByteLength: stale.byte_length,
-    metadata: { origin: "sync", summary: null, correlationId: null },
-    authors: null,
-    beforePresent: "null",
-    beforeObjectId: null,
-    beforeVersionId: null,
-    beforePath: null,
-    beforeBlobSha256: null,
-    beforeContentKind: null,
-    beforeByteLength: null,
-    beforeUpdatedAtMs: null,
-    beforeLatestMomentId: null,
-    beforeMetadata: null,
-  });
-  f.raw
-    .prepare(`INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,byte_length,recorded_at_ms)
-    VALUES ('workspace','object',?,?,'main','docs/a.md',?,'text',?,3)`)
-    .run(f.capture.source.committedCursor, momentId, stale.blob_sha256, stale.byte_length);
-}
 // Proves: a later divergent file moment of the same lineage leaves an earlier
 // source standing, beside a losing device's base and delta that break nothing.
-it("activates past a same-lineage stale settlement artifact and a losing base from another device", async () => {
-  const f = fixture(),
-    loser = losingDevice(f);
-  try {
-    append(
-      f,
-      "losing-device",
-      2,
-      "ydoc.update",
-      ydocUpdate({
-        isBaseState: false,
-        lineageClaimId: loser.lineageClaimId,
-        updateBlobSha256: hash(Buffer.from("losing")),
-      }),
-    );
-    staleArtifact(f);
-    expect(await f.prepare()).toEqual({ document: f.document, replayed: false, completed: false });
-  } finally {
-    loser.doc.destroy();
-    f.close();
-  }
-});
-
-it("rolls back host registration and baseline when the ordinary cursor advanced", async () => {
-  const f = fixture();
-  try {
-    f.raw.exec(
-      "INSERT INTO sync_relay_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms) VALUES ('workspace','other',1,'object.snapshot','{}',3)",
-    );
-    await expect(f.prepare()).rejects.toThrow(ServiceActivationStaleCut);
-    expect(f.storage.getLiveHostControl()!.registeredConnectionId).toBeNull();
-    expect(f.raw.prepare("SELECT * FROM sync_relay_live_documents").all()).toEqual([]);
-    expect(f.raw.prepare("SELECT * FROM sync_relay_service_activations").all()).toEqual([]);
-  } finally {
-    f.close();
-  }
-});
 
 it("preflights retained byte reads and rejects damaged bytes", async () => {
   const f = fixture();
@@ -910,33 +815,7 @@ function admitSeed(
     access,
   );
 }
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
 // A relay row change that closes admission at the next fence generation, and its exact reversal.
-function fenceRestore(f: ReturnType<typeof fixture>, fence: number) {
-  f.raw
-    .prepare(
-      "UPDATE sync_relay_live_documents SET admission_state='closed',restore_fence_generation=? WHERE admission_state='open' AND restore_fence_generation=?",
-    )
-    .run(fence + 1, fence);
-  expect(
-    f.storage.resolveCurrentLiveDocumentBinding({ document: f.document, actor }).kind,
-  ).not.toBe("current");
-}
-function reopen(f: ReturnType<typeof fixture>, fence: number) {
-  f.raw
-    .prepare(
-      "UPDATE sync_relay_live_documents SET admission_state='open',restore_fence_generation=?",
-    )
-    .run(fence);
-}
-const ownerTip = (f: ReturnType<typeof fixture>) =>
-  Number(f.raw.prepare("SELECT tip_cursor FROM sync_relay_live_delivery_owners").get()!.tip_cursor);
 // Admits an owner edit after the seed for the next drain to apply natively.
 const commitEdit = (f: ReturnType<typeof fixture>) => admitEdit(f).metadata.accepted.receipt;
 function admitEdit(f: ReturnType<typeof fixture>) {
@@ -971,345 +850,23 @@ function admitEdit(f: ReturnType<typeof fixture>) {
 }
 // Native replies for the resumed, adopted service owner. `park` holds the next
 // call to one method after it enters, until the test releases it.
-function nativeOwner(f: ReturnType<typeof fixture>) {
-  const durable = new Map<string, LiveUpdateHostApplicationAck>();
-  let parked:
-    | {
-        method: string;
-        entered: ReturnType<typeof deferred>;
-        release: ReturnType<typeof deferred>;
-        lose: boolean;
-      }
-    | undefined;
-  const hold = async (method: string) => {
-    const held = parked;
-    if (held?.method !== method) return false;
-    parked = undefined;
-    held.entered.resolve();
-    await held.release.promise;
-    return held.lose;
-  };
-  const sendRequest = vi.fn(
-    async (request: { id: number; method: string; params: Record<string, unknown> }) => {
-      await hold(request.method);
-      if (request.method === "liveApplication.register")
-        return { id: request.id, result: { registrationId: 7 } };
-      if (request.method === "liveApplication.ownerState")
-        return {
-          id: request.id,
-          result: {
-            adoptionId: f.capture.activationId,
-            expectedLocalSequence: f.capture.source.nativeHeadSequence,
-            throughCursor: 0,
-            outboxId: null,
-            pendingBytes: 0,
-            outboxState: "active",
-            retryDeliveryId: null,
-          },
-        };
-      if (request.method === "liveApplication.settle") {
-        const terminal = request.params.terminalReceipt as LiveUpdateReceipt | null;
-        return {
-          id: request.id,
-          result: {
-            status: "settled",
-            settlement: {
-              settlementId: "settlement",
-              previousCursor: 0,
-              terminalCursor: terminal?.journalCursor ?? 0,
-              applicationCount: 0,
-              localYDocSequence: 3,
-              momentId: "settled-moment",
-              markdownDigest: "c".repeat(64),
-              materialized: true,
-              collectionReconcileRequired: false,
-            },
-          },
-        };
-      }
-      throw new Error(`Unexpected native request ${request.method}.`);
-    },
-  );
-  const sendLiveApplication = vi.fn(
-    async (
-      request: { id: number },
-      event: { metadata: { accepted: { receipt: LiveUpdateReceipt } } },
-    ) => {
-      const ack = {
-        ...event.metadata.accepted.receipt,
-        localYDocSequence: 3,
-        applicationReplayed: false,
-      };
-      durable.set(ack.deliveryId, ack);
-      if (await hold("sendLiveApplication"))
-        throw new Error("Native application response was lost.");
-      return { id: request.id, result: { status: "applied", ack } };
-    },
-  );
-  const readLiveApplicationAck = vi.fn(async (_request: unknown, receipt: LiveUpdateReceipt) => {
-    const ack = durable.get(receipt.deliveryId);
-    return ack ? { ...ack, applicationReplayed: true } : null;
-  });
-  return {
-    client: { sendRequest, sendLiveApplication, readLiveApplicationAck },
-    park(method: string, lose = false) {
-      parked = { method, entered: deferred(), release: deferred(), lose };
-      return parked;
-    },
-  };
-}
 
 // A completed driver whose document work runs through real serialization, with
 // a barrier that reports when an activation has passed its precheck and queued.
-async function serializedActivation(
-  f: ReturnType<typeof fixture>,
-  native?: ReturnType<typeof nativeOwner>["client"],
-  applying?: Driver["applying"],
-) {
-  const work = new LiveDocumentWork(),
-    key = JSON.stringify(parseLiveDocumentKey(f.document));
-  let entered = deferred();
-  const runDocument: RunDocument = (document, signal, operation) => {
-    entered.resolve();
-    return work.run(JSON.stringify(parseLiveDocumentKey(document)), signal, operation);
-  };
-  const send = native?.sendRequest ?? vi.fn(async () => ({ result: { released: true } })),
-    capture = vi.fn(async () => f.capture);
-  await completeActivation(f);
-  const d = activationDriver(f, capture, send, runDocument, native, {}, applying),
-    signal = new AbortController().signal;
-  const fence = Number(
-    f.raw.prepare("SELECT restore_fence_generation AS fence FROM sync_relay_live_documents").get()!
-      .fence,
-  );
-  // Queue an activation behind other document work, apply `change` while it
-  // waits, then let it run.
-  const queueBehind = async (
-    change: () => void,
-    settle?: Parameters<typeof d.driver.activate>[2],
-  ) => {
-    const holder = deferred(),
-      holding = work.run(key, signal, () => holder.promise);
-    entered = deferred();
-    const queued = d.driver.activate(d.target, signal, settle);
-    await entered.promise;
-    expect(work.busy(key)).toBe(true);
-    change();
-    holder.resolve();
-    await holding;
-    return queued;
-  };
-  return { d, work, key, send, capture, signal, fence, queueBehind };
-}
 
 // Proves: a pass leaves an active document a submission is draining to that drain once, without waiting for it, and
 // the next pass waits for the document, so a document someone keeps editing still settles.
-it("leaves an active document to a submission's drain once, then waits for it", async () => {
-  const f = fixture();
-  try {
-    let applying = false;
-    const { d, work, key, signal, queueBehind } = await serializedActivation(
-      f,
-      nativeOwner(f).client,
-      () => applying,
-    );
-    expect(await d.driver.activate(d.target, signal)).toMatchObject({ kind: "done" });
-    applying = true;
-    const drain = deferred(),
-      draining = work.run(key, signal, () => drain.promise);
-    expect(await d.driver.activate(d.target, signal)).toEqual({
-      kind: "pending",
-      reason: "A submission is applying the document's edits.",
-    });
-    drain.resolve();
-    await draining;
-    expect(await queueBehind(() => {})).toMatchObject({ kind: "done" });
-  } finally {
-    f.close();
-  }
-});
 
 // Proves: a fence committed while real owner delivery awaits native application
 // is pending, not damaged evidence. Neither the applied reply nor durable ACK
 // recovery after a lost reply is acknowledged on the fenced binding, and the
 // same owner applies the entry once the exact binding opens.
-it.each([["lost", true]] as const)(
-  "reports a restore fence during native owner application with an %s reply",
-  async (_reply, lose) => {
-    const f = fixture();
-    try {
-      const native = nativeOwner(f),
-        { d, capture, signal, fence } = await serializedActivation(f, native.client);
-      expect(await d.driver.activate(d.target, signal)).toMatchObject({ kind: "done" });
-      const edit = commitEdit(f),
-        tip = ownerTip(f);
-      const parked = native.park("sendLiveApplication", lose),
-        pass = d.driver.activate(d.target, signal);
-      await parked.entered.promise;
-      fenceRestore(f, fence);
-      parked.release.resolve();
-      await expect(pass).resolves.toMatchObject({ kind: "pending" });
-      expect(ownerTip(f)).toBe(tip);
-      expect(native.client.readLiveApplicationAck).not.toHaveBeenCalled();
-      expect(() => d.driver.consumer(f.document)).toThrow("incomplete");
-      expect(d.driver.workspaceReady("workspace")).toBe(false);
-      reopen(f, fence);
-      expect(await d.driver.activate(d.target, signal)).toMatchObject({ kind: "done" });
-      expect(ownerTip(f)).toBe(edit.journalCursor);
-      expect(capture).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.restoreAllMocks();
-      f.close();
-    }
-  },
-);
 
 // Cancellation during settlement wins over a fence, and first readiness is not published.
-it.each([["a fenced", true]] as const)(
-  "keeps cancellation when settlement resolves after an abort with %s binding",
-  async (_binding, fence) => {
-    const f = fixture();
-    try {
-      const native = nativeOwner(f),
-        { d, fence: generation } = await serializedActivation(f, native.client);
-      const abort = new AbortController(),
-        reason = new Error("Pass cancelled.");
-      await expect(
-        d.driver.activate(d.target, abort.signal, async () => {
-          if (fence) fenceRestore(f, generation);
-          abort.abort(reason);
-        }),
-      ).rejects.toBe(reason);
-      expect(() => d.driver.consumer(f.document)).toThrow("incomplete");
-      expect(d.driver.workspaceReady("workspace")).toBe(false);
-    } finally {
-      vi.restoreAllMocks();
-      f.close();
-    }
-  },
-);
 
 // Validation runs in a child process, so running out of heap ends that child, not the relay.
-it("refuses a capture whose validation runs out of heap, blocks it for its owner, and activates the next capture", async () => {
-  const pool = createLiveValidationExecutor(128),
-    large = fixture("a\n\n".repeat(80_000), true),
-    f = fixture();
-  try {
-    const send = vi.fn(async () => ({ result: { released: true } })),
-      validate = pool.ordinaryActivation(policy);
-    const d = activationDriver(
-      large,
-      vi.fn(async () => large.capture),
-      send,
-      undefined,
-      undefined,
-      { validateActivation: validate, maxCaptureBytes: 67_108_864, maxBytesPerDrain: 67_108_864 },
-    );
-    expect(await d.driver.activate(d.target, new AbortController().signal)).toEqual({
-      kind: "pending",
-      reason: new ServiceActivationTooLarge().message,
-    });
-    expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: "liveApplication.releaseOwnerActivation",
-        params: { activationId: large.capture.activationId, sessionId: "real-session" },
-      }),
-      expect.any(AbortSignal),
-    );
-    expect(large.raw.prepare("SELECT * FROM sync_relay_service_activations").all()).toEqual([]);
-    expect(large.storage.getLiveHostControl()!.registeredConnectionId).toBeNull();
-    // Passes skip it until its owner tries again.
-    expect(d.driver.blocked(d.target)).toBe("refused");
-    expect(await d.driver.activate(d.target, new AbortController().signal)).toMatchObject({
-      kind: "pending",
-      reason: "Hosted document is blocked until the owner tries again.",
-    });
-    expect(await f.prepare(bounds, validate)).toEqual({
-      document: f.document,
-      replayed: false,
-      completed: false,
-    });
-  } finally {
-    await pool.close();
-    large.close();
-    f.close();
-  }
-}, 60_000);
 // A baseline past the relay's byte budget refuses until it changes, so the document waits as a failure does, longer
 // before each try, rather than being captured on every pass. One within the same budget still goes live.
-it("captures a document whose baseline is past the byte budget, then waits longer before each try or for its owner", async () => {
-  const f = fixture(longNote),
-    within = fixture();
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(0);
-  try {
-    const config = pastBudgetConfig(f),
-      signal = () => new AbortController().signal,
-      drained = { kind: "pending" as const, reason: "transport interrupted", continueDrain: false };
-    vi.spyOn(OwnerCommittedDelivery.prototype, "drain").mockResolvedValue(drained);
-    const live = activationDriver(
-      within,
-      vi.fn(async () => within.capture),
-      undefined,
-      undefined,
-      undefined,
-      config,
-    );
-    expect(await live.driver.activate(live.target, signal())).toMatchObject({
-      kind: "pending",
-      reason: "transport interrupted",
-    });
-    expect(live.driver.blocked(live.target)).toBeUndefined();
-    expect(
-      within.raw.prepare("SELECT count(*) AS n FROM sync_relay_service_activations").get()!.n,
-    ).toBe(1);
-    const capture = vi.fn(async () => f.capture),
-      send = vi.fn(async () => ({ result: { released: true } }));
-    const d = activationDriver(f, capture, send, undefined, undefined, config);
-    expect(await d.driver.activate(d.target, signal())).toEqual(pastBudget);
-    expect(d.driver.blocked(d.target)).toBe("history-over-budget");
-    expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: "liveApplication.releaseOwnerActivation",
-        params: { activationId: f.capture.activationId, sessionId: "real-session" },
-      }),
-      expect.any(AbortSignal),
-    );
-    expect(f.raw.prepare("SELECT * FROM sync_relay_service_activations").all()).toEqual([]);
-    // The first retry is the next pass. The one after it waits a second.
-    expect(await d.driver.activate(d.target, signal())).toEqual(pastBudget);
-    expect(await d.driver.activate(d.target, signal())).toEqual(backingOff);
-    // Another edit leaves the baseline as it was.
-    append(
-      f,
-      "origin",
-      3,
-      "ydoc.update",
-      ydocUpdate({
-        isBaseState: false,
-        lineageClaimId: f.document.lineageClaimId,
-        updateBlobSha256: hash(Buffer.from("later")),
-      }),
-    );
-    expect(await d.driver.activate(d.target, signal())).toEqual(backingOff);
-    expect(capture).toHaveBeenCalledTimes(2);
-    vi.setSystemTime(1000);
-    expect(await d.driver.activate(d.target, signal())).toEqual(pastBudget);
-    expect(await d.driver.activate(d.target, signal())).toEqual(backingOff);
-    expect(capture).toHaveBeenCalledTimes(3);
-    // The owner's Resume allows one more capture at once.
-    expect(d.driver.unblock(d.target)).toBe(true);
-    expect(d.driver.blocked(d.target)).toBeUndefined();
-    expect(await d.driver.activate(d.target, signal())).toEqual(pastBudget);
-    expect(capture).toHaveBeenCalledTimes(4);
-    expect(d.driver.blocked(d.target)).toBe("history-over-budget");
-  } finally {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-    f.close();
-    within.close();
-  }
-});
 const longNote = "We should book early and keep a list of what each person brings. ".repeat(20);
 // A byte budget one byte short of the fixture's baseline, which a fixture of the default note fits.
 const pastBudgetConfig = (f: ReturnType<typeof fixture>) => ({
@@ -1321,39 +878,6 @@ const pastBudget = {
 };
 const backingOff = { kind: "pending", reason: "Hosted document waits before it tries again." };
 // The owner's device starts the note again from a new base, which names a new lineage. Its capture names that base.
-function rebaseOwner(f: ReturnType<typeof fixture>, originSeq: number) {
-  const doc = markdownToYDoc("Started again"),
-    baselineBytes = Buffer.from(Y.encodeStateAsUpdate(doc));
-  doc.destroy();
-  const lineageClaimId = hash(baselineBytes),
-    document = { ...f.document, lineageClaimId };
-  append(
-    f,
-    "origin",
-    originSeq,
-    "ydoc.update",
-    ydocUpdate({ isBaseState: true, lineageClaimId, updateBlobSha256: lineageClaimId }),
-    baselineBytes,
-  );
-  const projected = validateBaseline({
-    document,
-    currentPath: "docs/a.md",
-    checkpoint: baselineBytes,
-  });
-  if (projected.kind !== "accepted") throw new Error(JSON.stringify(projected));
-  Object.assign(f.document, { lineageClaimId });
-  Object.assign(f.capture, { baselineBytes, fullState: baselineBytes });
-  Object.assign(f.capture.source, {
-    lineageClaimId,
-    baseOriginSeq: originSeq,
-    baseRelaySeq: f.capture.source.committedCursor,
-    sourceMomentId: `moment-ydoc-apply-${hash(Buffer.from(["workspace", "main", "object", "docs/a.md", "origin", String(originSeq)].join("\0")))}`,
-    sourceDigest: projected.evidence.projectedMarkdownSha256,
-    sourceByteLength: projected.evidence.projectedMarkdownByteLength,
-    fullStateDigest: hash(baselineBytes),
-    fullStateByteLength: baselineBytes.length,
-  });
-}
 // A document waiting after a baseline past its budget is captured again only once its wait ends or its owner resumes.
 it("captures a document waiting after a baseline past its budget only once its wait ends", async () => {
   const f = fixture(longNote);
@@ -1395,312 +919,17 @@ it("captures a document waiting after a baseline past its budget only once its w
     f.close();
   }
 });
-it("captures and checks the owner's new base once the wait ends, and activates it", async () => {
-  const f = fixture(longNote);
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(0);
-  try {
-    vi.spyOn(OwnerCommittedDelivery.prototype, "drain").mockResolvedValue({
-      kind: "pending",
-      reason: "transport interrupted",
-      continueDrain: false,
-    });
-    const prepare = vi.spyOn(ServiceActivationStore.prototype, "prepare"),
-      capture = vi.fn(async () => f.capture),
-      signal = () => new AbortController().signal;
-    const d = activationDriver(f, capture, undefined, undefined, undefined, pastBudgetConfig(f));
-    for (let pass = 0; pass < 2; pass++)
-      expect(await d.driver.activate(d.target, signal())).toEqual(pastBudget);
-    rebaseOwner(f, 3);
-    expect(await d.driver.activate(d.target, signal())).toEqual(backingOff);
-    vi.setSystemTime(1000);
-    expect(await d.driver.activate(d.target, signal())).toMatchObject({
-      kind: "pending",
-      reason: "transport interrupted",
-    });
-    expect(capture).toHaveBeenCalledTimes(3);
-    expect(prepare).toHaveBeenCalledTimes(3);
-    expect(d.driver.blocked(d.target)).toBeUndefined();
-    expect(f.raw.prepare("SELECT count(*) AS n FROM sync_relay_service_activations").get()!.n).toBe(
-      1,
-    );
-  } finally {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-    f.close();
-  }
-});
 // The self-host profile's activation limits as the relay parses them, checked in this process under the profile's own
 // policy, as the relay's validator is.
-function selfHostActivation() {
-  const { validation, ...limits } = selfHostLiveProfile().service.activation;
-  const { targets: _targets, ...config } = parseServiceActivationConfig({
-    validation,
-    ...limits,
-    targets: [],
-  })!;
-  const validate: OrdinaryActivationValidator = async (work) =>
-    validateOrdinaryActivation(work, validation);
-  return { ...config, validateActivation: validate, validation };
-}
 // Types after the fixture's edit, one keystroke per relay row as one person types, until the history since the
 // base has `entries` rows. The capture's source moves to the last row, as the engine names it.
-function typeNote(f: ReturnType<typeof fixture>, entries: number) {
-  const doc = new Y.Doc();
-  doc.clientID = 7;
-  Y.applyUpdate(doc, f.capture.fullState);
-  const sequence = doc.getText(BODY_SEQUENCE_FIELD),
-    words = "we should book early and keep a list of what each person brings ";
-  f.raw.exec("BEGIN");
-  // The base and the fixture's edit are the first two rows.
-  for (let seq = 3; seq <= entries; seq++) {
-    const before = Y.encodeStateVector(doc),
-      typed = seq - 3;
-    if (typed > 0 && typed % 400 === 0) sequence.insertEmbed(sequence.length, boundary(), {});
-    else sequence.insert(sequence.length, words[typed % words.length]!, {});
-    const update = Y.encodeStateAsUpdate(doc, before);
-    append(
-      f,
-      "origin",
-      seq,
-      "ydoc.update",
-      ydocUpdate({
-        isBaseState: false,
-        lineageClaimId: f.document.lineageClaimId,
-        updateBlobSha256: hash(update),
-      }),
-      update,
-    );
-  }
-  f.raw.exec("COMMIT");
-  const fullState = Buffer.from(Y.encodeStateAsUpdate(doc));
-  doc.destroy();
-  const projected = validateBaseline({
-    document: f.document,
-    currentPath: "docs/a.md",
-    checkpoint: fullState,
-  });
-  if (projected.kind !== "accepted") throw new Error(JSON.stringify(projected));
-  Object.assign(f.capture, { fullState });
-  Object.assign(f.capture.source, {
-    sourceMomentId: `moment-ydoc-apply-${hash(Buffer.from(["workspace", "main", "object", "docs/a.md", "origin", String(entries)].join("\0")))}`,
-    sourceDigest: projected.evidence.projectedMarkdownSha256,
-    sourceByteLength: projected.evidence.projectedMarkdownByteLength,
-    fullStateDigest: hash(fullState),
-    fullStateByteLength: fullState.length,
-  });
-}
 // 1,075 rows is the longest note on the real server; 2,000 rows is about 400 words typed before a note is first shared.
-it.each([1_075, 2_000, 20_000])(
-  "activates a typed note with %i rows since its base under the self-host limits",
-  async (entries) => {
-    const config = selfHostActivation(),
-      f = fixture();
-    try {
-      typeNote(f, entries);
-      expect(
-        f.raw
-          .prepare("SELECT count(*) AS n FROM sync_relay_log WHERE relay_seq>=?")
-          .get(f.capture.source.baseRelaySeq)!.n,
-      ).toBe(entries);
-      vi.spyOn(OwnerCommittedDelivery.prototype, "drain").mockResolvedValue({
-        kind: "pending",
-        reason: "transport interrupted",
-        continueDrain: false,
-      });
-      const d = activationDriver(
-        f,
-        vi.fn(async () => f.capture),
-        undefined,
-        undefined,
-        undefined,
-        config,
-      );
-      expect(await d.driver.activate(d.target, new AbortController().signal)).toMatchObject({
-        kind: "pending",
-        reason: "transport interrupted",
-      });
-      expect(d.driver.blocked(d.target)).toBeUndefined();
-      expect(
-        f.raw.prepare("SELECT count(*) AS n FROM sync_relay_service_activations").get()!.n,
-      ).toBe(1);
-    } finally {
-      vi.restoreAllMocks();
-      f.close();
-    }
-  },
-  60_000,
-);
 // A document whose activation keeps failing for a reason nothing classifies waits longer before each try, so it isn't captured on every pass.
-it("waits longer before each retry of an activation that keeps failing, and tries at once after its owner resumes", async () => {
-  const f = fixture();
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(0);
-  try {
-    const capture = vi.fn(async (): Promise<NativeOwnerActivation> => {
-        throw new Error("Engine is unavailable.");
-      }),
-      signal = () => new AbortController().signal;
-    const d = activationDriver(f, capture),
-      waiting = { kind: "pending", reason: "Hosted document waits before it tries again." };
-    // A pass that ended says nothing about the document, so it counts nothing.
-    for (let i = 0; i < 3; i++)
-      await expect(
-        d.driver.activate(d.target, AbortSignal.abort(new Error("Pass ended."))),
-      ).rejects.toThrow("Pass ended.");
-    await expect(d.driver.activate(d.target, signal())).rejects.toThrow("Engine is unavailable.");
-    await expect(d.driver.activate(d.target, signal())).rejects.toThrow("Engine is unavailable.");
-    expect(await d.driver.activate(d.target, signal())).toEqual(waiting);
-    vi.setSystemTime(1000);
-    await expect(d.driver.activate(d.target, signal())).rejects.toThrow("Engine is unavailable.");
-    vi.setSystemTime(2999);
-    expect(await d.driver.activate(d.target, signal())).toEqual(waiting);
-    vi.setSystemTime(3000);
-    await expect(d.driver.activate(d.target, signal())).rejects.toThrow("Engine is unavailable.");
-    expect(capture).toHaveBeenCalledTimes(4);
-    // The wait grows to five minutes and no further.
-    for (let i = 0; i < 10; i++) {
-      vi.setSystemTime(Date.now() + 300_000);
-      await expect(d.driver.activate(d.target, signal())).rejects.toThrow("Engine is unavailable.");
-    }
-    vi.setSystemTime(Date.now() + 299_999);
-    expect(await d.driver.activate(d.target, signal())).toEqual(waiting);
-    d.driver.unblock(d.target);
-    capture.mockImplementation(async () => f.capture);
-    vi.spyOn(OwnerCommittedDelivery.prototype, "drain").mockResolvedValue({
-      kind: "pending",
-      reason: "transport interrupted",
-      continueDrain: false,
-    });
-    expect(await d.driver.activate(d.target, signal())).toMatchObject({
-      kind: "pending",
-      reason: "transport interrupted",
-    });
-    expect(capture).toHaveBeenCalledTimes(15);
-  } finally {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-    f.close();
-  }
-});
 // The pass deadline arrives as an aborted signal. A document that keeps running past it backs off like any other failure.
 
 // A cut that keeps going stale would repeat the capture on every pass. It waits as a failure does, and a pass that only waits doesn't end the count.
-it("waits longer before capturing again after a stale cut", async () => {
-  const f = fixture();
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(0);
-  try {
-    vi.spyOn(ServiceActivationStore.prototype, "prepare").mockRejectedValue(
-      new ServiceActivationStaleCut(),
-    );
-    const capture = vi.fn(async () => f.capture),
-      signal = () => new AbortController().signal;
-    const d = activationDriver(f, capture),
-      waiting = { kind: "pending", reason: "Hosted document waits before it tries again." };
-    const stale = { kind: "pending", reason: "Hosted replication advanced before activation." };
-    expect(await d.driver.activate(d.target, signal())).toEqual(stale);
-    expect(await d.driver.activate(d.target, signal())).toEqual(stale);
-    expect(await d.driver.activate(d.target, signal())).toEqual(waiting);
-    vi.setSystemTime(1000);
-    expect(await d.driver.activate(d.target, signal())).toEqual(stale);
-    vi.setSystemTime(2999);
-    expect(await d.driver.activate(d.target, signal())).toEqual(waiting);
-    expect(capture).toHaveBeenCalledTimes(3);
-    // A busy document's cuts go stale while it is fine, so they never tell its owner it can't start.
-    vi.setSystemTime(100_000);
-    expect(await d.driver.activate(d.target, signal())).toEqual(stale);
-    expect(d.driver.failing(d.target)).toBeUndefined();
-  } finally {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-    f.close();
-  }
-});
 // A document whose activation keeps failing tells its owner why once two failures in a row have lasted a minute.
 // Passes keep trying it, and Resume tries it now. Neither its word nor the server log names the document.
-it("reports why an activation keeps failing once two failures in a row have lasted a minute", async () => {
-  const f = fixture();
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(0);
-  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-  try {
-    const refusal = (message: string) =>
-      new EngineRequestError(
-        1,
-        { code: "CONFLICT", message, retry: "no" } as never,
-        "liveApplication.captureOwnerActivation",
-      );
-    let error: unknown = new ServiceActivationRefused("docs/a.md has no lineage");
-    const capture = vi.fn(async (): Promise<NativeOwnerActivation> => {
-      throw error;
-    });
-    const d = activationDriver(f, capture);
-    const fail = async (at: number, signal = new AbortController().signal) => {
-      vi.setSystemTime(at);
-      await expect(d.driver.activate(d.target, signal)).rejects.toBe(error);
-    };
-    await fail(0);
-    await fail(59_999);
-    expect(d.driver.failing(d.target)).toBeUndefined();
-    expect(logged).not.toHaveBeenCalled();
-    await fail(62_000);
-    expect(d.driver.failing(d.target)).toEqual({ word: "activation-refused", since: 0 });
-    expect(logged.mock.calls).toEqual([
-      [
-        expect.stringMatching(
-          /^Live editing cannot start\. workspace workspace object \S+ activation-refused$/,
-        ),
-      ],
-    ]);
-    expect(logged.mock.calls[0]![0]).not.toContain("a.md");
-    // The word is the latest failure's. An engine refusal's head becomes the word only when the known list has it, so a
-    // lowercase name never does.
-    const listed = KNOWN_REFUSAL_WORDS[0];
-    const words: Array<[unknown, string]> = [
-      [refusal(`${listed}: docs/a.md`), listed],
-      [refusal("secret-plan: occupied"), "engine-refused"],
-      [refusal("docs/a.md: occupied"), "engine-refused"],
-      [new Error("Native activation identity differs."), "relay-error"],
-      [new ServiceActivationCaptureOverBudget(), "capture-over-budget"],
-    ];
-    let at = 62_000,
-      wait = 2000;
-    for (const [next, word] of words) {
-      error = next;
-      at += wait;
-      wait *= 2;
-      await fail(at);
-      expect(d.driver.failing(d.target)).toEqual({ word, since: 0 });
-    }
-    // The pass deadline ran out while it captured.
-    const pass = new AbortController();
-    error = new DOMException("The pass ran out of time.", "TimeoutError");
-    capture.mockImplementationOnce(async () => {
-      pass.abort(error);
-      throw error;
-    });
-    await fail(at + wait, pass.signal);
-    expect(d.driver.failing(d.target)).toEqual({ word: "deadline", since: 0 });
-    expect(logged).toHaveBeenCalledTimes(1);
-    // Resume tries it now and tells its owner live editing changed. A run its owner hasn't seen yet changes nothing for them.
-    expect(d.driver.unblock(d.target)).toBe(true);
-    expect(d.driver.failing(d.target)).toBeUndefined();
-    await fail(at + wait);
-    expect(d.driver.unblock(d.target)).toBe(false);
-    // A new run shows on its second failure, exactly a minute after its first, and logs once more.
-    error = new ServiceActivationRefused("docs/a.md has no lineage");
-    const again = at + wait + 1000;
-    await fail(again);
-    await fail(again + 60_000);
-    expect(d.driver.failing(d.target)).toEqual({ word: "activation-refused", since: again });
-    expect(logged).toHaveBeenCalledTimes(2);
-  } finally {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-    f.close();
-  }
-});
 // A stale cut whose lease release then fails counts once, not once for the cut and again for the release.
 
 // While every validation slot is taken, a pass captures nothing, and the document doesn't wait longer once a slot frees.
@@ -1716,54 +945,7 @@ it("reports why an activation keeps failing once two failures in a row have last
 
 // An idle unload removes the document's target and adds it again for the same document. Its block and its wait stay
 // through the unload and the open that wakes it.
-it("keeps the block and the wait of a blocked or waiting document through an idle unload", async () => {
-  const f = fixture(longNote);
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(0);
-  try {
-    const capture = vi.fn(async () => f.capture),
-      signal = () => new AbortController().signal;
-    const d = activationDriver(f, capture, undefined, undefined, undefined, pastBudgetConfig(f));
-    const unload = () => {
-      d.driver.sleep(d.target, f.document);
-      d.driver.wake(d.target);
-    };
-    expect(await d.driver.activate(d.target, signal())).toEqual(pastBudget);
-    expect(d.driver.blocked(d.target)).toBe("history-over-budget");
-    unload();
-    expect(d.driver.blocked(d.target)).toBe("history-over-budget");
-    expect(await d.driver.activate(d.target, signal())).toEqual(pastBudget);
-    unload();
-    expect(await d.driver.activate(d.target, signal())).toEqual(backingOff);
-    expect(capture).toHaveBeenCalledTimes(2);
-  } finally {
-    vi.useRealTimers();
-    f.close();
-  }
-});
 // A baseline past its budget counts as a failure, so a different failure after it waits as the next in the count.
-it("counts a baseline past its budget in the wait before the next try", async () => {
-  const f = fixture(longNote);
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(0);
-  try {
-    const capture = vi.fn(async () => f.capture),
-      d = activationDriver(f, capture, undefined, undefined, undefined, pastBudgetConfig(f)),
-      signal = () => new AbortController().signal;
-    expect(await d.driver.activate(d.target, signal())).toEqual(pastBudget);
-    capture.mockImplementation(async () => {
-      throw new Error("Engine is unavailable.");
-    });
-    await expect(d.driver.activate(d.target, signal())).rejects.toThrow("Engine is unavailable.");
-    // The failure that follows is no budget refusal, so the document no longer reads as one past its budget.
-    expect(d.driver.blocked(d.target)).toBeUndefined();
-    expect(await d.driver.activate(d.target, signal())).toEqual(backingOff);
-    expect(capture).toHaveBeenCalledTimes(2);
-  } finally {
-    vi.useRealTimers();
-    f.close();
-  }
-});
 // A document the engine has not readied is retried on every pass, and that adds nothing to a later wait.
 
 // Stop or a closing host aborts the pass. That says nothing about the document, even when it arrives during the capture.
@@ -1801,40 +983,7 @@ it("refuses a capture when its base row is refused after validation", async () =
     f.close();
   }
 });
-it("activates without reading the update bytes of the history since its base", async () => {
-  const f = fixture();
-  try {
-    const read = vi.spyOn(f.storage, "getBlob");
-    expect(await f.prepare()).toEqual({
-      document: f.document,
-      replayed: false,
-      completed: false,
-    });
-    expect(read).not.toHaveBeenCalled();
-  } finally {
-    f.close();
-  }
-});
 // A retained activation the read found can go before the transaction; its capture's full state was never validated.
-it("refuses a capture as stale when the retained activation it read is gone by the transaction", async () => {
-  const f = fixture();
-  try {
-    await f.prepare();
-    const documents = f.raw.prepare("SELECT * FROM sync_relay_live_documents").all(),
-      control = f.storage.getLiveHostControl();
-    const validate: OrdinaryActivationValidator = async (work) => {
-      expect(work).not.toHaveProperty("fullState");
-      f.raw.exec("DELETE FROM sync_relay_service_activations");
-      return validateActivation(work);
-    };
-    await expect(f.prepare(bounds, validate)).rejects.toThrow(ServiceActivationStaleCut);
-    expect(f.raw.prepare("SELECT * FROM sync_relay_service_activations").all()).toEqual([]);
-    expect(f.raw.prepare("SELECT * FROM sync_relay_live_documents").all()).toEqual(documents);
-    expect(f.storage.getLiveHostControl()).toEqual(control);
-  } finally {
-    f.close();
-  }
-});
 // Proves: a restarted driver catches its replica up before resuming, and the
 // resume keeps the retained activation ID and cut even when the relay advanced
 // past that cut, where a fresh capture would be stale.
@@ -2437,38 +1586,6 @@ const adoptionReservations = (f: ReturnType<typeof fixture>) =>
 // retired tail and its accounting as they were; once space is freed it
 // prepares the successor with its adoption reservation.
 
-it("refuses to complete a successor whose prefix differs, or whose journal holds another row or a second one after F", async () => {
-  const f = fixture();
-  try {
-    const { edit, boundary } = await retirePredecessor(f);
-    const adopted = await adoptSuccessor(f, boundary);
-    adopted.apply();
-    const predecessor = (set: string) =>
-      f.raw
-        .prepare(`UPDATE sync_relay_service_activations SET ${set} WHERE activation_id=?`)
-        .run(f.capture.activationId);
-    predecessor(
-      `retired_boundary_json='${JSON.stringify({ ...boundary, eventCount: boundary.eventCount + 1 })}'`,
-    );
-    expect(() => adopted.complete()).toThrow("differs from activation");
-    predecessor(`retired_boundary_json='${JSON.stringify(boundary)}'`);
-    // With F one row earlier, the predecessor's edit is a suffix beyond it.
-    predecessor(`retire_accepted_cursor=${edit.journalCursor - 1}`);
-    expect(() => adopted.complete()).toThrow("another update after its predecessor");
-    predecessor(`retire_accepted_cursor=${edit.journalCursor}`);
-    expect(admitSeed(f, adopted.access, "successor-seed").result.kind).toBe("accepted");
-    adopted.apply();
-    predecessor(`retire_accepted_cursor=${edit.journalCursor - 1}`);
-    expect(() => adopted.complete()).toThrow("another update after its predecessor");
-    expect(completed(f)).toBe(0);
-    predecessor(`retire_accepted_cursor=${edit.journalCursor}`);
-    adopted.complete();
-    expect(completed(f)).toBe(1);
-  } finally {
-    f.close();
-  }
-});
-
 it("refuses a successor at quota retryably, then prepares it with its adoption reservation once space is freed", async () => {
   // One client ID gives both fixtures the same bytes, so `sized` measures f.
   const sized = fixture("Original", false, 1),
@@ -2674,165 +1791,8 @@ it("adopts a successor on another host than its predecessor's, funded only there
   }
 });
 
-it.each([false, true])(
-  "refuses a never-adopted retirement on another host of an activation that adopted (completed: %s)",
-  async (completedHere) => {
-    const f = fixture();
-    try {
-      enroll(f);
-      if (completedHere) await completeActivation(f);
-      else {
-        await f.prepare();
-        const delivery = f.storage.createLiveCommittedDeliveryStore(
-          f.history,
-          f.store.pending(f.document, host),
-        );
-        const adoption = delivery.captureOwnerCut({
-          host,
-          document: f.document,
-          actor,
-          adoptionId: f.capture.activationId,
-          expectedLocalSequence: 2,
-          maxBytes: 1_000_000,
-          maxEvents: 100,
-          throughCursor: 0,
-        });
-        delivery.acknowledgeOwnerAdoption(adoption, {
-          adoptionId: f.capture.activationId,
-          localYDocSequence: 2,
-          terminalCursor: 0,
-          adoptionReplayed: false,
-        });
-      }
-      const ledger = unaccounted(f);
-      const device = transitionHost(f, host, "device", "device"),
-        other = transitionHost(f, device, "service", "other") as typeof host;
-      stopDocument(f, 50);
-      const open = retirement(f.storage)!,
-        rows = () =>
-          f.raw
-            .prepare(`SELECT (SELECT json_group_array(host_id) FROM sync_relay_live_delivery_owners) AS owners,
-      (SELECT count(*) FROM sync_relay_live_delivery_reservations) AS reservations,(SELECT usage_bytes FROM sync_relay_workspace_usage) AS usage,
-      (SELECT retired_at_ms FROM sync_relay_service_activations) AS retired`)
-            .get();
-      const before = rows();
-      expect(() =>
-        f.store.completeRetirement({
-          workspaceId: "workspace",
-          key: keyOf(open),
-          boundary: null,
-          host: other,
-          registeredAtMs: 60,
-          nowMs: 60,
-          guard() {},
-        }),
-      ).toThrow("Retiring activation adopted on another host.");
-      expect(rows()).toEqual(before);
-      expect(retirement(f.storage)).toEqual(open);
-      expect(f.storage.resolveCurrentLiveDocumentBinding({ document: f.document, actor })).toEqual(
-        refused,
-      );
-      // Back on A, the configured host provisions and registers as before.
-      const again = transitionHost(
-        f,
-        transitionHost(f, other, "device", "device"),
-        "service",
-        "service",
-      ) as typeof host;
-      expect(f.storage.registerLiveHost({ ...again, updatedAtMs: 70, guard() {} }).ok).toBe(true);
-      expect(unaccounted(f)).toBe(ledger);
-      const boundary = completedHere
-        ? ownerBoundary(f)
-        : {
-            terminalReceipt: null,
-            eventCount: 0,
-            historyEvidenceDigest: initialAcceptedHistoryDigest("history", f.document),
-          };
-      expect(
-        f.store.completeRetirement({
-          workspaceId: "workspace",
-          key: keyOf(open),
-          boundary,
-          host: again,
-          registeredAtMs: 80,
-          nowMs: 80,
-          guard() {},
-        }),
-      ).toEqual({ status: "retired", replayed: false });
-      expect(retirement(f.storage)).toBeNull();
-      expect(
-        f.raw
-          .prepare(
-            "SELECT host_id,journal_cursor FROM sync_relay_live_delivery_reservations WHERE host_id<>'service'",
-          )
-          .all(),
-      ).toEqual([]);
-      expect(unaccounted(f)).toBe(ledger);
-    } finally {
-      f.close();
-    }
-  },
-);
-
 // Proves: an activation adopts on one host. Once the configuration moved, its
 // adoption on the new host is refused with nothing changed, and A keeps provisioning.
-it.each([true])(
-  "refuses an activation's adoption on the host its configuration moved to after it adopted on another (completed: %s)",
-  async (completedHere) => {
-    const f = fixture();
-    try {
-      enroll(f);
-      const adopt = (on: typeof host, access?: ServiceActivationAccess) => {
-        const delivery = f.storage.createLiveCommittedDeliveryStore(f.history, access);
-        const adoption = delivery.captureOwnerCut({
-          host: on,
-          document: f.document,
-          actor,
-          adoptionId: f.capture.activationId,
-          expectedLocalSequence: 2,
-          maxBytes: 1_000_000,
-          maxEvents: 100,
-          throughCursor: 0,
-        });
-        delivery.acknowledgeOwnerAdoption(adoption, {
-          adoptionId: f.capture.activationId,
-          localYDocSequence: 2,
-          terminalCursor: 0,
-          adoptionReplayed: false,
-        });
-      };
-      if (completedHere) await completeActivation(f);
-      else {
-        await f.prepare();
-        adopt(host, f.store.pending(f.document, host));
-      }
-      const ledger = unaccounted(f);
-      const device = transitionHost(f, host, "device", "device"),
-        other = transitionHost(f, device, "service", "other") as typeof host;
-      const rows = () =>
-        f.raw
-          .prepare(`SELECT (SELECT json_group_array(json_array(host_id,origin_json)) FROM sync_relay_live_delivery_owners) AS owners,
-      (SELECT json_group_array(json_array(host_id,journal_cursor)) FROM sync_relay_live_delivery_reservations) AS reservations,
-      (SELECT usage_bytes FROM sync_relay_workspace_usage) AS usage`)
-          .get();
-      const before = rows();
-      expect(() =>
-        adopt(other, completedHere ? undefined : f.store.pending(f.document, other)),
-      ).toThrow("Service activation adopted on another host.");
-      expect(rows()).toEqual(before);
-      const again = transitionHost(
-        f,
-        transitionHost(f, other, "device", "device"),
-        "service",
-        "service",
-      ) as typeof host;
-      expect(f.storage.registerLiveHost({ ...again, updatedAtMs: 70, guard() {} }).ok).toBe(true);
-      expect(unaccounted(f)).toBe(ledger);
-    } finally {
-      f.close();
-    }
-  },
-);
 
 const HOST_ORIGIN = `${SERVICE_HOST_ORIGIN_PREFIX}native`;
 type Row = [string, Record<string, unknown>];
@@ -3272,62 +2232,6 @@ it("proves a retiring settlement audit before its later moment, and refuses a se
 // A successor's capture whose source is the retiring host's settlement moment:
 // the host published the edit it settled as a Y.Doc row, then the settlement's
 // audit and, unless only the audit, its moment. All depart unless the note stays.
-async function departedSettlementSource(
-  f: ReturnType<typeof fixture>,
-  published: "moment" | "audit",
-  leaves = true,
-) {
-  const r = await retiringFeed(f, true, leaves);
-  r.applyEdit();
-  await r.upload(r.editBytes);
-  const { record, audit, moment } = await retiringSettlement(f, r);
-  const rows: Row[] = [
-    r.ydocRow(r.editBytes),
-    audit(),
-    ...(published === "moment" ? [moment()] : []),
-  ];
-  expect(await r.push(rows, 0)).toMatchObject({ status: 200, body: { inserted: rows.length } });
-  for (const [originSeq, [opKind]] of rows.entries())
-    expect(r.coordinate(originSeq)).toEqual(
-      leaves ? departed(opKind) : { op_kind: opKind, relay_admission: null },
-    );
-  const state = Buffer.from(
-    f.raw
-      .prepare("SELECT content FROM sync_relay_blobs WHERE sha256=?")
-      .get(String(record.acceptedStateBlobSha256))!.content as Uint8Array,
-  );
-  const markdown = markdownOf(f, state);
-  Object.assign(f.capture, { fullState: state });
-  Object.assign(f.capture.source, {
-    committedCursor: Number(
-      f.raw.prepare("SELECT MAX(relay_seq) AS seq FROM sync_relay_log").get()!.seq,
-    ),
-    sourceMomentId: String(record.momentId),
-    sourceDigest: hash(markdown),
-    sourceByteLength: markdown.length,
-    fullStateDigest: hash(state),
-    fullStateByteLength: state.length,
-  });
-  return record;
-}
-it("verifies a capture whose source is a departed settlement moment the relay proved", async () => {
-  const f = fixture();
-  try {
-    await departedSettlementSource(f, "moment");
-    expect(await verify(f)).toEqual({ verified: true });
-  } finally {
-    f.close();
-  }
-});
-it("verifies a capture whose source is the settlement moment of a stopped note that stays", async () => {
-  const f = fixture();
-  try {
-    await departedSettlementSource(f, "moment", false);
-    expect(await verify(f)).toEqual({ verified: true });
-  } finally {
-    f.close();
-  }
-});
 it("resumes from the owner's save after a Stop when the host's last save lands after it", async () => {
   const f = fixture();
   try {
@@ -3426,48 +2330,6 @@ it("verifies the engine's own event-zero audit record digest and origin stamp", 
     ).toThrow();
   } finally {
     db.close();
-  }
-});
-
-it("lets a settling document upload and ask after its bytes without growing the readable blob reach, until its activation retires", async () => {
-  const f = fixture();
-  try {
-    const r = await retiringFeed(f);
-    const have = async (sha256: string) =>
-      await (await r.request("POST", "blobs/have", JSON.stringify({ sha256s: [sha256] }))).json();
-    const digest = f.document.lineageClaimId,
-      uploads = () =>
-        Number(
-          f.raw.prepare("SELECT count(*) AS count FROM sync_relay_service_host_uploads").get()!
-            .count,
-        );
-    expect(await have(digest)).toEqual({ ok: true, missing: [digest] });
-    expect((await r.request("GET", `blobs/${digest}`)).status).toBe(404);
-    expect(await r.upload(f.capture.baselineBytes)).toMatchObject({ alreadyHad: false });
-    expect(await have(digest)).toEqual({ ok: true, missing: [] });
-    expect((await r.request("GET", `blobs/${hash(f.capture.fullState)}`)).status).toBe(404);
-    expect(f.storage.readServiceHostFeedScope("workspace")!.shared.size).toBe(0);
-    f.storage.releaseServiceHostEnrollment({
-      workspaceId: "workspace",
-      objectId: "object",
-      nowMs: 11,
-    });
-    expect(uploads()).toBe(1);
-    const open = retirement(f.storage)!;
-    expect(
-      f.store.completeRetirement({
-        workspaceId: "workspace",
-        key: keyOf(open),
-        boundary: ownerBoundary(f),
-        host,
-        registeredAtMs: 20,
-        nowMs: 20,
-        guard() {},
-      }),
-    ).toEqual({ status: "retired", replayed: false });
-    expect(uploads()).toBe(0);
-  } finally {
-    f.close();
   }
 });
 

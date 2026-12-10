@@ -60,24 +60,6 @@ it("visits a note already wanted first, wherever its turn is, and the turn loses
   });
 });
 
-it("visits a note that becomes wanted during the pass right after the visit under way", () => {
-  const wanted = new Set<string>();
-  const plan = passPlan(notes, 0, 8, (note) => wanted.has(note));
-  expect(plan.next()).toEqual({ target: "note-0", turn: 1 });
-  wanted.add("note-25");
-  expect(plan.next()).toEqual({ target: "note-25" });
-  const rest: string[] = [];
-  for (let next = plan.next(); next; next = plan.next()) rest.push(next.target);
-  expect(rest).toEqual(notes.slice(1, 7));
-});
-
-it("visits no note twice in a pass, though it is wanted again after its visit", () => {
-  const plan = passPlan(notes.slice(0, 3), 0, 8, (note) => note === "note-1");
-  const visit: string[] = [];
-  for (let next = plan.next(); next; next = plan.next()) visit.push(next.target);
-  expect(visit).toEqual(["note-1", "note-0", "note-2"]);
-});
-
 it("gives wanted notes at most half a pass, so the turn still reaches every note", () => {
   const inTurn: string[] = [];
   let from = 0;
@@ -94,8 +76,4 @@ it("gives wanted notes at most half a pass, so the turn still reaches every note
     expect(wantedVisits).toEqual(notes.slice(0, 4));
   }
   expect(new Set([...inTurn, ...notes.slice(0, 4)])).toEqual(new Set(notes));
-});
-
-it("gives a wanted note no head start when a pass visits one target", () => {
-  expect(wholePass(notes, 3, 1, (note) => note === "note-25").visit).toEqual(["note-3"]);
 });

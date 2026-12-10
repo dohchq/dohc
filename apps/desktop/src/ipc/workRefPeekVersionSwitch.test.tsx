@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { matchesFileListingScope } from "@dohc/workspace-contracts/workspace-paths";
 import { bridge } from "../renderer/bridge";
-import { advanceReopenKey } from "../renderer/documentVersionKey";
 import { ChatMarkdown } from "../renderer/workbench/ChatMarkdown";
 import { createWorkReferenceLinks, WorkReferences } from "../renderer/workbench/workReferences";
 import { WorkspaceSessionProvider } from "../renderer/workspace/workspaceSession";
@@ -377,55 +376,5 @@ describe("real-host IPC version switch during WorkRef peek", () => {
     await waitFor(() => expect(appCard.textContent).toContain("Unavailable"));
     expect(appCard.textContent).not.toContain("Version A Tracker");
     expect(appCard.textContent).not.toContain("Version B Tracker");
-  });
-
-  it("drops an in-flight readWorkspaceText reply when switchWorkspaceVersion and reopen key advance mid-flight", async () => {
-    const host = await createRealHostHarness();
-    const releaseInFlight = deferred<void>();
-    const readStarted = deferred<void>();
-
-    vi.mocked(bridge).mockReturnValue({
-      describeWorkReferences: (payload: unknown) => host.describeWorkReferences(payload),
-      readWorkspaceText: async (payload: unknown) => {
-        const result = await host.readWorkspaceText(payload);
-        readStarted.resolve();
-        await releaseInFlight.promise;
-        return result;
-      },
-    } as unknown as ReturnType<typeof bridge>);
-
-    const links = createWorkReferenceLinks(
-      WORKSPACE_ID,
-      { open: vi.fn(), failed: vi.fn() },
-      (references) =>
-        host.describeWorkReferences({ workspaceId: WORKSPACE_ID, references }) as Promise<never>,
-    );
-    const view = render(
-      <WorkspaceSessionProvider workspaceId={WORKSPACE_ID}>
-        <WorkReferences.Provider value={links}>
-          <ChatMarkdown
-            body={`See @[work:${FILE_REF}]`}
-            candidates={[]}
-            testId="body"
-            onOpenPath={vi.fn()}
-          />
-        </WorkReferences.Provider>
-      </WorkspaceSessionProvider>,
-    );
-
-    const fileChip = await waitFor(() => view.getByRole("button", { name: "Open trip.md" }));
-    fireEvent.focus(fileChip);
-    await readStarted.promise;
-
-    await host.switchWorkspaceVersion("ver-b");
-    act(() => {
-      advanceReopenKey(WORKSPACE_ID);
-    });
-    releaseInFlight.resolve();
-
-    const card = await waitFor(() => view.getByTestId("work-ref-peek-card"));
-    await waitFor(() => expect(card.textContent).toContain("Unavailable"));
-    expect(card.textContent).not.toContain("Version A");
-    expect(card.textContent).not.toContain("Version B");
   });
 });

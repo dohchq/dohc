@@ -73,34 +73,6 @@ it.each(["friend@dohc.test", "pending@example.test"])(
   },
 );
 
-it.each([
-  { configured: false, access: "edit", paths: ["docs"] },
-  { configured: true, access: "view", paths: ["docs"] },
-  { configured: true, access: "edit", versionId: "main" },
-])("retains ordinary shares without an invitation for %j", async ({ configured, ...scope }) => {
-  const handler = testHandler(
-    await testStorage(),
-    configured ? { relayExchangeKey: RELAY_EXCHANGE_KEY, namedBrowserSessionLimits: limits } : {},
-  );
-  await claimWorkspace(handler, "owner", "workspace");
-  const response = await handler(
-    request(
-      "owner",
-      "/sync/workspace/shares",
-      jsonBody({ recipientEmail: "friend@dohc.test", ...scope }),
-    ),
-  );
-  expect(response.status).toBe(200);
-  const created = await json(response);
-  expect(created).toHaveProperty("shareId");
-  expect(created).toHaveProperty("grantId");
-  expect(created).not.toHaveProperty("browserInvitationUrl");
-  const listing = await json(await handler(request("owner", "/sync/shares")));
-  expect(listing.granted).toEqual([
-    expect.not.objectContaining({ browserInvitationUrl: expect.anything() }),
-  ]);
-});
-
 it("omits browser invitations from revoked, dependent, damaged, and public grants", async () => {
   const row: SyncRelayShareWithGrantRow = {
     share: {

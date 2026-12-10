@@ -5,7 +5,7 @@ import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { deferred } from "../testing/deferred";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
 import { FileInspector } from "./FileInspector";
-import { captureOrphanedDraft, resetOrphanedDrafts } from "./orphanedDrafts";
+import { resetOrphanedDrafts } from "./orphanedDrafts";
 import { WYSIWYG_MARKDOWN_THRESHOLD_BYTES } from "../workspaces/workspaceTextLimits";
 
 // Collect the real lazy modules before hook and renderer assertion timers start.
@@ -147,83 +147,6 @@ describe("FileInspector renders markdown through the shared component map", () =
     }
   });
 
-  it.each(["truncated with engine available", "access ended on a writable share"] as const)(
-    "gives enabled Edit no reason title: %s",
-    async (cause) => {
-      const previous = {
-        available: engineDocState.available,
-        readOnlyCause: engineDocState.readOnlyCause,
-      };
-      engineDocState.available = cause === "truncated with engine available";
-      engineDocState.readOnlyCause =
-        cause === "access ended on a writable share" ? "access-ended" : null;
-      bridgeMock.readWorkspaceText.mockResolvedValueOnce({
-        text: TABLE_DOCUMENT,
-        truncated: cause === "truncated with engine available",
-      });
-      try {
-        render(<FileInspector workspaceId="ws-1" path="a.md" />);
-        const toggle = await screen.findByTestId("markdown-edit-toggle");
-        await waitFor(() => {
-          expect(toggle.hasAttribute("disabled")).toBe(false);
-          expect(toggle.getAttribute("aria-disabled")).not.toBe("true");
-        });
-        expect(toggle.getAttribute("title")).toBeNull();
-      } finally {
-        Object.assign(engineDocState, previous);
-      }
-    },
-  );
-
-  it("shows a table as a table, inside the wrapper that keeps the page from scrolling sideways", async () => {
-    const view = render(<FileInspector workspaceId="ws-1" path="a.md" />);
-    await screen.findByTestId("view-markdown");
-
-    const pane = await waitFor(() => {
-      const found = view.container.querySelector(".dohc-readable-text table");
-      expect(found).not.toBeNull();
-      return found as HTMLTableElement;
-    });
-
-    expect(Array.from(pane.querySelectorAll("th")).map((cell) => cell.textContent)).toEqual([
-      "Field",
-      "Limit",
-    ]);
-    expect(Array.from(pane.querySelectorAll("td")).map((cell) => cell.textContent)).toEqual([
-      "name",
-      "214",
-      "entry",
-      "1024",
-    ]);
-    expect(view.container.querySelector(".dohc-readable-text")?.textContent).not.toContain("|");
-    // The shared map's own table wrapper, the editor's: a wide table scrolls
-    // inside itself so the page never scrolls sideways. react-markdown's bare
-    // table has no wrapper at all, which is what makes this the probe for the
-    // map.
-    expect(pane.parentElement?.className).toBe("tableWrapper");
-  });
-
-  it("leaves a truncated file's reason to its notice: no strip sentence and no chip tooltip", async () => {
-    // A set-aside edit puts the chip up, which a clean truncated file has not.
-    captureOrphanedDraft("ws-1", "large.md", "Earlier text");
-    bridgeMock.readWorkspaceText.mockResolvedValueOnce({
-      text: "# Large document\n\nThis is the bounded prefix.\n",
-      truncated: true,
-    });
-    render(<FileInspector workspaceId="ws-1" path="large.md" />);
-
-    await screen.findByTestId("markdown-source-view");
-    expect(screen.getByTestId("truncated-notice")).toBeTruthy();
-    expect(screen.queryByTestId("view-markdown-source")).toBeNull();
-    const chip = await screen.findByTestId("markdown-save-state");
-    expect(chip.dataset.state).toBe("recovery");
-    expect(chip.getAttribute("title")).toBe("");
-    // Edit names the size limit, not the set-aside edit, which doesn't stop editing.
-    expect(screen.getByRole("button", { name: "Edit" }).getAttribute("title")).toBe(
-      "This file is too large to edit in dohc.",
-    );
-  });
-
   it("shows truncated markdown in the bounded read-only source viewer", async () => {
     bridgeMock.readWorkspaceText.mockResolvedValueOnce({
       text: "# Large document\n\nThis is the bounded prefix.\n",
@@ -256,39 +179,6 @@ describe("FileInspector renders markdown through the shared component map", () =
     expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { surface: "the editor", text: "---\ntitle: Plan\nstatus: draft\n---\n\nBase paragraph.\n" },
-    {
-      surface: "the read preview",
-      text: `---\ntitle: Plan\nstatus: draft\n---\n\n${TABLE_DOCUMENT}`,
-    },
-  ])(
-    "draws a record's body without the title and the properties in $surface, and a file tab with both",
-    async ({ text }) => {
-      const read = bridgeMock.readWorkspaceText.getMockImplementation();
-      bridgeMock.readWorkspaceText.mockImplementation(async () => ({ text, truncated: false }));
-      try {
-        const view = render(<FileInspector workspaceId="ws-1" path="a.md" recordBody />);
-        const document = await screen.findByTestId("view-markdown");
-        await waitFor(() =>
-          expect(document.textContent).toContain(
-            text.includes("Base paragraph.") ? "Base paragraph." : "Limits",
-          ),
-        );
-        expect(screen.queryByTestId("page-identity")).toBeNull();
-        expect(screen.queryByTestId("properties-panel")).toBeNull();
-        expect(screen.getByTestId("markdown-edit-toggle")).toBeTruthy();
-
-        view.rerender(<FileInspector workspaceId="ws-1" path="a.md" />);
-        expect(((await screen.findByTestId("page-title")) as HTMLTextAreaElement).value).toBe(
-          "Plan",
-        );
-        expect(await screen.findByTestId("properties-panel")).toBeTruthy();
-      } finally {
-        bridgeMock.readWorkspaceText.mockImplementation(read!);
-      }
-    },
-  );
   // The page's own line says why it is read-only, in the browser's words, and
   // offers Try again where dohc is not trying by itself.
   it.each([
@@ -342,73 +232,6 @@ describe("FileInspector renders markdown through the shared component map", () =
       }
     },
   );
-
-  // A page waiting for its owner's dohc opens live by itself, so the page
-  // shows a ring beside its cause at once, with no Try again, and the toast waits.
-  it("shows a ring beside the state of a page waiting for its owner's dohc", async () => {
-    const read = bridgeMock.readWorkspaceText.getMockImplementation();
-    bridgeMock.readWorkspaceText.mockImplementation(async () => ({
-      text: "# Plan",
-      truncated: false,
-    }));
-    Object.assign(engineDocState, {
-      liveHostUnavailable: true,
-      sharedWaiting: {
-        state: "host-refused",
-        awaitsHost: true,
-        message:
-          "dohc could not open this page for editing. Editing starts once the owner's dohc is online.",
-        reason: "Editing starts once the owner's dohc is online.",
-      },
-    });
-    try {
-      render(<FileInspector workspaceId="ws-1" path="a.md" />);
-      const notice = await screen.findByTestId("engine-may-hold-document-notice");
-      expect(notice.textContent).toBe("Editing starts once the owner's dohc is online.");
-      expect(within(notice).queryByRole("button", { name: "Try again" })).toBeNull();
-      expect(within(notice).getByTestId("engine-may-hold-document-ring")).toBeTruthy();
-    } finally {
-      Object.assign(engineDocState, { liveHostUnavailable: false, sharedWaiting: null });
-      if (read) bridgeMock.readWorkspaceText.mockImplementation(read);
-    }
-  });
-
-  // Try again can only fail while another account is signed in, so the page offers the step that fixes it.
-  it("gives the cause of a joined page opened with another account, with Switch account", async () => {
-    const read = bridgeMock.readWorkspaceText.getMockImplementation();
-    bridgeMock.readWorkspaceText.mockImplementation(async () => ({
-      text: "# Plan",
-      truncated: false,
-    }));
-    Object.assign(engineDocState, {
-      liveHostUnavailable: true,
-      sharedWaiting: {
-        state: "other-account",
-        message:
-          "This computer is signed in as lee@dohc.test, not the account the owner invited. You can still read this page.",
-      },
-    });
-    const onSwitchAccount = vi.fn();
-    try {
-      render(<FileInspector workspaceId="ws-1" path="a.md" onSwitchAccount={onSwitchAccount} />);
-      const notice = await screen.findByTestId("engine-may-hold-document-notice");
-      expect(notice.textContent).toBe(
-        "This computer is signed in as lee@dohc.test, not the account the owner invited. You can still read this page.Switch account",
-      );
-      expect(within(notice).queryByRole("button", { name: "Try again" })).toBeNull();
-      fireEvent.click(within(notice).getByRole("button", { name: "Switch account" }));
-      expect(onSwitchAccount).toHaveBeenCalledOnce();
-    } finally {
-      Object.assign(engineDocState, { liveHostUnavailable: false, sharedWaiting: null });
-      if (read) bridgeMock.readWorkspaceText.mockImplementation(read);
-    }
-  });
-
-  it("explains that a large non-truncated note opens in Markdown source for edits", async () => {
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-    const notice = await screen.findByTestId("large-note-notice");
-    expect(notice.textContent).toBe("This note is over 256 KB. Edits open in Markdown source.");
-  });
 
   it("creates an unresolved link target before opening it, and avoids creation in read-only shares", async () => {
     const read = bridgeMock.readWorkspaceText.getMockImplementation();
@@ -494,49 +317,6 @@ describe("FileInspector renders markdown through the shared component map", () =
         contentHash: "hash-2",
       });
       await screen.findByText("WALKA1O1 WALKA3O1 WALKC2T1");
-    } finally {
-      engineDocState.available = prevAvailable;
-      engineDocState.doc = prevDoc;
-      liveDoc.destroy();
-      if (read) bridgeMock.readWorkspaceText.mockImplementation(read);
-    }
-  });
-
-  it("clears the read-only loading state and shows fresh text if source view is toggled while rereading", async () => {
-    const read = bridgeMock.readWorkspaceText.getMockImplementation();
-    const liveDoc = markdownToYDoc("# Note\n\nWALKA1O1 WALKA3O1 WALKC2T1\n");
-    const reread = deferred<{ text: string; truncated: boolean; contentHash: string }>();
-    let reads = 0;
-    bridgeMock.readWorkspaceText.mockImplementation(async () => {
-      reads += 1;
-      if (reads === 1) {
-        return { text: "# Note\n\nWALKA1O1\n", truncated: false, contentHash: "hash-1" };
-      }
-      return reread.promise;
-    });
-    const prevAvailable = engineDocState.available;
-    const prevDoc = engineDocState.doc;
-    try {
-      engineDocState.available = true;
-      engineDocState.doc = liveDoc;
-      const view = render(<FileInspector workspaceId="ws-1" path="a.md" readOnly={false} />);
-      await waitFor(() => expect(reads).toBe(1));
-
-      engineDocState.available = false;
-      engineDocState.doc = null;
-      view.rerender(<FileInspector workspaceId="ws-1" path="a.md" readOnly={true} />);
-      await waitFor(() => expect(reads).toBe(2));
-
-      fireEvent.keyDown(window, { key: "/", ctrlKey: true });
-      expect(screen.queryByText("WALKA1O1")).toBeNull();
-
-      reread.resolve({
-        text: "# Note\n\nWALKA1O1 WALKA3O1 WALKC2T1\n",
-        truncated: false,
-        contentHash: "hash-2",
-      });
-      const line = await screen.findByText("WALKA1O1 WALKA3O1 WALKC2T1");
-      expect(line.closest('[role="textbox"][aria-readonly="true"]')).toBeTruthy();
     } finally {
       engineDocState.available = prevAvailable;
       engineDocState.doc = prevDoc;

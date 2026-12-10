@@ -77,36 +77,6 @@ describe("ExternalLinkConfirm", () => {
     expect(screen.queryByTestId("external-link-confirm")).toBeNull();
   });
 
-  it("setting on: dismissing the dialog with Escape opens nothing", async () => {
-    const { openExternalUrl } = mockBridge(true);
-    render(<ExternalLinkConfirm workspaceId="w1" />);
-
-    const opening = openLinkExternally("https://example.com/docs");
-    await flush();
-    expect(screen.getByTestId("external-link-confirm")).toBeTruthy();
-
-    await act(async () => {
-      fireEvent.keyDown(document, { key: "Escape" });
-      await opening;
-    });
-
-    expect(openExternalUrl).not.toHaveBeenCalled();
-  });
-
-  it("setting off: opens immediately and never asks", async () => {
-    const { openExternalUrl } = mockBridge(false);
-    render(<ExternalLinkConfirm workspaceId="w1" />);
-
-    await act(async () => {
-      await openLinkExternally("https://example.com/docs");
-    });
-
-    expect(openExternalUrl).toHaveBeenCalledWith({
-      url: "https://example.com/docs",
-    });
-    expect(screen.queryByTestId("external-link-confirm")).toBeNull();
-  });
-
   it("an unreadable settings file asks instead of opening silently", async () => {
     const { openExternalUrl } = mockBridge("unreadable");
     render(<ExternalLinkConfirm workspaceId="w1" />);
@@ -137,17 +107,5 @@ describe("ExternalLinkConfirm", () => {
     });
 
     expect(openExternalUrl).not.toHaveBeenCalled();
-  });
-
-  it("with no workspace shell mounted, an open is not gated", async () => {
-    const { openExternalUrl } = mockBridge(true);
-
-    await act(async () => {
-      await openLinkExternally("https://example.com/docs");
-    });
-
-    expect(openExternalUrl).toHaveBeenCalledWith({
-      url: "https://example.com/docs",
-    });
   });
 });

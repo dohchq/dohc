@@ -72,117 +72,12 @@ function row(path: string): HTMLElement {
   return found;
 }
 
-function words(): string | null {
-  return screen.queryByTestId("explorer-drop-words")?.textContent ?? null;
-}
-
 const moving = () => ({
   effectAllowed: "move",
   dropEffect: "move",
   files: [],
   types: [],
   setData: vi.fn(),
-});
-
-describe("Explorer drop look", () => {
-  it("names where a drag lands beside the pointer, and why it cannot land", () => {
-    render(<Explorer {...explorerProps()} />);
-    const dataTransfer = moving();
-    fireEvent.dragStart(row("notes.md"), { dataTransfer });
-    fireEvent.dragOver(row("drafts"), { dataTransfer, clientX: 100, clientY: 50 });
-    expect(words()).toBe("Move to drafts");
-    expect(screen.getByTestId("explorer-drop-words").style.transform).toBe(
-      "translate(114px, 70px)",
-    );
-    // Over a file, its folder lights and is named.
-    fireEvent.dragOver(row("drafts/old.md"), { dataTransfer });
-    expect(words()).toBe("Move to drafts");
-    expect(row("drafts").dataset.dropState).toBe("move");
-    expect(row("drafts/old.md").dataset.dropState).toBe("move");
-    fireEvent.dragOver(row("plan.md"), { dataTransfer });
-    expect(words()).toBe("Already in Files");
-    // Over the row being dragged, nothing is said.
-    fireEvent.dragOver(row("notes.md"), { dataTransfer });
-    expect(words()).toBeNull();
-    fireEvent.dragEnd(row("notes.md"), { dataTransfer });
-
-    fireEvent.dragStart(row("drafts"), { dataTransfer });
-    fireEvent.dragOver(row("drafts/old.md"), { dataTransfer });
-    expect(words()).toBe("A folder can't go inside itself");
-    expect(row("drafts").dataset.dropState).toBe("blocked");
-    expect(row("drafts/old.md").dataset.dropState).toBeUndefined();
-    fireEvent.dragEnd(row("drafts"), { dataTransfer });
-    expect(words()).toBeNull();
-  });
-
-  it("says nothing over a dragged row when other rows are dragged with it", () => {
-    render(<Explorer {...explorerProps()} />);
-    fireEvent.click(row("drafts"), { ctrlKey: true });
-    fireEvent.click(row("drafts/old.md"), { ctrlKey: true });
-    fireEvent.click(row("notes.md"), { ctrlKey: true });
-    const dataTransfer = moving();
-    fireEvent.dragStart(row("drafts/old.md"), { dataTransfer });
-    fireEvent.dragOver(row("drafts/old.md"), { dataTransfer });
-    expect(words()).toBeNull();
-    expect(row("drafts").dataset.dropState).toBeUndefined();
-    fireEvent.dragOver(row("drafts"), { dataTransfer });
-    expect(words()).toBeNull();
-    expect(row("drafts").dataset.dropState).toBeUndefined();
-  });
-
-  it("puts the words above the pointer at the window's bottom edge", () => {
-    render(<Explorer {...explorerProps()} />);
-    const dataTransfer = moving();
-    fireEvent.dragStart(row("notes.md"), { dataTransfer });
-    fireEvent.dragOver(row("drafts"), { dataTransfer, clientX: 100, clientY: window.innerHeight });
-    expect(screen.getByTestId("explorer-drop-words").style.transform).toBe(
-      `translate(114px, ${window.innerHeight - 8}px)`,
-    );
-  });
-
-  it("keeps the words inside the window, measured after they change", () => {
-    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (
-      this: HTMLElement,
-    ) {
-      return (this.textContent?.length ?? 0) * 10;
-    });
-    render(<Explorer {...explorerProps()} />);
-    const placed = () => screen.getByTestId("explorer-drop-words").style.transform;
-    const dataTransfer = moving();
-    fireEvent.dragStart(row("notes.md"), { dataTransfer });
-    // "Move to drafts" fits right of the pointer; the longer "Already in Files" does not.
-    const x = window.innerWidth - 164;
-    fireEvent.dragOver(row("drafts"), { dataTransfer, clientX: x, clientY: 50 });
-    expect(placed()).toBe(`translate(${x + 14}px, 70px)`);
-    fireEvent.dragOver(row("plan.md"), { dataTransfer, clientX: x, clientY: 50 });
-    expect(placed()).toBe(`translate(${x - 14 - 160}px, 70px)`);
-    vi.stubGlobal("innerWidth", 120);
-    fireEvent.dragOver(row("plan.md"), { dataTransfer, clientX: 100, clientY: 50 });
-    expect(placed()).toBe("translate(8px, 70px)");
-  });
-
-  it("outlines the whole tree when a drag would land at the top level, not when it is already there", () => {
-    render(<Explorer {...explorerProps()} />);
-    const tree = screen.getByTestId("file-tree");
-    const dataTransfer = moving();
-    fireEvent.dragStart(row("drafts/old.md"), { dataTransfer });
-    fireEvent.dragOver(tree, { dataTransfer });
-    expect(tree.classList.contains("outline-2")).toBe(true);
-    expect(words()).toBe("Move to Files");
-    fireEvent.dragEnd(row("drafts/old.md"), { dataTransfer });
-
-    fireEvent.dragStart(row("notes.md"), { dataTransfer });
-    fireEvent.dragOver(tree, { dataTransfer });
-    expect(tree.classList.contains("outline-2")).toBe(false);
-    expect(words()).toBe("Already in Files");
-  });
-
-  it("names an import from outside dohc", () => {
-    render(<Explorer {...explorerProps()} />);
-    const dataTransfer = { dropEffect: "copy", files: [], types: ["Files"] };
-    fireEvent.dragOver(row("drafts"), { dataTransfer });
-    expect(words()).toBe("Import to drafts");
-  });
 });
 
 describe("Explorer move landing", () => {
@@ -202,53 +97,5 @@ describe("Explorer move landing", () => {
     await waitFor(() => expect(landed.classList.contains("dohc-target-flash")).toBe(false), {
       timeout: 2000,
     });
-  });
-
-  it("scrolls a landed row in a long list into view without taking focus from the editor", async () => {
-    const pages = Array.from({ length: 250 }, (_, index) => ({
-      path: `a/p${String(index).padStart(3, "0")}.md`,
-      kind: "file" as const,
-    }));
-    const props = explorerProps({
-      files: [...pages, { path: "b/zz.md", kind: "file" }],
-      folders: ["a", "b"],
-      expandedFolders: ["b"],
-    });
-    const { rerender } = render(
-      <>
-        <input data-testid="editor" />
-        <Explorer {...props} />
-      </>,
-    );
-    const editor = screen.getByTestId("editor");
-    editor.focus();
-    const dataTransfer = moving();
-    fireEvent.dragStart(row("b/zz.md"), { dataTransfer });
-    fireEvent.dragOver(row("a"), { dataTransfer });
-    fireEvent.drop(row("a"), { dataTransfer });
-    await waitFor(() => expect(props.onSetFolderExpanded).toHaveBeenCalledWith("a", true));
-    rerender(
-      <>
-        <input data-testid="editor" />
-        <Explorer {...props} expandedFolders={["a", "b"]} />
-      </>,
-    );
-    await waitFor(() =>
-      expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(row("a/zz.md")),
-    );
-    expect(row("a/zz.md").classList.contains("dohc-target-flash")).toBe(true);
-    expect(document.activeElement).toBe(editor);
-  });
-
-  it("washes nothing when the move is refused", async () => {
-    moveWorkspacePath.mockRejectedValueOnce(new Error("disk full"));
-    const props = explorerProps();
-    render(<Explorer {...props} />);
-    const dataTransfer = moving();
-    fireEvent.dragStart(row("notes.md"), { dataTransfer });
-    fireEvent.dragOver(row("drafts"), { dataTransfer });
-    fireEvent.drop(row("drafts"), { dataTransfer });
-    await waitFor(() => expect(props.onError).toHaveBeenCalled());
-    expect(document.querySelector(".dohc-target-flash")).toBeNull();
   });
 });

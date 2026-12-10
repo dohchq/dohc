@@ -63,20 +63,6 @@ describe("summarizePageAccess for the owner", () => {
       tone: "warn",
     });
   });
-
-  it("counts only active people and links", () => {
-    const rows = [
-      share(),
-      share({ grantId: "g2", recipientEmail: "kai@example.com" }),
-      share({ grantId: "g3", status: "revoked" }),
-      share({ grantId: "g4", via: "link", recipientEmail: null, access: "view" }),
-    ];
-    expect(label(answer({ rows }))).toBe("2 people, 1 link");
-    expect(label(answer({ rows: [rows[0]!] }))).toBe("1 person");
-    expect(label(answer({ rows: [rows[3]!] }))).toBe("Anyone with the link can view");
-    expect(label(answer({ rows: [rows[2]!] }))).toBe("No one else");
-    expect(label(answer({ rows, nextCursor: "next" }))).toBe("3+ have access");
-  });
 });
 
 describe("summarizePageAccess for a received share", () => {

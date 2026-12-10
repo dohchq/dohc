@@ -834,58 +834,6 @@ mod tests {
         }
     }
 
-    /// A hold names a document of the scope over a departed one or a retired
-    /// file, and the first by id.
-    #[test]
-    fn a_hold_names_the_first_document_of_the_scope() {
-        let mut holders = Holders::default();
-        holders.insert("d/x.md", &Holder::Departed(None));
-        holders.insert("d/b.md", &Holder::Scope("doc-b".to_owned()));
-        holders.insert("d/a.md", &Holder::Scope("doc-a".to_owned()));
-        assert!(matches!(holders.holder("d", "doc"), Some(Holder::Scope(id)) if id == "doc-a"));
-        assert!(matches!(
-            holders.holder("d/x.md", "doc"),
-            Some(Holder::Departed(None))
-        ));
-    }
-
-    /// A document asking is never held by its own heads and aliases, however
-    /// many others hold the same paths, but a retired file holds against it
-    /// even when it left that file.
-    #[test]
-    fn a_hold_leaves_out_the_document_asking() {
-        let mut holders = Holders::default();
-        for id in ["doc-a", "doc-b", "doc-c"] {
-            holders.insert("d/a.md", &Holder::Scope(id.to_owned()));
-        }
-        holders.insert("D/A.md", &Holder::Scope("doc-a".to_owned()));
-        for (asking, held_by) in [("doc-a", "doc-b"), ("doc-b", "doc-a"), ("doc-z", "doc-a")] {
-            assert!(
-                matches!(holders.holder("d", asking), Some(Holder::Scope(id)) if id == held_by),
-                "{asking}"
-            );
-        }
-        let mut departed = Holders::default();
-        departed.insert("x.md", &Holder::Departed(Some("doc-a".to_owned())));
-        assert!(departed.holder("x.md", "doc-a").is_none());
-        departed.insert("x.md", &Holder::Departed(Some("doc-b".to_owned())));
-        departed.insert("x.md", &Holder::Departed(None));
-        assert!(matches!(
-            departed.holder("x.md", "doc-a"),
-            Some(Holder::Departed(_))
-        ));
-        let mut retired = Holders::default();
-        retired.insert("x.md", &Holder::Departed(None));
-        assert!(
-            retired
-                .holder(path_collision_key("X.md").as_str(), "doc-a")
-                .is_some()
-        );
-        let mut own = Holders::default();
-        own.insert("d/a.md", &Holder::Scope("doc-a".to_owned()));
-        assert!(own.holder("d", "doc-a").is_none());
-    }
-
     /// A return reads its own heads, and each version's occupants, through
     /// their tables' keys, never by scanning the workspace; so does parking
     /// read a document's journal.

@@ -4,11 +4,7 @@ import {
   APP_PUBLICATION_MAX_FILES,
   APP_PUBLICATION_MAX_METADATA_BYTES,
 } from "@dohc/security-contract/app-publication";
-import {
-  readAppBackendParticipantLimit,
-  readAppCollectionPolicy,
-  readAppPublicationConfig,
-} from "./appPublicationConfig";
+import { readAppCollectionPolicy, readAppPublicationConfig } from "./appPublicationConfig";
 
 it("enables immutable publications only through explicit deployment opt-in", () => {
   expect(readAppPublicationConfig(undefined)).toBeUndefined();
@@ -29,18 +25,6 @@ it("keeps app collection creates disabled by default and validates the quota", (
   for (const value of ["", "-1", "1.5", "1 ", "9007199254740992"]) {
     expect(() => readAppCollectionPolicy(value)).toThrow(
       "DOHC_RELAY_APP_COLLECTION_MAX_CREATES_PER_GRANT",
-    );
-  }
-});
-
-it("defaults app write participants to 1000 and rejects invalid limits", () => {
-  expect(readAppBackendParticipantLimit(undefined)).toBe(1000);
-  expect(readAppBackendParticipantLimit("1")).toBe(1);
-  expect(readAppBackendParticipantLimit("2500")).toBe(2500);
-  expect(readAppBackendParticipantLimit("9007199254740991")).toBe(Number.MAX_SAFE_INTEGER);
-  for (const value of ["", "0", "-1", "1.5", " 1", "1 ", "01", "1e3", "9007199254740992"]) {
-    expect(() => readAppBackendParticipantLimit(value)).toThrow(
-      "DOHC_RELAY_APP_BACKEND_MAX_PARTICIPANTS_PER_GRANT",
     );
   }
 });

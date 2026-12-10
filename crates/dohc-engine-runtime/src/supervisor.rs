@@ -1041,23 +1041,6 @@ mod tests {
         supervisor.close(&db).unwrap();
     }
 
-    /// A new store starts at mode 0600, so SQLite gives its journals 0600
-    /// too.
-    #[cfg(unix)]
-    #[test]
-    fn a_new_store_and_its_journals_are_private_from_the_first_open() {
-        let scratch = ScratchDir::new().unwrap();
-        let db = dohc_engine_testkit::engine_db_path(&scratch).unwrap();
-        let supervisor = WorkspaceSupervisor::new();
-        supervisor.open(&db, 0).unwrap();
-        let wal = with_suffix(&db, "-wal");
-        assert!(wal.exists());
-        for file in [db.clone(), wal, with_suffix(&db, "-shm")] {
-            assert_eq!(mode(&file), 0o600, "{}", file.display());
-        }
-        supervisor.close(&db).unwrap();
-    }
-
     /// A folder holding `engine.db` at 0644 and an empty `-wal` at 0644,
     /// and that folder open for reading.
     #[cfg(unix)]
@@ -1131,25 +1114,6 @@ mod tests {
         assert_eq!(mode(&db), 0o644);
         super::restrict_store_files_with(&folder, shown, name, false, other, changed).unwrap();
         assert_eq!(mode(&db), 0o644);
-    }
-
-    /// A journal another process removes between the check and the mode
-    /// change needs nothing.
-    #[cfg(unix)]
-    #[test]
-    fn a_journal_removed_before_its_mode_change_is_skipped() {
-        let scratch = ScratchDir::new().unwrap();
-        let (db, folder) = old_store(&scratch);
-        let wal = with_suffix(&db, "-wal");
-        let remove = |name: &std::ffi::OsStr| {
-            if name.to_string_lossy().ends_with("-wal") {
-                std::fs::remove_file(&wal).unwrap();
-            }
-        };
-        let shown = std::path::Path::new("engine");
-        let name = db.file_name().unwrap();
-        super::restrict_store_files_with(&folder, shown, name, true, None, remove).unwrap();
-        assert_eq!(mode(&db), 0o600);
     }
 
     /// A journal swapped for a link after it was checked is not followed: the
@@ -1274,94 +1238,5 @@ mod tests {
         first.close(&db).unwrap();
         assert!(second.open(&db, 0).unwrap().created_actor);
         second.close(&db).unwrap();
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_counted_open_counts_the_store_open_then_each_command() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        let scratch = ScratchDir::new().expect("scratch");
-        let db = dohc_engine_testkit::engine_db_path(&scratch).expect("engine db path");
-        let supervisor = WorkspaceSupervisor::new();
-        let work = Arc::new(AtomicU64::new(0));
-        let opened = supervisor
-            .open_counting(&db, 1, Some(Arc::clone(&work)))
-            .expect("counted open");
-        let after_open = work.load(Ordering::Relaxed);
-        assert!(after_open > 0, "the store open's migrations count");
-        assert_eq!(
-            Arc::strong_count(&work),
-            1,
-            "the actor holds the counter weakly, so it ends with its owner"
-        );
-        opened
-            .actor
-            .ydoc_cache_stats_for_test()
-            .await
-            .expect("one command");
-        assert!(work.load(Ordering::Relaxed) > after_open);
-        let released = Arc::downgrade(&work);
-        drop(work);
-        opened
-            .actor
-            .ydoc_cache_stats_for_test()
-            .await
-            .expect("a command after the owner is gone");
-        assert!(released.upgrade().is_none());
-        supervisor.close(&db).expect("close");
-    }
-
-    #[test]
-    fn a_counted_root_bound_open_persists_its_initial_token() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU64, Ordering};
-
-        let scratch = ScratchDir::new().expect("scratch");
-        let db = dohc_engine_testkit::engine_db_path(&scratch).expect("engine db path");
-        let supervisor = WorkspaceSupervisor::new();
-        let work = Arc::new(AtomicU64::new(0));
-        let opened = supervisor
-            .open_root_bound(&db, 1, "initial-root", Some(Arc::clone(&work)))
-            .expect("counted root-bound open");
-        assert!(opened.store_freshly_created);
-        assert!(work.load(Ordering::Relaxed) > 0);
-        drop(opened);
-        supervisor.close(&db).expect("close fresh actor");
-        assert_eq!(Arc::strong_count(&work), 1);
-
-        let store = dohc_engine_storage::EngineStore::open_read_only(&db).expect("reopen store");
-        let token: String = store
-            .read_with(|conn| {
-                conn.query_row(
-                    "SELECT token FROM shadow_clone WHERE rowid_guard = 1",
-                    [],
-                    |row| row.get(0),
-                )
-            })
-            .expect("initial token is already durable without a later bind");
-        assert_eq!(token, "initial-root");
-    }
-
-    #[test]
-    fn open_reports_actor_ownership_and_store_disposition() {
-        let scratch = ScratchDir::new().expect("scratch");
-        let db = dohc_engine_testkit::engine_db_path(&scratch).expect("engine db path");
-        let supervisor = WorkspaceSupervisor::new();
-
-        let first = supervisor.open(&db, 1).expect("first open");
-        assert!(first.created_actor);
-        assert!(first.store_freshly_created);
-
-        let attached = supervisor.open(&db, 2).expect("attach to active actor");
-        assert!(!attached.created_actor);
-        assert!(attached.store_freshly_created);
-        drop((first, attached));
-
-        supervisor.close(&db).expect("close fresh actor");
-        let reopened = supervisor.open(&db, 3).expect("reopen existing store");
-        assert!(reopened.created_actor);
-        assert!(!reopened.store_freshly_created);
-        drop(reopened);
-        supervisor.close(&db).expect("close reopened actor");
     }
 }

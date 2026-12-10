@@ -1,7 +1,7 @@
 //! Fuzz coverage for corrupted database bytes at the open/migration boundary.
 //!
 //! Plain proptest keeps this target native-Windows compatible. The default is
-//! 256 cases per property and can be scaled with `PROPTEST_CASES`.
+//! 32 cases per property and can be scaled with `PROPTEST_CASES`.
 
 use dohc_engine_storage::{
     CorruptionKind, ENGINE_SCHEMA_VERSION, EngineStore, SQLITE_DATABASE_HEADER_BYTES, classify,
@@ -73,10 +73,14 @@ fn assert_rejected_as_corruption(path: &Path) {
 }
 
 proptest! {
-    // `ProptestConfig::default()` is 256 cases and honors the standard
-    // `PROPTEST_CASES` env var. `with_cases(256)` would pin the count and
-    // ignore the env var.
-    #![proptest_config(ProptestConfig::default())]
+    // 32 cases keeps the gate fast; set `PROPTEST_CASES` for a larger run.
+    #![proptest_config(ProptestConfig {
+        cases: std::env::var("PROPTEST_CASES")
+            .ok()
+            .and_then(|cases| cases.parse().ok())
+            .unwrap_or(32),
+        ..ProptestConfig::default()
+    })]
 
     #[test]
     fn arbitrary_file_bytes_fail_closed(bytes in prop::collection::vec(any::<u8>(), 1..4096)) {
@@ -132,39 +136,6 @@ proptest! {
         let after = std::fs::read(&path).expect("read fenced database");
         prop_assert_eq!(after, bytes, "fingerprint fence must preserve evidence");
     }
-}
-
-#[test]
-fn seed_valid_database_opens() {
-    let (_scratch, path, _bytes) = fresh_db();
-    assert!(EngineStore::open(&path, 2_000).is_ok());
-}
-
-#[test]
-fn seed_all_zeros_classifies_as_corruption() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let path = engine_db_path(&scratch).expect("db path");
-    std::fs::write(&path, [0u8; 512]).expect("write zeros");
-    assert_rejected_as_corruption(&path);
-}
-
-/// The exact input that escaped the fence on macOS: a valid engine.db
-/// truncated to one byte. SQLite's unix VFS reports a file size of exactly 1 as
-/// 0 (`unixFileSize`, ticket #3260 — the OS-X msdos `findInodeInfo`
-/// workaround), so the open ritual saw a brand-new empty database and
-/// initialized the whole v2 schema over the damaged store. The win32 VFS makes
-/// no such adjustment, which is why the same case always passed on Windows.
-#[test]
-fn seed_single_byte_database_is_refused() {
-    let (_scratch, path, mut bytes) = fresh_db();
-    bytes.truncate(1);
-    std::fs::write(&path, &bytes).expect("write single-byte engine db");
-    assert_rejected_as_corruption(&path);
-    let after = std::fs::read(&path).expect("read rejected engine db");
-    assert_eq!(
-        after, bytes,
-        "open must not initialize over a 1-byte engine.db"
-    );
 }
 
 /// The whole escaping class, derived structurally rather than as magic

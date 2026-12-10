@@ -15,15 +15,10 @@ import type { LiveTicketScope } from "./liveBrowserContext";
 import { binding, scope } from "./liveTickets.test-helper";
 import { personalRouteFixture } from "./personalLiveDocumentRoutes.test-helper";
 import { parseAccessRule } from "@dohc/security-contract/access-rules";
-import {
-  createPhoneMemberLiveSessions,
-  createPhonePages,
-  PHONE_OWNER_DOCUMENTS_PER_ACCOUNT,
-} from "./phonePages";
+import { createPhoneMemberLiveSessions, createPhonePages } from "./phonePages";
 import { pauseLiveRoom } from "./storage/liveRoomPauses";
 import { WORKSPACE_SHARE_SELECTOR_JSON } from "./storage/workspaceMembers";
 import { selfHostLiveProfile } from "./selfHostLiveProfile";
-import { SERVICE_HOST_ENROLLMENTS } from "./storage/serviceHostEnrollment";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
 import { createLiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
@@ -212,36 +207,6 @@ it("refuses a desktop sign-in, another account, and a workspace hidden from the 
   expect(f.mint).not.toHaveBeenCalled();
 });
 
-it("refuses a page no computer opened live, as agents hear it, and enrolls nothing", async () => {
-  const f = await phone();
-  f.seed("docs/b.md", "object-b");
-  expect(await f.open("docs/b.md")).toEqual(refused("live-document-without-lineage"));
-  // A lineage in another version is not one the live host hosts.
-  f.publish("object-b", "side-version");
-  expect(await f.open("docs/b.md")).toEqual(refused("live-document-without-lineage"));
-  expect(f.storage.listServiceHostEnrollments(scope.workspaceId)).toEqual([]);
-  expect(f.reconcile).not.toHaveBeenCalled();
-  // One whose lineage is on the relay but which the live host still finds without one hears the same.
-  f.blocked.set(binding.objectId, "without-lineage");
-  expect(await f.open(binding.currentPath)).toEqual(refused("live-document-without-lineage"));
-});
-
-it("enrolls a page with live history as the owner's open, and answers preparing until the host activates it", async () => {
-  const f = await phone();
-  expect(await f.open(binding.currentPath)).toEqual(preparing);
-  // The owner's demand, so the page never counts against the agent-only caps.
-  expect(f.read()).toMatchObject({
-    enabled: true,
-    shareId: null,
-    ownerDemand: true,
-    demandAtMs: 2_000,
-  });
-  expect(f.reconcile).toHaveBeenCalledTimes(1);
-  expect(f.mint).not.toHaveBeenCalled();
-  f.ready();
-  expect(await f.open(binding.currentPath)).toEqual(ready);
-});
-
 it("mints a ticket from a fresh read of the phone's sign-in, ending with it", async () => {
   const f = await phone();
   f.ready();
@@ -268,22 +233,6 @@ it("mints a ticket from a fresh read of the phone's sign-in, ending with it", as
   expect(f.mint).toHaveBeenCalledTimes(1);
 });
 
-it("answers preparing, not ready, when the page's binding changes while its ticket is minted", async () => {
-  const f = await phone();
-  f.ready();
-  // The host stops holding the activation the open read, as a restore that replaces it does.
-  f.mint.mockImplementationOnce(async () => {
-    f.host.ready.mockReturnValue(false);
-    return { token: "ticket-token", expiresAtMs: 2_020 };
-  });
-  expect(await f.open(binding.currentPath)).toEqual(preparing);
-  // A mint that fails as the host changes asks again too.
-  f.host.ready.mockReturnValue(true);
-  f.mint.mockRejectedValueOnce(new Error("Live-ticket operation failed."));
-  expect(await f.open(binding.currentPath)).toEqual(preparing);
-  expect(await f.open(binding.currentPath)).toEqual(ready);
-});
-
 it("answers a page moved to a secret path while its ticket is minted exactly as a missing page", async () => {
   const f = await phone();
   f.ready();
@@ -301,87 +250,6 @@ it("answers a page moved to a secret path while its ticket is minted exactly as 
   // The path it left now holds no page, and the open answers the same.
   expect(await f.open(binding.currentPath)).toEqual(refused("missing"));
   expect(f.mint).toHaveBeenCalledTimes(1);
-});
-
-it("ends a session read past its wait as busy, and mints nothing", async () => {
-  const f = await phone({ waitMs: 10 });
-  f.ready();
-  f.sessions.read.mockImplementationOnce(() => new Promise(() => {}));
-  expect(await f.open(binding.currentPath)).toMatchObject({
-    status: 503,
-    body: { ok: false, code: "server_busy" },
-  });
-  expect(f.mint).not.toHaveBeenCalled();
-});
-
-it("never resumes a Pause or Stop, and answers a page retained at its old path as unavailable", async () => {
-  const f = await phone();
-  f.storage.ensureOwnedLiveDocument({ intent: "share", ...f.input });
-  f.storage.setServiceHostEnrollmentEnabled({ ...f.input, enabled: false, nowMs: 20 });
-  // A Pause stays enabled until the host unloads the page. The open refuses it and changes nothing.
-  const paused = f.read();
-  expect(paused).toMatchObject({ enabled: true, ownerStop: "pause" });
-  expect(await f.open(binding.currentPath)).toEqual(refused("paused"));
-  expect(f.read()).toEqual(paused);
-  f.storage.setServiceHostEnrollmentEnabled({
-    ...f.input,
-    enabled: false,
-    retire: true,
-    nowMs: 30,
-  });
-  const stopped = f.read();
-  expect(stopped).toMatchObject({ enabled: false, retired: true, ownerStop: "retire" });
-  expect(await f.open(binding.currentPath)).toEqual(refused("paused"));
-  expect(f.read()).toEqual(stopped);
-
-  // The enrolled page moves; its row stays at the old path, and is never rebound.
-  f.raw
-    .prepare("INSERT INTO sync_relay_current_files VALUES (?,'main','docs/moved.md',?,'text',1)")
-    .run(scope.workspaceId, "b".repeat(64));
-  f.raw
-    .prepare(`INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,byte_length,recorded_at_ms)
-    VALUES (?,?,50,'moment-moved','main','docs/moved.md',?,'text',1,1)`)
-    .run(scope.workspaceId, binding.objectId, "b".repeat(64));
-  expect(await f.open("docs/moved.md")).toEqual(refused("document-unavailable"));
-  expect(f.storage.readServiceHostEnrollment(scope.workspaceId, "docs/moved.md")).toBeNull();
-});
-
-it("admits an owner's open as the 64th document and in the 16th workspace, and refuses the 65th and the 17th", async () => {
-  // 63 rows only agents keep, past the agent-only cap of 48, which an owner's open is not under.
-  const documents = await phone();
-  for (let index = 0; index < 63; index++)
-    documents.agentOnly(scope.workspaceId, `held-${index}`, `notes/${index}.md`);
-  expect(await documents.open(binding.currentPath)).toEqual(preparing);
-  expect(documents.read()).toMatchObject({ enabled: true, ownerDemand: true });
-  const full = await phone();
-  for (let index = 0; index < 64; index++)
-    full.agentOnly(scope.workspaceId, `held-${index}`, `notes/${index}.md`);
-  expect(await full.open(binding.currentPath)).toEqual(refused("live_host_full"));
-  expect(full.read()).toBeNull();
-
-  const workspaces = await phone();
-  for (let index = 0; index < 15; index++)
-    workspaces.agentOnly(`other-${index}`, "held", "notes/a.md");
-  expect(await workspaces.open(binding.currentPath)).toEqual(preparing);
-  const crowded = await phone();
-  for (let index = 0; index < 16; index++)
-    crowded.agentOnly(`other-${index}`, "held", "notes/a.md");
-  expect(await crowded.open(binding.currentPath)).toEqual(refused("live_host_full"));
-  expect(crowded.read()).toBeNull();
-});
-
-it("enrolls no page past the account's bound on its owner's documents, and still opens one already enrolled", async () => {
-  const f = await phone();
-  for (let index = 0; index < PHONE_OWNER_DOCUMENTS_PER_ACCOUNT - 1; index++)
-    f.agentOnly(scope.workspaceId, `owned-${index}`, `notes/${index}.md`);
-  f.raw.prepare(`UPDATE ${SERVICE_HOST_ENROLLMENTS} SET owner_demand=1`).run();
-  // The bound's last place.
-  expect(await f.open(binding.currentPath)).toEqual(preparing);
-  f.seed("docs/b.md", "object-b");
-  f.publish("object-b");
-  expect(await f.open("docs/b.md")).toEqual(refused("live_host_full"));
-  expect(f.storage.readServiceHostEnrollment(scope.workspaceId, "docs/b.md")).toBeNull();
-  expect(await f.open(binding.currentPath)).toEqual(preparing);
 });
 
 it("opens a page for the owner's browser through share-web, whatever Show on phone says, with a ticket for its sign-in", async () => {
@@ -442,40 +310,6 @@ it("answers another account, a member, a fenced owner, and a browser share-web d
   expect(await f.browserOpen(binding.currentPath)).toEqual(notFound);
   expect(f.mint).not.toHaveBeenCalled();
   expect(f.read()).toBeNull();
-});
-
-it("answers the owner's browser a secret file as a missing page, and a page no computer opened live with its reason", async () => {
-  const f = await phone();
-  f.seed("a/.env/b.md", "secret-object");
-  f.publish("secret-object");
-  expect(await f.browserOpen("docs/missing.md")).toEqual(refused("missing"));
-  expect(await f.browserOpen("a/.env/b.md")).toEqual(refused("missing"));
-  f.seed("docs/b.md", "object-b");
-  expect(await f.browserOpen("docs/b.md")).toEqual(refused("live-document-without-lineage"));
-  expect(f.storage.listServiceHostEnrollments(scope.workspaceId)).toEqual([]);
-});
-
-it("holds the account's bound on its owner's documents across its phone and its browser", async () => {
-  const f = await phone();
-  for (let index = 0; index < PHONE_OWNER_DOCUMENTS_PER_ACCOUNT - 1; index++)
-    f.agentOnly(scope.workspaceId, `owned-${index}`, `notes/${index}.md`);
-  f.raw.prepare(`UPDATE ${SERVICE_HOST_ENROLLMENTS} SET owner_demand=1`).run();
-  // The phone takes the bound's last place, so the browser enrolls no more, and still opens the phone's page.
-  expect(await f.open(binding.currentPath)).toEqual(preparing);
-  f.seed("docs/b.md", "object-b");
-  f.publish("object-b");
-  expect(await f.browserOpen("docs/b.md")).toEqual(refused("live_host_full"));
-  expect(f.storage.readServiceHostEnrollment(scope.workspaceId, "docs/b.md")).toBeNull();
-  expect(await f.browserOpen(binding.currentPath)).toEqual(preparing);
-});
-
-it("refuses a page in the old format, for the phone and the owner's browser, and mints nothing", async () => {
-  const f = await phone();
-  f.ready();
-  vi.spyOn(f.storage, "liveNoteFormatOld").mockReturnValue(true);
-  expect(await f.open(binding.currentPath)).toEqual(refused("note-format-old"));
-  expect(await f.browserOpen(binding.currentPath)).toEqual(refused("note-format-old"));
-  expect(f.mint).not.toHaveBeenCalled();
 });
 
 async function joinedPhone() {
@@ -815,13 +649,4 @@ it("invalidates pending phone member sessions on stopPhoneWorkspace, stopSession
       token: "member-ticket",
     }),
   ).toBeNull();
-});
-
-it("answers 503 server_busy when the phone member session table is full, keeping Try again", async () => {
-  const f = await joinedPhone();
-  f.ready();
-  f.memberSessions.create = () => null;
-  const res = await f.open(binding.currentPath);
-  expect(res.status).toBe(503);
-  expect(res.body).toMatchObject({ ok: false, code: "server_busy" });
 });

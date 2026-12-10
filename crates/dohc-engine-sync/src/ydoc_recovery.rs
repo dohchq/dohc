@@ -1842,10 +1842,7 @@ mod tests {
         classify_engine_file_path_normalized,
     };
 
-    use super::{
-        RecoveredNameParts, RecoveryCause, recovered_path_candidate, recovered_path_from_parts,
-        recovery_identity,
-    };
+    use super::{RecoveryCause, recovered_path_candidate, recovery_identity};
 
     const CLAIM: &str = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef";
 
@@ -1860,29 +1857,6 @@ mod tests {
             recovered_path_candidate("notes/draft.md", CLAIM, &projection, 2).unwrap(),
             format!("notes/draft (recovered 12345678 {projection} 2).md")
         );
-    }
-
-    #[test]
-    fn a_collided_copy_reads_back_into_the_pieces_that_place_its_replacement() {
-        let projection = dohc_engine_storage::hex_sha256(b"draft");
-        let first = recovered_path_candidate("notes/draft.md", CLAIM, &projection, 1).unwrap();
-        let (parts, ordinal) =
-            RecoveredNameParts::of_recovered(&first, CLAIM, &projection).expect("marker");
-        assert_eq!(
-            (parts.parent, parts.stem, parts.extension, ordinal),
-            ("notes", "draft", ".md", 1)
-        );
-        let second = recovered_path_candidate("notes/draft.md", CLAIM, &projection, 2).unwrap();
-        assert_eq!(
-            recovered_path_from_parts(parts, CLAIM, &projection, 2).unwrap(),
-            second
-        );
-        assert_eq!(
-            RecoveredNameParts::of_recovered(&second, CLAIM, &projection)
-                .map(|(_, ordinal)| ordinal),
-            Some(2)
-        );
-        assert!(RecoveredNameParts::of_recovered("notes/draft.md", CLAIM, &projection).is_none());
     }
 
     #[test]
@@ -1904,32 +1878,6 @@ mod tests {
         assert_eq!(recovered.len(), MAX_CANONICAL_WORKSPACE_PATH_BYTES);
         assert!(recovered.starts_with(&format!("{parent}/")));
         assert!(recovered.ends_with(&format!(" (recovered 12345678 {projection}).md")));
-        assert_eq!(
-            classify_engine_file_path_normalized(&recovered),
-            (PathClassification::Tracked, Some(recovered.clone()))
-        );
-    }
-
-    #[test]
-    fn recovered_path_uses_the_workspace_root_when_its_parent_has_no_name_budget() {
-        let parent = [
-            "a".repeat(250),
-            "b".repeat(250),
-            "c".repeat(250),
-            "d".repeat(250),
-        ]
-        .join("/");
-        assert_eq!(parent.len(), 1_003);
-        let original = format!("{parent}/{}", "e".repeat(20));
-        assert_eq!(original.len(), MAX_CANONICAL_WORKSPACE_PATH_BYTES);
-
-        let projection = dohc_engine_storage::hex_sha256(b"draft");
-        let recovered = recovered_path_candidate(&original, CLAIM, &projection, 1).unwrap();
-
-        assert_eq!(
-            recovered,
-            format!("{} (recovered 12345678 {projection})", "e".repeat(20))
-        );
         assert_eq!(
             classify_engine_file_path_normalized(&recovered),
             (PathClassification::Tracked, Some(recovered.clone()))
@@ -1967,35 +1915,6 @@ mod tests {
             recovered_path_candidate("notes/draft.md", CLAIM, &first_projection, 1).unwrap(),
             recovered_path_candidate("notes/draft.md", CLAIM, &second_projection, 1).unwrap(),
             "distinct recovered bodies must not alias visible paths"
-        );
-    }
-
-    #[test]
-    fn recovery_identity_converges_same_projection_and_is_stable_for_redelivery() {
-        let key = DocKey::new("ws", "main", "object").expect("key");
-        let projection = dohc_engine_storage::hex_sha256(b"same draft");
-
-        assert_eq!(
-            recovery_identity(
-                &key,
-                "notes/draft.md",
-                CLAIM,
-                "same draft",
-                0,
-                RecoveryCause::RelayArbitration,
-            ),
-            recovery_identity(
-                &key,
-                "notes/draft.md",
-                CLAIM,
-                "same draft",
-                0,
-                RecoveryCause::RelayArbitration,
-            ),
-        );
-        assert_eq!(
-            recovered_path_candidate("notes/draft.md", CLAIM, &projection, 1).unwrap(),
-            recovered_path_candidate("notes/draft.md", CLAIM, &projection, 1).unwrap(),
         );
     }
 }

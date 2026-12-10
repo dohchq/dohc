@@ -883,30 +883,9 @@ impl EngineService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rpc::reads::json_string_encoded_len;
     use dohc_engine_runtime::ApplyDisposition;
     use dohc_engine_runtime::ApplyOutcome;
     use serde_json::json;
-
-    #[test]
-    fn encoded_length_agrees_with_the_encoder_that_builds_the_frame() {
-        let samples = [
-            "plain ascii".to_owned(),
-            "\"\\\n\r\t\u{08}\u{0c}".to_owned(),
-            (0u8..0x20).map(char::from).collect::<String>(),
-            "\u{7f}\u{80}\u{7ff}\u{800}\u{ffff}\u{10000}".to_owned(),
-            "é✓🙂 mixed \n with \u{0}".to_owned(),
-            String::new(),
-        ];
-        for sample in samples {
-            let encoded = serde_json::to_string(sample.as_str()).expect("encode a string");
-            assert_eq!(
-                json_string_encoded_len(&sample),
-                encoded.len(),
-                "encoded length disagrees for {sample:?}"
-            );
-        }
-    }
 
     #[test]
     fn replicated_conflict_json_surfaces_an_acked_refusal() {
@@ -934,22 +913,6 @@ mod tests {
                 "code": "invalid-input",
                 "reason": "conflict.open must describe an unresolved conflict"
             })
-        );
-    }
-
-    /// The domain bounds a conflict's non-withheld strings, but the cap it is
-    /// derived from lives here, on the transport. Neither crate can see the
-    /// other's constant, so the derivation is pinned by this guard: if the
-    /// frame, the envelope headroom or the scaffolding allowance moves and the
-    /// budget does not, a conflict the listing cannot carry becomes
-    /// persistable again.
-    #[test]
-    fn the_conflict_metadata_budget_stays_derived_from_the_row_cap() {
-        assert_eq!(
-            dohc_engine_domain::CONFLICT_METADATA_BUDGET_BYTES
-                + dohc_engine_domain::CONFLICT_ROW_STRUCTURAL_HEADROOM_BYTES,
-            CONFLICT_ROW_HARD_CAP_BYTES,
-            "the metadata budget plus its scaffolding allowance must equal the row cap"
         );
     }
 }

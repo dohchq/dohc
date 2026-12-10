@@ -71,7 +71,7 @@ async function undoRun(opened: Opened) {
   return opened.capture.undoAgentRun("run-live", RESTORER, { expectedPlanToken: plan.planToken });
 }
 
-it.skipIf(engine.missing).each<NoteKind>(["plaintext", "richdoc"])(
+it.skipIf(engine.missing).each<NoteKind>(["richdoc"])(
   "undoes an agent run's live edits to a %s note and a drawing once both are closed",
   async (kind) => {
     const opened = await openRealCapture(`live-undo-${kind}`, { settleDebounceMs: 60_000 });

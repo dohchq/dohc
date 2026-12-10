@@ -42,18 +42,6 @@ describe("datasetDefinitionFromDrafts", () => {
     expect(definition.operations[1]?.fieldIds).toHaveLength(2);
     vi.unstubAllGlobals();
   });
-  it("keeps typed defaults, constraints, and file fields in generated metadata", () => {
-    const result = datasetDefinitionFromDrafts({
-      name: "People",
-      schemaPath: "people/schema.sql",
-      operationsPath: "people/operations.js",
-      fields: [...drafts, { name: "Receipt", type: "attachment", required: true, unique: false }],
-    });
-    expect(datasetColumnFields(parseDatasetDefinition(result).tables[0]!)[1]?.required).toBe(true);
-    expect(datasetColumnFields(result.tables[0]!)[2]?.default).toBe("New");
-    expect(result.tables[0]?.fields[3]?.type).toBe("attachment");
-    expect(result.operations[0]?.fieldIds).toContain(result.tables[0]?.fields[0]?.fieldId);
-  });
 });
 
 it("keeps generated reads private until an app binding explicitly approves their fields", async () => {

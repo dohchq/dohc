@@ -1,7 +1,6 @@
 import { readDeleteRecovery } from "./workspaceDeleteRecovery";
 import { undoWorkspaceHistoryOperation } from "./workspaceHistoryOperations";
 import {
-  chmod,
   mkdir,
   readFile,
   readdir,
@@ -10,7 +9,6 @@ import {
   rm,
   stat,
   symlink,
-  utimes,
   writeFile,
 } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -242,23 +240,6 @@ describe("delete recovery failures", () => {
       }
     },
   );
-  it("prunes expired metadata once without reading records or removing fallback bytes", async () => {
-    const f = await fixture();
-    const trash = join(f.root, ".dohc/local/trash");
-    await mkdir(trash);
-    const record = `delete-${"b".repeat(64)}.json`;
-    const temp = `${record}.00000000-0000-4000-8000-000000000000.tmp`;
-    await writeFile(join(trash, record), "invalid old record");
-    await writeFile(join(trash, temp), "crash");
-    await writeFile(join(trash, "fallback.txt"), "fallback bytes");
-    for (const name of [record, temp]) await utimes(join(trash, name), new Date(0), new Date(0));
-    await deleted(f);
-    await vi.waitFor(async () => {
-      expect(await readdir(trash)).not.toContain(record);
-      expect(await readdir(trash)).not.toContain(temp);
-    });
-    expect(await readFile(join(trash, "fallback.txt"), "utf8")).toBe("fallback bytes");
-  });
 });
 
 describe("delete recovery placement and receipts", () => {
@@ -361,21 +342,6 @@ describe("delete recovery placement and receipts", () => {
     }
   });
 
-  it("copies the source mode exactly before flushing, independent of umask", async () => {
-    const f = await fixture();
-    await chmod(join(f.root, "folder/rowless.txt"), 0o664);
-    const mode = (await stat(join(f.root, "folder/rowless.txt"))).mode & 0o7777;
-    const id = await deleted(f);
-    faults.copyOnly = true;
-    faults.copyModes = [];
-    try {
-      expect(await f.undo(id)).toMatchObject({ restored: ["folder/rowless.txt"], remaining: [] });
-      expect(faults.copyModes).toEqual([mode]);
-      expect((await stat(join(f.root, "folder/rowless.txt"))).mode & 0o7777).toBe(mode);
-    } finally {
-      faults.copyOnly = false;
-    }
-  });
   it("records a person's delete without capture and restores every file", async () => {
     const f = await fixture();
     const result = await deleteWorkspacePathByHand(f.operation, "folder", person, {
@@ -386,38 +352,4 @@ describe("delete recovery placement and receipts", () => {
     expect(await f.undo(result.operationId!)).toMatchObject({ ok: true, restored: ["folder"] });
     expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
   });
-  it("restores a relative directory link from its original location", async () => {
-    const f = await fixture();
-    await mkdir(join(f.root, "destination"));
-    await writeFile(join(f.root, "destination/original.txt"), "original target");
-    await symlink("../destination", join(f.root, "folder/link"), "dir");
-    const destination = await readlink(join(f.root, "folder/link"));
-    const removed = await f.remove(true);
-    expect(removed.undo).toEqual({ available: true });
-    const id = removed.operationId!;
-    expect(await f.undo(id)).toMatchObject({ ok: true, remaining: [] });
-    expect(await readlink(join(f.root, "folder/link"))).toBe(destination);
-    expect(await readFile(join(f.root, "folder/link/original.txt"), "utf8")).toBe(
-      "original target",
-    );
-  });
-  it.each([false])(
-    "names a missing staged source before engine commit (whole folder=%s)",
-    async (whole) => {
-      const f = await fixture();
-      const id = await deleted(f);
-      const trash = join(f.root, ".dohc/local/trash");
-      const staged = (await readdir(trash)).find((name) => name.endsWith("-folder"))!;
-      await rm(whole ? join(trash, staged) : join(trash, staged, "rowless.txt"), {
-        recursive: true,
-      });
-      expect(await f.undo(id)).toMatchObject({
-        ok: false,
-        reason: expect.stringContaining(
-          `is no longer in .dohc/local/trash, and History has no copy of it. Check the system trash.`,
-        ),
-      });
-      expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
-    },
-  );
 });

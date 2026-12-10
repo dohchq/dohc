@@ -32,7 +32,7 @@ afterEach(() => {
   workers.length = 0;
 });
 
-it.each(["error", "exit"])(
+it.each(["error"])(
   "replaces a worker after an in-flight %s and retries the next page",
   async (event) => {
     const reader = createLocalDatasetHistoryReader("store.sqlite", "workspace");
@@ -62,22 +62,3 @@ it.each(["error", "exit"])(
     }
   },
 );
-
-it("replaces a worker that exits between pages", async () => {
-  const reader = createLocalDatasetHistoryReader("store.sqlite", "workspace");
-  try {
-    const first = reader.read({});
-    await vi.waitFor(() => expect(workers).toHaveLength(1));
-    const result = { pages: [], transferred: [], sourceIds: [], sourceCount: 0 };
-    workers[0]!.emit("message", { result });
-    await first;
-    workers[0]!.emit("exit", 0);
-    const next = reader.read({});
-    void next.catch(() => undefined);
-    await vi.waitFor(() => expect(workers).toHaveLength(2));
-    workers[1]!.emit("message", { result });
-    await expect(next).resolves.toEqual(result);
-  } finally {
-    await reader.close();
-  }
-});

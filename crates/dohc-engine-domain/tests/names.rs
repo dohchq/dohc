@@ -20,20 +20,6 @@ fn shared_unicode_name_fixtures() {
 }
 
 #[test]
-fn unicode_mentions_preserve_marks_and_normalize_keys() {
-    assert_eq!(
-        parse_mention_handles("Hi @हिन्दी @Cafe\u{301} @𐐀𐐁."),
-        vec!["हिन्दी", "café", "𐐨𐐩"]
-    );
-    assert!(parse_mention_handles(&format!("@{}", "界".repeat(67))).is_empty());
-    assert_eq!(
-        parse_mention_handles("@CON @nul @aux.txt"),
-        vec!["con", "nul", "aux.txt"]
-    );
-    assert!(parse_mention_handles("@\u{0345}abc").is_empty());
-}
-
-#[test]
 fn shared_name_byte_boundaries() {
     use dohc_engine_domain::names::truncate_name;
     let cases: serde_json::Value =

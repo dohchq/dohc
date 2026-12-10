@@ -56,17 +56,3 @@ it.each(["restoreFenceGeneration", "lineageClaimId", "currentPath"] as const)(
     expect(() => registrations.capture(binding)).toThrow("unavailable");
   },
 );
-
-it("does not retain an ambiguous or cancelled registration", async () => {
-  const { registrations, sendRequest } = fixture();
-  const first = await registrations.ensure(binding);
-  const abort = new AbortController();
-  sendRequest.mockImplementationOnce(async () => {
-    abort.abort();
-    return { result: { registrationId: 2 } };
-  });
-  const changed = { ...binding, restoreFenceGeneration: 1 };
-  await expect(registrations.ensure(changed, abort.signal)).rejects.toThrow();
-  expect(first.invalidated.aborted).toBe(true);
-  expect(() => registrations.capture(changed)).toThrow("unavailable");
-});

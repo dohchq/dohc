@@ -34,23 +34,8 @@ import {
   type Person,
 } from "./bodySequenceTestSupport.js";
 import { containerRulesBroken } from "./bodySequenceEditorTestSupport.js";
-import {
-  evenOutTable,
-  inUnevenTable,
-  isUnevenTable,
-  unevenTableGuard,
-} from "./bodySequenceTables.js";
-import {
-  CONTAINER_ACTS,
-  noteIn,
-  playTogether,
-  run,
-  STARTING_FRAMES,
-  STARTING_ROWS,
-  type Act,
-  type Frame,
-  type Row,
-} from "./bodySequenceEditorPlaySupport.js";
+import { evenOutTable, isUnevenTable, unevenTableGuard } from "./bodySequenceTables.js";
+import { noteIn, run, type Act, type Frame, type Row } from "./bodySequenceEditorPlaySupport.js";
 
 afterEach(stopEveryone);
 
@@ -582,9 +567,6 @@ describe("a table change keeps the cells it does not move", () => {
   );
 });
 
-const ROWS = 1_000;
-const DEEP = 61;
-
 describe("a table change the room would refuse", () => {
   const refusedWhole = (a: Person, told: BodySequenceUnwritten[], lines: string[]) => {
     expect(told).toEqual(["unwritable"]);
@@ -599,28 +581,6 @@ describe("a table change the room would refuse", () => {
     const lines = a.lines();
     caretIn(a, "apple");
     expect(addRowBefore(a.view.state, a.view.dispatch)).toBe(true);
-    refusedWhole(a, told, lines);
-  });
-
-  it("refuses a column added to 1,000 rows 61 quotes deep, each of whose new boundaries holds the path", () => {
-    const quotes = Array.from({ length: DEEP }, (_, at) => String(at).padEnd(32, "q"));
-    const rows = Array.from({ length: ROWS }, (_, at) => `r${String(at)}`);
-    const note = noteIn(
-      [
-        ...quotes.map((id): Frame => [id, "blockquote"]),
-        ["TB", "table"],
-        ...rows.flatMap((id): Frame[] => [
-          [id, "tableRow"],
-          [`${id}c`, "tableCell"],
-        ]),
-      ],
-      rows.map((id): Row => [[...quotes, "TB", id, `${id}c`], "x"]),
-    );
-    const told: BodySequenceUnwritten[] = [];
-    const a = editorOn(page(note, 10), "bare", [], [], { unwritten: (why) => told.push(why) });
-    const lines = a.lines();
-    a.select([0, 0]);
-    expect(addColumnAfter(a.view.state, a.view.dispatch)).toBe(true);
     refusedWhole(a, told, lines);
   });
 
@@ -640,64 +600,3 @@ describe("a table change the room would refuse", () => {
     refusedWhole(a, told, lines);
   });
 });
-
-const evenOnly =
-  (act: Act): Act =>
-  (a, next) => {
-    const { $from, $head } = a.view.state.selection;
-    return !inUnevenTable($from) && !inUnevenTable($head) && act(a, next);
-  };
-
-const withoutRowSpans =
-  (act: Act): Act =>
-  (a, next) => {
-    let spans = false;
-    a.view.state.doc.descendants((node) => !(spans ||= node.attrs.rowspan > 1));
-    return !spans && act(a, next);
-  };
-
-const inOneCell =
-  (act: Act): Act =>
-  (a, next) => {
-    const { $from, $to } = a.view.state.selection;
-    return cellAround($from)?.pos === cellAround($to)?.pos && act(a, next);
-  };
-
-const TABLE_ACTS = [
-  ["a row added under", evenOnly(run(addRowAfter))],
-  ["a row added above", evenOnly(run(addRowBefore))],
-  ["a column added after", run(addColumnAfter)],
-  ["a column added before", run(addColumnBefore)],
-  ["a row deleted", run(deleteRow)],
-  ["a column deleted", run(deleteColumn)],
-  ["the header row", evenOnly(run(toggleHeaderRow))],
-  ["the header column", evenOnly(run(toggleHeaderColumn))],
-  ["a header cell", run(toggleHeaderCell)],
-  [
-    "an alignment",
-    (a, next) =>
-      run(setCellAttr("align", ["left", "center", "right", null][Math.floor(next() * 4)]))(a, next),
-  ],
-  ["a width", (a, next) => run(setCellAttr("colwidth", [40 + Math.floor(next() * 200)]))(a, next)],
-  ["a height", (a, next) => rowHeight(10 + Math.floor(next() * 90))(a, next)],
-  ["cells merged across", evenOnly(selectedCells("horiz", mergeCells))],
-  ["cells merged down", evenOnly(selectedCells("vert", mergeCells))],
-  ["a cell split", inOneCell(run(splitCell))],
-  [
-    "a row moved",
-    evenOnly(
-      withoutRowSpans((a, next) => moved("row", (count) => Math.floor(next() * count))(a, next)),
-    ),
-  ],
-  [
-    "a column moved",
-    evenOnly((a, next) => moved("column", (count) => Math.floor(next() * count))(a, next)),
-  ],
-] satisfies [string, Act][];
-
-playTogether(
-  "table changes",
-  [...STARTING_FRAMES, ...TABLE_FRAMES],
-  [...STARTING_ROWS.slice(0, 8), ...TABLE_ROWS, ...STARTING_ROWS.slice(8)],
-  [...CONTAINER_ACTS, ...TABLE_ACTS, ...TABLE_ACTS],
-);

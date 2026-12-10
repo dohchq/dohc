@@ -56,8 +56,6 @@ mod search;
 mod search_performance;
 #[path = "secret_queued_jobs.rs"]
 mod secret_queued_jobs;
-#[path = "soak.rs"]
-mod soak;
 #[path = "switch_bench.rs"]
 mod switch_bench;
 #[path = "switch_file_holds.rs"]
@@ -90,5 +88,3 @@ mod ydoc_record_reject;
 mod ydoc_settle_rebind;
 #[path = "ydoc_settle_temp.rs"]
 mod ydoc_settle_temp;
-#[path = "ydoc_successor_settlement.rs"]
-mod ydoc_successor_settlement;

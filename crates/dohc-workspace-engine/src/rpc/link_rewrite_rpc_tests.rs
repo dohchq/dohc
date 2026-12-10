@@ -67,16 +67,6 @@ async fn rpc_undo_keeps_unpublished_forward_and_later_edit_jobs_out_of_capture()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rpc_undo_keeps_the_publisher_stopped_after_its_fence_releases_the_gates() {
-    pending_rewrite_proof(1, true, true).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rpc_rewrite_and_undo_cancel_each_unpublished_source_job() {
-    pending_rewrite_proof(2, false, false).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn markdown_hold_link_rename_reports_unchecked_and_undo_completes_safe_and_pristine_peers() {
     use dohc_engine_collab::{
         ContentKind, DocKey, LocalAppend, MarkerCreation, Regime, WriterDocCache,

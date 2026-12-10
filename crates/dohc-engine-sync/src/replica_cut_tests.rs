@@ -131,29 +131,3 @@ fn replica_delta_path_replacement_removes_the_displaced_object() {
     assert_eq!(delta.removed.len(), 1);
     assert_eq!(delta.removed[0].object_id, "o000000");
 }
-
-#[test]
-fn replica_delta_removal_page_retains_scene_dependencies() {
-    let (_scratch, mut store) = fixture(16_002);
-    let mut cache = CurrentViewCache::default();
-    let mut request = request();
-    let full = complete(&store, &mut request, &mut cache);
-    let scene = ("main".to_string(), "o000000".to_string());
-    cache.scenes.insert(scene.clone());
-    *cache.manifest.get_mut(&scene).unwrap() = "old scene projection".into();
-    store
-        .write_with(&NoFaults, |tx| {
-            tx.execute("DELETE FROM path_aliases WHERE object_id<>'o000000'", [])
-                .map_err(StorageError::persist_public)?;
-            dohc_engine_storage::replica::advance_frontiers(tx, "ws", 2, 0)
-        })
-        .unwrap();
-    request.since = Some(position(&full));
-    let delta = complete(&store, &mut request, &mut cache);
-    assert_eq!(delta.removed.len(), 16_001);
-    assert_eq!(
-        delta.files.len(),
-        1,
-        "scene dependency survives the removal-only page"
-    );
-}

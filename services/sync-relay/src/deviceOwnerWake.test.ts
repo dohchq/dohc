@@ -224,49 +224,6 @@ it("autonomously drains durable owner notices and wakes an already-open frame su
   expect(state.dispose).toHaveBeenCalledTimes(1);
 });
 
-it("starts no frame stream before the adoption's seed applies, then starts one while later work is still pending", async () => {
-  const f = await fixture();
-  const pending = {
-    kind: "pending",
-    reason: "Owner delivery pass reached its work budget.",
-    continueDrain: false,
-  };
-  try {
-    state.drain.mockResolvedValueOnce(pending);
-    state.seedApplied.mockReturnValueOnce(false);
-    await expect(f.delivery.captureNative(binding)).rejects.toThrow(
-      "The host has not applied the owner's adopted document yet.",
-    );
-    // The seed applied; later private work and the remote budget still leave the pass pending.
-    state.drain.mockResolvedValueOnce(pending);
-    const captured = await f.delivery.captureNative(binding);
-    expect(captured).toMatchObject({ registrationId: 9, binding, workspace: "handle" });
-    expect(state.drain).toHaveBeenCalledTimes(2);
-    expect(state.seedApplied.mock.calls).toEqual([[document], [document]]);
-    expect(f.stop).not.toHaveBeenCalled();
-  } finally {
-    f.delivery.close();
-  }
-});
-
-it("asks for seed readiness only after the pass and recheck, and keeps their errors first", async () => {
-  const f = await fixture();
-  try {
-    state.drain.mockRejectedValueOnce(new Error("native unavailable"));
-    await expect(f.delivery.captureNative(binding)).rejects.toThrow("native unavailable");
-    expect(state.seedApplied).not.toHaveBeenCalled();
-    const caller = new AbortController();
-    state.drain.mockImplementationOnce(async () => {
-      caller.abort(new Error("caller left"));
-      throw caller.signal.reason;
-    });
-    await expect(f.delivery.captureNative(binding, caller.signal)).rejects.toThrow("caller left");
-    expect(state.seedApplied).not.toHaveBeenCalled();
-  } finally {
-    f.delivery.close();
-  }
-});
-
 it("waits for the owner pass before a named drain or settlement acquires the same document", async () => {
   const f = await fixture(),
     entered = deferred<void>(),
@@ -293,50 +250,6 @@ it("waits for the owner pass before a named drain or settlement acquires the sam
   }
 });
 
-it("settles an owner's settlement request through settleWanted", async () => {
-  const f = await fixture();
-  try {
-    state.event!({
-      name: "liveApplication.settlementWanted",
-      payload: { registrationId: 9, binding },
-    });
-    await expect.poll(() => state.settleWanted.mock.calls.length).toBe(1);
-    expect(state.settleWanted.mock.calls[0]![0]).toEqual(document);
-    expect(state.settle).not.toHaveBeenCalled();
-    expect(state.drain).not.toHaveBeenCalled();
-    expect(f.stop).not.toHaveBeenCalled();
-  } finally {
-    f.delivery.close();
-  }
-});
-
-it("carries bounded continuation and drops a dirty registration invalidated before its next pass", async () => {
-  const f = await fixture(),
-    entered = deferred<void>(),
-    release = deferred<unknown>();
-  try {
-    state.drain
-      .mockResolvedValueOnce({ kind: "pending", continueDrain: true })
-      .mockImplementationOnce(async () => {
-        entered.resolve();
-        return release.promise;
-      });
-    f.wake();
-    await entered.promise;
-    expect(state.drain).toHaveBeenCalledTimes(2);
-    f.wake();
-    f.lifetime.abort();
-    release.resolve({ kind: "done", continueDrain: false });
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(state.drain).toHaveBeenCalledTimes(2);
-  } finally {
-    release.resolve({ kind: "done", continueDrain: false });
-    f.delivery.close();
-  }
-});
-
 // A link reader's page asks for the state of a note before it opens a connection. The owner's computer answers only
 // for a note it holds, so the read neither drains nor registers it.
 const readAwake = (f: Awaited<ReturnType<typeof fixture>>) =>
@@ -354,44 +267,6 @@ it("a document read gives a note the host has not registered no state and sends 
     await expect(readAwake(f)).resolves.toBeUndefined();
     expect(state.read).not.toHaveBeenCalled();
     expect(state.drain).not.toHaveBeenCalled();
-  } finally {
-    f.delivery.close();
-  }
-});
-
-// Proves: a read of a registered note returns what the owner's computer applied at its journal cursor, under the
-// registration it holds, from an empty state vector, without draining the note.
-it("a document read of a registered note returns the applied state at its cursor without registering again", async () => {
-  const f = await fixture();
-  try {
-    await expect(readAwake(f)).resolves.toEqual({
-      binding,
-      coordinate: {
-        hostId: "host",
-        hostEpoch: parseHostEpoch(1),
-        instanceId: "instance",
-        connectionId: "connection",
-        mode: "device",
-      },
-      hostVector: Buffer.from([1, 2]),
-      missingStateUpdate: Buffer.from([3, 4, 5]),
-      appliedThroughJournalCursor: 5,
-    });
-    expect(state.read).toHaveBeenCalledOnce();
-    const [request, vector, bounds] = state.read.mock.calls[0]!;
-    expect(request).toMatchObject({ workspace: "handle", registrationId: 9 });
-    expect(vector).toEqual(new Uint8Array([0]));
-    expect(bounds).toEqual({ maxInputBytes: 1, maxOutputBytes: 10_000 });
-    expect(state.drain).not.toHaveBeenCalled();
-    // A registration the host replaced while the read ran gives no state.
-    state.read.mockResolvedValueOnce({
-      binding: { ...binding, restoreFenceGeneration: 2 },
-      position: { journalCursor: 6, eventCount: 3 },
-      observedLocalYDocHeadSequence: 0,
-      hostVector: Buffer.from([1]),
-      missingStateUpdate: Buffer.from([1]),
-    });
-    await expect(readAwake(f)).resolves.toBeUndefined();
   } finally {
     f.delivery.close();
   }

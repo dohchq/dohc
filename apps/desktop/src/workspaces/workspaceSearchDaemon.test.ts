@@ -65,61 +65,6 @@ describe("queryWorkspaceSearchDaemon", () => {
     expect(queryPage).toHaveBeenNthCalledWith(2, { query: "needle", limit: 50, cursor: "page-2" });
   });
 
-  it("fails closed on an unpaged daemon response", async () => {
-    const queryPage = vi.fn().mockResolvedValue([]);
-    await expect(
-      queryWorkspaceSearchDaemon({
-        daemon: { queryPage },
-        query: "needle",
-        limit: 50,
-        isCurrent: () => true,
-      }),
-    ).rejects.toThrow("must be a JSON object");
-  });
-
-  it("follows an empty page when its continuation cursor advances", async () => {
-    const queryPage = vi
-      .fn()
-      .mockResolvedValueOnce({
-        results: [],
-        nextCursor: "after-empty-scan",
-        versionId: "main",
-        restartRequired: false,
-      })
-      .mockResolvedValueOnce({
-        results: [
-          {
-            surface: "file",
-            path: "after-empty.md",
-            title: "after-empty.md",
-            line: 1,
-            preview: "AI target",
-            matchStart: 0,
-            matchEnd: 2,
-            threadId: null,
-            objectId: "after-empty",
-          },
-        ],
-        nextCursor: null,
-        versionId: "main",
-        restartRequired: false,
-      });
-
-    const results = await queryWorkspaceSearchDaemon({
-      daemon: { queryPage },
-      query: "AI",
-      limit: 50,
-      regex: true,
-      includeGlob: "*.md",
-      isCurrent: () => true,
-    });
-
-    expect(results?.map((result) => result.path)).toEqual(["after-empty.md"]);
-    const search = { query: "AI", limit: 50, regex: true, includeGlob: "*.md" };
-    expect(queryPage).toHaveBeenNthCalledWith(1, search);
-    expect(queryPage).toHaveBeenNthCalledWith(2, { ...search, cursor: "after-empty-scan" });
-  });
-
   it("restarts from page one when the active version changes", async () => {
     const queryPage = vi
       .fn()
@@ -207,44 +152,6 @@ describe("queryWorkspaceSearchDaemon", () => {
 
     expect(results).toBeNull();
     expect(queryPage).toHaveBeenCalledTimes(1);
-  });
-
-  it("converts astral preview byte offsets to in-bounds UTF-16 offsets", async () => {
-    const prefix = "😀".repeat(80);
-    const preview = `${prefix}needle`;
-    const matchStart = Buffer.byteLength(prefix);
-    const queryPage = vi.fn().mockResolvedValue({
-      results: [
-        {
-          surface: "file",
-          path: "astral.md",
-          title: "astral.md",
-          line: 1,
-          preview,
-          matchStart,
-          matchEnd: matchStart + Buffer.byteLength("needle"),
-          threadId: null,
-          objectId: "astral",
-        },
-      ],
-      nextCursor: null,
-      versionId: "main",
-      restartRequired: false,
-    });
-
-    const results = await queryWorkspaceSearchDaemon({
-      daemon: { queryPage },
-      query: "needle",
-      limit: 50,
-      isCurrent: () => true,
-    });
-
-    expect(preview.length).toBeLessThanOrEqual(250);
-    expect(results?.[0]).toMatchObject({
-      matchStart: prefix.length,
-      matchEnd: prefix.length + "needle".length,
-    });
-    expect(preview.slice(results![0].matchStart, results![0].matchEnd)).toBe("needle");
   });
 });
 

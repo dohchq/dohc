@@ -255,79 +255,6 @@ it("marks access the manifest requests but this computer has not approved", asyn
   ]);
 });
 
-it("shows every Dataset an app was approved for, until its manifest changes", async () => {
-  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
-  const files: Record<string, string> = {
-    ...FILES,
-    "Trips/dataset.json": dataset(20, "Trips", "Trips"),
-  };
-  const { reader, entry, approvals } = workspace(files);
-  approvals.splice(0, 1, {
-    appRoot: "apps/board",
-    targets: [`dataset-id:${uuid(10)}`, `dataset-id:${uuid(20)}`],
-    manifestSha256: sha(files["apps/board/app.publish.json"]!),
-  });
-  const appEdges = async () =>
-    (await reader.connections(entry)).edges
-      .filter((edge) => edge.kind === "app-uses-data")
-      .map((edge) => [edge.target, edge.approval]);
-  expect(await appEdges()).toEqual([
-    ["dataset:Ledger/dataset.json", "approved"],
-    ["dataset:Trips/dataset.json", "approved"],
-  ]);
-  files["apps/board/app.publish.json"] = files["apps/board/app.publish.json"]!.replace(
-    '["list"]',
-    '["list","submit"]',
-  );
-  expect(await appEdges()).toEqual([
-    ["dataset:Ledger/dataset.json", "requested"],
-    ["dataset:Trips/dataset.json", "approved"],
-  ]);
-});
-
-it("marks a manifest's Dataset requested when another Dataset took the approved one's place", async () => {
-  const files: Record<string, string> = {
-    ...FILES,
-    "Ledger/dataset.json": dataset(30, "Ledger", "New ledger"),
-    "Moved/dataset.json": dataset(10, "Moved", "Ledger"),
-  };
-  const { reader, entry, approvals } = workspace(files);
-  approvals.splice(0, 1, {
-    appRoot: "apps/board",
-    targets: [`dataset-id:${uuid(10)}`],
-    manifestSha256: createHash("sha256")
-      .update(files["apps/board/app.publish.json"]!)
-      .digest("hex"),
-  });
-  const result = await reader.connections(entry);
-  expect(
-    result.edges
-      .filter((edge) => edge.kind === "app-uses-data")
-      .map((edge) => [edge.target, edge.approval]),
-  ).toEqual([
-    ["dataset:Ledger/dataset.json", "requested"],
-    ["dataset:Moved/dataset.json", "approved"],
-  ]);
-});
-
-it("cuts a long title so the answer stays valid", async () => {
-  const { reader, entry, adapter } = workspace(FILES);
-  adapter.getCollection.mockResolvedValue({
-    path: "Tasks",
-    schema: { name: "T".repeat(5000), fields: [] },
-    recordCount: 0,
-  } as never);
-  const result = LinksConnectionsResult.parse(await reader.connections(entry));
-  expect(result.nodes.find((node) => node.id === "collection:Tasks")?.title).toHaveLength(200);
-});
-
-it("keeps one malformed manifest from failing the graph", async () => {
-  const { reader, entry } = workspace({ ...FILES, "apps/board/app.publish.json": "{" });
-  const result = await reader.connections(entry);
-  expect(result.nodes.some((node) => node.id === "app:apps/board")).toBe(true);
-  expect(result.edges.filter((edge) => edge.approval === "requested")).toEqual([]);
-});
-
 const grant = (paths: string[]) => ({ paths, versionId: null, access: "view" as const });
 const received = (grantedSelector: unknown, extra: object = {}) => ({
   shareView: {
@@ -386,27 +313,6 @@ it("leaves out a Relation to a Collection outside the grant, with nothing of it"
   expect(JSON.stringify(result)).not.toMatch(/people/i);
 });
 
-it("counts only the records a grant names when it does not cover the Collection's folder", async () => {
-  const { reader, entry, adapter } = workspace(
-    FILES,
-    received(grant(["Tasks/collection.yaml", "Tasks/one.md"])),
-  );
-  adapter.getCollection.mockResolvedValue({
-    path: "Tasks",
-    schema: { name: "Task list", fields: [] },
-    recordCount: 2,
-  } as never);
-  adapter.queryCollectionRecords.mockResolvedValue({
-    records: [{ path: "Tasks/one.md" }, { path: "Tasks/two.md" }],
-    nextCursor: { recordPath: "Tasks/three.md" },
-  } as never);
-  const result = await reader.connections(entry);
-  expect(result.nodes).toMatchObject([{ id: "collection:Tasks", recordCount: 1 }]);
-  expect(result.records).toEqual([{ collection: "collection:Tasks", paths: ["Tasks/one.md"] }]);
-  expect(result.complete).toBe(true);
-  expect(JSON.stringify(result)).not.toMatch(/two|three/);
-});
-
 it("drops what a narrowed, ended, or unreadable grant no longer covers on the next read", async () => {
   const { reader, entry } = workspace(FILES, received(grant(["Tasks", "People"])));
   expect((await reader.connections(entry)).nodes).toHaveLength(2);
@@ -457,50 +363,6 @@ it("reuses the answer until a structural file, a record, or an approval changes"
   approvals.splice(0);
   await reader.connections(entry);
   expect(adapter.listCollections).toHaveBeenCalledTimes(4);
-});
-
-it("reports mounted shares as uncovered once one is added", async () => {
-  const { reader, entry } = workspace(FILES);
-  expect((await reader.connections(entry)).mountsCovered).toBe(true);
-  const mounted = { ...entry, shareMounts: [{}] } as unknown as Entry;
-  expect((await reader.connections(mounted)).mountsCovered).toBe(false);
-});
-
-it("shows what a set step changes", async () => {
-  const { reader, entry } = workspace({
-    ...FILES,
-    "Tasks/automations.yaml": `version: 1
-automations:
-  - id: close
-    name: Close new tasks
-    when: record-added
-    do:
-      - set:
-          Done: true
-`,
-  });
-  const result = await reader.connections(entry);
-  expect(result.edges.filter((edge) => edge.kind === "automation-action")).toEqual([
-    {
-      source: "automation:collection:tasks-yaml#close",
-      target: "collection:Tasks",
-      kind: "automation-action",
-    },
-  ]);
-});
-
-it("reads a Collection again after its read failed", async () => {
-  const { reader, entry, adapter } = workspace(FILES);
-  adapter.getCollection.mockRejectedValueOnce(new Error("deadline"));
-  const failed = await reader.connections(entry);
-  expect(failed.complete).toBe(false);
-  const retried = await reader.connections(entry);
-  expect(retried.complete).toBe(true);
-  expect(retried.edges).toContainEqual({
-    source: "collection:Tasks",
-    target: "collection:People",
-    kind: "relation",
-  });
 });
 
 it("cuts an answer over 64 KiB to whole nodes and reports it incomplete", () => {

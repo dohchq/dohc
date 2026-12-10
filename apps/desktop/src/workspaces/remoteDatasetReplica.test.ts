@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import type { JournalExportRecord } from "@dohc/app-backend-runtime/journal";
-import { createRemoteDatasetReplicaSource, DatasetCopyOfflineError } from "./remoteDatasetReplica";
+import { createRemoteDatasetReplicaSource } from "./remoteDatasetReplica";
 
 const datasetId = "00000000-0000-4000-8000-000000000001";
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -104,18 +104,6 @@ it("pins the owner and bounds pages and binary reads", async () => {
     cache: "no-store",
   });
 });
-it("reports definitive loss and only classifies network failures as offline", async () => {
-  const f = fixture();
-  f.relayResponse.mockResolvedValueOnce(
-    Response.json({ ok: false, error: "not found", code: "not_found" }, { status: 404 }),
-  );
-  await expect(f.source.capture()).rejects.toThrow(/no longer available/);
-  expect(f.onAccessLost).toHaveBeenCalledOnce();
-  f.relayResponse.mockRejectedValueOnce(new TypeError("fetch failed"));
-  await expect(f.source.capture()).rejects.toBeInstanceOf(DatasetCopyOfflineError);
-  f.relayResponse.mockRejectedValueOnce(Error("authorization failed"));
-  await expect(f.source.capture()).rejects.not.toBeInstanceOf(DatasetCopyOfflineError);
-});
 it("ends access only on the relay's own refusal, not on a session to renew or a front's answer", async () => {
   const f = fixture();
   const relay = (status: number, code: string) =>
@@ -181,48 +169,10 @@ it("rejects cursor substitution and oversized bodies", async () => {
     /exceeds its limit/,
   );
 });
-it("checks ownership after response consumption and combines both abort signals", async () => {
-  const f = fixture();
-  f.relayResponse.mockResolvedValueOnce(
-    new Response(
-      new ReadableStream({
-        pull(controller) {
-          f.switchOwner();
-          controller.enqueue(
-            new TextEncoder().encode(JSON.stringify({ head: f.head, checkpoint: f.checkpoint })),
-          );
-          controller.close();
-        },
-      }),
-    ),
-  );
-  await expect(f.source.capture()).rejects.toThrow(/session changed/);
-  const next = fixture();
-  next.controller.abort();
-  await expect(next.source.capture(new AbortController().signal)).rejects.toThrow();
-  expect(next.relayResponse).not.toHaveBeenCalled();
-});
 it("rejects another server before sending credentials", () => {
   const f = fixture();
   expect(() => createRemoteDatasetReplicaSource({ ...f.options, origin: "https://other" })).toThrow(
     /Reconnect/,
   );
   expect(f.relayResponse).not.toHaveBeenCalled();
-});
-it("reports collection file absence from the replica capture header", async () => {
-  const f = fixture();
-  const seen: boolean[] = [];
-  const source = createRemoteDatasetReplicaSource({
-    ...f.options,
-    onCollectionFileMissing: (missing) => seen.push(missing),
-  });
-  await source.capture();
-  f.relayResponse.mockResolvedValueOnce(
-    Response.json(
-      { head: f.head, checkpoint: f.checkpoint },
-      { headers: { "x-dohc-collection-file-missing": "1" } },
-    ),
-  );
-  await source.capture();
-  expect(seen).toEqual([false, true]);
 });

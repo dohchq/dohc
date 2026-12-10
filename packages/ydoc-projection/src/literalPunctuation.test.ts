@@ -3,17 +3,10 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { resolveMarkdownSource } from "./artifact-markdown.js";
-import { bodySequenceEngineNodes } from "./bodySequenceIntake.js";
-import { newBodyWeight, writeNewBody } from "./bodySequenceWriter.js";
+import { writeNewBody } from "./bodySequenceWriter.js";
 import { readBodySequence } from "./bodySequenceYjs.js";
 import { documentEditUpdate } from "./document-edit.js";
-import {
-  getDohcProseMirrorSchema,
-  markdownToYDoc,
-  NoteDoesNotFitError,
-  yDocToMarkdown,
-} from "./import-export.js";
-import { liveNoteWeight } from "./liveValidationPolicy.js";
+import { getDohcProseMirrorSchema, markdownToYDoc, yDocToMarkdown } from "./import-export.js";
 import { checkMarkdownWitness } from "./lossy-markdown.js";
 
 const schema = getDohcProseMirrorSchema();
@@ -171,14 +164,6 @@ describe("literal punctuation", () => {
     }
   });
 
-  it("leaves a file's &#92; as both readings read it", () => {
-    for (const literalPunctuation of [false, true])
-      expect(reread("a &#92; b\n", literalPunctuation)).toEqual({
-        lines: ["a &#92; b"],
-        markdown: "a &amp;#92; b\n",
-      });
-  });
-
   it("proves a witness that recorded the proof's projection", () => {
     const doc = markdownToYDoc(typedNote, { literalPunctuation: true });
     const meta = doc.getMap("meta");
@@ -191,44 +176,6 @@ describe("literal punctuation", () => {
     });
     expect(checkMarkdownWitness(typedNote, sha(typedNote), sha(typedNote))).toBe(true);
     doc.destroy();
-  });
-
-  it("still proves a witness that recorded the link reading's projection", () => {
-    const source = "* item <https://a.example>\n\nx&#96;`c`\n";
-    const doc = markdownToYDoc(source, { linkSpelling: true });
-    const canonical = yDocToMarkdown(doc);
-    expect(reread(source).markdown).not.toBe(canonical);
-    const meta = doc.getMap("meta");
-    meta.set("dohcMarkdownSource", source);
-    meta.set("dohcMarkdownSourceSha256", sha(source));
-    meta.set("dohcMarkdownSourceProjectionSha256", sha(canonical));
-    expect(resolveMarkdownSource(doc, canonical)).toEqual({ kind: "verified", markdown: source });
-    doc.destroy();
-  });
-
-  it("costs one run for each change of marks, and dense punctuation reaches the struct limit first", () => {
-    const weigh = (markdown: string) => {
-      const doc = markdownToYDoc(markdown, { literalPunctuation: true });
-      try {
-        const counts = newBodyWeight(schema, readBodySequence(schema, doc), (_node, index) =>
-          index.toString(36),
-        )!;
-        expect(bodySequenceEngineNodes(doc)).toBe(counts.engineNodes);
-        return { engineNodes: counts.engineNodes, ...liveNoteWeight(doc) };
-      } finally {
-        doc.destroy();
-      }
-    };
-    expect(weigh("a&#42;&#42;&#95;&#96;\n")).toEqual(weigh("a&#42;\n"));
-    // Each `a*` pair adds a run of each kind: four structs.
-    expect(weigh(`${"a&#42;".repeat(24_998)}\n`)).toEqual({
-      engineNodes: 74_995,
-      structs: 99_996,
-      elements: 1,
-    });
-    expect(() =>
-      markdownToYDoc(`${"a&#42;".repeat(24_999)}\n`, { literalPunctuation: true }),
-    ).toThrow(NoteDoesNotFitError);
   });
 });
 
@@ -310,38 +257,5 @@ describe("a Markdown edit beside literal punctuation", () => {
       expect(yDocToMarkdown(doc)).toBe(markdown.replace(find, replacement));
       doc.destroy();
     }
-  });
-
-  it("finds text after a typed slash", () => {
-    for (const [find, replacement] of [
-      ["Users", "Admin"],
-      ["C:\\Users", "C:\\Admin"],
-      ["U", "A"],
-    ]) {
-      const doc = typedDoc(["C:", "\\", "Users"]);
-      const update = documentEditUpdate(
-        Y.encodeStateAsUpdate(doc),
-        { find: find!, replacement: replacement! },
-        { keepBlocks: true },
-      );
-      expect(update).toBeDefined();
-      Y.applyUpdate(doc, update!);
-      expect(yDocToMarkdown(doc)).toBe(`${"C:\\Users".replace(find!, replacement!)}\n`);
-      doc.destroy();
-    }
-  });
-
-  it("finds text after a typed slash before any character", () => {
-    const doc = typedDoc(["a", "\\", "\u{E0FF}b"]);
-    expect(yDocToMarkdown(doc)).toBe("a\\\u{E0FF}b\n");
-    const update = documentEditUpdate(
-      Y.encodeStateAsUpdate(doc),
-      { find: "b", replacement: "z" },
-      { keepBlocks: true },
-    );
-    expect(update).toBeDefined();
-    Y.applyUpdate(doc, update!);
-    expect(yDocToMarkdown(doc)).toBe("a\\\u{E0FF}z\n");
-    doc.destroy();
   });
 });

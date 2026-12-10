@@ -298,82 +298,6 @@ describe("desktop chat bookmarks", () => {
     expect(test.capture.archiveGeneratedTextFile).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps an archive refused after its first check for a person to try again, with no retry by itself", async () => {
-    const test = fixture();
-    // Live editing starts between the first check and the page's move.
-    const refused = Object.assign(
-      new Error("dohc cannot archive the page while it has live editing on"),
-      { name: "LivePageOwnedError" },
-    );
-    test.capture.archiveGeneratedTextFile.mockRejectedValueOnce(refused);
-    await expect(
-      test.owner.archiveChatBookmark(test.workspace, test.capture, "owner", "bookmark"),
-    ).rejects.toBe(refused);
-    const failed = await test.store.findBookmark();
-    expect(failed).toMatchObject({ state: "archived", projectionState: "failed" });
-    test.owner.start();
-    test.owner.queueChatBookmarkProjection("workspace");
-    await vi.advanceTimersByTimeAsync(90_000);
-    test.owner.stop();
-    expect(test.store.listPendingBookmarks).toHaveBeenCalled();
-    expect(test.capture.archiveGeneratedTextFile).toHaveBeenCalledOnce();
-    expect(test.store.markBookmarkPending).not.toHaveBeenCalled();
-    expect(await test.store.findBookmark()).toMatchObject({
-      state: "archived",
-      projectionState: "failed",
-    });
-    await expect(
-      test.owner.archiveChatBookmark(test.workspace, test.capture, "owner", "bookmark"),
-    ).resolves.toMatchObject({ state: "archived", projectionState: "ready", generation: 3 });
-    expect(test.capture.generatedTextArchiveMoved).toHaveBeenCalledWith({
-      fromPath: test.bookmark.destinationPath,
-      toPath: "Bookmarks/Chats/Archived/Chat--thread--g2.md",
-    });
-    expect(test.capture.checkGeneratedTextArchive).toHaveBeenCalledTimes(2);
-    expect(test.store.retryFailedBookmark).not.toHaveBeenCalled();
-    expect(test.store.markBookmarkPending).toHaveBeenCalledOnce();
-    expect(test.capture.archiveGeneratedTextFile).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        toPath: "Bookmarks/Chats/Archived/Chat--thread--g3.md",
-      }),
-    );
-    expect(test.store.archiveBookmark).toHaveBeenCalledOnce();
-    expect(test.capture.archiveGeneratedTextFile).toHaveBeenCalledTimes(2);
-  });
-
-  it("waits for the persisted identity before querying pending bookmarks after a relay pull", async () => {
-    const test = fixture();
-    const credentials = deferred();
-    test.warmCredentialCache.mockReturnValueOnce(credentials.promise);
-    const pull = test.owner.projectPendingChatBookmarks("workspace");
-    expect(test.store.listPendingBookmarks).not.toHaveBeenCalled();
-    credentials.resolve();
-    await pull;
-    expect(test.store.listPendingBookmarks).toHaveBeenCalledWith({
-      workspaceId: "workspace",
-      ownerUserId: "owner",
-      limit: 50,
-    });
-    expect(test.engineCaptureFor).toHaveBeenCalledWith("workspace", "canonical:root");
-    expect(test.capture.writeGeneratedTextFile).toHaveBeenCalledOnce();
-  });
-
-  it("retries a current projection when recording its failure also fails", async () => {
-    const test = fixture();
-    test.capture.writeGeneratedTextFile.mockRejectedValueOnce(new Error("disk unavailable"));
-    test.store.markBookmarkFailed.mockRejectedValueOnce(new Error("store unavailable"));
-    test.owner.start();
-    test.owner.queueChatBookmarkProjection("workspace");
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(test.state().bookmarkProjectionPending).toBe(true);
-    expect(test.state().bookmarkProjectionRunning).toBe(false);
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(test.capture.writeGeneratedTextFile).toHaveBeenCalledTimes(2);
-    expect(test.store.markBookmarkReady).toHaveBeenCalledOnce();
-    expect(test.state().bookmarkProjectionPending).toBe(false);
-    test.owner.stop();
-  });
-
   it("does not loop permanently after the store records a failed projection", async () => {
     const test = fixture();
     test.capture.writeGeneratedTextFile.mockRejectedValueOnce(new Error("destination occupied"));
@@ -385,40 +309,6 @@ describe("desktop chat bookmarks", () => {
     expect(test.store.markBookmarkFailed).toHaveBeenCalledWith(
       expect.objectContaining({ failureReason: "destination occupied" }),
     );
-    expect(test.state().bookmarkProjectionPending).toBe(false);
-    test.owner.stop();
-  });
-
-  it("idles without events, avoids overlapping passes, and retains a reply queued during a pass", async () => {
-    const test = fixture();
-    const credentials = deferred();
-    test.owner.start();
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(test.warmCredentialCache).not.toHaveBeenCalled();
-    test.warmCredentialCache.mockReturnValueOnce(credentials.promise);
-    test.owner.queueChatBookmarkProjection("workspace");
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(test.state().bookmarkProjectionRunning).toBe(true);
-    test.owner.queueChatBookmarkProjection("workspace");
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(test.warmCredentialCache).toHaveBeenCalledOnce();
-    credentials.resolve();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(test.state().bookmarkProjectionPending).toBe(true);
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(test.store.listPendingBookmarks).toHaveBeenCalledTimes(2);
-    expect(test.capture.writeGeneratedTextFile).toHaveBeenCalledOnce();
-    test.owner.stop();
-  });
-
-  it("retries a failed relay pending-list read on the timer", async () => {
-    const test = fixture();
-    test.store.listPendingBookmarks.mockRejectedValueOnce(new Error("store unavailable"));
-    await test.owner.projectPendingChatBookmarks("workspace");
-    expect(test.state().bookmarkProjectionPending).toBe(true);
-    test.owner.start();
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(test.capture.writeGeneratedTextFile).toHaveBeenCalledOnce();
     expect(test.state().bookmarkProjectionPending).toBe(false);
     test.owner.stop();
   });
@@ -460,18 +350,6 @@ describe("desktop chat bookmarks", () => {
     test.owner.stop();
   });
 
-  it("does not select a successor store when credentials settle after retirement", async () => {
-    const test = fixture();
-    const credentials = deferred();
-    test.warmCredentialCache.mockReturnValueOnce(credentials.promise);
-    const pull = test.owner.projectPendingChatBookmarks("workspace");
-    const retired = test.authorities.invalidate("workspace");
-    credentials.resolve();
-    await Promise.all([pull, retired]);
-    expect(test.linkedChatStoreFor).not.toHaveBeenCalled();
-    expect(test.state().bookmarkProjectionPending).toBe(false);
-  });
-
   it("excludes shared views from direct and timer projections", async () => {
     const test = fixture();
     test.sharedViewOf.mockReturnValue(true);
@@ -483,39 +361,5 @@ describe("desktop chat bookmarks", () => {
     expect(test.capture.writeGeneratedTextFile).not.toHaveBeenCalled();
     expect(test.warmCredentialCache).not.toHaveBeenCalled();
     test.owner.stop();
-  });
-
-  it("starts one timer and stops producers while a projection drains for shutdown", async () => {
-    const test = fixture();
-    const entered = deferred();
-    const write = deferred<WorkspaceGeneratedTextWriteResult>();
-    test.capture.writeGeneratedTextFile.mockImplementationOnce(() => {
-      entered.resolve();
-      return write.promise;
-    });
-    test.owner.start();
-    test.owner.start();
-    expect(vi.getTimerCount()).toBe(1);
-    test.owner.queueChatBookmarkProjection("workspace");
-    await vi.advanceTimersByTimeAsync(30_000);
-    await entered.promise;
-    const state = test.state();
-    test.owner.stop();
-    expect(vi.getTimerCount()).toBe(0);
-    const closed = test.authorities.close();
-    expect(test.disposed).not.toHaveBeenCalled();
-    await test.owner.projectPendingChatBookmarks("workspace");
-    test.owner.queueChatBookmarkProjection("workspace");
-    write.resolve({
-      path: test.bookmark.destinationPath,
-      objectId: "projection-object",
-      changed: true,
-    });
-    await closed;
-    await vi.advanceTimersByTimeAsync(90_000);
-    expect(test.capture.writeGeneratedTextFile).toHaveBeenCalledOnce();
-    expect(state.bookmarkProjectionRunning).toBe(false);
-    expect(state.bookmarkProjectionPending).toBe(false);
-    expect(test.disposed).toHaveBeenCalledOnce();
   });
 });

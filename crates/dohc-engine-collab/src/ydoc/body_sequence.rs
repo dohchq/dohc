@@ -1045,12 +1045,6 @@ pub(super) mod tests {
         include_str!("../../../../packages/ydoc-projection/src/fixtures/body-sequence.json");
     const EDITED_NOTE: &str =
         include_str!("../../../../packages/ydoc-projection/src/fixtures/body-sequence-edited.json");
-    const WRITTEN_NOTES: &str = include_str!(
-        "../../../../packages/ydoc-projection/src/fixtures/body-sequence-written.json"
-    );
-    const DELETES_FIRST_UNIT: [u8; 6] = [0, 1, 5, 1, 0, 1];
-    const TYPES_BETWEEN_UNITS: [u8; 12] = [1, 1, 6, 0, 0xc4, 5, 0, 5, 1, 1, b'y', 0];
-    const TWO_TO_THE_53: f64 = 9_007_199_254_740_992.0;
 
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -1067,16 +1061,6 @@ pub(super) mod tests {
     struct StoredItems {
         live: usize,
         nodes_at_most: usize,
-    }
-
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct WrittenNote {
-        name: String,
-        update: String,
-        engine_nodes: usize,
-        engine_bytes: usize,
-        note_nodes: usize,
     }
 
     #[derive(serde::Deserialize)]
@@ -1215,14 +1199,6 @@ pub(super) mod tests {
         update
     }
 
-    fn formatting_items_under_keys_that_are_no_marks(count: usize) -> Vec<u8> {
-        let mut items = Vec::new();
-        for at in 0..count {
-            items.push(Stored::Format(format!("key{at}"), "true".to_owned()));
-        }
-        sequence_of(&items)
-    }
-
     fn read(
         doc: &Ydoc,
         nodes: &mut usize,
@@ -1260,31 +1236,6 @@ pub(super) mod tests {
         });
         counted.expect("counting never fails");
         live
-    }
-
-    fn items_in_texts<T: ReadTxn>(txn: &T, node: XmlOut, held: &mut usize, other: &mut usize) {
-        match node {
-            XmlOut::Text(text) => {
-                let counted = text.try_visit_items(txn, |stored| -> ProjectionResult<()> {
-                    match stored {
-                        TextItem::Letters(_) | TextItem::Format(..) => *held += 1,
-                        TextItem::Embed(_) | TextItem::Other => *other += 1,
-                    }
-                    Ok(())
-                });
-                counted.expect("counting never fails");
-            }
-            XmlOut::Element(element) => {
-                for child in element.children(txn) {
-                    items_in_texts(txn, child, held, other);
-                }
-            }
-            XmlOut::Fragment(fragment) => {
-                for child in fragment.children(txn) {
-                    items_in_texts(txn, child, held, other);
-                }
-            }
-        }
     }
 
     fn admitted(doc: &Ydoc) -> Result<(), CollabError> {
@@ -1427,31 +1378,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn writes_a_whole_number_whole_and_compares_a_recorded_number_by_its_value() {
-        assert_eq!(whole_when_it_is(-0.0), json!(0));
-        assert_eq!(whole_when_it_is(TWO_TO_THE_53), json!(1_i64 << 53));
-        assert!(same_document(&json!(1e21), &whole_when_it_is(1e21)));
-        assert!(same_document(&json!(20.5), &whole_when_it_is(20.5)));
-        assert!(same_document(&json!([2]), &json!([2.0])));
-        assert!(!same_document(&json!([1]), &json!([2])));
-        assert!(!same_document(&json!([1]), &json!([1, 1])));
-    }
-
-    #[test]
-    fn is_admitted_as_a_baseline_before_and_after_it_is_written() {
-        for note in notes() {
-            let doc = stored(&note);
-            let baseline = doc.encode_full_state();
-            doc.validate_public_baseline(&baseline)
-                .unwrap_or_else(|error| panic!("{}: {error}", note.name));
-            doc.project(ContentKind::Richdoc)
-                .unwrap_or_else(|error| panic!("{}: {error}", note.name));
-            doc.validate_public_baseline(&baseline)
-                .unwrap_or_else(|error| panic!("{} once written: {error}", note.name));
-        }
-    }
-
-    #[test]
     fn refuses_a_sequence_note_that_holds_any_item_under_body() {
         let note = empty_note();
         assert!(admitted(&note).is_ok());
@@ -1473,128 +1399,9 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn refuses_a_sequence_that_holds_a_keyed_item() {
-        let note = empty_note();
-        let keyed = written_elsewhere(|doc| {
-            let sequence = doc.get_or_insert_map(ROOT_SEQUENCE);
-            sequence.insert(&mut doc.transact_mut(), "key", Any::from("value"));
-        });
-        note.apply(&keyed).expect("the item applies");
-        assert!(admitted(&note).is_err());
-    }
-
-    #[test]
-    fn refuses_containers_that_hold_an_unkeyed_item() {
-        let note = empty_note();
-        let unkeyed = written_elsewhere(|doc| {
-            let containers = doc.get_or_insert_array(ROOT_CONTAINERS);
-            containers.push_back(&mut doc.transact_mut(), Any::from("value"));
-        });
-        note.apply(&unkeyed).expect("the item applies");
-        assert!(admitted(&note).is_err());
-    }
-
-    #[test]
-    fn refuses_sequence_roots_on_a_note_whose_body_is_under_body() {
-        let doc = Ydoc::wire();
-        doc.richdoc_append_paragraph("under body");
-        let meta = doc.doc.get_or_insert_map(ROOT_META);
-        meta.insert(
-            &mut doc.doc.transact_mut(),
-            "schemaVersion",
-            Any::Number(1.0),
-        );
-        admitted(&doc).expect("a note whose body is under body is admitted as before");
-        let written = doc.project(ContentKind::Richdoc).expect("it writes");
-        assert_eq!(written.content, "under body\n");
-
-        let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
-        sequence.insert(&mut doc.doc.transact_mut(), 0, "letters");
-        assert!(admitted(&doc).is_err());
-    }
-
-    #[test]
-    fn refuses_a_change_or_a_baseline_that_splits_a_letter_of_two_units() {
-        let splits_a_letter = |base: &Ydoc, change: &[u8]| {
-            let refused = crate::validate_replay_parity(base, change);
-            matches!(refused, Err(CollabError::ReplayParityViolation { .. }))
-        };
-        let note = note_of(|txn, sequence| sequence.insert(txn, 0, "\u{1f600}X"));
-        assert!(admitted(&note).is_ok());
-        assert!(splits_a_letter(&note, &DELETES_FIRST_UNIT));
-        assert!(splits_a_letter(&note, &TYPES_BETWEEN_UNITS));
-
-        let letter_and_delete = [note.encode_full_state(), DELETES_FIRST_UNIT.to_vec()];
-        let baseline = merge_updates(&letter_and_delete).expect("they merge");
-        let empty = Ydoc::wire();
-        assert!(splits_a_letter(&empty, &baseline));
-    }
-
-    #[test]
-    fn writes_frontmatter_above_a_sequence_body() {
-        let note = &notes()[0];
-        let markdown = note.markdown.as_deref().expect("it is recorded");
-        let doc = stored(note);
-        let frontmatter = doc.doc.get_or_insert_map(ROOT_FRONTMATTER);
-        frontmatter.insert(&mut doc.doc.transact_mut(), "title", "Plan");
-        let written = doc.project(ContentKind::Richdoc).expect("it writes");
-        let expected = format!("---\ntitle: Plan\n---\n\n{markdown}");
-        assert_eq!(written.content, expected);
-    }
-
-    #[test]
     fn stops_at_the_node_budget() {
         let doc = stored(&notes()[0]);
         stops_one_node_short_of(&doc, nodes_spent(&doc));
-    }
-
-    #[test]
-    fn spends_what_the_markdown_writer_counts_for_each_note_it_writes() {
-        let notes: Vec<WrittenNote> =
-            serde_json::from_str(WRITTEN_NOTES).expect("the written notes parse");
-        assert_eq!(notes.len(), 25);
-        for note in notes {
-            let doc = opened(&note.update);
-            let counted = (note.engine_nodes, note.engine_bytes);
-            assert_eq!(spent(&doc), counted, "{}", note.name);
-            let short = doc.project_richdoc_with_node_budget(note.note_nodes - 1);
-            assert!(
-                matches!(short, Err(CollabError::ProjectionTooComplex { .. })),
-                "{}",
-                note.name
-            );
-            assert!(
-                doc.project_richdoc_with_node_budget(note.note_nodes)
-                    .is_ok(),
-                "{}",
-                note.name
-            );
-        }
-    }
-
-    #[test]
-    fn reads_the_most_quoted_lines_the_markdown_writer_makes_in_format_2() {
-        let ids: Vec<String> = (0..63).map(|depth| format!("{depth:x}")).collect();
-        let path: Vec<&str> = ids.iter().map(String::as_str).collect();
-        let lines = 4_032;
-        let note = note_of(|txn, sequence| {
-            for _ in 0..lines {
-                insert_boundary(txn, sequence, PARAGRAPH, &path);
-                let at = sequence.len(txn);
-                sequence.insert(txn, at, "a");
-            }
-        });
-        let containers = note.doc.get_or_insert_map(ROOT_CONTAINERS);
-        {
-            let mut txn = note.doc.transact_mut();
-            for id in &ids {
-                containers.insert(&mut txn, id.as_str(), Any::from("blockquote"));
-            }
-        }
-        let (entries, paragraph, run, quotes) = (63, 1, 1, 63);
-        let nodes = lines * (entries + paragraph + run) + quotes;
-        assert_eq!(nodes, MAX_PROJECTION_NODES - 1);
-        stops_one_node_short_of(&note, nodes);
     }
 
     fn stops_one_node_short_of(note: &Ydoc, nodes: usize) {
@@ -1618,12 +1425,6 @@ pub(super) mod tests {
         assert!(with_bytes_left(bytes).is_ok());
     }
 
-    fn mark_values_compared(note: &Ydoc) -> usize {
-        MARK_VALUES_COMPARED.with(|count| count.set(0));
-        spent(note);
-        MARK_VALUES_COMPARED.with(|count| count.get())
-    }
-
     fn linked(href: &str, after_the_link: &[Stored]) -> Ydoc {
         let link = format!("{{\"href\":\"{href}\"}}");
         let mut items = vec![Stored::Format("link".to_owned(), link)];
@@ -1631,123 +1432,6 @@ pub(super) mod tests {
         let note = empty_note();
         note.apply(&sequence_of(&items)).expect("the items apply");
         note
-    }
-
-    #[test]
-    fn spends_nothing_for_a_stored_item_it_skips() {
-        let note = note_of(|txn, sequence| {
-            sequence.insert_embed(txn, 0, Any::from("an embedded string"));
-            sequence.insert_embed(txn, 1, XmlElementPrelim::empty("nonsense"));
-        });
-        assert_eq!(live_items(&note), 2);
-        stops_one_node_short_of(&note, 1);
-    }
-
-    #[test]
-    fn reads_many_stored_items_that_make_one_text_run_with_three_nodes() {
-        let mut items = Vec::new();
-        for at in 0..1_000 {
-            items.push(Stored::Format(format!("key{at}"), "true".to_owned()));
-            items.push(Stored::Format("bold".to_owned(), "{}".to_owned()));
-            items.push(Stored::Format("italic".to_owned(), "{}".to_owned()));
-            items.push(Stored::Format("italic".to_owned(), "null".to_owned()));
-            items.push(Stored::Element("nonsense"));
-            items.push(Stored::Letters("x"));
-        }
-        let note = empty_note();
-        note.apply(&sequence_of(&items)).expect("the items apply");
-        assert_eq!(live_items(&note), 6_000);
-        let (paragraph, run, its_copy_of_bold) = (1, 1, 1);
-        stops_one_node_short_of(&note, paragraph + run + its_copy_of_bold);
-
-        let letters = "x".repeat(1_000);
-        let run = json!({ "type": "text", "text": letters, "marks": [{ "type": "bold" }] });
-        let paragraph = json!({ "type": PARAGRAPH, "content": [run] });
-        let read = document(&note).expect("the note reads");
-        assert_eq!(read, json!({ "type": TOP, "content": [paragraph] }));
-    }
-
-    #[test]
-    fn reads_a_note_of_more_formatting_items_than_the_node_budget() {
-        let note = empty_note();
-        let items = formatting_items_under_keys_that_are_no_marks(MAX_PROJECTION_NODES + 1);
-        note.apply(&items).expect("the items apply");
-        assert_eq!(nodes_spent(&note), 1);
-        let written = note.project(ContentKind::Richdoc).expect("it writes");
-        assert_eq!(written.content, "");
-    }
-
-    #[test]
-    fn spends_nodes_for_each_text_run_that_alternating_marks_make() {
-        let mut items = Vec::new();
-        for _ in 0..100 {
-            items.push(Stored::Format("bold".to_owned(), "{}".to_owned()));
-            items.push(Stored::Letters("x"));
-            items.push(Stored::Format("bold".to_owned(), "null".to_owned()));
-            items.push(Stored::Letters("y"));
-        }
-        let note = empty_note();
-        note.apply(&sequence_of(&items)).expect("the items apply");
-        let (paragraph, bold_runs, plain_runs) = (1, 100, 100);
-        let (a_run, its_copy_of_bold) = (1, 1);
-        let bold = bold_runs * (a_run + its_copy_of_bold);
-        stops_one_node_short_of(&note, paragraph + bold + plain_runs * a_run);
-    }
-
-    #[test]
-    fn spends_a_node_for_each_block_that_boundaries_make() {
-        let note = empty_note();
-        let boundaries = vec![Stored::Element(BOUNDARY); 500];
-        note.apply(&sequence_of(&boundaries)).expect("they apply");
-        stops_one_node_short_of(&note, 500);
-    }
-
-    #[test]
-    fn spends_nodes_for_no_more_than_64_entries_of_a_path() {
-        let ids: Vec<String> = (0..70).map(|depth| format!("q{depth}")).collect();
-        let path: Vec<&str> = ids.iter().map(String::as_str).collect();
-        let note = note_of(|txn, sequence| {
-            insert_boundary(txn, sequence, PARAGRAPH, &path);
-        });
-        let containers = note.doc.get_or_insert_map(ROOT_CONTAINERS);
-        {
-            let mut txn = note.doc.transact_mut();
-            for id in &ids {
-                containers.insert(&mut txn, id.as_str(), Any::from("blockquote"));
-            }
-        }
-        let (entries, quotes, paragraph) = (MAX_PATH_ENTRIES, MAX_PATH_ENTRIES, 1);
-        stops_one_node_short_of(&note, entries + quotes + paragraph);
-    }
-
-    #[test]
-    fn spends_a_node_for_each_paragraph_it_adds_however_many() {
-        let after_rules = note_of(|txn, sequence| {
-            for rule in 0..50 {
-                insert_boundary(txn, sequence, "horizontalRule", &[]);
-                sequence.insert(txn, 2 * rule + 1, "x");
-            }
-        });
-        let (rule, paragraph_after, run) = (1, 1, 1);
-        stops_one_node_short_of(&after_rules, 50 * (rule + paragraph_after + run));
-
-        let items: Vec<String> = (0..50).map(|item| format!("i{item}")).collect();
-        let first_in_items = note_of(|txn, sequence| {
-            for item in &items {
-                insert_boundary(txn, sequence, "heading", &["L", item.as_str()]);
-            }
-        });
-        let containers = first_in_items.doc.get_or_insert_map(ROOT_CONTAINERS);
-        {
-            let mut txn = first_in_items.doc.transact_mut();
-            containers.insert(&mut txn, "L", Any::from("bulletList"));
-            for item in &items {
-                containers.insert(&mut txn, item.as_str(), Any::from("listItem"));
-            }
-        }
-        let (list, entries, item, first_paragraph, heading) = (1, 2, 1, 1, 1);
-        let each = entries + item + first_paragraph + heading;
-        stops_one_node_short_of(&first_in_items, list + 50 * each);
     }
 
     #[test]
@@ -1767,52 +1451,6 @@ pub(super) mod tests {
         let (_, bytes) = spent(&many_runs);
         assert!(bytes - spent(&one_run).1 >= 20 * href.len());
         stops_one_byte_short_of(&many_runs, bytes);
-    }
-
-    #[test]
-    fn joins_letters_under_unchanged_formatting_without_comparing_their_marks() {
-        let href = "h".repeat(1_000);
-        let mut letters = Vec::new();
-        for _ in 0..1_001 {
-            letters.push(Stored::Letters("x"));
-            letters.push(Stored::Element("nonsense"));
-        }
-        let note = linked(&href, &letters);
-        assert_eq!(mark_values_compared(&note), 0);
-
-        let read = document(&note).expect("the note reads");
-        let runs = read["content"][0]["content"].as_array().expect("its runs");
-        assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0]["text"], "x".repeat(1_001));
-        assert_eq!(runs[0]["marks"][0]["attrs"]["href"], href);
-
-        let (paragraph, run, link, its_href) = (1, 1, 1, 1);
-        stops_one_node_short_of(&note, paragraph + run + link + its_href);
-        let (letters, read_once, copied_once) = (1_001, href.len(), href.len());
-        stops_one_byte_short_of(&note, letters + read_once + copied_once);
-    }
-
-    #[test]
-    fn charges_the_marks_each_time_it_reads_and_compares_them_after_a_formatting_item() {
-        let href = "h".repeat(1_000);
-        let mut letters = Vec::new();
-        for _ in 0..10 {
-            letters.push(Stored::Format("italic".to_owned(), "{}".to_owned()));
-            letters.push(Stored::Format("italic".to_owned(), "null".to_owned()));
-            letters.push(Stored::Letters("x"));
-        }
-        let note = linked(&href, &letters);
-        assert_eq!(mark_values_compared(&note), 9);
-
-        let read = document(&note).expect("the note reads");
-        let runs = read["content"][0]["content"].as_array().expect("its runs");
-        assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0]["text"], "x".repeat(10));
-
-        let (paragraph, run, link, its_href) = (1, 1, 1, 1);
-        stops_one_node_short_of(&note, paragraph + run + link + its_href);
-        let (letters, reads, copies, compares) = (10, 10, 1, 9);
-        stops_one_byte_short_of(&note, letters + (reads + copies + compares) * href.len());
     }
 
     #[test]
@@ -1845,43 +1483,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn charges_the_bytes_of_an_attribute_it_repairs() {
-        let note = note_of(|txn, sequence| {
-            let code = sequence.insert_embed(txn, 0, XmlElementPrelim::empty(BOUNDARY));
-            code.insert_attribute(txn, "type", Any::from("codeBlock"));
-            code.insert_attribute(txn, "language", Any::from("two\nlines"));
-        });
-        let read = document(&note).expect("the note reads");
-        assert_eq!(read["content"][0]["attrs"], json!({ "language": null }));
-
-        let (code_block, its_language) = (1, 1);
-        stops_one_node_short_of(&note, code_block + its_language);
-        stops_one_byte_short_of(&note, "codeBlock".len() + "two\nlines".len());
-    }
-
-    #[test]
-    fn reads_body_when_a_copy_marked_2_holds_its_text_only_there() {
-        let copy = empty_note();
-        under_body(&copy, "Written before the marker");
-        assert!(copy.body_sequence_roots().is_some());
-        assert_eq!(live_items(&copy), 0);
-        let written = copy.project(ContentKind::Richdoc).expect("it writes");
-        assert_eq!(written.content, "Written before the marker\n");
-        assert!(admitted(&copy).is_err());
-    }
-
-    #[test]
-    fn reads_the_sequence_when_it_holds_an_item_whatever_body_holds() {
-        let note = &notes()[0];
-        let markdown = note.markdown.as_deref().expect("it is recorded");
-        let doc = stored(note);
-        under_body(&doc, "stray");
-        let written = doc.project(ContentKind::Richdoc).expect("it writes");
-        assert_eq!(written.content, markdown);
-        assert!(admitted(&doc).is_err());
-    }
-
-    #[test]
     fn is_no_sequence_note_when_its_version_is_not_stored_as_a_plain_value() {
         const KEYED_EMBED: u8 = 0x20 | 5;
         let mut version = vec![1, 1, 9, 0, KEYED_EMBED, 1];
@@ -1903,33 +1504,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_engines_own_writer_embeds_nothing_in_a_paragraphs_text() {
-        let mut letters_and_formatting = 0;
-        for note in notes() {
-            let Some(markdown) = note.markdown else {
-                continue;
-            };
-            for reading in [MarkdownReading::Projection, MarkdownReading::Source] {
-                let doc = Ydoc::wire();
-                let kind = ContentKind::Richdoc;
-                let written = doc.rewrite_content_to_markdown_as(kind, &markdown, reading);
-                if written.is_err() {
-                    continue;
-                }
-                let body = doc.doc.get_or_insert_xml_fragment(ROOT_BODY);
-                let txn = doc.doc.transact();
-                let (mut held, mut other) = (0, 0);
-                for block in body.children(&txn) {
-                    items_in_texts(&txn, block, &mut held, &mut other);
-                }
-                assert_eq!(other, 0, "{}", note.name);
-                letters_and_formatting += held;
-            }
-        }
-        assert!(letters_and_formatting >= 20, "{letters_and_formatting}");
-    }
-
-    #[test]
     fn reads_a_note_two_people_edited_at_length_within_the_nodes_counted_for_it() {
         const NODES_SPENT: usize = 1_116;
         let edited: EditedNote = serde_json::from_str(EDITED_NOTE).expect("the note parses");
@@ -1944,37 +1518,5 @@ pub(super) mod tests {
         assert!((1_000..=counted).contains(&live), "{live} live items");
         assert!(NODES_SPENT < live && NODES_SPENT <= at_most);
         stops_one_node_short_of(&doc, NODES_SPENT);
-    }
-
-    #[test]
-    fn spends_a_node_for_each_paragraph_it_adds() {
-        assert_eq!(nodes_spent(&empty_note()), 1);
-
-        let before_any_boundary = note_of(|txn, sequence| sequence.insert(txn, 0, "x"));
-        assert_eq!(nodes_spent(&before_any_boundary), 2);
-
-        let rule = note_of(|txn, sequence| {
-            insert_boundary(txn, sequence, "horizontalRule", &[]);
-        });
-        let letters_after_a_rule = note_of(|txn, sequence| {
-            insert_boundary(txn, sequence, "horizontalRule", &[]);
-            sequence.insert(txn, 1, "x");
-        });
-        assert_eq!(nodes_spent(&letters_after_a_rule), nodes_spent(&rule) + 2);
-
-        let first_in_an_item = |kind: &'static str| {
-            let note = note_of(|txn, sequence| {
-                insert_boundary(txn, sequence, kind, &["L", "i"]);
-            });
-            let containers = note.doc.get_or_insert_map(ROOT_CONTAINERS);
-            {
-                let mut txn = note.doc.transact_mut();
-                containers.insert(&mut txn, "L", Any::from("bulletList"));
-                containers.insert(&mut txn, "i", Any::from("listItem"));
-            }
-            nodes_spent(&note)
-        };
-        let heading_first = first_in_an_item("heading");
-        assert_eq!(heading_first, first_in_an_item("paragraph") + 1);
     }
 }

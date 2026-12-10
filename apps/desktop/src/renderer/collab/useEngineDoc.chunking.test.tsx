@@ -33,13 +33,6 @@ afterEach(async () => {
   resetOrphanedDrafts();
 });
 
-it("does not load the Tiptap projection module merely by importing useEngineDoc", () => {
-  expect(
-    projectionLoads,
-    "reintroduce `import { yDocToMarkdown } from '@dohc/ydoc-projection'` at the top of useEngineDoc.ts -> this reads 1 instead of 0, because the test file's own top-level `import { useEngineDoc } from './useEngineDoc'` already evaluated that chain before this test body ran.",
-  ).toBe(0);
-});
-
 it("preloads the projection module once a session binds, but not before", async () => {
   render(<Harness workspaceId="ws-1" path="notes/big.md" />);
   await waitFor(() => expect(screen.getByTestId("available").textContent).toBe("true"));

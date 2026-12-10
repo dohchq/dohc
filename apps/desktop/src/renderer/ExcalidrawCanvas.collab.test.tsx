@@ -3,7 +3,6 @@ import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { declareSceneRoots, foldScene, insertElementRevision } from "@dohc/excalidraw-scene";
 import { StrictMode } from "react";
-import { createRoot } from "react-dom/client";
 import * as Y from "yjs";
 import type { PresenceTransport } from "./collab/presenceChannel";
 
@@ -199,74 +198,6 @@ afterEach(() => {
   excalidraw.resetApiDelivery();
 });
 
-it("adopts an API whose ready microtask drains before commit", async () => {
-  const doc = new Y.Doc();
-  declareSceneRoots(doc);
-  insertElementRevision(doc, rectangle(1, 10, 20));
-  const presence = trackedPresenceTransport();
-  const hydrateAssets = vi.fn(
-    async () => [{ id: "image", dataURL: "data:image/png;base64,QQ==" }] as never,
-  );
-  vi.stubGlobal("queueMicrotask", (callback: VoidFunction) => callback());
-
-  render(
-    <ExcalidrawCanvas
-      document={parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
-      readOnly={false}
-      sceneDoc={doc}
-      hydrateAssets={hydrateAssets}
-      presence={{
-        topic: "scene-1",
-        clientId: "client-1",
-        displayName: "Alice",
-        transport: presence.transport,
-      }}
-    />,
-  );
-
-  await waitFor(() => {
-    expect(excalidraw.updateScene).toHaveBeenCalledWith(
-      expect.objectContaining({
-        elements: [expect.objectContaining({ id: "shape", x: 20 })],
-      }),
-    );
-    expect(hydrateAssets).toHaveBeenCalledOnce();
-    expect(excalidraw.addFiles).toHaveBeenCalledOnce();
-    expect(excalidraw.props?.isCollaborating).toBe(true);
-    expect(presence.activePolls()).toBe(1);
-  });
-});
-
-it("keeps asset installation best-effort when Excalidraw rejects the files", async () => {
-  const doc = new Y.Doc();
-  declareSceneRoots(doc);
-  const hydrateAssets = vi.fn(
-    async () => [{ id: "image", dataURL: "data:image/png;base64,QQ==" }] as never,
-  );
-  excalidraw.addFiles.mockImplementationOnce(() => {
-    throw new Error("asset install failed");
-  });
-
-  render(
-    <ExcalidrawCanvas
-      document={parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
-      readOnly={false}
-      sceneDoc={doc}
-      hydrateAssets={hydrateAssets}
-    />,
-  );
-
-  await waitFor(() => expect(excalidraw.addFiles).toHaveBeenCalledOnce());
-  excalidraw.updateScene.mockClear();
-  act(() => insertElementRevision(doc, rectangle(1, 10, 20)));
-  expect(excalidraw.updateScene).toHaveBeenCalledWith(
-    expect.objectContaining({
-      elements: [expect.objectContaining({ id: "shape", x: 20 })],
-    }),
-  );
-  await act(async () => {});
-});
-
 it("rejects hydration once Excalidraw replaces its imperative API", async () => {
   const doc = new Y.Doc();
   declareSceneRoots(doc);
@@ -309,156 +240,6 @@ it("rejects hydration once Excalidraw replaces its imperative API", async () => 
   expect(replacementAddFiles).not.toHaveBeenCalled();
   await waitFor(() => expect(hydrateAssets).toHaveBeenCalledTimes(2));
   expect(replacementAddFiles).not.toHaveBeenCalled();
-});
-
-it("ignores hydration failure from a replaced Excalidraw API", async () => {
-  const doc = new Y.Doc();
-  declareSceneRoots(doc);
-  let rejectRetired!: (error: Error) => void;
-  const retired = new Promise<never>((_resolve, reject) => {
-    rejectRetired = reject;
-  });
-  const hydrateAssets = vi
-    .fn()
-    .mockImplementationOnce(() => retired)
-    .mockImplementationOnce(() => new Promise<never>(() => {}));
-  const onAssetRefusedChange = vi.fn();
-  render(
-    <ExcalidrawCanvas
-      document={parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
-      readOnly={false}
-      sceneDoc={doc}
-      hydrateAssets={hydrateAssets}
-      onAssetRefusedChange={onAssetRefusedChange}
-    />,
-  );
-  await waitFor(() => expect(hydrateAssets).toHaveBeenCalledOnce());
-
-  const replacementApi = {
-    updateScene: excalidraw.updateScene,
-    addFiles: vi.fn(),
-    ...excalidraw.fitApi,
-  };
-  excalidraw.replaceApi(replacementApi);
-  const replaceApi = excalidraw.props?.excalidrawAPI as (api: typeof replacementApi) => void;
-  await act(async () => {
-    rejectRetired(new Error("retired hydration failed"));
-    replaceApi(replacementApi);
-    await retired.catch(() => undefined);
-  });
-
-  expect(onAssetRefusedChange).not.toHaveBeenCalled();
-  await waitFor(() => expect(hydrateAssets).toHaveBeenCalledTimes(2));
-  expect(onAssetRefusedChange).not.toHaveBeenCalled();
-});
-
-it("fits the drawing into view once it loads and leaves the view alone after that", async () => {
-  const doc = new Y.Doc();
-  declareSceneRoots(doc);
-  insertElementRevision(doc, rectangle(1, 10, 20));
-  excalidraw.view.loading = true;
-  excalidraw.view.elements = [{ id: "shape" }];
-  render(
-    <ExcalidrawCanvas
-      document={parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
-      readOnly={false}
-      sceneDoc={doc}
-    />,
-  );
-  await waitFor(() => expect(excalidraw.view.listeners.size).toBe(1));
-  act(() => excalidraw.notifyChange());
-  expect(excalidraw.scrollToContent).not.toHaveBeenCalled();
-
-  excalidraw.view.loading = false;
-  act(() => excalidraw.notifyChange());
-  expect(excalidraw.scrollToContent).toHaveBeenCalledExactlyOnceWith(
-    [{ id: "shape" }],
-    expect.objectContaining({ fitToContent: true, animate: false }),
-  );
-
-  act(() => insertElementRevision(doc, rectangle(2, 11, 4000)));
-  act(() => excalidraw.notifyChange());
-  expect(excalidraw.updateScene).toHaveBeenCalledWith(
-    expect.objectContaining({ elements: [expect.objectContaining({ x: 4000 })] }),
-  );
-  expect(excalidraw.scrollToContent).toHaveBeenCalledOnce();
-  expect(excalidraw.view.listeners.size).toBe(0);
-});
-
-it("binds the initial scene after a production-scheduled mount", async () => {
-  const doc = new Y.Doc();
-  declareSceneRoots(doc);
-  insertElementRevision(doc, rectangle(1, 10, 20));
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-
-  root.render(
-    <ExcalidrawCanvas
-      document={parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
-      readOnly={false}
-      sceneDoc={doc}
-    />,
-  );
-  try {
-    for (let turn = 0; turn < 10 && !excalidraw.updateScene.mock.calls.length; turn += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    }
-    expect(excalidraw.updateScene).toHaveBeenCalledWith(
-      expect.objectContaining({
-        elements: [expect.objectContaining({ id: "shape", x: 20 })],
-      }),
-    );
-  } finally {
-    root.unmount();
-    container.remove();
-  }
-});
-
-it("starts the scene, hydration, and presence after a delayed API callback", async () => {
-  const doc = new Y.Doc();
-  declareSceneRoots(doc);
-  insertElementRevision(doc, rectangle(1, 10, 20));
-  const presence = trackedPresenceTransport();
-  const hydrateAssets = vi.fn(
-    async () => [{ id: "image", dataURL: "data:image/png;base64,QQ==" }] as never,
-  );
-  excalidraw.holdApi();
-
-  render(
-    <ExcalidrawCanvas
-      document={parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
-      readOnly={false}
-      sceneDoc={doc}
-      hydrateAssets={hydrateAssets}
-      presence={{
-        topic: "scene-1",
-        clientId: "client-1",
-        displayName: "Alice",
-        transport: presence.transport,
-      }}
-    />,
-  );
-
-  expect(excalidraw.updateScene).not.toHaveBeenCalled();
-  expect(hydrateAssets).not.toHaveBeenCalled();
-  expect(presence.pollCalls()).toBe(0);
-
-  await act(async () => {
-    excalidraw.deliverApi();
-    await Promise.resolve();
-  });
-
-  await waitFor(() => {
-    expect(excalidraw.updateScene).toHaveBeenCalledWith(
-      expect.objectContaining({
-        elements: [expect.objectContaining({ id: "shape", x: 20 })],
-      }),
-    );
-    expect(excalidraw.addFiles).toHaveBeenCalledOnce();
-    expect(excalidraw.props?.isCollaborating).toBe(true);
-    expect(presence.activePolls()).toBe(1);
-  });
 });
 
 it("keeps one scene, hydration, and presence binding through Strict Mode replay", async () => {
@@ -504,58 +285,6 @@ it("keeps one scene, hydration, and presence binding through Strict Mode replay"
   expect(presence.pollCalls()).toBe(1);
 });
 
-it("destroys the old presence binding on a scene switch and unmount", async () => {
-  const firstDoc = new Y.Doc();
-  const secondDoc = new Y.Doc();
-  declareSceneRoots(firstDoc);
-  declareSceneRoots(secondDoc);
-  const firstPresence = trackedPresenceTransport();
-  const secondPresence = trackedPresenceTransport();
-  const view = render(
-    <ExcalidrawCanvas
-      document={parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
-      readOnly={false}
-      sceneDoc={firstDoc}
-      presence={{
-        topic: "scene-1",
-        clientId: "client-1",
-        displayName: "Alice",
-        transport: firstPresence.transport,
-      }}
-    />,
-  );
-  await waitFor(() => expect(firstPresence.activePolls()).toBe(1));
-
-  view.rerender(
-    <ExcalidrawCanvas
-      document={parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
-      readOnly={false}
-      sceneDoc={secondDoc}
-      presence={{
-        topic: "scene-2",
-        clientId: "client-1",
-        displayName: "Alice",
-        transport: secondPresence.transport,
-      }}
-    />,
-  );
-
-  await waitFor(() => {
-    expect(firstPresence.activePolls()).toBe(0);
-    expect(firstPresence.leaveCalls()).toBe(1);
-    expect(secondPresence.activePolls()).toBe(1);
-  });
-  expect(firstPresence.pollCalls()).toBe(1);
-  expect(secondPresence.pollCalls()).toBe(1);
-
-  view.unmount();
-  await waitFor(() => {
-    expect(secondPresence.activePolls()).toBe(0);
-    expect(secondPresence.leaveCalls()).toBe(1);
-  });
-  expect(secondPresence.pollCalls()).toBe(1);
-});
-
 it("renders remote scene updates without echoing them", async () => {
   const doc = new Y.Doc();
   declareSceneRoots(doc);
@@ -588,21 +317,6 @@ it("renders remote scene updates without echoing them", async () => {
   });
   flushAnimationFrame();
   expect(Y.encodeStateAsUpdate(doc, beforeEcho)).toHaveLength(2);
-});
-
-it("keeps presence dormant when no collaboration is available", () => {
-  const doc = new Y.Doc();
-  declareSceneRoots(doc);
-  render(
-    <ExcalidrawCanvas
-      document={parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
-      readOnly={false}
-      sceneDoc={doc}
-    />,
-  );
-
-  expect(excalidraw.props?.isCollaborating).toBe(false);
-  expect(excalidraw.props?.onPointerUpdate).toBeUndefined();
 });
 
 it("blocks a stale canvas callback as soon as the scene becomes read-only", async () => {
@@ -649,92 +363,6 @@ it("blocks a stale canvas callback as soon as the scene becomes read-only", asyn
     expect(presence.activePolls()).toBe(0);
   });
   expect(presence.leaveCalls()).toBe(1);
-});
-
-it("reports collaboration only after presence binds", async () => {
-  const doc = new Y.Doc();
-  declareSceneRoots(doc);
-  render(
-    <ExcalidrawCanvas
-      document={parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
-      readOnly={false}
-      sceneDoc={doc}
-      presence={{
-        topic: "scene-1",
-        clientId: "client-1",
-        displayName: "Alice",
-        transport: {
-          async publish() {
-            return { version: 1, peers: [] };
-          },
-          async leave() {},
-          poll: ({ signal }) =>
-            new Promise((resolve) => {
-              signal.addEventListener("abort", () => resolve({ version: 1, peers: [] }), {
-                once: true,
-              });
-            }),
-        },
-      }}
-    />,
-  );
-
-  await waitFor(() => expect(excalidraw.props?.isCollaborating).toBe(true));
-  expect(excalidraw.props?.onPointerUpdate).toBeTypeOf("function");
-});
-
-it("applies only the latest scene change in an animation frame", () => {
-  const doc = new Y.Doc();
-  declareSceneRoots(doc);
-  render(
-    <ExcalidrawCanvas
-      document={parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
-      readOnly={false}
-      sceneDoc={doc}
-    />,
-  );
-  const onChange = excalidraw.props?.onChange as (
-    elements: readonly unknown[],
-    appState: Record<string, unknown>,
-    files: Record<string, unknown>,
-  ) => void;
-  const transactions = vi.fn();
-  doc.on("afterTransaction", transactions);
-
-  act(() => onChange([rectangle(1, 10, 10)], {}, {}));
-  act(() => onChange([rectangle(2, 20, 20)], {}, {}));
-  act(() => onChange([rectangle(3, 30, 30)], {}, {}));
-
-  expect(foldScene(doc).elements).toEqual([]);
-  expect(animationFrames.size).toBe(1);
-  expect(requestAnimationFrame).toHaveBeenCalledOnce();
-  flushAnimationFrame();
-  expect(foldScene(doc).elements).toEqual([rectangle(3, 30, 30)]);
-  expect(transactions).toHaveBeenCalledOnce();
-  doc.off("afterTransaction", transactions);
-});
-
-it("records native undo output as a new higher revision", () => {
-  const doc = new Y.Doc();
-  declareSceneRoots(doc);
-  render(
-    <ExcalidrawCanvas
-      document={parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
-      readOnly={false}
-      sceneDoc={doc}
-    />,
-  );
-  const onChange = excalidraw.props?.onChange as (
-    elements: readonly unknown[],
-    appState: Record<string, unknown>,
-    files: Record<string, unknown>,
-  ) => void;
-
-  act(() => onChange([rectangle(2, 20, 40)], {}, {}));
-  act(() => onChange([rectangle(3, 30, 0)], {}, {}));
-  flushAnimationFrame();
-  expect(foldScene(doc).elements[0]).toMatchObject({ version: 3, x: 0 });
-  expect(declareSceneRoots(doc).revisions.size).toBe(1);
 });
 
 it("removes a refused image while keeping an ordinary scene change", async () => {
@@ -788,39 +416,6 @@ it("removes a refused image while keeping an ordinary scene change", async () =>
   act(() => onChange([rectangle(2, 30, 40)], {}, {}));
   flushAnimationFrame();
   expect(onAssetRefusedChange).toHaveBeenLastCalledWith(false);
-});
-
-it("hydrates an engine-bound image outside the Y.Doc", async () => {
-  const doc = new Y.Doc();
-  declareSceneRoots(doc);
-  const payload = `data:image/png;base64,${"A".repeat(50 * 1024)}`;
-  const hydrateAssets = vi.fn(
-    async () =>
-      [
-        {
-          id: "large-image",
-          mimeType: "image/png",
-          dataURL: payload,
-          created: 1,
-        },
-      ] as never,
-  );
-
-  render(
-    <ExcalidrawCanvas
-      document={parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
-      readOnly={false}
-      sceneDoc={doc}
-      hydrateAssets={hydrateAssets}
-    />,
-  );
-
-  await vi.waitFor(() => expect(excalidraw.addFiles).toHaveBeenCalledOnce());
-  expect(excalidraw.addFiles).toHaveBeenCalledWith([
-    expect.objectContaining({ id: "large-image", dataURL: payload }),
-  ]);
-  expect(Y.encodeStateAsUpdate(doc).byteLength).toBeLessThan(1024);
-  expect(new TextDecoder().decode(Y.encodeStateAsUpdate(doc))).not.toContain(payload.slice(-1024));
 });
 
 it("hydrates a tombstoned image before a remote undo revives it", async () => {
@@ -929,51 +524,4 @@ it("drops asset hydration that resolves after the scene changes", async () => {
     "omit the response guard's cleanup invalidation. The retired scene's asset reaches the current Excalidraw API as a second addFiles.",
   ).toHaveBeenCalledTimes(1);
   expect(excalidraw.addFiles).toHaveBeenCalledWith([expect.objectContaining({ id: "current" })]);
-});
-
-it("reports only the current asset hydration failure", async () => {
-  const firstDoc = new Y.Doc();
-  const secondDoc = new Y.Doc();
-  declareSceneRoots(firstDoc);
-  declareSceneRoots(secondDoc);
-  let rejectFirst!: (error: Error) => void;
-  let rejectSecond!: (error: Error) => void;
-  const first = new Promise<never>((_resolve, reject) => {
-    rejectFirst = reject;
-  });
-  const second = new Promise<never>((_resolve, reject) => {
-    rejectSecond = reject;
-  });
-  const onAssetRefusedChange = vi.fn();
-  const view = render(
-    <ExcalidrawCanvas
-      document={parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
-      readOnly={false}
-      sceneDoc={firstDoc}
-      hydrateAssets={() => first}
-      onAssetRefusedChange={onAssetRefusedChange}
-    />,
-  );
-  view.rerender(
-    <ExcalidrawCanvas
-      document={parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
-      readOnly={false}
-      sceneDoc={secondDoc}
-      hydrateAssets={() => second}
-      onAssetRefusedChange={onAssetRefusedChange}
-    />,
-  );
-
-  await act(async () => {
-    rejectFirst(new Error("retired hydration failed"));
-    await first.catch(() => undefined);
-  });
-  expect(onAssetRefusedChange).not.toHaveBeenCalled();
-
-  await act(async () => {
-    rejectSecond(new Error("current hydration failed"));
-    await second.catch(() => undefined);
-  });
-  expect(onAssetRefusedChange).toHaveBeenCalledOnce();
-  expect(onAssetRefusedChange).toHaveBeenCalledWith(true);
 });

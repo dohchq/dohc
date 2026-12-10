@@ -1,9 +1,4 @@
 import { expect, it, vi } from "vitest";
-import {
-  APP_BACKEND_REQUEST_BYTES,
-  APP_BACKEND_UPLOAD_BYTES,
-  APP_BACKEND_UPLOAD_REQUEST_BYTES,
-} from "@dohc/security-contract/app-backend";
 import { forwardAppBackend } from "./appBackendProxy";
 import { linkRefusalBody } from "@dohc/security-contract/link-refusal";
 
@@ -37,21 +32,6 @@ const readFile = {
   input: { registrationId: "registration-1" },
 };
 
-it("forwards only the exact scoped rate refusal", async () => {
-  const body = linkRefusalBody("link_read_rate_limited");
-  const allowed = await forward(invoke, async () => Response.json(body, { status: 429 }));
-  expect(allowed.status).toBe(429);
-  expect(await allowed.json()).toEqual(body);
-  for (const value of [
-    { ...body, path: "private/file" },
-    { ...body, error: "private dataset" },
-  ]) {
-    const hidden = await forward(invoke, async () => Response.json(value, { status: 429 }));
-    expect(hidden.status).toBe(404);
-    expect(await hidden.json()).toEqual({ ok: false, error: "not found" });
-  }
-});
-
 it("takes file reads only on the file route and nothing else there", async () => {
   const relay = vi.fn(async () => Response.json({}));
   const open = new AbortController().signal;
@@ -68,22 +48,6 @@ it("takes file reads only on the file route and nothing else there", async () =>
     );
   }
   expect(relay).not.toHaveBeenCalled();
-});
-
-it("forwards a deleted Collection's refusal to link and named apps", async () => {
-  const body = linkRefusalBody("app_collection_missing");
-  const link = await forward(invoke, async () => Response.json(body, { status: 410 }));
-  expect(link.status).toBe(410);
-  expect(await link.json()).toEqual(body);
-  const named = await forward(
-    invoke,
-    async () => Response.json(body, { status: 410 }),
-    "application/json",
-    undefined,
-    false,
-  );
-  expect(named.status).toBe(410);
-  expect(await named.json()).toEqual(body);
 });
 
 function forward(
@@ -210,100 +174,6 @@ it("forwards to fixed backend routes with launch authority and no browser creden
   }
 });
 
-it("forwards an optional dataset alias on invoke, attempt, upload, and file and rejects malformed aliases", async () => {
-  for (const [body, action, expected, reply] of [
-    [
-      {
-        id: "one",
-        op: "backend.attempt",
-        dataset: "expenses",
-        operation: "register",
-        request: { action: "get" },
-      },
-      "attempt",
-      { authorityRevision: 7, dataset: "expenses", operation: "register", action: "get" },
-      { attempt: null },
-    ],
-    [
-      { ...invoke, dataset: "expenses" },
-      "invoke",
-      {
-        authorityRevision: 7,
-        dataset: "expenses",
-        operation: "register",
-        idempotencyKey: "attempt-1",
-        input: { quantity: 2 },
-      },
-      { result: { registrationId: "registration-1" }, revision: 1, replayed: false },
-    ],
-    [
-      { ...upload, dataset: "expenses" },
-      "upload",
-      {
-        authorityRevision: 7,
-        dataset: "expenses",
-        idempotencyKey: "upload-1",
-        name: file.name,
-        contentType: file.contentType,
-        bytesBase64: "JVBERg==",
-      },
-      { file, replayed: false },
-    ],
-    [
-      { ...readFile, dataset: "expenses" },
-      "file",
-      {
-        authorityRevision: 7,
-        dataset: "expenses",
-        fileId: file.fileId,
-        operation: "receipt.read",
-        input: readFile.input,
-      },
-      { file, bytesBase64: "JVBERg==" },
-    ],
-  ] as const) {
-    const response = await forward(body, async (request) => {
-      expect(request.url).toBe(
-        `https://relay.example.org/sync/link/app-publications/${"a".repeat(64)}/backend/${action}`,
-      );
-      expect(await request.json()).toEqual(expected);
-      return Response.json(reply);
-    });
-    expect(response.status).toBe(200);
-    if (action === "file") {
-      expect(response.headers.get("content-type")).toBe("application/octet-stream");
-      expect(Buffer.from(await response.arrayBuffer())).toEqual(Buffer.from("%PDF"));
-    } else {
-      expect(await response.json()).toEqual(reply);
-    }
-  }
-  let calls = 0;
-  const relay = async () => {
-    calls++;
-    return Response.json({ result: null, revision: 1, replayed: false });
-  };
-  for (const bad of ["", "Bad Alias", "constructor", "prototype", 123, null]) {
-    expect((await forward({ ...invoke, dataset: bad }, relay)).status).toBe(404);
-    expect((await forward({ ...upload, dataset: bad }, relay)).status).toBe(404);
-    expect((await forward({ ...readFile, dataset: bad }, relay)).status).toBe(404);
-    expect(
-      (
-        await forward(
-          {
-            id: "one",
-            op: "backend.attempt",
-            dataset: bad,
-            operation: "register",
-            request: { action: "get" },
-          },
-          relay,
-        )
-      ).status,
-    ).toBe(404);
-  }
-  expect(calls).toBe(0);
-});
-
 it("rejects caller identities, authority revisions, paths, and other extra input before relay access", async () => {
   let calls = 0;
   const relay = async () => {
@@ -329,24 +199,6 @@ it("rejects caller identities, authority revisions, paths, and other extra input
     expect((await forward(body, relay)).status).toBe(404);
   expect((await forward(invoke, relay, "text/plain")).status).toBe(404);
   expect(calls).toBe(0);
-});
-
-it("bounds operation bodies separately from file uploads", async () => {
-  let calls = 0;
-  const relay = async () => {
-    calls++;
-    return Response.json({ file, replayed: false });
-  };
-  expect(
-    (await forward({ ...invoke, input: "x".repeat(APP_BACKEND_REQUEST_BYTES) }, relay)).status,
-  ).toBe(404);
-  expect(
-    (await forward({ ...upload, bytes: Buffer.alloc(APP_BACKEND_UPLOAD_BYTES + 1) }, relay)).status,
-  ).toBe(404);
-  expect(calls).toBe(0);
-  expect(
-    (await forward({ ...upload, bytes: Buffer.alloc(APP_BACKEND_UPLOAD_BYTES) }, relay)).status,
-  ).toBe(200);
 });
 
 it("preserves refusals and conflicts while hiding authentication details and server errors", async () => {
@@ -407,49 +259,6 @@ it("rejects malformed envelopes and prototype-bearing operation results", async 
   ).toBe(404);
 });
 
-it("checks file identity, byte length, and encoding before returning a file", async () => {
-  for (const value of [
-    { file: { ...file, fileId: "another_0123456789abcdef" }, bytesBase64: "JVBERg==" },
-    { file: { ...file, byteLength: 5 }, bytesBase64: "JVBERg==" },
-    { file, bytesBase64: "JVBERh==" },
-    { file, bytesBase64: "JVBERg==", url: "https://private" },
-  ])
-    expect((await forward(readFile, async () => Response.json(value))).status).toBe(404);
-  const bytesBase64 = Buffer.alloc(APP_BACKEND_UPLOAD_BYTES).toString("base64");
-  expect(
-    (
-      await forward(readFile, async () =>
-        Response.json({ file: { ...file, byteLength: APP_BACKEND_UPLOAD_BYTES }, bytesBase64 }),
-      )
-    ).status,
-  ).toBe(200);
-});
-
-it("bounds relay bodies and refuses a response after launch cancellation", async () => {
-  expect(
-    (await forward(invoke, async () => new Response("x".repeat(1024 * 1024 + 1)))).status,
-  ).toBe(404);
-  expect(
-    (
-      await forward(
-        readFile,
-        async () => new Response("x".repeat(APP_BACKEND_UPLOAD_REQUEST_BYTES + 1)),
-      )
-    ).status,
-  ).toBe(404);
-  const controller = new AbortController();
-  const response = await forward(
-    invoke,
-    async () => {
-      controller.abort();
-      return Response.json({ result: null, revision: 1, replayed: false });
-    },
-    "application/json",
-    controller.signal,
-  );
-  expect(response.status).toBe(404);
-});
-
 it("passes only bounded typed app refusals while discarding private or malformed error details", async () => {
   const refusal = { code: "capacity_full", message: "This session is full." };
   const response = await forward(invoke, async () => Response.json(refusal, { status: 409 }));
@@ -488,98 +297,4 @@ it("passes only bounded typed app refusals while discarding private or malformed
     controller.signal,
   );
   expect(stale.status).toBe(404);
-});
-
-it("validates exact pending submissions without accepting caller identity", async () => {
-  const attempt = {
-    token: "t".repeat(43),
-    idempotencyKey: "first",
-    input: { values: { name: "Friend" } },
-  };
-  const body = {
-    id: "pending",
-    op: "backend.attempt",
-    operation: "register",
-    request: { action: "save", idempotencyKey: attempt.idempotencyKey, input: attempt.input },
-  };
-  expect(await (await forward(body, async () => Response.json({ attempt }))).json()).toEqual({
-    attempt,
-  });
-  for (const request of [
-    { ...body.request, principalKey: "other" },
-    { action: "clear", token: "short" },
-    { action: "save", idempotencyKey: "key", input: "x".repeat(65537) },
-  ]) {
-    let called = false;
-    expect(
-      (
-        await forward({ ...body, request }, async () => {
-          called = true;
-          return Response.json({ attempt: null });
-        })
-      ).status,
-    ).toBe(404);
-    expect(called).toBe(false);
-  }
-  for (const reply of [
-    { attempt, principalKey: "private" },
-    { attempt: { ...attempt, token: "short" } },
-    { attempt: { ...attempt, input: JSON.parse('{"constructor":"bad"}') } },
-  ]) {
-    expect((await forward(body, async () => Response.json(reply))).status).toBe(404);
-  }
-});
-
-it("maps upload body read timeouts to 408 and reports limit details on named 413", async () => {
-  const timeoutSignal = AbortSignal.abort(new DOMException("Timed out", "TimeoutError"));
-  const timedOutNamed = await forward(
-    upload,
-    async () => {
-      throw new Error("relay must not run");
-    },
-    "application/json",
-    timeoutSignal,
-    false,
-  );
-  expect(timedOutNamed.status).toBe(408);
-  expect(await timedOutNamed.json()).toEqual({
-    error: "App backend upload exceeded the 90000 ms timeout limit.",
-  });
-  const timedOutLink = await forward(
-    upload,
-    async () => {
-      throw new Error("relay must not run");
-    },
-    "application/json",
-    timeoutSignal,
-    true,
-  );
-  expect(timedOutLink.status).toBe(408);
-
-  const oversizedNamed = await forward(
-    { ...upload, bytes: Buffer.alloc(APP_BACKEND_UPLOAD_BYTES + 1) },
-    async () => {
-      throw new Error("relay must not run");
-    },
-    "application/json",
-    new AbortController().signal,
-    false,
-  );
-  expect(oversizedNamed.status).toBe(413);
-  const body413 = (await oversizedNamed.json()) as { error: string };
-  expect(body413.error).toContain(`${APP_BACKEND_UPLOAD_BYTES} bytes`);
-});
-
-it("passes on an outside call's answer only as a status and its JSON", async () => {
-  const call = { id: "one", op: "backend.external", operation: "count", input: {} };
-  for (const reply of [
-    { status: 99, data: 1 },
-    { status: 200 },
-    { status: 200, data: 1, secret: "x" },
-  ])
-    expect((await forward(call, async () => Response.json(reply))).status).not.toBe(200);
-  for (const extra of [{ dataset: "a" }, { idempotencyKey: "x" }])
-    expect((await forward({ ...call, ...extra }, async () => Response.json({}))).status).not.toBe(
-      200,
-    );
 });

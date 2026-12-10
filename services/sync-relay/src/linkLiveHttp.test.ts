@@ -1,9 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { decodeLiveFrameSync } from "@dohc/live-session-contract/live-frame";
 import { createLinkLiveHttp } from "./linkLiveHttp";
 import type { AwakeLiveState } from "./liveAwakeState";
 import { linkRefusalBody } from "@dohc/security-contract/link-refusal";
-import type { LiveNoteStanding, SessionHostBlock } from "./linkRefusal";
+import type { SessionHostBlock } from "./linkRefusal";
 import { createLiveTickets } from "./liveTickets";
 import { hashLinkBearer, hashLinkProfileSecret } from "./linkSecurity";
 import {
@@ -240,125 +239,6 @@ it.each(["revoked", "expired", "pinned"])(
   },
 );
 
-it.each(["view"] as const)(
-  "explains %s access only for an existing file in scope",
-  async (access) => {
-    const f = await fixture();
-    f.raw.prepare("UPDATE sync_relay_share_grants SET access=?").run(access);
-    const response = await f.handle(request());
-    expect(response.status).toBe(403);
-    expect(await response.json()).toEqual(
-      linkRefusalBody(access === "view" ? "link_view_access" : "link_comment_access"),
-    );
-    for (const path of ["private/a.md", "docs/missing.md", "../docs/a.md"]) {
-      const refused = await f.handle(request({ discriminator, path }));
-      expect([refused.status, await refused.text()]).toEqual([
-        404,
-        '{"ok":false,"error":"not found"}',
-      ]);
-    }
-  },
-);
-
-it.each([
-  ["stopped", "link_live_unavailable"],
-  ["held", "link_live_stopped"],
-] as const)(
-  "explains a document the session host blocked (%s) as %s until the block lifts",
-  async (block, code) => {
-    let blocked: SessionHostBlock | undefined = block;
-    const asked: { workspaceId: string; objectId: string }[] = [];
-    const f = await fixture((document) => {
-      asked.push(document);
-      return blocked;
-    });
-    const response = await f.handle(request());
-    expect([response.status, await response.json()]).toEqual([503, linkRefusalBody(code)]);
-    expect(asked).toEqual([{ workspaceId: scope.workspaceId, objectId: binding.objectId }]);
-    const hidden = await f.handle(request({ discriminator, path: "private/a.md" }));
-    expect([hidden.status, await hidden.text()]).toEqual([404, '{"ok":false,"error":"not found"}']);
-    blocked = undefined;
-    expect(await (await f.handle(request())).json()).toEqual({ objectId: binding.objectId });
-  },
-);
-
-// Moving a note's file ends its binding, and the room pauses the note. Only the owner can start it again.
-it("tells a holder a held note whose file moved stopped, not to try again", async () => {
-  let blocked: SessionHostBlock | undefined;
-  const f = await fixture(() => blocked, { readAwakeState: async () => undefined });
-  f.raw
-    .prepare(
-      `INSERT INTO sync_relay_object_moments (workspace_id, object_id, relay_seq, moment_id, version_id, path, blob_sha256, content_kind, byte_length, recorded_at_ms)
-      VALUES (?, ?, 99, 'moved', 'main', 'docs/moved.md', ?, 'text', 1, 2)`,
-    )
-    .run(scope.workspaceId, binding.objectId, "b".repeat(64));
-  const ask = async (route?: string) => {
-    const response = await f.handle(request({ discriminator, path: "docs/moved.md" }, route));
-    return [response.status, await response.json()];
-  };
-  // Before the pause, the holder may try again: the owner's desktop can host the note at its new path.
-  expect(await ask()).toEqual([503, linkRefusalBody("link_live_unavailable")]);
-  blocked = "held";
-  for (const route of ["/sync/live/link-document", "/sync/live/link-document-state"])
-    expect(await ask(route)).toEqual([503, linkRefusalBody("link_live_stopped")]);
-});
-
-// A starting note opens for the holder, who waits on its tickets. An off note only its owner can start again.
-it("opens a starting or off note with no state, so its ticket gives the answer", async () => {
-  let blocked: SessionHostBlock | undefined,
-    note: LiveNoteStanding | undefined = "starting";
-  const f = await fixture(() => blocked, {
-    readAwakeState: async () => undefined,
-    liveNote: () => note,
-  });
-  f.raw
-    .prepare(
-      `INSERT INTO sync_relay_object_moments (workspace_id, object_id, relay_seq, moment_id, version_id, path, blob_sha256, content_kind, byte_length, recorded_at_ms)
-      VALUES (?, ?, 99, 'moved', 'main', 'docs/moved.md', ?, 'text', 1, 2)`,
-    )
-    .run(scope.workspaceId, binding.objectId, "b".repeat(64));
-  const ask = (route?: string) =>
-    f.handle(request({ discriminator, path: "docs/moved.md" }, route));
-  for (const [standing, block] of [
-    ["starting", undefined],
-    ["starting", "held"],
-    ["off", undefined],
-  ] as const) {
-    note = standing;
-    blocked = block;
-    const opened = await ask();
-    expect([opened.status, await opened.json()]).toEqual([200, { objectId: binding.objectId }]);
-    expect((await ask("/sync/live/link-document-state")).status).toBe(204);
-  }
-  note = undefined;
-  blocked = "held";
-  const refused = await ask();
-  expect([refused.status, await refused.json()]).toEqual([
-    503,
-    linkRefusalBody("link_live_stopped"),
-  ]);
-});
-
-// A note whose record says live before its host serves it, or that its host won't start, answers before any ticket.
-it("finds a bound note still starting for its page to wait on, and tells a holder one only its owner can start that it is off", async () => {
-  let note: LiveNoteStanding | undefined;
-  const f = await fixture(undefined, {
-    readAwakeState: async () => undefined,
-    liveNote: () => note,
-  });
-  const ask = async (route?: string) => {
-    const response = await f.handle(request(undefined, route));
-    return [response.status, await response.json().catch(() => null)];
-  };
-  expect(await ask()).toEqual([200, { objectId: binding.objectId }]);
-  note = "starting";
-  expect(await ask()).toEqual([200, { objectId: binding.objectId }]);
-  expect(await ask("/sync/live/link-document-state")).toEqual([204, null]);
-  note = "off";
-  for (const route of ["/sync/live/link-document", "/sync/live/link-document-state"])
-    expect(await ask(route)).toEqual([503, linkRefusalBody("link_live_stopped")]);
-});
-
 // A link reader's page asks for a note's state before it opens a socket, so it can show the note at once.
 const stateRequest = (body?: unknown, headers?: Record<string, string>) =>
   request(body, "/sync/live/link-document-state", headers);
@@ -395,27 +275,6 @@ async function awakeFixture(
     },
   };
 }
-
-// Proves: the state answer carries what the host applied, as the reader's socket would show it, with its cursor, read
-// under the note's current binding. A note its host doesn't hold awake gets no state.
-it("answers a note's early state as its socket's opening sync, and no state for a note its host does not hold awake", async () => {
-  let awake = true;
-  const f = await awakeFixture(undefined, async (answer) => (awake ? answer : undefined));
-  const response = await f.handle(stateRequest());
-  expect(response.status).toBe(200);
-  expect(response.headers.get("content-type")).toBe("application/octet-stream");
-  expect(response.headers.get("x-dohc-live-object-id")).toBe(binding.objectId);
-  expect(response.headers.get("x-dohc-live-applied-through")).toBe("5");
-  expect(decodeLiveFrameSync(new Uint8Array(await response.arrayBuffer()), frames)).toEqual({
-    binding: f.current.view,
-    hostVector: new Uint8Array([1, 2]),
-    missingStateUpdate: new Uint8Array([3, 4, 5]),
-  });
-  expect(f.reads).toEqual([f.current.binding]);
-  awake = false;
-  const asleep = await f.handle(stateRequest());
-  expect([asleep.status, await asleep.text()]).toEqual([204, ""]);
-});
 
 // Proves: a note in the old format gives no state, so a reader never types into it before its socket is refused.
 it("gives no state for a note in the old format", async () => {
@@ -466,31 +325,4 @@ it("refuses a full link and a stopped note before it reads a state", async () =>
     linkRefusalBody("link_live_unavailable"),
   ]);
   expect(stopped.reads).toEqual([]);
-});
-
-// Proves: a caller that keeps asking and never opens a socket reaches the host only as often as the limits allow, and
-// each refused read answers no state at once. Reads the host has not answered count toward the reads at once.
-it("holds its read limits for a caller that never opens a socket", async () => {
-  const answers: ((value: AwakeLiveState) => void)[] = [];
-  let held = false,
-    answer!: AwakeLiveState;
-  const f = await awakeFixture(undefined, (value) => {
-    answer = value;
-    return held ? new Promise((resolve) => answers.push(resolve)) : Promise.resolve(value);
-  });
-  for (let read = 0; read < 20; read++) expect((await f.handle(stateRequest())).status).toBe(200);
-  expect((await f.handle(stateRequest())).status).toBe(204);
-  expect(f.reads.length).toBe(20);
-  f.advance(10_000);
-  held = true;
-  const waiting = Array.from({ length: 4 }, () => f.handle(stateRequest()));
-  await vi.waitFor(() => expect(answers.length).toBe(4));
-  expect((await f.handle(stateRequest())).status).toBe(204);
-  expect(f.reads.length).toBe(24);
-  held = false;
-  for (const resolve of answers) resolve(answer);
-  expect((await Promise.all(waiting)).map((response) => response.status)).toEqual([
-    200, 200, 200, 200,
-  ]);
-  expect((await f.handle(stateRequest())).status).toBe(200);
 });

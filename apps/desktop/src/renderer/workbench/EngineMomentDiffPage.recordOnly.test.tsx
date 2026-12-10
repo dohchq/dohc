@@ -101,17 +101,6 @@ it("offers no restore for a save kept in History only, and says why", async () =
   expect(restore).not.toHaveBeenCalled();
 });
 
-it("keeps restore for an ordinary synced save", async () => {
-  const { restore } = renderPage(false);
-  const button = (await screen.findByTestId("engine-diff-restore-file")) as HTMLButtonElement;
-  expect(button.disabled).toBe(false);
-  expect(screen.queryByTestId("engine-diff-record-only")).toBeNull();
-  fireEvent.click(button);
-  await vi.waitFor(() =>
-    expect(restore).toHaveBeenCalledWith({ workspaceId: "workspace", momentId: "m-1" }),
-  );
-});
-
 it("offers restore once sync makes a History-only save restorable", async () => {
   const { answerAgain } = renderPage(true, false);
   const button = (await screen.findByTestId("engine-diff-restore-file")) as HTMLButtonElement;

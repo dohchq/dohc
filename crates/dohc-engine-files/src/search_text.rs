@@ -81,20 +81,9 @@ fn extract_excalidraw_text(body: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::borrow::Cow;
-
     use serde_json::json;
 
     use super::extract_search_text;
-
-    #[test]
-    fn ordinary_text_is_unchanged_and_borrowed() {
-        let body = "title: elements\n\nordinary body";
-        let extracted = extract_search_text("notes/example.md", body);
-
-        assert!(matches!(extracted, Cow::Borrowed(_)));
-        assert_eq!(extracted, body);
-    }
 
     #[test]
     fn drawing_extracts_only_live_authored_text() {

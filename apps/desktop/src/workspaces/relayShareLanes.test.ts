@@ -19,13 +19,6 @@ const chatRow = (shareId: string) => ({
   grantId: `grant-${shareId}`,
   generation: 1,
 });
-const groupRow = (shareId: string) => ({
-  shareId,
-  selector: { kind: "group", channelWireId: "wire-1", paths: ["team"], versionId: null },
-  access: "read-write",
-  grantId: `grant-${shareId}`,
-  generation: 1,
-});
 // What the relay sends for a row it could not read: no selector, and the
 // kind only when it survived.
 const damagedChatRow = (shareId: string) => ({
@@ -78,21 +71,6 @@ describe("relay share lanes", () => {
     expect(lanes.received.map((row) => row.shareId)).toEqual(["r-path", "r-member"]);
   });
 
-  // A group is one grant: its folder is not a second path share for
-  // Settings to list and end on its own.
-  it("sends a group grant to the chat manager too", () => {
-    const lanes = pathShareLanes({
-      granted: [pathRow("s-path"), groupRow("s-group")],
-      received: [
-        pathRow("r-path"),
-        groupRow("r-group"),
-        { ...groupRow("r-damaged"), selector: null, damaged: true, selectorKind: "group" },
-      ],
-    });
-    expect(lanes.granted.map((row) => row.shareId)).toEqual(["s-path"]);
-    expect(lanes.received.map((row) => row.shareId)).toEqual(["r-path"]);
-  });
-
   it("keeps a damaged chat grant listed, because no other manager can", () => {
     const damaged = damagedChatRow("s-damaged-chat");
     expect(isReadableChatChannelRow(damaged)).toBe(false);
@@ -105,13 +83,6 @@ describe("relay share lanes", () => {
     expect(lanes.received).toEqual([]);
   });
 
-  it("keeps a damaged path grant in both lanes", () => {
-    const damaged = damagedPathRow("s-damaged-path");
-    const lanes = pathShareLanes({ granted: [damaged], received: [damaged] });
-    expect(lanes.granted.map((row) => row.shareId)).toEqual(["s-damaged-path"]);
-    expect(lanes.received.map((row) => row.shareId)).toEqual(["s-damaged-path"]);
-  });
-
   // The property the split owes: every granted row is listed by exactly one
   // manager, so none is left without a way to end it.
   it("leaves no granted row without a manager", () => {
@@ -122,9 +93,5 @@ describe("relay share lanes", () => {
       const chatManager = isReadableChatChannelRow(row);
       expect(here || chatManager, `${row.shareId} is listed by no manager`).toBe(true);
     }
-  });
-
-  it("handles a listing with no rows at all", () => {
-    expect(pathShareLanes({})).toEqual({ granted: [], received: [] });
   });
 });

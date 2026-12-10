@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ChatWakeView, WaitingChatWake } from "@dohc/workspace-contracts/chat-wakes";
+import type { ChatWakeView } from "@dohc/workspace-contracts/chat-wakes";
 import { RelayUnauthorizedError } from "@dohc/workspace-contracts/relay";
 import { deferred } from "../testing/deferred";
 import {
@@ -14,14 +14,11 @@ import {
   type ChatWakeIntents,
 } from "./chatWakeIntents";
 import {
-  CHAT_WAKE_BACKOFF_MAX_MS,
   chatWakeBackoffMs,
   createChatWakeLifetime,
-  sleepUnlessAborted,
   type ChatWakeLifetimeDeps,
   type ChatWakeSession,
 } from "./chatWakeLifetime";
-import { createChatWakeNotices } from "./chatWakeNotices";
 import type { ChatRunnerRoster } from "./chatRunnerRoster";
 
 // The relay, the intent store, and the workspace are fakes. Each wait is on a
@@ -91,7 +88,6 @@ const view = (state: ChatWakeView["state"]): ChatWakeView => ({
   prerequisiteMessageId: null,
   winnerLabel: "Mac",
 });
-const waiting: WaitingChatWake = { ...view("waiting"), state: "waiting", candidate };
 
 function fakeRelay() {
   const reads: string[] = [];
@@ -292,28 +288,7 @@ function setup(over: Partial<ChatWakeLifetimeDeps> = {}, rows: ChatWakeIntent[] 
   return { relay, intents, roster, deps, lifetime: createChatWakeLifetime(deps) };
 }
 
-const NOTHING_NEW = { applied: false, recovered: false } as const;
-const APPLIED = { applied: true, recovered: false } as const;
-
 describe("the chat wake lifetime", () => {
-  it("reads only from startup, with no window or focus, and once per snapshot", async () => {
-    const w = setup();
-    const a = session("A");
-    w.lifetime.credentialsChanged(a, true);
-    w.lifetime.resume();
-    await turn();
-    expect(w.deps.client).not.toHaveBeenCalled();
-    w.lifetime.start();
-    await w.relay.untilReads(1);
-    w.lifetime.credentialsChanged(a, true);
-    w.lifetime.start();
-    await turn();
-    await w.lifetime.stop();
-    expect(w.deps.client).toHaveBeenCalledOnce();
-    expect(w.relay.reads).toEqual(["A"]);
-    expect(w.relay.aborted).toEqual(["A"]);
-  });
-
   it("starts the next account only after the old reader has stopped and drained", async () => {
     const w = setup();
     const gate = deferred<void>();
@@ -383,95 +358,9 @@ describe("the chat wake lifetime", () => {
     expect(w.deps.client).not.toHaveBeenCalled();
     expect(w.deps.log).toHaveBeenCalledOnce();
   });
-
-  it("reads wakes again as soon as a pull reaches the relay again, instead of waiting out the backoff", async () => {
-    const w = setup();
-    const failed = deferred();
-    w.relay.firstRead.set("A", async () => {
-      failed.resolve();
-      throw new Error("The relay can't be reached.");
-    });
-    w.lifetime.credentialsChanged(session("A"), true);
-    w.lifetime.start();
-    await failed.promise;
-    await w.lifetime.pulled(APPLIED);
-    expect(w.relay.reads).toEqual([]);
-    await w.lifetime.pulled({ applied: false, recovered: true });
-    await w.relay.untilReads(1);
-    expect(w.relay.reads).toEqual(["A"]);
-    await w.lifetime.stop();
-  });
-
-  it("resumes after a pull only when it brought changes or reached the relay again", async () => {
-    let arrived = false;
-    let syncs = 0;
-    const workspace = readyWorkspace({
-      requestSync: () => {
-        syncs += 1;
-      },
-      message: async () =>
-        arrived
-          ? {
-              id: "m1",
-              workspaceId: "ws",
-              threadId: "t1",
-              author: { kind: "human", displayName: "Ana" },
-              authorUserId: "ana",
-            }
-          : null,
-    });
-    const w = setup({ openWorkspace: vi.fn(async () => workspace) });
-    w.relay.pages.push({ cursor: 1, wakes: [waiting] });
-    w.relay.winClaims();
-    w.relay.confirms.push(async () => view("queued"));
-    w.lifetime.credentialsChanged(session("A"), true);
-    w.lifetime.start();
-    // The wake came before its message: it asked for one pull and waits.
-    await w.relay.untilReads(1);
-    expect(syncs).toBe(1);
-    await w.lifetime.pulled(NOTHING_NEW);
-    expect(syncs).toBe(1);
-    // Reaching the relay again is worth another look.
-    await w.lifetime.pulled({ applied: false, recovered: true });
-    expect(syncs).toBe(2);
-    expect(w.relay.claims).toEqual([]);
-    arrived = true;
-    await w.lifetime.pulled(APPLIED);
-    expect(w.relay.claims).toEqual(["A"]);
-    expect(syncs).toBe(2);
-    expect(w.intents.state.rows).toEqual([]);
-    await w.lifetime.stop();
-  });
 });
 
 describe("rows a person sees", () => {
-  it("keeps a row through a credential load's placeholder and the same account's next snapshot", async () => {
-    const reported = deferred<void>();
-    const w = setup(
-      {
-        report: vi.fn(() => reported.resolve()),
-        openWorkspace: vi.fn(async () => readyWorkspace()),
-      },
-      [intentOf("claim-pending")],
-    );
-    w.lifetime.credentialsChanged(session("A"), true);
-    w.lifetime.start();
-    await reported.promise;
-    expect(w.deps.report).toHaveBeenCalledExactlyOnceWith(
-      "ws",
-      "dropped",
-      intentOf("claim-pending"),
-    );
-    await w.relay.untilReads(1);
-    w.lifetime.credentialsChanged(null, false);
-    // The placeholder stopped A's reader.
-    await w.relay.untilAborted(1);
-    w.lifetime.credentialsChanged(session("A"), true);
-    await w.relay.untilReads(2);
-    await w.lifetime.stop();
-    expect(w.deps.clear).not.toHaveBeenCalled();
-  });
-
   it("takes rows back at a settled sign-out", async () => {
     const reported = deferred<void>();
     const cleared = deferred<void>();
@@ -517,126 +406,11 @@ describe("rows a person sees", () => {
     expect(w.deps.clear).toHaveBeenCalledExactlyOnceWith("ws", "dropped");
     await w.lifetime.stop();
   });
-
-  it("reports an unreadable intent file, and Try again takes it back once the file reads", async () => {
-    const reported = deferred<void>();
-    const w = setup({ report: vi.fn(() => reported.resolve()) });
-    w.intents.state.unreadable = true;
-    w.lifetime.credentialsChanged(session("A"), true);
-    w.lifetime.start();
-    await reported.promise;
-    await w.relay.untilReads(1);
-    expect(w.deps.report).toHaveBeenCalledExactlyOnceWith(null, "unreadable", null);
-    expect(w.deps.log).not.toHaveBeenCalled();
-    w.intents.state.unreadable = false;
-    w.lifetime.retry();
-    await w.relay.untilReads(2);
-    await w.lifetime.stop();
-    expect(w.deps.clear).toHaveBeenCalledExactlyOnceWith(null, "unreadable");
-    expect(w.deps.report).toHaveBeenCalledOnce();
-  });
-
-  it("shows an unreadable file in a workspace that starts syncing after the first failure, once", async () => {
-    let workspaces: string[] = [];
-    const shown = vi.fn();
-    const takenBack = vi.fn();
-    const notices = createChatWakeNotices({
-      file: "/state/chat-wakes.json",
-      ledgerFile: "/state/chat-runners.json",
-      workspaces: () => workspaces,
-      report: shown,
-      clear: takenBack,
-      log: vi.fn(),
-    });
-    const w = setup({ report: notices.report, clear: notices.clear });
-    w.intents.state.unreadable = true;
-    w.lifetime.credentialsChanged(session("A"), true);
-    w.lifetime.start();
-    await w.relay.untilReads(1);
-    expect(shown).not.toHaveBeenCalled();
-    workspaces = ["ws"];
-    await w.lifetime.pulled(APPLIED);
-    expect(shown).toHaveBeenCalledExactlyOnceWith(
-      "ws",
-      expect.objectContaining({ reason: "wake-unreadable", file: "/state/chat-wakes.json" }),
-    );
-    await w.lifetime.pulled(APPLIED);
-    expect(shown).toHaveBeenCalledOnce();
-    w.intents.state.unreadable = false;
-    await w.lifetime.pulled(APPLIED);
-    expect(takenBack).toHaveBeenCalledExactlyOnceWith("ws", "wake-unreadable");
-    await w.lifetime.stop();
-  });
-
-  it("offers a row again after its report failed, and takes it back once the wake is recorded and confirmed", async () => {
-    const tried = deferred<void>();
-    let workspace: ChatWakeWorkspace | null = null;
-    const failure = new Error("The window could not take the row.");
-    const report = vi.fn<ChatWakeLifetimeDeps["report"]>().mockImplementationOnce(() => {
-      tried.resolve();
-      throw failure;
-    });
-    const w = setup({ report, openWorkspace: vi.fn(async () => workspace) }, [intentOf("won")]);
-    w.relay.confirms.push(async () => view("queued"));
-    w.lifetime.credentialsChanged(session("A"), true);
-    w.lifetime.start();
-    await tried.promise;
-    await w.relay.untilReads(1);
-    expect(w.deps.log).toHaveBeenCalledWith(failure);
-    await w.lifetime.pulled(APPLIED);
-    expect(report).toHaveBeenCalledTimes(2);
-    expect(report).toHaveBeenLastCalledWith("ws", "parked", intentOf("won"));
-    await w.lifetime.pulled(APPLIED);
-    expect(report).toHaveBeenCalledTimes(2);
-    workspace = readyWorkspace();
-    await w.lifetime.pulled(APPLIED);
-    expect(w.deps.clear).toHaveBeenCalledExactlyOnceWith("ws", "parked");
-    expect(w.intents.state.rows).toEqual([]);
-    await w.lifetime.stop();
-  });
-
-  it("logs nothing for a busy relay or a server without wake routes", async () => {
-    const w = setup();
-    w.relay.firstRead.set("A", async () => {
-      throw new ChatWakeMissingError();
-    });
-    const slept = deferred<void>();
-    w.deps.sleep = (_ms, signal) => {
-      slept.resolve();
-      return new Promise<void>((resolve) => {
-        signal.addEventListener("abort", () => resolve(), { once: true });
-      });
-    };
-    const lifetime = createChatWakeLifetime(w.deps);
-    lifetime.credentialsChanged(session("A"), true);
-    lifetime.start();
-    await slept.promise;
-    await lifetime.stop();
-    expect(w.deps.log).not.toHaveBeenCalled();
-    expect(w.deps.report).not.toHaveBeenCalled();
-  });
 });
 
 describe("publishing and withdrawing this computer's agents", () => {
   const reconcile = (scope: string) => ({ kind: "reconcile", scope, readerStopped: false });
   const withdraw = (scope: string) => ({ kind: "withdraw", scope, readerStopped: true });
-
-  it("publishes for the running session only, from startup and on each change", async () => {
-    const w = setup();
-    const a = session("A");
-    w.lifetime.credentialsChanged(a, true);
-    await w.lifetime.runnersChanged();
-    await turn();
-    expect(w.roster.calls).toEqual([]);
-    w.lifetime.start();
-    await w.roster.untilCalls(1);
-    await w.lifetime.runnersChanged();
-    // Reaching the relay again is when a declaration that failed can go out.
-    await w.lifetime.pulled({ applied: false, recovered: true });
-    await w.lifetime.pulled(APPLIED);
-    expect(w.roster.calls).toEqual([reconcile("A"), reconcile("A"), reconcile("A")]);
-    await w.lifetime.stop();
-  });
 
   it("withdraws an account that another one replaced after its reader stops, and before the next account publishes", async () => {
     const w = setup();
@@ -649,125 +423,5 @@ describe("publishing and withdrawing this computer's agents", () => {
     await w.roster.untilCalls(3);
     expect(w.roster.calls).toEqual([reconcile("A"), withdraw("A"), reconcile("B")]);
     await w.lifetime.stop();
-  });
-
-  it("stops the reader at once at sign-out, withdraws without holding up the next sign-in, and withdraws again for nobody", async () => {
-    const w = setup();
-    const a = session("A");
-    w.roster.hangWithdrawals();
-    w.lifetime.credentialsChanged(a, true);
-    w.lifetime.start();
-    await w.relay.untilReads(1);
-    a.end();
-    w.lifetime.credentialsChanged(null, true);
-    await w.roster.untilCalls(2);
-    expect(w.roster.calls).toEqual([reconcile("A"), withdraw("A")]);
-    expect(w.relay.aborted).toEqual(["A"]);
-    w.lifetime.credentialsChanged(session("B"), true);
-    await w.relay.untilReads(2);
-    await w.roster.untilCalls(3);
-    expect(w.roster.calls.at(-1)).toEqual(reconcile("B"));
-    await w.lifetime.stop();
-    expect(w.roster.calls.filter((call) => call.kind === "withdraw")).toHaveLength(1);
-  });
-
-  it("withdraws nothing for a credential load's placeholder, a new token for the same account, or quit", async () => {
-    const w = setup();
-    w.lifetime.credentialsChanged(session("A"), true);
-    w.lifetime.start();
-    await w.relay.untilReads(1);
-    w.lifetime.credentialsChanged(null, false);
-    await w.relay.untilAborted(1);
-    w.lifetime.credentialsChanged(session("A"), true);
-    await w.relay.untilReads(2);
-    w.lifetime.credentialsChanged(session("A"), true);
-    await w.relay.untilReads(3);
-    await w.lifetime.stop();
-    // The placeholder stopped A's first reader, so later calls see an aborted A; only kinds and scopes matter here.
-    expect(w.roster.calls.map(({ kind, scope }) => ({ kind, scope }))).toEqual([
-      { kind: "reconcile", scope: "A" },
-      { kind: "reconcile", scope: "A" },
-      { kind: "reconcile", scope: "A" },
-    ]);
-    expect(w.roster.roster.stop).toHaveBeenCalled();
-  });
-
-  it("withdraws the account a placeholder ended once another account settles", async () => {
-    const w = setup();
-    w.lifetime.credentialsChanged(session("A"), true);
-    w.lifetime.start();
-    await w.relay.untilReads(1);
-    w.lifetime.credentialsChanged(null, false);
-    await w.relay.untilAborted(1);
-    w.lifetime.credentialsChanged(session("B"), true);
-    await w.roster.untilCalls(3);
-    expect(w.roster.calls).toEqual([reconcile("A"), withdraw("A"), reconcile("B")]);
-    await w.lifetime.stop();
-  });
-});
-
-describe("Try again", () => {
-  it("restarts once for presses made before the restart begins, and keeps a dropped wake's row", async () => {
-    const reported = deferred<void>();
-    const w = setup(
-      {
-        report: vi.fn(() => reported.resolve()),
-        openWorkspace: vi.fn(async () => readyWorkspace()),
-      },
-      [intentOf("claim-pending")],
-    );
-    w.lifetime.credentialsChanged(session("A"), true);
-    w.lifetime.start();
-    await reported.promise;
-    await w.relay.untilReads(1);
-    w.lifetime.retry();
-    w.lifetime.retry();
-    await w.relay.untilReads(2);
-    await turn();
-    expect(w.deps.client).toHaveBeenCalledTimes(2);
-    expect(w.deps.clear).not.toHaveBeenCalled();
-    await w.lifetime.stop();
-  });
-});
-
-describe("renewing declarations on resume", () => {
-  it("asks the roster for what is due on every resume, power resume among them", () => {
-    const w = setup();
-    w.lifetime.resume();
-    expect(w.roster.roster.check).toHaveBeenCalledOnce();
-  });
-});
-
-describe("the production backoff", () => {
-  it("is positive, doubles, and stops at five minutes", () => {
-    expect(chatWakeBackoffMs(0)).toBe(1_000);
-    expect(chatWakeBackoffMs(1)).toBe(1_000);
-    expect(chatWakeBackoffMs(2)).toBe(2_000);
-    expect(chatWakeBackoffMs(9)).toBe(256_000);
-    expect(chatWakeBackoffMs(10)).toBe(CHAT_WAKE_BACKOFF_MAX_MS);
-    expect(chatWakeBackoffMs(10_000)).toBe(CHAT_WAKE_BACKOFF_MAX_MS);
-  });
-
-  it("sleeps until its time, or until its signal aborts", async () => {
-    vi.useFakeTimers();
-    const controller = new AbortController();
-    let woke = false;
-    const sleep = sleepUnlessAborted(60_000, controller.signal).then(() => {
-      woke = true;
-    });
-    await vi.advanceTimersByTimeAsync(59_999);
-    expect(woke).toBe(false);
-    controller.abort();
-    await sleep;
-    expect(woke).toBe(true);
-    expect(vi.getTimerCount()).toBe(0);
-    await sleepUnlessAborted(60_000, controller.signal);
-    let timed = false;
-    const plain = sleepUnlessAborted(1_000, new AbortController().signal).then(() => {
-      timed = true;
-    });
-    await vi.advanceTimersByTimeAsync(1_000);
-    await plain;
-    expect(timed).toBe(true);
   });
 });

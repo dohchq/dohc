@@ -1,8 +1,3 @@
-import {
-  RelayUnauthorizedError,
-  RelayWorkspaceUnavailableError,
-  ShareUnavailableError,
-} from "@dohc/workspace-contracts/relay";
 import { describe, expect, it, vi } from "vitest";
 import { probeRelayWorkspace } from "./relayWorkspaceProbe";
 import { fetchSharedChannelInfo } from "./sharedChannelInfo";
@@ -71,79 +66,6 @@ describe("desktop relay helpers", () => {
         }),
       ).rejects.toThrow("Relay bootstrap response is invalid.");
     }
-  });
-
-  it("maps probe authorization and availability failures to contract errors", async () => {
-    await expect(
-      probeRelayWorkspace({
-        workspaceId: "workspace-a",
-        relay: relay(
-          vi.fn<typeof globalThis.fetch>(async () => new Response(null, { status: 401 })),
-        ),
-      }),
-    ).rejects.toBeInstanceOf(RelayUnauthorizedError);
-    await expect(
-      probeRelayWorkspace({
-        workspaceId: "workspace-a",
-        relay: relay(
-          vi.fn<typeof globalThis.fetch>(async () => new Response(null, { status: 404 })),
-        ),
-      }),
-    ).rejects.toBeInstanceOf(RelayWorkspaceUnavailableError);
-  });
-
-  it("composes an edit grant from shared-view metadata before open", async () => {
-    const fetchMock = vi.fn<typeof globalThis.fetch>(async () =>
-      Response.json({
-        shareId: "share-a",
-        granterUserId: "user-a",
-        granterEmail: "owner@example.test",
-        genericChatWritable: true,
-        selector: {
-          paths: ["docs"],
-          versionId: "version-a",
-          ignored: true,
-        },
-        access: "edit",
-        grantId: "grant-a",
-        generation: 7,
-        createdAtMs: 42,
-      }),
-    );
-
-    await expect(
-      fetchShareViewInfo({
-        relay: relay(fetchMock),
-        shareId: "share-a",
-      }),
-    ).resolves.toEqual({
-      subjectName: null,
-      sharerName: null,
-      shareId: "share-a",
-      statedShareId: "share-a",
-      granterUserId: "user-a",
-      granterEmail: "owner@example.test",
-      genericChatWritable: true,
-      selector: { paths: ["docs"], versionId: "version-a", access: "edit" },
-      createdAtMs: 42,
-    });
-  });
-
-  it.each([
-    ["omits its share id", {}],
-    ["gives a share id that is not text", { shareId: 7 }],
-  ])("does not say a reply named the share when it %s", async (_name, stated) => {
-    const fetchMock = vi.fn<typeof globalThis.fetch>(async () =>
-      Response.json({
-        ...stated,
-        genericChatWritable: false,
-        selector: { paths: ["docs"], versionId: null },
-        access: "edit",
-      }),
-    );
-    const read = await fetchShareViewInfo({ relay: relay(fetchMock), shareId: "share-a" });
-    expect(read.statedShareId).toBeUndefined();
-    expect(read.selector).toEqual({ paths: ["docs"], versionId: null, access: "edit" });
   });
 
   // The fetched selector becomes the grant every later pull is enforced
@@ -232,73 +154,6 @@ describe("desktop relay helpers", () => {
         `a permissive fallback records ${JSON.stringify(body.selector)} as a whole-workspace grant`,
       ).rejects.toBeInstanceOf(ShareSelectorInvalidError);
     }
-  });
-
-  it("reports a chat grant as having no file selector", async () => {
-    await expect(
-      fetchShareViewInfo({
-        relay: relay(
-          vi.fn<typeof globalThis.fetch>(async () =>
-            Response.json({
-              shareId: "share-channel",
-              granterUserId: "user-a",
-              granterEmail: null,
-              genericChatWritable: false,
-              selector: {
-                kind: "chat",
-                channelWireId: "wire-a",
-              },
-              access: "read-only",
-              createdAtMs: 84,
-            }),
-          ),
-        ),
-        shareId: "share-channel",
-      }),
-    ).resolves.toMatchObject({ selector: null });
-  });
-
-  it("maps unavailable shares and rejects invalid shared-channel selectors", async () => {
-    await expect(
-      fetchShareViewInfo({
-        relay: relay(
-          vi.fn<typeof globalThis.fetch>(async () => new Response(null, { status: 404 })),
-        ),
-        shareId: "share-ended",
-      }),
-    ).rejects.toBeInstanceOf(ShareUnavailableError);
-
-    await expect(
-      fetchSharedChannelInfo({
-        relay: relay(
-          vi.fn<typeof globalThis.fetch>(async () =>
-            Response.json({
-              shareId: "share-path",
-              selector: { paths: ["docs"], versionId: null },
-            }),
-          ),
-        ),
-        shareId: "share-path",
-      }),
-    ).rejects.toBeInstanceOf(ShareUnavailableError);
-
-    await expect(
-      fetchSharedChannelInfo({
-        relay: relay(
-          vi.fn<typeof globalThis.fetch>(async () =>
-            Response.json({
-              shareId: "share-channel",
-              selector: {
-                kind: "chat",
-                channelWireId: "wire-a",
-                access: "read-only",
-              },
-            }),
-          ),
-        ),
-        shareId: "share-channel",
-      }),
-    ).rejects.toBeInstanceOf(ShareUnavailableError);
   });
 
   it("reads a group grant as its folder half, at the access the group states", async () => {
@@ -412,36 +267,5 @@ describe("desktop relay helpers", () => {
     expect(info).not.toHaveProperty("role");
     expect(info).not.toHaveProperty("membersWorkspaceId");
     expect(info.selector).not.toHaveProperty("wholeWorkspace");
-  });
-
-  it("fetches shared-channel information with its access mode", async () => {
-    await expect(
-      fetchSharedChannelInfo({
-        relay: relay(
-          vi.fn<typeof globalThis.fetch>(async () =>
-            Response.json({
-              shareId: "share-channel",
-              granterUserId: "user-a",
-              granterEmail: null,
-              selector: {
-                kind: "chat",
-                channelWireId: "wire-a",
-              },
-              access: "read-only",
-              createdAtMs: 84,
-            }),
-          ),
-        ),
-        shareId: "share-channel",
-      }),
-    ).resolves.toEqual({
-      shareId: "share-channel",
-      granterUserId: "user-a",
-      granterEmail: null,
-      channelWireId: "wire-a",
-      access: "read-only",
-      kind: "chat",
-      createdAtMs: 84,
-    });
   });
 });

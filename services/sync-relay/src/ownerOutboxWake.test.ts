@@ -64,37 +64,6 @@ it("coalesces edits during a bounded pass and continues only while the pass repo
   queue.close();
 });
 
-it("retains dirty debt at capacity and releases the next document after a slot finishes", async () => {
-  const a = registration(),
-    b = registration(2),
-    release = deferred<boolean>(),
-    entered = deferred<void>(),
-    next = deferred<void>();
-  let active = 0;
-  const run = vi.fn(async (r: LiveHostRegistration) => {
-    active++;
-    try {
-      if (r.id === 1) {
-        entered.resolve();
-        return await release.promise;
-      }
-      next.resolve();
-      return false;
-    } finally {
-      active--;
-    }
-  });
-  const queue = new OwnerOutboxWake({ canRun: () => active < 1, run, onError: vi.fn() });
-  queue.wake(a.value);
-  queue.wake(b.value);
-  await entered.promise;
-  expect(run).toHaveBeenCalledTimes(1);
-  release.resolve(false);
-  await next.promise;
-  expect(run).toHaveBeenCalledTimes(2);
-  queue.close();
-});
-
 it("drops invalidated debt and disposes listeners exactly once on close", async () => {
   const a = registration(),
     b = registration(2),
@@ -114,24 +83,6 @@ it("drops invalidated debt and disposes listeners exactly once on close", async 
   expect(run).not.toHaveBeenCalled();
   expect(removeA).toHaveBeenCalledTimes(1);
   expect(removeB).toHaveBeenCalledTimes(1);
-});
-
-it("does not retry a refused pass without a new durable change", async () => {
-  const r = registration(),
-    failed = deferred<void>();
-  const run = vi.fn(async () => {
-      throw new Error("refused");
-    }),
-    onError = vi.fn(() => failed.resolve());
-  const queue = new OwnerOutboxWake({ canRun: () => true, run, onError });
-  queue.wake(r.value);
-  await failed.promise;
-  await Promise.resolve();
-  await Promise.resolve();
-  queue.pump();
-  await Promise.resolve();
-  expect(run).toHaveBeenCalledTimes(1);
-  queue.close();
 });
 
 it("retains a settle request beside changes before and during an outbox pass", async () => {

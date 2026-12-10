@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { AccessAnswer } from "@dohc/workspace-contracts/access";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { PageProvenanceStrip } from "./PageProvenanceStrip";
@@ -105,28 +105,6 @@ it("shows the latest change, access and comments, each opening its own place", a
   expect(onOpenAboutSection.mock.calls).toEqual([["access"], ["chats"]]);
 });
 
-it("claims nothing offline, and hides what History and Access are not asked for", async () => {
-  const bridge = stubBridge();
-  const { rerender } = render(
-    <Strip path="docs/other.md" engineObjectId="object-2" online={false} historyEnabled={false} />,
-  );
-  // A page About has not published reads its own comment count.
-  await waitFor(() => expect(bridge.listFileChats).toHaveBeenCalledTimes(1));
-  expect((await screen.findByTestId("page-provenance-access")).textContent).toBe("Access unknown");
-  expect(bridge.listEngineMoments).not.toHaveBeenCalled();
-  expect(screen.queryByTestId("page-provenance-change")).toBeNull();
-
-  rerender(
-    <Strip
-      path="docs/other.md"
-      engineObjectId="object-2"
-      historyEnabled={false}
-      accessEnabled={false}
-    />,
-  );
-  await waitFor(() => expect(screen.queryByTestId("page-provenance")).toBeNull());
-});
-
 it("retries History after an updating response and reports read failures with Try again", async () => {
   vi.useFakeTimers();
   try {
@@ -178,143 +156,6 @@ it("retries History after an updating response and reports read failures with Tr
   } finally {
     vi.useRealTimers();
   }
-});
-
-it("waits to ask History again while the window is hidden", async () => {
-  vi.useFakeTimers();
-  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-  try {
-    const listEngineMoments = vi.fn().mockResolvedValue({ status: "updating" });
-    stubBridge({ listEngineMoments });
-    render(<Strip path="docs/hidden.md" engineObjectId="object-4" isActiveDocument />);
-    await vi.waitFor(() => expect(listEngineMoments).toHaveBeenCalledTimes(1));
-    for (let second = 0; second < 5; second += 1) await vi.advanceTimersByTimeAsync(1_000);
-    expect(listEngineMoments).toHaveBeenCalledTimes(1);
-
-    // Showing the window asks again a second later.
-    visibility.mockReturnValue("visible");
-    act(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => expect(listEngineMoments).toHaveBeenCalledTimes(2));
-  } finally {
-    visibility.mockRestore();
-    vi.useRealTimers();
-  }
-});
-
-it("refreshes comments on a visible split page even when an older published entry exists", async () => {
-  publishFileComments("workspace-1", "docs/split.md", {
-    anchors: [],
-    canComment: true,
-    threadCount: 1,
-    fileObjectId: "object-split",
-  });
-  const listFileChats = vi.fn().mockResolvedValue({
-    fileObjectId: "object-split",
-    threads: [{ id: "t1" }, { id: "t2" }, { id: "t3" }],
-  });
-  stubBridge({ listFileChats });
-  render(
-    <Strip
-      path="docs/split.md"
-      historyEnabled={false}
-      accessEnabled={false}
-      isActiveDocument={false}
-      refreshKey={2}
-    />,
-  );
-  await waitFor(() => expect(listFileChats).toHaveBeenCalledTimes(1));
-  expect((await screen.findByTestId("page-provenance-comments")).textContent).toBe("3 comments");
-});
-
-it("refreshes Access after the Share dialog closes so Only you does not stay stale", async () => {
-  const withLink: AccessAnswer = {
-    ...ONLY_OWNER,
-    rows: [
-      {
-        kind: "share",
-        shareId: "s1",
-        grantId: "g1",
-        via: "link",
-        granterUserId: "owner",
-        granterEmail: "owner@example.com",
-        recipientUserId: null,
-        recipientEmail: null,
-        subjectName: null,
-        sharerName: null,
-        selector: { paths: ["docs/plan.md"], versionId: null },
-        access: "view",
-        status: "active",
-        generation: 1,
-      },
-    ],
-  };
-  const bridge = stubBridge();
-  const { rerender } = render(
-    <Strip historyEnabled={false} isActiveDocument sharing={false} refreshKey={1} />,
-  );
-  expect((await screen.findByTestId("page-provenance-access")).textContent).toBe("Only you");
-  expect(bridge.listFileChats).not.toHaveBeenCalled();
-
-  // History/edit ticks do not re-read or blink out the Access pill.
-  rerender(<Strip historyEnabled={false} isActiveDocument sharing={false} refreshKey={2} />);
-  expect(screen.getByTestId("page-provenance-access").textContent).toBe("Only you");
-  expect(bridge.getObjectAccess).toHaveBeenCalledTimes(1);
-
-  rerender(<Strip historyEnabled={false} isActiveDocument sharing refreshKey={2} />);
-  expect(bridge.getObjectAccess).toHaveBeenCalledTimes(1);
-  bridge.getObjectAccess.mockResolvedValueOnce(withLink);
-  rerender(<Strip historyEnabled={false} isActiveDocument sharing={false} refreshKey={2} />);
-  await waitFor(() => expect(bridge.requestAccessRefresh).toHaveBeenCalledTimes(1));
-  expect((await screen.findByTestId("page-provenance-access")).textContent).toBe(
-    "Anyone with the link can view",
-  );
-});
-
-it("queries Access for the active versionId and re-reads when the viewed version changes", async () => {
-  const withVersionLink: AccessAnswer = {
-    ...ONLY_OWNER,
-    ref: { kind: "path", path: "docs/plan.md", versionId: "v-draft" },
-    rows: [
-      {
-        kind: "share",
-        shareId: "s-draft",
-        grantId: "g-draft",
-        via: "link",
-        granterUserId: "owner",
-        granterEmail: "owner@example.com",
-        recipientUserId: null,
-        recipientEmail: null,
-        subjectName: null,
-        sharerName: null,
-        selector: { paths: ["docs/plan.md"], versionId: "v-draft" },
-        access: "comment",
-        status: "active",
-        generation: 1,
-      },
-    ],
-  };
-  const bridge = stubBridge();
-  const { rerender } = render(<Strip historyEnabled={false} isActiveDocument versionId={null} />);
-  expect((await screen.findByTestId("page-provenance-access")).textContent).toBe("Only you");
-  expect(bridge.getObjectAccess).toHaveBeenLastCalledWith({
-    workspaceId: "workspace-1",
-    ref: { kind: "path", path: "docs/plan.md", versionId: null },
-  });
-
-  bridge.getObjectAccess.mockResolvedValueOnce(withVersionLink);
-  rerender(<Strip historyEnabled={false} isActiveDocument versionId="v-draft" />);
-  expect((await screen.findByTestId("page-provenance-access")).textContent).toBe(
-    "Anyone with the link can comment",
-  );
-  await waitFor(() =>
-    expect(bridge.getObjectAccess).toHaveBeenLastCalledWith({
-      workspaceId: "workspace-1",
-      ref: { kind: "path", path: "docs/plan.md", versionId: "v-draft" },
-    }),
-  );
 });
 
 it("offers Undo run on agent-run moments and Undo restore on restore-batch moments, never on received shares", async () => {

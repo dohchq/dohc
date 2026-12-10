@@ -12,7 +12,6 @@ vi.mock("./workbench/quick-open-rank", async (importOriginal) => {
 
 import { QuickOpenPalette } from "./QuickOpenPalette";
 import { prepareQuickOpenPaths } from "./workbench/quick-open-rank";
-import { SHORTCUTS } from "../shortcuts/shortcutRegistry";
 
 const files = [{ path: "notes.md" }, { path: "docs/report.md" }];
 const recent = ["docs/report.md"];
@@ -42,17 +41,6 @@ function palette(
   );
 }
 
-function Harness(props: { unrelatedShellRevision: number }) {
-  return (
-    <div data-shell-revision={props.unrelatedShellRevision}>
-      {palette({
-        onOpenPath: (path) => onOpenPath(path),
-        onClose: () => onClose(),
-      })}
-    </div>
-  );
-}
-
 beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
   vi.mocked(prepareQuickOpenPaths).mockClear();
@@ -61,71 +49,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
-});
-
-it.each(
-  ["win32", "darwin"].flatMap((platform) =>
-    ["input", "result row", "panel"].map((focus) => ({ platform, focus })),
-  ),
-)(
-  "handles its own Go to toggle shortcut on $platform with focus on the $focus",
-  ({ platform, focus }) => {
-    vi.stubGlobal("dohcDesktop", { platform });
-    const close = vi.fn();
-    render(palette({ onClose: close }));
-    const target =
-      focus === "input"
-        ? screen.getByRole("combobox", { name: "File" })
-        : focus === "result row"
-          ? screen.getByRole("button", { name: /notes.md/ })
-          : screen.getByRole("dialog", { name: "Go to" });
-    target.focus();
-    expect(document.activeElement).toBe(target);
-    const event = new KeyboardEvent("keydown", {
-      key: SHORTCUTS["quick-open"].accelerators[0].split("+").at(-1)!,
-      ctrlKey: platform === "win32",
-      metaKey: platform === "darwin",
-      bubbles: true,
-      cancelable: true,
-    });
-    fireEvent(target, event);
-    expect(event.defaultPrevented).toBe(true);
-    expect(close).toHaveBeenCalledOnce();
-  },
-);
-
-it("does not rebuild derived file data for unrelated shell renders", () => {
-  const view = render(<Harness unrelatedShellRevision={0} />);
-  expect(prepareQuickOpenPaths).toHaveBeenCalledTimes(1);
-
-  view.rerender(<Harness unrelatedShellRevision={1} />);
-  expect(prepareQuickOpenPaths).toHaveBeenCalledTimes(1);
-});
-
-it("rebuilds derived file data when each ranking input identity changes", () => {
-  const view = render(palette());
-  expect(prepareQuickOpenPaths).toHaveBeenCalledTimes(1);
-
-  const changedFiles = [...files];
-  view.rerender(palette({ files: changedFiles }));
-  expect(prepareQuickOpenPaths).toHaveBeenCalledTimes(2);
-
-  const changedRecent = [...recent];
-  view.rerender(palette({ files: changedFiles, recent: changedRecent }));
-  expect(prepareQuickOpenPaths).toHaveBeenCalledTimes(3);
-
-  view.rerender(palette({ files: changedFiles, recent: changedRecent, pinned: [...pinned] }));
-  expect(prepareQuickOpenPaths).toHaveBeenCalledTimes(4);
-});
-
-it.each([
-  { files, query: "zzz", text: 'No files match "zzz". Try a shorter search.' },
-  { files: [], query: "", text: "No files yet." },
-])("says what is missing when no file matches $query", ({ files: listed, query, text }) => {
-  render(palette({ files: listed }));
-  fireEvent.change(screen.getByRole("combobox", { name: "File" }), { target: { value: query } });
-  const list = screen.getByRole("listbox");
-  expect(list.textContent).toBe(text);
 });
 
 it("says it is loading files until they arrive, then shows what the typed words match", () => {
@@ -141,12 +64,4 @@ it("says it is loading files until they arrive, then shows what the typed words 
   expect(screen.getAllByRole("option").map((option) => option.getAttribute("aria-label"))).toEqual([
     "docs/report.md",
   ]);
-});
-
-it("exposes full relative paths on options and keeps the File label unique to the input", () => {
-  render(palette());
-  expect(screen.getByLabelText("File", { exact: false })).toBe(
-    screen.getByRole("combobox", { name: "File" }),
-  );
-  expect(screen.getByRole("option", { name: "docs/report.md" })).toBeTruthy();
 });

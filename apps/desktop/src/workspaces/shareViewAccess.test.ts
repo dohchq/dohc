@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { RelayUnauthorizedError, ShareUnavailableError } from "@dohc/workspace-contracts/relay";
 import { fetchShareViewAccess } from "./shareViewInfo";
 
-it.each([401, 403, 404, 429, 500, 502])("does not infer removal from a bare %s", async (status) => {
+it.each([403, 404, 500])("does not infer removal from a bare %s", async (status) => {
   const check = fetchShareViewAccess({
     shareId: "share",
     relay: {

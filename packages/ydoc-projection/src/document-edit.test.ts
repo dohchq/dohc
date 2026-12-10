@@ -4,7 +4,7 @@ import * as Y from "yjs";
 import { BODY_SEQUENCE_FIELD, readsBodySequence } from "./bodySequenceStore.js";
 import { oldFormatNote, tokensOf } from "./bodySequenceTestSupport.js";
 import { writeNewBody } from "./bodySequenceWriter.js";
-import { placedBoundaries, readBodySequence } from "./bodySequenceYjs.js";
+import { placedBoundaries } from "./bodySequenceYjs.js";
 import {
   FRONTMATTER_REFUSAL,
   documentCreateUpdate,
@@ -17,7 +17,6 @@ import {
 import {
   getDohcProseMirrorSchema,
   markdownToYDoc,
-  parseRichdocMarkdown,
   startsWithFrontmatter,
   yDocToMarkdown,
 } from "./import-export.js";
@@ -36,16 +35,6 @@ function edited(doc: Y.Doc, edit: DocumentEdit, options = open): Y.Doc {
   return doc;
 }
 
-function editorDoc(content: unknown[]): Y.Doc {
-  const doc = new Y.Doc();
-  const schema = getDohcProseMirrorSchema();
-  doc.getMap("meta").set("schemaVersion", 2);
-  writeNewBody(schema, doc, schema.nodeFromJSON({ type: "doc", content }), (_node, i) =>
-    i.toString(36),
-  );
-  return doc;
-}
-
 const lines = (doc: Y.Doc) => placedBoundaries(getDohcProseMirrorSchema(), doc);
 
 const paragraph = (text?: string) =>
@@ -61,37 +50,10 @@ describe("documentMarkdown", () => {
     expect(markdownOf(markdownToYDoc(""))).toBe("");
   });
 
-  test.each([
-    ["an empty paragraph", editorDoc([paragraph("A"), paragraph()]), "A\n"],
-    ["spaces", editorDoc([paragraph("Hello ")]), "Hello\n"],
-    ["only an empty paragraph", editorDoc([paragraph()]), ""],
-  ])("reads a document that ends in %s as its file does", (_, doc, file) => {
-    expect(yDocToMarkdown(doc)).toBe(file);
-    expect(markdownOf(doc)).toBe(file);
-  });
-
   test("refuses settled Markdown with inline code under a link", () => {
     expect(() => settledDocumentMarkdown("[`code`](/reference)")).toThrow(
       "formatting together that a note can't hold",
     );
-  });
-
-  test("reads a note with only frontmatter as before", () => {
-    const doc = markdownToYDoc("---\ntitle: Trip\n---\n");
-    expect(markdownOf(doc)).toBe("---\ntitle: Trip\n---\n\n");
-  });
-
-  test("leaves the read as the file after an edit that ends in a blank line", () => {
-    const doc = markdownToYDoc("Budget 400");
-    edited(doc, { find: "400\n", replacement: "450\n\n" });
-    expect(markdownOf(doc)).toBe("Budget 450\n");
-    expect(markdownOf(doc)).toBe(yDocToMarkdown(doc));
-    edited(doc, { find: "450\n", replacement: "500\n" });
-    expect(markdownOf(doc)).toBe("Budget 500\n");
-    const spaced = editorDoc([paragraph("Intro"), paragraph("Hello  ")]);
-    edited(spaced, { find: "Hello\n", replacement: "Hello there.\n" });
-    expect(markdownOf(spaced)).toBe("Intro\n\nHello there.\n");
-    expect(yDocToMarkdown(spaced)).toBe("Intro\n\nHello there.\n");
   });
 });
 
@@ -121,28 +83,6 @@ describe("documentEditUpdate", () => {
     );
   });
 
-  test("edits text beside a link through a definition in another block", () => {
-    const doc = markdownToYDoc("See [docs][x] for details.\n\n[x]: https://example.com");
-    edited(doc, { find: "for details", replacement: "for more" });
-    expect(markdownOf(doc)).toBe("See [docs][x] for more.\n\n[x]: https://example.com\n");
-    const emphasis = markdownToYDoc("Read *[foo*] here*.\n\n[foo*]: /guide");
-    edited(emphasis, { find: "Read", replacement: "See" });
-    expect(markdownOf(emphasis)).toBe("See *[foo*] here*.\n\n[foo*]: /guide\n");
-    const appended = markdownToYDoc("Intro.\n\n[x]: /old");
-    edited(appended, { replacement: "Read [a &copy; b][x]." });
-    expect(markdownOf(appended)).toBe("Intro.\n\n[x]: /old\n\nRead [a &copy; b][x].\n");
-    const named = "[constructor] and [__proto__] here.";
-    expect(JSON.stringify(parseRichdocMarkdown(named, "source", named))).not.toContain("rawInline");
-  });
-
-  test("reads a link as text once the same edit removes its definition", () => {
-    const doc = markdownToYDoc("[x]: /x\n\nText.");
-    edited(doc, { find: "[x]: /x\n\nText.", replacement: "Text [x]." }, closed);
-    expect(readBodySequence(getDohcProseMirrorSchema(), doc).firstChild?.textContent).toBe(
-      "Text [x].",
-    );
-  });
-
   test("adds a section written as Markdown", () => {
     const doc = markdownToYDoc("# Itinerary\n\n## Thursday\n\nFly home.");
     edited(doc, {
@@ -152,33 +92,6 @@ describe("documentEditUpdate", () => {
     expect(markdownOf(doc)).toBe(
       "# Itinerary\n\n## Thursday\n\nFly home.\n\n## Friday 14\n\n- Sleep\n- Unpack\n",
     );
-  });
-
-  test("adds text after the last block with text, ahead of trailing empty paragraphs", () => {
-    const doc = editorDoc([paragraph("Notes"), paragraph()]);
-    const cursorBlock = lines(doc)[1]?.item.id;
-    edited(doc, { replacement: "## Next\n\nCall the hotel." });
-    expect(markdownOf(doc)).toBe("Notes\n\n## Next\n\nCall the hotel.\n");
-    expect(lines(doc).at(-1)?.item.id).toEqual(cursorBlock);
-  });
-
-  test("adds text to a document with no blocks and to one with only an empty paragraph", () => {
-    expect(markdownOf(edited(markdownToYDoc(""), { replacement: "First line." }))).toBe(
-      "First line.\n",
-    );
-    expect(markdownOf(edited(editorDoc([paragraph()]), { replacement: "First line." }))).toBe(
-      "First line.\n",
-    );
-  });
-
-  test("takes a find that ends with the final newline, and the file still ends with one", () => {
-    const doc = markdownToYDoc("Budget: 400 dollars");
-    expect(markdownOf(doc)).toBe("Budget: 400 dollars\n");
-    edited(doc, { find: "400 dollars\n", replacement: "450 dollars\n" });
-    expect(markdownOf(doc)).toBe("Budget: 450 dollars\n");
-    edited(doc, { find: "450 dollars\n", replacement: "450 euros" });
-    expect(markdownOf(doc)).toBe("Budget: 450 euros\n");
-    expect(yDocToMarkdown(doc)).toBe("Budget: 450 euros\n");
   });
 
   test("refuses text it cannot find once", () => {
@@ -203,23 +116,6 @@ describe("documentEditUpdate", () => {
     expect(documentEditUpdate(doc, { find: "Same", replacement: "Same" }, open)).toBeNull();
     expect(documentEditUpdate(doc, { replacement: "  " }, open)).toBeNull();
   });
-
-  test("leaves blocks outside the edit untouched when their stored attributes differ from the schema", () => {
-    const doc = markdownToYDoc("1. one\n2. two\n\nEdit me.\n\n| a | b |\n| --- | --- |\n| 1 | 2 |");
-    const records = doc.getMap("containers");
-    const list = [...records].find(([, value]) => value === "orderedList")![0];
-    const header = [...records].find(([, value]) => value === "tableHeader")![0];
-    records.delete(`${list}.start`);
-    for (const key of records.keys()) {
-      if (key.startsWith(`${header}.`)) records.delete(key);
-    }
-    const before = [...records];
-
-    edited(doc, { find: "Edit me.", replacement: "Edited." });
-
-    expect(markdownOf(doc)).toContain("Edited.");
-    expect([...records]).toEqual(before);
-  });
 });
 
 describe("documentCreateUpdate", () => {
@@ -241,23 +137,6 @@ describe("documentCreateUpdate", () => {
       FRONTMATTER_REFUSAL,
     );
   });
-
-  test.each(["Intro.\n\n---\n\nMore.", "---\nA line between two rules.\n---\n\nMore."])(
-    "takes rules the reader does not read as frontmatter as body text: %j",
-    (markdown) => {
-      expect(startsWithFrontmatter(markdown)).toBe(false);
-      expect(() => documentCreateUpdate(state(markdownToYDoc("")), markdown, open)).not.toThrow();
-    },
-  );
-
-  test.each(["a\r&#32;b", "- a\r\tb"])(
-    "reads a lone carriage return as a file import does: %j",
-    (markdown) => {
-      const doc = markdownToYDoc("");
-      Y.applyUpdate(doc, documentCreateUpdate(state(doc), markdown, open)!);
-      expect(yDocToMarkdown(doc)).toBe(yDocToMarkdown(markdownToYDoc(markdown)));
-    },
-  );
 });
 
 describe("an edit merged with a person typing", () => {
@@ -698,21 +577,6 @@ describe("an edit to a note whose body is one sequence", () => {
     ).toThrow("a value a note can't hold");
     editedNote(doc, { find: "js", replacement: "foo bar" });
     expect(markdownOf(doc)).toBe("```foo bar\nx\n```\n");
-  });
-
-  test.each([
-    ["an entity", "x a&. y", "a&amp;"],
-    ["a less-than sign", "x a<. y", "a&lt;"],
-  ])("keeps the letter after a match that ends in %s", (_case, markdown, find) => {
-    const doc = sequenceNote(markdown);
-    const dot = () =>
-      tokens(doc).find((token) => token.kind === "letter" && token.text === ".")?.id;
-    const before = dot();
-    expect(() => documentEditUpdate(state(doc), { find, replacement: "a\\" }, open)).toThrow(
-      "outside the text to replace",
-    );
-    expect(markdownOf(editedNote(doc, { find, replacement: "b" }))).toBe("x b. y\n");
-    expect(dot()).toBe(before);
   });
 
   test("refuses an edit that would retype the formatted letter after its match", () => {

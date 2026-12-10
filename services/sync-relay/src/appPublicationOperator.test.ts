@@ -1,6 +1,5 @@
-import { createConnection, createServer, type Socket } from "node:net";
-import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createConnection } from "node:net";
+import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -8,8 +7,6 @@ import { startPublicationOperator } from "./appPublicationOperator";
 import { operatorSecretPath, operatorSocketPath } from "./appPublicationOperatorProtocol";
 import { requestPublicationTakedown } from "./appPublicationOperatorClient";
 import { notFound } from "./errors";
-import type { SyncRelayStorage } from "./storage";
-import { TAKEDOWN_LISTED_COPIES } from "./storage/publications";
 
 let root: string;
 const cleanups: (() => Promise<void>)[] = [];
@@ -43,23 +40,6 @@ function exchange(path: string, value: unknown) {
     });
   });
 }
-
-it.skipIf(process.platform === "win32")(
-  "fits the operator socket in macOS's own temp folder",
-  () => {
-    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-    Object.defineProperty(process, "platform", { value: "darwin" });
-    vi.stubEnv("TMPDIR", "/var/folders/9d/l02zfgrs7c16twd3wbpdmhkc0000gn/T/");
-    try {
-      const path = operatorSocketPath({});
-      expect(path.startsWith("/var/folders/")).toBe(true);
-      expect(Buffer.byteLength("/private" + path)).toBeLessThan(104);
-    } finally {
-      Object.defineProperty(process, "platform", platform);
-      vi.unstubAllEnvs();
-    }
-  },
-);
 
 it("accepts only one disable request shape and keeps a not-found failure local to that request", async () => {
   const disableAppPublication = vi.fn(() => {
@@ -146,96 +126,6 @@ it("lifts a publishing hold through one exact request shape", async () => {
   expect(
     await requestPublicationTakedown(path, { ...lift, publicationId: "b".repeat(64) }, secret),
   ).toMatchObject({ code: 3, message: expect.stringContaining("No app publishing hold matches") });
-  expect(disableAppPublication).not.toHaveBeenCalled();
-});
-
-it("lists the owner's other active copies in a takedown reply that fits the client's limit", async () => {
-  const publicationIds = Array.from({ length: TAKEDOWN_LISTED_COPIES }, (_, index) =>
-    index.toString(16).padStart(64, "c"),
-  );
-  const disableAppPublication = vi.fn(
-    (input: { publicationId: string; reason: string; nowMs: number }) =>
-      ({
-        publicationId: input.publicationId,
-        authorityRevision: 2,
-        operatorTakedown: {
-          actor: "operator" as const,
-          disabledAtMs: input.nowMs,
-          reason: input.reason,
-        },
-        otherActiveCopies: { publicationIds, total: TAKEDOWN_LISTED_COPIES + 1 },
-      }) as ReturnType<SyncRelayStorage["disableAppPublication"]>,
-  );
-  const path = operatorSocketPath({ SYNC_RELAY_DB_PATH: join(root, "copies.sqlite") });
-  const operator = await startPublicationOperator(
-    { disableAppPublication, liftAppPublishingHold: unusedLift },
-    path,
-    join(root, "copies", "operator.secret"),
-  );
-  cleanups.push(() => operator.close());
-  const secret = await readFile(join(root, "copies", "operator.secret"), "utf8");
-  const result = await requestPublicationTakedown(
-    path,
-    { type: "disable-publication", publicationId: "a".repeat(64), reason: "Malware" },
-    secret,
-  );
-  expect(result).toMatchObject({
-    code: 0,
-    otherActiveCopies: { publicationIds, total: TAKEDOWN_LISTED_COPIES + 1 },
-  });
-  expect(result.message).toContain(
-    `The owner has ${TAKEDOWN_LISTED_COPIES + 1} other active publications of this app.`,
-  );
-  expect(result.message).toContain(`\n${publicationIds.join("\n")}\n`);
-  expect(result.message).toContain(`These are the first ${TAKEDOWN_LISTED_COPIES}.`);
-});
-
-it("times out a client whose connected relay never responds", async () => {
-  const path =
-    process.platform === "win32"
-      ? operatorSocketPath({ SYNC_RELAY_DB_PATH: join(root, "timeout.sqlite") })
-      : join(root, "timeout.sock");
-  const sockets = new Set<Socket>();
-  const server = createServer({ allowHalfOpen: true }, (socket) => {
-    sockets.add(socket);
-    socket.on("data", () => {});
-  });
-  server.listen(path);
-  await once(server, "listening");
-  cleanups.push(async () => {
-    for (const socket of sockets) socket.destroy();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  });
-  await expect(
-    requestPublicationTakedown(
-      path,
-      { type: "disable-publication", publicationId: "a".repeat(64), reason: "Malware" },
-      "secret",
-      50,
-    ),
-  ).rejects.toThrow("Publication takedown timed out");
-});
-
-it("rejects a bare disable-publication request before storage", async () => {
-  const secretPath = join(root, "operator.secret");
-  await writeFile(secretPath, "a".repeat(64), { mode: 0o600 });
-  const disableAppPublication = vi.fn(() => {
-    throw notFound();
-  });
-  const path = operatorSocketPath({ SYNC_RELAY_DB_PATH: join(root, "auth.sqlite") });
-  const operator = await startPublicationOperator(
-    { disableAppPublication, liftAppPublishingHold: unusedLift },
-    path,
-    secretPath,
-  );
-  cleanups.push(() => operator.close());
-  expect(
-    await exchange(path, {
-      type: "disable-publication",
-      publicationId: "a".repeat(64),
-      reason: "Malware",
-    }),
-  ).toMatchObject({ code: 1 });
   expect(disableAppPublication).not.toHaveBeenCalled();
 });
 

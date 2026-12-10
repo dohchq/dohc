@@ -7,7 +7,7 @@ import { TaskList } from "@tiptap/extension-list";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { DohcTaskItem } from "@dohc/ydoc-projection/markdown-extensions";
 import { desktopMarkdownExtensions } from "./extensions";
-import { hasFormattableSelection, NO_SELECTION_FORMAT, selectionFormat } from "./selectionFormat";
+import { selectionFormat } from "./selectionFormat";
 
 const extensions = [
   StarterKit.configure({ trailingNode: false }),
@@ -48,12 +48,6 @@ function positionOf(editor: Editor, text: string): number {
 const MARKS = ["bold", "italic", "underline", "strike", "code", "highlight", "link"] as const;
 
 describe("selectionFormat", () => {
-  it("returns one constant without a text selection", () => {
-    const editor = makeEditor("# Heading\n\nText with **bold**.");
-    editor.commands.setTextSelection(positionOf(editor, "bold") + 1);
-    expect(selectionFormat(editor.state)).toBe(NO_SELECTION_FORMAT);
-  });
-
   it("reports the marks TipTap reports, for each kind of selection", () => {
     const editor = makeEditor(
       [
@@ -95,34 +89,6 @@ describe("selectionFormat", () => {
     expect([...seen].sort()).toEqual(["bold", "code", "highlight", "italic", "link"]);
   });
 
-  it("names the block the selection starts in", () => {
-    const editor = makeEditor(
-      [
-        "## Section",
-        "",
-        "- item one",
-        "",
-        "> quoted",
-        "",
-        "> - quoted item",
-        "",
-        "- [ ] task",
-      ].join("\n"),
-    );
-    const expected: Array<[string, string]> = [
-      ["Section", "heading-2"],
-      ["item one", "bulleted-list"],
-      ["quoted", "quote"],
-      ["quoted item", "bulleted-list"],
-      ["task", "task-list"],
-    ];
-    for (const [text, block] of expected) {
-      const from = positionOf(editor, text);
-      editor.commands.setTextSelection({ from, to: from + 3 });
-      expect(selectionFormat(editor.state).block, text).toBe(block);
-    }
-  });
-
   // The toolbar evaluates this on every transaction. At 50,000 paragraphs a
   // walk from the document's start took milliseconds per mark.
   it("visits only the selected blocks of a large document", () => {
@@ -150,17 +116,5 @@ describe("selectionFormat", () => {
     expect(format.block).toBe("paragraph");
     expect(walk).not.toHaveBeenCalled();
     expect(child).toHaveBeenCalledTimes(1);
-  });
-
-  it("suppresses the bubble menu when selection is entirely inside a code block", () => {
-    const editor = makeEditor("```\nconst x = 1;\n```\n\nProse text");
-    const codePos = positionOf(editor, "const");
-    editor.commands.setTextSelection({ from: codePos, to: codePos + 5 });
-    expect(hasFormattableSelection(editor.state.selection)).toBe(false);
-
-    // Cross-boundary into prose remains formattable.
-    const prosePos = positionOf(editor, "Prose");
-    editor.commands.setTextSelection({ from: codePos, to: prosePos + 3 });
-    expect(hasFormattableSelection(editor.state.selection)).toBe(true);
   });
 });

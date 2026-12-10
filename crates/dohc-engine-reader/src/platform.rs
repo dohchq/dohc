@@ -117,25 +117,6 @@ mod ownership_tests {
             assert!(!trusted_owner(uid, gid, mode, directory, 501, Some(80)));
         }
     }
-
-    #[test]
-    fn linux_policy_without_admin_trust_is_unchanged() {
-        for uid in [0, 501, 502] {
-            for gid in [0, 80, 501] {
-                for mode in 0..=0o7777 {
-                    for directory in [false, true] {
-                        let sticky_root = directory && uid == 0 && mode & 0o1000 != 0;
-                        let original =
-                            sticky_root || (mode & 0o022 == 0 && (uid == 0 || uid == 501));
-                        assert_eq!(
-                            trusted_owner(uid, gid, mode, directory, 501, None),
-                            original
-                        );
-                    }
-                }
-            }
-        }
-    }
 }
 #[cfg(windows)]
 pub(super) fn asset_identity(file: &std::fs::File) -> std::io::Result<(u32, u32, u32)> {

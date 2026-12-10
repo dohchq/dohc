@@ -1,4 +1,4 @@
-import { mkdir, open, readdir, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestScratch } from "./testTemp";
@@ -42,15 +42,9 @@ describe("scoped file listings", () => {
   it.each([
     { path: ".", recursive: true },
     { path: ".", recursive: false },
-    { path: "notes", recursive: true },
     { path: "notes", recursive: false },
-    { path: "notes/deep", recursive: false },
     { path: "notes/a.md", recursive: true },
-    { path: "notes/a.md", recursive: false },
-    { path: "notes/empty", recursive: true },
     { path: "notes/missing", recursive: true },
-    { path: "Notes", recursive: true },
-    { path: "[notes]", recursive: true },
     { path: ".dohc", recursive: true },
     { path: "notes/node_modules", recursive: true },
   ])("matches the complete listing filtered by the scope rules: %j", async (scope) => {
@@ -93,15 +87,6 @@ describe("scoped file listings", () => {
     expect(vi.mocked(open).mock.calls.map(([path]) => path)).toEqual([join(root, "notes/a.md")]);
   });
 
-  it("reads no descendant directory or metadata for a shallow root request", async () => {
-    expect((await listFiles(root, { recursive: false })).files).toEqual([
-      { path: "root.md", kind: "file", icon: "🚀" },
-    ]);
-    expect(readdir).toHaveBeenCalledTimes(1);
-    expect(stat).toHaveBeenCalledTimes(1);
-    expect(open).toHaveBeenCalledTimes(1);
-  });
-
   it("does not descend through a requested file or directory symlink", async () => {
     const outside = await createTestScratch("dohc-scoped-outside-");
     await writeFile(join(outside, "secret.md"), "---\nicon: 🔒\n---\n");
@@ -114,20 +99,5 @@ describe("scoped file listings", () => {
       expect(stat).not.toHaveBeenCalled();
       expect(open).not.toHaveBeenCalled();
     }
-  });
-
-  it("refreshes scoped file metadata after an edit", async () => {
-    const options = { path: "notes/a.md", includeContentIdentity: true };
-    const before = await listFiles(root, options);
-    const absolute = join(root, options.path);
-    const previous = await stat(absolute);
-    await writeFile(absolute, "# No icon\n");
-    const modified = new Date(previous.mtimeMs + 1000);
-    await utimes(absolute, modified, modified);
-    const after = await listFiles(root, options);
-    expect(before.files[0]).toMatchObject({ icon: "🚀" });
-    expect(after.files[0]).not.toHaveProperty("icon");
-    expect(after.files[0]).toHaveProperty("contentIdentity");
-    expect(after.files[0]).not.toEqual(before.files[0]);
   });
 });

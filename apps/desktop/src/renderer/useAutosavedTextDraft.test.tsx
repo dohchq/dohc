@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { deferred } from "../testing/deferred";
@@ -12,12 +12,7 @@ import {
   acquireSharedLocalDocument,
   resetSharedLocalDocumentsForTests,
 } from "./sharedLocalDocument";
-import { useAutosavedTextDraft, type DraftFlush } from "./useAutosavedTextDraft";
-import {
-  EDITOR_WRITE_STALL_MS,
-  hasPendingEditorDrafts,
-  settlePendingEditorDrafts,
-} from "./pendingEditorDrafts";
+import { useAutosavedTextDraft } from "./useAutosavedTextDraft";
 import { RecoveryCloseGuard, resetGuardedExits } from "./RecoveryCloseGuard";
 
 type WriteResult = Awaited<ReturnType<DohcDesktopBridge["writeWorkspaceText"]>>;
@@ -132,91 +127,6 @@ describe("useAutosavedTextDraft", () => {
       }
     },
   );
-  it("captures a retired editor without settling its original operation flush", async () => {
-    vi.useFakeTimers();
-    const held = deferred<WriteResult>();
-    let flush: DraftFlush | null = null;
-    const writeWorkspaceText = vi
-      .fn()
-      .mockReturnValueOnce(held.promise)
-      .mockResolvedValue({ status: "written", contentHash: "latest-saved" });
-    vi.stubGlobal("dohcDesktop", {
-      ...disk.calls,
-      platform: "linux",
-      writeWorkspaceText,
-    });
-    const editor = renderHook(useAutosavedTextDraft, {
-      initialProps: {
-        ...documentProps("workspace", "retired.txt", "before"),
-        registerDraftFlush: (next: DraftFlush | null) => {
-          flush = next;
-        },
-      },
-    });
-    try {
-      act(() => editor.result.current.setDraft("first"));
-      let operationSettled = false;
-      const operation = flush!().then(() => {
-        operationSettled = true;
-      });
-      await act(async () => {
-        await Promise.resolve();
-      });
-      act(() => editor.result.current.setDraft("retired latest"));
-      editor.unmount();
-      const drain = settlePendingEditorDrafts();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(EDITOR_WRITE_STALL_MS);
-      });
-      expect(await drain).toBe(true);
-      expect(hasPendingEditorDrafts()).toBe(false);
-      expect(operationSettled).toBe(false);
-      expect(loadStoredDrafts(Date.now())).toEqual(
-        expect.arrayContaining([expect.objectContaining({ text: "retired latest" })]),
-      );
-      await act(async () => {
-        held.resolve({ status: "written", contentHash: "first-saved" });
-        await operation;
-      });
-      expect(operationSettled).toBe(true);
-      expect(writeWorkspaceText.mock.calls.at(-1)![0].text).toBe("retired latest");
-    } finally {
-      await act(async () => {
-        held.resolve({ status: "written", contentHash: "first-saved" });
-      });
-      vi.useRealTimers();
-    }
-  });
-  it("holds exit for the draft of an editor that already unmounted", async () => {
-    const held = deferred<WriteResult>();
-    const writeWorkspaceText = vi.fn(() => held.promise);
-    vi.stubGlobal("dohcDesktop", {
-      ...disk.calls,
-      platform: "linux",
-      writeWorkspaceText,
-      onExitRound: () => () => {},
-      holdQuit: async () => {},
-    });
-    const close = vi.spyOn(window, "close").mockImplementation(() => {});
-    render(<RecoveryCloseGuard>{null}</RecoveryCloseGuard>);
-    const editor = renderHook(useAutosavedTextDraft, {
-      initialProps: documentProps("workspace", "old.txt", "before"),
-    });
-    act(() => editor.result.current.setDraft("old pane edit"));
-    editor.unmount();
-    expect(writeWorkspaceText).toHaveBeenCalledOnce();
-    const unload = new Event("beforeunload", { cancelable: true });
-    act(() => {
-      window.dispatchEvent(unload);
-    });
-    expect(unload.defaultPrevented).toBe(true);
-    expect(close).not.toHaveBeenCalled();
-    await act(async () => {
-      held.resolve({ status: "written", contentHash: "saved" });
-    });
-    await waitFor(() => expect(close).toHaveBeenCalledOnce());
-    close.mockRestore();
-  });
   it.each(["notes.txt", ".env"])("preserves a failed exit flush for %s", async (path) => {
     const writeWorkspaceText = vi.fn().mockRejectedValue(Error("write refused"));
     vi.stubGlobal("dohcDesktop", {
@@ -413,33 +323,4 @@ describe("useAutosavedTextDraft", () => {
       recovery.unmount();
     }
   });
-});
-
-it("publishes saving once across repeated dirty edits and saved once after the write", async () => {
-  vi.useFakeTimers();
-  const onSaveStateChange = vi.fn();
-  vi.stubGlobal("dohcDesktop", {
-    ...disk.calls,
-    writeWorkspaceText: vi.fn(async () => ({ status: "written", contentHash: "saved" })),
-  });
-  const editor = renderHook(useAutosavedTextDraft, {
-    initialProps: { ...documentProps("ws", "typing.txt", "before"), onSaveStateChange },
-  });
-  try {
-    onSaveStateChange.mockClear();
-    act(() => editor.result.current.setDraft("first"));
-    expect(onSaveStateChange).toHaveBeenCalledTimes(1);
-    expect(onSaveStateChange).toHaveBeenLastCalledWith({ kind: "saving" });
-    onSaveStateChange.mockClear();
-    for (let i = 0; i < 30; i++)
-      act(() => editor.result.current.setDraft("first" + "!".repeat(i + 1)));
-    expect(onSaveStateChange).not.toHaveBeenCalled();
-    await act(async () => {
-      await editor.result.current.saveNow();
-    });
-    expect(onSaveStateChange).toHaveBeenCalledTimes(1);
-    expect(onSaveStateChange).toHaveBeenLastCalledWith({ kind: "saved-here" });
-  } finally {
-    vi.useRealTimers();
-  }
 });

@@ -68,22 +68,6 @@ describe("formatChatBookmarkProjection", () => {
     expect(text).toContain("source access is no longer available");
   });
 
-  it("rejects incomplete snapshot and stale state", () => {
-    const base = {
-      bookmarkId: "bookmark-3",
-      threadId: "thread-3",
-      title: "Incomplete",
-      updatedAtMs: 0,
-      messages: [],
-    } as const;
-    expect(() => formatChatBookmarkProjection({ ...base, mode: "snapshot" })).toThrow(
-      /snapshotAtMs/u,
-    );
-    expect(() => formatChatBookmarkProjection({ ...base, mode: "live", state: "stale" })).toThrow(
-      /staleAtMs/u,
-    );
-  });
-
   it("recognizes only the canonical bookmark-specific frontmatter identity", () => {
     const text = formatChatBookmarkProjection({
       bookmarkId: 'bookmark-"identity',

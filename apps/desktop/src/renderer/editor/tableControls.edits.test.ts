@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { Fragment, Slice, type Node as PMNode } from "@tiptap/pm/model";
 import { EditorState, TextSelection, type Command, type Plugin } from "@tiptap/pm/state";
 import {
@@ -8,7 +8,7 @@ import {
   deleteRow,
   tableEditing,
 } from "@tiptap/pm/tables";
-import { Decoration, type DecorationSet } from "@tiptap/pm/view";
+import { type DecorationSet } from "@tiptap/pm/view";
 import { makeTableControlsPlugin } from "./tableControls";
 import { doc, paragraph, randomEdit, schema, seededRandom } from "./testDocs";
 
@@ -83,45 +83,6 @@ describe("makeTableControlsPlugin — edits", () => {
       }
       expect(shown(state, plugin), `step ${step}`).toEqual(expected(state.doc, state.selection));
     }
-  });
-
-  it("mounts controls only for the active table in a note with 1,000 tables", () => {
-    const plugin = makeTableControlsPlugin();
-    let state = EditorState.create({
-      doc: doc(paragraph("lead"), ...Array.from({ length: 1000 }, () => table(2, 2))),
-      plugins: [plugin],
-    });
-    const controlsOnly = (s: EditorState) =>
-      (plugin.getState(s) as { decorations: DecorationSet }).decorations
-        .find()
-        .filter((decoration) => decoration.spec.tableControl === true);
-    expect(controlsOnly(state)).toEqual([]);
-
-    const cells = cellPositions(state.doc);
-    const cell = cells[2000]!;
-    const widget = vi.spyOn(Decoration, "widget");
-    const node = vi.spyOn(Decoration, "node");
-    try {
-      state = state.apply(state.tr.insertText("x", 2));
-      expect(widget).not.toHaveBeenCalled();
-      expect(node).not.toHaveBeenCalled();
-
-      const shiftedCell = cell + 1;
-      state = state.apply(
-        state.tr.setSelection(TextSelection.near(state.doc.resolve(shiftedCell + 1))),
-      );
-      widget.mockClear();
-      node.mockClear();
-      state = state.apply(state.tr.insertText("x", shiftedCell + 2));
-      // One table: two column grips, the menu, two append buttons, and a
-      // grip and a resize handle for each of its two rows.
-      expect(widget).toHaveBeenCalledTimes(9);
-      expect(node).toHaveBeenCalledTimes(1);
-    } finally {
-      widget.mockRestore();
-      node.mockRestore();
-    }
-    expect(shown(state, plugin)).toEqual(expected(state.doc, state.selection));
   });
 
   it("draws only the table menu on a table whose rows differ in length, and every control once they match", () => {

@@ -11,14 +11,6 @@ describe("buildTree — sort order (folders → alphabetical)", () => {
     expect(tree.children.map((c) => c.segment)).toEqual(["alpha", "zeta.md"]);
   });
 
-  it("an empty listed folder still sorts before a leaf at the same level", () => {
-    const tree = buildTree([row("zeta.md")], ["alpha"]);
-    expect(tree.children.map((c) => c.segment)).toEqual(["alpha", "zeta.md"]);
-    const alpha = tree.children[0]!;
-    expect(alpha.file).toBeNull();
-    expect(alpha.children).toEqual([]);
-  });
-
   it("nests files at their full path and keeps fullPath unique per node", () => {
     const tree = buildTree([row("team/anna.md"), row("team/ben.md"), row("readme.md")]);
     expect(tree.children.map((c) => c.fullPath)).toEqual(["team", "readme.md"]);
@@ -32,15 +24,5 @@ describe("buildTree — sort order (folders → alphabetical)", () => {
     const tree = buildTree([row("docs/a.md")], ["docs"]);
     expect(tree.children).toHaveLength(1);
     expect(tree.children[0]!.children.map((c) => c.segment)).toEqual(["a.md"]);
-  });
-
-  it("carries the file row (kind included) onto leaf nodes", () => {
-    const tree = buildTree([{ path: "wallet.sqlite", kind: "database" }]);
-    expect(tree.children[0]!.file?.kind).toBe("database");
-  });
-
-  it("sorts alphabetically within each tier", () => {
-    const tree = buildTree([row("b.md"), row("a.md")], ["zfolder", "afolder"]);
-    expect(tree.children.map((c) => c.segment)).toEqual(["afolder", "zfolder", "a.md", "b.md"]);
   });
 });

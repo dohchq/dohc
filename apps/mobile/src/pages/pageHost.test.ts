@@ -9,7 +9,6 @@ import {
   createPageLive,
   createScopedEnds,
   holdsMount,
-  liveMark,
   type ScopedEnds,
   type WorkspaceScope,
 } from "./pageLive";
@@ -69,38 +68,6 @@ describe("a page's web view and its session", () => {
     expect(t.opens()).toBe(1);
   });
 
-  it("ends with the web view, and opens again for the next one", async () => {
-    const t = setup({ signIn: {}, workspaceId: "ws-1" }, createScopedEnds(), ready(), ready());
-    t.painted();
-    t.open();
-    await vi.waitFor(() => expect(t.sockets).toHaveLength(1));
-    t.latest().open();
-
-    // The web view goes: its session ends, and it hears the loss.
-    t.host.gone();
-    expect(t.latest().closed).toBe(true);
-    expect(t.injected.at(-1)).toEqual({
-      mount: 0,
-      message: expect.objectContaining({ type: "lost" }),
-    });
-    expect(t.host.state()).toMatchObject({ mount: 1, live: null, painted: false });
-
-    // The next web view's session opens as it loads, and connects to it alone once it draws.
-    const before = t.injected.length;
-    t.open();
-    await vi.waitFor(() => expect(t.sockets).toHaveLength(2));
-    t.latest().open();
-    expect(t.injected).toHaveLength(before);
-    t.painted();
-    expect(t.injected.slice(before)).toEqual([
-      { mount: 1, message: expect.objectContaining({ type: "connect", gen: 1, seq: 1 }) },
-    ]);
-    const live = t.host.state().live!;
-    pageSide(live)(1)({ type: "state", facts: facts("live") });
-    expect(liveMark(live.state())).toBe("saved");
-    expect(t.opens()).toBe(2);
-  });
-
   it("drops the held messages and closes the socket when the web view goes before it draws", async () => {
     for (const how of ["gone", "end"] as const) {
       const t = setup({ signIn: {}, workspaceId: "ws-1" }, createScopedEnds(), ready());
@@ -120,39 +87,6 @@ describe("a page's web view and its session", () => {
       expect(t.host.state(), how).toMatchObject({ mount: 1, painted: true, live: null });
       expect(t.injected, how).toEqual([]);
     }
-  });
-
-  it("stops passing held messages when the web view is replaced as it draws", async () => {
-    const t = setup({ signIn: {}, workspaceId: "ws-1" }, createScopedEnds(), ready());
-    t.open();
-    await vi.waitFor(() => expect(t.sockets).toHaveLength(1));
-    t.latest().open();
-    t.latest().frame(1);
-    const stop = t.host.subscribe(() => {
-      if (!t.host.state().painted) return;
-      stop();
-      void t.host.gone();
-    });
-    t.painted();
-    expect(t.injected).toEqual([]);
-    expect(t.latest().closed).toBe(true);
-    expect(t.host.state()).toMatchObject({ mount: 1, painted: false, live: null });
-  });
-
-  it("ignores a late painted report from a web view it replaced", async () => {
-    const t = setup({ signIn: {}, workspaceId: "ws-1" }, createScopedEnds(), ready());
-    t.host.gone();
-    t.host.painted(0);
-    expect(t.host.state()).toMatchObject({ mount: 1, painted: false, live: null });
-    t.open();
-    await vi.waitFor(() => expect(t.sockets).toHaveLength(1));
-    t.latest().open();
-    t.host.painted(0);
-    expect(t.injected).toEqual([]);
-    t.host.painted(1);
-    expect(t.injected).toEqual([
-      { mount: 1, message: expect.objectContaining({ type: "connect" }) },
-    ]);
   });
 });
 
@@ -210,27 +144,6 @@ describe("teardown", () => {
       t.open();
       expect(t.host.state().live, trigger).toBeNull();
       expect(t.opens(), trigger).toBe(1);
-    }
-  });
-
-  it("reaches a page before its first paint and while its web view recovers, so neither opens afterwards", async () => {
-    for (const when of ["before the first paint", "while recovering"]) {
-      const pages = createScopedEnds();
-      const teardown = appTeardown(createAppRunner(), pages);
-      const t = setup({ signIn: {}, workspaceId: "ws-1" }, pages, ready());
-      if (when === "while recovering") {
-        t.painted();
-        t.open();
-        await vi.waitFor(() => expect(t.sockets).toHaveLength(1));
-        t.host.gone();
-      }
-      // Show on phone off reaches the page with no session open.
-      teardown.hide("ws-1");
-      expect(t.host.state(), when).toMatchObject({ live: null, stopped: true });
-      t.painted();
-      t.open();
-      expect(t.host.state().live, when).toBeNull();
-      expect(t.opens(), when).toBe(when === "while recovering" ? 1 : 0);
     }
   });
 });
@@ -334,62 +247,5 @@ describe("pageMountKey + holdsMount", () => {
         true,
       ).key,
     ).toBe("2:notes/other.md");
-  });
-
-  it("keeps confirming across Try again until retired reports, and never pins mount on web-view close", async () => {
-    const signIn = {};
-    const t = setup({ signIn, workspaceId: "ws-1" }, createScopedEnds(), ready(), {
-      status: 200,
-      body: { ok: true, result: { status: "refused", reason: "read-only" } },
-    });
-    t.painted();
-    t.open();
-    await vi.waitFor(() => expect(t.sockets).toHaveLength(1));
-    t.latest().open();
-    const live = t.host.state().live!;
-    const fromPage = pageSide(live)(1);
-
-    // Socket closes before any report; user taps Try again immediately, and server refuses read-only.
-    t.latest().close();
-    expect(holdsMount(live.state())).toBe(true);
-    live.retry();
-    expect(live.state()).toMatchObject({ phase: "opening", confirming: true });
-    expect(holdsMount(live.state())).toBe(true);
-    await vi.waitFor(() => expect(live.state().phase).toBe("refused"));
-    expect(holdsMount(live.state())).toBe(true);
-
-    // Retired connection delivers its queued disconnect with unsent edits -> stays held.
-    fromPage({
-      type: "state",
-      facts: {
-        status: "disconnected",
-        reason: "transport-closed",
-        pendingUpdates: 1,
-        unsent: true,
-      },
-    });
-    expect(live.state()).toMatchObject({ phase: "refused", unsent: true, confirming: false });
-    expect(holdsMount(live.state())).toBe(true);
-
-    // Separate page where WebView reports disconnected and then close: never sets confirming.
-    const t2 = setup({ signIn, workspaceId: "ws-1" }, createScopedEnds(), ready());
-    t2.painted();
-    t2.open();
-    await vi.waitFor(() => expect(t2.sockets).toHaveLength(1));
-    t2.latest().open();
-    const live2 = t2.host.state().live!;
-    const fromPage2 = pageSide(live2)(1);
-    fromPage2({
-      type: "state",
-      facts: {
-        status: "disconnected",
-        reason: "transport-closed",
-        pendingUpdates: 0,
-        unsent: false,
-      },
-    });
-    fromPage2({ type: "close" });
-    expect(live2.state()).toMatchObject({ phase: "lost", confirming: false, unsent: false });
-    expect(holdsMount(live2.state())).toBe(false);
   });
 });

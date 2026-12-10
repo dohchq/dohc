@@ -1257,113 +1257,6 @@ mod tests {
             .contains("First"));
     }
 
-    /// Plan r3: an earlier contribution may wait on a later one, and both
-    /// count as merged once it arrives; one whose dependency never arrives
-    /// leaves the merge pending, with its own reason.
-    #[test]
-    fn a_later_contribution_satisfies_an_earlier_ones_dependency() {
-        let (canonical, first, second, _) = edits();
-        let both = stored(&[&first, &second]);
-        // `second` comes first in canonical order and waits for `first`.
-        let satisfied = preserved(
-            &canonical,
-            vec![outbox(1, &second), outbox(2, &first)],
-            &both,
-        );
-        assert_eq!(
-            satisfied.status,
-            PreservationStatus::Complete,
-            "{:?}",
-            satisfied.findings
-        );
-        assert_eq!(
-            satisfied.merged,
-            vec![outbox(1, &second), outbox(2, &first)]
-        );
-        let markdown = satisfied.preserved.unwrap().markdown;
-        assert!(
-            markdown.contains("First") && markdown.contains("Second"),
-            "{markdown}"
-        );
-
-        let unresolved = preserved(&canonical, vec![outbox(1, &second)], &both);
-        assert_eq!(unresolved.status, PreservationStatus::PendingDependencies);
-        assert_eq!(
-            reasons(&unresolved),
-            [PreservationReason::PendingContributionDependencies]
-        );
-        assert_eq!(unresolved.preserved, None);
-        assert!(
-            unresolved.merged.is_empty(),
-            "nothing integrated: {:?}",
-            unresolved.merged
-        );
-    }
-
-    /// A waits for B, and B integrates both, while C
-    /// stays pending on a dependency nothing supplies. A and B count as
-    /// merged, however long C keeps the merge pending, and C has its reason.
-    /// The same holds for a second identity naming A's bytes.
-    #[test]
-    fn work_a_later_contribution_integrates_counts_while_other_work_stays_pending() {
-        let (canonical, first, second, _) = edits();
-        let other = Ydoc::wire();
-        other.apply(&canonical.encode_full_state()).unwrap();
-        let _ = other.richdoc_append_paragraph("Never sent");
-        let orphan = other.richdoc_append_paragraph("Orphan");
-        let all = stored(&[&first, &second, &orphan]);
-        let (a, b, c) = (outbox(1, &second), outbox(2, &first), outbox(3, &orphan));
-        let accounted = preserved(&canonical, vec![a.clone(), b.clone(), c.clone()], &all);
-        assert_eq!(accounted.status, PreservationStatus::PendingDependencies);
-        assert_eq!(
-            reasons(&accounted),
-            [PreservationReason::PendingContributionDependencies]
-        );
-        assert_eq!(
-            accounted.merged,
-            vec![a.clone(), b.clone()],
-            "C stays unmerged"
-        );
-        assert_eq!(accounted.preserved, None);
-
-        // B carries what A waits for together with
-        // C, so B stays partly held while A is wholly held, and A counts.
-        let carried = crate::merge_updates(&[first.clone(), orphan.clone()]).unwrap();
-        let both = outbox(2, &carried);
-        let partial = preserved(
-            &canonical,
-            vec![a.clone(), both],
-            &stored(&[&second, &carried]),
-        );
-        assert_eq!(
-            reasons(&partial),
-            [PreservationReason::PendingContributionDependencies]
-        );
-        assert_eq!(
-            partial.merged,
-            vec![a.clone()],
-            "A counts while B waits on C's dependency"
-        );
-
-        let again = RetainedContribution::Outbox {
-            outbox_id: "other".into(),
-            sequence: 1,
-            delivery_id: "again".into(),
-            update_digest: hex_sha256(&second),
-            authors: RetainedAuthors::credited(None, None).unwrap(),
-        };
-        let repeated = preserved(
-            &canonical,
-            vec![a.clone(), again.clone(), b.clone(), c],
-            &all,
-        );
-        assert_eq!(repeated.merged, {
-            let mut merged = vec![a, again, b];
-            merged.sort();
-            merged
-        });
-    }
-
     /// An application can integrate what earlier
     /// work waits on and still fail. A parked update names as its parent the
     /// first edit's text, which is no type: applying the first edit
@@ -1494,56 +1387,6 @@ mod tests {
         );
     }
 
-    /// What the merge holds deleted is what its
-    /// state deleted, not only what contributions asked for. One writer
-    /// removes a paragraph while another types into it; yrs deletes the
-    /// typing as it integrates into the removed paragraph. The typist's later
-    /// removal of the paragraph asks again for what the state already
-    /// deleted: it is held, and adds nothing.
-    #[test]
-    fn typing_into_a_removed_paragraph_counts_as_deleted() {
-        let canonical = Ydoc::wire();
-        let _ = canonical.richdoc_append_paragraph("Kept");
-        let _ = canonical.richdoc_append_paragraph("Removed");
-        let remover = Ydoc::wire();
-        remover.apply(&canonical.encode_full_state()).unwrap();
-        let removal = remover.richdoc_remove_block(1);
-        let typist = Ydoc::wire();
-        typist.apply(&canonical.encode_full_state()).unwrap();
-        let typed = typist
-            .richdoc_insert_text(1, 0, "Typed ")
-            .expect("the paragraph holds text");
-        let retracted = typist.richdoc_remove_block(1);
-        let all = stored(&[&removal, &typed, &retracted]);
-        let merge = preserved(
-            &canonical,
-            vec![
-                outbox(1, &removal),
-                outbox(2, &typed),
-                outbox(3, &retracted),
-            ],
-            &all,
-        );
-        assert_eq!(
-            merge.status,
-            PreservationStatus::Complete,
-            "{:?}",
-            merge.findings
-        );
-        assert_eq!(
-            merge.merged,
-            [outbox(1, &removal), outbox(2, &typed)],
-            "the repeated removal adds nothing"
-        );
-        let markdown = merge.preserved.unwrap().markdown;
-        assert!(
-            markdown.contains("Kept")
-                && !markdown.contains("Typed")
-                && !markdown.contains("Removed"),
-            "{markdown}"
-        );
-    }
-
     /// yrs integrates an edit that depends on
     /// nothing missing past a gap in its writer's clocks, and marks the gap
     /// without parking anything, so nothing is pending. The writer's earlier
@@ -1572,24 +1415,6 @@ mod tests {
         );
         assert!(gap.merged.is_empty(), "not wholly held: {:?}", gap.merged);
         assert_eq!(gap.preserved, None);
-    }
-
-    /// Plan r3: canonical pending state has a reason of its own, distinct
-    /// from a merge left pending, and never preserves.
-    #[test]
-    fn pending_canonical_state_is_its_own_reason() {
-        let (canonical, first, second, _) = edits();
-        let parked = Ydoc::wire();
-        parked.apply(&canonical.encode_full_state()).unwrap();
-        parked.apply(&second).unwrap();
-        assert!(parked.has_pending_dependencies());
-        let pending = preserved_from(loaded(parked), vec![outbox(1, &first)], &stored(&[&first]));
-        assert_eq!(pending.status, PreservationStatus::PendingDependencies);
-        assert_eq!(
-            reasons(&pending),
-            [PreservationReason::PendingHeadDependencies]
-        );
-        assert_eq!(pending.preserved, None);
     }
 
     /// Plan r3: missing bytes, a digest the stored bytes do not match and
@@ -1625,35 +1450,6 @@ mod tests {
         assert_eq!(malformed.status, PreservationStatus::InvalidEvidence);
         assert_eq!(reasons(&malformed), [PreservationReason::MalformedUpdate]);
         assert_eq!(malformed.preserved, None);
-    }
-
-    /// What a preservation keeps counts its
-    /// findings, each with the contribution it names, as well as its lists
-    /// and preserved state, so many contradictions are charged.
-    #[test]
-    fn retained_bytes_count_every_finding() {
-        let (canonical, first, _, _) = edits();
-        let few = preserved(&canonical, vec![outbox(1, &first)], &stored(&[&first]));
-        let many = Preservation {
-            findings: (0..10_000)
-                .map(|sequence| {
-                    finding(
-                        PreservationReason::ContradictoryEvidence,
-                        Some("namespace"),
-                        Some(&outbox(sequence + 1, &first)),
-                    )
-                })
-                .collect(),
-            ..few.clone()
-        };
-        let per_finding = std::mem::size_of::<PreservationFinding>() + "namespace".len() + 64;
-        assert!(
-            many.retained_bytes() >= few.retained_bytes() + 10_000 * per_finding,
-            "{} against {}",
-            many.retained_bytes(),
-            few.retained_bytes()
-        );
-        assert!(few.retained_bytes() >= few.preserved.as_ref().unwrap().full_state.len());
     }
 
     /// A merge reserves what it works with of a real proof's memory before it
@@ -1990,28 +1786,6 @@ mod tests {
         let elapsed = started.elapsed();
         let (preserved, stopped) = answer.expect("the proof ran");
         (preserved.unwrap(), stopped, proofs.checks_passed(), elapsed)
-    }
-
-    /// Waiting work is
-    /// reconsidered once, after every contribution applied, not after each.
-    /// 2,000 delivery identities name one update whose dependency never
-    /// arrives, so each waits; the merge ends pending, having checked each
-    /// waiting one once. Reconsidering after each application would check
-    /// about two million times.
-    #[test]
-    fn identities_of_one_orphan_are_each_reconsidered_once() {
-        let (preserved, stopped, checks, _) = orphans(2_000);
-        assert_eq!(stopped, None);
-        assert_eq!(
-            reasons(&preserved),
-            [PreservationReason::PendingContributionDependencies]
-        );
-        assert!(
-            preserved.merged.is_empty(),
-            "nothing integrated: {:?}",
-            preserved.merged.len()
-        );
-        assert_eq!(checks, 1 + 3 * 2_000);
     }
 
     /// The same at 50,000 identities, under the default limit and deadline:

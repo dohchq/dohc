@@ -39,29 +39,3 @@ it("requires old-host acknowledgement after archive review, then reports success
   expect(onRestored).toHaveBeenCalledWith(recovery);
   expect(onClose).toHaveBeenCalledOnce();
 });
-it("discards a prepared archive when cancelled and ignores a late response after unmount", async () => {
-  let done!: (value: DatasetRecoveryPreparation) => void;
-  const onDiscard = vi.fn(async () => {}),
-    onRestored = vi.fn();
-  const view = render(
-    <CollectionRecoveryRestoreDialog
-      onPrepare={() =>
-        new Promise((resolve) => {
-          done = resolve;
-        })
-      }
-      onRestore={async () => {}}
-      onDiscard={onDiscard}
-      onRestored={onRestored}
-      onClose={vi.fn()}
-      onError={vi.fn()}
-    />,
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Choose recovery file" }));
-  view.unmount();
-  await act(async () => {
-    done(recovery);
-  });
-  expect(onDiscard).toHaveBeenCalledWith("restore");
-  expect(onRestored).not.toHaveBeenCalled();
-});

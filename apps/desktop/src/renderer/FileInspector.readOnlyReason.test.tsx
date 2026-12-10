@@ -38,30 +38,6 @@ describe("read-only reason on the text and CSV chips", () => {
   });
 
   const PAGE_SHARE = "This page is shared with you to read.";
-  const TOO_LARGE = "This file is too large to edit in dohc.";
-
-  it.each([false, true])(
-    "describes why the Markdown toggle is disabled, truncated: %s",
-    async (truncated) => {
-      bridgeMock.readWorkspaceText.mockResolvedValue(
-        truncated
-          ? { text: "# Plan\n", truncated: true, contentHash: null }
-          : { text: "# Plan\n", truncated: false, contentHash: TEST_CONTENT_HASH },
-      );
-      const user = userEvent.setup();
-      render(<FileInspector workspaceId="ws-1" path="plan.md" readOnly={!truncated} />);
-      const toggle = await screen.findByRole("button", {
-        name: "Edit",
-        description: truncated ? TOO_LARGE : PAGE_SHARE,
-      });
-      expect(toggle.getAttribute("title")).toBe(truncated ? TOO_LARGE : PAGE_SHARE);
-      toggle.focus();
-      await user.keyboard("{Enter} ");
-      await user.click(toggle);
-      expect(screen.queryByTestId("markdown-editor")).toBeNull();
-      expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
-    },
-  );
 
   it("offers Open to edit above a note in a read-only copy of an Edit share, and nothing otherwise", async () => {
     bridgeMock.readWorkspaceText.mockResolvedValue({

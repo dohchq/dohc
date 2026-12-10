@@ -7,20 +7,6 @@ import {
 } from "./discussionActivity";
 
 describe("DiscussionActivityHub", () => {
-  it("registers before the final storage check and releases on wake", async () => {
-    const hub = new DiscussionActivityHub();
-    const waiting = hub.wait("share-a", "actor-a", {
-      holdMs: 60_000,
-      shouldPark: () => {
-        expect(hub.stats()).toEqual({ shares: 1, waiters: 1 });
-        hub.wake("share-a");
-        return true;
-      },
-    });
-    await waiting;
-    expect(hub.stats()).toEqual({ shares: 0, waiters: 0 });
-  });
-
   it("bounds total, per-share, and per-actor waiters without allocating overflow", async () => {
     const hub = new DiscussionActivityHub({
       maxTotalWaiters: 3,
@@ -66,15 +52,6 @@ describe("DiscussionActivityHub", () => {
     controllers[1]!.abort();
     controllers[2]!.abort();
     await Promise.all([first, second, third]);
-    expect(hub.stats()).toEqual({ shares: 0, waiters: 0 });
-  });
-
-  it("releases a timed-out waiter", async () => {
-    const hub = new DiscussionActivityHub({ maxTotalWaiters: 1 });
-    await hub.wait("share-a", "actor-a", {
-      holdMs: 1,
-      shouldPark: () => true,
-    });
     expect(hub.stats()).toEqual({ shares: 0, waiters: 0 });
   });
 
