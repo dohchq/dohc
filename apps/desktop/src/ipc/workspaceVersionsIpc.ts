@@ -11,6 +11,7 @@ import {
 } from "./engineHistoryIpc";
 import type { WriteAuthor } from "@dohc/workspace-engine-client";
 import type { OperationHandlers } from "./operationTable";
+import type { VersionOperation, WorkspaceVersionActions } from "./workspaceVersionActions";
 import type {
   WorkspaceEngineCapture,
   WorkspaceVersionMergeResult,
@@ -89,8 +90,10 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
   listDiskFiles(workspaceId: string): Promise<string[]>;
   notifyRenderer(target: { workspaceId: string }): void;
   activity: { queueCloudSync(workspaceId: string): void };
-}): OperationHandlers<typeof workspaceVersionOperations, Event> {
-  const { requireEngineCapture, notifyRenderer, activity } = dependencies;
+  /** The version changes, shared with agents. */
+  versions: WorkspaceVersionActions;
+}): OperationHandlers<typeof workspaceVersionOperations, Event, VersionOperation> {
+  const { requireEngineCapture, notifyRenderer, activity, versions } = dependencies;
 
   async function requireVersionOperations(workspaceId: string) {
     const { capture } = await requireEngineCapture(workspaceId, "Versions");
@@ -98,17 +101,15 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
   }
 
   async function mergeResultForIpc(
-    capture: VersionOperations,
     workspaceId: string,
     pair: { sourceVersionId: string; targetVersionId: string },
     result: WorkspaceVersionMergeResult,
   ) {
-    notifyRenderer({ workspaceId });
     // The merge reports a count; the rows are open conflicts in the engine,
     // read back one page at a time like every other conflict reader.
     const page =
       result.conflictCount > 0
-        ? await capture.listOpenConflictsPage(undefined, pair)
+        ? await (await requireVersionOperations(workspaceId)).listOpenConflictsPage(undefined, pair)
         : { conflicts: [], nextAfterConflictId: null };
     return {
       mergedFileCount: result.mergedFileCount,
@@ -164,22 +165,15 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
       };
     },
 
-    async createWorkspaceVersion(input) {
-      const capture = await requireVersionOperations(input.workspaceId);
-      const snapshot = await capture.createVersion(input.name);
-      notifyRenderer({ workspaceId: input.workspaceId });
+    async createWorkspaceVersion(input, { operation }) {
+      const snapshot = await versions.create(operation, input, "window");
       return {
         versions: snapshot.versions.map(workspaceVersionForIpc),
         activeVersionId: snapshot.activeVersionId,
       };
     },
 
-    async switchWorkspaceVersion(input) {
-      const capture = await requireVersionOperations(input.workspaceId);
-      const result = await capture.switchVersion(input.versionId);
-      notifyRenderer({ workspaceId: input.workspaceId });
-      return result;
-    },
+    switchWorkspaceVersion: (input, { operation }) => versions.switch(operation, input, "window"),
 
     async compareWorkspaceVersions(input) {
       const capture = await requireVersionOperations(input.workspaceId);
@@ -193,33 +187,23 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
       return { count: await capture.compareVersionsChangedCount(input.versionId) };
     },
 
-    async mergeWorkspaceVersion(input) {
-      const capture = await requireVersionOperations(input.workspaceId);
-      const result = await capture.mergeVersionIntoMain(input.versionId);
+    async mergeWorkspaceVersion(input, { operation }) {
       return await mergeResultForIpc(
-        capture,
         input.workspaceId,
         { sourceVersionId: input.versionId, targetVersionId: "main" },
-        result,
+        await versions.merge(operation, input, "window"),
       );
     },
 
-    async updateWorkspaceVersion(input) {
-      const capture = await requireVersionOperations(input.workspaceId);
-      const result = await capture.updateVersionFromMain(input.versionId);
+    async updateWorkspaceVersion(input, { operation }) {
       return await mergeResultForIpc(
-        capture,
         input.workspaceId,
         { sourceVersionId: "main", targetVersionId: input.versionId },
-        result,
+        await versions.update(operation, input, "window"),
       );
     },
 
-    async archiveWorkspaceVersion(input) {
-      const capture = await requireVersionOperations(input.workspaceId);
-      await capture.setVersionArchived(input.versionId, input.archived);
-      notifyRenderer({ workspaceId: input.workspaceId });
-    },
+    archiveWorkspaceVersion: (input, { operation }) => versions.archive(operation, input, "window"),
 
     async listKeptCopies(input) {
       const capture = await requireVersionOperations(input.workspaceId);
@@ -262,21 +246,18 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
       return await capture.countOpenMergeConflicts(CONFLICT_COUNT_PAGES_MAX);
     },
 
-    async resolveWorkspaceVersionConflict(input) {
-      const capture = await requireVersionOperations(input.workspaceId);
+    async resolveWorkspaceVersionConflict(input, { operation }) {
       const resolution =
         input.resolution.kind === "keep-current"
           ? ({ kind: "keep-current" } as const)
           : input.resolution.kind === "keep-incoming"
             ? ({ kind: "apply-incoming" } as const)
             : ({ kind: "apply-merged", text: input.resolution.text } as const);
-      const outcome = await capture.resolveConflict(input.conflictId, resolution, input.pair);
-      // Push the resolution promptly: "keep mine" changes nothing on disk, so
-      // without this nudge the other machine's mirrored conflict would stay
-      // open until an unrelated edit happened to trigger a sync.
-      activity.queueCloudSync(input.workspaceId);
-      notifyRenderer({ workspaceId: input.workspaceId });
-      dependencies.onRefusalsChanged?.();
+      const outcome = await versions.resolve(
+        operation,
+        { conflictId: input.conflictId, resolution, pair: input.pair },
+        "window",
+      );
       return {
         conflicts: outcome.remaining.conflicts.map(versionConflictForIpc),
         nextAfterConflictId: outcome.remaining.nextAfterConflictId,

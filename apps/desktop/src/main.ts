@@ -1052,6 +1052,7 @@ import { createWorkspaceSearchDaemonQuery } from "./workspaces/workspaceSearchDa
 import { rgPath } from "@vscode/ripgrep";
 import { createDesktopCliServer, workspaceRequesters } from "./cli/desktopCliServer";
 import { createAgentRunUndoActions } from "./ipc/agentRunUndoActions";
+import { createWorkspaceVersionActions } from "./ipc/workspaceVersionActions";
 import { startCliServer, type CliRunMessageLink } from "./cli/cliServer";
 import { makeProcessDiagnosticsNonFatal } from "./process/stdioResilience";
 import {
@@ -8684,6 +8685,15 @@ const agentRunUndo = createAgentRunUndoActions<WebContents>({
   notifyRenderer,
   refreshPendingShare: (workspaceId) => ownerPendingShare.refresh(workspaceId),
 });
+const workspaceVersions = createWorkspaceVersionActions({
+  requireEngineCapture,
+  // Created after the windows, so read when a version change runs.
+  versionRound: (workspaceId, change, announce) => versionRounds.run(workspaceId, change, announce),
+  notifyRenderer,
+  refreshPendingShare: (workspaceId) => ownerPendingShare.refresh(workspaceId),
+  queueCloudSync: (workspaceId) => activity.queueCloudSync(workspaceId),
+  noticesChanged: notifyNoticesChanged,
+});
 const anyAgentRun = () =>
   workspaceAuthorities
     .workspaceIds()
@@ -9009,13 +9019,7 @@ const { startDesktopCliServer } = createDesktopCliServer({
   localUserDisplayName,
   localPersonId: localUserId,
   notifyRenderer,
-  notifyNoticesChanged,
-  // Created after the windows, so read when a version change runs. A change
-  // of active version changes which notes wait for the server.
-  versionRound: (workspaceId, change, announce) =>
-    versionRounds
-      .run(workspaceId, change, announce)
-      .finally(() => ownerPendingShare.refresh(workspaceId)),
+  workspaceVersions,
   syncSharedChannelsForChatTarget,
   chatDispatchService,
   rememberPendingCliRunMessageLink,
@@ -13735,7 +13739,7 @@ function registerIpcHandlers(): void {
         (await listFiles(requireWorkspace(workspaceId).rootPath)).files
           .map((file) => file.path)
           .filter((path) => !isReservedPath(path)),
-      // A version change can change which notes wait for the server.
+      // A change here can change which notes wait for the server.
       notifyRenderer: (target) => {
         notifyRenderer(target);
         ownerPendingShare.refresh(target.workspaceId);
@@ -13752,6 +13756,7 @@ function registerIpcHandlers(): void {
       authorNames: (workspaceId, event: IpcMainInvokeEvent) =>
         workspaceEngineIpc.authorNames(workspaceId, event.sender, () => []),
       onRefusalsChanged: notifyNoticesChanged,
+      versions: workspaceVersions,
     }),
     rendererUsage.version,
   );
