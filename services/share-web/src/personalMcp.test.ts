@@ -1191,3 +1191,55 @@ it("reads a file by its path from the relay, without listing the workspace's fil
     );
   expect(f.calls).toHaveLength(4);
 });
+
+it("answers personal MCP requests with application/json and skips files lookup when blob sends x-dohc-content-kind", async () => {
+  const f = fixture({
+    answer: ({ action, body }) => {
+      if (action === "blob") {
+        if (body.sha256 === TEXT_SHA)
+          return new Response("# Plan", { headers: { "x-dohc-content-kind": "text" } });
+        if (body.sha256 === BINARY_SHA)
+          return new Response("hello", { headers: { "x-dohc-content-kind": "binary" } });
+      }
+      return relay({ action, body });
+    },
+  });
+  const direct = await servePersonalMcp(listRequest(), {
+    client: {
+      call: async (action) =>
+        action === "workspaces" ? Response.json(REACH) : Response.json({ ok: true }),
+    },
+    admitLargeBody: () => () => {},
+    signal: new AbortController().signal,
+    deadlineAtMs: Date.now() + 35_000,
+  });
+  expect(direct?.headers.get("content-type")).toContain("application/json");
+  expect(direct?.headers.get("cache-control") ?? "").not.toContain("no-transform");
+
+  const client = await f.connect();
+  expect(
+    structured(
+      await client.callTool({
+        name: "dohc_read_file",
+        arguments: { workspace: "trip", blobSha256: TEXT_SHA },
+      }),
+    ),
+  ).toEqual({ ok: true, source: "settled", encoding: "utf8", content: "# Plan" });
+  expect(
+    structured(
+      await client.callTool({
+        name: "dohc_read_file",
+        arguments: { workspace: "trip", blobSha256: BINARY_SHA },
+      }),
+    ),
+  ).toEqual({
+    ok: true,
+    source: "settled",
+    encoding: "base64",
+    content: Buffer.from("hello").toString("base64"),
+  });
+  expect(f.calls).toEqual([
+    { action: "blob", body: { workspaceId: "trip", sha256: TEXT_SHA } },
+    { action: "blob", body: { workspaceId: "trip", sha256: BINARY_SHA } },
+  ]);
+});

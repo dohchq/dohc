@@ -1,4 +1,10 @@
-import { createMcpHandler, McpServer, type CallToolResult } from "@modelcontextprotocol/server";
+import {
+  createMcpHandler,
+  isLegacyRequest,
+  McpServer,
+  WebStandardStreamableHTTPServerTransport,
+  type CallToolResult,
+} from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { createSharedAutomationControls } from "./automationControls";
 import { readBoundedJson } from "@dohc/service-http";
@@ -538,12 +544,17 @@ function buildServer(
           await json(response, options.signal);
           return error("not found");
         }
+        const kind = response.headers.get("x-dohc-content-kind");
         const bytes = await boundedBytes(response, 256 * 1024, options.signal);
-        const inventory = fileInventorySchema.parse(
-          await jsonResponse(await options.request("/api/view/current")),
-        );
-        const files = inventory.files.filter((file) => file.blobSha256 === blobSha256);
-        if (files.some((file) => file.contentKind === "binary"))
+        const binary =
+          kind === "binary" ||
+          (kind !== "text" &&
+            fileInventorySchema
+              .parse(await jsonResponse(await options.request("/api/view/current")))
+              .files.some(
+                (file) => file.blobSha256 === blobSha256 && file.contentKind === "binary",
+              ));
+        if (binary)
           return text({
             ok: true,
             source: "settled",
@@ -1042,31 +1053,46 @@ export async function answerMcp(
   signal: AbortSignal,
   onEvent?: (event: McpAnalyticsEvent) => void,
 ): Promise<{ body: BodyInit | null; status: number; headers: Headers }> {
+  const rpcError = (code: number, message: string, id: unknown = null, status = 200) => {
+    const r = Response.json({ jsonrpc: "2.0", id, error: { code, message } }, { status });
+    return { body: r.body, status: r.status, headers: r.headers };
+  };
   if (
     parsedBody &&
     typeof parsedBody === "object" &&
     "method" in parsedBody &&
     parsedBody.method === "subscriptions/listen"
-  ) {
-    const result = Response.json({
-      jsonrpc: "2.0",
-      id: "id" in parsedBody ? parsedBody.id : null,
-      error: { code: -32601, message: "This endpoint does not offer subscriptions." },
-    });
-    return { body: result.body, status: result.status, headers: result.headers };
-  }
-  const handler = createMcpHandler(build);
+  )
+    return rpcError(
+      -32601,
+      "This endpoint does not offer subscriptions.",
+      "id" in parsedBody ? parsedBody.id : null,
+    );
+  const legacy = await isLegacyRequest(request, parsedBody);
+  if (legacy && request.method.toUpperCase() !== "POST")
+    return rpcError(-32000, "Method not allowed.", null, 405);
+  const handler = legacy ? null : createMcpHandler(build, { legacy: "reject" });
+  const server = legacy ? build() : null;
+  const transport = legacy
+    ? new WebStandardStreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+        enableJsonResponse: true,
+      })
+    : null;
   try {
-    const response = await handler.fetch(request, { parsedBody });
+    if (server && transport) {
+      signal.throwIfAborted();
+      await server.connect(transport);
+    }
+    const response = await (handler
+      ? handler.fetch(request, { parsedBody })
+      : transport!.handleRequest(request, { parsedBody }));
     const body = response.body ? await boundedBytes(response, 4 * 1024 * 1024, signal) : null;
     if (onEvent) reportMcpAnalytics(parsedBody, response.status, body, onEvent);
-    return {
-      body,
-      status: response.status,
-      headers: response.headers,
-    };
+    return { body, status: response.status, headers: response.headers };
   } finally {
-    await handler.close();
+    if (handler) await handler.close();
+    else await Promise.all([transport!.close().catch(() => {}), server!.close().catch(() => {})]);
   }
 }
 

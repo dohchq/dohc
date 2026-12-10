@@ -553,7 +553,10 @@ function buildServer(options: PersonalMcpOptions, reach: Reach): McpServer {
         };
         const response = await call("blob", { workspaceId: workspace, sha256: blobSha256 });
         if (!response.ok) return await refused(response, words);
+        const contentKind = response.headers.get("x-dohc-content-kind");
         const bytes = await boundedBytes(response, 256 * 1024, signal);
+        if (contentKind === "text" || contentKind === "binary")
+          return settled(bytes, contentKind === "binary");
         const inventory = await answered(
           await call("files", { workspaceId: workspace }),
           filesSchema,

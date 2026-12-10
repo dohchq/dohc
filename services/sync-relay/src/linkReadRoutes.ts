@@ -50,6 +50,7 @@ export function createLinkReadRoutes(
     | "getEpochLogFloor"
     | "readCurrentFileState"
     | "currentFileBlobByteLength"
+    | "currentFileBlobContentKind"
     | "getBlob"
     | "automationSwitchableFolder"
     | "currentFileObjectId"
@@ -450,14 +451,17 @@ export function createLinkReadRoutes(
 
     assertSha256(route.sha256);
     // A current file first, then an earlier revision of a file still in the share.
-    const currentByteLength = storage.currentFileBlobByteLength({
+    const blobLookup = (selector: ShareSelector) => ({
       workspaceId: share.workspaceId,
-      versionId: targetVersionId(capability.effectiveSelector),
-      selectorPaths: capability.effectiveSelector.paths,
+      versionId: targetVersionId(selector),
+      selectorPaths: selector.paths,
       sha256: route.sha256,
       epochLogFloor,
-      visible: (path) => visibleSharePath(capability.effectiveSelector, path) !== null,
+      visible: (path: string) => visibleSharePath(selector, path) !== null,
     });
+    const currentByteLength = storage.currentFileBlobByteLength(
+      blobLookup(capability.effectiveSelector),
+    );
     const byteLength =
       currentByteLength ??
       (readsAsAccount(capability.credential) || capability.access === "edit"
@@ -516,6 +520,10 @@ export function createLinkReadRoutes(
         {
           "content-length": String(byteLength),
           "content-type": "application/octet-stream",
+          "x-dohc-content-kind":
+            currentByteLength === null
+              ? "text"
+              : (storage.currentFileBlobContentKind(blobLookup(fresh.effectiveSelector)) ?? "text"),
         },
         guard ? { signal: request.signal, guard } : undefined,
       );

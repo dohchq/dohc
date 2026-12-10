@@ -3110,7 +3110,7 @@ describe("background share pulls", () => {
     expect(result).not.toHaveProperty("nextCursor");
     expect(fetch).toHaveBeenCalledOnce();
     expect(fetch).toHaveBeenCalledWith(
-      "https://relay.example.test/sync/shares/share/log?since=42&scan=page&level=edit",
+      "https://relay.example.test/sync/shares/share/log?since=42&scan=page&includeReferences=false&level=edit",
       expect.objectContaining({ headers: expect.any(Headers), signal: expect.any(AbortSignal) }),
     );
     expect(new Headers(fetch.mock.calls[0]![1]!.headers).get("authorization")).toBe("Bearer token");
@@ -3134,7 +3134,7 @@ describe("background share pulls", () => {
       held: true,
     });
     expect(fetch).toHaveBeenLastCalledWith(
-      "https://relay.example.test/sync/shares/share/log?since=42&scan=page&hold=25000&level=edit",
+      "https://relay.example.test/sync/shares/share/log?since=42&scan=page&includeReferences=false&hold=25000&level=edit",
       expect.anything(),
     );
     const changed = await h.invoke(channel, { ...payload, trigger: "held" });
@@ -3151,7 +3151,7 @@ describe("background share pulls", () => {
     const plain = await h.invoke(channel, payload);
     expect(plain).not.toHaveProperty("held");
     expect(fetch).toHaveBeenLastCalledWith(
-      "https://relay.example.test/sync/shares/share/log?since=42&scan=page",
+      "https://relay.example.test/sync/shares/share/log?since=42&scan=page&includeReferences=false",
       expect.anything(),
     );
   });
@@ -3183,7 +3183,7 @@ describe("background share pulls", () => {
     const held = { ...payload, trigger: "held" };
     await expect(h.invoke(channel, held)).resolves.toMatchObject({ levelChanged: true });
     expect(fetch).toHaveBeenLastCalledWith(
-      "https://relay.example.test/sync/shares/share/log?since=42&scan=page&hold=25000&level=comment",
+      "https://relay.example.test/sync/shares/share/log?since=42&scan=page&includeReferences=false&hold=25000&level=comment",
       expect.anything(),
     );
     h.fetchAccess.mockResolvedValueOnce({ access: "edit" });
@@ -3210,7 +3210,7 @@ describe("background share pulls", () => {
     ).resolves.toEqual({ status: "unverified" });
     await h.invoke(channel, held);
     expect(fetch).toHaveBeenLastCalledWith(
-      "https://relay.example.test/sync/shares/share/log?since=42&scan=page&hold=25000",
+      "https://relay.example.test/sync/shares/share/log?since=42&scan=page&includeReferences=false&hold=25000",
       expect.anything(),
     );
     delete h.workspace.shareView!.reach;
@@ -3222,7 +3222,7 @@ describe("background share pulls", () => {
     ).resolves.toMatchObject({ status: "current", access: "edit" });
     await h.invoke(channel, held);
     expect(fetch).toHaveBeenLastCalledWith(
-      "https://relay.example.test/sync/shares/share/log?since=42&scan=page&hold=25000&level=edit",
+      "https://relay.example.test/sync/shares/share/log?since=42&scan=page&includeReferences=false&hold=25000&level=edit",
       expect.anything(),
     );
 
@@ -3270,7 +3270,7 @@ describe("background share pulls", () => {
       levelChanged: true,
     });
     expect(fetch).toHaveBeenLastCalledWith(
-      "https://relay.example.test/sync/shares/share/log?since=42&scan=page&level=view",
+      "https://relay.example.test/sync/shares/share/log?since=42&scan=page&includeReferences=false&level=view",
       expect.anything(),
     );
 
@@ -3286,7 +3286,7 @@ describe("background share pulls", () => {
       levelChanged: true,
     });
     expect(fetch).toHaveBeenLastCalledWith(
-      "https://relay.example.test/sync/shares/share/log?since=42&scan=page&level=view",
+      "https://relay.example.test/sync/shares/share/log?since=42&scan=page&includeReferences=false&level=view",
       expect.anything(),
     );
 
@@ -3299,7 +3299,7 @@ describe("background share pulls", () => {
 
     await h.invoke(channel, payload);
     expect(fetch).toHaveBeenLastCalledWith(
-      "https://relay.example.test/sync/shares/share/log?since=42&scan=page",
+      "https://relay.example.test/sync/shares/share/log?since=42&scan=page&includeReferences=false",
       expect.anything(),
     );
   });
@@ -3318,7 +3318,7 @@ describe("background share pulls", () => {
     expect(h.workspace.shareView!.grantedSelector.access).toBe("edit");
     await h.invoke(channel, payload);
     expect(fetch).toHaveBeenLastCalledWith(
-      "https://relay.example.test/sync/shares/share/log?since=42&scan=page&level=edit",
+      "https://relay.example.test/sync/shares/share/log?since=42&scan=page&includeReferences=false&level=edit",
       expect.anything(),
     );
 
@@ -3331,7 +3331,7 @@ describe("background share pulls", () => {
     expect(h.workspace.shareView!.grantedSelector.access).toBe("view");
     await h.invoke(channel, payload);
     expect(fetch).toHaveBeenLastCalledWith(
-      "https://relay.example.test/sync/shares/share/log?since=42&scan=page",
+      "https://relay.example.test/sync/shares/share/log?since=42&scan=page&includeReferences=false",
       expect.anything(),
     );
   });

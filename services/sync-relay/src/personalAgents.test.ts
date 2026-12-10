@@ -2118,8 +2118,8 @@ describe("a personal agent's reads", () => {
   it("reads a current file by its path, also one past the file list's limit, with its kind", async () => {
     const f = await fixture({ linkCurrentFileLimit: 1 });
     const agent = await signIn(f);
-    await putBlob(f.h, OWNER, WS_A, "first");
-    await putBlob(f.h, OWNER, WS_A, "PNG");
+    const firstSha = await putBlob(f.h, OWNER, WS_A, "first");
+    const pngSha = await putBlob(f.h, OWNER, WS_A, "PNG");
     await putBlob(f.h, OWNER, WS_A, "spaced");
     await appendLog(f.h, OWNER, WS_A, [
       moment("notes/a.md", "first", { originSeq: 0 }),
@@ -2141,6 +2141,15 @@ describe("a personal agent's reads", () => {
     const text = await tool(f, agent, "file", { workspaceId: WS_A, path: "notes/a.md" });
     expect(text.headers.get("x-dohc-content-kind")).toBe("text");
     expect(await text.text()).toBe("first");
+
+    const binaryBlob = await tool(f, agent, "blob", { workspaceId: WS_A, sha256: pngSha });
+    expect(binaryBlob.status).toBe(200);
+    expect(binaryBlob.headers.get("x-dohc-content-kind")).toBe("binary");
+    expect(await binaryBlob.text()).toBe("PNG");
+    const textBlob = await tool(f, agent, "blob", { workspaceId: WS_A, sha256: firstSha });
+    expect(textBlob.status).toBe(200);
+    expect(textBlob.headers.get("x-dohc-content-kind")).toBe("text");
+    expect(await textBlob.text()).toBe("first");
   });
 
   it("refuses a path that holds no current file it reads", async () => {

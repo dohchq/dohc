@@ -840,6 +840,30 @@ export function currentFileBlobByteLength(
   }
 }
 
+export function currentFileBlobContentKind(
+  storage: StorageContext,
+  input: Parameters<typeof currentFileBlobByteLength>[1],
+): "text" | "binary" | null {
+  const { workspaceId, versionId, sha256, epochLogFloor, visible, pastHidden } = input;
+  const { sql, params } = currentFileSelectorClause(input.selectorPaths);
+  const base = [workspaceId, versionId, sha256, epochLogFloor, ...params];
+  let kind: "text" | null = null;
+  for (let after: string | undefined; ;) {
+    const rows = storage.db
+      .prepare(
+        `SELECT path, content_kind FROM sync_relay_current_files INDEXED BY idx_sync_relay_current_files_blob WHERE workspace_id = ? AND version_id = ? AND blob_sha256 = ? AND state_relay_seq > ?${sql}${after === undefined ? "" : " AND path > ?"} ORDER BY path LIMIT ${BLOB_BYTE_LENGTH_PAGE}`,
+      )
+      .all(...(after === undefined ? base : [...base, after]));
+    for (const row of rows) {
+      if (visible && !visible(String(row.path))) continue;
+      if (row.content_kind === "binary") return "binary";
+      kind = "text";
+    }
+    if (!pastHidden || rows.length < BLOB_BYTE_LENGTH_PAGE) return kind;
+    after = String(rows.at(-1)!.path);
+  }
+}
+
 export function currentObjectPath(
   storage: StorageContext,
   input: { workspaceId: string; versionId: string; objectId: string },

@@ -902,7 +902,32 @@ export function createOwnerAppPublicationHandler<
             inherited.successor.publicationId,
             inherited.successor.authorityRevision,
           );
+        const toUpload = new Set(prepared.files.map((file) => file.sha256));
+        try {
+          const have = (await session.run(() =>
+            dependencies.relayJson(
+              remote.credentials,
+              `/sync/${encodeURIComponent(input.workspaceId)}/blobs/have`,
+              {
+                method: "POST",
+                signal: operation.signal,
+                body: JSON.stringify({ sha256s: [...toUpload] }),
+              },
+            ),
+          )) as { missing?: unknown } | null;
+          if (Array.isArray(have?.missing) && have.missing.every((v) => typeof v === "string"))
+            for (const hash of toUpload) if (!have.missing.includes(hash)) toUpload.delete(hash);
+        } catch (error) {
+          operation.signal.throwIfAborted();
+          session.assertCurrent();
+          if (
+            error instanceof RelaySessionError ||
+            (error as { name?: string })?.name === "AbortError"
+          )
+            throw error;
+        }
         for (const file of prepared.files) {
+          if (!toUpload.delete(file.sha256)) continue;
           await session.run(() =>
             dependencies.upload(
               remote.credentials,
