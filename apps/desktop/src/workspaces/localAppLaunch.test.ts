@@ -203,7 +203,10 @@ it("requires exact origin, host, handoff, and proof and strips caller authority"
 });
 
 /** A `/host` body for one host action, as the bootstrap's forwarder sends it. */
-const hostBody = (name: string, body: object = {}) => ({ ...body, op: `host.${name}` });
+const hostBody = <T extends object = object>(name: string, body = {} as T) => ({
+  ...body,
+  op: `host.${name}`,
+});
 /** The host actions a bootstrap forwards to main. */
 const forwarded = (names: string[]) => `Object.fromEntries(${JSON.stringify(names)}.map(`;
 
@@ -289,6 +292,35 @@ it("counts the finished days before it returns arrivals", async () => {
   expect(countWorkSummary).toHaveBeenCalledTimes(1);
 });
 
+it("lets work-summary reads wait only in a session's free places, and frees the place of a read the app stopped", async () => {
+  let count = Promise.withResolvers<void>();
+  const countWorkSummary = vi.fn(() => count.promise);
+  const f = await fixture(true, { workSummary: true }, countWorkSummary);
+  const { proof } = await f.open();
+  const read = (signal?: AbortSignal) =>
+    fetch(f.origin + "/host", {
+      method: "POST",
+      headers: { origin: f.origin, "content-type": "application/json", "x-dohc-app-proof": proof },
+      body: JSON.stringify(hostBody("workSummary", { after: 0 })),
+      signal,
+    });
+  const stopped = new AbortController();
+  const first = [read(stopped.signal), ...Array.from({ length: 11 }, () => read())];
+  await vi.waitFor(() => expect(countWorkSummary).toHaveBeenCalledTimes(12));
+  // A session holds 12 requests at once.
+  expect(await (await read()).json()).toEqual({ on: false });
+  expect(countWorkSummary).toHaveBeenCalledTimes(12);
+  stopped.abort();
+  await expect(first[0]).rejects.toThrow();
+  count.resolve();
+  for (const reply of first.slice(1)) expect((await reply).status).toBe(200);
+  count = Promise.withResolvers<void>();
+  const again = Array.from({ length: 12 }, () => read());
+  await vi.waitFor(() => expect(countWorkSummary).toHaveBeenCalledTimes(24));
+  count.resolve();
+  for (const reply of again) expect((await reply).status).toBe(200);
+});
+
 it("asks the agent only from a dohc tab that offers it, after a click, one message per 10 s", async () => {
   const plain = await fixture(true);
   const opened = await plain.open();
@@ -332,6 +364,24 @@ it("asks the agent only from a dohc tab that offers it, after a click, one messa
   finish("sent");
   expect(await slow).toBe("sent");
   expect(ask.mock.calls).toEqual([[undefined], ["Tock is stuck.\nHelp?"], [undefined], ["slow"]]);
+});
+
+it("refuses another open while a file is still opening", async () => {
+  const opening = Promise.withResolvers<boolean>();
+  const open = vi.fn(() => opening.promise),
+    access = vi.fn(() => true);
+  const f = await fixture(true, { beginOpenFile: () => open, beginOpenAccess: () => access });
+  const { proof } = await f.open();
+  const activated = { "x-dohc-app-proof": proof, "x-dohc-app-activated": "1" };
+  const first = f.post("/host", hostBody("openFile", { path: "notes.md" }), activated);
+  await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+  const other = await f.post("/host", hostBody("openFile", { path: "other.md" }), activated);
+  expect(await other.json()).toBe(false);
+  expect(await (await f.post("/host", hostBody("openAccess"), activated)).json()).toBe(false);
+  opening.resolve(true);
+  expect(await (await first).json()).toBe(true);
+  expect(open).toHaveBeenCalledOnce();
+  expect(access).not.toHaveBeenCalled();
 });
 
 it("opens a file whose path has up to 1,024 characters in any script, as the broker allows", async () => {
