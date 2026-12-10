@@ -28,6 +28,7 @@ import {
   useId,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
@@ -67,6 +68,7 @@ import { PathLine } from "../ui/PathLine";
 import { AgentGlyph } from "../ui/KindGlyph";
 import type { AutomationHoldNotice, AutomationStopNotice } from "../shell/useAutomationHolds";
 import { AUTOMATION_NOTICE_KINDS, type NoticeTarget } from "../../notices/noticeTarget";
+import { toldConditions } from "../../notices/conditions";
 import { cornerTime } from "../relativeTime";
 import {
   neutralPresentation,
@@ -1102,6 +1104,13 @@ function sharingDeclinedDetails(workspaceId: string, declined: SharingDeclined):
 // save is announced again. The head is null only before the first save.
 const sharingDeclinedKey = (workspaceId: string, declined: SharingDeclined): string =>
   JSON.stringify([workspaceId, declined.objectId, declined.versionId, declined.headBlobSha256]);
+const declinePlace = (workspaceId: string, declined: SharingDeclined): string =>
+  `${workspaceId}\0sharing-declined\0${declined.versionId}\0${declined.objectId}`;
+// What the person did about this refusal of this save, if anything.
+const declineTold = (workspaceId: string, declined: SharingDeclined) => {
+  const told = toldConditions.get(declinePlace(workspaceId, declined));
+  return told?.news === String(declined.headBlobSha256) ? told : undefined;
+};
 
 // Corner hosts need room above the bell; rail hosts use the bottom-right corner.
 export type NoticeHostPlacement = "rail" | "corner";
@@ -1834,12 +1843,28 @@ export function NoticeCenter(props: {
   )
     ? liveRetryKey
     : null;
-  const [dismissedLiveDeliveryKey, setDismissedLiveDeliveryKey] = useState<string | null>(null);
+  // A closed toast or a dismissed row is remembered with the conditions the
+  // shell declares: the shell remounts on every workspace switch, and a person
+  // who comes back should not be told again.
+  const [toldRevision, toldChanged] = useReducer((revision: number) => revision + 1, 0);
+  const tell = useCallback((place: string, news: string, dismissed = false) => {
+    toldConditions.set(place, { news, dismissed });
+    toldChanged();
+  }, []);
+  const liveDeliveryPlace = `${props.workspaceId}\0owner-live-delivery`;
+  const refusalsPlace = `${props.workspaceId}\0owner-live-refusals`;
   // Recovery forgets the dismissal, so the next failure is announced again
-  // instead of staying silent behind an answer about an older one.
-  if (liveRetryKey === null && dismissedLiveDeliveryKey !== null) {
-    setDismissedLiveDeliveryKey(null);
-  }
+  // instead of staying silent behind an answer about an older one. A status
+  // not read yet after a remount forgets nothing.
+  useEffect(() => {
+    const status = props.syncStatus;
+    if (!status) return;
+    if (status.ownerLiveDelivery !== "retrying") toldConditions.delete(liveDeliveryPlace);
+    if (!status.hasOwnerLiveRefusals) toldConditions.delete(refusalsPlace);
+  }, [props.syncStatus, liveDeliveryPlace, refusalsPlace]);
+  const closeLiveDelivery = () => {
+    if (liveDeliveryKey) tell(liveDeliveryPlace, liveDeliveryKey);
+  };
   // Keyed, so an unchanged status keeps one copy object: the notice list and
   // the toast below both hang off its identity.
   const pausedPaths = props.syncStatus?.ownerLivePausedPaths?.join("\n") ?? "";
@@ -1879,17 +1904,17 @@ export function NoticeCenter(props: {
     return null;
   }, [liveDelivery, onOpenLiveDocuments, onRetryLiveDelivery]);
   const liveDeliveryToastVisible =
-    liveDeliveryKey !== null && liveDeliveryKey !== dismissedLiveDeliveryKey;
+    liveDeliveryKey !== null && toldConditions.get(liveDeliveryPlace)?.news !== liveDeliveryKey;
 
   // One status bit gives one workspace-keyed notice.
   const refusalsKey = props.syncStatus?.hasOwnerLiveRefusals
     ? `${props.workspaceId}:live-refusals`
     : null;
-  const [dismissedRefusalsKey, setDismissedRefusalsKey] = useState<string | null>(null);
-  if (refusalsKey === null && dismissedRefusalsKey !== null) {
-    setDismissedRefusalsKey(null);
-  }
-  const refusalsToastVisible = refusalsKey !== null && refusalsKey !== dismissedRefusalsKey;
+  const refusalsToastVisible =
+    refusalsKey !== null && toldConditions.get(refusalsPlace)?.news !== refusalsKey;
+  const closeRefusals = () => {
+    if (refusalsKey) tell(refusalsPlace, refusalsKey);
+  };
   // The row and toast copy the same safe report.
   const refusalsDetails = useMemo(
     () =>
@@ -1905,25 +1930,19 @@ export function NoticeCenter(props: {
   );
 
   // Closing a toast keeps its row; dismissing the row removes both.
-  const [closedDeclines, setClosedDeclines] = useState<ReadonlySet<string>>(new Set());
-  const [dismissedDeclines, setDismissedDeclines] = useState<ReadonlySet<string>>(new Set());
   const sharingDeclined = useMemo(
     () =>
       (props.syncStatus?.sharingDeclined ?? []).filter(
-        (declined) => !dismissedDeclines.has(sharingDeclinedKey(props.workspaceId, declined)),
+        (declined) => !declineTold(props.workspaceId, declined)?.dismissed,
       ),
-    [dismissedDeclines, props.syncStatus?.sharingDeclined, props.workspaceId],
+    [toldRevision, props.syncStatus?.sharingDeclined, props.workspaceId],
   );
   const declineToast =
-    sharingDeclined.find(
-      (declined) => !closedDeclines.has(sharingDeclinedKey(props.workspaceId, declined)),
-    ) ?? null;
+    sharingDeclined.find((declined) => !declineTold(props.workspaceId, declined)) ?? null;
   const closeDecline = useCallback(
-    (declined: SharingDeclined) =>
-      setClosedDeclines((current) =>
-        new Set(current).add(sharingDeclinedKey(props.workspaceId, declined)),
-      ),
-    [props.workspaceId],
+    (declined: SharingDeclined, dismissed = false) =>
+      tell(declinePlace(props.workspaceId, declined), String(declined.headBlobSha256), dismissed),
+    [props.workspaceId, tell],
   );
   const { onOpenSharingDeclined } = props;
 
@@ -2133,7 +2152,7 @@ export function NoticeCenter(props: {
         ...(liveDelivery.recovery === "live-documents" && onOpenLiveDocuments
           ? { target: { to: "live-documents" } as const }
           : {}),
-        onRead: () => setDismissedLiveDeliveryKey(liveDeliveryKey),
+        onRead: closeLiveDelivery,
         ...(liveDeliveryKey ? { revision: liveDeliveryKey } : {}),
         copy: { report: liveDeliveryDetails },
         Icon: liveDelivery.Icon,
@@ -2154,7 +2173,7 @@ export function NoticeCenter(props: {
               target: { to: "live-documents" } as const,
             }
           : {}),
-        onRead: () => setDismissedRefusalsKey(refusalsKey),
+        onRead: closeRefusals,
         revision: refusalsKey,
         copy: { report: refusalsDetails },
         Icon: AlertTriangle,
@@ -2280,10 +2299,7 @@ export function NoticeCenter(props: {
               } as const,
             }
           : {}),
-        onDismiss: () =>
-          setDismissedDeclines((current) =>
-            new Set(current).add(sharingDeclinedKey(props.workspaceId, declined)),
-          ),
+        onDismiss: () => closeDecline(declined, true),
         onRead: () => closeDecline(declined),
         revision: sharingDeclinedKey(props.workspaceId, declined),
         copy: { report: sharingDeclinedDetails(props.workspaceId, declined) },
@@ -2870,7 +2886,7 @@ export function NoticeCenter(props: {
                       <IconButton
                         aria-label="Dismiss live editing notice"
                         title="Dismiss live editing notice"
-                        onClick={() => setDismissedLiveDeliveryKey(liveDeliveryKey)}
+                        onClick={closeLiveDelivery}
                         className="shrink-0"
                       >
                         <X size={12} aria-hidden />
@@ -2921,7 +2937,7 @@ export function NoticeCenter(props: {
                       <IconButton
                         aria-label="Dismiss live editing refusals notice"
                         title="Dismiss live editing refusals notice"
-                        onClick={() => setDismissedRefusalsKey(refusalsKey)}
+                        onClick={closeRefusals}
                         className="shrink-0"
                       >
                         <X size={12} aria-hidden />

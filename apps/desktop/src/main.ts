@@ -5429,7 +5429,9 @@ async function openWorkspaceActivityForOperation(
     sendCollectionsUpFor(canonicalWorkspace);
     resumeLinkRewrites(canonicalWorkspace, operation.signal);
   }
-  return result;
+  // The window's first status names live editing as every later read does, so
+  // Notices does not take a missing field for a recovery.
+  return { ...result, ...ownerLive.status(canonicalWorkspace.workspaceId) };
 }
 
 // Responses a local Collection app admitted before a quit, crash, or engine
