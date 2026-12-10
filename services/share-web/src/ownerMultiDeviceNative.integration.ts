@@ -1,12 +1,10 @@
 import type { NamedFrameNativeHost } from "../../sync-relay/src/namedLiveFrameHost.js";
-import { createOwnerLiveRoutes } from "../../sync-relay/src/namedLiveRoutes.js";
-import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Client, Pool } from "pg";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { createLiveValidationExecutor } from "../../sync-relay/src/liveValidation.js";
@@ -15,7 +13,6 @@ import {
   createEngineClient,
   EngineRequestError,
 } from "../../../packages/workspace-engine-client/src/daemon/engineClient.js";
-import { serveFetchHandler } from "@dohc/service-http";
 import { createWorkspaceAuth } from "@dohc/workspace-auth/betterAuth";
 import {
   createPhoneCapableAccountSessionResolver,
@@ -26,7 +23,7 @@ import {
   openRelayDeployment,
 } from "../../sync-relay/src/relayDeployment.js";
 import { startServiceLiveHost } from "../../sync-relay/src/serviceLiveHost.js";
-import { createSyncRelayHandler } from "../../sync-relay/src/server.js";
+import { startRelay } from "../../sync-relay/src/relay.js";
 import { createNamedFrameChanges } from "../../sync-relay/src/liveHostChanges.js";
 
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -80,7 +77,8 @@ const routeLimits = {
   idleTimeoutMs: 60000,
   drainTimeoutMs: 1000,
 };
-const exchangeKey = "native-network-exchange-".repeat(2);
+const exchangeKey = "native-network-exchange-".repeat(2),
+  linkKey = "native-network-owner-links-".repeat(2);
 import { openEngineYdocProviderSession } from "../../../packages/workspace-engine-client/src/ydoc/ydocProviderSession.js";
 import { YdocOwnerDraftPendingError } from "../../../packages/workspace-engine-client/src/ydoc/ydocLiveAdapter.js";
 import {
@@ -236,8 +234,7 @@ it("preserves and delivers owner drafts across two real native replicas and auth
       sharedChanges = createNamedFrameChanges(16);
     const frameChanges = sharedChanges;
     let active: Awaited<ReturnType<typeof startServiceLiveHost>> | undefined;
-    const closes: (() => Promise<void>)[] = [],
-      upgrades: Promise<void>[] = [];
+    const closes: (() => Promise<void>)[] = [];
     const ownerClients = new Set<Awaited<ReturnType<typeof createEngineClient>>>();
     const results: Record<string, unknown> = {};
     try {
@@ -370,27 +367,6 @@ it("preserves and delivers owner drafts across two real native replicas and auth
             parentGrantId: null,
           },
         });
-      const relayApp = createSyncRelayHandler({
-        storage,
-        shareWebOrigin: audience,
-        relayExchangeKey: exchangeKey,
-        namedBrowserSessionLimits: { ...browserLimits, maxSessions: 8, retentionMs: 120000 },
-        resolveActor: createSessionActorResolver(relayAuth),
-      });
-      let routes!: ReturnType<typeof createOwnerLiveRoutes>;
-      const relayHttp = serveFetchHandler({
-        handler: (request) =>
-          new URL(request.url).pathname === "/sync/live/named-tickets"
-            ? routes.handle(request)
-            : relayApp(request),
-        maxBodyBytes: () => 8192,
-        oversized: () => new Response(null, { status: 404 }),
-        failure: () => new Response(null, { status: 500 }),
-      });
-      relayHttp.listen(0, "127.0.0.1");
-      await once(relayHttp, "listening");
-      closes.push(() => new Promise<void>((done) => relayHttp.close(() => done())));
-      const relayUrl = `http://127.0.0.1:${(relayHttp.address() as { port: number }).port}`;
       let heldFeed: { digest: string; release: Promise<void> } | undefined;
       const captureNative = async (
         ...args: Parameters<NonNullable<typeof active>["captureNative"]>
@@ -412,28 +388,42 @@ it("preserves and delivers owner drafts across two real native replicas and auth
           },
         };
       };
-      routes = createOwnerLiveRoutes({
+      // The relay main runs, with this proof's service host, accounts and limits.
+      const relay = await startRelay({
         storage,
-        hosts: new Set([new URL(relayUrl).host]),
-        publicOrigin: audience,
-        exchangeKey,
-        frames,
-        limits: routeLimits,
-        bounds: {
-          maxClientVectorBytes: 100000,
-          maxSyncOutputBytes: 1000000,
-          maxAppliedUpdateBytes: 1000000,
-          maxSubmissionBytes: 1000000,
-          maxAdmissionBytes: 4000000,
+        deployment,
+        accounts: {
+          actor: createSessionActorResolver(relayAuth),
+          phoneCapableSession: createPhoneCapableAccountSessionResolver(relayAuth),
         },
-        validate,
-        resolveAccountSession: createPhoneCapableAccountSessionResolver(relayAuth),
-        captureNative,
+        linkKey,
+        exchangeKey,
+        shareWeb: {
+          origin: audience,
+          browserSessions: { ...browserLimits, maxSessions: 8, retentionMs: 120000 },
+        },
+        live: {
+          config: {
+            tickets: { retainedTicketsPerPrincipalGrant: 4, expiredTicketCleanupBatchSize: 2 },
+            transport: routeLimits,
+            frames,
+            host: {
+              maxClientVectorBytes: 100000,
+              maxSyncOutputBytes: 1000000,
+              maxAppliedUpdateBytes: 1000000,
+              maxSubmissionBytes: 1000000,
+              maxAdmissionBytes: 4000000,
+            },
+            validation: validationPolicy,
+            validate,
+            maxListeners: 16,
+          },
+          frameChanges,
+        },
+        liveHosts: () => ({ service: () => (active ? { ...active, captureNative } : undefined) }),
       });
-      closes.push(async () => routes.close());
-      relayHttp.on("upgrade", (request, socket, head) => {
-        upgrades.push(routes.handleUpgrade(request, socket, head));
-      });
+      closes.push(() => relay.close());
+      const relayUrl = relay.url;
       const signedIn = await auth.api.signInEmail({ body: { email: ownerUser.email, password } });
       const bearer = signedIn.token;
       expect(typeof bearer).toBe("string");
@@ -693,6 +683,16 @@ it("preserves and delivers owner drafts across two real native replicas and auth
         },
       });
       Y.applyUpdate(rendererDoc, provider.initialUpdate);
+      // A wait on the open provider fails with what it saw, so the proof reports its stage.
+      const within = <T>(work: Promise<T>, failure: () => string) =>
+        Promise.race([
+          work,
+          new Promise<never>((_, reject) =>
+            AbortSignal.timeout(30000).addEventListener("abort", () =>
+              reject(new Error(failure())),
+            ),
+          ),
+        ]);
       async function expectProviderText(text: string, run: () => Promise<unknown>) {
         let observed!: () => void;
         const update = new Promise<void>((resolve) => {
@@ -705,11 +705,28 @@ it("preserves and delivers owner drafts across two real native replicas and auth
         try {
           await run();
           check();
-          await update;
+          await within(
+            update,
+            () =>
+              `The open provider never showed ${JSON.stringify(text)}. It shows ${JSON.stringify(yDocToMarkdown(rendererDoc))}.`,
+          );
           expect(yDocToMarkdown(provider.doc)).toBe(text);
         } finally {
           updateObserved = undefined;
         }
+      }
+      // The relay's room answers an owner's edit at once and saves it to the journal once that
+      // owner leaves. The other owner's pass reads the journal, so it starts after the save applies.
+      const journal = () => {
+        const read = storage.readLiveUpdateJournalCut({ document });
+        if (read.kind !== "cut") throw new Error("Live journal cut unavailable.");
+        return read.cut.suffix.map((row) => row.metadata.accepted.receipt.deliveryId);
+      };
+      async function roomSaved(known: readonly string[]) {
+        await vi.waitFor(() => expect(journal().some((id) => !known.includes(id))).toBe(true), {
+          timeout: 30000,
+        });
+        await active!.drain(document);
       }
       const editor = await second.rpc("ydoc.open", {
         versionId: mainVersionId!,
@@ -753,7 +770,10 @@ it("preserves and delivers owner drafts across two real native replicas and auth
       let providerDraft: YdocOwnerDraftPendingError["draft"];
       try {
         expect(await first.pass()).toBe("empty");
-        providerDraft = await enrollmentRefresh;
+        providerDraft = await within(
+          enrollmentRefresh,
+          () => "The open provider never refreshed to owner A's enrolled draft.",
+        );
       } finally {
         ownerRefreshObserved = undefined;
       }
@@ -790,6 +810,7 @@ it("preserves and delivers owner drafts across two real native replicas and auth
         captureArrived = done;
       });
       results.stage = "enroll divergent owner B and hold submission";
+      const beforeEnrollment = journal();
       const enrollmentPass = recovered.pass(async () => {
         captureArrived();
         await release;
@@ -844,6 +865,7 @@ it("preserves and delivers owner drafts across two real native replicas and auth
       const settledPending = await recovered.outbox.readPending(discovered.draft.outboxId);
       expect(settledPending.entries).toHaveLength(0);
       results.stage = "observe accepted owner delivery in open provider";
+      await roomSaved(beforeEnrollment);
       await expectProviderText(yDocToMarkdown(local), () => first.pass());
       // The pass ended at the relay's receipt. Publication waits for the accepted state.
       expect(await recovered.pass()).toBe("empty");
@@ -896,9 +918,11 @@ it("preserves and delivers owner drafts across two real native replicas and auth
       await recovered.close();
       const reopened = await startOwner("owner-b");
       expect(await reopened.outbox.readPending(pending.outboxId)).toEqual(beforeRestart);
+      const beforePending = journal();
       expect(await reopened.pass()).toBe("acknowledged");
       expect((await reopened.outbox.readPending(pending.outboxId)).entries).toHaveLength(0);
       results.stage = "observe accepted owner delivery in open provider";
+      await roomSaved(beforePending);
       await expectProviderText(yDocToMarkdown(local), () => first.pass());
       const convergedA = await first.openDraft();
       const convergedB = await reopened.openDraft();
@@ -929,6 +953,7 @@ it("preserves and delivers owner drafts across two real native replicas and auth
         return nativeSend(...params);
       };
       let receipt: Receipt;
+      const beforeDeletion = journal();
       try {
         expect(await reopened.pass()).toBe("acknowledged");
         if (!taken.receipt) throw new Error("The relay did not take the deletion.");
@@ -942,6 +967,7 @@ it("preserves and delivers owner drafts across two real native replicas and auth
         heldFeed = undefined;
         reopened.client.sendRequest = nativeSend;
       }
+      await roomSaved(beforeDeletion);
       await expectProviderText("", () => first.pass());
       expect(render((await first.openDraft()).initialUpdate)).toBe("");
       expect(await reopened.pass()).toBe("empty");
@@ -1058,7 +1084,12 @@ it("preserves and delivers owner drafts across two real native replicas and auth
     } catch (error) {
       console.error(
         "Owner proof failed",
-        JSON.stringify({ stage: results.stage, engineRefusals: results.engineRefusals }),
+        JSON.stringify({
+          stage: results.stage,
+          engineRefusals: results.engineRefusals,
+          deliveryRefusals: results.deliveryRefusals,
+          providerError: results.providerError,
+        }),
       );
       try {
         writeFileSync(
@@ -1099,7 +1130,6 @@ it("preserves and delivers owner drafts across two real native replicas and auth
           cleanupErrors.push(error);
         }
       }
-      await Promise.allSettled(upgrades);
       try {
         await active?.close();
       } catch (error) {
