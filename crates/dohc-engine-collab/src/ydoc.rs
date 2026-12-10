@@ -13605,5 +13605,9 @@ mod successor_format_two_tests;
 mod body_sequence_fold_tests;
 
 #[cfg(test)]
+#[path = "ydoc/settled_bytes_tests.rs"]
+mod settled_bytes_tests;
+
+#[cfg(test)]
 #[path = "ydoc/released_format_two_tests.rs"]
 mod released_format_two_tests;
