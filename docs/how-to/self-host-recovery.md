@@ -8,7 +8,7 @@ Use the same environment file and Compose overrides as your running deployment.
 
 | Operation | What it preserves or restores | Limit |
 | --- | --- | --- |
-| `backup` | A standalone relay database and checksum manifest | Stops the services. Does not include authentication, live-host data, configuration or continuity |
+| `backup` | A standalone relay database, the Collection files it names, and a checksum manifest | Stops the services. Does not include authentication, live-host data, configuration or continuity |
 | `snapshot` | An encrypted relay snapshot of the running deployment, the same package the hourly job uploads | Same contents as `backup` |
 | `verify` | Decrypts and checks an encrypted snapshot into a new directory | The output holds unencrypted relay data |
 | `check-backup` | Checks snapshot integrity against current independent continuity | Requires the original host's continuity |
@@ -97,8 +97,9 @@ The command stops the selected Compose project before taking the snapshot.
 It resumes only services that were running before a successful snapshot.
 Preflight failures leave running services unchanged.
 Failures after the services stop leave them stopped for inspection.
-The snapshot contains `relay.sqlite` and `manifest.json`.
-Keep both files together.
+The snapshot contains `relay.sqlite`, `manifest.json` and a `dataset-blobs` folder with the Collection files the database names.
+Keep them together.
+`check-backup` reads each Collection file in full and compares it with the SHA-256 the database records for it.
 Protect snapshot storage against unauthorized writes as well as reads.
 Anyone who can rewrite a snapshot can define the relay contents restored from it.
 If SQLite journals remain after an unclean shutdown, backup refuses before copying data.
@@ -205,6 +206,7 @@ If the job cannot save the record, for example because that disk is full, each r
 Each snapshot is copied there before it is encrypted, usually on the same disk as the relay database.
 Before it copies, the job checks free space on the relay's disk and on the disk that holds the snapshots folder.
 Each disk needs twice the relay database's size, plus headroom for the relay's own writes.
+The disk that holds the snapshots folder also needs room for the Collection files, which each package holds in full.
 The headroom is the database's size, capped at a tenth of the disk and never less than 1 GiB.
 With less, the job takes no snapshot and sends the failure email, so a snapshot never takes the relay's space.
 Only one snapshot runs at a time.
@@ -263,7 +265,7 @@ The command reads `DOHC_SNAPSHOT_KEY` from the environment file.
 It refuses a snapshot that was changed, truncated or encrypted with a different key.
 It also checks the database checksum, SQLite integrity and the manifest.
 It reports the snapshot's namespace, generation, stamp, time and release.
-The new directory contains `relay.sqlite` and `manifest.json`.
+The new directory contains `relay.sqlite`, `manifest.json` and, when the relay holds Collection files, `dataset-blobs`.
 Use it with `check-backup`, `restore` or salvage like a relay snapshot.
 Its contents are unencrypted. Restrict the directory and delete it after use.
 
@@ -298,7 +300,8 @@ The check requires the snapshot stamp and nonce to equal the current continuity 
 Newer accepted work makes that snapshot unsuitable for repair.
 The check passed when it prints `Relay snapshot matches current independent continuity.`
 The restore command checks the copied candidate before replacing any existing relay files.
-It preserves replaced database and SQLite side files under `/data/recovery-<id>`.
+It copies in the snapshot's Collection files that are missing or changed on disk, checking each one, before it replaces the database.
+It preserves replaced database and SQLite side files under `/data/recovery-<id>`, with links to the Collection files that were on disk.
 It leaves the services stopped and reports that directory.
 The repair worked when it prints `Relay snapshot restored. Previous files:` and that directory.
 Start the deployment through its normal launcher after inspecting the result.

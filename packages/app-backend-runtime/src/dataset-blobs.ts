@@ -249,6 +249,13 @@ export async function moveInlineDatasetFiles(
   transaction(() => db.exec(`ALTER TABLE ${table} DROP COLUMN content`));
 }
 
+/** Where a store under `root` keeps these bytes, for backups that copy them. */
+export function datasetBlobPath(root: string, workspaceId: string, sha256: string): string {
+  if (!SHA.test(sha256)) throw new Error("Invalid Collection file.");
+  const dir = createHash("sha256").update(workspaceId).digest("hex");
+  return join(root, dir, sha256.slice(0, 2), sha256);
+}
+
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 async function list(dir: string): Promise<string[]> {
   return readdir(dir).catch((error: NodeJS.ErrnoException) => {

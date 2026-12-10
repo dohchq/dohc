@@ -25,7 +25,7 @@ Take one encrypted relay snapshot of the running relay and save it in the direct
 
 verify --file PATH --output NEW_PATH
 Decrypt a snapshot and check its checksum, SQLite integrity and manifest.
-The new directory receives relay.sqlite and manifest.json for check-backup, restore or salvage.
+The new directory receives relay.sqlite, manifest.json and dataset-blobs for check-backup, restore or salvage.
 It contains unencrypted workspace data. Protect it like the relay volume.
 
 usage --database PATH [--top N]

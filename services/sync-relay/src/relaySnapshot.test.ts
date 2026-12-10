@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -11,7 +12,7 @@ import {
 } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -30,10 +31,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
+import { datasetBlobPath } from "@dohc/app-backend-runtime/dataset-blobs";
 import { initializeRelayDeployment, openRelayDeployment } from "./relayDeployment";
 import { checkRelayBackup, restoreRelayDeployment } from "./relayDeploymentRecovery";
 import {
   openRelaySnapshot,
+  relayDatasetBlobDirectory,
   saveRelaySnapshot,
   signS3Request,
   uploadRelaySnapshot,
@@ -314,6 +317,153 @@ describe("online relay snapshots", () => {
   });
 });
 
+describe("Collection files in snapshots", () => {
+  /** A row naming `bytes`, and the bytes where the relay keeps them unless `stored` is false. */
+  function addFile(
+    relayPath: string,
+    workspaceId: string,
+    bytes: Buffer,
+    { table = "sync_relay_dataset_files", stored = true } = {},
+  ) {
+    const db = new DatabaseSync(relayPath),
+      sha = sha256(bytes);
+    try {
+      db.exec(`CREATE TABLE IF NOT EXISTS ${table}(workspace_id TEXT, metadata TEXT)`);
+      db.prepare(`INSERT INTO ${table} VALUES (?,?)`).run(
+        workspaceId,
+        JSON.stringify({ sha256: sha, byteLength: bytes.length }),
+      );
+    } finally {
+      db.close();
+    }
+    const path = datasetBlobPath(relayDatasetBlobDirectory(relayPath), workspaceId, sha);
+    if (stored) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, bytes);
+    }
+    return path;
+  }
+  const files = (root: string) =>
+    readdirSync(root, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => relative(root, join(entry.parentPath, entry.name)))
+      .sort();
+
+  it("seals only the files the copy names, and opens them beside the database for restore", async () => {
+    const f = fixture(),
+      live = openRelayDeployment(f.configPath),
+      store = relayDatasetBlobDirectory(f.relayPath),
+      pending = datasetBlobPath(store, "w", sha256(Buffer.from("pending")));
+    let path: string;
+    try {
+      live.storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+      const receipt = randomBytes(3 * 1024 * 1024);
+      addFile(f.relayPath, "w", receipt);
+      // A recovery import holding the same bytes, and another workspace's file.
+      addFile(f.relayPath, "w", receipt, { table: "sync_relay_dataset_import_files" });
+      addFile(f.relayPath, "other", Buffer.from("%PDF-other"));
+      // An upload whose row never committed.
+      mkdirSync(dirname(pending), { recursive: true });
+      writeFileSync(pending, "pending");
+      path = await withRelaySnapshot(f.options, (snapshot) =>
+        saveRelaySnapshot(snapshot, join(f.root, "saved")),
+      );
+    } finally {
+      live.storage.close();
+    }
+    const verified = join(f.root, "verified");
+    await openRelaySnapshot(path, f.key, verified);
+    const named = files(store).filter((file) => !file.includes(sha256(Buffer.from("pending"))));
+    expect(files(join(verified, "dataset-blobs"))).toEqual(named);
+    for (const file of named)
+      expect(readFileSync(join(verified, "dataset-blobs", file))).toEqual(
+        readFileSync(join(store, file)),
+      );
+    await checkRelayBackup(f.configPath, verified);
+
+    // Restore puts back a lost file and keeps what the replaced database named beside it.
+    const [lost, kept] = named.map((file) => join(store, file)) as [string, string];
+    rmSync(lost);
+    writeFileSync(kept, "changed on disk");
+    writeFileSync(f.relayPath, "damaged database");
+    const { preservedDirectory } = await restoreRelayDeployment(f.configPath, verified);
+    for (const file of named)
+      expect(readFileSync(join(store, file))).toEqual(
+        readFileSync(join(verified, "dataset-blobs", file)),
+      );
+    expect(
+      readFileSync(join(preservedDirectory, "dataset-blobs", relative(store, kept)), "utf8"),
+    ).toBe("changed on disk");
+    expect(files(join(preservedDirectory, "dataset-blobs"))).toContain(relative(store, pending));
+  });
+
+  it("takes no snapshot when a file the copy names is gone, and still opens a package without files", async () => {
+    const f = fixture(),
+      live = openRelayDeployment(f.configPath);
+    try {
+      live.storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+      // As if its delete committed after the copy and unlinked the bytes before the seal read them.
+      addFile(f.relayPath, "w", Buffer.from("gone"), {
+        stored: false,
+      });
+      await expect(withRelaySnapshot(f.options, async () => undefined)).rejects.toThrow(
+        /changed during the snapshot.*Try again/,
+      );
+      expect(readdirSync(f.state)).toEqual(afterRun);
+    } finally {
+      live.storage.close();
+    }
+
+    // A package sealed before files were included: manifest and database only.
+    const plain = fixture(),
+      opened = join(plain.root, "opened");
+    const relay = openRelayDeployment(plain.configPath);
+    try {
+      relay.storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+      await withRelaySnapshot(plain.options, async (snapshot) =>
+        openRelaySnapshot(snapshot.path, plain.key, opened),
+      );
+    } finally {
+      relay.storage.close();
+    }
+    const iv = randomBytes(12);
+    const header = Buffer.from(
+      JSON.stringify({
+        format: "dohc-relay-snapshot-package",
+        version: 1,
+        cipher: "aes-256-gcm",
+        iv: iv.toString("base64url"),
+        key: createHash("sha256")
+          .update("dohc-relay-snapshot-key\0")
+          .update(plain.key)
+          .digest("hex")
+          .slice(0, 16),
+      }),
+    );
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(header.length);
+    const prefix = Buffer.concat([Buffer.from("DOHCSNAP"), length, header]);
+    const manifest = readFileSync(join(opened, "manifest.json"));
+    const manifestLength = Buffer.alloc(4);
+    manifestLength.writeUInt32BE(manifest.length);
+    const cipher = createCipheriv("aes-256-gcm", plain.key, iv);
+    cipher.setAAD(prefix);
+    const body = Buffer.concat([
+      cipher.update(
+        Buffer.concat([manifestLength, manifest, readFileSync(join(opened, "relay.sqlite"))]),
+      ),
+      cipher.final(),
+    ]);
+    const older = join(plain.root, "older.dohc-snapshot");
+    writeFileSync(older, Buffer.concat([prefix, body, cipher.getAuthTag()]));
+    const reopened = join(plain.root, "reopened");
+    expect(await openRelaySnapshot(older, plain.key, reopened)).toEqual(
+      JSON.parse(manifest.toString()),
+    );
+    expect(readdirSync(reopened).sort()).toEqual(["manifest.json", "relay.sqlite"]);
+  });
+});
+
 describe("sealed snapshot packages", () => {
   async function sealed(f: ReturnType<typeof fixture>) {
     const live = openRelayDeployment(f.configPath);
@@ -365,7 +515,7 @@ describe("sealed snapshot packages", () => {
     ]);
     expect(await attempt(respaced)).toMatch(/could not be decrypted/);
     const version = Buffer.from(original);
-    version.write(JSON.stringify({ ...header, version: 2 }), 12);
+    version.write(JSON.stringify({ ...header, version: 3 }), 12);
     expect(await attempt(version)).toMatch(/unsupported format/);
     expect(await attempt(original.subarray(0, original.length - 4096))).toMatch(
       /could not be decrypted/,

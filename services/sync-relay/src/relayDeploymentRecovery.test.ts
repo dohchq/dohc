@@ -1,6 +1,15 @@
 import { DatabaseSync } from "node:sqlite";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -11,6 +20,8 @@ import {
   restoreRelayDeployment,
 } from "./relayDeploymentRecovery";
 import { initializeRelayDeployment, openRelayDeployment } from "./relayDeployment";
+import { relayDatasetBlobDirectory } from "./relaySnapshot";
+import { datasetBlobPath } from "@dohc/app-backend-runtime/dataset-blobs";
 import { createDeviceHostCredential } from "./deviceHostCredential";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 
@@ -39,6 +50,51 @@ function continuity(path: string) {
 }
 
 describe("relay recovery snapshots", () => {
+  it("backs up the Collection files its database names, and refuses a backup missing one or holding a changed one", async () => {
+    const f = fixture(),
+      backup = join(f.root, "backup"),
+      live = openRelayDeployment(f.configPath),
+      bytes = Buffer.from("%PDF-receipt"),
+      sha = createHash("sha256").update(bytes).digest("hex"),
+      stored = datasetBlobPath(relayDatasetBlobDirectory(f.relayPath), "w", sha);
+    try {
+      live.storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+      const db = new DatabaseSync(f.relayPath),
+        metadata = JSON.stringify({ sha256: sha, byteLength: bytes.length });
+      db.exec("CREATE TABLE sync_relay_dataset_files(workspace_id TEXT, metadata TEXT)");
+      db.prepare("INSERT INTO sync_relay_dataset_files VALUES ('w',?)").run(metadata);
+      // A table from before bytes moved to disk keeps its own, which the relay moves when it starts.
+      db.exec(
+        "CREATE TABLE sync_relay_dataset_import_files(workspace_id TEXT, metadata TEXT, content BLOB)",
+      );
+      db.prepare("INSERT INTO sync_relay_dataset_import_files VALUES ('w',?,?)").run(
+        JSON.stringify({ sha256: "a".repeat(64), byteLength: 3 }),
+        Buffer.from("old"),
+      );
+      db.close();
+      mkdirSync(dirname(stored), { recursive: true });
+      writeFileSync(stored, bytes);
+    } finally {
+      live.storage.close();
+    }
+    await backupRelayDeployment(f.configPath, backup);
+    const copy = datasetBlobPath(join(backup, "dataset-blobs"), "w", sha);
+    expect(readFileSync(copy)).toEqual(bytes);
+    await checkRelayBackup(f.configPath, backup);
+    writeFileSync(copy, "%PDF-changed");
+    await expect(checkRelayBackup(f.configPath, backup)).rejects.toThrow(/holds changed ones/);
+    rmSync(copy);
+    await expect(checkRelayBackup(f.configPath, backup)).rejects.toThrow(
+      /missing Collection files/,
+    );
+    await expect(restoreRelayDeployment(f.configPath, backup)).rejects.toThrow(
+      /missing Collection files/,
+    );
+    expect(
+      readdirSync(dirname(f.relayPath)).filter((name) => name.startsWith("recovery-")),
+    ).toEqual([]);
+  });
+
   it("refuses a cold committed successor until startup settles it", async () => {
     const f = fixture(),
       backup = join(f.root, "backup"),
