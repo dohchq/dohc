@@ -165,6 +165,26 @@ describe("useChatThreadView", () => {
     expect(result.current.busy.stopping).toBe(false);
   });
 
+  it("drops the answers that come back after the view closes", async () => {
+    chat.setDispatch({ liveRunId: "run-1", liveTriggerMessageId: "first" });
+    const marked = chat.hold("markChatThreadRead");
+    const { result, unmount } = view();
+    await waitFor(() => expect(result.current.dispatch?.liveRunId).toBe("run-1"));
+    await waitFor(() => expect(chat.calls("markChatThreadRead")).toHaveLength(1));
+    const stopAnswered = chat.hold("stopAgentRun");
+    chat.fail("stopAgentRun");
+    let stopped: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      stopped = result.current.stop();
+    });
+    unmount();
+    stopAnswered();
+    marked();
+    expect(await stopped).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+    expect(onThreadRead).not.toHaveBeenCalled();
+  });
+
   it("reads a resumed thread again, and a computer's resume when its pause lifts", async () => {
     chat.setDispatch({ paused: true });
     const { result, rerender } = view();

@@ -401,10 +401,17 @@ export function useChatThreadView(input: {
     },
   });
   const value = query.value;
-  // The owner of this view's reads. An answer for an earlier one is dropped.
-  const owner = useRef(query.retry);
+  // The owner of this view's reads, null once the view closes. An answer for
+  // an earlier one is dropped.
+  const owner = useRef<(() => Promise<void>) | null>(query.retry);
   if (owner.current !== query.retry) base.current = value;
   owner.current = query.retry;
+  useEffect(() => {
+    owner.current = query.retry;
+    return () => {
+      owner.current = null;
+    };
+  }, [query.retry]);
 
   const read = useCallback(
     (force: boolean, thread?: string) => {
