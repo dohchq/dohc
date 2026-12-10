@@ -138,6 +138,14 @@ it("sends the same change again with the same key when dohc could not confirm a 
   expect(host.querySelector('[role="status"]')!.textContent).toBe("Saved");
 });
 
+it("reads a number typed with group marks", async () => {
+  await open();
+  answers.push(saved(5));
+  await change("1,234");
+  await settle(() => edits.length === 1);
+  expect(edits[0]!.value).toBe(1234);
+});
+
 it("offers Undo only where the Collection's rules let a change be undone", async () => {
   await open(true);
   answers.push(saved(5, 960), saved(6, 1010));

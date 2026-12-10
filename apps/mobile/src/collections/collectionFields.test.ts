@@ -174,6 +174,8 @@ describe("a field's editor", () => {
     expect(valueOf(field("number"), "-3")).toEqual({ value: -3 });
     expect(valueOf(field("number"), "2,5")).toEqual({ value: 2.5 });
     expect(valueOf(field("number"), "1e3")).toEqual({ value: 1000 });
+    // A thousand as the Collection shows it ("1,234" in English) saves as a thousand.
+    expect(valueOf(field("number"), new Intl.NumberFormat().format(1234))).toEqual({ value: 1234 });
     expect(valueOf(field("number"), "")).toEqual({ value: null });
     // Never NaN, Infinity, or the null either would send as.
     for (const typed of ["12a", "1.2.3", "Infinity", "NaN", "0x10", "1e999", "-"])

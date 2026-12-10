@@ -40,6 +40,7 @@
     "./collection": "./src/collection.ts",
     "./collection-data": "./src/collectionData.ts",
     "./collection-values": "./src/collectionValues.ts",
+    "./typed-number": "./src/typedNumber.ts",
     "./deep-links": "./src/deepLinks.ts",
     "./domain": "./src/domain.ts",
     "./domain-values": "./src/domainValues.ts",
