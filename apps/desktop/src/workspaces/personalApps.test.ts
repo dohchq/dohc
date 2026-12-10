@@ -93,6 +93,7 @@ async function memberWorkspace() {
   const host = await f.storage.createDatasetHost({
     publicEditRelease: undefined,
     directory: join(directory, "host"),
+    blobDirectory: join(directory, "host", "blobs"),
     limits,
     onShutdownError(error) {
       throw error;

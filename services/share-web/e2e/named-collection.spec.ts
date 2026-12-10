@@ -102,6 +102,7 @@ async function tripWorkspace(root: string) {
   const host = await createRelayDatasetHost({
     storage,
     directory: join(root, "datasets"),
+    blobDirectory: join(root, "blobs"),
     limits: { maxFiles: 20, maxMetadataBytes: 65536, maxBundleBytes: 65536 },
     publicEditRelease: undefined,
     onShutdownError(error) {

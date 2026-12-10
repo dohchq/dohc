@@ -404,6 +404,7 @@ export function openRelayDeployment(configPath: string, options: OpenSyncRelaySt
       storage,
       history,
       datasetDirectory: join(dirname(config.relayPath), "dataset-workers"),
+      datasetBlobDirectory: join(dirname(config.relayPath), "dataset-blobs"),
     };
   } catch (error) {
     if (!transferred) {

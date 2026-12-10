@@ -8,6 +8,7 @@ import { formatRelayUsage, readRelayUsage } from "./relayUsage";
 import { deletionScope } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
 import { createDatasetFiles } from "./storage/datasetFiles";
+import { createDatasetBlobStore } from "@dohc/app-backend-runtime/dataset-blobs";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -58,9 +59,16 @@ it("reports owners with stored bytes, direct messages, contents and the database
     f.storage,
     () => {},
     () => 0,
+    createDatasetBlobStore({
+      root: join(f.root, "blobs"),
+      referenced: () => true,
+      workspaces: () => [],
+      busy: () => false,
+    }),
   );
+  // The bytes live outside the database; their row's metadata carries the length.
   f.writer.exec(`INSERT INTO sync_relay_dataset_files VALUES
-    ('ws-01', 'd', 'f', 'p', 'app', 'r', '{}', zeroblob(64), 0, NULL, 100)`);
+    ('ws-01', 'd', 'f', 'p', 'app', 'r', '{"byteLength":64}', 0, NULL, 100)`);
   const usage = await readRelayUsage(f.relayPath);
   const { accounts, totals } = usage;
   expect(accounts.owners.map((owner) => owner.userId)).toEqual([

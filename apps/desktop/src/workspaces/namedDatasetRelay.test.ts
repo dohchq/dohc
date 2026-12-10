@@ -22,6 +22,7 @@ it("keeps two named recipients' projected pages isolated over real HTTP, through
   const host = await f.storage.createDatasetHost({
     publicEditRelease: undefined,
     directory: join(directory, "host"),
+    blobDirectory: join(directory, "host", "blobs"),
     limits,
     onShutdownError(error) {
       throw error;

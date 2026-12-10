@@ -293,6 +293,7 @@ async function phone(keys = KEYS.slice(0, 2)) {
     publicEditRelease: undefined,
     storage: base.storage,
     directory,
+    blobDirectory: join(directory, "blobs"),
     limits,
     onShutdownError: (error) => {
       throw error;

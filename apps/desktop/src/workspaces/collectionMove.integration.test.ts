@@ -165,6 +165,7 @@ async function collectionOnThisComputer(
   const relayHost = await relay.storage.createDatasetHost({
     publicEditRelease: undefined,
     directory: relayDirectory,
+    blobDirectory: join(relayDirectory, "blobs"),
     limits: relayLimits,
     compileOperations: compileDatasetOperations,
     onShutdownError(error) {

@@ -40,7 +40,7 @@ export async function readRelayUsage(relayPath: string) {
         `SELECT (SELECT count(DISTINCT owner_user_id) FROM sync_relay_workspaces) AS ownerCount,
           (SELECT count(*) FROM sync_relay_workspaces) AS workspaces,
           (SELECT coalesce(sum(byte_length), 0) FROM sync_relay_blobs) AS blobs,
-          ${datasets ? "(SELECT coalesce(sum(length(content)), 0) FROM sync_relay_dataset_files)" : 0} AS datasetFiles,
+          ${datasets ? "(SELECT coalesce(sum(json_extract(metadata, '$.byteLength')), 0) FROM sync_relay_dataset_files)" : 0} AS datasetFiles,
           (SELECT coalesce(sum(byte_length), 0) FROM sync_relay_direct_attachments) AS directAttachments,
           page_size AS pageSize, page_count AS pages, freelist_count AS freePages
         FROM pragma_page_size(), pragma_page_count(), pragma_freelist_count()`,

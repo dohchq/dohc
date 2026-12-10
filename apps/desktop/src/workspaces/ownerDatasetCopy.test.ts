@@ -40,6 +40,7 @@ it("persists real owner reads across restart, catches up, and refuses offline wr
   const host = await f.storage.createDatasetHost({
     publicEditRelease: undefined,
     directory: join(directory, "host"),
+    blobDirectory: join(directory, "host", "blobs"),
     limits,
     onShutdownError(error) {
       throw error;
@@ -311,6 +312,7 @@ it.each(["delete", "status", "closing"])(
     const host = await f.storage.createDatasetHost({
       publicEditRelease: undefined,
       directory: join(directory, "host"),
+      blobDirectory: join(directory, "host", "blobs"),
       limits,
       onShutdownError(error) {
         throw error;
@@ -512,6 +514,7 @@ it("runs read-only SQL, EXPLAIN, and records traces on the synced owner copy", a
   const host = await f.storage.createDatasetHost({
     publicEditRelease: undefined,
     directory: join(directory, "host"),
+    blobDirectory: join(directory, "host", "blobs"),
     limits,
     onShutdownError(error) {
       throw error;
@@ -715,6 +718,7 @@ it("serves warm app reads locally via readIfReady, survives short-lived IPC abor
   const host = await f.storage.createDatasetHost({
     publicEditRelease: undefined,
     directory: join(directory, "server"),
+    blobDirectory: join(directory, "server", "blobs"),
     limits,
     onShutdownError(error) {
       throw error;

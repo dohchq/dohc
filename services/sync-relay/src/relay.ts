@@ -432,6 +432,10 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     storage: storage as StorageContext,
     key: accountDeletionKey(internalKey),
     fenceKey: accountDeletionFenceKey(internalKey),
+    ...(datasetHost && {
+      deletePurgedFiles: (workspaceIds: readonly string[]) =>
+        datasetHost.collectFiles(workspaceIds),
+    }),
     ...accountDeletionSteps({
       application: relayApplication,
       liveRoutes: () => [

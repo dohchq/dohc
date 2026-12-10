@@ -135,6 +135,7 @@ async function fixture(actionAccess?: "helper" | "owner") {
     publicEditRelease: undefined,
     storage: base.storage,
     directory,
+    blobDirectory: join(directory, "blobs"),
     limits,
     onShutdownError: (error) => {
       throw error;
