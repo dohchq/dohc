@@ -17,12 +17,18 @@ import { datasetRequestBytes } from "./datasetRoutes";
 import { DIRECT_MESSAGE_ROUTE_DECLARATIONS } from "./directMessageRoutes";
 import { MAX_INCOMING_WEBHOOK_ADMIN_BODY_BYTES } from "./incomingWebhookRoutes";
 import { LINK_EXCHANGE_MAX_BODY_BYTES } from "./linkCredentialRoutes";
+import { isLinkEndpointPath } from "./linkEndpointPath";
 import { MEMBER_APP_UPLOAD_BYTES } from "./memberAppRoutes";
 import {
   MAX_HTTP_APPROVAL_BODY_BYTES,
   MAX_OUTBOUND_DISPATCH_BODY_BYTES,
 } from "./outboundWebhookRoutes";
+import {
+  PERSONAL_LIVE_DOCUMENT_MAX_BODY_BYTES,
+  PERSONAL_LIVE_DOCUMENT_PATH,
+} from "./personalLiveDocumentRoutes";
 import { parseRoute, type SyncRelayRoute } from "./relayRoute";
+import { isServiceHostEnrollmentPath } from "./serviceHostEnrollmentRoutes";
 import { MAX_BLOB_BYTES } from "./wireLimits";
 import { WORKSPACE_MEMBER_ROUTE_DECLARATIONS } from "./workspaceMemberRoutes";
 import { WORKSPACE_SECRET_MAX_BODY_BYTES } from "./workspaceSecretRoutes";
@@ -389,13 +395,119 @@ function parsed(url: URL): SyncRelayRoute | undefined {
   }
 }
 
+/** Body caps the server's config sets. A live route whose budget isn't set takes the cap of the path's parse. */
+export interface LiveBodyBudgets {
+  /** Live tickets and the link live routes: the named live transport's request limit. */
+  readonly liveTransport?: number;
+  /** Desktop and member admission and the named browser session routes. */
+  readonly browserSession?: number;
+}
+
+/** What a live path declares about itself, for everything that reads it before its handler runs. */
+export interface LiveRouteDeclaration {
+  /** The raw pathname, matched exactly. Absent for the live-host routes, whose path names a workspace. */
+  readonly path?: string;
+  /** The pattern the request log counts it under. */
+  readonly pattern: string;
+  /** The largest body its handler reads: bytes, or the budget that sets it. */
+  readonly body?: number | keyof LiveBodyBudgets;
+  /** An oversized body answers 404, like a request the route refuses. A link route's opaque refusal comes first. */
+  readonly oversized?: "not-found";
+}
+
+const ticket = { body: "liveTransport", oversized: "not-found" } as const;
+const admission = { body: "browserSession", oversized: "not-found" } as const;
+const link = { body: "liveTransport" } as const;
+// The enrollment routes read at most 16 KiB.
+const enrollment = { body: 16 * 1024 } as const;
+const exact = <
+  const P extends string,
+  const D extends Omit<LiveRouteDeclaration, "path" | "pattern">,
+>(
+  path: P,
+  declaration: D,
+) => ({ path, pattern: path, ...declaration });
+
+/**
+ * Paths the relay matches by raw pathname before `parseRoute`: the live
+ * session routes, and the named browser session routes the application
+ * answers. Any other spelling of the path, such as a trailing slash, an
+ * encoded character, or a workspace called `live`, takes its parse.
+ */
+export const LIVE_ROUTES = {
+  "live-host": { pattern: "/sync/:workspaceId/live-host", ...enrollment },
+  "live-host-kept-edits": { pattern: "/sync/:workspaceId/live-host/kept-edits", ...enrollment },
+  "live-host-journal": { pattern: "/sync/:workspaceId/live-host/journal", ...enrollment },
+  "personal-document": exact(PERSONAL_LIVE_DOCUMENT_PATH, {
+    body: PERSONAL_LIVE_DOCUMENT_MAX_BODY_BYTES,
+  }),
+  "personal-tickets": exact("/sync/live/personal-tickets", ticket),
+  "named-tickets": exact("/sync/live/named-tickets", ticket),
+  "desktop-open": exact("/sync/live/desktop-open", admission),
+  "desktop-ready": exact("/sync/live/desktop-ready", admission),
+  "member-open": exact("/sync/live/member-open", admission),
+  "member-ready": exact("/sync/live/member-ready", admission),
+  "link-tickets": exact("/sync/live/link-tickets", link),
+  "link-session": exact("/sync/live/link-session", link),
+  "link-document": exact("/sync/live/link-document", link),
+  "link-document-state": exact("/sync/live/link-document-state", link),
+  "named-sessions": exact("/sync/live/named-sessions", admission),
+  "named-sessions-resolve": exact("/sync/live/named-sessions/resolve", admission),
+  "named-chat-messages": {
+    path: "/sync/named-chat/messages",
+    pattern: "/sync/named-chat/*",
+    body: "browserSession",
+  },
+} as const satisfies Record<string, LiveRouteDeclaration>;
+
+export type LiveRouteName = keyof typeof LIVE_ROUTES;
+
+/** Every live route's handler. One that answers undefined isn't served by this relay. */
+export type LiveRouteHandlers = Record<
+  LiveRouteName,
+  (request: Request) => Promise<Response> | undefined
+>;
+
+const LIVE_PATHS: ReadonlyMap<string, LiveRouteName> = new Map(
+  Object.entries(LIVE_ROUTES).flatMap(([name, declaration]: [string, LiveRouteDeclaration]) =>
+    declaration.path ? [[declaration.path, name as LiveRouteName]] : [],
+  ),
+);
+
+/** The live route a raw pathname names, if any. */
+export function parseLiveRoute(pathname: string): LiveRouteName | undefined {
+  if (isServiceHostEnrollmentPath(pathname))
+    return pathname.endsWith("/kept-edits")
+      ? "live-host-kept-edits"
+      : pathname.endsWith("/journal")
+        ? "live-host-journal"
+        : "live-host";
+  return LIVE_PATHS.get(pathname);
+}
+
+/** The declaration of a live route. */
+export function liveRouteDeclaration(name: LiveRouteName): LiveRouteDeclaration {
+  return LIVE_ROUTES[name];
+}
+
+/** How the adapter answers a body past its cap: a link's opaque refusal, a 404, or a 413 that names the limit. */
+export function oversizedBodyAnswer(url: URL): "opaque-link-refusal" | "not-found" | "too-large" {
+  if (isLinkEndpointPath(url.pathname)) return "opaque-link-refusal";
+  const live = parseLiveRoute(url.pathname);
+  return live && liveRouteDeclaration(live).oversized === "not-found" ? "not-found" : "too-large";
+}
+
 /**
  * The largest body a request's handler reads. The adapter refuses a larger one
- * before the handler runs. Paths outside `parseRoute`, such as a hosted
- * replica's feed and the live session routes, keep the largest cap and bound
- * their own bodies.
+ * before the handler runs. A live route takes its own cap, or its budget's.
+ * Paths outside both tables, such as a hosted replica's feed, keep the
+ * largest cap and bound their own bodies.
  */
-export function maxRequestBodyBytes(url: URL): number {
+export function maxRequestBodyBytes(url: URL, budgets: LiveBodyBudgets = {}): number {
+  const live = parseLiveRoute(url.pathname);
+  const liveBody = live && liveRouteDeclaration(live).body;
+  const liveBytes = typeof liveBody === "string" ? budgets[liveBody] : liveBody;
+  if (liveBytes !== undefined) return liveBytes;
   const route = parsed(url);
   if (!route) return MAX_BODY_BYTES;
   const { body = DEFAULT_BODY_BYTES } = relayRouteDeclaration(route);
