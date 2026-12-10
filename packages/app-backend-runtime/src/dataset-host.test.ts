@@ -10,7 +10,11 @@ import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifac
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { createDatasetJournal } from "./journal.ts";
 import { createDatasetSupervisor } from "./supervisor.ts";
-import { createDatasetHost, type DatasetHostOptions } from "./dataset-host.ts";
+import {
+  createDatasetHost,
+  type DatasetAuthority,
+  type DatasetHostOptions,
+} from "./dataset-host.ts";
 import { createDatasetAttempts } from "./dataset-attempts.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -148,6 +152,134 @@ it("rechecks a trusted automation's presser ceiling before commit and before an 
   expect(await f.host.invoke("helper", input)).toMatchObject({ replayed: false });
   allowed = false;
   await expect(f.host.invoke("helper", input)).rejects.toThrow("presser revoked");
+});
+const hookDefinition: DatasetDefinition = {
+  ...definition,
+  operations: [
+    ...definition.operations,
+    ...(["webhook", "link", "owner"] as const).map((access, index) => ({
+      operationId: id(10 + index),
+      name: `${access}Hook`,
+      label: "Hook",
+      tableId: id(2),
+      kind: "action" as const,
+      access,
+      readOnly: false,
+      fieldIds: [],
+    })),
+  ],
+};
+const source = operationSource.replace(
+  "globalThis.operations={",
+  `globalThis.operations={
+webhookHook(ctx,input){ctx.db.execute('INSERT INTO items VALUES(?,?,?)',[ctx.requestId,input.value,'hook']);return {caller:ctx.caller};},
+linkHook(){return {};},
+ownerHook(){return {};},`,
+);
+const revision = describeDatasetRevision({
+  definition: hookDefinition,
+  revision: 1,
+  schemaSql,
+  operationSource: source,
+});
+
+it("runs only the one webhook action its ceiling names, as the webhook, and never for an app, a link, or a member", async () => {
+  const webhook = { kind: "webhook" as const, webhookId: "whk_1" };
+  const allowed: DatasetAuthority = {
+    caller: webhook,
+    principalKey: "webhook",
+    chainDepth: 0,
+    operationCeiling: { operationIds: [id(10)] },
+  };
+  let authority = allowed;
+  const f = await fixture({
+    resolveAuthority: (context) =>
+      context === "owner"
+        ? { principalKey: "owner", caller: { kind: "owner", userId: "owner" } }
+        : authority,
+  });
+  await f.host.activate("owner", {
+    workspaceId: scope.workspaceId,
+    revision,
+    schemaSql,
+    operationSource: source,
+  });
+  const run = (operationId: string, key: string, appId?: string) =>
+    f.host.invoke("helper", {
+      ...scope,
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      operationId,
+      input: { value: key },
+      idempotencyKey: key,
+      ...(appId ? { access: { kind: "app" as const, appId } } : {}),
+    });
+  expect(await run(id(10), "delivery-1")).toMatchObject({
+    replayed: false,
+    result: { caller: webhook },
+  });
+  expect(f.host.history("owner", scope).entries[0]).toMatchObject({ actor: webhook });
+  for (const operationId of [id(6), id(7), id(8), id(9), id(11), id(12)])
+    await expect(run(operationId, `other-${operationId}`)).rejects.toThrow(
+      "You do not have access to this Collection.",
+    );
+  for (const [index, refused] of [
+    { ...allowed, operationCeiling: { operationIds: [id(11)] } },
+    { ...allowed, operationCeiling: { operationIds: [id(10), id(11)] } },
+    { ...allowed, operationCeiling: undefined },
+    { ...allowed, chainDepth: undefined },
+    { ...allowed, chainDepth: 5 },
+    { ...allowed, appId: "form" },
+  ].entries()) {
+    authority = refused;
+    const operationId = refused.operationCeiling?.operationIds?.[0] ?? id(10);
+    await expect(run(operationId, `refused-${index}`)).rejects.toThrow(
+      "You do not have access to this Collection.",
+    );
+  }
+  authority = { ...allowed, appId: "form" };
+  await expect(run(id(10), "as-app", "form")).rejects.toThrow(
+    "You do not have access to this Collection.",
+  );
+  const named = (operationIds: string[]) => ({
+    kind: "dataset" as const,
+    datasetId: id(1),
+    revision: 1,
+    revisionSha256: revision.revisionSha256,
+    operationIds,
+  });
+  expect(() =>
+    f.host.setBinding("owner", { ...scope, appId: "form", binding: named([id(10)]) }),
+  ).toThrow("webhook action");
+  expect(() =>
+    f.host.setDataGrant("owner", {
+      ...scope,
+      principalKey: "helper",
+      grant: {
+        revision: 1,
+        revisionSha256: revision.revisionSha256,
+        operationIds: [id(10)],
+        discover: true,
+      },
+    }),
+  ).toThrow("webhook action");
+  const archive = await f.host.exportRecovery("owner", scope);
+  try {
+    const target = await fixture();
+    const transfer = {
+      ...scope,
+      transferId: "webhook-backup",
+      manifestSha256: recoveryManifestSha256(archive.manifest, { maxTotalBytes: 16 * 1024 * 1024 }),
+      sourceCursor: archive.manifest.cursor,
+    };
+    await target.host.importRecovery("owner", { ...transfer, stream: archive.stream() });
+    await target.host.claimRecovery("owner", { ...transfer, oldHostStopped: true });
+    expect(target.host.history("owner", scope).entries).toMatchObject([
+      { by: { kind: "webhook", name: "Webhook · From recovery file" } },
+    ]);
+  } finally {
+    await archive.dispose();
+  }
 });
 type Context = "owner" | "helper" | "friend";
 async function fixture(overrides: Partial<DatasetHostOptions<Context>> = {}, maxWorkers?: number) {

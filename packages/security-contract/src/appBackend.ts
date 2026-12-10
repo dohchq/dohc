@@ -62,7 +62,9 @@ export type AppBackendCaller =
    * owner, so operation code that allows only the owner refuses it.
    * `automationId` is the engine's id, `collection:<collection id>#<id>`.
    */
-  | { kind: "automation"; automationId: string };
+  | { kind: "automation"; automationId: string }
+  /** An incoming webhook running the one action it was made for. It is not the owner. */
+  | { kind: "webhook"; webhookId: string };
 export interface AppBackendInvokeRequest {
   authorityRevision: number;
   operation: string;
@@ -309,6 +311,10 @@ export function parseAppBackendCaller(value: unknown): AppBackendCaller {
   if (row.kind === "automation") {
     exact(row, ["kind", "automationId"]);
     return { kind: "automation", automationId: text(row.automationId, 1024) };
+  }
+  if (row.kind === "webhook") {
+    exact(row, ["kind", "webhookId"]);
+    return { kind: "webhook", webhookId: text(row.webhookId, 64) };
   }
   throw new Error("Invalid app backend caller.");
 }

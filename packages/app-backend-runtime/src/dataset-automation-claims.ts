@@ -95,6 +95,8 @@ export type DatasetActor =
   | { kind: "named"; userId: string; appId?: string; agent?: PressingAgent }
   | { kind: "link"; appId?: string }
   | { kind: "automation"; automationId: string; depth: number; userId?: string }
+  // An incoming webhook, at its delivery's chain depth.
+  | { kind: "webhook"; webhookId: string; depth: number }
   // The owner's agent, at its run's chain depth, its id when the person runs it
   // themselves, and the app it wrote through, if any.
   | { kind: "agent"; depth: number; agentId?: string; appId?: string; userId?: string };
@@ -555,7 +557,7 @@ export function createDatasetAutomationClaims(options: {
       const { cursor, actor } = input,
         scope = { workspaceId: cursor.workspaceId, datasetId: cursor.datasetId };
       const self = actor.kind === "automation" ? actor.automationId : undefined;
-      const depth = actor.kind === "automation" || actor.kind === "agent" ? actor.depth : 0;
+      const depth = "depth" in actor ? actor.depth : 0;
       const subscriptions = db
         .prepare(
           "SELECT automation_id,table_id,kinds,field_ids FROM dohc_dataset_automation_subscriptions WHERE workspace_id=? AND dataset_id=? ORDER BY automation_id",
@@ -600,7 +602,8 @@ export function createDatasetAutomationClaims(options: {
           JSON.stringify({
             kind: actor.kind,
             ...("userId" in actor && actor.userId !== undefined ? { userId: actor.userId } : {}),
-            ...(actor.appId === undefined ? {} : { appId: actor.appId }),
+            ...("appId" in actor && actor.appId !== undefined ? { appId: actor.appId } : {}),
+            ...(actor.kind === "webhook" ? { webhookId: actor.webhookId } : {}),
             ...(actor.kind === "agent" && actor.agentId !== undefined
               ? { agentId: actor.agentId }
               : {}),

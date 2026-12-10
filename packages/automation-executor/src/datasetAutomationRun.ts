@@ -175,7 +175,7 @@ export interface DatasetAutomationRunDependencies
  */
 export function datasetPerson(claim: Pick<DatasetAutomationClaim, "actor">): string | null {
   const { actor } = claim;
-  return actor.kind === "link" ? null : (actor.userId ?? null);
+  return actor.kind === "link" || actor.kind === "webhook" ? null : (actor.userId ?? null);
 }
 
 /** The person a run's writes are made for, so the changes they cause name them too. */

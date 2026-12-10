@@ -385,6 +385,27 @@ it("never claims an automation's own commit, records it for History, and stops t
   ]);
 });
 
+it("claims a webhook's change at its delivery's depth, stops the chain at depth 4, and names the webhook in History", () => {
+  const f = ledger();
+  f.claims.subscribe(scope, subscription("collection:tasks#a", ["added"]));
+  const webhook = { kind: "webhook" as const, webhookId: "whk_1" };
+  f.commit("INSERT INTO tasks VALUES('a','Open','')", { ...webhook, depth: 3 });
+  expect(drain(f.claims).map((claim) => [claim.depth, claim.actor])).toEqual([
+    [3, { ...webhook, depth: 3 }],
+  ]);
+  f.commit("INSERT INTO tasks VALUES('b','Open','')", { ...webhook, depth: 4 });
+  expect(f.claims.next(scope.workspaceId)).toBeNull();
+  expect(
+    f.db.prepare("SELECT state,error FROM dohc_dataset_automation_claims WHERE revision=2").get(),
+  ).toEqual({ state: "failed", error: DATASET_AUTOMATION_CHAIN_STOPPED });
+  expect(
+    readDatasetHistory(f.db, scope, undefined, Number.MAX_SAFE_INTEGER, 50).entries.map(
+      (entry) => entry.actor,
+    ),
+  ).toEqual([webhook, webhook]);
+  expect(f.charged).toBe(retained(f.db));
+});
+
 it("requeues a claim a dead process left running, and fails it once it died at the attempt cap", () => {
   const f = ledger();
   f.claims.subscribe(scope, subscription("collection:tasks#a", ["added"]));

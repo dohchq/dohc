@@ -57,6 +57,7 @@ export async function collectionHistoryAuthors(
         };
       if (actor.kind === "link")
         return { ...entry, by: { kind: "link" as const, name: "Link holder", ...through } };
+      if (actor.kind === "webhook") return { ...entry, by: { kind: "webhook" as const, name: "Webhook" } };
       const name =
         actor.kind === "owner" || actor.userId === undefined ? "You" : person(actor.userId);
       return { ...entry, by: { kind: "person" as const, name, ...through } };

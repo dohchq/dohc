@@ -74,7 +74,8 @@ export interface DatasetOperation {
   label: string;
   tableId: string;
   kind: DatasetOperationKind;
-  access: "link" | "helper" | "owner";
+  /** `webhook`: only the owner and that action's incoming webhooks run it. */
+  access: "link" | "helper" | "owner" | "webhook";
   profile?: "bulk";
   readOnly: boolean;
   /** Declared readable or writable fields, according to kind; never a SQL grant. */
@@ -514,8 +515,8 @@ function operation(value: unknown, index = 0): DatasetOperation {
   const opLabel = `${path} (${name})`;
   if (!operationKinds.has(row.kind as DatasetOperationKind))
     fail(`${opLabel}.kind must be one of: read, create, edit, delete, action.`);
-  if (!["link", "helper", "owner"].includes(row.access as string))
-    fail(`${opLabel}.access must be one of: link, helper, owner.`);
+  if (!["link", "helper", "owner", "webhook"].includes(row.access as string))
+    fail(`${opLabel}.access must be one of: link, helper, owner, webhook.`);
   const result: DatasetOperation = {
     operationId: uuid(row.operationId, `${opLabel}.operationId`),
     name,
@@ -533,6 +534,8 @@ function operation(value: unknown, index = 0): DatasetOperation {
       fail(`${opLabel}.profile must be "bulk" and requires owner access.`);
     result.profile = "bulk";
   }
+  if (result.access === "webhook" && (result.kind !== "action" || result.readOnly))
+    fail(`${opLabel}: webhook access is only allowed on writable "action" operations.`);
   if (result.kind === "read" && !result.readOnly)
     fail(`${opLabel}: readOnly must be true when kind is "read".`);
   if (["create", "edit", "delete"].includes(result.kind) && result.readOnly)

@@ -195,6 +195,39 @@ describe("dataset publication binding", () => {
       }),
     ).toThrow();
   });
+  it("allows webhook access only on writable actions, and keeps webhook actions out of every binding", () => {
+    const hook = {
+      operationId: id(8),
+      name: "hook",
+      label: "Hook",
+      tableId: id(2),
+      kind: "action" as const,
+      access: "webhook" as const,
+      readOnly: false,
+      fieldIds: [],
+    };
+    const value = { ...definition(), operations: [...definition().operations, hook] };
+    expect(parseDatasetDefinition(value).operations[3]!.access).toBe("webhook");
+    for (const refused of [
+      { ...hook, readOnly: true },
+      { ...hook, kind: "read" as const, readOnly: true },
+      { ...hook, kind: "create" as const },
+      { ...hook, profile: "bulk" as const },
+    ])
+      expect(() =>
+        parseDatasetDefinition({ ...value, operations: [...definition().operations, refused] }),
+      ).toThrow(/webhook|bulk/);
+    const approved: DatasetRevision = {
+      ...revision(),
+      definition: value,
+      definitionSha256: hash(datasetDefinitionDigestContent(value)),
+    };
+    approved.revisionSha256 = hash(datasetRevisionDigestContent(approved));
+    expect(() => parseDatasetBinding(binding(approved), approved)).toThrow("webhook action");
+    expect(
+      parseDatasetBinding({ ...binding(approved), operationIds: [id(5)] }, approved).operationIds,
+    ).toEqual([id(5)]);
+  });
   it("accepts an action whose reverse is an action that changes records, in the same dataset", () => {
     const value = definition();
     const settle = {

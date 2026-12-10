@@ -198,8 +198,8 @@ export interface DatasetAuthority {
   adminReads?: boolean;
   /**
    * The chain depth an automation caller's writes declare, one more than the
-   * change that started its run. Required for that caller, refused for any
-   * other.
+   * change that started its run, or a webhook delivery's depth. Required for
+   * those callers, refused for any other.
    */
   chainDepth?: number;
   /**
@@ -428,14 +428,14 @@ function denied(): never {
   throw new DatasetHostError("not_authorized", "You do not have access to this Collection.");
 }
 function chainDepth(value: number | undefined, caller: AppBackendCaller): number | undefined {
-  if (caller.kind !== "automation") {
+  if (caller.kind !== "automation" && caller.kind !== "webhook") {
     if (value !== undefined) denied();
     return undefined;
   }
   if (
     value === undefined ||
     !Number.isSafeInteger(value) ||
-    value < 1 ||
+    value < (caller.kind === "webhook" ? 0 : 1) ||
     value > DATASET_AUTOMATION_CHAIN_DEPTH
   )
     denied();
@@ -474,6 +474,8 @@ function actor(authority: DatasetAuthority): DatasetActor {
       depth: authority.chainDepth!,
       ...person,
     };
+  if (authority.caller.kind === "webhook")
+    return { kind: "webhook", webhookId: authority.caller.webhookId, depth: authority.chainDepth! };
   const app = authority.appId === undefined ? {} : { appId: authority.appId },
     caller = authority.caller;
   if (authority.agent) {
@@ -703,6 +705,14 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
     if (through.kind === "app" && verified.appId !== through.appId) denied();
     // An automation acts for its Collection, never as an app.
     if (caller.kind === "automation" && through.kind !== "data") denied();
+    // A webhook runs exactly the one action it was made for.
+    if (
+      caller.kind === "webhook" &&
+      (through.kind !== "data" ||
+        verified.appId !== undefined ||
+        verified.operationCeiling?.operationIds?.length !== 1)
+    )
+      denied();
     return verified;
   }
   function owner(
@@ -876,6 +886,10 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       discover = false;
       createFields = binding.createFields;
       linkReads = binding.linkReads;
+    } else if (verified.caller.kind === "webhook") {
+      operations = operations.filter((operation) => operation.access === "webhook");
+      token = "webhook";
+      discover = false;
     } else if (verified.caller.kind !== "owner" && verified.caller.kind !== "automation") {
       const row = stmt(
         "SELECT grant_json,token FROM dohc_dataset_data_grants WHERE workspace_id=? AND dataset_id=? AND principal_key=?",

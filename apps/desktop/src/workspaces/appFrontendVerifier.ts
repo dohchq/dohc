@@ -826,7 +826,11 @@ export async function createDryRunAppHost(
   const canSeedOp = (datasetId: string, operation: { name: string; access: string }) => {
     if (member) return Boolean(heldFor(datasetId)?.operations.includes(operation.name));
     if (input.datasetCaller)
-      return operation.access !== "owner" && input.datasetCaller(datasetId).access === "edit";
+      return (
+        operation.access !== "owner" &&
+        operation.access !== "webhook" &&
+        input.datasetCaller(datasetId).access === "edit"
+      );
     return true;
   };
   for (const [index, step] of (input.seed ?? []).entries()) {

@@ -2870,7 +2870,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             revision: approved.revision,
             revisionSha256: approved.revisionSha256,
             actions: approved.definition.operations
-              .filter((operation) => operation.access !== "owner")
+              .filter((operation) => operation.access !== "owner" && operation.access !== "webhook")
               .map(({ operationId, name, readOnly }) => ({ operationId, name, readOnly })),
           },
         };
@@ -2902,7 +2902,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
               const operation = approved.definition.operations.find(
                 (operation) => operation.operationId === operationId,
               );
-              if (!operation || operation.access === "owner")
+              if (!operation || operation.access === "owner" || operation.access === "webhook")
                 throw badRequest("Choose actions this Collection offers to members.");
               if (level !== "edit" && !operation.readOnly)
                 throw badRequest(
