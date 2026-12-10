@@ -349,6 +349,15 @@ describe("assessAppDatasetDrift", () => {
       pinnedRevision: rev1,
     });
     expect(toWebhook.reasons).toContainEqual(expect.stringContaining("changed who can run it"));
+    const localToWebhook = assessAppDatasetDrift(helperCap, makeRevision(helperToWebhookDef, 2), {
+      scope: "local",
+      bindingCurrent: false,
+      pinnedRevision: rev1,
+    });
+    expect(localToWebhook.status).toBe("incompatible");
+    expect(localToWebhook.reasons).toContainEqual(
+      expect.stringContaining("changed who can run it"),
+    );
 
     const customRev1 = makeRevision(baseDefinition(), 1, {
       generated: false,

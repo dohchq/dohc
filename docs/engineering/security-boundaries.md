@@ -1019,16 +1019,18 @@ runs one action of a Collection the server hosts, with the JSON body as its inpu
   key `whd:` plus the delivery ID makes a replayed run return the first result and settles the
   delivery. A pause or fence that lands while the action runs keeps its own reason, and the drain
   posts a Notice only when it settles the delivery itself. An action that refuses the body, or a
-  body that isn't JSON or breaks a limit, fails at once with one owner Notice; other errors take
+  body that isn't JSON or breaks a limit, fails at once; those failures share at most one owner
+  Notice per webhook per UTC day, since anyone with the address can send them. Other errors take
   the 5-attempt retry. The webhook pauses with one owner Notice and frees every waiting body if
   its Collection is archived, deleted, or missing its `dataset.json`, if the action is gone or no
   longer `webhook`, or if the rules changed so the stored operation no longer fits. Ingress checks
-  this before it takes an event and answers `404`, so the sender keeps retrying; the drain checks
-  again before and after each run. Resuming answers `409` with the reason until the target is
-  fixed. A rules change that keeps the action compatible keeps the webhook running. Like a document webhook, it needs the server to host the
-  workspace's automations. The action sees the sender's `X-Dohc-Chain-Depth` as its chain depth;
-  a signature doesn't cover that header, so it stops loops, not senders. Anyone with the address
-  runs the action; the CLI and MCP text says so.
+  this after the per-webhook rate limit and before it takes an event, and answers `404`, so the
+  sender keeps retrying; the drain checks again before and after each run. Resuming answers `409`
+  with the reason until the target is fixed. A rules change that keeps the action compatible keeps
+  the webhook running. Like a document webhook, it needs the server to host the workspace's
+  automations. The action sees the sender's `X-Dohc-Chain-Depth` as its chain depth; a signature
+  doesn't cover that header, so it stops loops, not senders. Anyone with the address runs the
+  action; the CLI and MCP text says so.
 - **Private-Collection boundary.** Document webhooks deliver only to private solo Collections
   in v1. A Collection action webhook doesn't pause when its Collection is shared, since the
   Collection's rules, not its sharing, decide what the action may do. Creating, retuning, or

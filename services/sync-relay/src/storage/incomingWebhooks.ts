@@ -1030,7 +1030,8 @@ export function updateIncomingWebhook(
       return { ok: false, reason: "collection-shared" };
     }
     const dataset = storedDataset(existing.dataset_target_json);
-    const problem = !nextPaused && dataset && input.datasetProblem?.({ ...input, dataset });
+    const problem =
+      wasPaused && !nextPaused && dataset && input.datasetProblem?.({ ...input, dataset });
     if (problem) return { ok: false, reason: "dataset-problem", problem };
     const nextPauseReason = nextPaused
       ? input.paused === true

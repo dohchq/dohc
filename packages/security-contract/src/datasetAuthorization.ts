@@ -431,11 +431,15 @@ export function assessAppDatasetDrift(
         push(`Action "${label}" no longer returns ${names || "some fields"}.`);
       }
     }
+    // No app may run a webhook action, whatever its scope.
+    if (next.access === "webhook") {
+      push(`Action "${label}" changed who can run it.`);
+      continue;
+    }
     if (options.scope !== "link") continue;
     if (prev.access === "link" && next.access !== "link")
       push(`Action "${label}" is no longer available on share links.`);
     else if (
-      next.access === "webhook" ||
       (prev.access === "owner" && next.access !== "owner") ||
       (prev.access === "helper" && next.access === "link")
     )

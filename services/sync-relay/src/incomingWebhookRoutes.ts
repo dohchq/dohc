@@ -333,6 +333,18 @@ export function createIncomingWebhookRoutes(options: {
         503,
       );
     }
+    const form = resolved.form;
+    if (form) {
+      const sender = senderAddressKey(request.headers.get("x-dohc-relay-client-ip") ?? "");
+      if (!options.limiters.formSender.allow(`${resolved.webhookId}|${sender}`, now)) {
+        return webhookJson({ ok: false, error: "too many submissions from this network" }, 429);
+      }
+    }
+
+    // Per-endpoint rate limit (30 burst, 0.5/s refill), checked BEFORE reading the body.
+    if (!options.limiters.endpoint.allow(resolved.webhookId, now)) {
+      return webhookJson({ ok: false, error: "webhook rate limit exceeded" }, 429);
+    }
     // A webhook whose action can't run pauses before it takes an event, so the sender keeps retrying it.
     const broken =
       resolved.dataset &&
@@ -352,19 +364,6 @@ export function createIncomingWebhookRoutes(options: {
           nowMs: now,
         });
       return opaqueNotFound();
-    }
-
-    const form = resolved.form;
-    if (form) {
-      const sender = senderAddressKey(request.headers.get("x-dohc-relay-client-ip") ?? "");
-      if (!options.limiters.formSender.allow(`${resolved.webhookId}|${sender}`, now)) {
-        return webhookJson({ ok: false, error: "too many submissions from this network" }, 429);
-      }
-    }
-
-    // Per-endpoint rate limit (30 burst, 0.5/s refill), checked BEFORE reading the body.
-    if (!options.limiters.endpoint.allow(resolved.webhookId, now)) {
-      return webhookJson({ ok: false, error: "webhook rate limit exceeded" }, 429);
     }
 
     async function readPayload(): Promise<

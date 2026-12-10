@@ -236,11 +236,13 @@ export async function drainIncomingWebhooksForWorkspace(
           return { settled: settledCount, progressed };
         }
         const outcome = await context.deliverDataset(claimed, lease);
-        progressed = true;
         if ("stop" in outcome) {
           if (handleAuthorityFailure(claimed, outcome.stop) === "stop")
             return { settled: settledCount, progressed };
-        } else if ("settled" in outcome) {
+          continue;
+        }
+        progressed = true;
+        if ("settled" in outcome) {
           settledCount += 1;
           context.onWritten();
         } else {
