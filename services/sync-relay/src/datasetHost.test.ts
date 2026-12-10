@@ -1,6 +1,6 @@
 import { createDatasetAppRoutes } from "./datasetRoutes";
 import { createMemberAppRoutes } from "./memberAppRoutes";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
@@ -125,6 +125,7 @@ async function fixture(
       publicEditRelease,
       storage: base.storage,
       directory,
+      blobDirectory: join(directory, "blobs"),
       limits,
       startupExclusive,
       nowMs: () => now,
@@ -723,7 +724,7 @@ const receiptBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]).toS
 async function movingCollection() {
   const source = await fixture(false, receipts);
   await source.activate();
-  const { file } = source.host.ownerUpload(owner, {
+  const { file } = await source.host.ownerUpload(owner, {
     ...scope,
     revision: 1,
     revisionSha256: receipts.revision.revisionSha256,
@@ -771,6 +772,85 @@ async function movingCollection() {
       }),
   };
 }
+
+it("keeps attached file bytes on disk until the Collection's delete commits, and sweeps crash residue on restart", async () => {
+  const f = await fixture(true, receipts);
+  await f.activate();
+  const blobs = join(f.directory, "blobs");
+  const stored = async () =>
+    (await readdir(blobs, { recursive: true })).filter(
+      (name) => name.split(/[\\/]/).length === 3 && /[a-f0-9]{64}$/.test(name),
+    );
+  const { file } = await f.host.ownerUpload(owner, {
+    ...scope,
+    revision: 1,
+    revisionSha256: receipts.revision.revisionSha256,
+    idempotencyKey: "receipt-upload",
+    name: "receipt.png",
+    contentType: "image/png",
+    bytesBase64: receiptBytes,
+  });
+  await f.invoke(owner, id(5), { name: "Kept", fileId: file.fileId });
+  expect(await stored()).toHaveLength(1);
+  // A crash between an upload's rename and its commit leaves bytes no row names, and a temp part.
+  const orphan = createHash("sha256").update("orphan").digest("hex");
+  const orphanDir = join(blobs, createHash("sha256").update("w").digest("hex"), orphan.slice(0, 2));
+  await mkdir(orphanDir, { recursive: true });
+  await writeFile(join(orphanDir, orphan), "orphan");
+  await writeFile(join(blobs, "tmp", "crashed.part"), "partial");
+  await f.reopen();
+  expect(await stored()).toHaveLength(1);
+  expect(await readdir(blobs)).not.toContain("tmp");
+  f.host.archiveDataset(owner, scope);
+  const preview = f.host.deletePreview(owner, scope);
+  await f.host.deleteDataset(owner, {
+    ...scope,
+    expected: preview.cursor,
+    reviewToken: preview.reviewToken,
+    acknowledge: true,
+  });
+  await vi.waitFor(async () => expect(await stored()).toEqual([]));
+});
+
+it("moves file bytes an older relay kept in its database to disk when it starts", async () => {
+  const f = await fixture(true, receipts);
+  await f.activate();
+  const { file } = await f.host.ownerUpload(owner, {
+    ...scope,
+    revision: 1,
+    revisionSha256: receipts.revision.revisionSha256,
+    idempotencyKey: "receipt-upload",
+    name: "receipt.png",
+    contentType: "image/png",
+    bytesBase64: receiptBytes,
+  });
+  await f.invoke(owner, id(5), { name: "Kept", fileId: file.fileId });
+  // The older relay's layout: bytes in a content column, none on disk.
+  f.storage.tx(() => {
+    for (const table of ["sync_relay_dataset_files", "sync_relay_dataset_import_files"])
+      f.storage.db.exec(`ALTER TABLE ${table} ADD COLUMN content BLOB NOT NULL DEFAULT x''`);
+    f.storage.db
+      .prepare("UPDATE sync_relay_dataset_files SET content=? WHERE file_id=?")
+      .run(Buffer.from(receiptBytes, "base64"), file.fileId);
+  });
+  await rm(join(f.directory, "blobs"), { recursive: true, force: true });
+  await f.reopen();
+  for (const table of ["sync_relay_dataset_files", "sync_relay_dataset_import_files"])
+    expect(
+      f.storage.db
+        .prepare(`PRAGMA table_info(${table})`)
+        .all()
+        .map((column) => column.name),
+    ).not.toContain("content");
+  expect(
+    f.host.ownerReadFile(owner, {
+      ...scope,
+      revision: 1,
+      revisionSha256: receipts.revision.revisionSha256,
+      fileId: file.fileId,
+    }).bytesBase64,
+  ).toBe(receiptBytes);
+});
 
 it("finishes a move whose import stopped when the relay stopped, once the relay starts again (#2903)", async () => {
   const moved = await movingCollection(),

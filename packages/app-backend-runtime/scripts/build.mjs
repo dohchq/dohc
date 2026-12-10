@@ -58,6 +58,7 @@ try {
         "dataset-history": fileURLToPath(new URL("../src/dataset-history.ts", import.meta.url)),
         "dataset-error": fileURLToPath(new URL("../src/dataset-error.ts", import.meta.url)),
         "dataset-host": fileURLToPath(new URL("../src/dataset-host.ts", import.meta.url)),
+        "dataset-blobs": fileURLToPath(new URL("../src/dataset-blobs.ts", import.meta.url)),
         "dataset-compiler": fileURLToPath(new URL("../src/dataset-compiler.ts", import.meta.url)),
         "dataset-attempts": fileURLToPath(new URL("../src/dataset-attempts.ts", import.meta.url)),
         "dataset-automation-claims": fileURLToPath(

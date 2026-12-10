@@ -859,7 +859,7 @@ export function createPhoneCollections(options: {
       )
         return refusedHere;
       try {
-        const uploaded = host.dataUpload(
+        const uploaded = await host.dataUpload(
           visibleAuth(datasetId),
           {
             workspaceId,

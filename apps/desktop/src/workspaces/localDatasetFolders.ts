@@ -8,14 +8,15 @@ import {
 // What dohc keeps for a workspace's Collections on this computer only, in
 // `.dohc/local`, which iCloud Drive skips. `datasets/state.sqlite`, with its
 // -wal and -shm, is the Collections store: the only copy of their records,
-// files, approvals and History. It can't be made again, so nothing removes
-// `datasets`. The rest can be made again: the workers that hold a
+// approvals and History, and `datasets/blobs` the only copy of their files.
+// Neither can be made again, so nothing removes `datasets`. The rest can be made again: the workers that hold a
 // Collection's records while it is open, the files dohc stages to export,
 // restore or move a Collection, and offline copies of Collections on a server.
 
 const FOLDERS = {
   store: { path: "datasets", what: "open this workspace's Collections" },
   workers: { path: "datasets/workers", what: "open this Collection's records" },
+  blobs: { path: "datasets/blobs", what: "keep this workspace's Collection files" },
   exports: { path: "datasets/exports", what: "prepare this Collection's recovery file" },
   copies: { path: "dataset-copies", what: "open this Collection's offline copy" },
 } as const;

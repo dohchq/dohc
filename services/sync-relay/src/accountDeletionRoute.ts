@@ -21,6 +21,8 @@ export function createAccountDeletionRoute(options: {
   fenceKey: string;
   invalidate(userId: string, manifest: DeletionManifest): void;
   deleteRuntime(userId: string, manifest: DeletionManifest): Promise<void>;
+  /** Runs after the purge commits, to remove what only the purged rows named. */
+  deletePurgedFiles?(workspaceIds: readonly string[]): Promise<void>;
   afterPhase?(phase: "fenced" | "runtime" | "sql"): void;
 }) {
   const { storage, key, fenceKey } = options;
@@ -51,7 +53,8 @@ export function createAccountDeletionRoute(options: {
         options.afterPhase?.("runtime");
       }
       if (job.phase !== "sql") {
-        purgeAccountRows(storage, userId, email, manifest);
+        const purged = purgeAccountRows(storage, userId, email, manifest);
+        await options.deletePurgedFiles?.(purged);
         completeDeletionPhase(storage, fenceKey, userId, "sql");
         options.afterPhase?.("sql");
       }

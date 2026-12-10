@@ -109,6 +109,7 @@ export async function actualFundraiserFixture(
   const datasetHost = await storage.createDatasetHost({
     publicEditRelease: undefined,
     directory: join(directory, "workers"),
+    blobDirectory: join(directory, "blobs"),
     limits: APP_PUBLICATION_LIMITS,
     compileOperations: compileDatasetOperations,
     nowMs: () => Date.now() + clockOffset,

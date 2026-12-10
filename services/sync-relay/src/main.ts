@@ -547,6 +547,8 @@ const datasetDirectory =
   deployment?.datasetDirectory ?? (await mkdtemp(join(tmpdir(), "dohc-relay-datasets-")));
 const datasetHost = await storage.createDatasetHost({
   directory: datasetDirectory,
+  // Collection file bytes outlive the process, beside the database that names them.
+  blobDirectory: deployment?.datasetBlobDirectory ?? `${dbPath}-dataset-blobs`,
   limits: appPublicationLimits ?? {
     maxFiles: APP_PUBLICATION_MAX_FILES,
     maxMetadataBytes: APP_PUBLICATION_MAX_METADATA_BYTES,

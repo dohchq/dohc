@@ -42,7 +42,7 @@ it("transfers a recovery archive over 21 MiB through the production HTTP adapter
   for (let index = 0; index < 6; index++) {
     const bytes = Buffer.alloc(4 * 1024 * 1024, 0x61 + index);
     bytes.write("%PDF-");
-    const uploaded = source.host.ownerUpload(owner, {
+    const uploaded = await source.host.ownerUpload(owner, {
       ...scope,
       revision: 1,
       revisionSha256: revision.revisionSha256,
@@ -285,6 +285,7 @@ async function httpFixture(
   const host = await f.storage.createDatasetHost({
     publicEditRelease: undefined,
     directory,
+    blobDirectory: join(directory, "blobs"),
     limits: hostLimits,
     maxParticipantsPerGrant,
     nowMs: () => now,

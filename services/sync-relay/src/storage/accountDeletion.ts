@@ -304,8 +304,9 @@ export function purgeAccountRows(
   userId: string,
   email: string,
   manifest: DeletionManifest,
-): void {
-  storage.tx(() => {
+): string[] {
+  // Returns the workspaces it removed rows from, whose files may now be unnamed.
+  return storage.tx(() => {
     storage.db.exec("PRAGMA defer_foreign_keys=ON");
     const received = storage.db
       .prepare(
@@ -489,5 +490,11 @@ export function purgeAccountRows(
           .run(normalizeEmail(email));
     }
     dropUnheldDirectConversations(storage);
+    return [
+      ...new Set([
+        ...manifest.workspaces.map((row) => row.workspaceId),
+        ...received.map((grant) => String(grant.workspace_id)),
+      ]),
+    ];
   });
 }

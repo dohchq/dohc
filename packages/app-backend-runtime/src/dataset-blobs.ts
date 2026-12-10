@@ -1,0 +1,268 @@
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, readFileSync, unlinkSync } from "node:fs";
+import { mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { appBackendFileSignatureMatches } from "@dohc/security-contract/app-backend";
+
+const CHUNK = 1024 * 1024;
+const SHA = /^[a-f0-9]{64}$/;
+
+export interface DatasetBlobStoreOptions {
+  /** Holds `<sha256(workspaceId)>/<sha256[0..2]>/<sha256>` and `tmp`. */
+  root: string;
+  /** Whether a committed row in this workspace names these bytes. Runs in the same tick as the unlink. */
+  referenced(workspaceId: string, sha256: string): boolean;
+  /** Every workspace with a row naming bytes. Read only by the exclusive startup sweep. */
+  workspaces(): Iterable<string>;
+  /** True while a transaction is open, when uncommitted deletes must not unlink bytes. */
+  busy(): boolean;
+}
+export interface DatasetBlob {
+  sha256: string;
+  byteLength: number;
+  /** Call once the row naming these bytes committed or failed. Unlinks them unless a row names them. */
+  release(): void;
+}
+export interface DatasetBlobRef {
+  sha256: string;
+  byteLength: number;
+}
+
+/**
+ * Content-addressed Collection file bytes on disk, per workspace. Bytes reach
+ * their final name, synced, before any row names them, and leave only after no
+ * committed row does, so a committed row never names missing bytes.
+ */
+export function createDatasetBlobStore(options: DatasetBlobStoreOptions) {
+  const pins = new Map<string, number>();
+  // One publish per bytes at a time, so a second writer sees them only once they are synced.
+  const publishing = new Map<string, Promise<void>>();
+  const tmp = join(options.root, "tmp");
+  const scopeDir = (workspaceId: string) => createHash("sha256").update(workspaceId).digest("hex");
+  const path = (dir: string, sha: string) => {
+    if (!SHA.test(sha)) throw new Error("Invalid Collection file.");
+    return join(options.root, dir, sha.slice(0, 2), sha);
+  };
+  const pin = (key: string, by: number) => {
+    const count = (pins.get(key) ?? 0) + by;
+    if (count > 0) pins.set(key, count);
+    else pins.delete(key);
+  };
+  /** Unlinks unless pinned, mid-transaction or named by a row, all checked in this tick. */
+  function drop(dir: string, sha: string, workspaceId: string | undefined) {
+    if (pins.has(`${dir}/${sha}`) || options.busy()) return;
+    if (workspaceId !== undefined && options.referenced(workspaceId, sha)) return;
+    try {
+      unlinkSync(path(dir, sha));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+        console.warn("dataset_blob_unlink_deferred", (error as Error).message);
+    }
+  }
+  async function write(
+    workspaceId: string,
+    source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
+    limits: { maxBytes: number; contentType?: string; expected?: DatasetBlobRef },
+  ): Promise<DatasetBlob> {
+    await mkdir(tmp, { recursive: true, mode: 0o700 });
+    const part = join(tmp, `${randomUUID()}.part`);
+    const handle = await open(part, "wx", 0o600);
+    const hash = createHash("sha256");
+    let size = 0,
+      head = Buffer.alloc(0);
+    const signature = () => {
+      if (limits.contentType && !appBackendFileSignatureMatches(limits.contentType, head))
+        throw new Error("File content does not match its type.");
+    };
+    try {
+      for await (const chunk of source) {
+        if (!(chunk instanceof Uint8Array))
+          throw new Error("Collection file stream sent an invalid chunk.");
+        size += chunk.byteLength;
+        if (size > limits.maxBytes || (limits.expected && size > limits.expected.byteLength))
+          throw new Error("Collection file stream exceeds its declared length.");
+        if (head.byteLength < 16) {
+          head = Buffer.concat([head, chunk.subarray(0, 16 - head.byteLength)]);
+          if (head.byteLength === 16) signature();
+        }
+        hash.update(chunk);
+        for (let written = 0; written < chunk.byteLength;)
+          written += (await handle.write(chunk, written)).bytesWritten;
+      }
+      if (head.byteLength < 16) signature();
+      await handle.sync();
+    } catch (error) {
+      await handle.close();
+      await rm(part, { force: true });
+      throw error;
+    }
+    await handle.close();
+    const sha256 = hash.digest("hex");
+    if (
+      size < 1 ||
+      (limits.expected &&
+        (size !== limits.expected.byteLength || sha256 !== limits.expected.sha256))
+    ) {
+      await rm(part, { force: true });
+      throw new Error("Collection file integrity check failed.");
+    }
+    const dir = scopeDir(workspaceId),
+      key = `${dir}/${sha256}`,
+      final = path(dir, sha256);
+    pin(key, 1);
+    const previous = publishing.get(key);
+    const publish = (async () => {
+      await previous;
+      const created = await mkdir(dirname(final), { recursive: true, mode: 0o700 });
+      const exists = await stat(final).then(
+        () => true,
+        () => false,
+      );
+      if (exists) await rm(part, { force: true });
+      else await rename(part, final);
+      // Bytes already there sync again: the writer that renamed them may have failed before its sync.
+      await syncDirectory(dirname(final));
+      if (created || exists) {
+        await syncDirectory(join(options.root, dir));
+        await syncDirectory(options.root);
+        // The first upload also created the root, inside the folder that holds the store.
+        await syncDirectory(dirname(options.root));
+      }
+    })();
+    const settled = publish.catch(() => {});
+    publishing.set(key, settled);
+    try {
+      await publish;
+    } catch (error) {
+      pin(key, -1);
+      await rm(part, { force: true });
+      throw error;
+    } finally {
+      if (publishing.get(key) === settled) publishing.delete(key);
+    }
+    let released = false;
+    return {
+      sha256,
+      byteLength: size,
+      release() {
+        if (released) return;
+        released = true;
+        pin(key, -1);
+        drop(dir, sha256, workspaceId);
+      },
+    };
+  }
+  async function stored(dir: string): Promise<string[]> {
+    const found: string[] = [];
+    for (const prefix of await list(join(options.root, dir)))
+      for (const sha of await list(join(options.root, dir, prefix)))
+        if (SHA.test(sha) && sha.startsWith(prefix)) found.push(sha);
+    return found;
+  }
+  return {
+    write,
+    /** Removes this workspace's bytes no committed row names. */
+    async collect(workspaceId: string): Promise<void> {
+      const dir = scopeDir(workspaceId);
+      for (const sha of await stored(dir)) drop(dir, sha, workspaceId);
+    },
+    /** After a commit that removed rows: unlinks these bytes unless a row still names them. */
+    unlinkUnreferenced(workspaceId: string, sha256s: Iterable<string>) {
+      for (const sha of sha256s) drop(scopeDir(workspaceId), sha, workspaceId);
+    },
+    /** Exclusive startup only: no write is under way, so every temp file is crash residue. */
+    async sweep() {
+      await rm(tmp, { recursive: true, force: true });
+      const owners = new Map<string, string>();
+      for (const id of options.workspaces()) owners.set(scopeDir(id), id);
+      for (const dir of await list(options.root))
+        if (dir !== "tmp") for (const sha of await stored(dir)) drop(dir, sha, owners.get(dir));
+    },
+    /** Whole bytes, checked against their row. For callers inside a transaction. */
+    readSync(workspaceId: string, file: DatasetBlobRef): Uint8Array {
+      let bytes: Buffer;
+      try {
+        bytes = readFileSync(path(scopeDir(workspaceId), file.sha256));
+      } catch {
+        throw new Error("This Collection file is unavailable.");
+      }
+      if (bytes.byteLength !== file.byteLength || digest(bytes) !== file.sha256)
+        throw new Error("Collection file integrity check failed.");
+      return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    },
+    /** 1 MiB chunks, checked against their row as they stream. */
+    async *open(workspaceId: string, file: DatasetBlobRef): AsyncGenerator<Uint8Array> {
+      const hash = createHash("sha256");
+      let size = 0;
+      try {
+        for await (const chunk of createReadStream(path(scopeDir(workspaceId), file.sha256), {
+          highWaterMark: CHUNK,
+        }) as AsyncIterable<Buffer>) {
+          size += chunk.byteLength;
+          if (size > file.byteLength) break;
+          hash.update(chunk);
+          yield chunk;
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT")
+          throw new Error("This Collection file is unavailable.");
+        throw error;
+      }
+      if (size !== file.byteLength || hash.digest("hex") !== file.sha256)
+        throw new Error("Collection file integrity check failed.");
+    },
+  };
+}
+export type DatasetBlobStore = ReturnType<typeof createDatasetBlobStore>;
+
+/**
+ * Moves bytes an older build kept in `table.content` to the store, then drops
+ * the column. A crash before the drop leaves the rows as they were, and the
+ * next start moves them again.
+ */
+export async function moveInlineDatasetFiles(
+  db: {
+    exec(sql: string): void;
+    prepare(sql: string): {
+      all(...params: unknown[]): Array<Record<string, unknown>>;
+      get(...params: unknown[]): Record<string, unknown> | undefined;
+    };
+  },
+  table: string,
+  blobs: DatasetBlobStore,
+  transaction: (work: () => void) => void,
+): Promise<void> {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!columns.some((column) => column.name === "content")) return;
+  const rows = db.prepare(`SELECT rowid AS id FROM ${table}`).all();
+  for (const { id } of rows) {
+    const row = db
+      .prepare(`SELECT workspace_id,metadata,content FROM ${table} WHERE rowid=?`)
+      .get(id)!;
+    const { sha256, byteLength } = JSON.parse(String(row.metadata)) as DatasetBlobRef;
+    const blob = await blobs.write(String(row.workspace_id), [row.content as Uint8Array], {
+      maxBytes: byteLength,
+      expected: { sha256, byteLength },
+    });
+    blob.release();
+  }
+  transaction(() => db.exec(`ALTER TABLE ${table} DROP COLUMN content`));
+}
+
+const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+async function list(dir: string): Promise<string[]> {
+  return readdir(dir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return [];
+    throw error;
+  });
+}
+async function syncDirectory(dir: string): Promise<void> {
+  // Windows cannot open directory handles for fsync through Node; NTFS journals the rename.
+  if (process.platform === "win32") return;
+  const handle = await open(dir, "r");
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}

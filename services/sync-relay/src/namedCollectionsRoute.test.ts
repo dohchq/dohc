@@ -169,6 +169,7 @@ async function trip() {
     publicEditRelease: undefined,
     storage: base.storage,
     directory,
+    blobDirectory: join(directory, "blobs"),
     limits,
     onShutdownError: (error) => {
       throw error;

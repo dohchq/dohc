@@ -669,6 +669,16 @@ it("rejects History heads when the workspace changes during a worker read", asyn
   }
 });
 
+it("leaves file bytes alone when a second dohc opens Collections another one still runs", async () => {
+  const { workspaceRoot } = await open();
+  // The first dohc's upload is between its temp file and its commit.
+  const inFlight = join(workspaceRoot, ".dohc", "local", "datasets", "blobs", "tmp", "upload.part");
+  await mkdir(join(inFlight, ".."), { recursive: true });
+  await writeFile(inFlight, "partial");
+  await open({ workspaceRoot }).catch(() => undefined);
+  expect(await readFile(inFlight, "utf8")).toBe("partial");
+});
+
 it("reads a Collection while another connection holds the write lock, and checks the workspace first", async () => {
   let current = true;
   const { host, workspaceRoot } = await open({

@@ -2,7 +2,7 @@ import type { LocalAppExternal } from "./localAppExternal";
 import { createHash } from "node:crypto";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { StatementSync } from "node:sqlite";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -496,6 +496,24 @@ describe("local approved dataset apps", () => {
         input: { values: { [id(4)]: "Owner reuse", [id(5)]: first.file.fileId } },
       }),
     ).toMatchObject({ replayed: false });
+    // Every upload held the same bytes, so the workspace stores them once, named by their hash,
+    // until the Collection's delete commits.
+    const stored = async () =>
+      (
+        await readdir(join(f.workspaceRoot, ".dohc/local/datasets/blobs"), { recursive: true })
+      ).filter((name) => name.split(/[\\/]/).length === 3);
+    expect(await stored()).toEqual([
+      expect.stringMatching(createHash("sha256").update("%PDF-").digest("hex")),
+    ]);
+    await f.host.archive({ datasetId: id(1) });
+    const preview = await f.host.deletePreview({ datasetId: id(1) });
+    await f.host.deleteDataset({
+      datasetId: id(1),
+      expected: preview.cursor,
+      reviewToken: preview.reviewToken,
+      acknowledge: true,
+    });
+    await vi.waitFor(async () => expect(await stored()).toEqual([]));
   });
 });
 

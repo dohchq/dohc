@@ -15,6 +15,7 @@ it("manages the authoritative relay Collection through the desktop owner adapter
   const host = await f.storage.createDatasetHost({
     publicEditRelease: undefined,
     directory,
+    blobDirectory: join(directory, "blobs"),
     limits,
     onShutdownError(error) {
       throw error;

@@ -10,7 +10,7 @@ import { isSharedWithMePath } from "@dohc/workspace-core";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import {
   APP_BACKEND_OPERATION_FILES,
-  appBackendFileSignatureMatches,
+  APP_BACKEND_UPLOAD_BYTES,
   assertAppBackendUploadBytes,
   parseAppBackendUploadMeta,
   parseAppBackendUploadRequest,
@@ -82,6 +82,10 @@ import {
 import { createLocalUnconnectedApps, localUnconnectedAppStorage } from "./localUnconnectedApps";
 import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import { createDatasetAttempts } from "@dohc/app-backend-runtime/dataset-attempts";
+import {
+  createDatasetBlobStore,
+  moveInlineDatasetFiles,
+} from "@dohc/app-backend-runtime/dataset-blobs";
 import {
   createLocalDatasetMigrations,
   type PrepareLocalDatasetMigration,
@@ -460,10 +464,10 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       CREATE TABLE IF NOT EXISTS local_collection_app_usage(singleton INTEGER PRIMARY KEY CHECK(singleton=1),bytes INTEGER NOT NULL CHECK(bytes>=0)) STRICT;
       CREATE TABLE IF NOT EXISTS local_dataset_files(
         workspace_id TEXT NOT NULL,dataset_id TEXT NOT NULL,file_id TEXT NOT NULL,key TEXT NOT NULL,
-        metadata TEXT NOT NULL,content BLOB NOT NULL,created_at_ms INTEGER NOT NULL,expires_at_ms INTEGER NOT NULL,
+        metadata TEXT NOT NULL,created_at_ms INTEGER NOT NULL,expires_at_ms INTEGER NOT NULL,
         attached_revision INTEGER,storage_bytes INTEGER NOT NULL CHECK(storage_bytes>0),
         PRIMARY KEY(workspace_id,dataset_id,file_id),UNIQUE(workspace_id,dataset_id,key)) STRICT;
-      CREATE TABLE IF NOT EXISTS local_dataset_recovery_files(import_id TEXT NOT NULL,workspace_id TEXT NOT NULL,dataset_id TEXT NOT NULL,file_id TEXT NOT NULL,key TEXT NOT NULL,metadata TEXT NOT NULL,content BLOB NOT NULL,created_at_ms INTEGER NOT NULL,expires_at_ms INTEGER NOT NULL,attached_revision INTEGER NOT NULL,storage_bytes INTEGER NOT NULL,PRIMARY KEY(import_id,file_id)) STRICT;`);
+      CREATE TABLE IF NOT EXISTS local_dataset_recovery_files(import_id TEXT NOT NULL,workspace_id TEXT NOT NULL,dataset_id TEXT NOT NULL,file_id TEXT NOT NULL,key TEXT NOT NULL,metadata TEXT NOT NULL,created_at_ms INTEGER NOT NULL,expires_at_ms INTEGER NOT NULL,attached_revision INTEGER NOT NULL,storage_bytes INTEGER NOT NULL,PRIMARY KEY(import_id,file_id)) STRICT;`);
       db.prepare("INSERT OR IGNORE INTO local_dataset_identity VALUES(1,?)").run(workspaceId);
       if (
         db.prepare("SELECT workspace_id FROM local_dataset_identity WHERE singleton=1").get()!
@@ -488,6 +492,17 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           "This development Collection store predates per-Collection storage accounting. Export it with the previous build before resetting the store.",
         );
     });
+    // Collection file bytes, beside the store that names them.
+    const fileRefs = `SELECT 1 FROM local_dataset_files WHERE workspace_id=? AND json_extract(metadata,'$.sha256')=?
+      UNION ALL SELECT 1 FROM local_dataset_recovery_files WHERE workspace_id=? AND json_extract(metadata,'$.sha256')=? LIMIT 1`;
+    const blobs = createDatasetBlobStore({
+      root: await localDatasetFolder(localState, "blobs"),
+      referenced: (id, sha256) => db.prepare(fileRefs).get(id, sha256, id, sha256) !== undefined,
+      workspaces: () => [workspaceId],
+      busy: () => db.isTransaction,
+    });
+    for (const table of ["local_dataset_files", "local_dataset_recovery_files"])
+      await moveInlineDatasetFiles(db, table, blobs, (work) => transaction(work));
     const changeListeners = new Set<(datasetId: string | null) => void>();
     const serverRevisions = new Map<string, number>();
     const notifyChange = (datasetId: string | null, revision?: number) => {
@@ -582,6 +597,8 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           }).after;
           if (stageCursor) await new Promise<void>((resolve) => setImmediate(resolve));
         } while (stageCursor);
+        // Only while opening: once the host serves, an upload may be between write and commit.
+        if (!supervisor) await blobs.sweep();
       },
     });
     let apps: ReturnType<typeof createLocalDatasetApps>;
@@ -613,54 +630,61 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
             charge(allocation.datasetId, allocation.bytes);
           },
           installAttachment: async (_context, input) => {
-            const chunks: Uint8Array[] = [];
-            let size = 0;
-            for await (const chunk of input.stream) {
-              assertCurrent();
-              size += chunk.byteLength;
-              if (size > input.file.byteLength)
-                throw new Error("Recovery attachment exceeds its declared length.");
-              chunks.push(chunk);
+            const { revision, ...raw } = input.file,
+              file = parseAppBackendFile(raw);
+            async function* checked() {
+              for await (const chunk of input.stream) {
+                assertCurrent();
+                yield chunk;
+              }
             }
-            if (size !== input.file.byteLength)
-              throw new Error("Recovery attachment is incomplete.");
-            const bytes = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
-            if (digest(bytes) !== input.file.sha256)
-              throw new Error("Recovery attachment integrity check failed.");
-            const { revision, ...file } = input.file;
+            const blob = await blobs.write(workspaceId, checked(), {
+              maxBytes: file.byteLength,
+              contentType: file.contentType,
+              expected: file,
+            });
             const now = Date.now(),
               metadata = JSON.stringify(file),
-              key = JSON.stringify([workspaceId, input.datasetId, "recovery", input.file.fileId]);
+              key = JSON.stringify([workspaceId, input.datasetId, "recovery", file.fileId]);
             const retained =
-              bytes.byteLength + Buffer.byteLength(metadata) + Buffer.byteLength(key) + 384;
-            transaction(() => {
-              charge(input.datasetId, retained);
-              db.prepare(
-                "INSERT INTO local_dataset_recovery_files VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-              ).run(
-                input.importId,
-                workspaceId,
-                input.datasetId,
-                input.file.fileId,
-                key,
-                metadata,
-                bytes,
-                now,
-                now + 86_400_000,
-                revision,
-                retained,
-              );
-            });
+              file.byteLength + Buffer.byteLength(metadata) + Buffer.byteLength(key) + 384;
+            try {
+              transaction(() => {
+                charge(input.datasetId, retained);
+                db.prepare(
+                  "INSERT INTO local_dataset_recovery_files VALUES(?,?,?,?,?,?,?,?,?,?)",
+                ).run(
+                  input.importId,
+                  workspaceId,
+                  input.datasetId,
+                  file.fileId,
+                  key,
+                  metadata,
+                  now,
+                  now + 86_400_000,
+                  revision,
+                  retained,
+                );
+              });
+            } finally {
+              blob.release();
+            }
           },
           commitAttachments(_context, input) {
             db.prepare(
-              "INSERT INTO local_dataset_files SELECT workspace_id,dataset_id,file_id,key,metadata,content,created_at_ms,expires_at_ms,attached_revision,storage_bytes FROM local_dataset_recovery_files WHERE import_id=? AND workspace_id=? AND dataset_id=?",
+              "INSERT INTO local_dataset_files SELECT workspace_id,dataset_id,file_id,key,metadata,created_at_ms,expires_at_ms,attached_revision,storage_bytes FROM local_dataset_recovery_files WHERE import_id=? AND workspace_id=? AND dataset_id=?",
             ).run(input.importId, workspaceId, input.datasetId);
             db.prepare(
               "DELETE FROM local_dataset_recovery_files WHERE import_id=? AND workspace_id=? AND dataset_id=?",
             ).run(input.importId, workspaceId, input.datasetId);
           },
           async discardAttachments(_context, input) {
+            const removed = db
+              .prepare(
+                "SELECT metadata FROM local_dataset_recovery_files WHERE import_id=? AND workspace_id=? AND dataset_id=?",
+              )
+              .all(input.importId, workspaceId, input.datasetId)
+              .map((row) => parseAppBackendFile(JSON.parse(String(row.metadata))).sha256);
             transaction(() => {
               const row = db
                 .prepare(
@@ -672,6 +696,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
                 "DELETE FROM local_dataset_recovery_files WHERE import_id=? AND workspace_id=? AND dataset_id=?",
               ).run(input.importId, workspaceId, input.datasetId);
             });
+            blobs.unlinkUnreferenced(workspaceId, removed);
           },
         },
         captureAttachments(_context, key, cursor) {
@@ -686,22 +711,19 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
             }));
         },
         async *openAttachment(_context, key, file) {
-          for (let offset = 0; offset < file.byteLength; offset += 1024 * 1024) {
+          assertCurrent();
+          const row = db
+            .prepare(
+              "SELECT metadata FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND file_id=? AND attached_revision IS NOT NULL",
+            )
+            .get(key.workspaceId, key.datasetId, file.fileId);
+          if (!row) throw Error("This Collection file is unavailable.");
+          for await (const chunk of blobs.open(
+            key.workspaceId,
+            parseAppBackendFile(JSON.parse(String(row.metadata))),
+          )) {
             assertCurrent();
-            const row = db
-              .prepare(
-                "SELECT substr(content,?,?) bytes FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND file_id=? AND attached_revision IS NOT NULL",
-              )
-              .get(
-                offset + 1,
-                Math.min(1024 * 1024, file.byteLength - offset),
-                key.workspaceId,
-                key.datasetId,
-                file.fileId,
-              );
-            if (!row || !(row.bytes instanceof Uint8Array))
-              throw Error("This Collection file is unavailable.");
-            yield row.bytes;
+            yield chunk;
           }
         },
       },
@@ -835,6 +857,12 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
             workspaceId,
             key.datasetId,
           );
+        // Their bytes go once this transaction ends, unless another Collection's row names them.
+        setImmediate(() =>
+          blobs.collect(workspaceId).catch((error: unknown) => {
+            console.warn("dataset_blob_collect_deferred", (error as Error).message);
+          }),
+        );
         existingAppStore().deleteResources("dataset", key.datasetId);
       },
       operationResources(context, request) {
@@ -904,12 +932,11 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         throw new Error("Invalid Collection file.");
       const row = db
         .prepare(
-          "SELECT metadata,content,expires_at_ms,attached_revision FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND file_id=?",
+          "SELECT metadata,expires_at_ms,attached_revision FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND file_id=?",
         )
         .get(workspaceId, input.datasetId, input.fileId) as
         | {
             metadata: string;
-            content: Uint8Array;
             expires_at_ms: number;
             attached_revision: number | null;
           }
@@ -920,9 +947,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       )
         throw new Error("This Collection file is unavailable.");
       const file = parseAppBackendFile(JSON.parse(row.metadata));
-      if (row.content.byteLength !== file.byteLength || digest(row.content) !== file.sha256)
-        throw new Error("Collection file integrity check failed.");
-      return { file, bytes: row.content };
+      return { file, bytes: blobs.readSync(workspaceId, file) };
     }
     const exclusiveDatasets = new Map<string, symbol>();
     const activeDatasetOperations = new Map<string, Set<Promise<void>>>();
@@ -1524,86 +1549,97 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
               parsed = decoded;
               bytes = Buffer.from(decoded.bytesBase64, "base64");
             }
-            const sha256 = digest(bytes);
-            if (!appBackendFileSignatureMatches(parsed.contentType, bytes))
-              throw new Error("File content does not match its type.");
-            const now = Date.now();
-            return transaction(() => {
-              const head = journal.head({ workspaceId, datasetId: input.datasetId }, () => {
-                authorize();
-              });
-              if (
-                !head.active ||
-                head.cursor.approvedRevisionHash !== checkRevision(input).revisionSha256
-              )
-                throw new Error("This Collection changed. Reload the Collection.");
-              const stale = db
-                .prepare(
-                  "SELECT file_id, storage_bytes FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND attached_revision IS NULL AND expires_at_ms<=?",
-                )
-                .all(workspaceId, input.datasetId, now);
-              for (const row of stale) {
-                db.prepare(
-                  "DELETE FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND file_id=? AND attached_revision IS NULL",
-                ).run(workspaceId, input.datasetId, String(row.file_id));
-                charge(input.datasetId, -Number(row.storage_bytes));
-              }
-              const key = JSON.stringify([
-                workspaceId,
-                input.datasetId,
-                principal,
-                parsed.idempotencyKey,
-              ]);
-              const existing = db
-                .prepare(
-                  "SELECT metadata FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND key=?",
-                )
-                .get(workspaceId, input.datasetId, key) as { metadata: string } | undefined;
-              if (existing) {
-                const file = parseAppBackendFile(JSON.parse(existing.metadata));
-                if (
-                  file.sha256 !== sha256 ||
-                  file.name !== parsed.name ||
-                  file.contentType !== parsed.contentType
-                )
-                  throw new Error("This retry key was already used for another upload.");
-                authorize();
-                return { file, replayed: true };
-              }
-              const staged = Number(
-                db
-                  .prepare(
-                    "SELECT count(*) AS count FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND attached_revision IS NULL",
-                  )
-                  .get(workspaceId, input.datasetId)!.count,
-              );
-              if (staged >= APP_BACKEND_OPERATION_FILES)
-                throw new Error("Attach or wait for existing uploads before uploading more files.");
-              const file: AppBackendFile = {
-                fileId: randomBytes(24).toString("base64url"),
-                name: parsed.name,
-                contentType: parsed.contentType,
-                byteLength: bytes.byteLength,
-                sha256,
-              };
-              const metadata = JSON.stringify(file),
-                storageBytes =
-                  bytes.byteLength + Buffer.byteLength(metadata) + Buffer.byteLength(key) + 384;
-              db.prepare("INSERT INTO local_dataset_files VALUES(?,?,?,?,?,?,?,?,NULL,?)").run(
-                workspaceId,
-                input.datasetId,
-                file.fileId,
-                key,
-                metadata,
-                bytes,
-                now,
-                now + 86_400_000,
-                storageBytes,
-              );
-              charge(input.datasetId, storageBytes);
-              authorize();
-              return { file, replayed: false };
+            const blob = await blobs.write(workspaceId, [bytes], {
+              maxBytes: APP_BACKEND_UPLOAD_BYTES,
+              contentType: parsed.contentType,
             });
+            const { sha256, byteLength } = blob,
+              removed: string[] = [];
+            const now = Date.now();
+            try {
+              return transaction(() => {
+                const head = journal.head({ workspaceId, datasetId: input.datasetId }, () => {
+                  authorize();
+                });
+                if (
+                  !head.active ||
+                  head.cursor.approvedRevisionHash !== checkRevision(input).revisionSha256
+                )
+                  throw new Error("This Collection changed. Reload the Collection.");
+                const stale = db
+                  .prepare(
+                    "SELECT file_id, metadata, storage_bytes FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND attached_revision IS NULL AND expires_at_ms<=?",
+                  )
+                  .all(workspaceId, input.datasetId, now);
+                for (const row of stale) {
+                  db.prepare(
+                    "DELETE FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND file_id=? AND attached_revision IS NULL",
+                  ).run(workspaceId, input.datasetId, String(row.file_id));
+                  charge(input.datasetId, -Number(row.storage_bytes));
+                  removed.push(parseAppBackendFile(JSON.parse(String(row.metadata))).sha256);
+                }
+                const key = JSON.stringify([
+                  workspaceId,
+                  input.datasetId,
+                  principal,
+                  parsed.idempotencyKey,
+                ]);
+                const existing = db
+                  .prepare(
+                    "SELECT metadata FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND key=?",
+                  )
+                  .get(workspaceId, input.datasetId, key) as { metadata: string } | undefined;
+                if (existing) {
+                  const file = parseAppBackendFile(JSON.parse(existing.metadata));
+                  if (
+                    file.sha256 !== sha256 ||
+                    file.name !== parsed.name ||
+                    file.contentType !== parsed.contentType
+                  )
+                    throw new Error("This retry key was already used for another upload.");
+                  authorize();
+                  return { file, replayed: true };
+                }
+                const staged = Number(
+                  db
+                    .prepare(
+                      "SELECT count(*) AS count FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND attached_revision IS NULL",
+                    )
+                    .get(workspaceId, input.datasetId)!.count,
+                );
+                if (staged >= APP_BACKEND_OPERATION_FILES)
+                  throw new Error(
+                    "Attach or wait for existing uploads before uploading more files.",
+                  );
+                const file: AppBackendFile = {
+                  fileId: randomBytes(24).toString("base64url"),
+                  name: parsed.name,
+                  contentType: parsed.contentType,
+                  byteLength,
+                  sha256,
+                };
+                const metadata = JSON.stringify(file),
+                  storageBytes =
+                    byteLength + Buffer.byteLength(metadata) + Buffer.byteLength(key) + 384;
+                db.prepare("INSERT INTO local_dataset_files VALUES(?,?,?,?,?,?,?,NULL,?)").run(
+                  workspaceId,
+                  input.datasetId,
+                  file.fileId,
+                  key,
+                  metadata,
+                  now,
+                  now + 86_400_000,
+                  storageBytes,
+                );
+                charge(input.datasetId, storageBytes);
+                authorize();
+                return { file, replayed: false };
+              });
+            } finally {
+              // Unlinks happen only after the transaction ends, and only for bytes no committed row names.
+              blob.release();
+              blobs.unlinkUnreferenced(workspaceId, removed);
+            }
           }),
         );
       },

@@ -357,6 +357,7 @@ async function fixture() {
     publicEditRelease: undefined,
     storage,
     directory: deployment.datasetDirectory,
+    blobDirectory: deployment.datasetBlobDirectory,
     limits: { maxFiles: 20, maxMetadataBytes: 65536, maxBundleBytes: 65536 },
     startupExclusive: true,
     onShutdownError: (error) => {
@@ -646,7 +647,7 @@ async function fixture() {
       },
     );
   }
-  host.ownerUpload(
+  await host.ownerUpload(
     { kind: "named", userId: deleted, workspaceId: workspace },
     {
       workspaceId: workspace,
@@ -664,6 +665,12 @@ async function fixture() {
       .prepare("SELECT count(*) AS n FROM sync_relay_dataset_files WHERE workspace_id=?")
       .get(workspace)?.n,
   ).toBe(1);
+  const uploaded = createHash("sha256").update(email).digest("hex");
+  expect(
+    (await readdir(deployment.datasetBlobDirectory, { recursive: true })).filter((name) =>
+      name.endsWith(uploaded),
+    ),
+  ).toHaveLength(1);
   const receivedGrant = storage.db
     .prepare(
       "SELECT grant_id FROM sync_relay_share_grants WHERE share_id=? AND principal_user_id=?",
@@ -771,6 +778,7 @@ async function fixture() {
         );
       },
       deleteRuntime: async (_user, manifest) => host.deleteWorkspaces(manifest.datasets),
+      deletePurgedFiles: (workspaceIds) => host.collectFiles(workspaceIds),
       afterPhase,
     });
   return {
@@ -799,6 +807,7 @@ async function fixture() {
         publicEditRelease: undefined,
         storage,
         directory: deployment.datasetDirectory,
+        blobDirectory: deployment.datasetBlobDirectory,
         limits: { maxFiles: 20, maxMetadataBytes: 65536, maxBundleBytes: 65536 },
         startupExclusive: true,
         onShutdownError: (error) => {
@@ -808,6 +817,13 @@ async function fixture() {
       h = testHandler(storage);
     },
     async assertPurged() {
+      // The deleted account's pending upload leaves the disk with its row.
+      const uploaded = createHash("sha256").update(email).digest("hex");
+      expect(
+        (await readdir(deployment.datasetBlobDirectory, { recursive: true })).filter((name) =>
+          name.endsWith(uploaded),
+        ),
+      ).toEqual([]);
       expect(presence.snapshot(presenceScopeKey(workspace, "general"), 2000).peers).toEqual([]);
       expect(
         presence

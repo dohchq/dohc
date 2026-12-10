@@ -82,6 +82,10 @@ import {
 } from "./storage/memberApps";
 import { deletePhoneAppLaunches } from "./storage/phoneApps";
 import { createDatasetFiles } from "./storage/datasetFiles";
+import {
+  createDatasetBlobStore,
+  moveInlineDatasetFiles,
+} from "@dohc/app-backend-runtime/dataset-blobs";
 import { accountName } from "./storage/accountNames";
 import { createDatasetRecoveryFiles } from "./storage/datasetRecoveryFiles";
 import { collectionFilePaths, collectionFilePresent } from "./storage/collectionFilePresence";
@@ -98,6 +102,8 @@ const MAX_READINESS_MEMBERS = 100;
 export interface RelayDatasetHostOptions {
   storage: StorageContext;
   directory: string;
+  /** Collection file bytes. Unlike `directory`, never disposable. */
+  blobDirectory: string;
   limits: AppPublicationLimits;
   /** Whether Edit links are released. An Edit link reaches an app's data only when they are. */
   publicEditRelease: PublicEditRelease | undefined;
@@ -1234,7 +1240,28 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
   try {
     const recoveryDirectory = join(options.directory, "recovery");
     await mkdir(recoveryDirectory, { recursive: true });
-    const files = createDatasetFiles(storage, account, nowMs);
+    const fileRefs = `SELECT 1 FROM sync_relay_dataset_files WHERE workspace_id=? AND json_extract(metadata,'$.sha256')=?
+      UNION ALL SELECT 1 FROM sync_relay_dataset_import_files WHERE workspace_id=? AND json_extract(metadata,'$.sha256')=? LIMIT 1`;
+    const blobs = createDatasetBlobStore({
+      root: options.blobDirectory,
+      referenced: (workspaceId, sha256) =>
+        storage.db.prepare(fileRefs).get(workspaceId, sha256, workspaceId, sha256) !== undefined,
+      workspaces: () =>
+        storage.db
+          .prepare(
+            "SELECT workspace_id FROM sync_relay_dataset_files UNION SELECT workspace_id FROM sync_relay_dataset_import_files",
+          )
+          .all()
+          .map((row) => String(row.workspace_id)),
+      busy: () => storage.db.isTransaction === true,
+    });
+    const collectFiles = (workspaceId: string) =>
+      setImmediate(() =>
+        blobs.collect(workspaceId).catch((error: unknown) => {
+          console.warn("dataset_blob_collect_deferred", (error as Error).message);
+        }),
+      );
+    const files = createDatasetFiles(storage, account, nowMs, blobs);
     const attempts = createDatasetAttempts({
       db: storage.db,
       transaction,
@@ -1246,7 +1273,10 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       storage,
       (scope, bytes) => account(scope.workspaceId, scope.datasetId, bytes),
       current,
+      blobs,
     );
+    for (const table of ["sync_relay_dataset_files", "sync_relay_dataset_import_files"])
+      await moveInlineDatasetFiles(storage.db, table, blobs, (work) => storage.tx(work));
     createRecoveryInstaller({ db: storage.db, transaction, journal });
     // An import that ended without its Collection leaves an empty usage row, which would refuse creating the Collection here.
     const dropEmptyUsage = (workspaceId: string, datasetId: string) =>
@@ -1304,6 +1334,8 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         }).after;
         if (stageCursor) await new Promise<void>((resolve) => setImmediate(resolve));
       } while (stageCursor);
+      // No upload or import runs yet, so temp files and bytes no row names are crash residue.
+      await blobs.sweep();
     }
     const host = createDatasetHost<AppBackendAuth>({
       db: storage.db,
@@ -1367,6 +1399,8 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         account(allocation.workspaceId, allocation.datasetId, allocation.bytes);
       },
       deleteResources(_auth, key) {
+        // The usage row's delete cascades to file rows; their bytes go once the transaction ends.
+        collectFiles(key.workspaceId);
         const unbindSiblings = (appId: string) => {
           const siblingBindings = storage.db
             .prepare(
@@ -2903,6 +2937,10 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       },
       async deleteWorkspaces(datasets: readonly { workspaceId: string; datasetId: string }[]) {
         for (const scope of datasets) await host.retireScope(scope);
+      },
+      /** After an account's rows are purged: removes these workspaces' bytes no row names any more. */
+      async collectFiles(workspaceIds: readonly string[]) {
+        for (const workspaceId of workspaceIds) await blobs.collect(workspaceId);
       },
       close,
     };
