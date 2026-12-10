@@ -28,8 +28,9 @@ import { haptics } from "../haptics";
 import { ActionPill } from "../notices/ActionPill";
 import { sampleBuild } from "../sampleBuild";
 import { markColor, useTheme, type Theme } from "../theme";
+import { ChatMarkdownView, segmentNode } from "./ChatMarkdownView";
 import { DecisionCard } from "./DecisionCard";
-import { FileButtons, FileChip, FilePicture } from "./MessageFiles";
+import { FileButtons, FilePicture } from "./MessageFiles";
 import { ReactionDetailSheet } from "./ReactionDetailSheet";
 import { RevealAboveComposer } from "./revealAboveComposer";
 import { bodyBlocks, segmentWords, timeOf } from "./serverMessages";
@@ -1035,7 +1036,7 @@ function Body({ segments, theme }: { segments: readonly Segment[]; theme: Theme 
     () => (segments.some((segment) => "file" in segment) ? bodyBlocks(segments) : null),
     [segments],
   );
-  if (!blocks) return <Words segments={segments} theme={theme} />;
+  if (!blocks) return <ChatMarkdownView segments={segments} theme={theme} />;
   return (
     <>
       {blocks.map((block, index) =>
@@ -1044,7 +1045,7 @@ function Body({ segments, theme }: { segments: readonly Segment[]; theme: Theme 
         ) : block.kind === "files" ? (
           <FileButtons key={index} files={block.files} theme={theme} />
         ) : (
-          <Words key={index} segments={block.segments} theme={theme} />
+          <ChatMarkdownView key={index} segments={block.segments} theme={theme} />
         ),
       )}
     </>
@@ -1070,35 +1071,7 @@ function Words({
       numberOfLines={numberOfLines}
       selectable={interactive !== false}
     >
-      {segments.map((segment, index) =>
-        "mention" in segment ? (
-          <Text
-            key={index}
-            style={[
-              styles.mention,
-              segment.agent
-                ? { backgroundColor: theme.agentTint, color: theme.agent }
-                : { backgroundColor: theme.mention, color: theme.accent },
-            ]}
-          >
-            {"\u200A"}@{segment.mention}
-            {"\u200A"}
-          </Text>
-        ) : "file" in segment ? (
-          <FileChip
-            key={index}
-            file={{
-              path: segment.file,
-              ...(segment.heading ? { heading: segment.heading } : {}),
-              ...(segment.objectId ? { objectId: segment.objectId } : {}),
-            }}
-            theme={theme}
-            {...(interactive === false ? { interactive } : {})}
-          />
-        ) : (
-          segment.text
-        ),
-      )}
+      {segments.map((segment, index) => segmentNode(segment, index, theme, interactive !== false))}
     </Text>
   );
 }
@@ -1155,7 +1128,6 @@ const styles = StyleSheet.create({
   local: { gap: 6, marginTop: 6 },
   localText: { fontSize: 15, lineHeight: 20 },
   localActions: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  mention: { fontWeight: "600" },
   reactions: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 },
   reaction: {
     flexDirection: "row",
