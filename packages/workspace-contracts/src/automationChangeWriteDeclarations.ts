@@ -35,6 +35,7 @@ export const AUTOMATION_CHANGE_WRITE_DECLARATIONS = {
     },
     socket: {
       verb: "automationApply",
+      wait: "until-answered",
       input: z
         .object({
           path: z.string().min(1).max(4_096),
@@ -70,6 +71,8 @@ export const AUTOMATION_CHANGE_WRITE_DECLARATIONS = {
       tool: "dohc_apply_automation_change",
       description: DESCRIPTION,
       levels: ["owner"],
+      hints: "change-server",
+      group: "automations-and-buttons",
       reason:
         "Only the workspace owner reads and changes the runs on their server, so shared profiles omit it. The socket refuses a shared view, a received share's folder, a request from a dohc agent run, and any request while an agent run is active.",
       input: z

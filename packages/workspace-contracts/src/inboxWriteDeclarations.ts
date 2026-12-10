@@ -56,6 +56,8 @@ export const INBOX_WRITE_DECLARATIONS = {
       description:
         "Capture a note or link into the owning workspace's Inbox Collection (Inbox/). Creates Inbox/collection.yaml lazily on first capture and writes a Markdown record with safe YAML frontmatter.",
       levels: ["owner"],
+      hints: "add",
+      group: "core-building",
       reason: OWNER_ONLY_REASON,
     },
   },
@@ -91,6 +93,8 @@ export const INBOX_WRITE_DECLARATIONS = {
       description:
         "Mark a record in Inbox/ as Archived by updating its Status field through its live document session. Returns the previous Status so the change can be reversed.",
       levels: ["owner"],
+      hints: "change",
+      group: "core-building",
       reason: OWNER_ONLY_REASON,
     },
   },
@@ -129,6 +133,8 @@ export const INBOX_WRITE_DECLARATIONS = {
       description:
         "Move an Inbox Markdown record (and any linked attachments under Inbox/files/) into an owned workspace folder outside Inbox/. Rewrites workspace links and returns History operation id(s) that can be undone.",
       levels: ["owner"],
+      hints: "change",
+      group: "core-building",
       reason: OWNER_ONLY_REASON,
     },
   },

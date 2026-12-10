@@ -34,13 +34,13 @@ When an agent connects, the server sends short instructions and serves the skill
 
 | Category | Tools |
 | --- | --- |
-| **Core everyday building** | [`dohc_list_workspaces`](#dohc_list_workspaces), [`dohc_workspace_status`](#dohc_workspace_status), [`dohc_search_workspace`](#dohc_search_workspace), [`dohc_read_document`](#dohc_read_document), [`dohc_create_document`](#dohc_create_document), [`dohc_edit_document`](#dohc_edit_document), [`dohc_read_drawing`](#dohc_read_drawing), [`dohc_create_drawing`](#dohc_create_drawing), [`dohc_edit_drawing`](#dohc_edit_drawing), [`dohc_query_collection`](#dohc_query_collection), [`dohc_read_record`](#dohc_read_record), [`dohc_create_record`](#dohc_create_record), [`dohc_set_record_fields`](#dohc_set_record_fields), [`dohc_dataset`](#dohc_dataset), [`dohc_detect_apps`](#dohc_detect_apps), [`dohc_create_app`](#dohc_create_app), [`dohc_test_app`](#dohc_test_app), [`dohc_publish_app`](#dohc_publish_app), [`dohc_import_data`](#dohc_import_data), [`dohc_query_database`](#dohc_query_database), [`dohc_list_notices`](#dohc_list_notices), [`dohc_inbox_list`](#dohc_inbox_list), [`dohc_inbox_add`](#dohc_inbox_add), [`dohc_inbox_archive`](#dohc_inbox_archive), [`dohc_inbox_move`](#dohc_inbox_move) |
-| **Workspace files and links** | [`dohc_list_files`](#dohc_list_files), [`dohc_read_file`](#dohc_read_file), [`dohc_search_files`](#dohc_search_files), [`dohc_write_file`](#dohc_write_file), [`dohc_create_directory`](#dohc_create_directory), [`dohc_duplicate_file`](#dohc_duplicate_file), [`dohc_move_path`](#dohc_move_path), [`dohc_delete_path`](#dohc_delete_path), [`dohc_link`](#dohc_link), [`dohc_links_connections`](#dohc_links_connections), [`dohc_links_edges`](#dohc_links_edges), [`dohc_links_in`](#dohc_links_in), [`dohc_links_resolve`](#dohc_links_resolve) |
-| **Chat and Groups** | [`dohc_list_groups`](#dohc_list_groups), [`dohc_create_group`](#dohc_create_group), [`dohc_read_chat`](#dohc_read_chat), [`dohc_start_group_chat`](#dohc_start_group_chat), [`dohc_reply_to_chat`](#dohc_reply_to_chat), [`dohc_list_file_chats`](#dohc_list_file_chats), [`dohc_start_file_chat`](#dohc_start_file_chat), [`dohc_wait_for_messages`](#dohc_wait_for_messages), [`dohc_retry_chat_run`](#dohc_retry_chat_run), [`dohc_chat_links`](#dohc_chat_links), [`dohc_chat_file_mentions`](#dohc_chat_file_mentions) |
-| **Automations and Buttons** | [`dohc_list_automations`](#dohc_list_automations), [`dohc_switch_automation`](#dohc_switch_automation), [`dohc_inspect_buttons`](#dohc_inspect_buttons), [`dohc_press_button`](#dohc_press_button), [`dohc_list_automation_runs`](#dohc_list_automation_runs), [`dohc_read_automation_run`](#dohc_read_automation_run), [`dohc_retry_automation_run`](#dohc_retry_automation_run), [`dohc_apply_automation_change`](#dohc_apply_automation_change), [`dohc_read_automation_host`](#dohc_read_automation_host), [`dohc_use_server_for_automations`](#dohc_use_server_for_automations), [`dohc_list_incoming_webhooks`](#dohc_list_incoming_webhooks), [`dohc_create_incoming_webhook`](#dohc_create_incoming_webhook), [`dohc_update_incoming_webhook`](#dohc_update_incoming_webhook), [`dohc_rotate_incoming_webhook`](#dohc_rotate_incoming_webhook), [`dohc_delete_incoming_webhook`](#dohc_delete_incoming_webhook) |
+| **Core everyday building** | [`dohc_list_workspaces`](#dohc_list_workspaces), [`dohc_workspace_status`](#dohc_workspace_status), [`dohc_read_document`](#dohc_read_document), [`dohc_create_document`](#dohc_create_document), [`dohc_edit_document`](#dohc_edit_document), [`dohc_query_collection`](#dohc_query_collection), [`dohc_read_record`](#dohc_read_record), [`dohc_create_record`](#dohc_create_record), [`dohc_set_record_fields`](#dohc_set_record_fields), [`dohc_dataset`](#dohc_dataset), [`dohc_detect_apps`](#dohc_detect_apps), [`dohc_create_app`](#dohc_create_app), [`dohc_test_app`](#dohc_test_app), [`dohc_publish_app`](#dohc_publish_app), [`dohc_import_data`](#dohc_import_data), [`dohc_query_database`](#dohc_query_database), [`dohc_list_notices`](#dohc_list_notices), [`dohc_inbox_list`](#dohc_inbox_list), [`dohc_inbox_add`](#dohc_inbox_add), [`dohc_inbox_archive`](#dohc_inbox_archive), [`dohc_inbox_move`](#dohc_inbox_move), [`dohc_search_workspace`](#dohc_search_workspace), [`dohc_read_drawing`](#dohc_read_drawing), [`dohc_create_drawing`](#dohc_create_drawing), [`dohc_edit_drawing`](#dohc_edit_drawing) |
+| **Workspace files and links** | [`dohc_list_files`](#dohc_list_files), [`dohc_read_file`](#dohc_read_file), [`dohc_search_files`](#dohc_search_files), [`dohc_write_file`](#dohc_write_file), [`dohc_create_directory`](#dohc_create_directory), [`dohc_duplicate_file`](#dohc_duplicate_file), [`dohc_move_path`](#dohc_move_path), [`dohc_delete_path`](#dohc_delete_path), [`dohc_link`](#dohc_link), [`dohc_links_edges`](#dohc_links_edges), [`dohc_links_connections`](#dohc_links_connections), [`dohc_links_in`](#dohc_links_in), [`dohc_links_resolve`](#dohc_links_resolve) |
+| **Chat and Groups** | [`dohc_list_groups`](#dohc_list_groups), [`dohc_create_group`](#dohc_create_group), [`dohc_read_chat`](#dohc_read_chat), [`dohc_start_group_chat`](#dohc_start_group_chat), [`dohc_reply_to_chat`](#dohc_reply_to_chat), [`dohc_list_file_chats`](#dohc_list_file_chats), [`dohc_start_file_chat`](#dohc_start_file_chat), [`dohc_wait_for_messages`](#dohc_wait_for_messages), [`dohc_chat_links`](#dohc_chat_links), [`dohc_chat_file_mentions`](#dohc_chat_file_mentions), [`dohc_retry_chat_run`](#dohc_retry_chat_run) |
+| **Automations and Buttons** | [`dohc_list_automations`](#dohc_list_automations), [`dohc_switch_automation`](#dohc_switch_automation), [`dohc_inspect_buttons`](#dohc_inspect_buttons), [`dohc_press_button`](#dohc_press_button), [`dohc_list_automation_runs`](#dohc_list_automation_runs), [`dohc_read_automation_run`](#dohc_read_automation_run), [`dohc_retry_automation_run`](#dohc_retry_automation_run), [`dohc_read_automation_host`](#dohc_read_automation_host), [`dohc_list_incoming_webhooks`](#dohc_list_incoming_webhooks), [`dohc_use_server_for_automations`](#dohc_use_server_for_automations), [`dohc_create_incoming_webhook`](#dohc_create_incoming_webhook), [`dohc_update_incoming_webhook`](#dohc_update_incoming_webhook), [`dohc_rotate_incoming_webhook`](#dohc_rotate_incoming_webhook), [`dohc_delete_incoming_webhook`](#dohc_delete_incoming_webhook), [`dohc_apply_automation_change`](#dohc_apply_automation_change) |
 | **Versions and History** | [`dohc_list_versions`](#dohc_list_versions), [`dohc_create_version`](#dohc_create_version), [`dohc_switch_version`](#dohc_switch_version), [`dohc_compare_version`](#dohc_compare_version), [`dohc_merge_version`](#dohc_merge_version), [`dohc_update_version`](#dohc_update_version), [`dohc_archive_version`](#dohc_archive_version), [`dohc_list_version_conflicts`](#dohc_list_version_conflicts), [`dohc_resolve_version_conflict`](#dohc_resolve_version_conflict), [`dohc_list_changes`](#dohc_list_changes), [`dohc_read_change`](#dohc_read_change), [`dohc_read_operation`](#dohc_read_operation), [`dohc_undo_operation`](#dohc_undo_operation), [`dohc_plan_agent_run_undo`](#dohc_plan_agent_run_undo) |
 | **Sharing and connected agents** | [`dohc_read_share_copy`](#dohc_read_share_copy), [`dohc_list_link_agents`](#dohc_list_link_agents), [`dohc_disconnect_link_agent`](#dohc_disconnect_link_agent), [`dohc_members`](#dohc_members), [`dohc_collection_access`](#dohc_collection_access), [`dohc_list_member_apps`](#dohc_list_member_apps), [`dohc_inspect_member_app`](#dohc_inspect_member_app), [`dohc_read_member_app_source`](#dohc_read_member_app_source), [`dohc_share_member_app`](#dohc_share_member_app), [`dohc_fork_member_app`](#dohc_fork_member_app), [`dohc_promote_member_app`](#dohc_promote_member_app), [`dohc_withdraw_member_app`](#dohc_withdraw_member_app), [`dohc_set_member_app_sharing`](#dohc_set_member_app_sharing) |
-| **Internal sync, live-document, and recovery** | [`dohc_stop_workspace_sync`](#dohc_stop_workspace_sync), [`dohc_list_live_documents`](#dohc_list_live_documents), [`dohc_stop_live_editing`](#dohc_stop_live_editing), [`dohc_resume_live_editing`](#dohc_resume_live_editing), [`dohc_read_held_change`](#dohc_read_held_change), [`dohc_held_note_change`](#dohc_held_note_change), [`dohc_save_recovery_copy`](#dohc_save_recovery_copy), [`dohc_retry_kept_edits`](#dohc_retry_kept_edits), [`dohc_stop_again`](#dohc_stop_again), [`dohc_list_outside_changes`](#dohc_list_outside_changes), [`dohc_keep_outside_change`](#dohc_keep_outside_change), [`dohc_list_kept_copies`](#dohc_list_kept_copies), [`dohc_save_kept_copy`](#dohc_save_kept_copy), [`dohc_restore_protected_copy`](#dohc_restore_protected_copy), [`dohc_discard_protected_copy`](#dohc_discard_protected_copy), [`dohc_list_retained_copies`](#dohc_list_retained_copies), [`dohc_delete_retained_copies`](#dohc_delete_retained_copies) |
+| **Internal sync, live-document, and recovery** | [`dohc_stop_workspace_sync`](#dohc_stop_workspace_sync), [`dohc_list_live_documents`](#dohc_list_live_documents), [`dohc_stop_live_editing`](#dohc_stop_live_editing), [`dohc_read_held_change`](#dohc_read_held_change), [`dohc_held_note_change`](#dohc_held_note_change), [`dohc_save_recovery_copy`](#dohc_save_recovery_copy), [`dohc_retry_kept_edits`](#dohc_retry_kept_edits), [`dohc_stop_again`](#dohc_stop_again), [`dohc_keep_outside_change`](#dohc_keep_outside_change), [`dohc_list_kept_copies`](#dohc_list_kept_copies), [`dohc_save_kept_copy`](#dohc_save_kept_copy), [`dohc_discard_protected_copy`](#dohc_discard_protected_copy), [`dohc_list_retained_copies`](#dohc_list_retained_copies), [`dohc_delete_retained_copies`](#dohc_delete_retained_copies), [`dohc_list_outside_changes`](#dohc_list_outside_changes), [`dohc_restore_protected_copy`](#dohc_restore_protected_copy), [`dohc_resume_live_editing`](#dohc_resume_live_editing) |
 | **dohc app updates** | [`dohc_check_for_update`](#dohc_check_for_update), [`dohc_download_update`](#dohc_download_update), [`dohc_restart_to_update`](#dohc_restart_to_update) |
 
 ---
@@ -62,21 +62,6 @@ Report this workspace's role (owner, joined, or shared-view), whether it is loca
 No arguments.
 
 Returns `{ role, synced, scope, cloudConnected, credentialStatus, sync?, collectionsWaiting?, keptEdits?, pendingShare?, pendingShareWhileOpen?, heldFiles?, syncFailure?, workspaceId?, serverUrl?, syncPause? }`. `role` is `"owner"`, `"joined"`, or `"shared-view"` (independent of the workspace folder name). `scope` is `"local"` or `"cloud"`. When dohc Desktop answers for a cloud-synced owner workspace, `sync` reports `{ state, pendingChangeCount, lastSyncedAtMs, conflictCount, caughtUp, updateRequired? }`: `state` is `"synced"`, `"syncing"`, `"local-changes"`, `"conflict"`, `"sync-failed"`, `"not-connected"`, `"account-unconfirmed"`, `"sign-in-expired"`, `"update-required"`, or `"not-running"` (when no sync engine is attached); `caughtUp` is `true` only when a sync pass has completed in this session (`lastSyncedAtMs` is non-null) with zero recorded pending changes and no failure or pause. When on-disk credentials are encrypted by Desktop safeStorage and Desktop answers live `sync`, `credentialStatus` is `"desktop-managed"` (or `"missing"` / `"account-mismatch"` / `"invalid"` if Desktop reports a sign-in problem) and `cloudConnected` reflects Desktop's live state. `collectionsWaiting` is `true` while Collection updates wait for a sync that has not finished. Files and documents still save. To continue offline, stop sync. `keptEdits` lists `{ path, reason, incident, recovery, saveOnly?: true }` for each live document whose edits the server refused. Pass them to dohc_save_recovery_copy, dohc_retry_kept_edits or dohc_stop_again. When saveOnly is true, save a recovery copy instead. If recovery is unreadable, retry reads the edits again. `pendingShare` lists the paths of shared notes whose edits wait on this computer for the server; each file holds older text until the server accepts them, and dohc_read_document returns the current text. `pendingShareWhileOpen` lists the paths of new notes shared by a link or with a person, which the server has no file for yet; each file is current here and reaches the server once its editor in dohc is left. A share made on another computer counts after dohc next lists the shares of this workspace. A shared view has none of `sync`, `keptEdits`, `pendingShare`, `pendingShareWhileOpen`, `syncFailure`, or `syncPause`. In a shared view, `heldFiles` is `{ count, files, message }` while dohc holds shared files back. Each of `files` is `{ path, reason, owner? }`, where `reason` is `local-collision` (a file from this computer is in the way) or `spelling-collision` (this disk treats two shared names as one). `message` says what the person must do. After a `local-collision` file moves, refreshing the shared view in dohc brings the shared file in. Only the person who shared the files can fix a `spelling-collision`. `syncFailure` is `{ code, message, detail }` while sync is failing. `code` is stable, such as `server-unreachable` or `conflict-wait-limit`. `message` says what happened and what to do. `detail` is the raw error to report. Live fields are absent when the dohc app cannot answer.
-
-### `dohc_search_workspace`
-
-Search across pages, Document Collections and their records, Data Collections by name (collectionKind transactional, not their records), and chats in one ranked call, with 1-hop linked context (wikilinks, Collection relations, chat mentions). Use this first to recall context in the owning workspace before listing files or grepping chat. Check complete, indexBuilding, policyDegraded, mountsCovered, sharedChannelRowsUncovered, and truncated for coverage.
-
-Workspace search runs only on the owning workspace. Shared profiles do not offer this read.
-
-- `query`: `string`. Required.
-- `surfaces`: `("page" | "collection" | "record" | "chat")[]`
-- `pathPrefix`: `string`
-- `collectionPath`: `string`
-- `includeNeighbors`: `boolean`
-- `limit`: `integer`
-
-Returns `{ versionId, results: { kind, id, title, path?, objectId?, collectionKind?, collectionPath?, datasetPath?, recordId?, fields?, recordCount?, matchedFields?, threadId?, messageId?, author?, createdAtMs?, channelName?, channelWireId?, linkedFilePath?, snippet, matchedTerms, related }[], neighbors: { kind, id, title, path?, objectId?, collectionPath?, recordId?, threadId?, snippet?, via }[], complete, indexBuilding, policyDegraded, mountsCovered, sharedChannelRowsUncovered, truncated }`.
 
 ### `dohc_read_document`
 
@@ -110,43 +95,6 @@ Changes the workspace, so a shared view does not offer it.
 - `requestId`: `string`
 
 Returns `{ ok: true, path, changed, warning? } | { ok: false, reason }`.
-
-### `dohc_read_drawing`
-
-Read an .excalidraw drawing as a compact element list: id, type, version, position, size, text, colors, links, groups, frames, text containers, and arrow bindings, plus its app state. An open canvas answers with what it holds now (live: true). Line, arrow, and freehand points are left out unless points is true; pointCount says how many there are. Pass each element's version as expectedVersion to dohc_edit_drawing. Owner workspace only.
-
-Only the original workspace opens drawings live. Shared profiles do not offer this read.
-
-- `path`: `string`. Required.
-- `points`: `boolean`
-
-Returns `{ path, live, elements: { id, type, version, x, y, width, height, angle?, text?, strokeColor?, backgroundColor?, link?, groupIds?, frameId?, containerId?, startBinding?, endBinding?, boundElements?, points?, pointCount? }[], appState }`.
-
-### `dohc_create_drawing`
-
-Create a new .excalidraw drawing, optionally with elements, without replacing an existing file. History records it as yours. Each element is { type: rectangle|ellipse|diamond|text|arrow|line|frame, x, y } with optional id, width, height, text, strokeColor, backgroundColor, points, link, groupIds, and frameId. A text element with containerId sits inside that shape or arrow. An arrow takes start and end element ids to bind its ends. The answer lists each element's id and version. Undo Run in History skips a drawing an agent created, because removing a drawing can also remove linked assets: delete it individually from History. It also skips a drawing open in an editor until it closes. Owner workspace only.
-
-Changes the workspace, so a shared view does not offer it.
-
-- `path`: `string`. Required.
-- `elements`: `({ x: number, y: number, width?: number, height?: number, text?: string, strokeColor?: string, backgroundColor?: string, points?: ((any JSON)[])[], link?: string | null, groupIds?: string[], frameId?: string | null, id?: string, type: "rectangle" | "ellipse" | "diamond" | "text" | "arrow" | "line" | "frame", containerId?: string, start?: string, end?: string })[]`
-- `requestId`: `string`
-
-Returns `{ ok: true, path, elements: { id, version }[], warning? } | { ok: false, reason }`.
-
-### `dohc_edit_drawing`
-
-Change an .excalidraw drawing: add elements, update fields of existing ones, or delete them. An open canvas shows the change at once and keeps what the person draws meanwhile. update and delete need each element's id and the version from dohc_read_drawing as expectedVersion; the whole edit is refused if someone changed one of those elements since, so read again and retry. Deleting a shape deletes its text too. Each element is { type: rectangle|ellipse|diamond|text|arrow|line|frame, x, y } with optional id, width, height, text, strokeColor, backgroundColor, points, link, groupIds, and frameId. A text element with containerId sits inside that shape or arrow. An arrow takes start and end element ids to bind its ends. Send requestId to retry safely: the same id answers again without applying twice. Undo Run in History skips a drawing an agent created, because removing a drawing can also remove linked assets: delete it individually from History. It also skips a drawing open in an editor until it closes. Owner workspace only.
-
-Changes the workspace, so a shared view does not offer it.
-
-- `add`: `({ x: number, y: number, width?: number, height?: number, text?: string, strokeColor?: string, backgroundColor?: string, points?: ((any JSON)[])[], link?: string | null, groupIds?: string[], frameId?: string | null, id?: string, type: "rectangle" | "ellipse" | "diamond" | "text" | "arrow" | "line" | "frame", containerId?: string, start?: string, end?: string })[]`
-- `update`: `({ x?: number, y?: number, width?: number, height?: number, text?: string, strokeColor?: string, backgroundColor?: string, points?: ((any JSON)[])[], link?: string | null, groupIds?: string[], frameId?: string | null, id: string, expectedVersion: integer })[]`
-- `delete`: `({ id: string, expectedVersion: integer })[]`
-- `path`: `string`. Required.
-- `requestId`: `string`
-
-Returns `{ ok: true, path, elements: { id, version }[], warning? } | { ok: false, reason }`.
 
 ### `dohc_query_collection`
 
@@ -317,6 +265,58 @@ Changes the workspace, so a shared view does not offer it.
 
 Returns `{ ok: true, fromPath, toPath, operationId?, attachments: { fromPath, toPath, operationId? }[] } | { ok: false, reason }`.
 
+### `dohc_search_workspace`
+
+Search across pages, Document Collections and their records, Data Collections by name (collectionKind transactional, not their records), and chats in one ranked call, with 1-hop linked context (wikilinks, Collection relations, chat mentions). Use this first to recall context in the owning workspace before listing files or grepping chat. Check complete, indexBuilding, policyDegraded, mountsCovered, sharedChannelRowsUncovered, and truncated for coverage.
+
+Workspace search runs only on the owning workspace. Shared profiles do not offer this read.
+
+- `query`: `string`. Required.
+- `surfaces`: `("page" | "collection" | "record" | "chat")[]`
+- `pathPrefix`: `string`
+- `collectionPath`: `string`
+- `includeNeighbors`: `boolean`
+- `limit`: `integer`
+
+Returns `{ versionId, results: { kind, id, title, path?, objectId?, collectionKind?, collectionPath?, datasetPath?, recordId?, fields?, recordCount?, matchedFields?, threadId?, messageId?, author?, createdAtMs?, channelName?, channelWireId?, linkedFilePath?, snippet, matchedTerms, related }[], neighbors: { kind, id, title, path?, objectId?, collectionPath?, recordId?, threadId?, snippet?, via }[], complete, indexBuilding, policyDegraded, mountsCovered, sharedChannelRowsUncovered, truncated }`.
+
+### `dohc_read_drawing`
+
+Read an .excalidraw drawing as a compact element list: id, type, version, position, size, text, colors, links, groups, frames, text containers, and arrow bindings, plus its app state. An open canvas answers with what it holds now (live: true). Line, arrow, and freehand points are left out unless points is true; pointCount says how many there are. Pass each element's version as expectedVersion to dohc_edit_drawing. Owner workspace only.
+
+Only the original workspace opens drawings live. Shared profiles do not offer this read.
+
+- `path`: `string`. Required.
+- `points`: `boolean`
+
+Returns `{ path, live, elements: { id, type, version, x, y, width, height, angle?, text?, strokeColor?, backgroundColor?, link?, groupIds?, frameId?, containerId?, startBinding?, endBinding?, boundElements?, points?, pointCount? }[], appState }`.
+
+### `dohc_create_drawing`
+
+Create a new .excalidraw drawing, optionally with elements, without replacing an existing file. History records it as yours. Each element is { type: rectangle|ellipse|diamond|text|arrow|line|frame, x, y } with optional id, width, height, text, strokeColor, backgroundColor, points, link, groupIds, and frameId. A text element with containerId sits inside that shape or arrow. An arrow takes start and end element ids to bind its ends. The answer lists each element's id and version. Undo Run in History skips a drawing an agent created, because removing a drawing can also remove linked assets: delete it individually from History. It also skips a drawing open in an editor until it closes. Owner workspace only.
+
+Changes the workspace, so a shared view does not offer it.
+
+- `path`: `string`. Required.
+- `elements`: `({ x: number, y: number, width?: number, height?: number, text?: string, strokeColor?: string, backgroundColor?: string, points?: ((any JSON)[])[], link?: string | null, groupIds?: string[], frameId?: string | null, id?: string, type: "rectangle" | "ellipse" | "diamond" | "text" | "arrow" | "line" | "frame", containerId?: string, start?: string, end?: string })[]`
+- `requestId`: `string`
+
+Returns `{ ok: true, path, elements: { id, version }[], warning? } | { ok: false, reason }`.
+
+### `dohc_edit_drawing`
+
+Change an .excalidraw drawing: add elements, update fields of existing ones, or delete them. An open canvas shows the change at once and keeps what the person draws meanwhile. update and delete need each element's id and the version from dohc_read_drawing as expectedVersion; the whole edit is refused if someone changed one of those elements since, so read again and retry. Deleting a shape deletes its text too. Each element is { type: rectangle|ellipse|diamond|text|arrow|line|frame, x, y } with optional id, width, height, text, strokeColor, backgroundColor, points, link, groupIds, and frameId. A text element with containerId sits inside that shape or arrow. An arrow takes start and end element ids to bind its ends. Send requestId to retry safely: the same id answers again without applying twice. Undo Run in History skips a drawing an agent created, because removing a drawing can also remove linked assets: delete it individually from History. It also skips a drawing open in an editor until it closes. Owner workspace only.
+
+Changes the workspace, so a shared view does not offer it.
+
+- `add`: `({ x: number, y: number, width?: number, height?: number, text?: string, strokeColor?: string, backgroundColor?: string, points?: ((any JSON)[])[], link?: string | null, groupIds?: string[], frameId?: string | null, id?: string, type: "rectangle" | "ellipse" | "diamond" | "text" | "arrow" | "line" | "frame", containerId?: string, start?: string, end?: string })[]`
+- `update`: `({ x?: number, y?: number, width?: number, height?: number, text?: string, strokeColor?: string, backgroundColor?: string, points?: ((any JSON)[])[], link?: string | null, groupIds?: string[], frameId?: string | null, id: string, expectedVersion: integer })[]`
+- `delete`: `({ id: string, expectedVersion: integer })[]`
+- `path`: `string`. Required.
+- `requestId`: `string`
+
+Returns `{ ok: true, path, elements: { id, version }[], warning? } | { ok: false, reason }`.
+
 ---
 
 **Workspace files and links.** Read, write, search, organize ordinary workspace files, and inspect document links.
@@ -425,14 +425,6 @@ Changes the workspace, so a shared view does not offer it.
 
 Returns `{ kind, reference, link }`.
 
-### `dohc_links_connections`
-
-Read how the workspace's Collections, apps, automations, and Groups connect, from files on this computer. A Document Collection is a node of kind document-collection, and a Data Collection one of kind dataset. approval says whether an app's data access is approved on this computer or only requested in app.publish.json. records lists each Collection's record files. complete is false when the answer was cut to fit 64 KiB. A received share lists only its shared Collections, their records, and Relations between them. An ended share, a joined workspace, or a call from inside shared-with-me returns scope share-omitted with nothing listed.
-
-No arguments.
-
-Returns `{ scope, nodes: ({ kind: "document-collection", id, title, path, recordCount } | { kind: "dataset", id, title, path, datasetId, firstTableId } | { kind: "app", id, title, path, entryPath } | { kind: "automation", id, title, path, automationId, enabled } | { kind: "group", id, title, channelId })[], edges: { kind, source, target, approval? }[], records: { collection, paths }[], complete, mountsCovered }`.
-
 ### `dohc_links_edges`
 
 Read a bounded page of file links and isolated Markdown files and drawings. Continue nextCursor until null. indexBuilding reports active indexing; unchecked names uncertified sources; mountsCovered reports mount coverage.
@@ -440,6 +432,14 @@ Read a bounded page of file links and isolated Markdown files and drawings. Cont
 - `cursor`: `string`
 
 Returns `{ versionId, files: { objectId, path, title }[], entries: { kind, source, target, ordinal }[], unchecked, complete, indexBuilding, mountsCovered, nextCursor }`.
+
+### `dohc_links_connections`
+
+Read how the workspace's Collections, apps, automations, and Groups connect, from files on this computer. A Document Collection is a node of kind document-collection, and a Data Collection one of kind dataset. approval says whether an app's data access is approved on this computer or only requested in app.publish.json. records lists each Collection's record files. complete is false when the answer was cut to fit 64 KiB. A received share lists only its shared Collections, their records, and Relations between them. An ended share, a joined workspace, or a call from inside shared-with-me returns scope share-omitted with nothing listed.
+
+No arguments.
+
+Returns `{ scope, nodes: ({ kind: "document-collection", id, title, path, recordCount } | { kind: "dataset", id, title, path, datasetId, firstTableId } | { kind: "app", id, title, path, entryPath } | { kind: "automation", id, title, path, automationId, enabled } | { kind: "group", id, title, channelId })[], edges: { kind, source, target, approval? }[], records: { collection, paths }[], complete, mountsCovered }`.
 
 ### `dohc_links_in`
 
@@ -570,16 +570,6 @@ The agent inbox belongs to the owning workspace. Shared profiles do not offer th
 
 Returns `{ messages: { threadId, messageId, group, author, createdAtMs, text }[], cursor }`.
 
-### `dohc_retry_chat_run`
-
-Run an agent's stopped request in a dohc Chat thread again, as Try again does under its message. dohc_read_chat reports a stopped run under dispatch.lastRun. Each request gets two attempts. Only the computer that ran it can run it again, and only for someone who may post in the thread.
-
-Changes the workspace, so a shared view does not offer it.
-
-- `threadId`: `string`. Required.
-
-Returns `{ ok: true, status: "queued", threadId } | { ok: false, reason }`.
-
 ### `dohc_chat_links`
 
 Read one bounded page of accessible files mentioned in a chat. Use channelWireId from dohc_list_groups, and continue nextCursor until null. Coverage can be partial.
@@ -597,6 +587,16 @@ Read a bounded page of accessible chat mentions of files. Optional subject selec
 - `cursor`: `string`
 
 Returns `{ versionId, subject: { objectId, path } | null, entries: { attachment, message, thread, channelId?, channelWireId?, channelName?, channelSlug?, channelKind? }[], unchecked, complete, indexBuilding, mountsCovered, sharedChannelRowsUncovered, nextCursor } | null`.
+
+### `dohc_retry_chat_run`
+
+Run an agent's stopped request in a dohc Chat thread again, as Try again does under its message. dohc_read_chat reports a stopped run under dispatch.lastRun. Each request gets two attempts. Only the computer that ran it can run it again, and only for someone who may post in the thread.
+
+Changes the workspace, so a shared view does not offer it.
+
+- `threadId`: `string`. Required.
+
+Returns `{ ok: true, status: "queued", threadId } | { ok: false, reason }`.
 
 ---
 
@@ -686,20 +686,6 @@ Changes the workspace, so a shared view does not offer it.
 
 Returns `{ ok: true, status: "queued" } | { ok: false, status: "switched-off", reason, target: { recovery: "automation-controls", automation, path } } | { ok: false, status: "definition-changed", repeatsMessages, repeatsWebhooks?, reason } | { ok: false, reason, notice?: { title, body } }`.
 
-### `dohc_apply_automation_change`
-
-Apply again a change a Collection automation on the workspace's server saved when a shared file did not accept it. dohc writes the saved value as the workspace owner, with their current access, only while the field still holds what it held before the run, so newer work stays. dohc_read_automation_run with server true lists each change, and the ones to apply have state not-accepted. A run that changed a field more than once applies its last value for that field. Refused, with the reason, when the owner can no longer edit the shared file, when the field changed after the run, and after the run is undone. History shows the change, and the run's Undo reverses it. shared is pending until the shared host accepts it. Owner only.
-
-Changes the workspace, so a shared view does not offer it.
-
-- `collectionPath`: `string`. Required.
-- `automation`: `string`. Required.
-- `run`: `string`. Required.
-- `recordId`: `string`. Required.
-- `field`: `string`. Required.
-
-Returns `{ ok: true, status: "applied", recordPath, field, shared } | { ok: false, reason }`.
-
 ### `dohc_read_automation_host`
 
 Read which of the owner's computers, or the dohc server, runs this workspace's automations and schedules. kind relay gives the generation that dohc_use_server_for_automations needs, the host's installId (server for the dohc server), and handoverFrom while a computer hands over.
@@ -710,16 +696,6 @@ No arguments.
 
 Returns `{ kind: "this-computer" } | { kind: "another-computer", label, sameName, waits } | { kind: "no-computer", message, cause? } | { kind: "none" } | { kind: "note", message } | { kind: "relay", generation, hostInstallId, handoverFrom, computers: { kind, installId, label, lastSeenMs, thisComputer }[] }`.
 
-### `dohc_use_server_for_automations`
-
-Move a synced workspace's automations and schedules to the dohc server, so they run while the owner's computers are off. Pass the generation from dohc_read_automation_host. moved means the server runs them now. handover-pending names the computer that must release them first; if it stays offline, the owner uses Take over in Settings › Advanced. A stale generation is refused: read the host again.
-
-Changes the workspace, so a shared view does not offer it.
-
-- `generation`: `integer`. Required.
-
-Returns `{ ok: true, outcome, generation, handoverFrom } | { ok: false, reason }`.
-
 ### `dohc_list_incoming_webhooks`
 
 List this workspace's incoming webhooks: each one's name, Collection, paused state, and recent deliveries. Never returns their addresses. List before you retry a create whose result you don't know.
@@ -729,6 +705,16 @@ Only the owner's own agents set up the workspace. Shared profiles do not offer t
 No arguments.
 
 Returns `{ kind: "none" } | { kind: "unavailable", message } | { kind: "ready", serverOrigin, webhooks: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, pendingCount, recentDeliveries }[], limit }`.
+
+### `dohc_use_server_for_automations`
+
+Move a synced workspace's automations and schedules to the dohc server, so they run while the owner's computers are off. Pass the generation from dohc_read_automation_host. moved means the server runs them now. handover-pending names the computer that must release them first; if it stays offline, the owner uses Take over in Settings › Advanced. A stale generation is refused: read the host again.
+
+Changes the workspace, so a shared view does not offer it.
+
+- `generation`: `integer`. Required.
+
+Returns `{ ok: true, outcome, generation, handoverFrom } | { ok: false, reason }`.
 
 ### `dohc_create_incoming_webhook`
 
@@ -773,6 +759,20 @@ Changes the workspace, so a shared view does not offer it.
 - `webhookId`: `string`. Required.
 
 Returns `{ ok: true, webhookId } | { ok: false, reason }`.
+
+### `dohc_apply_automation_change`
+
+Apply again a change a Collection automation on the workspace's server saved when a shared file did not accept it. dohc writes the saved value as the workspace owner, with their current access, only while the field still holds what it held before the run, so newer work stays. dohc_read_automation_run with server true lists each change, and the ones to apply have state not-accepted. A run that changed a field more than once applies its last value for that field. Refused, with the reason, when the owner can no longer edit the shared file, when the field changed after the run, and after the run is undone. History shows the change, and the run's Undo reverses it. shared is pending until the shared host accepts it. Owner only.
+
+Changes the workspace, so a shared view does not offer it.
+
+- `collectionPath`: `string`. Required.
+- `automation`: `string`. Required.
+- `run`: `string`. Required.
+- `recordId`: `string`. Required.
+- `field`: `string`. Required.
+
+Returns `{ ok: true, status: "applied", recordPath, field, shared } | { ok: false, reason }`.
 
 ---
 
@@ -1085,16 +1085,6 @@ Changes the workspace, so a shared view does not offer it.
 
 Returns `{ ok: true, path, keptEdits, already?: true } | { ok: false, reason }`.
 
-### `dohc_resume_live_editing`
-
-Resume live editing for a document, as Resume does in Live documents. Accepts a row whose `canResume` is true in dohc_list_live_documents. dohc sends this computer's unsent changes first, and records the Resume as this agent's when the server says this request resumed it; `already: true` means it was already live, and dohc records no one. `ended: true` means its file was moved, deleted or replaced: the server's pause of it ended and live editing stays off. Then read dohc_list_live_documents: `preparing` until the server starts the document, then `ready`. Owner workspace only.
-
-Changes the workspace, so a shared view does not offer it.
-
-- `path`: `string`. Required.
-
-Returns `{ ok: true, path, already?: true, ended?: true } | { ok: false, reason }`.
-
 ### `dohc_read_held_change`
 
 Read a change dohc held for a Markdown file because saving it would rewrite parts dohc can't show. `file` is the file's text on disk, or null; `held` is what saving the change would write. `change` is null when nothing is held. A change too large to return reports `tooLarge`. When dohc can't preview the change exactly, such as while edits wait to sync, it reports `unavailable` instead.
@@ -1150,16 +1140,6 @@ Changes the workspace, so a shared view does not offer it.
 
 Returns `{ ok: true, path, keptEdits } | { ok: false, reason }`.
 
-### `dohc_list_outside_changes`
-
-List live notes whose file changed outside dohc while the note was live. Neither the note nor History holds those changes. A change made over the text dohc last saved to the file, while the note has no unsent edits, goes into the note instead and is not listed. Keep one with dohc_keep_outside_change, which saves the file's bytes as a copy and puts the note's text back in the file.
-
-The owning workspace holds outside changes. Shared profiles do not offer this read.
-
-No arguments.
-
-Returns `{ outsideChanges: { path, firstObservedAtMs }[] }`.
-
 ### `dohc_keep_outside_change`
 
 Keep a live note's outside change, as Keep a copy does in dohc. Take `path` from dohc_list_outside_changes. dohc saves the file's bytes beside it as a copy, then writes the note's last saved text back into the file. `kept` is false when the file no longer holds an outside change. Owner workspace only.
@@ -1189,16 +1169,6 @@ Changes the workspace, so a shared view does not offer it.
 - `id`: `integer`. Required.
 
 Returns `{ ok: true, status: "saved", path } | { ok: true, status: "gone" } | { ok: true, status: "no-valid-name" } | { ok: false, reason }`.
-
-### `dohc_restore_protected_copy`
-
-Write one entry from `protectedCopies` in dohc_list_kept_copies back to its protected file. Each entry is [path, id, keptAtMs]: a change to a protected file such as `.env` that a sync replaced or deleted, kept on this computer only. The synced text stays in the file's History, so the restore can be reversed there. `status` is `restored` with the file's `path`.
-
-Changes the workspace, so a shared view does not offer it.
-
-- `id`: `string`. Required.
-
-Returns `{ ok: true, status: "restored", path } | { ok: false, reason }`.
 
 ### `dohc_discard_protected_copy`
 
@@ -1230,6 +1200,36 @@ Changes the workspace, so a shared view does not offer it.
 - `acceptLateWriteRisk`: `true`. Required.
 
 Returns `{ ok: true, deleted, skipped, failed, remaining: { count, bytes } } | { ok: false, reason }`.
+
+### `dohc_list_outside_changes`
+
+List live notes whose file changed outside dohc while the note was live. Neither the note nor History holds those changes. A change made over the text dohc last saved to the file, while the note has no unsent edits, goes into the note instead and is not listed. Keep one with dohc_keep_outside_change, which saves the file's bytes as a copy and puts the note's text back in the file.
+
+The owning workspace holds outside changes. Shared profiles do not offer this read.
+
+No arguments.
+
+Returns `{ outsideChanges: { path, firstObservedAtMs }[] }`.
+
+### `dohc_restore_protected_copy`
+
+Write one entry from `protectedCopies` in dohc_list_kept_copies back to its protected file. Each entry is [path, id, keptAtMs]: a change to a protected file such as `.env` that a sync replaced or deleted, kept on this computer only. The synced text stays in the file's History, so the restore can be reversed there. `status` is `restored` with the file's `path`.
+
+Changes the workspace, so a shared view does not offer it.
+
+- `id`: `string`. Required.
+
+Returns `{ ok: true, status: "restored", path } | { ok: false, reason }`.
+
+### `dohc_resume_live_editing`
+
+Resume live editing for a document, as Resume does in Live documents. Accepts a row whose `canResume` is true in dohc_list_live_documents. dohc sends this computer's unsent changes first, and records the Resume as this agent's when the server says this request resumed it; `already: true` means it was already live, and dohc records no one. `ended: true` means its file was moved, deleted or replaced: the server's pause of it ended and live editing stays off. Then read dohc_list_live_documents: `preparing` until the server starts the document, then `ready`. Owner workspace only.
+
+Changes the workspace, so a shared view does not offer it.
+
+- `path`: `string`. Required.
+
+Returns `{ ok: true, path, already?: true, ended?: true } | { ok: false, reason }`.
 
 ---
 

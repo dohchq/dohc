@@ -23,6 +23,9 @@ export const DRAWING_DECLARATIONS = {
     mcp: {
       tool: "dohc_read_drawing",
       levels: ["owner"],
+      group: "core-building",
+      notShared:
+        "Only the original workspace opens drawings live. Shared profiles do not offer this read.",
       description:
         "Read an .excalidraw drawing as a compact element list: id, type, version, position, size, text, colors, links, groups, frames, text containers, and arrow bindings, plus its app state. An open canvas answers with what it holds now (live: true). Line, arrow, and freehand points are left out unless points is true; pointCount says how many there are. Pass each element's version as expectedVersion to dohc_edit_drawing. Owner workspace only.",
     },
