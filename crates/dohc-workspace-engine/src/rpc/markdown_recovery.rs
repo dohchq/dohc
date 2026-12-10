@@ -1,5 +1,5 @@
+use super::live_session::YdocSession;
 use super::workspace::OpenWorkspace;
-use super::ydoc::YdocSession;
 use crate::{EngineEvents, lock};
 use dohc_engine_collab::LeaseRegistry;
 use dohc_engine_collab::markdown_write_obligations::{Kind, Obligation};
