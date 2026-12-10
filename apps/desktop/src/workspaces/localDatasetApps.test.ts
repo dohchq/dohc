@@ -263,8 +263,8 @@ describe("local approved dataset apps", () => {
         const handoff = await post("/session", { handoff: url.hash.slice(1) });
         const { proof } = await handoff.json();
         const response = await post(
-          "/open",
-          { table, history: true, ...(dataset && { dataset }) },
+          "/host",
+          { op: "host.openCollection", table, history: true, ...(dataset && { dataset }) },
           {
             "x-dohc-app-proof": proof,
             "x-dohc-app-activated": "1",

@@ -2,7 +2,11 @@ import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createAppDocument } from "@dohc/app-browser/document";
 import { appBrokerSource } from "@dohc/app-browser/broker";
-import type { AppOpenCollectionRequest } from "@dohc/app-browser/host-actions";
+import {
+  hostActionGate,
+  type AppOpenCollectionRequest,
+  type HostActionHandlers,
+} from "@dohc/app-browser/host-actions";
 import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { parseDatasetAttemptRequest } from "@dohc/security-contract/dataset-attempts";
 import {
@@ -122,11 +126,6 @@ export type AppLaunchActions = {
   beginOpenFile?(): ((path: string) => Promise<boolean>) | undefined;
 };
 export type AppAskAgentResult = "ready" | "sent" | "setup" | "unavailable";
-export const isAgentMessageText = (value: unknown): value is string =>
-  typeof value === "string" &&
-  value.trim() !== "" &&
-  value.length <= 2000 &&
-  !/[^\P{Cc}\n]/u.test(value);
 export interface LocalAppLaunchHost {
   launch(publicationId: string, signal: AbortSignal): Promise<string>;
   /** keepAlive: dohc's own tab, which renews the session, gates the app frame's navigations in main, and credits a click in the frame. Main returns its URL only to the window that asked, and admits only a webview loading it; `/session` accepts only this origin. */
@@ -141,11 +140,6 @@ export interface AppNotice {
   message: string;
   detail?: string;
 }
-const isAppNoticeLine = (value: unknown, max: number): value is string =>
-  typeof value === "string" &&
-  value.trim() !== "" &&
-  value.length <= max &&
-  !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value);
 export interface LocalAppLaunchSession {
   url: string;
   ended: AbortSignal;
@@ -168,9 +162,6 @@ const MAX_SESSIONS = 16,
   LOCAL_BACKEND_REFILL_MS = 50,
   FILE_BURST = 120,
   FILE_REFILL_MS = 250,
-  NOTICE_COOLDOWN_MS = 5_000,
-  OPEN_COLLECTION_COOLDOWN_MS = 5_000,
-  ASK_AGENT_COOLDOWN_MS = 10_000,
   MAX_EVENTS_PENDING = 2,
   MAX_EVENTS_HOLD_MS = 25_000;
 const validEventAlias = (key: string) =>
@@ -385,29 +376,11 @@ export async function createLocalAppLaunchHost(options: {
           fileRefillMs = highBudget ? LOCAL_BACKEND_REFILL_MS : FILE_REFILL_MS;
         const callBudget = { burst: backendBurst, refillMs: backendRefillMs, tokens: backendBurst },
           fileBudget = { burst: FILE_BURST, refillMs: fileRefillMs, tokens: FILE_BURST };
-        const onNotice = launchOptions?.keepAlive ? launchOptions.onNotice : undefined;
-        const beginOpenCollection =
-          launchOptions?.keepAlive && options.backend.openCollection
-            ? launchOptions.beginOpenCollection
-            : undefined;
-        const workSummary =
-          launchOptions?.keepAlive && launchOptions.workSummary
-            ? options.backend.workSummary
-            : undefined;
-        const beginOpenAccess = launchOptions?.keepAlive
-          ? launchOptions.beginOpenAccess
-          : undefined;
-        const beginAskAgent = launchOptions?.keepAlive ? launchOptions.beginAskAgent : undefined;
-        const beginOpenFile = launchOptions?.keepAlive ? launchOptions.beginOpenFile : undefined;
-        let asking = false,
-          nextAskAt = 0;
         let handoffDigest: string | null = digest(handoff),
           origin = "",
           pending = 0,
           eventsPending = 0,
-          updated = Date.now(),
-          nextNoticeAt = 0,
-          nextOpenAt = 0;
+          updated = Date.now();
         let expires = Date.now() + HANDOFF_MS,
           hardExpires = expires;
         const common = {
@@ -468,18 +441,62 @@ export async function createLocalAppLaunchHost(options: {
           invokeResultBytes: BULK_INVOKE_REPLY_BYTES,
           trustRateLimitDetails: true,
         });
-        // The broker checks and paces each host action the app may call (`hostActionGate`) and hands it here.
-        const hostRoutes = (
-          [
-            ["notice", "/notice", onNotice],
-            ["openCollection", "/open", beginOpenCollection],
-            ["workSummary", "/work-summary", workSummary],
-            ["openAccess", "/open-access", beginOpenAccess],
-            ["askAgent", "/ask-agent", beginAskAgent],
-            ["openFile", "/open-file", beginOpenFile],
-          ] as const
-        ).flatMap(([name, path, granted]) => (granted ? [[name, path]] : []));
-        const hostActions = `Object.fromEntries(${JSON.stringify(hostRoutes)}.map(([name,path])=>[name,(input,call)=>fetch(path,{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':call.activated?'1':'0'},body:JSON.stringify(input),signal:call.signal}).then(r=>r.ok?r.json():undefined)]))`;
+        // The host actions dohc's own tab grants. `/host` checks and paces each one (`hostActionGate`), as the
+        // page's broker does first.
+        const host: HostActionHandlers = {};
+        if (launchOptions?.keepAlive) {
+          const { onNotice, beginOpenCollection, beginOpenAccess, beginAskAgent, beginOpenFile } =
+            launchOptions;
+          const { openCollection, workSummary } = options.backend;
+          if (onNotice)
+            host.notice = (notice) => {
+              onNotice(notice);
+              return { recorded: true };
+            };
+          if (beginOpenCollection && openCollection)
+            host.openCollection = async ({ record, ...input }, { signal }) => {
+              const show = beginOpenCollection(),
+                recordKey = encodeTransactionalRecordKey(record);
+              if (!show || (record !== undefined && !recordKey)) return false;
+              return openCollection(publicationId, authorityRevision, input, signal, (target) => {
+                signal.throwIfAborted();
+                current();
+                return show(recordKey ? { ...target, recordKey } : target);
+              });
+            };
+          if (launchOptions.workSummary && workSummary)
+            host.workSummary = async ({ after }, { signal }) => {
+              current();
+              const read = workSummary(publicationId, authorityRevision);
+              if (!read || (options.countWorkSummary && pending >= maxPending))
+                return { on: false };
+              const run = options.countWorkSummary?.();
+              if (run) {
+                pending++;
+                try {
+                  await run;
+                } finally {
+                  pending--;
+                }
+                signal.throwIfAborted();
+                current();
+              }
+              const arrivals = read(after);
+              return arrivals ? { on: true, arrivals } : { on: false };
+            };
+          if (beginOpenAccess) host.openAccess = () => beginOpenAccess()?.() ?? false;
+          if (beginAskAgent)
+            host.askAgent = async ({ text }) => {
+              const ask = beginAskAgent();
+              if (!ask) return "unavailable";
+              const result = await ask(text);
+              current();
+              return result;
+            };
+          if (beginOpenFile) host.openFile = ({ path }) => beginOpenFile()?.(path) ?? false;
+        }
+        const hostGate = hostActionGate(host);
+        const hostActions = `Object.fromEntries(${JSON.stringify(Object.keys(host))}.map(name=>[name,(input,call)=>fetch('/host',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':call.activated?'1':'0'},body:JSON.stringify({...input,op:'host.'+name}),signal:call.signal}).then(r=>r.ok?r.json():undefined)]))`;
         const hasEvents = Boolean(
           options.backend.datasetRevisions &&
           options.backend.subscribeDatasetChanges &&
@@ -548,12 +565,7 @@ export async function createLocalAppLaunchHost(options: {
                 "/file",
                 "/events",
                 "/status",
-                "/notice",
-                "/open",
-                "/work-summary",
-                "/open-access",
-                "/ask-agent",
-                "/open-file",
+                "/host",
                 "/close",
               ].includes(url.pathname)
             )
@@ -608,147 +620,15 @@ export async function createLocalAppLaunchHost(options: {
               ? Infinity
               : Math.min(hardExpires, Date.now() + IDLE_MS);
             if (url.pathname === "/status") return reply(response, 204);
-            if (url.pathname === "/open") {
-              if (!beginOpenCollection || !options.backend.openCollection)
-                return reply(response, 404);
-              if (request.headers["x-dohc-app-activated"] !== "1")
-                return reply(response, 200, false);
-              const now = Date.now();
-              if (now < nextOpenAt) return reply(response, 200, false);
-              nextOpenAt = now + OPEN_COLLECTION_COOLDOWN_MS;
-              let accepted = false;
-              try {
-                const show = beginOpenCollection();
-                if (!show) return reply(response, 200, false);
-                const body = await readJson(request, 4096, activeSignal);
-                if (
-                  exact(body, ["table", "history"], ["dataset", "record"]) &&
-                  typeof body.table === "string" &&
-                  typeof body.history === "boolean" &&
-                  (!Object.hasOwn(body, "dataset") ||
-                    (typeof body.dataset === "string" &&
-                      body.dataset !== "" &&
-                      validEventAlias(body.dataset))) &&
-                  // A record opens in the side panel, which History would take.
-                  (!Object.hasOwn(body, "record") ||
-                    (!body.history && encodeTransactionalRecordKey(body.record) !== undefined))
-                ) {
-                  const recordKey = encodeTransactionalRecordKey(body.record);
-                  accepted = await options.backend.openCollection(
-                    publicationId,
-                    authorityRevision,
-                    {
-                      table: body.table,
-                      history: body.history,
-                      ...(typeof body.dataset === "string" ? { dataset: body.dataset } : {}),
-                    },
-                    activeSignal,
-                    (target) => {
-                      activeSignal.throwIfAborted();
-                      current();
-                      return show(recordKey ? { ...target, recordKey } : target);
-                    },
-                  );
-                }
-              } catch {}
-              return reply(response, 200, accepted === true);
-            }
-            if (url.pathname === "/work-summary") {
-              if (!workSummary) return reply(response, 404);
-              const body = await readJson(request, 256, activeSignal);
-              if (
-                !exact(body, ["after"]) ||
-                typeof body.after !== "number" ||
-                !Number.isSafeInteger(body.after) ||
-                body.after < 0
-              )
-                return reply(response, 400);
-              current();
-              const read = workSummary(publicationId, authorityRevision);
-              if (!read) return reply(response, 200, { on: false });
-              if (options.countWorkSummary && pending >= maxPending) return reply(response, 429);
-              const run = options.countWorkSummary?.();
-              if (run) {
-                pending++;
-                admitted = true;
-                await run;
-                activeSignal.throwIfAborted();
-                current();
-              }
-              const arrivals = read(body.after);
-              return reply(response, 200, arrivals ? { on: true, arrivals } : { on: false });
-            }
-            if (url.pathname === "/open-access") {
-              if (!beginOpenAccess) return reply(response, 404);
-              if (request.headers["x-dohc-app-activated"] !== "1")
-                return reply(response, 200, false);
-              const now = Date.now();
-              if (now < nextOpenAt) return reply(response, 200, false);
-              nextOpenAt = now + OPEN_COLLECTION_COOLDOWN_MS;
-              return reply(response, 200, beginOpenAccess()?.() === true);
-            }
-            if (url.pathname === "/ask-agent") {
-              if (!beginAskAgent) return reply(response, 404);
-              const body = await readJson(request, 16_384, activeSignal);
-              if (!exact(body, [], ["text"]) || ("text" in body && !isAgentMessageText(body.text)))
-                return reply(response, 400);
-              if (request.headers["x-dohc-app-activated"] !== "1")
-                return reply(response, 200, "unavailable");
-              const text = body.text as string | undefined;
-              const now = Date.now();
-              // One message in flight and one per 10 s; a check for an agent sends nothing.
-              if (text !== undefined && (asking || now < nextAskAt))
-                return reply(response, 200, "busy");
-              const ask = beginAskAgent();
-              if (!ask) return reply(response, 200, "unavailable");
-              if (text !== undefined) asking = true;
-              try {
-                const result = await ask(text);
-                // Only a message sent starts the wait, so a press after setup isn't kept waiting.
-                if (result === "sent") nextAskAt = Date.now() + ASK_AGENT_COOLDOWN_MS;
-                current();
-                return reply(response, 200, result);
-              } catch {
-                return reply(response, 200, "unavailable");
-              } finally {
-                if (text !== undefined) asking = false;
-              }
-            }
-            if (url.pathname === "/open-file") {
-              if (!beginOpenFile) return reply(response, 404);
-              if (request.headers["x-dohc-app-activated"] !== "1")
-                return reply(response, 200, false);
-              if (Date.now() < nextOpenAt) return reply(response, 200, false);
-              let opened = false;
-              try {
-                const open = beginOpenFile();
-                // The broker passes a path of up to 1,024 characters, at most 6 bytes each in JSON.
-                const body = await readJson(request, 8192, activeSignal);
-                if (open && exact(body, ["path"]) && typeof body.path === "string")
-                  opened = await open(body.path);
-              } catch {}
-              // A path that opens nothing doesn't keep the next press waiting.
-              if (opened === true) nextOpenAt = Date.now() + OPEN_COLLECTION_COOLDOWN_MS;
-              return reply(response, 200, opened === true);
-            }
-            if (url.pathname === "/notice") {
-              if (!onNotice) return reply(response, 404);
-              const body = await readJson(request, 4096, activeSignal);
-              if (
-                !exact(body, ["message"], ["detail"]) ||
-                !isAppNoticeLine(body.message, 200) ||
-                (Object.hasOwn(body, "detail") && !isAppNoticeLine(body.detail, 500))
-              )
-                return reply(response, 400);
-              const now = Date.now();
-              if (now < nextNoticeAt) return reply(response, 200, { recorded: false });
-              nextNoticeAt = now + NOTICE_COOLDOWN_MS;
-              onNotice(
-                typeof body.detail === "string"
-                  ? { message: body.message, detail: body.detail }
-                  : { message: body.message },
-              );
-              return reply(response, 200, { recorded: true });
+            if (url.pathname === "/host") {
+              // 16 KiB holds the longest body any action accepts: a 2,000-character agent message.
+              const action = hostGate.accept(await readJson(request, 16_384, activeSignal));
+              if (!action) return reply(response, 404);
+              if ("reject" in action) return reply(response, action.reject.status);
+              const activated =
+                launchOptions?.keepAlive === true &&
+                request.headers["x-dohc-app-activated"] === "1";
+              return reply(response, 200, await action.run({ activated, signal: activeSignal }));
             }
             if (url.pathname === "/events") {
               if (eventsPending >= MAX_EVENTS_PENDING) return reply(response, 429);

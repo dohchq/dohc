@@ -202,37 +202,43 @@ it("requires exact origin, host, handoff, and proof and strips caller authority"
   );
 });
 
-it("exposes /open only with a dohc tab action, its proof, and a recent activation", async () => {
-  const body = { table: "00000000-0000-4000-8000-000000000001", history: true };
+/** A `/host` body for one host action, as the bootstrap's forwarder sends it. */
+const hostBody = (name: string, body: object = {}) => ({ ...body, op: `host.${name}` });
+/** The host actions a bootstrap forwards to main. */
+const forwarded = (names: string[]) => `Object.fromEntries(${JSON.stringify(names)}.map(`;
+
+it("opens a Collection only with a dohc tab action, its proof, and a recent activation", async () => {
+  const body = hostBody("openCollection", {
+    table: "00000000-0000-4000-8000-000000000001",
+    history: true,
+  });
   const show = vi.fn(() => true);
   const beginOpenCollection = vi.fn(() => show);
   for (const f of [await fixture(false, { beginOpenCollection }), await fixture(true)]) {
     const { proof } = await f.open();
-    expect(await (await fetch(f.origin + "/bootstrap")).text()).not.toContain(
-      '["openCollection","/open"]',
-    );
+    expect(await (await fetch(f.origin + "/bootstrap")).text()).toContain(forwarded([]));
     expect(
-      (
-        await f.post("/open", body, {
+      await (
+        await f.post("/host", body, {
           "x-dohc-app-proof": proof,
           "x-dohc-app-activated": "1",
         })
-      ).status,
-    ).toBe(404);
+      ).json(),
+    ).toBe(false);
     expect(f.backend.openCollection).not.toHaveBeenCalled();
   }
   const f = await fixture(true, { beginOpenCollection });
   const { proof } = await f.open();
   const headers = { "x-dohc-app-proof": proof, "x-dohc-app-activated": "1" };
   const bootstrap = await (await fetch(f.origin + "/bootstrap")).text();
-  expect(bootstrap).toContain('["openCollection","/open"]');
+  expect(bootstrap).toContain(forwarded(["openCollection"]));
   expect(bootstrap).toContain("'x-dohc-app-activated':call.activated?'1':'0'");
-  expect((await f.post("/open", body, { "x-dohc-app-activated": "1" })).status).toBe(404);
-  expect(await (await f.post("/open", body, { "x-dohc-app-proof": proof })).json()).toBe(false);
+  expect((await f.post("/host", body, { "x-dohc-app-activated": "1" })).status).toBe(404);
+  expect(await (await f.post("/host", body, { "x-dohc-app-proof": proof })).json()).toBe(false);
   expect(beginOpenCollection).not.toHaveBeenCalled();
   let now = Date.now();
   vi.spyOn(Date, "now").mockImplementation(() => now);
-  expect(await (await f.post("/open", body, headers)).json()).toBe(true);
+  expect(await (await f.post("/host", body, headers)).json()).toBe(true);
   expect(show).toHaveBeenCalledExactlyOnceWith({
     datasetPath: "orders/dataset.json",
     datasetId: "00000000-0000-4000-8000-000000000002",
@@ -240,17 +246,15 @@ it("exposes /open only with a dohc tab action, its proof, and a recent activatio
     history: true,
   });
   now += 4_999;
-  expect(await (await f.post("/open", body, headers)).json()).toBe(false);
+  expect(await (await f.post("/host", body, headers)).json()).toBe(false);
   expect(f.backend.openCollection).toHaveBeenCalledTimes(1);
   now += 1;
+  // A body the table refuses is refused before the wait starts.
   expect(
-    await (
-      await f.post("/open", { ...body, datasetPath: "unrelated/dataset.json" }, headers)
-    ).json(),
-  ).toBe(false);
+    (await f.post("/host", { ...body, datasetPath: "unrelated/dataset.json" }, headers)).status,
+  ).toBe(400);
   expect(f.backend.openCollection).toHaveBeenCalledTimes(1);
-  now += 5_000;
-  expect(await (await f.post("/open", body, headers)).json()).toBe(true);
+  expect(await (await f.post("/host", body, headers)).json()).toBe(true);
 });
 
 it("counts the finished days before it returns arrivals", async () => {
@@ -263,7 +267,8 @@ it("counts the finished days before it returns arrivals", async () => {
   const f = await fixture(true, { workSummary: true }, countWorkSummary);
   f.readWorkSummary.mockReturnValue([]);
   const { proof } = await f.open();
-  const reply = f.post("/work-summary", { after: 0 }, { "x-dohc-app-proof": proof });
+  const summary = hostBody("workSummary", { after: 0 });
+  const reply = f.post("/host", summary, { "x-dohc-app-proof": proof });
   try {
     expect(
       await Promise.race([started.promise.then(() => "waiting"), reply.then(() => "answered")]),
@@ -278,18 +283,20 @@ it("counts the finished days before it returns arrivals", async () => {
     arrivals: [{ id: 1, kind: "page", by: "agent", first: true }],
   });
   f.backend.workSummary.mockReturnValue(null);
-  expect(
-    await (await f.post("/work-summary", { after: 0 }, { "x-dohc-app-proof": proof })).json(),
-  ).toEqual({ on: false });
+  expect(await (await f.post("/host", summary, { "x-dohc-app-proof": proof })).json()).toEqual({
+    on: false,
+  });
   expect(countWorkSummary).toHaveBeenCalledTimes(1);
 });
 
 it("asks the agent only from a dohc tab that offers it, after a click, one message per 10 s", async () => {
   const plain = await fixture(true);
   const opened = await plain.open();
-  expect(await (await fetch(plain.origin + "/bootstrap")).text()).not.toContain("/ask-agent");
+  expect(await (await fetch(plain.origin + "/bootstrap")).text()).toContain(forwarded([]));
   const plainHeaders = { "x-dohc-app-proof": opened.proof, "x-dohc-app-activated": "1" };
-  expect((await plain.post("/ask-agent", { text: "hi" }, plainHeaders)).status).toBe(404);
+  expect(
+    await (await plain.post("/host", hostBody("askAgent", { text: "hi" }), plainHeaders)).json(),
+  ).toBe("unavailable");
   let finish!: (value: "sent") => void;
   const ask = vi.fn((text: string | undefined) =>
     text === "slow"
@@ -300,18 +307,15 @@ it("asks the agent only from a dohc tab that offers it, after a click, one messa
   const { proof } = await f.open();
   const headers = { "x-dohc-app-proof": proof };
   const activated = { ...headers, "x-dohc-app-activated": "1" };
-  const answer = async (body: unknown, sent: Record<string, string> = activated) =>
-    (await f.post("/ask-agent", body, sent)).json();
+  const post = (body: object, sent: Record<string, string> = activated) =>
+    f.post("/host", hostBody("askAgent", body), sent);
+  const answer = async (body: object, sent?: Record<string, string>) =>
+    (await post(body, sent)).json();
   expect(await answer({ text: "hi" }, headers)).toBe("unavailable");
   expect(ask).not.toHaveBeenCalled();
-  for (const body of [
-    { text: "" },
-    { text: "x".repeat(2001) },
-    { text: "bell\u0007" },
-    { text: 1 },
-    { more: 1 },
-  ])
-    expect((await f.post("/ask-agent", body, activated)).status).toBe(400);
+  for (const body of [{ text: "" }, { text: "bell\u0007" }, { text: 1 }, { more: 1 }])
+    expect((await post(body)).status).toBe(400);
+  expect((await post({ text: "x".repeat(2001) })).status).toBe(413);
   expect(await answer({})).toBe("ready");
   expect(await answer({ text: "Tock is stuck.\nHelp?" })).toBe("sent");
   expect(await answer({ text: "again" })).toBe("busy");
@@ -323,6 +327,8 @@ it("asks the agent only from a dohc tab that offers it, after a click, one messa
   await vi.waitFor(() => expect(ask).toHaveBeenLastCalledWith("slow"));
   vi.spyOn(Date, "now").mockReturnValue(start + 30_000);
   expect(await answer({ text: "while sending" })).toBe("busy");
+  // A check during a send waits for it too.
+  expect(await answer({})).toBe("busy");
   finish("sent");
   expect(await slow).toBe("sent");
   expect(ask.mock.calls).toEqual([[undefined], ["Tock is stuck.\nHelp?"], [undefined], ["slow"]]);
@@ -336,7 +342,9 @@ it("opens a file whose path has up to 1,024 characters in any script, as the bro
   // The longest path the broker and appFilePath accept, its name three UTF-8 bytes a character.
   const path = `${"文".repeat(1021)}.md`;
   expect(path.length).toBe(1024);
-  expect(await (await f.post("/open-file", { path }, activated)).json()).toBe(true);
+  expect(await (await f.post("/host", hostBody("openFile", { path }), activated)).json()).toBe(
+    true,
+  );
   expect(open).toHaveBeenCalledExactlyOnceWith(path);
 });
 
