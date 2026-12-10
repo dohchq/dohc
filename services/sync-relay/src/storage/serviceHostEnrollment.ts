@@ -19,7 +19,8 @@ import {
 import { authorizeShareGrantAction } from "../shareAuthorization";
 import { workspaceFileReach } from "../workspaceReach";
 import { readCurrentShareGrant } from "./currentShareGrant";
-import { getWorkspaceMembership, workspaceMemberGrantId } from "./workspaceMembers";
+import { getWorkspaceMembership } from "./workspaceMembers";
+import { memberShare } from "./workspaceStanding";
 import { parseWorkspaceId } from "../requestInputs";
 import { SERVICE_HOST_ORIGIN_PREFIX, isOwnerLogOrigin } from "../relayLogInputs";
 import { canonicalLiveSelector, currentLiveDocumentMoment } from "./liveDocumentAuthority";
@@ -1556,23 +1557,9 @@ function authorizeMemberOpen(
   workspaceId: string,
   path: string,
 ): string {
-  const grantId = workspaceMemberGrantId(storage, workspaceId, userId);
-  const current =
-    grantId === null
-      ? null
-      : authorizeShareGrantAction({
-          storage,
-          grantId,
-          principal: { kind: "user", userId },
-          action: "live-edit",
-        });
-  if (
-    !current?.ok ||
-    current.share.workspaceId !== workspaceId ||
-    !memberEditsPath(current.effectiveSelector, path)
-  )
-    throw notFound();
-  return current.share.granterUserId;
+  const member = memberShare(storage, workspaceId, userId, "live-edit");
+  if (!member || !memberEditsPath(member.selector, path)) throw notFound();
+  return member.ownerUserId;
 }
 /** Whether a member's workspace reach edits the path. */
 function memberEditsPath(selector: AnyShareSelector, path: string): boolean {

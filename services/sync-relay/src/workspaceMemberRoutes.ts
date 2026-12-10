@@ -29,6 +29,7 @@ import type { DiscussionActivityHub } from "./discussionActivity";
 import type { ShareInvitation, ShareInvitationEmailAnswer } from "./shareInvitationEmail";
 import { badRequest, notFound, relayError } from "./errors";
 import type { FolderRuleChange, FolderRuleResult } from "./storage/folderRules";
+import { standingRefusalError } from "./storage/workspaceStanding";
 import { hashLinkBearer, mintLinkBearer, sealLinkBearer, unsealLinkBearer } from "./linkSecurity";
 import { parseShareId, parseString, parseWorkspaceId, readJsonObject } from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
@@ -502,7 +503,7 @@ export function createWorkspaceMemberRoutes(options: {
         level,
         nowMs: options.nowMs(),
       });
-      if (!result.ok) throw notFound();
+      if (!result.ok) throw standingRefusalError(result.reason);
       // Held reads and personal-agent waits recheck when woken, so a Group
       // that became hidden leaves them now.
       options.discussionActivity.wakeLog(route.workspaceId);

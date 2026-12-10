@@ -1,47 +1,15 @@
 import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
 import { hiddenFile } from "./accountFeed";
-import { authorizeShareGrantAction } from "./shareAuthorization";
-import { isWorkspaceSelector, withheldLinkText } from "./shareFilter";
-import type { SyncRelayStorage } from "./storage";
-import type { StorageContext } from "./storage/context";
-import { workspaceMemberGrantId } from "./storage/workspaceMembers";
-import {
-  workspaceChatAccess,
-  workspaceFileReach,
-  workspaceGroupReachable,
-  type WorkspaceShareSelector,
-} from "./workspaceReach";
+import { withheldLinkText } from "./shareFilter";
+import type { MemberShare } from "./storage/workspaceStanding";
+import { workspaceChatAccess, workspaceFileReach, workspaceGroupReachable } from "./workspaceReach";
 
 /**
  * What a Member or an Admin reaches on their phone in a workspace they joined:
- * their grant on the workspace share, authorized as their browser's reads are,
+ * `memberShare(…, "read")`, their grant authorized as their browser's reads are,
  * so folder and Group rules narrow the phone exactly as they narrow the browser.
  */
-export interface PhoneMember {
-  grantId: string;
-  shareId: string;
-  selector: WorkspaceShareSelector;
-}
-
-export function phoneMember(
-  storage: SyncRelayStorage,
-  workspaceId: string,
-  userId: string,
-): PhoneMember | null {
-  const grantId = workspaceMemberGrantId(storage as StorageContext, workspaceId, userId);
-  if (grantId === null) return null;
-  const authorized = authorizeShareGrantAction({
-    storage,
-    grantId,
-    action: "read",
-    principal: { kind: "user", userId },
-  });
-  return authorized.ok &&
-    authorized.share.workspaceId === workspaceId &&
-    isWorkspaceSelector(authorized.effectiveSelector)
-    ? { grantId, shareId: authorized.share.shareId, selector: authorized.effectiveSelector }
-    : null;
-}
+export type PhoneMember = MemberShare;
 
 /** Whether a read shows this path: never a secret or ignored file, and for a Member, only what their reach shows. */
 export function pathShown(member: PhoneMember | null, path: string | undefined): boolean {
