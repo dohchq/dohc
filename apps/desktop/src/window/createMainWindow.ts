@@ -275,6 +275,17 @@ export function persistedChromeTheme(role: WindowRole): ChromeTheme | undefined 
 
 export type WindowRole = "workspace" | "manager";
 
+// Chromium calls every GPU feature disabled until the GPU process first
+// reports, which comes after the first window opens. Until then the GPU is
+// unknown, so it can't make a capable computer's first window lite.
+let gpuReported = false;
+export function watchGpuReport(): void {
+  app.once("gpu-info-update", () => (gpuReported = true));
+}
+function reportedGpuCompositing(): string | undefined {
+  return gpuReported ? app.getGPUFeatureStatus().gpu_compositing : undefined;
+}
+
 export function createMainWindow(options?: {
   beforeRendererReload?: (sender: WebContents) => void | Promise<void>;
   currentRendererDocumentId?: (sender: WebContents) => string | undefined;
@@ -329,7 +340,7 @@ export function createMainWindow(options?: {
         ...machineProfilePreloadArguments(
           machineProfileFor({
             requestedTier: process.env.DOHC_RENDER_TIER,
-            gpuCompositing: app.getGPUFeatureStatus().gpu_compositing,
+            gpuCompositing: reportedGpuCompositing(),
             cpuCount: cpus().length,
             totalMemoryBytes: totalmem(),
           }),
