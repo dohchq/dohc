@@ -3727,9 +3727,14 @@ describe("Workshop Island on a slow machine", () => {
       ] as Recorded[];
       return drawn.flatMap((source) => (source.image ? [source.image.data] : []));
     };
+    const bytesOf = (data: Uint8ClampedArray) =>
+      Buffer.from(data.buffer, data.byteOffset, data.byteLength);
     const ahead = pictures(banded);
+    const full = pictures(whole);
     expect(ahead).toHaveLength(4);
-    expect(ahead).toEqual(pictures(whole));
+    expect(full).toHaveLength(4);
+    for (let i = 0; i < ahead.length; i++)
+      expect(bytesOf(ahead[i]!).equals(bytesOf(full[i]!))).toBe(true);
   });
 });
 
