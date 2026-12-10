@@ -350,7 +350,7 @@ if (summary?.on) for (const arrival of summary.arrivals) show(arrival.kind, arri
 - The answer is `{ on: false }` until the owner turns on **Work summary** in the app's review card, and after the approval ends. It is always off outside a Main editor tab.
 - `useApp().openAccess?.()` opens the app's review card so the owner can turn it on. Call it from a click. It returns false without one.
 
-Only the owner approves such an app, in the dohc window. The CLI, MCP, and `dohc app stage` approval refuse it, and it can't be shared, sent to the phone, or used as a Personal app.
+Only the owner approves such an app, in the dohc window. The CLI, MCP, and `dohc app stage` approval refuse it, and it can't be shared or used as a Personal app. The phone gets it without `workSummary`, so its copy there always answers `{ on: false }`.
 
 ## Messages to the owner's agent (`agent`)
 
@@ -366,7 +366,7 @@ const answer = await useApp().askAgent?.({ text: "The bridge puzzle is stuck. Wh
 - `"busy"` means a message is sending, or one was sent from this tab in the last 10 seconds. `"unavailable"` means there was no click, Enter, or Space in the app just before, the app has no approval for `agent`, or it isn't open in a Main editor tab. An arrow key isn't a press.
 - `text` must not be empty, holds at most 2000 characters, and has no control characters other than line breaks. A refusal names the limit and the length used.
 
-Only the owner approves such an app, in the dohc window. The CLI, MCP, and `dohc app stage` approval refuse it, and it can't be shared, sent to the phone, or used as a Personal app.
+Only the owner approves such an app, in the dohc window. The CLI, MCP, and `dohc app stage` approval refuse it, and it can't be shared or used as a Personal app. The phone gets it without `agent`, so its copy there always answers `"unavailable"`.
 
 ## Opening a file from the app's folder
 

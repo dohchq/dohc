@@ -3,6 +3,7 @@ package app.dohc.appwebview
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
+import android.net.Uri
 import android.net.http.SslError
 import android.os.Handler
 import android.os.Looper
@@ -41,7 +42,7 @@ class AppWebViewModule : Module() {
       for (view in activeViews.toList()) view.resume()
     }
     View(AppWebView::class) {
-      Events("onOpenLink", "onEnd")
+      Events("onOpenLink", "onAsk", "onEnd")
       Prop("bootstrap") { view: AppWebView, value: String -> view.bootstrap = value }
       Prop("handoff") { view: AppWebView, value: String -> view.handoff = value }
       OnViewDidUpdateProps { view: AppWebView ->
@@ -65,6 +66,7 @@ class AppWebView(context: Context, appContext: AppContext) : ExpoView(context, a
   var bootstrap = ""
   var handoff = ""
   private val onOpenLink by EventDispatcher()
+  private val onAsk by EventDispatcher()
   private val onEnd by EventDispatcher()
   private val main = Handler(Looper.getMainLooper())
   private var web: WebView? = null
@@ -90,7 +92,16 @@ class AppWebView(context: Context, appContext: AppContext) : ExpoView(context, a
     view.setBackgroundColor(Color.TRANSPARENT)
     CookieManager.getInstance().setAcceptThirdPartyCookies(view, false)
     view.webViewClient = object : WebViewClient() {
-      override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+      // Every load is refused. The bootstrap's own page loading /open-collection or /ended on its host asks the phone
+      // to show a table or open the app again, which src/apps/appNavigation.ts reads; the app's sandboxed frame can't
+      // load the page.
+      override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+        val url = request.url
+        if (request.isForMainFrame && url.scheme == "https" && url.authority == Uri.parse(bootstrap).authority &&
+          (url.path == "/open-collection" || url.path == "/ended")
+        ) onAsk(mapOf("url" to url.toString()))
+        return true
+      }
 
       // A failed main-frame bootstrap would paint Chromium's white error page with the internal URL; end cleanly instead.
       override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {

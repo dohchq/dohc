@@ -358,7 +358,7 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
         if (!(await moved(appRoot, row.publicationId))) throw error;
       });
     const send = async (appRoot: string, revision: string, expected: string | null) => {
-      const { candidate, files } = await engine((adapter) =>
+      const { candidate: prepared, files } = await engine((adapter) =>
         prepareOwnerAppPublication({ workspaceId, appRoot }, null, {
           adapter,
           signal,
@@ -369,10 +369,10 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
           deferredWrites: [],
         }),
       );
-      if (candidate.sourceRevision !== revision || !deps.synced(workspace))
+      if (prepared.sourceRevision !== revision || !deps.synced(workspace))
         return later(workspaceId);
-      // The work summary and agent messages stay on the owner's computer, where the app is meant to run.
-      if (candidate.workSummary || candidate.agent) return;
+      // Agent messages and the work summary stay on the owner's computer: the phone gets the app without them.
+      const { workSummary: _, agent: __, ...candidate } = prepared;
       await admit();
       for (const file of files) {
         signal.throwIfAborted();

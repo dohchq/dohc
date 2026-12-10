@@ -8,6 +8,8 @@ type AppWebViewProps = {
   handoff: string;
   /** A link the person tapped, which hasn't left dohc. */
   onOpenLink(event: { nativeEvent: { url: string } }): void;
+  /** The bootstrap's own page asked something of the phone: a top load of `/open-collection` or `/ended` on its host. */
+  onAsk(event: { nativeEvent: { url: string } }): void;
   /** The app's web process is gone; the view shows nothing more. */
   onEnd(): void;
   style?: StyleProp<ViewStyle>;

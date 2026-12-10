@@ -169,7 +169,46 @@ it("keeps a browser launch's bootstrap to the viewer's Origin", async () => {
   expect(issued.status).toBe(200);
   const { action, handoff } = (await issued.json()) as { action: string; handoff: string };
   expect((await f.bootstrap(action, handoff)).status).toBe(404);
-  expect((await f.bootstrap(action, handoff, { origin: config.viewerOrigin })).status).toBe(200);
+  const page = await f.bootstrap(action, handoff, { origin: config.viewerOrigin });
+  expect(page.status).toBe(200);
+  // Only the phone opens a table for the app, or opens it again when its session ends.
+  const html = await page.text();
+  expect(html).not.toContain("{openCollection:");
+  expect(html).not.toContain("'/ended'");
+});
+
+it("asks the phone to open the app again when its session ends, but not when it's gone or closing", async () => {
+  const { html } = await fixture().open();
+  expect(html).toContain("const stop=()=>{stopped=true;");
+  expect(html).toContain("if(!over)location.assign('/ended');}");
+  expect(html).toContain("const gone=()=>{over=true;stop();");
+  expect(html).toContain("addEventListener('pagehide',e=>{if(!e.persisted){over=true;stop();}});");
+});
+
+it("asks the phone to open a table or record by navigating its own page, and answers History false", async () => {
+  const { html } = await fixture().open();
+  const start = html.indexOf("{openCollection:");
+  expect(start).toBeGreaterThan(0);
+  const actions = new Function(
+    "location",
+    `return ${html.slice(start, html.indexOf("});const stop=", start) + 1)}`,
+  );
+  const assigned: string[] = [];
+  const { openCollection } = actions({ assign: (url: string) => assigned.push(url) }) as {
+    openCollection(request: object): Promise<boolean>;
+  };
+  const table = "6f11c623-23f3-56f0-a2fa-9ec7f9c83a1c";
+  await expect(openCollection({ table, history: true })).resolves.toBe(false);
+  await expect(
+    openCollection({ table, dataset: "ledger", history: false, record: 7 }),
+  ).resolves.toBe(true);
+  await expect(openCollection({ table, history: false, record: "a b" })).resolves.toBe(true);
+  await expect(openCollection({ table, history: false })).resolves.toBe(true);
+  expect(assigned).toEqual([
+    `/open-collection?table=${table}&dataset=ledger&record=7`,
+    `/open-collection?table=${table}&record=%22a+b%22`,
+    `/open-collection?table=${table}`,
+  ]);
 });
 
 it("ends at once only the phone launches a purge names, so a late purge leaves a newer launch open", async () => {

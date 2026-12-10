@@ -4,11 +4,91 @@
 // `about:srcdoc` and `about:blank` in a frame: the bootstrap puts the app in a srcdoc frame and opens nothing else.
 // Every other load is refused, the bootstrap again included, and no scheme reaches the system from here. The rule never
 // reads `navigationType` or a load event, which the app's frame can fire itself.
+//
+// One refused load is a request: the bootstrap asks the phone to show a table or record the app reaches by navigating
+// its own page to `/open-collection` on the launch host (services/share-web/src/appLaunch.ts). The app's sandboxed frame
+// can't navigate the page, so only the bootstrap can ask; a frame's own load of that address does nothing. The same
+// way, `/ended` says the session ended with the app still there, and the phone opens it again.
 
 export interface LoadRequest {
   readonly url: string;
-  /** react-native-webview's guess, from the address alone. It only narrows what's allowed. */
+  /**
+   * react-native-webview's guess, from the address alone: on iOS, whether it is the page's own address. A frame's
+   * load keeps the page's address, so the guess holds for a top load of `/open-collection`.
+   */
   readonly isTopFrame: boolean;
+}
+
+/** A table, and optionally one record, the running app asked the phone to show. */
+export interface CollectionRequest {
+  readonly table: string;
+  readonly dataset?: string;
+  readonly record?: string | number;
+}
+
+const TABLE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const DATASET = /^[a-z][a-z0-9_-]{0,63}$/;
+
+/** Whether a load is the bootstrap's own page saying its session ended with its app still there. */
+export function sessionEnded(request: LoadRequest, bootstrap: string): boolean {
+  try {
+    const url = new URL(request.url);
+    return (
+      request.isTopFrame &&
+      url.protocol === "https:" &&
+      url.host === new URL(bootstrap).host &&
+      url.pathname === "/ended" &&
+      !url.search &&
+      !url.hash &&
+      !url.username &&
+      !url.password
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** What a load asks the phone to show, as the broker checked it, or null for any other load. */
+export function collectionRequest(
+  request: LoadRequest,
+  bootstrap: string,
+): CollectionRequest | null {
+  let url: URL;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return null;
+  }
+  const params = url.searchParams;
+  const table = params.get("table") ?? "";
+  const dataset = params.get("dataset");
+  const raw = params.get("record");
+  let record: unknown;
+  try {
+    record = raw === null ? undefined : JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  return request.isTopFrame &&
+    url.protocol === "https:" &&
+    url.host === new URL(bootstrap).host &&
+    url.pathname === "/open-collection" &&
+    !url.hash &&
+    !url.username &&
+    !url.password &&
+    [...params.keys()].every((key) => ["table", "dataset", "record"].includes(key)) &&
+    new Set(params.keys()).size === [...params.keys()].length &&
+    TABLE.test(table) &&
+    (dataset === null || DATASET.test(dataset)) &&
+    (record === undefined ||
+      Number.isSafeInteger(record) ||
+      (typeof record === "string" && record !== "" && record.length <= 1024))
+    ? {
+        table,
+        ...(dataset === null ? {} : { dataset }),
+        ...(record === undefined ? {} : { record: record as string | number }),
+      }
+    : null;
 }
 
 /** One launch's rule. A new launch, with its new WebView, makes a new one. */

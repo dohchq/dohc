@@ -1040,6 +1040,7 @@
   "apps/desktop/src/workspaces/ydocOpenDeadline.test.ts": 0.226,
   "apps/desktop/src/workspaces/zipWriter.test.ts": 0.05,
   "apps/mobile/src/account/scan.test.ts": 0.053,
+  "apps/mobile/src/apps/appNavigation.test.ts": 0.05,
   "apps/mobile/src/apps/appStore.test.ts": 0.655,
   "apps/mobile/src/apps/reviewControls.test.ts": 0.088,
   "apps/mobile/src/chats/otherWorkspaceChats.test.ts": 0.395,

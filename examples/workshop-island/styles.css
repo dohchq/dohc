@@ -117,6 +117,68 @@ body {
   }
 }
 
+/* A finger's controls: a row of large buttons along the bottom, with the keeper's words above them. The phone's app
+   screen runs to the bottom edge, so the row clears the home bar too. */
+.island-touch {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 28px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.island .island-touch button {
+  min-width: 64px;
+  min-height: 44px;
+  padding: 0 14px;
+  font-size: 15px;
+  box-shadow: var(--wi-shadow);
+  pointer-events: auto;
+}
+
+/* Sound sits apart, at the left. */
+.island .island-touch button:last-child {
+  order: -1;
+  margin-right: auto;
+  min-width: 0;
+  font-size: 13px;
+  background: var(--wi-caption);
+  color: var(--wi-caption-ink);
+}
+
+.island .island-touch button[aria-pressed="true"]:not(:last-child) {
+  background: var(--wi-caption);
+  color: var(--wi-caption-ink);
+}
+
+@media (max-width: 390px) {
+  .island-touch {
+    gap: 6px;
+  }
+
+  .island .island-touch button {
+    min-width: 0;
+    padding: 0 10px;
+  }
+}
+
+/* Hide, small in the header, takes a finger-sized tap. */
+.island[data-touch] .island-goal-head button {
+  margin: -12px -10px -12px 0;
+  padding: 14px 12px;
+}
+
+.island[data-touch] .island-goal-show {
+  min-height: 44px;
+}
+
+.island[data-touch] .island-caption {
+  bottom: 84px;
+}
+
 /* A story line waits for a click or Enter. */
 .island-caption-wait {
   pointer-events: auto;

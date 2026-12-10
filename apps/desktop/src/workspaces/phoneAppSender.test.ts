@@ -330,6 +330,34 @@ describe("createPhoneAppSender", () => {
     expect(test.sender.notSent("ws")).toEqual([]);
   });
 
+  it("sends an app that reads the work summary without it, which stays on this computer", async () => {
+    const test = harness({ files: html("apps/island"), revisions: { "apps/island": "r1" } });
+    prepare.mockResolvedValueOnce(prepared("apps/island", "r1", { workSummary: true }));
+    await test.sender.run("ws");
+    expect(test.posts.map((post) => post.path)).toEqual(["/sync/ws/app-publications"]);
+    expect(test.posts[0]!.body.candidate).toEqual({
+      appRoot: "apps/island",
+      sourceRevision: "r1",
+      capabilities: [],
+    });
+    expect(test.sender.notSent("ws")).toEqual([]);
+  });
+
+  it("sends an app that messages its owner's agent without it, which stays on this computer", async () => {
+    const test = harness({ files: html("apps/island"), revisions: { "apps/island": "r1" } });
+    prepare.mockResolvedValueOnce(
+      prepared("apps/island", "r1", { agent: true, workSummary: true }),
+    );
+    await test.sender.run("ws");
+    expect(test.posts.map((post) => post.path)).toEqual(["/sync/ws/app-publications"]);
+    expect(test.posts[0]!.body.candidate).toEqual({
+      appRoot: "apps/island",
+      sourceRevision: "r1",
+      capabilities: [],
+    });
+    expect(test.sender.notSent("ws")).toEqual([]);
+  });
+
   it("stops uploading and forgets its rows when the account signs out mid-send", async () => {
     vi.useFakeTimers();
     const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
