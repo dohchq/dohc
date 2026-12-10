@@ -1389,6 +1389,28 @@ describe("MU-C0 verified chat authorship", () => {
     expect(await logOps(h)).toEqual([]);
   });
 
+  function receiverStateOp(
+    originSeq: number,
+    opKind: "chat.follow.set" | "chat.feed.read.set",
+    ownerUserId: string | undefined,
+  ) {
+    const payload: Record<string, unknown> =
+      opKind === "chat.follow.set"
+        ? {
+            targetKind: "thread",
+            targetId: "t-1",
+            state: "following",
+            atMs: 1000 + originSeq,
+          }
+        : {
+            lastSeenCreatedAtMs: 1000 + originSeq,
+            lastSeenMessageId: "m-1",
+            atMs: 1000 + originSeq,
+          };
+    if (ownerUserId !== undefined) payload.ownerUserId = ownerUserId;
+    return { originSeq, opKind, payload, recordedAtMs: 1000 + originSeq };
+  }
+
   function threadReadOp(originSeq: number, accountUserId: string | undefined) {
     const payload: Record<string, unknown> = {
       threadId: "t-1",
@@ -1399,6 +1421,41 @@ describe("MU-C0 verified chat authorship", () => {
     if (accountUserId !== undefined) payload.accountUserId = accountUserId;
     return { originSeq, opKind: "chat.thread.read.set", payload, recordedAtMs: 1000 + originSeq };
   }
+
+  it.each(["chat.follow.set", "chat.feed.read.set", "chat.thread.read.set"] as const)(
+    "admits %s only for the authenticated pusher and refuses forged or missing owners",
+    async (opKind) => {
+      const storage = await testStorage();
+      const h = handler(storage);
+      await createWorkspace(h);
+      const makeOp = (seq: number, actor: string | undefined) =>
+        opKind === "chat.thread.read.set"
+          ? threadReadOp(seq, actor)
+          : receiverStateOp(seq, opKind, actor);
+      const admitted = await h(
+        request(
+          "a",
+          "/sync/workspace-a/log",
+          jsonBody({ originId: "origin-a", ops: [makeOp(0, "a")] }),
+        ),
+      );
+      expect(admitted.status).toBe(200);
+      expect(await logOps(h)).toHaveLength(1);
+
+      for (const actor of ["victim", undefined]) {
+        const refused = await h(
+          request(
+            "a",
+            "/sync/workspace-a/log",
+            jsonBody({ originId: "origin-a", ops: [makeOp(1, actor)] }),
+          ),
+        );
+        expect(refused.status).toBe(403);
+        expect(await json(refused)).toMatchObject({ ok: false, code: "authorship_mismatch" });
+      }
+      expect(await logOps(h)).toHaveLength(1);
+    },
+  );
 
   it("admits the owner-private marker only on a registered kind naming the authenticated pusher", async () => {
     const storage = await testStorage();

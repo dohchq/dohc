@@ -805,6 +805,55 @@ describe("desktop account session standing", () => {
     const racing = f.connect((await f.mint()).token);
     expect(await racing.status).toBe(404);
   });
+
+  it("closes a desktop socket when its sign-in expires, and not before", async () => {
+    const f = await desktopSessionFixture();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const expiresAtMs = Date.now() + 5_000;
+      f.accountSession.mockResolvedValue({
+        userId: scope.userId,
+        sessionId: `session-${scope.userId}`,
+        expiresAtMs,
+        clientKind: "desktop",
+      });
+      f.sessionRows.set(`session-${scope.userId}`, {
+        userId: scope.userId,
+        expiresAtMs,
+        clientKind: "desktop",
+      });
+      const desktop = f.connect((await f.mint()).token);
+      expect(await desktop.status).toBe(101);
+      await desktop.until(() => desktop.received.some((frame) => frame.kind === "welcome"));
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(desktop.ws.readyState).toBe(WebSocket.OPEN);
+      await vi.advanceTimersByTimeAsync(1);
+      await desktop.closed;
+      expect(desktop.ws.readyState).toBe(WebSocket.CLOSED);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+async function pingOutcome(socket: ReturnType<Awaited<ReturnType<typeof fixture>>["connect"]>) {
+  const pong = once(socket.ws, "pong").then(
+    () => "pong",
+    () => "error",
+  );
+  socket.ws.ping("keepalive");
+  return Promise.race([pong, socket.closed.then(() => "closed")]);
+}
+
+it("closes a link editor on the gateway's first ping after its link session expires", async () => {
+  const f = await fixture(limits, true),
+    browser = f.connect((await f.mint()).token);
+  expect(await browser.status).toBe(101);
+  await browser.until(() => browser.received.some((frame) => frame.kind === "welcome"));
+  expect(await pingOutcome(browser)).toBe("pong");
+  // The fixture's link session expires at 61 s.
+  vi.mocked(Date.now).mockReturnValue(61_000);
+  expect(await pingOutcome(browser)).toBe("closed");
 });
 
 describe("a joined member's phone", () => {

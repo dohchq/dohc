@@ -6373,25 +6373,6 @@ mod tests {
     use dohc_test_scratch::ScratchDir;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    #[cfg(unix)]
-    struct AlwaysFailReplacer {
-        error: fn() -> std::io::Error,
-        attempts: AtomicUsize,
-    }
-
-    #[cfg(unix)]
-    impl AtomicReplacer for AlwaysFailReplacer {
-        fn displace(&self, _target: &Path, _displaced: &Path) -> std::io::Result<()> {
-            self.attempts.fetch_add(1, Ordering::Relaxed);
-            Err((self.error)())
-        }
-
-        fn place(&self, _incoming: &Path, _target: &Path) -> std::io::Result<Placement> {
-            self.attempts.fetch_add(1, Ordering::Relaxed);
-            Err((self.error)())
-        }
-    }
-
     fn options_with(replacer: &dyn AtomicReplacer) -> MaterializeOptions<'_> {
         MaterializeOptions {
             holds: None,
