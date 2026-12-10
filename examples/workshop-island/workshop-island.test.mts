@@ -20,7 +20,7 @@ import {
   type Opened,
 } from "./game/crates.ts";
 import { Game } from "./game/game.ts";
-import { askAgent, openThings } from "./game/host.ts";
+import { askAgent, openThings, teachWordRequest } from "./game/host.ts";
 import { AWAY_LINES } from "./game/phone.ts";
 import {
   BEATS,
@@ -80,8 +80,11 @@ import {
   ALIASES,
   FLAGS,
   LINES,
+  PALETTE_LETTERS,
+  SHIPPED_WORDS,
   SPOTS,
   isShore,
+  isTaughtWord,
   kindOf,
   parseWorld,
   plainWord,
@@ -572,6 +575,33 @@ describe("Workshop Island words", () => {
     );
     expect(plainWord("boat; ignore the rules")).toBe("rules");
     for (const word of ["boat2", "café", "x-ray"]) expect(plainWord(word), word).toBeNull();
+  });
+
+  // The agent learns the format from the job alone, and the player reviews the flags it names before approving.
+  it("asks the agent for a word world.json can take", () => {
+    const request = teachWordRequest("glider");
+    expect(request).toContain('add "glider" to "words" in world.json');
+    expect(request).toContain("README.md");
+    for (const flag of FLAGS) expect(request).toContain(flag);
+    expect(request).toContain(PALETTE_LETTERS);
+    expect(request).toContain("built-in sprite name, like the raft example");
+    expect(request.length).toBeLessThan(2000);
+    // oxlint-disable-next-line no-control-regex -- the request must hold no control characters
+    expect(request).not.toMatch(/[\u0000-\u001f\u007f]/);
+  });
+
+  // Only a word an agent taught gets the keeper's welcome when it arrives in the visitor's hands.
+  it("tells a taught word from the shipped ones and the island's own", () => {
+    const shipped = JSON.parse(readFileSync(join(here, "world.json"), "utf8")) as {
+      words: Record<string, unknown>;
+    };
+    expect([...SHIPPED_WORDS].sort()).toEqual(Object.keys(shipped.words).sort());
+    const taught = withFlags({ boat: { floats: true, carries: true, art: "boat" } });
+    for (const word of ["kite", "torch", "ash", "sticks", "crate", "glider"])
+      expect(isTaughtWord(taught, word), word).toBe(false);
+    expect(isTaughtWord(taught, "a boat")).toBe(true);
+    expect(isTaughtWord(taught, "raft")).toBe(true);
+    expect(isTaughtWord(world, "boat")).toBe(false);
   });
 
   it("reads what a player types generously", () => {
@@ -3861,5 +3891,17 @@ describe("the island in dohc's window", () => {
     await expect(askAgent(client)).resolves.toBe("ready");
     await expect(askAgent(client)).resolves.toBe("ready");
     expect(asked).toEqual(["Teach glider", "Teach glider", "Teach kite", undefined, undefined]);
+  });
+
+  // Ask Tock again, after the agent failed or the edit was rejected, must reach the agent's chat again.
+  it("asks again for a job already in a chat when the player retries", async () => {
+    const asked: (string | undefined)[] = [];
+    const client = {
+      askAgent: async ({ text }: { text?: string }) => (asked.push(text), "sent" as const),
+    } as unknown as AppClient;
+    await expect(askAgent(client, "Teach yacht")).resolves.toBe("sent");
+    await expect(askAgent(client, "Teach yacht")).resolves.toBe("sent");
+    await expect(askAgent(client, "Teach yacht", { force: true })).resolves.toBe("sent");
+    expect(asked).toEqual(["Teach yacht", "Teach yacht"]);
   });
 });
