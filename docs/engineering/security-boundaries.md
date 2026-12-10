@@ -823,8 +823,10 @@ Work starts counting when the owner turns on the switch. The first day includes 
 growth and approvals recorded after that time. History records a page edit when the page
 saves, usually within two seconds, so an edit still saving at the switch counts with that
 save. The desktop counts finished local days when
-a window gains focus, a workspace opens, or the computer wakes or unlocks. An app's read
-waits for a count already running in its workspace. The read never starts one.
+a window gains focus, a workspace opens, or the computer wakes or unlocks. When an app's
+switch is on, its read also counts them, or joins the count already running in its workspace,
+so a window left open across midnight still hears of the finished day. A workspace runs one
+count at a time, and a read waiting on it counts toward the tab's limit on requests in flight.
 
 A page counts when it is Markdown at the day's end, grew by at least 280 bytes on Main
 through moments made on this computer, sits outside Collection folders and the asking app's
