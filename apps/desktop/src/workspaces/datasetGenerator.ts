@@ -38,7 +38,15 @@ export function generateDatasetSchema(definition: DatasetDefinition): string {
       const numeric =
         field.type === "number" ||
         (targetField && !field.relation!.many && targetField.type === "number");
-      const type = field.type === "checkbox" ? "INTEGER" : numeric ? "REAL" : "TEXT";
+      // ANY keeps a vector out of full-text search, which indexes TEXT columns, and marks it for vector search.
+      const type =
+        field.type === "checkbox"
+          ? "INTEGER"
+          : numeric
+            ? "REAL"
+            : field.type === "vector"
+              ? "ANY"
+              : "TEXT";
       let sql = `${column} ${type}${field.required ? " NOT NULL" : ""}${field.sqlColumn === table.primaryKey ? " PRIMARY KEY" : field.unique ? " UNIQUE" : ""}`;
       if (Object.hasOwn(field, "default")) sql += ` DEFAULT ${sqlDefault(field)}`;
       if (field.sqlColumn === table.primaryKey && numeric)
@@ -48,6 +56,8 @@ export function generateDatasetSchema(definition: DatasetDefinition): string {
         sql += ` CHECK (${column} IN (${field.options!.map(literal).join(",")}))`;
       if (field.type === "multi-select" || field.relation?.many)
         sql += ` CHECK (${column} IS NULL OR (json_valid(${column}) AND json_type(${column})='array'))`;
+      if (field.type === "vector")
+        sql += ` CHECK (${column} IS NULL OR (typeof(${column})='text' AND json_valid(${column}) AND json_type(${column})='array' AND json_array_length(${column})=${field.dimensions}))`;
       if (target && !field.relation!.many)
         sql += ` REFERENCES ${quote(target.sqlName)}(${quote(targetField!.sqlColumn)}) ON UPDATE RESTRICT ON DELETE RESTRICT`;
       return sql;
@@ -63,7 +73,7 @@ export function generateDatasetSchema(definition: DatasetDefinition): string {
         field.sqlColumn !== table.primaryKey &&
         !field.unique &&
         !field.relation?.many &&
-        !["attachment", "multi-select"].includes(field.type),
+        !["attachment", "multi-select", "vector"].includes(field.type),
     )) {
       statements.push(
         `CREATE INDEX ${quote(`idx_${field.fieldId.replaceAll("-", "")}`)} ON ${quote(table.sqlName)} (${quote(field.sqlColumn)},${quote(table.primaryKey)});`,

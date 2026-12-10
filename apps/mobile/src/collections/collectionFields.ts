@@ -149,6 +149,8 @@ export type EditorKind =
 
 export function editorKind(field: Pick<CollectionField, "type" | "relation">): EditorKind | null {
   if (field.type === "relation") return field.relation ? "relation" : null;
+  // Reads never list a vector, so the phone never edits one.
+  if (field.type === "vector") return null;
   return field.type;
 }
 

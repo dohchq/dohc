@@ -237,4 +237,55 @@ describe("initial dataset source", { timeout: 60_000 }, () => {
       rows: [{ values: { [id(10)]: "file-1" } }],
     });
   });
+
+  it("stores vectors through create and edit, never reads them, and leaves rules without vectors unchanged", async () => {
+    const plain = generateDatasetSources(fixture()).files["data/registrations/operations.js"]!;
+    expect(plain).not.toContain("vector");
+    const definition = fixture();
+    definition.tables[0]!.fields.push(field(12, "emb", { type: "vector", dimensions: 3 }));
+    for (const name of ["submit", "edit"])
+      definition.operations.find((operation) => operation.name === name)!.fieldIds.push(id(12));
+    const { files } = generateDatasetSources(definition);
+    expect(files[definition.schemaPath]).toContain(
+      `"emb" ANY CHECK ("emb" IS NULL OR (typeof("emb")='text' AND json_valid("emb") AND json_type("emb")='array' AND json_array_length("emb")=3))`,
+    );
+    expect(files[definition.schemaPath]).not.toContain(`idx_${id(12).replaceAll("-", "")}`);
+    const app = await runtime(definition);
+    const created = (
+      await app.call("submit", { values: { [id(4)]: "Vector", [id(12)]: [0.5, -1, 2] } }, link)
+    ).result as { id: string };
+    for (const emb of [
+      [1, 2],
+      [1, "2", 3],
+      [1, 2, 3, 4],
+    ])
+      await expect(
+        app.call("submit", { values: { [id(4)]: "Invalid", [id(12)]: emb } }),
+      ).rejects.toThrow("Check the fields");
+    const edited = await app.call("edit", {
+      id: created.id,
+      expectedVersion: 1,
+      values: { [id(12)]: [3, 2, 1] },
+    });
+    expect(edited.result).toMatchObject({ priorValues: { [id(12)]: [0.5, -1, 2] } });
+    const stored = await app.call("stored", {}, owner, {
+      source:
+        "globalThis.operations={stored(ctx){return ctx.db.query('SELECT emb FROM registrations')}}",
+      readOnly: true,
+    });
+    expect(stored.result).toEqual([{ emb: "[3,2,1]" }]);
+    // A read listing a vector, and a vector that is required or has no length, are refused.
+    for (const change of [
+      (next: DatasetDefinition) =>
+        next.operations.find((operation) => operation.name === "read")!.fieldIds.push(id(12)),
+      (next: DatasetDefinition) =>
+        Object.assign(next.tables[0]!.fields.at(-1)!, { required: true }),
+      (next: DatasetDefinition) =>
+        delete (next.tables[0]!.fields.at(-1) as { dimensions?: number }).dimensions,
+    ]) {
+      const next = structuredClone(definition);
+      change(next);
+      expect(() => generateDatasetSources(next)).toThrow(/vector|dimensions/);
+    }
+  });
 });

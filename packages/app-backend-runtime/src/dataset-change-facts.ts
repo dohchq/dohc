@@ -277,7 +277,7 @@ function checkKey(map: TableMap, row: ChangesetRow): void {
 // Array text from a multi-select or a to-many relation. Text that is not a
 // JSON array stays text. A number in it must read back exactly, as a number
 // field's text must when a migration converts it.
-function jsonArray(value: string, name: string): AppBackendJson[] | null {
+function jsonArray(value: string, name: string, exact = true): AppBackendJson[] | null {
   let inexact = false;
   type Reviver = (key: string, parsed: unknown, context?: { source?: string }) => unknown;
   const reviver: Reviver = (_key, parsed, context) => {
@@ -296,7 +296,7 @@ function jsonArray(value: string, name: string): AppBackendJson[] | null {
     return null;
   }
   if (!Array.isArray(parsed)) return null;
-  if (inexact) fail(`${name} holds a number too large to read exactly.`);
+  if (inexact && exact) fail(`${name} holds a number too large to read exactly.`);
   try {
     return parseAppBackendJson(parsed) as AppBackendJson[];
   } catch {
@@ -317,6 +317,9 @@ function fieldValue(field: DatasetColumnField, value: ChangesetValue): AppBacken
   if ((field.type === "multi-select" || field.relation?.many) && typeof number === "string") {
     return jsonArray(number, field.name) ?? number;
   }
+  // A vector's numbers are measurements, so one written with more digits than it holds still reads.
+  if (field.type === "vector" && typeof number === "string")
+    return jsonArray(number, field.name, false) ?? number;
   return number;
 }
 

@@ -81,6 +81,10 @@ export function generateDatasetFormSources(input: DatasetFormInput): {
   const relationOperations: string[] = [];
   const fields: DatasetFormField[] = input.fieldIds.map((id) => {
     const field = columns.find((field) => field.fieldId === id)!;
+    if (field.type === "vector")
+      throw new Error(
+        `A form can't fill the vector field ${field.name}. Leave it out of the form.`,
+      );
     let relation: DatasetFormField["relation"];
     if (field.type === "relation") {
       const choice = choices.find((choice) => choice.fieldId === id);

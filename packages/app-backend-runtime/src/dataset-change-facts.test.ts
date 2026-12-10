@@ -581,6 +581,25 @@ describe("dataset change facts", () => {
     expect(() =>
       facts(blob, "INSERT INTO tasks VALUES('t2', NULL, 0, NULL, 9007199254740993)"),
     ).toThrow("too large to read exactly");
+    // A vector's numbers are measurements, so extra digits read as the nearest number.
+    const vectors = {
+      ...definition,
+      tables: [
+        {
+          ...definition.tables[0]!,
+          fields: [ID, NAME, DONE, field(3, "Tags", "tags", "vector", { dimensions: 2 }), ESTIMATE],
+        },
+      ],
+    };
+    const db2 = tasks();
+    const [fact] = datasetChangeFacts({
+      definition: vectors,
+      ...commit(
+        db2,
+        "INSERT INTO tasks(id,name,tags) VALUES('t3','Plan','[0.10000000000000000555,2]')",
+      ),
+    });
+    expect(fact!.fields).toContainEqual({ fieldId: TAGS.fieldId, previous: null, next: [0.1, 2] });
   });
 });
 

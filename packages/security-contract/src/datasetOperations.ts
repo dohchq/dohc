@@ -11,7 +11,16 @@ export function generateDatasetOperations(value: DatasetDefinition): string {
     table.fields = datasetColumnFields(table);
     for (const field of table.fields) field.name = field.fieldId;
   }
-  return `const definition = ${JSON.stringify(definition)};\n${operationsSource}`;
+  // Vector lines are added only where a vector field is, so other Collections' rules keep their exact source.
+  const vector = definition.tables.some((table) =>
+    table.fields.some((field) => field.type === "vector"),
+  );
+  const source = vector
+    ? operationsSource
+        .replace(VALID_ANCHOR, `${VALID_ANCHOR}\n${VECTOR_VALID}`)
+        .replaceAll(JSON_ANCHOR, `field.type === 'vector' || ${JSON_ANCHOR}`)
+    : operationsSource;
+  return `const definition = ${JSON.stringify(definition)};\n${source}`;
 }
 
 export function hasGeneratedDatasetOperations(
@@ -22,6 +31,13 @@ export function hasGeneratedDatasetOperations(
   if (definition.operations.some((operation) => operation.kind === "action")) return false;
   return source === generateDatasetOperations(definition);
 }
+
+const VALID_ANCHOR =
+  "    case 'attachment': return typeof value === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value);";
+const VECTOR_VALID =
+  "    case 'vector': return Array.isArray(value) && value.length === field.dimensions && value.every(item => typeof item === 'number' && Number.isFinite(item));";
+// encode and decode store a vector as JSON text, as they store a multi-select.
+const JSON_ANCHOR = "field.type === 'multi-select' || field.relation?.many";
 
 // This source runs inside the existing synchronous, transaction-scoped guest API.
 const operationsSource = String.raw`

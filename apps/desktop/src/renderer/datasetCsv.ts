@@ -171,6 +171,19 @@ function convert(field: TransactionalField, raw: string): AppBackendJson | undef
     }
     case "attachment":
       throw Error(`Upload ${field.name} through the Collection. CSV cannot upload files.`);
+    case "vector": {
+      let value: unknown;
+      try {
+        value = JSON.parse(raw);
+      } catch {}
+      if (
+        !Array.isArray(value) ||
+        value.length !== field.dimensions ||
+        value.some((entry) => typeof entry !== "number" || !Number.isFinite(entry))
+      )
+        throw Error(`Use a JSON array of ${field.dimensions} numbers for ${field.name}.`);
+      return value as number[];
+    }
     case "multi-select": {
       let value: unknown;
       try {

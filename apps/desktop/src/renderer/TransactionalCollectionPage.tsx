@@ -630,8 +630,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     table?.fields.filter(
       (field) => read?.fieldIds.includes(field.fieldId) && !isGeneratedRecordIdField(field),
     ) ?? [];
+  // A vector is written by an app or agent, never typed, and is never required.
   const createFields =
-    table?.fields.filter((field) => create?.fieldIds.includes(field.fieldId)) ?? [];
+    table?.fields.filter(
+      (field) => create?.fieldIds.includes(field.fieldId) && field.type !== "vector",
+    ) ?? [];
   const canInput = (field: TransactionalField) =>
     supportsInput(field) ||
     (field.type === "attachment" && !!props.uploadFile) ||

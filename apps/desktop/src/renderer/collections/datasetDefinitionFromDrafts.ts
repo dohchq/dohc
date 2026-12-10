@@ -9,7 +9,7 @@ import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 
 export interface TransactionalFieldDraft {
   name: string;
-  type: Exclude<DatasetColumnFieldType, "relation">;
+  type: Exclude<DatasetColumnFieldType, "relation" | "vector">;
   required: boolean;
   unique: boolean;
   options?: string[];

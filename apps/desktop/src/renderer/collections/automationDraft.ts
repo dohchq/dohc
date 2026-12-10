@@ -212,6 +212,7 @@ export function builderFields(fields: readonly DatasetDescribedField[]): FieldDe
       case "button":
         return [{ name: field.name, type: "button" }];
       case "attachment":
+      case "vector":
         return [];
       case "select":
       case "multi-select":

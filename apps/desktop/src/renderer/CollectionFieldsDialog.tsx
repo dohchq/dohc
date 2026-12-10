@@ -162,7 +162,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
     const field = columns.find((entry) => entry.fieldId === nextId);
     setFieldId(nextId);
     setName(field?.name ?? "");
-    setType(field?.type ?? "text");
+    setType(field && field.type !== "vector" ? field.type : "text");
     setRequired(field?.required ?? false);
     setError(null);
   }
@@ -508,11 +508,14 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
               value={fieldId}
               onChange={(event) => selectField(event.target.value)}
             >
-              {columns.map((field) => (
-                <option key={field.fieldId} value={field.fieldId}>
-                  {field.name}
-                </option>
-              ))}
+              {columns
+                // A vector's type and dimensions change only in the Collection's source.
+                .filter((field) => kind !== "changeField" || field.type !== "vector")
+                .map((field) => (
+                  <option key={field.fieldId} value={field.fieldId}>
+                    {field.name}
+                  </option>
+                ))}
             </select>
           </label>
         )}

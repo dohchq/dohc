@@ -95,7 +95,8 @@ export function visualSchema(fields: TransactionalField[]): CollectionSchema {
     fields: fields.map((field): FieldDefinition => {
       if (field.type === "select" || field.type === "multi-select")
         return { name: field.fieldId, type: field.type, options: field.options ?? [] };
-      if (field.type === "attachment" || field.type === "relation")
+      // Reads never list a vector, so none reaches a view.
+      if (field.type === "attachment" || field.type === "relation" || field.type === "vector")
         return { name: field.fieldId, type: "text" };
       return { name: field.fieldId, type: field.type };
     }),

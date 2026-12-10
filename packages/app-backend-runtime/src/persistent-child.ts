@@ -522,8 +522,8 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
           {
             persistentConnection: true,
             schemaTables: config.tables,
-            search: (request, tables, paused) =>
-              sidecar!.search(request, tables, cursor, outsideAppCode, paused),
+            search: (args, tables, paused) =>
+              sidecar!.search(args, tables, cursor, outsideAppCode, paused),
           },
         );
         const validated = parseAppBackendJson(

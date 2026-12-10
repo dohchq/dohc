@@ -27,6 +27,7 @@ const fieldType = z.enum([
   "url",
   "relation",
   "attachment",
+  "vector",
   "button",
 ]);
 const author = z.object({ name, agent: z.boolean() }).strict();
@@ -218,7 +219,8 @@ export function collectionDefinitionRows(
       if (
         prior.sqlColumn !== field.sqlColumn ||
         json(prior.relation) !== json(field.relation) ||
-        prior.generated !== field.generated
+        prior.generated !== field.generated ||
+        prior.dimensions !== field.dimensions
       )
         rows.push({ kind: "field-changed", key: `${key}:other`, field: field.name, lost: null });
     }
@@ -547,6 +549,7 @@ const TYPE_NAMES: Record<DatasetFieldType, string> = {
   url: "URL",
   relation: "relation",
   attachment: "attachment",
+  vector: "vector",
   button: "button",
 };
 export type CollectionChangeIcon = "add" | "rename" | "remove" | "code" | "rule" | "data";

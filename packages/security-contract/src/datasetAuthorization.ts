@@ -500,6 +500,7 @@ export function assessAppDatasetDrift(
         if (!oldF || !nextF) continue;
         if (
           oldF.type !== nextF.type ||
+          oldF.dimensions !== nextF.dimensions ||
           oldF.relation?.many !== nextF.relation?.many ||
           oldF.relation?.tableId !== nextF.relation?.tableId ||
           oldF.relation?.fieldId !== nextF.relation?.fieldId ||

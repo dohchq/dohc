@@ -71,9 +71,11 @@ function valueType(definition: TypesDefinition, field: DatasetColumnField) {
           ? union(field.options!, "string")
           : field.type === "multi-select"
             ? `Array<${union(field.options!, "string")}>`
-            : target
-              ? `${relation.many ? "Array<" : ""}${target.type === "number" ? "number" : "string"}${relation.many ? ">" : ""}`
-              : "string";
+            : field.type === "vector"
+              ? "number[]"
+              : target
+                ? `${relation.many ? "Array<" : ""}${target.type === "number" ? "number" : "string"}${relation.many ? ">" : ""}`
+                : "string";
   return field.required ? type : `${type} | null`;
 }
 

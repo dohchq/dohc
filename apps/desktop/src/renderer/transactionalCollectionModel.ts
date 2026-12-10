@@ -117,14 +117,24 @@ export function display(value: AppBackendJson | undefined): string {
   return typeof value === "object" ? JSON.stringify(value) : String(value);
 }
 export function supportsInput(field: TransactionalField): boolean {
-  return field.type !== "relation" && field.type !== "attachment";
+  return field.type !== "relation" && field.type !== "attachment" && field.type !== "vector";
 }
 export function supportsSort(field: TransactionalField): boolean {
-  return field.type !== "attachment" && field.type !== "multi-select" && !field.relation?.many;
+  return (
+    field.type !== "attachment" &&
+    field.type !== "multi-select" &&
+    field.type !== "vector" &&
+    !field.relation?.many
+  );
 }
 /** What a field's stored values mean: two definitions with one shape read the same values the same way. A rename or `required` keeps it. */
 export function fieldShape(field: TransactionalField): string {
-  return JSON.stringify([field.type, field.options ?? null, field.relation ?? null]);
+  return JSON.stringify([
+    field.type,
+    field.options ?? null,
+    field.relation ?? null,
+    field.dimensions ?? null,
+  ]);
 }
 /**
  * Whether a value typed under one definition of a field can't be saved under
