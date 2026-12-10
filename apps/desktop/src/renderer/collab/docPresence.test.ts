@@ -652,6 +652,74 @@ describe("doc presence state", () => {
       expect(lastNames(presence.onPeers)).toEqual(["Bob"]);
     },
   );
+
+  it("throttles rapid local cursor updates with leading+trailing flush and clears timer on destroy", async () => {
+    vi.useFakeTimers();
+    try {
+      const published: Array<{ state: { update: string } }> = [];
+      const transport: PresenceTransport = {
+        async publish(input) {
+          published.push(input as { state: { update: string } });
+          return { version: published.length, peers: [] };
+        },
+        async leave() {},
+        poll: ({ signal }) =>
+          new Promise((resolve) => {
+            signal.addEventListener("abort", () => resolve({ version: 0, peers: [] }), {
+              once: true,
+            });
+          }),
+      };
+      const doc = new Y.Doc();
+      const binding = bindDocPresence({
+        doc,
+        transport,
+        topic: "notes/a.md",
+        clientId: "me",
+        user: { name: "Me" },
+        onPeers: vi.fn(),
+      });
+      await flush();
+      expect(published).toHaveLength(1);
+
+      const move = (clock: number) => ({
+        anchor: { tname: "body", item: { client: 1, clock } },
+        head: { tname: "body", item: { client: 1, clock } },
+      });
+      // Leading edge fires immediately.
+      binding.awareness.setLocalStateField("cursor", move(1));
+      await flush();
+      expect(published).toHaveLength(2);
+
+      // Burst inside 100ms coalesces without extra publishes.
+      await vi.advanceTimersByTimeAsync(20);
+      binding.awareness.setLocalStateField("cursor", move(2));
+      await vi.advanceTimersByTimeAsync(30);
+      binding.awareness.setLocalStateField("cursor", move(3));
+      await flush();
+      expect(published).toHaveLength(2);
+
+      // Trailing edge flushes the latest cursor at 100ms.
+      await vi.advanceTimersByTimeAsync(50);
+      await flush();
+      expect(published).toHaveLength(3);
+      const probeDoc = new Y.Doc();
+      const probe = new Awareness(probeDoc);
+      applyAwarenessUpdate(probe, Buffer.from(published[2]!.state.update, "base64"), "test");
+      expect(probe.getStates().get(doc.clientID)?.cursor).toEqual(move(3));
+      probe.destroy();
+      probeDoc.destroy();
+
+      // Pending trailing timer is cancelled on destroy.
+      binding.awareness.setLocalStateField("cursor", move(4));
+      await binding.destroy();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(published).toHaveLength(3);
+      doc.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("note presence", () => {

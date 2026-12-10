@@ -283,12 +283,13 @@ describe("Excalidraw presence", () => {
     receiverDoc.destroy();
   });
 
-  it("drops non-finite pointers and limits cursor publishes to 33ms", async () => {
+  it("drops non-finite pointers and limits cursor publishes to 66ms without stacking doc throttle", async () => {
     const relay = sharedRelay();
     const api = fakeApi();
     const doc = new Y.Doc();
     let now = 0;
     const timers: Array<() => void> = [];
+    const delays: number[] = [];
     const binding = bindExcalidrawPresence({
       doc,
       transport: relay.make(),
@@ -298,7 +299,8 @@ describe("Excalidraw presence", () => {
       getApi: () => api.api,
       scheduler: {
         now: () => now,
-        schedule: (callback) => {
+        schedule: (callback, delayMs) => {
+          delays.push(delayMs);
           timers.push(callback);
           return 1;
         },
@@ -324,8 +326,19 @@ describe("Excalidraw presence", () => {
     });
     await flush();
     expect(relay.publishes() - initialPublishes).toBe(1);
+    expect(delays).toEqual([66]);
 
+    // Still inside the 66ms window at 33ms: coalesced into the pending trailing timer.
     now = 33;
+    binding.updatePointer({
+      pointer: { x: 3, y: 3, tool: "pointer" },
+      button: "up",
+    });
+    await flush();
+    expect(relay.publishes() - initialPublishes).toBe(1);
+
+    // At 66ms, the trailing publish goes straight to the transport with no stacked 100ms doc throttle.
+    now = 66;
     timers.shift()?.();
     await flush();
     expect(relay.publishes() - initialPublishes).toBe(2);

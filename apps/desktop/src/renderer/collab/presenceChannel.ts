@@ -211,6 +211,7 @@ export function createPresenceChannel(options: PresenceChannelOptions): Presence
 
   function startPublish(): Promise<void> {
     if (stopped) return Promise.resolve();
+    clearHeartbeat();
     const publish: Promise<void> = (async () => {
       try {
         const snapshot = await options.transport.publish({
@@ -225,6 +226,7 @@ export function createPresenceChannel(options: PresenceChannelOptions): Presence
       }
     })().finally(() => {
       if (activePublish === publish) activePublish = null;
+      if (!stopped && !queuedPublish) scheduleHeartbeat();
     });
     activePublish = publish;
     inFlightPublish = publish;
@@ -246,10 +248,17 @@ export function createPresenceChannel(options: PresenceChannelOptions): Presence
     return startPublish();
   }
 
+  function clearHeartbeat(): void {
+    if (heartbeatTimer !== null) clearTimeout(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+
   function scheduleHeartbeat(): void {
+    clearHeartbeat();
     if (stopped) return;
     heartbeatTimer = setTimeout(() => {
-      void publishNow().finally(scheduleHeartbeat);
+      heartbeatTimer = null;
+      void publishNow();
     }, heartbeatMs);
   }
 
@@ -282,7 +291,6 @@ export function createPresenceChannel(options: PresenceChannelOptions): Presence
   // Kick off: immediate publish, then heartbeat + poll loop.
   void publishNow().then(() => {
     if (stopped) return;
-    scheduleHeartbeat();
     loopDone = pollLoop();
   });
 
@@ -294,7 +302,7 @@ export function createPresenceChannel(options: PresenceChannelOptions): Presence
     async stop() {
       if (!stopped) {
         stopped = true;
-        if (heartbeatTimer) clearTimeout(heartbeatTimer);
+        clearHeartbeat();
         if (retryTimer) clearTimeout(retryTimer);
         // Release a pending retry sleep so the loop observes `stopped` and
         // returns; clearing the timer alone would strand it forever.

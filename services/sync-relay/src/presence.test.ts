@@ -47,6 +47,73 @@ describe("PresenceHub", () => {
     expect(hub.snapshot("ws:w:general", 8000).peers).toHaveLength(1); // 8000-4000<5000
   });
 
+  it("refreshes TTL on an unchanged heartbeat without bumping version or waking parked waiters", async () => {
+    const hub = new PresenceHub({ entryTtlMs: 5_000 });
+    const scope = "ws:w:general";
+    const seed = hub.publish(scope, "alice", "tab1", { a: 1, b: [2, { c: 3 }] }, 1_000, "sh-1");
+    let woke = false;
+    const controller = new AbortController();
+    const waiting = hub
+      .wait(scope, seed.version, { holdMs: 60_000, nowMs: 1_001, signal: controller.signal })
+      .then((snap) => {
+        woke = true;
+        return snap;
+      });
+
+    // Identical state (different key order) refreshes TTL without bumping version or waking waiters.
+    const heartbeat = hub.publish(
+      scope,
+      "alice",
+      "tab1",
+      { b: [2, { c: 3 }], a: 1 },
+      4_000,
+      "sh-1",
+    );
+    await Promise.resolve();
+    expect(heartbeat.version).toBe(seed.version);
+    expect(woke).toBe(false);
+    expect(hub.stats().waiters).toBe(1);
+    // Original entry (t=1000) would have expired at t=6000; refreshed entry (t=4000) survives to t=8000.
+    expect(hub.snapshot(scope, 8_000).peers).toHaveLength(1);
+
+    controller.abort();
+    await waiting;
+    hub.dispose();
+  });
+
+  it("bumps version and wakes parked waiters when state or shareId changes", async () => {
+    const hub = new PresenceHub({ entryTtlMs: 5_000 });
+    const scope = "ws:w:general";
+    const seed = hub.publish(scope, "alice", "tab1", { state: "viewing" }, 1_000, "sh-1");
+
+    const waitState = hub.wait(scope, seed.version, { holdMs: 60_000, nowMs: 1_001 });
+    const afterState = hub.publish(scope, "alice", "tab1", { state: "typing" }, 2_000, "sh-1");
+    expect(afterState.version).toBe(seed.version + 1);
+    expect((await waitState).version).toBe(afterState.version);
+
+    const waitShare = hub.wait(scope, afterState.version, { holdMs: 60_000, nowMs: 2_001 });
+    const afterShare = hub.publish(scope, "alice", "tab1", { state: "typing" }, 3_000, "sh-2");
+    expect(afterShare.version).toBe(afterState.version + 1);
+    expect((await waitShare).version).toBe(afterShare.version);
+    hub.dispose();
+  });
+
+  it("bumps version and wakes parked waiters when an unchanged heartbeat prunes an expired peer", async () => {
+    const hub = new PresenceHub({ entryTtlMs: 5_000 });
+    const scope = "ws:w:general";
+    hub.publish(scope, "alice", "tab1", { state: "viewing" }, 1_000);
+    const seed = hub.publish(scope, "bob", "tab1", { state: "viewing" }, 3_000);
+    const waiting = hub.wait(scope, seed.version, { holdMs: 60_000, nowMs: 3_001 });
+
+    // At t=6500 alice (t=1000) is expired while bob (t=3000) sends an unchanged heartbeat.
+    const after = hub.publish(scope, "bob", "tab1", { state: "viewing" }, 6_500);
+    expect(after.version).toBe(seed.version + 1);
+    const woke = await waiting;
+    expect(woke.version).toBe(after.version);
+    expect(woke.peers.map((p) => p.userId)).toEqual(["bob"]);
+    hub.dispose();
+  });
+
   it("returns immediately from wait when the scope already advanced", async () => {
     const hub = new PresenceHub();
     const first = hub.publish("ws:w:general", "alice", "tab1", {}, 1000);

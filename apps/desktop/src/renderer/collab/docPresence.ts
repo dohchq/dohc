@@ -98,6 +98,7 @@ interface DocPresenceOptions {
   user: DocPresenceUser;
   onPeers: (peers: PresencePeer[]) => void;
   awareness?: SnapshotAwareness;
+  throttleMs?: number;
 }
 
 // The relay admits cursor ends that name no type, name or item, which Yjs cannot decode.
@@ -148,18 +149,18 @@ export function bindDocPresence(options: DocPresenceOptions): DocPresenceBinding
   awareness.setLocalStateField("user", options.user);
 
   // Encode only cursor/drawing fields. Local presentation stays on this device.
-  const encodedLocalState = (): string => {
-    const full = awareness.getLocalState();
-    const clean = Object.fromEntries(
-      Object.entries(full ?? {}).filter(([key]) =>
+  const cleanLocalState = (): Record<string, unknown> =>
+    Object.fromEntries(
+      Object.entries(awareness.getLocalState() ?? {}).filter(([key]) =>
         ["cursor", "pointer", "button", "selectedElementIds"].includes(key),
       ),
     );
+  const encodedLocalState = (): string => {
     return bytesToBase64(
       encodeAwarenessUpdate(
         awareness,
         [awareness.clientID],
-        new Map([[awareness.clientID, clean]]),
+        new Map([[awareness.clientID, cleanLocalState()]]),
       ),
     );
   };
@@ -203,6 +204,11 @@ export function bindDocPresence(options: DocPresenceOptions): DocPresenceBinding
             sessionToken: peer.sessionToken,
             paletteSlot: peer.paletteSlot,
           };
+          // Relay snapshots keep stationary peers alive without clock bumps, so
+          // restore a locally timed-out live slot and refresh its awareness timestamp.
+          if (remoteClients.has(state.yc) && !awareness.getStates().has(state.yc)) {
+            awareness.meta.delete(state.yc);
+          }
           applyAwarenessUpdate(
             awareness,
             modifyAwarenessUpdate(update, (state) =>
@@ -212,6 +218,8 @@ export function bindDocPresence(options: DocPresenceOptions): DocPresenceBinding
             ),
             "presence-remote",
           );
+          const meta = awareness.meta.get(state.yc);
+          if (meta && awareness.getStates().has(state.yc)) meta.lastUpdated = Date.now();
           // Yjs ignores a frame at the clock it holds, but the relay's name and colour can change.
           const remote = awareness.getStates().get(state.yc);
           if (
@@ -248,6 +256,7 @@ export function bindDocPresence(options: DocPresenceOptions): DocPresenceBinding
     options.onPeers(peers.filter((peer) => !peer.isSelf));
   };
 
+  let lastPublishedClean = JSON.stringify(cleanLocalState());
   let channel: PresenceChannel | null = createPresenceChannel({
     transport: options.transport,
     topic: options.topic,
@@ -256,11 +265,31 @@ export function bindDocPresence(options: DocPresenceOptions): DocPresenceBinding
     onPeers,
   });
 
+  const throttleMs = options.throttleMs ?? 100;
+  let lastPublishAt = Number.NEGATIVE_INFINITY;
+  let throttleTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearThrottle = (): void => {
+    if (throttleTimer !== null) clearTimeout(throttleTimer);
+    throttleTimer = null;
+  };
+  const flushLocalState = (): void => {
+    clearThrottle();
+    const serialized = JSON.stringify(cleanLocalState());
+    if (!channel || serialized === lastPublishedClean) return;
+    lastPublishedClean = serialized;
+    lastPublishAt = Date.now();
+    channel.setState(localState());
+  };
+
   // Re-publish when the local awareness state changes (cursor move, etc.), so
   // peers track this client's caret without waiting for the heartbeat.
   const onLocalChange = (_changes: unknown, origin: unknown): void => {
-    if (origin === "presence-remote") return; // don't echo applied remote state
-    channel?.setState(localState());
+    if (origin === "presence-remote" || !channel) return;
+    const elapsed = Date.now() - lastPublishAt;
+    if (throttleMs <= 0 || elapsed >= throttleMs) flushLocalState();
+    else if (throttleTimer === null && JSON.stringify(cleanLocalState()) !== lastPublishedClean) {
+      throttleTimer = setTimeout(flushLocalState, throttleMs - elapsed);
+    }
   };
   awareness.on("update", onLocalChange);
 
@@ -268,6 +297,7 @@ export function bindDocPresence(options: DocPresenceOptions): DocPresenceBinding
     awareness,
     destroy() {
       awareness.off("update", onLocalChange);
+      clearThrottle();
       const stopped = channel?.stop() ?? Promise.resolve();
       channel = null;
       if (options.awareness) {
