@@ -633,6 +633,20 @@ it("pauses at ingress once its Collection is archived, and resumes only after a 
   expect((await f.create({ name: "Third hook" })).status).toBe(409);
 });
 
+it("checks a broken target only after the rate limit, and only when resuming", async () => {
+  const f = await setup();
+  const { token, webhook } = await f.created();
+  for (let post = 0; post < 30; post++)
+    expect((await f.post(token, JSON.stringify({ name: `Order ${post}` }))).status).toBe(202);
+  f.host.archiveDataset(owner, scope);
+  // A flood answers 429 before any target check, so it does no work and pauses nothing.
+  expect((await f.post(token, JSON.stringify({ name: "Flood" }))).status).toBe(429);
+  expect(f.webhookRow(webhook.webhookId)).toMatchObject({ paused: 0 });
+  // Renaming an active webhook isn't a resume, so it doesn't answer with the target's problem.
+  expect((await f.patch(webhook.webhookId, { name: "Orders hook, renamed" })).status).toBe(200);
+  expect(f.notices()).toEqual([]);
+});
+
 it("leaves a pause or fence that lands after the claim to the drain, with no Notice", async () => {
   const f = await setup();
   const { token, webhook } = await f.created();

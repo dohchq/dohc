@@ -431,7 +431,8 @@ export function assessAppDatasetDrift(
         push(`Action "${label}" no longer returns ${names || "some fields"}.`);
       }
     }
-    // No app may run a webhook action, whatever its scope.
+    // No app may run a webhook action, whatever its scope. This stays above the link checks:
+    // the action is already incompatible, so its fields need no check.
     if (next.access === "webhook") {
       push(`Action "${label}" changed who can run it.`);
       continue;
