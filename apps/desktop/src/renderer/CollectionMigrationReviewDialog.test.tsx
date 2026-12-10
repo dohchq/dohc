@@ -402,7 +402,11 @@ describe("CollectionMigrationReviewDialog", () => {
       "bg-danger-fill",
     );
     expect(screen.queryByText(/reverse rule changes/i)).toBeNull();
-    expect(screen.getAllByText(/You can undo this change from History until a record is saved after it\./).length).toBe(1);
+    expect(
+      screen.getAllByText(
+        /You can undo this change from History until a record is saved after it\./,
+      ).length,
+    ).toBe(1);
   });
   it("points an Admin to nothing only the Owner has, and stops a former Admin from approving", () => {
     const destructive = prep();

@@ -2123,11 +2123,7 @@ it("undoes the latest rules change through the owner route", async () => {
   const head = async () =>
     ((await (await f.http(`${f.path}/replica/capture`)).json()) as { head: unknown }).head;
   const prepare = async (body: Record<string, unknown>, authorization?: string) =>
-    f.http(
-      `${f.path}/prepare-migration`,
-      body,
-      authorization ? { authorization } : undefined,
-    );
+    f.http(`${f.path}/prepare-migration`, body, authorization ? { authorization } : undefined);
   const nextSource = operationSource.replace("ORDER BY id", "ORDER BY name");
   const next = describeDatasetRevision({
     definition,

@@ -1338,9 +1338,9 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           directory,
           checkpointPath,
           schemaSql: checkpoint.schemaSql,
-          tables: parseDatasetRevision(
-            JSON.parse(checkpoint.definitionJson),
-          ).definition.tables.map((table) => table.sqlName),
+          tables: parseDatasetRevision(JSON.parse(checkpoint.definitionJson)).definition.tables.map(
+            (table) => table.sqlName,
+          ),
           ownership: { root: owner.root, session: owner.session },
           scope: {
             workspaceId: checkpoint.cursor.workspaceId,

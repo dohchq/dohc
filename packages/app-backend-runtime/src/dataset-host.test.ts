@@ -1097,7 +1097,12 @@ it("undoes the latest migration for the Owner only, until a record is saved afte
   await expect(
     f.host.prepareMigration("owner", {
       ...undo(),
-      revision: describeDatasetRevision({ definition, revision: 3, schemaSql, operationSource: source2 }),
+      revision: describeDatasetRevision({
+        definition,
+        revision: 3,
+        schemaSql,
+        operationSource: source2,
+      }),
       operationSource: source2,
     }),
   ).rejects.toThrow("Undoing a change restores the rules it replaced.");

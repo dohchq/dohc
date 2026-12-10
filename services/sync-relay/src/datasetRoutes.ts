@@ -730,10 +730,7 @@ export function createDatasetRoutes(
               "operationSource",
               ...(route.action === "prepare-migration" ? ["expected", "migrationSql"] : []),
             ],
-            [
-              "capacityBytes",
-              ...(route.action === "activate" ? ["approvalAgent"] : ["restore"]),
-            ],
+            ["capacityBytes", ...(route.action === "activate" ? ["approvalAgent"] : ["restore"])],
           );
           let revision;
           try {
