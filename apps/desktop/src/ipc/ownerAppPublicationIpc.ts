@@ -1072,8 +1072,10 @@ export function createOwnerAppPublicationHandler<
           throw new Error("dohc could not capture this app. Restart dohc and try again.");
         const { candidate } = prepared;
         assertPreparing();
+        const expected = await liveVersion(input);
+        assertPreparing();
         const publishEnvelopeBytes = Buffer.byteLength(
-          JSON.stringify(publishBody(input, prepared.generation, candidate, null)),
+          JSON.stringify(publishBody(input, prepared.generation, candidate, expected)),
           "utf8",
         );
         if (
@@ -1084,8 +1086,6 @@ export function createOwnerAppPublicationHandler<
             "This app exceeds the supported publication size. Choose a smaller build.",
           );
         }
-        const expected = await liveVersion(input);
-        assertPreparing();
         if (!grant) return await remember(prepared, input, undefined, "workspace", expected);
         if (!["view", "comment", "edit"].includes(grant.access))
           throw new Error("This app link access is unavailable.");

@@ -467,7 +467,8 @@ export function publishAppPublication(
       ); // A retry never reactivates a withdrawn publication.
     }
     assertPublishingNotHeld(storage, owner.ownerUserId);
-    const createdAtMs = Math.max(now, newestCreatedAtMs);
+    // A shared update is strictly newer, so every reader picks the same current version.
+    const createdAtMs = Math.max(now, own ? newestCreatedAtMs : newestCreatedAtMs + 1);
     putPublicationBlob(storage, owner.workspaceId, manifestHash, bytes, now);
     storage.db
       .prepare(`INSERT INTO sync_relay_app_publications(publication_id,workspace_id,share_id,grant_id,grant_generation,owner_user_id,manifest_sha256,created_at_ms,active,authority_revision,audience,app_root,owner_state)

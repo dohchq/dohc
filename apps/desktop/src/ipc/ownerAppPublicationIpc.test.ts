@@ -816,15 +816,54 @@ describe("owner app publication", () => {
       expect(h.relay.mock.calls[0]![2]?.method).toBeUndefined();
     },
   );
-  it.each([-1, 0, 1])(
-    "checks the complete publication envelope at the byte limit %+i",
-    async (offset) => {
-      const baseline = harness();
+  it.each([
+    [-1, false],
+    [0, false],
+    [1, false],
+    [0, true],
+    [1, true],
+  ])(
+    "checks the complete publication envelope at the byte limit %i, with a live version: %s",
+    async (offset, live) => {
+      /** A version already live on the link, so the publish names it as the one it replaces. */
+      const withLive = (h: ReturnType<typeof harness>) => {
+        const original = h.relay.getMockImplementation()!;
+        if (live)
+          h.relay.mockImplementation(async (...args) =>
+            args[1].includes("/app-publications?")
+              ? {
+                  publications: [
+                    {
+                      publicationId: "b".repeat(64),
+                      authorityRevision: 1,
+                      shareId: "s",
+                      grantId: "g",
+                      appRoot: "app",
+                      sourceRevision: "c".repeat(64),
+                      active: true,
+                      audience: "link",
+                      datasetCapabilities: [],
+                      collectionCapability: null,
+                      linkCurrent: true,
+                      manifestUnavailable: false,
+                      createdAtMs: 1,
+                    },
+                  ],
+                  nextCursor: null,
+                }
+              : original(...args),
+          );
+        return h;
+      };
+      const baseline = withLive(harness());
       await baseline.approve(await baseline.prepare());
       const baselineBody = String(baseline.relay.mock.calls.at(-1)![2]!.body);
+      expect(JSON.parse(baselineBody).expectedCurrentPublicationId).toBe(
+        live ? "b".repeat(64) : null,
+      );
       const targetBytes = APP_PUBLICATION_MAX_REQUEST_BYTES + offset;
       const paddingBytes = targetBytes - Buffer.byteLength(baselineBody, "utf8");
-      const h = harness();
+      const h = withLive(harness());
       h.compile.mockImplementationOnce(async (request) => {
         const built = await compileClosedApp(request);
         built.compiler.version += "x".repeat(paddingBytes);
@@ -833,7 +872,11 @@ describe("owner app publication", () => {
       if (offset > 0) {
         await expect(h.prepare()).rejects.toThrow("supported publication size");
         expect(h.upload).not.toHaveBeenCalled();
-        expect(h.relay.mock.calls.every((call) => call[1].endsWith("/shares/links"))).toBe(true);
+        expect(
+          h.relay.mock.calls.every(
+            (call) => call[1].endsWith("/shares/links") || call[1].includes("/app-publications?"),
+          ),
+        ).toBe(true);
         return;
       }
       const prepared = await h.prepare();

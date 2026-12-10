@@ -1936,6 +1936,13 @@ it("refuses an update that would replace a version someone else shared first", (
   expect(version("v2", 13, v1).publicationId).toBe(v2);
 });
 
+it("gives a shared update a newer time than the version it replaces, even in the same millisecond", () => {
+  const f = linkFixture(),
+    v1 = f.published;
+  const v2 = linkVersions(f)("v2", v1.createdAtMs, v1.publicationId);
+  expect(v2.createdAtMs).toBeGreaterThan(v1.createdAtMs);
+});
+
 it("stops an old app link when its newest version is unpublished or taken down", async () => {
   const f = linkFixture(),
     version = linkVersions(f);
