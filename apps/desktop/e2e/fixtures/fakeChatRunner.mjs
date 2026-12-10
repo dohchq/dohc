@@ -30,7 +30,7 @@ const threadId = process.env.DOHC_CHAT_THREAD;
 const runId = process.env.DOHC_RUN_ID;
 // A reply-only Codex run also turns off each MCP server the person's config
 // names, web search, the command run after each turn, sub-agents, and these features
-// (codexRunConfig.ts), and loads no saved command rules (agentToolCatalog.ts).
+// (codexRunConfig.ts), and loads no saved command rules (codexTool.ts).
 // A reply-only run also turns off the shell and view_image.
 const READ_ONLY_DISABLED_FEATURES = [
   "plugins",

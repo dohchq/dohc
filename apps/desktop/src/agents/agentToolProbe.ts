@@ -73,39 +73,7 @@ export function parseToolVersion(stdout: string): string | null {
 }
 
 export function parseAgentAuth(tool: AgentToolId, output: ProbeOutput): AgentToolDetection["auth"] {
-  if (tool === "claude") {
-    try {
-      const value: unknown = JSON.parse(output.stdout);
-      if (typeof value === "object" && value !== null && "loggedIn" in value) {
-        if (value.loggedIn === true && output.exitCode === 0) return "signed-in";
-        if (value.loggedIn === false) return "signed-out";
-      }
-    } catch {
-      /* An unreadable probe is not evidence of sign-out. */
-    }
-  }
-  const text = `${output.stdout}\n${output.stderr}`.replace(/\x1b\[[0-9;]*m/gu, "");
-  if (tool === "codex") {
-    // Codex 0.164 and later say "API key configured" for a saved API key.
-    if (output.exitCode === 0 && /Logged in using |API key configured/u.test(text))
-      return "signed-in";
-    if (/Not logged in/iu.test(text)) return "signed-out";
-  }
-  if (tool === "cursor") {
-    try {
-      const value: unknown = JSON.parse(output.stdout);
-      if (typeof value === "object" && value !== null && "isAuthenticated" in value) {
-        if (value.isAuthenticated === true && output.exitCode === 0) return "signed-in";
-        if (value.isAuthenticated === false) return "signed-out";
-      }
-    } catch {
-      /* Older versions may not support JSON status. */
-    }
-  }
-  // Stored provider credentials do not prove that a provider will accept them.
-  if (tool === "opencode" && output.exitCode === 0 && /\b[1-9]\d* credentials?\b/u.test(text))
-    return "credentials-found";
-  return "unknown";
+  return AGENT_TOOLS.find((item) => item.id === tool)!.auth(output);
 }
 
 export async function probeAgentTools(deps: AgentProbeDependencies): Promise<AgentToolDetection[]> {
