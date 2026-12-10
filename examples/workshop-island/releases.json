@@ -189,7 +189,8 @@
         "The keeper guides you step by step, and never repeats or misplaces a line.",
         "The boat is drawn to scale, and the ending waits for you.",
         "Drawing is about 10 times faster on computers without graphics acceleration.",
-        "Tock, Wren's robot, can pass the island's jobs to your agent."
+        "Tock, Wren's robot, can pass the island's jobs to your agent.",
+        "The island plays on your phone, with touch controls."
       ],
       "collection": "47cf212bc5c0d6bdd7809a563e445ecd3f019b15d97469b9048c2ad17d3e1ff5",
       "world": {
@@ -222,13 +223,13 @@
         }
       },
       "files": {
-        "README.md": "0986f256363796d7cc37177a65e891c90266a583ad1b6b61a132ad6d0e47f7f3",
+        "README.md": "a07984dd4f634874ee2f64b45fcc38fbad9518c8b089f054ffc8219306fcc35a",
         "app.publish.json": "ac1fccc9705fced55dfb3821592f5d08022e25491e0be22d321818d0e821c08b",
         "dataset.json": "d5b63170a0d12020d5558a104d565ba96bb480501491d45d36636632d0d01fa6",
         "game/art.ts": "d7e82a1c8aa78b90b003cf8b49fa75efa06edd3bdbe9595112c540fb4332f150",
         "game/audio.ts": "49c5948e4fb00efc10d3ad3b433f4da0c602ddcbf2d0360d91ae77cac358563d",
         "game/bottles.ts": "67b40649bcb444e34fd41e1464a37af8b091d761d2d469f6548c920993972a9a",
-        "game/crates.ts": "ab03781476e899121fcb7269ba92f0c5582d140fed23fd3898880d1ba82d42b4",
+        "game/crates.ts": "c1b120cc35f73f439aa217718b3d8cac38e070a992dd8fceb043d9c59ba97bb9",
         "game/game.ts": "1d1841f842dd7c2dedc70f40f6a409eb3122ff19fc6bbca74411a269a82ec49b",
         "game/host.ts": "8d9a397064485dd02a891d8badfee7624c352ec789f90b685433d48d38fcee4d",
         "game/keeper.ts": "4dba28210bcffe3bc0f3b7d7049f3ac28616ef9762eece1f43df75a580af7b21",
@@ -236,16 +237,17 @@
         "game/map.ts": "9fc9373569b11e15a215a207c60b3478366e266e718e086cbafdbb3085978590",
         "game/opening.ts": "7e997a755be5e67018b8e932d244a757529f52067163d590b51d613d7d466af1",
         "game/pace.ts": "a4f7bea5eb569e3f63dc8b629192def5f0c6e484c9db1713eafc4cf915838ef0",
+        "game/phone.ts": "790af0295b808fdcac3bef1e7aa7591db69a4d6928fb21f2ef163da32fd0211d",
         "game/progress.ts": "be8002d768c0f6f158033a9ba85f51d140cccb8ac894cac0a2336eec5ea53fcf",
-        "game/render.ts": "320537a864bf28fd7cb091eaae608fbea16ee39d8a3d0a482fcca1d98a63b4e2",
+        "game/render.ts": "8cd0fa3107e9ac9dc20599b85d87c0995f934ea59aae9753832c0927ea81ee6e",
         "game/scene.ts": "efb382e0c1ad83c3bef76dc6b0a22521f6e82aefb1803d6ea5cc5f5519a1fbd7",
         "game/types.ts": "b10411f2579b92da8f37201b4cc1974985dee5b3f7698f4facf0dc1e2ef78e10",
         "game/world.ts": "cf3a8b7f8c835ecaf567741084fbaa1fdf489995003c881125f59b63dc6e343f",
         "game/writer.ts": "644eb5fbc20bfb9b1d9338853d74cc8d1e596251111471a77dd49e1f87a26393",
-        "index.tsx": "b4217b3e988ba4361d6413dc80f038a4d54c4ed869b327f95a24e7df6a075ce7",
+        "index.tsx": "23f40b022063e477007d4a118c7804de13fba0fc0bf90fd5cd3be5ed655f5013",
         "operations.js": "e50f224684e1fcc68fbf854e00348cf6c77be41824593d76b306e4fc3fbe5c6a",
         "schema.sql": "8c7b02a4ff06d86b145b4d755733fd42ca070c072e057e30be33f573cee3dd00",
-        "styles.css": "3eb8683eb1a0c273249707930ee3471696a057cd5e62d2d1d23f1388270ab8f1",
+        "styles.css": "e71d16778dae8422f1d361550c9169895e3ad2167ac221dcc54cfb7842791f67",
         "world.json": "11b8060497b69f84a51e191f2089675d53d20b6c6aae4acf6c1bb7fae6c7069d"
       }
     }
