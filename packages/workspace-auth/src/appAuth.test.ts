@@ -326,15 +326,17 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
   });
 
   it("sends at most 200 codes an hour for one owner's apps, in every workspace", async () => {
-    for (let i = 0; i < 200; i++) {
-      const answer = await send({
-        workspaceId: `ws-${i % 7}`,
-        appScopeId: `app-${i}`,
-        email: `w${i}@example.test`,
-        clientAddress: `192.0.2.${Math.floor(i / 20)}`,
-      });
-      expect(answer.ok).toBe(true);
-    }
+    const answers = await Promise.all(
+      Array.from({ length: 200 }, (_, i) =>
+        send({
+          workspaceId: `ws-${i % 7}`,
+          appScopeId: `app-${i}`,
+          email: `w${i}@example.test`,
+          clientAddress: `192.0.2.${Math.floor(i / 20)}`,
+        }),
+      ),
+    );
+    expect(answers.filter((answer) => !answer.ok)).toEqual([]);
     const refused = await send({
       workspaceId: "ws-new",
       email: "w200@example.test",
