@@ -2,7 +2,7 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { NoticeRow } from "../../ipc/bridgeContract";
+import type { NoticeRow, SyncStatusResult } from "../../ipc/bridgeContract";
 import {
   NoticeCenter,
   WorkspaceErrorToast,
@@ -293,6 +293,55 @@ describe("notice center", () => {
     );
     expect(onDismissWorkspaceError).toHaveBeenCalledWith("shell-error-1");
   });
+
+  // A workspace switch remounts Notices before its first status read answers.
+  // Live editing, refusals and a declined file each warn at once.
+  const warnedStatus = (headBlobSha256 = "a".repeat(64)): SyncStatusResult => ({
+    ...liveDeliveryStatus("retrying", "session-host-refused"),
+    hasOwnerLiveRefusals: true,
+    sharingDeclined: [declined({ headBlobSha256 })],
+  });
+  async function closeEveryWarning(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByRole("button", { name: "Dismiss live editing notice" }));
+    await user.click(screen.getByRole("button", { name: "Dismiss live editing refusals notice" }));
+    await user.click(screen.getByTestId("notice-center-toggle"));
+    await user.click(screen.getByTestId("notice-sharing-declined-main:object-1-dismiss"));
+    await user.click(screen.getByTestId("notice-center-toggle"));
+  }
+  const statusToasts = () =>
+    ["owner-live-delivery-toast", "owner-live-refusals-toast", "sharing-declined-toast"].filter(
+      (id) => screen.queryByTestId(id),
+    );
+
+  it("keeps closed status toasts and a dismissed row away when a workspace switch remounts Notices", async () => {
+    const user = userEvent.setup();
+    const first = renderNotices({ syncStatus: warnedStatus() });
+    await closeEveryWarning(user);
+    first.unmount();
+
+    const { rerender } = renderNotices({ syncStatus: null });
+    rerender(noticeElement({ syncStatus: warnedStatus() }));
+    expect(statusToasts()).toEqual([]);
+    await user.click(screen.getByTestId("notice-center-toggle"));
+    expect(screen.getByTestId("notice-owner-live-delivery")).toBeTruthy();
+    expect(screen.getByTestId("notice-owner-live-refusals")).toBeTruthy();
+    expect(screen.queryByTestId("notice-sharing-declined-main:object-1")).toBeNull();
+  });
+
+  it("announces again after a remount once the warnings end or the file is saved again", async () => {
+    const user = userEvent.setup();
+    const first = renderNotices({ syncStatus: warnedStatus() });
+    await closeEveryWarning(user);
+    first.unmount();
+
+    const { rerender } = renderNotices({ syncStatus: liveDeliveryStatus("active") });
+    rerender(noticeElement({ syncStatus: warnedStatus("b".repeat(64)) }));
+    expect(statusToasts()).toEqual([
+      "owner-live-delivery-toast",
+      "owner-live-refusals-toast",
+      "sharing-declined-toast",
+    ]);
+  });
 });
 
 function sentRow(
@@ -320,5 +369,37 @@ function sentRow(
     folder,
     openable: true,
     retryable: false,
+  };
+}
+
+function liveDeliveryStatus(
+  ownerLiveDelivery: NonNullable<SyncStatusResult["ownerLiveDelivery"]>,
+  ownerLiveDeliveryReason?: SyncStatusResult["ownerLiveDeliveryReason"],
+): SyncStatusResult {
+  return {
+    state: "synced",
+    pendingChangeCount: 0,
+    lastSyncedAtMs: null,
+    liveSessionsGeneration: 0,
+    historyRecordingUnavailable: false,
+    historyShareView: false,
+    ownerLiveDelivery,
+    ...(ownerLiveDeliveryReason ? { ownerLiveDeliveryReason } : {}),
+  };
+}
+
+type SharingDeclined = NonNullable<SyncStatusResult["sharingDeclined"]>[number];
+
+function declined(overrides: Partial<SharingDeclined> = {}): SharingDeclined {
+  return {
+    path: "notes/large.md",
+    objectId: "object-1",
+    versionId: "main",
+    lineagePruned: false,
+    headBlobSha256: "a".repeat(64),
+    constraint: "MAX_YDOC_UPDATE_BYTES",
+    limitBytes: 262_144,
+    observedBytes: 280_001,
+    ...overrides,
   };
 }
