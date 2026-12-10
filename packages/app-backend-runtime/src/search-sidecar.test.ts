@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readdir, rm, stat } from "node:fs/promises";
+import { mkdtemp, mkdir, open as openFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -168,10 +168,11 @@ describe("ctx.search.fts", () => {
       expect(ids(await s.search("tags", "same"))).toEqual(["beta"]);
       expect(ids(await s.search("tags", "other"))).toEqual(["Alpha"]);
       // A key whose case changes across commits keeps one indexed record, and catches up:
-      // a rebuild would replace the index file.
-      const index = async () =>
-        (await stat(join(root, "1", "search.sqlite"), { bigint: true })).ino;
-      const built = await index();
+      // a rebuild would replace the index file. Holding it open keeps its inode from reuse.
+      const file = join(root, "1", "search.sqlite");
+      const held = await openFile(file);
+      const built = (await held.stat({ bigint: true })).ino;
+      const index = async () => (await stat(file, { bigint: true })).ino;
       await s.write([["DELETE FROM tags WHERE name=?", ["Alpha"]]]);
       await s.write([["INSERT INTO tags VALUES(?,?)", ["ALPHA", "v2"]]]);
       await s.write([["DELETE FROM tags WHERE name=?", ["ALPHA"]]]);
@@ -183,6 +184,8 @@ describe("ctx.search.fts", () => {
       await s.write([["UPDATE tags SET name=?, note=? WHERE name=?", ["ALPHA", "v4", "Alpha"]]]);
       expect(ids(await s.search("tags", "v4"))).toEqual(["ALPHA"]);
       expect(ids(await s.search("tags", "v3"))).toEqual([]);
+      expect(await index()).not.toBe(built);
+      await held.close();
     });
   });
 
