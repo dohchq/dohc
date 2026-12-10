@@ -569,8 +569,8 @@ function App() {
   }, [say]);
   // A file from the island's folder, beside it. Where dohc can't open it, the keeper says where it is.
   const openOwn = (file: string) =>
-    void openOwnFile(client, file).then(
-      (opened) => opened || say(`${file} is in Files, in the island's folder.`, true),
+    openOwnFile(client, file).then(
+      (opened) => opened || void say(`${file} is in Files, in the island's folder.`, true),
     );
 
   // Make the game once the ledger has loaded, and feed it every later read.
@@ -1869,9 +1869,11 @@ function App() {
           step={guide.step}
           done={guide.done}
           onOpen={(index, open) => {
-            ui.current.opened = Math.max(ui.current.opened, index);
-            if (open.file) openOwn(open.file);
-            else if (open.record) openRecord(open.record);
+            const reached = () => (ui.current.opened = Math.max(ui.current.opened, index));
+            // A file that didn't open leaves its step, and its button, for another try.
+            if (open.file) return void openOwn(open.file).then((opened) => opened && reached());
+            reached();
+            if (open.record) openRecord(open.record);
             else void openThings({ history: open.history });
           }}
           onAsk={(text) => void askTock(text)}

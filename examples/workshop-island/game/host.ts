@@ -16,11 +16,13 @@ export function openOwnFile(client: AppClient, path: string): Promise<boolean> {
   return client.openFile?.({ path }).catch(() => false) ?? Promise.resolve(false);
 }
 
-// The owner's agent, through dohc: with a job, dohc posts it in the agent's chat; without one, it checks there's an
-// agent to run on, or opens Settings to add one. A host without it answers "unavailable".
-export function askAgent(client: AppClient, text?: string): Promise<AskAgentResult> {
-  return (
-    client.askAgent?.({ text }).catch(() => "unavailable" as const) ??
-    Promise.resolve("unavailable")
-  );
+// The owner's agent, through dohc: dohc posts a job in a new chat with the agent, once; with no job, it checks there's
+// an agent to run on, or opens Settings to add one. A host without it answers "unavailable".
+const inChat = new Set<string>();
+export async function askAgent(client: AppClient, text?: string): Promise<AskAgentResult> {
+  if (text !== undefined && inChat.has(text)) return "sent";
+  const answer = await (client.askAgent?.({ text }).catch(() => "unavailable" as const) ??
+    "unavailable");
+  if (answer === "sent" && text !== undefined) inChat.add(text);
+  return answer;
 }

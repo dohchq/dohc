@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { runInNewContext } from "node:vm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createAppClient } from "dohc/app";
+import { createAppClient, type AppClient, type AskAgentResult } from "dohc/app";
 import { bakedWaterLights, pennant, sailboat, waterBase, wren } from "./game/art.ts";
 import { makeNoise } from "./game/audio.ts";
 import { EMPTY, MESSAGES, bottles } from "./game/bottles.ts";
@@ -20,7 +20,7 @@ import {
   type Opened,
 } from "./game/crates.ts";
 import { Game } from "./game/game.ts";
-import { openThings } from "./game/host.ts";
+import { askAgent, openThings } from "./game/host.ts";
 import {
   BEATS,
   BOARD,
@@ -3690,5 +3690,21 @@ describe("the island in dohc's window", () => {
       await expect(opened).resolves.toBe(true);
     }
     client.close();
+  });
+
+  // A second press on an Ask Tock button, once the job reached the agent's chat, must not start a second chat for it.
+  it("passes each job to the agent's chat once, and asks again for one that didn't get there", async () => {
+    const answers: AskAgentResult[] = ["setup", "sent", "sent", "ready", "ready"];
+    const asked: (string | undefined)[] = [];
+    const client = {
+      askAgent: async ({ text }: { text?: string }) => (asked.push(text), answers.shift()!),
+    } as unknown as AppClient;
+    await expect(askAgent(client, "Teach glider")).resolves.toBe("setup");
+    await expect(askAgent(client, "Teach glider")).resolves.toBe("sent");
+    await expect(askAgent(client, "Teach glider")).resolves.toBe("sent");
+    await expect(askAgent(client, "Teach kite")).resolves.toBe("sent");
+    await expect(askAgent(client)).resolves.toBe("ready");
+    await expect(askAgent(client)).resolves.toBe("ready");
+    expect(asked).toEqual(["Teach glider", "Teach glider", "Teach kite", undefined, undefined]);
   });
 });
