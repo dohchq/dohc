@@ -205,27 +205,27 @@ pub(super) fn baseline(
     let head = dohc_engine_domain::VersionedTextStore::new(store)
         .read_text(&key.workspace_id, &key.version_id, path)?
         .ok_or(DomainError::FileNotFound)?;
+    let request = super::ydoc::SettleRequest {
+        key,
+        path,
+        content_kind: marker.content_kind,
+        lineage_claim_id: marker.lineage_claim_id.as_deref(),
+        expected_head_sha: Some(head.blob_sha256),
+        restore_generation: None,
+        drain_deferred: false,
+        use_reader: false,
+        consent: None,
+        purpose: super::ydoc::SettlePurpose::LinkBaseline,
+    };
     let outcome = super::ydoc::ydoc_settle_on_store(
         store,
         cache,
         root,
-        key,
-        path,
-        marker.content_kind,
-        false,
-        marker.lineage_claim_id.as_deref(),
-        Some(head.blob_sha256),
-        None,
-        "link-rewrite-baseline",
+        &request,
         recorder,
         crate::links::now_ms(),
         &dohc_engine_storage::NoFaults,
         token,
-        None,
-        None,
-        None,
-        super::ydoc::SettlementKind::Document,
-        false,
         None,
     );
     match outcome.and_then(super::ydoc::YdocSettleOutcome::into_settlement_for_internal_caller) {

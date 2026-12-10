@@ -194,11 +194,7 @@ impl ActorHandle {
                 }
                 Err(error) => return Err(error),
             };
-            let use_reader = owed
-                .retry_inputs
-                .get("useReader")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false);
+            let use_reader = owed.settle_retry()?.use_reader;
             let projection = super::ydoc::settle_projection(
                 store,
                 &owed.key,
@@ -366,41 +362,34 @@ impl ActorHandle {
                 {
                     return Err(DomainError::ConflictStaleTarget.into());
                 }
-                let restore = owed
-                    .retry_inputs
-                    .get("restoreGeneration")
-                    .and_then(serde_json::Value::as_i64);
-                let use_reader = owed
-                    .retry_inputs
-                    .get("useReader")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
+                let retry = owed.settle_retry()?;
+                let request = super::ydoc::SettleRequest {
+                    key,
+                    path: &owed.path,
+                    content_kind: marker.content_kind,
+                    lineage_claim_id: marker.lineage_claim_id.as_deref(),
+                    expected_head_sha: head,
+                    restore_generation: retry.restore_generation,
+                    drain_deferred: false,
+                    use_reader: retry.use_reader,
+                    consent: None,
+                    purpose: match owed.kind {
+                        Kind::OwnerStop => super::ydoc::SettlePurpose::OwnerStop,
+                        Kind::LinkBaseline => super::ydoc::SettlePurpose::LinkBaseline,
+                        // Every other kind but a session's returned above.
+                        _ => super::ydoc::SettlePurpose::Session(&owed.operation_id),
+                    },
+                };
                 super::ydoc::ydoc_settle_on_store(
                     store,
                     cache,
                     &root,
-                    key,
-                    &owed.path,
-                    marker.content_kind,
-                    false,
-                    marker.lineage_claim_id.as_deref(),
-                    head,
-                    None,
-                    &owed.operation_id,
+                    &request,
                     recorder.as_ref(),
                     now_ms,
                     &NoFaults,
                     &token,
                     Some(root_guard.as_ref()),
-                    None,
-                    restore,
-                    if owed.kind == Kind::CollectionAdoption {
-                        super::ydoc::SettlementKind::CollectionAdoption
-                    } else {
-                        super::ydoc::SettlementKind::Document
-                    },
-                    use_reader,
-                    None,
                 )?
                 .into_settlement_for_internal_caller()?;
                 match store

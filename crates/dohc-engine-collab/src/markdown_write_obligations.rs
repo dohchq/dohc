@@ -45,6 +45,33 @@ pub struct Obligation {
     pub settled_head_sha256: Option<String>,
 }
 
+impl Obligation {
+    /// The inputs an ordinary settle runs again with. Every field defaults and unknown fields are ignored, so rows
+    /// written without `headUpdateSeq` read back, and an audited row's `headUpdateSeq` reads the same way.
+    pub fn settle_retry(&self) -> Result<SettleRetry, CollabError> {
+        serde_json::from_value(self.retry_inputs.clone()).map_err(|_| CollabError::Corrupt {
+            reason: "Markdown settle retry is invalid".into(),
+        })
+    }
+}
+
+/// What a held or interrupted ordinary settle keeps for its retry: the head it expected, the restore it ran under,
+/// whether it projected through the reader, and the update the hold saw.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SettleRetry {
+    pub expected_head_sha256: Option<String>,
+    pub restore_generation: Option<i64>,
+    pub use_reader: bool,
+    pub head_update_seq: Option<i64>,
+}
+
+impl SettleRetry {
+    pub fn to_value(&self) -> serde_json::Value {
+        serde_json::to_value(self).expect("settle retry inputs are serializable")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AuditedRetry {
@@ -544,5 +571,94 @@ mod tests {
         );
         complete_in(&conn, &pending[0], 6).unwrap();
         assert!(pending_in(&conn, "w").unwrap().is_empty());
+    }
+
+    #[test]
+    fn settle_retry_reads_rows_in_the_format_already_stored() {
+        let conn = connection();
+        conn.execute_batch(include_str!(
+            "../../dohc-engine-storage/src/markdown_write_obligations.sql"
+        ))
+        .unwrap();
+        // Each JSON is byte for byte what a writer stored before the retry had a type.
+        let stored = [
+            (
+                "collection-adoption",
+                "adopt",
+                r#"{"expectedHeadSha256":"head","restoreGeneration":null,"useReader":false}"#,
+            ),
+            (
+                "session",
+                "settle:adopt",
+                r#"{"expectedHeadSha256":"head","restoreGeneration":null,"useReader":false}"#,
+            ),
+            (
+                "session",
+                "prepare",
+                r#"{"expectedHeadSha256":null,"restoreGeneration":2,"useReader":true}"#,
+            ),
+            (
+                "owner-stop",
+                "owner-live-stop",
+                r#"{"expectedHeadSha256":"head","headUpdateSeq":null,"restoreGeneration":null,"useReader":true}"#,
+            ),
+            (
+                "link-baseline",
+                "link-rewrite-baseline",
+                r#"{"expectedHeadSha256":"head","headUpdateSeq":7,"restoreGeneration":null,"useReader":true}"#,
+            ),
+            (
+                "audited-settle",
+                "live-settle:x",
+                r#"{"binding":{},"headUpdateSeq":14,"namespace":"relay","terminalCursor":7}"#,
+            ),
+        ];
+        for (kind, operation, json) in stored {
+            conn.execute(
+                "INSERT INTO markdown_write_obligations(workspace_id,version_id,object_id,lineage_claim_id,\
+                 operation_id,kind,path,retry_inputs_json,created_at_ms,updated_at_ms) \
+                 VALUES ('w','main','note','claim',?1,?2,'note.md',?3,1,1)",
+                params![operation, kind, json],
+            )
+            .unwrap();
+        }
+        let read = pending_in(&conn, "w")
+            .unwrap()
+            .into_iter()
+            .map(|row| row.settle_retry().unwrap())
+            .collect::<Vec<_>>();
+        let retry = |head: Option<&str>, restore, use_reader, seq| SettleRetry {
+            expected_head_sha256: head.map(Into::into),
+            restore_generation: restore,
+            use_reader,
+            head_update_seq: seq,
+        };
+        // Collection rows read last.
+        assert_eq!(
+            read,
+            [
+                retry(Some("head"), None, false, None),
+                retry(None, Some(2), true, None),
+                retry(Some("head"), None, true, None),
+                retry(Some("head"), None, true, Some(7)),
+                retry(None, None, false, Some(14)),
+                retry(Some("head"), None, false, None),
+            ]
+        );
+        assert_eq!(
+            retry(Some("head"), None, true, Some(7))
+                .to_value()
+                .to_string(),
+            stored[4].2
+        );
+        conn.execute(
+            "UPDATE markdown_write_obligations SET retry_inputs_json='{\"useReader\":\"yes\"}'",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            pending_in(&conn, "w").unwrap()[0].settle_retry(),
+            Err(CollabError::Corrupt { .. })
+        ));
     }
 }

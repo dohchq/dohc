@@ -1458,28 +1458,28 @@ fn settle_audited(
         &binding.main_version_id,
         &binding.object_id,
     )?;
+    let request = super::ydoc::SettleRequest {
+        key: &key,
+        path: &binding.current_path,
+        content_kind: dohc_engine_collab::ContentKind::Richdoc,
+        lineage_claim_id: Some(&binding.lineage_claim_id),
+        expected_head_sha: Some(audit.expected_head().to_owned()),
+        restore_generation: None,
+        drain_deferred: false,
+        use_reader: false,
+        consent: conversion_consent,
+        purpose: super::ydoc::SettlePurpose::Audited(audit),
+    };
     let outcome = super::ydoc::ydoc_settle_on_store(
         store,
         cache,
         root,
-        &key,
-        &binding.current_path,
-        dohc_engine_collab::ContentKind::Richdoc,
-        false,
-        Some(&binding.lineage_claim_id),
-        Some(audit.expected_head().to_owned()),
-        None,
-        &audit.markdown_operation_id(),
+        &request,
         &(),
         now_ms,
         faults,
         cancel,
         None,
-        Some(audit),
-        None,
-        super::ydoc::SettlementKind::Document,
-        false,
-        conversion_consent,
     )?;
     let settled = outcome.into_settlement_for_internal_caller()?;
     let (id, moment_id) = if audit.is_empty() {
