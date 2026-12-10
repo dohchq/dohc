@@ -62,7 +62,8 @@ export function useAutosavedTextDraft(props: {
   // For a surface whose editor keeps what a read would lose (the Page's rich
   // editor keeps its caret and undo). Landed reads wait while it is editing,
   // and every version switch resyncs it, not only one with a pending draft.
-  holdReads?: { editing: boolean };
+  // While `live`, a live document owns the text, and a switch leaves it alone.
+  holdReads?: { editing: boolean; live: boolean };
   // The text shown was replaced: a read was accepted or the surface resynced
   // ("read"), another pane's draft was adopted ("peer"), or this pane's draft
   // reached disk ("written").
@@ -398,9 +399,13 @@ export function useAutosavedTextDraft(props: {
     writerSettledEpoch,
   ]);
 
+  // A switch can swap the buffer in the render that sets the draft aside, so a
+  // lazy draft is taken from the buffer it was typed on.
+  const lazyDraftBuffer = useRef(props.localBuffer);
   function setAsideDraft() {
     unsavedDraft.current = false;
-    const text = props.localBuffer.takePendingDraft(localSource.current) ?? latestDraft.current;
+    const text =
+      lazyDraftBuffer.current.takePendingDraft(localSource.current) ?? latestDraft.current;
     captureOrphanedDraft(props.workspaceId, props.path, text);
   }
 
@@ -463,7 +468,7 @@ export function useAutosavedTextDraft(props: {
   useEffect(() => {
     if (!props.holdReads || props.switchReadPending || !liftArmed.current) return;
     liftArmed.current = false;
-    if (disabledRef.current === true) return;
+    if (props.holdReads.live) return;
     if (saveTimer.current) {
       clearTimeout(saveTimer.current);
       saveTimer.current = null;
@@ -670,6 +675,7 @@ export function useAutosavedTextDraft(props: {
   // editor serializes it only when something needs the text.
   function scheduleSave(next: string | (() => string)) {
     if (typeof next === "function") {
+      lazyDraftBuffer.current = props.localBuffer;
       props.localBuffer.setPendingDraft({
         source: localSource.current,
         materialize: () => {

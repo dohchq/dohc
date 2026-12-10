@@ -666,7 +666,7 @@ export function MarkdownView(props: {
     registerDraftFlush: registerFlush,
     refreshAfterConflict: props.refreshAfterConflict,
     localBuffer: props.localBuffer,
-    holdReads: { editing: editing && !readOnly },
+    holdReads: { editing: editing && !readOnly, live: engineMode },
     onReplaced: (text, cause) => {
       setSavedBody(text);
       if (cause === "written") return;
