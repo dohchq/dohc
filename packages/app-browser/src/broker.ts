@@ -1,3 +1,5 @@
+import { hostActionGate, type HostActionHandlers, type HostActionName } from "./hostActions";
+
 export type AppBrokerOp =
   | "collection.list"
   | "collection.create"
@@ -8,12 +10,7 @@ export type AppBrokerOp =
   | "backend.external"
   | "host.copy"
   | "host.print"
-  | "host.notice"
-  | "host.openCollection"
-  | "host.workSummary"
-  | "host.openAccess"
-  | "host.askAgent"
-  | "host.openFile"
+  | `host.${HostActionName}`
   | "unknown";
 
 export type AppBrokerLocalRejectionReason =
@@ -56,37 +53,11 @@ export interface AppBrokerLimits {
   readonly trustRateLimitDetails?: boolean;
 }
 
-export interface AppBrokerHostActions {
+/** The host actions a host grants (see `hostActions.ts`), and overrides for copy and print. */
+export type AppBrokerHostActions = HostActionHandlers & {
   copyText?(text: string): Promise<void>;
   print?(options: { height?: number }): Promise<void>;
-  notice?(notice: { message: string; detail?: string }): Promise<boolean>;
-  openCollection?(
-    request: AppOpenCollectionRequest,
-    activation: { activated: boolean },
-  ): Promise<boolean>;
-  workSummary?(after: number): Promise<AppWorkSummary>;
-  openAccess?(activation: { activated: boolean }): Promise<boolean>;
-  askAgent?(input: { text?: string }, activation: { activated: boolean }): Promise<AppAskAgent>;
-  openFile?(input: { path: string }, activation: { activated: boolean }): Promise<boolean>;
-}
-
-/** ready: an agent can take a message. setup: dohc opened Agents in Settings. busy: wait and press again. */
-export type AppAskAgent = "ready" | "sent" | "setup" | "busy" | "unavailable";
-
-/** The owner's finished work since `after`, as the owner allowed in the app's review card. */
-export type AppWorkSummary =
-  | { on: false }
-  | {
-      on: true;
-      arrivals: Array<{ id: number; kind: "page" | "app"; by: "person" | "agent"; first: boolean }>;
-    };
-
-export interface AppOpenCollectionRequest {
-  table: string;
-  dataset?: string;
-  history: boolean;
-  record?: string | number;
-}
+};
 
 export interface AppBrokerHandle {
   notifyDatasetChanged(dataset: string, revision: number): void;
@@ -99,6 +70,25 @@ export interface AppBrokerHandle {
  * A browser can open this page already activated, so activation counts only after this window has been without it.
  */
 export function attachAppCollectionBroker(
+  frame: HTMLIFrameElement,
+  send: Parameters<typeof attachBroker>[2],
+  lifetime: AbortSignal,
+  observe?: (event: AppBrokerObservation) => void,
+  limits?: AppBrokerLimits,
+  hostActions?: AppBrokerHostActions,
+): AppBrokerHandle {
+  return attachBroker(hostActionGate, frame, send, lifetime, observe, limits, hostActions);
+}
+
+/**
+ * `attachAppCollectionBroker` as source text for a bootstrap page, called the same way: `(${appBrokerSource})(frame, …)`.
+ * It is built from the two functions themselves, so the gate's rules travel with the broker.
+ */
+export const appBrokerSource = `(${attachBroker}).bind(null,${hostActionGate})`;
+
+// Self-contained: `appBrokerSource` injects this function's text, so it reaches the gate only through `gateFor`.
+function attachBroker(
+  gateFor: typeof hostActionGate,
   frame: HTMLIFrameElement,
   send: (
     body: unknown,
@@ -137,11 +127,8 @@ export function attachAppCollectionBroker(
     copying = false,
     nextCopyAt = 0,
     printing = false,
-    nextPrintAt = 0,
-    noticing = false,
-    asking = false,
-    openingCollection = false,
-    nextCollectionOpenAt = 0;
+    nextPrintAt = 0;
+  const gate = gateFor(hostActions, 1000);
   const channel = new MessageChannel(),
     controller = new AbortController(),
     encoder = new TextEncoder(),
@@ -170,13 +157,8 @@ export function attachAppCollectionBroker(
     v === "backend.external" ||
     v === "host.copy" ||
     v === "host.print" ||
-    v === "host.notice" ||
-    v === "host.openCollection" ||
-    v === "host.workSummary" ||
-    v === "host.openAccess" ||
-    v === "host.askAgent" ||
-    v === "host.openFile"
-      ? v
+    gate.accept({ op: v }) !== null
+      ? (v as AppBrokerOp)
       : "unknown";
   const knownOperation = (v: unknown): string | undefined =>
     typeof v === "string" && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(v) ? v : undefined;
@@ -435,189 +417,23 @@ export function attachAppCollectionBroker(
       }
       return;
     }
-    if (body.op === "host.notice") {
-      const line = (v: unknown, max: number) =>
-        typeof v === "string" &&
-        v.trim() !== "" &&
-        v.length <= max &&
-        !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(v);
-      if (
-        !["id,message,op", "detail,id,message,op"].includes(keys) ||
-        !line(body.message, 200) ||
-        (Object.hasOwn(body, "detail") && !line(body.detail, 500))
-      )
-        return rejectLocal("invalid_keys", 400);
-      const owns = !noticing;
-      noticing = true;
+    const host = gate.accept(body);
+    if (host && "reject" in host)
+      return rejectLocal(
+        host.reject.status === 413 ? "payload_too_large" : "invalid_keys",
+        host.reject.status,
+        host.reject.error,
+      );
+    if (host) {
       ids.add(id);
       emit({ kind: "started", id, op });
       try {
-        const notice =
-          typeof body.detail === "string"
-            ? { message: body.message as string, detail: body.detail }
-            : { message: body.message as string };
-        const recorded =
-          owns && hostActions?.notice ? await hostActions.notice(notice).catch(() => false) : false;
-        if (closed) return;
-        channel.port1.postMessage({ id, ok: true, value: { recorded: recorded === true } });
-        emit({ kind: "completed", id, op, status: 200, ok: true });
-      } finally {
-        if (owns) noticing = false;
-        ids.delete(id);
-      }
-      return;
-    }
-    if (body.op === "host.workSummary") {
-      if (keys !== "after,id,op" || !Number.isSafeInteger(body.after) || (body.after as number) < 0)
-        return rejectLocal("invalid_keys", 400);
-      ids.add(id);
-      emit({ kind: "started", id, op });
-      try {
-        const off = { on: false as const };
-        const value = hostActions?.workSummary
-          ? await hostActions.workSummary(body.after as number).catch(() => off)
-          : off;
+        const value = await host.run({ activated, signal: controller.signal });
         if (closed) return emit({ kind: "aborted", id, op });
         channel.port1.postMessage({ id, ok: true, value });
         emit({ kind: "completed", id, op, status: 200, ok: true });
       } finally {
         ids.delete(id);
-      }
-      return;
-    }
-    if (body.op === "host.openAccess") {
-      if (keys !== "id,op") return rejectLocal("invalid_keys", 400);
-      const now = Date.now();
-      let accepted = false;
-      emit({ kind: "started", id, op });
-      if (
-        hostActions?.openAccess &&
-        activated &&
-        !openingCollection &&
-        now >= nextCollectionOpenAt
-      ) {
-        openingCollection = true;
-        nextCollectionOpenAt = now + 1000;
-        try {
-          accepted = await hostActions.openAccess({ activated });
-        } catch {
-        } finally {
-          openingCollection = false;
-        }
-      }
-      if (closed) return emit({ kind: "aborted", id, op });
-      channel.port1.postMessage({ id, ok: true, value: accepted === true });
-      emit({ kind: "completed", id, op, status: 200, ok: true });
-      return;
-    }
-    if (body.op === "host.askAgent") {
-      const text = body.text;
-      if (
-        !["id,op", "id,op,text"].includes(keys) ||
-        (text !== undefined && typeof text !== "string")
-      )
-        return rejectLocal("invalid_keys", 400);
-      if (typeof text === "string" && (text.trim() === "" || /[^\P{Cc}\n]/u.test(text)))
-        return rejectLocal("invalid_keys", 400, {
-          code: "invalid_text",
-          message: "An agent message needs text, and no control characters other than line breaks.",
-        });
-      if (typeof text === "string" && text.length > 2000)
-        return rejectLocal("payload_too_large", 413, {
-          code: "payload_too_large",
-          message: `An agent message exceeded its limit of 2000 characters (used ${text.length} characters).`,
-        });
-      let value: AppAskAgent = asking ? "busy" : "unavailable";
-      emit({ kind: "started", id, op });
-      if (hostActions?.askAgent && activated && !asking) {
-        asking = true;
-        try {
-          const answer = await hostActions.askAgent(text === undefined ? {} : { text }, {
-            activated,
-          });
-          if (["ready", "sent", "setup", "busy"].includes(answer)) value = answer;
-        } catch {
-        } finally {
-          asking = false;
-        }
-      }
-      if (closed) return emit({ kind: "aborted", id, op });
-      channel.port1.postMessage({ id, ok: true, value });
-      emit({ kind: "completed", id, op, status: 200, ok: true });
-      return;
-    }
-    if (body.op === "host.openFile") {
-      if (keys !== "id,op,path" || typeof body.path !== "string" || body.path.length > 1024)
-        return rejectLocal("invalid_keys", 400);
-      const now = Date.now();
-      let accepted = false;
-      emit({ kind: "started", id, op });
-      if (hostActions?.openFile && activated && !openingCollection && now >= nextCollectionOpenAt) {
-        openingCollection = true;
-        try {
-          accepted = await hostActions.openFile({ path: body.path }, { activated });
-        } catch {
-        } finally {
-          openingCollection = false;
-        }
-        // A path that opens nothing doesn't keep the next press waiting.
-        if (accepted === true) nextCollectionOpenAt = Date.now() + 1000;
-      }
-      if (closed) return emit({ kind: "aborted", id, op });
-      channel.port1.postMessage({ id, ok: true, value: accepted === true });
-      emit({ kind: "completed", id, op, status: 200, ok: true });
-      return;
-    }
-    if (body.op === "host.openCollection") {
-      if (
-        Object.keys(body).some(
-          (key) => !["id", "op", "table", "dataset", "history", "record"].includes(key),
-        ) ||
-        typeof body.table !== "string" ||
-        body.table.length !== 36 ||
-        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
-          body.table,
-        ) ||
-        (Object.hasOwn(body, "dataset") && (!body.dataset || !validDatasetKey(body.dataset))) ||
-        (Object.hasOwn(body, "history") && typeof body.history !== "boolean") ||
-        (body.record !== undefined &&
-          (body.history === true ||
-            !(typeof body.record === "string"
-              ? body.record !== "" && body.record.length <= 1024
-              : Number.isSafeInteger(body.record))))
-      )
-        return rejectLocal("invalid_keys", 400);
-      const now = Date.now();
-      let accepted = false;
-      emit({ kind: "started", id, op });
-      if (
-        hostActions?.openCollection &&
-        activated &&
-        !openingCollection &&
-        now >= nextCollectionOpenAt
-      ) {
-        openingCollection = true;
-        nextCollectionOpenAt = now + 1000;
-        try {
-          accepted = await hostActions.openCollection(
-            {
-              table: body.table,
-              history: body.history === true,
-              ...(typeof body.dataset === "string" ? { dataset: body.dataset } : {}),
-              ...(body.record === undefined ? {} : { record: body.record as string | number }),
-            },
-            { activated },
-          );
-        } catch {
-        } finally {
-          openingCollection = false;
-        }
-      }
-      if (closed) {
-        emit({ kind: "aborted", id, op });
-      } else {
-        channel.port1.postMessage({ id, ok: true, value: accepted === true });
-        emit({ kind: "completed", id, op, status: 200, ok: true });
       }
       return;
     }

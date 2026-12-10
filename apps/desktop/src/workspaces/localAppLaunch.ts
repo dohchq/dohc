@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createAppDocument } from "@dohc/app-browser/document";
-import { attachAppCollectionBroker, type AppOpenCollectionRequest } from "@dohc/app-browser/broker";
+import { appBrokerSource } from "@dohc/app-browser/broker";
+import type { AppOpenCollectionRequest } from "@dohc/app-browser/host-actions";
 import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { parseDatasetAttemptRequest } from "@dohc/security-contract/dataset-attempts";
 import {
@@ -467,28 +468,18 @@ export async function createLocalAppLaunchHost(options: {
           invokeResultBytes: BULK_INVOKE_REPLY_BYTES,
           trustRateLimitDetails: true,
         });
-        const hostActions = [
-          onNotice
-            ? "notice:n=>fetch('/notice',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof},body:JSON.stringify(n),signal:lifetime.signal}).then(async r=>r.ok&&(await r.json()).recorded===true)"
-            : "",
-          beginOpenCollection
-            ? "openCollection:(n,a)=>fetch('/open',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':a.activated?'1':'0'},body:JSON.stringify(n),signal:lifetime.signal}).then(async r=>r.ok&&(await r.json())===true)"
-            : "",
-          workSummary
-            ? "workSummary:after=>fetch('/work-summary',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof},body:JSON.stringify({after}),signal:lifetime.signal}).then(r=>r.ok?r.json():{on:false})"
-            : "",
-          beginOpenAccess
-            ? "openAccess:a=>fetch('/open-access',{method:'POST',headers:{'x-dohc-app-proof':proof,'x-dohc-app-activated':a.activated?'1':'0'},signal:lifetime.signal}).then(async r=>r.ok&&(await r.json())===true)"
-            : "",
-          beginAskAgent
-            ? "askAgent:(n,a)=>fetch('/ask-agent',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':a.activated?'1':'0'},body:JSON.stringify(n),signal:lifetime.signal}).then(r=>r.ok?r.json():'unavailable')"
-            : "",
-          beginOpenFile
-            ? "openFile:(n,a)=>fetch('/open-file',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':a.activated?'1':'0'},body:JSON.stringify(n),signal:lifetime.signal}).then(async r=>r.ok&&(await r.json())===true)"
-            : "",
-        ]
-          .filter(Boolean)
-          .join(",");
+        // The broker checks and paces each host action the app may call (`hostActionGate`) and hands it here.
+        const hostRoutes = (
+          [
+            ["notice", "/notice", onNotice],
+            ["openCollection", "/open", beginOpenCollection],
+            ["workSummary", "/work-summary", workSummary],
+            ["openAccess", "/open-access", beginOpenAccess],
+            ["askAgent", "/ask-agent", beginAskAgent],
+            ["openFile", "/open-file", beginOpenFile],
+          ] as const
+        ).flatMap(([name, path, granted]) => (granted ? [[name, path]] : []));
+        const hostActions = `Object.fromEntries(${JSON.stringify(hostRoutes)}.map(([name,path])=>[name,(input,call)=>fetch(path,{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':call.activated?'1':'0'},body:JSON.stringify(input),signal:call.signal}).then(r=>r.ok?r.json():undefined)]))`;
         const hasEvents = Boolean(
           options.backend.datasetRevisions &&
           options.backend.subscribeDatasetChanges &&
@@ -509,7 +500,7 @@ export async function createLocalAppLaunchHost(options: {
           const request=proof?fetch('/resume',{method:'POST',headers:{'x-dohc-app-proof':proof},signal:lifetime.signal}):fetch('/session',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({handoff}),signal:lifetime.signal});
           request.then(async r=>{if(!r.ok)throw Error();const value=await r.json();if(stopped)return;proof=value.proof;saveProof(proof);
             frame=document.createElement('iframe');frame.title='Local app';frame.sandbox='allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox';frame.style='display:block;border:0;width:100%;height:100vh';
-            const broker=(${attachAppCollectionBroker.toString()})(frame,(body,signal,request)=>{if(body.op==='backend.upload'){const{bytes,...meta}=body;return fetch('/backend',{method:'POST',headers:{'content-type':'application/octet-stream','x-dohc-app-proof':proof,'x-dohc-app-activated':request.activated?'1':'0','x-dohc-app-meta':encodeURIComponent(JSON.stringify(meta))},body:bytes,signal});}return fetch(body.op==='backend.file'?'/file':'/backend',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':request.activated?'1':'0'},body:request.bodyJson??JSON.stringify(body),signal});},lifetime.signal,${observe},${brokerLimits},{${hostActions}});
+            const broker=(${appBrokerSource})(frame,(body,signal,request)=>{if(body.op==='backend.upload'){const{bytes,...meta}=body;return fetch('/backend',{method:'POST',headers:{'content-type':'application/octet-stream','x-dohc-app-proof':proof,'x-dohc-app-activated':request.activated?'1':'0','x-dohc-app-meta':encodeURIComponent(JSON.stringify(meta))},body:bytes,signal});}return fetch(body.op==='backend.file'?'/file':'/backend',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':request.activated?'1':'0'},body:request.bodyJson??JSON.stringify(body),signal});},lifetime.signal,${observe},${brokerLimits},${hostActions});
             addEventListener('message',event=>{const scheme=event.data?.kind==='dohc-color-scheme'?event.data.scheme:null;if(event.source===frame.contentWindow&&(scheme==='light'||scheme==='dark'))frame.style.colorScheme=scheme;},{signal:lifetime.signal});
             frame.srcdoc=value.html;document.body.append(frame);const enter=()=>{const at=document.activeElement;if(document.hasFocus()&&(at===document.body||at===frame))frame.contentWindow?.focus();};frame.addEventListener('load',enter,{signal:lifetime.signal});addEventListener('focus',enter,{signal:lifetime.signal});const status=document.getElementById('status');status.textContent='';status.style.margin='0';
             ${eventLoop}
