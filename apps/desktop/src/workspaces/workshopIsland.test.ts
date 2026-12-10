@@ -154,6 +154,20 @@ it("removes the folder after a failed copy, so the same name works next time", a
   expect(registered).toEqual([workspace]);
 });
 
+it("keeps a file that arrives in the folder while a failed copy runs", async () => {
+  const dirs = await scratch();
+  vi.mocked(copyFile).mockImplementationOnce(async () => {
+    // A sync client drops the person's file into the new folder mid-copy.
+    await writeFile(`${dirs.base}/Trip/notes.txt`, "mine");
+    throw new Error("The disk is full.");
+  });
+  const { play, registered } = island(dirs);
+  await expect(play()).rejects.toThrow("The disk is full.");
+  expect(registered).toEqual([]);
+  expect(await readdir(`${dirs.base}/Trip`)).toEqual(["notes.txt"]);
+  expect(await readFile(`${dirs.base}/Trip/notes.txt`, "utf8")).toBe("mine");
+});
+
 it("makes one island for two presses while the first is under way", async () => {
   const dirs = await scratch();
   const confirm = deferred<boolean>();

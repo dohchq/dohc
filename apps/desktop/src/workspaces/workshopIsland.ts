@@ -144,12 +144,17 @@ export function createWorkshopIslandPlay<Event>(deps: {
     const { workspace, fresh } = made;
     // Something else wrote into the folder meanwhile: it is not ours to fill.
     if (!fresh) throw new Error(FOLDER_CHANGED);
-    // Seeded before trust, so a failed copy never leaves a trusted folder
-    // behind. The folder is new and holds only what dohc wrote, so a failed
-    // copy removes it and the name is free for the next try.
-    await seedExample(deps.exampleRoot, join(workspace.rootPath, ISLAND_APP_ROOT)).catch(
+    // Added before trust, so a failed copy never leaves a trusted folder behind.
+    // Add removes its own partial copy; then dohc's state goes, and the folder
+    // too unless something else arrived in it, so the name is free next time.
+    await addWorkshopIsland(deps.exampleRoot, workspace.rootPath, () => {}).catch(
       async (error: unknown) => {
-        await rm(rootPath, { recursive: true, force: true, maxRetries: 3 });
+        await rm(await resolveWorkspaceMetadataDir(workspace.rootPath), {
+          recursive: true,
+          force: true,
+          maxRetries: 3,
+        }).catch(() => undefined);
+        await rmdir(rootPath).catch(() => undefined);
         throw error;
       },
     );
