@@ -30,11 +30,12 @@ export interface GuestOptions {
   persistentConnection?: boolean;
   /** Full schema inventory for connection metadata; grants remain request.tables. */
   schemaTables?: readonly string[];
-  /** Serves ctx.search.fts. Only a persistent worker has an index; it returns the wall time it spent building one. */
+  /** Serves ctx.search.fts. Only a persistent worker has an index; paused gets the wall time spent building it. */
   search?: (
     request: { table: string; query: string; options: unknown },
     tables: readonly string[],
-  ) => { hits: unknown[]; pausedMs: number };
+    paused: (ms: number) => void,
+  ) => unknown[];
 }
 
 interface AuthorizationOptions extends GuestOptions {
@@ -772,11 +773,14 @@ function run(
           code: "invalid_input",
           message: "ctx.search.fts takes a table name and search text.",
         });
-      const found = options.search({ table, query, options: searchOptions }, request.tables);
-      // Building the index is the host's work, so it does not count against the operation's time.
-      deadline += found.pausedMs;
-      rowsRead += found.hits.length;
-      const output = JSON.stringify(found.hits);
+      const hits = options.search(
+        { table, query, options: searchOptions },
+        request.tables,
+        // Building the index is the host's work, so it does not count against the operation's time.
+        (ms) => (deadline += ms),
+      );
+      rowsRead += hits.length;
+      const output = JSON.stringify(hits);
       const bytes = Buffer.byteLength(output);
       if (bytes > request.limits.queryBytes)
         throw new AppBackendLimitError(

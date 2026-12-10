@@ -262,21 +262,26 @@ function endSection(section: bigint): bigint {
 /** Runs host work as a dataset check, with the app's code budget paused around it. */
 function outsideAppCode<T>(bytes: number, run: () => T): T {
   const paused = appClock;
-  if (!paused) return datasetCheck(bytes, run);
-  appCharged += endSection(paused.section) - paused.start;
-  appClock = undefined;
+  const previous = step;
+  if (paused) {
+    appCharged += endSection(paused.section) - paused.start;
+    appClock = undefined;
+  }
   try {
     return datasetCheck(bytes, run);
   } finally {
-    paused.start = cpuMicros();
-    paused.section = armBudget(
-      budgetState,
-      APP_CODE,
-      paused.start - appCharged,
-      paused.budget,
-      workerMemoryLimitBytes,
-    );
-    appClock = paused;
+    progress(previous);
+    if (paused) {
+      paused.start = cpuMicros();
+      paused.section = armBudget(
+        budgetState,
+        APP_CODE,
+        paused.start - appCharged,
+        paused.budget,
+        workerMemoryLimitBytes,
+      );
+      appClock = paused;
+    }
   }
 }
 const budgets: CpuBudgets = {
@@ -517,7 +522,8 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
           {
             persistentConnection: true,
             schemaTables: config.tables,
-            search: (request, tables) => sidecar!.search(request, tables, cursor, outsideAppCode),
+            search: (request, tables, paused) =>
+              sidecar!.search(request, tables, cursor, outsideAppCode, paused),
           },
         );
         const validated = parseAppBackendJson(

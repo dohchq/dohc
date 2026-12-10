@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AppBackendLimitError, appBackendLimit } from "@dohc/security-contract/app-backend";
 import { decodeChangeset } from "./dataset-change-facts.js";
-import { AppBackendRuntimeError } from "./protocol.js";
+import { AppBackendRuntimeError, SQLITE_HARD_HEAP_LIMIT_BYTES } from "./protocol.js";
 import { databaseBytes, HEARTBEAT_ROWS } from "./persistent-protocol.js";
 import type { DatasetCursor } from "./persistent-protocol.js";
 
@@ -17,7 +17,7 @@ import type { DatasetCursor } from "./persistent-protocol.js";
 // a commit's path. Any failure drops the file and leaves search unavailable
 // until the worker closes; the records are never touched.
 
-export const SEARCH_RESULT_LIMIT = 100;
+const SEARCH_RESULT_LIMIT = 100;
 const QUERY_CHARS = 256;
 const QUERY_TERMS = 16;
 // Changesets waiting for the next search. A larger backlog costs less to rebuild.
@@ -29,6 +29,8 @@ const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 const refuse = (message: string): never => {
   throw new AppBackendRuntimeError({ code: "invalid_input", message });
 };
+// A caller-chosen name, short enough for a refusal message.
+const named = (value: unknown) => JSON.stringify(String(value).slice(0, 64));
 const same = (a: unknown, b: string) =>
   typeof a === "string" && a.toLowerCase() === b.toLowerCase();
 
@@ -37,7 +39,7 @@ interface IndexedTable {
   key: string;
   columns: string[];
 }
-export interface SearchRequest {
+interface SearchRequest {
   table: string;
   query: string;
   options: unknown;
@@ -71,11 +73,11 @@ export function ftsQuery(query: string, columns: number[] | undefined, prefix: b
 function check(spec: IndexedTable[], request: SearchRequest, granted: readonly string[]) {
   if (!granted.some((name) => same(name, request.table)))
     refuse(
-      `ctx.search.fts can't search ${request.table}: it isn't one of the tables this operation can use.`,
+      `ctx.search.fts can't search ${named(request.table)}: it isn't one of the tables this operation can use.`,
     );
   const table = spec.findIndex((entry) => same(entry.table, request.table));
   if (table < 0)
-    refuse(`${request.table} has no text columns to search, or no one-column primary key.`);
+    refuse(`${named(request.table)} has no text columns to search, or no one-column primary key.`);
   const options = request.options ?? {};
   if (
     typeof options !== "object" ||
@@ -101,7 +103,9 @@ function check(spec: IndexedTable[], request: SearchRequest, granted: readonly s
   const indexes = (columns as unknown[] | undefined)?.map((name) => {
     const found = entry.columns.findIndex((column) => same(name, column));
     return found < 0
-      ? refuse(`${String(name)} isn't a text column ctx.search.fts can search in ${entry.table}.`)
+      ? refuse(
+          `${named(name)} isn't a text column ctx.search.fts can search in ${named(entry.table)}.`,
+        )
       : found;
   });
   return {
@@ -127,10 +131,11 @@ export function createSearchSidecar(input: {
   let unavailable: AppBackendRuntimeError | AppBackendLimitError | undefined;
 
   function drop(): void {
-    index?.close();
+    const open = index;
     index = at = undefined;
     queue = [];
     queued = 0;
+    open?.close();
     for (const suffix of ["", "-wal", "-shm"]) rmSync(path + suffix, { force: true });
   }
   function fail(error: unknown): never {
@@ -138,7 +143,6 @@ export function createSearchSidecar(input: {
     try {
       if (index) used = databaseBytes(index);
     } catch {}
-    drop();
     const { errcode } = error as { errcode?: number };
     // SQLITE_FULL: the index reached its page limit. SQLITE_NOMEM: SQLite's heap limit.
     unavailable =
@@ -147,11 +151,16 @@ export function createSearchSidecar(input: {
             appBackendLimit("Search index", 2 * input.databaseBytes, used, "bytes", true),
           )
         : errcode === 7
-          ? new AppBackendLimitError("Building the search index ran out of SQLite memory.")
+          ? new AppBackendLimitError(
+              `Building the search index exceeded its ${SQLITE_HARD_HEAP_LIMIT_BYTES / 2 ** 20} MiB SQLite memory limit.`,
+            )
           : new AppBackendRuntimeError({
               code: "search_unavailable",
               message: "Search could not index this Collection. Try again later.",
             });
+    try {
+      drop();
+    } catch {}
     throw unavailable;
   }
   function writeRows(app: DatabaseSync, table: number, ids?: Iterable<unknown>): void {
@@ -186,10 +195,15 @@ export function createSearchSidecar(input: {
       for (const row of read.iterate()) add(row);
       return;
     }
-    for (const id of ids) {
+    const forget = (id: unknown) => {
       const removed = remove.get(id as string | bigint);
       if (removed) removeText.run(removed.rowid as number);
+    };
+    for (const id of ids) {
+      forget(id);
       const row = read.get(id as string | bigint);
+      // Under a NOCASE or RTRIM key, the changed key can differ from the one the record holds.
+      if (row && row[key] !== id) forget(row[key]);
       if (row) add(row);
     }
   }
@@ -232,8 +246,14 @@ export function createSearchSidecar(input: {
       app.exec("PRAGMA trusted_schema=OFF; BEGIN");
       budget(databaseBytes(app) + queued, () => {
         input.progress("building the search index");
-        // Every commit since the index's revision queued its changeset; anything else rebuilds.
-        if (at && at.revision + queue.length === cursor.revision) catchUp(app);
+        // Every commit since the index's revision queued its changeset. Anything else, or a
+        // change catch-up can't read, rebuilds.
+        if (queue.length && at && at.revision + queue.length === cursor.revision)
+          try {
+            catchUp(app);
+          } catch {
+            build(app);
+          }
         else build(app);
       });
       at = { ...cursor };
@@ -247,24 +267,31 @@ export function createSearchSidecar(input: {
   }
 
   return {
-    /** Serves one ctx.search.fts call at cursor, with the wall time spent building the index. */
+    /** Serves one ctx.search.fts call at cursor. paused gets the wall time spent on the index, even when it fails. */
     search(
       request: SearchRequest,
       granted: readonly string[],
       cursor: DatasetCursor,
       budget: <T>(bytes: number, run: () => T) => T,
+      paused: (ms: number) => void,
     ) {
       const { table, match, limit } = check(input.spec, request, granted);
-      if (!request.query.trim()) return { hits: [], pausedMs: 0 };
+      if (!request.query.trim()) return [];
       const started = performance.now();
-      prepare(cursor, budget);
-      const pausedMs = performance.now() - started;
-      const hits = index!
-        .prepare(
-          `SELECT m.record_id AS id, -bm25(fts_${table}) AS score FROM fts_${table} f JOIN fts_map_${table} m ON m.rowid=f.rowid WHERE fts_${table} MATCH ? ORDER BY bm25(fts_${table}), m.record_id LIMIT ?`,
-        )
-        .all(match, limit);
-      return { hits, pausedMs };
+      try {
+        prepare(cursor, budget);
+      } finally {
+        paused(performance.now() - started);
+      }
+      try {
+        return index!
+          .prepare(
+            `SELECT m.record_id AS id, -bm25(fts_${table}) AS score FROM fts_${table} f JOIN fts_map_${table} m ON m.rowid=f.rowid WHERE fts_${table} MATCH ? ORDER BY bm25(fts_${table}), m.record_id LIMIT ?`,
+          )
+          .all(match, limit);
+      } catch (error) {
+        return fail(error);
+      }
     },
     /** Called after each canonical commit. It never throws into the commit. */
     record(changeset: Uint8Array): void {
@@ -274,9 +301,7 @@ export function createSearchSidecar(input: {
       if (queued > QUEUE_BYTES || queue.length > QUEUE_COMMITS)
         try {
           drop();
-        } catch {
-          index = at = undefined;
-        }
+        } catch {}
     },
     close(): void {
       index?.close();

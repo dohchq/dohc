@@ -27,7 +27,7 @@ const schemaSql =
 const source = `globalThis.operations={
   write(ctx,input){ for (const [sql,params] of input.statements) ctx.db.execute(sql,params); return null; },
   search(ctx,input){ return ctx.search.fts(input.table,input.query,input.options); },
-  fallback(ctx,input){ try { return ctx.search.fts(input.table,input.query); } catch (error) { return 'caught: '+error.message; } },
+  fallback(ctx,input){ try { return ctx.search.fts(input.table,input.query); } catch (error) { return 'caught: '+error.message+' '+ctx.db.query('SELECT count(*) AS n FROM items')[0].n; } },
 }`;
 
 type Cursor = { revision: number; digest: string };
@@ -167,6 +167,17 @@ describe("ctx.search.fts", () => {
       await s.write([["UPDATE tags SET note=? WHERE name=?", ["other", "ALPHA"]]]);
       expect(ids(await s.search("tags", "same"))).toEqual(["beta"]);
       expect(ids(await s.search("tags", "other"))).toEqual(["Alpha"]);
+      // A key whose case changes, across commits or in one update, keeps one indexed record.
+      await s.write([["DELETE FROM tags WHERE name=?", ["Alpha"]]]);
+      await s.write([["INSERT INTO tags VALUES(?,?)", ["ALPHA", "v2"]]]);
+      await s.write([
+        ["DELETE FROM tags WHERE name=?", ["ALPHA"]],
+        ["INSERT INTO tags VALUES(?,?)", ["Alpha", "v3"]],
+      ]);
+      expect(ids(await s.search("tags", "v3"))).toEqual(["Alpha"]);
+      await s.write([["UPDATE tags SET name=?, note=? WHERE name=?", ["ALPHA", "v4", "Alpha"]]]);
+      expect(ids(await s.search("tags", "v4"))).toEqual(["ALPHA"]);
+      expect(ids(await s.search("tags", "v3"))).toEqual([]);
     });
   });
 
@@ -240,7 +251,31 @@ describe("ctx.search.fts", () => {
         input: { table: "nope", query: "x" } as never,
       });
       expect(caught.result).toMatch(/^caught: /);
-      expect(caught.metrics?.statementCount).toBe(1);
+      expect(caught.metrics?.statementCount).toBe(2);
+    });
+  });
+
+  it("drops an index that fails and keeps refusing until the worker closes", async () => {
+    await fixture(async (open, root) => {
+      // One word per record grows the index faster than the records, so it passes its limit,
+      // twice the Collection's 32 KiB, while the records still fit.
+      const s = session(await open({ databaseBytes: 32 * 1024 }));
+      await s.write([
+        [
+          "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<599) INSERT INTO items SELECT x, 'w'||x, NULL, x FROM n",
+          [],
+        ],
+      ]);
+      const fallback = {
+        operation: "fallback",
+        readOnly: true,
+        input: { table: "items", query: "w1" } as never,
+      };
+      const first = await s.prepare(fallback);
+      expect(first.result).toMatch(/^caught: Search index .*limit.* 600$/);
+      expect(await readdir(join(root, "1"))).not.toContain("search.sqlite");
+      // Search stays unavailable until the worker closes; the records are untouched.
+      expect((await s.prepare(fallback)).result).toBe(first.result);
     });
   });
 
