@@ -34,6 +34,7 @@ vi.mock("@dohc/ydoc-projection/named-live-browser-transport", async (importOrigi
               binding: null,
               hostEpoch: null,
               pendingUpdates: 0,
+              unsent: false,
               pendingBytes: 0,
               lastApplied: null,
               typingAhead: false,
@@ -68,7 +69,7 @@ vi.mock("@dohc/ydoc-projection/named-live-browser-transport", async (importOrigi
             reconnect: vi.fn(async () => {}),
             disconnect: vi.fn(),
             onRemovedText: () => () => {},
-            unsentText: () => ({ text: " typed here", deletes: false }),
+            unsentText: () => (current().unsent ? { text: " typed here", deletes: false } : null),
           };
         },
       };
@@ -212,7 +213,12 @@ it("keeps a quarantined draft until explicit discard, then opens a fresh session
   expect(container.textContent).toContain("Edit access");
   await click("docs/a.md");
   await act(async () => {
-    sessions[0]!.state = { ...sessions[0]!.state, status: "quarantined", pendingUpdates: 1 };
+    sessions[0]!.state = {
+      ...sessions[0]!.state,
+      status: "quarantined",
+      pendingUpdates: 1,
+      unsent: true,
+    };
     sessions[0]!.notify();
   });
   expect(container.textContent).toContain("exist only in this tab");

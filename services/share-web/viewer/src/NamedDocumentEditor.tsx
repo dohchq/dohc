@@ -77,6 +77,8 @@ function statusText(state: NamedLiveBrowserState, link: boolean, band: boolean):
   if (limit) return limit;
   if (state.status === "quarantined" && state.reason === "capacity-refused")
     return documentWords.mark.readOnlyFull.explanation;
+  // A stop that left nothing unsent has no draft to name.
+  if (state.status === "quarantined" && !state.unsent) return "Editing stopped.";
   // In the band, the unsent edits show above the page with their own Copy, Download and Discard.
   if (band && (state.status === "quarantined" || state.status === "closed"))
     return state.status === "quarantined"
@@ -263,6 +265,7 @@ export function DraftReview({
  * text out of view while the page still shows its own copy. With `quietWhenSaved`, the bar shows
  * nothing while every edit is saved, so the page's own level stays the only word there. With `bandSlot`,
  * a state that stops editing goes to that band with the warning mark, and the page shows refusals itself.
+ * `onReopen` is the band's Try again for a stop that left nothing unsent, where the session itself cannot retry.
  */
 export function NamedDocumentEditor({
   session,
@@ -274,6 +277,7 @@ export function NamedDocumentEditor({
   bodyHidden = false,
   quietWhenSaved = false,
   resolveImage,
+  onReopen,
 }: {
   session: NamedDocumentSession;
   path: string;
@@ -283,6 +287,7 @@ export function NamedDocumentEditor({
   bodyHidden?: boolean;
   quietWhenSaved?: boolean;
   resolveImage?: (src: string) => string | null;
+  onReopen?(): void;
   onState(state: NamedLiveBrowserState): void;
 }) {
   const element = useRef<HTMLDivElement>(null),
@@ -356,16 +361,19 @@ export function NamedDocumentEditor({
       {statusText(state, link, false)}
     </p>
   );
+  const reopen = state.status === "quarantined" && !state.unsent && onReopen;
   const retryLabel =
+    reopen ||
     state.reason === "authority-unavailable" ||
     state.reason === "host-unavailable" ||
     liveConnectionLimitMessage(state.reason)
       ? "Try again"
       : "Retry connection";
   const retry =
-    state.status === "disconnected" &&
-    !FINAL.includes(state.reason ?? "") &&
-    (() => void session.reconnect());
+    reopen ||
+    (state.status === "disconnected" &&
+      !FINAL.includes(state.reason ?? "") &&
+      (() => void session.reconnect()));
   const inBand = bandSlot !== undefined && !working;
   const showToolbar = editable && !bodyHidden && toolbar !== null;
   const keepSelection = (event: { preventDefault(): void }) => event.preventDefault();

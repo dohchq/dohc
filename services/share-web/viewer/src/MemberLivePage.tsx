@@ -112,14 +112,8 @@ export default function MemberLivePage({
     place = owner ? target.workspaceId : target.grantId;
   // The editor closes at once, so nothing more is sent. Text that had not reached the workspace stays with the person.
   const release = useCallback(() => {
-    const closing = current.current,
-      state = closing?.session.state();
-    if (
-      closing &&
-      state &&
-      (state.pendingUpdates || state.status === "quarantined") &&
-      discarded.current !== closing
-    )
+    const closing = current.current;
+    if (closing?.session.state().unsent && discarded.current !== closing)
       onUnsentRef.current(yDocToMarkdown(closing.session.doc));
     request.current?.abort();
     closing?.close();
@@ -216,14 +210,11 @@ export default function MemberLivePage({
       setPhase({ kind: "live" });
     }
     // A live session keeps saving, and the header says "Saving changes…". The person needs the draft only once dohc cannot send it.
-    setPending(
-      state.status === "quarantined" || (state.status !== "live" && state.pendingUpdates > 0),
-    );
+    setPending(state.status !== "live" && state.unsent);
   }, []);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
-      const state = current.current?.session.state();
-      if (state && (state.pendingUpdates || state.status === "quarantined")) {
+      if (current.current?.session.state().unsent) {
         event.preventDefault();
         event.returnValue = "";
       }
@@ -233,9 +224,7 @@ export default function MemberLivePage({
   }, []);
   useEffect(() => {
     leave.current = (action) => {
-      const state = current.current?.session.state();
-      if (state && (state.pendingUpdates || state.status === "quarantined"))
-        setLeaving(() => action);
+      if (current.current?.session.state().unsent) setLeaving(() => action);
       else action();
     };
     return () => {
@@ -307,6 +296,7 @@ export default function MemberLivePage({
           quietWhenSaved
           bandSlot={bandSlot}
           bodyHidden={!live}
+          onReopen={open}
           onState={receive}
         />
       )}

@@ -289,8 +289,7 @@ export function createNamedLiveBrowserTransport<
         closed ||
         value.status !== "quarantined" ||
         value.reason !== LINEAGE_REPLACED ||
-        value.pendingUpdates > 0 ||
-        replaced.unsentText() !== null
+        value.unsent
       )
         return false;
       unsubscribe();

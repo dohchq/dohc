@@ -18,6 +18,7 @@ function session(markdown: string, reported: Partial<NamedLiveBrowserState> = {}
     binding: null,
     hostEpoch: null,
     pendingUpdates: 0,
+    unsent: false,
     pendingBytes: 0,
     lastApplied: null,
     membership: null,
@@ -148,6 +149,39 @@ const pressEnter = () =>
   textbox()!.dispatchEvent(
     new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
   );
+
+it("names a stopped session's draft only when it has unsent edits, and offers the page's reopen when it has none", async () => {
+  const live = session("Body"),
+    onReopen = vi.fn(),
+    band = document.createElement("div");
+  await act(async () =>
+    root.render(<NamedDocumentEditor session={live} path="docs/a.md" onState={() => {}} />),
+  );
+  await act(async () => live.report({ status: "quarantined", reason: "binding-changed" }));
+  expect(container.querySelector('[role="status"]')?.textContent).toBe("Editing stopped.");
+  await act(async () => live.report({ unsent: true }));
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(
+    "Editing stopped. Review your draft before opening the current file.",
+  );
+  await act(async () =>
+    root.render(
+      <NamedDocumentEditor
+        session={live}
+        path="docs/a.md"
+        bandSlot={band}
+        onReopen={onReopen}
+        onState={() => {}}
+      />,
+    ),
+  );
+  // Unsent edits keep their own way back, so the band offers no reopen.
+  expect(band.querySelector("button")).toBeNull();
+  await act(async () => live.report({ unsent: false }));
+  expect(band.querySelector('[role="status"]')?.textContent).toBe("Editing stopped.");
+  await act(async () => band.querySelector("button")!.click());
+  expect(band.querySelector("button")?.textContent).toBe("Try again");
+  expect(onReopen).toHaveBeenCalledOnce();
+});
 
 it("mounts the editor on a note its host gave the page before the first sync", async () => {
   const live = session("Body", { status: "connecting", holds: true });

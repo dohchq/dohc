@@ -24,6 +24,7 @@ function fixture() {
     binding: null,
     hostEpoch: null,
     pendingUpdates: 0,
+    unsent: false,
     pendingBytes: 0,
     lastApplied: null,
     membership: null,
@@ -65,8 +66,9 @@ function fixture() {
       unsent = value;
       notify();
     },
+    // Queued edits are unsent; a test names `unsent` itself for edits refused before the queue.
     update(value: Partial<NamedLiveBrowserState>) {
-      state = { ...state, ...value };
+      state = { ...state, unsent: (value.pendingUpdates ?? state.pendingUpdates) > 0, ...value };
       notify();
     },
   };
@@ -132,8 +134,8 @@ async function opened() {
   return { ...f, onClose };
 }
 
-const stopped: Pick<NamedLiveBrowserState, "status" | "reason" | "pendingUpdates">[] = [
-  { status: "quarantined", reason: "pending-update-limit", pendingUpdates: 0 },
+const stopped: Partial<NamedLiveBrowserState>[] = [
+  { status: "quarantined", reason: "pending-update-limit", pendingUpdates: 0, unsent: true },
   { status: "quarantined", reason: "provenance-refused", pendingUpdates: 1 },
   { status: "disconnected", reason: "authority-unavailable", pendingUpdates: 1 },
   { status: "disconnected", reason: "paused", pendingUpdates: 1 },
@@ -149,6 +151,22 @@ it.each(stopped)(
     expect(panel()?.textContent).toContain("Open current file");
   },
 );
+it("opens the current file and leaves without asking when editing stopped with nothing typed", async () => {
+  const f = await opened(),
+    next = fixture();
+  vi.mocked(openLinkDocument).mockResolvedValue(next.session);
+  // The owner renamed the note, so the page stopped, but every edit had reached it.
+  await act(async () => f.update({ status: "quarantined", reason: "binding-changed" }));
+  await act(async () => f.unsent(null));
+  expect(panel()?.textContent).toContain("Nothing you typed is waiting to be saved.");
+  expect(unloadWarns()).toBe(false);
+  await click("Done");
+  expect(f.onClose).toHaveBeenCalledOnce();
+  await click("Open current file");
+  expect(container.querySelector("dialog")?.open).not.toBe(true);
+  await settle(() => next.session.reconnect.mock.calls.length === 1);
+  expect(f.session.close).toHaveBeenCalled();
+});
 
 it("shows the draft panel when access ends while a change is still saving", async () => {
   const f = await opened();
@@ -167,7 +185,12 @@ it("retains a quarantined draft after access loss, including updates rejected be
   await render(true, onClose);
   await settle(() => container.querySelector('[role="textbox"]') !== null);
   await act(async () =>
-    f.update({ status: "quarantined", pendingUpdates: 0, reason: "pending-update-limit" }),
+    f.update({
+      status: "quarantined",
+      pendingUpdates: 0,
+      unsent: true,
+      reason: "pending-update-limit",
+    }),
   );
   await render(false, onClose);
   expect(f.session.close).toHaveBeenCalled();
