@@ -1165,6 +1165,32 @@ export function wren(light: Light): HTMLCanvasElement {
   );
 }
 
+// Wren's boat, at the island's scale: a lantern on the mast, a cream sail and jib about as tall as Wren, and a red
+// hull to match Wren's coat. Its keel is the bottom row.
+const SAILBOAT: readonly string[] = [
+  "..........o..........",
+  ".........oYo.........",
+  "..........B..........",
+  "..........Bw.........",
+  "..........Bww........",
+  "..........Bwww.......",
+  ".........wBwwww......",
+  "........wwBwwwwW.....",
+  ".......wwwBwwwwWW....",
+  "......wwwwBwwwwwWW...",
+  ".....wwwwwBwwwwwwWW..",
+  "....wwwwwwBwwwwwwwWW.",
+  "...WWWWWWWBWWWWWWWWW.",
+  "..........B..........",
+  "tTTTTTTTTTTTTTTTTTTTt",
+  ".rrrrrrrrrrrrrrrrrrr.",
+  "..RRRRRRRRRRRRRRRRR..",
+  "....RRRRRRRRRRRRR....",
+];
+export function sailboat(light: Light): HTMLCanvasElement {
+  return cached(`sailboat|${light}`, () => bakeRows(SAILBOAT, light));
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The gull and the pennants.
 

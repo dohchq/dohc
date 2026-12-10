@@ -5,6 +5,7 @@ import {
   gull,
   keeper,
   pennant,
+  sailboat,
   sprite,
   terrain,
   tuft,
@@ -684,8 +685,8 @@ function drawWestLight(
   if (stage === 4) {
     const sailed = still || !watched ? BOAT_SAILS : now;
     const [bx, by] = boatAt(LANDFALL, MOORING, sailed);
-    drawBoat(ctx, bx, by);
-    if (sailed < BOAT_SAILS) return false;
+    if (seen(view, bx, by - 9)) drawBoat(ctx, bx, by, light, now, still);
+    if (sailed < BOAT_SAILS || !seen(view, WREN_ASHORE.x, WREN_ASHORE.y)) return false;
     blit(ctx, wren(light), WREN_ASHORE.x, WREN_ASHORE.y);
     return true;
   }
@@ -757,7 +758,7 @@ function drawWestLight(
   // Once chapter three is kept, the second light is a boat's lantern, sailing sheet three's course to wait off Gull Rock.
   if (stage === 3) {
     const [bx, by] = boatAt(BOAT_FROM, BOAT_TO, still ? BOAT_SAILS : now);
-    if (bx + 12 >= view.left && bx - 12 <= view.left + view.width) drawBoat(ctx, bx, by);
+    if (seen(view, bx, by - 9)) drawBoat(ctx, bx, by, light, now, still);
   }
   // Under the reply, a second light, low on the water and moving: what chapter three brings.
   else if (onScreen && reply) {
@@ -767,6 +768,20 @@ function drawWestLight(
     ctx.fillRect(bx, by, 2, 1);
   }
   return false;
+}
+
+// Whether a sprite about 20 px across, centred at x, y, shows in the view.
+function seen(
+  view: { left: number; top: number; width: number; height: number },
+  x: number,
+  y: number,
+): boolean {
+  return (
+    x + 20 >= view.left &&
+    x - 20 <= view.left + view.width &&
+    y + 20 >= view.top &&
+    y - 20 <= view.top + view.height
+  );
 }
 
 // Wren's name over Wren ashore, the way the island names things, in text at the device's resolution.
@@ -783,9 +798,10 @@ function nameWren(ctx: CanvasRenderingContext2D, light: Light): void {
 const BOAT_FROM = { x: WEST_LIGHT.x + 10, y: WEST_LIGHT.y + 18 };
 const BOAT_TO = { x: SPOT_TILES.ledge.x * TILE + 8, y: SPOT_TILES.ledge.y * TILE + 44 };
 // The last leg, east along the strait, north of the island, to the islet's shore under the beacon, where the view
-// waits for it. Low enough on the map to stay clear of the list's card, which sits over the top-left.
+// waits for it. Low enough on the map to stay clear of the list's card, which sits over the top-left. It moors west of
+// where Wren steps ashore, well clear of the wreck to the east.
 const LANDFALL = { x: 12 * TILE, y: 8 * TILE + 10 };
-export const MOORING = { x: 26 * TILE + 4, y: 8 * TILE + 10 };
+export const MOORING = { x: 24 * TILE + 4, y: 8 * TILE + 10 };
 const WREN_ASHORE = { x: 26 * TILE + 6, y: 7 * TILE + 8 };
 const BOAT_SAILS = 9000;
 // Where the boat is a time into a leg: still, it's where the leg ends.
@@ -797,37 +813,23 @@ function boatAt(from: Tile, to: Tile, sailed: number): readonly [number, number]
     Math.round(from.y + (to.y - from.y) * eased),
   ];
 }
-// A boat with a lantern on its mast, its keel at x, y, in sheet three's inks.
-const BOAT: readonly string[] = [
-  "      l      ",
-  "      |s     ",
-  "      |ss    ",
-  "      |sss   ",
-  "     s|ssss  ",
-  "    ss|sssss ",
-  "   sss|ssssss",
-  "      |      ",
-  "hhhhhhhhhhhhh",
-  " hhhhhhhhhhh ",
-  "  hhhhhhhhh  ",
-];
-// The boat and its lantern's glow, baked once: 18 wide, its keel 19 rows down.
-let boatImage: HTMLCanvasElement | null = null;
-function drawBoat(ctx: CanvasRenderingContext2D, x: number, y: number): void {
-  if (!boatImage) {
-    boatImage = document.createElement("canvas");
-    boatImage.width = 18;
-    boatImage.height = 20;
-    const b = boatImage.getContext("2d")!;
-    b.drawImage(radial(0, 9, "rgba(255,196,120,0.85)", "rgba(255,196,120,0)"), 0, 0);
-    BOAT.forEach((row, dy) =>
-      [...row].forEach((cell, dx) => {
-        b.fillStyle = CHART_INK[cell]!;
-        if (cell !== " ") b.fillRect(3 + dx, 9 + dy, 1, 1);
-      }),
-    );
-  }
-  ctx.drawImage(boatImage, x - 9, y - 19);
+// Wren's boat, its keel at x, y, riding the swell, and its lantern's glow.
+function drawBoat(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  light: Light,
+  now: number,
+  still: boolean,
+): void {
+  const image = sailboat(light);
+  const top = y - image.height + 2 + (still ? 0 : Math.round(Math.sin(now / 700)));
+  const left = x - (image.width >> 1);
+  ctx.drawImage(radial(0, 10, "rgba(255,196,120,0.7)", "rgba(255,196,120,0)"), x - 10, top - 8);
+  ctx.drawImage(image, left, top);
+  // The swell along the waterline.
+  ctx.fillStyle = "rgba(238,248,242,0.55)";
+  ctx.fillRect(left + 2, y + 2, image.width - 4, 1);
 }
 
 // A radial gradient from its centre to its edge, baked once at its own size and drawn with its top-left corner at
