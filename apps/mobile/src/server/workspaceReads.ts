@@ -2,9 +2,9 @@ import { workspaceWords } from "@dohc/interface-words/workspace";
 import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { AGENT_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
-import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
+import { FileChats, PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { z } from "zod";
-import { each, isFields, okAnswer, parse, segment, text, type Fields, type Model } from "./api";
+import { each, isFields, okAnswer, parse, segment, text, type Model } from "./api";
 import { createSharedFlights, REQUEST_TIMEOUT_MS, ServerError, type ServerClient } from "./client";
 
 /** A read's value, and the feed's cursor for what the server's copy had synced when it answered. */
@@ -20,10 +20,6 @@ export interface Read<T> {
 const CURSOR = /^(0|[1-9]\d{0,15})\.(0|[1-9]\d{0,15})\.(0|[1-9]\d{0,15})(\.[0-9a-f]{16})?$/;
 export const isCursor = (value: unknown): value is string =>
   typeof value === "string" && CURSOR.test(value);
-const count = (value: unknown): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-const string = (value: unknown, max = 1_048_576): value is string =>
-  typeof value === "string" && value.length <= max;
 
 function operation<T>(
   client: ServerClient,
@@ -90,8 +86,6 @@ const isGroupKind = (value: unknown): value is ChatGroupKind =>
 
 const ChatGroupType = z.enum(["posts", "chat", "both"]);
 export type ChatGroupType = Model<typeof ChatGroupType>;
-const isGroupType = (value: unknown): value is ChatGroupType =>
-  value === "posts" || value === "chat" || value === "both";
 
 const Access = z.enum(["read-write", "read-only"]);
 const ByThread = z.record(z.string(), z.number());
@@ -134,80 +128,49 @@ export function readChats(
     workspaceId,
     "groupsFull",
     {},
-    (result) =>
-      each(okAnswer(result)?.groups, (group) => {
-        if (
-          !isFields(group) ||
-          !text(group.id, 256) ||
-          !text(group.name, 500) ||
-          !isGroupKind(group.kind)
-        )
-          return null;
-        // A thread names its lane, or none, as an older server's does.
-        const threads = each(group.threads, (thread) =>
-          isFields(thread) &&
-          text(thread.id, 256) &&
-          count(thread.unreadCount) &&
-          count(thread.messageCount) &&
-          (thread.lane === undefined || isLane(thread.lane)) &&
-          string(thread.title, 4096)
-            ? {
-                id: thread.id,
-                unreadCount: thread.unreadCount,
-                messageCount: thread.messageCount,
-                post: thread.lane === "posts",
-                title: thread.title,
-              }
-            : null,
-        );
-        if (threads === null) return null;
-        const unreadCount = threads.reduce((sum, thread) => sum + thread.unreadCount, 0);
-        const unread = threads.filter((thread) => thread.unreadCount > 0);
-        const postThreadIds = threads.filter((thread) => thread.post).map((thread) => thread.id);
-        const archived = group.kind === "agent" && group.archived === true;
-        const channelWireId = text(group.channelWireId, 256) ? group.channelWireId : undefined;
-        const type = isGroupType(group.type) ? group.type : undefined;
-        const access =
-          group.access === "read-write" || group.access === "read-only" ? group.access : undefined;
-        const fileFolder = typeof group.fileFolder === "string" ? group.fileFolder : undefined;
-        return Number.isSafeInteger(unreadCount)
-          ? {
-              id: group.id,
-              ...(channelWireId ? { channelWireId } : {}),
-              // The default agent's chat is always stored as "My agent"; the desktop says whose it was.
-              name:
-                archived && group.channelWireId === AGENT_CHANNEL_WIRE_ID
-                  ? workspaceWords.yourAgent
-                  : group.name,
-              ...(archived ? { archived: true as const } : {}),
-              kind: group.kind,
-              ...(type ? { type } : {}),
-              ...(access ? { access } : {}),
-              ...(fileFolder === undefined ? {} : { fileFolder }),
-              threadIds: threads.map((thread) => thread.id),
-              ...(postThreadIds.length > 0
-                ? {
-                    postThreadIds,
-                    postTitles: Object.fromEntries(
-                      threads
-                        .filter((thread) => thread.post)
-                        .map((thread) => [thread.id, thread.title]),
-                    ),
-                  }
-                : {}),
-              unreadCount,
-              unreadThreadIds: unread.map((thread) => thread.id),
-              unreadByThread: Object.fromEntries(
-                unread.map((thread) => [thread.id, thread.unreadCount]),
-              ),
-              messagesByThread: Object.fromEntries(
-                unread.map((thread) => [thread.id, thread.messageCount]),
-              ),
-            }
-          : null;
-      }),
+    (result) => {
+      const answer = parse(PHONE_READS.groupsFull, result);
+      const groups = answer?.ok ? answer.groups.map(chatGroup) : null;
+      return groups?.every((group) => group !== null) ? groups : null;
+    },
     signal,
   );
+}
+
+type GroupAnswer = Extract<z.output<typeof PHONE_READS.groupsFull>, { ok: true }>["groups"][number];
+
+/** A group as the phone keeps it, or null when its unread count is past a safe integer. */
+function chatGroup(group: GroupAnswer): ChatGroup | null {
+  const { threads, channelWireId, type, access, fileFolder } = group;
+  const unreadCount = threads.reduce((sum, thread) => sum + thread.unreadCount, 0);
+  if (!Number.isSafeInteger(unreadCount)) return null;
+  const unread = threads.filter((thread) => thread.unreadCount > 0);
+  // A thread names its lane, or none, as an older server's does.
+  const posts = threads.filter((thread) => thread.lane === "posts");
+  const archived = group.kind === "agent" && group.archived === true;
+  return {
+    id: group.id,
+    ...(channelWireId ? { channelWireId } : {}),
+    // The default agent's chat is always stored as "My agent"; the desktop says whose it was.
+    name:
+      archived && channelWireId === AGENT_CHANNEL_WIRE_ID ? workspaceWords.yourAgent : group.name,
+    ...(archived ? { archived: true as const } : {}),
+    kind: group.kind,
+    ...(type ? { type } : {}),
+    ...(access ? { access } : {}),
+    ...(typeof fileFolder === "string" ? { fileFolder } : {}),
+    threadIds: threads.map((thread) => thread.id),
+    ...(posts.length > 0
+      ? {
+          postThreadIds: posts.map((thread) => thread.id),
+          postTitles: Object.fromEntries(posts.map((thread) => [thread.id, thread.title])),
+        }
+      : {}),
+    unreadCount,
+    unreadThreadIds: unread.map((thread) => thread.id),
+    unreadByThread: Object.fromEntries(unread.map((thread) => [thread.id, thread.unreadCount])),
+    messagesByThread: Object.fromEntries(unread.map((thread) => [thread.id, thread.messageCount])),
+  };
 }
 
 /** A file a message names, by its object, its path when sent, or both. */
@@ -252,103 +215,35 @@ const ChatMessage = z.object({
 });
 export type ChatMessage = Model<typeof ChatMessage>;
 
-const isAuthorKind = (value: unknown): value is ChatMessage["authorKind"] =>
-  value === "human" || value === "agent" || value === "automation" || value === "link";
-/** An optional field: null when absent, undefined when it fails `check`. */
-const optional = <T>(value: unknown, check: (value: unknown) => value is T): T | null | undefined =>
-  value === undefined ? null : check(value) ? value : undefined;
-const id = (value: unknown): value is string => text(value, 256);
-const nonEmpty = (value: unknown): value is string => text(value);
-const isDecisionState = (value: unknown): value is "open" | "resolved" =>
-  value === "open" || value === "resolved";
+type MessageAnswer = Extract<
+  z.output<typeof PHONE_READS.chatThread>,
+  { ok: true }
+>["messages"][number];
 
-const readAttachment = (item: unknown): ChatAttachment | null => {
-  if (!isFields(item)) return null;
-  const objectId = optional(item.objectId, id),
-    pathHint = optional(item.pathHint, nonEmpty);
-  return objectId === undefined || pathHint === undefined ? null : { objectId, pathHint };
-};
-
-const readReaction = (item: unknown): ChatReaction | null =>
-  isFields(item) &&
-  text(item.emoji, 256) &&
-  id(item.authorId) &&
-  (item.authorKind === "human" || item.authorKind === "agent") &&
-  string(item.authorDisplayName, 256) &&
-  count(item.atMs)
-    ? {
-        emoji: item.emoji,
-        authorId: item.authorId,
-        authorKind: item.authorKind,
-        authorName: item.authorDisplayName,
-        atMs: item.atMs,
-      }
-    : null;
-
-function readMessage(item: unknown): ChatMessage | null {
-  if (
-    !isFields(item) ||
-    !id(item.id) ||
-    !id(item.threadId) ||
-    !isAuthorKind(item.authorKind) ||
-    !text(item.authorDisplayName, 256) ||
-    !string(item.body) ||
-    !count(item.createdAtMs) ||
-    typeof item.needsDecision !== "boolean"
-  )
-    return null;
-  const authorUserId = optional(item.authorUserId, id);
-  const parentMessageId = optional(item.parentMessageId, id);
-  const decisionState = optional(item.decisionState, isDecisionState);
-  const chosenOption = optional(item.chosenOption, nonEmpty);
-  const resolvedByMessageId = optional(item.resolvedByMessageId, id);
-  const attachments = each(item.attachments, readAttachment);
-  const options =
-    item.options === undefined
-      ? []
-      : each(item.options, (value) => (nonEmpty(value) ? value : null));
-  const optionDetails =
-    item.optionDetails === undefined
-      ? []
-      : Array.isArray(item.optionDetails) &&
-          item.optionDetails.length === options?.length &&
-          item.optionDetails.every((detail) => detail === null || nonEmpty(detail))
-        ? (item.optionDetails as (string | null)[])
-        : null;
-  const reactions = item.reactions === undefined ? [] : each(item.reactions, readReaction);
-  if (
-    authorUserId === undefined ||
-    parentMessageId === undefined ||
-    decisionState === undefined ||
-    chosenOption === undefined ||
-    resolvedByMessageId === undefined ||
-    attachments === null ||
-    options === null ||
-    optionDetails === null ||
-    reactions === null
-  )
-    return null;
-  // A message asks a decision exactly when it has a decision's state.
-  if (item.needsDecision !== (decisionState !== null)) return null;
-  return {
-    id: item.id,
-    threadId: item.threadId,
-    authorKind: item.authorKind,
-    authorName: item.authorDisplayName,
-    ...(authorUserId === null ? {} : { authorUserId }),
-    body: item.body,
-    createdAtMs: item.createdAtMs,
-    parentMessageId,
-    attachments,
-    needsDecision: item.needsDecision,
-    decisionState,
-    options,
-    optionDetails,
-    chosenOption,
-    resolvedByMessageId,
-    reactions,
-  };
-}
+const chatMessage = (message: MessageAnswer): ChatMessage => ({
+  id: message.id,
+  threadId: message.threadId,
+  authorKind: message.authorKind,
+  authorName: message.authorDisplayName,
+  ...(message.authorUserId === undefined ? {} : { authorUserId: message.authorUserId }),
+  body: message.body,
+  createdAtMs: message.createdAtMs,
+  parentMessageId: message.parentMessageId ?? null,
+  attachments: message.attachments.map(({ objectId, pathHint }) => ({
+    objectId: objectId ?? null,
+    pathHint: pathHint ?? null,
+  })),
+  needsDecision: message.needsDecision,
+  decisionState: message.decisionState ?? null,
+  options: message.options ?? [],
+  optionDetails: message.optionDetails ?? [],
+  chosenOption: message.chosenOption ?? null,
+  resolvedByMessageId: message.resolvedByMessageId ?? null,
+  reactions: (message.reactions ?? []).map(({ authorDisplayName, ...reaction }) => ({
+    ...reaction,
+    authorName: authorDisplayName,
+  })),
+});
 
 const Lane = z.enum(["posts", "chat"]);
 
@@ -386,12 +281,6 @@ const GroupStream = z.object({
 export type GroupStream = Model<typeof GroupStream>;
 export const StreamOrMissing = z.union([GroupStream, MissingChat]);
 
-const isLane = (value: unknown): value is "posts" | "chat" => value === "posts" || value === "chat";
-const readPosition = (value: unknown): StreamPosition | null =>
-  isFields(value) && count(value.createdAtMs) && isLane(value.lane) && id(value.id)
-    ? { createdAtMs: value.createdAtMs, lane: value.lane, id: value.id }
-    : null;
-
 /** The most a stream read asks for: the server's own cap. */
 export const STREAM_PAGE = 100;
 
@@ -408,37 +297,20 @@ export function readStream(
     "chat",
     { group: groupId, limit: STREAM_PAGE },
     (result) => {
-      const missing = missingChat(result);
-      if (missing) return missing;
-      const stream = okAnswer(result)?.stream;
-      if (
-        !isFields(stream) ||
-        !isFields(stream.group) ||
-        !text(stream.group.name, 500) ||
-        !isGroupKind(stream.group.kind)
-      )
-        return null;
-      const items = each(stream.items, (item) => {
-        const message = isFields(item) ? readMessage(item.message) : null;
-        const position = isFields(item) ? readPosition(item.position) : null;
-        if (!isFields(item) || message === null || position === null) return null;
-        const post: Fields | null = isFields(item.post) ? item.post : null;
-        const replyCount = post && count(post.replyCount) ? post.replyCount : 0;
-        return {
-          lane: position.lane,
-          message,
-          replyCount,
-          lastReplyAtMs: post && count(post.lastReplyAtMs) ? post.lastReplyAtMs : null,
-        };
-      });
-      const read = stream.readPosition === null ? null : readPosition(stream.readPosition);
-      if (items === null || (stream.readPosition !== null && read === null)) return null;
+      const answer = parse(PHONE_READS.chatStream, result);
+      if (!answer?.ok) return answer?.refusal === "missing" ? { kind: "missing" } : null;
+      const { group, items, readPosition } = answer.stream;
       return {
         kind: "stream",
-        name: stream.group.name,
-        groupKind: stream.group.kind,
-        items,
-        readPosition: read,
+        name: group.name,
+        groupKind: group.kind,
+        items: items.map(({ position, message, post }) => ({
+          lane: position.lane,
+          message: chatMessage(message),
+          replyCount: post?.replyCount ?? 0,
+          lastReplyAtMs: post?.lastReplyAtMs ?? null,
+        })),
+        readPosition,
       };
     },
     signal,
@@ -539,9 +411,6 @@ export function readStreamLanes(
   );
 }
 
-const memberAccess = (value: unknown): "read-write" | "read-only" | undefined =>
-  value === "read-write" || value === "read-only" ? value : undefined;
-
 const ChatThread = z.object({
   kind: z.literal("thread"),
   id: z.string(),
@@ -565,35 +434,22 @@ export function readThread(
     "chat",
     { threadId },
     (result) => {
-      const missing = missingChat(result);
-      if (missing) return missing;
-      const answer = okAnswer(result);
-      const thread = answer?.thread;
-      if (!isFields(thread) || !text(thread.id, 256) || !string(thread.title, 4096)) return null;
-      const messages = each(answer?.messages, readMessage);
-      const access = memberAccess(thread.access);
-      return (
-        messages && {
-          kind: "thread",
-          id: thread.id,
-          title: thread.title,
-          ...(access ? { access } : {}),
-          messages,
-        }
-      );
+      const answer = parse(PHONE_READS.chatThread, result);
+      if (!answer?.ok) return answer?.refusal === "missing" ? { kind: "missing" } : null;
+      const { id, title, access } = answer.thread;
+      return {
+        kind: "thread",
+        id,
+        title,
+        ...(access ? { access } : {}),
+        messages: answer.messages.map(chatMessage),
+      };
     },
     signal,
   );
 }
 
-const FileCommentThread = z.object({ id: z.string(), title: z.string(), updatedAtMs: z.number() });
-export type FileCommentThread = Model<typeof FileCommentThread>;
-
-export const FileChatsRead = z.object({
-  fileObjectId: z.nullable(z.string()),
-  access: z.optional(Access),
-  threads: z.array(FileCommentThread),
-});
+export const FileChatsRead = FileChats;
 export type FileChatsRead = Model<typeof FileChatsRead>;
 
 export function readFileChats(
@@ -608,17 +464,9 @@ export function readFileChats(
     "fileChats",
     { path },
     (result) => {
-      const answer = okAnswer(result);
-      if (!answer) return null;
-      const id = answer.fileObjectId;
-      const fileObjectId = id === null ? null : text(id, 256) ? id : undefined;
-      const threads = each(answer.threads, (item) =>
-        isFields(item) && text(item.id, 256) && string(item.title, 4096) && count(item.updatedAtMs)
-          ? { id: item.id, title: item.title, updatedAtMs: item.updatedAtMs }
-          : null,
-      );
-      if (fileObjectId === undefined || threads === null) return null;
-      const access = memberAccess(answer.access);
+      const answer = parse(PHONE_READS.fileChats, result);
+      if (!answer?.ok) return null;
+      const { fileObjectId, access, threads } = answer;
       return { fileObjectId, ...(access ? { access } : {}), threads };
     },
     signal,
@@ -675,19 +523,12 @@ export function readPage(
     "documentRead",
     { path },
     (result) => {
-      if (!isFields(result)) return null;
+      const answer = parse(PHONE_READS.documentRead, result);
+      if (!answer?.ok) return answer?.refusal ? { kind: answer.refusal } : null;
       // A page is at most the editor's limit in UTF-8 bytes, so in UTF-16 units too.
-      if (result.ok === true) {
-        if (!string(result.markdown, LIVE_MARKDOWN_MAX_BYTES)) return null;
-        if (result.objectId !== undefined && !text(result.objectId, 256)) return null;
-        return {
-          kind: "page",
-          markdown: result.markdown,
-          ...(result.objectId !== undefined ? { objectId: result.objectId } : {}),
-        };
-      }
-      if (result.refusal === "too-large") return { kind: "too-large" };
-      return result.refusal === "missing" ? { kind: "missing" } : null;
+      if (answer.markdown.length > LIVE_MARKDOWN_MAX_BYTES) return null;
+      const { markdown, objectId } = answer;
+      return { kind: "page", markdown, ...(objectId === undefined ? {} : { objectId }) };
     },
     signal,
   );

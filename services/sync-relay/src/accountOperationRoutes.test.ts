@@ -1,4 +1,4 @@
-import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
+import { PHONE_READS, type PhoneReadName } from "@dohc/workspace-contracts/phone-reads";
 import { isCompressibleRelayRead } from "./accountOperationRoutes";
 import { streamsRequestBody } from "./relayRoutes";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -288,9 +288,12 @@ async function seedTrip(engine: TestEngine) {
   return { planning, thread: started.thread, onPage, onSecret };
 }
 
-async function answer(response: Response) {
+async function answer(response: Response, read?: PhoneReadName) {
   expect(response.status, await response.clone().text()).toBe(200);
-  return (await json(response)).result as Record<string, unknown>;
+  const result = (await json(response)).result as Record<string, unknown>;
+  // The phone parses these reads with the contract, so an answer that drifts from it fails here too.
+  if (read) PHONE_READS[read].parse(result);
+  return result;
 }
 
 /**
@@ -467,14 +470,14 @@ describe("a page read on a caught-up copy", () => {
       cursor: currentAccountFeedCursor(storage, "trip"),
     });
     await answer(await h(op("trip", "groups")));
-    await answer(await h(op("trip", "groupsFull")));
-    PHONE_READS.listFiles.parse(await answer(await h(op("trip", "listFiles"))));
-    await answer(await h(op("trip", "chat", { group: "planning" })));
+    await answer(await h(op("trip", "groupsFull")), "groupsFull");
+    await answer(await h(op("trip", "listFiles")), "listFiles");
+    await answer(await h(op("trip", "chat", { group: "planning" })), "chatStream");
     await answer(await h(op("trip", "chatContext", { group: planning.channelId })));
     expect(syncs).toEqual([]);
     // Once a new relay write advances the log head past pulledHead, the next read syncs once.
     write("chat.message.append", { threadId: "th_stay", messageId: "m-new" });
-    await answer(await h(op("trip", "groupsFull")));
+    await answer(await h(op("trip", "groupsFull")), "groupsFull");
     expect(syncs).toEqual(["trip"]);
     // Subsequent reads on the now-caught-up copy skip sync again.
     await answer(await h(op("trip", "chatContext", { group: planning.channelId })));
@@ -557,9 +560,12 @@ describe("secret files through the server's copy", () => {
       reason: `dohc: No document at ${path}.`,
       refusal: "missing",
     });
-    expect(await answer(await h(op("trip", "documentRead", { path: "docs/missing.md" })))).toEqual(
-      missing("docs/missing.md"),
-    );
+    expect(
+      await answer(
+        await h(op("trip", "documentRead", { path: "docs/missing.md" })),
+        "documentRead",
+      ),
+    ).toEqual(missing("docs/missing.md"));
     const reads = engine.files.requests.length;
     for (const [path, normalized] of [
       [".env", ".env"],
@@ -569,9 +575,10 @@ describe("secret files through the server's copy", () => {
       ["%2Eenv", ".env"],
       ["notes/.ENV.md", "notes/.ENV.md"],
     ] as const) {
-      expect(await answer(await h(op("trip", "documentRead", { path }))), path).toEqual(
-        missing(normalized),
-      );
+      expect(
+        await answer(await h(op("trip", "documentRead", { path })), "documentRead"),
+        path,
+      ).toEqual(missing(normalized));
     }
     expect(engine.files.requests.slice(reads).map((request) => request.method)).toEqual([]);
   });
@@ -579,25 +586,33 @@ describe("secret files through the server's copy", () => {
   it("lists a secret file's chats exactly as a missing file's, and reads its threads and attachments as missing", async () => {
     const { engine, h } = await relay();
     const { onSecret } = await seedTrip(engine);
-    expect(await answer(await h(op("trip", "fileChats", { path: "%2Eenv" })))).toEqual({
-      ok: true,
-      path: ".env",
-      fileObjectId: null,
-      threads: [],
-    });
-    expect(await answer(await h(op("trip", "fileChats", { path: "docs/missing.md" })))).toEqual({
+    expect(await answer(await h(op("trip", "fileChats", { path: "%2Eenv" })), "fileChats")).toEqual(
+      {
+        ok: true,
+        path: ".env",
+        fileObjectId: null,
+        threads: [],
+      },
+    );
+    expect(
+      await answer(await h(op("trip", "fileChats", { path: "docs/missing.md" })), "fileChats"),
+    ).toEqual({
       ok: true,
       path: "docs/missing.md",
       fileObjectId: null,
       threads: [],
     });
     // The thread's file is nowhere in the copy, as a secret file never is.
-    expect(await answer(await h(op("trip", "chat", { threadId: onSecret.id })))).toEqual({
+    expect(
+      await answer(await h(op("trip", "chat", { threadId: onSecret.id })), "chatThread"),
+    ).toEqual({
       ok: false,
       reason: `chat thread not found: ${onSecret.id}`,
       refusal: "missing",
     });
-    expect(await answer(await h(op("trip", "chat", { threadId: "thread-nowhere" })))).toEqual({
+    expect(
+      await answer(await h(op("trip", "chat", { threadId: "thread-nowhere" })), "chatThread"),
+    ).toEqual({
       ok: false,
       reason: "chat thread not found: thread-nowhere",
       refusal: "missing",
@@ -614,15 +629,15 @@ describe("secret files through the server's copy", () => {
       error: expect.stringContaining("ambiguous thread or message prefix"),
     });
     expect(String(ambiguous.error)).not.toContain(cliThreadId(onSecret.id));
-    expect(JSON.stringify(await answer(await h(op("trip", "groupsFull"))))).not.toContain(
-      onSecret.id,
-    );
+    expect(
+      JSON.stringify(await answer(await h(op("trip", "groupsFull")), "groupsFull")),
+    ).not.toContain(onSecret.id);
 
     const shown = await answer(await h(op("trip", "show", { target: "th_stay", peek: true })));
     expect(shown.messages).toMatchObject([
       { attachments: [{ objectId: "object-plan", pathHint: "docs/plan.md" }] },
     ]);
-    const stream = await answer(await h(op("trip", "chat", { group: "planning" })));
+    const stream = await answer(await h(op("trip", "chat", { group: "planning" })), "chatStream");
     expect(JSON.stringify(stream)).not.toContain("object-env");
   });
 });
@@ -665,7 +680,7 @@ describe("file reads through the server's copy", () => {
     }
     expect(engine.files.requests.slice(reads).map((request) => request.method)).toEqual([]);
     expect(
-      JSON.stringify(await answer(await h(op("trip", "listFiles", { path: "a" })))),
+      JSON.stringify(await answer(await h(op("trip", "listFiles", { path: "a" })), "listFiles")),
     ).not.toContain(".env");
   });
 });
@@ -1652,7 +1667,7 @@ describe("an account's chat writes through the server's copy", () => {
       await answer(
         await f.write("markRead", { threadId: onSecret.id, messageId: "message-secret" }),
       ),
-    ).toEqual(await answer(await f.h(op("trip", "chat", { threadId: onSecret.id }))));
+    ).toEqual(await answer(await f.h(op("trip", "chat", { threadId: onSecret.id })), "chatThread"));
     const absentMessage = await bytes(
       { threadId: "thread-stay", messageId: "message-nowhere" },
       "message-nowhere",
@@ -1861,8 +1876,10 @@ describe("a Member's phone reads in a workspace they joined", () => {
 
   it("lists, reads and comments only within the Member's reach", async () => {
     const { h, onBudget } = await joined();
-    expect(files(await answer(await h(op("trip", "listFiles"))))).toContain("private/budget.md");
-    expect(files(await answer(await h(op("trip", "listFiles", {}, asBen))))).toEqual([
+    expect(files(await answer(await h(op("trip", "listFiles")), "listFiles"))).toContain(
+      "private/budget.md",
+    );
+    expect(files(await answer(await h(op("trip", "listFiles", {}, asBen)), "listFiles"))).toEqual([
       "docs/plan.md",
     ]);
     expect(
@@ -1875,30 +1892,46 @@ describe("a Member's phone reads in a workspace they joined", () => {
       ).replace("nothing", "budget"),
     );
     expect(
-      await answer(await h(op("trip", "documentRead", { path: "private/budget.md" }, asBen))),
+      await answer(
+        await h(op("trip", "documentRead", { path: "private/budget.md" }, asBen)),
+        "documentRead",
+      ),
     ).toMatchObject({ ok: false, refusal: "missing" });
     expect(
-      await answer(await h(op("trip", "documentRead", { path: "docs/plan.md" }, asBen))),
+      await answer(
+        await h(op("trip", "documentRead", { path: "docs/plan.md" }, asBen)),
+        "documentRead",
+      ),
     ).toMatchObject({ ok: true });
     expect(
-      JSON.stringify(await answer(await h(op("trip", "fileChats", { path: "private/budget.md" })))),
+      JSON.stringify(
+        await answer(await h(op("trip", "fileChats", { path: "private/budget.md" })), "fileChats"),
+      ),
     ).toContain(onBudget.id);
-    expect(JSON.stringify(await answer(await h(op("trip", "groupsFull", {}, asBen))))).toContain(
-      "Planning",
-    );
+    expect(
+      JSON.stringify(await answer(await h(op("trip", "groupsFull", {}, asBen)), "groupsFull")),
+    ).toContain("Planning");
     expect(
       JSON.stringify(
-        await answer(await h(op("trip", "fileChats", { path: "private/budget.md" }, asBen))),
+        await answer(
+          await h(op("trip", "fileChats", { path: "private/budget.md" }, asBen)),
+          "fileChats",
+        ),
       ),
     ).toBe(
       JSON.stringify(
-        await answer(await h(op("trip", "fileChats", { path: "private/none.md" }, asBen))),
+        await answer(
+          await h(op("trip", "fileChats", { path: "private/none.md" }, asBen)),
+          "fileChats",
+        ),
       ).replace("none", "budget"),
     );
     expect(
-      await answer(await h(op("trip", "chat", { threadId: onBudget.id }, asBen))),
+      await answer(await h(op("trip", "chat", { threadId: onBudget.id }, asBen)), "chatThread"),
     ).toMatchObject({ ok: false, refusal: "missing" });
-    expect(await answer(await h(op("trip", "chat", { threadId: onBudget.id })))).toMatchObject({
+    expect(
+      await answer(await h(op("trip", "chat", { threadId: onBudget.id })), "chatThread"),
+    ).toMatchObject({
       ok: true,
     });
   });
@@ -2065,16 +2098,18 @@ describe("a Member's phone reads in a workspace they joined", () => {
       body: "See @[private/budget.md] and @[docs/plan.md]",
     });
     const owner = JSON.stringify(
-      await answer(await h(op("trip", "chat", { threadId: "thread-stay" }))),
+      await answer(await h(op("trip", "chat", { threadId: "thread-stay" })), "chatThread"),
     );
     const member = JSON.stringify(
-      await answer(await h(op("trip", "chat", { threadId: "thread-stay" }, asBen))),
+      await answer(await h(op("trip", "chat", { threadId: "thread-stay" }, asBen)), "chatThread"),
     );
     expect(owner).toContain("@[private/budget.md]");
     expect(member).not.toContain("private/budget.md");
     expect(member).toContain("(a file not shared here)");
     expect(member).toContain("@[docs/plan.md]");
-    const groups = JSON.stringify(await answer(await h(op("trip", "groupsFull", {}, asBen))));
+    const groups = JSON.stringify(
+      await answer(await h(op("trip", "groupsFull", {}, asBen)), "groupsFull"),
+    );
     expect(groups).toContain(planning.channelId);
     expect(groups).not.toMatch(/"unreadCount":[1-9]|"unread":true/u);
   });

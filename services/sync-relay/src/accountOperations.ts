@@ -93,7 +93,7 @@ type PhoneGroupsResult =
 
 function phoneGroups(names: Map<string, string> | null, result: GroupsResult): PhoneGroupsResult {
   if (names === null || !result.ok) return result;
-  return {
+  return phoneWire("groupsFull", {
     ...result,
     groups: result.groups.map((group) => {
       const agentId =
@@ -104,7 +104,7 @@ function phoneGroups(names: Map<string, string> | null, result: GroupsResult): P
       const name = names.get(agentId);
       return name === undefined ? { ...group, archived: true as const } : { ...group, name };
     }),
-  };
+  });
 }
 
 /**
@@ -125,7 +125,7 @@ async function withFileFolders(
     input.roster?.() ?? null,
   ]);
   const byId = new Map(channels.map((channel) => [channel.channelId, channel]));
-  return {
+  return phoneWire("groupsFull", {
     ...result,
     groups: result.groups.map((group) => {
       const channel = byId.get(group.id);
@@ -141,7 +141,7 @@ async function withFileFolders(
         ...(channel && group.kind === "group" ? { type: channel.type } : {}),
       };
     }),
-  };
+  });
 }
 
 /** A page whose file is over the desktop's editor limit, refused before the server fetches its body. */
@@ -320,15 +320,15 @@ function attachMemberFileAccess(
   const accessAt = (path: string): MemberAccess =>
     member.selector.reach.levelAt(path) === "view" ? "read-only" : "read-write";
   if (operation === "fileChats" && "fileObjectId" in result && result.fileObjectId !== null)
-    return { ...result, access: accessAt(result.path) };
+    return phoneWire("fileChats", { ...result, access: accessAt(result.path) });
   if (operation === "chat" && "thread" in result) {
     const file = commentFileOf(storage, workspaceId, result.thread.id);
     if (file !== null && member.selector.reach.levelAt(file.filePath) !== null) {
       const active = typeof storage.objectCurrentPath(workspaceId, file.objectId) === "string";
-      return {
+      return phoneWire("chatThread", {
         ...result,
         thread: { ...result.thread, access: active ? accessAt(file.filePath) : "read-only" },
-      };
+      });
     }
   }
   return result;
@@ -395,14 +395,18 @@ async function answer(
       case "threads":
         return await listGroupThreads(chats, { group: request.args.group, reader: null });
       case "groupsFull":
-        return await listGroupsWithThreads(chats);
+        return phoneWire("groupsFull", await listGroupsWithThreads(chats));
       case "fileChats":
-        return await listFileChats(chats, request.args.path, PLATFORM);
+        return phoneWire("fileChats", await listFileChats(chats, request.args.path, PLATFORM));
       case "chat": {
         const read = await readChat(chats, request.args);
-        return read.ok || !(await chatMissing(chats, request.args))
-          ? read
-          : { ...read, refusal: "missing" };
+        if ("stream" in read) return phoneWire("chatStream", read);
+        return phoneWire(
+          "chatThread",
+          read.ok || !(await chatMissing(chats, request.args))
+            ? read
+            : { ...read, refusal: "missing" },
+        );
       }
       case "show": {
         const shown = await showChat(chats, request.args);
@@ -417,18 +421,24 @@ async function answer(
           request.args.path,
           PLATFORM,
         );
-        return result.ok && objectId !== undefined ? { ...result, objectId } : result;
+        return phoneWire(
+          "documentRead",
+          result.ok && objectId !== undefined ? { ...result, objectId } : result,
+        );
       }
     }
   } catch (error) {
     if (error instanceof RelayError) throw error;
     // A document read rejects, so its failure is worded here, by the rule the chat host's results follow.
     if (error instanceof PageTooLarge)
-      return { ok: false, reason: error.message, refusal: "too-large" };
+      return phoneWire("documentRead", { ok: false, reason: error.message, refusal: "too-large" });
     if (error instanceof PageMissing)
-      return { ok: false, reason: error.message, refusal: "missing" };
+      return phoneWire("documentRead", { ok: false, reason: error.message, refusal: "missing" });
     if (request.operation === "documentRead")
-      return failure(error, `failed to read document: ${request.args.path}`, "operation-only");
+      return phoneWire(
+        "documentRead",
+        failure(error, `failed to read document: ${request.args.path}`, "operation-only"),
+      );
     if (error instanceof OperationError) throw badRequest(error.message);
     throw error;
   }
