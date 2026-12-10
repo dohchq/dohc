@@ -65,7 +65,7 @@ type DeclaredRow<Declaration extends OperationDeclaration> = {
 };
 
 type Families = typeof DECLARATION_FAMILIES;
-type DeclaredRows<Family> = {
+export type DeclaredRows<Family> = {
   readonly [Name in keyof Family]: Family[Name] extends OperationDeclaration
     ? DeclaredRow<Family[Name]>
     : never;

@@ -3054,6 +3054,7 @@ it("reads a drawing from the caller's folder and answers with the caller's path"
   expect(f.dependencies.reads.drawingRead).toHaveBeenCalledWith(
     expect.anything(),
     expect.objectContaining({ path: "nested/plan.excalidraw" }),
+    { door: "agent" },
   );
   expect(JSON.parse(cli.stdout)).toMatchObject({ path: "plan.excalidraw" });
   vi.mocked(f.dependencies.reads.drawingRead).mockClear();
@@ -3750,7 +3751,13 @@ it("runs workspace search for CLI and MCP in the original workspace and refuses 
     sharedChannelRowsUncovered: 0,
     truncated: false,
   };
-  const searchRead = vi.fn(async () => answer);
+  const searchedIn: string[] = [];
+  const searchRead = vi.fn(
+    async (operation: { readonly workspace: { readonly workspaceId: string } }) => {
+      searchedIn.push(operation.workspace.workspaceId);
+      return answer;
+    },
+  );
   f.dependencies.reads.workspaceSearch = searchRead;
   await f.create().startDesktopCliServer();
   const token = "a".repeat(64);
@@ -3785,7 +3792,7 @@ it("runs workspace search for CLI and MCP in the original workspace and refuses 
   expect(jsonRun.exitCode).toBe(0);
   expect(JSON.parse(jsonRun.stdout)).toMatchObject(answer);
   expect(searchRead).toHaveBeenLastCalledWith(
-    expect.objectContaining({ workspaceId: f.workspace.workspaceId }),
+    expect.anything(),
     {
       query: "tokyo hotel",
       surfaces: ["page", "record"],
@@ -3793,7 +3800,9 @@ it("runs workspace search for CLI and MCP in the original workspace and refuses 
       limit: 5,
       includeNeighbors: false,
     },
+    { door: "agent" },
   );
+  expect(searchedIn).toEqual([f.workspace.workspaceId]);
 
   const textRun = await cli(f.workspace.rootPath, "workspace", "search", "tokyo hotel");
   expect(textRun.exitCode).toBe(0);
