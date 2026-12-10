@@ -56,6 +56,8 @@ export const AWAY_LINES: Readonly<Record<string, string>> = {
     "A map, a nest and a bottle. Wren's note: my helper packs the crates after me. I asked it for a light for the mast, nothing else. Watch what it changes.",
   "Look in History. Each row opens with a click, and shows the word a line had before.":
     "The helper changed two words. Each was something else as Wren packed it.",
+  "You got there before the helper. Nothing in History says pack.":
+    "You got there before the helper. It changed nothing.",
   "The helper's rows say pack, and both made a light. A mast's light has to float. Undo edit puts the other back, and counts as a change.":
     "Both of the helper's words made a light. A mast's light has to float. Write the other back as it was packed. That counts as a change. Then look at the nest.",
   "Undo edit on the pack row whose word was map: it rises and floats home. Then the nest: Undo edit on the rewrite row whose word was nest, or write the sticks as a nest.":
