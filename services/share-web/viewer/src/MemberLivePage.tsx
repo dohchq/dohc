@@ -1,25 +1,14 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type MutableRefObject,
-  type ReactNode,
-} from "react";
+import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { NamedLiveBrowserState } from "@dohc/ydoc-projection/named-live-browser-transport";
 import { yDocToMarkdown } from "@dohc/ydoc-projection/browser-editor";
 import { NamedDocumentEditor } from "./NamedDocumentEditor";
 import { DiscardDraft, UNSENT_EDITS } from "./DiscardDraft";
 import { UnsentEditsRow } from "./UnsentEdits";
 import { Toast } from "./Toast";
-import { memberDocument, memberPageReady, openMemberPage, type MemberDocument } from "./memberLive";
+import { useLiveNote, type LiveNoteDoor } from "./liveNote";
+import { memberDocument, memberPageReady, openMemberPage } from "./memberLive";
 import type { LivePageTarget } from "./memberLive";
 
-/** How long a page waits for its owner's dohc, ring alone, before its toast. The desktop waits as long. */
-export const LIVE_HOST_WAIT_REPORT_MS = 15_000;
-const READY_RETRY_MS = 1_000,
-  READY_RETRY_MAX_MS = 30_000;
 const WAITS_FOR_HOST = "live-document-without-lineage",
   WAITING = "Editing starts once the owner's dohc is online.";
 // Why the host would not take a page, in the desktop's words. A code dohc does not know gets no reason.
@@ -37,25 +26,6 @@ const HOST_REFUSAL_REASONS: Readonly<Record<string, string>> = {
     "This page uses an old note format. It is rebuilt the next time its owner opens it in dohc.",
 };
 const READ_ONLY = "live_hosting_unsupported";
-
-type Phase =
-  | { kind: "opening" }
-  | { kind: "waiting"; reported: boolean }
-  | { kind: "refused"; reason: string | null }
-  | { kind: "read" }
-  | { kind: "live" };
-
-function wait(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal.addEventListener("abort", done, { once: true });
-  });
-}
 
 /**
  * A member's page at Edit. The page's settled text shows until the live
@@ -95,173 +65,73 @@ export default function MemberLivePage({
   leave: MutableRefObject<((action: () => void) => void) | null>;
   onUnsent(text: string, discarded?: boolean): void;
 }) {
-  const [phase, setPhase] = useState<Phase>({ kind: "opening" }),
-    [editing, setEditing] = useState<MemberDocument | null>(null);
-  const [live, setLive] = useState(false),
-    [pending, setPending] = useState(false),
-    [leaving, setLeaving] = useState<(() => void) | null>(null);
-  const [dismissed, setDismissed] = useState(false);
-  // `discarded` is the one session whose draft the person chose to discard. Any other session's unsent text is kept.
-  const current = useRef<MemberDocument | null>(null),
-    request = useRef<AbortController | null>(null),
-    discarded = useRef<MemberDocument | null>(null);
   const onUnsentRef = useRef(onUnsent);
   onUnsentRef.current = onUnsent;
   const name = path.slice(path.lastIndexOf("/") + 1);
   const owner = "workspaceId" in target,
     place = owner ? target.workspaceId : target.grantId;
-  // The editor closes at once, so nothing more is sent. Text that had not reached the workspace stays with the person.
-  const release = useCallback(() => {
-    const closing = current.current;
-    if (closing?.session.state().unsent && discarded.current !== closing)
-      onUnsentRef.current(yDocToMarkdown(closing.session.doc));
-    request.current?.abort();
-    closing?.close();
-    current.current = null;
-  }, []);
-
-  const refuse = useCallback((code: string) => {
-    if (code === READ_ONLY) return setPhase({ kind: "read" });
-    setPhase({
-      kind: "refused",
-      reason: Object.hasOwn(HOST_REFUSAL_REASONS, code) ? HOST_REFUSAL_REASONS[code]! : null,
-    });
-    setDismissed(code === WAITS_FOR_HOST);
-  }, []);
-  const open = useCallback(() => {
-    release();
-    const controller = new AbortController(),
-      { signal } = controller;
-    request.current = controller;
-    setEditing(null);
-    setLive(false);
-    setPending(false);
-    setDismissed(false);
-    setPhase({ kind: "opening" });
-    const target = owner ? { workspaceId: place } : { grantId: place };
-    void (async () => {
-      let delay = READY_RETRY_MS;
-      for (;;) {
-        const admitted = await openMemberPage(target, path, signal);
-        if (signal.aborted) return;
-        if (admitted.kind === "open" || admitted.kind === "owner") {
-          const opened = memberDocument({
-            target,
-            path,
-            accountId,
-            admission: admitted,
-            onRefused: (code) => {
-              if (!signal.aborted && (owner || code !== WAITS_FOR_HOST)) refuse(code);
-            },
-          });
-          current.current = opened;
-          setEditing(opened);
-          void opened.session.reconnect();
-          return;
-        }
-        if (admitted.kind === "preparing") {
-          await wait(delay, signal);
-          delay = Math.min(delay * 2, READY_RETRY_MAX_MS);
-          continue;
-        }
-        if (admitted.code !== WAITS_FOR_HOST || owner) {
-          refuse(admitted.code);
-          return;
-        }
-        // The owner's dohc starts the page's live history once it is online. The relay holds each wait open until then.
-        setPhase((value) =>
-          value.kind === "waiting" ? value : { kind: "waiting", reported: false },
-        );
-        while (
-          !signal.aborted &&
-          !(await memberPageReady(place, path, signal).catch(() => false))
-        ) {
-          await wait(delay, signal);
-          delay = Math.min(delay * 2, READY_RETRY_MAX_MS);
-        }
-        if (signal.aborted) return;
+  const door: LiveNoteDoor = {
+    async admit(signal, later) {
+      const target = owner ? { workspaceId: place } : { grantId: place };
+      const admitted = await openMemberPage(target, path, signal);
+      if (admitted.kind === "open" || admitted.kind === "owner") {
+        const opened = memberDocument({
+          target,
+          path,
+          accountId,
+          admission: admitted,
+          onRefused: (code) => (owner || code !== WAITS_FOR_HOST ? later(code) : undefined),
+        });
+        return { kind: "open", session: opened.session };
       }
-    })().catch(() => {
-      if (!signal.aborted) setPhase({ kind: "refused", reason: null });
-    });
-  }, [owner, place, path, accountId, refuse, release]);
-
+      if (admitted.kind === "preparing") return admitted;
+      // The owner's dohc starts the page's live history once it is online. The relay holds each wait open until then.
+      if (admitted.code === WAITS_FOR_HOST && !owner)
+        return { kind: "waiting", ready: (signal) => memberPageReady(place, path, signal) };
+      return { kind: "refused", code: admitted.code };
+    },
+    // The editor closes at once, so nothing more is sent. Text that had not reached the workspace stays with the person.
+    keep: (doc, discarded) => onUnsentRef.current(yDocToMarkdown(doc), discarded),
+  };
+  const note = useLiveNote(door, `${owner ? "owner" : "member"}\n${place}\n${path}\n${accountId}`);
+  const { session, state } = note;
   useEffect(() => {
-    open();
-    return release;
-  }, [open, release]);
-  // A page that waits for its owner says so only once it has waited a while.
-  const waiting = phase.kind === "waiting" && !phase.reported;
-  useEffect(() => {
-    if (!waiting) return;
-    const timer = setTimeout(
-      () =>
-        setPhase((value) =>
-          value.kind === "waiting" ? { kind: "waiting", reported: true } : value,
-        ),
-      LIVE_HOST_WAIT_REPORT_MS,
-    );
-    return () => clearTimeout(timer);
-  }, [waiting]);
-
-  const receive = useCallback((state: NamedLiveBrowserState) => {
-    if (state.status === "live") {
-      setLive(true);
-      setPhase({ kind: "live" });
-    }
-    // A live session keeps saving, and the header says "Saving changes…". The person needs the draft only once dohc cannot send it.
-    setPending(state.status !== "live" && state.unsent);
-  }, []);
-  useEffect(() => {
-    const warn = (event: BeforeUnloadEvent) => {
-      if (current.current?.session.state().unsent) {
-        event.preventDefault();
-        event.returnValue = "";
-      }
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, []);
-  useEffect(() => {
-    leave.current = (action) => {
-      if (current.current?.session.state().unsent) setLeaving(() => action);
-      else action();
-    };
+    leave.current = note.leave;
     return () => {
       leave.current = null;
     };
-  }, [leave]);
-  // The row's Discard needs no question: the discarded text keeps its Undo in the kept rows.
-  const discardNow = () => {
-    const closing = current.current;
-    if (!closing) return;
-    discarded.current = closing;
-    onUnsentRef.current(yDocToMarkdown(closing.session.doc), true);
-    open();
-  };
+  }, [leave, note.leave]);
+  const [dismissed, setDismissed] = useState<string | null>(null);
 
-  const reason =
-    phase.kind === "refused" ? phase.reason : phase.kind === "waiting" ? WAITING : null;
+  const refused = note.phase === "refused" && note.code !== READ_ONLY,
+    waiting = note.phase === "waiting";
+  const reason = refused
+    ? note.code !== null && Object.hasOwn(HOST_REFUSAL_REASONS, note.code)
+      ? HOST_REFUSAL_REASONS[note.code]!
+      : null
+    : waiting
+      ? WAITING
+      : null;
+  // The owner's "open this page on a computer once" needs no toast: the band says it.
+  const toastKey = `${note.phase}:${note.refusals}`;
   const toast =
-    !dismissed && (phase.kind === "refused" || (phase.kind === "waiting" && phase.reported));
+    dismissed !== toastKey && (refused ? note.code !== WAITS_FOR_HOST : waiting && note.waitedLong);
   // Waiting for the owner's dohc is a state dohc is fixing, not a failure. The desktop titles it the same.
-  const toastTitle =
-    phase.kind === "waiting"
-      ? `Waiting to edit "${name}"`
-      : `dohc could not open "${name}" for editing`;
+  const toastTitle = waiting
+    ? `Waiting to edit "${name}"`
+    : `dohc could not open "${name}" for editing`;
   const toastBody = reason ? `${reason} You can still read it.` : "You can still read it.";
   // The band says why the page is read-only. While dohc waits for the owner's dohc it is already trying, so only a refusal offers Try again.
-  const band =
-    phase.kind === "waiting"
-      ? WAITING
-      : reason
-        ? toastBody
-        : `dohc could not open this page for editing. ${toastBody}`;
+  const band = waiting
+    ? WAITING
+    : reason
+      ? toastBody
+      : `dohc could not open this page for editing. ${toastBody}`;
   return (
     <>
       {statusSlot &&
-        !editing &&
-        phase.kind === "opening" &&
+        !session &&
+        note.phase === "opening" &&
         createPortal(
           <p className="named-document-status" role="status">
             Opening the file…
@@ -270,45 +140,47 @@ export default function MemberLivePage({
         )}
       {/* A refusal shows here even after the page went live. A stopped session puts its own state in the band. */}
       {bandSlot &&
-        (phase.kind === "refused" || (phase.kind === "waiting" && !live)) &&
+        (refused || waiting) &&
         createPortal(
           <>
             <p role="status">
-              {phase.kind === "waiting" && <span className="live-ring" aria-hidden="true" />}
+              {waiting && <span className="live-ring" aria-hidden="true" />}
               {band}
             </p>
-            {phase.kind === "refused" && (
-              <button type="button" onClick={open}>
+            {refused && (
+              <button type="button" onClick={note.open}>
                 Try again
               </button>
             )}
           </>,
           bandSlot,
         )}
-      {!live && readView}
-      {editing && (
+      {!note.shown && readView}
+      {session && (
         <NamedDocumentEditor
-          key={editing.session.id}
-          session={editing.session}
+          key={session.id}
+          session={session}
           path={path}
           link
           statusSlot={statusSlot}
           quietWhenSaved
           bandSlot={bandSlot}
-          bodyHidden={!live}
-          onReopen={open}
-          onState={receive}
+          bodyHidden={!note.shown}
+          onReopen={note.open}
         />
       )}
-      {pending &&
-        editing &&
+      {/* A live session keeps saving, and the header says "Saving changes…". The person needs the draft only once dohc cannot send it. */}
+      {session &&
+        state &&
+        state.status !== "live" &&
+        state.unsent &&
         draftSlot &&
         createPortal(
           <UnsentEditsRow
             name={draftName}
             path={path}
-            text={yDocToMarkdown(editing.session.doc)}
-            onDiscard={discardNow}
+            text={yDocToMarkdown(session.doc)}
+            onDiscard={note.discard}
           />,
           draftSlot,
         )}
@@ -318,22 +190,17 @@ export default function MemberLivePage({
           <Toast
             title={toastTitle}
             body={toastBody}
-            {...(phase.kind === "waiting" ? { tone: "warning" as const } : {})}
-            onRetry={open}
-            onDismiss={() => setDismissed(true)}
+            {...(waiting ? { tone: "warning" as const } : {})}
+            onRetry={note.open}
+            onDismiss={() => setDismissed(toastKey)}
           />,
           toastSlot,
         )}
-      {leaving && (
+      {note.leaving && (
         <DiscardDraft
           words={UNSENT_EDITS}
-          cancel={() => setLeaving(null)}
-          confirm={() => {
-            const action = leaving;
-            setLeaving(null);
-            discarded.current = current.current;
-            action();
-          }}
+          cancel={note.leaving.cancel}
+          confirm={note.leaving.confirm}
         />
       )}
     </>

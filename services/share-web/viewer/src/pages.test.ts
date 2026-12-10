@@ -17,6 +17,7 @@ const EDITOR = [
   "LinkDocumentEditor.tsx",
   "CollectionFileEditor.tsx",
   "linkLive.ts",
+  "liveNote.ts",
 ];
 
 it("loads only each route's own code before it renders", async () => {
