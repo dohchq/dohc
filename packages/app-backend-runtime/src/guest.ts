@@ -30,6 +30,11 @@ export interface GuestOptions {
   persistentConnection?: boolean;
   /** Full schema inventory for connection metadata; grants remain request.tables. */
   schemaTables?: readonly string[];
+  /** Serves ctx.search.fts. Only a persistent worker has an index; it returns the wall time it spent building one. */
+  search?: (
+    request: { table: string; query: string; options: unknown },
+    tables: readonly string[],
+  ) => { hits: unknown[]; pausedMs: number };
 }
 
 interface AuthorizationOptions extends GuestOptions {
@@ -263,7 +268,7 @@ interface Allocator {
   _free(pointer: number): void;
 }
 type CallbackResult = QuickJSHandle | { error: QuickJSHandle };
-type HostFnName = "query" | "execute" | "refuse" | "attach" | "localDate";
+type HostFnName = "query" | "execute" | "refuse" | "attach" | "localDate" | "search";
 type CallDispatch = Record<HostFnName, (...args: QuickJSHandle[]) => CallbackResult> & {
   shouldInterrupt(): boolean;
 };
@@ -273,12 +278,13 @@ const MAX_SOURCE_SNAP_DELTA = 2 * MiB;
 const seedBuf = new BigUint64Array(1);
 const BOOTSTRAP = `(() => {
   const parse = JSON.parse, stringify = JSON.stringify, freeze = Object.freeze, keys = Object.keys, hasOwn = Object.hasOwn, finite = Number.isFinite, isArray = Array.isArray, JsError = Error;
-  const q = globalThis.__query, e = globalThis.__execute, refuse = globalThis.__refuse, attach = globalThis.__attach, localDate = globalThis.__localDate;
-  delete globalThis.__query; delete globalThis.__execute; delete globalThis.__refuse; delete globalThis.__attach; delete globalThis.__localDate;
+  const q = globalThis.__query, e = globalThis.__execute, refuse = globalThis.__refuse, attach = globalThis.__attach, localDate = globalThis.__localDate, s = globalThis.__search;
+  delete globalThis.__query; delete globalThis.__execute; delete globalThis.__refuse; delete globalThis.__attach; delete globalThis.__localDate; delete globalThis.__search;
   const deepFreeze = value => { if (value && typeof value === 'object') { const names = keys(value); for (let i = 0; i < names.length; i++) deepFreeze(value[names[i]]); freeze(value); } return value; };
   const scalar = value => value === null || typeof value === 'string' || (typeof value === 'number' && finite(value));
   const bind = params => { if (!isArray(params)) return 'null'; const bound = []; for (let i = 0; i < params.length; i++) { const value = params[i]; bound[i] = value === undefined ? null : scalar(value) ? value : {}; } return stringify(bound); };
   const db = freeze({ query: (sql, params = []) => parse(q(sql, bind(params))), execute: (sql, params = []) => parse(e(sql, bind(params))) }), files = freeze({ attach: id => deepFreeze(parse(attach(id))) }), localDateFn = zone => localDate(zone);
+  const search = freeze({ fts: (table, query, options) => parse(s(stringify([table, query, options]))) });
   let currentCtx, currentInput;
   // Captured before any app code runs. A thrown value is read only as a string or through a genuine Error's own
   // data properties, so none of the app's getters, Proxy traps, or conversions run.
@@ -295,7 +301,7 @@ const BOOTSTRAP = `(() => {
     return stringify(slice((name || 'Error') + (message && ': ' + message), 0, ${DIAGNOSTIC_CHARS}));
   };
   globalThis.__guestHooks = [
-    (callerJson, inputJson, nowMs, requestId, secret) => { currentInput = deepFreeze(parse(inputJson)); currentCtx = freeze({ caller: deepFreeze(parse(callerJson)), db, refuse, files, localDate: localDateFn, nowMs, requestId, secret }); },
+    (callerJson, inputJson, nowMs, requestId, secret) => { currentInput = deepFreeze(parse(inputJson)); currentCtx = freeze({ caller: deepFreeze(parse(callerJson)), db, refuse, files, localDate: localDateFn, search, nowMs, requestId, secret }); },
     operation => {
       const ctx = currentCtx, input = currentInput, operations = globalThis.operations; currentCtx = undefined; currentInput = undefined;
       if (!operations || !hasOwn(operations, operation) || typeof operations[operation] !== 'function') throw JsError('Unknown app operation.');
@@ -432,7 +438,7 @@ async function createQuickJSInstance(memoryBytes: number, cacheable: boolean) {
     runtime,
   );
   runtime.setInterruptHandler(() => Boolean(state.activeCall?.shouldInterrupt()));
-  for (const name of ["query", "execute", "refuse", "attach", "localDate"] as const) {
+  for (const name of ["query", "execute", "refuse", "attach", "localDate", "search"] as const) {
     vm.newFunction(name, (...args) => state.activeCall![name](...args)).consume((handle) =>
       vm.setProp(vm.global, `__${name}`, handle),
     );
@@ -556,7 +562,7 @@ function run(
   if (snap && !clean) restoreSnapshot(instance, snap);
   reseed(instance);
   runtime.setMaxStackSize(request.limits.stackBytes);
-  const deadline = performance.now() + request.limits.evaluationMs;
+  let deadline = performance.now() + request.limits.evaluationMs;
   let interrupted = false;
   let cleanExit = false;
   // A guest exception after the memory filled is the memory limit, unless the deadline stopped the guest.
@@ -620,24 +626,28 @@ function run(
     if (failed.error !== limitError) thrown.push({ error: failed.error.dup(), refusal });
     return failed;
   };
+  // Each SQL statement and search counts toward the statement limit and must start before the deadline.
+  const startStatement = () => {
+    if (++statements > request.limits.statements)
+      throw new AppBackendLimitError(
+        appBackendLimit(
+          "Collection action",
+          request.limits.statements,
+          statements,
+          "SQL statements",
+        ),
+      );
+    if (performance.now() >= deadline) {
+      interrupted = true;
+      throw guestFailure("App database operation limit exceeded.");
+    }
+  };
   const callback = (write: boolean): CallDispatch["query"] => {
     return (sqlValue, paramsValue) => {
       try {
         if (options.persistentConnection && !db.isTransaction)
           throw new Error("The app operation transaction ended.");
-        if (++statements > request.limits.statements)
-          throw new AppBackendLimitError(
-            appBackendLimit(
-              "Collection action",
-              request.limits.statements,
-              statements,
-              "SQL statements",
-            ),
-          );
-        if (performance.now() >= deadline) {
-          interrupted = true;
-          throw guestFailure("App database operation limit exceeded.");
-        }
+        startStatement();
         if (vm.typeof(sqlValue) !== "string" || vm.typeof(paramsValue) !== "string")
           throw new Error("Invalid database arguments.");
         const sql = boundedText(
@@ -719,24 +729,63 @@ function run(
         }
         return reply(output);
       } catch (error) {
-        if (error instanceof AppBackendRuntimeError) return refuseUnlessCaught(error.refusal);
-        const sqlite =
-          error &&
-          typeof error === "object" &&
-          (error as { code?: unknown }).code === "ERR_SQLITE_ERROR";
-        if (error instanceof AppBackendLimitError) resourceLimit = error;
-        else if (sqlite && (error as { errcode?: unknown }).errcode === SQLITE_NOMEM) {
-          resourceLimit = new AppBackendLimitError(
-            `SQL statement exceeded its ${SQLITE_HARD_HEAP_LIMIT_BYTES / MiB} MiB SQLite memory limit.`,
-          );
-          return fail(resourceLimit.message);
-        } else if (sqlite && denials.has(db))
-          return refuseUnlessCaught({ code: "sql_not_allowed", message: denials.get(db)! });
-        return fail(
-          error instanceof Error ? error.message.slice(0, 1024) : "App database operation failed.",
-        );
+        return failed(error);
       }
     };
+  };
+  function failed(error: unknown): CallbackResult {
+    if (error instanceof AppBackendRuntimeError) return refuseUnlessCaught(error.refusal);
+    const sqlite =
+      error &&
+      typeof error === "object" &&
+      (error as { code?: unknown }).code === "ERR_SQLITE_ERROR";
+    if (error instanceof AppBackendLimitError) resourceLimit = error;
+    else if (sqlite && (error as { errcode?: unknown }).errcode === SQLITE_NOMEM) {
+      resourceLimit = new AppBackendLimitError(
+        `SQL statement exceeded its ${SQLITE_HARD_HEAP_LIMIT_BYTES / MiB} MiB SQLite memory limit.`,
+      );
+      return fail(resourceLimit.message);
+    } else if (sqlite && denials.has(db))
+      return refuseUnlessCaught({ code: "sql_not_allowed", message: denials.get(db)! });
+    return fail(
+      error instanceof Error ? error.message.slice(0, 1024) : "App database operation failed.",
+    );
+  }
+  // One counted statement. Its result holds record IDs and scores, which the operation's own SQL can already read.
+  const search: CallDispatch["search"] = (argsValue) => {
+    try {
+      if (!options.search || request.readOnly !== true)
+        throw new AppBackendRuntimeError({
+          code: "search_unavailable",
+          message: options.search
+            ? "ctx.search works only in operations that only read."
+            : "ctx.search is unavailable here.",
+        });
+      startStatement();
+      if (vm.typeof(argsValue) !== "string") throw new Error("Invalid search arguments.");
+      // The bootstrap always sends [table, query, options].
+      const [table, query, searchOptions] = JSON.parse(
+        boundedText(vm.getString(argsValue), request.limits.inputBytes, "Search arguments"),
+      ) as unknown[];
+      if (typeof table !== "string" || typeof query !== "string")
+        throw new AppBackendRuntimeError({
+          code: "invalid_input",
+          message: "ctx.search.fts takes a table name and search text.",
+        });
+      const found = options.search({ table, query, options: searchOptions }, request.tables);
+      // Building the index is the host's work, so it does not count against the operation's time.
+      deadline += found.pausedMs;
+      rowsRead += found.hits.length;
+      const output = JSON.stringify(found.hits);
+      const bytes = Buffer.byteLength(output);
+      if (bytes > request.limits.queryBytes)
+        throw new AppBackendLimitError(
+          appBackendLimit("Query result", request.limits.queryBytes, bytes, "bytes"),
+        );
+      return reply(output);
+    } catch (error) {
+      return failed(error);
+    }
   };
   // Restore is the cleanup: per-call handles are never disposed after a restore or failure,
   // because the next operation overwrites linear memory bit-for-bit from a clean snapshot.
@@ -777,6 +826,7 @@ function run(
       refuse,
       attach,
       localDate,
+      search,
     };
     if (!sourceBytes) {
       if (!room(request.source)) throw failGuest(memoryLimit);

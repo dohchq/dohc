@@ -88,6 +88,19 @@ try {
           const standard=await bulk.prepare({...report,profile:undefined}).then(()=>null,error=>error.message);
           bulkResult={imported:prepared.result.length,reported:(await bulk.prepare(report)).result.length,standard};
         } finally {await bulk.close();}
+        // ctx.search builds its FTS5 index with the SQLite built into this Electron.
+        const searchDirectory=join(app.getPath('userData'),'search');mkdirSync(searchDirectory);
+        const searchSchema='CREATE TABLE notes(id TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL);';
+        const searcher=await openPersistentAppBackend({...config,directory:searchDirectory,tables:['notes'],schemaSql:searchSchema},options);
+        let searchResult;
+        try {
+          const write={expected:cursor,caller:{kind:'owner'},operation:'write',input:{},requestId:'search-write',nowMs:4,
+            source:"globalThis.operations={write(ctx){ctx.db.execute(\\"INSERT INTO notes VALUES ('a','Café menu'),('b','Café café au lait'),('c','Tea')\\");return null;}}"};
+          const prepared=await searcher.prepare(write);
+          const next=await searcher.finalize({proposalId:prepared.proposalId,previousDigest:cursor.digest,revision:1,digest:hash('search-event'),changesetSha256:prepared.changesetSha256});
+          searchResult=(await searcher.prepare({...write,expected:next,readOnly:true,requestId:'search-read',
+            source:"globalThis.operations={write(ctx){return ctx.search.fts('notes','CAFE').map(hit=>hit.id);}}"})).result;
+        } finally {await searcher.close();}
         // The CPU budget watch runs on a worker thread and ends the utility process from there.
         const budgetDirectory=join(app.getPath('userData'),'budget');mkdirSync(budgetDirectory);
         const budgeted=await openPersistentAppBackend({...config,directory:budgetDirectory,limits:{cpuBudgetMs:1000}},options);
@@ -102,7 +115,7 @@ try {
         let formulaResult;
         try {formulaResult=await evaluator.evaluate({trigger:{kind:'record-added'},person:null,now:'2026-09-25T09:30:00.000+08:00'},[{kind:'expression',source:'dateAdd(today(), 3, "days")'}]);}
         finally {await evaluator.close();}
-        writeFileSync(${JSON.stringify(resultPath)},JSON.stringify({result:accepted.result,changesetBytes:accepted.changeset.byteLength,persistentResult,recoveredResult,sqliteMemoryRefusal,bulkResult,budgetResult,formulaResult,electron:process.versions.electron}));
+        writeFileSync(${JSON.stringify(resultPath)},JSON.stringify({result:accepted.result,changesetBytes:accepted.changeset.byteLength,persistentResult,recoveredResult,sqliteMemoryRefusal,bulkResult,searchResult,budgetResult,formulaResult,electron:process.versions.electron}));
         app.exit(0);
       } catch(error) {writeFileSync(${JSON.stringify(resultPath)},JSON.stringify({error:String(error)}));app.exit(1);}
     });`;
@@ -180,10 +193,11 @@ try {
   assert.equal(result.bulkResult.imported, 2500);
   assert.equal(result.bulkResult.reported, 10_000);
   assert.match(result.bulkResult.standard, /1000 rows.*1001 rows/);
+  assert.deepEqual(result.searchResult, ["b", "a"]);
   assert.equal(result.budgetResult, "worker_budget");
   assert.deepEqual(result.formulaResult, [{ ok: true, value: "2026-09-28" }]);
   console.log(
-    `App backend directory smoke passed: Electron ${result.electron}, RunAsNode disabled, snapshot and persistent workers in resources, persistent checkpoint restored, over-budget worker ended, automation formulas evaluated.`,
+    `App backend directory smoke passed: Electron ${result.electron}, RunAsNode disabled, snapshot and persistent workers in resources, persistent checkpoint restored, FTS5 search ranked, over-budget worker ended, automation formulas evaluated.`,
   );
 } finally {
   await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
