@@ -59,16 +59,17 @@ fn nested_list_source_remains_preserved_without_the_owners_snapshot() {
     let doc = Ydoc::wire();
     doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, source)
         .unwrap();
-    let canonical = doc.project(ContentKind::Richdoc).unwrap().content;
-    assert_ne!(canonical, source);
+    let projection = doc.project(ContentKind::Richdoc).unwrap();
+    assert_ne!(projection.content, source);
     assert_eq!(
-        doc.preserved_markdown_source(&canonical),
+        doc.preserved_markdown_source(&projection.content),
         Some(source.to_owned())
     );
     assert_eq!(
-        doc.settled_markdown_source(&canonical, || Ok::<_, ()>(Some(source.to_owned())))
-            .unwrap(),
-        Some(source.to_owned())
+        doc.settled_markdown(projection, || Ok::<_, ()>(Some(source.to_owned())), None)
+            .unwrap()
+            .content,
+        source
     );
     assert_eq!(
         assert_owner_parity(&[doc.encode_full_state()], "native nested list"),

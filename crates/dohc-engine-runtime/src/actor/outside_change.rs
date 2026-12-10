@@ -16,10 +16,10 @@ pub enum OutsideChangeTake {
 }
 
 fn shown_text(doc: &Ydoc, head: &TextSnapshot) -> Option<String> {
-    let canonical = doc.project(ContentKind::Richdoc).ok()?.content;
-    doc.settled_markdown_source(&canonical, || Ok::<_, ()>(Some(head.text.clone())))
-        .ok()?
-        .or(Some(canonical))
+    let canonical = doc.project(ContentKind::Richdoc).ok()?;
+    doc.settled_markdown(canonical, || Ok::<_, ()>(Some(head.text.clone())), None)
+        .ok()
+        .map(|settled| settled.content)
 }
 
 fn draft_doc(

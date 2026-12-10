@@ -3541,9 +3541,9 @@ fn ydoc_settle_attempt_on_store(
     }
     // Refuse to settle a lineage that has no durable state: projecting a
     // fresh doc would be the empty string, and the projected write below
-    // would clobber the existing file with it. Mirrors collab settle()'s
-    // NoMarker refusal — and a pruned bare marker (local-only close) is the
-    // same hazard: load_persisted returns Some with an empty doc, so the
+    // would clobber the existing file with it. A missing marker refuses with
+    // NoMarker, and a pruned bare marker (local-only close) is the same
+    // hazard: load_persisted returns Some with an empty doc, so the
     // durable-state predicate (updates OR snapshots) gates it, matching
     // ydoc.open's lineage-absent treatment.
     match dohc_engine_collab::read_marker(store, key)? {

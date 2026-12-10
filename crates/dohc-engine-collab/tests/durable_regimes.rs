@@ -13,11 +13,10 @@ use dohc_engine_collab::{
     apply_remote_update, apply_remote_update_in_transaction_with_projection, claim_base,
     claim_base_at_relay, close_session, ensure_marker, fresh_successor_base, load_persisted,
     maybe_compact, read_marker, record_base_coordinate_in_tx, record_local_update,
-    replace_lineage_with_successor, settle, BaseCoordinateRecord, BaseRelayCoordinate,
-    ClaimOutcome, CloseOutcome, CollabError, CompactOutcome, DocKey, LeaseRegistry,
-    LineageClaimStatus, LineageGuard, LocalAppend, MarkerCreation, Regime, RemoteUpdate,
-    SettleOutcome, SuccessorAuthor, SuccessorIdentity, SuccessorIdentityInput,
-    SuccessorInstallOutcome, SuccessorReplacement, Ydoc,
+    replace_lineage_with_successor, BaseCoordinateRecord, BaseRelayCoordinate, ClaimOutcome,
+    CloseOutcome, CollabError, CompactOutcome, DocKey, LeaseRegistry, LineageClaimStatus,
+    LineageGuard, LocalAppend, MarkerCreation, Regime, RemoteUpdate, SuccessorAuthor,
+    SuccessorIdentity, SuccessorIdentityInput, SuccessorInstallOutcome, SuccessorReplacement, Ydoc,
 };
 use dohc_engine_collab::{RemoteAppendProbe, WriterDocCache};
 use dohc_engine_storage::{EngineStore, NoFaults, TxnOutcome};
@@ -30,23 +29,26 @@ fn committed<T>(o: TxnOutcome<T>) -> T {
     }
 }
 
-/// Mark a `settle()` call's own materialization job complete. Every test
-/// below that seeds an additional pending job to prove the close guard
-/// blocks on that job must call this first — the settle's own job (still
-/// pending, same target path) would otherwise block the close by itself,
-/// and the seeded job would prove nothing: deleting it would flip no
-/// assertion.
-fn land_settle_job(store: &mut EngineStore, outcome: &SettleOutcome) {
+/// Record that a settle wrote the document's projection to its file and the
+/// write landed, as the runtime's settle does.
+fn record_settled(store: &mut EngineStore, key: &DocKey) {
+    let persisted = load_persisted(store, key).expect("load").expect("marker");
+    let projection = persisted
+        .doc
+        .project(persisted.marker.content_kind)
+        .expect("projection");
+    let sha = dohc_engine_storage::hex_sha256(projection.content.as_bytes());
     store
         .write_with(&NoFaults, |tx| {
             tx.execute(
-                "UPDATE materialization_jobs SET status = 'complete' WHERE job_id = ?1",
-                [&outcome.job_id],
+                "UPDATE ydoc_docs SET settle_seq = settle_seq + 1, last_settled_sha = ?4 \
+                 WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
+                rusqlite::params![key.workspace_id, key.version_id, key.object_id, sha],
             )
             .map_err(dohc_engine_storage::StorageError::persist_public)?;
             Ok::<_, dohc_engine_storage::StorageError>(())
         })
-        .expect("land the settle's own job");
+        .expect("record the settle");
 }
 
 fn plaintext_base_and_delta() -> (Vec<u8>, Vec<u8>) {
@@ -445,19 +447,12 @@ fn another_workspaces_pending_job_cannot_block_this_close() {
         )
         .expect("rec"),
     );
-    let settle_outcome =
-        committed(settle(&mut ts.store, &key, "notes/doc.md", &NoFaults, 1_200).expect("settle"));
+    record_settled(&mut ts.store, &key);
     ts.store
         .write_with(&NoFaults, |tx| {
             dohc_engine_collab::author_coverage::advance_in(tx, &key, false)
         })
         .expect("settlement consumes author coverage");
-    // The settle's own job must land before this test's cross-workspace
-    // collision means anything. A still-pending job for this object's own
-    // path correctly blocks, because the guard reads any pending job aimed
-    // at the path, and asserting through it would test that instead of the
-    // workspace-scoping bug below.
-    land_settle_job(&mut ts.store, &settle_outcome);
 
     // The guard joins `moments`, so this lineage needs the settle moment a
     // domain-layer settle would have written — without it the join matches
@@ -550,11 +545,7 @@ fn another_workspaces_pending_job_cannot_block_this_close() {
         )
         .expect("rec"),
     );
-    let settle_outcome2 =
-        committed(settle(&mut ts2.store, &key2, "notes/doc.md", &NoFaults, 1_200).expect("settle"));
-    // Land this settle's own job too — the seeded job below must be the
-    // only thing this half blocks on, or it proves nothing either.
-    land_settle_job(&mut ts2.store, &settle_outcome2);
+    record_settled(&mut ts2.store, &key2);
     ts2.store
         .write_with(&NoFaults, |tx| {
             let text_sha = dohc_engine_storage::hex_sha256(b"mine");
@@ -657,7 +648,7 @@ fn local_only_close_prunes_the_cache() {
     );
 
     // Settle the head, THEN close — now the .md covers the head, safe to prune.
-    committed(settle(&mut ts.store, &key, "notes/doc.md", &NoFaults, 1_800).expect("settle"));
+    record_settled(&mut ts.store, &key);
     ts.store
         .write_with(&NoFaults, |tx| {
             dohc_engine_collab::author_coverage::advance_in(tx, &key, false)
@@ -2479,7 +2470,7 @@ fn assert_unknown_content_kind(error: CollabError) {
 }
 
 #[test]
-fn unknown_marker_content_kind_cannot_project_append_or_settle_as_richdoc() {
+fn unknown_marker_content_kind_cannot_project_or_append_as_richdoc() {
     let mut ts = fresh_store("unknown-marker-kind");
     let key = test_key();
     seed_parents(&mut ts.store, &key, 1_000);
@@ -2546,41 +2537,12 @@ fn unknown_marker_content_kind_cannot_project_append_or_settle_as_richdoc() {
         )
         .expect_err("append must refuse"),
     );
-    assert_unknown_content_kind(
-        settle(
-            &mut ts.store,
-            &key,
-            "notes/drawing.excalidraw",
-            &NoFaults,
-            1_300,
-        )
-        .expect_err("settle must refuse"),
-    );
 
     assert_eq!(
         count(&ts.store, "ydoc_updates", &key),
         1,
         "the rejected append must not mutate the lineage"
     );
-    assert_eq!(
-        ts.store.pending_materialization_count().expect("jobs"),
-        0,
-        "the rejected settle must not enqueue artifact materialization"
-    );
-    let (settle_seq, last_settled_sha): (i64, Option<String>) = ts
-        .store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT settle_seq, last_settled_sha FROM ydoc_docs \
-                 WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
-                rusqlite::params![key.workspace_id, key.version_id, key.object_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(dohc_engine_storage::StorageError::corrupt_public)
-        })
-        .expect("settle marker state");
-    assert_eq!(settle_seq, 0);
-    assert_eq!(last_settled_sha, None);
 }
 
 // ---- crash recovery / exactly-once (needs the shared storage fault seam) -----
@@ -2701,62 +2663,6 @@ mod crash {
             .expect("retry");
             assert!(matches!(retry, TxnOutcome::Committed(a) if !a.deduped));
             assert_eq!(count(&store, "ydoc_updates", &key), 1);
-        }
-    }
-
-    #[test]
-    fn settle_crash_after_commit_before_ack_is_exactly_once() {
-        let dir = unique_dir("crash-settle");
-        let key = test_key();
-        {
-            let mut store = open_at(&dir, 1_000);
-            seed_parents(&mut store, &key, 1_000);
-            committed(
-                ensure_marker(
-                    &mut store,
-                    &key,
-                    ContentKind::Plaintext,
-                    Regime::LocalOnly,
-                    &NoFaults,
-                    1_000,
-                )
-                .expect("m"),
-            );
-            let doc = Ydoc::wire();
-            let d = doc.plaintext_insert(0, "settle-once");
-            committed(
-                record_local_update(
-                    &mut store,
-                    &mut WriterDocCache::new(),
-                    &key,
-                    &d,
-                    LocalAppend::default(),
-                    &NoFaults,
-                    1_000,
-                    |_tx, _outcome, _update_sha| Ok(()),
-                )
-                .expect("rec"),
-            );
-            let faults = OneShotCrash::at(FaultPoint::StorageAfterCommitBeforeAck);
-            let out = settle(&mut store, &key, "n.md", &faults, 5_000).expect("settle");
-            assert_eq!(out, TxnOutcome::Crashed { committed: true });
-            drop(store);
-            let mut store = reopen(&dir);
-            assert_eq!(
-                store.pending_materialization_count().expect("jobs"),
-                1,
-                "job durable"
-            );
-            // Retry with a different wall clock: the generation is a durable
-            // per-doc counter, not now_ms, so this still dedups exactly-once.
-            let retry =
-                committed(settle(&mut store, &key, "n.md", &NoFaults, 999_999).expect("retry"));
-            assert!(retry.deduped, "retry deduped despite advanced clock");
-            assert_eq!(
-                store.pending_materialization_count().expect("jobs"),
-                1,
-                "no duplicate job"
-            );
         }
     }
 }

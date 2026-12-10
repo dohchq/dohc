@@ -108,13 +108,14 @@ async fn markdown_hold_link_rename_reports_unchecked_and_undo_completes_safe_and
         if object != "safe" {
             let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
             doc.format_two_wikilinks_for_test(source).unwrap();
-            let projection = doc.project(ContentKind::Richdoc).unwrap().content;
+            let projection = doc.project(ContentKind::Richdoc).unwrap();
+            let canonical = projection.content.clone();
             assert_eq!(
-                doc.settled_markdown_source(&projection, || Ok::<_, ()>(Some(source.to_owned())))
+                doc.settled_markdown(projection, || Ok::<_, ()>(Some(source.to_owned())), None)
                     .unwrap()
-                    .as_deref(),
-                Some(source),
-                "{projection:?}"
+                    .content,
+                source,
+                "{canonical:?}"
             );
             if object == "held" {
                 doc.richdoc_append_paragraph("Accepted edit awaiting a safe baseline");

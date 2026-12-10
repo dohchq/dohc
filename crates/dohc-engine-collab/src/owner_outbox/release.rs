@@ -775,11 +775,11 @@ fn render(base: &[u8], updates: &[Vec<u8>]) -> Option<(String, bool)> {
         doc.apply(update).ok()?;
     }
     super::draft::bounded(&doc).ok()?;
-    let projection = doc.project(crate::ContentKind::Richdoc).ok()?.content;
+    let projection = doc.project(crate::ContentKind::Richdoc).ok()?;
     let markdown = doc
-        .settled_markdown_source(&projection, || Ok::<_, CollabError>(None))
+        .settled_markdown(projection, || Ok::<_, CollabError>(None), None)
         .ok()?
-        .unwrap_or(projection);
+        .content;
     Some((markdown, doc.has_pending_dependencies()))
 }
 pub fn paused_copy_in(
