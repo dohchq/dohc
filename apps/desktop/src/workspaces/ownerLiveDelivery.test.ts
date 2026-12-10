@@ -516,6 +516,9 @@ describe("owner live delivery lifecycle", () => {
           configPath: nativeConfigPath,
           client: nativeClient,
         });
+        // The engine stops delivery before it closes a workspace delivery uses, and only then.
+        expect(f.ownerLive.usesWorkspace("owner")).toBe(true);
+        expect(f.ownerLive.usesWorkspace("other")).toBe(false);
         await entered.promise;
         expect(pass.document).toEqual(document);
         expect(pass.bearer).toBe("actual-token");
@@ -570,6 +573,8 @@ describe("owner live delivery lifecycle", () => {
     });
     try {
       await f.start();
+      expect(f.ownerLive.usesWorkspace("owner")).toBe(true);
+      expect(f.ownerLive.usesWorkspace("other")).toBe(false);
       await passEntered.promise;
       await roomEntered.promise;
       const stopping = f.ownerLive.stop().then(() => void order.push("stopped"));
