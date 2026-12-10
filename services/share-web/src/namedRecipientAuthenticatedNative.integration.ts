@@ -26,10 +26,7 @@ import {
   openRelayDeployment,
 } from "../../sync-relay/src/relayDeployment.js";
 import { startServiceLiveHost } from "../../sync-relay/src/serviceLiveHost.js";
-import { createSyncRelayHandler } from "../../sync-relay/src/server.js";
-import { createNamedLiveRoutes } from "../../sync-relay/src/namedLiveRoutes.js";
-import { createLiveTickets } from "../../sync-relay/src/liveTickets.js";
-import { createLiveHostReports } from "../../sync-relay/src/namedLiveHostReports.js";
+import { startRelay } from "../../sync-relay/src/relay.js";
 import { createNamedFrameChanges } from "../../sync-relay/src/liveHostChanges.js";
 import { createShareWebApplication } from "./server.js";
 import { createLiveGateway } from "./liveGateway.js";
@@ -371,58 +368,39 @@ it("edits through real Chromium invitations, BetterAuth and the native daemon ov
             parentGrantId: null,
           },
         });
-      const relayApp = createSyncRelayHandler({
+      // The relay main runs, with this proof's service host, accounts and limits.
+      const relay = await startRelay({
         storage,
-        shareWebOrigin: audience,
-        relayExchangeKey: exchangeKey,
-        namedBrowserSessionLimits: { ...browserLimits, maxSessions: 8, retentionMs: 120000 },
-        resolveActor: createSessionActorResolver(relayAuth),
-      });
-      let routes!: ReturnType<typeof createNamedLiveRoutes>;
-      const relayHttp = serveFetchHandler({
-        handler: (request) =>
-          new URL(request.url).pathname === "/sync/live/named-tickets"
-            ? routes.handle(request)
-            : relayApp(request),
-        maxBodyBytes: () => 8192,
-        oversized: () => new Response(null, { status: 404 }),
-        failure: () => new Response(null, { status: 500 }),
-      });
-      relayHttp.listen(0, "127.0.0.1");
-      await once(relayHttp, "listening");
-      closes.push(() => new Promise<void>((done) => relayHttp.close(() => done())));
-      const relayUrl = `http://127.0.0.1:${(relayHttp.address() as { port: number }).port}`;
-      const captureNative = active.captureNative.bind(active);
-      const tickets = createLiveTickets({
-        storage,
-        audience,
-        key: ticketKey,
-        hostReports: createLiveHostReports({ storage, captureNative }),
-      });
-      routes = createNamedLiveRoutes({
-        kind: "named",
-        storage,
-        hosts: new Set([new URL(relayUrl).host]),
-        publicOrigin: audience,
+        deployment,
+        accounts: { actor: createSessionActorResolver(relayAuth) },
+        linkKey: ticketKey,
         exchangeKey,
-        frames,
-        limits: routeLimits,
-        bounds: {
-          maxClientVectorBytes: 100000,
-          maxSyncOutputBytes: 1000000,
-          maxAppliedUpdateBytes: 1000000,
-          maxSubmissionBytes: 1000000,
-          maxAdmissionBytes: 4000000,
+        shareWeb: {
+          origin: audience,
+          browserSessions: { ...browserLimits, maxSessions: 8, retentionMs: 120000 },
         },
-        validate,
-        sessions: { resolve: relayApp.resolveNamedBrowserSession },
-        tickets,
-        captureNative,
+        live: {
+          config: {
+            tickets: { retainedTicketsPerPrincipalGrant: 4, expiredTicketCleanupBatchSize: 2 },
+            transport: routeLimits,
+            frames,
+            host: {
+              maxClientVectorBytes: 100000,
+              maxSyncOutputBytes: 1000000,
+              maxAppliedUpdateBytes: 1000000,
+              maxSubmissionBytes: 1000000,
+              maxAdmissionBytes: 4000000,
+            },
+            validation: validationPolicy,
+            validate,
+            maxListeners: 16,
+          },
+          frameChanges,
+        },
+        liveHosts: () => ({ service: () => active }),
       });
-      closes.push(async () => routes.close());
-      relayHttp.on("upgrade", (request, socket, head) => {
-        upgrades.push(routes.handleUpgrade(request, socket, head));
-      });
+      closes.push(() => relay.close());
+      const relayUrl = relay.url;
       const application = createShareWebApplication({
         relayUrl,
         publicRelayUrl: audience,
@@ -593,12 +571,24 @@ it("edits through real Chromium invitations, BetterAuth and the native daemon ov
         registrationId: capture.registrationId,
         deadlineMs: capture.deadlineMs,
       });
-      const nativeAck = async () => {
+      const lastReceipt = () => {
         const cut = storage.readLiveUpdateJournalCut({ document });
         if (cut.kind !== "cut") throw Error("Journal cut unavailable.");
-        const metadata = cut.cut.suffix.at(-1)?.metadata ?? cut.cut.checkpoint.metadata;
-        if (!metadata) throw Error("Accepted browser update missing.");
-        const receipt = metadata.accepted.receipt;
+        return (cut.cut.suffix.at(-1)?.metadata ?? cut.cut.checkpoint.metadata)?.accepted.receipt;
+      };
+      // The relay's room answers a browser's edit at once and saves it to the journal later,
+      // under the room's own delivery. The engine only ever sees those saves.
+      const nativeAck = async (before: string | undefined) => {
+        const receipt = await vi.waitFor(
+          () => {
+            const saved = lastReceipt();
+            if (!saved || saved.deliveryId === before)
+              throw Error("Accepted browser update missing.");
+            return saved;
+          },
+          { timeout: 30000 },
+        );
+        await active!.drain(document);
         const ack = await capture.client.readLiveApplicationAck(nativeRequest(), {
           deliveryId: receipt.deliveryId,
           updateDigest: receipt.updateDigest,
@@ -606,12 +596,13 @@ it("edits through real Chromium invitations, BetterAuth and the native daemon ov
         expect(ack).toMatchObject(receipt);
         return ack;
       };
+      const beforeAlice = lastReceipt()?.deliveryId;
       await first.editor.click();
       await first.page.keyboard.press("Control+End");
       await first.page.keyboard.insertText(" From Alice in Chromium.");
       await browserExpect(first.page.getByRole("status")).toContainText("Changes saved");
       await browserExpect(peer.editor).toContainText("From Alice in Chromium.");
-      const browserAck = await nativeAck();
+      const browserAck = await nativeAck(beforeAlice);
       results.browserAck = browserAck;
       const firstSettlement = await active.settle(document);
       expect(firstSettlement).toMatchObject({ materialized: true });
@@ -626,7 +617,7 @@ it("edits through real Chromium invitations, BetterAuth and the native daemon ov
       await peer.page.keyboard.insertText(" From Bob after settlement.");
       await browserExpect(peer.page.getByRole("status")).toContainText("Changes saved");
       await browserExpect(first.editor).toContainText("From Bob after settlement.");
-      const afterAck = await nativeAck();
+      const afterAck = await nativeAck(browserAck!.deliveryId);
       results.afterSettlementAck = afterAck;
       expect(afterAck!.journalCursor).toBeGreaterThan(browserAck!.journalCursor);
       const secondSettlement = await active.settle(document);

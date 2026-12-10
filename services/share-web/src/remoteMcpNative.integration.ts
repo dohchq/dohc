@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { createLiveValidationExecutor } from "../../sync-relay/src/liveValidation.js";
@@ -19,12 +19,8 @@ import {
 } from "../../sync-relay/src/relayDeployment.js";
 import { startServiceLiveHost } from "../../sync-relay/src/serviceLiveHost.js";
 import { createSyncRelayHandler } from "../../sync-relay/src/server.js";
-import { createNamedLiveRoutes } from "../../sync-relay/src/namedLiveRoutes.js";
-import { createLiveTickets } from "../../sync-relay/src/liveTickets.js";
-import { createLiveHostReports } from "../../sync-relay/src/namedLiveHostReports.js";
+import { startRelay } from "../../sync-relay/src/relay.js";
 import { createNamedFrameChanges } from "../../sync-relay/src/liveHostChanges.js";
-import { createLinkLiveResolver } from "../../sync-relay/src/linkLiveBrowserAuth.js";
-import { createLinkLiveHttp } from "../../sync-relay/src/linkLiveHttp.js";
 import {
   chatMessageAppend,
   chatThreadCreate,
@@ -94,7 +90,6 @@ const routeLimits = {
 };
 const audience = "https://share.example.test",
   exchangeKey = "mcp-native-exchange-".repeat(2),
-  ticketKey = "mcp-native-tickets-".repeat(2),
   linkKey = "mcp-native-links-".repeat(2);
 
 // The loopback listener at `listener()` stands behind the public host, as in the deployed proxy.
@@ -224,8 +219,7 @@ it("uses shared links over MCP with native durable edits, View restrictions, rev
   const ownerDoc = markdownToYDoc("Hello **world**."),
     frameChanges = createNamedFrameChanges(16);
   const clients: Client[] = [],
-    closes: (() => Promise<void>)[] = [],
-    upgrades: Promise<void>[] = [];
+    closes: (() => Promise<void>)[] = [];
   let active: Awaited<ReturnType<typeof startServiceLiveHost>> | undefined;
   let acknowledgement: unknown;
   try {
@@ -305,90 +299,47 @@ it("uses shared links over MCP with native durable edits, View restrictions, rev
         registeredAtMs: 3,
       }).kind,
     ).toBe("registered");
-    const relayApp = createSyncRelayHandler({
+    // The relay main runs, with this proof's service host, test owner and limits.
+    const relay = await startRelay({
       storage,
-      publicEditRelease: { version: 1 },
+      deployment,
+      accounts: {
+        actor: async (request) => {
+          if (request.headers.get("authorization") !== "Bearer test-owner")
+            throw new UnauthorizedError();
+          return { userId: "owner", workspaceId: "workspace" };
+        },
+      },
       linkKey,
-      shareWebOrigin: audience,
-      relayExchangeKey: exchangeKey,
-      namedBrowserSessionLimits: { ...requests, maxSessions: 8, retentionMs: 120000 },
-      resolveActor: async (request) => {
-        if (request.headers.get("authorization") !== "Bearer test-owner")
-          throw new UnauthorizedError();
-        return { userId: "owner", workspaceId: "workspace" };
-      },
-    });
-    let routes!: ReturnType<typeof createNamedLiveRoutes>,
-      linkHttp!: ReturnType<typeof createLinkLiveHttp>;
-    const relayHttp = serveFetchHandler({
-      handler: (request) => {
-        const path = new URL(request.url).pathname;
-        return path === "/sync/live/link-tickets"
-          ? routes.handle(request)
-          : ["/sync/live/link-session", "/sync/live/link-document"].includes(path)
-            ? linkHttp(request)
-            : relayApp(request);
-      },
-      maxBodyBytes: () => 32768,
-      oversized: () => new Response(null, { status: 413 }),
-      failure: () => new Response(null, { status: 500 }),
-    });
-    relayHttp.listen(0, "127.0.0.1");
-    await once(relayHttp, "listening");
-    closes.push(() => new Promise<void>((done) => relayHttp.close(() => done())));
-    const relayUrl = `http://127.0.0.1:${(relayHttp.address() as { port: number }).port}`,
-      hosts = new Set([new URL(relayUrl).host]);
-    const captureNative: Parameters<typeof createLiveHostReports>[0]["captureNative"] = async (
-      binding,
-    ) => {
-      if (!active) throw new Error("Native host unavailable.");
-      return active.captureNative(binding);
-    };
-    const tickets = createLiveTickets({
-      storage,
-      audience,
-      key: ticketKey,
-      hostReports: createLiveHostReports({ storage, captureNative }),
-    });
-    routes = createNamedLiveRoutes({
-      kind: "link",
-      storage,
-      hosts,
-      publicOrigin: audience,
       exchangeKey,
-      frames,
-      limits: routeLimits,
-      bounds: {
-        maxClientVectorBytes: 100000,
-        maxSyncOutputBytes: 1000000,
-        maxAppliedUpdateBytes: 1000000,
-        maxSubmissionBytes: 1000000,
-        maxAdmissionBytes: 4000000,
+      shareWeb: {
+        origin: audience,
+        browserSessions: { ...requests, maxSessions: 8, retentionMs: 120000 },
       },
-      validate,
-      sessions: createLinkLiveResolver({
-        publicEditRelease: { version: 1 },
-        storage,
-        linkKey,
-        linkAuthority: relayApp.linkAuthority,
-      }),
-      tickets,
-      captureNative,
-    });
-    linkHttp = createLinkLiveHttp({
       publicEditRelease: { version: 1 },
-      storage,
-      linkKey,
-      hosts,
-      publicOrigin: audience,
-      exchangeKey,
-      limits: routeLimits,
-      linkAuthority: relayApp.linkAuthority,
+      live: {
+        config: {
+          tickets: { retainedTicketsPerPrincipalGrant: 4, expiredTicketCleanupBatchSize: 2 },
+          transport: routeLimits,
+          frames,
+          host: {
+            maxClientVectorBytes: 100000,
+            maxSyncOutputBytes: 1000000,
+            maxAppliedUpdateBytes: 1000000,
+            maxSubmissionBytes: 1000000,
+            maxAdmissionBytes: 4000000,
+          },
+          validation: validationPolicy,
+          validate,
+          maxListeners: 16,
+        },
+        frameChanges,
+        link: true,
+      },
+      liveHosts: () => ({ service: () => active }),
     });
-    closes.push(async () => routes.close());
-    relayHttp.on("upgrade", (request, socket, head) => {
-      upgrades.push(routes.handleUpgrade(request, socket, head));
-    });
+    closes.push(() => relay.close());
+    const relayUrl = relay.url;
     const application = createShareWebApplication({
       publicEditRelease: { version: 1 },
       relayUrl,
@@ -486,11 +437,24 @@ it("uses shared links over MCP with native durable edits, View restrictions, rev
     const ack = (
       edited.structuredContent as { acknowledgement: { deliveryId: string; updateDigest: string } }
     ).acknowledgement;
+    // The relay's room answers the agent's edit at once and saves it to the journal when the agent's
+    // socket closes, under the room's own delivery. The engine only ever sees that save.
+    const roomSave = await vi.waitFor(
+      () => {
+        const read = storage.readLiveUpdateJournalCut({ document });
+        if (read.kind !== "cut") throw new Error("Live journal cut unavailable.");
+        const saved = read.cut.suffix.at(-1)?.metadata.accepted.receipt;
+        expect(saved).toBeDefined();
+        return saved!;
+      },
+      { timeout: 30000 },
+    );
+    await active.drain(document);
     const db = new DatabaseSync(join(workspace, ".dohc/engine/engine.db"), { readOnly: true });
     try {
       expect(
         db.prepare("SELECT delivery_id, update_digest FROM live_device_update_applications").all(),
-      ).toEqual([{ delivery_id: ack.deliveryId, update_digest: ack.updateDigest }]);
+      ).toEqual([{ delivery_id: roomSave.deliveryId, update_digest: roomSave.updateDigest }]);
     } finally {
       db.close();
     }
@@ -547,7 +511,6 @@ it("uses shared links over MCP with native durable edits, View restrictions, rev
     for (const close of [
       ...clients.map((client) => () => client.close()),
       ...closes.reverse(),
-      () => Promise.all(upgrades),
       () => active?.close(),
       () => deployment.storage.close(),
       () => ownerDoc.destroy(),

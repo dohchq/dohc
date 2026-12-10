@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { WebSocket } from "ws";
 import { getCookies, parseSetCookieHeader } from "better-auth/cookies";
 import { Client, Pool } from "pg";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { createLiveValidationExecutor } from "../../sync-relay/src/liveValidation.js";
@@ -21,10 +21,7 @@ import {
   openRelayDeployment,
 } from "../../sync-relay/src/relayDeployment.js";
 import { startServiceLiveHost } from "../../sync-relay/src/serviceLiveHost.js";
-import { createSyncRelayHandler } from "../../sync-relay/src/server.js";
-import { createNamedLiveRoutes } from "../../sync-relay/src/namedLiveRoutes.js";
-import { createLiveTickets } from "../../sync-relay/src/liveTickets.js";
-import { createLiveHostReports } from "../../sync-relay/src/namedLiveHostReports.js";
+import { startRelay } from "../../sync-relay/src/relay.js";
 import { createNamedFrameChanges } from "../../sync-relay/src/liveHostChanges.js";
 import { createShareWebApplication } from "./server.js";
 import { createLiveGateway } from "./liveGateway.js";
@@ -461,58 +458,39 @@ it("authenticates two accounts through the production browser transport and pres
             parentGrantId: null,
           },
         });
-      const relayApp = createSyncRelayHandler({
+      // The relay main runs, with this proof's service host, accounts and limits.
+      const relay = await startRelay({
         storage,
-        shareWebOrigin: audience,
-        relayExchangeKey: exchangeKey,
-        namedBrowserSessionLimits: { ...browserLimits, maxSessions: 8, retentionMs: 120000 },
-        resolveActor: createSessionActorResolver(relayAuth),
-      });
-      let routes!: ReturnType<typeof createNamedLiveRoutes>;
-      const relayHttp = serveFetchHandler({
-        handler: (request) =>
-          new URL(request.url).pathname === "/sync/live/named-tickets"
-            ? routes.handle(request)
-            : relayApp(request),
-        maxBodyBytes: () => 8192,
-        oversized: () => new Response(null, { status: 404 }),
-        failure: () => new Response(null, { status: 500 }),
-      });
-      relayHttp.listen(0, "127.0.0.1");
-      await once(relayHttp, "listening");
-      closes.push(() => new Promise<void>((done) => relayHttp.close(() => done())));
-      const relayUrl = `http://127.0.0.1:${(relayHttp.address() as { port: number }).port}`;
-      const captureNative = active.captureNative.bind(active);
-      const tickets = createLiveTickets({
-        storage,
-        audience,
-        key: ticketKey,
-        hostReports: createLiveHostReports({ storage, captureNative }),
-      });
-      routes = createNamedLiveRoutes({
-        kind: "named",
-        storage,
-        hosts: new Set([new URL(relayUrl).host]),
-        publicOrigin: audience,
+        deployment,
+        accounts: { actor: createSessionActorResolver(relayAuth) },
+        linkKey: ticketKey,
         exchangeKey,
-        frames,
-        limits: routeLimits,
-        bounds: {
-          maxClientVectorBytes: 100000,
-          maxSyncOutputBytes: 1000000,
-          maxAppliedUpdateBytes: 1000000,
-          maxSubmissionBytes: 1000000,
-          maxAdmissionBytes: 4000000,
+        shareWeb: {
+          origin: audience,
+          browserSessions: { ...browserLimits, maxSessions: 8, retentionMs: 120000 },
         },
-        validate,
-        sessions: { resolve: relayApp.resolveNamedBrowserSession },
-        tickets,
-        captureNative,
+        live: {
+          config: {
+            tickets: { retainedTicketsPerPrincipalGrant: 4, expiredTicketCleanupBatchSize: 2 },
+            transport: routeLimits,
+            frames,
+            host: {
+              maxClientVectorBytes: 100000,
+              maxSyncOutputBytes: 1000000,
+              maxAppliedUpdateBytes: 1000000,
+              maxSubmissionBytes: 1000000,
+              maxAdmissionBytes: 4000000,
+            },
+            validation: validationPolicy,
+            validate,
+            maxListeners: 16,
+          },
+          frameChanges,
+        },
+        liveHosts: () => ({ service: () => active }),
       });
-      closes.push(async () => routes.close());
-      relayHttp.on("upgrade", (request, socket, head) => {
-        upgrades.push(routes.handleUpgrade(request, socket, head));
-      });
+      closes.push(() => relay.close());
+      const relayUrl = relay.url;
       const application = createShareWebApplication({
         relayUrl,
         publicRelayUrl: audience,
@@ -707,6 +685,23 @@ it("authenticates two accounts through the production browser transport and pres
         registrationId: capture.registrationId,
         deadlineMs: capture.deadlineMs,
       });
+      // The relay's room answers a browser's edit at once and saves it to the journal later,
+      // under the room's own delivery. The engine only ever sees those saves.
+      const journal = () => {
+        const read = storage.readLiveUpdateJournalCut({ document });
+        if (read.kind !== "cut") throw new Error("Live journal cut unavailable.");
+        return read.cut.suffix.map((row) => row.metadata.accepted.receipt);
+      };
+      const roomSaveOf = (known: readonly string[]) =>
+        vi.waitFor(
+          () => {
+            const saved = journal().find((row) => !known.includes(row.deliveryId));
+            expect(saved).toBeDefined();
+            return saved!;
+          },
+          { timeout: 30000 },
+        );
+      const earlier = journal().map((row) => row.deliveryId);
       let localBytes!: Uint8Array;
       first.provider.doc.once("update", (bytes) => {
         localBytes = bytes.slice();
@@ -725,13 +720,15 @@ it("authenticates two accounts through the production browser transport and pres
       ).lastApplied!;
       await peerSawBrowser;
       expect(browserAck.updateDigest).toBe(hash(localBytes));
+      const roomSave = await roomSaveOf(earlier);
+      await active.drain(document);
       // The read always reports a replay; a save's own answer can say it was not.
       expect(
         await capture.client.readLiveApplicationAck(nativeRequest(), {
-          deliveryId: browserAck.deliveryId,
-          updateDigest: browserAck.updateDigest,
+          deliveryId: roomSave.deliveryId,
+          updateDigest: roomSave.updateDigest,
         }),
-      ).toEqual({ ...browserAck, applicationReplayed: true });
+      ).toMatchObject({ ...roomSave, applicationReplayed: true });
       Y.applyUpdate(ownerDoc, localBytes);
       results.browserAck = browserAck;
       const beforeOwner = Y.encodeStateVector(ownerDoc);
@@ -796,13 +793,15 @@ it("authenticates two accounts through the production browser transport and pres
       ).lastApplied!;
       await peerAfterSettlement;
       results.afterSettlementAck = afterAck;
+      const afterSave = await roomSaveOf([...earlier, roomSave.deliveryId, "owner-over-network"]);
+      await active.drain(document);
       // The read always reports a replay; a save's own answer can say it was not.
       expect(
         await capture.client.readLiveApplicationAck(nativeRequest(), {
-          deliveryId: afterAck.deliveryId,
-          updateDigest: afterAck.updateDigest,
+          deliveryId: afterSave.deliveryId,
+          updateDigest: afterSave.updateDigest,
         }),
-      ).toEqual({ ...afterAck, applicationReplayed: true });
+      ).toMatchObject({ ...afterSave, applicationReplayed: true });
       expect(capture.invalidated.aborted).toBe(false);
       expect((await active.captureNative(current.binding)).registrationId).toBe(
         capture.registrationId,
@@ -842,19 +841,11 @@ it("authenticates two accounts through the production browser transport and pres
             "SELECT delivery_id, update_digest FROM live_device_update_applications ORDER BY journal_cursor",
           )
           .all();
-        expect(applications).toHaveLength(3);
-        expect(applications[0]).toEqual({
-          delivery_id: browserAck.deliveryId,
-          update_digest: browserAck.updateDigest,
-        });
-        expect(applications[1]).toEqual({
-          delivery_id: "owner-over-network",
-          update_digest: hash(ownerBytes),
-        });
-        expect(applications[2]).toEqual({
-          delivery_id: afterAck.deliveryId,
-          update_digest: afterAck.updateDigest,
-        });
+        expect(applications).toEqual([
+          { delivery_id: roomSave.deliveryId, update_digest: roomSave.updateDigest },
+          { delivery_id: "owner-over-network", update_digest: hash(ownerBytes) },
+          { delivery_id: afterSave.deliveryId, update_digest: afterSave.updateDigest },
+        ]);
         results.persistedApplications = applications;
       } finally {
         engine.close();
