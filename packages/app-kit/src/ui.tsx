@@ -848,22 +848,31 @@ export function DataTable<T>({
   const [sort, setSort] = useState<{ key: string; direction: "asc" | "desc" } | null>(null);
 
   const trimmed = query.trim().toLowerCase();
+  const searching = trimmed !== "";
+  // Each row's search text is built and lowercased once per set of rows, not on every key press.
+  const haystacks = useMemo(
+    () =>
+      searching
+        ? rows.map((row) =>
+            (searchText
+              ? searchText(row)
+              : columns
+                  .map((column) => {
+                    const value = column.sortValue
+                      ? column.sortValue(row)
+                      : (row as Record<string, unknown>)[column.key];
+                    return value === null || value === undefined ? "" : String(value);
+                  })
+                  .join(" ")
+            ).toLowerCase(),
+          )
+        : null,
+    [columns, rows, searchText, searching],
+  );
   const visible = useMemo(() => {
-    const filtered = !trimmed
-      ? [...rows]
-      : rows.filter((row) => {
-          const text = searchText
-            ? searchText(row)
-            : columns
-                .map((column) => {
-                  const value = column.sortValue
-                    ? column.sortValue(row)
-                    : (row as Record<string, unknown>)[column.key];
-                  return value === null || value === undefined ? "" : String(value);
-                })
-                .join(" ");
-          return text.toLowerCase().includes(trimmed);
-        });
+    const filtered = haystacks
+      ? rows.filter((_row, index) => haystacks[index]!.includes(trimmed))
+      : [...rows];
     if (!sort) return filtered;
     const column = columns.find((item) => item.key === sort.key);
     if (!column) return filtered;
@@ -881,7 +890,7 @@ export function DataTable<T>({
           : String(av).localeCompare(String(bv), undefined, { numeric: true });
       return sort.direction === "asc" ? cmp : -cmp;
     });
-  }, [columns, rows, searchText, sort, trimmed]);
+  }, [columns, haystacks, rows, sort, trimmed]);
 
   const toggleSort = (key: string) => {
     setSort((current) => {

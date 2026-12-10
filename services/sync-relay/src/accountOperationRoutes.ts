@@ -69,7 +69,8 @@ import {
   runPhoneSketchOperation,
   SAVE_SKETCH_MAX_BODY_BYTES,
 } from "./phoneSketches";
-import { pathShown, phoneMember, type PhoneMember } from "./phoneMember";
+import { pathShown, type PhoneMember } from "./phoneMember";
+import { memberShare } from "./storage/workspaceStanding";
 import { listRosterGrants, type RosterListing } from "@dohc/automation-executor/roster-listing";
 import { authorizeShareGrantAction } from "./shareAuthorization";
 import { isWorkspaceSelector } from "./shareFilter";
@@ -359,7 +360,7 @@ export function createAccountOperationRoute(options: {
     };
     const memberOf = (userId: string): PhoneMember | null => {
       if (userId === owner) return null;
-      const found = phoneMember(storage, route.workspaceId, userId);
+      const found = memberShare(storage, route.workspaceId, userId, "read");
       if (found === null) throw notFound();
       return found;
     };
@@ -676,7 +677,7 @@ export function createAccountOperationRoute(options: {
             storage.workspaceOwner(route.workspaceId) !== owner
           )
             throw notFound();
-          const fresh = phoneMember(storage, route.workspaceId, caller.userId);
+          const fresh = memberShare(storage, route.workspaceId, caller.userId, "read");
           if (
             fresh === null ||
             fresh.shareId !== member.shareId ||

@@ -130,6 +130,7 @@ import {
   PrimaryButton,
   RetryRow,
   SecondaryButton,
+  SectionActionButton,
   SectionLabel,
 } from "../ui/controls";
 import { FileGlyph, ObjectGlyph, type ObjectKind } from "../ui/KindGlyph";
@@ -212,7 +213,6 @@ import {
   AboutHistoryView,
   AboutLinksView,
   AboutSection,
-  AboutSectionAction,
   type AccessSetup,
   type AccessView,
   type ChatLinksView,
@@ -1217,12 +1217,9 @@ const TIMELINE_COLLECTIONS = new Map([
 
 const ABOUT_PATH = "notes/product-plan.md";
 const ABOUT_COMMENT_ACTION = (
-  <AboutSectionAction
-    testId="linked-chat-new"
-    label="Comment on this file"
-    icon={Plus}
-    onClick={noop}
-  />
+  <SectionActionButton testId="linked-chat-new" label="Comment on this file" onClick={noop}>
+    <Plus size={13} aria-hidden />
+  </SectionActionButton>
 );
 const ABOUT_THREADS: ChatThreadRecord[] = [
   {

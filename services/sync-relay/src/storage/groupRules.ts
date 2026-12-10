@@ -8,7 +8,7 @@ import type { ShareAccess } from "@dohc/security-contract/share-selector";
 import type { StorageContext } from "./context";
 import { findChannelCreateKind } from "./objectIndex";
 import type { SqliteDb } from "./types";
-import { workspaceRoleOf } from "./workspaceMembers";
+import { standingFor, type StandingRefusal } from "./workspaceStanding";
 
 // A Group's access rule: one
 // level for every member, kept by the relay beside the member level and
@@ -139,7 +139,7 @@ export function insertCreatedGroupRule(
   );
 }
 
-export type SetGroupRuleResult = { ok: true } | { ok: false; reason: "not-found" };
+export type SetGroupRuleResult = { ok: true } | { ok: false; reason: StandingRefusal };
 
 /**
  * Sets or clears a Group's rule, for the owner or an admin. The role is read
@@ -158,8 +158,9 @@ export function setWorkspaceGroupRule(
   },
 ): SetGroupRuleResult {
   return storage.tx((): SetGroupRuleResult => {
-    const actor = workspaceRoleOf(storage, input.workspaceId, input.actorUserId);
-    if (!actor || actor.role === "member") return { ok: false, reason: "not-found" };
+    // Before the channel lookup, so a refusal never tells a Member which hidden Groups exist.
+    const actor = standingFor(storage, input.workspaceId, input.actorUserId, "groups");
+    if (!actor.ok) return actor;
     if (
       !isWorkspaceGroup(
         input.channelWireId,

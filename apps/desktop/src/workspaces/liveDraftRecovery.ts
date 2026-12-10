@@ -5,8 +5,6 @@ import * as Y from "yjs";
 import type { YdocContentKind } from "@dohc/workspace-engine-client";
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
 import { KeptTyping, LiveDraftRecoveryRecord } from "../ipc/bridgeContract";
-import { CHANNELS } from "../ipc/channels";
-import { sendToWorkspaceWindows } from "../ipc/workspaceActivityBroadcast";
 
 // `reason` "deleted": the text of a file deleted outside dohc.
 export type LiveDraft = {
@@ -288,25 +286,9 @@ export async function removeLiveDraft(directory: string, handle: string): Promis
 
 /**
  * The draft calls a workspace's capture makes. After each write, and each
- * removal that removed a draft, the windows showing the workspace hear of it.
+ * removal that removed a draft, it calls `changed`.
  */
-export function workspaceDraftStore<
-  Contents extends { isDestroyed(): boolean; send(channel: string, payload: unknown): void },
->(
-  directory: string,
-  workspaceId: string,
-  windows: {
-    all(): Iterable<{ webContents: Contents }>;
-    workspaceIdOf(webContents: Contents): string | undefined;
-  },
-) {
-  const changed = () =>
-    sendToWorkspaceWindows({
-      windows: windows.all(),
-      workspaceIdOf: windows.workspaceIdOf,
-      channel: CHANNELS.liveDraftRecoveryChanged,
-      event: { workspaceId },
-    });
+export function workspaceDraftStore(directory: string, workspaceId: string, changed: () => void) {
   return {
     preserveUnsentState: async (
       draft: Parameters<typeof preserveUnsentLiveDraft>[2],

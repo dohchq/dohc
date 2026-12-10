@@ -1,4 +1,4 @@
-import { Clock, CloudOff, TriangleAlert } from "lucide-react";
+import { Clock, CloudCheck, CloudOff, TriangleAlert } from "lucide-react";
 import { historyHeldWords } from "@dohc/interface-words/notices";
 import type { SyncStatusResult } from "../../ipc/bridgeContract";
 import { formatChatTime } from "../time";
@@ -43,17 +43,13 @@ const SYNC_DOT: Record<SyncStatusResult["state"], DotKind> = {
 
 function Dot(props: { kind: DotKind }) {
   switch (props.kind) {
-    // A server status light: green once a server has the work, grey when
-    // only this computer does, an orange ring while a sync is under way.
-    // A contrast theme repaints backgrounds as the panel, so the filled dots
-    // take system colors there.
+    // A server status light: a green cloud once a server has the work, a grey
+    // dot when only this computer does, an orange ring while a sync is under
+    // way. A contrast theme repaints backgrounds as the panel, so the filled
+    // dot takes a system color there.
     case "synced":
       return (
-        <span
-          aria-hidden
-          data-dot="synced"
-          className="size-1.5 shrink-0 rounded-full bg-success forced-colors:bg-[CanvasText] forced-colors:forced-color-adjust-none"
-        />
+        <CloudCheck aria-hidden data-dot="synced" size={12} className="shrink-0 text-success" />
       );
     case "saved":
       return (
@@ -76,7 +72,7 @@ function Dot(props: { kind: DotKind }) {
         <span
           aria-hidden
           data-dot="waiting"
-          className="size-2 shrink-0 rounded-full border-[1.5px] border-subtle"
+          className="size-2 shrink-0 rounded-full border-[1.5px] border-dashed border-subtle"
         />
       );
     case "stalled":

@@ -30,7 +30,14 @@ import {
   refusalCode,
   WORKSPACE_NOT_SYNCED,
 } from "../../ipc/errorWords";
-import { EmptyState, FieldError, RetryRow, SecondaryButton, SectionLabel } from "../ui/controls";
+import {
+  EmptyState,
+  FieldError,
+  RetryRow,
+  SecondaryButton,
+  SectionActionButton,
+  SectionLabel,
+} from "../ui/controls";
 import { isComposingKey } from "../ui/keys";
 import { MENU_ACTIVE_OPTION, Menu } from "../ui/Menu";
 import { MoreMenu, type MoreMenuItem } from "../ui/MoreMenu";
@@ -38,7 +45,7 @@ import { PendingState } from "../ui/PendingState";
 import { relayPresentation } from "./actorPresentation";
 import { ChatAvatar } from "./ChatAvatar";
 import { ChatHeader, UnreadPill } from "./ChatsControls";
-import { NavRow, SectionActionButton } from "./ChatNavRow";
+import { NavRow } from "./ChatNavRow";
 import { chatRowMenuItems } from "./chatRowMenu";
 import { ChatMessageList, type ChatMessageListHandle } from "./chatMessages";
 import { chatOnScreen, showChat, watchChatsOnScreen } from "./chatsOnScreen";
@@ -1140,7 +1147,7 @@ function ConversationForAccount(props: ConversationProps) {
         <JumpToLatest
           testId="chats-dm-scroll-to-end"
           shown={scrolledUp}
-          count={arrivals}
+          arrivals={arrivals}
           onJump={() => listRef.current?.scrollToEnd()}
         />
         {footer}
@@ -1696,7 +1703,6 @@ function NewMessageForAccount(props: NewMessageProps) {
                     name={pickName}
                     kind="human"
                     size="strip"
-                    className="size-4 text-[8px]"
                   />
                   <span className="max-w-40 truncate">{pickName}</span>
                   <button

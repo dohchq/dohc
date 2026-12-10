@@ -47,7 +47,8 @@ import {
   authorizeAutomationReplication,
   deriveAutomationReplicaBearer,
 } from "./automationReplicaCredential";
-import { createSyncRelayHandler, streamsRequestBody } from "./server";
+import { createSyncRelayHandler } from "./server";
+import { streamsRequestBody } from "./relayRoutes";
 import { createServiceHostReplication } from "./serviceHostReplication";
 import {
   ServiceOrdinaryReplication,

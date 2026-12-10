@@ -23,7 +23,7 @@ use std::time::Instant;
 pub(crate) mod sync;
 
 fn forwarded_owner_consent(
-    sessions: &Mutex<HashMap<String, super::ydoc::YdocSession>>,
+    sessions: &Mutex<HashMap<String, super::live_session::YdocSession>>,
     workspace: Option<&WorkspaceHandle>,
     binding: &LiveObjectBinding,
     session_id: Option<&str>,
@@ -1922,7 +1922,7 @@ mod tests {
         let open = service.open(Some(workspace)).unwrap();
         let key = DocKey::new("workspace", "main", object_id).unwrap();
         let lease = service.leases.scoped(&open.root).acquire(&key).unwrap();
-        let session = super::super::ydoc::YdocSession::imported_owner(
+        let session = super::super::live_session::YdocSession::imported_owner(
             workspace.clone(),
             key,
             &captured(object_id, activation_id),

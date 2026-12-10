@@ -470,7 +470,7 @@ function ShareTitle(props: { target: RelayShareTarget }) {
   const name =
     target.label ?? (rest.length > 0 ? `${target.paths.length} items` : fileDisplayName(first));
   return (
-    <h2 className={className}>
+    <h2 className={className} aria-label={`Share ${name || first}`}>
       {"Share "}
       <NameLine name={name || first} title={target.paths.join(", ")} />
     </h2>

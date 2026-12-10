@@ -357,7 +357,11 @@ describe("the Sharing view's two lists", () => {
       expect.arrayContaining(["line-clamp-2", "text-balance"]),
     );
     expect(grantedRows[1]!.textContent).toBe("product-plan.md2 people");
-    expect(within(grantedRows[1]!).getByText("product-plan").parentElement!.className).toContain(
+    // The cut name is two boxes, which read as two words, so the toggle carries the whole name.
+    expect(
+      within(grantedRows[1]!).getByTestId("sharing-item-toggle").getAttribute("aria-label"),
+    ).toBe("product-plan.md");
+    expect(within(grantedRows[1]!).getByText("product").parentElement!.className).toContain(
       "text-ink",
     );
     expect(within(grantedRows[1]!).getByTestId("sharing-row-who").getAttribute("title")).toBe(
@@ -372,7 +376,7 @@ describe("the Sharing view's two lists", () => {
       "for this workspace",
     );
     const row = await receivedRow();
-    expect(within(row).getByText("funnel").parentElement!.className).toContain("text-ink");
+    expect(within(row).getByText("unnel.csv").parentElement!.className).toContain("text-ink");
     expect(within(row).getByTestId("sharing-row-level").textContent).toBe("Can view");
     expect(screen.getByTestId("sharing-received-freshness-scope").textContent).toBe(
       "for your account",

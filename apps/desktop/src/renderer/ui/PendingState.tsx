@@ -5,7 +5,7 @@ const LAYOUT = {
   list: "",
   panel: "min-h-0 flex-1 p-3",
   document:
-    "mx-auto w-full max-w-[calc(720px+2*var(--dohc-editor-gutter))] px-[var(--dohc-editor-gutter)]",
+    "mx-auto w-full max-w-[calc(var(--dohc-editor-measure)+2*var(--dohc-editor-gutter))] px-[var(--dohc-editor-gutter)]",
 } as const;
 
 export type PendingStateProps = {

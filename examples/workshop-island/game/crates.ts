@@ -401,6 +401,8 @@ export interface Opened {
   readonly fair: boolean;
   // world.json as it was when the crate opened.
   readonly world: string;
+  // Whether Wren's helper repacked it. Pack sets it, and History's Undo leaves it, since the pack rows stay.
+  readonly helped: boolean;
 }
 
 export type CrateCall =

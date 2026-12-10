@@ -65,7 +65,6 @@ import { stoppedWorkspaceCall } from "./ipc/stoppedWorkspaceCalls";
 import { createWorkLinkActivations, createWorkLinks } from "./workspaces/workLinks";
 import { createDescribeWorkReferencesHandler } from "./ipc/workLinksIpc";
 import { parseWorkLinkUrl } from "@dohc/workspace-contracts/work-links";
-import { shownAgentName } from "@dohc/workspace-contracts/actor-presentation";
 import { recordHistoryPersonIsNamed } from "./ipc/recordHistoryIpc";
 import { otherAccountOpen, SharedDocumentWaitingError } from "./ipc/sharedDocumentOpenState";
 import { net, clipboard } from "electron";
@@ -483,6 +482,7 @@ import {
   workspaceVersionOperations,
   lastSeenOperations,
   connectServerOperations,
+  windowEvents,
 } from "./ipc/bridgeContract";
 import { CHANNELS } from "./ipc/channels";
 import { createSitesIpcHandlers } from "./ipc/sitesIpc";
@@ -548,6 +548,7 @@ import {
   type WorkspaceSecretWriteInput,
 } from "@dohc/workspace-contracts/workspace-secrets";
 import { registerOperations, type OperationBoundary } from "./ipc/operationTable";
+import { windowEventEmitter } from "./ipc/windowEventTable";
 // Refuses a repeated channel or operation name before any window opens.
 import "./ipc/operationTables";
 import { createUsageStore, USAGE_SNAPSHOT_NAME } from "./usage/usageStore";
@@ -598,6 +599,7 @@ import {
   navigationPolicy,
   rememberChromeTheme,
   titleBarOverlayOptions,
+  watchGpuReport,
 } from "./window/createMainWindow";
 import {
   assertNotStateFolder,
@@ -925,7 +927,6 @@ import {
 import {
   broadcastWorkspaceActivity,
   coalesceWorkspaceActivity,
-  sendToWorkspaceWindows as sendToWorkspaceWindowsOf,
   workspaceActivityPayload,
   type WorkspaceActivityScope,
 } from "./ipc/workspaceActivityBroadcast";
@@ -1050,6 +1051,7 @@ import { WorkspaceSearchOwner } from "./workspaces/workspaceSearchOwner";
 import { createWorkspaceSearchDaemonQuery } from "./workspaces/workspaceSearchDaemon";
 import { rgPath } from "@vscode/ripgrep";
 import { createDesktopCliServer, workspaceRequesters } from "./cli/desktopCliServer";
+import { createAgentRunUndoActions } from "./ipc/agentRunUndoActions";
 import { startCliServer, type CliRunMessageLink } from "./cli/cliServer";
 import { makeProcessDiagnosticsNonFatal } from "./process/stdioResilience";
 import {
@@ -1126,11 +1128,15 @@ function sendIfOpen(window: BrowserWindow, channel: string, ...args: unknown[]):
     window.webContents.send(channel, ...args);
 }
 
+// The windowEvents rows, sent to the open windows each row's audience names.
+const windowEmit = windowEventEmitter(windowEvents, {
+  all: () => BrowserWindow.getAllWindows(),
+  workspaceIdOf: (contents) => rendererWorkspaceSessions.current(contents)?.workspaceId,
+});
+
 // Each window reports it to Notices, with Try again to read the file again.
 function usageRecordStopped(): void {
-  for (const window of BrowserWindow.getAllWindows()) {
-    sendIfOpen(window, CHANNELS.usageRecordStopped);
-  }
+  windowEmit.usageRecordStopped();
 }
 function recordDesktopUsageSuccess(invocation: {
   capabilityId: string;
@@ -1174,11 +1180,7 @@ const crashReports = createCrashReportStore({
   endpoint: crashReportEndpoint(process.env.DOHC_CRASH_REPORT_URL, app.isPackaged),
   facts: crashFacts,
   codeFrame: createCodeFrames(codeRoots, process.platform),
-  onChanged: () => {
-    for (const window of BrowserWindow.getAllWindows()) {
-      sendIfOpen(window, CHANNELS.crashReportChanged);
-    }
-  },
+  onChanged: () => windowEmit.crashReportChanged(),
 });
 // Whether this computer runs each workspace's app commands. Main's own
 // record, in this computer's dohc profile: nothing in a workspace sets it.
@@ -1207,14 +1209,7 @@ function agentTrustChanged(workspaceId: string, trusted: boolean): void {
 
 // The windows showing a workspace follow its trust at once.
 function notifyWorkspaceTrustChanged(workspaceId: string, trusted: boolean): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (
-      win.isDestroyed() ||
-      rendererWorkspaceSessions.current(win.webContents)?.workspaceId !== workspaceId
-    )
-      continue;
-    win.webContents.send(CHANNELS.workspaceTrustChanged, { workspaceId, trusted });
-  }
+  windowEmit.workspaceTrustChanged({ workspaceId, trusted });
 }
 
 // A preview left by a dohc that ended while its dialog was open goes now.
@@ -1416,12 +1411,7 @@ function resourcesBasePath(): string {
 // history and dataset records again. A poke, not the record, so nothing here can go stale or leak across
 // workspaces.
 function notifyAutomationRunsChanged(workspaceId: string): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (rendererWorkspaceSessions.current(win.webContents)?.workspaceId !== workspaceId) {
-      continue;
-    }
-    win.webContents.send(CHANNELS.automationRunsChanged, { workspaceId });
-  }
+  windowEmit.automationRunsChanged({ workspaceId });
 }
 
 // The windows that pressed a Button field hear how its run went, while they
@@ -1448,20 +1438,20 @@ async function localPersonOwns(workspaceId: string): Promise<boolean> {
 // A Collection automation step started or stopped waiting for a current
 // editor: the windows on that workspace re-list the hold notices.
 function notifyAutomationHoldsChanged(workspaceId: string): void {
-  notifyWorkspaceWindows(workspaceId, CHANNELS.automationHoldsChanged);
+  windowEmit.automationHoldsChanged({ workspaceId });
 }
 
 // The automations main read from a workspace changed, or a shared view's host
 // answered a Button check: the windows on that workspace re-read the ⚡ field
 // marks and their Buttons' states.
 function notifyCollectionAutomationsChanged(workspaceId: string): void {
-  notifyWorkspaceWindows(workspaceId, CHANNELS.collectionAutomationsChanged);
+  windowEmit.collectionAutomationsChanged({ workspaceId });
 }
 
 // A change to a Collection's fields or rules applied: the windows on that
 // workspace read that Collection again where they show it.
 function notifyCollectionRulesChanged(workspaceId: string, datasetId: string): void {
-  notifyWorkspaceWindows(workspaceId, CHANNELS.collectionRulesChanged, { datasetId });
+  windowEmit.collectionRulesChanged({ workspaceId, datasetId });
   phoneAppSender?.datasetsChanged(workspaceId);
 }
 
@@ -1475,7 +1465,7 @@ function notifyCollectionRecordsChanged(workspaceId: string, datasetId: string):
   recordsChangedSoon.add(key);
   setTimeout(() => {
     recordsChangedSoon.delete(key);
-    notifyWorkspaceWindows(workspaceId, CHANNELS.collectionRecordsChanged, { datasetId });
+    windowEmit.collectionRecordsChanged({ workspaceId, datasetId });
   }, RECORDS_CHANGED_MS);
 }
 
@@ -1487,10 +1477,8 @@ function notifyCollectionCopyChanged(
   datasetId?: string,
   revision?: number,
 ): void {
-  notifyWorkspaceWindows(
-    workspaceId,
-    CHANNELS.collectionCopyChanged,
-    datasetId === undefined ? {} : { datasetId },
+  windowEmit.collectionCopyChanged(
+    datasetId === undefined ? { workspaceId } : { workspaceId, datasetId },
   );
   if (datasetId !== undefined && revision !== undefined) {
     activeDatasetHostsByWorkspace
@@ -1498,17 +1486,6 @@ function notifyCollectionCopyChanged(
       ?.notifyExternalDatasetChanged(datasetId, revision);
   }
   phoneAppSender?.datasetsChanged(workspaceId);
-}
-
-function notifyWorkspaceWindows(
-  workspaceId: string,
-  channel: string,
-  details: Record<string, string> = {},
-): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (rendererWorkspaceSessions.current(win.webContents)?.workspaceId !== workspaceId) continue;
-    win.webContents.send(channel, { ...details, workspaceId });
-  }
 }
 
 const shareDirectWriteDelivery = createShareDirectWriteDelivery<WebContents>({
@@ -1684,13 +1661,11 @@ function notifyCloudSessionChangedWithKey(
   sessionKey: string | null,
   phase: "changing" | "ready",
 ): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    win.webContents.send(CHANNELS.cloudSessionChanged, {
-      sessionKey,
-      phase,
-      settled: !ownerDatasetCopies.sessionChanging(),
-    });
-  }
+  windowEmit.cloudSessionChanged({
+    sessionKey,
+    phase,
+    settled: !ownerDatasetCopies.sessionChanging(),
+  });
   if (phase === "ready") directMessages.accountChanged();
 }
 // One session change, from its "changing" broadcast to its own "ready". Until
@@ -1786,11 +1761,7 @@ let retryStopAndRestoreReleases: (() => void) | undefined;
 const ownerDatasetCopies = createOwnerDatasetCopyRegistry({
   record: join(stateDir(), "dataset-copy-removals.json"),
   workspaces: () => listWorkspaces().map((workspace) => workspace.rootPath),
-  onLeftover: () => {
-    for (const window of BrowserWindow.getAllWindows()) {
-      sendIfOpen(window, CHANNELS.collectionCopiesLeftChanged);
-    }
-  },
+  onLeftover: () => windowEmit.collectionCopiesLeftChanged(),
 });
 const namedDatasetPages = createNamedDatasetCacheRegistry({
   directory: () => join(stateDir(), "named-dataset-pages"),
@@ -1809,9 +1780,7 @@ const directMessages = createDirectMessages<CloudSessionCredentials>({
   cache: createDirectCacheStore({ directory: () => join(stateDir(), "direct-cache") }),
   relayResponse: (credentials, path, init) =>
     relayShareResponseWithCredentials(credentials, path, init),
-  changed: () => {
-    for (const window of BrowserWindow.getAllWindows()) sendIfOpen(window, CHANNELS.directChanged);
-  },
+  changed: () => windowEmit.directChanged(),
   listedChanged: () => notifyNoticesChanged(),
 });
 let credentialCacheGeneration = 0;
@@ -1854,11 +1823,7 @@ const personalAgentRoster = createPersonalAgentRoster({
       },
     };
   },
-  onChanged: (personalAgents) => {
-    for (const window of BrowserWindow.getAllWindows()) {
-      sendIfOpen(window, CHANNELS.personalAgents, personalAgents);
-    }
-  },
+  onChanged: (personalAgents) => windowEmit.personalAgents(personalAgents),
 });
 // This computer's share of the account's chat wakes: messages from your
 // phone that name an agent this computer runs. One reader per credential
@@ -2022,8 +1987,7 @@ function agentThreads(): ReturnType<typeof createAgentThreads> {
         chats(input.workspaceId, (store) => store.listMessagesPage(input)),
     },
     ledger: createForwardLedger(join(stateDir(), "agent-thread-forwards.json")),
-    onLines: (workspaceId) =>
-      sendToWorkspaceWindows(CHANNELS.agentThreadLines, agentThreadLinesOf(workspaceId)),
+    onLines: (workspaceId) => windowEmit.agentThreadLines(agentThreadLinesOf(workspaceId)),
     onError: (error) => console.error("[desktop] agent threads:", error),
     readSettings: async () => (await readCachedUserSettingsFile(stateDir())).settings,
     workspace: (workspaceId) => {
@@ -2217,9 +2181,7 @@ async function noticeSession(): Promise<NoticeSession | null> {
 }
 function notifyNoticesChanged(): void {
   if (app.isReady()) void automationWakeConsumer.resume();
-  for (const window of BrowserWindow.getAllWindows()) {
-    window.webContents.send(CHANNELS.noticesChanged);
-  }
+  windowEmit.noticesChanged();
 }
 function noticeStore(): NoticeStore {
   cachedNoticeStore ??= createNoticeStore({
@@ -4002,15 +3964,8 @@ function recoverOutageTyping(
 }
 
 const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
-  onHeldFiles: (workspaceId, heldFiles) => {
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (win.isDestroyed()) continue;
-      if (rendererWorkspaceSessions.current(win.webContents)?.workspaceId === workspaceId) {
-        win.webContents.send(CHANNELS.captureHolds, { workspaceId, heldFiles });
-      }
-    }
-  },
-  onAgentRunState: (event) => sendToWorkspaceWindows(CHANNELS.agentRunState, event),
+  onHeldFiles: (workspaceId, heldFiles) => windowEmit.captureHolds({ workspaceId, heldFiles }),
+  onAgentRunState: (event) => windowEmit.agentRunState(event),
   cloudStateFor: (workspaceId) => {
     const workspace = findWorkspace(workspaceId);
     const remote = workspace?.remote;
@@ -4127,11 +4082,9 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
           }
         },
         // Notices shows the drafts main keeps as they change.
-        ...workspaceDraftStore(join(stateDir(), "live-draft-recovery"), workspace.workspaceId, {
-          all: () => BrowserWindow.getAllWindows(),
-          workspaceIdOf: (webContents) =>
-            rendererWorkspaceSessions.current(webContents)?.workspaceId,
-        }),
+        ...workspaceDraftStore(join(stateDir(), "live-draft-recovery"), workspace.workspaceId, () =>
+          windowEmit.liveDraftRecoveryChanged({ workspaceId: workspace.workspaceId }),
+        ),
         hasRetainedLiveDraft: (path, objectId) =>
           hasRetainedLiveDraft(
             join(stateDir(), "live-draft-recovery"),
@@ -5287,21 +5240,8 @@ function rememberPendingCliRunMessageLink(link: CliRunMessageLink, pending: bool
   lease.release();
 }
 
-// Sends a workspace's event only to windows showing that workspace.
-function sendToWorkspaceWindows<Event extends { workspaceId: string }>(
-  channel: string,
-  event: Event,
-): void {
-  sendToWorkspaceWindowsOf({
-    windows: BrowserWindow.getAllWindows(),
-    workspaceIdOf: (webContents) => rendererWorkspaceSessions.current(webContents)?.workspaceId,
-    channel,
-    event,
-  });
-}
-
 const chatDispatchNotices = createChatDispatchNotices((event) => {
-  sendToWorkspaceWindows(CHANNELS.chatDispatchNotices, event);
+  windowEmit.chatDispatchNotices(event);
 });
 
 // Each Claude Code, Codex, or OpenCode agent's thread in each workspace. Dispatch and
@@ -5393,9 +5333,7 @@ const chatDispatchService = createChatDispatchService({
   // The tray and every window show the pause, wherever it changed.
   onPausedChanged: (paused) => {
     void refreshDispatchTray().catch((error) => console.error("[desktop] dispatch tray:", error));
-    for (const window of BrowserWindow.getAllWindows()) {
-      sendIfOpen(window, CHANNELS.chatDispatchPaused, { paused });
-    }
+    windowEmit.chatDispatchPaused({ paused });
   },
   onRunUpdated: (workspace) =>
     withWorkspaceAttachment(workspace, () =>
@@ -6317,9 +6255,7 @@ async function releaseIdleWorkspaces(): Promise<void> {
 const AUTOMATION_HOST_REQUEST_TIMEOUT_MS = 15_000;
 
 function announceScheduleHost(workspaceId: string): void {
-  for (const window of BrowserWindow.getAllWindows()) {
-    window.webContents.send(CHANNELS.scheduleHostChanged, workspaceId);
-  }
+  windowEmit.scheduleHostChanged(workspaceId);
 }
 
 // Which of the owner's computers runs each open synced workspace's
@@ -8365,8 +8301,7 @@ const localDatasetHostFor = async (
           collectionAutomationsOf(workspace.workspaceId)?.datasetsChanged();
           phoneAppSender?.datasetsChanged(workspace.workspaceId);
         },
-        onAppsChanged: () =>
-          notifyWorkspaceWindows(workspace.workspaceId, CHANNELS.localAppsChanged),
+        onAppsChanged: () => windowEmit.localAppsChanged({ workspaceId: workspace.workspaceId }),
         onRecordsCommitted: (datasetId) =>
           notifyCollectionRecordsChanged(workspace.workspaceId, datasetId),
         collectionEngine: () => {
@@ -8697,11 +8632,7 @@ const moveAcceptedEdits = createMoveAcceptedEditsGuard({
 });
 
 // Settings › Agents shows an agent you run as listening while it holds a chat wait.
-const agentWaits = createAgentWaits((agentIds) => {
-  for (const window of BrowserWindow.getAllWindows()) {
-    sendIfOpen(window, CHANNELS.agentsListening, { agentIds });
-  }
-});
+const agentWaits = createAgentWaits((agentIds) => windowEmit.agentsListening({ agentIds }));
 
 const liveDocumentsForCli = () => {
   if (!ownerLiveDocumentsForCli) throw new Error("Live editing is not ready. Try again.");
@@ -8729,16 +8660,30 @@ const pullJoinedWorkspace = (workspaceId: string) =>
     shareViewFiles.reconcile(lease, { kind: "standalone", workspaceId }, "refresh"),
   );
 
-const hasAnyWorkspaceWindowFor = (workspaceId: string) =>
-  desktopWindows.workspaceWindows
-    .allLive()
-    .some((window) =>
-      windowShowsWorkspace(
-        rendererWorkspaceSessions.current(window.webContents),
-        workspaceId,
-        workspaceAuthorities,
+const agentRunUndo = createAgentRunUndoActions<WebContents>({
+  requireEngineCapture,
+  assertWritable: (workspaceId) => assertWritableWorkspace({ workspaceId }),
+  localPerson,
+  localPersonId: localUserId,
+  savedAgentName: (agentId) => cachedAgents.find(({ id }) => id === agentId)?.name,
+  windowShows: (workspaceId, except) =>
+    desktopWindows.workspaceWindows
+      .allLive()
+      .some(
+        (window) =>
+          window.webContents !== except &&
+          windowShowsWorkspace(
+            rendererWorkspaceSessions.current(window.webContents),
+            workspaceId,
+            workspaceAuthorities,
+          ),
       ),
-    );
+  isCleanWindowSession: (sender, attachmentId, path) =>
+    engineYDocSessionIpc.isCleanWindowSession(sender, attachmentId, path),
+  queueCloudSync: (workspaceId) => activity.queueCloudSync(workspaceId),
+  notifyRenderer,
+  refreshPendingShare: (workspaceId) => ownerPendingShare.refresh(workspaceId),
+});
 const anyAgentRun = () =>
   workspaceAuthorities
     .workspaceIds()
@@ -8944,22 +8889,10 @@ const { startDesktopCliServer } = createDesktopCliServer({
     linksResolve: (workspace, input) => workspaceLinks.resolve(workspace, input),
     outsideChanges: (workspace) => workspaceOutsideChanges(workspace),
     drawingRead: (workspace, input) => workspaceDrawing(workspace, input),
-    planUndoAgentRun: async (workspace, input) => {
-      if (shareViewIsPresent(workspace.shareView))
-        throw new Error("Only the original workspace can plan an agent run undo.");
-      const { capture } = await requireEngineCapture(workspace.workspaceId, "History");
-      return capture.planUndoAgentRun(input.agentRunId, {
-        ...(input.kind ? { kind: input.kind } : {}),
-        hasOtherWindow: () => hasAnyWorkspaceWindowFor(workspace.workspaceId),
-        resolveAgentName: (author) =>
-          shownAgentName(author.agentName) ??
-          (author.onBehalfOf === localUserId()
-            ? author.agentId === "dohc-mcp"
-              ? "Agent"
-              : (cachedAgents.find(({ id }) => id === author.agentId)?.name ?? author.agentId)
-            : "Agent"),
-      });
-    },
+    planUndoAgentRun: (workspace, input) =>
+      workspaceAuthorities.withOperation(workspace.workspaceId, (operation) =>
+        agentRunUndo.plan(operation, input, { door: "agent" }),
+      ),
     inboxList: (workspace, input) =>
       listInboxItems(workspace, input, {
         withAdapter: (work) => withEngineAdapter(workspace, work),
@@ -8978,7 +8911,7 @@ const { startDesktopCliServer } = createDesktopCliServer({
         memberApps.source(operation, input),
       ),
   },
-  hasOpenWorkspaceWindow: (workspaceId) => hasAnyWorkspaceWindowFor(workspaceId),
+  agentRunUndo,
   inboxHostFor: (operation) => inboxHostForOperation(operation),
   heldChanges: workspaceHeldChanges,
   findWorkspace,
@@ -9358,9 +9291,7 @@ function startUpdates(): Promise<AutoUpdateController | null> {
 function broadcastUpdateState(state: PublicUpdateState): void {
   const payload = parseUpdateStateForIpc(state);
   if (!payload) return;
-  for (const win of BrowserWindow.getAllWindows()) {
-    win.webContents.send(CHANNELS.updateState, payload);
-  }
+  windowEmit.updateState(payload);
   if (payload.canInstall !== desktopWindows.applicationMenuCanInstallUpdate) {
     refreshApplicationMenu();
   }
@@ -9420,7 +9351,7 @@ const showOnPhone = createShowOnPhone({
 });
 const workspaceLastSeen = createWorkspaceLastSeenSync({
   session: relayAccountSession,
-  onChanged: (workspaceId) => notifyWorkspaceWindows(workspaceId, CHANNELS.lastSeenChanged),
+  onChanged: (workspaceId) => windowEmit.lastSeenChanged({ workspaceId }),
   onError: (message, error) => console.warn(message, error),
 });
 const backgroundLiveStart = createBackgroundLiveStart({
@@ -9512,10 +9443,7 @@ const desktopEngine = createDesktopEngine({
     finalizeWorkSummariesFor(workspaceId);
   },
   onRefusalsChanged: notifyNoticesChanged,
-  onShareViewPullProgress: (progress) => {
-    for (const window of BrowserWindow.getAllWindows())
-      window.webContents.send(CHANNELS.sharedViewPullProgress, progress);
-  },
+  onShareViewPullProgress: (progress) => windowEmit.sharedViewPullProgress(progress),
   ownerLiveReleases: createUnwrittenReleases(() => join(stateDir(), "owner-live-releases.json")),
   documentProjection,
   serverOwnerDelivery: createServerOwnerConnection({
@@ -10012,17 +9940,7 @@ const folderAppDetection = createFolderAppDetection<Parameters<typeof ownedWorks
       });
     }),
   updated: (workspace, answer) => {
-    withWorkspaceAttachment(workspace, () => {
-      for (const window of BrowserWindow.getAllWindows()) {
-        if (
-          window.isDestroyed() ||
-          rendererWorkspaceSessions.current(window.webContents)?.workspaceId !==
-            workspace.workspaceId
-        )
-          continue;
-        window.webContents.send(CHANNELS.folderAppChanged, answer);
-      }
-    });
+    withWorkspaceAttachment(workspace, () => windowEmit.folderAppChanged(answer));
   },
   failed: (error) => console.error("[desktop] folder app recognition:", error),
 });
@@ -10169,6 +10087,7 @@ function offerMoveToApplicationsOn(window: BrowserWindow | undefined): void {
 // Files from other people open as marked copies in this run's folder.
 const markedCopies = systemMarkedCopies(stateDir());
 
+watchGpuReport();
 const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, DesktopUserSettingsResult>(
   {
     app,
@@ -11012,67 +10931,13 @@ function registerIpcHandlers(): void {
       return await workspaceOutsideChanges(operation.workspace);
     },
   });
-  const hasOtherWorkspaceWindowFor = (sender: WebContents, workspaceId: string) =>
-    desktopWindows.workspaceWindows
-      .allLive()
-      .some(
-        (window) =>
-          window.webContents !== sender &&
-          windowShowsWorkspace(
-            rendererWorkspaceSessions.current(window.webContents),
-            workspaceId,
-            workspaceAuthorities,
-          ),
-      );
   registerOperations(operationBoundary, agentRunHistoryOperations, {
-    planUndoAgentRun: async (input, { event, operation }) => {
-      if (shareViewIsPresent(operation.workspace.shareView))
-        throw new Error("Only the original workspace can plan an agent run undo.");
-      const { capture } = await requireEngineCapture(operation.workspace.workspaceId, "History");
-      operation.assertCurrent();
-      return capture.planUndoAgentRun(input.agentRunId, {
-        ...(input.kind ? { kind: input.kind } : {}),
-        hasOtherWindow: () =>
-          hasOtherWorkspaceWindowFor(event.sender, operation.workspace.workspaceId),
-        isClosableLiveSession: (path) =>
-          engineYDocSessionIpc.isCleanWindowSession(
-            event.sender,
-            operation.workspace.attachmentId,
-            path,
-          ),
-        resolveAgentName: (author) =>
-          shownAgentName(author.agentName) ??
-          (author.onBehalfOf === localUserId()
-            ? author.agentId === "dohc-mcp"
-              ? "Agent"
-              : (cachedAgents.find(({ id }) => id === author.agentId)?.name ?? author.agentId)
-            : "Agent"),
-      });
-    },
+    planUndoAgentRun: (input, { event, operation }) =>
+      agentRunUndo.plan(operation, input, { door: "window", sender: event.sender }),
   });
   registerOperations(operationBoundary, agentRunUndoOperations, {
-    undoAgentRun: async (input, { event, operation }) => {
-      if (shareViewIsPresent(operation.workspace.shareView))
-        throw new Error("Only the original workspace can undo an agent run.");
-      assertWritableWorkspace(operation.workspace);
-      const person = await localPerson();
-      operation.assertCurrent();
-      const { capture } = await requireEngineCapture(operation.workspace.workspaceId, "History");
-      operation.assertCurrent();
-      const result = await capture.undoAgentRun(input.agentRunId, person, {
-        ...(input.kind ? { kind: input.kind } : {}),
-        hasOtherWindow: () =>
-          hasOtherWorkspaceWindowFor(event.sender, operation.workspace.workspaceId),
-        expectedTargets: input.expectedTargets,
-        ...(input.reviewPaths ? { reviewPaths: input.reviewPaths } : {}),
-      });
-      if (result.restored.length > 0) {
-        activity.queueCloudSync(operation.workspace.workspaceId);
-        notifyRenderer({ workspaceId: operation.workspace.workspaceId });
-        ownerPendingShare.refresh(operation.workspace.workspaceId);
-      }
-      return result;
-    },
+    undoAgentRun: (input, { event, operation }) =>
+      agentRunUndo.undo(operation, input, { door: "window", sender: event.sender }),
   });
   registerOperations(operationBoundary, heldChangeOperations, {
     readHeldChange: async ({ path }, { operation }) => ({
@@ -12926,7 +12791,7 @@ function registerIpcHandlers(): void {
               if (!links.length) return;
               shareRosters.sharesChanged(workspace.workspaceId);
               invalidateHistoryLabels(workspace.workspaceId);
-              notifyWorkspaceWindows(workspace.workspaceId, CHANNELS.localAppsChanged);
+              windowEmit.localAppsChanged({ workspaceId: workspace.workspaceId });
               await refreshOwnerShareLabels({
                 workspaceId: workspace.workspaceId,
                 list: async () => ({
@@ -12944,7 +12809,7 @@ function registerIpcHandlers(): void {
             },
           },
         );
-        if (changed) notifyWorkspaceWindows(workspace.workspaceId, CHANNELS.localAppsChanged);
+        if (changed) windowEmit.localAppsChanged({ workspaceId: workspace.workspaceId });
       }),
     async ({ workspaceId }, failure) => {
       if (failure) console.warn("[desktop] shared app move:", failure.error);

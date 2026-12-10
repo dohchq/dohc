@@ -2,7 +2,7 @@
 // par search. The name ends in .test.mts so Play Workshop Island leaves this file out of the island it copies.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect } from "vitest";
+import { describe, expect, it } from "vitest";
 import { ANSWERED, EMPTY, bottles, type Logged } from "./game/bottles.ts";
 import { AREAS, CRATES, alike, blocked, holds, matches, type Crate } from "./game/crates.ts";
 import { settle } from "./game/laws.ts";
@@ -144,7 +144,7 @@ export class Play {
 }
 
 // Beat 5's two ways across the strait: stones that float, or a raft. world.json's own example is the raft.
-const FLOATING = { stone: { heavy: true, floats: true, art: "stone" } };
+export const FLOATING = { stone: { heavy: true, floats: true, art: "stone" } };
 const RAFT = { raft: { floats: true, carries: true, art: "boat" } };
 
 // The main route, quickly, to morning on the islet, across floating stones or by raft.
@@ -638,3 +638,29 @@ export const islands = CRATES.flatMap((crate, index) =>
 // the card marks under par.
 export const parOf = (index: number, fireOut: boolean) =>
   CRATES[index]!.par - (index === 17 && fireOut ? 1 : 0);
+
+// Nothing reaches a crate's goal below par. Each island's searches alternate between two parts, one file per part, so
+// the four files run on separate workers and no one worker holds a whole island's search.
+export function findsNothingUnderPar(raft: boolean, part: 1 | 2) {
+  describe("Workshop Island crates", () => {
+    it(
+      `finds nothing under par ${raft ? "by raft" : "across floating stones"}, part ${part} of 2`,
+      { timeout: 1_800_000 },
+      () => {
+        const mine = islands.filter((island) => island.raft === raft);
+        for (const { index, hungry, fireOut } of mine.filter((_, at) => at % 2 === part - 1)) {
+          const play = afterBottles(raft);
+          const { pieces } = unpack(play, index, hungry, fireOut);
+          const path = search(play, index, pieces, parOf(index, fireOut) - 1);
+          expect({ crate: index + 1, raft, hungry, fireOut, path }).toEqual({
+            crate: index + 1,
+            raft,
+            hungry,
+            fireOut,
+            path: null,
+          });
+        }
+      },
+    );
+  });
+}

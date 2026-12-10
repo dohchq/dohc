@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { GoToIndex, isGoToPathQuery, type GoToListing } from "./quick-open-rank";
+import { foldCase, GoToIndex, isGoToPathQuery, type GoToListing } from "./quick-open-rank";
 function update(index: GoToIndex, ...args: Parameters<GoToIndex["update"]>) {
   const run = index.update(...args);
   while (run && !run.step(() => 0)) {
@@ -20,10 +20,10 @@ function referenceMatchTier(
   path: string,
   basename = path.slice(path.lastIndexOf("/") + 1),
 ): number | null {
-  const needle = query.toLowerCase(),
-    haystack = path.toLowerCase();
+  const needle = foldCase(query),
+    haystack = foldCase(path);
   if (!needle) return 2;
-  if (basename.toLowerCase().startsWith(needle)) return 0;
+  if (foldCase(basename).startsWith(needle)) return 0;
   for (let i = 0; i <= haystack.length - needle.length; i++) {
     if ((i === 0 || /[/\-_. ]/.test(haystack[i - 1])) && haystack.startsWith(needle, i)) return 1;
   }

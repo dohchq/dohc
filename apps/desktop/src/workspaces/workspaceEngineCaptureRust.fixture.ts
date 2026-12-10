@@ -142,9 +142,6 @@ export async function holdWithoutShareDelete(absolute: string): Promise<() => Pr
   };
 }
 
-// No window shows these workspaces.
-export const NO_WINDOWS = { all: () => [], workspaceIdOf: () => undefined };
-
 // A capture on its own real engine, with the reads desktop main bases two
 // workspace notices on. `health` first has the engine scan the
 // folder, so it counts a change whether or not the watcher has reported it.
@@ -278,7 +275,7 @@ export const RECOVERED_COPY = /^note \(recovered [0-9a-f]{8} [0-9a-f]{64}\)\.md$
 export async function openDeletedDocument(shape: "recorded" | "new", failedDiscards = 0) {
   const draftStore = await createTestScratch("dohc-deleted-file-drafts-");
   const workspaceId = `deleted-file-${shape}`;
-  const store = workspaceDraftStore(draftStore, workspaceId, NO_WINDOWS);
+  const store = workspaceDraftStore(draftStore, workspaceId, () => {});
   const { root, sessions, capture, health, stop } = await openRealCapture(workspaceId, {
     settleDebounceMs: 60_000,
     preserveUnsentState: store.preserveUnsentState,

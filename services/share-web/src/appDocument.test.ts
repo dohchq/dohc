@@ -49,6 +49,69 @@ describe("compiled app document", () => {
     dom.window.close();
   });
 
+  it.each([
+    '</script><script src="https://evil.test/a.js">',
+    "</ScRiPt\n>",
+    "<!--<script>",
+    "</style><img src=x>",
+  ])("keeps HTML syntax inside source text: %s", (attack) => {
+    const output = createAppDocument(
+      [
+        file("bundle.js", `window.value=${JSON.stringify(attack)}`),
+        file("bundle.css", `/*${attack}*/`),
+      ],
+      limits,
+    );
+    const dom = new JSDOM(output.html, { runScripts: "dangerously" });
+    expect(dom.window.value).toBe(attack);
+    expect(dom.window.document.querySelectorAll("script[src],img")).toHaveLength(0);
+    expect([...dom.window.document.querySelectorAll("style")].at(-1)!.textContent).toBe(
+      `/*${attack}*/`,
+    );
+    dom.window.close();
+  });
+
+  it("writes a bundle that HTML keeps as written straight into the document", () => {
+    const script = 'window.value=getComputedStyle(document.body).color+"😀";\nwindow.ready=true;';
+    const css = "body{color:rgb(1, 2, 3)}";
+    const output = createAppDocument([file("bundle.js", script), file("bundle.css", css)], limits);
+    expect(output.html).toContain(`<style>${css}</style>`);
+    expect(output.html).toContain(`<script>${script}</script>`);
+    expect(output.html).not.toContain("createElement");
+    const dom = new JSDOM(output.html, { runScripts: "dangerously" });
+    const scripts = [...dom.window.document.querySelectorAll("script")];
+    expect(scripts.map((node) => node.textContent)).toEqual([expect.any(String), script]);
+    const hashes = scripts.map(
+      (node) => `'sha256-${createHash("sha256").update(node.textContent!).digest("base64")}'`,
+    );
+    expect(output.scriptSources).toEqual(hashes);
+    expect(dom.window.value).toBe("rgb(1, 2, 3)😀");
+    dom.window.close();
+  });
+
+  it.each([
+    ["a carriage return", "window.value='a';\rwindow.ready=true;", ""],
+    ["a Windows line ending", "window.value='a';\r\nwindow.ready=true;", ""],
+    ["a NUL", "window.value='a\0';", ""],
+    ["a closing style tag in any case", "window.value='a';", "/*</STYLE >*/b{}"],
+  ])("loads a bundle with %s from data, keeping every character", (_name, script, css) => {
+    const output = createAppDocument(
+      [file("bundle.js", script), ...(css ? [file("bundle.css", css)] : [])],
+      limits,
+    );
+    expect(output.html).not.toContain(`<script>${script}</script>`);
+    const dom = new JSDOM(output.html, { runScripts: "dangerously" });
+    const scripts = [...dom.window.document.querySelectorAll("script")];
+    expect(scripts).toHaveLength(3);
+    expect(scripts[2]!.textContent).toBe(script);
+    expect([...dom.window.document.querySelectorAll("style")].at(-1)!.textContent).toBe(css);
+    expect(output.scriptSources).toContain(
+      `'sha256-${createHash("sha256").update(script).digest("base64")}'`,
+    );
+    expect(dom.window.value).toBe(script.includes("\0") ? "a\0" : "a");
+    dom.window.close();
+  });
+
   it("refuses altered bytes, active asset names, duplicates, and missing scripts", () => {
     const altered = file("bundle.js", "console.log(1)");
     altered.bytes[0] = 0;

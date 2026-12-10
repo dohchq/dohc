@@ -1,5 +1,5 @@
 import { isCompressibleRelayRead } from "./accountOperationRoutes";
-import { streamsRequestBody } from "./server";
+import { streamsRequestBody } from "./relayRoutes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TokenBucketLimiter } from "@dohc/service-http";
 import {

@@ -141,15 +141,6 @@ pub fn read_sized(conn: &Connection, sha256: &str, byte_length: i64) -> rusqlite
         .query_row(rusqlite::params![sha256, byte_length], |row| row.get(0))
 }
 
-/// The low-level collab API retains its existing binary materialization backend.
-pub fn put_projection(
-    conn: &Connection,
-    bytes: &[u8],
-    sha256: &str,
-) -> Result<String, crate::StorageError> {
-    crate::put_binary_blob_with_sha(conn, bytes, sha256)
-}
-
 pub fn put_materialization(conn: &Connection, bytes: &[u8]) -> Result<String, crate::StorageError> {
     crate::put_binary_blob(conn, bytes)
 }

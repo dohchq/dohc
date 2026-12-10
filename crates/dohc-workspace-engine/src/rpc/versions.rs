@@ -8,6 +8,10 @@ use crate::rpc::error::map_runtime;
 use crate::rpc::error::map_switch_reconcile_error;
 use crate::rpc::error::workspace_unavailable;
 use crate::rpc::history::MOMENTS_PAGE_BYTE_BUDGET;
+use crate::rpc::live_session::SessionTurn;
+use crate::rpc::live_session::YdocSession;
+use crate::rpc::live_session::close_for_fence;
+use crate::rpc::live_session::settle_for_fence;
 use crate::rpc::reads::SINGLE_ROW_HARD_CAP_BYTES;
 use crate::rpc::reads::byte_budget_cut_serialized;
 use crate::rpc::request::OperationCancellation;
@@ -15,8 +19,6 @@ use crate::rpc::request::now_ms;
 use crate::rpc::request::parse;
 use crate::rpc::workspace::OpenWorkspace;
 use crate::rpc::workspace::validate_workspace_param;
-use crate::rpc::ydoc::YdocSession;
-use crate::rpc::ydoc::YdocSessionView;
 use dohc_engine_collab::ContentKind;
 use dohc_engine_collab::DocKey;
 use dohc_engine_domain::CreateNamedVersion;
@@ -41,7 +43,7 @@ use std::sync::Mutex;
 
 struct WorkspaceBarriers {
     _capture: tokio::sync::OwnedMutexGuard<()>,
-    _sessions: tokio::sync::OwnedMutexGuard<()>,
+    turn: SessionTurn,
 }
 
 fn history_undo_result_json(result: &dohc_engine_runtime::HistoryUndoResult) -> Value {
@@ -81,189 +83,10 @@ pub(super) enum VersionFenceOutcome {
     Committed(VersionRecord),
 }
 
-async fn settle_fence_session(
-    sessions: &Arc<Mutex<HashMap<String, YdocSession>>>,
-    self_writes: &SelfWriteSuppression,
-    open: &OpenWorkspace,
-    handle: &WorkspaceHandle,
-    session_id: &str,
-    token: &CancellationToken,
-) -> Result<(), WireError> {
-    let session = version_fence_session_view(sessions, handle, session_id)?;
-    // Mirrors ydoc.close's default-settle rule: only an untouched
-    // absent-lineage session (nothing to settle) skips the settling sweep.
-    let settle = !(session.lineage_absent && session.first_update_pending);
-    if settle {
-        let first = settle_ydoc_session_for_version_fence(
-            sessions,
-            self_writes,
-            open,
-            session_id,
-            &session,
-            token,
-        )
-        .await;
-        match first {
-            Ok(()) => {}
-            Err(error) if error.message == "ydoc-remote-updates-pending" => {
-                let refreshed = version_fence_session_view(sessions, handle, session_id)?;
-                settle_ydoc_session_for_version_fence(
-                    sessions,
-                    self_writes,
-                    open,
-                    session_id,
-                    &refreshed,
-                    token,
-                )
-                .await?;
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
-async fn close_ydoc_session_for_version_fence(
-    sessions: &Arc<Mutex<HashMap<String, YdocSession>>>,
-    self_writes: &SelfWriteSuppression,
-    open: &OpenWorkspace,
-    handle: &WorkspaceHandle,
-    session_id: &str,
-    _summary: &str,
-    token: &CancellationToken,
-) -> Result<(), WireError> {
-    settle_fence_session(sessions, self_writes, open, handle, session_id, token).await?;
-
-    let session = version_fence_session_view(sessions, handle, session_id)?;
-    let now = now_ms()?;
-    let taken = lock(sessions).remove(session_id);
-    let close = open
-        .actor
-        .ydoc_close_session_materialized(
-            open.root.clone(),
-            session.key,
-            Arc::new(self_writes.scoped(&open.root)),
-            now,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await;
-    if matches!(
-        close,
-        Err(RuntimeError::Collab(_)) | Err(RuntimeError::Domain(_))
-    ) && let Some(entry) = taken
-    {
-        lock(sessions).insert(session_id.to_owned(), entry);
-    }
-    close.map_err(map_runtime)?;
-    Ok(())
-}
-
-fn version_fence_session_view(
-    sessions: &Arc<Mutex<HashMap<String, YdocSession>>>,
-    handle: &WorkspaceHandle,
-    session_id: &str,
-) -> Result<YdocSessionView, WireError> {
-    let sessions = lock(sessions);
-    let session = sessions
-        .get(session_id)
-        .filter(|session| session.workspace == *handle)
-        .ok_or_else(|| WireError::new(ErrorCode::InvalidParams, "ydoc-session-not-found"))?;
-    Ok(YdocSessionView {
-        conversion_consent: session.conversion_consent.clone(),
-        owner_draft: session.owner_draft.clone(),
-        key: session.key.clone(),
-        path: session.path.clone(),
-        content_kind: session.content_kind,
-        regime: session.regime,
-        lineage_claim_id: session.lineage_claim_id.clone(),
-        restore_generation: session.restore_generation,
-        activation_id: session.activation_id.clone(),
-        lineage_absent: session.lineage_absent,
-        first_update_pending: session.first_update_pending,
-        last_settled_sha: session.last_settled_sha.clone(),
-        open_head_sha: session.open_head_sha.clone(),
-        owner_seed_source: session.owner_seed_source.clone(),
-    })
-}
-
-async fn settle_ydoc_session_for_version_fence(
-    sessions: &Arc<Mutex<HashMap<String, YdocSession>>>,
-    self_writes: &SelfWriteSuppression,
-    open: &OpenWorkspace,
-    session_id: &str,
-    session: &YdocSessionView,
-    token: &CancellationToken,
-) -> Result<(), WireError> {
-    let settled = open
-        .actor
-        .ydoc_settle(
-            open.root.clone(),
-            session.key.clone(),
-            session.path.clone(),
-            session.content_kind,
-            session.lineage_claim_id.clone(),
-            settle_preimage(&session.last_settled_sha, &session.open_head_sha),
-            session_id.to_owned(),
-            Arc::new(self_writes.scoped(&open.root)),
-            now_ms()?,
-            Arc::new(NoFaults),
-            token.clone(),
-            session.restore_generation,
-            session.conversion_consent.clone(),
-        )
-        .await
-        .map_err(map_runtime)?;
-    let settled = match settled {
-        dohc_engine_runtime::YdocSettleOutcome::Settled(settlement) => *settlement,
-        dohc_engine_runtime::YdocSettleOutcome::RemoteUpdatesPending { .. } => {
-            // The fence's caller retries the settle.
-            return Err(WireError::new(
-                ErrorCode::InvalidParams,
-                "ydoc-remote-updates-pending",
-            ));
-        }
-    };
-    if settled.collection_reconcile_required {
-        open.request_collection_reconcile();
-    }
-    if let Some(session) = lock(sessions).get_mut(session_id) {
-        session.last_settled_sha = Some(settled.sha256);
-    }
-    Ok(())
-}
-
 fn unsettled_fork_error(_content_kind: ContentKind) -> WireError {
     // Both kinds settle, because richdoc projection is full-fidelity, so an
     // unsettled lineage refuses with one message.
     WireError::new(ErrorCode::InvalidParams, "ydoc-unsettled-close")
-}
-
-fn settle_preimage(
-    last_settled_sha: &Option<String>,
-    open_head_sha: &Option<String>,
-) -> Option<String> {
-    last_settled_sha.clone().or_else(|| open_head_sha.clone())
-}
-
-#[cfg(test)]
-mod version_fence_preimage_tests {
-    use super::settle_preimage;
-
-    #[test]
-    fn latest_settlement_outranks_the_open_head() {
-        assert_eq!(
-            settle_preimage(
-                &Some("latest-settlement".to_owned()),
-                &Some("original-open-head".to_owned())
-            ),
-            Some("latest-settlement".to_owned())
-        );
-        assert_eq!(
-            settle_preimage(&None, &Some("original-open-head".to_owned())),
-            Some("original-open-head".to_owned())
-        );
-    }
 }
 
 #[derive(Deserialize)]
@@ -402,7 +225,8 @@ impl VersionFence {
     /// used by version fencing and workspace teardown.
     async fn acquire_workspace_barriers(
         &self,
-        open: &OpenWorkspace,
+        open: &Arc<OpenWorkspace>,
+        handle: &WorkspaceHandle,
         cancellation: Option<&OperationCancellation>,
         operation: &str,
         pause_after_capture: bool,
@@ -426,7 +250,7 @@ impl VersionFence {
             probe.pause_version_fence_if_armed().await;
         }
 
-        let sessions = match cancellation {
+        let turn = match cancellation {
             Some(cancellation) => {
                 tokio::select! {
                     biased;
@@ -435,14 +259,14 @@ impl VersionFence {
                             &format!("{operation} (ydoc barrier)")
                         ));
                     }
-                    serial = Arc::clone(&open.session_ops).lock_owned() => serial,
+                    turn = SessionTurn::lock(handle.clone(), Arc::clone(open)) => turn,
                 }
             }
-            None => Arc::clone(&open.session_ops).lock_owned().await,
+            None => SessionTurn::lock(handle.clone(), Arc::clone(open)).await,
         };
         Ok(WorkspaceBarriers {
             _capture: capture,
-            _sessions: sessions,
+            turn,
         })
     }
 }
@@ -704,7 +528,7 @@ impl VersionFence {
         intent: VersionFenceIntent,
     ) -> Result<VersionFenceOutcome, WireError> {
         let barriers = self
-            .acquire_workspace_barriers(&open, Some(cancellation), operation, true)
+            .acquire_workspace_barriers(&open, handle, Some(cancellation), operation, true)
             .await?;
 
         let (reconcile_version_id, fork_source_version_id) = match &intent {
@@ -838,11 +662,6 @@ impl VersionFence {
                 )
             })
             .collect();
-        let session_ids: Vec<String> = session_views
-            .iter()
-            .map(|(session_id, _, _)| session_id.clone())
-            .collect();
-
         if let Some(source_version_id) = fork_source_version_id.as_ref()
             && let Some(content_kind) = EngineService::read_under_ctx(
                 cancellation,
@@ -881,7 +700,6 @@ impl VersionFence {
         let self_writes = self.self_writes.clone();
         let events = self.events.clone();
         let detached_operation = operation.to_owned();
-        let settle_summary = settle_summary.to_owned();
         let first_import = open
             .actor
             .unfinished_first_import(open.workspace_id.clone())
@@ -890,7 +708,7 @@ impl VersionFence {
             .ok()
             .flatten();
         let reconcile_provenance = capture_sink::CaptureProvenance {
-            summary: Some(settle_summary.clone()),
+            summary: Some(settle_summary.to_owned()),
             correlation_id: Some(capture_driver::pass_correlation_id(match &intent {
                 VersionFenceIntent::Fork { .. } => "version-create",
                 VersionFenceIntent::Switch { .. } => "version-switch",
@@ -903,39 +721,25 @@ impl VersionFence {
         let undo = matches!(&intent, VersionFenceIntent::Undo { .. });
         let request_token = cancellation.token();
         let fence = async move {
-            let _barriers = barriers;
+            let barriers = barriers;
             let token = if undo {
                 request_token
             } else {
                 CancellationToken::new()
             };
-            for session_id in session_ids {
-                let view = version_fence_session_view(&sessions, &handle, &session_id)?;
-                let keep_write = undo && undo_writes.contains(&view.key.object_id);
+            // A session's key never changes, so the keys read before the
+            // fence still name each session's note.
+            for (session_id, key, _) in session_views {
+                let keep_write = undo && undo_writes.contains(&key.object_id);
                 #[cfg(test)]
                 let keep_write = keep_write
                     && !lock(CLOSE_WRITE_SESSION.get_or_init(Mutex::default)).remove(&session_id);
                 if keep_write {
-                    settle_fence_session(
-                        &sessions,
-                        &self_writes,
-                        &open,
-                        &handle,
-                        &session_id,
-                        &token,
-                    )
-                    .await?;
+                    settle_for_fence(&sessions, &self_writes, &barriers.turn, &session_id, &token)
+                        .await?;
                 } else {
-                    close_ydoc_session_for_version_fence(
-                        &sessions,
-                        &self_writes,
-                        &open,
-                        &handle,
-                        &session_id,
-                        &settle_summary,
-                        &token,
-                    )
-                    .await?;
+                    close_for_fence(&sessions, &self_writes, &barriers.turn, &session_id, &token)
+                        .await?;
                 }
             }
 
@@ -1071,7 +875,7 @@ impl VersionFence {
                         })
                         .collect::<Result<std::collections::HashMap<_, _>, WireError>>()?;
                     let placement_now = now_ms()?;
-                    drop(_barriers);
+                    drop(barriers);
                     if let Some(probe) = &probe {
                         probe.pause_undo_after_fence_if_armed().await;
                     }

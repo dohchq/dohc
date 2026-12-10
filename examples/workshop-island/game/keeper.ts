@@ -4,51 +4,100 @@ import type { Tile } from "./map.ts";
 import type { Island } from "./progress.ts";
 import type { Motion } from "./scene.ts";
 import type { Thing, Write } from "./types.ts";
-import { FLOORS, LAND, LINES, STRAIT, has, isShore, kindOf, type World } from "./world.ts";
+import { FLOORS, LAND, LINES, STRAIT, has, isFloor, isShore, kindOf, type World } from "./world.ts";
 
 // The keeper: where they wait in each beat, what they say, and the hints H climbs through. Dry and warm, under
 // 90 characters a line, and a dohc control is always named the way dohc names it.
 
-export interface Pointer {
-  // Where to look, in dohc's words.
-  readonly label: string;
-  readonly action: "open" | "history" | "request";
+// What the panel lists for a beat: a step, the button that opens what it names, and when the island shows it done.
+export interface Step {
+  readonly text: string;
+  // Opens Things beside the island: its History, or one record.
+  readonly open?: { readonly label: string; readonly history?: true; readonly record?: number };
+  readonly done?: (island: Island) => boolean;
+  // A puzzle's answer, one press away behind Hint.
+  readonly answer?: string;
 }
 
 export interface Beat {
   readonly at: Tile;
   readonly intro: readonly string[];
+  readonly goal: string;
+  readonly steps: readonly Step[];
+  // What the beat shows about dohc.
+  readonly about?: string;
   readonly hints: readonly string[];
   readonly again: string;
-  readonly pointer?: Pointer;
-  // B4's pointer and B7's first hint wait this long, in milliseconds, after the beat starts.
-  readonly pointerAfter?: number;
   // The first hint H gives, when the island already shows an earlier step done.
   readonly hintFrom?: (island: Island) => number;
-  readonly autoHintAfter?: number;
 }
+
+// Said before the first beat, as the barrel bursts.
+export const OPENING_LINES: readonly string[] = [
+  "Ah, awake. This is Workshop Island, a game inside dohc, on your computer.",
+  "Here, what's written is true. Almost everything is a record in Things, a Collection.",
+  "Light the beacon and raise the sun, and you'll see your way home.",
+];
+
+const bright = (island: Island, thing: Thing) =>
+  island.is(thing, "glows") || island.is(thing, "hot");
 
 export const BEATS: Readonly<Record<number, Beat>> = {
   1: {
     at: { x: 14, y: 28 },
     intro: [
-      "Ah. The ledger brought you. It brings everything.",
-      "The lamp's out. Anything bright will do.",
+      "First, light. My lamp's out, and nobody fixes a beacon in the dark.",
+      "Write something bright in Things, and the sea brings it.",
     ],
+    goal: "Light the lamp.",
+    steps: [
+      { text: "Open Things. It opens beside the island.", open: { label: "Open Things" } },
+      {
+        text: "Press New record, type torch in Word, then press Create record.",
+        // A light the player can reach: a new record, one rewritten on the beach, or one put down on the way.
+        done: (island) =>
+          island.things.some(
+            (thing) =>
+              (isShore(thing.where) || ["pack", "barrel", "bank"].includes(thing.where)) &&
+              bright(island, thing),
+          ),
+      },
+      {
+        text: "Click it on the beach to walk over and pick it up. Arrow keys and E work too.",
+        done: (island) => !!island.held && bright(island, island.held),
+      },
+      { text: "Click the lamp by the lighthouse door to put it in." },
+    ],
+    about: "Things is a Collection. You, apps and agents add records, and the island reads them.",
     hints: [
       "Bright things. A torch, a lantern, a candle. Write one in Things.",
-      "Things is in your sidebar. New record, a Word, Create record.",
+      "Things opens beside the island. New record, a Word, Create record.",
       "It washes up on the beach. Carry it to the lamp, by the lighthouse door.",
     ],
     again: "The lamp's out again.",
-    pointer: { label: "Things, in your sidebar", action: "open" },
   },
   2: {
     at: { x: 21, y: 20 },
-    intro: ["That tree fell in the storm. It's in the ledger, same as you."],
+    intro: [
+      "The storm dropped that tree on the path north. It's a record too.",
+      "Change its Word and it stops being a tree.",
+    ],
+    goal: "Get past the fallen tree and over the stream.",
+    steps: [
+      {
+        text: "Click the tree to open its record.",
+        open: { label: "Open tree", record: LINES.tree },
+      },
+      { text: "Change its Word to stone.", done: (island) => !island.bankBlocked },
+      {
+        text: "Carry the stone into the stream. The stream keeps heavy things.",
+        done: (island) => island.platforms.has("stream"),
+      },
+    ],
+    about: "Change a record, and everything that reads it sees the change at once.",
     hints: [
-      "Point at the tree to see its line. Press R to rewrite it.",
-      "Rewrite it into anything. Then there's the stream.",
+      "Click the tree to open its record. Or point at it and press R.",
+      "Change its Word to anything. Then there's the stream.",
       "Something heavy stays put in a stream. You can stand on it.",
     ],
     again: "The way north is gone again.",
@@ -56,9 +105,24 @@ export const BEATS: Readonly<Record<number, Beat>> = {
   },
   3: {
     at: { x: 34, y: 12 },
-    intro: ["My key's in the gull's nest. Has been for years."],
+    intro: [
+      "The beacon's past my workshop gate. The key's in the gull's nest on Gull Rock.",
+      "Nobody walks there. But the key's a record. What would a heavy key do to a nest?",
+    ],
+    goal: "Get the key and open the workshop gate.",
+    steps: [
+      { text: "Open the key's record.", open: { label: "Open key", record: LINES.key } },
+      {
+        text: "Change its Word so it falls out of the nest and floats ashore.",
+        done: (island) =>
+          !["nest", "ledge", "bay", "bay-floor"].includes(island.line(LINES.key)?.where ?? "nest"),
+        answer: "stone breaks the nest and sinks. Then plank floats ashore.",
+      },
+      { text: "Make it a key again, carry it to the gate, and press E." },
+    ],
+    about: "Each change is saved in order. Nothing on the island happens off the record.",
     hints: [
-      "You can't walk to Gull Rock. The ledger can.",
+      "You can't walk to Gull Rock. A record can go anywhere.",
       "What falls out of a nest? What does the bay bring back?",
       "Make it heavy, then make it float. Make it a key once it's on the sand.",
     ],
@@ -66,35 +130,71 @@ export const BEATS: Readonly<Record<number, Beat>> = {
   },
   4: {
     at: { x: 36, y: 16 },
-    intro: ["My shelf! The compass was there. Was that you?"],
+    intro: [
+      "My shelf! The compass was there. It's ash. Was that you?",
+      "dohc keeps a History of every change to Things, and who made it. Let's look.",
+    ],
+    goal: "Get the compass back.",
+    steps: [
+      { text: "Open the History of Things.", open: { label: "Open History", history: true } },
+      { text: "Find where line 7, the compass, became ash. Press Undo edit on that change." },
+    ],
+    about: "History keeps every change to a Collection, and who made it. Any one can be undone.",
     hints: [
-      "The ledger keeps a History. It knows who wrote what.",
-      "Open History beside Things. Look for the island's own rewrites.",
+      "Things keeps a History. It knows who changed what.",
+      "Open History beside Things. Look for the island's own changes.",
       "Undo edit on the compass's line. Line 7, if you must know.",
     ],
     again: "My compass is ash again.",
-    pointer: { label: "Things, then History", action: "history" },
-    pointerAfter: 20_000,
   },
   5: {
     at: { x: 25, y: 11 },
     intro: [
-      "There was a causeway once. It's down there. Stones don't float. Not under these laws.",
-      "And the island's never heard of a boat.",
+      "There was a causeway here. Its stones are on the bottom. Stones don't float.",
+      "What each word does is written in a file, world.json, in the island's folder.",
+      "Change it and dohc asks you to approve. Then the island follows.",
     ],
+    goal: "Make a way across the strait.",
+    steps: [
+      { text: "In Files, open the workshop-island folder, then world.json." },
+      { text: 'Under stone, change "floats": false to true.' },
+      { text: "Press Source changed · Review above the island, then Approve changes." },
+    ],
+    about: "An app is a folder of files you own. Change a file, approve it, and the app changes.",
     hints: [
-      "The laws are in world.json, in the island's folder. Change one, then sign it.",
+      "What words do is in world.json, in the island's folder. Change one, then approve.",
       "Find stone. Set floats to true. Then approve the change above the island.",
       "Or teach a word that carries. The example at the top is a raft.",
     ],
     again: "The way across is gone again.",
-    pointer: { label: "world.json, in the island's folder", action: "request" },
-    // Time to walk out and see the strait first.
-    pointerAfter: 15_000,
   },
   6: {
     at: { x: 25, y: 11 },
-    intro: ["The beacon needs its lens and my compass. Then it shows the way home."],
+    intro: [
+      "The beacon needs its lens and my compass. The lens is on the strait floor.",
+      "Mind the gull. It grabs shiny things from anyone out on the water.",
+    ],
+    goal: "Light the beacon and point it home.",
+    steps: [
+      {
+        text: "Change the lens's Word so it comes up off the strait floor.",
+        open: { label: "Open lens", record: LINES.lens },
+        done: (island) => island.line(LINES.lens)?.where.startsWith("strait-floor") === false,
+        answer: "plank floats up to the islet. Then make it a lens again.",
+      },
+      {
+        text: "Make it a lens again, carry it to the beacon on the islet, and press E.",
+        open: { label: "Open lens", record: LINES.lens },
+        done: (island) => island.beacon.lit,
+      },
+      {
+        text: "Get the compass to the beacon without the gull taking it.",
+        open: { label: "Open compass", record: LINES.compass },
+        done: (island) => island.beacon.aimed,
+        answer: "make it a plank, throw it in the strait, and it floats over. Then compass.",
+      },
+    ],
+    about: "A record keeps its Line whatever its Word, so the island always knows its own lens.",
     hints: [
       "The lens is on the strait floor, by the wreck. Glass sinks.",
       "The gull takes shiny things off open water. Even out of your hands.",
@@ -105,41 +205,77 @@ export const BEATS: Readonly<Record<number, Beat>> = {
   },
   7: {
     at: { x: 31, y: 4 },
-    intro: ["That's the way home. You'll see it at sunrise. Sunrise is hours off."],
-    hints: [
-      "The beacon wants daylight.",
-      "The sky's in the ledger, same as everything.",
-      "Line 6.",
+    intro: [
+      "That's the way home. You'll see it at sunrise. Sunrise is hours off.",
+      "Unless. The sky's a record too.",
     ],
+    goal: "Make it morning.",
+    steps: [
+      {
+        text: "Open the sky's record. It's line 6.",
+        open: { label: "Open sky", record: LINES.sky },
+      },
+      { text: "Change its Word so the sun comes up.", answer: "change moon to sun." },
+    ],
+    about: "An app is only as fixed as its data. Even this sky is a record.",
+    hints: ["The beacon wants daylight.", "The sky's a record, same as everything.", "Line 6."],
     again: "",
-    autoHintAfter: 20_000,
   },
   8: {
     at: { x: 31, y: 4 },
     intro: [
-      "All of this is a folder on your computer. Nobody else holds it.",
-      "Come back whenever you like. Every word you teach stays.",
+      "Morning. There's home: the rest of dohc, in your sidebar. All of this works there too.",
+      "This island's a folder on your computer. Nobody else holds it. Come back any time.",
     ],
+    goal: "",
+    steps: [],
     hints: ["It's yours now. Write anything. Rewrite me, if you like. Well. Not me."],
     again: "",
   },
 };
 
+// The steps the island shows done, one bit each, so one done out of order still shows ticked.
+export const doneSteps = (beat: Beat, island: Island) =>
+  beat.steps.reduce((bits, step, index) => (step.done?.(island) ? bits | (1 << index) : bits), 0);
+
+// The step to do next: the first one not done. A step the island can't see is done once its button is pressed
+// (opened is the last such step's index) or a later step is done.
+export function stepOf(beat: Beat, island: Island, opened = -1): number {
+  const shown = beat.steps.map((step) => step.done?.(island));
+  for (let index = 0; index < shown.length; index++) {
+    const pressed = !!beat.steps[index]!.open && index <= opened;
+    if (!(shown[index] ?? (pressed || shown.slice(index + 1).some(Boolean)))) return index;
+  }
+  return Math.max(shown.length - 1, 0);
+}
+
 // After morning, the bottles. Lines follow MESSAGES in bottles.ts, one entry per bottle.
 export const BOTTLE_ARRIVES: readonly string[] = [
   "Something's bobbing past the rocks. A bottle.",
-  "The sea brings what's written. Write bottle in Things.",
+  "The sea only brings what's written. Add bottle to Things and it washes in.",
 ];
 
 export interface BottleLines {
   readonly read: string;
+  // The law it turns on, for its card.
+  readonly law: string;
   readonly hints: readonly string[];
   readonly solved: string;
 }
 
+// The board in the workshop: the laws, as the keeper chalked them up.
+export const BOARD: readonly string[] = [
+  "The board says: heavy things sink, unless they float. Floating things follow the current.",
+  "The stream keeps heavy things. Everything else goes to the cove.",
+  "Fire burns what burns beside it. Water puts it out. Embers keep only at the hearth.",
+  "The gull takes food and shiny things off open water. Once fed, it leaves the shiny ones.",
+  "Wind on the ledge: what flies goes to the beach, what's heavy goes in the bay.",
+];
+
 export const BOTTLES: readonly BottleLines[] = [
   {
     read: "Gull Rock. Nobody's ever lit Gull Rock.",
+    law: BOARD[3]!,
     hints: [
       "You can't throw a light that far. The gull flies, though.",
       "Send the gull something it takes. Shiny, or tasty once it's fed. Then change what it is.",
@@ -148,6 +284,7 @@ export const BOTTLES: readonly BottleLines[] = [
   },
   {
     read: "Under the water. The gull doesn't dive.",
+    law: "Heavy things sink. The gull takes shiny things off the water, but it doesn't dive.",
     hints: [
       "Shiny things float up to the gull. Heavy ones don't.",
       "Heavy and shiny. A bell. Or glass.",
@@ -156,6 +293,7 @@ export const BOTTLES: readonly BottleLines[] = [
   },
   {
     read: "A bell on that rock. Bells are heavy. Rocks are steep.",
+    law: BOARD[4]!,
     hints: [
       "Heavy things fall off the ledge. That's a law.",
       "Laws live in world.json. Take heavy off bell, then approve it.",
@@ -165,6 +303,7 @@ export const BOTTLES: readonly BottleLines[] = [
   },
   {
     read: "Fire on the rock, and the gull fed. It'll be insufferable.",
+    law: "Fire burns what burns beside it. The gull eats food off open water.",
     hints: [
       "Send something up, then light it.",
       "Bread burns. Not everything tasty does.",
@@ -174,6 +313,7 @@ export const BOTTLES: readonly BottleLines[] = [
   },
   {
     read: "Send it back? To who?",
+    law: BOARD[3]!,
     hints: [
       "The bottle's a line too. Like everything.",
       "Make it something the gull will take. It's fed, so not shiny.",
@@ -192,10 +332,17 @@ export const BOTTLE_WAITING = "There's a bottle out there. Write bottle in Thing
 // Wren's chart on the lighthouse, and the pieces tell why the maps burn and where Wren went. Lines follow CRATES in
 // crates.ts, one entry per crate.
 type Pieces = readonly (Thing | undefined)[];
+// Whether Wren's helper repacked the open crate, as its row records it, so a reload knows too.
+export const repacked = (open: Opened) => !!CRATES[open.crate - 1]!.packed && open.helped;
 // A chapter three crate's first hint speaks of it as it opened: once a piece has moved or changed, H skips it.
-export function hintsFor(crate: number, pieces: Pieces, island: Island): readonly string[] {
+export function hintsFor(
+  crate: number,
+  pieces: Pieces,
+  island: Island,
+  helped = true,
+): readonly string[] {
   const { hints } = CRATE_LINES[crate - 1]!;
-  const all = typeof hints === "function" ? hints(island, pieces) : hints;
+  const all = typeof hints === "function" ? hints(island, pieces, helped) : hints;
   const packed = CRATES[crate - 1]!.pieces;
   const moved = pieces.some((piece, index) => !piece || !untouched(island, piece, packed[index]));
   // A crate its helper repacked has moved before anyone touched it.
@@ -203,21 +350,24 @@ export function hintsFor(crate: number, pieces: Pieces, island: Island): readonl
 }
 // H in an open crate: what the table shows, then the next hint, skipping none but a first one a moved piece made stale.
 // In chapter three a line already heard gives way. Steps are said in turn, and the last one again once all are heard.
-// Chapter four's way back is a step too, so H never falls back to a plan for pieces that have moved on.
+// Chapter four's way back is a step too, so H never falls back to a plan for pieces that have moved on, and once the
+// piece the lid meant has been named, the way back comes next.
 export function crateHint(open: Opened, island: Island, ui: { hint: number; told: Set<string> }) {
   const pieces = open.pieces.map((line) => island.line(line));
+  const helped = repacked(open);
   const { stuck } = CRATE_LINES[open.crate - 1]!;
-  const back = stuck?.(pieces, island);
-  const said =
-    meant(open.crate, pieces, island) ??
-    (open.crate > 3 * CHAPTER && typeof back === "string" ? [back] : back);
+  const back = stuck?.(pieces, island, helped);
+  const four = open.crate > 3 * CHAPTER;
+  const way = four && typeof back === "string" ? [back] : back;
+  const own = meant(open.crate, pieces, island);
+  const said = own && !(four && way && ui.told.has(own)) ? own : way;
   const steps = typeof said !== "string" && !!said;
   const shows =
     typeof said === "string" || !said
       ? said
       : (said.find((line) => !ui.told.has(line)) ?? said[said.length - 1]);
-  const hints = hintsFor(open.crate, pieces, island);
-  const skipped = hintsFor(open.crate, [], island).length - hints.length;
+  const hints = hintsFor(open.crate, pieces, island, helped);
+  const skipped = hintsFor(open.crate, [], island, helped).length - hints.length;
   const next = Math.max(ui.hint, skipped);
   const fresh = shows && (open.crate <= 2 * CHAPTER || steps || !ui.told.has(shows));
   if (!fresh) ui.hint = next + 1;
@@ -228,16 +378,28 @@ export function crateHint(open: Opened, island: Island, ui: { hint: number; told
 export interface CrateLines {
   // Said as it opens, of the island as it opens.
   readonly read: string | ((island: Island) => string);
-  readonly hints: readonly string[] | ((island: Island, pieces: Pieces) => readonly string[]);
+  // Helped is whether Wren's helper repacked it (see repacked), for lines that name the helper's History rows.
+  readonly hints:
+    | readonly string[]
+    | ((island: Island, pieces: Pieces, helped: boolean) => readonly string[]);
   // Said once it's kept, with where its piece ended up, like "the beach".
   readonly solved: (where: string) => string | readonly string[];
   // What its piece of the chart shows.
   readonly chart: string;
   // A hint that reads the island, said ahead of the others while it applies. As steps: where to look, the rule, the answer.
-  readonly stuck?: (pieces: Pieces, island: Island) => string | readonly string[] | null;
+  readonly stuck?: (
+    pieces: Pieces,
+    island: Island,
+    helped: boolean,
+  ) => string | readonly string[] | null;
   // Why a tempting move went wrong, said once, as soon as the island shows it. H says stuck instead: how to come back.
   // Laws are the ones that acted on its pieces since your last change.
-  readonly wrong?: (pieces: Pieces, island: Island, laws?: ReadonlySet<string>) => string | null;
+  readonly wrong?: (
+    pieces: Pieces,
+    island: Island,
+    laws: ReadonlySet<string> | undefined,
+    helped: boolean,
+  ) => string | null;
   // Its plan burns embers on purpose, so its embers go out without a warning.
   readonly embers?: boolean;
 }
@@ -323,7 +485,7 @@ export const chartRead = (pieces: number) => {
   return `${name}${sheet ? `, pinned over the ${SHEETS[sheet - 1]![0]}` : ""}. ${on} of ${CHAPTER} pieces.`;
 };
 
-// What H says first when a missing stone has cut the visitor off from home: the ledger can bring another.
+// What H says first when a missing stone has cut the visitor off from home: Things can bring another.
 export function cutOff(island: Island): string | null {
   const platforms = island.platforms;
   // Holding the stone, you only need to put it back; otherwise a new one washes up by you.
@@ -374,7 +536,8 @@ function wayHome(island: Island, piece: Thing | undefined, want: string, packed?
     : `a ${want}: it rises and floats home`;
   if (piece.where === "ledge")
     return `${offRock(island, word)} Then ${!rockLit(island) ? `write it as a ${want}` : stoneFloats(island) ? `carry it to the shore and write it as a ${want}` : `write it as ${rise}`}.`;
-  if (piece.where === "bay-floor") return `The ${word}'s on the bay floor. Write it as ${rise}.`;
+  if (isFloor(piece.where))
+    return `The ${word}'s on the ${piece.where === "bay-floor" ? "bay" : "strait"} floor. Write it as ${rise}.`;
   if (isShore(piece.where))
     return word !== want ? `It's home. Write the ${word} as a ${want}.` : null;
   const then = word === want ? "" : `, then write it as a ${want}`;
@@ -441,7 +604,8 @@ export function meant(crate: number, pieces: Pieces, island: Island): string | n
 export function causeOf(out: Opened, island: Island, laws: Set<string>, write: Write, was: string) {
   const pieces = out.pieces.map((line) => island.line(line));
   const { wrong } = CRATE_LINES[out.crate - 1]!;
-  const own = meant(out.crate, pieces, island) ?? wrong?.(pieces, island, laws) ?? null;
+  const helped = repacked(out);
+  const own = meant(out.crate, pieces, island) ?? wrong?.(pieces, island, laws, helped) ?? null;
   if (write.law !== "fire" || pieces[out.pieces.indexOf(write.line)]?.where !== "ledge") return own;
   const word = kindOf(island.world, was).name;
   const packed = CRATES[out.crate - 1]!.pieces[out.pieces.indexOf(write.line)]![0];
@@ -848,10 +1012,21 @@ export const CRATE_LINES: readonly CrateLines[] = [
           `${wayHome(island, crab, "fish")} Then carry it in to the hearth.`,
         ];
       const word = named(island, crab);
-      // Down from Gull Rock, or raised and drifted ashore: the rest of the way is a carry.
-      if (crab && (isShore(crab.where) || crab.where === "pack"))
+      // Down from Gull Rock, raised and drifted ashore, or set down short of the hearth: the rest of the way is a carry.
+      const ashore =
+        crab &&
+        crab.where !== "hearth" &&
+        (isShore(crab.where) ||
+          crab.where === "pack" ||
+          (LAND as readonly string[]).includes(crab.where));
+      if (ashore)
         return `${word === "fish" ? "" : `Write the ${word} as a fish. `}Carry it in to the hearth. The key on the gate opens the way.`;
-      if (crab?.where !== "hearth" || !embers) return null;
+      // Still in the water or under it, as an anchor dropped off Gull Rock is: home first, then the carry.
+      if (crab && crab.where !== "hearth") {
+        const home = wayHome(island, crab, "fish", ["crab", "strait-floor-1"]);
+        return home && `${home} Then carry it in to the hearth.`;
+      }
+      if (!crab || !embers) return null;
       if (word !== "fish") return `Write the ${word} as a fish.`;
       if (embers.where === "hearth" && named(island, embers) === "embers") return null;
       return [
@@ -885,9 +1060,10 @@ export const CRATE_LINES: readonly CrateLines[] = [
         const old = untouched(island, anchor!, ["anchor", "bay-floor"])
           ? `Then write ${OLD_ANCHOR}`
           : wayHome(island, anchor, "map");
-        return [wayHome(island, nest, "nest", ["nest", "nest"]), old].filter(
+        const steps = [wayHome(island, nest, "nest", ["nest", "nest"]), old].filter(
           (step) => !!step,
         ) as string[];
+        return steps.length ? steps : null;
       }
       // Out of the nest some other way, as crate 1's map came out.
       if (map && map.where !== "nest" && !(FLOORS as readonly string[]).includes(map.where))
@@ -924,7 +1100,8 @@ export const CRATE_LINES: readonly CrateLines[] = [
     stuck: ([crab], island) => {
       if (!crab || untouched(island, crab, ["crab", "strait-floor-1"])) return null;
       const word = named(island, crab);
-      const anchor = word === "anchor" ? "" : `Write the ${word} as an anchor. `;
+      const anchor = word === "anchor" ? "" : `Write the ${word} as an anchor.`;
+      const then = (rest: string) => (anchor ? `${anchor} ${rest}` : rest);
       if (crab.where.startsWith("strait-floor"))
         return [
           `Look down. The ${word}'s still on the strait floor.`,
@@ -933,12 +1110,12 @@ export const CRATE_LINES: readonly CrateLines[] = [
         ];
       if (crab.where === "bay-floor") return anchor || null;
       if (crab.where === "ledge")
-        return `${anchor}Heavy, it falls off Gull Rock into the bay and sinks.`;
-      if (crab.where === "bay") return `${anchor}It sinks where it floats.`;
+        return then("Heavy, it falls off Gull Rock into the bay and sinks.");
+      if (crab.where === "bay") return then("It sinks where it floats.");
       return [
         `Look at the ${word} ${lying(crab.where)}. It's out of the water.`,
         "Anything heavy sinks where it goes in the water.",
-        `${anchor}Carry it to the beach, and throw it in the bay.`,
+        then("Carry it to the beach, and throw it in the bay."),
       ];
     },
     wrong: ([crab], island) =>
@@ -950,21 +1127,35 @@ export const CRATE_LINES: readonly CrateLines[] = [
   },
   {
     read: "A map, a nest and a bottle. Wren's note: my helper packs the crates after me. I asked it for a light for the mast, nothing else. What it changed is in History.",
-    hints: [
-      "Look in History. Each row opens with a click, and shows the word a line had before.",
-      "The helper's rows say pack, and both made a light. A mast's light has to float. Undo edit puts the other back, and counts as a change.",
-      "Undo edit on the pack row whose word was map: it rises and floats home. Then the nest: Undo edit on the rewrite row whose word was nest, or write the sticks as a nest.",
-    ],
-    stuck: ([map, , bottle], island) =>
-      bottle && bottle.where !== "nest" && named(island, bottle) === "bottle"
+    // Written before the helper got to it, the crate has no pack rows: it's packed like any other.
+    hints: (_, __, helped) =>
+      helped
+        ? [
+            "Look in History. Each row opens with a click, and shows the word a line had before.",
+            "The helper's rows say pack, and both made a light. A mast's light has to float. Undo edit puts the other back, and counts as a change.",
+            "Undo edit on the pack row whose word was map: it rises and floats home. Then the nest: Undo edit on the rewrite row whose word was nest, or write the sticks as a nest.",
+          ]
+        : [
+            "You got there before the helper. Nothing in History says pack.",
+            "A lantern floats, so it can ride a mast. Nothing leaves a nest while it's a nest.",
+            "Write the bottle as a lantern. Write the nest as anything else, and the map floats home. Then write it back as a nest.",
+          ],
+    stuck: ([map, nest, bottle], island, helped) => {
+      if (!helped)
+        return (
+          wayHome(island, map, "map", ["map", "nest"]) ??
+          (named(island, nest) === "nest" ? null : wayHome(island, nest, "nest", ["nest", "nest"]))
+        );
+      return bottle && bottle.where !== "nest" && named(island, bottle) === "bottle"
         ? [
             "Look at the bottle. It was the helper's lantern.",
             "A lantern floats, so it can ride a mast. A lens is heavy: it sinks. Undo edit on the pack row whose word was map.",
             "Write the bottle as a lantern again.",
           ]
-        : wayHome(island, map, "map", ["lens", "bay-floor"]),
-    wrong: ([map, , bottle], island) =>
-      bottle && bottle.where !== "nest" && named(island, bottle) === "bottle"
+        : wayHome(island, map, "map", ["lens", "bay-floor"]);
+    },
+    wrong: ([map, , bottle], island, _, helped) =>
+      helped && bottle && bottle.where !== "nest" && named(island, bottle) === "bottle"
         ? "That Undo took back the lantern, the light that floats. The bottle's a bottle again."
         : map?.where === "bay-floor" && named(island, map) === "lens"
           ? "Down on the bay floor. The lens broke the nest."
@@ -1054,10 +1245,29 @@ export interface Caption {
   readonly text: string;
   // The beat a line belongs to, or null for a reaction to something that just happened.
   readonly beat: number | null;
+  // A story line stays up until Next.
+  readonly wait?: boolean;
 }
 
-// The keeper's queue after new lines. A beat's lines wait only while that beat is current. A reaction waits ahead of
-// a beat's lines that arrive after it, and a newer reaction replaces any older one still waiting.
+export interface Shown extends Caption {
+  readonly start: number;
+  readonly until: number;
+}
+
+// What the caption timer reads and writes: the lines waiting, whether an urgent one cut in, whether Next was pressed,
+// the beat now, and how many steps the player has moved on, so the story stops waiting for Next.
+export interface Captions {
+  queue: Caption[];
+  cut: boolean;
+  next: boolean;
+  // H asked again for the line showing: it stays its full time from now.
+  renew: boolean;
+  beat: number;
+  release: number;
+}
+
+// The keeper's queue after new lines. A beat's lines wait only while that beat is current. A reaction goes ahead of
+// the story, so the keeper answers what the player just did, and a newer reaction replaces any older one waiting.
 export function enqueue(
   queue: readonly Caption[],
   lines: readonly Caption[],
@@ -1070,16 +1280,62 @@ export function enqueue(
       (line.beat === null ? !reacting : line.beat === current) &&
       !lines.some((next) => next.text === line.text),
   );
-  return urgent ? [...lines, ...kept] : [...kept, ...lines];
+  return urgent || reacting ? [...lines, ...kept] : [...kept, ...lines];
+}
+
+// How long a caption stays up: long enough to read.
+export const readMs = (text: string) => Math.max(2600, text.length * 62);
+
+// The caption to show now. Each line stays long enough to read, a story line until Next, and the keeper never falls
+// behind the player: an urgent line, or a beat that's over, ends the one showing once it's been seen. A reaction
+// shows over a story line, which comes back after it.
+export function nextCaption(current: Shown | null, c: Captions, now: number): Shown | null {
+  for (; c.release > 0; c.release--) {
+    // The player is ahead of the keeper: each line shows long enough to read, then goes. Lines of the beat's own
+    // intro that were let go before and are still unsaid are behind the player now, and dropped.
+    const intro = BEATS[c.beat]?.intro ?? [];
+    c.queue = c.queue.flatMap((line) =>
+      line.wait
+        ? [{ ...line, wait: false }]
+        : line.beat === c.beat && intro.includes(line.text)
+          ? []
+          : [line],
+    );
+    if (current?.wait)
+      current = { ...current, wait: false, until: current.start + readMs(current.text) };
+  }
+  if (c.renew) {
+    c.renew = false;
+    if (current && !current.wait) return { ...current, until: now + readMs(current.text) };
+  }
+  const seen = !!current && now - current.start > 900;
+  const passed = current?.beat != null && current.beat !== c.beat;
+  const read = !!current && c.next;
+  c.next = false;
+  const head = c.queue[0];
+  const yields =
+    !!current?.wait && !passed && !read && seen && !!head && (c.cut || head.beat === null);
+  const stale = ((c.cut || passed) && seen) || read;
+  if (current && now < current.until && !stale && !yields) return current;
+  c.cut = false;
+  if (yields) {
+    // Back after the reactions at the head, so each shows before the story goes on.
+    let at = 1;
+    while (at < c.queue.length && c.queue[at]!.beat === null) at++;
+    c.queue.splice(at, 0, { text: current!.text, beat: current!.beat, wait: true });
+  }
+  const next = c.queue.shift();
+  if (!next) return current && now < current.until + 400 && !stale ? current : null;
+  return { ...next, start: now, until: next.wait ? Infinity : now + readMs(next.text) };
 }
 
 // One-off reactions, keyed by what happened.
 const REACTIONS: Readonly<Record<string, string>> = {
   nowhere: "Put it down by something. The barrel, the lamp, a shore.",
-  rooted: "That won't lift. It's a tree.",
+  rooted: "That won't lift. It's a tree. Click it to open its record.",
   "standing-on": "That's what you're standing on.",
   "gate-shut": "The gate's shut. The key opens it.",
-  tree: "The tree's in the way. It's in the ledger, though.",
+  tree: "The tree's in the way. It's a record, though. Click it.",
   swim: "Splash. Back to the shore with you.",
   "tree-fire": "Still soaked from the storm. Fire won't take. Change what it is.",
   "embers-out": "Embers go out on wet sand. Something that stays lit.",
@@ -1101,25 +1357,16 @@ const REACTIONS: Readonly<Record<string, string>> = {
   "embers-pretending": "That's my embers' ash, pretending. History knows which was which.",
   "embers-back": "Not the embers. Please.",
   "embers-early": "History says it was you, line 9. Saved my compass.",
-  "stones-float": "Stones, floating. You signed that?",
+  "stones-float": "Stones, floating. You approved that?",
   boat: "A boat. The island's never had one.",
   "boat-bay": "The bay's the gull's. Boats cross the strait.",
   "lens-lit": "Light. Going nowhere, but light.",
   "compass-aimed": "It's pointing. Nothing to point with yet.",
   "grey-dawn": "Sun's up. Fog isn't.",
   "gull-warn": "The gull's watching that.",
-  refused: "The ledger changed under me. Try that again.",
+  refused: "Things changed under me. Try that again.",
   "page-turn": "Things moved while you were away. The island's caught up.",
 };
-
-// The board in the workshop: the laws, as the keeper chalked them up.
-export const BOARD: readonly string[] = [
-  "The board says: heavy things sink, unless they float. Floating things follow the current.",
-  "The stream keeps heavy things. Everything else goes to the cove.",
-  "Fire burns what burns beside it. Water puts it out. Embers keep only at the hearth.",
-  "The gull takes food and shiny things off open water. Once fed, it leaves the shiny ones.",
-  "Wind on the ledge: what flies goes to the beach, what's heavy goes in the bay.",
-];
 
 export function reaction(topic: string, detail?: string): string | null {
   if (topic === "parcel") return `The island doesn't know "${detail ?? "that"}". Yet.`;

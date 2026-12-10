@@ -307,11 +307,8 @@ impl EngineService {
             reuse_session(&mut lock(&self.sessions), &id, &captured, resuming)?;
             id
         } else {
-            let sequence = self
-                .next_session
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let id = format!("ydoc-{}-{sequence:016x}", self.session_epoch);
-            let session = super::ydoc::YdocSession::imported_owner(
+            let id = self.next_session_id();
+            let session = super::live_session::YdocSession::imported_owner(
                 workspace.clone(),
                 key,
                 &captured,
@@ -354,7 +351,7 @@ impl EngineService {
 /// A reused session serves a capture of its own lineage only. It takes the
 /// capture's activation, and a resume's restore generation, after that check.
 fn reuse_session(
-    sessions: &mut std::collections::HashMap<String, super::ydoc::YdocSession>,
+    sessions: &mut std::collections::HashMap<String, super::live_session::YdocSession>,
     id: &str,
     captured: &dohc_engine_collab::live_update_application::ImportedOwnerActivation,
     resuming: bool,
@@ -529,7 +526,7 @@ mod tests {
             }
             // Another activation's session holds the document's lease.
             let lease = service.leases.scoped(&open.root).acquire(&key).unwrap();
-            let session = super::super::ydoc::YdocSession::imported_owner(
+            let session = super::super::live_session::YdocSession::imported_owner(
                 workspace.clone(),
                 key.clone(),
                 &source("other"),
@@ -914,7 +911,7 @@ mod tests {
             restore_generation: None,
         };
         let lease = service.leases.scoped(&open.root).acquire(&key).unwrap();
-        let session = super::super::ydoc::YdocSession::imported_owner(
+        let session = super::super::live_session::YdocSession::imported_owner(
             workspace.clone(),
             key.clone(),
             &captured,
@@ -961,7 +958,7 @@ mod tests {
 
         // A capture of another lineage leaves a reused session's tag alone.
         let lease = service.leases.scoped(&open.root).acquire(&key).unwrap();
-        let session = super::super::ydoc::YdocSession::imported_owner(
+        let session = super::super::live_session::YdocSession::imported_owner(
             workspace.clone(),
             key,
             &captured,

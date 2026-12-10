@@ -44,6 +44,7 @@ import {
   remapClosedTabs,
   remapWorkbenchPaths,
   reopenClosedTabs,
+  tabFilePath,
   resizeEditorGroups,
   siteTabPath,
   moveTabToGroup,
@@ -55,6 +56,12 @@ import {
 
 function withTabs(...paths: string[]): WorkbenchState {
   return paths.reduce((state, path) => openTab(state, path), defaultWorkbenchState());
+}
+
+// The tabs each group showed before are not saved, so a restored state has none.
+function unsaved(state: WorkbenchState): WorkbenchState {
+  const editorGroups = state.editorGroups.map(({ previous: _previous, ...group }) => group);
+  return { ...state, editorGroups: editorGroups as WorkbenchState["editorGroups"] };
 }
 
 describe("openTabBeside", () => {
@@ -278,6 +285,35 @@ describe("tabs", () => {
 
     expect(openTab(full, versionCompareTabPath("version-1"))).toBe(full);
   });
+  it("closing the active tab returns to the tab the group showed before it", () => {
+    let state = withTabs("a.md", "b.md", "c.md", "d.md");
+    state = activateTab(state, DEFAULT_EDITOR_GROUP_ID, "b.md");
+    state = activateTab(state, DEFAULT_EDITOR_GROUP_ID, "a.md");
+    const followed = openTab(state, "e.md");
+    expect(activeTabPath(closeTab(followed, DEFAULT_EDITOR_GROUP_ID, "e.md"))).toBe("a.md");
+    // A tab closed since is skipped for the one shown before it.
+    const skipped = closeTab(followed, DEFAULT_EDITOR_GROUP_ID, "a.md");
+    expect(activeTabPath(closeTab(skipped, DEFAULT_EDITOR_GROUP_ID, "e.md"))).toBe("b.md");
+    expect(serializeUiState(followed).editorGroups[0]).not.toHaveProperty("previous");
+  });
+
+  it("returns to the tab shown before through a rename and a tab moved in", () => {
+    let state = activateTab(withTabs("a.md", "b.md", "c.md"), DEFAULT_EDITOR_GROUP_ID, "a.md");
+    state = activateTab(state, DEFAULT_EDITOR_GROUP_ID, "c.md");
+    const renamed = remapWorkbenchPaths(state, (path) => (path === "a.md" ? "a2.md" : path));
+    expect(activeTabPath(closeTab(renamed, DEFAULT_EDITOR_GROUP_ID, "c.md"))).toBe("a2.md");
+
+    state = moveTabToNewGroup(
+      withTabs("x.md", "y.md", "m.md"),
+      DEFAULT_EDITOR_GROUP_ID,
+      "m.md",
+      "g2",
+    );
+    state = activateTab(state, DEFAULT_EDITOR_GROUP_ID, "y.md");
+    state = activateTab(state, DEFAULT_EDITOR_GROUP_ID, "x.md");
+    state = moveTabToGroup(state, "g2", DEFAULT_EDITOR_GROUP_ID, "m.md", 0);
+    expect(activeTabPath(closeTab(state, DEFAULT_EDITOR_GROUP_ID, "m.md"))).toBe("x.md");
+  });
 });
 
 describe("mergeSavedTabs (Restore tabs)", () => {
@@ -360,7 +396,7 @@ describe("ui-state persistence round-trip", () => {
     state = setSidebarWidth(state, 333);
     state = setAboutWidth(state, 444);
     state = toggleAbout(state);
-    expect(parseUiState(serializeUiState(state))).toEqual(state);
+    expect(parseUiState(serializeUiState(state))).toEqual(unsaved(state));
   });
 
   it("repairs groups field by field and normalizes positive sizes", () => {
@@ -653,5 +689,23 @@ describe("closed tabs (Reopen closed tab)", () => {
         tabs: [at("new.md", 0), at(collectionTabPath("new.csv"), 1)],
       },
     ]);
+  });
+});
+
+describe("tabFilePath", () => {
+  it("gives the file or folder a tab shows, and nothing for a view", () => {
+    expect(tabFilePath(parseTab("notes/a.md"))).toBe("notes/a.md");
+    expect(tabFilePath(parseTab(collectionTabPath("trip/Itinerary")))).toBe("trip/Itinerary");
+    expect(
+      tabFilePath(
+        parseTab(
+          transactionalCollectionTabPath(
+            "trip/dataset.json",
+            "00000000-0000-4000-8000-000000000002",
+          ),
+        ),
+      ),
+    ).toBe("trip");
+    expect(tabFilePath(parseTab(chatTabPath({ kind: "home" })))).toBeNull();
   });
 });

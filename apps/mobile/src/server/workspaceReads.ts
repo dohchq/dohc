@@ -223,6 +223,8 @@ export interface ChatMessage {
   readonly threadId: string;
   readonly authorKind: "human" | "agent" | "automation" | "link";
   readonly authorName: string;
+  /** The sender's account, for a signed-in send. */
+  readonly authorUserId?: string;
   readonly body: string;
   readonly createdAtMs: number;
   /** The message it replies to, or null for one at the top of its thread. */
@@ -285,6 +287,7 @@ function readMessage(item: unknown): ChatMessage | null {
     typeof item.needsDecision !== "boolean"
   )
     return null;
+  const authorUserId = optional(item.authorUserId, id);
   const parentMessageId = optional(item.parentMessageId, id);
   const decisionState = optional(item.decisionState, isDecisionState);
   const chosenOption = optional(item.chosenOption, nonEmpty);
@@ -304,6 +307,7 @@ function readMessage(item: unknown): ChatMessage | null {
         : null;
   const reactions = item.reactions === undefined ? [] : each(item.reactions, readReaction);
   if (
+    authorUserId === undefined ||
     parentMessageId === undefined ||
     decisionState === undefined ||
     chosenOption === undefined ||
@@ -321,6 +325,7 @@ function readMessage(item: unknown): ChatMessage | null {
     threadId: item.threadId,
     authorKind: item.authorKind,
     authorName: item.authorDisplayName,
+    ...(authorUserId === null ? {} : { authorUserId }),
     body: item.body,
     createdAtMs: item.createdAtMs,
     parentMessageId,

@@ -551,6 +551,7 @@ describe("registered native menu handlers", () => {
       "rename",
       "pin",
       "show-history",
+      "copy-path",
       "export-zip",
       "open-externally",
       "delete",

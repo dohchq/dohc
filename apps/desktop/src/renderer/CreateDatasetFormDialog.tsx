@@ -12,7 +12,7 @@ import { APP_BACKEND_OPERATION_FILES } from "@dohc/security-contract/app-backend
 import { FileCode2, LockKeyhole } from "lucide-react";
 import { DatasetFormPreview } from "./collections/CreationPreview";
 import { FieldTypeIcon } from "@dohc/collection-views/values";
-import { Overlay } from "./Overlay";
+import { dialogPanel, Overlay } from "./Overlay";
 import { PrimaryButton, SecondaryButton } from "./ui/controls";
 import { inputClass, selectClass } from "./collections/FieldForm";
 import {
@@ -312,7 +312,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
   }
   if (!table || !create)
     return (
-      <Overlay onClose={close}>
+      <Overlay onClose={close} panelProps={dialogPanel("Create form")}>
         <div className="dohc-elevated w-130 max-w-[85vw] rounded-xl border border-line bg-panel p-5">
           <h2 className="m-0 text-base font-semibold text-ink">Create form</h2>
           <p className="mt-2 text-[13px] text-muted">
@@ -325,7 +325,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
       </Overlay>
     );
   return (
-    <Overlay onClose={pending ? undefined : close}>
+    <Overlay onClose={pending ? undefined : close} panelProps={dialogPanel("Create form")}>
       <form
         onSubmit={(event) => {
           event.preventDefault();

@@ -53,7 +53,8 @@ import {
   deriveAutomationReplicaBearer,
 } from "./automationReplicaCredential";
 import type { AutomationReplica } from "./automationReplicas";
-import { createSyncRelayHandler, streamsRequestBody } from "./server";
+import { createSyncRelayHandler } from "./server";
+import { streamsRequestBody } from "./relayRoutes";
 import { startServerCopies, type ServerCopies } from "./serverCopies";
 import { createServiceHostReplication } from "./serviceHostReplication";
 import {
@@ -1209,11 +1210,12 @@ it.skipIf(engine.missing)(
         }),
       ],
     });
+    // The phone tells two people with one name apart by the account each message carries.
     expect(await phoneCall("owner", "chat", { threadId })).toMatchObject({
       ok: true,
       messages: [
-        expect.objectContaining({ id: postMessageId }),
-        expect.objectContaining({ id: String(replied.messageId) }),
+        expect.objectContaining({ id: postMessageId, authorUserId: "ben" }),
+        expect.objectContaining({ id: String(replied.messageId), authorUserId: "ben" }),
       ],
     });
     expect(await phoneCall("ben", "chat", { threadId })).toMatchObject({

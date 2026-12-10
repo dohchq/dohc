@@ -64,6 +64,7 @@ export const EXPLORER_MENU_COMMANDS = [
   "unpin",
   "show-history",
   "export-zip",
+  "copy-path",
   "open-externally",
   "import-files",
   "share",
@@ -211,7 +212,6 @@ export const CHANNELS = {
   getCollection: "desktop:get-collection",
   queryCollectionRecords: "desktop:query-collection-records",
   historyNamesChanged: "desktop:history-names-changed",
-  sharedViewPullProgress: "desktop:shared-view-pull-progress",
   getCollectionRecordHistory: "desktop:get-collection-record-history",
   locateRecordHistoryRun: "desktop:locate-record-history-run",
   readWorkspaceDatabase: "desktop:read-workspace-database",
@@ -235,28 +235,7 @@ export const CHANNELS = {
   publishOwnerApp: "desktop:publish-owner-app",
   appViewEvent: "desktop:app-view-event",
   ownerAppResponses: "desktop:owner-app-responses",
-  // An automation claim failed or a retry queued one: run history reads again.
-  automationRunsChanged: "desktop:automation-runs-changed",
-  crashReportChanged: "desktop:crash-report-changed",
-  // The offline copies an account change left changed; the renderer reads them again.
-  collectionCopiesLeftChanged: "desktop:collection-copies-left-changed",
-  workspaceTrustChanged: "desktop:workspace-trust-changed",
-  // A timed save stopped counting, because the usage record changed outside dohc.
-  usageRecordStopped: "desktop:usage-record-stopped",
-  directChanged: "desktop:direct-changed",
-  noticesChanged: "desktop:notices-changed",
-  // Main wrote or removed a draft it set aside for a workspace; the renderer
-  // lists them again.
-  liveDraftRecoveryChanged: "desktop:live-draft-recovery-changed",
   setAsideDraftChanged: "desktop:set-aside-draft-changed",
-  // Which of the owner's computers runs a workspace's schedules changed.
-  scheduleHostChanged: "desktop:schedule-host-changed",
-  chatDispatchNotices: "desktop:chat-dispatch-notices",
-  agentRunState: "desktop:agent-run-state",
-  chatDispatchPaused: "desktop:chat-dispatch-paused",
-  agentThreadLines: "desktop:agent-thread-lines",
-  agentsListening: "desktop:agents-listening",
-  personalAgents: "desktop:personal-agents",
   // Collection automations: main parses and writes automations.yaml.
   listCollectionAutomations: "desktop:list-collection-automations",
   switchCollectionAutomation: "desktop:switch-collection-automation",
@@ -280,16 +259,9 @@ export const CHANNELS = {
   revealAutomationHolds: "desktop:reveal-automation-holds",
   dismissAutomationStops: "desktop:dismiss-automation-stops",
   automationShareImpact: "desktop:automation-share-impact",
-  automationHoldsChanged: "desktop:automation-holds-changed",
   listCollectionFieldMarks: "desktop:list-collection-field-marks",
   findDatasetCollection: "desktop:find-dataset-collection",
   findAutomationCollection: "desktop:find-automation-collection",
-  collectionAutomationsChanged: "desktop:collection-automations-changed",
-  localAppsChanged: "desktop:local-apps-changed",
-  lastSeenChanged: "desktop:last-seen-changed",
-  collectionRulesChanged: "desktop:collection-rules-changed",
-  collectionCopyChanged: "desktop:collection-copy-changed",
-  collectionRecordsChanged: "desktop:collection-records-changed",
   // Button fields: main decides who may press and what runs, and tells the
   // pressing window how its run went.
   listAutomationButtons: "desktop:list-automation-buttons",
@@ -330,7 +302,6 @@ export const CHANNELS = {
   stepWindowZoom: "desktop:step-window-zoom",
   agentColorChanged: "desktop:agent-color-changed",
   userSettingsChanged: "desktop:user-settings-changed",
-  folderAppChanged: "desktop:folder-app-changed",
   searchResults: "desktop:search-results",
   engineYDocOpen: "desktop:engine-ydoc-open",
   engineYDocReadArtifactAsset: "desktop:engine-ydoc-read-artifact-asset",
@@ -346,7 +317,6 @@ export const CHANNELS = {
   workspaceActivated: "desktop:workspace-activated",
   workspacePathOpenFailed: "desktop:workspace-path-open-failed",
   oldWindowStateChanged: "desktop:old-window-state-changed",
-  updateState: "desktop:update-state",
   getUpdateState: "desktop:get-update-state",
   // Exit rounds: before a quit or an update install, main asks every
   // workspace renderer whether set-aside drafts would be lost. The request
@@ -361,8 +331,6 @@ export const CHANNELS = {
   holdQuit: "desktop:hold-quit",
   resumeQuit: "desktop:resume-quit",
   workspaceActivity: "desktop:workspace-activity",
-  captureHolds: "desktop:capture-holds",
-  cloudSessionChanged: "desktop:cloud-session-changed",
   firstPaint: "desktop:first-paint",
   // Dev tools (DOHC_DEV_TOOLS=1, unpackaged only): the debug panel's
   // actions. Each handler is double-gated in main.

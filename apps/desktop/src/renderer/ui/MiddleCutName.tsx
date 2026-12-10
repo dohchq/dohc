@@ -10,16 +10,17 @@
 // last word.
 const KEPT_END = 5;
 
-// An extension is a last dot, not the first character, then 1 to 15
-// characters with no dot or space. "code-workspace" has 14. A longer suffix
-// would make an end too wide to fit and too rigid to shrink.
-const EXTENSION = /\.[^.\s]{1,15}$/;
+// An extension is a last dot that does not start the name or a path's last
+// part, then 1 to 15 characters with no dot, slash, or space.
+// "code-workspace" has 14. A longer suffix would make an end too wide to fit
+// and too rigid to shrink.
+const EXTENSION = /(?<=[^/])\.[^./\s]{1,15}$/;
 
 const SPACE = /\s/;
 
 export function splitName(name: string): { start: string; end: string } {
   const extension = EXTENSION.exec(name);
-  const extensionStart = extension && extension.index > 0 ? extension.index : name.length;
+  const extensionStart = extension ? extension.index : name.length;
   // Code points, so the cut never splits a surrogate pair.
   const stem = Array.from(name.slice(0, extensionStart));
   let cut = Math.max(0, stem.length - KEPT_END);

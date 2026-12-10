@@ -20,7 +20,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ApnsClient } from "./apnsClient";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { createPushSender } from "./pushSender";
-import { maxRequestBodyBytes, streamsRequestBody, type SyncRelayHandler } from "./server";
+import { type SyncRelayHandler } from "./server";
+import { maxRequestBodyBytes, streamsRequestBody } from "./relayRoutes";
 import {
   fenceAccount,
   initializeAccountDeletion,

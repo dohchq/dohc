@@ -4,7 +4,7 @@ import type { CollectionFieldType, CollectionSchema, OptionColor } from "@dohc/w
 import { OptionColorPicker } from "@dohc/collection-views/color-picker";
 import { FieldTypeIcon, OptionPill, optionColor } from "@dohc/collection-views/values";
 import type { AutomationButtonState } from "@dohc/automation-executor/automation-buttons";
-import { Overlay } from "../Overlay";
+import { dialogPanel, Overlay } from "../Overlay";
 import {
   FieldError,
   IconButton,
@@ -118,7 +118,7 @@ export function FieldsDialog(props: {
   }
 
   return (
-    <Overlay onClose={props.onClose}>
+    <Overlay onClose={props.onClose} panelProps={dialogPanel("Fields")}>
       <div
         data-testid="collection-fields-dialog"
         className="dohc-elevated dohc-pop-in flex max-h-[85vh] w-130 max-w-[85vw] flex-col gap-3 overflow-y-auto rounded-xl border border-line bg-panel p-5"

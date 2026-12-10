@@ -3,8 +3,8 @@ import { automationAgent, type DesktopUserSettings } from "../../settings/userSe
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 
 /**
- * Asks before an agent leaves Settings, from its chat's menu or from
- * Settings. Its chat stays, and the notice after it holds Undo.
+ * Asks before the agent automations wake leaves Settings, from its chat's
+ * menu or from Settings. Its chat stays, and the notice after it holds Undo.
  */
 export function RemoveAgentDialog(props: {
   agent: { id: string; name: string };
@@ -34,29 +34,6 @@ export function RemoveAgentDialog(props: {
       confirmTestId="remove-agent-confirm"
     >
       <p>Its chat stays in Archived.{automations ? ` ${automations}` : ""}</p>
-    </ConfirmDialog>
-  );
-}
-
-/** Asks before a removed agent's chat leaves Archived. Its messages stay. */
-export function HideAgentChatDialog(props: {
-  name: string;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  return (
-    <ConfirmDialog
-      title={`Remove ${props.name}'s chat from the list?`}
-      icon={Trash2}
-      intent="danger"
-      confirmLabel="Remove from list"
-      onCancel={props.onCancel}
-      onConfirm={props.onConfirm}
-      testId="hide-agent-chat-dialog"
-      cancelTestId="hide-agent-chat-cancel"
-      confirmTestId="hide-agent-chat-confirm"
-    >
-      <p>Its messages stay in this workspace.</p>
     </ConfirmDialog>
   );
 }

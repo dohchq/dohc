@@ -9,7 +9,7 @@ import { focusSurface, useFocusSurface } from "../ui/focusReturn";
 import { isComposingKey, isContextMenuKey, isDeleteKey } from "../ui/keys";
 import { Menu, MENU_SEPARATOR, type MenuEntry } from "../ui/Menu";
 import { useRequestSequence } from "../useRequestSequence";
-import { IconButton } from "../ui/controls";
+import { IconButton, SectionActionButton } from "../ui/controls";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { deleteConfirmText } from "./deleteConfirm";
 import { FileGlyph, KindGlyph, listedFileKind, ObjectGlyph } from "../ui/KindGlyph";
@@ -36,6 +36,7 @@ import {
   ChevronRight,
   Columns2,
   Code2,
+  Copy,
   FilePlus2,
   Folder,
   FolderInput,
@@ -342,7 +343,7 @@ export type RowDropPreview = {
 export function dropFill(preview: RowDropPreview): string {
   if (preview.kind === "blocked") return "bg-hover text-subtle";
   return preview.role === "target"
-    ? "bg-selected text-ink ring-1 ring-inset ring-ink/45"
+    ? "bg-selected text-ink ring-1 ring-inset ring-ink/45 forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]"
     : "bg-line/35 text-ink";
 }
 
@@ -380,29 +381,6 @@ function resolveTypedPath(value: string, contextDir: string): string {
 export function editorTitle(path: string, label?: string): string {
   const tab = parseTab(path);
   return TAB_KINDS[tab.kind].explorerTitle(tab, label);
-}
-
-function SectionActionButton(props: {
-  label: string;
-  onClick: () => void;
-  testId?: string;
-  // A toggle, such as Search, says whether it is on.
-  pressed?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      data-testid={props.testId}
-      aria-label={props.label}
-      aria-pressed={props.pressed}
-      title={props.label}
-      onClick={props.onClick}
-      className="grid size-6 shrink-0 place-items-center rounded text-subtle group-hover:text-muted hover:bg-hover hover:text-ink aria-pressed:bg-selected aria-pressed:text-ink dark:text-muted dark:hover:text-ink"
-    >
-      {props.children}
-    </button>
-  );
 }
 
 // Depth indent with guide lines (one per ancestor level). A level is as wide
@@ -743,6 +721,7 @@ const MENU_ICONS: Record<ExplorerMenuCommand, ReactNode> = {
   "import-files": renderCommandIcon("upload"),
   "export-zip": renderCommandIcon("download"),
   share: renderCommandIcon("share"),
+  "copy-path": <Copy size={14} aria-hidden />,
   "open-externally": renderCommandIcon("folder-open"),
   "refresh-share-mount": renderCommandIcon("refresh"),
   rename: <Pencil size={14} aria-hidden />,
@@ -2605,6 +2584,9 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           break;
         case "unmount-share":
           if (path) props.onUnmountShare(path);
+          break;
+        case "copy-path":
+          if (path) void navigator.clipboard?.writeText(path);
           break;
         case "open-externally":
           if (path) revealPath(path);

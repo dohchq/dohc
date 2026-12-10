@@ -4,7 +4,7 @@
 // are unit-tested without Electron. `dirty` is runtime-only (derived from the
 // editor's save state) and never lives here or on disk.
 
-import { basenameOf, sharedNameFolders } from "../path";
+import { basenameOf, dirnameOf, sharedNameFolders } from "../path";
 import { parseDatasetPath } from "@dohc/security-contract/dataset";
 import { isDirectId } from "@dohc/security-contract/direct-messages";
 import { fileDisplayName, type FileDisplayKind } from "@dohc/workspace-contracts/kinds";
@@ -358,6 +358,14 @@ export const TAB_KINDS: Record<ParsedTab["kind"], TabRules> = {
     glyph: () => "markdown",
   },
 };
+// The workspace file or folder a tab shows, if any.
+export function tabFilePath(tab: ParsedTab): string | null {
+  if (tab.kind === "file") return tab.path;
+  if (tab.kind === "collection") return tab.collectionPath;
+  if (tab.kind === "transactionalCollection") return dirnameOf(tab.datasetPath) || null;
+  return tab.kind === "site" ? tab.siteRoot : null;
+}
+
 export function singletonTabIdentity(tab: ParsedTab | null): string | null {
   if (tab === null || !TAB_KINDS[tab.kind].singleton) return null;
   if (tab.kind === "site" && tab.siteRoot === null) return null;
@@ -374,6 +382,9 @@ export interface EditorGroup {
   activeTab: string | null;
   // Normalized flex weight. All group sizes are positive and sum to one.
   size: number;
+  // Tabs this group showed before, most recent first, so closing a tab returns
+  // to the one the person came from. Not saved.
+  previous?: string[];
 }
 
 export interface WorkbenchState {
@@ -520,8 +531,16 @@ function replaceGroup(
   const next = replace(group);
   if (next === group) return state;
   const editorGroups = [...state.editorGroups];
-  editorGroups[index] = next;
+  editorGroups[index] = withPrevious(group, next);
   return { ...state, editorGroups };
+}
+
+function withPrevious(before: EditorGroup, after: EditorGroup): EditorGroup {
+  if (before.activeTab === null || before.activeTab === after.activeTab) return after;
+  const open = new Set(after.tabs.map((tab) => tab.path));
+  const previous = new Set([before.activeTab, ...(before.previous ?? [])]);
+  const kept = (path: string) => path !== after.activeTab && open.has(path);
+  return { ...after, previous: [...previous].filter(kept) };
 }
 
 function detachTabFromGroup(
@@ -532,8 +551,11 @@ function detachTabFromGroup(
   if (index === -1) return null;
   const tab = group.tabs[index];
   const tabs = group.tabs.filter((candidate) => candidate !== tab);
+  const back = group.previous?.find((previous) => tabs.some((open) => open.path === previous));
   const activeTab =
-    group.activeTab === path ? ((tabs[index] ?? tabs[index - 1])?.path ?? null) : group.activeTab;
+    group.activeTab === path
+      ? (back ?? (tabs[index] ?? tabs[index - 1])?.path ?? null)
+      : group.activeTab;
   return { group: { ...group, tabs, activeTab }, tab };
 }
 
@@ -977,8 +999,8 @@ export function adjacentTabPath(group: EditorGroup, step: 1 | -1): string | null
   return tabs[(from + step + tabs.length) % tabs.length]?.path ?? null;
 }
 
-// Close a tab. When the group's active tab closes, the tab that enters its
-// slot takes over, or the new last tab does.
+// Close a tab. When the group's active tab closes, the tab the group showed
+// before it takes over, else the tab that enters its slot, else the new last tab.
 export function closeTab(state: WorkbenchState, groupId: string, path: string): WorkbenchState {
   return dropClosedTabRecords(
     replaceGroup(state, groupId, (group) => detachTabFromGroup(group, path)?.group ?? group),
@@ -1041,11 +1063,11 @@ export function moveTabToGroup(
       return detached.group;
     }
     if (group.id === targetGroupId) {
-      return {
+      return withPrevious(group, {
         ...group,
         tabs: targetTabs,
         activeTab: activation === "target" || group.activeTab === null ? path : group.activeTab,
-      };
+      });
     }
     return group;
   });
@@ -1494,7 +1516,8 @@ export function remapWorkbenchPaths(
       projectedActive !== null && tabs.some((tab) => tab.path === projectedActive)
         ? projectedActive
         : (tabs[tabs.length - 1]?.path ?? null);
-    return { ...group, tabs, activeTab };
+    const previous = group.previous?.flatMap((path) => projected.get(path) ?? []);
+    return previous ? { ...group, tabs, activeTab, previous } : { ...group, tabs, activeTab };
   });
   const remapList = (
     list: string[],

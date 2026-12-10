@@ -116,6 +116,7 @@ describe("chat", () => {
       threadId: thread.id,
       body: "Which day?",
       authorOwnerDisplayName: "Sam Lee",
+      authorUserId: "user-sam",
     });
     store.addMessage({
       id: "message-2",
@@ -147,6 +148,7 @@ describe("chat", () => {
         id: "message-1",
         authorKind: "human",
         authorOwnerDisplayName: "Sam Lee",
+        authorUserId: "user-sam",
         needsDecision: true,
         decisionState: "open",
         options: ["Fri", "Sat"],
@@ -158,6 +160,7 @@ describe("chat", () => {
         needsDecision: false,
       }),
     ]);
+    expect(read.messages[1]).not.toHaveProperty("authorUserId");
   });
 });
 

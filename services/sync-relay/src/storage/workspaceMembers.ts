@@ -27,6 +27,14 @@ import {
 
 export { setWorkspaceGroupRule } from "./groupRules";
 import { workspaceUsageBytes } from "./workspaces";
+import {
+  standingFor,
+  workspaceMemberGrantRole,
+  workspaceStanding,
+  type WorkspaceStanding,
+} from "./workspaceStanding";
+
+export { workspaceMemberGrantRole } from "./workspaceStanding";
 
 // Workspace members and roles.
 //
@@ -324,29 +332,6 @@ function ownerOf(storage: StorageContext, workspaceId: string): string | null {
   return row ? String(row.owner_user_id) : null;
 }
 
-/**
- * The role of the active entry a grant on a workspace share belongs to, at the
- * access that role gives, or null. Authorization asks this for every workspace
- * grant.
- */
-export function workspaceMemberGrantRole(
-  storage: StorageContext,
-  shareId: string,
-  grantId: string,
-): "admin" | "member" | null {
-  const row = storage.db
-    .prepare(
-      `SELECT m.role FROM ${MEMBERS} AS m
-     JOIN ${MEMBERSHIPS} AS ms ON ms.workspace_id = m.workspace_id
-     JOIN sync_relay_share_grants AS g ON g.grant_id = m.grant_id
-     WHERE ms.share_id = ? AND m.grant_id = ? AND m.state = 'active' AND g.share_id = ms.share_id
-       AND g.status = 'active' AND g.principal_kind = 'user' AND g.principal_user_id = m.user_id AND g.parent_grant_id IS NULL
-       AND g.access = CASE m.role WHEN 'admin' THEN 'edit' ELSE ms.member_level END`,
-    )
-    .get(shareId, grantId);
-  return row?.role === "admin" || row?.role === "member" ? row.role : null;
-}
-
 /** Whether a grant on a workspace share belongs to an active entry (`workspaceMemberGrantRole`). */
 export function workspaceMemberGrantIsCurrent(
   storage: StorageContext,
@@ -356,38 +341,13 @@ export function workspaceMemberGrantIsCurrent(
   return workspaceMemberGrantRole(storage, shareId, grantId) !== null;
 }
 
-/** The caller's role in the workspace, or null when they are not in it. */
+/** The caller's role in the workspace, or null when they are not in it (`workspaceStanding`). */
 export function workspaceRoleOf(
   storage: StorageContext,
   workspaceId: string,
   userId: string,
-): { role: WorkspaceRole; memberId: string } | null {
-  if (accountIsFenced(storage, userId)) return null;
-  const owner = ownerOf(storage, workspaceId);
-  // A fenced owner's workspace gives nobody authority while it waits for purge.
-  if (owner === null || accountIsFenced(storage, owner)) return null;
-  if (owner === userId) return { role: "owner", memberId: "owner" };
-  const membership = getWorkspaceMembership(storage, workspaceId);
-  const entry = membership && memberByAccount(storage, workspaceId, userId);
-  if (
-    !membership ||
-    !entry ||
-    entry.state !== "active" ||
-    !workspaceMemberGrantIsCurrent(storage, membership.shareId, entry.grantId)
-  )
-    return null;
-  return { role: entry.role, memberId: entry.memberId };
-}
-
-/** The grant a member or admin holds on the workspace share, while it is current. The owner holds none. */
-export function workspaceMemberGrantId(
-  storage: StorageContext,
-  workspaceId: string,
-  userId: string,
-): string | null {
-  const role = workspaceRoleOf(storage, workspaceId, userId);
-  if (!role || role.role === "owner") return null;
-  return memberById(storage, workspaceId, role.memberId)?.grantId ?? null;
+): WorkspaceStanding | null {
+  return workspaceStanding(storage, workspaceId, userId);
 }
 
 /** The workspaces this account is a current member or admin of, with the grant each holds. */
@@ -405,7 +365,7 @@ export function listJoinedWorkspaces(
       .all(userId)
       .flatMap((row) => {
         const workspaceId = String(row.workspace_id);
-        const grantId = workspaceMemberGrantId(storage, workspaceId, userId);
+        const grantId = workspaceStanding(storage, workspaceId, userId)?.grantId;
         return grantId ? [{ workspaceId, name: String(row.workspace_name), grantId }] : [];
       }),
   );
@@ -417,8 +377,10 @@ export function readWorkspaceMembers(
   viewerUserId: string,
 ): WorkspaceMembersSnapshot | null {
   return storage.readTx(() => {
-    const viewer = workspaceRoleOf(storage, workspaceId, viewerUserId);
-    if (!viewer) return null;
+    const standing = workspaceRoleOf(storage, workspaceId, viewerUserId);
+    if (!standing) return null;
+    // The view names the viewer's role and entry, never the grant behind it.
+    const viewer = { role: standing.role, memberId: standing.memberId };
     const membership = getWorkspaceMembership(storage, workspaceId);
     const members = membership
       ? storage.db
@@ -468,10 +430,8 @@ function asActor<T>(
   change: (actor: { role: WorkspaceRole; memberId: string }) => MemberChangeResult<T>,
 ): MemberChangeResult<T> {
   return storage.tx(() => {
-    const actor = workspaceRoleOf(storage, workspaceId, userId);
-    if (!actor) return refuse("not-found");
-    if (!memberMay(actor.role, action)) return refuse("forbidden");
-    return change(actor);
+    const actor = standingFor(storage, workspaceId, userId, action);
+    return actor.ok ? change(actor.standing) : actor;
   });
 }
 
@@ -1118,12 +1078,11 @@ export function createWorkspaceGroup(
         ? getWorkspaceMembershipByShare(storage, input.shareId)?.workspaceId
         : input.workspaceId;
     if (workspaceId === undefined) return { ok: false, reason: "not-found" };
-    const actor = workspaceRoleOf(storage, workspaceId, input.actorUserId);
-    if (!actor) return { ok: false, reason: "not-found" };
-    if (actor.role === "member") return { ok: false, reason: "forbidden" };
+    const actor = standingFor(storage, workspaceId, input.actorUserId, "groups");
+    if (!actor.ok) return actor;
     const createdAtMs = Math.trunc(input.nowMs);
     const channelWireId = `channel_${randomUUID().replaceAll("-", "")}`;
-    const originId = workspaceAdminOrigin(actor.memberId);
+    const originId = workspaceAdminOrigin(actor.standing.memberId);
     const payloadJson = JSON.stringify({
       channelId: channelWireId,
       wireId: channelWireId,

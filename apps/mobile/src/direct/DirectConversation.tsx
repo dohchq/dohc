@@ -110,6 +110,13 @@ const toMessage = (m: DirectMessage, viewerId: string): Message => {
     ),
     at: timeOf(m.createdAtMs),
     minute: Math.floor(m.createdAtMs / 60_000),
+    run: {
+      createdAtMs: m.createdAtMs,
+      authorKind: "human",
+      authorDisplayName: m.authorName ?? "",
+      authorGroup: m.authorId,
+      authorUserId: m.authorId,
+    },
     body: display === "" ? [] : [{ text: display }],
   };
 };

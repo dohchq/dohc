@@ -44,8 +44,10 @@ interface TestWorkspace {
 }
 
 type MutationCapture = Pick<WorkspaceEngineCapture, "changePathsAs" | "beginFileRename">;
-type TestCapture = Pick<WorkspaceEngineCapture, "settleAndCloseLiveSessionsForPath"> &
-  Partial<MutationCapture>;
+// What the fake path change does before its work, and the finisher it ends with.
+type TestCapture = {
+  vacate(path: string): Promise<(removed: boolean) => void>;
+} & Partial<MutationCapture>;
 
 const roots: string[] = [];
 const trustedEvent: TestEvent = { trusted: true };
@@ -280,7 +282,7 @@ async function harness(
       }
       pathChanges = async (paths, authored, work, removed) => {
         if (authored.author.kind === "human") deletedBy.push(authored.author.humanId);
-        const finishDebts = await next.settleAndCloseLiveSessionsForPath(paths[0]!);
+        const finishDebts = await next.vacate(paths[0]!);
         let gone = false;
         try {
           const value = await work({
@@ -485,7 +487,7 @@ describe("WorkspaceFileMutationOwner", () => {
       });
       await entered.promise;
       test.setCapture({
-        settleAndCloseLiveSessionsForPath: vi.fn(async () => {
+        vacate: vi.fn(async () => {
           trace.push(`${kind}:start`);
           return () => undefined;
         }),
@@ -663,7 +665,7 @@ describe("WorkspaceFileMutationOwner", () => {
       const changePathsAs = observePathChanges(test);
       test.setCapture({
         changePathsAs,
-        settleAndCloseLiveSessionsForPath: vi.fn(async () => () => undefined),
+        vacate: vi.fn(async () => () => undefined),
       });
 
       await expect(

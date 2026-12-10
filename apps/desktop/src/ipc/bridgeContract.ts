@@ -175,7 +175,7 @@ import {
   UpdateActionResult,
   UpdateCheckResult,
   type UpdateChannel,
-  type UpdateStateEvent,
+  UpdateStateEvent,
 } from "@dohc/workspace-contracts/desktop-update";
 export {
   UpdateActionResult,
@@ -194,6 +194,7 @@ import type {
 import type { workspaceFileOperations } from "./workspaceFileOperations";
 import type { explorerMenuOperations } from "./explorerMenuOperations";
 import type { OperationBridge, OperationTable } from "./operationTable";
+import type { WindowEventBridge, WindowEventTable } from "./windowEventTable";
 import type {
   agentRunUndoOperations,
   automationChangeOperations,
@@ -1326,7 +1327,8 @@ export type RevealExplorerPathPayload = z.infer<typeof RevealExplorerPathPayload
 
 export const ShowWorkbenchMenuPayload = z.object({
   workspaceId: WORKSPACE_ID,
-  // A pinned app's menu names the app's folder as its path.
+  // A tab's menu names the file or folder the tab shows, if any, and a pinned
+  // app's menu names the app's folder.
   context: z.enum(["tab", "status", "pinned-app"]),
   path: PATH_STRING.optional(),
   groupId: z.string().min(1).max(MAX_EDITOR_GROUP_ID_CHARS).optional(),
@@ -8625,6 +8627,7 @@ export const MarkNoticesPayload = z.object({
 });
 export type MarkNoticesPayload = z.infer<typeof MarkNoticesPayload>;
 export const NoticesChangedEvent = z.undefined();
+export const DirectChangedEvent = z.undefined();
 // Run now on a skipped schedule's notice, from the list for `account`.
 export const RunSkippedScheduleNowPayload = z.object({
   account: NoticeAccountKey,
@@ -9946,8 +9949,195 @@ export const serverAccountOperations = {
   },
 } as const satisfies OperationTable;
 
+// A cloud session transition: login, logout, account switch, or a relay
+// proving the session dead. Account-scoped renderer caches (the relay-backed
+// share rows) refresh on it; the generic activity ping deliberately reaches
+// only cheap local refreshes. sessionKey is the new session's (null when
+// signed out), so a same-account token rotation invalidates nothing. "changing"
+// starts the transition (keep same-session state and ask for nothing: the
+// credential cache is mid-transition); "ready" ends it (run the one
+// revalidation against the settled session). Never dropped: a malformed field
+// degrades to the value that takes no action on its own.
+export const CloudSessionChangedEvent = z
+  .object({
+    sessionKey: z.string().nullable().catch(null),
+    phase: z.enum(["changing", "ready"]).catch("changing"),
+    settled: z.boolean().catch(false),
+  })
+  .catch({ sessionKey: null, phase: "changing", settled: false });
+export type CloudSessionChangedEvent = z.infer<typeof CloudSessionChangedEvent>;
+
+// Main's pushes to windows. Each is a poke unless its payload says otherwise:
+// the subscriber reads again, guarded by its own workspace.
+export const windowEvents = {
+  // The notices listNotices returns changed.
+  noticesChanged: {
+    channel: "desktop:notices-changed",
+    payload: NoticesChangedEvent,
+    audience: "every-window",
+  },
+  cloudSessionChanged: {
+    channel: "desktop:cloud-session-changed",
+    payload: CloudSessionChangedEvent,
+    audience: "every-window",
+  },
+  updateState: {
+    channel: "desktop:update-state",
+    payload: UpdateStateEvent,
+    audience: "every-window",
+  },
+  // Every window hears it: a shared view's window listens before it shows the
+  // incoming workspace.
+  sharedViewPullProgress: {
+    channel: "desktop:shared-view-pull-progress",
+    payload: SharedViewPullProgressEvent,
+    audience: "every-window",
+  },
+  // Which computer runs a workspace's schedules changed, as when a handover
+  // finished in the background. The payload is the workspace id.
+  scheduleHostChanged: {
+    channel: "desktop:schedule-host-changed",
+    payload: ScheduleHostChangedEvent,
+    audience: "every-window",
+  },
+  // A timed save stopped counting, because the usage record changed outside
+  // dohc. readUsageRecord reads the file again.
+  usageRecordStopped: {
+    channel: "desktop:usage-record-stopped",
+    payload: UsageRecordStoppedEvent,
+    audience: "every-window",
+  },
+  crashReportChanged: {
+    channel: "desktop:crash-report-changed",
+    payload: CrashReportChangedEvent,
+    audience: "every-window",
+  },
+  // The offline copies an account change left changed.
+  collectionCopiesLeftChanged: {
+    channel: "desktop:collection-copies-left-changed",
+    payload: CollectionCopiesLeftChangedEvent,
+    audience: "every-window",
+  },
+  // The signed-in account's direct conversations changed on its server.
+  directChanged: {
+    channel: "desktop:direct-changed",
+    payload: DirectChangedEvent,
+    audience: "every-window",
+  },
+  // Main's cached personal agents changed: a read, a change, or another account.
+  personalAgents: {
+    channel: "desktop:personal-agents",
+    payload: PersonalAgentsEvent,
+    audience: "every-window",
+  },
+  // Agent dispatch was paused or resumed on this computer, from any window or the tray.
+  chatDispatchPaused: {
+    channel: "desktop:chat-dispatch-paused",
+    payload: ChatDispatchPausedEvent,
+    audience: "every-window",
+  },
+  // An agent you run started or stopped waiting for messages on this computer.
+  agentsListening: {
+    channel: "desktop:agents-listening",
+    payload: AgentsListeningEvent,
+    audience: "every-window",
+  },
+  workspaceTrustChanged: {
+    channel: "desktop:workspace-trust-changed",
+    payload: WorkspaceTrustChangedEvent,
+    audience: "workspace",
+  },
+  // Automation runs finished, an Undo put records back, a claim failed, or a
+  // retry queued one, so run history and dataset records may have changed.
+  automationRunsChanged: {
+    channel: "desktop:automation-runs-changed",
+    payload: WorkspaceIdPayload,
+    audience: "workspace",
+  },
+  // A step started or stopped waiting for a current editor, or a share
+  // stopped a step: re-list holds and stops.
+  automationHoldsChanged: {
+    channel: "desktop:automation-holds-changed",
+    payload: WorkspaceIdPayload,
+    audience: "workspace",
+  },
+  // The automations main read from the workspace changed, or a shared view's
+  // host answered a Button check: re-read field marks and Button states.
+  collectionAutomationsChanged: {
+    channel: "desktop:collection-automations-changed",
+    payload: WorkspaceIdPayload,
+    audience: "workspace",
+  },
+  // A change to a Collection's fields or rules applied, from any window or
+  // the CLI: a page that shows that Collection reads it again.
+  collectionRulesChanged: {
+    channel: "desktop:collection-rules-changed",
+    payload: CollectionRulesChangedEvent,
+    audience: "workspace",
+  },
+  // Records in a Collection on this computer changed, as through an app, the
+  // CLI, or an agent: a page that shows that Collection reads its records
+  // again. Main sends it at most once each 150 ms per Collection.
+  collectionRecordsChanged: {
+    channel: "desktop:collection-records-changed",
+    payload: CollectionRecordsChangedEvent,
+    audience: "workspace",
+  },
+  // This computer's copy of a syncing workspace's Collection, or its saved
+  // Collections list, came up to date from the server: what shows it reads again.
+  collectionCopyChanged: {
+    channel: "desktop:collection-copy-changed",
+    payload: CollectionCopyChangedEvent,
+    audience: "workspace",
+  },
+  localAppsChanged: {
+    channel: "desktop:local-apps-changed",
+    payload: WorkspaceIdPayload,
+    audience: "workspace",
+  },
+  lastSeenChanged: {
+    channel: "desktop:last-seen-changed",
+    payload: WorkspaceIdPayload,
+    audience: "workspace",
+  },
+  chatDispatchNotices: {
+    channel: "desktop:chat-dispatch-notices",
+    payload: ChatDispatchNoticesEvent,
+    audience: "workspace",
+  },
+  // This computer's agent started or stopped in the workspace.
+  agentRunState: {
+    channel: "desktop:agent-run-state",
+    payload: AgentRunStateEvent,
+    audience: "workspace",
+  },
+  agentThreadLines: {
+    channel: "desktop:agent-thread-lines",
+    payload: AgentThreadLinesEvent,
+    audience: "workspace",
+  },
+  // Main wrote or removed a draft it set aside for this workspace, so
+  // listLiveDraftRecovery answers differently.
+  liveDraftRecoveryChanged: {
+    channel: "desktop:live-draft-recovery-changed",
+    payload: LiveDraftRecoveryChangedEvent,
+    audience: "workspace",
+  },
+  captureHolds: {
+    channel: "desktop:capture-holds",
+    payload: CaptureHoldsEvent,
+    audience: "workspace",
+  },
+  folderAppChanged: {
+    channel: "desktop:folder-app-changed",
+    payload: FolderAppAnswer,
+    audience: "workspace",
+  },
+} as const satisfies WindowEventTable;
+
 export interface DohcDesktopBridge
   extends
+    WindowEventBridge<typeof windowEvents>,
     OperationBridge<typeof databaseImportOperations>,
     OperationBridge<typeof workspaceSyncOperations>,
     OperationBridge<typeof workspaceFileOperations>,
@@ -10231,93 +10421,17 @@ export interface DohcDesktopBridge
   stepWindowZoom(payload: StepWindowZoomPayload): Promise<DesktopUserSettingsResult>;
   // Cached History names changed. Subscribers re-read with workspace/request guards.
   onHistoryNamesChanged(listener: (event: WorkspaceIdPayload) => void): () => void;
-  onSharedViewPullProgress(listener: (event: SharedViewPullProgressEvent) => void): () => void;
   // Live push: main signals the renderer when the active workspace's files
   // or history changed (settled filesystem batch recorded). Main filters by
   // each window's active workspace, so a window only hears about its own
   // workspace plus global events. The payload is additive context — a
   // subscriber may ignore it. Returns an unsubscribe function.
   onWorkspaceActivity(listener: (event: WorkspaceActivityEvent) => void): () => void;
-  onCaptureHolds(listener: (event: CaptureHoldsEvent) => void): () => void;
-  // Live push: automation runs finished, an Undo put records back, a claim
-  // failed, or a retry queued one, so run history and dataset records may
-  // have changed. A poke, not the
-  // record; the subscriber reads again, guarded by its own workspace. Returns
-  // an unsubscribe function.
-  onAutomationRunsChanged(listener: (event: { workspaceId: string }) => void): () => void;
-  // Live push: the crash report changed. A poke, not the report; the
-  // subscriber reads it again. Returns an unsubscribe function.
-  onCrashReportChanged(listener: () => void): () => void;
-  // Live push: the offline copies an account change left changed. A poke;
-  // the subscriber reads them again.
-  onCollectionCopiesLeftChanged(listener: () => void): () => void;
-  onWorkspaceTrustChanged(listener: (event: WorkspaceTrustAnswer) => void): () => void;
-  // Live push: a timed save stopped counting, because the usage record
-  // changed outside dohc. A poke; readUsageRecord reads the file again.
-  onUsageRecordStopped(listener: () => void): () => void;
-  /** The signed-in account's direct conversations changed on its server. */
-  onDirectChanged(listener: () => void): () => void;
-  // Live push: the notices listNotices returns changed. A poke, not the
-  // rows. Returns an unsubscribe function.
-  onNoticesChanged(listener: () => void): () => void;
-  // Live push: main wrote or removed a draft it set aside for this
-  // workspace, so listLiveDraftRecovery answers differently. A poke, not the
-  // drafts. Returns an unsubscribe function.
-  onLiveDraftRecoveryChanged(listener: (event: LiveDraftRecoveryChangedEvent) => void): () => void;
   onSetAsideDraftChanged(listener: (change: SetAsideDraftChange) => void): () => void;
-  // Which computer runs a workspace's schedules changed, as when a handover
-  // finished in the background.
-  onScheduleHostChanged(listener: (workspaceId: string) => void): () => void;
-  onChatDispatchNotices(listener: (event: ChatDispatchNoticesEvent) => void): () => void;
-  // Live push: this computer's agent started or stopped in a workspace this
-  // window shows.
-  onAgentRunState(listener: (event: AgentRunStateEvent) => void): () => void;
-  // Agent dispatch was paused or resumed on this computer, from any window or the tray.
-  onChatDispatchPaused(listener: (event: ChatDispatchPausedEvent) => void): () => void;
-  onAgentThreadLines(listener: (event: AgentThreadLinesEvent) => void): () => void;
-  // An agent you run started or stopped waiting for messages on this computer.
-  onAgentsListening(listener: (event: AgentsListeningEvent) => void): () => void;
-  // Main's cached personal agents changed: a read, a change, or another account.
-  onPersonalAgents(listener: (event: PersonalAgentsEvent) => void): () => void;
-  // A step started or stopped waiting for a current editor, or a share
-  // stopped a step: re-list holds and stops.
-  onAutomationHoldsChanged(listener: (event: { workspaceId: string }) => void): () => void;
-  // The automations main read from the workspace changed, or a shared view's
-  // host answered a Button check: re-read field marks and Button states.
-  onCollectionAutomationsChanged(listener: (event: { workspaceId: string }) => void): () => void;
-  onLocalAppsChanged(listener: (event: { workspaceId: string }) => void): () => void;
-  onLastSeenChanged(listener: (event: { workspaceId: string }) => void): () => void;
-  // A change to a Collection's fields or rules applied, from any window or
-  // the CLI: a page that shows that Collection reads it again.
-  onCollectionRulesChanged(listener: (event: CollectionRulesChangedEvent) => void): () => void;
-  // This computer's copy of a syncing workspace's Collection, or its saved
-  // Collections list, came up to date from the server: what shows it reads again.
-  onCollectionCopyChanged(listener: (event: CollectionCopyChangedEvent) => void): () => void;
-  // Records in a Collection on this computer changed, as through an app, the CLI, or an agent:
-  // a page that shows that Collection reads its records again.
-  onCollectionRecordsChanged(listener: (event: CollectionRecordsChangedEvent) => void): () => void;
   // A press this window made settled, or waits. Each event names its
   // workspace; a window on another workspace drops it.
   onAutomationRunSettled(listener: (event: AutomationRunSettledEvent) => void): () => void;
   onAutomationRunWaiting(listener: (event: AutomationRunWaitingEvent) => void): () => void;
-  // Live push: main signals a cloud session transition (login, logout,
-  // account switch, or a relay proving the session dead). Account-scoped
-  // renderer caches — the relay-backed share rows — refresh on this signal;
-  // the generic activity ping deliberately reaches only cheap local
-  // refreshes. The event carries the new session's key (null when signed
-  // out) so a same-account token rotation invalidates nothing. Returns an
-  // unsubscribe function.
-  // The phase completes the two-moment transition contract: "changing" is
-  // transition start (preserve same-session state, ask for nothing — the
-  // credential cache is mid-transition), "ready" is adoption end (run the
-  // one revalidation against the settled session).
-  onCloudSessionChanged(
-    listener: (event: {
-      sessionKey: string | null;
-      phase: "changing" | "ready";
-      settled: boolean;
-    }) => void,
-  ): () => void;
   // Application-menu clicks, validated against MenuCommand in the preload
   // before they reach renderer code. Returns an unsubscribe function.
   onMenuCommand(listener: (command: MenuCommand) => void): () => void;
@@ -10336,9 +10450,6 @@ export interface DohcDesktopBridge
   onWorkspacePathOpenFailed(listener: () => void): () => void;
   // This window's old window state may have changed: read it with readOldWindowState.
   onOldWindowStateChanged(listener: () => void): () => void;
-  // Auto-update state pushes from main, validated against UpdateStateEvent in
-  // the preload before they reach renderer code. Returns an unsubscribe function.
-  onUpdateState(listener: (state: UpdateStateEvent) => void): () => void;
   getUpdateState(): Promise<UpdateStateEvent>;
   // Exit rounds: before a quit proceeds or an update installs, main asks
   // every workspace window whether set-aside drafts would be lost.
@@ -10359,7 +10470,6 @@ export interface DohcDesktopBridge
   // Streamed result batches, validated batch-by-batch in the preload. Returns
   // an unsubscribe function. The searchId round-trips so the renderer drops
   // batches that belong to a superseded search.
-  onFolderAppChanged(listener: (answer: FolderAppAnswer) => void): () => void;
   onSearchResults(listener: (batch: SearchResultsEvent) => void): () => void;
   // Engine Y.Doc editor binding. The renderer mints a sessionId and
   // opens a live engine Y.Doc session for a supported live file; main constructs the

@@ -13,8 +13,8 @@ type Fields<Refused extends string = never> = z.ZodObject<
 type SocketFields = Fields<"runId">;
 
 // The socket's rule for a request from a folder others share with you: it runs,
-// is refused as an owner or a chat command, or gives the answer cliServer.ts
-// keeps for the verb.
+// is refused as an owner or a chat command, or gives the answer the desktop's
+// socketAdmission.ts keeps for the verb.
 const RECEIVED_SHARE_RULES = ["anywhere", "owner", "chat", "own-answer"] as const;
 // The socket's rule for a read-only shared view. A "refuse-…" rule refuses with
 // that kind's sentence before the workspace opens. "handler-decides" opens the
@@ -56,9 +56,11 @@ interface NoDoor {
 // One command that changes data, as each door offers it: the window's IPC row,
 // the CLI socket verb with its admission rules, the public CLI command, and the
 // desktop MCP tool. Those entries derive from it. The IPC handler, the socket
-// handler, the CLI parser, and the CLI's printed line stay hand-written, and
-// each handler keeps its own checks. The doors take different inputs on
-// purpose: the window names a run, and an agent names a thread.
+// handler, the CLI parser, and the CLI's printed line stay hand-written. Each
+// door keeps its own admission checks; what both doors share after admission,
+// such as History's undo of an agent's run, lives in that family's action
+// module in the desktop app. The doors take different inputs on purpose: the
+// window names a run, and an agent names a thread.
 export interface WriteDeclaration {
   readonly access: "write";
   readonly capabilityId: string;

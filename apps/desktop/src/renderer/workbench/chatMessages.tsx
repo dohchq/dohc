@@ -46,6 +46,10 @@ import {
   scanChatLinks,
   type MentionCandidate,
 } from "@dohc/workspace-contracts/chat-mentions";
+import {
+  continuesRun as conversationRun,
+  type RunMessage,
+} from "@dohc/workspace-contracts/conversation";
 import { fileReferenceKey, resolveFileMentionNavigationTargets } from "./chatFileMentions";
 import { showMessage } from "./chatsOnScreen";
 import {
@@ -734,8 +738,6 @@ export function MessageReactions(props: {
   );
 }
 
-const GROUP_WINDOW_MS = 5 * 60_000;
-
 export type ChatDensity = "stream" | "thread" | "narrow";
 
 // A day's line across the pane, with the day's name in the middle. The pinned
@@ -787,27 +789,22 @@ export const DENSITY = {
   },
 } as const;
 
-// Whether a message continues the run before it: the same author within
-// five minutes on the same day. Every connected agent shares the unnamed
-// agent's group, so an agent's run also needs the same name. People on a
-// relay share one group too, so two messages with different accounts never
-// join.
+// Whether a message continues the run before it, by the rule every client
+// draws runs by. A person's group is their presentation group.
 export function continuesRun(
   previous: ChatMessageRecord | undefined,
   message: ChatMessageRecord,
 ): boolean {
-  return (
-    previous !== undefined &&
-    sameChatDay(previous.createdAtMs, message.createdAtMs) &&
-    previous.authorKind === message.authorKind &&
-    previous.presentation.group === message.presentation.group &&
-    (message.authorKind !== "agent" || previous.authorDisplayName === message.authorDisplayName) &&
-    (previous.authorUserId === undefined ||
-      message.authorUserId === undefined ||
-      previous.authorUserId === message.authorUserId) &&
-    message.createdAtMs - previous.createdAtMs < GROUP_WINDOW_MS
-  );
+  return previous !== undefined && conversationRun(runOf(previous), runOf(message));
 }
+
+const runOf = (message: ChatMessageRecord): RunMessage => ({
+  createdAtMs: message.createdAtMs,
+  authorKind: message.authorKind,
+  authorDisplayName: message.authorDisplayName,
+  authorGroup: message.presentation.group,
+  authorUserId: message.authorUserId,
+});
 
 // The day pinned at the top of the list for its topmost visible row, or null.
 // A row that starts its day carries that day's divider; any other row's
@@ -856,7 +853,7 @@ export function MessageGoneLine(props: { testId: string; className?: string }) {
 
 export const ChatMessageList = memo(function ChatMessageList(props: {
   testIdPrefix: string;
-  messages: ChatMessageRecord[];
+  messages: readonly ChatMessageRecord[];
   loading: boolean;
   emptyLabel: string;
   // A chat that fills its own panel shows this picture over the label; without

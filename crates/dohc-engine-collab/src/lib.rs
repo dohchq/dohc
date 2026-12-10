@@ -57,12 +57,11 @@ pub use durable::{
     record_base_coordinate_in_tx, record_local_update, record_update_in_tx,
     reinstall_lineage_in_tx, replace_lineage_with_successor, replace_lineage_with_successor_in_tx,
     replace_reviewed_lineage_with_successor_in_tx, rewrite_bare_marker_content_kind,
-    set_aside_unclaimed_lineage_in_tx, settle, validate_remote_update, AppendOutcome,
-    BaseCoordinateRecord, BaseRelayCoordinate, ClaimOutcome, CloseOutcome, CloseProjection,
-    CompactOutcome, FileExportLane, IncomingBase, LineageClaimStatus, LineageGuard, LineageOrigin,
-    LocalAppend, LoggedBaseOrigin, LoggedUpdate, Marker, MarkerCreation, OriginationBase,
-    PersistedDoc, Regime, SettleOutcome, SuccessorAuthor, SuccessorInstallOutcome,
-    SuccessorReplacement, LOGGED_SUCCESSORS,
+    set_aside_unclaimed_lineage_in_tx, validate_remote_update, AppendOutcome, BaseCoordinateRecord,
+    BaseRelayCoordinate, ClaimOutcome, CloseOutcome, CloseProjection, CompactOutcome,
+    FileExportLane, IncomingBase, LineageClaimStatus, LineageGuard, LineageOrigin, LocalAppend,
+    LoggedBaseOrigin, LoggedUpdate, Marker, MarkerCreation, OriginationBase, PersistedDoc, Regime,
+    SuccessorAuthor, SuccessorInstallOutcome, SuccessorReplacement, LOGGED_SUCCESSORS,
 };
 pub use error::CollabError;
 pub use lease::{Lease, LeaseRegistry};

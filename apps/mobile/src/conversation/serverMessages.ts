@@ -1,5 +1,6 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { chatMentions, scanChatLinks } from "@dohc/workspace-contracts/chat-mentions";
+import { continuesRun } from "@dohc/workspace-contracts/conversation";
 import { chatWords } from "@dohc/interface-words/notices";
 import { accountDisplayNameOf } from "@dohc/security-contract/share-discussion";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
@@ -12,7 +13,7 @@ import type { LocalRow } from "./outboxMessages";
 import type { Author, Message, Segment } from "./types";
 
 // A chat's messages from the server, as the conversation draws them: under a line for each day, with a follow-up
-// from the same author within 5 minutes drawn without its avatar and byline.
+// that continues its author's run drawn without its avatar and byline.
 
 export type ConversationItem =
   | { readonly type: "day"; readonly key: string; readonly label: string }
@@ -125,6 +126,13 @@ function drawnMessage(
     author: author(entry, fills),
     at: timeOf(entry.createdAtMs),
     minute: Math.floor(entry.createdAtMs / 60_000),
+    run: {
+      createdAtMs: entry.createdAtMs,
+      authorKind: entry.authorKind,
+      authorDisplayName: entry.authorName,
+      authorGroup: entry.authorName,
+      authorUserId: entry.authorUserId,
+    },
     body: [{ text: entry.body }],
     ...(replies
       ? { replies: { count: replies.count, last: timeOf(replies.lastMs), people: [] } }
@@ -305,23 +313,6 @@ const dayKey = (ms: number) => {
   return date.getFullYear() * 10_000 + date.getMonth() * 100 + date.getDate();
 };
 
-const sameRun = (previous: Message, entry: Message) =>
-  previous.author.kind === entry.author.kind &&
-  previous.author.id === entry.author.id &&
-  entry.minute - previous.minute <= 5;
-
-/**
- * Whether a message continues the one before it, as the desktop's continuesRun decides: the same day, the same kind
- * of author with the same name, which the author's ID holds in that order, and within 5 minutes.
- */
-export function continuesRun(previous: Message | undefined, entry: Message): boolean {
-  return (
-    previous !== undefined &&
-    dayKey(previous.minute * 60_000) === dayKey(entry.minute * 60_000) &&
-    sameRun(previous, entry)
-  );
-}
-
 /** The server's messages under their days, then the messages only this phone has, each with its own byline. */
 export function conversationItems(
   messages: readonly Message[],
@@ -333,7 +324,6 @@ export function conversationItems(
   ensureFormats();
   const items: ConversationItem[] = [];
   let day: number | null = null;
-  let previousDay: number | null = null;
   for (const [index, entry] of messages.entries()) {
     const at = entry.minute * 60_000;
     const key = dayKey(at);
@@ -353,10 +343,9 @@ export function conversationItems(
       type: "message",
       key: entry.id,
       message: entry,
-      continued: previous !== undefined && previousDay === key && sameRun(previous, entry),
+      continued: entry.run !== undefined && continuesRun(previous?.run, entry.run),
       afterExtras: previous?.replies !== undefined,
     });
-    previousDay = key;
   }
   for (const [index, entry] of local.entries()) {
     const previous = index > 0 ? local[index - 1] : messages[messages.length - 1];

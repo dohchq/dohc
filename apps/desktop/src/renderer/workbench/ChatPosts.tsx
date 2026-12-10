@@ -672,7 +672,7 @@ function RunChip(props: { run: ChatRunRecord; reported?: ChatReportedAgentRecord
         ref={triggerRef}
         type="button"
         data-testid="chats-run-chip"
-        aria-label={`Details of run ${props.run.runId}`}
+        aria-label="Run details"
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={() => setOpen((current) => !current)}
@@ -683,7 +683,7 @@ function RunChip(props: { run: ChatRunRecord; reported?: ChatReportedAgentRecord
       {open ? (
         <span
           role="dialog"
-          aria-label={`Run ${props.run.runId}`}
+          aria-label="Run details"
           data-testid="chats-run-popover"
           className="dohc-popover dohc-pop-in absolute left-0 top-full z-30 mt-1 grid w-72 max-w-[calc(100vw-2rem)] gap-2 rounded-lg border border-line bg-panel p-3 text-left"
         >

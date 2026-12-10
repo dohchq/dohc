@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { makeBridge, renderShell, STORED_STATE } from "./DesktopWorkspaceShell.testHarness";
+import {
+  makeBridge,
+  renderShell,
+  STORED_STATE,
+  storedStateWithTabs,
+} from "./DesktopWorkspaceShell.testHarness";
+import { HOME_TAB_PATH } from "./workbench/workbenchState";
 import { SHORTCUTS, shortcutAccelerators, type ShortcutId } from "../shortcuts/shortcutRegistry";
 
 async function ready(platform: NodeJS.Platform = "win32") {
@@ -52,5 +58,48 @@ describe.each(["win32", "darwin"] as const)("%s shell shortcuts", (platform) => 
       expect(screen.queryByTestId("new-page")).toBeNull();
       expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
     }
+  });
+  describe("Ctrl+F outside a page's text", () => {
+    const find = () => keyEvent(SHORTCUTS["editor-find"].accelerators[0], "win32");
+
+    it("focuses the view's own search field, else opens Search", async () => {
+      renderShell(makeBridge(Promise.resolve(storedStateWithTabs([HOME_TAB_PATH])), "win32"));
+      await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
+      const search = document.createElement("div");
+      search.setAttribute("role", "search");
+      const field = search.appendChild(document.createElement("input"));
+      screen.getByTestId("editor-group-primary").append(search);
+      const own = find();
+      fireEvent(window, own);
+      expect(own.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(field);
+
+      // A paused Collection turns its field off.
+      field.disabled = true;
+      fireEvent(window, find());
+      await screen.findByTestId("search-input");
+    });
+
+    it("opens the page's find from its tab", async () => {
+      await ready("win32");
+      await waitFor(() =>
+        expect(document.querySelector(".dohc-tiptap-editor .ProseMirror")).toBeTruthy(),
+      );
+      const tab = screen.getByTestId("tab-b.md");
+      tab.focus();
+      fireEvent(tab, find());
+      await screen.findByRole("search", { name: "Find and replace" });
+    });
+
+    it("leaves it to a modal", async () => {
+      await ready("win32");
+      const modal = document.body.appendChild(document.createElement("div"));
+      modal.setAttribute("aria-modal", "true");
+      const event = find();
+      fireEvent(window, event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(screen.queryByTestId("search-input")).toBeNull();
+      modal.remove();
+    });
   });
 });

@@ -903,7 +903,7 @@ function createTableDragPreview(view: EditorView, band: TableBand, index: number
   const ownerDocument = view.dom.ownerDocument;
   const host = shadowHost(view);
   const preview = ownerDocument.createElement("div");
-  preview.className = "dohc-table-drag-preview";
+  preview.className = "dohc-table-drag-preview dohc-popover";
   preview.textContent = `⠿  ${band === "row" ? "Row" : "Column"} ${index + 1}`;
   host.appendChild(preview);
   return preview;

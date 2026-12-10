@@ -20,7 +20,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { prefersReducedMotion } from "../reducedMotion";
+import { EASE, MOTION, prefersReducedMotion } from "../reducedMotion";
 
 // A tab's name in the strip. The start surface's Recent uses it too, so the
 // two always agree.
@@ -40,8 +40,6 @@ const SPLIT_RIGHT = COMMAND_ROWS["new-editor-group-right"].label;
 const CORNER_RADIUS = 8;
 const MORPH_RANGE = 20;
 const DRAG_THRESHOLD = 4;
-const SETTLE_MS = 160;
-const SETTLE_EASING = "cubic-bezier(0.2, 0.8, 0.3, 1)";
 
 export function cornerRadius(distance: number): number {
   return CORNER_RADIUS * Math.min(1, Math.max(0, distance / MORPH_RANGE));
@@ -354,8 +352,8 @@ function settleTab(tab: HTMLElement, visualLeft: number) {
     return;
   }
   const animation = tab.animate([{ transform: `translateX(${delta}px)` }, { transform: "none" }], {
-    duration: SETTLE_MS,
-    easing: SETTLE_EASING,
+    duration: MOTION.move,
+    easing: EASE.settle,
   });
   settling.set(tab, animation);
   animation.addEventListener("finish", () => settling.delete(tab));
@@ -992,8 +990,8 @@ export const EditorTabs = memo(function EditorTabs(props: {
     };
   }, [drag, props.tabs, props.activeTab]);
   // The tab list ends with the group's own actions. Split right and
-  // Share file are always here, because a narrow group hides their buttons
-  // (NARROW_GROUP_HIDDEN). Share sits next to Close group. Their ids start
+  // Share… are always here, because a narrow group hides their buttons
+  // (NARROW_GROUP_HIDDEN). Share sits next to Close editor group. Their ids start
   // with "/", which no tab's path does.
   const { onShare, onCloseGroup: closeGroup, activeTab, groupId } = props;
   const platform = window.dohcDesktop?.platform;
@@ -1013,7 +1011,7 @@ export const EditorTabs = memo(function EditorTabs(props: {
       ? [
           {
             id: "/share",
-            label: "Share file",
+            label: "Share…",
             icon: <Share2 size={14} aria-hidden />,
             onSelect: () => onShare(activeTab),
           },
@@ -1023,7 +1021,7 @@ export const EditorTabs = memo(function EditorTabs(props: {
       ? [
           {
             id: "/close-group",
-            label: "Close group",
+            label: "Close editor group",
             icon: <X size={14} aria-hidden />,
             onSelect: () => closeGroup(groupId),
           },
@@ -1245,7 +1243,7 @@ export const EditorTabs = memo(function EditorTabs(props: {
         />
       </div>
       {/* Overflow affordance: every open tab, reachable even when the strip
-          scrolls, then Close group. The list is placed against the window,
+          scrolls, then Close editor group. The list is placed against the window,
           so the strip's scroller cannot clip it. */}
       {!empty ? (
         <Menu

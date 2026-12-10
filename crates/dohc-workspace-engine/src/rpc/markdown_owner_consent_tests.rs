@@ -1,4 +1,4 @@
-use super::super::ydoc::YdocSession;
+use super::super::live_session::YdocSession;
 use super::*;
 use dohc_engine_collab::live_update_application::{ImportedOwnerActivation, ImportedOwnerSource};
 use dohc_engine_collab::markdown_write_safety::MarkdownConversionConsent;

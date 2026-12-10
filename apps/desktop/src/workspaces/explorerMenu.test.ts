@@ -60,6 +60,7 @@ describe("a share view", () => {
       }
       expect(commands({ kind: "file", shareView: view })).toEqual([
         "pin",
+        "copy-path",
         "export-zip",
         "open-externally",
       ]);

@@ -10,13 +10,13 @@ use crate::rpc::chats::dispatch::CHAT_DISPATCH_MAX_ATTEMPTS;
 use crate::rpc::error::map_root_binding;
 use crate::rpc::error::map_runtime;
 use crate::rpc::error::workspace_unavailable;
+use crate::rpc::live_session::YdocSession;
 use crate::rpc::relay::RelayOpenParams;
 use crate::rpc::request::OperationCancellation;
 use crate::rpc::request::after_landing;
 use crate::rpc::request::now_ms;
 use crate::rpc::request::parse;
 use crate::rpc::request::validated_author;
-use crate::rpc::ydoc::YdocSession;
 use dohc_engine_protocol::error::ErrorCode;
 use dohc_engine_protocol::error::WireError;
 use dohc_engine_protocol::transport::ProgressSink;
@@ -112,7 +112,7 @@ pub(crate) struct OpenWorkspace {
     pub(super) pulls_in_flight: std::sync::atomic::AtomicUsize,
     /// Closes whose session ended but whose file write did not land, by
     /// session id. A retried close reports them until the write lands.
-    pub(super) unfinished_closes: super::ydoc::UnfinishedCloses,
+    pub(super) unfinished_closes: super::live_session::UnfinishedCloses,
     /// What this binding's last open that writes prepared in `.dohc/local`.
     /// On Windows it holds the folder until the binding closes.
     local_state: Mutex<Option<root_binding::LocalState>>,

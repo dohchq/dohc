@@ -9,8 +9,6 @@ import {
 import { nameSlug } from "@dohc/workspace-contracts/names";
 import { constantTimeHashEqual } from "../linkSecurity";
 import { personalAgentOrigin } from "../relayLogInputs";
-import { authorizeShareGrantAction } from "../shareAuthorization";
-import { isWorkspaceSelector } from "../shareFilter";
 import type { WorkspaceShareSelector } from "../workspaceReach";
 import { accountIsFenced, workspaceIsDeleted } from "./accountDeletion";
 import {
@@ -33,7 +31,8 @@ import { capReach } from "./memberReach";
 import { advanceNoticeHead, noticePersonalAgentSignedIn } from "./notices";
 import { nullableText } from "./rows";
 import type { SqliteDb } from "./types";
-import { getWorkspaceMembership, workspaceMemberGrantId } from "./workspaceMembers";
+import { getWorkspaceMembership } from "./workspaceMembers";
+import { memberShare } from "./workspaceStanding";
 import { workspaceIsOwnedBy } from "./workspaces";
 
 export const PERSONAL_AGENT_ID = /^p-[a-z2-7]{26}$/u;
@@ -358,20 +357,7 @@ function joinedSelector(
   userId: string,
   workspaceId: string,
 ): WorkspaceShareSelector | null {
-  if (workspaceIsDeleted(storage, workspaceId)) return null;
-  const grantId = workspaceMemberGrantId(storage, workspaceId, userId);
-  if (grantId === null) return null;
-  const current = authorizeShareGrantAction({
-    storage,
-    grantId,
-    principal: { kind: "user", userId },
-    action: "read",
-  });
-  return current.ok &&
-    current.share.workspaceId === workspaceId &&
-    isWorkspaceSelector(current.effectiveSelector)
-    ? current.effectiveSelector
-    : null;
+  return memberShare(storage, workspaceId, userId, "read")?.selector ?? null;
 }
 
 function lowerLevel(a: PersonalReachLevel, b: PersonalReachLevel): PersonalReachLevel {

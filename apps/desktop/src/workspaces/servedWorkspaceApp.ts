@@ -37,14 +37,15 @@ export async function loadServedWorkspaceApp(input: {
   if (!row || !row.active || row.authorityRevision !== readiness.authorityRevision)
     throw new Error("This app changed while dohc checked it. Try again.");
   const candidate = parseAppPublicationCandidate(row.candidate, APP_PUBLICATION_LIMITS);
-  const files = [];
-  for (const file of candidate.files) {
-    const bytes = await input.relayBytes(
-      `${base}/backend/blobs/${file.sha256}?authorityRevision=${row.authorityRevision}`,
-    );
-    if (bytes.byteLength !== file.byteLength || sha256(bytes) !== file.sha256)
-      throw new Error("The server's copy of this app does not match its manifest.");
-    files.push({ ...file, bytes });
-  }
+  const files = await Promise.all(
+    candidate.files.map(async (file) => {
+      const bytes = await input.relayBytes(
+        `${base}/backend/blobs/${file.sha256}?authorityRevision=${row.authorityRevision}`,
+      );
+      if (bytes.byteLength !== file.byteLength || sha256(bytes) !== file.sha256)
+        throw new Error("The server's copy of this app does not match its manifest.");
+      return { ...file, bytes };
+    }),
+  );
   return { readiness, served: { authorityRevision: row.authorityRevision, candidate, files } };
 }

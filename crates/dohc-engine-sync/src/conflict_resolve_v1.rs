@@ -4086,14 +4086,10 @@ fn reviewed_successor(
         if !doc.has_pending_dependencies() {
             let projection = doc
                 .project(content_kind)
-                .map_err(map_successor_collab_error)?
+                .map_err(map_successor_collab_error)?;
+            let text = doc
+                .settled_markdown(projection, || Ok::<_, SyncError>(Some(stored_text)), None)?
                 .content;
-            let text = if content_kind == ContentKind::Richdoc {
-                doc.settled_markdown_source(&projection, || Ok::<_, SyncError>(Some(stored_text)))?
-                    .unwrap_or(projection)
-            } else {
-                projection
-            };
             if let Some(incoming) = conflict.incoming.snapshot.as_mut() {
                 incoming.blob_sha256 = dohc_engine_storage::hex_sha256(text.as_bytes());
                 incoming.text = text;

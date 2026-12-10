@@ -1,9 +1,9 @@
 //! The durable Y.Doc cache: the content-addressed update log, folded snapshots,
-//! convergence-neutral compaction, the base-once replicated lineage, and the
-//! settle pipeline. Every write goes through the storage crate's single owned
-//! connection via `write_with` (one `BEGIN IMMEDIATE` per durable step,
-//! consulting the named storage fault points), and every reconstruct reads the
-//! content-addressed blobs the log/snapshots reference.
+//! convergence-neutral compaction, and the base-once replicated lineage. Every
+//! write goes through the storage crate's single owned connection via
+//! `write_with` (one `BEGIN IMMEDIATE` per durable step, consulting the named
+//! storage fault points), and every reconstruct reads the content-addressed
+//! blobs the log/snapshots reference.
 //!
 //! ## Two regimes (never conflated — plan correction)
 //!
@@ -16,10 +16,8 @@
 //! peer bootstraps from the persisted lineage.
 
 use dohc_engine_domain::ChangeAttribution;
-use dohc_engine_storage::text;
 use dohc_engine_storage::{
-    enqueue_job, put_binary_blob, put_binary_blob_with_sha, EngineStore, FaultInjector,
-    MaterializationJobSpec, Preimage, StorageError, TxnOutcome,
+    put_binary_blob, put_binary_blob_with_sha, EngineStore, FaultInjector, StorageError, TxnOutcome,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
@@ -27,7 +25,7 @@ use crate::doc_cache::{GateBaseProbe, GateBaseSource, ServedGateBase, WriterDocC
 use crate::error::CollabError;
 use crate::limits::{DEFAULT_COMPACTION_THRESHOLD, MAX_YDOC_UPDATE_BYTES};
 use crate::replay_parity::validate_replay_parity_with_scratch;
-use crate::ydoc::{ContentKind, Projection, SuccessorBase, Ydoc};
+use crate::ydoc::{ContentKind, SuccessorBase, Ydoc};
 use crate::DocKey;
 
 /// Which durability regime a lineage lives under.
@@ -308,20 +306,6 @@ pub enum SuccessorInstallOutcome {
     Replayed {
         successor_claim_id: String,
     },
-}
-
-/// The outcome of a settle.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SettleOutcome {
-    /// The artifact content projection with provenance.
-    pub projection: Projection,
-    /// The durable materialization job id (deterministic; a crash-retry with the
-    /// same content is an idempotent no-op).
-    pub job_id: String,
-    /// Lowercase-hex sha-256 of the projected content (its `binary_blobs` key).
-    pub content_sha256: String,
-    /// True when the job was already enqueued for this content+generation.
-    pub deduped: bool,
 }
 
 /// The outcome of a session close (regime-dependent).
@@ -2327,18 +2311,16 @@ fn validate_successor_base(
             .collect();
         folded.portable_json_with_asset_bytes(&asset_bytes)?
     } else {
-        let projection = doc.project(successor.content_kind)?.content;
-        if successor.content_kind == ContentKind::Richdoc {
-            let result = doc
-                .markdown_source_reference()
-                .and_then(|reference| doc.markdown_source(&reference));
-            // The same transaction installs this result as last_settled_sha.
-            // Matching digests alone cannot prove that source rebuilds the doc.
-            doc.settled_markdown_source(&projection, || Ok::<_, CollabError>(result))?
-                .unwrap_or(projection)
-        } else {
-            projection
-        }
+        let projection = doc.project(successor.content_kind)?;
+        // The same transaction installs this result as last_settled_sha.
+        // Matching digests alone cannot prove that source rebuilds the doc.
+        let result = || {
+            Ok::<_, CollabError>(
+                doc.markdown_source_reference()
+                    .and_then(|reference| doc.markdown_source(&reference)),
+            )
+        };
+        doc.settled_markdown(projection, result, None)?.content
     };
     let observed_result = crate::hex_sha256(projected.as_bytes());
     if observed_result != successor.result_sha256 {
@@ -2876,123 +2858,6 @@ pub fn encode_origination_base_in_tx(
     Ok(Some(OriginationBase {
         base: doc.encode_full_state(),
     }))
-}
-
-/// Settle: project the reconstructed Y.Doc to artifact content (with provenance),
-/// content-address the projection in `binary_blobs`, and enqueue a durable
-/// materialization job in the same transaction.
-///
-/// **Clock-independent exactly-once.** The generation is a durable, monotone
-/// per-doc `settle_seq` (never the wall clock): a re-settle of unchanged content
-/// reuses the current generation (idempotent no-op even if the clock advanced —
-/// a crash-retry dedups); a settle of changed content bumps the generation (so a
-/// content revert re-materializes, and a newer settle supersedes an older
-/// on-disk generation for the path). The job id is deterministic in `(key,
-/// content sha, generation)` and dedup-guarded, so a crash after commit but
-/// before ack replays exactly-once regardless of the clock.
-pub fn settle(
-    store: &mut EngineStore,
-    key: &DocKey,
-    target_path: &str,
-    faults: &dyn FaultInjector,
-    now_ms: i64,
-) -> Result<TxnOutcome<SettleOutcome>, CollabError> {
-    store.read_with(|conn| crate::owner_outbox::require_ordinary_settlement(conn, key))?;
-    let persisted = match load_persisted(store, key)? {
-        Some(p) => p,
-        None => return Err(CollabError::NoMarker),
-    };
-    let projection = persisted.doc.project(persisted.marker.content_kind)?;
-    let content_bytes = projection.content.clone().into_bytes();
-    let content_sha = crate::hex_sha256(&content_bytes);
-    let sv_bytes = persisted.doc.encode_state_vector();
-
-    store.write_with(faults, |tx| {
-        crate::owner_outbox::require_ordinary_settlement(tx, key)?;
-        crate::live_update_application::require_restore_open(tx, key)?;
-        text::put_projection(tx, &content_bytes, &content_sha)?;
-        put_binary_blob(tx, &sv_bytes)?;
-
-        let (settle_seq, last_sha): (i64, Option<String>) = tx
-            .query_row(
-                "SELECT settle_seq, last_settled_sha FROM ydoc_docs \
-                 WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
-                rusqlite::params![key.workspace_id, key.version_id, key.object_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(map_sql)?
-            .ok_or(CollabError::NoMarker)?;
-        // Unchanged content reuses the current generation (idempotent); changed
-        // content bumps it. Clock-free either way.
-        let content_changed = last_sha.as_deref() != Some(content_sha.as_str());
-        let generation = if content_changed {
-            settle_seq + 1
-        } else {
-            settle_seq
-        };
-        let job_id = crate::hex_sha256(
-            format!(
-                "{}\0{}\0{}\0{}\0{}",
-                key.workspace_id, key.version_id, key.object_id, content_sha, generation
-            )
-            .as_bytes(),
-        );
-
-        // Dedup: a job with this deterministic id already present ⇒ exactly-once.
-        let already: Option<i64> = tx
-            .query_row(
-                "SELECT 1 FROM materialization_jobs WHERE job_id = ?1",
-                [&job_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(map_sql)?;
-        if already.is_some() {
-            return Ok(SettleOutcome {
-                projection: projection.clone(),
-                job_id: job_id.clone(),
-                content_sha256: content_sha.clone(),
-                deduped: true,
-            });
-        }
-        enqueue_job(
-            tx,
-            &MaterializationJobSpec {
-                job_id: job_id.clone(),
-                workspace_id: key.workspace_id.clone(),
-                target_path: target_path.to_string(),
-                content_sha256: content_sha.clone(),
-                preimage: match &last_sha {
-                    Some(sha) => Preimage::Present(sha.clone()),
-                    None => Preimage::Absent,
-                },
-                target_generation: generation,
-                now_ms,
-            },
-        )?;
-        if content_changed {
-            tx.execute(
-                "UPDATE ydoc_docs SET settle_seq = ?4, last_settled_sha = ?5, updated_at_ms = ?6 \
-                 WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
-                rusqlite::params![
-                    key.workspace_id,
-                    key.version_id,
-                    key.object_id,
-                    generation,
-                    content_sha,
-                    now_ms,
-                ],
-            )
-            .map_err(map_sql)?;
-        }
-        Ok(SettleOutcome {
-            projection: projection.clone(),
-            job_id: job_id.clone(),
-            content_sha256: content_sha.clone(),
-            deduped: false,
-        })
-    })
 }
 
 /// Projection and optional seed-source bytes verified by the filesystem-owning caller.

@@ -359,6 +359,76 @@ describe("dohc/app", () => {
     client.close();
   });
 
+  it("returns the same query state while nothing about the read changes", async () => {
+    const fake = makeFakePort();
+    const client = createAppClient({ port: fake.port });
+    const seen: unknown[] = [];
+    function Reader({ tick }: { tick: number }) {
+      seen.push(useDatasetQuery("list", { month: "2026-11" }));
+      return <span>{tick}</span>;
+    }
+    const view = (tick: number) => (
+      <AppProvider client={client}>
+        <Reader tick={tick} />
+      </AppProvider>
+    );
+    const { rerender } = render(view(0));
+    fake.reply({
+      id: fake.sent[0]!.id,
+      ok: true,
+      value: { result: [1], revision: 1, replayed: false },
+    });
+    await waitFor(() => expect((seen.at(-1) as { data?: unknown }).data).toEqual([1]));
+    const settled = seen.at(-1);
+    for (let tick = 1; tick <= 3; tick++) rerender(view(tick));
+    expect(seen.slice(-3).every((state) => state === settled)).toBe(true);
+    expect(fake.sent).toHaveLength(1);
+  });
+
+  it("handles unserializable query inputs without throwing during render", async () => {
+    const fake = makeFakePort();
+    const client = createAppClient({ port: fake.port });
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+
+    function QueryProbe({ input, enabled }: { input: unknown; enabled: boolean }) {
+      const query = useDatasetQuery("probe", input, { enabled });
+      return (
+        <div>
+          <span>loading:{String(query.loading)}</span>
+          <span>err:{query.error?.status ?? "none"}</span>
+        </div>
+      );
+    }
+
+    const { rerender } = render(
+      <AppProvider client={client}>
+        <QueryProbe input={circular} enabled={false} />
+      </AppProvider>,
+    );
+    expect(screen.getByText("loading:false")).toBeTruthy();
+    expect(screen.getByText("err:none")).toBeTruthy();
+    expect(fake.sent).toHaveLength(0);
+
+    rerender(
+      <AppProvider client={client}>
+        <QueryProbe input={circular} enabled />
+      </AppProvider>,
+    );
+    await waitFor(() => expect(screen.getByText("err:400")).toBeTruthy());
+    expect(screen.getByText("loading:false")).toBeTruthy();
+    expect(fake.sent).toHaveLength(0);
+
+    rerender(
+      <AppProvider client={client}>
+        <QueryProbe input={() => {}} enabled />
+      </AppProvider>,
+    );
+    await waitFor(() => expect(screen.getByText("err:400")).toBeTruthy());
+    expect(fake.sent).toHaveLength(0);
+    client.close();
+  });
+
   it("snapshots original operation and preserves overlapping uncertain mutation retry keys", async () => {
     const fake = makeFakePort();
     const client = createAppClient({ port: fake.port });

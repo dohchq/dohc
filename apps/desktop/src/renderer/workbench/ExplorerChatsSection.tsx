@@ -4,7 +4,7 @@ import { archivedChatsFor, hiddenChatsFor } from "../../settings/archivedChats";
 import type { DesktopUserSettings } from "../../settings/userSettings";
 import type { ChatUnreadSnapshot } from "../shell/chatUnread";
 import { chatEditorPath } from "../shell/chatsNav";
-import { ROW_PRESS } from "../ui/controls";
+import { ROW_PRESS, SectionActionButton } from "../ui/controls";
 import { AgentGlyph } from "../ui/KindGlyph";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { middleClick } from "../ui/middleClick";
@@ -14,7 +14,7 @@ import {
   type ActiveChatFilter,
   type SettingsAgent,
 } from "./agentChat";
-import { NavRow, SectionActionButton } from "./ChatNavRow";
+import { NavRow } from "./ChatNavRow";
 import { UnreadPill } from "./ChatsControls";
 import type { ChatsNav } from "./ChatsView";
 import { directPersonName, useDirectConversations } from "./directConversations";
@@ -200,19 +200,9 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
             width={200}
             menuTestId="explorer-chats-add-menu"
             trigger={(trigger) => (
-              <button
-                ref={trigger.ref}
-                type="button"
-                data-testid="explorer-chats-add"
-                aria-label="New chat"
-                title="New chat"
-                aria-haspopup={trigger["aria-haspopup"]}
-                aria-expanded={trigger["aria-expanded"]}
-                onClick={trigger.onClick}
-                className="grid size-6 shrink-0 place-items-center rounded text-subtle group-hover:text-muted hover:bg-hover hover:text-ink"
-              >
+              <SectionActionButton {...trigger} testId="explorer-chats-add" label="New chat">
                 <Plus size={13} aria-hidden />
-              </button>
+              </SectionActionButton>
             )}
           />
         ) : createItems.length === 1 && props.onNewGroup ? (

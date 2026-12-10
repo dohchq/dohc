@@ -1,3 +1,4 @@
+import { HOVER_INTENT_MS } from "../reducedMotion";
 import type { ReactNode } from "react";
 import { recordLabel } from "@dohc/collection-views/record-label";
 import type { RelationChipTarget } from "@dohc/collection-views";
@@ -189,7 +190,7 @@ export function RelationPeekCard(props: {
 }) {
   return (
     <PeekCard
-      hoverDelayMs={180}
+      hoverDelayMs={HOVER_INTENT_MS}
       className="max-w-full min-w-0"
       cardTestId="relation-peek-card"
       content={() => (

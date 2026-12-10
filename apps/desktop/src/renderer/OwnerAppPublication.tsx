@@ -2016,7 +2016,12 @@ function PublicationDialog(
             >
               {title}
             </h2>
-            <IconButton aria-label="Close" disabled={committing} onClick={props.onClose}>
+            <IconButton
+              aria-label="Close"
+              title="Close"
+              disabled={committing}
+              onClick={props.onClose}
+            >
               <X size={14} aria-hidden />
             </IconButton>
             <div className="col-span-2 col-start-2 mt-1 flex min-w-0 items-center gap-3 text-[12px] text-muted empty:hidden">
@@ -2643,6 +2648,9 @@ function PublicationDialog(
                     <ul className="m-0 mt-3 list-none space-y-3 p-0">
                       {publications.map((publication) => {
                         const directAppUrl = publicationAppUrl(publication);
+                        const audience = publication.grantId
+                          ? linkName(publication.grantId)
+                          : MEMBERS_LABEL;
                         return (
                           <li
                             key={publication.publicationId}
@@ -2650,10 +2658,7 @@ function PublicationDialog(
                           >
                             <div className="min-w-0 text-[12px] text-muted">
                               <p className="m-0 break-all">
-                                {publication.grantId
-                                  ? linkName(publication.grantId)
-                                  : MEMBERS_LABEL}{" "}
-                                ·{" "}
+                                {audience} ·{" "}
                                 {publication.operatorTakedown
                                   ? "Disabled by server operator"
                                   : !publication.linkCurrent
@@ -2772,7 +2777,7 @@ function PublicationDialog(
                               {publication.collectionCapability ? (
                                 <SecondaryButton
                                   disabled={!!busy || responsesBusy}
-                                  aria-label={`Revoke Collection access ${publication.publicationId}`}
+                                  aria-label={`Revoke Collection access for ${audience}`}
                                   onClick={() => setPendingRevoke(publication)}
                                 >
                                   {busy === "revokeCollection" &&
@@ -2784,7 +2789,7 @@ function PublicationDialog(
                               {publication.active ? (
                                 <SecondaryButton
                                   disabled={!!busy || responsesBusy}
-                                  aria-label={`Unpublish ${publication.publicationId}`}
+                                  aria-label={`Unpublish for ${audience}`}
                                   onClick={() => setPendingWithdraw([publication])}
                                 >
                                   {busy === "withdraw" &&

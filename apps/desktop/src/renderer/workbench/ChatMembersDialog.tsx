@@ -27,7 +27,7 @@ import {
   MENU_ROW_TONE,
   movedPointer,
 } from "../ui/Menu";
-import { useRadioGroup } from "../ui/SegmentedControl";
+import { SEGMENT_TRACK, segmentOption, useRadioGroup } from "../ui/SegmentedControl";
 import { ChatAvatar } from "./ChatAvatar";
 import { neutralPresentation } from "./actorPresentation";
 import { ShareReadFailureNotice, type ShareReadFailure } from "./ChatsControls";
@@ -642,18 +642,14 @@ function AddPeople(props: {
         role="radiogroup"
         aria-label="Access"
         onKeyDown={group.onKeyDown}
-        className="flex self-start rounded-lg border border-line bg-panel-2 p-0.5"
+        className={`flex self-start ${SEGMENT_TRACK}`}
       >
         {ACCESS.map((option, index) => (
           <button
             key={option.value}
             {...group.radio(index)}
             data-testid={option.value === "view" ? "chats-share-readonly" : "chats-share-canpost"}
-            className={`rounded-md px-2.5 py-1 text-xs transition-colors disabled:opacity-50 ${
-              access === option.value
-                ? "bg-bg text-ink shadow-sm"
-                : "text-muted enabled:hover:text-ink"
-            }`}
+            className={`px-2.5 py-1 text-xs ${segmentOption(access === option.value)}`}
           >
             {option.label}
           </button>

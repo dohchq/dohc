@@ -1,3 +1,4 @@
+import { HOVER_INTENT_MS } from "./reducedMotion";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link2, Paperclip, Pencil } from "lucide-react";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
@@ -187,7 +188,7 @@ export function ResourceCell(props: {
                   className="inline-flex max-w-full min-w-0 shrink-0"
                 >
                   <PeekCard
-                    hoverDelayMs={180}
+                    hoverDelayMs={HOVER_INTENT_MS}
                     cardTestId="relation-peek-card"
                     content={() => <TransactionalRelationPeekBody target={peek} value={entry} />}
                   >

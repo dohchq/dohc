@@ -9,7 +9,7 @@ import type {
   ListFileChatsResponse,
 } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
-import { EmptyState, RetryRow } from "../ui/controls";
+import { EmptyState, RetryRow, SectionActionButton } from "../ui/controls";
 import { PendingState } from "../ui/PendingState";
 import {
   AboutAccess,
@@ -19,7 +19,6 @@ import {
   AboutLinks,
   AboutNote,
   AboutSection,
-  AboutSectionAction,
   type AboutFile,
   type AboutNotices,
   type AboutSectionId,
@@ -936,12 +935,13 @@ export function LinkedChatsPanel(props: {
           toggleRef={toggles.chats}
           actions={
             canComment ? (
-              <AboutSectionAction
+              <SectionActionButton
                 testId="linked-chat-new"
                 label="Comment on this file"
-                icon={Plus}
                 onClick={startComment}
-              />
+              >
+                <Plus size={13} aria-hidden />
+              </SectionActionButton>
             ) : null
           }
         >

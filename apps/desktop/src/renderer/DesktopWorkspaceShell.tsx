@@ -44,6 +44,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import type {
   CaptureFileHold,
   ResolveAutomationControlsResult,
@@ -339,7 +340,7 @@ import { OpenSharedView, shareLevel, type MountedShare } from "./OpenSharedView"
 import { addedShareNotice, editCopyAt, useOpenShareToEdit } from "./shell/shareCopyEdit";
 import { levelChangedWords, levelMark, youCan } from "./workbench/membershipWords";
 import { shareSenderParts } from "./ShareSender";
-import { Overlay } from "./Overlay";
+import { dialogPanel, Overlay } from "./Overlay";
 import { ShareHandoffSurface, type HandoffChatsOutcome } from "./ShareHandoffSurface";
 import { DEFAULT_SETTINGS_SECTION, type SettingsSectionId } from "./settings/settingsRegistry";
 import type { AgentsOpen } from "./settings/AgentList";
@@ -453,6 +454,7 @@ import {
 } from "./workbench/invitationOutcome";
 import {
   parseTab,
+  tabFilePath,
   TAB_KINDS,
   activeGroup,
   activeTabPath,
@@ -7288,6 +7290,7 @@ function WorkspaceShell(props: {
   const runWorkbenchMenuCommand = useCallback(
     (command: WorkbenchMenuCommand, path?: string, groupId?: string) => {
       const targetGroupId = groupId ?? wbRef.current.activeEditorGroup;
+      const shown = path ? tabFilePath(parseTab(path)) : null;
       if (command === "close-tab" && path) {
         closeFileTab(targetGroupId, path);
       } else if (command === "close-other-tabs" && path) {
@@ -7296,13 +7299,10 @@ function WorkspaceShell(props: {
         moveTabIntoNewGroup(targetGroupId, path);
       } else if (command === "close-editor-group") {
         closeGroupAfterFlush(targetGroupId);
-      } else if (command === "copy-path" && path && !TAB_KINDS[parseTab(path).kind].virtual) {
-        void navigator.clipboard?.writeText(path);
-      } else if (command === "show-in-explorer" && path) {
-        const tab = parseTab(path);
-        const appRoot = tab.kind === "site" ? tab.siteRoot : null;
-        if (appRoot !== null) showPathInExplorer(appRoot, true);
-        else if (!TAB_KINDS[tab.kind].virtual) showPathInExplorer(path);
+      } else if (command === "copy-path" && shown) {
+        void navigator.clipboard?.writeText(shown);
+      } else if (command === "show-in-explorer" && shown) {
+        showPathInExplorer(shown, shown !== path);
       } else if (command === "open-history") {
         openHistoryView();
       } else if (command === "connect-cloud") {
@@ -7332,11 +7332,13 @@ function WorkspaceShell(props: {
 
   const showWorkbenchMenu = useCallback(
     async (context: "tab" | "status", path?: string, groupId?: string) => {
+      // Main offers Copy path and Show in Files only for a tab that shows a file or folder.
+      const shown = path ? tabFilePath(parseTab(path)) : null;
       try {
         const command = await bridge().showWorkbenchMenu({
           workspaceId,
           context,
-          ...(path ? { path } : {}),
+          ...(shown ? { path: shown } : {}),
           ...(groupId ? { groupId } : {}),
           ...(context === "tab"
             ? { canCloseEditorGroup: wbRef.current.editorGroups.length > 1 }
@@ -7783,7 +7785,11 @@ function WorkspaceShell(props: {
         if (activeSharePath) onSharePath(activeSharePath);
       },
       "toggle-about": () => mutateWb(toggleAbout),
-      "show-explorer": () => mutateWb((state) => showView(state, "explorer")),
+      // Unlike the rail button, the command takes focus to the tree.
+      "show-explorer": () => {
+        flushSync(() => mutateWb((state) => showView(state, "explorer")));
+        document.querySelector<HTMLElement>('[role="tree"] [tabindex="0"]')?.focus();
+      },
       "show-chats": openChatsTab,
       "show-search": () => {
         if (wbRef.current.sidebarVisible && wbRef.current.activeView === "search") {
@@ -7968,6 +7974,31 @@ function WorkspaceShell(props: {
         if (hasBlockingModal()) return;
         event.preventDefault();
         runCommand("toggle-markdown-source");
+        return;
+      }
+      // Ctrl+F that no view took: the active page's find, even from its title
+      // or the tab strip, else the view's own search field, else Search.
+      if (
+        !event.repeat &&
+        !event.isComposing &&
+        !event.defaultPrevented &&
+        matchesShortcut(event, "editor-find", platform)
+      ) {
+        if (hasBlockingModal()) return;
+        event.preventDefault();
+        const group = document.querySelector(
+          `[data-editor-group-id="${CSS.escape(wbRef.current.activeEditorGroup)}"]`,
+        );
+        const page =
+          commandContext.activeDocumentKind === "markdown"
+            ? group?.querySelector(".dohc-tiptap-editor")
+            : null;
+        const field = group?.querySelector<HTMLInputElement>('[role="search"] input:enabled');
+        if (page) sendToFocusedEditor("editor-find", page);
+        else if (field) {
+          field.focus();
+          field.select();
+        } else runCommand("show-search");
         return;
       }
       // Typing matches no chord, so a keystroke never pays for the page-wide
@@ -10871,17 +10902,17 @@ function WorkspaceShell(props: {
                                       </span>
                                       {/* Submitting is reversible, so the reverse path is
                           visible for as long as it exists. */}
-                                      <button
-                                        type="button"
+                                      <SecondaryButton
+                                        size="row"
                                         data-testid="share-changes-withdraw"
                                         disabled={shareChangesSubmitting}
                                         onClick={() =>
                                           void withdrawShareChanges(myShareChange.proposalId)
                                         }
-                                        className="shrink-0 rounded border border-line bg-panel px-2 py-0.5 text-[12px] text-muted hover:text-ink disabled:opacity-50"
+                                        className="shrink-0"
                                       >
                                         Withdraw
-                                      </button>
+                                      </SecondaryButton>
                                     </>
                                   ) : null}
                                 </span>
@@ -10926,25 +10957,25 @@ function WorkspaceShell(props: {
                                       .join(" ")}
                                   </span>
                                 ) : null}
-                                <button
-                                  type="button"
+                                <SecondaryButton
+                                  size="row"
                                   data-testid="share-changes-send"
                                   disabled={shareChangesSubmitting || !workspaceIsReady}
                                   onClick={() => void sendShareChanges()}
-                                  className="flex shrink-0 items-center gap-1.5 rounded border border-line bg-panel px-2 py-0.5 text-[12px] text-muted hover:text-ink disabled:opacity-50"
+                                  className="shrink-0"
                                 >
                                   <Send size={12} aria-hidden />
                                   {shareChangesSubmitting ? "Sending…" : "Send changes"}
-                                </button>
+                                </SecondaryButton>
                               </>
                             ) : null}
                             {!shareViewEnded && !shareViewDamaged && !membershipView ? (
-                              <button
-                                type="button"
+                              <SecondaryButton
+                                size="row"
                                 data-testid="shared-view-refresh"
                                 disabled={shareRefreshing || !workspaceIsReady}
                                 onClick={() => void refreshShareView()}
-                                className="flex shrink-0 items-center gap-1.5 rounded border border-line bg-panel px-2 py-0.5 text-[12px] text-muted hover:text-ink disabled:opacity-50"
+                                className="shrink-0"
                               >
                                 <RefreshCw
                                   size={12}
@@ -10952,7 +10983,7 @@ function WorkspaceShell(props: {
                                   className={shareRefreshing ? "animate-spin" : undefined}
                                 />
                                 {shareRefreshing ? "Refreshing…" : "Refresh"}
-                              </button>
+                              </SecondaryButton>
                             ) : null}
                           </div>
                         ) : null}
@@ -12918,8 +12949,6 @@ function WorkspaceShell(props: {
                           />
                         ) : null}
                         {settingsSection ? (
-                          // A finished pop keeps no transform, so an agent row's fixed ⋯ menu
-                          // places itself against the window. `!` outranks the unlayered class.
                           <Overlay
                             onClose={closeSettings}
                             // A dialog opened from Settings dims the window once, not twice.
@@ -12927,9 +12956,6 @@ function WorkspaceShell(props: {
                               !cloudOpen &&
                               !(liveDocumentsWorkspaceId === workspaceId && !shareView)
                             }
-                            panelProps={{
-                              className: "dohc-pop-in [animation-fill-mode:backwards]!",
-                            }}
                           >
                             <LazyDesktopSettings
                               onMessageMember={(memberId) => {
@@ -12995,7 +13021,10 @@ function WorkspaceShell(props: {
                         ) : null}
                         {/* After Settings, so a dialog opened from Settings paints above it. */}
                         {cloudOpen ? (
-                          <Overlay onClose={closeCloud}>
+                          <Overlay
+                            onClose={closeCloud}
+                            panelProps={dialogPanel("Sync and sharing")}
+                          >
                             {/* Once signed in, what is left is settings: the account and the
               sync switch. A session the dialog finds goes there too. */}
                             <CloudLogin
@@ -13057,6 +13086,7 @@ function WorkspaceShell(props: {
                                   <PendingState label="Loading share dialog…" />
                                   <IconButton
                                     aria-label="Close"
+                                    title="Close"
                                     onClick={() => setShareTarget(null)}
                                     className="absolute right-5 top-5"
                                   >

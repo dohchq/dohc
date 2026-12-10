@@ -1023,9 +1023,13 @@ describe("a Group's rule", () => {
     expect((await ruled(h, "ben", GROUP, "none")).groupRules).toEqual([
       { channelWireId: GROUP, level: "none" },
     ]);
-    // A member is refused as a missing Group is, so a refusal confirms nothing.
-    const refused = await setRule(h, "ana", GROUP, { level: "comment" });
-    expect(refused.status).toBe(404);
+    // A member is refused as every managers-only change refuses them, before
+    // the Group is looked up, so a real Group and a made-up id answer alike.
+    for (const wireId of [GROUP, UNKNOWN]) {
+      const refused = await setRule(h, "ana", wireId, { level: "comment" });
+      expect(refused.status, wireId).toBe(403);
+      expect(await code(refused), wireId).toBe("members_forbidden");
+    }
     for (const wireId of [GENERAL_CHANNEL_WIRE_ID, DM, AGENT, UNKNOWN]) {
       expect((await setRule(h, OWNER, wireId, { level: "view" })).status, wireId).toBe(404);
     }

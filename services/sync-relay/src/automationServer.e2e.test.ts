@@ -16,7 +16,8 @@ import {
 } from "./automationReplicaCredential";
 import type { AutomationReplica, startAutomationReplicas } from "./automationReplicas";
 import { startAutomationServer } from "./automationServer";
-import { createSyncRelayHandler, streamsRequestBody } from "./server";
+import { createSyncRelayHandler } from "./server";
+import { streamsRequestBody } from "./relayRoutes";
 import { createServiceHostReplication } from "./serviceHostReplication";
 import {
   ServiceOrdinaryReplication,

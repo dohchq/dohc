@@ -13,6 +13,7 @@ pub(super) mod history;
 pub(super) mod kept_copies;
 pub(crate) mod live_application;
 pub(super) mod live_changes;
+pub(super) mod live_session;
 pub(super) mod markdown_recovery;
 pub(crate) mod ordinary_live_host;
 mod outside_change;

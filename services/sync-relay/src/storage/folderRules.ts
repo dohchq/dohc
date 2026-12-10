@@ -21,7 +21,7 @@ import {
 } from "./accessRules";
 import type { StorageContext } from "./context";
 import { appendLogBatchInTransaction, maxOriginSeq } from "./log";
-import { workspaceRoleOf } from "./workspaceMembers";
+import { standingFor } from "./workspaceStanding";
 
 // The folder rule operation (ADR 0017). The owner or an active admin changes
 // a rule here; the role is read inside the write. Each change writes the
@@ -76,9 +76,8 @@ export function changeFolderRule(
 ): FolderRuleResult {
   return storage.tx((): FolderRuleResult => {
     const { workspaceId, change } = input;
-    const actor = workspaceRoleOf(storage, workspaceId, input.actorUserId);
-    if (!actor) return { ok: false, reason: "not-found" };
-    if (actor.role === "member") return { ok: false, reason: "forbidden" };
+    const actor = standingFor(storage, workspaceId, input.actorUserId, "folderRules");
+    if (!actor.ok) return actor;
     const statements = accessRuleStatements(storage.db);
     const nowMs = Math.trunc(input.nowMs);
     let ruleId: string;
@@ -165,9 +164,8 @@ export function removeFolderMarkers(
   input: { workspaceId: string; actorUserId: string; folder: string; nowMs: number },
 ): { ok: true } | { ok: false; reason: "not-found" | "forbidden" } {
   return storage.tx(() => {
-    const actor = workspaceRoleOf(storage, input.workspaceId, input.actorUserId);
-    if (!actor) return { ok: false, reason: "not-found" } as const;
-    if (actor.role === "member") return { ok: false, reason: "forbidden" } as const;
+    const actor = standingFor(storage, input.workspaceId, input.actorUserId, "folderRules");
+    if (!actor.ok) return actor;
     const statements = accessRuleStatements(storage.db);
     const markers = markersIn(statements, input.workspaceId, input.folder);
     if (markers.length === 0) return { ok: false, reason: "not-found" } as const;

@@ -109,6 +109,7 @@ const FileGroup = memo(function FileGroup(props: {
   const hidden = group.entries.length - visible.length;
   const chatEntry = group.entries.find((entry) => entry.surface === "chat");
   const folder = chatEntry ? "" : dirnameOf(group.path);
+  const chatTitle = chatEntry ? (chatEntry.title ?? fileDisplayName(group.path)) : null;
   return (
     <li
       data-testid="search-result-group"
@@ -122,6 +123,7 @@ const FileGroup = memo(function FileGroup(props: {
         type="button"
         data-testid="search-group-toggle"
         aria-expanded={!props.collapsed}
+        title={chatTitle ?? group.path}
         onClick={() => props.onToggle(group.path)}
         className="dohc-focus-row flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-left text-[13px] text-ink transition-colors duration-75 hover:bg-hover"
       >
@@ -133,9 +135,7 @@ const FileGroup = memo(function FileGroup(props: {
         {chatEntry ? (
           <>
             <MessageSquare size={13} aria-hidden className="shrink-0 text-subtle" />
-            <span className="min-w-0 truncate font-medium">
-              {chatEntry.title ?? fileDisplayName(group.path)}
-            </span>
+            <span className="min-w-0 truncate font-medium">{chatTitle}</span>
             <span className="sr-only">, chat</span>
           </>
         ) : (
@@ -282,6 +282,7 @@ function NameSuggestions(props: {
           key={file.path}
           type="button"
           data-testid="search-name-suggestion"
+          title={file.path}
           onClick={() => props.onOpen(file.path)}
           {...middleClick(() => props.onOpen(file.path))}
           className={`dohc-focus-row flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-[13px] text-ink transition-colors hover:bg-hover ${ROW_PRESS}`}

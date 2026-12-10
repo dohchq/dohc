@@ -404,6 +404,24 @@ describe("content search", () => {
   });
 });
 
+describe("Show Files", () => {
+  it("takes focus to the tree from the palette command, and leaves it on the rail button", async () => {
+    const bridge = makeBridge(Promise.resolve(null));
+    const user = userEvent.setup();
+    renderShell(bridge);
+    await screen.findAllByTestId("tree-row");
+
+    await user.click(screen.getByTestId("activity-search"));
+    await user.click(screen.getByTestId("activity-explorer"));
+    expect(document.activeElement).toBe(screen.getByTestId("activity-explorer"));
+
+    await user.keyboard("{Control>}k{/Control}");
+    await screen.findByTestId("command-palette");
+    await user.keyboard("Show Files{Enter}");
+    expect(document.activeElement?.getAttribute("role")).toBe("treeitem");
+  });
+});
+
 describe("open editors", () => {
   it("holds a quit for a body typed while its page's file is being created", async () => {
     const bridge = makeBridge(Promise.resolve(null));

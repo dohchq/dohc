@@ -184,10 +184,7 @@ export {
   MAX_ENGINE_CAPTURE_BINARY_BYTES,
   MAX_ENGINE_CAPTURE_TEXT_BYTES,
 } from "./workspaceEngineCaptureLimits";
-
-function pathIsAtOrUnder(path: string, pathOrPrefix: string): boolean {
-  return path === pathOrPrefix || path.startsWith(`${pathOrPrefix}/`);
-}
+import { createLiveDocumentHost, pathIsAtOrUnder, type Vacancy } from "./liveDocumentHost";
 
 function liveDocumentMutationRefusal(
   error: unknown,
@@ -752,16 +749,6 @@ export interface WorkspaceEngineCapture {
   // outside bytes first, as every write over bytes History lacks does.
   // Answers false, writing nothing, when no outside change is held there.
   keepOutsideChange(path: string): Promise<boolean>;
-  // Flush + release any live Y.Doc session at or under a
-  // path before a destructive op that does not run through the capture chain
-  // itself (the delete IPC deletes on disk directly). Without this, a later
-  // settle would resurrect the deleted file / orphan the object. No-op when
-  // nothing is live at the path.
-  // Answers a finisher the caller must call with the removal's outcome:
-  // `true` when the path is gone, `false` when the removal failed. Only the
-  // outcome decides whether a pending locked-write debt for that path is
-  // cancelled or restored.
-  settleAndCloseLiveSessionsForPath(pathOrPrefix: string): Promise<(removed: boolean) => void>;
   // Workspace lifecycle close: flush and retire every live editor session
   // before the capture releases its store.
   settleAndCloseAllLiveSessions(): Promise<void>;
@@ -2462,7 +2449,8 @@ export function createWorkspaceEngineCapture(
     // Whether the session is healthy with no unsaved edits, pending record writers, or outside changes.
     isClean: () => boolean;
   }
-  const liveYDocSessions = new Map<string, LiveYDocSession>();
+  const liveDocuments = createLiveDocumentHost<LiveYDocSession>({ onError });
+  const liveYDocSessions = liveDocuments.sessions;
   const keptOutsideChanges = new Map<string, string>();
   // Paths whose close released the file while capture still held a change
   // made outside dohc to it. An open of one waits for that change first.
@@ -2534,51 +2522,10 @@ export function createWorkspaceEngineCapture(
       },
     };
   }
-  // The detached locked-write debts, by path: each entry is the payment
-  // routine its arming session left behind, plus the way to re-arm it. The
-  // registry is what lets other lifecycle edges find a debt whose session is
-  // gone, and it is the single owner record — the debt's own timer stands down
-  // when the registry no longer names its routine.
-  //
-  // A debt leaves the registry only on PROOF, and the proof must be that this
-  // write landed — never that some adjacent operation returned Ok. An
-  // operation merely attempting proves nothing: a payment that met the lock
-  // again, a delete that failed, a release that failed all keep the debt. Nor
-  // does a neighbour's success: a settle handed to another session, a close
-  // that raced a newer update, a delete that removed the path each say
-  // something true about themselves and nothing about the write this debt
-  // owes.
-  //
-  // A STAND-DOWN is the one other exit: the engine answered that this write
-  // can never land, so the ladder reports it and gives up. Absence therefore
-  // reads "landed or abandoned", never "landed" alone.
-  interface DetachedLockedDebt {
-    pay: () => Promise<void>;
-    arm: () => void;
-    // Cancel the write this debt owes. A retained retry session is a DAEMON
-    // LEASE and is not cancellable: dropping the reference leaves it with no
-    // owner, and every later open of that path is refused ydoc-session-busy
-    // until the daemon restarts. So discard releases the lease, and a
-    // refused release puts the debt back — release-only — rather than
-    // letting go of it. Rejects when the lease is still held.
-    discard: () => Promise<void>;
-    // Set once the write is abandoned for good. A stood-down debt keeps its
-    // entry with this flag set. If it deleted the entry, `beginFileRename`
-    // would read that absence as proof the write landed and record the
-    // stale pre-lock artifact as if it had. The flag lets the rename seam
-    // tell "abandoned" from "landed"; `onError` already carries the
-    // stand-down's message, so nothing here needs to repeat it.
-    //
-    // Cleared only by proof, never by attempt: a
-    // materialized settle of this exact path (`onSettled`) is the moment
-    // "its last edit reached disk" becomes true, so that is what clears it —
-    // an open alone proves only that no lease is held, not that anything
-    // landed. The delete/move seams and the watcher's own external-delete
-    // capture all cancel a debt outright (never restore a cancelled one), so
-    // a removed path drops its marker the same way.
-    stoodDown: boolean;
-  }
-  const detachedLockedDebts = new Map<string, DetachedLockedDebt>();
+  // The writes sessions still owe to disk, by path. The registry is the single
+  // owner record: a write's own timer stands down once the registry no longer
+  // names its routine.
+  const detachedLockedDebts = liveDocuments.pendingWrites;
 
   // A delete-shaped watcher event that named a path with no debt to clean
   // up yet: `cleanupDetachedDebtForEvent`'s own
@@ -2667,88 +2614,6 @@ export function createWorkspaceEngineCapture(
     return { expected: entry.expected };
   }
 
-  // Take matching debts out of the registry without deciding their fate: the
-  // caller is about to attempt a removal, and only its OUTCOME says whether
-  // they are cancelled or restored. Suspended debts have no timer (the
-  // registry no longer names their routine), so nothing fires meanwhile.
-  function suspendDetachedDebts(
-    match: (path: string) => boolean,
-  ): Array<[string, DetachedLockedDebt]> {
-    const suspended: Array<[string, DetachedLockedDebt]> = [];
-    for (const [path, debt] of [...detachedLockedDebts.entries()]) {
-      if (!match(path)) continue;
-      detachedLockedDebts.delete(path);
-      suspended.push([path, debt]);
-    }
-    return suspended;
-  }
-
-  // The removal happened: cancel with a trace. A delayed payment would reopen
-  // the old path and recreate a deleted file or a moved-from tree — the
-  // clobber inverted. Nothing durable is lost: the edits stay in the object's
-  // lineage, which is where a deleted document's text lives anyway.
-  function cancelSuspendedDebts(
-    suspended: Array<[string, DetachedLockedDebt]>,
-    reason: string,
-  ): void {
-    for (const [path, debt] of suspended) {
-      // The debt may hold a retry session whose release the daemon
-      // refused — the only session that can free that path's lease
-      // Discarding the debt without closing it strands
-      // the lease, and restoring or recreating the path then answers
-      // ydoc-session-busy until the daemon restarts.
-      void debt.discard().catch((error: unknown) => {
-        onError(`ydoc close retry of ${path}`, error);
-      });
-      onError(
-        `ydoc close retry of ${path}`,
-        new Error(
-          `locked-write retry cancelled: ${reason} removed the path while a pending write waited; the edits remain in the document lineage`,
-        ),
-      );
-    }
-  }
-
-  // The removal did not happen (the same lock can block a trash/move too), so
-  // the path still exists and still owes its write: put the debts back and
-  // re-arm them.
-  function restoreSuspendedDebts(suspended: Array<[string, DetachedLockedDebt]>): void {
-    for (const [path, debt] of suspended) {
-      if (detachedLockedDebts.has(path)) continue;
-      detachedLockedDebts.set(path, debt);
-      debt.arm();
-    }
-  }
-
-  // A destructive operation is an interval, not an instant. The seam vacates
-  // sessions and suspends debts on the capture chain, main does the disk work
-  // off the chain, and only then does the finisher decide the debts' fate. The
-  // suspend/cancel pair covers the debts that exist at each end of that
-  // interval; a REMOVAL WINDOW covers the interval itself.
-  //
-  // It is what the cancel alone cannot do. A payment that starts inside
-  // the window passes its ownership check, reaches its settle, and parks in the
-  // RPC; the finisher's cancel then lands at the client while the daemon is
-  // already writing. A settle cannot be recalled, so the path the user just
-  // deleted or moved away comes back. Refusing the payment while the window is
-  // open is the only point where the answer still stops a write.
-  //
-  // A window opens on the capture chain and a payment runs on the capture
-  // chain, so no payment can be in flight when one opens. That is why the
-  // window needs no drain: refusing the starts is the whole fence.
-  interface RemovalWindow {
-    match: (path: string) => boolean;
-    operation: "delete" | "move";
-    // What another operation tells the user when it has to wait for this one.
-    inProgress: string;
-  }
-  const removalWindows = new Set<RemovalWindow>();
-  function openRemovalWindow(window: RemovalWindow): () => void {
-    removalWindows.add(window);
-    return () => {
-      removalWindows.delete(window);
-    };
-  }
   // A release may be sent again. It is sent until the engine confirms the
   // hold ended, waiting longer between tries while the engine is busy, so the
   // change does not finish while capture is still held. Only the engine can
@@ -2821,49 +2686,6 @@ export function createWorkspaceEngineCapture(
         clearTimeout(timer);
       },
     };
-  }
-
-  // Lands every pending document write at either end of a move, on the
-  // capture chain. A write on the source side that did not land refuses the
-  // move, so it never carries a stale file away from newer edits.
-  async function payDebtsBeforeMove(
-    fromPath: string,
-    endpointMatch: (path: string) => boolean,
-    isSourceSide: (path: string) => boolean,
-    action: "rename" | "duplicate" = "rename",
-  ): Promise<void> {
-    for (const endpoint of [...detachedLockedDebts.keys()]) {
-      if (!endpointMatch(endpoint)) continue;
-      const debt = detachedLockedDebts.get(endpoint);
-      if (!debt) continue;
-      await debt.pay();
-      const after = detachedLockedDebts.get(endpoint);
-      if (!after) continue;
-      if (after.stoodDown) {
-        if (!isSourceSide(endpoint)) continue;
-        // Explorer renders this verbatim (the dohc-interface skill): what
-        // happened, why, then one instruction per sentence.
-        throw new Error(
-          `dohc could not ${action} ${fromPath}. dohc gave up on writing ${endpoint} earlier, so its last edits never reached disk. The edits stay in the document's history. Open ${endpoint} to write them again. Then ${action} ${fromPath} again.`,
-        );
-      }
-      // Why the payment did not land decides what the user is told. A
-      // removal window over the endpoint holds every payment for it, so
-      // the lock may be long gone and "close that program" would send
-      // the user after nothing.
-      const removal = removalWindowFor(endpoint);
-      throw new Error(
-        removal
-          ? `dohc could not ${action} ${fromPath}. ${removal.inProgress} Wait for that to finish. Then ${action} again.`
-          : `dohc could not ${action} ${fromPath}. Another program still has ${endpoint} open, so the last edits are not on disk yet. Close that program. Then ${action} again.`,
-      );
-    }
-  }
-  function removalWindowFor(path: string): RemovalWindow | null {
-    for (const window of removalWindows) {
-      if (window.match(path)) return window;
-    }
-    return null;
   }
 
   async function openRestartSafeRustYDocSession(input: {
@@ -4363,12 +4185,12 @@ export function createWorkspaceEngineCapture(
       },
       settleNow(settleOptions) {
         return append(async () => {
-          // The delete seam's own vacate settles on this capture chain before
-          // it opens its removal window. That ordering prevents its settle
-          // from racing its delete. This fence backs every other caller that
+          // A change's own vacate settles on this capture chain before it
+          // holds the path. That ordering prevents its settle from racing its
+          // disk work. This fence backs every other caller that
           // can reach the same settle door while another operation already
           // owns the path.
-          const removal = removalWindowFor(input.path);
+          const removal = liveDocuments.removalOver(input.path);
           if (removal) {
             throw new YDocRemovalInProgressError(
               input.path,
@@ -4517,50 +4339,6 @@ export function createWorkspaceEngineCapture(
       lineage: openedLineage,
       unsettled: openedUnsettled,
     };
-  }
-
-  // Flush (settle) + release every live Y.Doc session whose path matches, so a
-  // destructive/rewriting op can never collide with a later stale settle.
-  // Propagates the first teardown failure: the op fails and the entry is
-  // retained as failing-close for a retry. Callers already inside enqueueResult
-  // (version ops, beginFileRename) call this directly; external callers go
-  // through the enqueued settleAndCloseLiveSessionsForPath method.
-  async function settleAndCloseLiveYDocSessions(
-    match: (path: string) => boolean,
-    summary: string,
-    // A workspace close tries every session before it reports the first
-    // failure: the engine session closes next, and no session reopens it.
-    { tryEvery = false } = {},
-  ): Promise<void> {
-    const failures: unknown[] = [];
-    for (const entry of [...liveYDocSessions.values()]) {
-      if (!match(entry.path)) continue;
-      try {
-        // A healthy session flushes the CRDT to disk + projection first. A
-        // failing-close entry skips only the settle — its flush was attempted
-        // and may have been refused — because the release below hands over
-        // anything the engine is still missing whatever `settle` says, and
-        // refuses to release while it is behind (ydocProviderSession `close`).
-        // A workspace close also settles a dead generation, which revives it:
-        // nothing after this close can save its text.
-        if (entry.status === "live" || (tryEvery && entry.status === "dead-generation")) {
-          await entry.session.settleNow({ summary, ifNeeded: true });
-        }
-        await entry.close({ settle: false });
-      } catch (error) {
-        if (!tryEvery) throw error;
-        failures.push(error);
-      }
-    }
-    if (failures.length > 0) throw failures[0];
-    // Detached locked-write debts are not touched here. This
-    // vacate runs for version operations and content refreshes that remove
-    // nothing, and its callers have only attempted their operation at this
-    // point — neither is proof. Each edge decides for itself, above:
-    // `beginFileRename` pays and fails while the payment stays locked;
-    // `settleAndCloseLiveSessionsForPath` suspends and lets the delete's
-    // outcome cancel or restore; version switches leave the debt to its own
-    // version fence.
   }
 
   // The encrypted secret store shares engine.db; opened lazily so
@@ -4796,8 +4574,8 @@ export function createWorkspaceEngineCapture(
     }
     if (event.operation === "delete") {
       const isExternalDelete = !peekExpectedEvent(event.path);
-      cancelSuspendedDebts(
-        suspendDetachedDebts((path) => path === event.path),
+      liveDocuments.forget(
+        event.path,
         isExternalDelete
           ? `an external delete of ${event.path}`
           : `dohc's own removal of ${event.path}`,
@@ -5133,8 +4911,8 @@ export function createWorkspaceEngineCapture(
       // A merge materializes results into the active
       // folder. Vacate live sessions first so a later settle can't overwrite
       // the merged result / reopen a stale lineage.
-      await settleAndCloseLiveYDocSessions(
-        () => true,
+      await liveDocuments.closeSessions(
+        "all",
         intoMain ? "Saved latest edits before merging" : "Saved latest edits before updating",
       );
       // Capture the latest disk edits so the merge sees them (whichever
@@ -5685,7 +5463,7 @@ export function createWorkspaceEngineCapture(
       // arms normally, since a tombstone recorded before this session
       // began says nothing about what this session holds).
       const sessionOpenedSeq = nextObservationSeq();
-      const removal = removalWindowFor(input.path);
+      const removal = liveDocuments.removalOver(input.path);
       if (removal) {
         throw new YDocRemovalInProgressError(
           input.path,
@@ -6323,7 +6101,7 @@ export function createWorkspaceEngineCapture(
         // the RPC. Defer, do not stand down: the removal can still fail,
         // and the finisher is what decides between cancelling this debt and
         // restoring it.
-        if (removalWindowFor(input.path) !== null) {
+        if (liveDocuments.removalOver(input.path) !== null) {
           armDetachedLockedRetry();
           return;
         }
@@ -8914,8 +8692,8 @@ export function createWorkspaceEngineCapture(
             noteExternalDeleteWithNoDebt(path, expected, deletedSeq);
           const live = liveYDocSessions.get(path);
           if (live?.status === "failing-close") live.armRemovalSuppression(expected, deletedSeq);
-          cancelSuspendedDebts(
-            suspendDetachedDebts((candidate) => candidate === path),
+          liveDocuments.forget(
+            path,
             expected ? `dohc's own removal of ${path}` : `an external delete of ${path}`,
           );
         }
@@ -9115,82 +8893,9 @@ export function createWorkspaceEngineCapture(
     openRecordSession: (path) =>
       openSession({ path, contentKind: "richdoc", onRemoteUpdate: () => undefined }, true),
 
-    settleAndCloseLiveSessionsForPath(pathOrPrefix) {
-      // Public seam for destructive ops that DON'T run through the capture chain
-      // themselves (the delete IPC deletes on disk directly). Enqueued so it is
-      // ordered against pending capture batches and version ops. Flushes +
-      // releases every live session at OR under the path so no stale settle can
-      // resurrect a deleted file / orphan the object afterward.
-      //
-      // Detached locked-write debts under the path are suspended, not
-      // cancelled: the caller has only attempted the removal
-      // yet, and the same handle that blocks the write can block the OS
-      // trash and the workspace-trash fallback too. The returned finisher
-      // takes the outcome — `true` cancels with a trace (the path is gone;
-      // a later payment would recreate it), `false` restores and re-arms
-      // (the path is still there and still owes its write).
-      const match = (p: string) => pathIsAtOrUnder(p, pathOrPrefix);
-      return enqueueResult("close live session for destructive op", async () => {
-        const engine = await engineStore();
-        const versionId = await activeVersionIdOf(engine);
-        // Refuse before teardown, then recheck under the removal reservation
-        // because an owner handoff can finish while its session closes.
-        const ensureDeleteAllowed = async (): Promise<void> => {
-          try {
-            await engine.checkMove({
-              workspaceId,
-              versionId,
-              path: pathOrPrefix,
-              change: "delete",
-            });
-          } catch (error) {
-            throw liveDocumentMutationRefusal(error, pathOrPrefix, "delete") ?? error;
-          }
-        };
-        await ensureDeleteAllowed();
-        await settleAndCloseLiveYDocSessions(match, "Saved latest edits before removing the file");
-        const suspended = suspendDetachedDebts(match);
-        // Held from here until the finisher reports the outcome, so a debt
-        // registered inside the window cannot settle the path mid-delete.
-        const closeRemovalWindow = openRemovalWindow({
-          match,
-          operation: "delete",
-          inProgress: `dohc is still deleting ${pathOrPrefix}.`,
-        });
-        // Closed LAST. Both branches below are synchronous and append nothing
-        // to the chain, so no task can observe a half-decided outcome — but
-        // the rule is the same one the move seam needs, and stating it once is
-        // cheaper than re-deriving it per seam.
-        const finish = (removed: boolean) => {
-          if (removed) {
-            // Rescan — the snapshot is not the whole set. The disk delete
-            // runs off the capture chain, so an open of this path can land on
-            // the chain while it is in flight, meet the lock, and register a
-            // new debt. Cancelling only what was suspended leaves that one
-            // armed, and its ladder reopens the path the user just deleted.
-            cancelSuspendedDebts(
-              [...suspended, ...suspendDetachedDebts(match)],
-              `a delete of ${pathOrPrefix}`,
-            );
-          } else {
-            restoreSuspendedDebts(suspended);
-          }
-          closeRemovalWindow();
-        };
-        try {
-          await ensureDeleteAllowed();
-        } catch (error) {
-          finish(false);
-          throw error;
-        }
-        return finish;
-      });
-    },
-
     changePathsAs(paths, submitted, work, removed) {
       // The author as submitted, before the change waits for its turn.
       const authored = structuredClone(submitted);
-      const match = (candidate: string) => paths.some((path) => pathIsAtOrUnder(candidate, path));
       return enqueueResult("authored path change", async () => {
         const engine = await engineStore();
         const versionId = await activeVersionIdOf(engine);
@@ -9241,42 +8946,16 @@ export function createWorkspaceEngineCapture(
         // Validate the author once before settlement or disk changes.
         await ensureAllowed(authored.author);
         const duplicating = authored.operation === "duplicate";
-        if (duplicating) {
-          for (const entry of [...liveYDocSessions.values()]) {
-            if (match(entry.path) && entry.status === "live")
-              await entry.session.settleNow({
-                summary: "Saved latest edits before duplicating the file",
-                ifNeeded: true,
-              });
-          }
-        } else {
-          await settleAndCloseLiveYDocSessions(
-            match,
-            "Saved latest edits before moving or deleting the file",
-          );
-        }
-        const source = paths[0];
-        if (
-          (authored.operation === "move" || authored.operation === "duplicate") &&
-          source !== undefined
-        ) {
-          await payDebtsBeforeMove(
-            source,
-            match,
-            (candidate) => pathIsAtOrUnder(candidate, source),
-            duplicating ? "duplicate" : "rename",
-          );
-        }
-        const suspended = duplicating ? [] : suspendDetachedDebts(match);
-        const closeRemovalWindow = duplicating
-          ? () => undefined
-          : openRemovalWindow({
-              match,
-              operation: authored.operation === "duplicate" ? "move" : authored.operation,
-              inProgress: `dohc is still changing ${paths.join(", ")}.`,
-            });
-        let result: { value: Awaited<ReturnType<typeof work>> } | undefined;
-        try {
+        const [source, ...others] = paths;
+        if (source === undefined) throw new Error("A path change needs a path.");
+        const change = {
+          kind: authored.operation,
+          paths: [source, ...others] as const,
+          summary: duplicating
+            ? "Saved latest edits before duplicating the file"
+            : "Saved latest edits before moving or deleting the file",
+        };
+        return await liveDocuments.vacate(change, async (vacancy) => {
           await ensureAllowed();
           const { holdCapture, renewCapture, releaseCapture, moveFileUnderHold } = engine;
           if (!holdCapture || !renewCapture || !releaseCapture || !moveFileUnderHold) {
@@ -9301,7 +8980,7 @@ export function createWorkspaceEngineCapture(
               summary,
             });
             const policy = await readPolicyForTask();
-            result = {
+            const result = {
               value: await work({
                 policy,
                 keepsProtectedBytes: async (path, bytes) => {
@@ -9492,22 +9171,13 @@ export function createWorkspaceEngineCapture(
                   }),
               }),
             };
+            vacancy.gone(removed(result.value));
             return result.value;
           } finally {
             lease.stop();
             await endCaptureHold((holdId) => releaseCapture.call(engine, holdId), holdId);
           }
-        } finally {
-          const gone = result === undefined ? [] : removed(result.value);
-          const isGone = (path: string) =>
-            gone.some((removedPath) => pathIsAtOrUnder(path, removedPath));
-          cancelSuspendedDebts(
-            [...suspended.filter(([path]) => isGone(path)), ...suspendDetachedDebts(isGone)],
-            `a change of ${paths.join(", ")}`,
-          );
-          restoreSuspendedDebts(suspended.filter(([path]) => !isGone(path)));
-          closeRemovalWindow();
-        }
+        });
       });
     },
 
@@ -9521,11 +9191,9 @@ export function createWorkspaceEngineCapture(
     settleAndCloseAllLiveSessions() {
       ydocOpenAbort.abort();
       return enqueueResult("close live sessions for workspace close", () =>
-        settleAndCloseLiveYDocSessions(
-          () => true,
-          "Saved latest edits before closing the workspace",
-          { tryEvery: true },
-        ),
+        liveDocuments.closeSessions("all", "Saved latest edits before closing the workspace", {
+          tryEvery: true,
+        }),
       );
     },
 
@@ -9539,7 +9207,7 @@ export function createWorkspaceEngineCapture(
       };
       try {
         await enqueueResult("close live sessions for sync pause", () =>
-          settleAndCloseLiveYDocSessions(() => true, "Saved latest edits before stopping sync"),
+          liveDocuments.closeSessions("all", "Saved latest edits before stopping sync"),
         );
       } catch (error) {
         resumeAdmission();
@@ -9565,10 +9233,7 @@ export function createWorkspaceEngineCapture(
           // so a session still live on the old version would settle a stale
           // projection into a version it no longer owns. Vacate live sessions
           // first, exactly as switchVersion does.
-          await settleAndCloseLiveYDocSessions(
-            () => true,
-            "Saved latest edits before creating a version",
-          );
+          await liveDocuments.closeSessions("all", "Saved latest edits before creating a version");
           // Fork from exactly what's on disk right now — capture the latest
           // edits first so the new version starts as a faithful copy.
           await engine.flushCapture?.();
@@ -9617,10 +9282,7 @@ export function createWorkspaceEngineCapture(
           // now-active version (two-canonical / two-lineage corruption). Flush +
           // release every live session first so the switch starts from a quiesced,
           // single-canonical folder. A teardown failure fails the switch.
-          await settleAndCloseLiveYDocSessions(
-            () => true,
-            "Saved latest edits before switching versions",
-          );
+          await liveDocuments.closeSessions("all", "Saved latest edits before switching versions");
           // The daemon watcher owns the source version. Force it to settle
           // before comparing heads, otherwise both the changed-file count and
           // the version being left can be based on pre-save state.
@@ -9932,10 +9594,7 @@ export function createWorkspaceEngineCapture(
         const engine = await engineStore();
         // The engine refuses to resolve a file an open document holds, so
         // vacate live sessions first, as a merge does.
-        await settleAndCloseLiveYDocSessions(
-          () => true,
-          "Saved latest edits before resolving a conflict",
-        );
+        await liveDocuments.closeSessions("all", "Saved latest edits before resolving a conflict");
         await engine.flushCapture?.();
         const result = await engine.resolveTextConflict({
           workspaceId,
@@ -10564,8 +10223,8 @@ export function createWorkspaceEngineCapture(
           // retry would lose its proof of ownership.
           assertGeneratedTextRecoveryIdentity(path, input.text, input.recoverExistingText);
         }
-        await settleAndCloseLiveYDocSessions(
-          (candidate) => candidate === path,
+        await liveDocuments.closeSessions(
+          [path],
           "Saved latest edits before refreshing generated content",
         );
         const policy = await readPolicyForTask();
@@ -10683,10 +10342,18 @@ export function createWorkspaceEngineCapture(
           );
         }
         await checkGeneratedTextArchive(fromPath);
-        await settleAndCloseLiveYDocSessions(
-          (candidate) => candidate === fromPath || candidate === toPath,
-          "Saved latest edits before archiving generated content",
-        );
+        // An archive is a move: a write the page still owes lands first, or
+        // its retry would bring the page back at its old path.
+        const change = {
+          kind: "move" as const,
+          paths: [fromPath, toPath] as const,
+          summary: "Saved latest edits before archiving generated content",
+          verb: "archive" as const,
+        };
+        return await liveDocuments.vacate(change, (vacancy) => archive(vacancy, fromPath, toPath));
+      });
+
+      async function archive(vacancy: Vacancy, fromPath: string, toPath: string) {
         const policy = await readPolicyForTask();
         assertEngineWritablePath(fromPath, policy);
         assertEngineWritablePath(toPath, policy);
@@ -10778,6 +10445,7 @@ export function createWorkspaceEngineCapture(
           ) {
             throw new Error(`Generated Markdown archive cannot repair its disk copy: ${toPath}`);
           }
+          vacancy.gone([fromPath, toPath]);
           let published = false;
           if (destinationDisk.kind === "text" && destinationDisk.text !== destination.text) {
             const canonical = destination.text;
@@ -10877,6 +10545,7 @@ export function createWorkspaceEngineCapture(
           toPath,
           metadata,
         });
+        vacancy.gone([fromPath, toPath]);
         // Destination-first ensures a partial failure never leaves the user
         // with no readable copy. A retry recognizes the completed engine
         // rename above and repairs/removes the remaining disk path.
@@ -10893,7 +10562,7 @@ export function createWorkspaceEngineCapture(
           objectId: renamed.object.id,
           changed: true,
         };
-      });
+      }
     },
 
     async checkFolderMove(folder) {
@@ -10917,11 +10586,6 @@ export function createWorkspaceEngineCapture(
     },
 
     beginFileRename(fromPath, toPath, folder = false) {
-      // Held from the vacate until the finisher reports the outcome, so a debt
-      // registered inside the window cannot settle an endpoint mid-move.
-      // Opened after the drain below, never before: the drain's own
-      // payment is the one payment this move needs to land.
-      let closeRemovalWindow: () => void = () => undefined;
       return enqueueResult("prepare rename", async () => {
         const engine = await engineStore();
         const versionId = await activeVersionIdOf(engine);
@@ -10938,182 +10602,92 @@ export function createWorkspaceEngineCapture(
           }
         };
         await ensureMoveAllowed();
-        // Prefix, not just exact endpoint: this method also serves directory
-        // moves, so a live session or a detached debt for `dir/note.md`
-        // rides a move of `dir`. Left unvacated/undrained, either can
-        // materialize or reopen the moved-away child path mid-move. The
-        // delete seam applies the same prefix rule to its own path. Both the
-        // vacate right below and the debt drain further down share this one
-        // match.
-        const isSourceSide = (candidate: string): boolean => pathIsAtOrUnder(candidate, fromPath);
-        const endpointMatch = (candidate: string): boolean =>
-          isSourceSide(candidate) || pathIsAtOrUnder(candidate, toPath);
-        // A live Y.Doc session over either endpoint (or child) is vacated
-        // first, ahead of the detached-debt drain below. A
-        // session recovering a stood-down path (reopened, per every
-        // stand-down's own instruction) proves nothing by merely existing —
-        // only a real settle does — so it needs its chance to settle here,
-        // on the chain, before the drain reads whatever marker it left
-        // behind. Without this order, reopening and immediately renaming
-        // would refuse on a marker the session was about to clear itself.
-        //
-        // Required regardless: a live session over
-        // either endpoint must be flushed + released before the file moves,
-        // or a later settle would write the old path, resurrecting the
-        // moved-from file / orphaning the object. Vacate first (a teardown
-        // failure fails the rename).
-        await settleAndCloseLiveYDocSessions(endpointMatch, "Saved latest edits before renaming");
-        // A detached locked-write debt is another live thing a rename must
-        // vacate. Its session is gone, so the vacate above cannot see it,
-        // and without this drain the rename would read the stale pre-lock
-        // artifact, record old bytes, and leave the retry targeting the
-        // moved-from path. We are on the chain, so nothing interleaves with
-        // the payment.
-        //
-        // The payment must prove it landed. It also resolves when it only
-        // re-armed against a still-held lock, and proceeding there would
-        // commit the stale artifact through writeIfChanged, replacing the
-        // canonical Y.Doc head with pre-lock text, which the finisher's path
-        // rollback cannot undo. The registry is the proof: a debt still
-        // named after the payment did not land, so the rename refuses and
-        // the debt survives for the retry ladder.
-        //
-        // Absence still means paid. A stood-down debt on the source refuses
-        // the rename, below. One on the destination is left alone and never
-        // cancelled here: cancelling before the disk move runs would destroy
-        // the marker for a move that can still fail. `movePath` never
-        // overwrites an existing destination (workspaceFiles.ts,
-        // `destExists`), and an externally removed destination clears
-        // through the watcher's own delete-cancel.
-        await payDebtsBeforeMove(fromPath, endpointMatch, isSourceSide);
-        // The drain above sees only the debts that exist NOW. The filesystem
-        // move runs off this chain, after the finisher is handed back, so an
-        // open of the source can land on the chain inside that window, meet
-        // the lock, and register a debt the drain never saw. Left armed, its
-        // ladder reopens the moved-from path and recreates the file the user
-        // just moved away — the same hole the delete seam had.
-        //
-        // Cancel, not retarget. Retargeting is tempting: the write belongs to
-        // the object, and the object now lives at `toPath`. But it is only
-        // sound when the ENGINE rename ran, and this seam also serves folder
-        // moves, binary files and untracked paths, where the destination is
-        // not this debt's object at all — writing this lineage's text there
-        // would be the clobber inverted. Cancelling is safe in every case and
-        // loses nothing durable: the edits stay in the object's lineage, which
-        // is where a moved document's text lives anyway.
-        //
-        // The residual, stated rather than hidden: the artifact at the
-        // destination can stay stale until the document is reopened. Making
-        // the pending write follow the file is a retarget feature, not this
-        // fence.
-        const cancelDebtsRegisteredDuringTheMove = (): void => {
-          cancelSuspendedDebts(suspendDetachedDebts(endpointMatch), `a move of ${fromPath}`);
+        // The disk move runs off the capture chain after this returns, so the
+        // paths stay held until the finisher reports how it went.
+        const change = {
+          kind: "move" as const,
+          paths: [fromPath, toPath] as const,
+          summary: "Saved latest edits before renaming",
         };
-        // Cancelling those entries is not the same as stopping the write they
-        // authorise: it runs off the chain, after the disk move, and a payment
-        // already parked in its settle RPC sails past it. The window
-        // stops them from starting for as long as the move is unfinished.
-        closeRemovalWindow = openRemovalWindow({
-          match: endpointMatch,
-          operation: "move",
-          inProgress: `dohc is still moving ${fromPath}.`,
-        });
-        // A handoff can finish while its session is closing. Recheck before
-        // handing a disk move to the caller, including the folder fallback.
-        await ensureMoveAllowed();
-        const policy = await readPolicyForTask();
-        // THE OUTCOME, then the window — the one rule every finisher here
-        // follows. It serves both moves that leave nothing to undo: the ones
-        // the engine rename declined (folders, binary, untracked — the disk
-        // move still happens, so they still need the fence) and the ones that
-        // succeeded.
-        const finishWithoutRollback: WorkspaceEngineRenameFinisher = async (ok: boolean) => {
-          if (ok) cancelDebtsRegisteredDuringTheMove();
-          closeRemovalWindow();
-        };
-        // Only a clean single-file rename between two engine-owned text paths
-        // goes through the engine rename (preserving the stable object id);
-        // everything else falls back to the watcher's delete+write capture.
-        if (!policyTracksPath(fromPath, policy) || !policyTracksPath(toPath, policy)) {
-          return finishWithoutRollback;
-        }
-        const toCheck = validateUserWritePath(toPath);
-        if (!toCheck.ok || toCheck.normalized !== toPath) {
-          return finishWithoutRollback;
-        }
-        const disk = await readDiskTextState(rootPath, fromPath);
-        if (disk.kind !== "text") return finishWithoutRollback;
-        try {
-          // Sync the latest disk content first so the rename moment carries
-          // exactly what moves on disk.
-          await writeIfChanged(engine, versionId, fromPath, disk, {
-            origin: "local-file",
-            summary: "Saved latest edits",
-          });
-          await engine.renameTextFile({
-            workspaceId,
-            versionId,
-            fromPath,
-            toPath,
-            metadata: {
-              origin: "local-file",
-              summary: `Renamed ${fromPath} to ${toPath}`,
-            },
-          });
-        } catch (error) {
-          const refusal = liveDocumentMutationRefusal(error, fromPath, "move");
-          if (refusal) throw refusal;
-          // Other engine refusals can fall back to the watcher's capture.
-          onError(`prepare rename of ${fromPath}`, error);
-          return finishWithoutRollback;
-        }
-        const cancel = registerExpectedEngineEvents([{ path: fromPath }]);
-        return async (ok: boolean) => {
-          // A move that landed has nothing to undo, so it ends exactly like
-          // one the engine never recorded.
-          if (ok) return finishWithoutRollback(true);
-          cancel();
-          // The disk move failed after the engine recorded the rename: rename
-          // back so engine state keeps mirroring the folder. Forward history —
-          // both rename moments stay visible.
-          //
-          // THE WINDOW SPANS THE ROLLBACK. Closing it here only appends the
-          // rollback to the chain, and whatever is already queued runs first —
-          // against an engine whose object sits at toPath while the file is
-          // still at fromPath. A payment released into that gap settles
-          // fromPath against an identity that is about to stop existing. The
-          // move is not over until its engine state is back, so neither is the
-          // window.
+        return await liveDocuments.vacate(change, async (vacancy) => {
+          // A handoff can finish while its session is closing. Recheck before
+          // handing a disk move to the caller, including the folder fallback.
+          await ensureMoveAllowed();
+          const end = vacancy.detach();
+          const policy = await readPolicyForTask();
+          // A pending write at either end is cancelled, not moved with the file:
+          // the destination holds the write's document only when the engine
+          // rename ran. The edits stay in the document's lineage.
+          const finishWithoutRollback: WorkspaceEngineRenameFinisher = async (ok: boolean) => {
+            end(ok ? [fromPath, toPath] : []);
+          };
+          // Only a clean single-file rename between two engine-owned text paths
+          // goes through the engine rename (preserving the stable object id);
+          // everything else falls back to the watcher's delete+write capture.
+          if (!policyTracksPath(fromPath, policy) || !policyTracksPath(toPath, policy)) {
+            return finishWithoutRollback;
+          }
+          const toCheck = validateUserWritePath(toPath);
+          if (!toCheck.ok || toCheck.normalized !== toPath) {
+            return finishWithoutRollback;
+          }
+          const disk = await readDiskTextState(rootPath, fromPath);
+          if (disk.kind !== "text") return finishWithoutRollback;
           try {
-            await enqueueResult("rename rollback", async () => {
-              await engine.renameTextFile({
-                workspaceId,
-                versionId,
-                fromPath: toPath,
-                toPath: fromPath,
-                metadata: {
-                  origin: "local-file",
-                  summary: `Rename of ${fromPath} did not complete`,
-                },
-              });
+            // Sync the latest disk content first so the rename moment carries
+            // exactly what moves on disk.
+            await writeIfChanged(engine, versionId, fromPath, disk, {
+              origin: "local-file",
+              summary: "Saved latest edits",
+            });
+            await engine.renameTextFile({
+              workspaceId,
+              versionId,
+              fromPath,
+              toPath,
+              metadata: {
+                origin: "local-file",
+                summary: `Renamed ${fromPath} to ${toPath}`,
+              },
             });
           } catch (error) {
-            onError("rename rollback", error);
-          } finally {
-            // A rollback that failed leaves the engine mid-move, but holding
-            // the window past that would silence these paths' debts for good.
-            // Close it either way; the trace above is what says the engine and
-            // the folder disagree.
-            closeRemovalWindow();
+            const refusal = liveDocumentMutationRefusal(error, fromPath, "move");
+            if (refusal) throw refusal;
+            // Other engine refusals can fall back to the watcher's capture.
+            onError(`prepare rename of ${fromPath}`, error);
+            return finishWithoutRollback;
           }
-        };
-      }).catch((error: unknown) => {
-        // Unlike the delete seam, this one still reads policy, opens the
-        // engine and touches disk after the window opens. A throw there hands
-        // the caller no finisher, and a leaked window silences these
-        // endpoints' debts for the workspace's lifetime.
-        closeRemovalWindow();
-        throw error;
+          const cancel = registerExpectedEngineEvents([{ path: fromPath }]);
+          return async (ok: boolean) => {
+            if (ok) return finishWithoutRollback(true);
+            cancel();
+            // The disk move failed after the engine recorded the rename: rename
+            // back so engine state keeps mirroring the folder. Both rename
+            // moments stay visible. The paths stay held until the engine is
+            // back, or a payment would settle fromPath against an identity that
+            // is about to stop existing.
+            try {
+              await enqueueResult("rename rollback", async () => {
+                await engine.renameTextFile({
+                  workspaceId,
+                  versionId,
+                  fromPath: toPath,
+                  toPath: fromPath,
+                  metadata: {
+                    origin: "local-file",
+                    summary: `Rename of ${fromPath} did not complete`,
+                  },
+                });
+              });
+            } catch (error) {
+              onError("rename rollback", error);
+            } finally {
+              // A failed rollback leaves the engine mid-move, and the trace says
+              // so. Holding the paths past it would silence their writes for good.
+              end([]);
+            }
+          };
+        });
       });
     },
 

@@ -155,6 +155,44 @@ it("forwards collection list/create and returns data without session material", 
     f.close();
   }
 });
+it("reports the bootstrap window activation and refuses one the app sends", async () => {
+  // The page opened already activated, as a browser can open it.
+  let isActive = true;
+  vi.stubGlobal("navigator", {
+    userActivation: {
+      get isActive() {
+        return isActive;
+      },
+    },
+  });
+  const seen: unknown[] = [];
+  const f = harness(async (_body, _signal, request) => {
+    seen.push(request.activated);
+    return Response.json({});
+  });
+  try {
+    expect((await f.request({ id: "opened", op: "collection.list", limit: 1 })).ok).toBe(true);
+    isActive = false;
+    expect((await f.request({ id: "idle", op: "collection.list", limit: 1 })).ok).toBe(true);
+    isActive = true;
+    expect((await f.request({ id: "pressed", op: "collection.list", limit: 1 })).ok).toBe(true);
+    isActive = false;
+    expect(
+      (
+        await f.request({
+          id: "claimed",
+          op: "collection.create",
+          idempotencyKey: "vote",
+          fields: { destination: "Tokyo" },
+          activated: true,
+        })
+      ).status,
+    ).toBe(400);
+    expect(seen).toEqual([false, false, true]);
+  } finally {
+    f.close();
+  }
+});
 
 it("forwards backend operations, uploads, and file reads while rejecting supplied authority", async () => {
   const calls: unknown[] = [];

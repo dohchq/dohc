@@ -148,7 +148,7 @@ export function AppInspectorDrawer({
               setTab((cur) => (cur === "trace" ? "sql" : "trace"));
             }
           }}
-          className="flex rounded-lg border border-line bg-panel-2 p-0.5"
+          className="flex rounded-lg border border-line bg-panel-2 p-0.5 dark:bg-bg"
         >
           {(["trace", "sql"] as const).map((id) => (
             <button
@@ -159,7 +159,7 @@ export function AppInspectorDrawer({
               data-testid={`app-inspector-tab-${id}`}
               aria-selected={tab === id}
               onClick={() => setTab(id)}
-              className={`rounded-md px-2.5 py-1 text-xs transition-colors ${tab === id ? "bg-bg text-ink shadow-sm" : "text-muted hover:text-ink"}`}
+              className={`rounded-md px-2.5 py-1 text-xs transition-colors ${tab === id ? "bg-bg text-ink shadow-sm dark:bg-panel-2" : "text-muted hover:text-ink"}`}
             >
               {id === "trace" ? "Trace" : "SQL"}
             </button>

@@ -331,11 +331,11 @@ fn note(store: &EngineStore, key: &DocKey) -> (u8, String) {
         .unwrap()
         .unwrap()
         .doc;
-    let projection = doc.project(ContentKind::Richdoc).unwrap().content;
+    let projection = doc.project(ContentKind::Richdoc).unwrap();
     let settled = doc
-        .settled_markdown_source(&projection, || Ok::<_, ()>(None))
+        .settled_markdown(projection, || Ok::<_, ()>(None), None)
         .unwrap();
-    (doc.note_schema_version(), settled.unwrap_or(projection))
+    (doc.note_schema_version(), settled.content)
 }
 
 fn text(store: &mut EngineStore) -> String {

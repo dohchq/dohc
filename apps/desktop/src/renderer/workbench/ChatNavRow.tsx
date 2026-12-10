@@ -141,27 +141,3 @@ export function NavRow(props: {
     </div>
   );
 }
-
-// The action a section label offers on the right, always visible like the
-// explorer's section actions so a new user can find it.
-export function SectionActionButton(props: {
-  testId?: string;
-  label: string;
-  disabled?: boolean;
-  onClick: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      data-testid={props.testId}
-      aria-label={props.label}
-      title={props.label}
-      disabled={props.disabled}
-      onClick={props.onClick}
-      className="grid size-6 shrink-0 cursor-pointer place-items-center rounded text-subtle transition-colors hover:bg-hover hover:text-ink disabled:cursor-default disabled:opacity-40"
-    >
-      {props.children}
-    </button>
-  );
-}

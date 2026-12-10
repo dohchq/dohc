@@ -95,12 +95,17 @@ export function FindReplaceBar({ editor }: { editor: Editor | null }) {
 
   return (
     <div className="dohc-find-replace-anchor">
-      <div className="dohc-find-replace dohc-pop-in" role="search" aria-label="Find and replace">
+      <div
+        className="dohc-find-replace dohc-popover dohc-pop-in"
+        role="search"
+        aria-label="Find and replace"
+      >
         <div className="dohc-find-replace__row">
           <input
             ref={findInputRef}
             type="text"
             className="dohc-find-replace__input"
+            aria-label="Find"
             placeholder="Find"
             value={state.query}
             onChange={(event) => dispatch({ type: "setQuery", query: event.target.value })}
@@ -190,6 +195,7 @@ export function FindReplaceBar({ editor }: { editor: Editor | null }) {
               ref={replaceInputRef}
               type="text"
               className="dohc-find-replace__input"
+              aria-label="Replace"
               placeholder="Replace"
               value={state.replacement}
               onChange={(event) =>

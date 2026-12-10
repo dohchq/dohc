@@ -6,7 +6,7 @@ import {
   AUTOMATION_SERVER_MAX_WORKSPACES,
   type RelayAutomationHostState,
 } from "@dohc/workspace-contracts/relay";
-import { automationHostMaxBodyBytes } from "./automationHostRoutes";
+import { maxRequestBodyBytes } from "./relayRoutes";
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
 import {
@@ -29,6 +29,7 @@ afterEach(closeTestStorages);
 
 const WORKSPACE = "workspace-trip";
 const BASE = `/sync/${WORKSPACE}/automation-host`;
+const cap = (path: string) => maxRequestBodyBytes(new URL(`http://relay.test${path}`));
 
 let clock = 10_000;
 
@@ -276,11 +277,8 @@ describe("automation hosts", () => {
       });
     expect((await release(AUTOMATION_HOST_RELEASE_MAX_BODY_BYTES)).status).toBe(413);
     expect((await release(AUTOMATION_HOST_MAX_BODY_BYTES)).status).toBe(200);
-    expect(automationHostMaxBodyBytes(`${BASE}/release`)).toBe(
-      AUTOMATION_HOST_RELEASE_MAX_BODY_BYTES,
-    );
-    expect(automationHostMaxBodyBytes(`${BASE}/check-in`)).toBe(AUTOMATION_HOST_MAX_BODY_BYTES);
-    expect(automationHostMaxBodyBytes(`/sync/${WORKSPACE}/live-host`)).toBeNull();
+    expect(cap(`${BASE}/release`)).toBe(AUTOMATION_HOST_RELEASE_MAX_BODY_BYTES);
+    expect(cap(`${BASE}/check-in`)).toBe(AUTOMATION_HOST_MAX_BODY_BYTES);
   });
 
   it("keeps the host across a restart and goes with its workspace", async () => {

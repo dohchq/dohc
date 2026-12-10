@@ -211,6 +211,10 @@ async function openAgent(name: string) {
   await userEvent.click(row(name));
   return page();
 }
+async function removeAgent(name: string) {
+  await openAgent(name);
+  await userEvent.click(page().getByRole("button", { name: `Remove ${name}` }));
+}
 
 const sheet = () => within(screen.getByTestId("agent-add-sheet"));
 const runsWith = (id: "claude" | "codex" | "mcp" | "link") =>
@@ -266,6 +270,21 @@ it("doesn't check an agent added in one workspace after the panel moves to anoth
   saving.resolve({ settings: SETTINGS, source: "stored" });
   await waitFor(() => expect(screen.queryByTestId("agent-add-sheet")).toBeNull());
   expect(bridgeMock.runnerSelfTest).not.toHaveBeenCalled();
+});
+
+it("asks before removing the agent automations wake, and names the one they wake next", async () => {
+  const { onSave, onNotice } = renderList();
+  await removeAgent("Claude Code");
+  const dialog = within(screen.getByTestId("remove-agent-dialog"));
+  expect(
+    dialog.getByText("Its chat stays in Archived. Automations will wake Codex instead."),
+  ).toBeTruthy();
+  expect(onSave).not.toHaveBeenCalled();
+  await userEvent.click(dialog.getByRole("button", { name: "Remove agent" }));
+  expect(Object.keys(onSave.mock.calls[0]![0].agents)).toEqual(["codex", "terminal"]);
+  await vi.waitFor(() =>
+    expect(onNotice).toHaveBeenCalledWith("Removed Claude Code.", expect.any(Function)),
+  );
 });
 
 const GROK_ID = `p-${"b".repeat(26)}`;

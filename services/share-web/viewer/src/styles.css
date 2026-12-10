@@ -421,7 +421,7 @@ nav { padding: 24px 16px; border-right: 1px solid var(--viewer-line); background
 @media (prefers-reduced-motion: reduce) { .pending-state { animation-duration: 0.001ms; } .pending-ring { animation: none; } }
 
 @media (pointer: coarse), (max-width: 720px) {
-  .comment-composer input, .comment-composer textarea, .collection-file-editor textarea, .named-sign-in input, .password-field input { font-size: 16px; }
+  .comment-composer input, .comment-composer textarea, .collection-file-editor textarea, .named-sign-in input, .password-field input, .named-collection select, .named-cell-editor :is(input:not([type="checkbox"]), textarea) { font-size: 16px; }
 }
 
 @media (max-width: 720px), (pointer: coarse) and (max-height: 500px) {
@@ -433,7 +433,7 @@ nav { padding: 24px 16px; border-right: 1px solid var(--viewer-line); background
   .icon-button { min-width: 44px; height: 44px; }
   .link-page .handoff-button, .state-page .handoff-button { min-height: 44px; height: auto; padding: 0 14px; }
   .popover section[aria-label="Shared app"] .handoff-button { min-height: 44px; height: auto; padding: 0 14px; font-size: 13px; }
-  .link-page .folder, .link-page .file { min-height: 44px; height: auto; }
+  .link-page .folder, .link-page .file, .named-collection .named-cell { min-height: 44px; height: auto; }
   .menu-item, .link-page .link-more .handoff-open { min-height: 44px; height: auto; }
   .link-page #comment-name, .link-page .comment-submit-row button { min-height: 44px; height: auto; }
   .password-toggle { width: 44px; height: 44px; }

@@ -20,6 +20,12 @@ import type { ConnectionNoticeHost } from "./shell/connectionNotices";
 import { ShellErrorReporter, type ReportShellFailure } from "./shell/useShellError";
 import { IconButton, PrimaryButton, SectionLabel } from "./ui/controls";
 import { FolderChip } from "./ui/Step";
+import {
+  SEGMENT_TRACK,
+  segmentOption,
+  useRadioGroup,
+  type SegmentedOption,
+} from "./ui/SegmentedControl";
 import { shareSenderParts } from "./ShareSender";
 import { membershipWho } from "./workbench/membershipWords";
 
@@ -116,31 +122,10 @@ function displayPath(path: string): string {
   return isWindows() ? path.replaceAll("/", "\\") : path;
 }
 
-// One half of the segmented "how to open it" control: icon and label, the
-// checked half raised on the panel colour.
-function ModeOption(props: {
-  checked: boolean;
-  testId: string;
-  icon: React.ReactNode;
-  label: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={props.checked}
-      data-testid={props.testId}
-      onClick={props.onClick}
-      className={`flex h-9 items-center justify-center gap-2 rounded-md text-xs font-medium transition-colors ${
-        props.checked ? "bg-bg text-ink shadow-sm" : "text-muted hover:text-ink"
-      }`}
-    >
-      {props.icon}
-      {props.label}
-    </button>
-  );
-}
+const OPEN_MODES = [
+  { value: "mount", label: "Add to this workspace", icon: FolderInput },
+  { value: "separate", label: "Open separately", icon: AppWindow },
+] as const satisfies ReadonlyArray<SegmentedOption<"mount" | "separate">>;
 
 export function OpenSharedView(
   props: {
@@ -243,6 +228,13 @@ export function OpenSharedView(
   const accessShareId = !props.resolvedShare && gate.kind === "signed-in" ? shareId : null;
   const checkingAccess =
     pickedMode === null && accessShareId !== null && !pastedLevels.has(accessShareId);
+  // Neither half is checked until the grant decides the default, so a click
+  // while checking is a choice, not a confirmation.
+  const modeGroup = useRadioGroup({
+    value: checkingAccess ? null : mode,
+    options: OPEN_MODES,
+    onChange: setPickedMode,
+  });
   useEffect(() => {
     const request = accessRequests.next();
     setPreview(null);
@@ -394,10 +386,10 @@ export function OpenSharedView(
       className="dohc-elevated flex w-105 flex-col gap-4 rounded-xl border border-line bg-panel p-5"
     >
       <div className="flex items-center gap-2">
-        <IconButton aria-label="Back" onClick={props.onBack} className="shrink-0">
+        <IconButton aria-label="Back" title="Back" onClick={props.onBack} className="shrink-0">
           <ArrowLeft size={13} aria-hidden />
         </IconButton>
-        <h2 className="m-0 text-[15px] font-semibold text-ink">
+        <h2 className="m-0 text-base font-semibold text-ink">
           {membership ? `Open ${membershipName ?? "workspace"}` : "Open a share"}
         </h2>
       </div>
@@ -468,26 +460,22 @@ export function OpenSharedView(
         <div className="flex flex-col gap-1.5">
           <SectionLabel>How to open</SectionLabel>
           <div
-            className="grid grid-cols-2 gap-1 rounded-lg border border-line bg-panel-2 p-0.5"
+            className={`grid grid-cols-2 gap-1 ${SEGMENT_TRACK}`}
             role="radiogroup"
             aria-label="How to open it"
+            onKeyDown={modeGroup.onKeyDown}
           >
-            {/* Neither half is checked until the grant decides the default,
-                so a click while checking is a choice, not a confirmation. */}
-            <ModeOption
-              checked={!checkingAccess && mode === "mount"}
-              testId="open-share-mode-mount"
-              icon={<FolderInput size={14} strokeWidth={1.9} aria-hidden />}
-              label="Add to this workspace"
-              onClick={() => setPickedMode("mount")}
-            />
-            <ModeOption
-              checked={!checkingAccess && mode === "separate"}
-              testId="open-share-mode-separate"
-              icon={<AppWindow size={14} strokeWidth={1.9} aria-hidden />}
-              label="Open separately"
-              onClick={() => setPickedMode("separate")}
-            />
+            {OPEN_MODES.map(({ value, label, icon: Icon }, index) => (
+              <button
+                key={value}
+                {...modeGroup.radio(index)}
+                data-testid={`open-share-mode-${value}`}
+                className={`flex h-9 items-center justify-center gap-2 text-xs font-medium ${segmentOption(!checkingAccess && mode === value)}`}
+              >
+                <Icon size={14} strokeWidth={1.9} aria-hidden />
+                {label}
+              </button>
+            ))}
           </div>
           {checkingAccess ? null : (
             <p data-testid="open-share-mode-help" className="m-0 text-[12px] leading-4 text-muted">

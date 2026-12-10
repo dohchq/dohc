@@ -176,7 +176,7 @@ export function IconPicker(props: {
     <div
       ref={pickerRef}
       data-testid="page-icon-picker"
-      className={`dohc-page-identity__picker dohc-pop-in ${props.className ?? ""}`}
+      className={`dohc-page-identity__picker dohc-popover dohc-pop-in ${props.className ?? ""}`}
       style={props.style}
       role="dialog"
       aria-modal="true"

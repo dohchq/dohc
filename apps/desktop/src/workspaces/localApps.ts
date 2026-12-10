@@ -4,7 +4,7 @@ import { parseAppPublicationCandidate } from "@dohc/security-contract/app-public
 import { parseDatasetPath } from "@dohc/security-contract/dataset";
 import type { LocalAppExternal } from "./localAppExternal";
 import type { LocalAppLaunchBackend } from "./localAppLaunch";
-import type { LocalAppPrepared, LocalAppRow, LocalAppStore } from "./localAppStore";
+import type { LocalAppKind, LocalAppPrepared, LocalAppRow, LocalAppStore } from "./localAppStore";
 import type { createLocalCollectionApps } from "./localCollectionApps";
 import type { createLocalDatasetApps } from "./localDatasetApps";
 import type { createServerDatasetApps } from "./serverDatasetApps";
@@ -26,15 +26,25 @@ export function createLocalApps(
   /** Main's only: a preview never reads or adds to the work summary. */
   workSummary?: WorkSummaryStore,
 ) {
+  // An id hashes its kind with its candidate, so its kind never changes. Only this routing is remembered; each
+  // kind's own check reads the approval live and refuses a row of another kind.
+  const kinds = new Map<string, LocalAppKind>();
+  const route = (publicationId: string, expected?: number) => {
+    let known = kinds.get(publicationId);
+    if (!known) {
+      known = store.row(publicationId, expected).kind;
+      if (kinds.size >= 256) kinds.clear();
+      kinds.set(publicationId, known);
+    }
+    return known;
+  };
   const kind = (publicationId: string, expected?: number) => {
-    const row = store.row(publicationId, expected);
-    (row.kind === "dataset"
-      ? dataset
-      : row.kind === "collection"
-        ? collection
-        : unconnected
-    ).current(publicationId, expected);
-    return row.kind;
+    const known = route(publicationId, expected);
+    (known === "dataset" ? dataset : known === "collection" ? collection : unconnected).current(
+      publicationId,
+      expected,
+    );
+    return known;
   };
   // Ending or replacing a Dataset app's authority ends its binding in the same commit.
   const displace = (displaced: LocalAppRow | undefined, commit: () => void) =>
@@ -54,8 +64,9 @@ export function createLocalApps(
       if (kind(publicationId, authorityRevision) === "collection")
         await collection.checkBrowserPublication(publicationId, authorityRevision, signal);
     },
+    // Each kind's request checks the approval first, in this same turn.
     request: async (publicationId, action, input, signal, activated) => {
-      const reached = kind(publicationId);
+      const reached = route(publicationId);
       if (reached === "unconnected")
         throw new Error("This app is not approved for workspace data.");
       return reached === "dataset"
@@ -84,19 +95,21 @@ export function createLocalApps(
       );
     },
     readBrowserFile: async (publicationId, input, signal) => {
-      if (kind(publicationId) !== "dataset")
+      if (route(publicationId) !== "dataset")
         throw new Error("This app cannot read Collection files.");
       return dataset.readBrowserFile(publicationId, input, signal);
     },
     datasetRevisions(publicationId, authorityRevision) {
-      return kind(publicationId, authorityRevision) === "dataset"
-        ? dataset.datasetRevisions(publicationId, authorityRevision)
-        : null;
+      if (route(publicationId) === "dataset")
+        return dataset.datasetRevisions(publicationId, authorityRevision);
+      kind(publicationId, authorityRevision);
+      return null;
     },
     subscribeDatasetChanges(publicationId, authorityRevision, onWake) {
-      return kind(publicationId, authorityRevision) === "dataset"
-        ? dataset.subscribeDatasetChanges(publicationId, authorityRevision, onWake)
-        : () => {};
+      if (route(publicationId) === "dataset")
+        return dataset.subscribeDatasetChanges(publicationId, authorityRevision, onWake);
+      kind(publicationId, authorityRevision);
+      return () => {};
     },
     workSummary(publicationId, authorityRevision) {
       kind(publicationId, authorityRevision);

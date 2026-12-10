@@ -65,7 +65,6 @@ import {
   RUN_MESSAGE_LINK_RECOVERY_FILE,
   disposeCliServerRuntime,
   handleCliRequestLine,
-  resolveCliWorkspace,
   restoreCliServerRuntime,
   startCliServer,
   type CliCollectionWriteSeam,
@@ -74,6 +73,7 @@ import {
   type CliServerOptions,
   type CliWorkspaceContext,
 } from "./cliServer";
+import { resolveCliWorkspace } from "./socketAdmission";
 import { agentWriteAuthor, workspaceRequesters } from "./desktopCliServer";
 import {
   AUTOMATION_SERVER_INSTALL_ID,

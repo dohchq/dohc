@@ -435,7 +435,7 @@ function SearchBox({
       }}
     >
       <input
-        aria-label="Search Collection"
+        aria-label="Search records"
         placeholder="Search records"
         type="search"
         maxLength={200}

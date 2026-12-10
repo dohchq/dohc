@@ -31,12 +31,11 @@ import {
   USE_THIS_COMPUTER,
   type CollectionsRefusalRead,
 } from "../../ipc/errorWords";
-import { RetryRow, ROW_PRESS, SecondaryButton } from "../ui/controls";
+import { RetryRow, ROW_PRESS, SecondaryButton, SectionActionButton } from "../ui/controls";
 import { isComposingKey, isContextMenuKey } from "../ui/keys";
 import { MENU_SEPARATOR, Menu, type MenuEntry } from "../ui/Menu";
 import { middleClick } from "../ui/middleClick";
 import { AppMarks, type ExplorerApps } from "./AppsSection";
-import { SectionActionButton } from "./ChatNavRow";
 import type { ExplorerProps } from "./Explorer";
 import { appRootFromPin, type HomeGlyph, type HomeRowModel } from "./explorerHomeModel";
 import { pinnedAppInitial } from "./pinnedApps";
@@ -51,8 +50,6 @@ const SIDEBAR_SECTION_LIMIT = 5;
 const APP_LEDGER_LIMIT = 4;
 const APP_LEDGER_SEARCH_THRESHOLD = APP_LEDGER_LIMIT + 1;
 const HEADING = "flex h-6 min-w-0 items-center px-1.5 text-[12px] font-medium text-ink";
-const HEADER_BUTTON =
-  "grid size-6 shrink-0 place-items-center rounded text-subtle group-hover:text-muted hover:bg-hover hover:text-ink";
 const EMPTY_ROWS: readonly HomeRowModel[] = [];
 const MORE_KEY = "collections:more";
 
@@ -1222,16 +1219,9 @@ export function SectionActions(props: {
       onOpenChange={setOpen}
       width={248}
       trigger={(trigger) => (
-        <button
-          {...trigger}
-          type="button"
-          data-testid={props.testId}
-          aria-label={props.label}
-          title={props.label}
-          className={HEADER_BUTTON}
-        >
+        <SectionActionButton {...trigger} testId={props.testId} label={props.label}>
           <MoreHorizontal size={13} aria-hidden />
-        </button>
+        </SectionActionButton>
       )}
     />
   );

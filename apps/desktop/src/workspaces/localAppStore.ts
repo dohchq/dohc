@@ -7,7 +7,7 @@ import {
   parseApprovalAgent,
   type ApprovalAgent,
 } from "@dohc/security-contract/approval-provenance";
-import type { JournalDb } from "@dohc/app-backend-runtime/journal";
+import { preparedStatement, type JournalDb } from "@dohc/app-backend-runtime/journal";
 import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
 import type { ClosedAppBuild } from "./closedAppCompiler";
 import {
@@ -86,6 +86,8 @@ export function createLocalAppStore(options: {
   markWork?: WorkSummaryStore["markApp"];
 }) {
   const { db } = options;
+  // Every statement here is one of a fixed set built from the sources' table names.
+  const sql = (text: string) => preparedStatement(db, text);
   const maxHistoryBytes = options.maxHistoryBytes ?? DEFAULT_MAX_HISTORY_BYTES;
   let historySavepoint = 0;
   const source = (kind: LocalAppKind) => {
@@ -93,35 +95,41 @@ export function createLocalAppStore(options: {
     if (!value) throw new Error("Invalid app approval.");
     return value;
   };
+  // Parsed candidates, reused only while the stored JSON is the same text. Callers never change a candidate.
+  const parsed = new Map<string, { json: string; candidate: AppPublicationCandidate }>();
+  const candidateOf = (publicationId: string, json: string) => {
+    const known = parsed.get(publicationId);
+    if (known?.json === json) return known.candidate;
+    const candidate = parseAppPublicationCandidate(JSON.parse(json), APP_PUBLICATION_LIMITS);
+    if (parsed.size >= 128) parsed.delete(parsed.keys().next().value!);
+    parsed.set(publicationId, { json, candidate });
+    return candidate;
+  };
   const decode = (storage: LocalAppStorage, value: StoredRow): LocalAppRow => ({
     kind: storage.kind,
     publicationId: value.publication_id,
     appRoot: value.app_root,
     resourceId: value.resource_id,
     authorityRevision: value.authority_revision,
-    candidate: parseAppPublicationCandidate(JSON.parse(value.candidate), APP_PUBLICATION_LIMITS),
+    candidate: candidateOf(value.publication_id, value.candidate),
     storageBytes: value.storage_bytes,
     active: !!value.active,
   });
   const rows = (storage: LocalAppStorage, where: string, values: string[]) =>
     (
-      db
-        .prepare(
-          "SELECT *, " +
-            (storage.resourceColumn ?? "''") +
-            " AS resource_id FROM " +
-            storage.publicationTable +
-            " " +
-            where,
-        )
-        .all(...values) as StoredRow[]
+      sql(
+        "SELECT *, " +
+          (storage.resourceColumn ?? "''") +
+          " AS resource_id FROM " +
+          storage.publicationTable +
+          " " +
+          where,
+      ).all(...values) as StoredRow[]
     ).map((value) => decode(storage, value));
   const root = (appRoot: string) =>
-    db
-      .prepare(
-        "SELECT revision,active_kind,active_publication_id FROM local_app_roots WHERE app_root=?",
-      )
-      .get(appRoot) as Root | undefined;
+    sql(
+      "SELECT revision,active_kind,active_publication_id FROM local_app_roots WHERE app_root=?",
+    ).get(appRoot) as Root | undefined;
   function nextRevision(appRoot: string) {
     const next = (root(appRoot)?.revision ?? 0) + 1;
     if (!Number.isSafeInteger(next) || next < 1)
@@ -133,15 +141,16 @@ export function createLocalAppStore(options: {
     revision: number,
     active: boolean,
   ) {
-    db.prepare(
+    sql(
       "INSERT INTO local_app_roots VALUES(?,?,?,?) ON CONFLICT(app_root) DO UPDATE SET revision=excluded.revision,active_kind=excluded.active_kind,active_publication_id=excluded.active_publication_id",
     ).run(row.appRoot, revision, active ? row.kind : null, active ? row.publicationId : null);
   }
   function assertCanAdvance(revisions: string, values: string[] = []) {
     if (
-      db
-        .prepare("SELECT 1 FROM (" + revisions + ") WHERE revision<0 OR revision>=? LIMIT 1")
-        .get(...values, Number.MAX_SAFE_INTEGER)
+      sql("SELECT 1 FROM (" + revisions + ") WHERE revision<0 OR revision>=? LIMIT 1").get(
+        ...values,
+        Number.MAX_SAFE_INTEGER,
+      )
     )
       throw new Error("This app's stored authorityRevision cannot advance.");
   }
@@ -161,7 +170,7 @@ export function createLocalAppStore(options: {
     for (const storage of options.sources) storage.ensureSchema();
     for (const storage of options.sources) {
       const table = storage.publicationTable;
-      db.prepare(
+      sql(
         "INSERT INTO local_app_roots SELECT app_root,authority_revision,CASE WHEN active=1 THEN ? END,CASE WHEN active=1 THEN publication_id END FROM " +
           table +
           " WHERE 1 ON CONFLICT(app_root) DO NOTHING",
@@ -172,7 +181,7 @@ export function createLocalAppStore(options: {
         table +
         " p WHERE p.app_root=local_app_roots.app_root AND p.publication_id=local_app_roots.active_publication_id AND p.active=1 AND p.authority_revision=local_app_roots.revision)";
       assertCanAdvance("SELECT revision FROM local_app_roots WHERE " + stale, [storage.kind]);
-      db.prepare(
+      sql(
         "UPDATE local_app_roots SET revision=revision+1,active_kind=NULL,active_publication_id=NULL WHERE " +
           stale,
       ).run(storage.kind);
@@ -189,17 +198,17 @@ export function createLocalAppStore(options: {
         "SELECT " + revision + " AS revision FROM " + table + " p WHERE " + untracked,
         [storage.kind, storage.kind],
       );
-      db.prepare(
+      sql(
         "DELETE FROM local_app_approval_provenance WHERE publication_id IN (SELECT publication_id FROM " +
           table +
           " p WHERE " +
           untracked +
           ")",
       ).run(storage.kind, storage.kind);
-      db.prepare(
+      sql(
         "UPDATE " + table + " AS p SET authority_revision=" + revision + "+1 WHERE " + untracked,
       ).run(storage.kind, storage.kind);
-      db.prepare(
+      sql(
         "INSERT INTO local_app_roots SELECT app_root,authority_revision,?,publication_id FROM " +
           table +
           " p WHERE active=1 AND " +
@@ -263,9 +272,10 @@ export function createLocalAppStore(options: {
   }
   function readArtifacts(table: string, publicationId: string, candidate: AppPublicationCandidate) {
     return candidate.files.map((metadata) => {
-      const stored = db
-        .prepare("SELECT content FROM " + table + " WHERE publication_id=? AND path=?")
-        .get(publicationId, metadata.path);
+      const stored = sql("SELECT content FROM " + table + " WHERE publication_id=? AND path=?").get(
+        publicationId,
+        metadata.path,
+      );
       if (
         !stored ||
         !(stored.content instanceof Uint8Array) ||
@@ -285,15 +295,15 @@ export function createLocalAppStore(options: {
     }
   }
   function dropHistory(where: string, ...values: (string | number)[]) {
-    const removed = db
-      .prepare(`SELECT publication_id,storage_bytes FROM local_app_history WHERE ${where}`)
-      .all(...values) as Pick<HistoryRow, "publication_id" | "storage_bytes">[];
+    const removed = sql(
+      `SELECT publication_id,storage_bytes FROM local_app_history WHERE ${where}`,
+    ).all(...values) as Pick<HistoryRow, "publication_id" | "storage_bytes">[];
     let bytes = 0;
     for (const entry of removed) {
-      db.prepare("DELETE FROM local_app_history_artifacts WHERE publication_id=?").run(
+      sql("DELETE FROM local_app_history_artifacts WHERE publication_id=?").run(
         entry.publication_id,
       );
-      db.prepare("DELETE FROM local_app_history WHERE publication_id=?").run(entry.publication_id);
+      sql("DELETE FROM local_app_history WHERE publication_id=?").run(entry.publication_id);
       bytes += entry.storage_bytes;
     }
     if (bytes) options.charge("unconnected", "", -bytes);
@@ -328,14 +338,13 @@ export function createLocalAppStore(options: {
       );
       const totalBytes = () =>
         Number(
-          db.prepare("SELECT coalesce(sum(storage_bytes),0) AS bytes FROM local_app_history").get()!
-            .bytes,
+          sql("SELECT coalesce(sum(storage_bytes),0) AS bytes FROM local_app_history").get()!.bytes,
         );
       while (totalBytes() + historyBytes > maxHistoryBytes) {
         if (!dropOldestHistory()) throw new Error("history-full");
       }
       options.charge("unconnected", "", historyBytes);
-      db.prepare("INSERT INTO local_app_history VALUES(?,?,?,?,?,?,?)").run(
+      sql("INSERT INTO local_app_history VALUES(?,?,?,?,?,?,?)").run(
         archived.publicationId,
         archived.appRoot,
         archived.kind,
@@ -345,7 +354,7 @@ export function createLocalAppStore(options: {
         Date.now(),
       );
       for (const file of files)
-        db.prepare("INSERT INTO local_app_history_artifacts VALUES(?,?,?)").run(
+        sql("INSERT INTO local_app_history_artifacts VALUES(?,?,?)").run(
           archived.publicationId,
           file.path,
           file.bytes,
@@ -388,18 +397,13 @@ export function createLocalAppStore(options: {
     list,
     history(appRoot: string): LocalAppHistoryEntry[] {
       options.assertCurrent();
-      const rows = db
-        .prepare(
-          "SELECT publication_id,app_root,candidate,saved_at_ms FROM local_app_history WHERE app_root=? ORDER BY saved_at_ms DESC, rowid DESC LIMIT ?",
-        )
-        .all(appRoot, MAX_LOCAL_APP_HISTORY_PER_ROOT) as HistoryRow[];
+      const rows = sql(
+        "SELECT publication_id,app_root,candidate,saved_at_ms FROM local_app_history WHERE app_root=? ORDER BY saved_at_ms DESC, rowid DESC LIMIT ?",
+      ).all(appRoot, MAX_LOCAL_APP_HISTORY_PER_ROOT) as HistoryRow[];
       return rows.map((entry) => ({
         publicationId: entry.publication_id,
         appRoot: entry.app_root,
-        sourceRevision: parseAppPublicationCandidate(
-          JSON.parse(entry.candidate),
-          APP_PUBLICATION_LIMITS,
-        ).sourceRevision,
+        sourceRevision: candidateOf(entry.publication_id, entry.candidate).sourceRevision,
         savedAtMs: entry.saved_at_ms,
       }));
     },
@@ -408,15 +412,12 @@ export function createLocalAppStore(options: {
       const active = lookup(publicationId);
       if (active && held(active))
         throw new Error("This app version is already approved on this device.");
-      const stored = db
-        .prepare("SELECT * FROM local_app_history WHERE publication_id=?")
-        .get(publicationId) as HistoryRow | undefined;
+      const stored = sql("SELECT * FROM local_app_history WHERE publication_id=?").get(
+        publicationId,
+      ) as HistoryRow | undefined;
       if (!stored) return null;
       source(stored.kind as LocalAppKind);
-      const candidate = parseAppPublicationCandidate(
-        JSON.parse(stored.candidate),
-        APP_PUBLICATION_LIMITS,
-      );
+      const candidate = candidateOf(publicationId, stored.candidate);
       const files = readArtifacts("local_app_history_artifacts", publicationId, candidate);
       return {
         row: {
@@ -502,11 +503,9 @@ export function createLocalAppStore(options: {
           )
             throw new Error("This app approval changed. Prepare the app again.");
           const count = Number(
-            db
-              .prepare(
-                "SELECT count(*) AS count FROM local_app_roots WHERE active_publication_id IS NOT NULL",
-              )
-              .get()!.count,
+            sql(
+              "SELECT count(*) AS count FROM local_app_roots WHERE active_publication_id IS NOT NULL",
+            ).get()!.count,
           );
           if (!currentRoot?.active_publication_id && count >= 64)
             throw new Error("Remove an app before approving another one.");
@@ -528,19 +527,19 @@ export function createLocalAppStore(options: {
             candidate.sourceRevision,
           );
           if (displaced)
-            db.prepare(
+            sql(
               "UPDATE " +
                 source(displaced.kind).publicationTable +
                 " SET active=0,authority_revision=? WHERE publication_id=?",
             ).run(authorityRevision, displaced.publicationId);
           if (previous) {
-            db.prepare("DELETE FROM local_app_approval_provenance WHERE publication_id=?").run(
+            sql("DELETE FROM local_app_approval_provenance WHERE publication_id=?").run(
               previous.publicationId,
             );
-            db.prepare("DELETE FROM " + storage.artifactTable + " WHERE publication_id=?").run(
+            sql("DELETE FROM " + storage.artifactTable + " WHERE publication_id=?").run(
               previous.publicationId,
             );
-            db.prepare("DELETE FROM " + storage.publicationTable + " WHERE publication_id=?").run(
+            sql("DELETE FROM " + storage.publicationTable + " WHERE publication_id=?").run(
               previous.publicationId,
             );
             options.charge(previous.kind, previous.resourceId, -previous.storageBytes);
@@ -549,7 +548,7 @@ export function createLocalAppStore(options: {
           const resource: string[] = storage.resourceColumn === null ? [] : [input.resourceId];
           const column = storage.resourceColumn === null ? "" : storage.resourceColumn + ",",
             value = resource.length ? "?," : "";
-          db.prepare(
+          sql(
             "INSERT INTO " +
               storage.publicationTable +
               "(publication_id,app_root," +
@@ -565,12 +564,12 @@ export function createLocalAppStore(options: {
             json,
             storageBytes,
           );
-          db.prepare("INSERT INTO local_app_approval_provenance VALUES(?,?)").run(
+          sql("INSERT INTO local_app_approval_provenance VALUES(?,?)").run(
             input.publicationId,
             provenance,
           );
           for (const file of files)
-            db.prepare("INSERT INTO " + storage.artifactTable + " VALUES(?,?,?)").run(
+            sql("INSERT INTO " + storage.artifactTable + " VALUES(?,?,?)").run(
               input.publicationId,
               file.path,
               file.bytes,
@@ -614,7 +613,7 @@ export function createLocalAppStore(options: {
           row(publicationId, expected);
           const checkedFiles = snapshotArtifacts(checked);
           authorityRevision = nextRevision(checked.appRoot);
-          db.prepare(
+          sql(
             "UPDATE " +
               storage.publicationTable +
               " SET active=0,authority_revision=? WHERE publication_id=?",
@@ -644,17 +643,17 @@ export function createLocalAppStore(options: {
         "=?";
       const active = "active_kind=? AND active_publication_id IN (" + publications + ")";
       assertCanAdvance("SELECT revision FROM local_app_roots WHERE " + active, [kind, resourceId]);
-      db.prepare(
+      sql(
         "UPDATE local_app_roots SET revision=revision+1,active_kind=NULL,active_publication_id=NULL WHERE " +
           active,
       ).run(kind, resourceId);
-      db.prepare(
+      sql(
         "DELETE FROM local_app_approval_provenance WHERE publication_id IN (" + publications + ")",
       ).run(resourceId);
-      db.prepare(
+      sql(
         "DELETE FROM " + storage.artifactTable + " WHERE publication_id IN (" + publications + ")",
       ).run(resourceId);
-      db.prepare(
+      sql(
         "DELETE FROM " + storage.publicationTable + " WHERE " + storage.resourceColumn + "=?",
       ).run(resourceId);
       if (kind === "dataset")
@@ -673,16 +672,12 @@ export function createLocalAppStore(options: {
           "SELECT revision FROM local_app_roots WHERE active_kind=? AND active_publication_id=?",
           [kind, publicationId],
         );
-        db.prepare(
+        sql(
           "UPDATE local_app_roots SET revision=revision+1,active_kind=NULL,active_publication_id=NULL WHERE active_kind=? AND active_publication_id=?",
         ).run(kind, publicationId);
-        db.prepare("DELETE FROM local_app_approval_provenance WHERE publication_id=?").run(
-          publicationId,
-        );
-        db.prepare("DELETE FROM " + storage.artifactTable + " WHERE publication_id=?").run(
-          publicationId,
-        );
-        db.prepare("DELETE FROM " + storage.publicationTable + " WHERE publication_id=?").run(
+        sql("DELETE FROM local_app_approval_provenance WHERE publication_id=?").run(publicationId);
+        sql("DELETE FROM " + storage.artifactTable + " WHERE publication_id=?").run(publicationId);
+        sql("DELETE FROM " + storage.publicationTable + " WHERE publication_id=?").run(
           publicationId,
         );
       }

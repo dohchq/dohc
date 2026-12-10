@@ -1,11 +1,13 @@
 import type { LocalAppExternal } from "./localAppExternal";
 import { createHash } from "node:crypto";
 import { openedLocalState } from "../testing/preparedLocalState";
+import { StatementSync } from "node:sqlite";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
+import { verifyAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import {
   createLocalDatasetHost,
@@ -21,6 +23,13 @@ import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler"
 import { unguardedCollections } from "../testing/collectionsHolder";
 import { recordNewCollectionsHolder, type CollectionsHolderCheck } from "./collectionsHolder";
 import { createServerCollectionsTransport } from "./serverDatasetApps";
+
+// Counts each check of an app's approved Collection access, and changes nothing else.
+vi.mock("@dohc/security-contract/dataset-authorization", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@dohc/security-contract/dataset-authorization")>();
+  return { ...actual, verifyAppDatasetCapability: vi.fn(actual.verifyAppDatasetCapability) };
+});
 
 const compileFixture = createDatasetFixtureCompiler();
 
@@ -658,5 +667,74 @@ describe("local app write attribution", () => {
     expect(session.ended.aborted).toBe(true);
     expect(session.ended.reason).toBe("needs-approval");
     expect(subscribedCount).toBe(0);
+  });
+  it("reads an app's approval a bounded number of times per call and refuses the next call after withdrawal", async () => {
+    const f = await fixture();
+    const app = await f.prepareApp("app-checks", [id(6), id(7)]);
+    const published = await f.host.apps.activate(app, new AbortController().signal);
+    const lifetime = new AbortController();
+    const launcher = await createLocalAppLaunchHost({
+      backend: f.host.apps,
+      lifetime: lifetime.signal,
+    });
+    launchers.push(launcher);
+    const session = await launcher.launchSession(published.publicationId, lifetime.signal, {
+      keepAlive: true,
+    });
+    const url = new URL(session.url);
+    const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+      fetch(url.origin + path, {
+        method: "POST",
+        headers: { origin: url.origin, "content-type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      });
+    const { proof } = (await (await post("/session", { handoff: url.hash.slice(1) })).json()) as {
+      proof: string;
+    };
+    const list = (n: number) =>
+      post(
+        "/backend",
+        {
+          id: `list-${n}`,
+          op: "backend.invoke",
+          operation: "list",
+          idempotencyKey: `list-${n}`,
+          input: {},
+          readOnly: true,
+        },
+        { "x-dohc-app-proof": proof },
+      );
+    const query = {
+      authorityRevision: published.authorityRevision,
+      operation: "list",
+      idempotencyKey: "direct",
+      input: {},
+    };
+    expect((await list(0)).status).toBe(200);
+    await f.host.apps.request(published.publicationId, "query", query);
+
+    const statements = vi.spyOn(StatementSync.prototype, "get");
+    const checks = vi.mocked(verifyAppDatasetCapability);
+    checks.mockClear();
+    try {
+      expect((await list(1)).status).toBe(200);
+      // Each read of the approval row reads its app root's current approval once. The launch, routing and
+      // dataset layers read it 4 times and the dataset host 5; this call read it 14 times before.
+      const rowReads = statements.mock.contexts.filter(
+        (statement) =>
+          statement instanceof StatementSync &&
+          statement.sourceSQL.includes("FROM local_app_roots WHERE app_root=?"),
+      ).length;
+      expect(rowReads).toBeGreaterThan(0);
+      expect(rowReads).toBeLessThanOrEqual(9);
+      expect(checks.mock.calls.length).toBeGreaterThan(0);
+      expect(checks.mock.calls.length).toBeLessThanOrEqual(9);
+    } finally {
+      statements.mockRestore();
+    }
+
+    await f.host.apps.withdraw(published.publicationId, published.authorityRevision);
+    await expect(f.host.apps.request(published.publicationId, "query", query)).rejects.toThrow();
+    expect((await list(2)).status).not.toBe(200);
   });
 });
