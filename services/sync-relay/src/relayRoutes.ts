@@ -30,11 +30,13 @@ import { WORKSPACE_SECRET_MAX_BODY_BYTES } from "./workspaceSecretRoutes";
 /**
  * Who dispatch lets through before a route's handler runs.
  * - `handler`: dispatch resolves no caller; the handler authenticates.
+ * - `bearer`: an account, from a Bearer credential for this workspace and never a cookie.
+ *   Not its standing in the workspace, which the handler checks.
  * - `desktop-owner`: a desktop's Bearer session whose account owns the workspace, which isn't deleted.
  * - `signed-in`: an account, from a cookie or a Bearer credential. Not its standing in the workspace, which the handler checks.
  * - `owner`: a signed-in account that owns the workspace.
  */
-export type CallerTier = "handler" | "desktop-owner" | "signed-in" | "owner";
+export type CallerTier = "handler" | "bearer" | "desktop-owner" | "signed-in" | "owner";
 
 /** What a parsed route declares about itself, for everything that reads it before its handler runs. */
 export interface RelayRouteDeclaration<R extends { route: string } = SyncRelayRoute> {
@@ -54,7 +56,7 @@ export interface RelayRouteDeclaration<R extends { route: string } = SyncRelayRo
   readonly shareManaged?: true;
 }
 
-// A tier that names a workspace's owner needs the workspace in the route, and shareManaged needs the share.
+// A tier that names a workspace needs the workspace in the route, and shareManaged needs the share.
 type ShapedDeclaration<R extends { route: string }> = RelayRouteDeclaration<R> & {
   readonly tier: [R] extends [{ workspaceId: string }] ? CallerTier : "handler" | "signed-in";
   readonly shareManaged?: [R] extends [{ shareId: string }] ? true : never;
@@ -130,7 +132,7 @@ export const RELAY_ROUTES = {
   "link-chat-messages": { tier: "handler", pattern: "/sync/link/chat/messages" },
   "link-blob": { tier: "handler", pattern: "/sync/link/blobs/:sha256" },
   workspaces: { tier: "signed-in", pattern: "/sync/workspaces" },
-  "workspace-name": { tier: "handler", pattern: "/sync/workspaces/:workspaceId/name" },
+  "workspace-name": { tier: "bearer", pattern: "/sync/workspaces/:workspaceId/name" },
   "chat-runners": { tier: "handler", pattern: "/sync/workspaces/:workspaceId/runners" },
   "chat-wakes": { tier: "handler", pattern: "/sync/wakes" },
   "chat-wake": { tier: "handler", pattern: "/sync/wakes/:wakeId/:action" },
@@ -243,29 +245,29 @@ export const RELAY_ROUTES = {
     streams: true,
   },
   dataset: {
-    tier: "handler",
+    tier: "bearer",
     pattern: "/sync/:workspaceId/datasets/*",
     body: (route) => Math.max(datasetRequestBytes(route.action, true), DEFAULT_BODY_BYTES),
     streams: (route, method) => route.action === "import" && method === "POST",
   },
   "dataset-replica": {
-    tier: "handler",
+    tier: "bearer",
     pattern: "/sync/:workspaceId/datasets/:datasetId/replica/:action",
     body: (route) => datasetReplicaRequestBytes(route.action),
   },
   "automation-presses": {
-    tier: "handler",
+    tier: "bearer",
     pattern: "/sync/:workspaceId/automation-presses/*",
     body: AUTOMATION_PRESS_MAX_BODY_BYTES,
   },
   "automation-server": {
-    tier: "handler",
+    tier: "bearer",
     pattern: "/sync/:workspaceId/automation-server/:action",
     body: AUTOMATION_SERVER_MAX_BODY_BYTES,
   },
   // A release carries the Group handover, so it takes more.
   "automation-host": {
-    tier: "handler",
+    tier: "bearer",
     pattern: "/sync/:workspaceId/automation-host/*",
     body: (route) =>
       route.action === "release"
@@ -276,17 +278,17 @@ export const RELAY_ROUTES = {
     tier: "owner",
     pattern: "/sync/:workspaceId/collection-writes/:grantId",
   },
-  "owner-app-responses": { tier: "handler", pattern: "/sync/:workspaceId/app-responses/:grantId" },
-  "owner-app-publication": { tier: "handler", pattern: "/sync/:workspaceId/app-publications/*" },
+  "owner-app-responses": { tier: "bearer", pattern: "/sync/:workspaceId/app-responses/:grantId" },
+  "owner-app-publication": { tier: "bearer", pattern: "/sync/:workspaceId/app-publications/*" },
   "member-apps": {
     tier: "handler",
     pattern: "/sync/:workspaceId/member-apps/*",
     body: (route) => (route.action === "apps" ? MEMBER_APP_UPLOAD_BYTES : DEFAULT_BODY_BYTES),
     streams: (route, method) => route.action === "apps" && method === "POST",
   },
-  "held-documents": { tier: "handler", pattern: "/sync/:workspaceId/held-documents/*" },
-  "live-pauses": { tier: "handler", pattern: "/sync/:workspaceId/live-pauses/*" },
-  "live-notes": { tier: "handler", pattern: "/sync/:workspaceId/live-notes/*" },
+  "held-documents": { tier: "bearer", pattern: "/sync/:workspaceId/held-documents/*" },
+  "live-pauses": { tier: "bearer", pattern: "/sync/:workspaceId/live-pauses/*" },
+  "live-notes": { tier: "bearer", pattern: "/sync/:workspaceId/live-notes/*" },
   "blob-have": { tier: "owner", pattern: "/sync/:workspaceId/blobs/have" },
   blob: { tier: "owner", pattern: "/sync/:workspaceId/blobs/:sha256", body: MAX_BODY_BYTES },
   gc: { tier: "owner", pattern: "/sync/:workspaceId/maintenance/gc" },

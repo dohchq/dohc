@@ -11,6 +11,7 @@ import { type AppDatasetBinding, type DatasetRevision } from "@dohc/security-con
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { newApp, planNewApp } from "@dohc/workspace-core/app-source";
+import { APP_PUBLISH_VERSION } from "@dohc/workspace-contracts/file-version";
 
 const backend = {
   entryPath: "app/backend.ts",
@@ -215,6 +216,55 @@ describe("app.publish.json paths", () => {
       [key]: {},
     });
     await expect(h.prepare()).rejects.toThrow(`app/app.publish.json has an unknown key: ${key}.`);
+    expect(h.compile).not.toHaveBeenCalled();
+  });
+
+  it("refuses an app that needs a newer dohc before interpreting fields", () => {
+    expect(() =>
+      parseAppPublicationDeclaration(
+        new TextEncoder().encode(`{"version":${APP_PUBLISH_VERSION + 1},"future":true}`),
+        "games/island",
+      ),
+    ).toThrow("games/island needs a newer version of dohc. Update dohc to open it.");
+  });
+
+  it.each([undefined, 1, APP_PUBLISH_VERSION])("opens an app at level %s", (version) => {
+    const declared = parseAppPublicationDeclaration(
+      new TextEncoder().encode(
+        JSON.stringify({ version, entryPath: "main.ts", inputs: ["main.ts"] }),
+      ),
+      "app",
+    );
+    expect(declared.entryPath).toBe("app/main.ts");
+  });
+
+  it.each(["2", 0, 1.5])("refuses the invalid level %j", (version) => {
+    expect(() =>
+      parseAppPublicationDeclaration(
+        new TextEncoder().encode(JSON.stringify({ version, entryPath: "main.ts" })),
+        "app",
+      ),
+    ).toThrow(
+      `app/app.publish.json has an invalid version. Set version to ${APP_PUBLISH_VERSION}.`,
+    );
+  });
+
+  it("refuses a newer app before reading the dataset.json beside it", async () => {
+    const h = harness();
+    h.setDeclaration({ version: APP_PUBLISH_VERSION + 1, entryPath: "main.ts" });
+    h.sources.set("app/dataset.json", '{"a feature this build lacks":true}');
+    await expect(
+      prepareLocalAppPublication(
+        { workspaceId: "w", appRoot: "app", versionId: "main" },
+        {
+          adapter: h.adapter,
+          signal: h.controller.signal,
+          assertCurrent() {},
+          deferredWrites: [],
+          compile: h.compile,
+        },
+      ),
+    ).rejects.toThrow("app needs a newer version of dohc. Update dohc to open it.");
     expect(h.compile).not.toHaveBeenCalled();
   });
 

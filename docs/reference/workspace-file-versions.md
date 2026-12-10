@@ -1,10 +1,10 @@
 # Workspace file versions
 
-For people and agents editing workspace files, these formats use `version: 1`:
+For people and agents editing workspace files, these formats carry a version:
 
 | File | Version syntax | Purpose |
 | --- | --- | --- |
-| `app.publish.json` | `"version": 1` | App source inputs and data bindings |
+| `app.publish.json` | `"version": 2` | App source inputs and data bindings. The version is the app level, below |
 | `collection.yaml` | `version: 1` | Collection fields and views |
 | `dohc.json` | `"version": 1` | App card metadata (`title`, `icon`, `summary`), preview, and build settings |
 | `.dohc/files.toml` | `version = 1` | File tracking and search rules |
@@ -19,8 +19,23 @@ An invalid version also stops the file from applying.
 An explicit different type needs an independent app signal, such as `index.html` or `app.publish.json`, for detection.
 A configured build output path alone is not an independent signal.
 
-`app.publish.json` accepts only `version`, `entryPath`, `inputs`, `packageMap`, `collection`, and `dataset`.
-It accepts at most one `collection` or `dataset` binding. Retired `backend` declarations remain invalid.
+## App level
+
+In `app.publish.json`, `version` is the oldest app level the app needs, like a plugin's minimum host version.
+Each level adds what apps can use: app kit exports and behavior, compiler support, manifest keys, and Collection features.
+This build runs levels 1 and 2. New apps start at the newest level of the dohc that made them.
+Whoever changes an app's code sets `version` to the current level of the dohc they test it with, and never lowers it.
+A missing version reads as 1, so apps written before levels existed open as they did.
+
+A build older than the app's level refuses it on every surface that opens, approves, stages, verifies, or shares it.
+It names the app folder and says "needs a newer version of dohc. Update dohc to open it."
+Builds from before app levels say the file "uses a newer version. Update dohc to read this file."
+A copy already approved on a computer keeps running there until the app is reviewed again.
+
+## Other rules
+
+`app.publish.json` accepts only `version`, `entryPath`, `inputs`, `packageMap`, `collection`, `dataset`, `datasets`, `external`, `workSummary`, and `agent`.
+It accepts at most one `collection`, `dataset`, or `datasets` binding. Retired `backend` declarations remain invalid.
 Unknown Collection properties still prevent schema rewrites. An unsupported Collection version prevents record binding and adoption.
 Record sync continues. Agent reads name `collection.yaml` and ask for an update; relay refusals ask to update the sync service.
 If dohc cannot read `.dohc/files.toml`, or the file uses a newer version, dohc pauses the capture that depends on its rules and retries it.

@@ -50,6 +50,11 @@ export type RelayRouteHandlers = {
 export interface RelayCallers {
   /** The account behind a cookie or a Bearer credential. Not its standing in the workspace. */
   signedIn(request: Request, route: SyncRelayRoute): ReturnType<ResolveActor>;
+  /**
+   * The account behind a Bearer credential, never a cookie. Not its standing in
+   * the workspace. Dispatch refuses an account resolved for another workspace.
+   */
+  bearer(request: Request, workspaceId: string): ReturnType<ResolveActor>;
   desktopOwner(request: Request, workspaceId: string): Promise<DesktopOwner>;
   /** The only owner check in dispatch. */
   owns(workspaceId: string, userId: string): boolean;
@@ -73,6 +78,18 @@ export function createRelayCallers({
   return {
     signedIn: (request, route) =>
       resolveActor(request, "workspaceId" in route ? (route.workspaceId ?? "") : ""),
+    bearer(request, workspaceId) {
+      const authorization = request.headers.get("authorization");
+      if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
+        throw notFound();
+      return resolveActor(
+        new Request(request.url, {
+          headers: { authorization: authorization! },
+          signal: request.signal,
+        }),
+        workspaceId,
+      );
+    },
     async desktopOwner(request, workspaceId) {
       if (!resolveDesktopSession) throw notFound();
       const authorize = async () => {
@@ -130,6 +147,11 @@ export function createRelayDispatch(
     const { workspaceId } = route as { workspaceId: string };
     if (declaration.tier === "desktop-owner") {
       return await handler(request, route, await callers.desktopOwner(request, workspaceId));
+    }
+    if (declaration.tier === "bearer") {
+      const actor = await callers.bearer(request, workspaceId);
+      if (actor.workspaceId !== workspaceId) throw notFound();
+      return await handler(request, route, actor);
     }
     const actor = await callers.signedIn(request, route);
     if (declaration.issuesLink && request.method === "POST" && !callers.issuesLinks) {

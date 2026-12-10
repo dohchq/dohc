@@ -235,6 +235,133 @@ describe("verifyLocalAppFrontend", () => {
     expect(cleaned).toContain("<path>");
   });
 
+  it("classifies missing manifest, missing input, and JS syntax errors as compile diagnostics", async () => {
+    const controller = new AbortController();
+    const runBrowser = vi.fn();
+    const baseDeps = (files: Record<string, string>) => ({
+      workspaceId: "ws-1",
+      workspaceRoot: "C:\\workspace",
+      signal: controller.signal,
+      assertCurrent: () => {},
+      flushCapture: async () => ({ deferredWrites: [] }),
+      withAdapter: async <T>(work: (adapter: VersionedLiveAdapter) => Promise<T>) =>
+        work(makeMemoryAdapter(files)),
+      compile: (req: Parameters<typeof compileClosedApp>[0]) => compileClosedApp(req),
+      compileDataset: (src: string, path: string) => compileDatasetOperations(src, path),
+      datasetRuntime: {},
+      approvedArtifacts: async () => ({
+        revision: WORKSHOP_REVISION,
+        schemaSql: WORKSHOP_SCHEMA,
+        operationSource: WORKSHOP_BACKEND,
+        active: true,
+      }),
+      hasLocalPublication: async () => true,
+      workspacePublication: vi.fn(),
+      verificationPublication: vi.fn(),
+      runBrowser,
+    });
+
+    const noManifest = await verifyLocalAppFrontend(
+      { action: "verifyFrontend", workspaceId: "ws-1", appRoot: "apps/empty", versionId: "main" },
+      baseDeps({ "apps/empty/index.html": "<!doctype html><h1>Hi</h1>" }),
+    );
+    expect(noManifest.ok).toBe(false);
+    expect(noManifest.stage).toBe("compile");
+    expect(noManifest.diagnostics[0]?.code).toBe("manifest_error");
+
+    const newer = await verifyLocalAppFrontend(
+      { action: "verifyFrontend", workspaceId: "ws-1", appRoot: "dataset-view", versionId: "main" },
+      baseDeps({
+        "dataset-view/app.publish.json": JSON.stringify({ version: 99, entryPath: "index.html" }),
+        "dataset-view/index.html": "<!doctype html><h1>Hi</h1>",
+      }),
+    );
+    expect(newer.diagnostics[0]).toMatchObject({
+      code: "manifest_error",
+      path: "dataset-view/app.publish.json",
+      detail: "dataset-view needs a newer version of dohc. Update dohc to open it.",
+      remedy: "Update dohc, then verify again. Keep the version in app.publish.json.",
+    });
+
+    const syntaxErr = await verifyLocalAppFrontend(
+      { action: "verifyFrontend", workspaceId: "ws-1", appRoot: "apps/bad", versionId: "main" },
+      baseDeps({
+        "apps/bad/app.publish.json": JSON.stringify({
+          version: 1,
+          entryPath: "index.html",
+          inputs: ["index.html", "app.js"],
+          packageMap: {},
+        }),
+        "apps/bad/index.html": '<!doctype html><script type="module" src="./app.js"></script>',
+        "apps/bad/app.js": "const x = ;\n",
+      }),
+    );
+    expect(syntaxErr.ok).toBe(false);
+    expect(syntaxErr.stage).toBe("compile");
+    expect(syntaxErr.diagnostics[0]?.code).toBe("compile_error");
+    expect(syntaxErr.diagnostics[0]?.path).toBe("apps/bad/app.js");
+    expect(syntaxErr.diagnostics[0]?.line).toBe(1);
+    expect(runBrowser).not.toHaveBeenCalled();
+
+    const datasetPathSyntaxErr = await verifyLocalAppFrontend(
+      {
+        action: "verifyFrontend",
+        workspaceId: "ws-1",
+        appRoot: "apps/dataset-dashboard",
+        versionId: "main",
+      },
+      baseDeps({
+        "apps/dataset-dashboard/app.publish.json": JSON.stringify({
+          version: 1,
+          entryPath: "index.html",
+          inputs: ["index.html", "app.js"],
+          packageMap: {},
+        }),
+        "apps/dataset-dashboard/index.html":
+          '<!doctype html><script type="module" src="./app.js"></script>',
+        "apps/dataset-dashboard/app.js": "const x = ;\n",
+      }),
+    );
+    expect(datasetPathSyntaxErr.ok).toBe(false);
+    expect(datasetPathSyntaxErr.diagnostics[0]?.code).toBe("compile_error");
+    expect(datasetPathSyntaxErr.diagnostics[0]?.path).toBe("apps/dataset-dashboard/app.js");
+
+    const datasetCompileErr = await verifyLocalAppFrontend(
+      {
+        action: "verifyFrontend",
+        workspaceId: "ws-1",
+        appRoot: "apps/broken-ds",
+        versionId: "main",
+      },
+      {
+        ...baseDeps({
+          "workshop/dataset.json": JSON.stringify(WORKSHOP_DEF),
+          "apps/broken-ds/app.publish.json": JSON.stringify({
+            version: 1,
+            entryPath: "index.html",
+            inputs: ["index.html"],
+            packageMap: {},
+            dataset: {
+              kind: "dataset",
+              datasetPath: "workshop/dataset.json",
+              revision: 1,
+              revisionSha256: WORKSHOP_REVISION.revisionSha256,
+              operationIds: [BOOK_OP_ID],
+            },
+          }),
+          "apps/broken-ds/index.html": "<!doctype html><h1>Hi</h1>",
+        }),
+        compileDataset: async () => {
+          throw new Error("Compile failed at C:\\workspace\\workshop\\backend.ts");
+        },
+      },
+    );
+    expect(datasetCompileErr.ok).toBe(false);
+    expect(datasetCompileErr.stage).toBe("compile");
+    expect(datasetCompileErr.diagnostics[0]?.code).toBe("dataset_binding_error");
+    expect(datasetCompileErr.diagnostics[0]?.detail).not.toContain("C:\\workspace");
+  });
+
   it("runs ephemeral dataset dry-run against real launch host with capacity refusal and unapproved op rejection", async () => {
     const controller = new AbortController();
     const files: Record<string, string> = {

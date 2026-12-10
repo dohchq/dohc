@@ -8,7 +8,7 @@ import {
 import { compileDatasetOperations } from "@dohc/app-backend-runtime/dataset-compiler";
 import { parseAutomationsFile } from "@dohc/workspace-contracts/automations";
 import { parseCollectionSchema } from "@dohc/workspace-contracts/collection-values";
-import { fileVersionError } from "@dohc/workspace-contracts/file-version";
+import { appPublishVersionError } from "@dohc/workspace-contracts/file-version";
 import {
   datasetDefinitionDigestContent,
   datasetRevisionDigestContent,
@@ -476,7 +476,10 @@ function checkAppPublishDataset(
     };
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const versionErr = fileVersionError(parsed.version, manifestPath);
+    const versionErr = appPublishVersionError(
+      parsed.version,
+      manifestPath.replace(/\/?app\.publish\.json$/, ""),
+    );
     if (versionErr) {
       return {
         name: `${manifestPath} binds to ${expectedDatasetPath}`,
