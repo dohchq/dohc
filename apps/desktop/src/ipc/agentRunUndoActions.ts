@@ -15,7 +15,7 @@ import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 export type AgentRunUndoCaller<Sender> =
   | { door: "window"; sender: Sender }
   | { door: "agent"; author: MomentWriteAuthor };
-// A plan writes nothing, so an agent's plan needs no origin.
+// A plan writes nothing, so an agent's plan needs no author.
 export type AgentRunPlanCaller<Sender> = { door: "window"; sender: Sender } | { door: "agent" };
 
 type UndoOperation = {
