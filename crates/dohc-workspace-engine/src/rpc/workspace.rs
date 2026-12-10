@@ -10,7 +10,6 @@ use crate::rpc::chats::dispatch::CHAT_DISPATCH_MAX_ATTEMPTS;
 use crate::rpc::error::map_root_binding;
 use crate::rpc::error::map_runtime;
 use crate::rpc::error::workspace_unavailable;
-use crate::rpc::live_session::YdocSession;
 use crate::rpc::relay::RelayOpenParams;
 use crate::rpc::request::OperationCancellation;
 use crate::rpc::request::after_landing;
@@ -284,7 +283,7 @@ impl Drop for EngineService {
                 undo.abort();
             }
         }
-        let sessions = Arc::clone(&self.sessions);
+        let sessions = self.sessions.clone();
         let self_writes = self.self_writes.clone();
         let supervisor = self.supervisor;
         let cleanup = EngineServiceCleanup {
@@ -322,7 +321,7 @@ impl Drop for EngineService {
 
 struct EngineServiceCleanup {
     open: Vec<(WorkspaceHandle, Arc<OpenWorkspace>)>,
-    sessions: Arc<Mutex<HashMap<String, YdocSession>>>,
+    sessions: super::live_session::LiveSessions,
     self_writes: SelfWriteSuppression,
     supervisor: &'static WorkspaceSupervisor,
 }
@@ -333,7 +332,7 @@ impl EngineServiceCleanup {
             lock(&workspace.capture_holds).clear();
             let _capture = Arc::clone(&workspace.capture_apply_gate).lock_owned().await;
             let _sessions = Arc::clone(&workspace.session_ops).lock_owned().await;
-            lock(&self.sessions).retain(|_, session| session.workspace != handle);
+            self.sessions.end_workspace(&handle, &[]);
             workspace.shutdown_capture().await;
             let closing_workspace = Arc::clone(&workspace);
             let supervisor = self.supervisor;
@@ -349,7 +348,7 @@ impl EngineServiceCleanup {
 
     fn close_synchronously(self) {
         for (handle, workspace) in self.open {
-            lock(&self.sessions).retain(|_, session| session.workspace != handle);
+            self.sessions.end_workspace(&handle, &[]);
             workspace.observation.close_synchronously();
             let _ = workspace.begin_capture_shutdown();
             let _ = self.supervisor.close_identity(workspace.actor.identity());
@@ -943,9 +942,7 @@ impl EngineService {
             lock(&self.pending_cursors).retain(|_, pending| {
                 pending.handle != handle && !attached_handles.contains(&pending.handle)
             });
-            lock(&self.sessions).retain(|_, session| {
-                session.workspace != handle && !attached_handles.contains(&session.workspace)
-            });
+            self.sessions.end_workspace(&handle, &attached_handles);
             // The evicted binding's files layer must not outlive it. Clear
             // suppression only after the shutdown drain — an in-flight
             // reconcile apply still consults the registry.
@@ -1483,7 +1480,7 @@ impl EngineService {
             if !open.handle_kind.owns_binding() {
                 let removed = lock(&self.handles).remove(&handle).is_some();
                 lock(&self.pending_cursors).retain(|_, pending| pending.handle != handle);
-                lock(&self.sessions).retain(|_, session| session.workspace != handle);
+                self.sessions.end_workspace(&handle, &[]);
                 return Ok(json!({ "closed": false, "attachmentClosed": removed }));
             }
             // Install the GLOBAL Closing marker before removing the handle, so a
@@ -1519,7 +1516,7 @@ impl EngineService {
         lock(&removed.capture_holds).clear();
         let capture_gate = Arc::clone(&removed.capture_apply_gate);
         let session_gate = Arc::clone(&removed.session_ops);
-        let sessions = Arc::clone(&self.sessions);
+        let sessions = self.sessions.clone();
         // Suppression entries clear after the capture drain: an in-flight
         // reconcile apply still consults the registry, and clearing first
         // would let it re-ingest the daemon's own just-settled file as a
@@ -1549,9 +1546,7 @@ impl EngineService {
             let _session = session_gate.lock_owned().await;
             // Session rows stay present until in-flight session work drains,
             // then their lease guards are released.
-            lock(&sessions).retain(|_, session| {
-                session.workspace != handle && !attached_handles.contains(&session.workspace)
-            });
+            sessions.end_workspace(&handle, &attached_handles);
             for drain in capture_drain.into_iter().flatten() {
                 let _ = drain.await;
             }

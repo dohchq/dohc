@@ -1105,7 +1105,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(retried["restarted"], json!(true));
-        assert!(lock(&service.sessions).contains_key(&session_id));
+        assert!(service.sessions.lock_for_test().contains_key(&session_id));
         service
             .ydoc_record_update(
                 &ctx,
@@ -1128,7 +1128,7 @@ mod tests {
             std::fs::read_to_string(scratch.path().join("live.md")).unwrap(),
             "one two"
         );
-        assert!(lock(&service.sessions).contains_key(&session_id));
+        assert!(service.sessions.lock_for_test().contains_key(&session_id));
         let status = service.watcher_status(Some(handle.clone())).await.unwrap();
         assert_eq!(status["degraded"], json!(false), "{status}");
         service.workspace_close(Some(handle)).await.unwrap();

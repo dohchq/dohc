@@ -659,14 +659,7 @@ impl EngineService {
         let Some(b) = &row.binding else {
             return Ok((false, None));
         };
-        for session in crate::lock(&self.sessions).values_mut() {
-            if session.workspace == *handle
-                && session.key.object_id == b.object_id
-                && session.key.version_id == b.main_version_id
-            {
-                session.owner_draft = None;
-            }
-        }
+        self.sessions.clear_owner_draft(handle, b);
         self.notify_owner_sessions(handle, b);
         let key =
             dohc_engine_collab::DocKey::new(&b.workspace_id, &b.main_version_id, &b.object_id)
@@ -1285,18 +1278,17 @@ impl EngineService {
         ) {
             return false;
         }
-        let sessions = lock(&self.sessions);
-        sessions.iter().any(|(id, session)| {
+        self.sessions.any(|id, session| {
             Some(&session.workspace) == request.workspace.as_ref()
                 && session.owner_seed_source.as_ref().is_some_and(|source| {
                     source.require_exact
                         && match request.method.as_str() {
                             "versionedText.readBlob" => params["sha256"] == source.blob_sha256,
                             "ydoc.recordUpdate" => {
-                                params["sessionId"] == *id && params["seed"] == true
+                                params["sessionId"] == id && params["seed"] == true
                             }
-                            "ydoc.close" => params["sessionId"] == *id && params["settle"] == false,
-                            "ydoc.evict" => params["sessionId"] == *id,
+                            "ydoc.close" => params["sessionId"] == id && params["settle"] == false,
+                            "ydoc.evict" => params["sessionId"] == id,
                             _ => false,
                         }
                 })
@@ -1858,7 +1850,9 @@ mod tests {
             .unwrap();
         tokio::time::timeout(Duration::from_secs(60), async {
             loop {
-                if lock(&service.sessions)
+                if service
+                    .sessions
+                    .lock_for_test()
                     .get(id)
                     .unwrap()
                     .author_settlement_held()
@@ -1882,7 +1876,7 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(error.message, "ydoc-author-capacity");
-            let sessions = lock(&service.sessions);
+            let sessions = service.sessions.lock_for_test();
             let session = sessions.get(id).unwrap();
             assert!(session.author_settlement_held());
             assert!(session.author_settlement_idle());
@@ -1908,7 +1902,9 @@ mod tests {
             json!({"sessionId":id,"allowLossySourceSha256":dohc_engine_storage::hex_sha256(source.as_bytes())}))
             .await.unwrap();
         assert!(
-            !lock(&service.sessions)
+            !service
+                .sessions
+                .lock_for_test()
                 .get(id)
                 .unwrap()
                 .author_settlement_held()
@@ -2041,7 +2037,7 @@ mod tests {
                 .await
         });
         tokio::time::timeout(Duration::from_secs(5), async {
-            while lock(&service.sessions).contains_key(&id) {
+            while service.sessions.lock_for_test().contains_key(&id) {
                 tokio::task::yield_now().await;
             }
         })
@@ -2062,7 +2058,7 @@ mod tests {
         .await
         .unwrap();
         assert!(
-            lock(&service.sessions).contains_key(&id),
+            service.sessions.lock_for_test().contains_key(&id),
             "the dirty session is restored before the serial is released"
         );
         drop(serial);
@@ -3369,7 +3365,9 @@ mod tests {
         }
 
         fn session_claim(&self) -> Option<String> {
-            lock(&self.service.sessions)
+            self.service
+                .sessions
+                .lock_for_test()
                 .get(&self.session)
                 .and_then(|session| session.lineage_claim_id.clone())
         }

@@ -1356,20 +1356,17 @@ impl EngineService {
             .filter(|(_, candidate)| Arc::ptr_eq(candidate, open))
             .map(|(handle, _)| handle.clone())
             .collect();
-        let unclaimed: Vec<(String, DocKey)> = lock(&self.sessions)
-            .iter()
-            .filter(|(_, session)| {
-                handles.contains(&session.workspace)
-                    && session.lineage_claim_id.is_none()
-                    && session.owner_draft.is_none()
-                    && session.restore_generation.is_none()
-            })
-            .map(|(session_id, session)| (session_id.clone(), session.key.clone()))
-            .collect();
+        let unclaimed: Vec<(String, DocKey)> = self.sessions.scan(|session_id, session| {
+            (handles.contains(&session.workspace)
+                && session.lineage_claim_id.is_none()
+                && session.owner_draft.is_none()
+                && session.restore_generation.is_none())
+            .then(|| (session_id.to_owned(), session.key.clone()))
+        });
         if unclaimed.is_empty() {
             return (0, Vec::new());
         }
-        let sessions = Arc::clone(&self.sessions);
+        let sessions = self.sessions.clone();
         let events = self.events.clone();
         let actor = open.actor.clone();
         let Ok(now) = now_ms() else {
@@ -1391,15 +1388,9 @@ impl EngineService {
                         .await?;
                     declined.extend(decline);
                     let Some(claim) = claim else { continue };
-                    let handed = match lock(&sessions).get_mut(&session_id) {
-                        Some(session) => {
-                            session
-                                .set_lineage_claim(Some(claim))
-                                .map_err(dohc_engine_runtime::RuntimeError::Collab)?;
-                            true
-                        }
-                        None => false,
-                    };
+                    let handed = sessions
+                        .hand_claim(&session_id, claim)
+                        .map_err(dohc_engine_runtime::RuntimeError::Collab)?;
                     if handed {
                         claimed += 1;
                         events.emit(
@@ -1655,17 +1646,22 @@ impl EngineService {
             .filter(|(_, candidate)| Arc::ptr_eq(candidate, open))
             .map(|(handle, _)| handle.clone())
             .collect();
-        let (session_ids, sessions): (Vec<String>, Vec<(DocKey, String)>) = lock(&self.sessions)
-            .iter()
-            .filter(|(_, session)| {
-                handles.contains(&session.workspace)
-                    && session.owner_draft.is_none()
-                    && session.restore_generation.is_none()
-            })
-            .filter_map(|(session_id, session)| {
+        let (session_ids, sessions): (Vec<String>, Vec<(DocKey, String)>) = self
+            .sessions
+            .scan(|session_id, session| {
+                if !handles.contains(&session.workspace)
+                    || session.owner_draft.is_some()
+                    || session.restore_generation.is_some()
+                {
+                    return None;
+                }
                 let lineage_claim_id = session.lineage_claim_id.clone()?;
-                Some((session_id.clone(), (session.key.clone(), lineage_claim_id)))
+                Some((
+                    session_id.to_owned(),
+                    (session.key.clone(), lineage_claim_id),
+                ))
             })
+            .into_iter()
             .unzip();
         if sessions.is_empty() {
             return;

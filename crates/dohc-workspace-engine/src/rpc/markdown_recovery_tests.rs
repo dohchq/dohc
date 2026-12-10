@@ -939,7 +939,7 @@ async fn preparation_exhaustion_without_session(queued: bool, restart: bool) {
             dohc_engine_collab::CollabError::MarkdownWitnessCheckPending { .. }
         ))
     ));
-    assert!(lock(&service.sessions).is_empty());
+    assert!(service.sessions.lock_for_test().is_empty());
     {
         let store = EngineStore::open_read_only(&db).unwrap();
         let owed = store
@@ -994,7 +994,7 @@ async fn preparation_exhaustion_without_session(queued: bool, restart: bool) {
             )))
             .await
             .unwrap();
-        assert!(lock(&service.sessions).is_empty());
+        assert!(service.sessions.lock_for_test().is_empty());
         (open, handle, reader)
     } else {
         drop(gate);

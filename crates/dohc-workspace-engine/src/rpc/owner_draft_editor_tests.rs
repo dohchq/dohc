@@ -362,7 +362,7 @@ async fn accepted_frame_editor_case(case: EditorCase) {
     if matches!(case, EditorCase::Lagging) {
         // The session's copy of the binding fell behind the frame. The
         // binding is unchanged, so the edit still belongs in its draft.
-        for session in crate::lock(&service.sessions).values_mut() {
+        for session in service.sessions.lock_for_test().values_mut() {
             if let Some(draft) = &mut session.owner_draft {
                 draft.revision = 1;
             }
