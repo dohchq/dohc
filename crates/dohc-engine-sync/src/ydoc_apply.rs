@@ -7801,25 +7801,33 @@ pub fn project_and_write_in_tx(
         && owner_edits_unsettled_in(tx, key)?
         && dohc_engine_collab::owner_outbox::release::owner_saves_publish_in(tx, key)
             .map_err(map_owner_retirement_error)?;
+    // Later envelopes may supersede this disk projection; the history moment already covers its interval.
+    if !(replayed && result.deduped) {
+        let consumed = Settlement {
+            sha256: None,
+            moment_order: None,
+            path: None,
+            coverage: Coverage::Head,
+        };
+        settlement::record_settlement_in(tx, key, &consumed, now_ms)
+            .map_err(map_collab_hard_error)?;
+    }
+    if settles_owner_edits && crate::workspace_journals_file_moments_in_tx(tx, &key.workspace_id)? {
+        crate::enrolment::journal_owner_save_in_tx(tx, key, &result.moment.moment_id)?;
+    }
     // The pulled projection IS the settled artifact (its job materializes
     // it): advance the marker exactly like a local settle would. Leaving the
     // old locally-settled sha behind would make the next session's settle
     // expectation trail the remote head — permanent ConflictStaleTarget.
-    // Later envelopes may supersede this disk projection; the history moment already covers its interval.
+    // The journal above reads the artifact refusals this hash clears, so it
+    // lands after the journal.
     let settled = Settlement {
         sha256: Some(&projected_sha),
         moment_order: Some(result.moment.moment_order),
         path: Some(path),
-        coverage: if replayed && result.deduped {
-            Coverage::Untouched
-        } else {
-            Coverage::Head
-        },
+        coverage: Coverage::Untouched,
     };
     settlement::record_settlement_in(tx, key, &settled, now_ms).map_err(map_collab_hard_error)?;
-    if settles_owner_edits && crate::workspace_journals_file_moments_in_tx(tx, &key.workspace_id)? {
-        crate::enrolment::journal_owner_save_in_tx(tx, key, &result.moment.moment_id)?;
-    }
     if let Some(conflict_id) = ydoc_current_side.as_deref() {
         crate::moment_apply::coalesce_conflict_side(
             tx,
