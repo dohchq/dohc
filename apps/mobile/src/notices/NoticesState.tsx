@@ -342,6 +342,10 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
           pathname: "/page",
           params: { path: target.path, workspace: target.workspaceId, t0: String(Date.now()) },
         });
+      if (target.kind === "sketch")
+        return router.push({ pathname: "/sketch", params: { path: target.path } });
+      if (target.kind === "file")
+        return router.push({ pathname: "/file", params: { path: target.path } });
       router.push({
         pathname: "/chat/[id]",
         params: {

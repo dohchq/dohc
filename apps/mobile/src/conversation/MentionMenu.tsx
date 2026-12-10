@@ -59,7 +59,6 @@ export function MentionMenu({
                       connected: candidate.connected,
                     }
               }
-              theme={theme}
               size={28}
             />
             <View style={styles.names}>

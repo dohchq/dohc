@@ -120,6 +120,8 @@ export type PhoneTarget =
       readonly messageId: string | null;
     }
   | { readonly kind: "page"; readonly workspaceId: string; readonly path: string }
+  | { readonly kind: "sketch"; readonly workspaceId: string; readonly path: string }
+  | { readonly kind: "file"; readonly workspaceId: string; readonly path: string }
   | { readonly kind: "agents" };
 
 const indexes = new WeakMap<readonly AccountWorkspace[], ReadonlyMap<string, AccountWorkspace>>();
@@ -144,9 +146,10 @@ export function listedWorkspace(
 }
 
 /**
- * Where the phone can open a Notice's target, or null when only a computer can. A thread or page opens only in a
+ * Where the phone can open a Notice's target, or null when only a computer can. A thread or file opens only in a
  * workspace the account's list, as the server last confirmed it, shows on this phone and can open. The Notice's
- * placement alone proves nothing.
+ * placement alone proves nothing. A sketch opens only in a workspace the account owns, as Home opens one; an automation's
+ * file and a file the phone has no viewer for open only on a computer.
  */
 export function phoneTarget(record: NoticeRecord, list: WorkspaceList): PhoneTarget | null {
   const target = record.target;
@@ -163,9 +166,22 @@ export function phoneTarget(record: NoticeRecord, list: WorkspaceList): PhoneTar
       threadId: target.thread,
       messageId: target.message ?? null,
     };
-  if (target.path !== undefined && fileKindForPath(target.path).displayKind === "markdown")
-    return { kind: "page", workspaceId, path: target.path };
-  return null;
+  if (target.path === undefined || target.automation !== undefined) return null;
+  const path = target.path;
+  switch (fileKindForPath(path).displayKind) {
+    case "markdown":
+      return { kind: "page", workspaceId, path };
+    case "drawing":
+      return entry.role === "owner" ? { kind: "sketch", workspaceId, path } : null;
+    case "image":
+    case "pdf":
+    case "csv":
+    case "text":
+    case "audio":
+      return { kind: "file", workspaceId, path };
+    default:
+      return null;
+  }
 }
 
 export const noticePages = (

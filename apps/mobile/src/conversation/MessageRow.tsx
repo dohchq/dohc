@@ -22,7 +22,6 @@ import type { PhoneChatWake } from "@dohc/workspace-contracts/chat-wakes";
 import { AgentMark } from "../AgentMark";
 import { copyText, useCopiedMark } from "../copy";
 import { ActionPill } from "../notices/ActionPill";
-import { sampleBuild } from "../sampleBuild";
 import { markColor, useTheme, type Theme } from "../theme";
 import { DecisionCard } from "./DecisionCard";
 import { FileButtons, FileChip, FilePicture } from "./MessageFiles";
@@ -90,8 +89,8 @@ export const MessageRow = memo(function MessageRow({
 }) {
   const theme = useTheme();
   const paddingTop = continued ? (afterExtras ? 12 : 8) : 14;
-  // An agent's mark and name open its card, which only the sample has yet.
-  const agent = sampleBuild && !continued && message.author.kind === "agent";
+  // An agent's mark and name open its card.
+  const agent = !continued && message.author.kind === "agent";
   const [name, setName] = useState<Box | null>(null);
   const copy =
     message.local && localOffers(message.local, quiet).copy ? null : (
@@ -100,7 +99,7 @@ export const MessageRow = memo(function MessageRow({
   return (
     <View style={[styles.row, { paddingTop }]}>
       <View style={styles.gutter}>
-        {continued ? null : <Avatar author={message.author} theme={theme} size={36} />}
+        {continued ? null : <Avatar author={message.author} size={36} />}
       </View>
       <View style={styles.main}>
         {continued ? null : (
@@ -181,7 +180,7 @@ export const MessageRow = memo(function MessageRow({
           >
             <View style={styles.pile}>
               {message.replies.people.map((person) => (
-                <Avatar key={person.id} author={person} theme={theme} size={20} />
+                <Avatar key={person.id} author={person} size={20} />
               ))}
             </View>
             <Text style={[styles.repliesText, { color: theme.accent }]}>
@@ -281,7 +280,7 @@ export const PostRow = memo(function PostRow({
         style={[styles.postHead, pressOpacity(press.pressed)]}
       >
         <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-          <Avatar author={message.author} theme={theme} size={36} />
+          <Avatar author={message.author} size={36} />
         </View>
         <View style={styles.main}>
           <View style={styles.byline}>
@@ -779,7 +778,7 @@ function AgentTarget({ author, top, name }: { author: Author; top: number; name:
   const height = name ? Math.max(36, name.y + name.height) : 36;
   return (
     <Pressable
-      onPress={() => router.push({ pathname: "/agent-card", params: { id: author.id } })}
+      onPress={() => router.push({ pathname: "/agent-card", params: agentCardParams(author) })}
       pointerEvents="box-none"
       accessibilityRole="button"
       accessibilityLabel={`${author.name}, ${author.connected ? "connected agent" : "agent"}`}
@@ -802,6 +801,20 @@ function AgentTarget({ author, top, name }: { author: Author; top: number; name:
       ) : null}
     </Pressable>
   );
+}
+
+function agentCardParams(author: Author): Record<string, string> {
+  const { reported } = author;
+  return {
+    id: author.id,
+    name: author.name,
+    kind: author.agentKind ?? (author.connected ? "connected" : "own"),
+    ...(author.owner ? { owner: author.owner } : {}),
+    ...(author.agentHue ? { hue: author.agentHue } : {}),
+    ...(reported?.product ? { product: reported.product } : {}),
+    ...(reported?.version ? { version: reported.version } : {}),
+    ...(reported?.model ? { model: reported.model } : {}),
+  };
 }
 
 function Body({ segments, theme }: { segments: readonly Segment[]; theme: Theme }) {
@@ -873,9 +886,15 @@ function Words({
   );
 }
 
-export function Avatar({ author, size }: { author: Author; theme?: Theme; size: number }) {
+export function Avatar({ author, size }: { author: Author; size: number }) {
   if (author.kind === "agent")
-    return <AgentMark hue={author.agentHue} connected={author.connected} size={size} />;
+    return (
+      <AgentMark
+        hue={author.agentHue}
+        connected={author.agentKind ? author.agentKind !== "own" : author.connected}
+        size={size}
+      />
+    );
   return (
     <View
       style={[

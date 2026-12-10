@@ -84,6 +84,14 @@ const ChatMessage = z
     authorKind: z.enum(["human", "agent", "automation", "link"]),
     authorDisplayName: text(256),
     authorUserId: z.optional(id),
+    authorOwnerDisplayName: z.optional(id),
+    authorReported: z.optional(
+      z.object({
+        product: z.optional(id),
+        version: z.optional(id),
+        model: z.optional(id),
+      }),
+    ),
     body: z.string().max(1_048_576),
     createdAtMs: count,
     parentMessageId: z.optional(id),

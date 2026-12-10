@@ -64,6 +64,41 @@ describe("where a Notice opens on the phone", () => {
   });
 });
 
+describe("where a Notice about a file opens on the phone", () => {
+  const about = (path: string, more: Partial<NonNullable<NoticeRecord["target"]>> = {}) => ({
+    ...record,
+    target: { path, ...more },
+  });
+
+  it("opens a sketch in a workspace the account owns, and nothing in one it joined", () => {
+    expect(phoneTarget(about("plans/route.excalidraw"), listed([trip]))).toEqual({
+      kind: "sketch",
+      workspaceId: "w1",
+      path: "plans/route.excalidraw",
+    });
+    expect(
+      phoneTarget(about("plans/route.excalidraw"), listed([{ ...trip, role: "member" }])),
+    ).toBeNull();
+  });
+
+  it("opens an image, a PDF, a table or a text file in the file viewer", () => {
+    for (const path of ["photos/view.png", "tickets.pdf", "budget.csv", "notes.txt"])
+      expect(phoneTarget(about(path), listed([trip])), path).toEqual({
+        kind: "file",
+        workspaceId: "w1",
+        path,
+      });
+  });
+
+  it("opens nothing for an automation's file or a file the phone has no viewer for", () => {
+    expect(phoneTarget(about("budget/automations.yaml"), listed([trip]))).toBeNull();
+    expect(
+      phoneTarget(about("budget/report.csv", { automation: "a1", run: "r1" }), listed([trip])),
+    ).toBeNull();
+    expect(phoneTarget(about("scripts/sync.ts"), listed([trip]))).toBeNull();
+  });
+});
+
 describe("a Notice's row", () => {
   const context = { list: listed([trip]), currentWorkspaceId: "w2", open: vi.fn() };
 

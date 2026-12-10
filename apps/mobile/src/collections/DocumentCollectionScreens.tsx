@@ -4,7 +4,7 @@ import { documentWords } from "@dohc/interface-words/documents";
 import type { FieldDefinition } from "@dohc/workspace-contracts/collection";
 import { haptics } from "../haptics";
 import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
-import { Ellipsis, Plus } from "../icons";
+import { ArrowUpDown, Ellipsis, Plus, Search, X } from "../icons";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -38,6 +38,7 @@ import {
 } from "../server/phoneDocumentCollections";
 import { views, type ReadProblem, type WorkspaceData } from "../server/workspaceData";
 import { useTheme } from "../theme";
+import { useLatest } from "../useLatest";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { RowPressable } from "../useRowPress";
 import { EmptyLine, HoldRow, ScreenFailure } from "../workspace/ListStates";
@@ -59,6 +60,47 @@ function fieldSpec(field: FieldDefinition): FieldInputSpec {
     ...(field.type === "select" || field.type === "multi-select" ? { options: field.options } : {}),
     ...(field.type === "relation" ? { relation: { many: field.many } } : {}),
   };
+}
+
+/** The record's own name, which every Collection can sort by. */
+const TITLE = "Title";
+const SORTABLE: ReadonlySet<FieldDefinition["type"]> = new Set([
+  "text",
+  "number",
+  "date",
+  "select",
+  "checkbox",
+]);
+/** A sort the phone applies to the records it has read: by title when `field` is null. */
+type RecordSort = { readonly field: string | null; readonly ascending: boolean };
+
+const isEmptyValue = (value: RecordValue | undefined) =>
+  value === null || value === undefined || value === "";
+
+function compareValues(a: RecordValue, b: RecordValue): number {
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  if (typeof a === "boolean" && typeof b === "boolean") return Number(a) - Number(b);
+  return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
+}
+
+/** The records in `sort`'s order, with empty values last in either direction. */
+function sortRecords(
+  records: readonly DocumentCollectionRecord[],
+  sort: RecordSort | null,
+): readonly DocumentCollectionRecord[] {
+  if (!sort) return records;
+  const { field, ascending } = sort;
+  const valueOf = (record: DocumentCollectionRecord) =>
+    field === null ? record.title : record.values[field];
+  return [...records].sort((a, b) => {
+    const x = valueOf(a);
+    const y = valueOf(b);
+    const xEmpty = isEmptyValue(x);
+    const yEmpty = isEmptyValue(y);
+    if (xEmpty || yEmpty || x === undefined || y === undefined)
+      return Number(xEmpty) - Number(yEmpty);
+    return ascending ? compareValues(x, y) : compareValues(y, x);
+  });
 }
 
 const toJsonKeyLabels = (raw?: Readonly<Record<string, string>>) =>
@@ -102,6 +144,11 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const [reading, setReading] = useState<"first" | "refresh" | "more" | null>("first");
   const [problem, setProblem] = useState<{ cause: ReadProblem; more: boolean } | null>(null);
   const [creating, setCreating] = useState(false);
+  const [searchInput, setSearchInput] = useState("");
+  // The search the records were last asked for, trimmed: the field's text applies after a pause, or at once when cleared.
+  const [search, setSearch] = useState("");
+  const searchRef = useRef(search);
+  const [sort, setSort] = useState<RecordSort | null>(null);
   const lifecycle = useFileLifecycle(current?.name ?? "");
   const abortRef = useRef<AbortController | null>(null);
   const loadedRef = useRef(false);
@@ -127,7 +174,11 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           await readDocumentCollectionRecords(
             signIn.client,
             active.workspaceId,
-            { collectionPath, ...(afterPath ? { afterPath } : {}) },
+            {
+              collectionPath,
+              ...(afterPath ? { afterPath } : {}),
+              ...(searchRef.current ? { search: searchRef.current } : {}),
+            },
             abort.signal,
           )
         ).value;
@@ -217,6 +268,51 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     if (focused && loadedRef.current) void load("refresh");
   }, [collectionFilesKey, focused, load]);
 
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (trimmed === searchRef.current) return;
+    const apply = () => {
+      searchRef.current = trimmed;
+      setSearch(trimmed);
+      setNextPath(null);
+      void load("first");
+    };
+    if (!trimmed) {
+      apply();
+      return;
+    }
+    const timer = setTimeout(apply, 200);
+    return () => clearTimeout(timer);
+  }, [searchInput, load]);
+  const shownRecords = useMemo(() => sortRecords(records, sort), [records, sort]);
+  const sortFields = useMemo(
+    () => (collection?.fields ?? []).filter((f) => SORTABLE.has(f.type)).map((f) => f.name),
+    [collection],
+  );
+  // The header's button reads the latest sort and fields, so the header is sent again only when its label changes.
+  const pickSort = useLatest(async () => {
+    const items: Array<{ label: string; next: RecordSort | null }> = [
+      ...(sort
+        ? [
+            { label: collectionWords.reverseOrder, next: { ...sort, ascending: !sort.ascending } },
+            { label: collectionWords.defaultOrder, next: null },
+          ]
+        : []),
+      ...[null, ...sortFields].map((field) => ({
+        label: field ?? TITLE,
+        next: { field, ascending: !(sort?.field === field && sort.ascending) },
+      })),
+    ];
+    const picked = await choose({
+      title: collectionWords.sortBy,
+      options: items.map((item) => ({ label: item.label })),
+    });
+    if (picked !== null && mounted.current) setSort(items[picked]?.next ?? null);
+  });
+  const sortLabel = sort
+    ? collectionWords.sortedBy(sort.field ?? TITLE, sort.ascending)
+    : collectionWords.sort;
+
   const removeRecord = (record: DocumentCollectionRecord) => {
     if (!canEdit) return;
     lifecycle.confirmDelete({
@@ -267,6 +363,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     [canEdit, deletingPath, jsonLabels, openRecord, openRecordActions, rowFields],
   );
 
+  const sorted = sort !== null;
   const displayName = collection?.name ?? collectionPath.split("/").pop() ?? collectionPath;
   const options = useMemo(
     () => ({
@@ -274,8 +371,19 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       headerTransparent: false,
       headerStyle: { backgroundColor: theme.bg },
       headerShadowVisible: false,
-      headerRight: canEdit
-        ? () => (
+      headerRight: () => (
+        <View style={styles.headerButtons}>
+          <Pressable
+            onPress={() => void pickSort.current()}
+            hitSlop={8}
+            android_ripple={ripple(theme, true)}
+            style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.7)]}
+            accessibilityRole="button"
+            accessibilityLabel={sortLabel}
+          >
+            <ArrowUpDown size={22} color={sorted ? theme.accent : theme.ink} strokeWidth={2} />
+          </Pressable>
+          {canEdit ? (
             <Pressable
               onPress={() => setCreating(true)}
               hitSlop={8}
@@ -286,10 +394,11 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
             >
               <Plus size={24} color={theme.ink} strokeWidth={2} />
             </Pressable>
-          )
-        : undefined,
+          ) : null}
+        </View>
+      ),
     }),
-    [displayName, theme, canEdit],
+    [displayName, theme, canEdit, pickSort, sortLabel, sorted],
   );
   const header = <Stack.Screen options={options} />;
 
@@ -304,6 +413,34 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   return (
     <View style={[styles.flex, { backgroundColor: theme.bg }]}>
       {header}
+      <View style={styles.searchBar}>
+        <View
+          style={[styles.searchField, { backgroundColor: theme.field, borderColor: theme.line }]}
+        >
+          <Search size={18} color={theme.muted} strokeWidth={1.9} />
+          <TextInput
+            value={searchInput}
+            onChangeText={setSearchInput}
+            placeholder={collectionWords.searchRecords}
+            placeholderTextColor={theme.subtle}
+            returnKeyType="search"
+            autoCorrect={false}
+            accessibilityLabel={collectionWords.searchField(displayName)}
+            style={[styles.searchInput, { color: theme.ink }]}
+          />
+          {searchInput.length > 0 ? (
+            <Pressable
+              onPress={() => setSearchInput("")}
+              android_ripple={ripple(theme, true)}
+              style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed)]}
+              accessibilityRole="button"
+              accessibilityLabel={collectionWords.clearSearch}
+            >
+              <X size={16} color={theme.muted} strokeWidth={2} />
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
       {problem ? (
         <View style={styles.pad}>
           <ProblemLine
@@ -321,14 +458,14 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
         style={styles.flex}
         contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
         keyboardShouldPersistTaps="handled"
-        data={records}
+        data={shownRecords}
         keyExtractor={recordPath}
         renderItem={renderItem}
         ListEmptyComponent={
           reading === "first" ? (
             <HoldRow />
           ) : problem ? undefined : (
-            <EmptyLine text={collectionWords.noRecords} />
+            <EmptyLine text={search ? collectionWords.noMatches : collectionWords.noRecords} />
           )
         }
         ListFooterComponent={reading === "more" ? <HoldRow /> : undefined}
@@ -778,6 +915,19 @@ function PropertyEditorBody(props: {
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   iconBtn: { minWidth: TOUCH, minHeight: TOUCH, alignItems: "center", justifyContent: "center" },
+  headerButtons: { flexDirection: "row" },
+  searchBar: { paddingHorizontal: 16, paddingVertical: 8 },
+  searchField: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    minHeight: TOUCH,
+    paddingLeft: 12,
+    paddingRight: 4,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  searchInput: { flex: 1, fontSize: 17, paddingVertical: 8 },
   pad: { paddingHorizontal: 16, paddingBottom: 8 },
   errLine: { fontSize: 14, paddingHorizontal: 16, paddingBottom: 8 },
   errPad: { paddingTop: 12 },

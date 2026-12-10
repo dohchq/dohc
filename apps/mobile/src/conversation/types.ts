@@ -1,5 +1,5 @@
 import type { RunMessage } from "@dohc/workspace-contracts/conversation";
-import type { ReportedAgent } from "../chats/agentCard";
+import type { AgentKind, ReportedAgent } from "../chats/agentCard";
 import type { IdentityHue } from "../theme";
 
 // A conversation's messages as the phone draws them, from the server's reads, this phone's outbox, or the sample.
@@ -13,6 +13,8 @@ export interface Author {
   readonly hue?: string;
   /** Agents only: a connected agent, one dohc does not start, which shows the plug in place of the sparkle. */
   readonly connected?: boolean;
+  /** Agents only: whether it is connected, owned, or of unknown kind (e.g. from a share). */
+  readonly agentKind?: AgentKind;
   /** Agents only: the agent's chosen identity colour; none takes the agent olive. */
   readonly agentHue?: IdentityHue;
   /** Your own agents only: the owner's display name, when it could be read. */

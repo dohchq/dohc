@@ -383,4 +383,38 @@ describe("a server message drawn again", () => {
     expect(before.decision?.state).toEqual({ kind: "answered", chosen: null });
     expect(after.decision?.state).toEqual({ kind: "answered", chosen: null, declined: true });
   });
+
+  it("maps agent provenance to connected, owned, or unknown", () => {
+    const fills = ["#000000"];
+    const connected = serverMessage(
+      {
+        ...entry("a1", "agent", "Scout", 0),
+        authorReported: { product: "Claude Code", version: "2.1", model: "Opus" },
+      },
+      null,
+      fills,
+    );
+    expect(connected.author).toMatchObject({
+      kind: "agent",
+      agentKind: "connected",
+      connected: true,
+      reported: { product: "Claude Code", version: "2.1", model: "Opus" },
+    });
+
+    const owned = serverMessage(
+      { ...entry("a2", "agent", "Nova", 1), authorOwnerDisplayName: "Ice" },
+      null,
+      fills,
+    );
+    expect(owned.author).toMatchObject({
+      kind: "agent",
+      agentKind: "own",
+      owner: "Ice",
+    });
+    expect(owned.author.connected).toBeUndefined();
+
+    const unknown = serverMessage(entry("a3", "agent", "Helper", 2), null, fills);
+    expect(unknown.author).toMatchObject({ kind: "agent", agentKind: "unknown" });
+    expect(unknown.author.connected).toBeUndefined();
+  });
 });

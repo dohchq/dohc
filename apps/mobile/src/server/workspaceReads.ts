@@ -4,6 +4,7 @@ import { AGENT_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { FileChats, PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { z } from "zod";
+import type { ReportedAgent } from "../chats/agentCard";
 import { each, isFields, okAnswer, parse, segment, text, type Model } from "./api";
 import { createSharedFlights, REQUEST_TIMEOUT_MS, ServerError, type ServerClient } from "./client";
 
@@ -197,6 +198,16 @@ const ChatMessage = z.object({
   authorName: z.string(),
   /** The sender's account, for a signed-in send. */
   authorUserId: z.optional(z.string()),
+  /** An own agent's owner, when the server could read their name. */
+  authorOwnerDisplayName: z.optional(z.string()),
+  /** What an agent's client reported about itself, which dohc can't check. */
+  authorReported: z.optional(
+    z.object({
+      product: z.optional(z.string()),
+      version: z.optional(z.string()),
+      model: z.optional(z.string()),
+    }),
+  ),
   body: z.string(),
   createdAtMs: z.number(),
   /** The message it replies to, or null for one at the top of its thread. */
@@ -220,30 +231,49 @@ type MessageAnswer = Extract<
   { ok: true }
 >["messages"][number];
 
-const chatMessage = (message: MessageAnswer): ChatMessage => ({
-  id: message.id,
-  threadId: message.threadId,
-  authorKind: message.authorKind,
-  authorName: message.authorDisplayName,
-  ...(message.authorUserId === undefined ? {} : { authorUserId: message.authorUserId }),
-  body: message.body,
-  createdAtMs: message.createdAtMs,
-  parentMessageId: message.parentMessageId ?? null,
-  attachments: message.attachments.map(({ objectId, pathHint }) => ({
-    objectId: objectId ?? null,
-    pathHint: pathHint ?? null,
-  })),
-  needsDecision: message.needsDecision,
-  decisionState: message.decisionState ?? null,
-  options: message.options ?? [],
-  optionDetails: message.optionDetails ?? [],
-  chosenOption: message.chosenOption ?? null,
-  resolvedByMessageId: message.resolvedByMessageId ?? null,
-  reactions: (message.reactions ?? []).map(({ authorDisplayName, ...reaction }) => ({
-    ...reaction,
-    authorName: authorDisplayName,
-  })),
-});
+/** What an agent's client reported, or undefined when absent or empty. */
+const readReported = (value: MessageAnswer["authorReported"]): ReportedAgent | undefined => {
+  if (!value) return undefined;
+  const { product, version, model } = value;
+  if (product === undefined && version === undefined && model === undefined) return undefined;
+  return {
+    ...(product === undefined ? {} : { product }),
+    ...(version === undefined ? {} : { version }),
+    ...(model === undefined ? {} : { model }),
+  };
+};
+
+const chatMessage = (message: MessageAnswer): ChatMessage => {
+  const authorReported = readReported(message.authorReported);
+  return {
+    id: message.id,
+    threadId: message.threadId,
+    authorKind: message.authorKind,
+    authorName: message.authorDisplayName,
+    ...(message.authorUserId === undefined ? {} : { authorUserId: message.authorUserId }),
+    ...(message.authorOwnerDisplayName === undefined
+      ? {}
+      : { authorOwnerDisplayName: message.authorOwnerDisplayName }),
+    ...(authorReported === undefined ? {} : { authorReported }),
+    body: message.body,
+    createdAtMs: message.createdAtMs,
+    parentMessageId: message.parentMessageId ?? null,
+    attachments: message.attachments.map(({ objectId, pathHint }) => ({
+      objectId: objectId ?? null,
+      pathHint: pathHint ?? null,
+    })),
+    needsDecision: message.needsDecision,
+    decisionState: message.decisionState ?? null,
+    options: message.options ?? [],
+    optionDetails: message.optionDetails ?? [],
+    chosenOption: message.chosenOption ?? null,
+    resolvedByMessageId: message.resolvedByMessageId ?? null,
+    reactions: (message.reactions ?? []).map(({ authorDisplayName, ...reaction }) => ({
+      ...reaction,
+      authorName: authorDisplayName,
+    })),
+  };
+};
 
 const Lane = z.enum(["posts", "chat"]);
 

@@ -181,6 +181,11 @@ describe("a chat read's messages", () => {
         raw({ needsDecision: true, decisionState: "resolved", resolvedByMessageId: "" }),
       ],
       ["reactions that aren't a list", raw({ reactions: {} })],
+      ["an owner's name that isn't text", raw({ authorOwnerDisplayName: 7 })],
+      ["an empty owner's name", raw({ authorOwnerDisplayName: "" })],
+      ["a report that isn't an object", raw({ authorReported: "Claude Code" })],
+      ["a reported model that isn't text", raw({ authorReported: { model: 5 } })],
+      ["an empty reported product", raw({ authorReported: { product: "" } })],
       [
         "a reaction by an automation",
         raw({
@@ -213,6 +218,49 @@ describe("a chat read's messages", () => {
         readStream(serve(stream(poll, message)), "ws-a", "channel-1", new AbortController().signal),
         label,
       ).rejects.toMatchObject({ problem: "invalid" });
+    }
+  });
+});
+
+describe("an agent message's provenance", () => {
+  const read = async (message: unknown) =>
+    (await readThread(serve(thread(message)), "ws-a", "thread-1", new AbortController().signal))
+      .value;
+  const agent = (more: Record<string, unknown>) =>
+    raw({ authorKind: "agent", authorDisplayName: "Nova", ...more });
+
+  it("keeps the owner's name and everything the client reported", async () => {
+    expect(
+      await read(
+        agent({
+          authorOwnerDisplayName: "Maya Chen",
+          authorReported: { product: "Claude Code", version: "2.1", model: "Claude Opus 5.5" },
+        }),
+      ),
+    ).toMatchObject({
+      messages: [
+        {
+          authorOwnerDisplayName: "Maya Chen",
+          authorReported: { product: "Claude Code", version: "2.1", model: "Claude Opus 5.5" },
+        },
+      ],
+    });
+  });
+
+  it("keeps only the reported fields the client sent", async () => {
+    const value = await read(agent({ authorReported: { model: "Claude Opus 5.5" } }));
+    expect(value.kind === "thread" && value.messages[0]?.authorReported).toEqual({
+      model: "Claude Opus 5.5",
+    });
+  });
+
+  it("leaves both out when the server sends neither, or reports nothing", async () => {
+    for (const message of [agent({}), agent({ authorReported: {} })]) {
+      const value = await read(message);
+      const kept = value.kind === "thread" ? value.messages[0] : undefined;
+      expect(kept).toBeDefined();
+      expect(kept).not.toHaveProperty("authorOwnerDisplayName");
+      expect(kept).not.toHaveProperty("authorReported");
     }
   });
 });

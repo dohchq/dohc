@@ -166,12 +166,22 @@ const sameReaction = (a: ChatReaction, b: ChatReaction) =>
   a.authorName === b.authorName &&
   a.atMs === b.atMs;
 
+const sameReported = (a: ChatMessage["authorReported"], b: ChatMessage["authorReported"]) =>
+  a === b ||
+  (a !== undefined &&
+    b !== undefined &&
+    a.product === b.product &&
+    a.version === b.version &&
+    a.model === b.model);
+
 const sameMessage = (a: ChatMessage, b: ChatMessage) =>
   a.id === b.id &&
   a.threadId === b.threadId &&
   a.authorKind === b.authorKind &&
   a.authorName === b.authorName &&
   a.authorUserId === b.authorUserId &&
+  a.authorOwnerDisplayName === b.authorOwnerDisplayName &&
+  sameReported(a.authorReported, b.authorReported) &&
   a.body === b.body &&
   a.createdAtMs === b.createdAtMs &&
   a.parentMessageId === b.parentMessageId &&
