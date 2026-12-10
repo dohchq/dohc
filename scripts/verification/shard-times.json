@@ -954,6 +954,7 @@
   "apps/desktop/src/workspaces/ownerDatasetTrips.test.ts": 14.504,
   "apps/desktop/src/workspaces/ownerDraftRead.test.ts": 0.05,
   "apps/desktop/src/workspaces/ownerJournal.test.ts": 0.05,
+  "apps/desktop/src/workspaces/ownerLiveDelivery.test.ts": 7.8,
   "apps/desktop/src/workspaces/ownerLivePause.test.ts": 0.07,
   "apps/desktop/src/workspaces/ownerLiveQuarantine.test.ts": 0.776,
   "apps/desktop/src/workspaces/ownerLiveRecoveryCopy.bodySequence.test.ts": 2.661,
