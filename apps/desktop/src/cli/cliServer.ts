@@ -111,7 +111,6 @@ import {
   type CliGrepMatch,
   type CliReportedAgent,
   type CliRequest,
-  type CliVerb,
   type CliResultByVerb,
   DECLARED_VERBS,
   DECLARED_WRITES,
@@ -119,17 +118,13 @@ import {
   type DeclaredWrite,
   type DeclaredWriteOf,
   type DeclaredWriteVerb,
-  isDeclaredVerb,
   type DeclaredVerb,
   type VersionResolution,
 } from "@dohc/cli/protocol";
-import { mapNamed } from "@dohc/workspace-contracts/operation-declaration";
-import type { SocketAdmission } from "@dohc/workspace-contracts/write-declaration";
 import { versionNameRefusal } from "../ipc/errorWords";
 import { nextStepWords } from "../ipc/bridgeContract";
 import { renderThreadMarkdown } from "@dohc/cli/thread-markdown";
 import { collectionVersionError } from "@dohc/workspace-contracts/collection";
-import { SHARE_OMITTED_CONNECTIONS } from "@dohc/workspace-contracts/links";
 import { PRESS_WAITING } from "@dohc/automation-executor/press-waiting";
 import type {
   CollectionAutomationRun,
@@ -186,7 +181,7 @@ import {
   agentIdForChannelWireId,
   GENERAL_CHANNEL_WIRE_ID,
 } from "@dohc/security-contract/chat-wire-ids";
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer, type Server, type Socket } from "node:net";
 import { chmod, mkdir, open, realpath, rm, writeFile } from "node:fs/promises";
 import { constants as fsConstants, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -202,7 +197,24 @@ import {
 import { writeDirectAttachmentFile } from "../workspaces/directMessages";
 import { DatasetSchemaChangeError } from "../workspaces/datasetSchemaChanges";
 import { isInside } from "../security/pathContainment";
-import { deepestRoot, pathUnderRoot } from "../workspaces/workspaceRootIdentity";
+import { pathUnderRoot } from "../workspaces/workspaceRootIdentity";
+import {
+  admitSocketCall,
+  CliCommandError,
+  heldChangesUnavailable,
+  isDirectRequest,
+  isUpdateRequest,
+  keptCopiesUnavailable,
+  keptEditsUnavailable,
+  liveDocumentsUnavailable,
+  namesDohc,
+  resolveCliWorkspace,
+  tokenMatches,
+  versionsUnavailable,
+  type AdmittedCall,
+  type DirectRequest,
+  type UpdateRequest,
+} from "./socketAdmission";
 import type { ChatWrites, PersonWriter } from "../workspaces/chatWrites";
 import { normalizeChatMessageBody } from "@dohc/workspace-contracts/chat-message-body";
 import type { AutomationRunRetry } from "../automations/automationNotices";
@@ -246,7 +258,6 @@ const RUN_MESSAGE_LINK_RECOVERY_MAX_PENDING = 1_000;
 const RUN_MESSAGE_LINK_RECOVERY_MAX_ATTEMPTS = 12;
 const RUN_MESSAGE_LINK_RECOVERY_MAX_AGE_MS = 24 * 60 * 60 * 1_000;
 export const RUN_MESSAGE_LINK_RECOVERY_FILE = "dohc-run-message-link-recovery.json";
-const TOKEN_RE = /^[a-f0-9]{64}$/u;
 
 const authEnvelopeSchema = z.object({ token: z.string() }).passthrough();
 const versionEnvelopeSchema = z.object({ protocolVersion: z.number().int() }).passthrough();
@@ -907,42 +918,6 @@ export interface CliServerHandle {
   close(): Promise<void>;
 }
 
-class CliCommandError extends Error {
-  constructor(message: string) {
-    super(namesDohc(message) ? message : `dohc: ${message}`);
-    this.name = "CliCommandError";
-  }
-}
-
-export async function resolveCliWorkspace(
-  cwd: string,
-  workspaces: readonly CliRegistryWorkspace[],
-): Promise<CliRegistryWorkspace | null> {
-  // Needs the native realpath: the folder's real name, as the system reports it.
-  const absoluteCwd = await realpath(resolve(cwd)).catch(() => null);
-  if (absoluteCwd === null) return null;
-  const roots = (
-    await Promise.all(
-      workspaces.map(async (workspace) => {
-        const root = await realpath(resolve(workspace.rootPath)).catch(() => null);
-        return root === null ? [] : [{ entry: workspace, path: root }];
-      }),
-    )
-  ).flat();
-  // The deepest root among the cwd's folders, matched on disk when Linux
-  // keeps another spelling of a folder that ignores capitals.
-  return (await deepestRoot(absoluteCwd, roots))?.entry ?? null;
-}
-
-function tokenMatches(expected: string, supplied: string): boolean {
-  if (!TOKEN_RE.test(supplied)) return false;
-  const expectedBytes = Buffer.from(expected, "hex");
-  const suppliedBytes = Buffer.from(supplied, "hex");
-  return (
-    expectedBytes.length === suppliedBytes.length && timingSafeEqual(expectedBytes, suppliedBytes)
-  );
-}
-
 function oneLine(value: string): string {
   return value.replace(/[\r\n]+/gu, " ").trim();
 }
@@ -951,11 +926,6 @@ function cliErrorLine(error: unknown): string {
   const raw = error instanceof Error ? error.message : "Unexpected CLI failure.";
   const message = oneLine(raw) || "Unexpected CLI failure.";
   return namesDohc(message) ? message : `dohc: ${message}`;
-}
-
-// A line that already starts with dohc, as "dohc: …" or a sentence such as "dohc could not…", names it once.
-function namesDohc(message: string): boolean {
-  return /^dohc[: ]/u.test(message);
 }
 
 // A conversation a notice opens, under the ids `show` takes.
@@ -1216,13 +1186,6 @@ function documentEditOrigin(
   };
 }
 
-function keptCopiesUnavailable() {
-  return {
-    ok: false as const,
-    reason: "kept copies are not available in this workspace",
-  };
-}
-
 function retainedCopiesUnavailable() {
   return {
     ok: false as const,
@@ -1242,28 +1205,6 @@ function liveChangeAuthor(
     agentId: editingAgentId(context),
     onBehalfOf: options.localPersonId(),
     depth: options.agentRunDepth(context.workspaceId),
-  };
-}
-
-function liveDocumentsUnavailable() {
-  return {
-    ok: false as const,
-    reason:
-      "Live documents can be listed, stopped, and resumed only in the original workspace. Open it to continue.",
-  };
-}
-
-function keptEditsUnavailable() {
-  return {
-    ok: false as const,
-    reason: "Kept edits are kept only in the original workspace. Open it to continue.",
-  };
-}
-
-function heldChangesUnavailable() {
-  return {
-    ok: false as const,
-    reason: "Held changes are kept only in the original workspace. Open it to continue.",
   };
 }
 
@@ -2661,228 +2602,10 @@ async function callerPaths(context: Pick<CliWorkspaceContext, "rootPath">, cwd: 
   };
 }
 
-// A received share's folder sits under shared-with-me in your own workspace.
-// Commands for your workspace as its owner, and chat, run from your own
-// folder instead.
-const OWNER_COMMAND_IN_RECEIVED_SHARE =
-  "This command isn't available in a folder others share with you. Run it from your own workspace's folder.";
-const CHAT_IN_RECEIVED_SHARE =
-  "Chat isn't available from the command line in a folder others share with you. Run this command from your own workspace's folder.";
-
-// What each command does when run from a received share's folder: it runs
-// ("anywhere"), is refused with one of the sentences above, or gives its own
-// refusal as its answer.
-type ReceivedShareRule = "anywhere" | "owner" | "chat" | { answer: unknown };
-const keptEditsInOwner = { answer: keptEditsUnavailable() };
-const liveDocumentsInOwner = { answer: liveDocumentsUnavailable() };
-const versionsInOwner = {
-  answer: {
-    ok: false as const,
-    reason: "Versions belong to the owning workspace. Open it to continue.",
-  },
-};
-const HISTORY_IN_OWNER = "History operations require the owning workspace. Open it to continue.";
-// A Collection request with one of these names the Collection by its path.
-const DATASET_PATH_FIELDS = ["datasetPath", "descriptorPath", "definition"] as const;
-// A declared write names its rule for a received share's folder. One that
-// gives its own answer keeps it here, and the type requires each.
-type OwnAnswerVerb = {
-  [
-    Verb in DeclaredWriteVerb
-  ]: DeclaredWriteOf<Verb>["socket"]["admission"]["receivedShare"] extends "own-answer"
-    ? Verb
-    : never;
-}[DeclaredWriteVerb];
-const DECLARED_OWN_ANSWERS: { readonly [Verb in OwnAnswerVerb]: { answer: unknown } } = {
-  // Protected copies stay on the computer of the workspace that kept them.
-  restoreProtectedCopy: { answer: keptCopiesUnavailable() },
-  liveResume: liveDocumentsInOwner,
-};
-const DECLARED_WRITE_SHARE_RULES = mapNamed(
-  DECLARED_WRITES,
-  ({ socket: { verb, admission } }): ReceivedShareRule =>
-    admission.receivedShare === "own-answer"
-      ? DECLARED_OWN_ANSWERS[verb as OwnAnswerVerb]
-      : admission.receivedShare,
-);
 const DIRECT_TOOLS_OFF =
   'Direct message tools are turned off. Turn on "Allow CLI and MCP direct messages" in Settings › Agents to use them.';
 const DIRECT_RUN_REFUSED =
   "Direct message tools can't run while a workspace agent run is active or from an agent run context.";
-const DIRECT_SHARE_REFUSED =
-  "Direct message tools can't run from a shared folder or received share.";
-
-// The type refuses a declared write's verb here, so a rule left behind cannot
-// replace the declared one.
-const HAND_WRITTEN_SHARE_RULES: {
-  [Verb in Exclude<CliVerb, DeclaredWriteVerb>]:
-    | ReceivedShareRule
-    | ((request: Extract<CliRequest, { verb: Verb }>) => ReceivedShareRule);
-} = {
-  // Reads. Account deletion is the account's, not a workspace's.
-  chatLinks: "anywhere",
-  chatFileMentions: "anywhere",
-  outsideChanges: "owner",
-  drawingRead: "owner",
-  planUndoAgentRun: "owner",
-  inboxList: "owner",
-  workspaceSearch: "owner",
-  memberAppsList: "anywhere",
-  memberAppInspect: "anywhere",
-  linksConnections: { answer: SHARE_OMITTED_CONNECTIONS },
-  memberAppSource: "anywhere",
-  linksEdges: "anywhere",
-  linksIn: "anywhere",
-  linksResolve: "anywhere",
-  accountDeletePreview: "anywhere",
-  accountDelete: "anywhere",
-  directList: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
-  directRead: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
-  directSend: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
-  directAttachment: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
-  directMarkRead: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
-  directBlock: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
-  accessRefresh: "anywhere",
-  accessObject: "anywhere",
-  accessSharing: "anywhere",
-  groups: "anywhere",
-  threads: "anywhere",
-  inbox: "anywhere",
-  notices: "anywhere",
-  grep: "anywhere",
-  moments: "anywhere",
-  moment: "anywhere",
-  fileChats: "anywhere",
-  chat: "anywhere",
-  groupsFull: "anywhere",
-  collectionQuery: "anywhere",
-  collectionRecord: "anywhere",
-  documentRead: "anywhere",
-  workspaceStatus: "anywhere",
-  automationList: "anywhere",
-  // These act on the paths they name, which the path rules check.
-  collectionSetFields: "anywhere",
-  collectionCreateRecord: "anywhere",
-  fileWrite: "anywhere",
-  fileDuplicate: "anywhere",
-  fileMove: "anywhere",
-  fileDelete: "anywhere",
-  documentEdit: "anywhere",
-  documentCreate: "anywhere",
-  heldNoteChange: "anywhere",
-  automationSwitch: "anywhere",
-  automationRuns: "anywhere",
-  automationRun: "anywhere",
-  automationRetry: "anywhere",
-  automationPress: "anywhere",
-  automationButtons: "anywhere",
-  dataset: (request) =>
-    DATASET_PATH_FIELDS.some((field) => field in request.args.request) ? "anywhere" : "owner",
-  appPublication: (request) =>
-    request.args.request.action === "stage" ||
-    request.args.request.action === "listStaged" ||
-    request.args.request.action === "approveStaged" ||
-    request.args.request.action === "discardStaged"
-      ? "owner"
-      : "appRoot" in request.args.request && typeof request.args.request.appRoot === "string"
-        ? "anywhere"
-        : "owner",
-  stopSync: "owner",
-  shareCopy: "owner",
-  shareAgents: "owner",
-  shareDisconnect: "owner",
-  automationHost: "owner",
-  webhookList: "owner",
-  members: "owner",
-  keptCopies: "owner",
-  saveKeptCopy: "owner",
-  keepOutsideChange: "owner",
-  retainedCopies: "owner",
-  deleteRetainedCopies: "owner",
-  ownerAppResponses: "owner",
-  groupCreate: "chat",
-  post: "chat",
-  reply: "chat",
-  nothingToReport: "chat",
-  react: "chat",
-  chatDelete: "chat",
-  fileChatStart: "chat",
-  export: "chat",
-  watch: "chat",
-  link: "chat",
-  show: (request) => (request.args.peek ? "anywhere" : "chat"),
-  liveKeptEdits: keptEditsInOwner,
-  saveRecoveryCopy: keptEditsInOwner,
-  retryKeptEdits: keptEditsInOwner,
-  stopAgain: keptEditsInOwner,
-  // Protected copies stay on the computer of the workspace that kept them.
-  discardProtectedCopy: { answer: keptCopiesUnavailable() },
-  liveDocuments: liveDocumentsInOwner,
-  liveStop: liveDocumentsInOwner,
-  documentHeld: { answer: heldChangesUnavailable() },
-  historyOperation: { answer: { ok: false as const, reason: HISTORY_IN_OWNER } },
-  // Every refused Undo carries a refusal.
-  historyUndo: {
-    answer: {
-      ok: false as const,
-      reason: HISTORY_IN_OWNER,
-      refusal: { code: "unexplained" as const },
-    },
-  },
-  versionList: versionsInOwner,
-  versionCompare: versionsInOwner,
-  versionConflicts: versionsInOwner,
-  versionCreate: versionsInOwner,
-  versionSwitch: versionsInOwner,
-  versionMerge: versionsInOwner,
-  versionUpdate: versionsInOwner,
-  versionArchive: versionsInOwner,
-  versionResolve: versionsInOwner,
-};
-const RECEIVED_SHARE_RULES: {
-  [Verb in CliVerb]:
-    | ReceivedShareRule
-    | ((request: Extract<CliRequest, { verb: Verb }>) => ReceivedShareRule);
-} = { ...HAND_WRITTEN_SHARE_RULES, ...DECLARED_WRITE_SHARE_RULES };
-
-async function isInReceivedShare(
-  cwd: string,
-  options: CliServerOptions,
-  includeReadOnly = false,
-): Promise<boolean> {
-  const workspace = await resolveCliWorkspace(cwd, options.listWorkspaces());
-  if (!workspace) return false;
-  if (includeReadOnly && workspace.readOnly) return true;
-  // Needs the native realpath: the folder's real name, as the system reports it.
-  const root = await realpath(workspace.rootPath);
-  const folder = await pathUnderRoot(root, await realpath(cwd));
-  return folder !== null && isSharedWithMePath(relative(root, folder).split(sep).join("/"));
-}
-
-// The answer a command gives instead of running from a received share's
-// folder, or undefined when it runs.
-async function receivedShareRefusal(
-  request: CliRequest,
-  options: CliServerOptions,
-  callerCwd = request.args.cwd,
-): Promise<{ answer: unknown } | undefined> {
-  const rule = RECEIVED_SHARE_RULES[request.verb];
-  const resolved =
-    typeof rule === "function"
-      ? (rule as (request: CliRequest) => ReceivedShareRule)(request)
-      : rule;
-  if (resolved === "anywhere") return undefined;
-  const direct = isDirectRequest(request);
-  const inShare =
-    (await isInReceivedShare(request.args.cwd, options, direct)) ||
-    (direct &&
-      callerCwd !== request.args.cwd &&
-      (await isInReceivedShare(callerCwd, options, true)));
-  if (!inShare) return undefined;
-  if (resolved === "owner") throw new CliCommandError(OWNER_COMMAND_IN_RECEIVED_SHARE);
-  if (resolved === "chat") throw new CliCommandError(CHAT_IN_RECEIVED_SHARE);
-  return resolved;
-}
 
 async function dispatch(
   request: CliRequest,
@@ -3375,10 +3098,7 @@ async function dataCollectionTable(
   return { datasetId: described.dataset.datasetId, tableId: table.tableId };
 }
 
-const UPDATE_VERBS = ["updateCheck", "updateDownload", "updateRestart"] as const;
-type UpdateVerb = (typeof UPDATE_VERBS)[number];
-type UpdateRequest = Extract<CliRequest, { verb: UpdateVerb }>;
-type WorkspaceWriteVerb = Exclude<DeclaredWriteVerb, UpdateVerb>;
+type WorkspaceWriteVerb = Exclude<DeclaredWriteVerb, UpdateRequest["verb"]>;
 type DeclaredWriteRequest = Extract<CliRequest, { verb: WorkspaceWriteVerb }>;
 
 // The relay decides each Member app change by the signed-in account's role.
@@ -3395,16 +3115,6 @@ async function memberAppWrite<Result extends Record<string, unknown>>(
     return pathFreeFailure(error, "dohc could not change workspace apps.");
   }
 }
-
-const DIRECT_VERBS = [
-  "directList",
-  "directRead",
-  "directSend",
-  "directAttachment",
-  "directMarkRead",
-  "directBlock",
-] as const;
-type DirectRequest = Extract<CliRequest, { verb: (typeof DIRECT_VERBS)[number] }>;
 
 const DIRECT_READ_CHUNK_BYTES = 64 * 1024;
 
@@ -3469,10 +3179,6 @@ export async function readBoundedLocalAttachment(
   } finally {
     await handle.close().catch(() => undefined);
   }
-}
-
-function isDirectRequest(request: CliRequest): request is DirectRequest {
-  return (DIRECT_VERBS as readonly string[]).includes(request.verb);
 }
 
 async function resolveMcpDirectAttachmentPath(
@@ -3675,12 +3381,10 @@ function isDeclaredWriteRequest(request: CliRequest): request is DeclaredWriteRe
   return isDeclaredWriteVerb(request.verb) && !isUpdateRequest(request);
 }
 
-function isUpdateRequest(request: CliRequest): request is UpdateRequest {
-  return (UPDATE_VERBS as readonly string[]).includes(request.verb);
-}
-
+// `workspace` is the caller's registry entry, or null outside every workspace.
 async function dispatchUpdate(
   request: UpdateRequest,
+  workspace: CliRegistryWorkspace | null,
   options: CliServerOptions,
   runSecret: string | undefined,
 ): Promise<unknown> {
@@ -3691,7 +3395,6 @@ async function dispatchUpdate(
       ok: false as const,
       reason: "Agent runs can't update dohc. Finish the active agent run first.",
     };
-  const workspace = await resolveCliWorkspace(request.args.cwd, options.listWorkspaces());
   if (workspace?.readOnly)
     return {
       ok: false as const,
@@ -4982,7 +4685,7 @@ async function dispatchWorkspace(
     case "versionArchive":
     case "versionResolve": {
       const versions = context.versions;
-      if (!versions) return versionsInOwner.answer;
+      if (!versions) return versionsUnavailable();
       // A version as version list names it: by its name, then by its ID.
       const named = async (name: string) => {
         const { versions: all, activeVersionId } = await versions.list(true);
@@ -5998,24 +5701,11 @@ async function dispatchWorkspace(
   }
 }
 
-type DeclaredRequest = Extract<CliRequest, { verb: DeclaredVerb }>;
-
-function isDeclaredRequest(request: CliRequest): request is DeclaredRequest {
-  return isDeclaredVerb(request.verb);
-}
-
-// Reads one declared verb in the request's workspace. The received-share
-// rules have already run.
+// Reads one declared verb in the request's workspace.
 async function dispatchDeclaredRead(
-  request: DeclaredRequest,
+  { request, workspace, open }: Extract<AdmittedCall, { at: "registry" }>,
   options: CliServerOptions,
-  runSecret: string | undefined,
 ): Promise<unknown> {
-  const workspace = await resolveCliWorkspace(request.args.cwd, options.listWorkspaces());
-  if (!workspace) throw new CliCommandError("not inside a dohc workspace");
-  if (workspace.readOnly && RECEIVED_SHARE_RULES[request.verb] === "owner") {
-    throw new CliCommandError(OWNER_COMMAND_IN_RECEIVED_SHARE);
-  }
   const read = options.reads?.[request.verb] as
     | ((workspace: CliRegistryWorkspace, input: object) => Promise<unknown>)
     | undefined;
@@ -6023,7 +5713,8 @@ async function dispatchDeclaredRead(
   if (request.verb === "chatLinks" && "group" in request.args) {
     // `dohc chat links` names a Group, read as the caller's chat. A Group
     // without a wire id has no links to read.
-    const context = await workspaceContextForRequest(request, options, runSecret);
+    const context = await open();
+    await notifyRead(options, context, chatReadTarget(request));
     const channel = resolveChannel(
       request.args.group,
       await loadChannels(chatsHost(context, options)),
@@ -6061,150 +5752,6 @@ async function dispatchAccount(
   return options.serverAccount.delete({ server, previewToken, password });
 }
 
-function declaredReadOnlyRuleOf(verb: string): SocketAdmission["readOnlyWorkspace"] | undefined {
-  return isDeclaredWriteVerb(verb)
-    ? DECLARED_WRITES[verb].socket.admission.readOnlyWorkspace
-    : undefined;
-}
-
-async function workspaceContextForRequest(
-  request: CliRequest,
-  options: CliServerOptions,
-  runSecret: string | undefined,
-): Promise<CliWorkspaceContext> {
-  const workspace = await resolveCliWorkspace(request.args.cwd, options.listWorkspaces());
-  if (!workspace) throw new CliCommandError("not inside a dohc workspace");
-  // An agent you run is named once, here. A person is never one, and a run
-  // never names one.
-  const { agentId } = request.args;
-  let connected: CliConnectedAgent | null = null;
-  if (agentId !== undefined) {
-    if (request.args.actor !== "agent")
-      throw new CliCommandError(
-        'Only an agent works as an agent you run. Send actor "agent" with its id.',
-      );
-    if ("runId" in request.args && request.args.runId)
-      throw new CliCommandError("An agent you run is not a run. Send its id without a run id.");
-    connected = await options.connectedAgent(workspace.workspaceId, agentId);
-    if (!connected) throw new CliCommandError("No agent you run has this id in Settings › Agents.");
-    if (!connected.handle)
-      throw new CliCommandError(
-        "Give this agent a name with a letter or digit in Settings › Agents, so @ can reach it.",
-      );
-  }
-  // An agent you run is never part of a run, even one whose secret it holds.
-  const run = connected ? undefined : provenRun(workspace.workspaceId, runSecret, options);
-  if ("runId" in request.args && request.args.runId) {
-    const runWorkspaceId = options.agentRunWorkspace(request.args.runId);
-    // A run id is only a claim unless the request proves it is that run.
-    if (runWorkspaceId === undefined || !provenRun(runWorkspaceId, runSecret, options))
-      delete request.args.runId;
-    else if (runWorkspaceId !== workspace.workspaceId)
-      throw new CliCommandError("Agent runs cannot write in another workspace.");
-    else request.args.actor = "agent";
-  }
-  // A declared write names what a read-only shared view does with it.
-  const declaredReadOnlyRule = declaredReadOnlyRuleOf(request.verb);
-  const collectionWriteRequest =
-    declaredReadOnlyRule === "refuse-collection" ||
-    request.verb === "collectionSetFields" ||
-    request.verb === "collectionCreateRecord";
-  const fileRequest =
-    declaredReadOnlyRule === "refuse-file" ||
-    request.verb === "fileWrite" ||
-    request.verb === "fileMove" ||
-    request.verb === "fileDelete" ||
-    request.verb === "fileDuplicate";
-  const documentWriteRequest =
-    declaredReadOnlyRule === "refuse-document" ||
-    request.verb === "documentEdit" ||
-    request.verb === "documentCreate" ||
-    request.verb === "heldNoteChange" ||
-    fileRequest;
-  const writeRequest =
-    collectionWriteRequest ||
-    documentWriteRequest ||
-    request.verb === "fileChatStart" ||
-    request.verb === "groupCreate" ||
-    request.verb === "post" ||
-    request.verb === "reply" ||
-    request.verb === "nothingToReport" ||
-    (declaredReadOnlyRule !== undefined && declaredReadOnlyRule !== "handler-decides") ||
-    request.verb === "react" ||
-    request.verb === "chatDelete" ||
-    request.verb === "export" ||
-    request.verb === "watch" ||
-    (request.verb === "show" && !request.args.peek);
-  if (workspace.readOnly && writeRequest && workspace.joined) {
-    const refusal = joinedWorkspaceWriteRefusal(request.verb, fileRequest);
-    if (refusal) throw new CliCommandError(refusal);
-  } else if (workspace.readOnly && writeRequest) {
-    throw new CliCommandError(
-      fileRequest
-        ? "This workspace is read-only. Write in the owning workspace."
-        : collectionWriteRequest
-          ? "collection writes are not available in a read-only shared view"
-          : documentWriteRequest
-            ? "document changes are not available in a read-only shared view"
-            : "chats are not available in a read-only shared view",
-    );
-  }
-  const opened = await options.openWorkspace(workspace);
-  const context = connected ? { ...opened, connected } : opened;
-  if (isChatReadVerb(request.verb)) {
-    await notifyRead(options, context, chatReadTarget(request));
-  }
-  return run === undefined ? context : { ...context, run };
-}
-
-// What an agent may write in a joined workspace is what the person may: a
-// post or reply in a Group, a comment on a file, a reaction, a new page, a
-// page edit or a Collection record at Edit, and a Group for an admin. Each
-// verb's own path and the relay decide the level and the role.
-// Every other write refuses here with its reason.
-function joinedWorkspaceWriteRefusal(verb: CliVerb, fileRequest: boolean): string | null {
-  if (fileRequest) return "In a joined workspace agents add pages with dohc document create.";
-  switch (verb) {
-    case "post":
-    case "reply":
-    case "react":
-    case "chatDelete":
-    case "show":
-    case "documentCreate":
-    case "documentEdit":
-    case "collectionSetFields":
-    case "collectionCreateRecord":
-    case "groupCreate":
-    case "fileChatStart":
-      return null;
-    case "export":
-      return "Export chats from the owner's workspace.";
-    case "watch":
-      return "Chat waits need a workspace you own.";
-    default:
-      return "Only the owner's computer does this.";
-  }
-}
-
-// The run dohc dispatched in the workspace, when the request carries that
-// run's secret.
-function provenRun(
-  workspaceId: string,
-  runSecret: string | undefined,
-  options: CliServerOptions,
-): CliRunCaller | undefined {
-  const secret = options.dispatchedRunSecret(workspaceId);
-  const agentId = options.dispatchedAgent(workspaceId);
-  if (
-    runSecret === undefined ||
-    secret === null ||
-    agentId === null ||
-    !tokenMatches(secret, runSecret)
-  )
-    return undefined;
-  return { agentId, runId: options.dispatchedRunId(workspaceId) };
-}
-
 const chatWaiters = new WeakMap<CliServerOptions, ChatMessageWaiters>();
 // A wait walks its reader's requests this many at a time, and returns at
 // most WATCH_BATCH of them.
@@ -6234,19 +5781,15 @@ function compareWatchSeen([leftAt, leftId]: WatchSeen, [rightAt, rightId]: Watch
   return leftAt - rightAt || (leftId < rightId ? -1 : leftId > rightId ? 1 : 0);
 }
 
+// A run dohc started waits as its run's reader: for the requests its agent
+// was woken for, which include replies in threads it posted in. Any other
+// agent waits as itself or as the unnamed agent.
 async function watchMessages(
   request: Extract<CliRequest, { verb: "watch" }>,
+  context: CliWorkspaceContext,
   options: CliServerOptions,
-  runSecret: string | undefined,
   connectionSignal?: AbortSignal,
 ): Promise<CliResultByVerb["watch"]> {
-  if (request.args.actor !== "agent")
-    throw new CliCommandError("Chat watch is for agents. Use chat inbox for your unread threads.");
-  connectionSignal?.throwIfAborted();
-  // A run dohc started waits as its run's reader: for the requests its agent
-  // was woken for, which include replies in threads it posted in. Any other
-  // agent waits as itself or as the unnamed agent.
-  const context = await workspaceContextForRequest(request, options, runSecret);
   const runId = context.run?.runId ?? null;
   const reader = chatAgentReader(context, runId);
   const scope = {
@@ -6493,48 +6036,16 @@ export async function handleCliRequestLine(
     // The caller's door labels counting only; authority never receives it. The
     // run secret only proves the request is a run's; no verb receives it.
     const { door: _door, runSecret, workspaceId, ...request } = parsed.data;
-    const callerCwd = request.args.cwd;
-    // A request that names its workspace runs from that workspace's folder, as
-    // if the caller stood there. Only an id this computer's registry lists
-    // selects one; a workspace's name never does, because other people can change it.
-    if (workspaceId !== undefined) {
-      const named = options
-        .listWorkspaces()
-        .find((workspace) => workspace.workspaceId === workspaceId);
-      if (!named) throw new CliCommandError("No workspace on this computer has this id.");
-      // Two registry entries can share a folder. The request must run in the
-      // one it named, never in the other.
-      const resolved = await resolveCliWorkspace(named.rootPath, options.listWorkspaces());
-      if (!resolved)
-        throw new CliCommandError("This workspace's folder is missing on this computer.");
-      if (resolved.workspaceId !== workspaceId)
-        throw new CliCommandError(
-          "This workspace's folder belongs to another workspace on this computer.",
-        );
-      request.args.cwd = named.rootPath;
-    }
     const completion = { replayed: false };
-    const refusal = await receivedShareRefusal(request, options, callerCwd);
-    const unvalidated = refusal
-      ? refusal.answer
-      : request.verb === "watch"
-        ? await watchMessages(request, options, runSecret, signal)
-        : request.verb === "accountDeletePreview" || request.verb === "accountDelete"
-          ? await dispatchAccount(request, options)
-          : isDirectRequest(request)
-            ? await dispatchDirect(request, options, runSecret, door)
-            : request.verb === "workspaceStatus"
-              ? await dispatchWorkspaceStatus(request, options)
-              : isUpdateRequest(request)
-                ? await dispatchUpdate(request, options, runSecret)
-                : isDeclaredRequest(request)
-                  ? await dispatchDeclaredRead(request, options, runSecret)
-                  : await dispatch(
-                      request,
-                      await workspaceContextForRequest(request, options, runSecret),
-                      options,
-                      completion,
-                    );
+    const admitted = await admitSocketCall(request, { runSecret, workspaceId, signal }, options);
+    const unvalidated = await dispatchAdmitted(
+      admitted,
+      options,
+      runSecret,
+      door,
+      signal,
+      completion,
+    );
     const result = parseCliResult(parsed.data.verb, unvalidated);
     const response = cliTransportResponseSchema.parse({
       protocolVersion: CLI_PROTOCOL_VERSION,
@@ -6556,7 +6067,7 @@ export async function handleCliRequestLine(
         "replayed" in result &&
         result.replayed === true);
     if (!replayed) {
-      const outcome = cliToolOutcome(parsed.data, result, refusal !== undefined);
+      const outcome = cliToolOutcome(parsed.data, result, admitted.at === "refused");
       if (isWrite || outcome !== "ok") reportTool(outcome);
     }
     return `${JSON.stringify(response)}\n`;
@@ -6570,6 +6081,36 @@ export async function handleCliRequestLine(
       error: cliErrorLine(error),
     });
     return `${JSON.stringify(response)}\n`;
+  }
+}
+
+async function dispatchAdmitted(
+  admitted: AdmittedCall,
+  options: CliServerOptions,
+  runSecret: string | undefined,
+  door: "cli" | "mcp",
+  signal: AbortSignal | undefined,
+  completion: { replayed: boolean },
+): Promise<unknown> {
+  switch (admitted.at) {
+    case "refused":
+      return admitted.answer;
+    case "device": {
+      const { request } = admitted;
+      if (isDirectRequest(request)) return dispatchDirect(request, options, runSecret, door);
+      if (isUpdateRequest(request))
+        return dispatchUpdate(request, admitted.workspace, options, runSecret);
+      if (request.verb === "workspaceStatus") return dispatchWorkspaceStatus(request, options);
+      return dispatchAccount(request, options);
+    }
+    case "registry":
+      return dispatchDeclaredRead(admitted, options);
+    case "workspace": {
+      const { request, context } = admitted;
+      if (isChatReadVerb(request.verb)) await notifyRead(options, context, chatReadTarget(request));
+      if (request.verb === "watch") return watchMessages(request, context, options, signal);
+      return dispatch(request, context, options, completion);
+    }
   }
 }
 
