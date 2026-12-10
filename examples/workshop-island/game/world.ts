@@ -428,16 +428,16 @@ function readEntry(name: string, entry: unknown, report: (problem: string) => vo
     report(problem);
     return null;
   };
-  if (!name || name.includes(" ")) return refuse("a word is one word, like boat.");
+  if (!name || name.includes(" ")) return refuse("each entry needs a single word, like boat.");
   if (PRODUCTS.has(name))
-    return refuse(`${name} is the island's own; a word file can't change it.`);
-  if (!isObject(entry)) return refuse("give it flags and art, like the example.");
+    return refuse(`"${name}" is built into the island and can't be overridden in world.json.`);
+  if (!isObject(entry)) return refuse("give it flags and art, like the raft example at the top.");
   const flags: Record<string, boolean> = {};
   for (const [key, flag] of Object.entries(entry)) {
     if (key === "art") continue;
     if (!(FLAGS as readonly string[]).includes(key))
       report(`"${key}" isn't a flag the island knows.`);
-    else if (typeof flag !== "boolean") report(`"${key}" should be true or false.`);
+    else if (typeof flag !== "boolean") report(`"${key}" needs to be true or false.`);
     else flags[key] = flag;
   }
   const problem = artProblem(entry.art);
@@ -449,12 +449,15 @@ function readEntry(name: string, entry: unknown, report: (problem: string) => vo
 
 function artProblem(art: unknown): string | null {
   if (typeof art === "string")
-    return (ART_NAMES as readonly string[]).includes(art) ? null : `no art called "${art}".`;
-  if (!Array.isArray(art) || art.length !== 16) return "art is a sprite name or 16 rows.";
+    return (ART_NAMES as readonly string[]).includes(art)
+      ? null
+      : `no built-in art called "${art}".`;
+  if (!Array.isArray(art) || art.length !== 16)
+    return "art must be a built-in sprite name or 16 rows of pixels.";
   const row = new RegExp(`^[${PALETTE_LETTERS}.]{16}$`);
   return art.every((line) => typeof line === "string" && row.test(line))
     ? null
-    : `each art row is 16 of ${PALETTE_LETTERS} or ".".`;
+    : `each art row needs 16 characters from ${PALETTE_LETTERS} or ".".`;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

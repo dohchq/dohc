@@ -53,7 +53,7 @@ export const MESSAGES: readonly Message[] = [
       onRock(island, (t) => brought(t) && (island.is(t, "glows") || island.is(t, "hot"))),
   },
   {
-    text: "Sink something shiny. The gull mustn't get it.",
+    text: "Sink something shiny without the gull grabbing it.",
     rock: false,
     par: 1,
     holds: (island, _open, brought) =>
@@ -67,7 +67,7 @@ export const MESSAGES: readonly Message[] = [
       onRock(island, (t) => brought(t) && named(island, "bell")(t)),
   },
   {
-    text: "Bring fire to Gull Rock. Keep the gull fed.",
+    text: "Bring fire to Gull Rock, and keep the gull fed.",
     rock: true,
     par: 3,
     holds: (island, _open, brought) =>

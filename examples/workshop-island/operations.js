@@ -305,7 +305,7 @@
       {
         operationId: "98a42c88-7b33-57b3-b46a-c5ecdd6ad010",
         name: "keep",
-        label: "Keep a crate",
+        label: "Clear a crate",
         tableId: "495d3070-4604-50f9-9db6-d9359e3708d8",
         kind: "action",
         access: "owner",
@@ -319,7 +319,7 @@
       {
         operationId: "55de5b84-78ed-586b-ad5e-6beac780b9a3",
         name: "forfeit",
-        label: "Forfeit a crate's mark",
+        label: "Turn off a crate's par",
         tableId: "495d3070-4604-50f9-9db6-d9359e3708d8",
         kind: "action",
         access: "owner",
@@ -1534,9 +1534,12 @@
   // world.json; the app checks the pieces against the live one, and forfeits a crate opened past that.
   function shut(ctx, crate, box) {
     if (!box || !LAND.includes(box.place))
-      return ["invalid_input", "Carry the crate up onto land to open it."];
+      return [
+        "invalid_input",
+        "Carry the crate onto land (like the barrel, lamp, gate, or beacon) to open it.",
+      ];
     if (named(box.word) !== "crate")
-      return ["not_a_crate", "That's not a crate any more. Write it back to crate, and it opens."];
+      return ["not_a_crate", "That's not a crate anymore! Change it back to crate to open it."];
     const things = ctx.db.query('SELECT "line","word","place" FROM "things"', []);
     const pieces = PIECES[crate - 1];
     const at = (where) => [
@@ -1544,18 +1547,24 @@
       ...pieces.filter(([, spot]) => spot === where).map(([word]) => flags(word)),
     ];
     if (pieces.some(([, where]) => where === "nest") && things.some((t) => t.place === "nest"))
-      return ["nest_taken", "The crate wants the nest. Something's in it."];
+      return [
+        "nest_taken",
+        "This crate unpacks into the nest, so clear out whatever's in there first.",
+      ];
     const fed = things.some((thing) => thing.place === "ledge" && flags(thing.word).includes("f"));
     if (GULL.fed.includes(crate) && !fed)
-      return ["gull_hungry", "The gull's hungry. It'd take what's in here. Feed it first."];
+      return [
+        "gull_hungry",
+        "The gull's hungry and will snatch what's inside! Toss it some food first.",
+      ];
     if (GULL.hungry.includes(crate) && fed)
       return [
         "gull_fed",
-        "The gull's fed. It wouldn't take what's in here. Write over its food on the ledge first.",
+        "The gull's already full, so it won't take what's in here. Change its food on Gull Rock to something else first.",
       ];
     const lit = things.some((thing) => thing.place === "ledge" && flags(thing.word).includes("t"));
     if (LIT.includes(crate) && !lit)
-      return ["fire_out", "Gull Rock's fire is out, and this one needs it. Light it again first."];
+      return ["fire_out", "This crate needs Gull Rock's fire lit. Light a fire up there first!"];
     // Each crate lands settled: fire, the wind off the ledge, a heavy thing in the nest, or the draught would act.
     const gateOpen = things.some(
       (thing) => thing.line === KEY && thing.place === "gate" && named(thing.word) === "key",
@@ -1563,7 +1572,7 @@
     if (gateOpen && pieces.some(([word, where]) => where === "hearth" && flags(word).includes("r")))
       return [
         "landing_acts",
-        "The crate brings embers for the hearth, and the key's on the gate. The draught would take them. Take the key off first.",
+        "This crate has embers for the hearth, and the open gate creates a draft! Take the key off the gate first.",
       ];
     for (const [word, where] of pieces) {
       const is = flags(word);
@@ -1576,7 +1585,7 @@
       if (acts)
         return [
           "landing_acts",
-          `The crate unpacks onto the ${where}, and something there would act on it. Clear it first.`,
+          `This crate unpacks at the ${where}, and something there would react with it. Clear that spot first.`,
         ];
     }
     return null;
@@ -1602,7 +1611,7 @@
       'SELECT COUNT(*) AS count, COUNT(*) - COUNT("lines") AS out FROM "crates"',
       [],
     )[0];
-    if (out) ctx.refuse("crate_out", "A crate is already in. Keep it first.");
+    if (out) ctx.refuse("crate_out", "A crate is already out. Clear it first.");
     if (count >= PIECES.length) ctx.refuse("crates_done", "Every crate has come in.");
     if (input.crate !== count + 1)
       ctx.refuse("stale_record", `The next crate is crate ${count + 1}. Refresh the table.`);
@@ -1710,9 +1719,9 @@
       [],
     )[0];
     // The next crate reuses these lines, so they wait while one is in.
-    if (out) ctx.refuse("crate_out", "A crate is in. Keep it first.");
+    if (out) ctx.refuse("crate_out", "A crate is still open. Clear it first.");
     if (kept !== input.crate)
-      ctx.refuse("stale_record", "That's not the last crate kept. Refresh the table.");
+      ctx.refuse("stale_record", "That's not the last cleared crate. Refresh the table.");
     stowLast(ctx);
     return { crate: input.crate };
   };
@@ -1745,7 +1754,7 @@
     )[0];
     // History's Undo of a Repack after its crate is kept finds no crate open, or one the helper never packed.
     if (!open || !own(REPACKED, open.crate))
-      ctx.refuse("stale_record", "That crate is kept. Its pieces stay as they are.");
+      ctx.refuse("stale_record", "That crate is already cleared. Its pieces stay as they are.");
     const lines = open.pieces.split(" ").map(Number);
     const repack = REPACKED[open.crate].find(([piece]) => lines[piece] === input.id);
     const thing =

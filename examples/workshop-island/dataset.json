@@ -130,7 +130,7 @@
     },
     {
       "name": "keep",
-      "label": "Keep a crate",
+      "label": "Clear a crate",
       "table": "crates",
       "kind": "action",
       "contract": {
@@ -140,7 +140,7 @@
     },
     {
       "name": "forfeit",
-      "label": "Forfeit a crate's mark",
+      "label": "Turn off a crate's par",
       "table": "crates",
       "kind": "action",
       "contract": {

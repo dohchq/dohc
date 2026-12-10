@@ -11,7 +11,7 @@ export const TOUCH =
 // The keeper's words for a finger. Keys go, and a click is a tap.
 const FOR_TOUCH: readonly (readonly [RegExp, string])[] = [
   [/ Arrow keys and E work too\./g, ""],
-  [/ Or point at it and press R\./g, ""],
+  [/ Or hover over it and press R\./g, ""],
   [/,? and press E\./g, ", and tap Put down."],
   [/\bPress R\b/g, "Tap Rewrite"],
   [/\bclick\b/g, "tap"],
@@ -23,55 +23,49 @@ const FOR_TOUCH: readonly (readonly [RegExp, string])[] = [
 // On a phone, lines that send you to the dohc window say it's on the computer, and History's Undo edit is writing the
 // word back. The keys are the keeper's lines as written; the example's test holds them to that.
 export const AWAY_LINES: Readonly<Record<string, string>> = {
-  "Ah, awake. This is Workshop Island, a game inside dohc, on your computer.":
-    "Ah, awake. This is Workshop Island, a game inside dohc.",
-  "Open Things. It opens beside the island.":
-    "Open Things. It opens over the island. Back comes back here.",
-  "Things opens beside the island. New record, a Word, Create record.":
-    "Things opens over the island. The + for a new record, a Word, then Create.",
-  "Press New record, type torch in Word, then press Create record.":
+  "Open Things beside the island.":
+    "Open Things. It opens over the island, and Back brings you right back.",
+  "Click New record, type torch in Word, and click Create record.":
     "Tap + for a new record, type torch in Word, then tap Create.",
-  "Open the History of Things.": "History is in dohc on your computer. Here, open Things.",
-  "Find where line 7, the compass, became ash. Press Undo edit on that change.":
-    "Find line 7, the compass, now ash, and write it back as compass.",
-  "Open History beside Things. Look for the island's own changes.":
-    "On your computer, History sits beside Things. Here, look in Things for what turned to ash.",
-  "Undo edit on the compass's line. Line 7, if you must know.":
-    "Write the compass's line back as compass. Line 7, if you must know.",
-  "Open world.json, in the island's folder.":
-    "This part is on your computer: open world.json there, in the island's folder.",
-  "Or Wren's robot, Tock, by the lighthouse, can ask your agent to do it.":
-    "Or on your computer, Wren's robot, Tock, by the lighthouse, can ask your agent to do it.",
-  "That's Tock. Wren built it. It's never once switched on.":
-    "That's Tock. Wren built it. It wakes on your computer, where your agent is.",
-  "In world.json, take heavy off bell and approve. A sunk bell rises to a hungry gull.":
-    "On your computer, in world.json, take heavy off bell and approve. A sunk bell rises to a hungry gull.",
-  "Press Source changed · Review above the island, then Approve changes.":
-    "Then Source changed · Review above the island there, and Approve changes.",
-  "What words do is in world.json, in the island's folder. Change one, then approve.":
-    "What words do is in world.json, in the island's folder on your computer. Change one there, then approve.",
-  "Find stone. Set floats to true. Then approve the change above the island.":
-    "Find stone. Set floats to true. Then approve the change in dohc on your computer.",
-  "Morning. There's home: the rest of dohc, in your sidebar. All of this works there too.":
-    "Morning. There's home: the rest of dohc, on Home. All of this works there too.",
-  "Laws live in world.json. Take heavy off bell, then approve it.":
-    "Laws live in world.json, on your computer. Take heavy off bell there, then approve it.",
-  "Once it's up there, make it a bottle again. Or Undo edit in History.":
-    "Once it's up there, make it a bottle again.",
-  "A map, a nest and a bottle. Wren's note: my helper packs the crates after me. I asked it for a light for the mast, nothing else. What it changed is in History.":
-    "A map, a nest and a bottle. Wren's note: my helper packs the crates after me. I asked it for a light for the mast, nothing else. Watch what it changes.",
-  "Look in History. Each row opens with a click, and shows the word a line had before.":
-    "The helper changed two words. Each was something else as Wren packed it.",
-  "You got there before the helper. Nothing in History says pack.":
-    "You got there before the helper. It changed nothing.",
-  "The helper's rows say pack, and both made a light. A mast's light has to float. Undo edit puts the other back, and counts as a change.":
-    "Both of the helper's words made a light. A mast's light has to float. Write the other back as it was packed. That counts as a change. Then look at the nest.",
-  "Undo edit on the pack row whose word was map: it rises and floats home. Then the nest: Undo edit on the rewrite row whose word was nest, or write the sticks as a nest.":
-    "Write the lens as a map again: it rises and floats home. Then write the sticks as a nest.",
-  "A lantern floats, so it can ride a mast. A lens is heavy: it sinks. Undo edit on the pack row whose word was map.":
-    "A lantern floats, so it can ride a mast. A lens is heavy: it sinks. Write the lens as a map again.",
-  "That Undo took back the lantern, the light that floats. The bottle's a bottle again.":
-    "That took back the lantern, the light that floats. The bottle's a bottle again.",
+  "In Things, click New record, type a bright Word, then click Create record.":
+    "Things opens over the island. Tap +, type a bright Word, then tap Create.",
+  "Open History for Things.": "History is on your computer. On your phone, open Things instead.",
+  "Find where line 7 (the compass) became ash, and click Undo edit.":
+    "Find line 7 (the compass), now ash, and change its Word back to compass.",
+  "Open History beside Things and look for the island's own edit.":
+    "History sits beside Things on your computer. Here, look in Things for what turned to ash.",
+  "Click Undo edit on the compass (line 7) to bring it back.":
+    "Change line 7 (the compass) back to compass to restore it.",
+  "Open world.json in the island's folder.":
+    "This step happens on your computer: open world.json in the island's folder there.",
+  "Or ask Tock, Wren's robot by the lighthouse, to have your agent edit it for you.":
+    "Or on your computer, ask Tock by the lighthouse to have your agent edit it for you.",
+  "That's Tock, Wren's little robot. It hasn't switched on in ages.":
+    "That's Tock, Wren's little robot. It wakes up on your computer, where your agent lives.",
+  'Remove "heavy" from bell in world.json and approve. A sunk bell rises to a hungry gull.':
+    'On your computer, remove "heavy" from bell in world.json and approve. A sunk bell rises to a hungry gull.',
+  "Click Source changed · Review above the island, then Approve changes.":
+    "On your computer, select Source changed · Review above the island, then Approve changes.",
+  "Every word's rules live in world.json. Edit a rule, then approve the change.":
+    "Every word's rules live in world.json on your computer. Edit a rule there, then approve it.",
+  'In world.json, find stone and set "floats": true. Then approve above the island.':
+    'In world.json on your computer, find stone and set "floats": true, then approve it there.',
+  "Morning! And there's home: the rest of dohc, right in your sidebar.":
+    "Morning! The rest of dohc is waiting on Home.",
+  "Rules live in world.json. Remove heavy from bell, then approve the change.":
+    "Rules live in world.json on your computer. Remove heavy from bell there, then approve it.",
+  "Once it's up on Gull Rock, turn it back into bottle, or hit Undo edit in History.":
+    "Once it's up on Gull Rock, turn it back into bottle!",
+  'A map, a nest, and a bottle. Wren\'s note: "My helper packs crates after me. I only asked for a mast light, nothing else! Check History to see what it changed."':
+    'A map, a nest, and a bottle. Wren\'s note: "My helper packs crates after me. I only asked for a mast light, nothing else! Watch what it changes."',
+  "Open History! Click any row to see what Word a record had before.":
+    "The helper changed two words! Each one started out as something else when Wren packed it.",
+  "The helper's edits say pack, and both made lights. A mast light needs to float! Use Undo edit to revert the wrong one (each undo counts as 1 change).":
+    "Both of the helper's edits made lights, and a mast light needs to float! Change the wrong one back to what Wren packed, then check the nest.",
+  "Click Undo edit on the pack row that was map so it floats ashore. Then restore the nest: Undo edit on the rewrite row that was nest, or turn the sticks back into nest.":
+    "Change the lens back to map so it floats ashore, then change the sticks back to nest!",
+  "A lantern floats for the mast, while a lens is heavy and sinks. Undo edit on the pack row that used to be map instead!":
+    "A lantern floats for the mast, while a lens is heavy and sinks. Change the lens back to map instead!",
 };
 export const phoneWords = (text: string): string => {
   const line = AWAY ? (AWAY_LINES[text] ?? text) : text;
@@ -80,12 +74,13 @@ export const phoneWords = (text: string): string => {
 
 // What the island says on a phone where the computer has to do it.
 export const ON_COMPUTER = {
-  history: "History opens in dohc on your computer. Here, write the word back in Things.",
-  things: "Things is in Island ledger, on Home.",
+  history:
+    "History is in dohc on your computer. On your phone, just change the Word back in Things!",
+  things: "You'll find Things inside Island ledger on Home.",
   crates: (crate: number): readonly string[] => [
-    "Wren's crates come in on your computer.",
-    `Crate ${crate} comes the morning after you finish work there. Open the island there, and it's on the beach here too.`,
+    "Wren's crates arrive on your computer.",
+    `Crate ${crate} washes up the morning after you finish work there. Open the island on your computer and it'll show up here too!`,
   ],
   stale:
-    "This crate opened under laws the island here doesn't have. Update the island on this phone, or play it on your computer.",
+    "This crate opened with different world.json rules. Update the island on this phone, or finish it on your computer.",
 } as const;

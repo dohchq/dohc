@@ -35,7 +35,7 @@ const WORLD = "world.json";
 export const UNRECOGNIZED =
   "This island's Collection rules didn't come from this version of dohc, so dohc can't tell what changed. Update dohc, or play a new island.";
 export const CRATE_OPEN =
-  "A crate is open, and this update changes world.json, which would cost the crate its mark. Keep the crate first, then update.";
+  "A crate is open, and this update changes world.json, which would turn off par for it. Finish the crate first, then update.";
 const INVALID_WORLD =
   "world.json isn't valid JSON, so dohc can't keep your words. Fix it, or restore it from History, then update.";
 
