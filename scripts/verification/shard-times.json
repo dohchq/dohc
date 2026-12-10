@@ -523,6 +523,7 @@
   "apps/desktop/src/renderer/workbench/AgentOffer.test.tsx": 3.052,
   "apps/desktop/src/renderer/workbench/AgentRunUndoDialog.test.tsx": 1.829,
   "apps/desktop/src/renderer/workbench/AgentThreadAnswerDialog.test.tsx": 4.521,
+  "apps/desktop/src/renderer/workbench/AgentThreadLines.surfaces.test.tsx": 3.59,
   "apps/desktop/src/renderer/workbench/AgentThreadLines.test.tsx": 2.661,
   "apps/desktop/src/renderer/workbench/AppsSection.test.tsx": 1.676,
   "apps/desktop/src/renderer/workbench/chatAttachments.test.ts": 0.078,
