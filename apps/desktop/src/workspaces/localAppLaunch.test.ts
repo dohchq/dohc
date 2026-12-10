@@ -326,6 +326,18 @@ it("asks the agent only from a dohc tab that offers it, after a click, one messa
   expect(ask.mock.calls).toEqual([[undefined], ["Tock is stuck.\nHelp?"], [undefined], ["slow"]]);
 });
 
+it("opens a file whose path has up to 1,024 characters in any script, as the broker allows", async () => {
+  const open = vi.fn(async () => true);
+  const f = await fixture(true, { beginOpenFile: () => open });
+  const { proof } = await f.open();
+  const activated = { "x-dohc-app-proof": proof, "x-dohc-app-activated": "1" };
+  // The longest path the broker and appFilePath accept, its name three UTF-8 bytes a character.
+  const path = `${"文".repeat(1021)}.md`;
+  expect(path.length).toBe(1024);
+  expect(await (await f.post("/open-file", { path }, activated)).json()).toBe(true);
+  expect(open).toHaveBeenCalledExactlyOnceWith(path);
+});
+
 it("binds binary upload and authorized binary file operations to the same approved app and enforces 20 MiB cap", async () => {
   const f = await fixture(),
     opened = await f.open(),

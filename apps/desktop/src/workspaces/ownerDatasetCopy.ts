@@ -581,6 +581,34 @@ export async function createOwnerDatasetCopy(
       replayed: false as const,
     };
   };
+  // The copy's Collection at the app's revision, once caught up past `floor`; otherwise null, and it updates.
+  const ready = (
+    input: { revision: number; revisionSha256: string; signal: AbortSignal },
+    floor: number,
+  ) => {
+    authorize(input.signal);
+    const saved = replica.state();
+    const dataset =
+      signedOut ||
+      reachable !== true ||
+      updateFailed ||
+      slow ||
+      archived !== null ||
+      collectionFileMissing ||
+      catchUps > 0 ||
+      !saved ||
+      saved.cursor.revision < floor ||
+      saved.cursor.approvedRevisionHash !== input.revisionSha256 ||
+      saved.checkpoint.cursor.approvedRevisionHash !== input.revisionSha256
+        ? null
+        : describe(saved.checkpoint.definitionJson);
+    if (dataset?.revision !== input.revision) {
+      void update();
+      return null;
+    }
+    if (!fresh()) void update();
+    return dataset;
+  };
   return {
     // Called inside source requests. Revoke after catchUp settles, avoiding its serialized work queue.
     accessLost() {
@@ -610,32 +638,17 @@ export async function createOwnerDatasetCopy(
       minRevision?: number;
       signal: AbortSignal;
     }) {
-      authorize(input.signal);
-      const saved = replica.state();
-      if (
-        signedOut ||
-        reachable !== true ||
-        updateFailed ||
-        slow ||
-        archived !== null ||
-        collectionFileMissing ||
-        catchUps > 0 ||
-        !saved ||
-        saved.cursor.revision < Math.max(minRevision, input.minRevision ?? 0) ||
-        saved.cursor.approvedRevisionHash !== input.revisionSha256 ||
-        saved.checkpoint.cursor.approvedRevisionHash !== input.revisionSha256
-      ) {
-        void update();
+      const dataset = ready(input, Math.max(minRevision, input.minRevision ?? 0));
+      const operation = dataset?.operations.find((op) => op.operationId === input.operationId);
+      if (!operation?.readOnly) {
+        if (dataset) void update();
         return null;
       }
-      const dataset = describe(saved.checkpoint.definitionJson);
-      const operation = dataset.operations.find((op) => op.operationId === input.operationId);
-      if (dataset.revision !== input.revision || !operation?.readOnly) {
-        void update();
-        return null;
-      }
-      if (!fresh()) void update();
       return runRead(operation.name, input, input.signal);
+    },
+    /** Whether this copy could answer at the app's revision, past no write floor: live, unarchived, its file present. */
+    isReady(input: { revision: number; revisionSha256: string; signal: AbortSignal }) {
+      return ready(input, 0) !== null;
     },
     close: async () => {
       closing = true;
