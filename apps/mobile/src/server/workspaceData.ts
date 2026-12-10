@@ -168,6 +168,7 @@ const sameMessage = (a: ChatMessage, b: ChatMessage) =>
   a.threadId === b.threadId &&
   a.authorKind === b.authorKind &&
   a.authorName === b.authorName &&
+  a.authorUserId === b.authorUserId &&
   a.body === b.body &&
   a.createdAtMs === b.createdAtMs &&
   a.parentMessageId === b.parentMessageId &&

@@ -95,6 +95,16 @@ describe("a conversation's runs", () => {
     ).toEqual([false, false]);
   });
 
+  it("keep two people with the same name apart by their accounts", () => {
+    expect(
+      continued(
+        { ...entry("m1", "human", "Sam", 0), authorUserId: "account-a" },
+        { ...entry("m2", "human", "Sam", 1), authorUserId: "account-b" },
+        { ...entry("m3", "human", "Sam", 2), authorUserId: "account-b" },
+      ),
+    ).toEqual([false, false, true]);
+  });
+
   it("starts a new run and day divider across local midnight even within 5 minutes", () => {
     const beforeMidnight = new Date(2026, 10, 4, 23, 59).getTime();
     const afterMidnight = new Date(2026, 10, 5, 0, 1).getTime();

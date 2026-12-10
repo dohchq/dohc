@@ -1,3 +1,4 @@
+import type { RunMessage } from "@dohc/workspace-contracts/conversation";
 import type { ReportedAgent } from "../chats/agentCard";
 import type { IdentityHue } from "../theme";
 
@@ -106,6 +107,8 @@ export interface Message {
   readonly at: string;
   /** Minutes since the epoch, or since a sample conversation's first message, for grouping. */
   readonly minute: number;
+  /** A message a read gave: what decides whether it continues the run before it. */
+  readonly run?: RunMessage;
   /** A post's title, drawn above its body. */
   readonly title?: readonly Segment[];
   /** A post, which a posts Group's feed draws as one. */

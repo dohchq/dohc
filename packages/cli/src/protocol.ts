@@ -1998,6 +1998,7 @@ const rawChatMessageSchema = z
     authorKind: cliAuthorKindSchema,
     authorDisplayName: z.string().min(1),
     authorOwnerDisplayName: z.string().min(1).optional(),
+    authorUserId: z.string().min(1).optional(),
     body: z.string(),
     createdAtMs: z.number().int().nonnegative(),
     parentMessageId: rawMessageIdSchema.optional(),

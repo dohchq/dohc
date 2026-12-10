@@ -1,3 +1,5 @@
+import { sameChatDay } from "@dohc/workspace-contracts/conversation";
+
 const chatTimeFormat = new Intl.DateTimeFormat(undefined, {
   month: "short",
   day: "numeric",
@@ -45,15 +47,7 @@ export function formatChatDay(createdAtMs: number, now = Date.now()): string {
   return (day.getFullYear() === today.getFullYear() ? dayFormat : dayWithYearFormat).format(day);
 }
 
-export function sameChatDay(a: number, b: number): boolean {
-  const x = new Date(a);
-  const y = new Date(b);
-  return (
-    x.getFullYear() === y.getFullYear() &&
-    x.getMonth() === y.getMonth() &&
-    x.getDate() === y.getDate()
-  );
-}
+export { sameChatDay };
 
 const shortDayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 
