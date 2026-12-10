@@ -82,7 +82,10 @@ export function FileViewerScreen() {
 
   useEffect(() => {
     setImageError(false);
-    if (elsewhere) return;
+    if (elsewhere) {
+      setState({ status: "missing" });
+      return;
+    }
     if (!workspaceId || (!filePath && !attachment)) {
       setState({ status: "missing" });
       return;
@@ -163,7 +166,7 @@ export function FileViewerScreen() {
   );
   const actionLabel =
     Platform.OS === "ios" ? workspaceWords.shareFile : workspaceWords.openInAnotherApp;
-  const loaded = state.status === "ready" ? state.loaded : null;
+  const loaded = !elsewhere && state.status === "ready" ? state.loaded : null;
   const options = useMemo(
     () => ({
       title,
@@ -198,7 +201,7 @@ export function FileViewerScreen() {
   if (elsewhere) {
     return (
       <View style={[styles.flex, { backgroundColor: theme.bg }]}>
-        <Stack.Screen options={{ title, headerStyle: { backgroundColor: theme.bg } }} />
+        <Stack.Screen options={options} />
         <ScreenFailure text={documentWords.noLongerAvailable} />
       </View>
     );

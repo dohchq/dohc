@@ -142,6 +142,8 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const [records, setRecords] = useState<readonly DocumentCollectionRecord[]>([]);
   const [relationLabels, setRelationLabels] = useState<Readonly<Record<string, string>>>({});
   const [nextPath, setNextPath] = useState<string | null>(null);
+  const nextPathRef = useRef(nextPath);
+  nextPathRef.current = nextPath;
   const [missing, setMissing] = useState(false);
   const [reading, setReading] = useState<"first" | "refresh" | "more" | null>("first");
   const [problem, setProblem] = useState<{ cause: ReadProblem; more: boolean } | null>(null);
@@ -333,7 +335,11 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       const nextSort = items[picked]?.next ?? null;
       sortRef.current = nextSort;
       setSort(nextSort);
-      if (nextSort !== null && nextPath !== null && recordsRef.current.length < SORT_SCAN_LIMIT)
+      if (
+        nextSort !== null &&
+        nextPathRef.current !== null &&
+        recordsRef.current.length < SORT_SCAN_LIMIT
+      )
         void load("refresh");
     }
   });
@@ -488,7 +494,32 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
             <EmptyLine text={search ? collectionWords.noMatches : collectionWords.noRecords} />
           )
         }
-        ListFooterComponent={reading === "more" ? <HoldRow /> : undefined}
+        ListFooterComponent={
+          reading === "more" ? (
+            <HoldRow />
+          ) : sort !== null && nextPath !== null && reading === null ? (
+            <View style={styles.sortCap}>
+              <Text style={[styles.sortCapText, { color: theme.subtle }]}>
+                {`Sorted the first ${records.length} records.`}
+              </Text>
+              <Pressable
+                onPress={() => {
+                  sortRef.current = null;
+                  setSort(null);
+                }}
+                hitSlop={8}
+                android_ripple={ripple(theme)}
+                style={({ pressed }) => [styles.sortCapBtn, pressOpacity(pressed)]}
+                accessibilityRole="button"
+                accessibilityLabel={collectionWords.defaultOrder}
+              >
+                <Text style={[styles.sortCapAction, { color: theme.accent }]}>
+                  {collectionWords.defaultOrder}
+                </Text>
+              </Pressable>
+            </View>
+          ) : undefined
+        }
         onEndReached={() => {
           if (nextPath && reading === null && sort === null) void load("more", nextPath);
         }}
@@ -965,4 +996,8 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   fieldError: { fontSize: 14, lineHeight: 20 },
+  sortCap: { alignItems: "center", gap: 4, paddingHorizontal: 16, paddingVertical: 16 },
+  sortCapText: { fontSize: 13, textAlign: "center" },
+  sortCapBtn: { minHeight: TOUCH, justifyContent: "center", paddingHorizontal: 12 },
+  sortCapAction: { fontSize: 14, fontWeight: "600" },
 });

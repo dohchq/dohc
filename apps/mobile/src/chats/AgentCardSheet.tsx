@@ -1,3 +1,4 @@
+import * as Crypto from "expo-crypto";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AgentMark } from "../AgentMark";
@@ -48,14 +49,17 @@ export function AgentCardSheet({
   );
 }
 
-// In-memory handoff for tapped server agent badges so an external deep link cannot forge an agent card from URL params.
-const RECENT_CARDS = new Map<string, Author>();
+// In-memory handoff for tapped server agent badges scoped to the active workspace store instance, so external deep
+// links or workspace/account switches cannot reopen or forge a card from another context.
+const RECENT_CARDS = new Map<string, { readonly author: Author; readonly instance: number }>();
 const MAX_CARDS = 16;
-let nextCardKey = 0;
 
-export function rememberAgentCard(author: Author): string {
-  const key = String(++nextCardKey);
-  RECENT_CARDS.set(key, author);
+export function rememberAgentCard(author: Author, instance: number): string {
+  for (const [key, entry] of RECENT_CARDS) {
+    if (entry.instance !== instance) RECENT_CARDS.delete(key);
+  }
+  const key = Crypto.randomUUID();
+  RECENT_CARDS.set(key, { author, instance });
   if (RECENT_CARDS.size > MAX_CARDS) {
     const oldest = RECENT_CARDS.keys().next().value;
     if (oldest !== undefined) RECENT_CARDS.delete(oldest);
@@ -63,8 +67,18 @@ export function rememberAgentCard(author: Author): string {
   return key;
 }
 
-export function readAgentCard(key: string | undefined): Author | undefined {
-  return key ? RECENT_CARDS.get(key) : undefined;
+export function readAgentCard(
+  key: string | undefined,
+  instance: number | undefined,
+): Author | undefined {
+  if (!key || instance === undefined) return undefined;
+  const entry = RECENT_CARDS.get(key);
+  if (!entry) return undefined;
+  if (entry.instance !== instance) {
+    RECENT_CARDS.delete(key);
+    return undefined;
+  }
+  return entry.author;
 }
 
 // "(as reported)" never breaks: the rest of a line may wrap anywhere, the mark stays whole.

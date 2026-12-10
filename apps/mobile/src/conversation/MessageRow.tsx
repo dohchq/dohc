@@ -20,6 +20,7 @@ import { chatWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { PhoneChatWake } from "@dohc/workspace-contracts/chat-wakes";
 import { AgentMark } from "../AgentMark";
+import { useAccountStores } from "../account/AccountProvider";
 import { rememberAgentCard } from "../chats/AgentCardSheet";
 import { copyText, useCopiedMark } from "../copy";
 import { ActionPill } from "../notices/ActionPill";
@@ -772,7 +773,71 @@ function ReactionFooter({
 // over both, taking touches only on the mark and the name, so a tap on the message's words beside the mark doesn't open
 // it. VoiceOver hears it once, framed around both, as the name and "connected agent" or "agent".
 function AgentTarget({ author, top, name }: { author: Author; top: number; name: Box | null }) {
+  return sampleBuild ? (
+    <SampleAgentTarget author={author} top={top} name={name} />
+  ) : (
+    <ServerAgentTarget author={author} top={top} name={name} />
+  );
+}
+
+function SampleAgentTarget({
+  author,
+  top,
+  name,
+}: {
+  author: Author;
+  top: number;
+  name: Box | null;
+}) {
   const router = useRouter();
+  return (
+    <AgentTargetButton
+      author={author}
+      top={top}
+      name={name}
+      onPress={() => router.push({ pathname: "/agent-card", params: { id: author.id } })}
+    />
+  );
+}
+
+function ServerAgentTarget({
+  author,
+  top,
+  name,
+}: {
+  author: Author;
+  top: number;
+  name: Box | null;
+}) {
+  const router = useRouter();
+  const { data } = useAccountStores();
+  return (
+    <AgentTargetButton
+      author={author}
+      top={top}
+      name={name}
+      onPress={() => {
+        if (!data) return;
+        router.push({
+          pathname: "/agent-card",
+          params: { card: rememberAgentCard(author, data.instance) },
+        });
+      }}
+    />
+  );
+}
+
+function AgentTargetButton({
+  author,
+  top,
+  name,
+  onPress,
+}: {
+  author: Author;
+  top: number;
+  name: Box | null;
+  onPress(): void;
+}) {
   // The byline starts after the 36 pt mark and the row's 10 pt gap.
   const nameLeft = name ? 46 + name.x : 36;
   const width = name ? nameLeft + name.width : 36;
@@ -780,12 +845,7 @@ function AgentTarget({ author, top, name }: { author: Author; top: number; name:
   const height = name ? Math.max(36, name.y + name.height) : 36;
   return (
     <Pressable
-      onPress={() =>
-        router.push({
-          pathname: "/agent-card",
-          params: sampleBuild ? { id: author.id } : { card: rememberAgentCard(author) },
-        })
-      }
+      onPress={onPress}
       pointerEvents="box-none"
       accessibilityRole="button"
       accessibilityLabel={`${author.name}, ${author.connected ? "connected agent" : "agent"}`}
