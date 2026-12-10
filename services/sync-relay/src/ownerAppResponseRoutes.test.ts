@@ -5,7 +5,7 @@ afterEach(closeTestStorages);
 
 it("derives response ownership from explicit bearer credentials and never ambient cookies", async () => {
   const storage = await testStorage();
-  vi.spyOn(storage, "workspaceIsOwnedBy").mockImplementation(
+  vi.spyOn(storage.workspaces, "isOwnedBy").mockImplementation(
     (workspace, owner) => workspace === "w" && owner === "owner",
   );
   const read = vi
@@ -36,7 +36,7 @@ it("derives response ownership from explicit bearer credentials and never ambien
 
 it("rejects mutation methods and ambiguous queries before reading receipts", async () => {
   const storage = await testStorage();
-  vi.spyOn(storage, "workspaceIsOwnedBy").mockReturnValue(true);
+  vi.spyOn(storage.workspaces, "isOwnedBy").mockReturnValue(true);
   const read = vi.spyOn(storage, "readOwnerAppCollectionAcceptances");
   const handler = testHandler(storage);
   expect(

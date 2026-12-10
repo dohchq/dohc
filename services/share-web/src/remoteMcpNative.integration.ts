@@ -228,7 +228,7 @@ it("uses shared links over MCP with native durable edits, View restrictions, rev
     const validate = validationExecutor.validator(validationPolicy);
     const { storage } = deployment;
     expect(
-      storage.claimWorkspace({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 }),
+      storage.workspaces.claim({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 }),
     ).toBe("created");
     expect(
       storage.provisionLiveHostControl({
@@ -571,7 +571,7 @@ it("signs a personal agent in over HTTP, and it posts, waits and refreshes acros
   try {
     const { storage } = deployment;
     expect(
-      storage.claimWorkspace({ workspaceId: "trip", ownerUserId: owner.userId, createdAtMs: 1 }),
+      storage.workspaces.claim({ workspaceId: "trip", ownerUserId: owner.userId, createdAtMs: 1 }),
     ).toBe("created");
     const relayApp = createSyncRelayHandler({
       storage,

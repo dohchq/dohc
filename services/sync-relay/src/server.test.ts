@@ -683,7 +683,7 @@ describe("sync relay handler", () => {
       {},
       {
         get(_target, property) {
-          if (property === "workspaceIsOwnedBy") return () => true;
+          if (property === "workspaces") return { isOwnedBy: () => true };
           return () => {
             throw new Error("SQLITE_CORRUPT: index sync_relay_log_secret_detail");
           };

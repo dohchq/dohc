@@ -117,7 +117,7 @@ function fixture() {
   cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
   let storage = openSyncRelayStorage(path);
   cleanups.push(() => storage.close());
-  storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
   storage.createShare({
     share: {
       shareId: "s",

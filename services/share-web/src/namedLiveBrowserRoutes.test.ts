@@ -59,7 +59,7 @@ async function fixture(
   } = {},
 ) {
   const storage = await testStorage();
-  storage.claimWorkspace({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 });
   for (const user of ["alice", "bob"])
     storage.createShare({
       share: {
@@ -359,7 +359,7 @@ describe("named browser HTTP bootstrap and private resolution", () => {
   it("bootstraps and resolves maximum escaped identifiers at the structural byte minima", async () => {
     const id = parseLiveUpdateIdentifier('"'.repeat(512));
     const storage = await testStorage();
-    storage.claimWorkspace({ workspaceId: id, ownerUserId: "owner", createdAtMs: 1 });
+    storage.workspaces.claim({ workspaceId: id, ownerUserId: "owner", createdAtMs: 1 });
     storage.createShare({
       share: {
         shareId: id,

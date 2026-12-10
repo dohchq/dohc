@@ -61,7 +61,7 @@ export function createDatasetAutomationAuthority(current: () => void, storage: S
       if (
         access !== "data" ||
         held.auth.workspaceId !== workspaceId ||
-        !storage.workspaceIsOwnedBy(workspaceId, held.auth.userId)
+        !storage.workspaces.isOwnedBy(workspaceId, held.auth.userId)
       )
         throw notFound();
       return {
@@ -100,16 +100,13 @@ export function createDatasetAutomations(input: {
   }>();
   function owner(workspaceId: string): Named {
     current();
-    const row = storage.db
-      .prepare("SELECT owner_user_id FROM sync_relay_workspaces WHERE workspace_id=?")
-      .get(workspaceId);
-    if (!row || !storage.workspaceIsOwnedBy(workspaceId, String(row.owner_user_id)))
-      throw notFound();
-    return { kind: "named", workspaceId, userId: String(row.owner_user_id) };
+    const userId = storage.workspaces.owner(workspaceId);
+    if (userId === null) throw notFound();
+    return { kind: "named", workspaceId, userId };
   }
   function pressDescription(auth: Named, datasetId: string): DatasetDescription {
     current();
-    if (!storage.workspaceIsOwnedBy(auth.workspaceId, auth.userId)) {
+    if (!storage.workspaces.isOwnedBy(auth.workspaceId, auth.userId)) {
       const grant = auth.grantId && storage.getShareGrant(auth.grantId);
       if (!grant) throw notFound();
       const allowed = currentCollectionEditGrant(storage, {
@@ -211,7 +208,7 @@ export function createDatasetAutomations(input: {
       const check = (running = true) => {
         current();
         if (running) signal.throwIfAborted();
-        if (!storage.workspaceIsOwnedBy(workspaceId, ownerUserId)) throw notFound();
+        if (!storage.workspaces.isOwnedBy(workspaceId, ownerUserId)) throw notFound();
       };
       const scope = (datasetId: string) => ({ workspaceId, datasetId });
       return {
@@ -361,7 +358,7 @@ export function createDatasetAutomations(input: {
               ...scope(datasetId),
               ...press,
               presser: {
-                kind: storage.workspaceIsOwnedBy(workspaceId, pressedBy) ? "owner" : "named",
+                kind: storage.workspaces.isOwnedBy(workspaceId, pressedBy) ? "owner" : "named",
                 userId: pressedBy,
                 ...agent,
               },

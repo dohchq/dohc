@@ -21,6 +21,7 @@ import type {
   SyncRelayShareWithGrantRow,
   SyncRelayStorage,
 } from "./storage";
+import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 import {
   readCurrentShareGrant,
   type CurrentShareGrantPrincipal,
@@ -52,12 +53,9 @@ export type ShareAction =
 // A storage without the member check holds no workspace grant: it refuses them.
 type ShareAuthorizationStorage = Pick<
   SyncRelayStorage,
-  | "findChannelCreateKind"
-  | "getShare"
-  | "getShareGrant"
-  | "listActiveShareGrantsForRecipient"
-  | "workspaceIsOwnedBy"
+  "findChannelCreateKind" | "getShare" | "getShareGrant" | "listActiveShareGrantsForRecipient"
 > &
+  WorkspaceOwnerCheck &
   Partial<Pick<SyncRelayStorage, "workspaceMemberGrantRole" | "memberReach">>;
 
 export interface AuthorizedShareAction<Selector extends AnyShareSelector = AnyShareSelector> {

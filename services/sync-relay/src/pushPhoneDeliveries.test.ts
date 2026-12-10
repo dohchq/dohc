@@ -53,7 +53,7 @@ async function fixture(options: { browsers?: boolean } = {}) {
     apnsConfigured: true,
     pushConfigured: options.browsers ?? false,
   })) as StorageContext;
-  storage.claimWorkspace({ workspaceId: W, ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: W, ownerUserId: "owner", createdAtMs: 1 });
   const append = (ops: ChatOp[], originId: string) =>
     storage.appendLogBatch({
       workspaceId: W,

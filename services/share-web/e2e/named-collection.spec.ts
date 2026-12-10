@@ -98,7 +98,7 @@ const stamp = {
 
 async function tripWorkspace(root: string) {
   const storage = openSyncRelayStorage(join(root, "relay.sqlite")) as StorageContext;
-  storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
   const host = await createRelayDatasetHost({
     storage,
     directory: join(root, "datasets"),

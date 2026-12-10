@@ -47,7 +47,7 @@ const message = {
 async function fixture(access: "read-only" | "read-write" = "read-write") {
   const storage = await testStorage(),
     activity = new DiscussionActivityHub();
-  storage.claimWorkspace({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 });
   storage.appendLogBatch({
     workspaceId: "workspace",
     originId: "owner",

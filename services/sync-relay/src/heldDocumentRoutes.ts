@@ -253,7 +253,7 @@ export function createHeldDocumentRoutes(options: {
     const owner = owners.get(ownerUserId) ?? { reads: 0, bodyBytes: 0 };
     if (admitted.has(slot) || owner.reads >= MAX_HELD_READS_PER_OWNER) {
       // A caller who no longer owns the workspace learns nothing from a read still running.
-      if (!storage.workspaceIsOwnedBy(route.workspaceId, ownerUserId)) throw notFound();
+      if (!storage.workspaces.isOwnedBy(route.workspaceId, ownerUserId)) throw notFound();
       throw relayError("held_read_busy");
     }
     admitted.add(slot);
@@ -300,7 +300,7 @@ export function createHeldDocumentRoutes(options: {
     ownerUserId: string,
   ): Promise<{ bytes: Uint8Array; contentType: string; held: boolean }> {
     const { storage } = options;
-    if (!storage.workspaceIsOwnedBy(route.workspaceId, ownerUserId)) throw notFound();
+    if (!storage.workspaces.isOwnedBy(route.workspaceId, ownerUserId)) throw notFound();
     if (request.method !== "GET") throw relayError("method_not_allowed");
     const { objectId, read } = route,
       url = new URL(request.url);
@@ -320,7 +320,7 @@ export function createHeldDocumentRoutes(options: {
     if (!host) throw notFound();
     const signal = AbortSignal.any([request.signal, storage.unavailable]);
     const standing = () =>
-      storage.workspaceIsOwnedBy(route.workspaceId, ownerUserId) && options.host() === host;
+      storage.workspaces.isOwnedBy(route.workspaceId, ownerUserId) && options.host() === host;
     let answered:
       | HeldDocumentsPage
       | HeldDocumentInspection

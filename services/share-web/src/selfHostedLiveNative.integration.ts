@@ -638,7 +638,7 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
     await rpc("ydoc.settle", { sessionId: editor.sessionId });
     await rpc("ydoc.close", { sessionId: editor.sessionId });
     results.initialPush = await push();
-    expect(storage.workspaceIsOwnedBy("workspace", ownerUser.id)).toBe(true);
+    expect(storage.workspaces.isOwnedBy("workspace", ownerUser.id)).toBe(true);
     expect(
       relayRead.prepare("SELECT COUNT(*) AS count FROM sync_relay_live_documents").get()!.count,
     ).toBe(0);

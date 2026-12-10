@@ -4,7 +4,6 @@ import {
   type WorkspaceSecretUsage,
   type WorkspaceSecretWriteMode,
 } from "@dohc/workspace-contracts/workspace-secrets";
-import { accountIsFenced, workspaceIsDeleted } from "./accountDeletion";
 import type { StorageContext } from "./context";
 import type { SqliteDb } from "./types";
 import { assertWorkspaceQuota } from "./workspaces";
@@ -197,22 +196,6 @@ export function replaceWorkspaceSecretSeal(
   return Number(result.changes) === 1;
 }
 
-function ownerMayMutateWorkspace(
-  storage: StorageContext,
-  workspaceId: string,
-  ownerUserId: string,
-): boolean {
-  if (accountIsFenced(storage, ownerUserId) || workspaceIsDeleted(storage, workspaceId)) {
-    return false;
-  }
-  const row = storage.db
-    .prepare(
-      "SELECT 1 FROM sync_relay_workspaces WHERE workspace_id = ? AND owner_user_id = ? LIMIT 1",
-    )
-    .get(workspaceId, ownerUserId);
-  return row !== undefined;
-}
-
 export function upsertWorkspaceSecret(
   storage: StorageContext,
   input: {
@@ -230,7 +213,7 @@ export function upsertWorkspaceSecret(
   const now = Math.trunc(input.nowMs);
   const allowedHostsJson = JSON.stringify(input.allowedHosts);
   return storage.tx(() => {
-    if (!ownerMayMutateWorkspace(storage, input.workspaceId, input.ownerUserId)) {
+    if (!storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)) {
       return { ok: false, reason: "unauthorized" };
     }
     const existing = storage.db
@@ -335,7 +318,7 @@ export function deleteWorkspaceSecret(
   name: string,
 ): DeleteWorkspaceSecretResult {
   return storage.tx(() => {
-    if (!ownerMayMutateWorkspace(storage, workspaceId, ownerUserId)) {
+    if (!storage.workspaces.isOwnedBy(workspaceId, ownerUserId)) {
       return { ok: false, reason: "unauthorized" };
     }
     const result = storage.db

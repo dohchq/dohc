@@ -125,7 +125,7 @@ export function createAppExternalCalls(options: {
           await stillServed();
           signal.throwIfAborted();
           const { name } = operation.secret;
-          const ownerUserId = options.storage.workspaceOwner(workspaceId);
+          const ownerUserId = options.storage.workspaces.owner(workspaceId);
           if (!options.keyring || !ownerUserId)
             throw unavailable("This server can't read workspace secrets.");
           const stored = options.storage.readWorkspaceSecretForExecution(workspaceId, name);

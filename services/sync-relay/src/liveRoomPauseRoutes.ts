@@ -33,7 +33,7 @@ export function createLiveRoomPauseRoutes(storage: SyncRelayStorage) {
     route: LiveRoomPauseRoute,
     ownerUserId: string,
   ): Promise<Response> => {
-    if (!storage.workspaceIsOwnedBy(route.workspaceId, ownerUserId)) throw notFound();
+    if (!storage.workspaces.isOwnedBy(route.workspaceId, ownerUserId)) throw notFound();
     const { workspaceId, pauseId, action } = route;
     const method = action === undefined || action === "copy" ? "GET" : "POST";
     if (request.method !== method) throw relayError("method_not_allowed");
@@ -59,7 +59,7 @@ export function createLiveRoomPauseRoutes(storage: SyncRelayStorage) {
       )
         throw badRequest("Invalid copy digest.");
       // Ownership can end while the body is read.
-      if (!storage.workspaceIsOwnedBy(workspaceId, ownerUserId)) throw notFound();
+      if (!storage.workspaces.isOwnedBy(workspaceId, ownerUserId)) throw notFound();
       const recorded = recordLiveRoomCopyWritten(context, workspaceId, pauseId, body.sha256);
       if (recorded === "none") throw notFound();
       if (recorded === "mismatch") throw relayError("conflict", "The copy's digest differs.");

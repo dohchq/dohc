@@ -351,9 +351,9 @@ describe("the relay's folder rule spans", () => {
 it("refuses a marker write whose span would take the workspace over its quota", async () => {
   const storage = await testStorage(),
     context = storage as unknown as StorageContext;
-  expect(storage.claimWorkspace({ workspaceId: "ws", ownerUserId: "owner", createdAtMs: 1 })).toBe(
-    "created",
-  );
+  expect(
+    storage.workspaces.claim({ workspaceId: "ws", ownerUserId: "owner", createdAtMs: 1 }),
+  ).toBe("created");
   context.db
     .prepare(
       "INSERT INTO sync_relay_folder_rules(workspace_id,rule_id,revision,rule_text,changed_at_ms) VALUES ('ws',?,1,?,1)",

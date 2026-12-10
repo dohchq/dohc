@@ -33,7 +33,6 @@ import { nullableText } from "./rows";
 import type { SqliteDb } from "./types";
 import { getWorkspaceMembership } from "./workspaceMembers";
 import { memberShare } from "./workspaceStanding";
-import { workspaceIsOwnedBy } from "./workspaces";
 
 export const PERSONAL_AGENT_ID = /^p-[a-z2-7]{26}$/u;
 export const PERSONAL_AGENT_REACH_LIMIT = 20;
@@ -335,19 +334,6 @@ export function personalAgentName(value: unknown): string | null {
   return name.ok ? name.value : null;
 }
 
-/** Owned here by the account, which isn't being deleted, and not deleted. */
-export function ownsWorkspace(
-  storage: StorageContext,
-  ownerUserId: string,
-  workspaceId: string,
-): boolean {
-  return (
-    !accountIsFenced(storage, ownerUserId) &&
-    !workspaceIsDeleted(storage, workspaceId) &&
-    workspaceIsOwnedBy(storage, workspaceId, ownerUserId)
-  );
-}
-
 /**
  * The person's reach as a member of a workspace they joined, through their
  * current grant on its share, or null when they aren't an active member.
@@ -371,7 +357,7 @@ function resolvePersonalReach(
   row: PersonalReachRow,
 ): PersonalReach | null {
   const { workspaceId, startSeq, level } = row;
-  if (ownsWorkspace(storage, ownerUserId, workspaceId)) {
+  if (storage.workspaces.isOwnedBy(workspaceId, ownerUserId)) {
     const reach = storage.memberReach(workspaceId, ownerUserId, "admin", "edit");
     return {
       workspaceId,
@@ -417,7 +403,7 @@ function reachIsAllowed(
         (held.some(
           (kept) => kept.workspaceId === entry.workspaceId && kept.level === entry.level,
         ) ||
-          ownsWorkspace(storage, ownerUserId, entry.workspaceId) ||
+          storage.workspaces.isOwnedBy(entry.workspaceId, ownerUserId) ||
           (entry.level !== "edit" &&
             joinedSelector(storage, ownerUserId, entry.workspaceId) !== null)),
     )
@@ -474,7 +460,7 @@ function appendPersonalDms(
   nowMs: number,
 ): void {
   const workspaceIds = added.filter((workspaceId) =>
-    ownsWorkspace(storage, ownerUserId, workspaceId),
+    storage.workspaces.isOwnedBy(workspaceId, ownerUserId),
   );
   if (workspaceIds.length === 0) return;
   const name = String(
@@ -556,11 +542,7 @@ export function beginPersonalAuthorization(
 ): boolean {
   const nowMs = Math.trunc(input.nowMs);
   return storage.tx(() => {
-    const workspace = storage.db
-      .prepare("SELECT owner_user_id FROM sync_relay_workspaces WHERE workspace_id = ?")
-      .get(input.workspaceId);
-    if (!workspace || !ownsWorkspace(storage, String(workspace.owner_user_id), input.workspaceId))
-      return false;
+    if (storage.workspaces.owner(input.workspaceId) === null) return false;
     const client = getAgentClient(storage, input.clientId);
     if (
       !client ||
@@ -874,10 +856,10 @@ export function redeemPersonalAuthorizationCode(
     noticePersonalAgentSignedIn(storage, {
       ownerUserId,
       // The address the agent signed in at, or a workspace in reach, an owned one first, once the account no longer owns it.
-      workspaceId: ownsWorkspace(storage, ownerUserId, address)
+      workspaceId: storage.workspaces.isOwnedBy(address, ownerUserId)
         ? address
         : (
-            reach.find((entry) => ownsWorkspace(storage, ownerUserId, entry.workspaceId)) ??
+            reach.find((entry) => storage.workspaces.isOwnedBy(entry.workspaceId, ownerUserId)) ??
             reach[0]!
           ).workspaceId,
       connectionId: input.connectionId,
@@ -983,7 +965,7 @@ export function ownedPersonalReachIn(
   workspaceId: string,
 ): PersonalReachRow | null {
   const row = reachRowIn(storage, connection.agentId, workspaceId);
-  return row && ownsWorkspace(storage, connection.ownerUserId, workspaceId) ? row : null;
+  return row && storage.workspaces.isOwnedBy(workspaceId, connection.ownerUserId) ? row : null;
 }
 
 /** Every workspace in the agent's reach that its account owns or is an active member of, owned first. */
@@ -1417,7 +1399,7 @@ export function setWorkspaceDisplayName(
 ): boolean {
   return storage.tx(
     () =>
-      ownsWorkspace(storage, input.ownerUserId, input.workspaceId) &&
+      storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId) &&
       storage.db
         .prepare(
           "UPDATE sync_relay_workspaces SET display_name = ? WHERE workspace_id = ? AND owner_user_id = ?",

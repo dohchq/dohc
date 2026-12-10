@@ -144,7 +144,7 @@ export function createNamedRecipientDocuments(options: {
             removed.principalKind === "user" &&
             removed.principalUserId === context.userId &&
             removed.shareId === context.shareId &&
-            storage.workspaceIsOwnedBy(context.workspaceId, share.granterUserId)
+            storage.workspaces.isOwnedBy(context.workspaceId, share.granterUserId)
           )
             throw relayError("share_access_removed");
           return refuse();

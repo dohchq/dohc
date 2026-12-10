@@ -329,7 +329,7 @@ export function createChatWakeRoutes(options: {
     }
 
     if (route.route === "chat-runners") {
-      if (!storage.workspaceIsOwnedBy(route.workspaceId, accountId)) throw notFound();
+      if (!storage.workspaces.isOwnedBy(route.workspaceId, accountId)) throw notFound();
       const declared = parseDeclaration(await readBody(request));
       // Reading the body waited, so the sign-in is checked again; storage checks the owner in its transaction.
       await same();

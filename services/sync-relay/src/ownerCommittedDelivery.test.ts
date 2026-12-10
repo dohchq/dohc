@@ -85,7 +85,10 @@ function fixture({ prefix = 0, owners = 1, maxEvents = 10, suffix = 0, adoptionC
     ),
     hasPendingActivationSeed: vi.fn((_value: ReturnType<typeof capture>) => false),
   };
-  const storage = { createLiveCommittedDeliveryStore: () => store, workspaceOwner: () => "owner" };
+  const storage = {
+    createLiveCommittedDeliveryStore: () => store,
+    workspaces: { owner: () => "owner" },
+  };
   const persist = (value: LiveUpdateReceipt) => {
     if (value.journalCursor > (nativeTerminal?.journalCursor ?? 0)) nativeTerminal = value;
     const ack = ackFor(value);

@@ -110,7 +110,7 @@ export function createOwnerAppPublicationRoutes(options: {
     fromDesktop: () => Promise<boolean>,
   ) => {
     const { storage } = options;
-    if (!limits || !storage.workspaceIsOwnedBy(route.workspaceId, ownerUserId)) throw notFound();
+    if (!limits || !storage.workspaces.isOwnedBy(route.workspaceId, ownerUserId)) throw notFound();
     if (route.action === "publish" && request.method === "GET") {
       const query = new URL(request.url).searchParams;
       if (
@@ -201,7 +201,7 @@ export function createOwnerAppPublicationRoutes(options: {
       throw badRequest("Invalid publication JSON body.");
     }
     signal.throwIfAborted();
-    if (!storage.workspaceIsOwnedBy(route.workspaceId, ownerUserId)) throw notFound();
+    if (!storage.workspaces.isOwnedBy(route.workspaceId, ownerUserId)) throw notFound();
     if (route.action === "unsent") {
       const input = record(raw, ["installId", "apps"]);
       if (!Array.isArray(input.apps)) throw badRequest("Invalid unsent apps.");

@@ -82,7 +82,7 @@ describe("workspace secret keyring", () => {
 
   it("keeps old secrets working after a new key is added, and reseals them onto it", async () => {
     const storage = (await testStorage()) as StorageContext;
-    storage.claimWorkspace({ workspaceId: "ws-1", ownerUserId: "owner", createdAtMs: 1 });
+    storage.workspaces.claim({ workspaceId: "ws-1", ownerUserId: "owner", createdAtMs: 1 });
     const linkOnly = workspaceSecretKeyring({ linkKey: LINK_KEY })!;
     const rotated = workspaceSecretKeyring({ linkKey: LINK_KEY, secretKeys: `v1:${NEW_KEY}` })!;
     const put = async (keyring: WorkspaceSecretKeyring, name: string, value: string) => {

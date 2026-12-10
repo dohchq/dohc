@@ -142,7 +142,7 @@ describe("relay deployment continuity", () => {
         expect(missingConfig.stderr).toMatch(/ENOENT|no such file/);
         expect(() => openSyncRelayStorage(f.relayPath)).toThrow(/configured relay/);
         expect(
-          first.storage.claimWorkspace({ workspaceId: "w", ownerUserId: "u", createdAtMs: 1 }),
+          first.storage.workspaces.claim({ workspaceId: "w", ownerUserId: "u", createdAtMs: 1 }),
         ).toBe("created");
       } finally {
         first.storage.close();
@@ -152,7 +152,7 @@ describe("relay deployment continuity", () => {
       try {
         expect(second.history.namespace).toBe(first.history.namespace);
         expect(
-          second.storage.claimWorkspace({ workspaceId: "w", ownerUserId: "u", createdAtMs: 1 }),
+          second.storage.workspaces.claim({ workspaceId: "w", ownerUserId: "u", createdAtMs: 1 }),
         ).toBe("owned");
       } finally {
         second.storage.close();
@@ -180,7 +180,7 @@ describe("relay deployment continuity", () => {
     (mismatch) => {
       const f = fixture(),
         live = openRelayDeployment(f.configPath);
-      live.storage.claimWorkspace({
+      live.storage.workspaces.claim({
         workspaceId: "acknowledged",
         ownerUserId: "owner",
         createdAtMs: 1,
@@ -231,7 +231,11 @@ describe("relay deployment continuity", () => {
       const f = fixture(),
         live = openRelayDeployment(f.configPath);
       const storage = live.storage as StorageContext;
-      storage.claimWorkspace({ workspaceId: "acknowledged", ownerUserId: "owner", createdAtMs: 1 });
+      storage.workspaces.claim({
+        workspaceId: "acknowledged",
+        ownerUserId: "owner",
+        createdAtMs: 1,
+      });
       const side = join(f.continuityDirectory, "continuity.sqlite");
       const previous = read(side, "continuity");
       const standing = storage.captureStanding();
@@ -247,7 +251,7 @@ describe("relay deployment continuity", () => {
       };
       try {
         expect(() =>
-          storage.claimWorkspace({
+          storage.workspaces.claim({
             workspaceId: "uncertain",
             ownerUserId: "owner",
             createdAtMs: 2,
@@ -278,14 +282,14 @@ describe("relay deployment continuity", () => {
       const reopened = openRelayDeployment(f.configPath);
       try {
         expect(
-          reopened.storage.claimWorkspace({
+          reopened.storage.workspaces.claim({
             workspaceId: "acknowledged",
             ownerUserId: "owner",
             createdAtMs: 3,
           }),
         ).toBe("owned");
         expect(
-          reopened.storage.claimWorkspace({
+          reopened.storage.workspaces.claim({
             workspaceId: "uncertain",
             ownerUserId: "owner",
             createdAtMs: 3,
@@ -303,7 +307,7 @@ describe("relay deployment continuity", () => {
   it.each(["partial"])("refuses startup when the continuity record checkpoint is %s", (failure) => {
     const f = fixture(),
       live = openRelayDeployment(f.configPath);
-    live.storage.claimWorkspace({
+    live.storage.workspaces.claim({
       workspaceId: "acknowledged",
       ownerUserId: "owner",
       createdAtMs: 1,
@@ -342,7 +346,7 @@ describe("relay deployment continuity", () => {
     const restarted = openRelayDeployment(f.configPath);
     try {
       expect(
-        restarted.storage.claimWorkspace({
+        restarted.storage.workspaces.claim({
           workspaceId: "acknowledged",
           ownerUserId: "owner",
           createdAtMs: 2,
@@ -360,7 +364,7 @@ describe("relay deployment continuity", () => {
         live = openRelayDeployment(f.configPath);
       const backupPath = join(f.root, "older.sqlite");
       try {
-        live.storage.claimWorkspace({
+        live.storage.workspaces.claim({
           workspaceId: "first-acknowledged",
           ownerUserId: "owner",
           createdAtMs: 1,
@@ -371,7 +375,7 @@ describe("relay deployment continuity", () => {
         } finally {
           source.close();
         }
-        live.storage.claimWorkspace({
+        live.storage.workspaces.claim({
           workspaceId: "last-acknowledged",
           ownerUserId: "owner",
           createdAtMs: 2,
@@ -425,14 +429,14 @@ describe("relay deployment continuity", () => {
       const restarted = openRelayDeployment(f.configPath);
       try {
         expect(
-          restarted.storage.claimWorkspace({
+          restarted.storage.workspaces.claim({
             workspaceId: "first-acknowledged",
             ownerUserId: "owner",
             createdAtMs: 3,
           }),
         ).toBe("owned");
         expect(
-          restarted.storage.claimWorkspace({
+          restarted.storage.workspaces.claim({
             workspaceId: "last-acknowledged",
             ownerUserId: "owner",
             createdAtMs: 3,

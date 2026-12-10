@@ -29,7 +29,7 @@ it("opens an older relay database and adds the Button columns and Notice index o
   db.close();
 
   const upgraded = reopenTestStorage(path);
-  expect(upgraded.workspaceIsOwnedBy("workspace", "owner")).toBe(true);
+  expect(upgraded.workspaces.isOwnedBy("workspace", "owner")).toBe(true);
   const check = inspectDatabase(path);
   expect(
     check
@@ -57,7 +57,7 @@ it("opens an older relay database and adds the Button columns and Notice index o
   expect(markers).toHaveLength(2);
   check.close();
   closeTestStorage(upgraded);
-  expect(reopenTestStorage(path).workspaceIsOwnedBy("workspace", "owner")).toBe(true);
+  expect(reopenTestStorage(path).workspaces.isOwnedBy("workspace", "owner")).toBe(true);
   const reopened = inspectDatabase(path);
   expect(
     reopened

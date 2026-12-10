@@ -34,7 +34,7 @@ export function createDatasetReplicaRoutes(
     route: DatasetReplicaRoute,
     auth: Extract<AppBackendAuth, { kind: "named" }>,
   ) => {
-    if (!storage.workspaceIsOwnedBy(route.workspaceId, auth.userId) || auth.grantId)
+    if (!storage.workspaces.isOwnedBy(route.workspaceId, auth.userId) || auth.grantId)
       throw notFound();
     if (request.method !== (route.action === "capture" ? "GET" : "POST"))
       throw relayError("method_not_allowed");

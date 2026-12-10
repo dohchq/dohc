@@ -272,7 +272,7 @@ it("edits through real Chromium invitations, BetterAuth and the native daemon ov
       const authUrl = `http://127.0.0.1:${(authHttp.address() as { port: number }).port}`;
       const { storage } = deployment;
       expect(
-        storage.claimWorkspace({
+        storage.workspaces.claim({
           workspaceId: "workspace",
           ownerUserId: ownerUser.id,
           createdAtMs: 1,

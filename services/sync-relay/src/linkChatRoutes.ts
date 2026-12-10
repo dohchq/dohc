@@ -19,6 +19,7 @@ import { fileSideOf, type AnyShareSelector } from "./shareFilter";
 import { authorizeLinkChatAction } from "./shareAuthorization";
 import type { createShareReadQueries } from "./shareReadQueries";
 import type { SyncRelayStorage } from "./storage";
+import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 import type { AppendLinkChatPostResult } from "./storage/linkChat";
 
 export type LinkChatRoute = { route: "link-chat-channels" } | { route: "link-chat-messages" };
@@ -114,11 +115,11 @@ export function createLinkChatRoutes(options: {
     | "getShareGrant"
     | "getShareLabels"
     | "getLinkPrincipalForGrantProfile"
-    | "workspaceIsOwnedBy"
     | "deletedMessageTimes"
     | "findThreadCreateLane"
     | "findThreadFirstMessageId"
-  >;
+  > &
+    WorkspaceOwnerCheck;
   linkKey: string | Uint8Array | undefined;
   nowMs: () => number;
   linkAuthority: Pick<LinkAuthorityResolver, "require" | "fresh">;

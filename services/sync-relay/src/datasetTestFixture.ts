@@ -78,7 +78,7 @@ export function fixture() {
   const path = join(directory, "relay.sqlite");
   let storage = openSyncRelayStorage(path) as StorageContext;
   cleanups.push(() => storage.close());
-  storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
   storage.createShare({
     share: {
       shareId: "s",

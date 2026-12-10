@@ -37,7 +37,7 @@ function route(
       importRecovery: (_auth: unknown, input: Parameters<typeof run>[0]) => run(input),
     } as unknown as RelayDatasetHost,
     {
-      workspaceIsOwnedBy: () => true,
+      workspaces: { isOwnedBy: () => true },
       unavailable: unavailable.signal,
     } as unknown as SyncRelayStorage,
     { nowMs: () => 1 },

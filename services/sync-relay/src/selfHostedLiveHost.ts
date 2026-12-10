@@ -112,7 +112,7 @@ export function selectHostedDocuments(
   moved: Set<string>,
 ) {
   const matching = (row: ServiceHostEnrollment) =>
-    storage.workspaceIsOwnedBy(row.workspaceId, row.ownerUserId) &&
+    storage.workspaces.isOwnedBy(row.workspaceId, row.ownerUserId) &&
     storage.verifyWorkspaceIdentity(row) === "matched";
   // A release applies to the document: it was stopped, paused, or no Edit grant or recorded demand covers it.
   // A Resume before its activation retires leaves it departing until a successor can follow.

@@ -20,7 +20,7 @@ const replicaObjects = (path: string) =>
 it("stops the read replica's triggers on an existing store and keeps its rows", async () => {
   const first = await testStorage(),
     path = storagePath(first);
-  first.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+  first.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
   closeTestStorage(first);
   const db = inspectDatabase(path);
   db.exec(`

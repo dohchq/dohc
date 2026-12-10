@@ -12,7 +12,7 @@ async function relay() {
   const storage = await testStorage();
   const context = storage as unknown as StorageContext;
   expect(
-    storage.claimWorkspace({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 }),
+    storage.workspaces.claim({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 }),
   ).toBe("created");
   context.db
     .prepare(

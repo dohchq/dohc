@@ -293,7 +293,7 @@ export function recordPushArrival(
   const suppressedOwnAgentArrival =
     message.authorKind === "agent" &&
     message.authorUserId !== null &&
-    storage.workspaceIsOwnedBy(workspaceId, message.authorUserId) &&
+    storage.workspaces.isOwnedBy(workspaceId, message.authorUserId) &&
     !phoneAlertAllowed(readPushNotificationPreferences(storage, message.authorUserId, nowMs), {
       workspaceId,
       category: "agent",

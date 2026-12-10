@@ -257,7 +257,7 @@ it("edits and pauses through the desktop capture, IPC, renderer mirror and a rea
       const validate = validationExecutor.validator(validationPolicy);
       const { storage } = deployment;
       expect(
-        storage.claimWorkspace({
+        storage.workspaces.claim({
           workspaceId: "workspace",
           ownerUserId: ownerUser.id,
           createdAtMs: 1,

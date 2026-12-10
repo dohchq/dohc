@@ -30,7 +30,7 @@ function requireOwner(storage: StorageContext, shareId: string, userId: string) 
   if (
     !share ||
     share.granterUserId !== userId ||
-    !storage.workspaceIsOwnedBy(share.workspaceId, userId)
+    !storage.workspaces.isOwnedBy(share.workspaceId, userId)
   )
     throw notFound();
 }

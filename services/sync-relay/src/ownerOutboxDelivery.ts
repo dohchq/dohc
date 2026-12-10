@@ -11,6 +11,7 @@ import {
   liveAuthorCheckpointAnticipated,
 } from "./storage/liveAuthorWindow";
 import type { ServiceActivationAccess } from "./storage/serviceActivationAccess";
+import type { Workspaces } from "./storage/workspaces";
 import { OwnerYDocOutbox } from "@dohc/workspace-engine-client";
 import type { EngineClient } from "@dohc/workspace-engine-client/daemon";
 import {
@@ -93,12 +94,12 @@ export interface OwnerOutboxAdmission {
  * queues, or tie them to that account, before this delivers them.
  */
 export function admittedOwner(
-  storage: Pick<SyncRelayStorage, "workspaceOwner">,
+  storage: { readonly workspaces: Pick<Workspaces, "owner"> },
   admission: Pick<OwnerOutboxAdmission, "workspaceIds">,
   workspaceId: string,
 ) {
   const userId = admission.workspaceIds.has(workspaceId)
-    ? storage.workspaceOwner(workspaceId)
+    ? storage.workspaces.owner(workspaceId)
     : null;
   if (userId === null) throw new Error("Owner workspace is unavailable.");
   return { kind: "owner" as const, userId };

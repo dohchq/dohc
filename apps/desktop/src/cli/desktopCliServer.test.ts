@@ -1577,8 +1577,12 @@ async function shareCopyFixture() {
   const root = await createTestScratch("dohc-cli-share-copy-");
   const f = fixture(root);
   const storage = await testStorage();
-  storage.claimWorkspace({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 });
-  storage.claimWorkspace({ workspaceId: "other-workspace", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({
+    workspaceId: "other-workspace",
+    ownerUserId: "owner",
+    createdAtMs: 1,
+  });
   const share = {
     shareId: "share",
     workspaceId: "workspace",

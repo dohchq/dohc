@@ -13,7 +13,7 @@ export function readOwnerAppResponses(
   storage: SyncRelayStorage,
 ): Response {
   if (request.method !== "GET") throw relayError("method_not_allowed");
-  if (!storage.workspaceIsOwnedBy(route.workspaceId, ownerUserId)) throw notFound();
+  if (!storage.workspaces.isOwnedBy(route.workspaceId, ownerUserId)) throw notFound();
   const query = new URL(request.url).searchParams;
   for (const key of query.keys())
     if (

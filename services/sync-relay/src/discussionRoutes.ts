@@ -31,6 +31,7 @@ import {
   type SyncRelayShareDiscussionPage,
   type SyncRelayStorage,
 } from "./storage";
+import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 import { MAX_DISCUSSION_ACTIVITY_HOLD_MS } from "./wireLimits";
 
 const DEFAULT_DISCUSSION_PAGE_SIZE = 50;
@@ -41,7 +42,6 @@ export function createDiscussionRoutes(
   storage: Pick<
     SyncRelayStorage,
     | "getShare"
-    | "workspaceIsOwnedBy"
     | "listShareDiscussionMessages"
     | "getLinkPrincipalForGrantProfile"
     | "appendLinkDiscussionMessage"
@@ -51,7 +51,8 @@ export function createDiscussionRoutes(
     | "deleteShareDiscussionMessage"
     | "setLinkPrincipalBlocked"
     | "setShareLinkWritesPaused"
-  >,
+  > &
+    WorkspaceOwnerCheck,
   resolveActor: ResolveActor,
   nowMs: () => number,
   lookupUserDisplayName: LookupUserDisplayName | undefined,
@@ -146,7 +147,7 @@ export function createDiscussionRoutes(
   ): { viewer: "owner" | "named" } => {
     const share = storage.getShare(shareId);
     if (!share) throw notFound();
-    if (storage.workspaceIsOwnedBy(share.workspaceId, actorUserId)) {
+    if (storage.workspaces.isOwnedBy(share.workspaceId, actorUserId)) {
       if (share.workspaceId !== requestedWorkspaceId) throw notFound();
       return { viewer: "owner" };
     }
@@ -164,7 +165,7 @@ export function createDiscussionRoutes(
 
   const isCurrentDiscussionOwner = (shareId: string, actorUserId: string): boolean => {
     const share = storage.getShare(shareId);
-    return share !== null && storage.workspaceIsOwnedBy(share.workspaceId, actorUserId);
+    return share !== null && storage.workspaces.isOwnedBy(share.workspaceId, actorUserId);
   };
 
   const discussionPage = (

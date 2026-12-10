@@ -13,7 +13,7 @@ import {
 } from "@dohc/live-session-contract/live-update-admission";
 import { isPersonalAgentId } from "../relayLogInputs";
 import type { StorageContext } from "./context";
-import { assertWorkspaceQuota, workspaceOwner } from "./workspaces";
+import { assertWorkspaceQuota } from "./workspaces";
 
 export interface TrustedLiveAccount {
   readonly accountId: string;
@@ -170,5 +170,5 @@ export function admitsWorkspaceLiveAuthorship(
   if (!admitsLiveAuthorship(authority, authors)) return false;
   if (authority.principalKind !== "personal") return true;
   const [agent] = authors;
-  return agent?.kind === "agent" && agent.onBehalfOf === workspaceOwner(storage, workspaceId);
+  return agent?.kind === "agent" && agent.onBehalfOf === storage.workspaces.owner(workspaceId);
 }

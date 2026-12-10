@@ -25,8 +25,8 @@ const NAMED = {
 
 async function fixture() {
   const storage = await testStorage({ blobGraceMs: 0 });
-  storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
-  storage.claimWorkspace({ workspaceId: "other", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "other", ownerUserId: "owner", createdAtMs: 1 });
   storage.createShare({
     share: {
       shareId: "s",

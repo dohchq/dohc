@@ -64,7 +64,6 @@ import { startServerCopies, type ServerCopies } from "./serverCopies";
 import { authorizeServiceHostReplication } from "./serviceHostCredential";
 import { createServiceHostReplication } from "./serviceHostReplication";
 import { LIVE_ROOM_EDITS } from "./storage/liveRoomEdits";
-import { workspaceOwner } from "./storage/workspaces";
 import type { StorageContext } from "./storage/context";
 import { closeTestStorages, tempRoot } from "./testing";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
@@ -327,7 +326,7 @@ async function startRealStack(
     validate: namedLiveConfig.validate,
     saveEveryMs: options.saveEveryMs ?? 100,
     async openSaver(document, signal) {
-      const ownerUserId = workspaceOwner(storage, document.workspaceId);
+      const ownerUserId = storage.workspaces.owner(document.workspaceId);
       if (!ownerUserId) throw new Error("Workspace has no owner.");
       const current = storage.resolveCurrentLiveDocumentBinding({
         document,
@@ -401,7 +400,7 @@ async function startRealStack(
 
   // Claim workspace with replication identity, zero desktop running.
   expect(
-    storage.claimWorkspace({ workspaceId: WORKSPACE, ownerUserId: OWNER, createdAtMs: 1 }),
+    storage.workspaces.claim({ workspaceId: WORKSPACE, ownerUserId: OWNER, createdAtMs: 1 }),
   ).toBe("created");
   storage.claimWorkspaceIdentity({
     workspaceId: WORKSPACE,

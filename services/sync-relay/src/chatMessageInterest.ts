@@ -199,7 +199,7 @@ export function phoneCanShow(
   return (
     !accountIsFenced(storage, userId) &&
     !workspaceIsDeleted(storage, workspaceId) &&
-    storage.workspaceIsOwnedBy(workspaceId, userId) &&
+    storage.workspaces.isOwnedBy(workspaceId, userId) &&
     storage.showsOnPhone(userId, workspaceId) &&
     threadShownOnPhone(storage, workspaceId, threadId)
   );
@@ -220,7 +220,7 @@ export function pushMessageAccess(
   const resolver = pushChatResolver(storage, workspaceId);
   const channel = resolver.threadChannelWireId(threadId);
   const channelKind = (channel && resolver.channelKind(channel)) || null;
-  if (storage.workspaceIsOwnedBy(workspaceId, userId)) {
+  if (storage.workspaces.isOwnedBy(workspaceId, userId)) {
     const found = chatPlace(storage, message, resolver);
     return found && { ...found, channelKind, shareId: null };
   }

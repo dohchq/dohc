@@ -27,7 +27,7 @@ export function actualAppLaunchFixture(
     viewerOrigin = "https://viewer.example.com";
   const digest = (value: Uint8Array | string) => createHash("sha256").update(value).digest("hex");
   const limits = { maxFiles: 10, maxMetadataBytes: 16384, maxBundleBytes: 4096 };
-  storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
   for (const [grantId, link] of [
     ["g", secret],
     ["wrong", wrongSecret],

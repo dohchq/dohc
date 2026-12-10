@@ -20,7 +20,7 @@ const removal = { shareId: "share", actorUserId: owner, nowMs: 1000 };
 async function fixture(principalKind: "user" | "email", mixed: boolean) {
   const storage = (await testStorage()) as StorageContext;
   initializeAccountDeletion(storage, key);
-  storage.claimWorkspace({ workspaceId: "workspace", ownerUserId: owner, createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "workspace", ownerUserId: owner, createdAtMs: 1 });
   const grant = {
     grantId: "deleted-grant",
     shareId: "share",

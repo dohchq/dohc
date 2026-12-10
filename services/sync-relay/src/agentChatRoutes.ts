@@ -24,6 +24,7 @@ import { authorizeLinkChatAction } from "./shareAuthorization";
 import { filterOpForShare } from "./shareFilter";
 import type { createShareReadQueries } from "./shareReadQueries";
 import type { SyncRelayStorage } from "./storage";
+import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 import { agentName, type AgentAccessCheck } from "./storage/agentConnections";
 
 // share-web calls these over the relay exchange key for an agent connected
@@ -58,8 +59,8 @@ type AgentChatStorage = Pick<
   | "getShareGrant"
   | "getShareLabels"
   | "linkPrincipalThreadIds"
-  | "workspaceIsOwnedBy"
->;
+> &
+  WorkspaceOwnerCheck;
 
 class Refused extends Error {}
 

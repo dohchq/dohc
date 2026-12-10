@@ -206,7 +206,7 @@ function authority(
       ("shareId" in owner
         ? getWorkspaceMembership(storage, owner.workspaceId)?.shareId !== owner.shareId ||
           storage.getShare(owner.shareId)?.granterUserId !== owner.ownerUserId
-        : !storage.workspaceIsOwnedBy(owner.workspaceId, owner.ownerUserId)) ||
+        : !storage.workspaces.isOwnedBy(owner.workspaceId, owner.ownerUserId)) ||
       (candidate &&
         (candidate.versionId !== MAIN_VERSION_ID ||
           [candidate.appRoot, ...candidate.inputs.map((file) => file.path)].some(
@@ -277,7 +277,7 @@ function header(
     row.workspace_id !== workspaceId ||
     row.owner_user_id !== ownerUserId ||
     (row.member === 1) !== member ||
-    (!member && !storage.workspaceIsOwnedBy(workspaceId, ownerUserId))
+    (!member && !storage.workspaces.isOwnedBy(workspaceId, ownerUserId))
   )
     throw notFound();
   const state: AppPublicationState = {
@@ -778,7 +778,7 @@ export function publicationLinkIsCurrent(
 
 export function listAppPublications(storage: StorageContext, input: ListAppPublicationsInput) {
   return storage.readTx(() => {
-    if (!storage.workspaceIsOwnedBy(input.workspaceId, input.ownerUserId)) throw notFound();
+    if (!storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)) throw notFound();
     const rows = storage.db
       .prepare(`SELECT p.publication_id,p.moved_to_root,p.successor_publication_id,a.capability_json FROM sync_relay_app_publications p
       LEFT JOIN sync_relay_app_collection_approvals a ON a.publication_id=p.publication_id AND a.workspace_id=p.workspace_id AND a.active=1

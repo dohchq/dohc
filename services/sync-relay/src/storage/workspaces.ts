@@ -6,8 +6,7 @@ import {
   type RotateWorkspaceIdentityResult,
   type EnforceWorkspaceIdentityResult,
 } from "./types";
-import { type StorageContext } from "./context";
-import { accountIsFenced, workspaceIsDeleted } from "./accountDeletion";
+import { type RelayStore, type StorageContext } from "./context";
 import { SyncRelayQuotaExceededError } from "./errors";
 import { forgetCollectionFilePresence } from "./collectionFilePresence";
 import { forgetSupersededOrdinaryCheckpoints } from "./ordinaryActivationCheckpoint";
@@ -23,31 +22,65 @@ function workspaceIdentityFromRow(row: Record<string, unknown>): WorkspaceSyncId
   return { replicationEpoch, streamIdentity };
 }
 
-export function claimWorkspace(
-  storage: StorageContext,
-  input: {
+/** Whether an account, or a workspace it owned, is being deleted. */
+export interface AccountFence {
+  account(userId: string): boolean;
+  workspace(workspaceId: string): boolean;
+}
+
+/**
+ * Who owns each workspace, and claiming one. An account being deleted owns
+ * nothing, and a deleted workspace has no owner and can't be claimed again.
+ * Neither answer opens a transaction: inside a caller's transaction they read
+ * its snapshot, so a write that acts on one asks again inside the transaction
+ * that writes.
+ */
+export interface Workspaces {
+  /** The account that may act as Owner now, or null. */
+  owner(workspaceId: string): string | null;
+  isOwnedBy(workspaceId: string, userId: string): boolean;
+  /** Creates the workspace for its first owner, in a transaction of its own. */
+  claim(input: {
     workspaceId: string;
     ownerUserId: string;
     createdAtMs: number;
-  },
-): "created" | "owned" | "not-owner" {
-  if (accountIsFenced(storage, input.ownerUserId) || workspaceIsDeleted(storage, input.workspaceId))
-    return "not-owner";
-  return storage.tx(() => {
-    const existing = storage.db
+  }): "created" | "owned" | "not-owner";
+}
+
+/** What a route needs to ask whether an account owns a workspace. */
+export type WorkspaceOwnerCheck = { readonly workspaces: Pick<Workspaces, "isOwnedBy"> };
+
+export function createWorkspaces(store: RelayStore, fence: AccountFence): Workspaces {
+  const owner = (workspaceId: string): string | null => {
+    if (fence.workspace(workspaceId)) return null;
+    const row = store.db
       .prepare("SELECT owner_user_id FROM sync_relay_workspaces WHERE workspace_id = ?")
-      .get(input.workspaceId);
-    if (typeof existing?.owner_user_id === "string") {
-      return existing.owner_user_id === input.ownerUserId ? "owned" : "not-owner";
-    }
-    storage.db
-      .prepare(
-        `INSERT INTO sync_relay_workspaces (workspace_id, owner_user_id, created_at_ms)
-           VALUES (?, ?, ?)`,
-      )
-      .run(input.workspaceId, input.ownerUserId, Math.trunc(input.createdAtMs));
-    return "created";
-  });
+      .get(workspaceId);
+    const ownerUserId = row ? String(row.owner_user_id) : null;
+    return ownerUserId === null || fence.account(ownerUserId) ? null : ownerUserId;
+  };
+  return {
+    owner,
+    isOwnedBy: (workspaceId, userId) => owner(workspaceId) === userId,
+    claim: (input) =>
+      store.tx(() => {
+        if (fence.account(input.ownerUserId) || fence.workspace(input.workspaceId))
+          return "not-owner";
+        const existing = store.db
+          .prepare("SELECT owner_user_id FROM sync_relay_workspaces WHERE workspace_id = ?")
+          .get(input.workspaceId);
+        if (typeof existing?.owner_user_id === "string") {
+          return existing.owner_user_id === input.ownerUserId ? "owned" : "not-owner";
+        }
+        store.db
+          .prepare(
+            `INSERT INTO sync_relay_workspaces (workspace_id, owner_user_id, created_at_ms)
+               VALUES (?, ?, ?)`,
+          )
+          .run(input.workspaceId, input.ownerUserId, Math.trunc(input.createdAtMs));
+        return "created";
+      }),
+  };
 }
 
 export function getWorkspaceIdentity(
@@ -370,28 +403,6 @@ export function enforceWorkspaceIdentityInTransaction(
     )
     .run(presented.replicationEpoch, presented.streamIdentity, workspaceId);
   return "claimed";
-}
-
-export function workspaceIsOwnedBy(
-  storage: StorageContext,
-  workspaceId: string,
-  ownerUserId: string,
-): boolean {
-  const row = storage.db
-    .prepare(
-      `SELECT 1 AS ok
-         FROM sync_relay_workspaces
-         WHERE workspace_id = ? AND owner_user_id = ?`,
-    )
-    .get(workspaceId, ownerUserId);
-  return row !== undefined;
-}
-
-export function workspaceOwner(storage: StorageContext, workspaceId: string): string | null {
-  const row = storage.db
-    .prepare("SELECT owner_user_id FROM sync_relay_workspaces WHERE workspace_id = ?")
-    .get(workspaceId);
-  return row ? String(row.owner_user_id) : null;
 }
 
 export function workspaceUsageBytes(storage: StorageContext, workspaceId: string): number {

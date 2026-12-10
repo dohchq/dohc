@@ -18,6 +18,7 @@ import {
 } from "./shareFilter";
 import { readAuthorized, type AuthorizedShareAction } from "./shareAuthorization";
 import type { SyncRelayStorage } from "./storage";
+import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 import { parseCursor, parseString, readJsonObject } from "./requestInputs";
 import { badRequest, notFound, relayError } from "./errors";
 import {
@@ -78,8 +79,9 @@ export function createPresenceRoutes(
   nowMs: () => number,
   storage: Pick<
     SyncRelayStorage,
-    "workspaceIsOwnedBy" | "currentObjectPath" | "captureReadRevisionMatches" | "readShareTx"
-  >,
+    "currentObjectPath" | "captureReadRevisionMatches" | "readShareTx"
+  > &
+    WorkspaceOwnerCheck,
   claimPendingShares: (userId: string) => Promise<void>,
   requireShareAction: (
     shareId: string,
@@ -176,7 +178,7 @@ export function createPresenceRoutes(
         const peers: PreparedPresenceSnapshot["peers"] = [];
         for (const peer of snapshot.peers) {
           try {
-            const isOwner = storage.workspaceIsOwnedBy(workspaceId, peer.userId);
+            const isOwner = storage.workspaces.isOwnedBy(workspaceId, peer.userId);
             let canEdit = isOwner;
             if (peer.shareId) {
               const auth = authorizeShare(peer.shareId, peer.userId, topic);
@@ -221,7 +223,7 @@ export function createPresenceRoutes(
             return editsTopic(authorized, topic);
           },
         );
-      if (!storage.workspaceIsOwnedBy(workspaceId, userId)) throw notFound();
+      if (!storage.workspaces.isOwnedBy(workspaceId, userId)) throw notFound();
       return true;
     };
     let canEdit = authorize();
@@ -236,7 +238,7 @@ export function createPresenceRoutes(
         if (
           viewerClientId.startsWith("agent:") &&
           (viewerClientId !== `agent:${workspaceId}` ||
-            !storage.workspaceIsOwnedBy(workspaceId, userId))
+            !storage.workspaces.isOwnedBy(workspaceId, userId))
         ) {
           throw notFound();
         }
@@ -274,7 +276,7 @@ export function createPresenceRoutes(
       scopeKey,
       viewerUserId: userId,
       viewerClientId,
-      viewerIsOwner: storage.workspaceIsOwnedBy(workspaceId, userId),
+      viewerIsOwner: storage.workspaces.isOwnedBy(workspaceId, userId),
       prepare: () => prepareSnapshot(snapshot, workspaceId, topic),
     });
     // Account-label lookup can await too. Recheck the viewer immediately before sending.

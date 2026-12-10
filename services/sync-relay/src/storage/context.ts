@@ -6,7 +6,13 @@ import type {
 } from "./types";
 import type { RelayWriteScope } from "../relayWriteChanges";
 
-export interface StorageContext extends SyncRelayStorage {
+/** What a domain module works over: the relay database and its write transactions. */
+export interface RelayStore {
+  readonly db: SqliteDb;
+  tx<T>(run: () => T, scope?: RelayWriteScope): T;
+}
+
+export interface StorageContext extends SyncRelayStorage, RelayStore {
   workReferenceDatasetAccess?: (input: {
     workspaceId: string;
     userId?: string;
@@ -17,11 +23,9 @@ export interface StorageContext extends SyncRelayStorage {
       { kind: "transactionalCollection" | "transactionalRecord" }
     >;
   }) => Promise<(() => boolean) | null>;
-  readonly db: SqliteDb;
   readonly options: Required<Omit<OpenSyncRelayStorageOptions, "liveTickets" | "opened">>;
   readonly newDiscussionId: () => string;
   quietTx<T>(run: () => T): T;
-  tx<T>(run: () => T, scope?: RelayWriteScope): T;
   readTx<T>(run: () => T): T;
   ticketTransaction<T>(run: (now: number, policy: LiveTicketStoragePolicy) => T): T | null;
 }

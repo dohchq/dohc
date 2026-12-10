@@ -11,7 +11,7 @@ if (action !== "seed" && action !== "verify") throw new Error("Use seed or verif
 const { storage } = openRelayDeployment(process.env.DOHC_RELAY_DEPLOYMENT_CONFIG);
 try {
   if (action === "seed") {
-    storage.claimWorkspace({ workspaceId, ownerUserId: "drill-owner", createdAtMs: 1 });
+    storage.workspaces.claim({ workspaceId, ownerUserId: "drill-owner", createdAtMs: 1 });
     storage.putBlob({ workspaceId, sha256, content: Buffer.from(text), createdAtMs: 1 });
     storage.appendLogBatch({
       workspaceId,

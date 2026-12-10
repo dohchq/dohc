@@ -92,7 +92,7 @@ async function prepareDatasetAccess(
   const proofs = new Map<string, () => boolean>();
   if (!storage.workReferenceDatasetAccess || (reader.kind === "link" && !reader.datasetAuth))
     return proofs;
-  const owner = reader.kind === "user" && storage.workspaceIsOwnedBy(workspaceId, reader.userId);
+  const owner = reader.kind === "user" && storage.workspaces.isOwnedBy(workspaceId, reader.userId);
   const candidates = owner
     ? [undefined]
     : authorizations(storage, workspaceId, reader).map((grant) => grant.grant.grantId);
@@ -404,7 +404,7 @@ export function registerWorkReferencesInTransaction(
   },
 ): string[] {
   if (input.references.length > WORK_REFERENCE_BATCH) throw notFound();
-  if (!storage.workspaceIsOwnedBy(input.workspaceId, input.userId)) throw notFound();
+  if (!storage.workspaces.isOwnedBy(input.workspaceId, input.userId)) throw notFound();
   const registered: string[] = [];
   for (const raw of input.references) {
     const mapping = decodeWorkReferenceMapping(raw);
@@ -448,7 +448,7 @@ export async function makeWorkReference(
     let target = decodeWorkTarget(input.target);
     const owner =
       input.reader.kind === "user" &&
-      storage.workspaceIsOwnedBy(input.workspaceId, input.reader.userId);
+      storage.workspaces.isOwnedBy(input.workspaceId, input.reader.userId);
     const grants = owner ? [] : authorizations(storage, input.workspaceId, input.reader);
     if (!owner && !grants.length) throw notFound();
     if (!owner && "objectId" in target) {
@@ -542,7 +542,7 @@ function resolveIn(
   if (!current?.live) return unavailable;
   if (
     input.reader.kind === "user" &&
-    storage.workspaceIsOwnedBy(workspaceId, input.reader.userId)
+    storage.workspaces.isOwnedBy(workspaceId, input.reader.userId)
   ) {
     return {
       status: "found",
@@ -616,7 +616,7 @@ export async function listWorkReferences(
   const observed: Parameters<typeof indexReceivedWorkTargets>[1][number][] = [];
   const owner =
     input.reader.kind === "user" &&
-    storage.workspaceIsOwnedBy(input.workspaceId, input.reader.userId);
+    storage.workspaces.isOwnedBy(input.workspaceId, input.reader.userId);
   const identity = JSON.stringify([
     input.workspaceId,
     input.reader.kind,
@@ -629,7 +629,7 @@ export async function listWorkReferences(
       if (
         !(
           input.reader.kind === "user" &&
-          storage.workspaceIsOwnedBy(input.workspaceId, input.reader.userId)
+          storage.workspaces.isOwnedBy(input.workspaceId, input.reader.userId)
         )
       )
         throw notFound();

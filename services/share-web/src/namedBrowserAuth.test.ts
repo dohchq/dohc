@@ -128,7 +128,7 @@ describe.skipIf(!available)("named browser production auth lifecycle", () => {
     const aliceCookie = await signIn("alice@example.test", { id: alice.user.id, name: "Alice" });
     const bobCookie = await signIn("bob@example.test", { id: bob.user.id, name: "Bob" });
     const storage = await testStorage();
-    storage.claimWorkspace({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 });
+    storage.workspaces.claim({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 });
     const scopes = [alice.user, bob.user].map((user) => {
       const scope = {
         workspaceId: "workspace",
@@ -340,7 +340,7 @@ describe.skipIf(!available)("named browser production auth lifecycle", () => {
     const owner = await auth.api.signUpEmail({
       body: { email: "route-owner@example.test", password, name: "Owner" },
     });
-    storage.claimWorkspace({
+    storage.workspaces.claim({
       workspaceId: "route-workspace",
       ownerUserId: owner.user.id,
       createdAtMs: 1,

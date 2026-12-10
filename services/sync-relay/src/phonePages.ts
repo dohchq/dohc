@@ -289,7 +289,7 @@ export function createPhonePages(options: {
         member
           ? caller.clientKind !== "phone"
           : caller.clientKind === "desktop" ||
-            !storage.workspaceIsOwnedBy(workspaceId, caller.userId)
+            !storage.workspaces.isOwnedBy(workspaceId, caller.userId)
       )
         throw notFound();
       const path = parsePath(args);

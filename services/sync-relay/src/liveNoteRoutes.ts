@@ -51,7 +51,7 @@ export function createLiveNoteRoutes(
 ) {
   const engineApiMin = engineApiMinimum(env);
   return async (request: Request, route: LiveNoteRoute, ownerUserId: string) => {
-    if (!storage.workspaceIsOwnedBy(route.workspaceId, ownerUserId)) throw notFound();
+    if (!storage.workspaces.isOwnedBy(route.workspaceId, ownerUserId)) throw notFound();
     if (route.action === "seeds") {
       if (request.method !== "POST") throw relayError("method_not_allowed");
       const claims = parseSeedClaims(await readJsonObject(request));
@@ -59,7 +59,7 @@ export function createLiveNoteRoutes(
         context = storage as StorageContext;
       const results = context.tx(() => {
         if (
-          !storage.workspaceIsOwnedBy(workspaceId, ownerUserId) ||
+          !storage.workspaces.isOwnedBy(workspaceId, ownerUserId) ||
           accountIsFenced(storage, ownerUserId)
         )
           throw notFound();

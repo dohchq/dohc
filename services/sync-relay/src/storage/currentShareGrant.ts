@@ -1,10 +1,9 @@
 import { SHARE_ACCESS_VALUES, shareAccessRank } from "@dohc/security-contract/share-selector";
 import type { SyncRelayShareGrantRow, SyncRelayShareWithGrantRow, SyncRelayStorage } from "./types";
+import type { WorkspaceOwnerCheck } from "./workspaces";
 
-export type CurrentShareGrantStorage = Pick<
-  SyncRelayStorage,
-  "getShare" | "getShareGrant" | "workspaceIsOwnedBy"
->;
+export type CurrentShareGrantStorage = Pick<SyncRelayStorage, "getShare" | "getShareGrant"> &
+  WorkspaceOwnerCheck;
 
 /** Who must hold the grant. An owner acting on its own share names none. */
 export type CurrentShareGrantPrincipal = { kind: "link" } | { kind: "user"; userId: string };
@@ -39,7 +38,7 @@ export function readCurrentShareGrant(
     return null;
   }
   const share = storage.getShare(grant.shareId);
-  if (!share || !storage.workspaceIsOwnedBy(share.workspaceId, share.granterUserId)) {
+  if (!share || !storage.workspaces.isOwnedBy(share.workspaceId, share.granterUserId)) {
     return null;
   }
   if (grant.parentGrantId !== null) {

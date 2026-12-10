@@ -33,6 +33,7 @@ import type {
   SyncRelayShareWithGrantRow,
   SyncRelayStorage,
 } from "./storage";
+import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 import { MAX_ORIGIN_ID_CHARS, MAX_SHARE_ID_CHARS } from "./wireLimits";
 
 // A response that carries a link URL is a bearer secret: never cached.
@@ -80,7 +81,7 @@ const MAX_EMAIL_CHARS = 320;
 // Lifecycle steps must reach any active grant, including one that is no
 // longer current, so this is not the current-grant rule.
 export function requireOwnedShareGrant(
-  storage: Pick<SyncRelayStorage, "getShare" | "getShareGrant" | "workspaceIsOwnedBy">,
+  storage: Pick<SyncRelayStorage, "getShare" | "getShareGrant"> & WorkspaceOwnerCheck,
   kind: "link" | "user" | "person",
   shareId: string,
   grantId: string,
@@ -97,7 +98,7 @@ export function requireOwnedShareGrant(
   if (
     !share ||
     share.granterUserId !== actor.userId ||
-    !storage.workspaceIsOwnedBy(share.workspaceId, actor.userId) ||
+    !storage.workspaces.isOwnedBy(share.workspaceId, actor.userId) ||
     !grant ||
     grant.shareId !== share.shareId ||
     !ofKind ||
@@ -118,7 +119,6 @@ export function createShareGrantRoutes(
     | "getShareGrant"
     | "getShareLabels"
     | "getCurrentLinkCredential"
-    | "workspaceIsOwnedBy"
     | "rotateLinkGrant"
     | "retuneShareGrant"
     | "retuneNamedShareGrant"
@@ -136,7 +136,8 @@ export function createShareGrantRoutes(
     | "createShare"
     | "findChannelCreateKind"
     | "findChannelCreateFolderPath"
-  >,
+  > &
+    WorkspaceOwnerCheck,
   nowMs: () => number,
   newShareId: () => string,
   newGrantId: () => string,
@@ -238,7 +239,7 @@ export function createShareGrantRoutes(
     actorUserId: string,
   ): Promise<Response> => {
     const projected = await Promise.all(dependents.map(dependentGrantSummary));
-    if (!storage.workspaceIsOwnedBy(workspaceId, actorUserId)) throw notFound();
+    if (!storage.workspaces.isOwnedBy(workspaceId, actorUserId)) throw notFound();
     return jsonResponse(
       {
         ok: false,
@@ -461,7 +462,7 @@ export function createShareGrantRoutes(
         if (
           !share ||
           share.granterUserId !== actor.userId ||
-          !storage.workspaceIsOwnedBy(share.workspaceId, actor.userId) ||
+          !storage.workspaces.isOwnedBy(share.workspaceId, actor.userId) ||
           !grant ||
           grant.shareId !== share.shareId ||
           grant.principalKind === "link" ||
@@ -591,7 +592,7 @@ export function createShareGrantRoutes(
       if (!share || share.granterUserId !== actor.userId) {
         throw notFound();
       }
-      if (!storage.workspaceIsOwnedBy(share.workspaceId, actor.userId)) throw notFound();
+      if (!storage.workspaces.isOwnedBy(share.workspaceId, actor.userId)) throw notFound();
       const input = await readOptionalJsonObject(request);
       if (input !== null) {
         const grantId = parseShareId(typeof input.grantId === "string" ? input.grantId : undefined);
@@ -774,7 +775,7 @@ export function createShareGrantRoutes(
           retiredAtMs: null,
         },
         guard: () => {
-          if (!storage.workspaceIsOwnedBy(route.workspaceId, actor.userId)) throw notFound();
+          if (!storage.workspaces.isOwnedBy(route.workspaceId, actor.userId)) throw notFound();
         },
       });
       if (!created) throw notFound();
@@ -808,7 +809,7 @@ export function createShareGrantRoutes(
         !share ||
         share.workspaceId !== route.workspaceId ||
         share.granterUserId !== actor.userId ||
-        !storage.workspaceIsOwnedBy(share.workspaceId, actor.userId) ||
+        !storage.workspaces.isOwnedBy(share.workspaceId, actor.userId) ||
         !selector ||
         (kind !== undefined && kind !== "group") ||
         selectorTargetsBlockedChannel(storage, share.workspaceId, selector)
@@ -972,7 +973,7 @@ export function createShareGrantRoutes(
             parentGrantId: null,
           },
         });
-        // The recipient's account is being deleted.
+        // The recipient's or the granter's account is being deleted.
         if (!created) throw notFound();
         return jsonResponse({
           ok: true,

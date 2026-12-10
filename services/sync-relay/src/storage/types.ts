@@ -6,6 +6,7 @@ import type { ServiceActivationAccess } from "./serviceActivationAccess";
 import type { ServiceActivationStore } from "./serviceActivation";
 import type { LiveCommittedDeliveryStore } from "./liveCommittedDelivery";
 import type { LiveJournalHistoryAuthority } from "./liveJournalHistory";
+import type { Workspaces } from "./workspaces";
 import type {
   AdmittedLiveUpdate,
   AdmittedLiveUpdateMetadata,
@@ -1466,11 +1467,7 @@ export interface SyncRelayStorage {
     updatedAtMs: number;
   }): LiveHostControlResult;
   activateLiveHostTransition(input: ActivateLiveHostTransitionInput): LiveHostControlResult;
-  claimWorkspace(input: {
-    workspaceId: string;
-    ownerUserId: string;
-    createdAtMs: number;
-  }): "created" | "owned" | "not-owner";
+  readonly workspaces: Workspaces;
   getWorkspaceBootstrap(workspaceId: string): WorkspaceBootstrap;
   getWorkspaceIdentity(workspaceId: string): WorkspaceSyncIdentity | null;
   getEpochLogFloor(workspaceId: string): number;
@@ -1491,8 +1488,6 @@ export interface SyncRelayStorage {
     streamIdentity: string;
     rotatedAtMs: number;
   }): RotateWorkspaceIdentityResult;
-  workspaceIsOwnedBy(workspaceId: string, ownerUserId: string): boolean;
-  workspaceOwner(workspaceId: string): string | null;
   putBlob(input: {
     workspaceId: string;
     sha256: string;

@@ -22,7 +22,7 @@ const wake = {
 
 async function world() {
   const storage = await testStorage();
-  storage.claimWorkspace({ workspaceId, ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId, ownerUserId: "owner", createdAtMs: 1 });
   let clock = 10_000;
   const handler = testHandler(storage, { nowMs: () => clock });
   const post = (effectId = "claim/hash/0/wake", startedAtMs = 10_000) =>

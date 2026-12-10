@@ -8,7 +8,7 @@ it("admits a workspace Admin on their own member grant at the Owner's rate, and 
   const roles: Record<string, "admin" | "member"> = { kai: "admin", sam: "member" };
   const storage = {
     unavailable: new AbortController().signal,
-    workspaceIsOwnedBy: () => false,
+    workspaces: { isOwnedBy: () => false },
     workspaceRoleOf: (_workspaceId: string, userId: string) =>
       roles[userId] ? { role: roles[userId], memberId: userId } : null,
   } as unknown as SyncRelayStorage;

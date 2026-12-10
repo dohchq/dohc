@@ -120,7 +120,7 @@ export async function actualFundraiserFixture(
   const linkKey = "fundraiser-browser-link-key-with-thirty-two-bytes",
     exchangeKey = "fundraiser-browser-relay-exchange-key-with-thirty-two-bytes";
   const secret = "S".repeat(43);
-  storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
   // The relay stops a Collection's apps when the owner's synced files lose its dataset.json.
   const datasetFile = Buffer.from(JSON.stringify(definition)),
     datasetSha = sha(datasetFile),

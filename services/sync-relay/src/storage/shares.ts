@@ -85,7 +85,7 @@ export function createShare(
   return storage.tx(() => {
     // The granter's request checked ownership before it waited, so ask again
     // here: an account whose deletion began meanwhile shares nothing.
-    if (!storage.workspaceIsOwnedBy(input.share.workspaceId, input.share.granterUserId))
+    if (!storage.workspaces.isOwnedBy(input.share.workspaceId, input.share.granterUserId))
       return false;
     // A deleted account gets no new access, so no later Undo can restore it.
     const recipient = input.grant.principalUserId;
@@ -352,7 +352,7 @@ export function moveSharePath(
     if (
       !share ||
       share.granterUserId !== actorUserId ||
-      !storage.workspaceIsOwnedBy(share.workspaceId, actorUserId)
+      !storage.workspaces.isOwnedBy(share.workspaceId, actorUserId)
     )
       throw notFound();
     if (share.selectorJson !== expectedSelectorJson) throw relayError("conflict");

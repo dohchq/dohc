@@ -43,7 +43,7 @@ describe("relay recovery snapshots", () => {
     const f = fixture(),
       backup = join(f.root, "backup"),
       live = openRelayDeployment(f.configPath);
-    live.storage.claimWorkspace({
+    live.storage.workspaces.claim({
       workspaceId: "acknowledged",
       ownerUserId: "owner",
       createdAtMs: 1,
@@ -62,7 +62,7 @@ describe("relay recovery snapshots", () => {
     };
     try {
       expect(() =>
-        next.storage.claimWorkspace({
+        next.storage.workspaces.claim({
           workspaceId: "committed",
           ownerUserId: "owner",
           createdAtMs: 2,
@@ -124,7 +124,7 @@ describe("relay recovery snapshots", () => {
       const f = fixture(),
         backup = join(f.root, "backup"),
         live = openRelayDeployment(f.configPath);
-      live.storage.claimWorkspace({
+      live.storage.workspaces.claim({
         workspaceId: "acknowledged",
         ownerUserId: "owner",
         createdAtMs: 1,
@@ -176,14 +176,14 @@ describe("relay recovery snapshots", () => {
       const reopened = openRelayDeployment(f.configPath);
       try {
         expect(
-          reopened.storage.claimWorkspace({
+          reopened.storage.workspaces.claim({
             workspaceId: "acknowledged",
             ownerUserId: "owner",
             createdAtMs: 1,
           }),
         ).toBe("owned");
         expect(
-          reopened.storage.claimWorkspace({
+          reopened.storage.workspaces.claim({
             workspaceId: "interrupted",
             ownerUserId: "owner",
             createdAtMs: 2,

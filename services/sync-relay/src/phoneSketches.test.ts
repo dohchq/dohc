@@ -51,7 +51,7 @@ function op(
 
 async function setup(options: { copies?: boolean; conflictOpen?: boolean } = {}) {
   const storage = await testStorage();
-  storage.claimWorkspace({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
   storage.claimWorkspaceIdentity({
     workspaceId: "trip",
     replicationEpoch: "epoch",

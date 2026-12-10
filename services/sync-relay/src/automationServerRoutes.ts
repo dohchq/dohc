@@ -10,7 +10,7 @@ import type {
 import { isNoticeLine } from "@dohc/workspace-contracts/relay";
 import type { DatasetUndoConfirmed } from "@dohc/automation-executor/dataset-automation-undo";
 import { badRequest, notFound, relayError } from "./errors";
-import type { SyncRelayStorage } from "./storage";
+import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 
 // A Stop and restore names the definitions one person wrote.
 export const AUTOMATION_SERVER_MAX_BODY_BYTES = 256 * 1024;
@@ -91,7 +91,7 @@ export interface ServerRuns {
 }
 
 export function createAutomationServerRoutes(
-  storage: Pick<SyncRelayStorage, "workspaceIsOwnedBy">,
+  storage: WorkspaceOwnerCheck,
   /** This server's runs, or undefined while it runs no automations. */
   runs: () => ServerRuns | undefined,
   nowMs: () => number,
@@ -105,7 +105,7 @@ export function createAutomationServerRoutes(
     options?: { recheckDesktopHttpApproval?: () => Promise<void> },
   ): Promise<Response> {
     const server = runs();
-    if (!server || !storage.workspaceIsOwnedBy(route.workspaceId, ownerUserId)) throw notFound();
+    if (!server || !storage.workspaces.isOwnedBy(route.workspaceId, ownerUserId)) throw notFound();
     const scope = { workspaceId: route.workspaceId, ownerUserId };
     if (route.action === "runs" || route.action === "holds") {
       if (request.method !== "GET") throw relayError("method_not_allowed");

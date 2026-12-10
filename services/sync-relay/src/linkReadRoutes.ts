@@ -26,6 +26,7 @@ import { authorizeLinkChatAction } from "./shareAuthorization";
 import { pathLevel, targetVersionId, type ShareSelector } from "./shareFilter";
 import type { createShareReadQueries } from "./shareReadQueries";
 import type { SyncRelayStorage } from "./storage";
+import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 import { MAX_BLOB_BYTES } from "./wireLimits";
 
 export type LinkReadRoute =
@@ -46,7 +47,6 @@ export function createLinkReadRoutes(
     | "getShareGrant"
     | "getShareLabels"
     | "getWorkspaceMembershipByShare"
-    | "workspaceIsOwnedBy"
     | "getEpochLogFloor"
     | "readCurrentFileState"
     | "currentFileBlobByteLength"
@@ -59,7 +59,8 @@ export function createLinkReadRoutes(
     | "workspaceLevelChangedBy"
     | "readShareTx"
     | "listAccountWorkspaces"
-  >,
+  > &
+    WorkspaceOwnerCheck,
   nowMs: () => number,
   linkCurrentFileLimit: number,
   linkAuthority: Pick<LinkAuthorityResolver, "require" | "requireMember" | "fresh">,

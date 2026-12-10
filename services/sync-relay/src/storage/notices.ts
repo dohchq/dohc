@@ -174,7 +174,8 @@ export function postNotice(storage: StorageContext, input: PostNoticeInput): voi
       const workspaceId =
         placement.workspaceId ?? storage.getShare(placement.recipientShareId)?.workspaceId;
       const isOwner =
-        workspaceId !== undefined && storage.workspaceIsOwnedBy(workspaceId, input.recipientUserId);
+        workspaceId !== undefined &&
+        storage.workspaces.isOwnedBy(workspaceId, input.recipientUserId);
       const canEdit =
         workspaceId !== undefined &&
         (isOwner ||
@@ -237,7 +238,7 @@ export function postAutomationWake(
       .update(JSON.stringify([input.workspaceId, input.effectId]))
       .digest("hex");
   return storage.tx(() => {
-    if (!storage.workspaceIsOwnedBy(input.workspaceId, input.ownerUserId))
+    if (!storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId))
       throw relayError("notice_refused");
     if (
       !Number.isSafeInteger(input.startedAtMs) ||
@@ -834,7 +835,7 @@ function withWakes(
       notice.kind === "automation-wake" &&
       !notice.removed &&
       notice.workspaceId !== null &&
-      storage.workspaceIsOwnedBy(notice.workspaceId, recipientUserId)
+      storage.workspaces.isOwnedBy(notice.workspaceId, recipientUserId)
     ) {
       const payload = readWake.get(recipientUserId, notice.noticeId);
       if (payload) notice.wake = JSON.parse(String(payload.payload_json)) as AutomationWake;
@@ -922,7 +923,7 @@ function phoneNotices(
   const owned = (workspaceId: string) => {
     let known = ownership.get(workspaceId);
     if (known === undefined) {
-      known = storage.workspaceIsOwnedBy(workspaceId, recipientUserId);
+      known = storage.workspaces.isOwnedBy(workspaceId, recipientUserId);
       ownership.set(workspaceId, known);
     }
     return known;
@@ -1183,7 +1184,7 @@ export function markNotices(
         if (
           wake &&
           held &&
-          !storage.workspaceIsOwnedBy(String(held.workspace_id), input.recipientUserId)
+          !storage.workspaces.isOwnedBy(String(held.workspace_id), input.recipientUserId)
         )
           throw relayError("notice_refused");
         const authorized = !wake || !!held;
@@ -1195,7 +1196,7 @@ export function markNotices(
         continue;
       if (
         row.kind === "automation-wake" &&
-        !storage.workspaceIsOwnedBy(String(row.workspace_id), input.recipientUserId)
+        !storage.workspaces.isOwnedBy(String(row.workspace_id), input.recipientUserId)
       ) {
         if (mark === "read") continue;
         throw relayError("notice_refused");
@@ -1359,13 +1360,13 @@ function sharedPlacement(storage: StorageContext, input: PostNoticeInput): Place
   let workspaceId: string;
   if (input.reach.workspaceId !== undefined) {
     workspaceId = input.reach.workspaceId;
-    if (!storage.workspaceIsOwnedBy(workspaceId, input.senderUserId)) throw refused();
+    if (!storage.workspaces.isOwnedBy(workspaceId, input.senderUserId)) throw refused();
   } else {
     if (!admits(fileSidesOn(storage, input.senderUserId, input.reach.shareId, "named"), path))
       throw refused();
     workspaceId = storage.getShare(input.reach.shareId)!.workspaceId;
   }
-  if (storage.workspaceIsOwnedBy(workspaceId, input.recipientUserId)) {
+  if (storage.workspaces.isOwnedBy(workspaceId, input.recipientUserId)) {
     return { workspaceId, recipientShareId: null };
   }
   const shareId = shareReach(storage, input.recipientUserId).admitting(workspaceId, path);
@@ -1474,17 +1475,21 @@ export interface NoticeReachRead {
 // check reads.
 export function noticeReachReads(storage: StorageContext, userId: string): NoticeReachRead[] {
   const reads: NoticeReachRead[] = [];
-  const recording = new Proxy(storage, {
-    get(target, property, receiver) {
-      const value: unknown = Reflect.get(target, property, receiver);
-      if (typeof value !== "function") return value;
-      return (...args: unknown[]) => {
-        const result: unknown = value.apply(target, args);
-        reads.push({ method: String(property), args, result });
-        return result;
-      };
-    },
-  });
+  // A domain module such as `workspaces` is an object on the storage; its reads count too.
+  const record = <T extends object>(target: T, prefix = ""): T =>
+    new Proxy(target, {
+      get(inner, property, receiver) {
+        const value: unknown = Reflect.get(inner, property, receiver);
+        if (property === "workspaces" && !prefix) return record(value as object, "workspaces.");
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]) => {
+          const result: unknown = value.apply(inner, args);
+          reads.push({ method: prefix + String(property), args, result });
+          return result;
+        };
+      },
+    });
+  const recording = record(storage);
   for (const { grant } of recording.listSharesReceivedBy(userId)) {
     authorizeShareGrantAction({
       storage: recording,

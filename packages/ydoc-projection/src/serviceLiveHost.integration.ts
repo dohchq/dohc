@@ -119,7 +119,7 @@ it("bootstraps and applies through a configured production daemon, then continue
   try {
     const { storage } = deployment;
     expect(
-      storage.claimWorkspace({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 }),
+      storage.workspaces.claim({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 }),
     ).toBe("created");
     expect(
       storage.provisionLiveHostControl({

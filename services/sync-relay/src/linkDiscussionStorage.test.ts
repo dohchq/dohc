@@ -66,7 +66,9 @@ function seedShare(
   const shareId = `share-${suffix}`;
   const grantId = `link-${suffix}`;
   const createdAtMs = input.createdAtMs ?? 1_000;
-  expect(storage.claimWorkspace({ workspaceId, ownerUserId: OWNER, createdAtMs })).toBe("created");
+  expect(storage.workspaces.claim({ workspaceId, ownerUserId: OWNER, createdAtMs })).toBe(
+    "created",
+  );
   storage.createShare({
     share: {
       shareId,

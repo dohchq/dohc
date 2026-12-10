@@ -70,13 +70,9 @@ export function workspaceStanding(
 ): WorkspaceStanding | null {
   const { db } = storage as StorageContext;
   if (accountIsFenced(storage, userId)) return null;
-  const owner = db
-    .prepare("SELECT owner_user_id FROM sync_relay_workspaces WHERE workspace_id = ?")
-    .get(workspaceId);
-  if (!owner) return null;
-  const ownerUserId = String(owner.owner_user_id);
+  const ownerUserId = storage.workspaces.owner(workspaceId);
+  if (ownerUserId === null) return null;
   if (ownerUserId === userId) return { role: "owner", memberId: "owner", grantId: null };
-  if (accountIsFenced(storage, ownerUserId)) return null;
   const entry = db
     .prepare(
       `SELECT m.member_id, m.role, m.grant_id ${CURRENT_ENTRY_GRANT}

@@ -53,5 +53,5 @@ function installCrash() {
 if (boundary !== "before-commit" && boundary !== "after-commit") installCrash();
 const { storage } = openRelayDeployment(configPath!);
 if (boundary === "before-commit" || boundary === "after-commit") installCrash();
-storage.claimWorkspace({ workspaceId: "interrupted", ownerUserId: "owner", createdAtMs: 1 });
+storage.workspaces.claim({ workspaceId: "interrupted", ownerUserId: "owner", createdAtMs: 1 });
 throw new Error("The selected interruption boundary was not reached.");

@@ -28,6 +28,7 @@ import { cursorCodec, parseWorkspaceId } from "./requestInputs";
 import { authorizeLinkShareAction } from "./shareAuthorization";
 import { requireOwnedShareGrant } from "./shareGrantRoutes";
 import type { SyncRelayStorage } from "./storage";
+import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 import {
   AGENT_ACCESS_TOKEN_TTL_MS,
   AGENT_CLIENT_NAME_LIMIT,
@@ -73,7 +74,6 @@ type AgentStorage = Pick<
   | "findLinkGrantByCredentialHash"
   | "getShare"
   | "getShareGrant"
-  | "workspaceIsOwnedBy"
   | "findChannelCreateKind"
   | "getShareLabels"
   | "beginPersonalAuthorization"
@@ -84,7 +84,8 @@ type AgentStorage = Pick<
   | "redeemPersonalAuthorizationCode"
   | "refreshPersonalTokens"
   | "listPersonalAgents"
->;
+> &
+  WorkspaceOwnerCheck;
 
 const MAX_INTERNAL_BODY_BYTES = 16 * 1024;
 const PKCE_VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/u;

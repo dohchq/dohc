@@ -29,7 +29,7 @@ const grantIds = ["named", "invite", "link", "dependent"];
 
 async function fixture() {
   const storage = await testStorage();
-  storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
   for (const shareId of ["s", "other"]) {
     storage.createShare({
       share: { shareId, workspaceId: "w", granterUserId: "owner", selectorJson, createdAtMs: 1 },

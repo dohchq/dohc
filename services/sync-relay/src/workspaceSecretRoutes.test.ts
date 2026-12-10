@@ -39,7 +39,7 @@ const resolveTestSecretSession: ResolveAccountSession = async (req) => {
 
 async function setup() {
   const storage = (await testStorage()) as StorageContext;
-  storage.claimWorkspace({ workspaceId: "ws-1", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "ws-1", ownerUserId: "owner", createdAtMs: 1 });
   const secretsChanged = vi.fn<(workspaceId: string) => void>();
   const handler = testHandler(storage, {
     resolvePhoneCapableAccountSession: resolveTestSecretSession,
@@ -335,7 +335,7 @@ describe("workspace secrets relay routes", () => {
 
   it("enforces the 50-secret cap and purges secrets on account deletion", async () => {
     const storage = (await testStorage()) as StorageContext;
-    storage.claimWorkspace({ workspaceId: "ws-cap", ownerUserId: "owner", createdAtMs: 1 });
+    storage.workspaces.claim({ workspaceId: "ws-cap", ownerUserId: "owner", createdAtMs: 1 });
     const handler = testHandler(storage, {
       resolvePhoneCapableAccountSession: resolveTestSecretSession,
       workspaceSecretRateLimiter: undefined,

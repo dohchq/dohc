@@ -36,7 +36,7 @@ const unavailable = {
 
 function calls(options: { hold?: Promise<void> } = {}) {
   const storage = {
-    workspaceOwner: () => "owner",
+    workspaces: { owner: () => "owner" },
     readWorkspaceSecretForExecution: () => null,
   } as unknown as SyncRelayStorage;
   return createAppExternalCalls({
@@ -75,7 +75,7 @@ describe("createAppExternalCalls", () => {
     const read = vi.fn(() => null);
     const call = createAppExternalCalls({
       storage: {
-        workspaceOwner: () => "owner",
+        workspaces: { owner: () => "owner" },
         readWorkspaceSecretForExecution: read,
       } as unknown as SyncRelayStorage,
       keyring: {} as never,

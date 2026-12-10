@@ -13,6 +13,7 @@ import {
   type PathShareSelector,
 } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
+import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 import type { AgentAccessCheck, AgentConnectionRow } from "./storage/agentConnections";
 
 // One authority for a link route, from either credential share-web sends:
@@ -160,13 +161,13 @@ export function createLinkAuthorityResolver(input: {
     | "findChannelCreateKind"
     | "getShare"
     | "getShareGrant"
-    | "workspaceIsOwnedBy"
     | "personalCredentialOwner"
     | "authenticatePersonalAuthority"
     | "workspaceMemberGrantIsCurrent"
     | "workspaceRoleOf"
     | "memberReach"
-  >;
+  > &
+    WorkspaceOwnerCheck;
   /** The account behind a member's or the owner's cookie. A fenced account is already refused. */
   resolveActor: ResolveActor;
   /** share-web's origin, which a member's request names. */

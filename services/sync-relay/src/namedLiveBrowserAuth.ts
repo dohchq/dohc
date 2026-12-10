@@ -50,7 +50,7 @@ export function createNamedLiveBrowserResolver(options: {
         grant.status === "revoked" &&
         share?.shareId === shareId &&
         share.workspaceId === workspaceId &&
-        options.storage.workspaceIsOwnedBy(workspaceId, share.granterUserId)
+        options.storage.workspaces.isOwnedBy(workspaceId, share.granterUserId)
       ) {
         throw relayError("share_access_removed");
       }

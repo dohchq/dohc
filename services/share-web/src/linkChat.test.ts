@@ -66,7 +66,7 @@ type LoggedOp = { originId: string; opKind: string; payload: Record<string, unkn
 
 async function stack(options: Parameters<typeof testStorage>[0] = {}) {
   const storage = await testStorage(options);
-  storage.claimWorkspace({ workspaceId: WORKSPACE, ownerUserId: OWNER, createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: WORKSPACE, ownerUserId: OWNER, createdAtMs: 1 });
   storage.appendLogBatch({
     workspaceId: WORKSPACE,
     originId: "owner",

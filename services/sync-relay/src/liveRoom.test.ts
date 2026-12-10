@@ -597,8 +597,11 @@ it("keeps a pause's copy until the owner's desktop records it written, and resum
   let owned = true;
   const ending = createLiveRoomPauseRoutes(
     Object.assign(Object.create(f.storage), {
-      workspaceIsOwnedBy: (workspaceId: string, userId: string) =>
-        owned && f.storage.workspaceIsOwnedBy(workspaceId, userId),
+      workspaces: {
+        ...f.storage.workspaces,
+        isOwnedBy: (workspaceId: string, userId: string) =>
+          owned && f.storage.workspaces.isOwnedBy(workspaceId, userId),
+      },
     }),
   );
   const body = new ReadableStream(

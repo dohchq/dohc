@@ -27,7 +27,7 @@ async function relay(
 ) {
   const storage = await testStorage();
   for (const [n, workspaceId] of workspaceIds.entries()) {
-    storage.claimWorkspace({ workspaceId, ownerUserId: ownerOf(workspaceId, n), createdAtMs: 1 });
+    storage.workspaces.claim({ workspaceId, ownerUserId: ownerOf(workspaceId, n), createdAtMs: 1 });
     storage.claimWorkspaceIdentity({
       workspaceId,
       replicationEpoch: "epoch",
@@ -128,7 +128,7 @@ async function refusal(promise: Promise<unknown>): Promise<RelayError> {
 describe("an account's visits to the server's copies", () => {
   it("refuses another owner's workspace, one without a sync identity, and a missing one, all alike", async () => {
     const storage = await relay(["trip", "theirs"], (id) => (id === "theirs" ? "ben" : OWNER));
-    storage.claimWorkspace({ workspaceId: "unsynced", ownerUserId: OWNER, createdAtMs: 1 });
+    storage.workspaces.claim({ workspaceId: "unsynced", ownerUserId: OWNER, createdAtMs: 1 });
     const run = await copies(storage);
     for (const workspaceId of ["theirs", "unsynced", "missing"]) {
       const error = await refusal(

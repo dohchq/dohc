@@ -564,7 +564,7 @@ function assertServiceHostEnrollmentConstraints(db: SqliteDb): void {
     throw new Error("Service host enrollment constraints are damaged.");
 }
 function ownedIdentity(storage: StorageContext, workspaceId: string, ownerUserId: string) {
-  if (!storage.workspaceIsOwnedBy(workspaceId, ownerUserId)) throw notFound();
+  if (!storage.workspaces.isOwnedBy(workspaceId, ownerUserId)) throw notFound();
   const identity = storage.getWorkspaceIdentity(workspaceId);
   if (!identity) throw relayError("conflict", "Sync this workspace before enabling live editing.");
   return identity;
@@ -1004,7 +1004,7 @@ export function isOwnerSaveOfUnhostedNote(
   )
     return false;
   return (
-    storage.workspaceIsOwnedBy(workspaceId, userId) &&
+    storage.workspaces.isOwnedBy(workspaceId, userId) &&
     storage.db
       .prepare(
         `SELECT 1 FROM ${SERVICE_HOST_ENROLLMENTS}
@@ -2108,7 +2108,7 @@ export function setServiceHostEnrollmentEnabled(
     if (
       !current ||
       current.ownerUserId !== input.ownerUserId ||
-      !storage.workspaceIsOwnedBy(workspaceId, input.ownerUserId)
+      !storage.workspaces.isOwnedBy(workspaceId, input.ownerUserId)
     )
       return null;
     let acceptedCursor: number | undefined;
@@ -2246,7 +2246,7 @@ function ownedObjectTx<T>(
   return storage.tx(() => {
     standing();
     input.guard();
-    if (!storage.workspaceIsOwnedBy(workspaceId, input.ownerUserId)) throw notFound();
+    if (!storage.workspaces.isOwnedBy(workspaceId, input.ownerUserId)) throw notFound();
     return work(workspaceId, objectId);
   });
 }

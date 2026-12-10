@@ -11,6 +11,7 @@ import {
 } from "@dohc/workspace-contracts/relay";
 import { badRequest, notFound, relayError } from "./errors";
 import type { SyncRelayStorage } from "./storage";
+import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 import type { AutomationServer } from "./storage/automationHosts";
 
 // Changes to the host, per owner: a burst of 60, then one a second. An
@@ -45,14 +46,14 @@ export function parseAutomationHostAction(
 export function createAutomationHostRoutes(
   storage: Pick<
     SyncRelayStorage,
-    | "workspaceIsOwnedBy"
     | "readAutomationHost"
     | "checkInAutomationComputer"
     | "chooseAutomationHost"
     | "releaseAutomationHost"
     | "takeOverAutomationHost"
     | "readAutomationGroupHandover"
-  >,
+  > &
+    WorkspaceOwnerCheck,
   nowMs: () => number,
   changeRateLimiter: TokenBucketLimiter,
   server: AutomationServer | null,
@@ -63,7 +64,7 @@ export function createAutomationHostRoutes(
     ownerUserId: string,
   ): Promise<Response> {
     const scope = { workspaceId: route.workspaceId, ownerUserId, server, nowMs: nowMs() };
-    if (!storage.workspaceIsOwnedBy(route.workspaceId, ownerUserId)) throw notFound();
+    if (!storage.workspaces.isOwnedBy(route.workspaceId, ownerUserId)) throw notFound();
     if (route.action === "read") {
       if (request.method !== "GET") throw relayError("method_not_allowed");
       return jsonResponse({ ok: true, ...storage.readAutomationHost(scope) }, 200);

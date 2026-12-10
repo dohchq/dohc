@@ -261,7 +261,7 @@ export function isRunningHost(
   storage: StorageContext,
   scope: HostScope & { generation?: number },
 ): boolean {
-  if (!storage.workspaceIsOwnedBy(scope.workspaceId, scope.ownerUserId)) throw notFound();
+  if (!storage.workspaces.isOwnedBy(scope.workspaceId, scope.ownerUserId)) throw notFound();
   const host = storage.db
     .prepare(
       "SELECT install_id, handover_from, generation FROM sync_relay_automation_hosts WHERE workspace_id = ?",
@@ -545,7 +545,7 @@ export function automationPressAdmissionAllowed(
     row.accepted_generation === null ||
     row.automation_id !== input.automationId ||
     row.user_id !== input.declaration.attribution.onBehalfOf ||
-    !storage.workspaceIsOwnedBy(input.workspaceId, input.ownerUserId)
+    !storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)
   )
     return false;
   try {
@@ -594,7 +594,7 @@ export function settleAutomationPress(
 ): RelayAutomationPressReceipt {
   if (!OUTCOMES.includes(input.outcome)) throw relayError("share_op_rejected");
   const result = storage.tx(() => {
-    if (!storage.workspaceIsOwnedBy(input.workspaceId, input.ownerUserId)) throw notFound();
+    if (!storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)) throw notFound();
     const found = storage.db
       .prepare(
         "SELECT * FROM sync_relay_automation_presses WHERE host_press_id = ? AND workspace_id = ?",
@@ -659,7 +659,7 @@ export function automationGrantAdmissionAllowed(
   },
 ): boolean {
   const userId = input.declaration.attribution.onBehalfOf;
-  if (!userId || !storage.workspaceIsOwnedBy(input.workspaceId, input.ownerUserId)) return false;
+  if (!userId || !storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)) return false;
   const allowed = authorizeShareGrantAction({
     storage,
     grantId: input.grantId,

@@ -288,7 +288,7 @@ export async function startServerCopies(options: ServerCopiesOptions) {
     visitor: CopyVisitor,
     work: (replica: AutomationReplica) => Promise<T>,
   ): Promise<T> {
-    if (!storage.workspaceIsOwnedBy(workspaceId, ownerUserId)) throw notFound();
+    if (!storage.workspaces.isOwnedBy(workspaceId, ownerUserId)) throw notFound();
     const account = visitor.reason === "account";
     const kept = storage.listAutomationWorkspaces().find((row) => row.workspaceId === workspaceId);
     if (
@@ -333,7 +333,7 @@ export async function startServerCopies(options: ServerCopiesOptions) {
       if (
         replica === undefined ||
         replica.ownerUserId !== ownerUserId ||
-        !storage.workspaceIsOwnedBy(workspaceId, ownerUserId)
+        !storage.workspaces.isOwnedBy(workspaceId, ownerUserId)
       )
         throw notFound();
       return await work(replica);

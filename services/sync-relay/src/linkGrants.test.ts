@@ -348,7 +348,7 @@ describe("atomic View and Comment link mint", () => {
   it("rolls back the share and grant when the credential insert fails", async () => {
     const storage = await newStorage();
     expect(
-      storage.claimWorkspace({ workspaceId: WORKSPACE, ownerUserId: OWNER, createdAtMs: 1 }),
+      storage.workspaces.claim({ workspaceId: WORKSPACE, ownerUserId: OWNER, createdAtMs: 1 }),
     ).toBe("created");
     storage.createShare({
       share: {
@@ -442,10 +442,10 @@ describe("atomic View and Comment link mint", () => {
     const storage = await newStorage();
     const ownershipAnswers = [true, false];
     const guardedStorage = interceptStorage(storage, {
-      workspaceIsOwnedBy: () => ownershipAnswers.shift() ?? false,
+      workspaces: { isOwnedBy: () => ownershipAnswers.shift() ?? false },
     });
     expect(
-      storage.claimWorkspace({ workspaceId: WORKSPACE, ownerUserId: OWNER, createdAtMs: 1 }),
+      storage.workspaces.claim({ workspaceId: WORKSPACE, ownerUserId: OWNER, createdAtMs: 1 }),
     ).toBe("created");
     const response = await handler(guardedStorage)(
       request(
@@ -540,7 +540,7 @@ describe("owner link contract", () => {
     const h = handler(storage);
     await seedFileShare(h, "edit");
     expect(
-      storage.claimWorkspace({
+      storage.workspaces.claim({
         workspaceId: OTHER_WORKSPACE,
         ownerUserId: OWNER,
         createdAtMs: 2_001,
@@ -729,7 +729,9 @@ describe("owner link inventory and impact preconditions", () => {
       ),
     ).toBe(missing);
 
-    const formerOwnerStorage = interceptStorage(storage, { workspaceIsOwnedBy: () => false });
+    const formerOwnerStorage = interceptStorage(storage, {
+      workspaces: { isOwnedBy: () => false },
+    });
     expect(
       await denialBytes(
         await handler(formerOwnerStorage)(request(OWNER, `/sync/${WORKSPACE}/shares/links`)),
@@ -759,7 +761,7 @@ describe("owner link inventory and impact preconditions", () => {
     };
     const revokeShareGrant = vi.fn(storage.revokeShareGrant.bind(storage));
     const transferredStorage = interceptStorage(storage, {
-      workspaceIsOwnedBy: () => false,
+      workspaces: { isOwnedBy: () => false },
       revokeShareGrant: (_target, input) => revokeShareGrant(input),
     });
     const transferredHandler = handler(transferredStorage);
@@ -1519,7 +1521,7 @@ describe("relay link grants", () => {
     ).toBe(missing);
 
     const lostStanding = await createLink(h);
-    const noStandingStorage = interceptStorage(storage, { workspaceIsOwnedBy: () => false });
+    const noStandingStorage = interceptStorage(storage, { workspaces: { isOwnedBy: () => false } });
     expect(
       await denialBytes(
         await handler(noStandingStorage)(
