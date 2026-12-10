@@ -39,6 +39,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App, dohcNavigation } from "./App";
 import {
+  BlobPreviewCache,
   fileTree,
   loadCurrentState,
   loadLog,
@@ -5682,6 +5683,80 @@ describe("App", () => {
       await settle(() => container.textContent.includes("Shared note"));
 
       expect(container.querySelector(".column section[aria-label='Shared app']")).toBeNull();
+    });
+  });
+
+  describe("in-session blob preview cache", () => {
+    it("reuses cached text previews when switching A -> B -> A and clears on error", async () => {
+      const fileA: SharedFile = { path: "a.md", blobSha256: "a".repeat(64), contentKind: "text" };
+      const fileB: SharedFile = { path: "b.md", blobSha256: "b".repeat(64), contentKind: "text" };
+      const fileC: SharedFile = { path: "c.md", blobSha256: "c".repeat(64), contentKind: "text" };
+      let fetchA = 0;
+      let fetchB = 0;
+      let failC = true;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async (input) => {
+          const path = requestPath(input);
+          if (path === "/api/view/meta") return jsonResponse(DEFAULT_META);
+          if (path === "/api/view/current") return currentPage([fileA, fileB, fileC], 0);
+          if (path === "/api/view/log?since=0&limit=500") return logPage([fileA, fileB, fileC]);
+          if (path === `/api/view/blob/${fileA.blobSha256}`) {
+            fetchA += 1;
+            return new Response("# File A body");
+          }
+          if (path === `/api/view/blob/${fileB.blobSha256}`) {
+            fetchB += 1;
+            return new Response("# File B body");
+          }
+          if (path === `/api/view/blob/${fileC.blobSha256}`) {
+            if (failC) return new Response(null, { status: 500 });
+            return new Response("# File C body");
+          }
+          throw new Error(`Unexpected request: ${path}`);
+        }),
+      );
+
+      await renderApp();
+      await settle(() => container.textContent.includes("File A body"));
+      expect(fetchA).toBe(1);
+
+      await act(async () => {
+        buttonNamed(fileB.path)?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      await settle(() => container.textContent.includes("File B body"));
+      expect(fetchB).toBe(1);
+
+      await act(async () => {
+        buttonNamed(fileA.path)?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      await settle(() => container.textContent.includes("File A body"));
+      expect(fetchA).toBe(1);
+
+      // A fetch error clears the session cache so returning to File A re-fetches.
+      await act(async () => {
+        buttonNamed(fileC.path)?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      await settle(() => container.textContent.includes("This file isn't available right now."));
+      failC = false;
+      await act(async () => {
+        buttonNamed(fileA.path)?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      await settle(() => fetchA === 2 && container.textContent.includes("File A body"));
+      expect(fetchA).toBe(2);
+    });
+
+    it("evicts least-recently-used entries when exceeding the byte budget", () => {
+      const cache = new BlobPreviewCache(20);
+      cache.set("s:1", { status: "ready", text: "12345" });
+      cache.set("s:2", { status: "ready", text: "abcde" });
+      expect(cache.get("s:1")).toEqual({ status: "ready", text: "12345" });
+      cache.set("s:3", { status: "ready", text: "zzzzz" });
+      expect(cache.get("s:2")).toBeUndefined();
+      expect(cache.get("s:1")).toEqual({ status: "ready", text: "12345" });
+      expect(cache.get("s:3")).toEqual({ status: "ready", text: "zzzzz" });
+      cache.clear();
+      expect(cache.get("s:1")).toBeUndefined();
     });
   });
 });

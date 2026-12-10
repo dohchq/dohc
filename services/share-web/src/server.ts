@@ -24,6 +24,7 @@ import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { LINK_SECRET_PATTERN, SHA256_HEX_PATTERN } from "@dohc/security-contract/wire-patterns";
 import {
+  matchesIfNoneMatch,
   negotiateEncoding,
   precompressStaticAsset,
   TokenBucketLimiter,
@@ -248,6 +249,8 @@ interface RelayCall {
    * a refusal: a write may have landed, and a read's failure says nothing about the link.
    */
   retryable?: boolean;
+  /** Forwards `If-None-Match` and returns revalidated `304` / `ETag` with `private, no-cache`. */
+  revalidate?: boolean;
   /** Answers a relay 200. `holdSlot` keeps the limiter slot until its release runs. */
   ok?(
     relayResponse: Response,
@@ -508,6 +511,15 @@ function response(
     headers.set("referrer-policy", init.page.referrerPolicy);
   }
   return new Response(body, { status: init.status ?? 200, headers });
+}
+
+function withRevalidatedHeaders(target: Response, relayResponse: Response): Response {
+  const etag = relayResponse.headers.get("etag");
+  if (etag) {
+    target.headers.set("etag", etag);
+    target.headers.set("cache-control", "private, no-cache");
+  }
+  return target;
 }
 
 function jsonResponse(
@@ -1434,7 +1446,7 @@ export function createShareWebApplication({
 
   const viewerAssetCache = new Map<
     string,
-    { raw: Buffer; variants: Partial<Record<string, Buffer>> }
+    { raw: Buffer; etag: string; variants: Partial<Record<string, Buffer>> }
   >();
 
   async function serveViewer(pathname: string, request: Request): Promise<Response> {
@@ -1448,20 +1460,39 @@ export function createShareWebApplication({
       let asset = viewerAssetCache.get(filePath);
       if (!asset) {
         const raw = await readFile(filePath);
-        asset = { raw, variants: compressible ? await precompressStaticAsset(raw) : {} };
+        asset = {
+          raw,
+          etag: `"${createHash("sha256").update(raw).digest("hex")}"`,
+          variants: compressible ? await precompressStaticAsset(raw) : {},
+        };
         if (raw.byteLength <= 4 * 1024 * 1024 && viewerAssetCache.size < 128)
           viewerAssetCache.set(filePath, asset);
       }
       const enc = compressible ? negotiateEncoding(request.headers.get("accept-encoding")) : null;
-      const payload = (enc && asset.variants[enc]) || asset.raw;
-      const result = response(bodyBuffer(payload), {
+      const encoded = enc && asset.variants[enc] ? enc : null;
+      const cacheControl = page
+        ? null
+        : HASHED_VIEWER_FILE.test(relative)
+          ? "public, max-age=31536000, immutable"
+          : "public, no-cache";
+      const etag = page ? null : encoded ? `W/${asset.etag}` : asset.etag;
+      const notMod = !page && matchesIfNoneMatch(request.headers.get("if-none-match"), asset.etag);
+      const payload = (encoded && asset.variants[encoded]) || asset.raw;
+      const result = response(notMod ? null : bodyBuffer(payload), {
+        status: notMod ? 304 : 200,
         headers: {
-          "content-type": contentTypeForAsset(relative),
-          "content-length": String(payload.byteLength),
+          ...(notMod
+            ? {}
+            : {
+                "content-type": contentTypeForAsset(relative),
+                "content-length": String(payload.byteLength),
+                ...(encoded ? { "content-encoding": encoded } : {}),
+              }),
+          ...(etag ? { etag } : {}),
           ...(compressible ? { vary: "Accept-Encoding" } : {}),
-          ...(enc && asset.variants[enc] ? { "content-encoding": enc } : {}),
         },
       });
+      if (cacheControl) result.headers.set("cache-control", cacheControl);
       if (page && appLaunchConfig)
         result.headers.set(
           "content-security-policy",
@@ -1470,11 +1501,6 @@ export function createShareWebApplication({
             `form-action https://*.${appLaunchConfig.appDomain}`,
           ),
         );
-      // A file named by its content needs no session, so a browser or CDN may
-      // keep it. A page, a refusal, and a file in a subfolder such as the
-      // Excalidraw fonts, some of whose names carry no hash, stay uncached.
-      if (HASHED_VIEWER_FILE.test(relative))
-        result.headers.set("cache-control", "public, max-age=31536000, immutable");
       return result;
     } catch {
       return refused();
@@ -1698,6 +1724,7 @@ export function createShareWebApplication({
       slotHeld = true;
       return release;
     };
+    const ifNoneMatch = call.revalidate ? request.headers.get("if-none-match") : null;
     const bounded = boundedRelayRequest(
       request.signal,
       relayUrl,
@@ -1709,6 +1736,7 @@ export function createShareWebApplication({
           ...(call.exchangeKey && relayExchangeKey
             ? { "x-dohc-relay-exchange-key": relayExchangeKey }
             : {}),
+          ...(ifNoneMatch ? { "if-none-match": ifNoneMatch } : {}),
           ...call.headers,
         },
         body: call.body,
@@ -1741,10 +1769,16 @@ export function createShareWebApplication({
         await relayResponse.body?.cancel().catch(() => undefined);
         return stale;
       }
+      if (relayResponse.status === 304 && call.revalidate) {
+        await relayResponse.body?.cancel().catch(() => undefined);
+        const vary = relayResponse.headers.get("vary");
+        const res = response(null, { status: 304, headers: vary ? { vary } : undefined });
+        res.headers.set("cache-control", "private, no-cache");
+        return answer(withRevalidatedHeaders(res, relayResponse));
+      }
       if (relayResponse.status === 200) {
-        return answer(
-          await (call.ok ?? relayJson)(relayResponse, holdSlot, bounded.request.signal),
-        );
+        const res = await (call.ok ?? relayJson)(relayResponse, holdSlot, bounded.request.signal);
+        return answer(call.revalidate ? withRevalidatedHeaders(res, relayResponse) : res);
       }
       if (
         [400, 403, 409, 413, 429].includes(relayResponse.status) &&
@@ -2604,6 +2638,7 @@ export function createShareWebApplication({
         return await callRelay(request, authenticated, {
           path: "/sync/link/share",
           retryable: true,
+          revalidate: !agent,
           // An agent's answer names its grant, which share-web keeps.
           ...(agent
             ? {
@@ -2627,6 +2662,7 @@ export function createShareWebApplication({
         return await callRelay(request, authenticated, {
           path: `/sync/link/current${query}`,
           retryable: true,
+          revalidate: true,
         });
       }
       if (pathname === "/api/view/log") {
@@ -2651,6 +2687,7 @@ export function createShareWebApplication({
         path: `/sync/link/blobs/${sha}`,
         limiter: blobProxyLimiter,
         retryable: true,
+        revalidate: true,
         ok: async (relayResponse, holdSlot) => {
           const result = await streamingBlobResponse(relayResponse, holdSlot());
           const contentKind = agent ? relayResponse.headers.get("x-dohc-content-kind") : null;

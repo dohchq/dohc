@@ -277,6 +277,59 @@ describe("share-web e2e-lite", () => {
     });
     expect(file.status).toBe(200);
     expect(file.headers.get("content-disposition")).toBe("attachment");
+    expect(file.headers.get("cache-control")).toBe("private, no-cache");
+    const blobEtag = file.headers.get("etag")!;
+    expect(blobEtag).toBe(`"${blobSha}"`);
     expect(await file.text()).toBe(markdown);
+
+    const meta200 = await fetch(`${shareWebUrl}/api/view/meta`, { headers: sessionHeaders });
+    expect(meta200.status).toBe(200);
+    expect(meta200.headers.get("cache-control")).toBe("private, no-cache");
+    const metaEtag = meta200.headers.get("etag")!;
+    expect(metaEtag).toMatch(/^"[0-9a-f]{64}"$/u);
+
+    const current200 = await fetch(`${shareWebUrl}/api/view/current`, { headers: sessionHeaders });
+    expect(current200.status).toBe(200);
+    expect(current200.headers.get("cache-control")).toBe("private, no-cache");
+    const currentEtag = current200.headers.get("etag")!;
+    expect(currentEtag).toMatch(/^"[0-9a-f]{64}"$/u);
+
+    for (const [path, etag] of [
+      ["/api/view/meta", `W/${metaEtag}`],
+      ["/api/view/current", `W/${currentEtag}`],
+      [`/api/view/blob/${blobSha}`, blobEtag],
+    ] as const) {
+      const res304 = await fetch(`${shareWebUrl}${path}`, {
+        headers: { ...sessionHeaders, "if-none-match": etag },
+      });
+      expect(res304.status, `304 ${path}`).toBe(304);
+      expect(res304.headers.get("cache-control")).toBe("private, no-cache");
+      expect(await res304.text()).toBe("");
+    }
+
+    // Revoking the link on relay fails closed with 404 even with matching If-None-Match.
+    expect(
+      (
+        await fetch(`${relayUrl}/sync/shares/${String(link.shareId)}/revoke`, {
+          method: "POST",
+          headers: ownerHeaders,
+          body: JSON.stringify({
+            workspaceId: "workspace-e2e",
+            grantId: link.grantId,
+            expectedDependentGrantIds: [namedGrant.grantId],
+          }),
+        })
+      ).status,
+    ).toBe(200);
+    for (const [path, etag] of [
+      ["/api/view/current", currentEtag],
+      [`/api/view/blob/${blobSha}`, blobEtag],
+      ["/api/view/meta", metaEtag],
+    ] as const) {
+      const revoked = await fetch(`${shareWebUrl}${path}`, {
+        headers: { ...sessionHeaders, "if-none-match": etag },
+      });
+      expect(revoked.status, `revoked ${path}`).toBe(404);
+    }
   });
 });

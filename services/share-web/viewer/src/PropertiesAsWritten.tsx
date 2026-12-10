@@ -1,7 +1,4 @@
 import { leadingFrontmatter } from "@dohc/ydoc-projection/frontmatter";
-import { frontmatterAsWritten } from "@dohc/ydoc-projection/frontmatter-map";
-import { useEffect, useState } from "react";
-import type * as Y from "yjs";
 
 /**
  * A Markdown file's frontmatter block as written, and the body after it. A
@@ -11,26 +8,6 @@ import type * as Y from "yjs";
 export function splitFrontmatter(markdown: string): { block: string; body: string } {
   const block = leadingFrontmatter(markdown)?.text ?? "";
   return { block, body: markdown.slice(block.length) };
-}
-
-/**
- * A live document's frontmatter text recorded from its file, following shared
- * edits. A recipient cannot tell when the owner's engine saves, so a changed
- * value can show stale until that engine next reads the file; the text still
- * holds every comment the file can hold.
- */
-export function useFrontmatterAsWritten(doc: Y.Doc): string {
-  const [block, setBlock] = useState(() => frontmatterAsWritten(doc, false));
-  useEffect(() => {
-    const update = () => setBlock(frontmatterAsWritten(doc, false));
-    const maps = [doc.getMap("frontmatter"), doc.getMap("meta")];
-    update();
-    for (const map of maps) map.observe(update);
-    return () => {
-      for (const map of maps) map.unobserve(update);
-    };
-  }, [doc]);
-  return block;
 }
 
 // The viewer has no property form, so the block shows exactly as written:

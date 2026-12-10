@@ -1,5 +1,5 @@
 import { liveConnectionLimitMessage } from "@dohc/live-session-contract/live-connection";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   mountLiveBodyEditor,
@@ -15,14 +15,28 @@ import {
   type createNamedLiveBrowserTransport,
   type NamedLiveBrowserState,
 } from "@dohc/ydoc-projection/named-live-browser-transport";
+import { frontmatterAsWritten } from "@dohc/ydoc-projection/frontmatter-map";
 import { quoteRemovedText } from "@dohc/ydoc-projection/removed-text";
 import { Icon } from "./icons";
-import { PropertiesAsWritten, useFrontmatterAsWritten } from "./PropertiesAsWritten";
+import { PropertiesAsWritten } from "./PropertiesAsWritten";
 import "./namedRecipient.css";
 
 export type NamedDocumentSession = ReturnType<
   ReturnType<typeof createNamedLiveBrowserTransport>["select"]
 >;
+function useFrontmatterAsWritten(doc: NamedDocumentSession["doc"]): string {
+  const [block, setBlock] = useState(() => frontmatterAsWritten(doc, false));
+  useEffect(() => {
+    const update = () => setBlock(frontmatterAsWritten(doc, false));
+    const maps = [doc.getMap("frontmatter"), doc.getMap("meta")];
+    update();
+    for (const map of maps) map.observe(update);
+    return () => {
+      for (const map of maps) map.unobserve(update);
+    };
+  }, [doc]);
+  return block;
+}
 const OPENING = ["authorizing", "connecting", "syncing"];
 const IS_MAC =
   typeof navigator !== "undefined" &&
@@ -563,5 +577,35 @@ export function NamedDocumentEditor({
       {!bodyHidden && <PropertiesAsWritten block={frontmatter} collapsed />}
       <div className="named-body-editor" ref={element} hidden={bodyHidden} />
     </section>
+  );
+}
+
+export default function NamedRecipientDocument(props: {
+  session: NamedDocumentSession;
+  path: string;
+  bodyHidden: boolean;
+  onState(state: NamedLiveBrowserState): void;
+  onReopen(): void;
+}) {
+  const { onState, onReopen, ...editor } = props;
+  const [state, setState] = useState<NamedLiveBrowserState | null>(null);
+  const receive = useCallback(
+    (next: NamedLiveBrowserState) => {
+      setState(next);
+      onState(next);
+    },
+    [onState],
+  );
+  return (
+    <>
+      <NamedDocumentEditor {...editor} onState={receive} />
+      {state && draftNeedsReview(state) && (
+        <DraftReview session={editor.session} className="comments-panel named-draft-recovery">
+          <button className="handoff-button secondary" onClick={onReopen}>
+            Open current file
+          </button>
+        </DraftReview>
+      )}
+    </>
   );
 }

@@ -69,6 +69,10 @@ it("loads only each route's own code before it renders", async () => {
   expect(loads(pages["chat.html"]!, EDITOR)).toEqual([]);
   expect(loads(pages["apps.html"]!, EDITOR)).toEqual([]);
   expect(loads(pages["join.html"]!, EDITOR)).toEqual([]);
+  // The named-recipient page lazy-loads NamedDocumentEditor (TipTap) on file open,
+  // and the view-only share page does not pull in yjs on initial load.
+  expect(loads(pages["edit.html"]!, ["NamedDocumentEditor.tsx"])).toEqual([]);
+  expect(pages["index.html"]!.some((id) => id.includes("/yjs/"))).toBe(false);
 });
 
 it("serves the workspace page for a member, an owner and the list of workspaces", () => {

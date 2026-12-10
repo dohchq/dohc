@@ -1,7 +1,7 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createReceivedIdentity } from "./receivedIdentity";
 import { accountDisplayName, type LookupUserDisplayName } from "./accountDisplayName";
-import type { TokenBucketLimiter } from "@dohc/service-http";
+import { matchesIfNoneMatch, type TokenBucketLimiter } from "@dohc/service-http";
 import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import { createAccountlessPathProjection } from "./accountlessPathProjection";
 import {
@@ -125,6 +125,34 @@ export function createLinkReadRoutes(
       changedBy === null ? null : await accountDisplayName(lookupUserDisplayName, changedBy);
     return name === null ? {} : { levelChangedBy: name };
   };
+  const notModified = (etag: string, vary?: string): Response =>
+    new Response(null, {
+      status: 304,
+      headers: { etag, "cache-control": "private, no-cache", ...(vary ? { vary } : {}) },
+    });
+  const conditionalLinkJson = (request: Request, fresh: LinkAuthority, body: unknown): Response => {
+    const bytes = Buffer.from(JSON.stringify(body), "utf8");
+    const etag = `"${createHash("sha256").update(bytes).digest("hex")}"`;
+    if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag))
+      return notModified(etag, "Accept-Encoding");
+    const settleEgress = linkGrantEgressRateLimiter.reserve(
+      fresh.grantId,
+      bytes.byteLength,
+      nowMs(),
+    );
+    if (!settleEgress) throw relayError("link_read_rate_limited");
+    return respondWithLinkBytes(
+      bytes,
+      fresh.shareId,
+      fresh.grantId,
+      () => undefined,
+      settleEgress,
+      { "content-type": "application/json", etag, "cache-control": "private, no-cache" },
+      fresh.credential.kind === "agent"
+        ? { signal: request.signal, guard: () => void linkAuthority.fresh(fresh) }
+        : undefined,
+    );
+  };
   return async function respondToLinkRead(
     request: Request,
     route: LinkReadRoute,
@@ -165,24 +193,20 @@ export function createLinkReadRoutes(
           ? await levelChangedBy(share.workspaceId, fresh.credential.userId)
           : {};
       requireFresh();
-      return linkJsonResponse(
-        fresh,
-        {
-          ...changed,
-          ...memberReach(fresh),
-          ok: true,
-          receivedSource: identity.source(["link", fresh.grantId], share.workspaceId),
-          effectiveSelector: presentation.selector,
-          access: fresh.access,
-          subjectName: subjectName(fresh, request, ownerName),
-          ...linkChannel(fresh.grantId),
-          ...freshness,
-          // share-web learns a holder's grant at exchange. It learns an agent's
-          // here, to count the agent with the link's holders, and keeps it to itself.
-          ...(fresh.credential.kind === "agent" ? { grantId: fresh.grantId } : {}),
-        },
-        request.signal,
-      );
+      return conditionalLinkJson(request, fresh, {
+        ...changed,
+        ...memberReach(fresh),
+        ok: true,
+        receivedSource: identity.source(["link", fresh.grantId], share.workspaceId),
+        effectiveSelector: presentation.selector,
+        access: fresh.access,
+        subjectName: subjectName(fresh, request, ownerName),
+        ...linkChannel(fresh.grantId),
+        ...freshness,
+        // share-web learns a holder's grant at exchange. It learns an agent's
+        // here, to count the agent with the link's holders, and keeps it to itself.
+        ...(fresh.credential.kind === "agent" ? { grantId: fresh.grantId } : {}),
+      });
     }
 
     if (route.route === "link-current") {
@@ -269,23 +293,19 @@ export function createLinkReadRoutes(
               : {}),
           };
         });
-        return linkJsonResponse(
-          fresh,
-          {
-            ...changed,
-            ok: true,
-            ...memberReach(fresh),
-            effectiveSelector: presentation.selector,
-            access: fresh.access,
-            subjectName: subjectName(fresh, request, ownerName),
-            ...linkChannel(fresh.grantId),
-            files,
-            nextCursor: snapshot.nextCursor,
-            epochLogFloor: snapshot.epochLogFloor,
-            ...freshness,
-          },
-          request.signal,
-        );
+        return conditionalLinkJson(request, fresh, {
+          ...changed,
+          ok: true,
+          ...memberReach(fresh),
+          effectiveSelector: presentation.selector,
+          access: fresh.access,
+          subjectName: subjectName(fresh, request, ownerName),
+          ...linkChannel(fresh.grantId),
+          files,
+          nextCursor: snapshot.nextCursor,
+          epochLogFloor: snapshot.epochLogFloor,
+          ...freshness,
+        });
       };
       const response = readsAsAccount(capability.credential) ? storage.readShareTx(read) : read();
       // The owner holds no grant to file these under.
@@ -503,6 +523,8 @@ export function createLinkReadRoutes(
         fresh.access !== "edit"
       )
         throw notFound();
+      const etag = `"${route.sha256}"`;
+      if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) return notModified(etag);
       // An agent's download checks its token before every chunk, so it stops
       // once the token expires or its connection or link ends.
       const guard =
@@ -520,6 +542,8 @@ export function createLinkReadRoutes(
         {
           "content-length": String(byteLength),
           "content-type": "application/octet-stream",
+          etag,
+          "cache-control": "private, no-cache",
           "x-dohc-content-kind":
             currentByteLength === null
               ? "text"
