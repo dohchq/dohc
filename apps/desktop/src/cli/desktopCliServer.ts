@@ -53,6 +53,7 @@ import {
   type startCliServer as startCliServerImplementation,
 } from "./cliServer";
 import { mapNamed } from "@dohc/workspace-contracts/operation-declaration";
+import type { DeclaredReadHandlers } from "../ipc/declaredReads";
 import type { RegistryEntry } from "../workspaces/registryStore";
 import { agentHandle } from "../settings/userSettings";
 import type { DesktopLinkedChatStore } from "../workspaces/liveLinkedChatStore";
@@ -184,7 +185,7 @@ async function settledMarkdown(rootPath: string, path: string): Promise<string> 
 }
 
 interface DesktopCliServerDependencies<State> {
-  reads: DeclaredReaders<PhysicalWorkspace<RegistryEntry>>;
+  reads: DeclaredReadHandlers<WorkspaceAuthorityOperation<RegistryEntry, State>, never>;
   heldChanges: import("../workspaces/workspaceHeldChanges").WorkspaceHeldChanges;
   stopWorkspaceSync?(
     operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
@@ -1560,13 +1561,13 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
 
   const readLinks = <T>(
     requested: CliRegistryWorkspace,
-    run: (workspace: PhysicalWorkspace<RegistryEntry>) => Promise<T>,
+    run: (operation: WorkspaceAuthorityOperation<RegistryEntry, State>) => Promise<T>,
   ) =>
     withPhysicalWorkspaceOperation(requested.workspaceId, (operation) => {
       if (resolve(operation.workspace.rootPath) !== resolve(requested.rootPath))
         throw new Error("The workspace attachment changed.");
       refuseClosedCopy(operation.workspace);
-      return run(operation.workspace);
+      return run(operation);
     });
 
   async function readWorkspaceStatus(
@@ -1699,13 +1700,14 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       reads: mapNamed(
         dependencies.reads,
         (_read, verb) => (workspace: CliRegistryWorkspace, input: object) =>
-          readLinks(workspace, (current) =>
+          readLinks(workspace, (operation) =>
             (
               dependencies.reads[verb] as (
-                workspace: PhysicalWorkspace<RegistryEntry>,
+                operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
                 input: object,
+                door: { door: "agent" },
               ) => Promise<unknown>
-            )(current, input),
+            )(operation, input, { door: "agent" }),
           ),
       ) as DeclaredReaders<CliRegistryWorkspace>,
       chatWrites,
