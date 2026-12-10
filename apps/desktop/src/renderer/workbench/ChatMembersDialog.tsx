@@ -30,7 +30,8 @@ import {
 import { SEGMENT_TRACK, segmentOption, useRadioGroup } from "../ui/SegmentedControl";
 import { ChatAvatar } from "./ChatAvatar";
 import { neutralPresentation } from "./actorPresentation";
-import { ShareReadFailureNotice, type ShareReadFailure } from "./ChatsControls";
+import { ShareReadFailureNotice } from "./ChatsControls";
+import type { ShareReadFailure } from "./chatShareLanes";
 import { emailKey, isEmail, splitAddresses, suggestPeople } from "./memberPicker";
 
 type Access = "post" | "view";

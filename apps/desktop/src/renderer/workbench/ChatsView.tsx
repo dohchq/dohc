@@ -62,20 +62,10 @@ import {
   DispatchAnnouncement,
   PausedDispatchLine,
   dispatchAnnouncement,
-  type ShareReadFailure,
 } from "./ChatsControls";
 import { DirectConversationView, DirectPeopleSection, NewDirectMessage } from "./DirectMessages";
-import {
-  answerCreatedChannel,
-  answerLocally,
-  emptyJoinedLaneOrder,
-  mergeShareLanes,
-  planJoinedCommit,
-  shownChannelWireIds,
-  type JoinedCommit,
-  type JoinedLaneOrder,
-  type ShareListing,
-} from "./chatShareLanes";
+import { type ShareListing, type ShareReadFailure } from "./chatShareLanes";
+import { useChatList, type ChatListOpening } from "./chatList";
 import {
   EmptyState,
   GhostButton,
@@ -143,9 +133,7 @@ import type {
   ChatReactionRecord,
   ChatRunRecord,
   FileChatThreadRecord,
-  JoinedChannelAnswer,
   JoinedSharedChannelRow,
-  ListChatChannelSharesResult,
   WorkspaceFileEntry,
   WorkspaceSummary,
 } from "../../ipc/bridgeContract";
@@ -207,7 +195,7 @@ import { useChatDispatchPaused } from "../useChatDispatchPaused";
 import { isLivePageOwnedRefusal, withErrorWords } from "../../ipc/errorWords";
 import { publishAboutConversation, type AboutConversationEntry } from "./aboutConversation";
 import { ShareRowMark } from "./shareRowMark";
-import { nextInvitationList, type InvitationLists } from "./invitationOutcome";
+import type { InvitationLists } from "./invitationOutcome";
 import type { PresenceTransport } from "../collab/presenceChannel";
 import {
   CHAT_FILE_REFERENCES_MAX,
@@ -245,22 +233,6 @@ export interface AgentSetupSummary {
   // The agents dohc can start, in the order the settings file lists them.
   agents: Array<{ id: string; name: string; enabled: boolean }>;
 }
-
-type OverviewState =
-  | { status: "loading" }
-  | { status: "unavailable"; message: string }
-  | {
-      status: "ready";
-      channels: ChatChannelRecord[];
-      fileThreads: FileChatThreadRecord[];
-      readAt: number;
-      scopeKey?: string | null;
-    };
-
-// The independently committed parts of the Chats overview surfaces. Several
-// readers write them, each authoritative for a different subset, so each part
-// carries its own commit watermark (see commitTicket).
-type CommitLane = "overview" | "joinedShares" | "relayShares" | "relayReach";
 
 // An invitation a notice's Open asks Chats to show, with the input count from
 // when the person pressed Open.
@@ -764,35 +736,31 @@ export function ChatsView(props: {
   const seededRef = useRef(false);
   const cachedListReread = useRef(false);
   const localOnlyHydrated = useRef(false);
-  const completePageSeed =
-    conversationSurface && !initialCachedOverview
-      ? props.initialNav?.level === "thread"
-        ? props.initialNav.channel
-        : props.initialNav?.level === "channel" &&
-            (props.initialNav.channel.kind !== "channel" ||
-              props.initialNav.channel.type !== undefined)
-          ? props.initialNav.channel
-          : null
-      : null;
+  // What a visit to this workspace opens on: the list the shell cached, a
+  // page's complete channel, or a partial Group stub that reads main's local
+  // list first. The list's opening and the visit's first read both follow it.
+  const visitOpening = () => {
+    const cached =
+      cachedOverviewRef.current?.workspaceId === workspaceId ? cachedOverviewRef.current : null;
+    const unseeded = seededRef.current ? undefined : initialNavRef.current;
+    const partialGroup =
+      conversationSurface &&
+      !cached &&
+      unseeded?.level === "channel" &&
+      unseeded.channel.kind === "channel" &&
+      unseeded.channel.type === undefined;
+    const completeChannel =
+      conversationSurface && !cached
+        ? unseeded?.level === "thread"
+          ? unseeded.channel
+          : unseeded?.level === "channel" && !partialGroup
+            ? unseeded.channel
+            : null
+        : null;
+    return { cached, partialGroup, completeChannel };
+  };
   // Feed posts by personal agents name them from the roster.
   const personalNames = usePersonalAgentNames();
-  const [overview, setOverview] = useState<OverviewState>(() =>
-    initialCachedOverview
-      ? {
-          status: "ready",
-          channels: initialCachedOverview.channels,
-          fileThreads: initialCachedOverview.fileThreads,
-          readAt: initialCachedOverview.readAt,
-        }
-      : completePageSeed
-        ? {
-            status: "ready",
-            channels: [completePageSeed],
-            fileThreads: [],
-            readAt: 0,
-          }
-        : { status: "loading" },
-  );
   const activeWorkspace =
     props.workspace ?? props.workspaces?.find((ws) => ws.workspaceId === workspaceId) ?? null;
   const cacheScopeKey =
@@ -801,8 +769,30 @@ export function ChatsView(props: {
       : null;
   const cacheScopeRef = useRef({ scopeKey: cacheScopeKey, accountKey: props.accountKey });
   cacheScopeRef.current = { scopeKey: cacheScopeKey, accountKey: props.accountKey };
-  const hasReadyOverviewRef = useRef(overview.status === "ready");
-  hasReadyOverviewRef.current = overview.status === "ready";
+  // Moves with every navigation. Reads and mutations capture it and commit
+  // only while it stands.
+  const liveToken = useRef(0);
+  const [list, listing] = useChatList({
+    workspaceId,
+    opening: (): ChatListOpening => {
+      const { cached, completeChannel } = visitOpening();
+      return { cached, seed: completeChannel };
+    },
+    navigation: () => liveToken.current,
+    scopeKey: cacheScopeKey,
+    navigator: sidebarNavigator,
+    localFirst: sidebarNavigator && hasOverviewSnapshot,
+  });
+  const { overview, shares: channelShares, shareReadFailure } = listing;
+  // A read the person asked for. Like any navigation it moves liveToken first,
+  // which also drops conversation reads and mutation completions in flight.
+  const askList = useCallback(
+    (why: "asked" | "local" = "asked") => {
+      liveToken.current += 1;
+      return list.read(why);
+    },
+    [list],
+  );
   const readHolds = useChatReadHolds();
   const { value: newest, retry: readNewest } = useWorkspaceQuery(useWorkspaceSession(), {
     key: `chats-newest-unread:${workspaceId}`,
@@ -960,39 +950,11 @@ export function ChatsView(props: {
     unreportedCreateFailure.current = null;
     setCreatingGroup(false);
   }, []);
-  // Shared channels. null means the sharing surface is unavailable (signed
-  // out or listing failed) and every sharing affordance stays hidden, so the
-  // solo view is unchanged.
-  const [channelShares, setChannelShares] = useState<ShareListing | null>(
-    () => initialCachedOverview?.shares ?? null,
-  );
-  // Why the last committed share read did not produce rows, or null when it
-  // did. The rows above are what dohc knows; this is what stopped it knowing.
-  // Separate facts: a relay that did not answer commits no rows and keeps the
-  // cached ones, so without this the surface renders an empty list that reads
-  // as "no shares". Its own commit lane, because it answers its own
-  // question and an older response must not overwrite a newer one.
-  //
-  // The two reasons owe the user different things. An outage owes a retry.
-  // A listing over dohc's own cap owes the count, the limit, and no retry at
-  // all — the same request will answer the same way forever.
-  const [shareReadFailure, setShareReadFailure] = useState<ShareReadFailure | null>(
-    () => initialCachedOverview?.shareReadFailure ?? null,
-  );
-  // The workspace `channelShares` was last DEFINITIVELY resolved for (even when
-  // that resolution is `null` — signed out / listing failed). Presence stays
-  // dormant until this equals the current workspaceId, so a conversation's
-  // SCOPE (which for a joined channel is derived from channelShares) is never
-  // computed from not-yet-loaded share state, and a workspace switch can never
-  // publish under the previous workspace's scope. Reset on every switch.
-  const [sharesWorkspaceId, setSharesWorkspaceId] = useState<string | null>(() =>
-    initialCachedOverview?.shares ? workspaceId : null,
-  );
   const [sharePanelOpen, setSharePanelOpen] = useState(false);
   const [groupSettingsFor, setGroupSettingsFor] = useState<ChatChannelRecord | null>(null);
-  // The session the members dialog opened in. Its adds stop once the account
-  // changes, even an add that was already part of a running batch.
-  const [sharePanelSession, setSharePanelSession] = useState(0);
+  // The account the members dialog opened under. Its adds stop once the
+  // account changes, even an add that was already part of a running batch.
+  const [sharePanelAccount, setSharePanelAccount] = useState<object | null>(null);
   const [joiningShareId, setJoiningShareId] = useState<string | null>(null);
   // SYNCHRONOUS in-flight guards. `sending` / `startingThread` are React state
   // and stay false until the next render, so a double-send (two Enters in one
@@ -1005,7 +967,6 @@ export function ChatsView(props: {
   // conversation whose original promise is still in flight.
   const sendRequestGeneration = useRef(0);
   const inFlightSendByContext = useRef(new Map<string, number>());
-  const liveToken = useRef(0);
   // Every reaction surface in this view (thread, DM, chat lane, post
   // previews, Home) writes and paints through the workspace's one store.
   const reactions = useReactions();
@@ -1082,389 +1043,6 @@ export function ChatsView(props: {
     setSending(contextIsSending);
   }, [sendContextKey]);
 
-  // `background` marks a refresh the user did not ask for (the navigator's
-  // badge catch-up). It must not disturb what the user is doing:
-  //  - It must not touch liveToken. That token means "everything in flight is
-  //    now stale", and createChannel, joinShared and shareChannel capture it
-  //    to decide whether their own completion still counts. A bump here would
-  //    make a badge refresh landing mid-mutation discard the mutation's
-  //    successful result and leave the create form or the old invite on
-  //    screen. Latest-wins among overview refreshes uses its own sequence
-  //    instead; the captured token is still checked, so a workspace switch or
-  //    a user navigation still discards this response.
-  //  - A transient failure must not replace a working navigator with an error
-  //    card. The user asked for nothing, so there is nothing to report.
-  //
-  // One issue order over every commit into these surfaces, with a watermark
-  // per lane. A reader takes a ticket when it issues its request and commits a
-  // lane only if no newer ticket landed there first, the same commit-time
-  // watermark as the workspace file listing. Lanes exist because these
-  // readers answer different questions. refreshOverview answers all three.
-  // refreshShares answers both share lanes. refreshChannelBadges answers the
-  // channel listing and the joined grants its listing just synced, and
-  // nothing about the relay-backed rows. One sequence over all of them would
-  // let a joined-only correction discard a full share read still in flight.
-  // One sequence per reader would let two readers undo each other: the person
-  // you just invited vanishes, or a cleared badge comes back.
-  const commitTicket = useRef(0);
-  const committedLane = useRef<Record<CommitLane, number>>({
-    overview: 0,
-    joinedShares: 0,
-    relayShares: 0,
-    relayReach: 0,
-  });
-  const takeCommitTicket = useCallback(() => (commitTicket.current = nextChatRead()), []);
-  // The newest reveal (a notice's Open), and what Chats has seen of its
-  // invitation since. Every share listing that started after the reveal
-  // records whether it answered; nothing waits on a particular read.
-  // `owedFrom` holds the share ticket the reveal began at, so a read already
-  // running before it counts for nothing.
-  const [owed, setOwed] = useState<({ reveal: ChatsInvitation } & InvitationLists) | null>(null);
-  const owedFrom = useRef<{ shareTicket: number } | null>(null);
-  const noteListing = useCallback((list: "shares", startedAt: number, listed: boolean) => {
-    const from = owedFrom.current;
-    if (from === null || startedAt <= from.shareTicket) return;
-    setOwed((current) => {
-      if (current === null) return current;
-      const next = nextInvitationList(current[list], listed);
-      return next === current[list] ? current : { ...current, [list]: next };
-    });
-  }, []);
-  // Claim every lane in `lanes`, or none of them. A response writes exactly
-  // what it claims, so a reader that can only speak for part of what it is
-  // about to write must not claim the rest and then write it anyway.
-  const claimLanes = useCallback((lanes: readonly CommitLane[], ticket: number): boolean => {
-    if (lanes.some((lane) => ticket <= committedLane.current[lane])) return false;
-    for (const lane of lanes) committedLane.current[lane] = ticket;
-    return true;
-  }, []);
-  const joinedOrder = useRef<JoinedLaneOrder>(emptyJoinedLaneOrder());
-  // The cloud-session era share reads are issued under. A session change
-  // bumps it, and the commit point refuses any response from an older era —
-  // the same liveToken discipline the DM path uses. Defense in depth with
-  // the listing's sessionKey: the generation kills stale IN-FLIGHT responses
-  // (an old account's read landing after the switch), the key kills stale
-  // CACHE (preservation can only keep the same session's rows).
-  const sessionGeneration = useRef(0);
-  // The one place a full share listing lands, whichever reader produced it.
-  // Success commits per lane: each takes the newest answer it has.
-  //
-  // A failed lookup says nothing about either lane, and "unknown" is a state
-  // of the whole listing — there is no way to store it for one lane alone. So
-  // it may commit only when it owns both lanes. Otherwise a response that
-  // learned nothing would discard a newer joined-grant answer and lock every
-  // channel through channelIsLocked until some later refresh succeeded.
-  // Read the committed listing from an async callback (see latestComposerState).
-  const latestChannelShares = useRef(channelShares);
-  latestChannelShares.current = channelShares;
-  // The declaration a reader that has no fresher channel list sends. Readers
-  // that just read one (refreshOverview, refreshChannelBadges) declare from
-  // that instead — it is newer, and a channel this surface is about to show
-  // must be in the scope or channelIsLocked locks it.
-  // NULL while the overview is unresolved, and that is not the same as "shows
-  // nothing". A read that named nothing answers the lane for nothing, and an
-  // unanswered channel locks — so a reader that cannot say what it shows must
-  // not ask at all.
-  const latestShownWireIds = useRef<string[] | null>(null);
-  latestShownWireIds.current =
-    overview.status === "ready"
-      ? shownChannelWireIds(overview.channels, channelShares?.received ?? [])
-      : null;
-  // The one path that writes joined answers: the lane claim decides who may
-  // evict, the declaration above decides what survives, and planJoinedCommit
-  // decides everything else.
-  const planJoinedWrite = useCallback(
-    (ticket: number, answers: readonly JoinedChannelAnswer[]): JoinedCommit | null =>
-      planJoinedCommit(joinedOrder.current, {
-        workspaceId,
-        ticket,
-        answers,
-        newestForLane: claimLanes(["joinedShares"], ticket),
-        shown: latestShownWireIds.current,
-      }),
-    [claimLanes, workspaceId],
-  );
-  const commitShareListing = useCallback(
-    (
-      ticket: number,
-      session: number,
-      value: ListChatChannelSharesResult | null,
-      options?: { background?: boolean },
-    ) => {
-      // A response issued under an older cloud session commits nothing: its
-      // rows belong to an account the user has left.
-      if (session !== sessionGeneration.current) return;
-      noteListing("shares", ticket, value?.relay.state === "answered");
-      // A failed lookup for a refresh nobody asked for is not an answer. It
-      // fills in only where nothing has answered yet — so the surface resolves
-      // instead of waiting on a request that may never return — and it takes
-      // no lane, so a real answer still in flight replaces it even though it
-      // was issued earlier. Where something has answered, it says nothing at
-      // all and the cached rows stand.
-      if (value === null && options?.background) {
-        const answered =
-          committedLane.current.joinedShares > 0 || committedLane.current.relayShares > 0;
-        if (answered) return;
-        setChannelShares(null);
-        // Claims NO lane, reachability included. This refresh learned nothing
-        // and only fills in where nothing has answered yet — so a real answer
-        // still in flight, issued earlier and therefore holding an older
-        // ticket, must still be able to correct it. Taking the lane here left
-        // "dohc could not read your shares" standing over a listing that then
-        // arrived and worked.
-        setShareReadFailure({ kind: "unreachable" });
-        setSharesWorkspaceId(workspaceId);
-        return;
-      }
-      // A failure the user asked for answers "unknown", which is the whole
-      // listing. It commits only while it owns both lanes — claiming one and
-      // leaving it unwritten would starve the reader that can answer it.
-      if (value === null) {
-        if (!claimLanes(["joinedShares", "relayShares"], ticket)) return;
-        setChannelShares(null);
-        // The listing did not answer at all, so the surface says so. Without
-        // this the user sees an empty sharing surface and every channel
-        // read-only, with nothing naming either.
-        if (claimLanes(["relayReach"], ticket)) {
-          setShareReadFailure({ kind: "unreachable" });
-        }
-        setSharesWorkspaceId(workspaceId);
-        return;
-      }
-      // Whether dohc could read the relay is its own answer, and every
-      // resolved listing carries it — including the unreachable one, which
-      // claims no row lane at all.
-      const nextFailure: ShareReadFailure | null =
-        value.relay.state === "unreachable"
-          ? { kind: "unreachable" }
-          : value.relay.state === "over-limit"
-            ? {
-                kind: "over-limit",
-                lanes: value.relay.lanes,
-                limit: value.relay.limit,
-              }
-            : null;
-      // A refresh nobody asked for may take the reachability lane only when it
-      // established an account-scoped answer. The test is what the read
-      // learned, not which sentinel it returned: a background read that
-      // resolved "unreachable" or "over-limit" established no listing, exactly
-      // like one that rejected, and taking the lane over either would let it
-      // outrank an authoritative answer still in flight — leaving the notice
-      // standing over a listing that then arrived and worked. Keying this on
-      // `value === null` covered one of the three shapes.
-      //
-      // It may still say so where nothing has answered yet, so the surface
-      // resolves instead of waiting on a request that may never return.
-      const establishedRelayFact =
-        value.relay.state === "answered" || value.relay.state === "signed-out";
-      if (!options?.background || establishedRelayFact) {
-        if (claimLanes(["relayReach"], ticket)) setShareReadFailure(nextFailure);
-      } else if (ticket > committedLane.current.relayReach) {
-        // It may still say so — an outage the user should see is a real fact,
-        // and refusing to show it would trade one silence for another. It
-        // reads the watermark without taking it: newer than what is displayed,
-        // so a late-arriving older outage cannot repaint over a fresher
-        // answer; unclaimed, so an authoritative answer still in flight on an
-        // older ticket can still land and clear it.
-        setShareReadFailure(nextFailure);
-      }
-      // The relay lanes are only this answer's to write when it learned an
-      // account-scoped fact: the relay's rows, or that no session exists
-      // (signed out — cached rows must clear; another account's invitations
-      // and recipient emails must not survive a logout). "Unreachable" is not
-      // an empty listing: the cached rows stand, and the unclaimed lane lets
-      // a real relay answer land its rows.
-      // Over-limit is non-authoritative for the same reason unreachable is:
-      // dohc has no listing it can stand behind, so the cached rows are still
-      // the best thing it knows, and the unclaimed lane lets a listing that
-      // later fits land its rows.
-      const relayAuthoritative =
-        value.relay.state !== "unreachable" && value.relay.state !== "over-limit";
-      const listing: ShareListing =
-        value.relay.state === "answered"
-          ? {
-              joined: value.joined,
-              granted: value.relay.granted,
-              received: value.relay.received,
-              removed: value.relay.removed,
-              sessionKey: value.sessionKey,
-            }
-          : {
-              joined: value.joined,
-              granted: [],
-              received: [],
-              removed: [],
-              sessionKey: value.sessionKey,
-            };
-      // Claim each lane independently, even when nothing has resolved yet:
-      // two lookups settling in one React batch both read a null ref, and an
-      // all-or-nothing claim would let an unreachable answer's joined claim
-      // discard an older reached answer's authoritative relay rows. The
-      // functional update sees a batch-mate's queued listing, so every
-      // claimed lane is written.
-      const joined = planJoinedWrite(ticket, value.joined);
-      const relay = relayAuthoritative && claimLanes(["relayShares"], ticket);
-      if (joined === null && !relay) return;
-      setChannelShares((current) => {
-        if (current === null) {
-          // Nothing to merge into. Only an answer that vouches for the joined
-          // rows may seed the listing — they decide channelIsLocked, and a
-          // relay-only claim seeding stale joined rows would unlock what
-          // nothing has vouched for. It must own the whole lane, not a few
-          // wires of it: a newer read that could not answer sets this null on
-          // purpose, and re-seeding would put these relay rows back over it.
-          return joined?.ownsLane ? { ...listing, joined: joined.write([]) } : current;
-        }
-        // The cached relay rows are account-scoped: they are preservable
-        // only for the same session. Under any other session — a login, a
-        // switch — they are never candidates, whatever the relay lane
-        // claims, so an unreachable relay on the new account cannot show
-        // the previous account's invitations and emails.
-        const base =
-          current.sessionKey === value.sessionKey
-            ? current
-            : {
-                ...current,
-                granted: [],
-                received: [],
-                sessionKey: value.sessionKey,
-              };
-        return mergeShareLanes(base, listing, { joined, relay });
-      });
-      setSharesWorkspaceId(workspaceId);
-    },
-    [claimLanes, noteListing, planJoinedWrite, workspaceId],
-  );
-  const refreshOverview = useCallback(
-    async (options?: { background?: boolean; localOnly?: boolean }): Promise<void> => {
-      const token = options?.background ? liveToken.current : ++liveToken.current;
-      const localFirst =
-        sidebarNavigator &&
-        hasOverviewSnapshot &&
-        !options?.background &&
-        !options?.localOnly &&
-        !hasReadyOverviewRef.current;
-      const localTicket = localFirst ? takeCommitTicket() : 0;
-      const ticket = takeCommitTicket();
-      const session = sessionGeneration.current;
-      const scopeKey = cacheScopeRef.current.scopeKey;
-      const readChannels = (localOnly?: boolean) =>
-        bridge().listChatChannels(localOnly ? { workspaceId, localOnly: true } : { workspaceId });
-      // A refresh nobody asked for never changes what the surface says until
-      // it has an answer — and this runs before it knows anything. Taking an
-      // error card down here left no Try again to press, and by the rule in
-      // the catch below there was nothing to put back: a permanent spinner.
-      if (!options?.background) {
-        setOverview((current) => (current.status === "ready" ? current : { status: "loading" }));
-      }
-      try {
-        if (options?.localOnly) {
-          const local = await readChannels(true);
-          if (token !== liveToken.current) return;
-          if (claimLanes(["overview"], ticket)) {
-            hasReadyOverviewRef.current = true;
-            setOverview({
-              status: "ready",
-              channels: local.channels,
-              fileThreads: local.fileThreads,
-              readAt: ticket,
-            });
-          }
-          return;
-        }
-        if (localFirst) {
-          const local = await readChannels(true);
-          if (token !== liveToken.current) return;
-          if (claimLanes(["overview"], localTicket)) {
-            hasReadyOverviewRef.current = true;
-            setOverview({
-              status: "ready",
-              channels: local.channels,
-              fileThreads: local.fileThreads,
-              readAt: localTicket,
-              scopeKey,
-            });
-          }
-        }
-        // The channel listing first, and not beside the share read: the share
-        // read now has to be told which channels this surface is showing, and
-        // that is what the listing answers. The listing also syncs joined
-        // shared channels before it reads, so a channel a sync just pulled is
-        // in the declaration rather than missing from it for a whole cycle.
-        const result = await readChannels(false);
-        if (token !== liveToken.current) return;
-        if (sidebarNavigator && claimLanes(["overview"], ticket)) {
-          hasReadyOverviewRef.current = true;
-          setOverview({
-            status: "ready",
-            channels: result.channels,
-            fileThreads: result.fileThreads,
-            readAt: ticket,
-            scopeKey,
-          });
-        }
-        // Sharing is OPTIONAL: solo / signed-out workspaces simply render
-        // without the sharing affordances. Whether the lookup failed is kept
-        // separate from what it returned — null is not an answer, it is the
-        // absence of one, and it fails closed in channelIsLocked.
-        const shares = await bridge()
-          .listChatChannelShares({
-            workspaceId,
-            channelWireIds: shownChannelWireIds(
-              result.channels,
-              latestChannelShares.current?.received ?? [],
-            ),
-          })
-          .then((value) => ({ answered: true, value }) as const)
-          .catch(() => ({ answered: false, value: null }) as const);
-        if (token !== liveToken.current) return;
-        // commitShareListing decides what a failure is worth: for a refresh
-        // nobody asked for, only a placeholder where nothing has answered yet.
-        commitShareListing(ticket, session, shares.value, {
-          background: options?.background === true,
-        });
-        // The channel list settles with its share answer, not before it: a
-        // list rendered while the joined lane is still unknown is a list of
-        // locked channels, and the flash back to writable is worse than
-        // holding the load a moment longer.
-        if (!sidebarNavigator && claimLanes(["overview"], ticket)) {
-          setOverview({
-            status: "ready",
-            channels: result.channels,
-            fileThreads: result.fileThreads,
-            readAt: ticket,
-            scopeKey,
-          });
-        }
-      } catch (error) {
-        if (token !== liveToken.current) return;
-        // The channel list did not answer, so neither did its share listing.
-        if (session === sessionGeneration.current) noteListing("shares", ticket, false);
-        // A refresh nobody asked for never reports a failure. There is nothing
-        // to tell a user who asked for nothing, and a failure holds no answer
-        // for the lane — so claiming it would only discard the answer of
-        // whoever IS still in flight: a working list on screen, or the load
-        // the surface is waiting on. Someone always owns settling it, because
-        // every foreground refresh commits its own failure.
-        if (options?.background) return;
-        if (!claimLanes(["overview"], ticket)) return;
-        setOverview({
-          status: "unavailable",
-          message: ipcErrorMessage(error, "dohc could not load Chats."),
-        });
-      }
-    },
-    [
-      claimLanes,
-      commitShareListing,
-      hasOverviewSnapshot,
-      noteListing,
-      sidebarNavigator,
-      takeCommitTicket,
-      workspaceId,
-    ],
-  );
-
   // The sidebar shows each agent's chat, which dohc makes for each agent it can start.
   const settingsAgents = useMemo(
     () => (props.userSettings ? listAgents(props.userSettings) : []),
@@ -1483,148 +1061,11 @@ export function ChatsView(props: {
   useEffect(() => {
     if (!awaitingAgentChannel) return;
     const unsubscribe = bridge().onWorkspaceActivity((event) => {
-      if (event.workspaceId === workspaceId) void refreshOverview({ background: true });
+      if (event.workspaceId === workspaceId) void list.read("background");
     });
-    void refreshOverview({ background: true });
+    void list.read("background");
     return unsubscribe;
-  }, [awaitingAgentChannel, refreshOverview, workspaceId]);
-
-  // Badge-only refresh for activity nobody asked for. It reads only the
-  // channel listing and the joined grants (local questions), takes commit
-  // tickets like every other reader so it cannot discard a refresh the user
-  // asked for, and keeps one listing in flight: activity arriving mid-read
-  // runs exactly one more pass when the read settles. liveToken decides what
-  // a drain may do; the record only says who holds the slot.
-  const badgeRead = useRef<{ token: number; pending: boolean } | null>(null);
-  const refreshChannelBadges = useCallback(async (): Promise<void> => {
-    const active = badgeRead.current;
-    // Queue onto a read only while it can still deliver. Its listing syncs
-    // shared channels over the relay, which can stall for as long as the
-    // network wants to; once a navigation or a mutation has moved liveToken
-    // past it, that read can commit nothing, and waiting on it would strand
-    // every later badge behind a request that is never coming back.
-    if (active !== null && active.token === liveToken.current) {
-      active.pending = true;
-      return;
-    }
-    // Any other leftover drain has nothing left to say: whatever moved
-    // liveToken past it — a switch, a navigation, a mutation — already took
-    // away its right to commit. Take the slot.
-    const mine = { token: liveToken.current, pending: false };
-    badgeRead.current = mine;
-    try {
-      do {
-        mine.pending = false;
-        mine.token = liveToken.current;
-        const token = mine.token;
-        const ticket = takeCommitTicket();
-        const session = sessionGeneration.current;
-        const scopeKey = cacheScopeRef.current.scopeKey;
-        const isCurrent = () => token === liveToken.current;
-        try {
-          const result = await bridge().listChatChannels({ workspaceId });
-          if (!isCurrent()) return;
-          if (claimLanes(["overview"], ticket)) {
-            // Settle the surface even while the initial load is still waiting
-            // on its share lookup. This answer is newer than the one that load
-            // will bring, and the reader that owns the share lanes is still
-            // free to fill them in.
-            setOverview({
-              status: "ready",
-              channels: result.channels,
-              fileThreads: result.fileThreads,
-              readAt: ticket,
-              scopeKey,
-            });
-          }
-          // The listing above syncs joined shared channels before it reads, and
-          // the registry it syncs into decides what this workspace joined,
-          // whether a grant was revoked, and whether one was downgraded. Every
-          // one of those reaches the list as a channel this view would
-          // otherwise read as its own: sharing offered on someone else's
-          // channel, a composer on a read-only grant.
-          //
-          // So ask every pass. The rows are local — no relay, no engine — and
-          // asking only when this view already knew of a joined channel missed
-          // the first one, which is exactly when the surface is most wrong.
-          const cachedShares = latestChannelShares.current;
-          if (cachedShares === null) {
-            // Nothing has answered the share lanes yet, and this pass has just
-            // put a newer channel list on screen than the lookup that will
-            // seed them was scoped to. A channel this pass added would get no
-            // answer from that lookup at all, and unanswered locks it — so the
-            // pass that shows the list asks about the list, relay rows and
-            // all. They are exactly its business while the surface has none.
-            //
-            // A failure is not: the lookup that owns the lanes is still in
-            // flight, and committing an unknown here would only bar it.
-            const seedTicket = takeCommitTicket();
-            const seed = await bridge()
-              .listChatChannelShares({
-                workspaceId,
-                channelWireIds: shownChannelWireIds(result.channels, []),
-              })
-              .catch(() => null);
-            if (seed !== null && isCurrent()) {
-              commitShareListing(seedTicket, session, seed, { background: true });
-            } else if (isCurrent() && session === sessionGeneration.current) {
-              // Not committed, but a reveal still learns the read failed.
-              noteListing("shares", seedTicket, false);
-            }
-          } else {
-            const sharesTicket = takeCommitTicket();
-            const refreshed = await bridge().listJoinedSharedChannels({
-              workspaceId,
-              // The channels this pass just listed, plus the invitations
-              // already on the sharing surface. This read speaks for no relay
-              // lane, so the cached invitations are the ones it must cover:
-              // a narrower scope would drop their answers and offer Join for
-              // a channel this workspace is already in.
-              channelWireIds: shownChannelWireIds(result.channels, cachedShares.received),
-            });
-            // Only the joined lane, which is all this read answers. Leaving the
-            // relay-backed lane alone also lets a full share read still in
-            // flight land its own rows.
-            // Planning advances the lane's ordering, so it must not run for a
-            // write that cannot land. This read can only correct a listing,
-            // and a failure the user asked for may have nulled it while the
-            // read was in flight.
-            const joined =
-              isCurrent() && latestChannelShares.current !== null
-                ? planJoinedWrite(sharesTicket, refreshed.joined)
-                : null;
-            if (joined !== null) {
-              setChannelShares((current) =>
-                // This read speaks for no relay lane, so it can correct a
-                // listing but never establish one.
-                current === null
-                  ? current
-                  : mergeShareLanes(
-                      current,
-                      // The unclaimed relay lane keeps the current rows and
-                      // their session key; this local read speaks for neither.
-                      {
-                        granted: [],
-                        received: [],
-                        removed: [],
-                        joined: refreshed.joined,
-                        sessionKey: null,
-                      },
-                      { joined, relay: false },
-                    ),
-              );
-            }
-          }
-        } catch {
-          // Nobody asked for this refresh: a stale badge beats an error card.
-        }
-        // A queued pass belongs to the token era it was queued in, and it may
-        // only run while this drain still holds the slot.
-      } while (mine.pending && mine.token === liveToken.current && badgeRead.current === mine);
-    } finally {
-      if (badgeRead.current === mine) badgeRead.current = null;
-    }
-  }, [commitShareListing, planJoinedWrite, takeCommitTicket, workspaceId]);
+  }, [awaitingAgentChannel, list, workspaceId]);
 
   const refreshBookmarks = useCallback(async () => {
     const workspaceGeneration = bookmarkWorkspaceGeneration.current;
@@ -1682,71 +1123,23 @@ export function ChatsView(props: {
     for (const text of groupLaneTexts.current.values()) text.set("");
     setNewThreadPoll(null);
     resetGroupForm();
-    const cached =
-      cachedOverviewRef.current?.workspaceId === workspaceId ? cachedOverviewRef.current : null;
-    setChannelShares(cached?.shares ?? null);
-    setShareReadFailure(cached?.shareReadFailure ?? null);
-    setSharesWorkspaceId(cached?.shares ? workspaceId : null);
-    // Nothing is committed for the new workspace yet. Tickets stay monotonic:
-    // an in-flight response from the old workspace holds an older ticket and
-    // fails the token check. The session generation moves too, because
-    // refreshShares commits under IT rather than the nav token — an old
-    // workspace's share listing must be refused at the commit point.
-    sessionGeneration.current += 1;
-    committedLane.current = {
-      overview: 0,
-      joinedShares: 0,
-      relayShares: 0,
-      relayReach: 0,
-    };
     setSharePanelOpen(false);
     setGroupSettingsFor(null);
     setJoiningShareId(null);
     setBookmarks([]);
     setBookmarkBusy(new Set());
-    const unseededInitial = seededRef.current ? undefined : initialNavRef.current;
-    const uncachedPartialGroup =
-      conversationSurface &&
-      !cached &&
-      unseededInitial?.level === "channel" &&
-      unseededInitial.channel.kind === "channel" &&
-      unseededInitial.channel.type === undefined;
-    const uncachedCompleteChannel =
-      conversationSurface && !cached
-        ? unseededInitial?.level === "thread"
-          ? unseededInitial.channel
-          : unseededInitial?.level === "channel" && !uncachedPartialGroup
-            ? unseededInitial.channel
-            : null
-        : null;
-    hasReadyOverviewRef.current = cached !== null || uncachedCompleteChannel !== null;
-    setOverview(
-      cached
-        ? {
-            status: "ready",
-            channels: cached.channels,
-            fileThreads: cached.fileThreads,
-            readAt: cached.readAt,
-          }
-        : uncachedCompleteChannel
-          ? {
-              status: "ready",
-              channels: [uncachedCompleteChannel],
-              fileThreads: [],
-              readAt: 0,
-            }
-          : { status: "loading" },
-    );
+    // The list opened on the same choice when this visit's store was made.
+    const { cached, partialGroup, completeChannel } = visitOpening();
     if (!directPage) {
       // A page with a cached list or complete seed opens its conversation first, then
       // refreshes in the background; an uncached partial Group stub hydrates locally first.
-      if (uncachedCompleteChannel) {
+      if (completeChannel) {
         localOnlyHydrated.current = true;
-      } else if (uncachedPartialGroup) {
+      } else if (partialGroup) {
         localOnlyHydrated.current = true;
-        void refreshOverview({ localOnly: true });
+        void askList("local");
       } else if (!(conversationSurface && cached)) {
-        void refreshOverview();
+        void askList();
       }
       void refreshBookmarks();
     }
@@ -1759,10 +1152,10 @@ export function ChatsView(props: {
       bookmarkMutationByKey.current.clear();
     };
   }, [
+    askList,
     conversationSurface,
     directPage,
     refreshBookmarks,
-    refreshOverview,
     resetForWorkspace,
     resetGroupForm,
     workspaceId,
@@ -1778,10 +1171,10 @@ export function ChatsView(props: {
       })),
       fileThreads: overview.fileThreads,
       readAt: settled?.at ?? overview.readAt,
-      shares: sharesWorkspaceId === workspaceId ? channelShares : null,
-      shareReadFailure: sharesWorkspaceId === workspaceId ? shareReadFailure : null,
+      shares: listing.sharesResolved ? channelShares : null,
+      shareReadFailure: listing.sharesResolved ? shareReadFailure : null,
     });
-  }, [channelShares, overview, settled, shareReadFailure, sharesWorkspaceId, workspaceId]);
+  }, [channelShares, listing.sharesResolved, overview, settled, shareReadFailure, workspaceId]);
 
   const bookmarkFor = useCallback(
     (targetKind: "message" | "thread", targetId: string) =>
@@ -1884,8 +1277,8 @@ export function ChatsView(props: {
       return;
     }
     seenOverviewRevisions.current = revisions;
-    void refreshOverview({ background: true });
-  }, [props.readRevision, props.threadRevision, refreshOverview]);
+    void list.read("background");
+  }, [list, props.readRevision, props.threadRevision]);
 
   useEffect(() => {
     if (conversationSurface && !showDirectory) return;
@@ -2244,17 +1637,17 @@ export function ChatsView(props: {
     if (nav.level === "channels") {
       // The roll-up unread badge lives on this list, so a write to a chat
       // the user does not have open is only visible here.
-      void refreshChannelBadges();
+      void list.read("activity");
       return;
     }
     if (nav.level === "feed") {
-      if (showDirectory) void refreshChannelBadges();
+      if (showDirectory) void list.read("activity");
       void refreshPersonalFeed();
       return;
     }
     // An open Group's composer offers files by the rule in the channel list,
     // which a change to the Group's shares moves.
-    if (nav.level === "thread" || nav.level === "channel") void refreshChannelBadges();
+    if (nav.level === "thread" || nav.level === "channel") void list.read("activity");
     if (nav.level === "thread") {
       void refreshPost();
       return;
@@ -2281,11 +1674,11 @@ export function ChatsView(props: {
     }
   }, [
     applyChannelSnapshot,
+    list,
     loadChannelSnapshot,
     nav,
     readFailed,
     readWorked,
-    refreshChannelBadges,
     refreshPersonalFeed,
     refreshPost,
     showDirectory,
@@ -2467,7 +1860,7 @@ export function ChatsView(props: {
       // that waits for it already reloads the list.
       if (awaitingAgentChannel) return;
       return bridge().onWorkspaceActivity((event) => {
-        if (event.workspaceId === workspaceId) void refreshChannelBadges();
+        if (event.workspaceId === workspaceId) void list.read("activity");
       });
     }
     const unsubscribe = bridge().onWorkspaceActivity((event) => {
@@ -2479,13 +1872,7 @@ export function ChatsView(props: {
       refreshForActivity();
     }
     return unsubscribe;
-  }, [
-    awaitingAgentChannel,
-    props.suspendPolling,
-    refreshChannelBadges,
-    refreshForActivity,
-    workspaceId,
-  ]);
+  }, [awaitingAgentChannel, list, props.suspendPolling, refreshForActivity, workspaceId]);
 
   // The anti-forum move: typing in the channel composer starts the chat.
   // One Enter = thread + first message; no title prompt exists on this path.
@@ -3015,7 +2402,7 @@ export function ChatsView(props: {
       // hydrates from local SQLite first so slow relay sync never stalls opening it.
       if (!cachedListReread.current) {
         localOnlyHydrated.current = true;
-        void refreshOverview({ localOnly: true });
+        void askList("local");
       }
       cachedListReread.current = true;
       return;
@@ -3024,7 +2411,7 @@ export function ChatsView(props: {
       const channel = overview.channels.find((entry) => entry.id === target.id);
       // The cached list can be older than the Group, so only a read list closes its tab.
       if (!channel && fromCachedList) {
-        if (!cachedListReread.current) void refreshOverview();
+        if (!cachedListReread.current) void askList();
         cachedListReread.current = true;
         return;
       }
@@ -3072,9 +2459,10 @@ export function ChatsView(props: {
     }
     if (seed?.level === "thread" && seed.answer) answerPost(seed.thread, seed.answer);
     // After the open has taken the live token, so the open does not drop this read.
-    if (fromCachedList || localOnlyHydrated.current) void refreshOverview({ background: true });
+    if (fromCachedList || localOnlyHydrated.current) void list.read("background");
   }, [
     answerPost,
+    askList,
     conversationSurface,
     openChannel,
     directPage,
@@ -3087,7 +2475,7 @@ export function ChatsView(props: {
     props.editorTabPath,
     props.onCloseTab,
     overview,
-    refreshOverview,
+    list,
     variant,
   ]);
   // Hydrate an open channel/thread when a fresh overview brings updated channel metadata
@@ -3438,7 +2826,7 @@ export function ChatsView(props: {
   // would land a participant in their own workspace scope (convergence lost)
   // and a workspace switch could briefly publish under the previous workspace's
   // scope. Gating on (channelShares loaded for this workspaceId) closes both.
-  const scopeResolved = sharesWorkspaceId === workspaceId;
+  const scopeResolved = listing.sharesResolved;
   // The files the open Group's composers offer, by the rule in the latest
   // channel list, since the open Group's own record is the one it was opened
   // with. Until this workspace's share listing answers, whether the Group is
@@ -3598,71 +2986,19 @@ export function ChatsView(props: {
     return publishAboutConversation(workspaceId, props.editorTabPath, aboutConversation);
   }, [aboutConversation, props.editorTabPath, workspaceId]);
 
-  const refreshShares = useCallback(async (): Promise<void> => {
-    // This reader has no channel list of its own, and the joined lane answers
-    // what a caller NAMES. While the overview is unresolved there is nothing
-    // to name, and asking anyway would claim the lane with an answer covering
-    // no channel — every channel then reads unanswered, which locks it, and
-    // the overview's own fully-scoped answer is refused for being older.
-    //
-    // refreshOverview is the reader that knows: it reads the channel list
-    // first and then asks about exactly those channels. Background, because
-    // nobody asked for this refresh and it must not bump liveToken under an
-    // in-flight navigation.
-    const shown = latestShownWireIds.current;
-    if (shown === null) return refreshOverview({ background: true });
-    const ticket = takeCommitTicket();
-    const session = sessionGeneration.current;
-    const shares = await bridge()
-      .listChatChannelShares({ workspaceId, channelWireIds: shown })
-      .catch(() => null);
-    // Deliberately not liveToken-guarded: the share listing is
-    // workspace-scoped, not conversation-scoped, so navigating into a
-    // channel must not discard a session refresh's answer. A workspace
-    // switch bumps sessionGeneration, and the commit point refuses the
-    // stale response there.
-    commitShareListing(ticket, session, shares);
-  }, [commitShareListing, refreshOverview, takeCommitTicket, workspaceId]);
   // A cloud session transition re-scopes the relay-backed share rows: the
-  // granted/received lanes belong to the signed-in account. The generic
-  // activity ping only reaches the badge path, which deliberately never asks
-  // the relay — so the session signal runs the full listing, whose signed-out
-  // answer clears the previous account's rows without any manual refresh.
+  // granted and received lanes belong to the signed-in account. The activity
+  // ping reaches only the badge path, which never asks the relay, so the
+  // session signal reads the shares, and a signed-out answer clears the
+  // previous account's rows.
   useEffect(() => {
-    return bridge().onCloudSessionChanged(({ sessionKey, phase }) => {
-      // A rotation within the same session — same server, relay, and user;
-      // the key deliberately excludes the token — invalidates nothing: the
-      // rows stay (an outage during rotation must not hide them), in-flight
-      // reads stay valid, and the refresh below simply reloads.
-      const current = latestChannelShares.current;
-      const changed = current === null || current.sessionKey !== sessionKey;
+    return bridge().onCloudSessionChanged((event) => {
       if (
         cacheScopeRef.current.accountKey !== undefined &&
-        cacheScopeRef.current.accountKey !== sessionKey
+        cacheScopeRef.current.accountKey !== event.sessionKey
       )
         clearWorkspaceChatsCache();
-      if (changed) {
-        // Everything issued under the previous session is now stale: a read
-        // still in flight must not land the old account's rows after the
-        // clear below. A failure under the previous account says nothing
-        // about this one, so its hold goes too.
-        sessionGeneration.current += 1;
-        // And the previous session's rows leave the screen now, not when
-        // the next listing resolves — a stalled relay would otherwise keep
-        // showing another account's invitations and emails indefinitely.
-        // The joined rows stay: they are local, and channelIsLocked depends
-        // on them.
-        setChannelShares((state) =>
-          state === null ? state : { ...state, granted: [], received: [], sessionKey },
-        );
-        // The failure is account-scoped too, and it is a PERSISTENT claim
-        // rather than a transient one: an over-limit answer names the previous
-        // account's share counts, and leaving it up would show them under the
-        // new account for as long as its own listing takes to arrive — or for
-        // good, if that listing stalls. It goes with the rows it explains.
-        setShareReadFailure(null);
-        // What the reveal's lists said was about the previous account.
-        setOwed((current) => (current === null ? current : { ...current, shares: "waiting" }));
+      if (list.session(event)) {
         // The members dialog holds the previous account's picks and contacts.
         setSharePanelOpen(false);
         setGroupSettingsFor(null);
@@ -3670,20 +3006,11 @@ export function ChatsView(props: {
         setPoll(null);
         setPostSession((session) => session + 1);
         resetForWorkspace();
-        void refreshShares();
       }
-      // Same key, two moments. The changing phase refreshes nothing:
-      // mid-transition the credential cache is deliberately empty, and a
-      // listing issued now answers an authoritative signed-out that would
-      // clear the very rows the same-key rule preserved. The ready phase is
-      // adoption end — the one revalidation, now against the settled
-      // session, so invitations and revocations from during the reauth
-      // land.
-      if (!changed && phase === "ready") void refreshShares();
-      holdForSession(phase === "changing");
-      if (phase === "ready") void homeRefresh.current?.();
+      holdForSession(event.phase === "changing");
+      if (event.phase === "ready") void homeRefresh.current?.();
     });
-  }, [holdForSession, refreshShares, resetForWorkspace]);
+  }, [holdForSession, list, resetForWorkspace]);
 
   const submitShare = useCallback(
     async (channelId: string, input: { email: string; viewOnly: boolean }): Promise<boolean> => {
@@ -3705,7 +3032,7 @@ export function ChatsView(props: {
         if (token !== liveToken.current) return false;
         // Not awaited: the dialog clears its field now, so an address typed
         // while the list reloads is kept.
-        void refreshShares();
+        void list.read("shares");
         return true;
       } catch (error) {
         if (token !== liveToken.current) return false;
@@ -3713,13 +3040,13 @@ export function ChatsView(props: {
         return false;
       }
     },
-    [props.onError, refreshShares, shareReadFailure, workspaceId],
+    [list, props.onError, shareReadFailure, workspaceId],
   );
 
   const revokeShare = useCallback(
     async (shareId: string, member: string, group: string) => {
       const token = liveToken.current;
-      const session = sessionGeneration.current;
+      const account = list.get().account;
       try {
         const result = await bridge().revokeRelayShare({ shareId });
         props.shareRemovals?.removed({
@@ -3731,39 +3058,15 @@ export function ChatsView(props: {
             : `Access to ${group} had already ended for ${member}.`,
           restoredMessage: `Restored ${member} to ${group}.`,
           restored: () => {
-            if (token === liveToken.current) void refreshShares();
+            if (token === liveToken.current) void list.read("shares");
           },
         });
         if (token !== liveToken.current) return;
-        // The revocation landed, so apply it to the cached relay lane before
-        // asking the relay to confirm it. The follow-up listing can resolve
-        // unreachable, and the keep-cached rule would otherwise keep showing
-        // the removed person with a live Remove button. A local action takes
-        // its own ticket, so a listing issued before the revoke cannot put
-        // the row back; the refresh below is newer still and lands normally.
-        //
-        // Only under the session it started in: a revoke finishing after a
-        // switch would otherwise claim a new ticket in the new session's
-        // commit order and reject that session's own in-flight answer.
-        if (
-          session === sessionGeneration.current &&
-          claimLanes(["relayShares"], takeCommitTicket())
-        ) {
-          const revokedAtMs = Date.now();
-          setChannelShares((current) =>
-            current === null
-              ? current
-              : {
-                  ...current,
-                  granted: current.granted.map((row) =>
-                    row.shareId === shareId && row.revokedAtMs === null
-                      ? { ...row, revokedAtMs }
-                      : row,
-                  ),
-                },
-          );
-        }
-        await refreshShares();
+        // The revocation landed, so show it before the relay confirms it. The
+        // confirming read can resolve unreachable, and the cached rows would
+        // otherwise keep the removed person with a live Remove button.
+        list.revoked(shareId, account);
+        await list.read("shares");
       } catch (error) {
         if (token !== liveToken.current) return;
         const message = "dohc could not remove that person.";
@@ -3779,7 +3082,7 @@ export function ChatsView(props: {
         }
       }
     },
-    [claimLanes, props.onError, props.shareRemovals, refreshShares, takeCommitTicket, workspaceId],
+    [list, props.onError, props.shareRemovals, workspaceId],
   );
 
   // Only the relay's removed lane may say the owner did it. A grant that is
@@ -3807,13 +3110,13 @@ export function ChatsView(props: {
       try {
         await bridge().joinSharedChannel({ workspaceId, shareId });
         if (token !== liveToken.current) return;
-        await refreshOverview();
+        await askList();
       } catch (error) {
         if (token !== liveToken.current) return;
         props.onError(ipcErrorMessage(error, "dohc could not join that Group."), error);
       } finally {
         // Unconditional reset (the sendingRef/startingThreadRef precedent):
-        // refreshOverview bumps liveToken itself, so a token-equality check
+        // askList bumps liveToken itself, so a token-equality check
         // here can never pass after a successful join and would leave every
         // other Join button dead for the session. A workspace switch already
         // clears joiningShareId in its own effect, so resetting late is
@@ -3821,7 +3124,7 @@ export function ChatsView(props: {
         setJoiningShareId(null);
       }
     },
-    [joiningShareId, props.onError, refreshOverview, workspaceId],
+    [askList, joiningShareId, props.onError, workspaceId],
   );
 
   const leaveShared = useCallback(
@@ -3837,13 +3140,13 @@ export function ChatsView(props: {
           props.onNavCommand?.({ level: "channels" });
           setNav({ level: "channels" });
         }
-        await refreshOverview();
+        await askList();
       } catch (error) {
         if (token !== liveToken.current) return;
         props.onError(ipcErrorMessage(error, "dohc could not leave that Group."), error);
       }
     },
-    [props.onError, props.onNavCommand, refreshOverview, showDirectory, workspaceId],
+    [askList, props.onError, props.onNavCommand, showDirectory, workspaceId],
   );
 
   // Chats this person archived here. They leave the sidebar's lists for
@@ -3877,8 +3180,8 @@ export function ChatsView(props: {
     if (props.workspaces) pruneWorkspaceChatsCache(props.workspaces);
     const prev = prevScopeKey.current;
     prevScopeKey.current = cacheScopeKey;
-    if (cacheScopeKey && prev !== cacheScopeKey) void refreshOverview({ background: true });
-  }, [cacheScopeKey, props.workspaces, refreshOverview]);
+    if (cacheScopeKey && prev !== cacheScopeKey) void list.read("background");
+  }, [cacheScopeKey, list, props.workspaces]);
   useEffect(() => {
     if (
       !cacheScopeKey ||
@@ -3907,13 +3210,21 @@ export function ChatsView(props: {
 
   // A notice's Open can name an invitation that arrived after Chats last
   // listed it. Each reveal reads the shares again. That read, and any poll or
-  // activity pass after it, records into `owed`.
+  // activity pass after it, records into the listing's `invitation`, in the
+  // same render as the reveal.
+  const [revealed, setRevealed] = useState<ChatsInvitation | null>(null);
   useEffect(() => {
     if (revealInvitation === undefined) return;
-    owedFrom.current = { shareTicket: commitTicket.current };
-    setOwed({ reveal: revealInvitation, shares: "waiting" });
-    void refreshShares();
-  }, [refreshShares, revealInvitation]);
+    setRevealed(revealInvitation);
+    list.reveal();
+  }, [list, revealInvitation]);
+  const owed = useMemo(
+    () =>
+      revealed === null || listing.invitation === null
+        ? null
+        : { reveal: revealed, shares: listing.invitation },
+    [listing.invitation, revealed],
+  );
   const { onInvitationProgress, onShareRowMounted } = props;
   const owedReveal = owed?.reveal ?? null;
   // A row reports itself (ShareRowMark), so a report means the row is in the
@@ -4096,7 +3407,7 @@ export function ChatsView(props: {
   const [membersFor, setMembersFor] = useState<{
     workspaceId: string;
     channel: ChatChannelRecord;
-    session: number;
+    account: object;
   } | null>(null);
   type RowMenu = {
     workspaceId: string;
@@ -4132,7 +3443,7 @@ export function ChatsView(props: {
             setMembersFor({
               workspaceId,
               channel: rowMenu.channel,
-              session: sessionGeneration.current,
+              account: list.get().account,
             });
         },
         leave: () => {
@@ -4201,25 +3512,7 @@ export function ChatsView(props: {
         if (input.level) groupAccessChanged();
         if (token !== liveToken.current) return null;
         resetGroupForm();
-        setOverview((current) =>
-          current.status === "ready"
-            ? {
-                ...current,
-                channels: [
-                  ...current.channels.filter((channel) => channel.id !== result.channel.id),
-                  result.channel,
-                ],
-              }
-            : current,
-        );
-        // In the same update that shows the channel: a channel on screen with
-        // no answer in the lane is a locked channel. Registered as answered
-        // locally, so the read already in flight — issued before this channel
-        // existed, and therefore evicting to a view without it — keeps it.
-        if (result.channel.wireId) {
-          answerLocally(joinedOrder.current, workspaceId, result.channel.wireId);
-        }
-        setChannelShares((current) => answerCreatedChannel(current, result.channel));
+        list.created(result.channel);
         // The new group opens where any click on it would.
         openConversation({ level: "channel", channel: result.channel });
         return null;
@@ -4253,7 +3546,7 @@ export function ChatsView(props: {
         return message;
       }
     },
-    [resetGroupForm, openConversation, workspaceId, groupAccessChanged],
+    [list, resetGroupForm, openConversation, workspaceId, groupAccessChanged],
   );
   const closeGroupDialog = useCallback(() => {
     const failure = unreportedCreateFailure.current;
@@ -4302,11 +3595,11 @@ export function ChatsView(props: {
       setFeedPosts({});
       // Home's rows stay: the nav lists agents shared by other people from them, and
       // opening Home again reloads them before it paints.
-      void refreshOverview();
+      void askList();
     } else if (nav.level === "direct" || nav.level === "direct-new") {
       setNav({ level: "channels" });
     }
-  }, [nav, openChannel, props.onNavCommand, refreshOverview]);
+  }, [askList, nav, openChannel, props.onNavCommand]);
 
   const reactionsByMessage = useMemo(() => {
     const result = new Map<string, ChatReactionRecord[]>();
@@ -4600,7 +3893,7 @@ export function ChatsView(props: {
         ) : null
       ) : (
         <EmptyState icon={TriangleAlert} tone="danger" title={overview.message}>
-          <SecondaryButton onClick={() => void refreshOverview()}>Try again</SecondaryButton>
+          <SecondaryButton onClick={() => void askList()}>Try again</SecondaryButton>
         </EmptyState>
       );
     if (!otherWorkspacesSection) return state;
@@ -4698,7 +3991,7 @@ export function ChatsView(props: {
           }}
         />
       ) : null}
-      {membersFor && membersFor.session === sessionGeneration.current && channelShares !== null ? (
+      {membersFor && membersFor.account === listing.account && channelShares !== null ? (
         <ChatMembersDialog
           groupName={membersFor.channel.name}
           members={
@@ -4708,7 +4001,7 @@ export function ChatsView(props: {
           readFailure={shareReadFailure}
           blocked={grantedLaneIsOverLimit(shareReadFailure)}
           onAdd={(input) =>
-            membersFor.session === sessionGeneration.current
+            membersFor.account === list.get().account
               ? submitShare(membersFor.channel.id, input)
               : Promise.resolve(false)
           }
@@ -4719,7 +4012,7 @@ export function ChatsView(props: {
               membersFor.channel.name,
             )
           }
-          onRetryRead={() => void refreshShares()}
+          onRetryRead={() => void list.read("shares")}
           onClose={() => setMembersFor(null)}
         />
       ) : null}
@@ -4787,7 +4080,7 @@ export function ChatsView(props: {
               testId="chats-shares-unreadable"
               failure={shareReadFailure}
               stale={receivedNotJoined.length > 0}
-              onRetry={() => void refreshShares()}
+              onRetry={() => void list.read("shares")}
             />
           ) : null}
           <ul className="m-0 list-none p-0">
@@ -5764,7 +5057,7 @@ export function ChatsView(props: {
                   aria-haspopup="dialog"
                   aria-expanded={sharePanelOpen}
                   onClick={() => {
-                    setSharePanelSession(sessionGeneration.current);
+                    setSharePanelAccount(list.get().account);
                     setSharePanelOpen(true);
                   }}
                   className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-[12px] text-muted hover:bg-hover hover:text-ink"
@@ -5831,7 +5124,7 @@ export function ChatsView(props: {
             readFailure={shareReadFailure}
             blocked={shareGrantsBlocked}
             onAdd={(input) =>
-              sharePanelSession === sessionGeneration.current
+              sharePanelAccount === list.get().account
                 ? submitShare(nav.channel.id, input)
                 : Promise.resolve(false)
             }
@@ -5842,7 +5135,7 @@ export function ChatsView(props: {
                 nav.channel.name,
               )
             }
-            onRetryRead={() => void refreshShares()}
+            onRetryRead={() => void list.read("shares")}
             onClose={() => setSharePanelOpen(false)}
           />
         ) : null}

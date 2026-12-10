@@ -23,6 +23,19 @@ export interface ShareListing {
   sessionKey: string | null;
 }
 
+// Why a committed share read carried no rows. "unreachable" covers both a
+// relay that did not answer and a listing the IPC rejected outright: dohc
+// could not read it, and a retry is the honest next step. "over-limit" is the
+// answer that did arrive and that dohc cannot list — retrying repeats it
+// exactly, so the surface owes the count and the limit instead of a button.
+export type ShareReadFailure =
+  | { kind: "unreachable" }
+  | {
+      kind: "over-limit";
+      lanes: ReadonlyArray<{ lane: "granted" | "received"; rows: number }>;
+      limit: number;
+    };
+
 // What this surface is showing, and therefore the only channels it may ask
 // the joined lane about: the channels in the list, plus the invitations under
 // "Shared with you" (each one needs to know whether this workspace already
