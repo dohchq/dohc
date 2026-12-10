@@ -100,7 +100,12 @@ impl EngineService {
                 }
             };
             if changes {
-                sessions.clear_consents(&key, &events);
+                for id in sessions.clear_consents(&key) {
+                    events.emit(
+                        "ydoc.remoteUpdate",
+                        serde_json::json!({"sessionId":id,"resyncRequired":true}),
+                    );
+                }
                 open.actor.request_markdown_recovery();
                 events.emit_refusals_changed(&open.workspace_id);
             }

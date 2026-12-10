@@ -227,8 +227,16 @@ impl EngineService {
         workspace: &WorkspaceHandle,
         binding: &LiveObjectBinding,
     ) {
-        self.sessions
-            .ask_resync(&self.events, |session| session.bound_to(workspace, binding));
+        for session_id in self.sessions.scan(|session_id, session| {
+            session
+                .bound_to(workspace, binding)
+                .then(|| session_id.to_owned())
+        }) {
+            self.events.emit(
+                "ydoc.remoteUpdate",
+                json!({"sessionId":session_id,"resyncRequired":true}),
+            );
+        }
     }
 
     /// Waits its turn for room in the live budget. A call that takes the

@@ -69,9 +69,14 @@ impl EngineService {
             .map_err(map_runtime)?
             .map_err(map_owner_outbox)?;
         if status == OutsideChangeTake::Taken {
-            self.sessions.ask_resync(&self.events, |session| {
-                session.key == key && session.path == params.path
-            });
+            for id in self.sessions.scan(|id, session| {
+                (session.key == key && session.path == params.path).then(|| id.to_owned())
+            }) {
+                self.events.emit(
+                    "ydoc.remoteUpdate",
+                    json!({"sessionId": id, "resyncRequired": true}),
+                );
+            }
         }
         Ok(json!({ "status": status, "fileSha256": sha }))
     }

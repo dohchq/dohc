@@ -716,9 +716,15 @@ impl EngineService {
             if result.is_ok()
                 && let Some(workspace) = &workspace
             {
-                sessions.ask_resync(&events, |session| {
-                    session.bound_to(workspace, &registration.binding)
-                });
+                let binding = &registration.binding;
+                for id in sessions
+                    .scan(|id, session| session.bound_to(workspace, binding).then(|| id.to_owned()))
+                {
+                    events.emit(
+                        "ydoc.remoteUpdate",
+                        json!({"sessionId":id,"resyncRequired":true}),
+                    );
+                }
             }
             result
         });

@@ -10,7 +10,6 @@
 use crate::EngineService;
 use crate::capture_driver;
 use crate::capture_sink::SelfWriteSuppression;
-use crate::events::EngineEvents;
 use crate::events::emit_automation_claimed;
 use crate::lock;
 use crate::rpc::dispatch::initial_capture_phase_requires_fence;
@@ -52,7 +51,6 @@ use dohc_engine_runtime::YdocWriteState;
 use dohc_engine_runtime::actor::YdocCloseMaterialization;
 use dohc_engine_runtime::actor::YdocResyncState;
 use dohc_engine_runtime::actor::YdocSeedMaterialization;
-use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -98,21 +96,6 @@ impl LiveSessions {
 
     pub(super) fn contains(&self, session_id: &str) -> bool {
         self.map().contains_key(session_id)
-    }
-
-    /// Ask the editor of each matching session to resync from the note.
-    pub(super) fn ask_resync(
-        &self,
-        events: &EngineEvents,
-        mut matches: impl FnMut(&YdocSession) -> bool,
-    ) {
-        let ids = self.scan(|id, session| matches(session).then(|| id.to_owned()));
-        for id in ids {
-            events.emit(
-                "ydoc.remoteUpdate",
-                json!({"sessionId": id, "resyncRequired": true}),
-            );
-        }
     }
 
     pub(super) fn insert(&self, session_id: String, session: YdocSession) {
@@ -241,24 +224,17 @@ impl LiveSessions {
         }
     }
 
-    /// Drop the conversion consent of every session on `key` and ask each
-    /// to resync.
-    pub(super) fn clear_consents(&self, key: &DocKey, events: &EngineEvents) {
-        let ids: Vec<String> = self
-            .map()
+    /// Drop the conversion consent of every session on `key`. Says which
+    /// sessions those were.
+    pub(super) fn clear_consents(&self, key: &DocKey) -> Vec<String> {
+        self.map()
             .iter_mut()
             .filter(|(_, session)| session.key == *key)
             .map(|(id, session)| {
                 session.conversion_consent = None;
                 id.clone()
             })
-            .collect();
-        for id in ids {
-            events.emit(
-                "ydoc.remoteUpdate",
-                json!({"sessionId": id, "resyncRequired": true}),
-            );
-        }
+            .collect()
     }
 }
 

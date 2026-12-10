@@ -203,9 +203,15 @@ impl VersionFence {
         let events = self.events.clone();
         let handle = handle.clone();
         std::sync::Arc::new(move |key| {
-            sessions.ask_resync(&events, |session| {
-                session.workspace == handle && session.key == *key
+            let ids = sessions.scan(|id, session| {
+                (session.workspace == handle && session.key == *key).then(|| id.to_owned())
             });
+            for id in ids {
+                events.emit(
+                    "ydoc.remoteUpdate",
+                    json!({"sessionId":id,"resyncRequired":true}),
+                );
+            }
         })
     }
 
