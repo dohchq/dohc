@@ -1727,8 +1727,10 @@ describe("local app write attribution", () => {
       expect((await list(1)).status).toBe(200);
       // Each read of the approval row reads its app root's current approval once. The launch, routing and
       // dataset layers read it 4 times and the dataset host 5; this call read it 14 times before.
-      const rowReads = statements.mock.contexts.filter((statement) =>
-        statement.sourceSQL.includes("FROM local_app_roots WHERE app_root=?"),
+      const rowReads = statements.mock.contexts.filter(
+        (statement) =>
+          statement instanceof StatementSync &&
+          statement.sourceSQL.includes("FROM local_app_roots WHERE app_root=?"),
       ).length;
       expect(rowReads).toBeGreaterThan(0);
       expect(rowReads).toBeLessThanOrEqual(9);

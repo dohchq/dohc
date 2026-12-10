@@ -861,39 +861,37 @@ export function attachAppCollectionBroker(
         }
         fileMeta = parsedMeta;
       }
-      // An uncompressed body with a declared length in bounds is read whole; any other body streams
-      // under the cap.
-      const declared = response.headers.get("content-length");
-      let bytes: Uint8Array<ArrayBuffer>;
+      // Always enforce the response cap while streaming; reuse single-chunk buffers without copying.
+      const reader = response.body?.getReader();
+      if (!reader) {
+        reject(503);
+        return finish(503, false);
+      }
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      try {
+        while (true) {
+          const item = await reader.read();
+          if (closed) return;
+          if (item.done) break;
+          total += item.value.byteLength;
+          if (total > responseBytes) throw Error();
+          chunks.push(item.value);
+        }
+      } finally {
+        await reader.cancel().catch(() => {});
+      }
+      const single = chunks.length === 1 ? chunks[0]! : null;
+      let bytes: Uint8Array;
       if (
-        declared &&
-        /^\d{1,10}$/.test(declared) &&
-        Number(declared) <= responseBytes &&
-        !response.headers.has("content-encoding")
+        single &&
+        (!binaryFile ||
+          (single.buffer instanceof ArrayBuffer &&
+            single.byteOffset === 0 &&
+            single.byteLength === single.buffer.byteLength))
       ) {
-        bytes = new Uint8Array(await response.arrayBuffer());
-        if (closed) return;
-        if (bytes.byteLength > responseBytes) throw Error();
+        bytes = single;
       } else {
-        const reader = response.body?.getReader();
-        if (!reader) {
-          reject(503);
-          return finish(503, false);
-        }
-        const chunks: Uint8Array[] = [];
-        let total = 0;
-        try {
-          while (true) {
-            const item = await reader.read();
-            if (closed) return;
-            if (item.done) break;
-            total += item.value.byteLength;
-            if (total > responseBytes) throw Error();
-            chunks.push(item.value);
-          }
-        } finally {
-          await reader.cancel().catch(() => {});
-        }
         bytes = new Uint8Array(total);
         let offset = 0;
         for (const chunk of chunks) {

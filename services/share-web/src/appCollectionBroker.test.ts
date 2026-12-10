@@ -238,36 +238,54 @@ it("reports the bootstrap window activation and refuses one the app sends", asyn
     f.close();
   }
 });
-it("hands the host the JSON it measured and reads a reply of declared length whole", async () => {
+it("hands the host the JSON it measured and enforces response caps while streaming", async () => {
   const sent: [string, string | undefined][] = [];
-  const read = vi.spyOn(Response.prototype, "arrayBuffer");
-  const big = { text: "A".repeat(1024 * 1024) };
+  let pulledAfterCap = false;
   const f = harness(async (body, _signal, request: { activated: boolean; bodyJson?: string }) => {
     const { id } = body as { id: string };
     sent.push([JSON.stringify(id === "upload" ? undefined : body), request.bodyJson]);
-    const declared = (value: unknown, length = Buffer.byteLength(JSON.stringify(value))) =>
-      new Response(JSON.stringify(value), {
-        headers: { "content-type": "application/json", "content-length": String(length) },
+    if (id === "declared") {
+      const payload = JSON.stringify({ rows: ["é"] });
+      return new Response(payload, {
+        headers: {
+          "content-type": "application/json",
+          "content-length": String(Buffer.byteLength(payload)),
+        },
       });
-    if (id === "declared") return declared({ rows: ["é"] });
-    if (id === "understated") return declared(big, 2);
-    if (id === "overstated") return declared(big);
+    }
+    if (id === "understated") {
+      let step = 0;
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            step++;
+            if (step <= 2) controller.enqueue(new Uint8Array(512 * 1024));
+            else if (step === 3) controller.enqueue(new Uint8Array(1024));
+            else {
+              pulledAfterCap = true;
+              controller.close();
+            }
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      return new Response(stream, {
+        headers: { "content-type": "application/json", "content-length": "2" },
+      });
+    }
     return Response.json({ rows: ["streamed"] });
   });
   try {
     const list = (id: string) => f.request({ id, op: "collection.list", limit: 1 });
     expect(await list("declared")).toEqual({ id: "declared", ok: true, value: { rows: ["é"] } });
-    expect(read).toHaveBeenCalledTimes(1);
     expect(await list("streamed")).toEqual({
       id: "streamed",
       ok: true,
       value: { rows: ["streamed"] },
     });
-    expect(read).toHaveBeenCalledTimes(1);
-    // A reply past its cap is refused however its length is declared.
+    // A reply past its cap stops reading as soon as the cap is crossed even if Content-Length lied.
     expect((await list("understated")).status).toBe(503);
-    expect((await list("overstated")).status).toBe(503);
-    expect(read).toHaveBeenCalledTimes(2);
+    expect(pulledAfterCap).toBe(false);
     // An upload's bytes are not in its JSON, so the host builds its own request.
     await f.request({
       id: "upload",
@@ -277,10 +295,9 @@ it("hands the host the JSON it measured and reads a reply of declared length who
       contentType: "application/pdf",
       bytes: new Uint8Array([37, 80, 68, 70]).buffer,
     });
-    expect(sent).toHaveLength(5);
+    expect(sent).toHaveLength(4);
     for (const [json, bodyJson] of sent) expect(bodyJson).toBe(json);
   } finally {
-    read.mockRestore();
     f.close();
   }
 });
