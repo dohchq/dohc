@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -52,6 +53,20 @@ function fixture(t) {
   );
   return { root, put };
 }
+
+// The repository tracks .claude/skills as a link to a folder.
+test("a production string naming a folder reads a folder link it holds as the link", (t) => {
+  const { root, put } = fixture(t);
+  put("skills/one/SKILL.md", "one");
+  put("other/one/SKILL.md", "other");
+  mkdirSync(join(root, ".claude"));
+  symlinkSync("../skills", join(root, ".claude/skills"), "dir");
+  put("apps/desktop/src/main.mjs", 'export const home = ".claude";');
+  const before = artifactSourceFingerprint("desktop", root);
+  rmSync(join(root, ".claude/skills"));
+  symlinkSync("../other", join(root, ".claude/skills"), "dir");
+  assert.notEqual(artifactSourceFingerprint("desktop", root), before);
+});
 
 test("prepared engines transfer across checkout paths and still reject changed inputs", (t) => {
   const root = mkdtempSync(join(tmpdir(), "dohc-prepared-transfer-"));

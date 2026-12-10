@@ -980,8 +980,8 @@ import {
 } from "./agents/chatDispatchService";
 import { createOwedRunNotices } from "./agents/owedRunNotices";
 import { agentMemoryId, createAgentMemory } from "./agents/agentMemory";
-import { findToolThread, listToolThreads, type AgentTool } from "./agents/agentToolThreads";
-import { AGENT_TOOLS, launchProfile } from "./agents/agentToolCatalog";
+import { agentToolDriver } from "./agents/agentToolDriver";
+import { launchProfile, profileTool } from "./agents/agentToolCatalog";
 import {
   isAppImageBoot,
   isTemporaryMacAppPath,
@@ -5251,7 +5251,6 @@ const chatDispatchNotices = createChatDispatchNotices((event) => {
 // Settings share one, so a change waits for a write in progress.
 const agentMemory = createAgentMemory(() => join(stateDir(), "agent-memory.json"));
 const toolThreadStores = { env: process.env };
-const toolName = (tool: AgentTool) => AGENT_TOOLS.find((entry) => entry.id === tool)!.name;
 // Each saved Claude Code, Codex, or OpenCode agent and the id its thread here
 // is kept under. Any other memory record holds no thread.
 async function threadKeepers(rootPath: string): Promise<Map<string, string>> {
@@ -14141,7 +14140,7 @@ function registerIpcHandlers(): void {
       });
     },
     listAgentToolThreads: async ({ workspaceId, tool, titleContains }, { operation }) =>
-      listToolThreads(tool, operation.workspace.rootPath, toolThreadStores, {
+      agentToolDriver(tool).listThreads(operation.workspace.rootPath, toolThreadStores, {
         ...(titleContains ? { titleContains } : {}),
         held: new Set(
           (
@@ -14157,8 +14156,7 @@ function registerIpcHandlers(): void {
       const { profile, memoryId } = await toolThreadAgent(agentId, rootPath);
       const held = await agentMemory.held(workspaceId, agentId, memoryId);
       if (!held?.started) return { threadId: null };
-      const found = await findToolThread(
-        profile.tool,
+      const found = await agentToolDriver(profile.tool).findThread(
         rootPath,
         held.sessionId,
         toolThreadStores,
@@ -14169,7 +14167,7 @@ function registerIpcHandlers(): void {
       if (held.running) return { threadId: null };
       return {
         threadId: held.sessionId,
-        problem: `${toolName(profile.tool)} no longer has this conversation. The next message starts a new one.`,
+        problem: `${profileTool(profile.tool).name} no longer has this conversation. The next message starts a new one.`,
       };
     },
     chooseAgentToolThread: async (
@@ -14184,9 +14182,11 @@ function registerIpcHandlers(): void {
       if (profile.tool !== tool) throw new Error("This agent no longer runs with this tool.");
       if (
         threadId !== null &&
-        !(await findToolThread(tool, rootPath, threadId, toolThreadStores, true))
+        !(await agentToolDriver(tool).findThread(rootPath, threadId, toolThreadStores, true))
       )
-        throw new Error(`${toolName(tool)} has no such conversation in this workspace's folder.`);
+        throw new Error(
+          `${profileTool(tool).name} has no such conversation in this workspace's folder.`,
+        );
       await agentMemory.choose({
         workspaceId,
         agentId,

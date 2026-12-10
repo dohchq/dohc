@@ -24,6 +24,10 @@ describe("agent tool cards", () => {
       expect(profileTool(tool).threadMissing(missing[writer], thread[tool])).toBe(writer === tool);
   });
 
+  it("hears OpenCode's words only for an OpenCode session", () => {
+    expect(profileTool("opencode").threadMissing(missing.opencode, uuid)).toBe(false);
+  });
+
   it("keeps an OpenCode session whose run said Session not found after it started", () => {
     expect(
       profileTool("opencode").threadMissing(`${started.opencode}Session not found\n`, ses),

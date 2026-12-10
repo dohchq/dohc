@@ -8,6 +8,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   statSync,
   writeFileSync,
   unlinkSync,
@@ -244,8 +245,12 @@ export function sourceFingerprint(
         bytes = readFileSync(join(root, path));
         contents.set(path, bytes);
       } catch (error) {
-        if (error.code !== "ENOENT") throw error;
-        bytes = "<deleted>";
+        if (error.code === "EISDIR") {
+          // Git tracks a link to a folder, such as .claude/skills, as the link's text.
+          bytes = readlinkSync(join(root, path));
+          contents.set(path, bytes);
+        } else if (error.code === "ENOENT") bytes = "<deleted>";
+        else throw error;
       }
     }
     hash.update(bytes);

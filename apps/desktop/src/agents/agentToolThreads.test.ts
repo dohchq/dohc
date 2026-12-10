@@ -3,7 +3,13 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { createTestScratch } from "../workspaces/testTemp";
-import { findToolThread, listToolThreads } from "./agentToolThreads";
+import type { ProfileTool } from "./agentToolCatalog";
+import { agentToolDriver, type AgentToolDriver } from "./agentToolDriver";
+
+const listToolThreads = (tool: ProfileTool, ...rest: Parameters<AgentToolDriver["listThreads"]>) =>
+  agentToolDriver(tool).listThreads(...rest);
+const findToolThread = (tool: ProfileTool, ...rest: Parameters<AgentToolDriver["findThread"]>) =>
+  agentToolDriver(tool).findThread(...rest);
 
 const ids = {
   mine: "6f1c2b9e-1d2a-4c3b-8e4f-5a6b7c8d9e01",
