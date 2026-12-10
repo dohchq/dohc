@@ -3016,6 +3016,17 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return workspaceSecretStorage.replaceWorkspaceSecretSeal(this, seal, next);
   }
 
+  listIncomingWebhookSigningSeals() {
+    return incomingWebhookStorage.listIncomingWebhookSigningSeals(this);
+  }
+
+  replaceIncomingWebhookSigningSeal(
+    seal: incomingWebhookStorage.IncomingWebhookSigningSeal,
+    signingJson: string,
+  ) {
+    return incomingWebhookStorage.replaceIncomingWebhookSigningSeal(this, seal, signingJson);
+  }
+
   listWorkspaceHttpStepApprovals(workspaceId: string) {
     return outboundWebhookStorage.listWorkspaceHttpStepApprovals(this, workspaceId);
   }

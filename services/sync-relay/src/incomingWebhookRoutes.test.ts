@@ -28,6 +28,11 @@ import {
 } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
 import {
+  resealWorkspaceSecrets,
+  workspaceSecretKeyring,
+  type WorkspaceSecretKeyring,
+} from "./workspaceSecretCrypto";
+import {
   MAX_INCOMING_WEBHOOK_DRAIN_ATTEMPTS,
   INCOMING_WEBHOOK_RETRY_BASE_MS,
 } from "./storage/incomingWebhooks";
@@ -1975,7 +1980,11 @@ describe("signed incoming webhooks", () => {
     );
     const again = await send(resent, stripeHeader(resent, now() + 60));
     expect(again.status).toBe(202);
-    expect(await again.json()).toMatchObject({ deduplicated: true });
+    expect(await again.json()).toEqual({
+      ok: true,
+      deliveryId: first.deliveryId,
+      deduplicated: true,
+    });
 
     const other = checkoutCompleted
       .replace("evt_1QhJ2kLmN3oP4qR5sT6uV7wX", "evt_2other")
@@ -2043,6 +2052,45 @@ describe("signed incoming webhooks", () => {
     expect(await (await sendNote("note.deleted")).json()).toEqual({ ok: true, ignored: true });
     expect((await sendNote("note.created")).status).toBe(202);
     expect(deliveries(storage)).toBe(4);
+  });
+
+  it("reseals signing secrets under a new relay key so the old key can be removed", async () => {
+    const { storage } = await setup();
+    const newKey = "n".repeat(32);
+    const rotated = workspaceSecretKeyring({ linkKey: LINK_KEY, secretKeys: `v1:${newKey}` })!;
+    const newOnly = workspaceSecretKeyring({ linkKey: null, secretKeys: `v1:${newKey}` })!;
+    const handlerWith = (secretKeyring: WorkspaceSecretKeyring) =>
+      testHandler(storage, {
+        nowMs: () => 1_760_000_000_000,
+        relayPublicOrigin: "https://sync.example.com",
+        resolvePhoneCapableAccountSession: resolveDesktopOrOtherSession,
+        automationServer: { label: "dohc server" },
+        secretKeyring,
+      });
+    const secret = "rotate-secret-0123456789";
+    const { token } = await createSigned(
+      handlerWith(workspaceSecretKeyring({ linkKey: LINK_KEY })!),
+      {
+        signing: { scheme: "hmac-sha256", secret },
+      },
+    );
+    const post = (handler: ReturnType<typeof testHandler>, body: string) =>
+      handler(
+        publicHookRequest(token, {
+          headers: { "content-type": "text/plain", "x-webhook-signature": hmac(secret, body) },
+          body,
+        }),
+      );
+    expect((await post(handlerWith(newOnly), "before")).status).toBe(503);
+
+    expect(resealWorkspaceSecrets(storage, rotated)).toEqual({
+      resealed: 1,
+      current: 0,
+      unreadable: 0,
+      changed: 0,
+    });
+    expect((await post(handlerWith(newOnly), "after")).status).toBe(202);
+    expect(resealWorkspaceSecrets(storage, rotated)).toMatchObject({ resealed: 0, current: 1 });
   });
 
   it("answers 503 when a webhook's sealed secret can't be opened, and never opens it for another webhook", async () => {

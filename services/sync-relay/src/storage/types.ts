@@ -2231,6 +2231,11 @@ export interface SyncRelayStorage {
     seal: import("./workspaceSecrets").WorkspaceSecretSeal,
     next: { readonly keyId: string; readonly sealedValue: string },
   ): boolean;
+  listIncomingWebhookSigningSeals(): import("./incomingWebhooks").IncomingWebhookSigningSeal[];
+  replaceIncomingWebhookSigningSeal(
+    seal: import("./incomingWebhooks").IncomingWebhookSigningSeal,
+    signingJson: string,
+  ): boolean;
   listWorkspaceHttpStepApprovals(workspaceId: string): string[];
   hasWorkspaceHttpStepApproval(workspaceId: string, approvalDigest: string): boolean;
   approveWorkspaceHttpStep(

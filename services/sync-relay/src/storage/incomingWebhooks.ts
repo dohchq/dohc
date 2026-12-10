@@ -1210,6 +1210,8 @@ export type EnqueueIncomingWebhookDeliveryResult =
       readonly workspaceId?: string;
       readonly webhookName?: string;
       readonly collectionPath?: string;
+      /** On an idempotency conflict, the delivery that already holds the key. */
+      readonly deliveryId?: string;
       readonly current?: number;
       readonly limit?: number;
     };
@@ -1331,7 +1333,11 @@ export function enqueueIncomingWebhookDelivery(
             ownerUserId,
           };
         }
-        return { ok: false, reason: "idempotency-conflict" };
+        return {
+          ok: false,
+          reason: "idempotency-conflict",
+          deliveryId: String(existing.delivery_id),
+        };
       }
     }
 
@@ -2038,4 +2044,46 @@ export function workspacesWithIncomingWebhooks(storage: StorageContext): string[
       const owner = workspaceOwnerOf(storage, workspaceId);
       return owner !== null && !accountIsFenced(storage, owner);
     });
+}
+
+export interface IncomingWebhookSigningSeal {
+  readonly workspaceId: string;
+  readonly webhookId: string;
+  readonly signingJson: string;
+}
+
+/** Every signed webhook's sealed secret, for resealing under a new relay key. */
+export function listIncomingWebhookSigningSeals(
+  storage: StorageContext,
+): IncomingWebhookSigningSeal[] {
+  return storage.db
+    .prepare(
+      `SELECT workspace_id, webhook_id, signing_json FROM sync_relay_incoming_webhooks
+         WHERE signing_json IS NOT NULL ORDER BY webhook_id`,
+    )
+    .all()
+    .map((row) => ({
+      workspaceId: String(row.workspace_id),
+      webhookId: String(row.webhook_id),
+      signingJson: String(row.signing_json),
+    }));
+}
+
+/** Moves one webhook to a new seal, unless its signing changed since `seal` was read. */
+export function replaceIncomingWebhookSigningSeal(
+  storage: StorageContext,
+  seal: IncomingWebhookSigningSeal,
+  signingJson: string,
+): boolean {
+  const delta =
+    Buffer.byteLength(signingJson, "utf8") - Buffer.byteLength(seal.signingJson, "utf8");
+  return (
+    storage.db
+      .prepare(
+        `UPDATE sync_relay_incoming_webhooks
+            SET signing_json = ?, storage_bytes = storage_bytes + ?
+          WHERE webhook_id = ? AND signing_json = ?`,
+      )
+      .run(signingJson, delta, seal.webhookId, seal.signingJson).changes === 1
+  );
 }

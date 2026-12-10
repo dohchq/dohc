@@ -170,19 +170,51 @@ export interface WorkspaceSecretResealCounts {
   readonly changed: number;
 }
 
+function parseSigningSeal(json: string): { keyId: string; sealed: string } | null {
+  try {
+    const value = JSON.parse(json) as { keyId?: unknown; sealed?: unknown };
+    return typeof value.keyId === "string" && typeof value.sealed === "string"
+      ? (value as { keyId: string; sealed: string })
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Seals every workspace secret under the keyring's active key, and checks that
- * the ones already under it open. A secret no configured key opens is left as
- * it is and counted as unreadable.
+ * Seals every workspace secret and incoming webhook signing secret under the
+ * keyring's active key, and checks that the ones already under it open. A
+ * secret no configured key opens is left as it is and counted as unreadable.
  */
 export function resealWorkspaceSecrets(
-  storage: Pick<SyncRelayStorage, "listWorkspaceSecretSeals" | "replaceWorkspaceSecretSeal">,
+  storage: Pick<
+    SyncRelayStorage,
+    | "listWorkspaceSecretSeals"
+    | "replaceWorkspaceSecretSeal"
+    | "listIncomingWebhookSigningSeals"
+    | "replaceIncomingWebhookSigningSeal"
+  >,
   keyring: WorkspaceSecretKeyring,
 ): WorkspaceSecretResealCounts {
   let resealed = 0;
   let current = 0;
   let unreadable = 0;
   let changed = 0;
+  for (const seal of storage.listIncomingWebhookSigningSeals()) {
+    const signing = parseSigningSeal(seal.signingJson);
+    const aad = (keyId: string) => incomingWebhookSigningAad({ ...seal, keyId });
+    const plaintext =
+      signing && unsealWithKeyring(keyring, signing.keyId, aad(signing.keyId), signing.sealed);
+    if (!signing || plaintext === null) unreadable += 1;
+    else if (signing.keyId === keyring.activeId) current += 1;
+    else {
+      const keyId = keyring.activeId;
+      const sealed = sealWithKeyring(keyring, keyId, aad(keyId), plaintext);
+      const next = JSON.stringify({ ...signing, keyId, sealed });
+      if (storage.replaceIncomingWebhookSigningSeal(seal, next)) resealed += 1;
+      else changed += 1;
+    }
+  }
   for (const seal of storage.listWorkspaceSecretSeals()) {
     const plaintext = unsealWorkspaceSecret({ ...seal, sealed: seal.sealedValue, keyring });
     if (plaintext === null) {

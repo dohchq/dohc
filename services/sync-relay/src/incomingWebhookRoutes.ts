@@ -557,7 +557,10 @@ export function createIncomingWebhookRoutes(options: {
         case "idempotency-conflict":
           // Stripe re-sends an event with fields such as pending_webhooks changed; it's still that event.
           if (deliveryKey === nativeDeliveryKey)
-            return webhookJson({ ok: true, deduplicated: true }, 202);
+            return webhookJson(
+              { ok: true, deliveryId: queued.deliveryId, deduplicated: true },
+              202,
+            );
           return webhookJson(
             { ok: false, error: "idempotency key already used with a different payload" },
             409,

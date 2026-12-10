@@ -701,7 +701,7 @@ The first key seals new secrets. Every listed key, and `DOHC_RELAY_LINK_KEY`, op
    ```
 
 3. Run `node tools/self-host/bootstrap.mjs start`.
-   At startup the relay reseals every secret under the first key and logs a line like this:
+   At startup the relay reseals every secret, including incoming webhook signing secrets, under the first key and logs a line like this:
 
    ```text
    [sync-relay] workspace secrets on key secrets-2026-12: 12 resealed, 0 already current, 0 unreadable, 0 changed while resealing
