@@ -1,30 +1,73 @@
 import { z } from "zod";
-
-// Claude Code flags that read a file or folder.
-const CLAUDE_PATH_FLAGS = new Set([
-  "--settings",
-  "--mcp-config",
-  "--plugin-dir",
-  "--add-dir",
-  "--system-prompt-file",
-  "--append-system-prompt-file",
-  "--agents",
-  "--debug-file",
-]);
+import type { ProbeOutput } from "./agentToolProbe";
+import { claudeCodeTool } from "./claudeCodeTool";
+import { codexTool } from "./codexTool";
+import { openCodeTool } from "./openCodeTool";
 
 // The tools dohc starts with its own flags.
 export const PROFILE_TOOLS = ["claude", "codex", "opencode"] as const;
 export type ProfileTool = (typeof PROFILE_TOOLS)[number];
 
-// The only flags of the person's own an OpenCode run takes. OpenCode keeps
-// every copy of a repeated flag, so one that dohc sets too would break the run.
-const OPENCODE_OWN_FLAG = /^(-m|--model|--variant|--thinking)(=|$)/u;
 // A tool's own id for a conversation: a UUID in Claude Code and Codex, and
 // `ses_` and 26 letters and digits in OpenCode.
 export const ToolSessionId = z.union([z.uuid(), z.string().regex(/^ses_[0-9A-Za-z]{26}$/u)]);
-// The name of the MCP server and the agent an OpenCode run gets. A person's
-// own `dohc` server, from adding dohc to OpenCode, keeps its name.
-export const OPENCODE_RUN_NAME = "dohc-run";
+
+/** What dohc knows about a tool it detects. Settings and the renderer read it, so it needs no Node. */
+export interface AgentToolCard {
+  id: AgentToolId;
+  name: string;
+  command: string;
+  authArgs: readonly string[];
+  permissions: string;
+  /** Whether the tool's sign-in check, run with authArgs, says it is signed in. */
+  auth(output: ProbeOutput): AgentToolDetection["auth"];
+}
+
+/** A tool dohc starts with its own flags. Its Node side is the runner's (chatRunnerProcess.ts). */
+export interface ProfileToolCard extends AgentToolCard {
+  id: ProfileTool;
+  /** The line under the command field: what dohc adds when it starts the command. */
+  hint: string;
+  /** The oldest version dohc starts, or null for any version the tool prints. */
+  minVersion: string | null;
+  /** The first rule of this tool's that the person's own flags break, after the shared rules. */
+  flagsProblem(flags: readonly string[]): string | null;
+  /** The arguments after the program. `own` is already empty for a read-only run. */
+  arguments(run: {
+    own: readonly string[];
+    runArguments: readonly string[];
+    readOnly: boolean;
+    shell: boolean;
+    memory?: { sessionId: string; resume: boolean };
+  }): string[];
+  /** The name of dohc's MCP server in a run. */
+  serverName: string;
+  /** What the run's prompt says about the workspace's instruction files. */
+  instructions: string;
+  /** The workspace folder and launch flags pick the tool's thread, so changing them starts a new one. */
+  threadFollowsLaunch: boolean;
+  /** On Windows, the run leaves the app execution alias folders out of its PATH. */
+  skipsWindowsAppAliases: boolean;
+  /** The end of a resumed run's log, which this tool wrote, says it no longer has `threadId`. */
+  threadMissing(logEnd: string, threadId: string): boolean;
+  /** The id this tool gave a new thread, from the start of its log. Absent: dohc's own id stands. */
+  namedThread?(logStart: string): string | null;
+}
+
+const PROFILE_TOOL_CARDS: Record<ProfileTool, ProfileToolCard> = {
+  claude: claudeCodeTool,
+  codex: codexTool,
+  opencode: openCodeTool,
+};
+
+export function profileTool(tool: ProfileTool): ProfileToolCard {
+  return PROFILE_TOOL_CARDS[tool];
+}
+
+const profileCard = (tool: string): ProfileToolCard | undefined =>
+  (PROFILE_TOOLS as readonly string[]).includes(tool)
+    ? PROFILE_TOOL_CARDS[tool as ProfileTool]
+    : undefined;
 
 export const AgentLaunchProfile = z
   .object({
@@ -50,8 +93,8 @@ export type AgentLaunchProfile = z.infer<typeof AgentLaunchProfile>;
 
 // The first rule the person's own flags break. Saving and each run refuse
 // them. Own flags start with a flag, so none is read as a subcommand. A bare
-// -- would turn dohc's flags after them into prompt text. A last path flag
-// would take dohc's next argument as a path in the workspace.
+// -- would turn dohc's flags after them into prompt text. Each tool then has
+// its own rules.
 export function ownFlagsProblem(profile: {
   tool: string;
   arguments?: readonly string[];
@@ -60,22 +103,7 @@ export function ownFlagsProblem(profile: {
   if (flags.length > 0 && !/^-[^-]|^--./u.test(flags[0]!))
     return "The first word after the program must be a flag, such as --model.";
   if (flags.includes("--")) return "Its flags cannot include a bare --.";
-  if (profile.tool === "claude" && CLAUDE_PATH_FLAGS.has(flags.at(-1) ?? ""))
-    return "Its last flag needs a file or folder after it.";
-  if (
-    profile.tool === "opencode" &&
-    flags.some((flag) => flag.startsWith("-") && !OPENCODE_OWN_FLAG.test(flag))
-  )
-    return "Its flags can only be --model, --variant, and --thinking.";
-  if (profile.tool === "opencode" && /^(-m|--model|--variant)$/u.test(flags.at(-1) ?? ""))
-    return "Its last flag needs a value after it.";
-  // OpenCode reads a repeated flag as a list, and a run then fails.
-  const names = flags
-    .filter((flag) => flag.startsWith("-"))
-    .map((flag) => flag.split("=")[0]!.replace(/^-m$/u, "--model"));
-  if (profile.tool === "opencode" && new Set(names).size < names.length)
-    return "Each of its flags can appear only once.";
-  return null;
+  return profileCard(profile.tool)?.flagsProblem(flags) ?? null;
 }
 
 // How dohc starts an agent: a tool it knows, or the person's own command.
@@ -136,18 +164,12 @@ export function commandFlagsProblem(command: string, current?: AgentLaunchProfil
   }
 }
 
-const OWN_FLAGS_HINT = "Flags you add apply only to runs you start, and can change what dohc adds.";
-
 /** The line under a command field: what dohc adds when it starts the command. */
 export function launchCommandHint(launch: AgentLaunch | null): string {
-  const tool = launch ? launchProfile(launch)?.tool : undefined;
-  return tool === "claude"
-    ? `dohc adds its reply tool. The conversation arrives through stdin. ${OWN_FLAGS_HINT}`
-    : tool === "opencode"
-      ? "dohc adds its reply tool and permissions. The conversation arrives through stdin. Flags you add apply only to runs you start."
-      : tool === "codex"
-        ? `dohc adds its reply tool and sandbox. The conversation arrives through stdin. ${OWN_FLAGS_HINT}`
-        : "dohc runs this command as typed. The conversation arrives through stdin.";
+  const profile = launch ? launchProfile(launch) : undefined;
+  return profile
+    ? profileTool(profile.tool).hint
+    : "dohc runs this command as typed. The conversation arrives through stdin.";
 }
 export type AgentToolId = "claude" | "codex" | "opencode" | "cursor";
 
@@ -156,18 +178,14 @@ export type AgentToolId = "claude" | "codex" | "opencode" | "cursor";
 export const AGENTS_RESTRICTED_MESSAGE =
   "In Restricted Mode, dohc does not start agents in this workspace.";
 
-// The oldest Claude Code and OpenCode dohc starts. dohc checks it in Settings
-// and again before each run. OpenCode's is the one whose settings and
-// permissions dohc's runs were checked against.
-export const MIN_VERSIONS: Partial<Record<AgentToolId, string>> = {
-  claude: "2.1.316",
-  opencode: "1.19.6",
-};
-
+// dohc checks a tool's minVersion in Settings and again before each run.
+// OpenCode's is the one whose settings and permissions dohc's runs were checked against.
 export function supportsAgentProfile(tool: AgentToolId, version: string | null): boolean {
-  if (tool === "codex") return version !== null;
-  const least = MIN_VERSIONS[tool];
-  if (!least || !version) return false;
+  const card = profileCard(tool);
+  if (!card) return false;
+  const least = card.minVersion;
+  if (least === null) return version !== null;
+  if (!version) return false;
   const match = /^(\d+)\.(\d+)\.(\d+)$/u.exec(version);
   if (!match) return false;
   const [major, minor, patch] = match.slice(1).map(Number) as [number, number, number];
@@ -179,51 +197,39 @@ export function supportsAgentProfile(tool: AgentToolId, version: string | null):
       : patch >= minPatch;
 }
 
+// dohc detects Cursor but does not start it yet.
+const cursorTool = {
+  id: "cursor",
+  name: "Cursor",
+  command: "cursor-agent",
+  authArgs: ["status", "--format", "json"],
+  permissions: "Not supported in dohc yet",
+  auth(output) {
+    try {
+      const value: unknown = JSON.parse(output.stdout);
+      if (typeof value === "object" && value !== null && "isAuthenticated" in value) {
+        if (value.isAuthenticated === true && output.exitCode === 0) return "signed-in";
+        if (value.isAuthenticated === false) return "signed-out";
+      }
+    } catch {
+      /* Older versions may not support JSON status. */
+    }
+    return "unknown";
+  },
+} as const satisfies AgentToolCard;
+
 export const AGENT_TOOLS = [
-  {
-    id: "claude",
-    name: "Claude Code",
-    command: "claude",
-    authArgs: ["auth", "status"],
-    permissions:
-      "Edits workspace files and uses dohc's tools without asking. Commands follow the Commands setting. Other actions use your Claude permissions; approval requests are denied.",
-  },
-  {
-    id: "codex",
-    name: "Codex",
-    command: "codex",
-    authArgs: ["login", "status"],
-    permissions: "Workspace-write sandbox. Runs without approval prompts.",
-  },
-  {
-    id: "opencode",
-    name: "OpenCode",
-    command: "opencode",
-    authArgs: ["auth", "list", "--pure"],
-    permissions:
-      "Edits workspace files and uses dohc's tools without asking. Commands follow the Commands setting. Other actions are refused.",
-  },
-  {
-    id: "cursor",
-    name: "Cursor",
-    command: "cursor-agent",
-    authArgs: ["status", "--format", "json"],
-    permissions: "Not supported in dohc yet",
-  },
-] as const;
+  claudeCodeTool,
+  codexTool,
+  openCodeTool,
+  cursorTool,
+] as const satisfies readonly AgentToolCard[];
 
 // runArguments holds what one run adds: the dohc MCP server it replies
-// through and, for Codex, its sandbox and trust (codexRunConfig.ts). The
-// person's own flags come right after the subcommand, so where they set an
-// option dohc sets too, dohc's later one wins. A reply-only run leaves them
-// out, as it leaves out the person's saved approvals and hooks.
-// A read-only Claude Code run has only the built-in tools that read and only
-// the run's dohc server; a read-only Codex run gets that from codexRunConfig,
-// and loads none of the person's saved command rules. `codex mcp list`
-// takes no --ignore-rules, so it stays out of runArguments.
-// On Windows, Claude Code runs commands through a separate PowerShell tool.
-const setsCodexFolder = (flag: string) => /^(-C|--cd)(=|$)|^-C./u.test(flag);
-
+// through and anything else its tool needs. The person's own flags come right
+// after the subcommand, so where they set an option dohc sets too, dohc's
+// later one wins. A reply-only run leaves them out, as it leaves out the
+// person's saved approvals and hooks.
 export function agentProfileArguments(
   profile: AgentLaunchProfile,
   runArguments: readonly string[] = [],
@@ -231,87 +237,13 @@ export function agentProfileArguments(
   shell = false,
   memory?: { sessionId: string; resume: boolean },
 ): string[] {
-  const own = readOnly ? [] : (profile.arguments ?? []);
-  // If the person's last flag needs a value, it takes the next argument. That
-  // argument repeats one dohc sets again later, so a name or number taking it
-  // changes nothing. A path flag can't be last (CLAUDE_PATH_FLAGS).
-  const repeat =
-    own.length === 0
-      ? []
-      : [profile.tool === "claude" ? "--setting-sources=user" : "--config=approval_policy=never"];
-  // A Claude Code run loads only the person's own Claude Code settings, none from the workspace.
-  // In CLI rules, / anchors at the primary working directory. Bare Edit matches every path.
-  // mcp__dohc allows every tool the run's dohc server offers.
-  // --restricted drops the person's settings files too, and with them their
-  // hooks and plugins; --disable-slash-commands drops their skills.
-  const claudeTools = readOnly
-    ? [
-        "--strict-mcp-config",
-        "--restricted",
-        "--disable-slash-commands",
-        "--tools",
-        "Read,Grep,Glob",
-        "--allowedTools",
-        "mcp__dohc",
-      ]
-    : [
-        "--allowedTools",
-        "Edit(/**)",
-        "mcp__dohc",
-        ...(shell ? ["Bash", "PowerShell"] : []),
-        "--disallowedTools",
-        "Edit(/.dohc/**)",
-        "Edit(/.codex/**)",
-      ];
-  // An OpenCode run gets its server and rules through its environment
-  // (chatRunnerProcess.ts). Each event it prints names its session.
-  if (profile.tool === "opencode")
-    return [
-      "run",
-      ...own,
-      "--format",
-      "json",
-      "--agent",
-      OPENCODE_RUN_NAME,
-      ...(memory?.resume ? ["--session", memory.sessionId] : []),
-      ...runArguments,
-    ];
-  // Codex prints events with --json. Its other output repeats the prompt, the whole thread, into the run log.
-  return profile.tool === "claude"
-    ? [
-        "-p",
-        ...own,
-        ...repeat,
-        "--permission-prompts",
-        "none",
-        ...(memory
-          ? [memory.resume ? "--resume" : "--session-id", memory.sessionId]
-          : ["--no-session-persistence"]),
-        "--setting-sources",
-        "user",
-        ...runArguments,
-        ...claudeTools,
-      ]
-    : [
-        "exec",
-        ...own,
-        ...repeat,
-        "--config",
-        "approval_policy=never",
-        // Without --cd, Codex resumes in the folder the conversation last ran in.
-        // It refuses a second one, so the person's own folder wins.
-        ...(memory?.resume
-          ? [...(own.some(setsCodexFolder) ? [] : ["--cd", "."]), "resume", memory.sessionId]
-          : []),
-        ...runArguments,
-        ...(readOnly ? ["--ignore-rules"] : []),
-        "--skip-git-repo-check",
-        // A remembering run keeps dohc's chats out of Codex's memories of the person's other work.
-        // Codex applies --config after --disable, and the last --config wins over the person's own.
-        ...(memory ? ["--config", "features.memories=false"] : ["--ephemeral"]),
-        "--json",
-        "-",
-      ];
+  return profileTool(profile.tool).arguments({
+    own: readOnly ? [] : (profile.arguments ?? []),
+    runArguments,
+    readOnly,
+    shell,
+    memory,
+  });
 }
 
 // Double quotes group, and a backslash escapes only a double quote or

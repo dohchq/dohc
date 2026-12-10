@@ -7,13 +7,12 @@ import {
 } from "../ipc/bridgeContract";
 import {
   AGENTS_RESTRICTED_MESSAGE,
-  AGENT_TOOLS,
   launchCommand,
   launchProfile,
-  MIN_VERSIONS,
-  OPENCODE_RUN_NAME,
+  profileTool,
   supportsAgentProfile,
   type AgentLaunchProfile,
+  type ProfileToolCard,
 } from "./agentToolCatalog";
 import { NOTICE_BODY_MAX_CHARS, NOTICE_TITLE_MAX_CHARS } from "@dohc/workspace-contracts/relay";
 import { cutText } from "@dohc/workspace-contracts/names";
@@ -359,6 +358,8 @@ interface LiveRun {
   agentName: string;
   child: RunnerProcess;
   logPath: string;
+  // The run's tool, or null for the person's own command.
+  tool: ProfileToolCard | null;
   memory: MemoryTurn | null;
   // Settles the session once, before the next run can take it.
   endMemory: () => Promise<void>;
@@ -445,10 +446,9 @@ function replyCommand(threadId: string, body: string): string {
   return `dohc chat reply ${threadId} --as-agent "${body}"`;
 }
 
-// The name of dohc's MCP server in a run. An OpenCode run's has its own name
-// (agentToolCatalog.ts).
+// The name of dohc's MCP server in a run.
 const serverName = (tool: AgentLaunchProfile["tool"] | undefined) =>
-  tool === "opencode" ? OPENCODE_RUN_NAME : "dohc";
+  tool ? profileTool(tool).serverName : "dohc";
 
 function replyToolCall(
   threadId: string,
@@ -459,7 +459,7 @@ function replyToolCall(
 }
 
 // A Claude Code run loads only the person's own Claude Code settings
-// (agentToolCatalog.ts), a Codex run doesn't trust the workspace
+// (claudeCodeTool.ts), a Codex run doesn't trust the workspace
 // (codexRunConfig.ts), and an OpenCode run loads none of the workspace's
 // OpenCode settings (chatRunnerProcess.ts). All leave out the workspace's
 // instruction files. Every tool's profile refuses anything that needs approval, so the run hears
@@ -475,14 +475,7 @@ function buildRunnerPrompt(
   dohcTools: RunDohcTools,
 ): string {
   const form = replyFormFor(tool);
-  const instructionsFile =
-    tool === "claude"
-      ? "If the workspace has a CLAUDE.md or .claude/CLAUDE.md file, or an AGENTS.md file, at its root, read them first and follow them. "
-      : tool === "codex"
-        ? "If the workspace has an AGENTS.override.md file at its root, read it first and follow it. If it has none, do the same with an AGENTS.md file there. "
-        : tool === "opencode"
-          ? "If the workspace has an AGENTS.md file at its root, read it first and follow it. If it has none, do the same with a CLAUDE.md file there. "
-          : "";
+  const instructionsFile = tool ? profileTool(tool).instructions : "";
   const workspaceTools =
     form === "mcp" && dohcTools === "all"
       ? `To make and change things in this workspace, such as files, documents, Collections and their records, and chats, use the tools of the \`${serverName(tool)}\` MCP server. `
@@ -901,8 +894,9 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
 
   // The tool and version to update to before dohc starts this profile, or null.
   async function updateNeeded(profile: AgentLaunchProfile | undefined): Promise<string | null> {
-    const least = profile && MIN_VERSIONS[profile.tool];
-    if (!least) return null;
+    if (!profile) return null;
+    const tool = profileTool(profile.tool);
+    if (tool.minVersion === null) return null;
     if (
       supportsAgentProfile(
         profile.tool,
@@ -910,25 +904,14 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       )
     )
       return null;
-    return `${AGENT_TOOLS.find((entry) => entry.id === profile.tool)!.name} to ${least}`;
+    return `${tool.name} to ${tool.minVersion}`;
   }
 
   async function forgetMissingMemory(live: LiveRun): Promise<boolean> {
-    if (!live.memory?.resume || !options.agentMemory) return false;
+    if (!live.memory?.resume || !live.tool || !options.agentMemory) return false;
     const tail = await readLogEnd(live.logPath, "end");
-    const sessionId = live.memory.sessionId;
-    // Claude Code's and Codex's words for a session they no longer have.
-    // OpenCode's name no session, and it says them before its first event.
-    if (
-      !tail.includes(`No conversation found with session ID: ${sessionId}`) &&
-      !tail.includes(`no rollout found for thread id ${sessionId}`) &&
-      !(
-        sessionId.startsWith("ses_") &&
-        tail.includes("Session not found") &&
-        !/^\{"type":"/mu.test(tail)
-      )
-    )
-      return false;
+    // The run's own tool wrote its log.
+    if (!live.tool.threadMissing(tail, live.memory.sessionId)) return false;
     await options.agentMemory.forget(
       live.workspace.workspaceId,
       live.claim.run.agentId,
@@ -941,21 +924,17 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     workspaceId: string,
     agentId: string,
     memory: MemoryTurn,
-    namingLog: string | null,
+    tool: ProfileToolCard | null,
+    logPath: string,
   ): Promise<void> {
     const agentMemory = options.agentMemory;
     if (!agentMemory) return;
-    if (namingLog === null || memory.resume) {
+    if (!tool?.namedThread || memory.resume) {
       await agentMemory.finish(workspaceId, agentId, memory.sessionId);
       return;
     }
-    // Codex's first event names the thread it saved, and each of OpenCode's
-    // events names its session.
-    const start = await readLogEnd(namingLog, "start");
-    const named = (
-      /"type":"thread\.started","thread_id":"([0-9a-f-]{36})"/u.exec(start) ??
-      /^\{"type":"[a-z_]+","timestamp":\d+,"sessionID":"(ses_[0-9A-Za-z]{26})"/mu.exec(start)
-    )?.[1];
+    // A tool that names a new thread itself says so early in its log.
+    const named = tool.namedThread(await readLogEnd(logPath, "start"));
     await (named
       ? agentMemory.finish(workspaceId, agentId, memory.sessionId, named)
       : agentMemory.forget(workspaceId, agentId, memory.sessionId));
@@ -1426,21 +1405,18 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         void enqueue(workspace.workspaceId, () => timeOutLiveRun(live));
       }, agent.timeoutMinutes * 60_000);
       let memoryEnd: Promise<void> | null = null;
+      const tool = profile ? profileTool(profile.tool) : null;
       const live: LiveRun = {
         workspace,
         claim,
         agentName: agent.name,
         child,
         logPath,
+        tool,
         memory,
         endMemory: () =>
           (memoryEnd ??= memory
-            ? endMemory(
-                workspace.workspaceId,
-                agent.id,
-                memory,
-                profile?.tool === "codex" || profile?.tool === "opencode" ? logPath : null,
-              ).catch(reportError)
+            ? endMemory(workspace.workspaceId, agent.id, memory, tool, logPath).catch(reportError)
             : Promise.resolve()),
         timeoutMinutes: agent.timeoutMinutes,
         timeout,

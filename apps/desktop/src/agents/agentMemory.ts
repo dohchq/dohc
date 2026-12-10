@@ -3,7 +3,7 @@ import { mkdir, readFile, rename } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
 import { atomicWriteFile, type DurableFileOperations } from "../atomicReplaceFile";
-import { ToolSessionId, type ProfileTool } from "./agentToolCatalog";
+import { profileTool, ToolSessionId, type ProfileTool } from "./agentToolCatalog";
 
 const Memory = z.object({
   workspaceId: z.string(),
@@ -18,16 +18,16 @@ const Memory = z.object({
 type Memory = z.infer<typeof Memory>;
 
 /**
- * The id an agent's thread in one workspace is kept under. Codex keeps a
- * thread's folders from its first run, so another folder or launch arguments
- * start a new thread. An agent saved before Add agent named its memory has "".
+ * The id an agent's thread in one workspace is kept under. For a tool whose
+ * thread follows its launch, another folder or launch arguments start a new
+ * thread. An agent saved before Add agent named its memory has "".
  */
 export function agentMemoryId(
   memory: string | undefined,
   profile: { tool: ProfileTool; arguments?: readonly string[] },
   rootPath: string,
 ): string {
-  return profile.tool === "codex"
+  return profileTool(profile.tool).threadFollowsLaunch
     ? `${memory ?? ""} ${createHash("sha256")
         .update(JSON.stringify([rootPath, profile.arguments ?? []]))
         .digest("hex")}`

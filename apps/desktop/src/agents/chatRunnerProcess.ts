@@ -20,11 +20,12 @@ import { killChildTreeWin32, resolveSpawnCommand } from "../process/windowsSpawn
 import { MAX_ADMISSION_BYTES, ownerEnvironment, type WindowsProbeOwner } from "./agentProbeProcess";
 import {
   agentProfileArguments,
-  OPENCODE_RUN_NAME,
   ownFlagsProblem,
+  profileTool,
   tokenizeRunnerCommand,
   type AgentLaunchProfile,
 } from "./agentToolCatalog";
+import { OPENCODE_RUN_NAME } from "./openCodeTool";
 import type { MemoryTurn } from "./agentMemory";
 import { resolveDohcNodeExecutable } from "./dohcNodeExecutable";
 import {
@@ -38,7 +39,7 @@ export const RUNNER_KILL_GRACE_MS = 10_000;
 
 // The dohc MCP tools a profile's run gets: every tool dohc-mcp offers a local
 // workspace, or only the reply tool. A reply-only run also gets none of the
-// agent's own tools that write (agentToolCatalog.ts, codexRunConfig.ts).
+// agent's own tools that write (claudeCodeTool.ts, codexRunConfig.ts).
 export type RunDohcTools = "all" | "reply";
 
 export const APP_QUIT_KILL_GRACE_MS = 1_500;
@@ -166,9 +167,8 @@ function validPid(pid: number | undefined): pid is number {
 // entry would let a program the workspace carries run in place of a real one.
 // Windows allows a quoted entry, such as "C:\Program Files\x"; keep it
 // unquoted. Elsewhere a quote is part of the name, so the entry is relative.
-// Codex's Windows sandbox cannot start an app execution alias, such as the
-// Microsoft Store's pwsh.exe, so a Codex run skips the folders that hold them
-// and its shell resolves to an installed PowerShell instead.
+// A run of a tool whose Windows sandbox cannot start an app execution alias
+// skips the folders that hold them (skipsWindowsAppAliases).
 const WINDOWS_APP_ALIAS_DIRECTORY = /[\\/]Microsoft[\\/]WindowsApps(?:[\\/]|$)/iu;
 
 function runnerSearchPath(
@@ -610,7 +610,10 @@ export function createChatRunnerProcess(
     profile?: AgentLaunchProfile;
   }): NodeJS.ProcessEnv {
     const { cliBin } = input;
-    const skipAppAliases = platform === "win32" && input.profile?.tool === "codex";
+    const skipAppAliases =
+      platform === "win32" &&
+      input.profile !== undefined &&
+      profileTool(input.profile.tool).skipsWindowsAppAliases;
     return {
       ...process.env,
       DOHC_CHAT_THREAD: input.threadId,
