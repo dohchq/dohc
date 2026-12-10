@@ -1,3 +1,3 @@
 import { findsNothingUnderPar } from "./play.test.mts";
 
-findsNothingUnderPar(true);
+findsNothingUnderPar(false, 1);

@@ -639,14 +639,16 @@ export const islands = CRATES.flatMap((crate, index) =>
 export const parOf = (index: number, fireOut: boolean) =>
   CRATES[index]!.par - (index === 17 && fireOut ? 1 : 0);
 
-// Nothing reaches a crate's goal below par. One island per call, so each island's file runs on its own worker.
-export function findsNothingUnderPar(raft: boolean) {
+// Nothing reaches a crate's goal below par. Each island's searches alternate between two parts, one file per part, so
+// the four files run on separate workers and no one worker holds a whole island's search.
+export function findsNothingUnderPar(raft: boolean, part: 1 | 2) {
   describe("Workshop Island crates", () => {
     it(
-      `finds nothing under par ${raft ? "by raft" : "across floating stones"}`,
+      `finds nothing under par ${raft ? "by raft" : "across floating stones"}, part ${part} of 2`,
       { timeout: 1_800_000 },
       () => {
-        for (const { index, hungry, fireOut } of islands.filter((island) => island.raft === raft)) {
+        const mine = islands.filter((island) => island.raft === raft);
+        for (const { index, hungry, fireOut } of mine.filter((_, at) => at % 2 === part - 1)) {
           const play = afterBottles(raft);
           const { pieces } = unpack(play, index, hungry, fireOut);
           const path = search(play, index, pieces, parOf(index, fireOut) - 1);
