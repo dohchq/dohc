@@ -30,6 +30,9 @@ export const INBOX_DECLARATIONS = {
     mcp: {
       tool: "dohc_inbox_list",
       levels: ["owner"],
+      group: "core-building",
+      notShared:
+        "The workspace Inbox belongs to the owning workspace. Shared profiles do not offer this read.",
       description:
         "List items in the workspace's Inbox Collection (Inbox/). Returns exists: false without creating Inbox/ when none exists yet. Optionally filter by status (New, Filed, Archived).",
     },

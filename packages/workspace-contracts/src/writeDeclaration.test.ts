@@ -155,3 +155,10 @@ it("refuses an envelope field in a declared write's IPC or MCP input", async () 
     "retryStoppedRun input names actor, which its doors set.",
   );
 });
+
+it.each([0, -1, 1.5])("refuses a declared wait of %s ms", async (wait) => {
+  changeRetry((declaration) => ({ ...declaration, socket: { ...declaration.socket, wait } }));
+  await expect(import("./capabilities")).rejects.toThrow(
+    `retryStoppedRun waits ${wait} ms. A wait is a positive whole number.`,
+  );
+});

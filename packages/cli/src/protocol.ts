@@ -8,6 +8,7 @@ import {
   type EnvelopeField,
 } from "@dohc/workspace-contracts/operation-declaration";
 import type { CapabilityId } from "@dohc/workspace-contracts/capabilities";
+import type { WriteDeclaration } from "@dohc/workspace-contracts/write-declaration";
 import { HeldChange } from "@dohc/workspace-contracts/held-changes";
 import { LiveNoteRecord } from "@dohc/workspace-contracts/live-note";
 import {
@@ -388,6 +389,12 @@ export const DECLARED_WRITES = byName(declaredWrites, (write) => write.socket.ve
 };
 export function isDeclaredWriteVerb(verb: string): verb is DeclaredWriteVerb {
   return Object.hasOwn(DECLARED_WRITES, verb);
+}
+// How long the CLI and MCP wait for a declared write's answer, when not their own default.
+export function declaredWait(verb: string): WriteDeclaration["socket"]["wait"] {
+  if (!isDeclaredWriteVerb(verb)) return undefined;
+  const write: WriteDeclaration = DECLARED_WRITES[verb];
+  return write.socket.wait;
 }
 // A request that may name its run carries the run's id beside its input.
 const runArgs = { runId: z.string().min(1).optional() };

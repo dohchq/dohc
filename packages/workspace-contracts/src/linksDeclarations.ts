@@ -34,6 +34,7 @@ export const LINKS_DECLARATIONS = {
     mcp: {
       tool: "dohc_links_edges",
       levels: EVERY_MCP_LEVEL,
+      group: "files-and-links",
       description:
         "Read a bounded page of file links and isolated Markdown files and drawings. Continue nextCursor until null. indexBuilding reports active indexing; unchecked names uncertified sources; mountsCovered reports mount coverage.",
     },
@@ -58,6 +59,7 @@ export const LINKS_DECLARATIONS = {
     mcp: {
       tool: "dohc_links_connections",
       levels: EVERY_MCP_LEVEL,
+      group: "files-and-links",
       description:
         "Read how the workspace's Collections, apps, automations, and Groups connect, from files on this computer. A Document Collection is a node of kind document-collection, and a Data Collection one of kind dataset. approval says whether an app's data access is approved on this computer or only requested in app.publish.json. records lists each Collection's record files. complete is false when the answer was cut to fit 64 KiB. A received share lists only its shared Collections, their records, and Relations between them. An ended share, a joined workspace, or a call from inside shared-with-me returns scope share-omitted with nothing listed.",
     },
@@ -83,6 +85,7 @@ export const LINKS_DECLARATIONS = {
     mcp: {
       tool: "dohc_links_in",
       levels: EVERY_MCP_LEVEL,
+      group: "files-and-links",
       description:
         "Read a bounded page of documents linking to a file. indexBuilding reports active indexing; unchecked names omitted sources. complete excludes mount coverage, reported by mountsCovered. Cursors carry index state across pages.",
     },
@@ -107,6 +110,7 @@ export const LINKS_DECLARATIONS = {
     mcp: {
       tool: "dohc_links_resolve",
       levels: EVERY_MCP_LEVEL,
+      group: "files-and-links",
       description:
         "Resolve wikilink or Markdown literals from one source document using the engine's link rules.",
     },

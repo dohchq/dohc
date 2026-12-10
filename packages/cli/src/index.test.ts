@@ -801,13 +801,14 @@ describe("executeCli", () => {
     },
   );
 
+  // The desktop gives each relay request up to 120 s and finishes it after the CLI stops waiting.
   it.each([
     {
       argv: ["share", "trip-board"],
       result: { publicationId: "a".repeat(64), slug: "trip-board" },
     },
     { argv: ["fork", "a".repeat(64), "trip-copy"], result: { personalApp: "trip-copy" } },
-  ])("waits up to 90 seconds for member-apps $argv.0", async ({ argv, result }) => {
+  ])("waits until the desktop answers member-apps $argv.0", async ({ argv, result }) => {
     const stateDir = await tempStateDir();
     const transport = vi.fn(async () => ({
       protocolVersion: CLI_PROTOCOL_VERSION,
@@ -823,7 +824,7 @@ describe("executeCli", () => {
     expect(transport).toHaveBeenCalledWith(
       join(stateDir, "dohc-cli.sock"),
       expect.any(String),
-      90_000,
+      undefined,
     );
   });
 

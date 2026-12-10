@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { executeCli } from "./index";
+import { CLI_PROTOCOL_VERSION } from "./protocol";
 
 const transport = vi.hoisted(() => ({
   socket: undefined as undefined | EventEmitter,
@@ -62,3 +63,31 @@ it.each([
     }
   },
 );
+
+// The desktop gives a Member app relay request up to 120 s and does not stop
+// when the CLI gives up, so the CLI waits for its answer.
+it("waits for the desktop's answer to a Member app share", async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), "dohc-cli-timeout-"));
+  transport.socket = undefined;
+  transport.setTimeout.mockClear();
+  try {
+    await writeFile(join(stateDir, "dohc-cli-token"), "a".repeat(64));
+    await writeFile(join(stateDir, "dohc-cli.sock"), "endpoint marker");
+    const pending = executeCli({
+      argv: ["member-apps", "share", "trip-board"],
+      env: {},
+      client: { stateDir, platform: "linux" },
+    });
+    await vi.waitFor(() => expect(transport.socket?.listenerCount("data")).toBe(1));
+    expect(transport.setTimeout).not.toHaveBeenCalled();
+    transport.socket!.emit("connect");
+    const result = { ok: true, publicationId: "b".repeat(64), slug: "trip-board" };
+    transport.socket!.emit(
+      "data",
+      `${JSON.stringify({ protocolVersion: CLI_PROTOCOL_VERSION, ok: true, result })}\n`,
+    );
+    expect(await pending).toMatchObject({ exitCode: 0, stderr: "" });
+  } finally {
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});

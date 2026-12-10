@@ -18,6 +18,7 @@ export const AGENT_RUN_UNDO_WRITE_DECLARATIONS = {
     },
     socket: {
       verb: "undoAgentRun",
+      wait: 90_000,
       input: UndoAgentRunSocketInput,
       result: UndoAgentRunSocketResult,
       admission: {

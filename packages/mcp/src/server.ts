@@ -276,30 +276,12 @@ const ADD_SERVER = { ...ADD, openWorldHint: true } as const satisfies ToolAnnota
 const CHANGE = { ...ADD, destructiveHint: true } as const satisfies ToolAnnotations;
 const CHANGE_SERVER = { ...CHANGE, openWorldHint: true } as const satisfies ToolAnnotations;
 
-const DECLARED_WRITE_ANNOTATIONS: Record<keyof typeof DECLARED_WRITE_TOOLS, ToolAnnotations> = {
-  dohc_retry_chat_run: ADD,
-  dohc_restore_protected_copy: CHANGE,
-  dohc_inbox_add: ADD,
-  dohc_inbox_archive: CHANGE,
-  dohc_inbox_move: CHANGE,
-  dohc_resume_live_editing: CHANGE,
-  dohc_share_member_app: CHANGE_SERVER,
-  dohc_fork_member_app: ADD,
-  dohc_promote_member_app: ADD,
-  dohc_withdraw_member_app: CHANGE_SERVER,
-  dohc_set_member_app_sharing: CHANGE_SERVER,
-  dohc_create_drawing: ADD,
-  dohc_edit_drawing: CHANGE,
-  dohc_use_server_for_automations: CHANGE_SERVER,
-  dohc_create_incoming_webhook: ADD_SERVER,
-  dohc_update_incoming_webhook: CHANGE_SERVER,
-  dohc_rotate_incoming_webhook: CHANGE_SERVER,
-  dohc_delete_incoming_webhook: CHANGE_SERVER,
-  dohc_check_for_update: ADD_SERVER,
-  dohc_download_update: ADD_SERVER,
-  dohc_restart_to_update: CHANGE,
-  dohc_apply_automation_change: CHANGE_SERVER,
-};
+const HINTS = {
+  add: ADD,
+  change: CHANGE,
+  "add-server": ADD_SERVER,
+  "change-server": CHANGE_SERVER,
+} as const;
 
 function chatInstruction(
   exposes: (name: keyof typeof MCP_TOOL_CAPABILITIES) => boolean,
@@ -623,7 +605,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
       {
         description: mcp.description,
         inputSchema: schema.shape,
-        annotations: DECLARED_WRITE_ANNOTATIONS[mcp.tool],
+        annotations: HINTS[mcp.hints],
       },
       async (args) => text(await requestDeclaredWriteTool(ctx, mcp.tool, args)),
     );

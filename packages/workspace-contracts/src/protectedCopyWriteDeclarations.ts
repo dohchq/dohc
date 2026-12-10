@@ -39,6 +39,8 @@ export const PROTECTED_COPY_WRITE_DECLARATIONS = {
       description:
         "Write one entry from `protectedCopies` in dohc_list_kept_copies back to its protected file. Each entry is [path, id, keptAtMs]: a change to a protected file such as `.env` that a sync replaced or deleted, kept on this computer only. The synced text stays in the file's History, so the restore can be reversed there. `status` is `restored` with the file's `path`.",
       levels: ["owner"],
+      hints: "change",
+      group: "sync-and-recovery",
       reason:
         "The copy stays on the computer that kept it, so shared profiles omit this write. Socket read-only admission and per-verb checks remain the gates.",
       // The socket checks the id's shape.

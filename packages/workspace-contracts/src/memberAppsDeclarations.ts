@@ -32,6 +32,7 @@ export const MEMBER_APPS_DECLARATIONS = {
     mcp: {
       tool: "dohc_list_member_apps",
       levels: EVERY_MCP_LEVEL,
+      group: "sharing-and-agents",
       description:
         "List the apps you can open in this workspace: official apps its owner published (kind workspace), then apps members shared (kind member). Continue with nextCursor until it is null; a page can be empty and still have a next page. url opens the app in a browser. consent says whether the person you work for allowed a Member app: none, current, or changed (allowed an earlier version). Only that person can allow a Member app, in their browser. membersCanShare, on the first page, says whether members may share apps.",
     },
@@ -56,6 +57,7 @@ export const MEMBER_APPS_DECLARATIONS = {
     mcp: {
       tool: "dohc_inspect_member_app",
       levels: EVERY_MCP_LEVEL,
+      group: "sharing-and-agents",
       description:
         "Show what a Member app can do before anyone allows it: its author, each Collection with the access and actions it uses (readOnly false changes data), and its source files. dohc_read_member_app_source reads one file. dohc_fork_member_app copies the source into a Personal app.",
     },
@@ -80,6 +82,7 @@ export const MEMBER_APPS_DECLARATIONS = {
     mcp: {
       tool: "dohc_read_member_app_source",
       levels: EVERY_MCP_LEVEL,
+      group: "sharing-and-agents",
       description:
         "Read one source file of a Member app, by a path dohc_inspect_member_app lists. text is null when the file is not UTF-8 text or is larger than 256 KiB; byteLength is its size.",
     },

@@ -68,3 +68,16 @@ it.each(ENVELOPE_FIELDS)("refuses a declared input that names %s", async (field)
     `linksEdges input names ${field}, which its doors set.`,
   );
 });
+
+it("refuses a declared read a shared view omits without its words for the reference", async () => {
+  changeLinks((declarations) => ({
+    ...declarations,
+    linksEdges: {
+      ...declarations.linksEdges,
+      mcp: { ...declarations.linksEdges.mcp, levels: ["owner"] },
+    },
+  }));
+  await expect(import("./capabilities")).rejects.toThrow(
+    "linksEdges needs notShared: a shared view does not offer dohc_links_edges.",
+  );
+});
