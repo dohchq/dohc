@@ -1793,12 +1793,19 @@ function App() {
 
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
-      // Escape puts the chart and the cards away, even from their own buttons.
+      // Escape puts the chart and the cards away, even from their own buttons, and returns focus to the canvas.
       if (event.code === "Escape") {
         closeChart();
         setParcel(null);
         setTockCard(null);
         setProblemsDismissed(true);
+        if (
+          event.target instanceof HTMLElement &&
+          event.target.closest(".island-chart, .island-parcel, .island-tock, .island-problems")
+        ) {
+          canvas.current?.focus();
+          return;
+        }
       }
       if (
         event.target instanceof HTMLElement &&
@@ -2108,9 +2115,9 @@ function App() {
             <button
               type="button"
               className="quiet"
-              onClick={(event) => {
-                handBack(event);
+              onClick={() => {
                 setParcel(null);
+                canvas.current?.focus();
               }}
             >
               Close
@@ -2130,9 +2137,9 @@ function App() {
             <button
               type="button"
               className="quiet"
-              onClick={(event) => {
-                handBack(event);
+              onClick={() => {
                 setProblemsDismissed(true);
+                canvas.current?.focus();
               }}
             >
               Close
