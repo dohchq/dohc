@@ -731,7 +731,8 @@ export async function createLocalAppLaunchHost(options: {
               let opened = false;
               try {
                 const open = beginOpenFile();
-                const body = await readJson(request, 2048, activeSignal);
+                // The broker passes a path of up to 1,024 characters, at most 6 bytes each in JSON.
+                const body = await readJson(request, 8192, activeSignal);
                 if (open && exact(body, ["path"]) && typeof body.path === "string")
                   opened = await open(body.path);
               } catch {}

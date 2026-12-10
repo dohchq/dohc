@@ -612,6 +612,18 @@ it("opens a file only from a dohc tab that offers it, after a click", async () =
   expect(open.mock.calls).toEqual([["gone.md"], ["notes.md"]]);
 });
 
+it("opens a file whose path has up to 1,024 characters in any script, as the broker allows", async () => {
+  const open = vi.fn(async () => true);
+  const f = await fixture(true, { beginOpenFile: () => open });
+  const { proof } = await f.open();
+  const activated = { "x-dohc-app-proof": proof, "x-dohc-app-activated": "1" };
+  // The longest path the broker and appFilePath accept, its name three UTF-8 bytes a character.
+  const path = `${"文".repeat(1021)}.md`;
+  expect(path.length).toBe(1024);
+  expect(await (await f.post("/open-file", { path }, activated)).json()).toBe(true);
+  expect(open).toHaveBeenCalledExactlyOnceWith(path);
+});
+
 it("passes the window a record an app asks to edit by its key, and refuses an ID no record has or a record with History", async () => {
   const show = vi.fn(() => true);
   const f = await fixture(true, { beginOpenCollection: () => show });
