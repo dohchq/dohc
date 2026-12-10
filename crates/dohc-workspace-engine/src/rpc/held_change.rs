@@ -1,8 +1,8 @@
+use crate::EngineService;
 use crate::rpc::{
     error::map_runtime,
     request::{now_ms, parse, validated_author},
 };
-use crate::{EngineService, lock};
 use dohc_engine_protocol::{
     error::{ErrorCode, WireError},
     wire::WorkspaceHandle,
@@ -76,19 +76,11 @@ impl EngineService {
             let key = DocKey::new(&open.workspace_id, version, object)
                 .map_err(|error| map_runtime(error.into()))?;
             let changes = !matches!(params.action, HeldChangeAction::Review);
-            let mut revoked = Vec::new();
-            if changes {
-                for (id, session) in lock(&sessions)
-                    .iter_mut()
-                    .filter(|(_, session)| session.key == key)
-                {
-                    if let Some(consent) = session.conversion_consent.take()
-                        && let Some(replacement) = consent.revoke_with_replacement()
-                    {
-                        revoked.push((id.clone(), std::sync::Arc::new(replacement)));
-                    }
-                }
-            }
+            let revoked = if changes {
+                sessions.revoke_consents(&key)
+            } else {
+                Vec::new()
+            };
             let result = open
                 .actor
                 .held_note_change(
@@ -103,24 +95,12 @@ impl EngineService {
             let result = match result {
                 Ok(result) => result,
                 Err(error) => {
-                    let mut sessions = lock(&sessions);
-                    for (id, consent) in revoked {
-                        if let Some(session) = sessions.get_mut(&id).filter(|session| {
-                            session.key == key && session.conversion_consent.is_none()
-                        }) {
-                            session.conversion_consent = Some(consent);
-                        }
-                    }
+                    sessions.restore_consents(&key, revoked);
                     return Err(map_runtime(error));
                 }
             };
             if changes {
-                let mut sessions = lock(&sessions);
-                for (id, session) in sessions
-                    .iter_mut()
-                    .filter(|(_, session)| session.key == key)
-                {
-                    session.conversion_consent = None;
+                for id in sessions.clear_consents(&key) {
                     events.emit(
                         "ydoc.remoteUpdate",
                         serde_json::json!({"sessionId":id,"resyncRequired":true}),

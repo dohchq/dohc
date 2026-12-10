@@ -8,8 +8,8 @@ use crate::rpc::error::map_runtime;
 use crate::rpc::error::map_switch_reconcile_error;
 use crate::rpc::error::workspace_unavailable;
 use crate::rpc::history::MOMENTS_PAGE_BYTE_BUDGET;
+use crate::rpc::live_session::LiveSessions;
 use crate::rpc::live_session::SessionTurn;
-use crate::rpc::live_session::YdocSession;
 use crate::rpc::live_session::close_for_fence;
 use crate::rpc::live_session::settle_for_fence;
 use crate::rpc::reads::SINGLE_ROW_HARD_CAP_BYTES;
@@ -39,7 +39,6 @@ use serde_json::Value;
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::Mutex;
 
 struct WorkspaceBarriers {
     _capture: tokio::sync::OwnedMutexGuard<()>,
@@ -55,7 +54,7 @@ fn history_undo_result_json(result: &dohc_engine_runtime::HistoryUndoResult) -> 
 }
 
 pub(super) struct VersionFence {
-    sessions: Arc<Mutex<HashMap<String, YdocSession>>>,
+    sessions: LiveSessions,
     leases: dohc_engine_collab::LeaseRegistry,
     self_writes: SelfWriteSuppression,
     events: EngineEvents,
@@ -178,11 +177,12 @@ impl EngineService {
     }
 }
 #[cfg(test)]
-static CLOSE_WRITE_SESSION: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
-    std::sync::OnceLock::new();
+static CLOSE_WRITE_SESSION: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashSet<String>>,
+> = std::sync::OnceLock::new();
 #[cfg(test)]
 pub(super) fn mutate_close_write_session(id: String) {
-    lock(CLOSE_WRITE_SESSION.get_or_init(Mutex::default)).insert(id);
+    lock(CLOSE_WRITE_SESSION.get_or_init(std::sync::Mutex::default)).insert(id);
 }
 
 impl VersionFence {
@@ -192,11 +192,7 @@ impl VersionFence {
     ) -> dohc_engine_runtime::actor::DocumentIsOpen {
         let sessions = self.sessions.clone();
         let handle = handle.clone();
-        Arc::new(move |key| {
-            lock(&sessions)
-                .values()
-                .any(|s| s.workspace == handle && s.key == *key)
-        })
+        Arc::new(move |key| sessions.any(|_, s| s.workspace == handle && s.key == *key))
     }
 
     pub(super) fn link_document_resync(
@@ -207,11 +203,9 @@ impl VersionFence {
         let events = self.events.clone();
         let handle = handle.clone();
         std::sync::Arc::new(move |key| {
-            let ids: Vec<_> = lock(&sessions)
-                .iter()
-                .filter(|(_, session)| session.workspace == handle && session.key == *key)
-                .map(|(id, _)| id.clone())
-                .collect();
+            let ids = sessions.scan(|id, session| {
+                (session.workspace == handle && session.key == *key).then(|| id.to_owned())
+            });
             for id in ids {
                 events.emit(
                     "ydoc.remoteUpdate",
@@ -467,7 +461,7 @@ impl VersionFence {
         for member in &result.moments {
             if held.contains_key(&member.object_id)
                 || (member.operation == "write"
-                    && lock(&self.sessions).values().any(|session| {
+                    && self.sessions.any(|_, session| {
                         session.key.workspace_id == open.workspace_id
                             && session.key.version_id == result.version_id
                             && session.key.object_id == member.object_id
@@ -642,26 +636,17 @@ impl VersionFence {
                 .flat_map(|m| std::iter::once(m.path.clone()).chain(m.before_path.clone()))
                 .collect::<std::collections::HashSet<_>>()
         });
-        let session_views: Vec<(String, DocKey, ContentKind)> = lock(&self.sessions)
-            .iter()
-            .filter(|(_, session)| {
-                session.workspace == *handle
-                    && session.key.version_id == reconcile_version_id
-                    && undo_objects.as_ref().is_none_or(|objects| {
-                        objects.contains(&session.key.object_id)
-                            || undo_paths
-                                .as_ref()
-                                .is_some_and(|paths| paths.contains(&session.path))
-                    })
-            })
-            .map(|(session_id, session)| {
-                (
-                    session_id.clone(),
-                    session.key.clone(),
-                    session.content_kind,
-                )
-            })
-            .collect();
+        let session_views: Vec<(String, DocKey)> = self.sessions.scan(|session_id, session| {
+            (session.workspace == *handle
+                && session.key.version_id == reconcile_version_id
+                && undo_objects.as_ref().is_none_or(|objects| {
+                    objects.contains(&session.key.object_id)
+                        || undo_paths
+                            .as_ref()
+                            .is_some_and(|paths| paths.contains(&session.path))
+                }))
+            .then(|| (session_id.to_owned(), session.key.clone()))
+        });
         if let Some(source_version_id) = fork_source_version_id.as_ref()
             && let Some(content_kind) = EngineService::read_under_ctx(
                 cancellation,
@@ -672,7 +657,7 @@ impl VersionFence {
                     if source_version_id == &reconcile_version_id {
                         session_views
                             .iter()
-                            .map(|(_, key, _)| key.object_id.clone())
+                            .map(|(_, key)| key.object_id.clone())
                             .collect()
                     } else {
                         Vec::new()
@@ -695,7 +680,7 @@ impl VersionFence {
                 )
             })?;
         let handle = handle.clone();
-        let sessions = Arc::clone(&self.sessions);
+        let sessions = self.sessions.clone();
         let leases = self.leases.clone();
         let self_writes = self.self_writes.clone();
         let events = self.events.clone();
@@ -729,11 +714,12 @@ impl VersionFence {
             };
             // A session's key never changes, so the keys read before the
             // fence still name each session's note.
-            for (session_id, key, _) in session_views {
+            for (session_id, key) in session_views {
                 let keep_write = undo && undo_writes.contains(&key.object_id);
                 #[cfg(test)]
                 let keep_write = keep_write
-                    && !lock(CLOSE_WRITE_SESSION.get_or_init(Mutex::default)).remove(&session_id);
+                    && !lock(CLOSE_WRITE_SESSION.get_or_init(std::sync::Mutex::default))
+                        .remove(&session_id);
                 if keep_write {
                     settle_for_fence(&sessions, &self_writes, &barriers.turn, &session_id, &token)
                         .await?;
@@ -858,7 +844,7 @@ impl VersionFence {
                         .unwrap_or_default()
                         .into_iter()
                         .filter(|object| {
-                            !lock(&sessions).values().any(|s| {
+                            !sessions.any(|_, s| {
                                 s.workspace == handle
                                     && s.key.object_id == *object
                                     && s.key.version_id == reconcile_version_id

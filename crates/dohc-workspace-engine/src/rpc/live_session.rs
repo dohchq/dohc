@@ -31,6 +31,7 @@ use dohc_engine_collab::CollabError;
 use dohc_engine_collab::ContentKind;
 use dohc_engine_collab::DocKey;
 use dohc_engine_collab::Lease;
+use dohc_engine_collab::LiveObjectBinding;
 use dohc_engine_collab::OwnerOutboxAppendResult;
 use dohc_engine_collab::Regime;
 use dohc_engine_collab::markdown_write_safety::MarkdownConversionConsent;
@@ -59,7 +60,199 @@ use tokio::sync::OwnedSemaphorePermit;
 
 const AUTHOR_SETTLEMENT_RETRY_DELAY: Duration = Duration::from_secs(5);
 
-type Sessions = Arc<Mutex<HashMap<String, YdocSession>>>;
+/// Every live session the engine serves, by session id. The map is private to
+/// this module: a caller reads sessions through a closure, so it cannot hold
+/// the lock across an await, and each change to a session is a named
+/// operation here.
+#[derive(Clone, Default)]
+pub(crate) struct LiveSessions(Arc<Mutex<HashMap<String, YdocSession>>>);
+
+impl LiveSessions {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, YdocSession>> {
+        lock(&self.0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(sessions: HashMap<String, YdocSession>) -> Self {
+        Self(Arc::new(Mutex::new(sessions)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lock_for_test(&self) -> std::sync::MutexGuard<'_, HashMap<String, YdocSession>> {
+        self.map()
+    }
+
+    /// Collect what `pick` returns for each session.
+    pub(super) fn scan<T>(&self, mut pick: impl FnMut(&str, &YdocSession) -> Option<T>) -> Vec<T> {
+        self.map()
+            .iter()
+            .filter_map(|(id, session)| pick(id, session))
+            .collect()
+    }
+
+    pub(super) fn any(&self, mut matches: impl FnMut(&str, &YdocSession) -> bool) -> bool {
+        self.map().iter().any(|(id, session)| matches(id, session))
+    }
+
+    pub(super) fn contains(&self, session_id: &str) -> bool {
+        self.map().contains_key(session_id)
+    }
+
+    pub(super) fn insert(&self, session_id: String, session: YdocSession) {
+        self.map().insert(session_id, session);
+    }
+
+    pub(super) fn remove(&self, session_id: &str) -> Option<YdocSession> {
+        self.map().remove(session_id)
+    }
+
+    /// End each session `ends` picks, releasing its lease.
+    pub(super) fn end_where(&self, mut ends: impl FnMut(&YdocSession) -> bool) {
+        self.map().retain(|_, session| !ends(session));
+    }
+
+    /// End the sessions of a closing workspace handle and of the handles
+    /// attached to it.
+    pub(super) fn end_workspace(&self, handle: &WorkspaceHandle, attached: &[WorkspaceHandle]) {
+        self.end_where(|session| {
+            session.workspace == *handle || attached.contains(&session.workspace)
+        });
+    }
+
+    /// Bind the lineage claim relay origination won to a session that had
+    /// none. Says false when the session has already closed.
+    pub(super) fn hand_claim(&self, session_id: &str, claim: String) -> Result<bool, CollabError> {
+        match self.map().get_mut(session_id) {
+            Some(session) => session.set_lineage_claim(Some(claim)).map(|()| true),
+            None => Ok(false),
+        }
+    }
+
+    /// A reused session serves a capture of its own lineage only. It takes
+    /// the capture's activation, and a resume's restore generation, after
+    /// that check.
+    pub(super) fn reuse_imported(
+        &self,
+        session_id: &str,
+        captured: &dohc_engine_collab::live_update_application::ImportedOwnerActivation,
+        resuming: bool,
+    ) -> Result<(), WireError> {
+        let mut sessions = self.map();
+        let session = sessions
+            .get_mut(session_id)
+            .ok_or_else(workspace_unavailable)?;
+        if session.lineage_claim_id.as_deref() != Some(captured.source.lineage_claim_id.as_str()) {
+            return Err(workspace_unavailable());
+        }
+        if resuming {
+            session.restore_generation = captured.restore_generation;
+        }
+        session.activation_id = Some(captured.activation_id.clone());
+        Ok(())
+    }
+
+    /// Record the sha a settle outside a session operation wrote.
+    pub(super) fn record_settled(&self, session_id: &str, sha256: String) {
+        if let Some(session) = self.map().get_mut(session_id) {
+            session.last_settled_sha = Some(sha256);
+        }
+    }
+
+    /// Point the sessions bound to a draft's live object at that owner draft.
+    pub(super) fn set_owner_draft(
+        &self,
+        workspace: &WorkspaceHandle,
+        draft: &OwnerDraftDescriptor,
+    ) {
+        for session in self.map().values_mut() {
+            if session.bound_to(workspace, &draft.binding) {
+                session.owner_draft = Some(draft.clone());
+            }
+        }
+    }
+
+    /// Change the owner drafts of a workspace's sessions in place, as an
+    /// accepted owner write moves them on.
+    pub(super) fn update_owner_drafts(
+        &self,
+        workspace: &WorkspaceHandle,
+        mut update: impl FnMut(&mut OwnerDraftDescriptor),
+    ) {
+        for session in self.map().values_mut() {
+            if session.workspace == *workspace
+                && let Some(draft) = &mut session.owner_draft
+            {
+                update(draft);
+            }
+        }
+    }
+
+    /// Clear the owner draft of every session on a released note.
+    pub(super) fn clear_owner_draft(
+        &self,
+        workspace: &WorkspaceHandle,
+        binding: &LiveObjectBinding,
+    ) {
+        for session in self.map().values_mut() {
+            if session.workspace == *workspace
+                && session.key.object_id == binding.object_id
+                && session.key.version_id == binding.main_version_id
+            {
+                session.owner_draft = None;
+            }
+        }
+    }
+
+    /// Take the conversion consent of every session on `key`. Hands back the
+    /// replacements, for `restore_consents` when the change fails.
+    pub(super) fn revoke_consents(
+        &self,
+        key: &DocKey,
+    ) -> Vec<(String, Arc<MarkdownConversionConsent>)> {
+        let mut revoked = Vec::new();
+        for (id, session) in self
+            .map()
+            .iter_mut()
+            .filter(|(_, session)| session.key == *key)
+        {
+            if let Some(consent) = session.conversion_consent.take()
+                && let Some(replacement) = consent.revoke_with_replacement()
+            {
+                revoked.push((id.clone(), Arc::new(replacement)));
+            }
+        }
+        revoked
+    }
+
+    pub(super) fn restore_consents(
+        &self,
+        key: &DocKey,
+        revoked: Vec<(String, Arc<MarkdownConversionConsent>)>,
+    ) {
+        let mut sessions = self.map();
+        for (id, consent) in revoked {
+            if let Some(session) = sessions
+                .get_mut(&id)
+                .filter(|session| session.key == *key && session.conversion_consent.is_none())
+            {
+                session.conversion_consent = Some(consent);
+            }
+        }
+    }
+
+    /// Drop the conversion consent of every session on `key`. Says which
+    /// sessions those were.
+    pub(super) fn clear_consents(&self, key: &DocKey) -> Vec<String> {
+        self.map()
+            .iter_mut()
+            .filter(|(_, session)| session.key == *key)
+            .map(|(id, session)| {
+                session.conversion_consent = None;
+                id.clone()
+            })
+            .collect()
+    }
+}
 
 #[derive(Default)]
 struct AuthorSettlementQueue {
@@ -158,6 +351,21 @@ impl YdocSession {
             owner_seed_source: None,
             _lease: lease,
         })
+    }
+
+    /// Whether this session edits the live object a binding names, at its
+    /// current path and under its lineage claim.
+    pub(super) fn bound_to(
+        &self,
+        workspace: &WorkspaceHandle,
+        binding: &LiveObjectBinding,
+    ) -> bool {
+        self.workspace == *workspace
+            && self.key.workspace_id == binding.workspace_id
+            && self.key.version_id == binding.main_version_id
+            && self.key.object_id == binding.object_id
+            && self.path == binding.current_path
+            && self.lineage_claim_id.as_deref() == Some(binding.lineage_claim_id.as_str())
     }
 
     /// Whether the queued author settle is held until the session's inputs
@@ -657,7 +865,7 @@ impl EngineService {
         lease
             .bind_claim(state.lineage_claim_id.as_deref())
             .map_err(|error| map_runtime(RuntimeError::Collab(error)))?;
-        lock(&self.sessions).insert(
+        self.sessions.map().insert(
             session_id.clone(),
             YdocSession {
                 conversion_consent,
@@ -812,7 +1020,7 @@ impl EngineService {
         // `require_empty_lineage = true` — a spurious
         // seed-onto-existing-lineage quarantine for a healthy session. The
         // spawned task runs to completion regardless of this future.
-        let sessions = Arc::clone(&self.sessions);
+        let sessions = self.sessions.clone();
         let session_id = params.session_id.clone();
         let actor = open.actor.clone();
         let now = now_ms()?;
@@ -841,7 +1049,7 @@ impl EngineService {
                 )
                 .await;
             if let Ok(append) = &outcome
-                && let Some(session) = lock(&sessions).get_mut(&session_id)
+                && let Some(session) = sessions.map().get_mut(&session_id)
             {
                 if !append.outcome.deduped {
                     session.author_settlement.changed_inputs();
@@ -868,7 +1076,8 @@ impl EngineService {
                 Err(_) => false,
             };
             let queue_settlement = settlement_requested
-                && lock(&sessions)
+                && sessions
+                    .map()
                     .get_mut(&session_id)
                     .is_some_and(|session| session.author_settlement.try_queue(Instant::now()));
             if queue_settlement {
@@ -928,13 +1137,13 @@ impl EngineService {
                 )
                 .await
                 .map_err(map_runtime)?;
-            let mut sessions = lock(&self.sessions);
+            let mut sessions = self.sessions.map();
             let session = sessions.get_mut(session_id).ok_or_else(|| {
                 WireError::new(ErrorCode::InvalidParams, "ydoc-session-not-found")
             })?;
             session.conversion_consent = Some(consent);
         }
-        if let Some(session) = lock(&self.sessions).get_mut(session_id) {
+        if let Some(session) = self.sessions.map().get_mut(session_id) {
             session.author_settlement.changed_inputs();
         }
         self.settle_session(turn, session_id, cancellation).await
@@ -988,7 +1197,7 @@ impl EngineService {
         if settled.collection_reconcile_required {
             open.request_collection_reconcile();
         }
-        if let Some(session) = lock(&self.sessions).get_mut(session_id) {
+        if let Some(session) = self.sessions.map().get_mut(session_id) {
             session.last_settled_sha = Some(settled.sha256.clone());
         }
         Ok(settled)
@@ -1067,7 +1276,7 @@ impl EngineService {
                 None,
             ),
         };
-        if let Some(session) = lock(&self.sessions).get_mut(session_id) {
+        if let Some(session) = self.sessions.map().get_mut(session_id) {
             session
                 .set_lineage_claim(state.lineage_claim_id.clone())
                 .map_err(|error| map_runtime(RuntimeError::Collab(error)))?;
@@ -1108,7 +1317,7 @@ impl EngineService {
         // a success. The removal below is the whole operation — no await, no
         // actor round trip — so no cancellation can land between the two.
         self.ydoc_session(Some(&turn.handle), session_id)?;
-        lock(&self.sessions).remove(session_id);
+        self.sessions.map().remove(session_id);
         Ok(())
     }
 
@@ -1182,12 +1391,12 @@ impl EngineService {
         // observable. A spawned task runs to completion regardless of what
         // happens to this future (dropping a JoinHandle does not cancel).
         let now = now_ms()?;
-        let sessions = Arc::clone(&self.sessions);
+        let sessions = self.sessions.clone();
         let actor = open.actor.clone();
         let session_key = session.key.clone();
         let close_root = open.root.clone();
         let close_self_writes = Arc::new(self.self_writes.scoped(&open.root));
-        let taken = lock(&self.sessions).remove(&session_id);
+        let taken = self.sessions.map().remove(&session_id);
         let unfinished_closes = Arc::clone(&open.unfinished_closes);
         let close_task = tokio::spawn(async move {
             let _turn = turn;
@@ -1213,7 +1422,7 @@ impl EngineService {
                     if matches!(error, RuntimeError::Collab(_) | RuntimeError::Domain(_))
                         && let Some(entry) = taken
                     {
-                        lock(&sessions).insert(session_id, entry);
+                        sessions.map().insert(session_id, entry);
                     }
                     return Err(map_runtime(error));
                 }
@@ -1379,11 +1588,11 @@ impl EngineService {
 }
 
 fn session_view(
-    sessions: &Sessions,
+    sessions: &LiveSessions,
     handle: &WorkspaceHandle,
     session_id: &str,
 ) -> Result<YdocSessionView, WireError> {
-    let sessions = lock(sessions);
+    let sessions = sessions.map();
     let session = sessions
         .get(session_id)
         .filter(|session| session.workspace == *handle)
@@ -1410,7 +1619,7 @@ fn session_view(
 /// untouched session with no lineage has nothing to settle, and a settle
 /// refused by drained pulled edits is retried once.
 pub(super) async fn settle_for_fence(
-    sessions: &Sessions,
+    sessions: &LiveSessions,
     self_writes: &SelfWriteSuppression,
     turn: &SessionTurn,
     session_id: &str,
@@ -1432,7 +1641,7 @@ pub(super) async fn settle_for_fence(
 /// Settle, then close, a session whose note a version fence moves. A refused
 /// close puts the session back.
 pub(super) async fn close_for_fence(
-    sessions: &Sessions,
+    sessions: &LiveSessions,
     self_writes: &SelfWriteSuppression,
     turn: &SessionTurn,
     session_id: &str,
@@ -1442,7 +1651,7 @@ pub(super) async fn close_for_fence(
     let key = session_view(sessions, &turn.handle, session_id)?.key;
     let open = &turn.open;
     let now = now_ms()?;
-    let taken = lock(sessions).remove(session_id);
+    let taken = sessions.map().remove(session_id);
     let close = open
         .actor
         .ydoc_close_session_materialized(
@@ -1459,14 +1668,14 @@ pub(super) async fn close_for_fence(
         Err(RuntimeError::Collab(_)) | Err(RuntimeError::Domain(_))
     ) && let Some(entry) = taken
     {
-        lock(sessions).insert(session_id.to_owned(), entry);
+        sessions.map().insert(session_id.to_owned(), entry);
     }
     close.map_err(map_runtime)?;
     Ok(())
 }
 
 async fn settle_fence_once(
-    sessions: &Sessions,
+    sessions: &LiveSessions,
     self_writes: &SelfWriteSuppression,
     turn: &SessionTurn,
     session_id: &str,
@@ -1506,7 +1715,7 @@ async fn settle_fence_once(
     if settled.collection_reconcile_required {
         open.request_collection_reconcile();
     }
-    if let Some(session) = lock(sessions).get_mut(session_id) {
+    if let Some(session) = sessions.map().get_mut(session_id) {
         session.last_settled_sha = Some(settled.sha256);
     }
     Ok(())
@@ -1526,13 +1735,13 @@ fn settle_preimage(
 /// waits [`AUTHOR_SETTLEMENT_RETRY_DELAY`] before the next record queues
 /// another; a held Markdown write waits for the session's inputs to change.
 async fn settle_queued(
-    sessions: Sessions,
+    sessions: LiveSessions,
     open: Arc<OpenWorkspace>,
     session_id: String,
     self_writes: Arc<SelfWriteSuppression>,
 ) {
     let _serial = open.session_ops.lock().await;
-    let pending = lock(&sessions).get(&session_id).map(|session| {
+    let pending = sessions.map().get(&session_id).map(|session| {
         (
             session.key.clone(),
             session.path.clone(),
@@ -1550,7 +1759,7 @@ async fn settle_queued(
         Ok(now) => now,
         Err(error) => {
             eprintln!("engine: queued author coverage settlement clock failed: {error}");
-            if let Some(session) = lock(&sessions).get_mut(&session_id) {
+            if let Some(session) = sessions.map().get_mut(&session_id) {
                 session.author_settlement.finish(true, Instant::now());
             }
             return;
@@ -1579,7 +1788,7 @@ async fn settle_queued(
             if settled.collection_reconcile_required {
                 open.request_collection_reconcile();
             }
-            if let Some(session) = lock(&sessions).get_mut(&session_id) {
+            if let Some(session) = sessions.map().get_mut(&session_id) {
                 session.last_settled_sha = Some(settled.sha256.clone());
             }
             false
@@ -1587,7 +1796,7 @@ async fn settle_queued(
         Ok(YdocSettleOutcome::RemoteUpdatesPending { .. }) => true,
         Err(error @ RuntimeError::MarkdownWriteHeld { .. }) => {
             eprintln!("engine: queued author coverage settlement held: {error}");
-            if let Some(session) = lock(&sessions).get_mut(&session_id) {
+            if let Some(session) = sessions.map().get_mut(&session_id) {
                 session.author_settlement.hold();
             }
             return;
@@ -1597,7 +1806,7 @@ async fn settle_queued(
             true
         }
     };
-    if let Some(session) = lock(&sessions).get_mut(&session_id) {
+    if let Some(session) = sessions.map().get_mut(&session_id) {
         session.author_settlement.finish(failed, Instant::now());
     }
 }

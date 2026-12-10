@@ -175,7 +175,7 @@ async fn held_drop_rpc_preserves_history_and_undo_without_writing_the_file() {
         .unwrap();
     drop(egress);
     let session_id = session["sessionId"].as_str().unwrap();
-    let original_consent = crate::lock(&service.sessions)[session_id]
+    let original_consent = service.sessions.lock_for_test()[session_id]
         .conversion_consent
         .clone()
         .unwrap();
@@ -202,7 +202,7 @@ async fn held_drop_rpc_preserves_history_and_undo_without_writing_the_file() {
         "in-flight consent clones stay revoked"
     );
     let restored_consent = {
-        let sessions = crate::lock(&service.sessions);
+        let sessions = service.sessions.lock_for_test();
         let session = &sessions[session_id];
         let consent = session
             .conversion_consent
@@ -231,7 +231,7 @@ async fn held_drop_rpc_preserves_history_and_undo_without_writing_the_file() {
     assert_eq!(dropped["held"], false);
     assert!(restored_consent.is_consumed());
     assert!(
-        crate::lock(&service.sessions)[session_id]
+        service.sessions.lock_for_test()[session_id]
             .conversion_consent
             .is_none()
     );
@@ -274,7 +274,7 @@ async fn held_drop_rpc_preserves_history_and_undo_without_writing_the_file() {
     let restored = held_request(&service, &handle, "undo", dropped["token"].as_str()).await;
     assert_eq!(restored["held"], true);
     assert!(
-        crate::lock(&service.sessions)[session_id]
+        service.sessions.lock_for_test()[session_id]
             .conversion_consent
             .is_none()
     );

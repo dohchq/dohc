@@ -125,13 +125,23 @@ impl OpenFixture {
         session["sessionId"].as_str().unwrap().into()
     }
     async fn edit(&self, sid: &str, text: &str) {
-        let key = lock(&self.service.sessions).get(sid).unwrap().key.clone();
+        let key = self
+            .service
+            .sessions
+            .lock_for_test()
+            .get(sid)
+            .unwrap()
+            .key
+            .clone();
         let reader = EngineStore::open_read_only(&engine_db_path(&self.root).unwrap()).unwrap();
         let doc = reader
             .read_with(|conn| dohc_engine_collab::load_doc_in(conn, &key))
             .unwrap();
         let update = doc.richdoc_wikilinks_for_test(text).unwrap();
-        let claim = lock(&self.service.sessions)
+        let claim = self
+            .service
+            .sessions
+            .lock_for_test()
             .get(sid)
             .unwrap()
             .lineage_claim_id
@@ -193,7 +203,7 @@ async fn open_session_proof(mutate: bool, timing_file: &str) {
     let forward_ns = start.elapsed().as_nanos();
     assert_eq!(rewritten["documents"], 3);
     assert_eq!(rewritten["complete"], true);
-    assert!(lock(&f.service.sessions).contains_key(&sid));
+    assert!(f.service.sessions.lock_for_test().contains_key(&sid));
     let mut forward_resync = false;
     while let Ok(event) = events.try_recv() {
         forward_resync |= event.name == "ydoc.remoteUpdate"
@@ -214,7 +224,7 @@ async fn open_session_proof(mutate: bool, timing_file: &str) {
     let undo_ns = start.elapsed().as_nanos();
     assert_eq!(undone["notRestored"], json!([]));
     assert_eq!(undone["momentCount"], 4);
-    let stays_open = lock(&f.service.sessions).contains_key(&sid);
+    let stays_open = f.service.sessions.lock_for_test().contains_key(&sid);
     let mut inverse_resync = false;
     while let Ok(event) = events.try_recv() {
         inverse_resync |= event.name == "ydoc.remoteUpdate"
@@ -239,7 +249,14 @@ async fn open_session_proof(mutate: bool, timing_file: &str) {
         "typing [[old#part|edited label]] [[./old.md]] [old](old.md) [[new]]\n"
     );
     if !mutate {
-        let key = lock(&f.service.sessions).get(&sid).unwrap().key.clone();
+        let key = f
+            .service
+            .sessions
+            .lock_for_test()
+            .get(&sid)
+            .unwrap()
+            .key
+            .clone();
         let reader = EngineStore::open_read_only(&engine_db_path(&f.root).unwrap()).unwrap();
         let doc = reader
             .read_with(|conn| dohc_engine_collab::load_doc_in(conn, &key))
@@ -322,7 +339,14 @@ async fn duplicate_open_copy_proof(edited: bool) {
     if edited {
         f.edit(&sid, "typed copy [[old#part|label]]").await;
     }
-    let key = lock(&f.service.sessions).get(&sid).unwrap().key.clone();
+    let key = f
+        .service
+        .sessions
+        .lock_for_test()
+        .get(&sid)
+        .unwrap()
+        .key
+        .clone();
     let reader = EngineStore::open_read_only(&engine_db_path(&f.root).unwrap()).unwrap();
     let projection = reader
         .read_with(|c| dohc_engine_collab::load_doc_in(c, &key))
@@ -354,7 +378,7 @@ async fn duplicate_open_copy_proof(edited: bool) {
             },
         )
         .await;
-    let closed = !lock(&f.service.sessions).contains_key(&sid);
+    let closed = !f.service.sessions.lock_for_test().contains_key(&sid);
     if closed && !edited && result.is_ok() {
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             while f.service.leases.scoped(&f.open.root).is_held(&key) {

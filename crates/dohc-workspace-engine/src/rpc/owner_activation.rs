@@ -90,7 +90,7 @@ impl EngineService {
             ()=cancellation.token.cancelled()=>return Err(cancellation.interruption("ordinary activation release")),
             serial=Arc::clone(&open.session_ops).lock_owned()=>serial,
         };
-        let session = if lock(&self.sessions).contains_key(&params.session_id) {
+        let session = if self.sessions.contains(&params.session_id) {
             Some(self.ydoc_session(Some(workspace), &params.session_id)?.1)
         } else {
             None
@@ -115,7 +115,7 @@ impl EngineService {
             })
             .transpose()?;
         let actor = open.actor.clone();
-        let sessions = Arc::clone(&self.sessions);
+        let sessions = self.sessions.clone();
         let session_id = params.session_id;
         let token = cancellation.token();
         tokio::spawn(async move {
@@ -131,7 +131,7 @@ impl EngineService {
                 .await
                 .map_err(map_runtime)?;
             if had_session {
-                let removed = lock(&sessions)
+                let removed = sessions
                     .remove(&session_id)
                     .ok_or_else(workspace_unavailable)?;
                 drop(removed);
@@ -206,14 +206,15 @@ impl EngineService {
                 dohc_engine_collab::live_update_application::ApplicationError::Conflict.into(),
             ));
         }
-        let existing = lock(&self.sessions)
-            .iter()
-            .find(|(_, session)| {
-                session.workspace == workspace
+        let existing = self
+            .sessions
+            .scan(|id, session| {
+                (session.workspace == workspace
                     && session.key.version_id == "main"
-                    && session.path == params.path
+                    && session.path == params.path)
+                    .then(|| id.to_owned())
             })
-            .map(|(id, _)| id.clone());
+            .pop();
         let (key, lease) = if let Some(id) = &existing {
             let (_, session) = self.ydoc_session(Some(&workspace), id)?;
             if session.first_update_pending
@@ -304,7 +305,7 @@ impl EngineService {
             return Err(workspace_unavailable());
         }
         let session_id = if let Some(id) = existing {
-            reuse_session(&mut lock(&self.sessions), &id, &captured, resuming)?;
+            self.sessions.reuse_imported(&id, &captured, resuming)?;
             id
         } else {
             let id = self.next_session_id();
@@ -315,7 +316,7 @@ impl EngineService {
                 lease.ok_or_else(workspace_unavailable)?,
             )
             .map_err(|error| map_runtime(dohc_engine_runtime::RuntimeError::Collab(error)))?;
-            lock(&self.sessions).insert(id.clone(), session);
+            self.sessions.insert(id.clone(), session);
             id
         };
         let (_, session) = self.ydoc_session(Some(&workspace), &session_id)?;
@@ -346,25 +347,6 @@ impl EngineService {
             }),
         })
     }
-}
-
-/// A reused session serves a capture of its own lineage only. It takes the
-/// capture's activation, and a resume's restore generation, after that check.
-fn reuse_session(
-    sessions: &mut std::collections::HashMap<String, super::live_session::YdocSession>,
-    id: &str,
-    captured: &dohc_engine_collab::live_update_application::ImportedOwnerActivation,
-    resuming: bool,
-) -> Result<(), WireError> {
-    let session = sessions.get_mut(id).ok_or_else(workspace_unavailable)?;
-    if session.lineage_claim_id.as_deref() != Some(captured.source.lineage_claim_id.as_str()) {
-        return Err(workspace_unavailable());
-    }
-    if resuming {
-        session.restore_generation = captured.restore_generation;
-    }
-    session.activation_id = Some(captured.activation_id.clone());
-    Ok(())
 }
 
 #[cfg(test)]
@@ -569,7 +551,10 @@ mod tests {
                 lease,
             )
             .unwrap();
-            lock(&service.sessions).insert("ydoc-other".into(), session);
+            service
+                .sessions
+                .lock_for_test()
+                .insert("ydoc-other".into(), session);
             let ctx = || {
                 let mut ctx = RequestContext::unbounded();
                 ctx.connection = Some(owner.handle());
@@ -607,7 +592,14 @@ mod tests {
                     ),
                 )
             };
-            let sessions = || lock(&service.sessions).keys().cloned().collect::<Vec<_>>();
+            let sessions = || {
+                service
+                    .sessions
+                    .lock_for_test()
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
             assert_eq!(
                 capture("retiring").await.unwrap_err().code,
                 ErrorCode::Conflict,
@@ -954,7 +946,10 @@ mod tests {
             lease,
         )
         .unwrap();
-        lock(&service.sessions).insert("ydoc-tagged".into(), session);
+        service
+            .sessions
+            .lock_for_test()
+            .insert("ydoc-tagged".into(), session);
         let release = |activation: &str| {
             let mut ctx = RequestContext::unbounded();
             ctx.connection = Some(owner.handle());
@@ -984,12 +979,12 @@ mod tests {
         };
         assert!(release("requested").await.is_err());
         assert!(
-            lock(&service.sessions).contains_key("ydoc-tagged"),
+            service.sessions.lock_for_test().contains_key("ydoc-tagged"),
             "the tagged session stays"
         );
         assert_eq!(sources(), ["requested", "tagged"], "no source goes");
         release("tagged").await.unwrap();
-        assert!(!lock(&service.sessions).contains_key("ydoc-tagged"));
+        assert!(!service.sessions.lock_for_test().contains_key("ydoc-tagged"));
         assert_eq!(sources(), ["requested"]);
 
         // A capture of another lineage leaves a reused session's tag alone.
@@ -1001,8 +996,15 @@ mod tests {
             lease,
         )
         .unwrap();
-        lock(&service.sessions).insert("ydoc-reused".into(), session);
-        let tag = || lock(&service.sessions)["ydoc-reused"].activation_id.clone();
+        service
+            .sessions
+            .lock_for_test()
+            .insert("ydoc-reused".into(), session);
+        let tag = || {
+            service.sessions.lock_for_test()["ydoc-reused"]
+                .activation_id
+                .clone()
+        };
         let capture = |activation: &str, lineage: &str| ImportedOwnerActivation {
             activation_id: activation.into(),
             source: ImportedOwnerSource {
@@ -1016,30 +1018,28 @@ mod tests {
         let other = dohc_engine_storage::hex_sha256(b"other lineage");
         for resuming in [false, true] {
             assert!(
-                reuse_session(
-                    &mut lock(&service.sessions),
-                    "ydoc-reused",
-                    &capture("mismatched", &other),
-                    resuming
-                )
-                .is_err()
+                service
+                    .sessions
+                    .reuse_imported("ydoc-reused", &capture("mismatched", &other), resuming)
+                    .is_err()
             );
             assert_eq!(tag().as_deref(), Some("tagged"), "resuming={resuming}");
             assert_eq!(
-                lock(&service.sessions)["ydoc-reused"].restore_generation,
+                service.sessions.lock_for_test()["ydoc-reused"].restore_generation,
                 None
             );
         }
-        reuse_session(
-            &mut lock(&service.sessions),
-            "ydoc-reused",
-            &capture("matched", &captured.source.lineage_claim_id),
-            true,
-        )
-        .unwrap();
+        service
+            .sessions
+            .reuse_imported(
+                "ydoc-reused",
+                &capture("matched", &captured.source.lineage_claim_id),
+                true,
+            )
+            .unwrap();
         assert_eq!(tag().as_deref(), Some("matched"));
         assert_eq!(
-            lock(&service.sessions)["ydoc-reused"].restore_generation,
+            service.sessions.lock_for_test()["ydoc-reused"].restore_generation,
             Some(4)
         );
     }

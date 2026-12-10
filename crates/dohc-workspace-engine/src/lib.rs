@@ -40,7 +40,7 @@ pub use rpc::conflicts::RESOLVE_ANSWER_SCAFFOLDING_BYTES;
 pub use rpc::live_application::{LiveApplicationHostConfig, LiveApplicationInput};
 pub use rpc::ordinary_live_host::OrdinaryLiveHostConfig;
 
-use crate::rpc::live_session::YdocSession;
+use crate::rpc::live_session::LiveSessions;
 use crate::rpc::reads::BLOB_EGRESS_BYTE_BUDGET;
 use crate::rpc::reads::BlobEgressBudget;
 use crate::rpc::relay::PendingCursor;
@@ -78,7 +78,7 @@ pub struct EngineService {
     pending_cursors: Mutex<HashMap<String, PendingCursor>>,
     open_lock: Arc<tokio::sync::Mutex<()>>,
     next_handle: std::sync::atomic::AtomicU64,
-    sessions: Arc<Mutex<HashMap<String, YdocSession>>>,
+    sessions: LiveSessions,
     leases: LeaseRegistry,
     next_session: std::sync::atomic::AtomicU64,
     /// Unique per service instance (process id + construction time):
@@ -222,7 +222,7 @@ impl EngineService {
             pending_cursors: Mutex::new(HashMap::new()),
             open_lock: Arc::new(tokio::sync::Mutex::new(())),
             next_handle: std::sync::atomic::AtomicU64::new(1),
-            sessions: Arc::new(Mutex::new(HashMap::new())),
+            sessions: LiveSessions::default(),
             leases: {
                 // One process-wide registry remains a defense in depth for
                 // non-service actor users. EngineService itself rejects a
