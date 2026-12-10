@@ -20,7 +20,6 @@ import {
 import { computerInstallId } from "./automationHostRoutes";
 import type { DiscussionActivityHub } from "./discussionActivity";
 import { badRequest, notFound, relayError } from "./errors";
-import { relayPathSegments } from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
 import {
   AUTOMATION_PRESS_LIST_LIMIT,
@@ -87,24 +86,6 @@ export function createAutomationPressRateLimiters() {
     inspection: new TokenBucketLimiter(120, 20, PRESS_MAX_GRANTS),
     authority: new TokenBucketLimiter(1000, 100, HOST_MAX_OWNERS),
   };
-}
-
-/** Whether a path is one of these routes, read the way the router reads it, so the small body limit covers every spelling. */
-export function isAutomationPressPath(path: string): boolean {
-  let parts: readonly string[];
-  try {
-    parts = relayPathSegments(path);
-  } catch {
-    return false;
-  }
-  if (parts[0] !== "sync") return false;
-  if (parts[1] === "shares") return parts.length === 4 && parts[3] === "automation-presses";
-  return (
-    parts[1] !== "notices" &&
-    parts[2] === "automation-presses" &&
-    parts.length >= 3 &&
-    parts.length <= 4
-  );
 }
 
 export function parseAutomationPressAction(

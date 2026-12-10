@@ -3,7 +3,7 @@ import type { AccountSession, ResolveAccountSession } from "@dohc/workspace-auth
 import { parseWorkspaceLastSeenCursor } from "@dohc/workspace-contracts/last-seen";
 import { conditionalJsonResponse } from "./conditionalJson";
 import { badRequest, notFound, RelayError, relayError } from "./errors";
-import { parseWorkspaceId, readJsonObject, relayPathSegments } from "./requestInputs";
+import { parseWorkspaceId, readJsonObject } from "./requestInputs";
 import { accountIsFenced } from "./storage/accountDeletion";
 import type { SyncRelayStorage } from "./storage";
 import type { OwnerLiveSockets } from "./namedLiveRoutes";
@@ -15,29 +15,6 @@ export type AccountWorkspaceRoute =
 
 /** A "Show on phone" change is one small object. */
 export const ACCOUNT_WORKSPACE_MAX_BODY_BYTES = 1024;
-
-export function isWorkspaceLastSeenPath(pathname: string): boolean {
-  try {
-    const parts = relayPathSegments(pathname);
-    return (
-      parts[0] === "sync" &&
-      parts[1] === "account" &&
-      parseAccountRoute(parts).route === "account-workspace-last-seen"
-    );
-  } catch {
-    return false;
-  }
-}
-
-export function isAccountWorkspacePath(pathname: string): boolean {
-  let parts: readonly string[];
-  try {
-    parts = relayPathSegments(pathname);
-  } catch {
-    return false;
-  }
-  return parts[0] === "sync" && parts[1] === "account" && parts[2] === "workspaces";
-}
 
 /** Parses `/sync/account/...` after its first two segments. */
 export function parseAccountRoute(parts: readonly string[]): AccountWorkspaceRoute {

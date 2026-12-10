@@ -6,7 +6,8 @@ import {
 } from "@dohc/workspace-auth/session";
 import { createAccountDeletionRoute } from "./accountDeletionRoute";
 import { initializeAccountDeletion, purgeAccountRows } from "./storage/accountDeletion";
-import { isAccountWorkspacePath } from "./accountWorkspaceRoutes";
+import { ACCOUNT_WORKSPACE_MAX_BODY_BYTES } from "./accountWorkspaceRoutes";
+import { maxRequestBodyBytes } from "./relayRoutes";
 import type { StorageContext } from "./storage/context";
 import {
   claimWorkspace,
@@ -237,11 +238,12 @@ describe("the account's workspace list", () => {
     expect(response.status).toBe(400);
   });
 
-  it("classifies every spelling of its paths for the body limit", () => {
-    expect(isAccountWorkspacePath("/sync/account/workspaces")).toBe(true);
-    expect(isAccountWorkspacePath("//sync/%61ccount/workspaces/trip")).toBe(true);
-    expect(isAccountWorkspacePath("/sync/accounts/workspaces")).toBe(false);
-    expect(isAccountWorkspacePath("/sync/account/%E0")).toBe(false);
+  it("gives every spelling of its paths the small body limit", () => {
+    const cap = (path: string) => maxRequestBodyBytes(new URL(`http://relay.test${path}`));
+    expect(cap("/sync/account/workspaces")).toBe(ACCOUNT_WORKSPACE_MAX_BODY_BYTES);
+    expect(cap("//sync/%61ccount/workspaces/trip")).toBe(ACCOUNT_WORKSPACE_MAX_BODY_BYTES);
+    expect(cap("/sync/accounts/workspaces")).not.toBe(ACCOUNT_WORKSPACE_MAX_BODY_BYTES);
+    expect(cap("/sync/account/%E0")).not.toBe(ACCOUNT_WORKSPACE_MAX_BODY_BYTES);
   });
 
   it("answers GET with ETag and 304 (strong & weak) post-auth, and 200 after workspace rename", async () => {

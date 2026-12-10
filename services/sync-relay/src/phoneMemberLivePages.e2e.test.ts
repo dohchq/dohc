@@ -48,7 +48,8 @@ import {
 import { initializeRelayDeployment, openRelayDeployment } from "./relayDeployment";
 import { selfHostLiveProfile } from "./selfHostLiveProfile";
 import { selfHostedLiveHostId, startSelfHostedLiveHost } from "./selfHostedLiveHost";
-import { createSyncRelayHandler, streamsRequestBody } from "./server";
+import { createSyncRelayHandler } from "./server";
+import { streamsRequestBody } from "./relayRoutes";
 import { authorizeServiceHostReplication } from "./serviceHostCredential";
 import { createServiceHostReplication } from "./serviceHostReplication";
 import { LIVE_ROOM_EDITS } from "./storage/liveRoomEdits";

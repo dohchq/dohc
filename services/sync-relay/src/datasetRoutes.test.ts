@@ -21,7 +21,8 @@ import {
   type AppPublicationLimits,
 } from "@dohc/security-contract/app-publication";
 import { fixture, limits, pushFile } from "./datasetTestFixture";
-import { createSyncRelayHandler, maxRequestBodyBytes, streamsRequestBody } from "./server";
+import { createSyncRelayHandler } from "./server";
+import { maxRequestBodyBytes, streamsRequestBody } from "./relayRoutes";
 import { hashLinkBearer } from "./linkSecurity";
 import { createDatasetJournal } from "@dohc/app-backend-runtime/journal";
 import { encodeRecoveryManifest } from "@dohc/app-backend-runtime/recovery";

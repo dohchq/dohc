@@ -1,31 +1,24 @@
 import { createAppExternalCalls } from "./appExternalCalls";
 import { accountIsFenced, workspaceIsDeleted } from "./storage/accountDeletion";
 import { parseRoute } from "./relayRoute";
-import { RELAY_ROUTE_PATTERNS, SYNC_RELAY_REQUEST_LOG } from "./requestLog";
+import { SYNC_RELAY_REQUEST_LOG } from "./requestLog";
+import { RELAY_ROUTES } from "./relayRoutes";
 import { FORMAT_TWO_NOTES_HEADER } from "@dohc/workspace-contracts/relay-values";
 export { SYNC_RELAY_REQUEST_LOG } from "./requestLog";
 import { createWorkReferenceRoutes } from "./workReferenceRoutes";
 import { parsePublicEditRelease, type PublicEditRelease } from "@dohc/security-contract";
 import { normalizeLinkRefusal } from "./linkRefusal";
-import {
-  APP_COLLECTION_REQUEST_BYTES,
-  type AppPublicationLimits,
-} from "@dohc/security-contract/app-publication";
+import type { AppPublicationLimits } from "@dohc/security-contract/app-publication";
 import type { AppBackendAdmissionLimits } from "./appBackendAdmission";
-import { createDatasetAppRoutes, createDatasetRoutes, datasetRequestBytes } from "./datasetRoutes";
+import { createDatasetAppRoutes, createDatasetRoutes } from "./datasetRoutes";
 import { createAppEventWaits } from "./appEventWaits";
-import { MAX_BLOB_BYTES } from "./wireLimits";
-import {
-  APP_BACKEND_BULK_LIMITS,
-  APP_BACKEND_UPLOAD_REQUEST_BYTES,
-} from "@dohc/security-contract/app-backend";
-import { createDatasetReplicaRoutes, datasetReplicaRequestBytes } from "./datasetReplicaRoutes";
+import { createDatasetReplicaRoutes } from "./datasetReplicaRoutes";
 import { createDatasetRecoveryExport } from "./datasetRecoveryExport";
 import type { RelayDatasetHost } from "./datasetHost";
 import { hashLinkProfileSecret } from "./linkSecurity";
 import { LINK_SECRET_PATTERN } from "@dohc/security-contract/wire-patterns";
 import { createOwnerAppPublicationRoutes } from "./ownerAppPublicationRoutes";
-import { createMemberAppRoutes, MEMBER_APP_UPLOAD_BYTES } from "./memberAppRoutes";
+import { createMemberAppRoutes } from "./memberAppRoutes";
 import { createPhoneApps } from "./phoneApps";
 import { createPhoneCollections } from "./phoneCollections";
 import { createNamedCollectionsRoute, NAMED_COLLECTIONS_PATH } from "./namedCollectionsRoute";
@@ -76,22 +69,18 @@ import { createKeyEnvelopeRoutes } from "./keyEnvelopeRoutes";
 import {
   createWorkspaceSecretRateLimiter,
   createWorkspaceSecretRoutes,
-  WORKSPACE_SECRET_MAX_BODY_BYTES,
 } from "./workspaceSecretRoutes";
 import { workspaceSecretKeyring, type WorkspaceSecretKeyring } from "./workspaceSecretCrypto";
 import {
   createOutboundWebhookLimiters,
   createOutboundWebhookRoutes,
   executeRelayOutboundWebhook,
-  MAX_HTTP_APPROVAL_BODY_BYTES,
-  MAX_OUTBOUND_DISPATCH_BODY_BYTES,
   type OutboundWebhookExecutionDependencies,
   type OutboundWebhookLimiters,
 } from "./outboundWebhookRoutes";
 import {
   createIncomingWebhookLimiters,
   createIncomingWebhookRoutes,
-  MAX_INCOMING_WEBHOOK_ADMIN_BODY_BYTES,
 } from "./incomingWebhookRoutes";
 import type {
   OutboundWebhookDispatchRequest,
@@ -118,7 +107,6 @@ import { createAutomationServerRoutes, type ServerRuns } from "./automationServe
 import { createWorkspaceBlobRoutes } from "./workspaceBlobRoutes";
 import { createAccountFeedWaits } from "./accountFeed";
 import {
-  accountOperationMaxBodyBytes,
   createAccountOperationRateLimiter,
   createAccountOperationRoute,
 } from "./accountOperationRoutes";
@@ -186,7 +174,6 @@ import {
 } from "./linkSecurity";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { createWorkspaceMemberRoutes, isWorkspaceMemberRoute } from "./workspaceMemberRoutes";
-import { DIRECT_ATTACHMENT_MAX_BYTES } from "@dohc/security-contract/direct-messages";
 import { createDirectMessageRoutes, isDirectMessageRoute } from "./directMessageRoutes";
 import { PresenceHub } from "./presence";
 import { ReplicaWatches } from "./replicaWatches";
@@ -1571,7 +1558,7 @@ export function createSyncRelayHandler({
         return push ? await push(request) : errorResponse(notFound());
       }
       const route = parseRoute(request);
-      SYNC_RELAY_REQUEST_LOG.mark(request, RELAY_ROUTE_PATTERNS[route.route]);
+      SYNC_RELAY_REQUEST_LOG.mark(request, RELAY_ROUTES[route.route].pattern);
       if (route.route === "incoming-webhook") {
         return await incomingWebhooks.respondToPublicIngress(request, route.token);
       }
@@ -2408,71 +2395,6 @@ export function createSyncRelayHandler({
   });
 }
 
-// Headroom over the blob cap so a maximal valid blob PUT still passes.
-export const MAX_BODY_BYTES = MAX_BLOB_BYTES + 1024 * 1024;
-const DEFAULT_BODY_BYTES = 256 * 1024;
-
-/**
- * The largest body each route's handler reads. The adapter refuses a larger
- * one before the handler runs. Paths outside `parseRoute`, such as a hosted
- * replica's feed and the live session routes, keep the largest cap and bound
- * their own bodies.
- */
-export function maxRequestBodyBytes(url: URL): number {
-  let route: ReturnType<typeof parseRoute>;
-  try {
-    route = parseRoute({ url: url.href });
-  } catch {
-    return MAX_BODY_BYTES;
-  }
-  switch (route.route) {
-    case "log":
-    case "blob":
-    case "share-log":
-    case "share-blob":
-    case "share-proposals":
-      return MAX_BODY_BYTES;
-    case "dataset":
-      return Math.max(datasetRequestBytes(route.action, true), DEFAULT_BODY_BYTES);
-    case "named-dataset":
-    case "app-backend":
-      if (
-        route.route === "app-backend" &&
-        route.workspaceId !== undefined &&
-        route.action === "invoke"
-      )
-        return APP_BACKEND_BULK_LIMITS.requestBytes;
-      return route.action === "upload" ? APP_BACKEND_UPLOAD_REQUEST_BYTES : DEFAULT_BODY_BYTES;
-    case "dataset-replica":
-      return datasetReplicaRequestBytes(route.action);
-    case "member-apps":
-      return route.action === "apps" ? MEMBER_APP_UPLOAD_BYTES : DEFAULT_BODY_BYTES;
-    // Its handler reserves the link's bytes before reading, so the body arrives first.
-    case "link-app-collection":
-      return APP_COLLECTION_REQUEST_BYTES;
-    // Up to 100 paths of up to 1,024 characters each.
-    case "shares-create":
-    case "share-link-create-atomic":
-      return 1024 * 1024;
-    case "workspace-secret":
-      return WORKSPACE_SECRET_MAX_BODY_BYTES;
-    case "workspace-http-approvals":
-      return MAX_HTTP_APPROVAL_BODY_BYTES;
-    case "workspace-outbound-dispatch":
-      return MAX_OUTBOUND_DISPATCH_BODY_BYTES;
-    case "account-operation":
-      return accountOperationMaxBodyBytes(route.operation);
-    case "direct-upload-attachment":
-      return DIRECT_ATTACHMENT_MAX_BYTES;
-    case "workspace-webhooks":
-    case "workspace-webhook":
-    case "workspace-webhook-rotate":
-      return MAX_INCOMING_WEBHOOK_ADMIN_BODY_BYTES;
-    default:
-      return DEFAULT_BODY_BYTES;
-  }
-}
-
 const SESSION_COOKIE = /(?:^|;)\s*(?:__Secure-)?better-auth\.session_token\s*=([^;]*)/gu;
 
 /**
@@ -2507,29 +2429,4 @@ function sessionToken(value: string): string {
     decoded = decodeURIComponent(value);
   } catch {}
   return decoded.split(".", 1)[0]!;
-}
-
-/**
- * The routes whose handlers authenticate before they read the body, and bound
- * its size and receipt time: recovery imports, direct writes, a personal
- * agent's included, an account's reads through this server's copies, and Notice marks. Classified by
- * the same parse as dispatch, so every spelling of the path streams.
- */
-export function streamsRequestBody(url: URL, method: string): boolean {
-  try {
-    const route = parseRoute({ url: url.href });
-    return (
-      (route.route === "dataset" && route.action === "import" && method === "POST") ||
-      (route.route === "incoming-webhook" && method === "POST") ||
-      route.route === "share-collection-writes" ||
-      route.route === "link-collection-writes" ||
-      route.route === "account-operation" ||
-      (route.route === "notice-marks" && method === "POST") ||
-      (route.route === "member-apps" && route.action === "apps" && method === "POST") ||
-      (route.route === "direct-upload-attachment" && method === "POST") ||
-      (route.route === "personal-agent-tools" && route.action === "collection-writes")
-    );
-  } catch {
-    return false;
-  }
 }

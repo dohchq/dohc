@@ -9,7 +9,8 @@ import { hashLinkBearer } from "./linkSecurity";
 import { normalizeLinkRefusal } from "./linkRefusal";
 import { guardRelayResponses } from "./relayResponseStanding";
 import { pathCollisionKey } from "./pathCollisionKey";
-import { streamsRequestBody, type SyncRelayHandler } from "./server";
+import { type SyncRelayHandler } from "./server";
+import { streamsRequestBody } from "./relayRoutes";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
 import {

@@ -17,7 +17,8 @@ import { createAutomationRunStore } from "@dohc/automation-executor/automation-r
 import { fixture as baseFixture, limits } from "./datasetTestFixture";
 import { createRelayDatasetHost } from "./datasetHost";
 import type { AppBackendAuth } from "./appBackendAuthority";
-import { createSyncRelayHandler, streamsRequestBody } from "./server";
+import { createSyncRelayHandler } from "./server";
+import { streamsRequestBody } from "./relayRoutes";
 import { ServiceOrdinaryReplication } from "./serviceOrdinaryReplication";
 import { replicaRecordEditContext, replicaRecordEngine } from "./automationRecordEdits";
 import { collectionRecordWrites } from "@dohc/automation-executor/collection-record-edits";
