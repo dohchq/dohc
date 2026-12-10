@@ -358,6 +358,7 @@ export async function stageAppCompiler(options = {}) {
           platform: "node",
           target: "node24",
           format: "esm",
+          minify: true,
           external: ["esbuild"],
           define: { __DOHC_STAGED_BUILTINS__: stagedBuiltinsPin },
           logLevel: "silent",

@@ -1,9 +1,9 @@
 import { isPortableNamePath } from "@dohc/workspace-contracts/names";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { join, posix } from "node:path";
+import { posix } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parse } from "acorn";
 import * as esbuild from "esbuild";
 import { APP_BUNDLE_CONTENT_TYPES } from "@dohc/app-browser/document";
@@ -51,7 +51,7 @@ export interface ClosedAppBuild {
   sourceDigest: string;
   dependencyLock: ClosedAppFileIdentity[];
   dependencyLockDigest: string;
-  compiler: { recipe: "dohc-closed-app-v4"; version: string; binarySha256: string };
+  compiler: { recipe: "dohc-closed-app-v5"; version: string; binarySha256: string };
   files: Array<ClosedAppFileIdentity & { bytes: Uint8Array; contentType: string }>;
   bundleDigest: string;
   buildDigest: string;
@@ -59,6 +59,8 @@ export interface ClosedAppBuild {
 
 const namespace = "dohc-app-source";
 const binaryOverrideAtImport = process.env.ESBUILD_BINARY_PATH;
+/** esbuild's working directory. The plugin supplies every file and esbuild writes none, so it reads and writes nothing here. */
+const compilerDirectory = fileURLToPath(new URL(".", import.meta.url));
 const tsconfigRaw = {
   compilerOptions: { experimentalDecorators: false, useDefineForClassFields: true },
 };
@@ -182,7 +184,7 @@ function pageOutputs(
   const bundle = built.get("bundle.js")!;
   if (unsafeInlineScript(text(bundle)))
     throw new Error(
-      `The module scripts in ${entry} contain <!-- together with <script>, which would end the page's script early. Split one of the strings.`,
+      `The module scripts in ${entry} contain <!-- together with <script>, which would end the page's script early. The compiler joins split strings, so build one at run time, for example ["<!-", "-"].join("").`,
     );
   const known = new Set([
     "bundle.js",
@@ -242,6 +244,12 @@ async function verifiedEsbuildBinarySha256(): Promise<string> {
 
 /** Compile captured bytes only. The caller owns source authority and process resource enforcement. */
 export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<ClosedAppBuild> {
+  // The binary and kit checks read their files while the inputs are checked. Nothing builds until both pass.
+  const checks = Promise.all([
+    verifiedEsbuildBinarySha256(),
+    loadClosedAppBuiltins(import.meta.url, esbuild),
+  ]);
+  checks.catch(() => {});
   const { maxInputFiles, maxInputBytes, maxOutputBytes } = request.bounds;
   const maxOutputFileBytes = request.bounds.maxOutputFileBytes ?? maxOutputBytes;
   for (const bound of [maxInputFiles, maxInputBytes, maxOutputBytes, maxOutputFileBytes]) {
@@ -320,19 +328,18 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
     files: inventory,
     packages: [...packages].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
   });
-  const binarySha256 = await verifiedEsbuildBinarySha256();
-  const builtins = await loadClosedAppBuiltins(import.meta.url, esbuild);
+  const [binarySha256, builtins] = await checks;
   const compiler: ClosedAppBuild["compiler"] = {
-    recipe: "dohc-closed-app-v4",
+    recipe: "dohc-closed-app-v5",
     version: `${esbuild.version}+kit-${builtins.digest}`,
     binarySha256,
   };
-  const directory = await mkdtemp(join(tmpdir(), "dohc-app-compiler-"));
-  try {
+  // No temporary directory: one would stay behind whenever the OS job ends the worker mid-build.
+  {
     const result = await esbuild
       .build({
         // A page's stylesheets are their own entries, so each keeps its place and identity in the page.
-        absWorkingDir: directory,
+        absWorkingDir: compilerDirectory,
         entryPoints: [
           { in: entry, out: "bundle" },
           ...(page?.stylesheets ?? []).map((sheet, index) => ({
@@ -349,6 +356,9 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
         target: "es2022",
         tsconfigRaw,
         ...scriptOptions,
+        // Names stay as written, so a stack from a running app still reads.
+        minifyWhitespace: true,
+        minifySyntax: true,
         sourcemap: false,
         legalComments: "none",
         logLevel: "silent",
@@ -659,8 +669,5 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
       bundleDigest,
       buildDigest,
     };
-  } finally {
-    // This fresh task-owned directory never contains workspace files; esbuild cannot write to it.
-    await rm(directory, { recursive: true, force: true });
   }
 }

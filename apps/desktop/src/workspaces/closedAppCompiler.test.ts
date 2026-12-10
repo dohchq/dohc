@@ -20,6 +20,21 @@ const bounds = { maxInputFiles: 8, maxInputBytes: 100_000, maxOutputBytes: 100_0
 afterEach(() => vi.unstubAllEnvs());
 
 describe("closed app compiler", () => {
+  it("drops whitespace and comments but keeps names, so a running app's stack still reads", async () => {
+    const result = await compileClosedApp({
+      entryPath: "main.ts",
+      bounds,
+      inputs: [
+        file(
+          "main.ts",
+          "function sumTotals(rows: number[]) {\n  // Add the rows.\n  return rows.reduce((total, row) => total + row, 0);\n}\nglobalThis.total = sumTotals([1, 2]);",
+        ),
+      ],
+    });
+    expect(new TextDecoder().decode(result.files[0]!.bytes)).toBe(
+      "(()=>{function sumTotals(rows){return rows.reduce((total,row)=>total+row,0)}globalThis.total=sumTotals([1,2]);})();\n",
+    );
+  });
   it("captures SQL as metadata without admitting SQL imports into scripts", async () => {
     const schema = file("app/schema.sql", "CREATE TABLE responses(id TEXT PRIMARY KEY);");
     const result = await compileClosedApp({
@@ -78,7 +93,7 @@ describe("closed app compiler", () => {
         },
       ],
     });
-    expect(result.compiler.recipe).toBe("dohc-closed-app-v4");
+    expect(result.compiler.recipe).toBe("dohc-closed-app-v5");
     expect(result.compiler.version).toMatch(/^0\.28\.1\+kit-[0-9a-f]{64}$/);
     expect(result.dependencyLock.map((input) => input.path)).toEqual([
       "main.tsx",
@@ -697,7 +712,7 @@ globalThis.unmountBrokerTest = () => root.unmount();`,
         image("site/map.png"),
         file("site/unused.js", "throw new Error('unused')"),
       );
-      expect(result.compiler.recipe).toBe("dohc-closed-app-v4");
+      expect(result.compiler.recipe).toBe("dohc-closed-app-v5");
       expect(result.files.map((output) => output.path)).toEqual(["bundle.js", "page.json"]);
       expect(result.dependencyLock.map((input) => input.path)).toEqual([
         "site/data.js",
@@ -729,8 +744,8 @@ globalThis.unmountBrokerTest = () => root.unmount();`,
           sheet.parentElement!.tagName,
           sheet.getAttribute("media"),
           sheet.textContent,
-        ]).toEqual(["STYLE", "HEAD", "screen", expect.stringContaining("color: red")]);
-        expect(document.getElementById("theme")!.textContent).toMatch(/margin: 0/);
+        ]).toEqual(["STYLE", "HEAD", "screen", expect.stringContaining("color:red")]);
+        expect(document.getElementById("theme")!.textContent).toMatch(/margin:0/);
         expect(document.querySelector("#box > script")).not.toBeNull();
         expect(document.body.lastElementChild!.hasAttribute("nomodule")).toBe(true);
         // This test's log script, the link script, the data block, and the inline script; bundle.js removed itself.
@@ -875,6 +890,22 @@ globalThis.unmountBrokerTest = () => root.unmount();`,
           file("site/close.js", "var s = '</script>';"),
         ),
       ).rejects.toThrow(message);
+    });
+
+    it("refuses <!-- with <script> that minification joins from split constants", async () => {
+      await expect(
+        page(
+          '<script type="module">const open = "<!-"; document.title = open + "-<script>";</script>',
+        ),
+      ).rejects.toThrow(
+        'The module scripts in site/index.html contain <!-- together with <script>, which would end the page\'s script early. The compiler joins split strings, so build one at run time, for example ["<!-", "-"].join("").',
+      );
+      const joined = await page(
+        '<script type="module">document.title = ["<!-", "-<script>"].join("");</script>',
+      );
+      expect(new TextDecoder().decode(joined.files[0]!.bytes)).toContain(
+        '["<!-","-<script>"].join("")',
+      );
     });
   });
 

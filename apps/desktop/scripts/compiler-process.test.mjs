@@ -330,10 +330,42 @@ test(
     bytes.fill(0);
     request.entryPath = "changed.js";
     const result = await pending;
-    assert.equal(result.compiler.recipe, "dohc-closed-app-v4");
+    assert.equal(result.compiler.recipe, "dohc-closed-app-v5");
     assert.match(result.compiler.version, /^0\.28\.1\+kit-[0-9a-f]{64}$/);
     assert.equal(result.files[0].path, "bundle.js");
     assert.match(Buffer.from(result.files[0].bytes).toString(), /before/);
+  },
+);
+// Two real compiles, each under its own 20 s deadline.
+test(
+  "an unchanged request reuses the verified build and starts no second owner",
+  { ...owned, timeout: 60000 },
+  async () => {
+    const bytes = Buffer.from('document.body.textContent="cached";');
+    const request = (maxOutputBytes = 4096) => ({
+      entryPath: "main.js",
+      inputs: [
+        { path: "main.js", bytes, sha256: createHash("sha256").update(bytes).digest("hex") },
+      ],
+      bounds: { maxInputFiles: 8, maxInputBytes: 4096, maxOutputBytes },
+    });
+    let spawns = 0;
+    const runtime = { ...runtimeFor(compilerWorker()), onOwnerSpawn: () => spawns++ };
+    const first = await compileClosedAppInProcess(runtime, request(), compileBounds);
+    const expected = JSON.stringify(first);
+    first.files[0].bytes.fill(0);
+    first.compiler.version = "changed";
+    const again = await compileClosedAppInProcess(runtime, request(), compileBounds);
+    assert.equal(spawns, 1);
+    assert.equal(JSON.stringify(again), expected);
+    again.files[0].bytes.fill(0);
+    assert.equal(
+      JSON.stringify(await compileClosedAppInProcess(runtime, request(), compileBounds)),
+      expected,
+    );
+    // Every bound the worker reads is part of what a cached build matches.
+    await compileClosedAppInProcess(runtime, request(4095), compileBounds);
+    assert.equal(spawns, 2);
   },
 );
 test("abrupt caller death closes its job and descendants", owned, async (t) => {

@@ -9,15 +9,21 @@ The desktop captures the app's declared files and sends their bytes to one compi
 The worker parses them with acorn and parse5 and bundles them with esbuild.
 A plugin resolves every import either to a captured input or to a pinned built-in kit file under `resources/app-compiler/builtins/`.
 The worker refuses `package.json`, `tsconfig`, `node_modules` and computed imports, and esbuild writes nothing to disk.
+The worker makes no temporary directory, because one would stay behind whenever the OS job ends the worker mid-build.
 No app code runs.
+
+Recipe `dohc-closed-app-v5` removes whitespace and comments and folds constant expressions, but keeps names as written, so a running app's stack trace stays readable.
+Folding can join strings an app split apart. A page whose module scripts then hold `<!--` together with `<script` is refused, as before.
+Staging minifies `adapter.mjs` and `worker.mjs`. Their licenses ship as files under `licenses/`.
 
 ### Pinned built-in kit
 
 `stage-app-compiler.mjs` pre-bundles React 19 (`react`, `react/jsx-runtime`, `react-dom`, `react-dom/client`) and `@dohc/app-kit` (`dohc/app`, `dohc/ui`, `dohc/charts`, `dohc/icons`, `dohc/money`, `dohc/csv`) into `resources/app-compiler/builtins/`, inside the compiler root that Seatbelt and Landlock already allow read-only.
 
 - `manifest.json` pins the SHA-256 of every staged file in `builtins/` and its React licenses, and `stage-app-compiler.mjs` embeds those expected hashes into `adapter.mjs` and `worker.mjs` at build time.
-- Both `adapter.mjs` and `worker.mjs` verify every loaded `builtins/*` file against those embedded hashes before compiling, and fold the combined kit digest into `compilerIdentity.version` (`0.28.1+kit-<sha256>`) under recipe `dohc-closed-app-v4`.
-- The worker is a new process for each build, so it reads and verifies the kit and hashes the esbuild binary every time. `adapter.mjs` runs in Electron main and keeps its kit check and binary hash until a file's size or modification time changes. It refuses a build whose worker reports another binary hash.
+- Both `adapter.mjs` and `worker.mjs` verify every loaded `builtins/*` file against those embedded hashes before compiling, and fold the combined kit digest into `compilerIdentity.version` (`0.28.1+kit-<sha256>`) under recipe `dohc-closed-app-v5`.
+- The worker is a new process for each build, so it reads and verifies the kit and hashes the esbuild binary every time. It does both while it checks the inputs, and builds only after both pass. `adapter.mjs` runs in Electron main and keeps its kit check and binary hash until a file's size or modification time changes. It refuses a build whose worker reports another binary hash.
+- `adapter.mjs` keeps the last 16 builds it verified, up to 32 MiB of output in all. Each is keyed by the runtime paths, the worker file's SHA-256, the process and request bounds, the entry, the package map, every captured input's path, SHA-256 and size, and the compiler identity (reusing the adapter's memoized kit, binary, and worker hashes instead of starting a second worker). The build is deterministic, so an unchanged request, such as approving the app just reviewed, reuses the verified build. Callers get their own copy of its bytes.
 - Built-in modules can import only other allowlisted built-in files (never workspace inputs or external URLs).
 - `react`, `react-dom`, `scheduler`, and `dohc` (and their subpaths) are reserved and cannot be mapped through `packageMap`.
 
