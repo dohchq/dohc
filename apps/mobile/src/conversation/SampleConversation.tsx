@@ -20,13 +20,8 @@ import {
   type ReplyTarget,
   type SubmitOutcome,
 } from "./conversationWrites";
-import {
-  answerPlace,
-  answerRecords,
-  answerTarget,
-  answerWrite,
-  decisionOf,
-} from "./decisionAnswers";
+import { answerPlace } from "@dohc/workspace-contracts/conversation";
+import { answerRecords, answerTarget, answerWrite, decisionOf } from "./decisionAnswers";
 import { JumpToLatest } from "./JumpToLatest";
 import { MessageRow, PostRow } from "./MessageRow";
 import { ComposerBar, RevealAboveComposer, useRevealAboveComposer } from "./revealAboveComposer";
@@ -78,6 +73,8 @@ const CHAT_LANES: Lanes = { post: false, send: true };
 const always = () => true;
 /** A thread takes replies, and never a post. */
 const REPLY_LANES: Lanes = { post: false, send: true };
+/** The sample's polls are in its chat, so a choice goes beside the poll. */
+const BESIDE = { post: false, beside: true };
 
 /** The message a reply answers: in its thread, or an outbox post or send whose thread isn't known yet. */
 interface Chosen {
@@ -274,23 +271,19 @@ export function SampleConversation() {
       choose: (message, option) => {
         const ask = sampleAsks.get(message.id);
         return ask
-          ? chooser.choose(answerPlace(ask, parentOf, { post: false, poll: true }), ask.id, option)
+          ? chooser.choose(answerPlace(ask, parentOf, BESIDE), ask.id, option)
           : Promise.resolve(false);
       },
       answerFreeForm: (message, body) => {
         const ask = sampleAsks.get(message.id);
         return ask
-          ? chooser.answerFreeForm(
-              answerPlace(ask, parentOf, { post: false, poll: true }),
-              ask.id,
-              body,
-            )
+          ? chooser.answerFreeForm(answerPlace(ask, parentOf, BESIDE), ask.id, body)
           : Promise.resolve(false);
       },
       decline: (message) => {
         const ask = sampleAsks.get(message.id);
         return ask
-          ? chooser.decline(answerPlace(ask, parentOf, { post: false, poll: true }), ask.id)
+          ? chooser.decline(answerPlace(ask, parentOf, BESIDE), ask.id)
           : Promise.resolve(false);
       },
       answer: (message) => {

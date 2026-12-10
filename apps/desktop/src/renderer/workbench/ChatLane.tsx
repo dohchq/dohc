@@ -58,6 +58,7 @@ import { focusMessage, TARGET_FLASH_MS } from "./landOnMessage";
 import { WorkStatus } from "./WorkCard";
 import { neutralPresentation } from "./actorPresentation";
 import { compareMessageOrder } from "@dohc/workspace-contracts/chat-order";
+import { answerPlace } from "@dohc/workspace-contracts/conversation";
 import { keepChatView, type ChatViewCache } from "./chatViewCache";
 
 // The change to a Collection's rules a message asks a person to apply.
@@ -888,10 +889,11 @@ export function ChatLane(props: {
       options: { chosenOption?: string; scanFiles?: boolean; label: string },
     ) => {
       const asked = messages.find((message) => message.id === decision.messageId);
-      const post = asked && postThreadIds.includes(asked.threadId) ? asked.threadId : undefined;
-      const target = asked?.threadId ?? threadId;
+      const post = asked !== undefined && postThreadIds.includes(asked.threadId);
+      const place = asked && answerPlace(asked, () => undefined, { post, beside: true });
+      const target = place?.threadId ?? threadId;
       if (!target) return Promise.resolve(false);
-      const parentMessageId = post ? undefined : asked?.parentMessageId;
+      const parentMessageId = place?.parentMessageId;
       return sendPollAnswers({
         threadId: target,
         body,
@@ -939,9 +941,11 @@ export function ChatLane(props: {
       path: string,
       input: { body: string; resolves: boolean; attach?: string },
     ) => {
-      const post = postThreadIds.includes(asked.threadId) ? asked.threadId : undefined;
-      const target = asked.threadId;
-      const parentMessageId = post ? undefined : asked.parentMessageId;
+      const post = postThreadIds.includes(asked.threadId);
+      const { threadId: target, parentMessageId } = answerPlace(asked, () => undefined, {
+        post,
+        beside: true,
+      });
       const current = token.current;
       const result = await bridge().sendChatMessage({
         workspaceId,

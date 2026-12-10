@@ -6,8 +6,8 @@ import {
   type SubmitOutcome,
   type WriteOutbox,
 } from "../conversation/conversationWrites";
+import { answerPlace } from "@dohc/workspace-contracts/conversation";
 import {
-  answerPlace,
   answerRecords,
   answerWrite,
   decisionOf,
@@ -301,7 +301,7 @@ export function createNoticeEditor(options: {
       if (option !== undefined && !asked.options.includes(option)) return { kind: "blocked" };
       const place = answerPlace(asked, (id) => question.byId.get(id)?.parentMessageId, {
         post: question.post,
-        poll: isPoll,
+        beside: isPoll,
       });
       const write = answerWrite(place, asked.id, body, option);
       if (!write) return { kind: "blocked" };

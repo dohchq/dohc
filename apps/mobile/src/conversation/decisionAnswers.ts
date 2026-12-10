@@ -1,4 +1,5 @@
 import { chatWords } from "@dohc/interface-words/notices";
+import { answerPlace, type AnswerPlace } from "@dohc/workspace-contracts/conversation";
 import type { ChatWrite } from "../server/chatWrites";
 import type { OutboxState } from "../server/outbox";
 import type { ChatMessage } from "../server/workspaceReads";
@@ -206,39 +207,6 @@ export function decisionWord({ state }: Decision): string {
   }
 }
 
-/** Where an answer goes: always the question's own thread, under `parentMessageId` when there is one. */
-export interface AnswerPlace {
-  readonly threadId: string;
-  readonly parentMessageId: string | null;
-}
-
-/**
- * Where an answer to `question` goes, as the desktop's chat sends one (apps/desktop/src/renderer/workbench/ChatLane.tsx,
- * `sendReply` and `chooseOption`). A post's answer goes at the top of the post's thread. In a chat's conversation, a
- * poll's choice goes beside the poll, under the poll's own parent, and a free answer under the first message of the
- * poll's chain of replies that `parentOf` knows, which is the question itself when it has no parent.
- */
-export function answerPlace(
-  question: Pick<Asked, "id" | "threadId" | "parentMessageId">,
-  parentOf: (id: string) => string | null | undefined,
-  how: { readonly post: boolean; readonly poll: boolean },
-): AnswerPlace {
-  const { threadId } = question;
-  if (how.post) return { threadId, parentMessageId: null };
-  if (how.poll) return { threadId, parentMessageId: question.parentMessageId };
-  let root = question.id;
-  let parent = question.parentMessageId;
-  // A reply whose parent the read doesn't show starts its own chain, as the desktop's splitThreads decides.
-  for (const seen = new Set([root]); parent !== null && !seen.has(parent);) {
-    const next = parentOf(parent);
-    if (next === undefined) break;
-    root = parent;
-    seen.add(root);
-    parent = next;
-  }
-  return { threadId, parentMessageId: root };
-}
-
 /**
  * What a composer answering a question does with its text. `answer`: the question takes it, at `place`. `closed`: the
  * question no longer takes an answer, so Send stays off and the text stays until the person cancels Answer or chooses
@@ -264,7 +232,7 @@ export function answerTarget(
   if (!asked || decision?.state.kind !== "open" || decision.options.length > 0)
     return { kind: "closed" };
   if (post === null) return { kind: "waiting" };
-  return { kind: "answer", place: answerPlace(asked, parentOf, { post, poll: false }) };
+  return { kind: "answer", place: answerPlace(asked, parentOf, { post, beside: false }) };
 }
 
 /**

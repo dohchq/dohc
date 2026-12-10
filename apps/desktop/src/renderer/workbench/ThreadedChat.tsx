@@ -15,6 +15,7 @@ import type {
   WorkspaceHeadingRecord,
 } from "../../ipc/bridgeContract";
 import type { MentionCandidate } from "@dohc/workspace-contracts/chat-mentions";
+import { splitThreads } from "@dohc/workspace-contracts/conversation";
 import { CopyButton } from "../ui/CopyButton";
 import { Menu } from "../ui/Menu";
 import { chatWords } from "@dohc/interface-words/notices";
@@ -30,7 +31,6 @@ import { EMPTY_ART } from "./EmptyArt";
 import { JumpToLatest, useArrivals } from "./JumpToLatest";
 import {
   ChatThreadPanel,
-  splitThreads,
   ThreadSummary,
   WorkingLine,
   WorkingRow,
@@ -195,15 +195,6 @@ export function ThreadedChat(props: {
   const arrivals = useArrivals(!atEnd, stream, prefix);
 
   // A jump to a reply opens its thread and scrolls there once the thread's list is up.
-  const rootOfReply = useMemo(
-    () =>
-      new Map(
-        [...threads.replies].flatMap(([rootId, replies]) =>
-          replies.map((reply) => [reply.id, rootId] as const),
-        ),
-      ),
-    [threads],
-  );
   const pendingJump = useRef<string | null>(null);
   // Shows a thread, or none. A question's Answer holds only while its thread stays open.
   const showThread = useCallback((rootId: string | null) => {
@@ -216,7 +207,7 @@ export function ThreadedChat(props: {
       scrollToEnd: () => streamListRef.current?.scrollToEnd(),
       getScrollableNode: () => streamListRef.current?.getScrollableNode() ?? null,
       scrollToMessage: (messageId) => {
-        const rootId = rootOfReply.get(messageId);
+        const rootId = threads.rootOf(messageId);
         if (rootId === undefined) return streamListRef.current?.scrollToMessage(messageId) ?? false;
         if (rootId === openRootId)
           return threadListRef.current?.scrollToMessage(messageId) ?? false;
@@ -225,7 +216,7 @@ export function ThreadedChat(props: {
         return true;
       },
     }),
-    [openRootId, rootOfReply, showThread],
+    [openRootId, threads, showThread],
   );
   useEffect(() => {
     const messageId = pendingJump.current;
@@ -243,12 +234,12 @@ export function ThreadedChat(props: {
   const answerFocus = useRef<{ from: Element | null } | null>(null);
   const answer = useCallback(
     (messageId: string) => {
-      const rootId = rootOfReply.get(messageId) ?? messageId;
+      const rootId = threads.rootOf(messageId) ?? messageId;
       answerFocus.current = { from: document.activeElement };
       setAnswering({ rootId, messageId });
       setOpenRootId(rootId);
     },
-    [rootOfReply],
+    [threads],
   );
   useEffect(() => {
     const request = answerFocus.current;
@@ -296,14 +287,9 @@ export function ThreadedChat(props: {
   }, [answering, onSendReply, openRootId, replyDrafts, replying]);
 
   // The thread the working agent answers in, if it was asked in one.
-  const workingRootId = useMemo(() => {
-    const asking = props.workingMessageId;
-    if (!asking) return null;
-    for (const [rootId, replies] of threads.replies) {
-      if (replies.some((reply) => reply.id === asking)) return rootId;
-    }
-    return null;
-  }, [props.workingMessageId, threads.replies]);
+  const workingRootId = props.workingMessageId
+    ? (threads.rootOf(props.workingMessageId) ?? null)
+    : null;
   const working = props.working ?? null;
 
   const { renderMessageFooter, mentionCandidates, runs } = props;

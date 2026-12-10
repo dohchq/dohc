@@ -11,6 +11,7 @@ import {
 } from "react";
 import { chatWords } from "@dohc/interface-words/notices";
 import { compareMessageOrder } from "@dohc/workspace-contracts/chat-order";
+import { splitThreads } from "@dohc/workspace-contracts/conversation";
 import { renderSafeMarkdown } from "./markdown";
 import { readDraft, writeDraft } from "./drafts";
 import { CopyWork } from "./CopyWork";
@@ -484,17 +485,30 @@ function threadView(
   onOpen: (thread: OpenThread, seq: number) => void,
   drafted: (thread: OpenThread) => boolean,
 ) {
-  if (open)
+  // The chat's threads, by the desktop's rule: a reply to a reply joins its first message's thread, and a reply whose
+  // message isn't loaded stays in the conversation.
+  const chat = splitThreads(
+    messages
+      .filter((message) => message.lane === "chat")
+      .map((message) => ({
+        id: message.messageId,
+        parentMessageId: message.parentMessageId,
+        message,
+      })),
+  );
+  if (open) {
+    // Load earlier can bring in the message an opened reply answers, which moves the reply into that message's thread.
+    const root = open.rootId === null ? null : (chat.rootOf(open.rootId) ?? open.rootId);
+    const thread =
+      root === null ? null : new Set([root, ...(chat.replies.get(root) ?? []).map(({ id }) => id)]);
     return {
       shown: messages.filter(
         (message) =>
-          message.threadId === open.threadId &&
-          (open.rootId === null ||
-            message.messageId === open.rootId ||
-            message.parentMessageId === open.rootId),
+          message.threadId === open.threadId && (thread === null || thread.has(message.messageId)),
       ),
       replies: new Map<number, Replies>(),
     };
+  }
   const replies = new Map<number, Replies>(),
     shown: NamedChatMessage[] = [];
   if (lane === "posts") {
@@ -518,16 +532,11 @@ function threadView(
     shown.sort((left, right) => left.relaySeq - right.relaySeq);
     return { shown, replies };
   }
-  const counts = new Map<string, number>();
-  for (const message of messages)
-    if (message.lane === "chat" && message.parentMessageId)
-      counts.set(message.parentMessageId, (counts.get(message.parentMessageId) ?? 0) + 1);
-  for (const message of messages) {
-    if (message.lane !== "chat" || message.parentMessageId) continue;
+  for (const { id, message } of chat.top) {
     shown.push(message);
-    const opens = { threadId: message.threadId, rootId: message.messageId };
+    const opens = { threadId: message.threadId, rootId: id };
     replies.set(message.relaySeq, {
-      count: counts.get(message.messageId) ?? 0,
+      count: chat.replies.get(id)?.length ?? 0,
       drafted: drafted(opens),
       open: () => onOpen(opens, message.relaySeq),
     });

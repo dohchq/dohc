@@ -189,6 +189,18 @@ test("a member reads a page, comments on it and posts in a Group in the browser 
       createdAtMs: Date.now(),
     },
   });
+  // A message in the planning Group's chat, which holds a reply and a reply to that reply.
+  const talk = (id: string, body: string, parentMessageId?: string) => {
+    const sent = message("wire-planning", id, body);
+    return {
+      ...sent,
+      payload: {
+        ...sent.payload,
+        threadId: "thread-talk",
+        ...(parentMessageId ? { parentMessageId } : {}),
+      },
+    };
+  };
 
   await owner("/sync/workspaces", { method: "POST", body: JSON.stringify({ workspaceId }) });
   await owner(`/sync/workspaces/${workspaceId}/name`, {
@@ -198,6 +210,20 @@ test("a member reads a page, comments on it and posts in a Group in the browser 
   await append([
     ...group("wire-planning", "planning"),
     message("wire-planning", "seed-1", "Hotel is booked."),
+    {
+      opKind: "chat.thread.create",
+      payload: {
+        threadId: "thread-talk",
+        title: "",
+        createdAtMs: 3,
+        channelSlug: "planning",
+        channelWireId: "wire-planning",
+        lane: "chat",
+      },
+    },
+    talk("talk-1", "Who has the tickets?"),
+    talk("talk-2", "I do.", "talk-1"),
+    talk("talk-3", "Great, thanks.", "talk-2"),
     ...group("wire-food", "food"),
   ]);
   await write("trip/itinerary.md", "# Itinerary\n\nLand at 10:40, then the metro to Baixa-Chiado.");
@@ -474,6 +500,13 @@ test("a member reads a page, comments on it and posts in a Group in the browser 
     await page.goto(`${viewer}/s/workspace/${encodeURIComponent(grantId!.grantId)}`);
     await expect(chats.getByText("@claude book the Sintra train")).toBeVisible();
     await expect(page.locator(".chat-wake")).toHaveCount(0);
+    // A reply to a reply joins its first message's thread, as on the desktop.
+    await chats.getByRole("tab", { name: "Chat", exact: true }).click();
+    await expect(chats.getByText("Who has the tickets?")).toBeVisible();
+    await expect(chats.getByText("Great, thanks.")).toHaveCount(0);
+    await chats.getByRole("button", { name: "2 replies", exact: true }).click();
+    await expect(chats.getByText("Great, thanks.")).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("member-chat-thread.png") });
     // A write from the owner's computer reaches the open page without a reload.
     await write("trip/budget.md", "# Budget\n\nHotel 780, flights 640, train 30.");
     await expect(ownerPage.getByText("Hotel 780, flights 640, train 30.")).toBeVisible();

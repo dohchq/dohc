@@ -31,38 +31,6 @@ import {
   type ChatReactionControls,
 } from "./chatMessages";
 
-export interface ChatThreads {
-  // The conversation as the stream shows it: every message that is not a reply.
-  top: ChatMessageRecord[];
-  // Each thread's replies, oldest first, by the message they hang from.
-  replies: ReadonlyMap<string, ChatMessageRecord[]>;
-}
-
-// A conversation's messages, split into the stream and its threads. A reply
-// to a reply joins its first message's thread. A reply whose parent isn't
-// loaded stays in the stream, so nothing is hidden.
-export function splitThreads(messages: readonly ChatMessageRecord[]): ChatThreads {
-  const byId = new Map(messages.map((message) => [message.id, message]));
-  const top: ChatMessageRecord[] = [];
-  const replies = new Map<string, ChatMessageRecord[]>();
-  for (const message of messages) {
-    let root = message;
-    for (let depth = 0; root.parentMessageId && depth < messages.length; depth += 1) {
-      const parent = byId.get(root.parentMessageId);
-      if (!parent) break;
-      root = parent;
-    }
-    if (root === message) {
-      top.push(message);
-      continue;
-    }
-    const thread = replies.get(root.id);
-    if (thread) thread.push(message);
-    else replies.set(root.id, [message]);
-  }
-  return { top, replies };
-}
-
 function repliesLabel(count: number): string {
   return `${count} ${count === 1 ? "reply" : "replies"}`;
 }
