@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -222,6 +223,20 @@ test("a production import retains a test-named resource", async (t) => {
   );
   const before = artifactSourceFingerprint("desktop", root);
   put("apps/desktop/tests/fixture.mjs", "export const answer = 43;");
+  assert.notEqual(artifactSourceFingerprint("desktop", root), before);
+});
+
+// The repository tracks .claude/skills as a link to a folder.
+test("a production string naming a folder reads a folder link it holds as the link", (t) => {
+  const { root, put } = fixture(t);
+  put("skills/one/SKILL.md", "one");
+  put("other/one/SKILL.md", "other");
+  mkdirSync(join(root, ".claude"));
+  symlinkSync("../skills", join(root, ".claude/skills"), "dir");
+  put("apps/desktop/src/main.mjs", 'export const home = ".claude";');
+  const before = artifactSourceFingerprint("desktop", root);
+  rmSync(join(root, ".claude/skills"));
+  symlinkSync("../other", join(root, ".claude/skills"), "dir");
   assert.notEqual(artifactSourceFingerprint("desktop", root), before);
 });
 
