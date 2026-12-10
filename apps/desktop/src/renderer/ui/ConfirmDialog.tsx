@@ -87,10 +87,13 @@ export function ConfirmationHead(props: {
 }) {
   return (
     <div className="flex flex-col gap-1">
-      <h2 id={props.titleId} className="m-0 break-words text-base font-semibold text-ink">
+      <h2
+        id={props.titleId}
+        className="m-0 break-words text-balance text-base font-semibold text-ink"
+      >
         {props.title}
       </h2>
-      <div id={props.bodyId} className="flex flex-col gap-1 text-[13px] text-muted">
+      <div id={props.bodyId} className="flex flex-col gap-1 text-pretty text-[13px] text-muted">
         {props.children}
       </div>
     </div>

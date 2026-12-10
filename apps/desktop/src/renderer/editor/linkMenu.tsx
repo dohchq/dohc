@@ -414,7 +414,7 @@ export function LinkMenu({
   return (
     <div
       ref={containerRef}
-      className="dohc-link-menu"
+      className="dohc-link-menu dohc-popover"
       data-placement={place.placement}
       style={{
         ...(place.placement === "above" && place.bottom != null

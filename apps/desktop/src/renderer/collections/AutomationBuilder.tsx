@@ -4273,7 +4273,7 @@ export function AutomationBuilder(props: {
             role="dialog"
             aria-modal="true"
             aria-labelledby="automation-unsaved-title"
-            className="w-[min(420px,calc(100vw-32px))] rounded border border-line bg-panel p-4 shadow-xl"
+            className="dohc-elevated w-[min(420px,calc(100vw-32px))] rounded-xl border border-line bg-panel p-4"
           >
             <h3 id="automation-unsaved-title" className="m-0 text-base font-semibold text-ink">
               Save your changes?

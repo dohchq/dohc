@@ -610,9 +610,6 @@ function BoardColumn({
       }`}
     >
       <div className="flex h-10 shrink-0 items-center gap-2">
-        {color === "gray" ? (
-          <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-muted" />
-        ) : null}
         {color ? (
           <OptionPill label={label} color={color} dot />
         ) : (

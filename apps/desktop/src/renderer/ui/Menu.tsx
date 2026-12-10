@@ -72,7 +72,7 @@ export const MENU_FRAME =
  * row whatever has focus. A disabled row dims its icon and label, not the
  * row, so its fill and any second line keep their strength.
  */
-export const MENU_ROW = `flex min-h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors ${ROW_PRESS}`;
+export const MENU_ROW = `flex min-h-7 w-full items-center gap-2 rounded px-2 text-left text-[13px] transition-colors ${ROW_PRESS}`;
 export const MENU_ROW_TONE = {
   rest: "text-muted",
   current: "bg-selected text-ink font-medium",

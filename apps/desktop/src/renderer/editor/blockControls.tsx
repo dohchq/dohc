@@ -68,7 +68,7 @@ type DragGhostSlot = { current: HTMLElement | null };
 function createDragGhost(blockDom: HTMLElement): HTMLElement {
   const ghost = blockDom.cloneNode(true) as HTMLElement;
   ghost.querySelectorAll(".dohc-block-affordance").forEach((el) => el.remove());
-  ghost.className = "dohc-block-drag-ghost";
+  ghost.className = "dohc-block-drag-ghost dohc-popover";
   // The clone carries the block's text off-screen; without this a screen
   // reader reads it as a second copy of the block.
   ghost.setAttribute("aria-hidden", "true");

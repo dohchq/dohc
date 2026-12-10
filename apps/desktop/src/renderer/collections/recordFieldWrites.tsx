@@ -1442,7 +1442,7 @@ export function CollectionFieldWriteHost() {
       {retained.length === 0 && !saveUnconfirmed ? null : (
         <div
           data-testid="collection-write-failures"
-          className="dohc-popover fixed bottom-3 right-3 z-50 flex max-h-80 w-80 flex-col gap-2 overflow-auto rounded-xl border border-line bg-panel p-3"
+          className="dohc-popover fixed bottom-[calc(var(--dohc-toast-room,0px)+0.75rem)] right-3 z-50 flex max-h-80 w-80 flex-col gap-2 overflow-auto rounded-xl border border-line bg-panel p-3"
         >
           <span className="text-sm font-semibold text-ink">
             {retained.length > 0 ? "Unsaved Collection changes" : "Saving Collection changes"}

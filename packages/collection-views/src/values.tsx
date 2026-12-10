@@ -44,7 +44,7 @@ export function optionTone(color: OptionColor) {
   return TONES[color];
 }
 
-/** The color an option shows: the one the schema chose, else gray, which shows as plain words. */
+/** The color an option shows: the one the schema chose, else gray. */
 export function optionColor(field: FieldDefinition, option: string): OptionColor {
   const chosen =
     field.type === "select" || field.type === "multi-select"
@@ -67,7 +67,8 @@ export function groupedNumber(value: unknown): string {
 
 /**
  * An option's value. A select reads as a state: a dot in its color beside the
- * words, or plain words when it is gray. A multi-select tag is a fill. Never both.
+ * words, so every option's words start on one edge. A multi-select tag is a
+ * fill. Never both.
  */
 export function OptionPill({
   label,
@@ -90,9 +91,7 @@ export function OptionPill({
         dot ? "gap-2 text-muted" : `gap-1 rounded px-1.5 ${tone.pill}`
       }`}
     >
-      {dot && color !== "gray" ? (
-        <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${tone.dot}`} />
-      ) : null}
+      {dot ? <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${tone.dot}`} /> : null}
       <span className="truncate">{label}</span>
       {onRemove ? (
         <button

@@ -1415,7 +1415,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
         {editor && chromeReady ? (
           <BubbleMenu
             editor={editor}
-            className={linkMenuState.open ? "dohc-bubble-menu hidden" : "dohc-bubble-menu"}
+            className={`dohc-bubble-menu dohc-popover${linkMenuState.open ? " hidden" : ""}`}
             shouldShow={({ editor: instance }) =>
               !linkMenuStateRef.current.open && hasFormattableSelection(instance.state.selection)
             }
