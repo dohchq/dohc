@@ -156,6 +156,38 @@ it("serves only an approved snapshot after a one-use fragment handoff", async ()
   expect((await f.post("/session", { handoff: f.handoff })).status).toBe(404);
   expect((await fetch(f.origin + "/backend.js")).status).toBe(404);
 });
+it("serves live reload's build on open and on resume, held to the approved publication", async () => {
+  const f = await fixture();
+  const bytes = Buffer.from("document.getElementById('root').textContent='Saved change';");
+  const live = await f.host.launchSession(publicationId, f.session.signal, {
+    keepAlive: true,
+    files: [
+      {
+        path: "bundle.js",
+        contentType: "text/javascript; charset=utf-8",
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        byteLength: bytes.length,
+        bytes,
+      },
+    ],
+  });
+  const { origin } = new URL(live.url);
+  const post = (path: string, body?: unknown, headers: Record<string, string> = {}) =>
+    fetch(origin + path, {
+      method: "POST",
+      headers: { origin, "content-type": "application/json", ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  const opened = (await (
+    await post("/session", { handoff: new URL(live.url).hash.slice(1) })
+  ).json()) as { proof: string; html: string };
+  expect(opened.html).toContain("Saved change");
+  const resumed = await post("/resume", undefined, { "x-dohc-app-proof": opened.proof });
+  expect(((await resumed.json()) as { html: string }).html).toContain("Saved change");
+  f.narrow();
+  expect(live.isAlive()).toBe(false);
+  expect(live.ended.reason).toBe("needs-approval");
+});
 
 it("requires exact origin, host, handoff, and proof and strips caller authority", async () => {
   const f = await fixture();

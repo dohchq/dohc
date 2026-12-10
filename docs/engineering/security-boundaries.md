@@ -241,6 +241,16 @@ grants them. Changed source, dependencies, or capabilities require a new review.
 Apps receive only approved data and operations, subject to current grants and
 server policy. Their browser origins remain isolated from viewer credentials.
 
+Live reload is the one exception, and it stays inside the approval. The owner
+turns it on in a Main app's own tab, only in a workspace that doesn't sync, so
+no one else's edit runs unreviewed with the owner's access. Each clean build of
+the saved source then runs in that tab in a new session, with its own origin and
+policy, bound to the approved publication: every request still checks that
+approval. A build that needs different capabilities, outside services, work
+summary, agent, or Collection revision doesn't run, and the tab asks for review.
+Nothing is saved. Phones, share links, and other tabs keep the approved app, and
+turning live reload off returns the tab to it.
+
 Collection-create responses are ordinary shared files. Anyone with the share can
 read every response field, including fields outside `readFields`.
 Private responses require a dataset with explicitly authorized reads.

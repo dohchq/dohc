@@ -132,7 +132,12 @@ export interface LocalAppLaunchHost {
   launchSession(
     publicationId: string,
     signal: AbortSignal,
-    options?: AppLaunchActions & { keepAlive?: boolean; observeBroker?: boolean },
+    options?: AppLaunchActions & {
+      keepAlive?: boolean;
+      observeBroker?: boolean;
+      /** Live reload's build of the app's current source, in place of the approved bundle. Its approval still decides what it reaches. */
+      files?: Parameters<typeof createAppDocument>[0];
+    },
   ): Promise<LocalAppLaunchSession>;
   close(): Promise<void>;
 }
@@ -341,7 +346,9 @@ export async function createLocalAppLaunchHost(options: {
             waiting.push(waiter);
           });
         stageReleased = false;
-        const { authorityRevision, files } = options.backend.browserPublication(publicationId);
+        const approved = options.backend.browserPublication(publicationId);
+        const { authorityRevision } = approved;
+        const files = launchOptions?.files ?? approved.files;
         const checkSignal = AbortSignal.any([
           signal,
           options.lifetime,
@@ -720,7 +727,7 @@ export async function createLocalAppLaunchHost(options: {
             if (url.pathname === "/resume") {
               const latest = options.backend.browserPublication(publicationId);
               if (latest.authorityRevision !== authorityRevision) return reply(response, 404);
-              const resumed = appDocument(latest.files);
+              const resumed = appDocument(files);
               activeSignal.throwIfAborted();
               current();
               return reply(response, 200, { proof, html: resumed.html });

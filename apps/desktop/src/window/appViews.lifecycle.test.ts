@@ -22,6 +22,7 @@ import {
   appViewPartition,
   installAppViewEmbedder,
   registerAppViews,
+  type LiveLaunch,
 } from "./appViews";
 
 let nextId = 1000;
@@ -44,7 +45,12 @@ function fakeDebugger() {
     sendCommand: vi.fn(async (_method: string, _params?: unknown, _sessionId?: string) => {}),
   });
 }
-function fixture(extra: Pick<Parameters<typeof registerAppViews>[0], "askAgent" | "appFile"> = {}) {
+function fixture(
+  extra: Pick<
+    Parameters<typeof registerAppViews>[0],
+    "askAgent" | "appFile" | "liveLaunch" | "liveReloadAllowed"
+  > = {},
+) {
   const isolated = Object.assign(new EventEmitter(), {
     setPermissionRequestHandler: vi.fn(),
     setPermissionCheckHandler: vi.fn(),
@@ -580,4 +586,106 @@ it("keeps a page whose session ended until its tab reloads, and removes one whos
     viewId: "two",
   });
   await expect.poll(() => removed.close.mock.calls.length).toBe(1);
+});
+
+it("live reload moves the owner's Main tab to a new session for each clean build, and back to the approved app when off", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  cleanups.push(async () => void vi.useRealTimers());
+  const builds: Array<() => Promise<LiveLaunch>> = [];
+  const liveLaunch = vi.fn(
+    async (
+      input: Parameters<NonNullable<Parameters<typeof registerAppViews>[0]["liveLaunch"]>>[0],
+    ) => {
+      input.onSelected(["app/main.tsx", "shared/theme.ts"]);
+      return input.build ? builds.shift()!() : launched(undefined);
+    },
+  );
+  const f = fixture({ liveLaunch, liveReloadAllowed: () => true });
+  const launched = async (sourceRevision: string | undefined): Promise<LiveLaunch> => ({
+    kind: "launched",
+    launch: (await f.launch(undefined, "approved", {})) as never,
+    ...(sourceRevision ? { sourceRevision } : {}),
+  });
+  const attach = async (viewId: string, inEditorTab: boolean) => {
+    const opened = (await f.open(viewId, inEditorTab)) as { url: string };
+    f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
+    const guest = Object.assign(new EventEmitter(), {
+      id: nextId++,
+      hostWebContents: f.owner,
+      session: f.isolated,
+      getType: () => "webview",
+      isDestroyed: () => false,
+      close: vi.fn(),
+      setWindowOpenHandler: vi.fn(),
+      loadURL: vi.fn(async () => {}),
+      navigationHistory: { clear: vi.fn() },
+      debugger: fakeDebugger(),
+    });
+    app.emit("web-contents-created", {}, guest);
+    return guest;
+  };
+  const live = (viewId: string, on: boolean) =>
+    f.invoke({ action: "liveReload", workspaceId: "w", viewId, on });
+  const sent = () => f.owner.send.mock.calls.map(([, event]) => event as { kind: string });
+
+  await attach("side", false);
+  await expect(live("side", true)).rejects.toThrow(/Main, in the app's own tab/);
+  const guest = await attach("tab", true);
+  const approved = f.launches.at(-1)!;
+  // On, it builds at once. Source that matches the approval leaves the tab as it is.
+  builds.push(async () => ({ kind: "unchanged" }));
+  await live("tab", true);
+  expect(liveLaunch).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      publicationId: "approved",
+      appRoot: "app",
+      build: true,
+      after: undefined,
+    }),
+  );
+  await vi.advanceTimersByTimeAsync(0);
+  expect(guest.loadURL).not.toHaveBeenCalled();
+
+  // A save to a file the build read, even outside the app's folder, rebuilds once after the saves settle.
+  builds.push(() => launched("r2"));
+  f.manager.filesChanged("w", ["elsewhere/notes.md"]);
+  f.manager.filesChanged("w", ["shared/theme.ts"]);
+  f.manager.filesChanged("w", ["app/main.tsx"]);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(liveLaunch).toHaveBeenCalledTimes(2);
+  const dev = f.launches.at(-1)!;
+  expect(guest.loadURL).toHaveBeenCalledWith(dev.url);
+  expect(approved.stop).toHaveBeenCalledOnce();
+  expect(sent()).toContainEqual({ kind: "live-reloaded", viewId: "tab" });
+  // The replaced session ended quietly.
+  expect(sent().filter((event) => event.kind === "session-ended")).toEqual([]);
+
+  // A build that needs more access, or fails, leaves the running app and says why.
+  builds.push(async () => ({ kind: "needs-review" }));
+  f.manager.filesChanged("w", ["app/app.publish.json"]);
+  await vi.advanceTimersByTimeAsync(300);
+  builds.push(async () => {
+    throw Error('main.tsx:3:1: Expected ";"\nbut found "}"');
+  });
+  f.manager.filesChanged("w", ["app/main.tsx"]);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(sent()).toContainEqual({ kind: "live-needs-review", viewId: "tab" });
+  expect(sent()).toContainEqual({
+    kind: "live-error",
+    viewId: "tab",
+    message: 'main.tsx:3:1: Expected ";"\nbut found "}"',
+  });
+  expect(dev.stop).not.toHaveBeenCalled();
+
+  // Off, the tab runs the approved app again, and saves no longer rebuild.
+  await live("tab", false);
+  expect(liveLaunch).toHaveBeenLastCalledWith(expect.objectContaining({ build: false }));
+  expect(dev.stop).toHaveBeenCalledOnce();
+  expect(guest.loadURL).toHaveBeenLastCalledWith(f.launches.at(-1)!.url);
+  f.manager.filesChanged("w", ["app/main.tsx"]);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(liveLaunch).toHaveBeenCalledTimes(5);
+  // The session the tab runs now still ends the tab when its approval ends.
+  f.launches.at(-1)!.end("needs-approval");
+  expect(sent()).toContainEqual({ kind: "approval-ended", viewId: "tab" });
 });
