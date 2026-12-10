@@ -238,6 +238,10 @@ export interface OpenRelatedRecordRequest {
 
 export interface CollectionPageProps extends RecordPanelHost {
   readOnly?: boolean;
+  // A received share's Collection: a share view's, or one under shared-with-me/.
+  // It can be writable, at Edit level. Change marks name authors as the
+  // record's own page does.
+  receivedShare?: boolean;
   accessEnded?: boolean;
   writeRefusal?: string;
   workspaceId: string;
@@ -292,6 +296,7 @@ const openCellLink = (url: string) => void openLink(url);
 
 export function CollectionPage({
   readOnly = false,
+  receivedShare = false,
   accessEnded = false,
   writeRefusal,
   workspaceId,
@@ -457,7 +462,7 @@ export function CollectionPage({
     records: state.records,
     enabled: Boolean(onOpenRecordHistory) && state.records.length > 0,
     refreshKey: changeMarksRefresh,
-    receivedShare: readOnly,
+    receivedShare,
     onOpenRecordHistory,
     onOpenMomentDiff,
     onError,

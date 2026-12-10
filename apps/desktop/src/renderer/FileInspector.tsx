@@ -70,6 +70,7 @@ import {
 import { documentVersionKey } from "./documentVersionKey";
 import { PageProvenanceStrip } from "./workbench/PageProvenanceStrip";
 import type { AboutNotices } from "./workbench/About";
+import { pathAllows, type PathAllows } from "./shell/pathAllows";
 
 // Builds the privileged URL the dohc-file protocol serves bytes from. The
 // main process resolves <workspaceId> to a real workspace root and enforces
@@ -321,8 +322,9 @@ type FileInspectorProps = {
   onRunApp?: (folder: string) => void;
   pendingUndo?: PendingFileUndo;
   onPendingUndoConsumed?: (token: number) => void;
-  // Read-only shared views: every editable view refuses edits.
-  readOnly?: boolean;
+  // What this window may do with this file. Left out: this workspace's own
+  // window, where only a mount under shared-with-me/ is a received share.
+  allows?: PathAllows;
   // A joined workspace at View or Comment, or one whose membership ended, which allows no editing:
   // a page shows this mark in place of its Edit toggle, since controls the level
   // does not allow are absent, not disabled.
@@ -332,8 +334,6 @@ type FileInspectorProps = {
   // A share shows this new note, and the server has no file for it yet.
   pendingShare?: boolean;
   onOpenLiveDocuments?: (path: string) => void;
-  // The file is a received share's: a shared view, or a mount in shared-with-me.
-  receivedShare?: boolean;
   onOpenToEdit?: () => void;
   accessEnded?: boolean;
   sharePullKey?: number;
@@ -413,6 +413,12 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   const fileKind = fileKindForPath(props.path);
   const kind = fileKind.displayKind;
   const isText = fileKind.opens.content === "text";
+  // A received share's file offers no Share, Undo, paused live editing or
+  // pending-share mark of this workspace's own, whatever the shell hands in.
+  const allows = props.allows ?? pathAllows({ shareView: false }, props.path);
+  const readOnly = !allows.editable;
+  const receivedShare = allows.received;
+  const onSharePath = allows.shareable ? props.onSharePath : undefined;
   const localBufferSnapshot = useSyncExternalStore(
     localBuffer.subscribe,
     localBuffer.getSnapshot,
@@ -425,23 +431,23 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   const [pendingDraft, setPendingDraft] = useState(false);
   const [readOnlyRefresh, setReadOnlyRefresh] = useState({
     key,
-    readOnly: !!props.readOnly,
+    readOnly,
     count: 0,
     pending: false,
   });
   let { count: readOnlyRefreshCount, pending: readOnlyRefreshPending } = readOnlyRefresh;
-  if (readOnlyRefresh.key !== key || readOnlyRefresh.readOnly !== !!props.readOnly) {
+  if (readOnlyRefresh.key !== key || readOnlyRefresh.readOnly !== readOnly) {
     const becameReadOnly =
       readOnlyRefresh.key === key &&
       !readOnlyRefresh.readOnly &&
-      !!props.readOnly &&
+      readOnly &&
       !props.accessEnded &&
       kind === "markdown";
     readOnlyRefreshCount += becameReadOnly ? 1 : 0;
     readOnlyRefreshPending = becameReadOnly;
     setReadOnlyRefresh({
       key,
-      readOnly: !!props.readOnly,
+      readOnly,
       count: readOnlyRefreshCount,
       pending: readOnlyRefreshPending,
     });
@@ -557,7 +563,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   // text read-only, and the engine sees the note as closed. A failed read
   // holds too, unless a version switch still carries the last version's
   // verdict: only a checked note opens for editing.
-  const checksLossyNote = kind === "markdown" && liveDocumentKind !== null && !props.readOnly;
+  const checksLossyNote = kind === "markdown" && liveDocumentKind !== null && !readOnly;
   useEffect(() => {
     if (checksLossyNote) warmLossyNoteCheck();
   }, [checksLossyNote]);
@@ -620,7 +626,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
       readAnswered &&
       (!truncated || liveDocumentKind === "scene") &&
       (allowed === "clear" || (large && allowed === "checking")) &&
-      !props.readOnly,
+      !readOnly,
     kind: liveDocumentKind ?? undefined,
     allowLossySourceSha256: consented && editAnyway?.source ? editAnyway.source : undefined,
     reopenKey: props.engineVersionKey,
@@ -724,7 +730,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   const changeHeld = useHeldChange(
     props.workspaceId,
     props.path,
-    lossyNote === "lossy" && !props.receivedShare,
+    lossyNote === "lossy" && !receivedShare,
     props.onButtonError,
   );
   useAuthorCapacityNotice({
@@ -858,7 +864,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
       ) : null}
     </>
   );
-  const onShareCurrentPath = props.onSharePath ? () => props.onSharePath?.(props.path) : undefined;
+  const onShareCurrentPath = onSharePath ? () => onSharePath(props.path) : undefined;
   const { appFolder, onRunApp } = props;
   const runApp = appFolder && onRunApp ? () => onRunApp(appFolder) : undefined;
   // Recovery follows the PATH, not the file kind: an
@@ -1044,7 +1050,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             truncated={truncated}
             truncatedNotice={truncatedNotice}
             historyEnabled={props.historyEnabled ?? false}
-            receivedShare={props.receivedShare ?? false}
+            receivedShare={receivedShare}
             changeMarksRefreshKey={props.refreshKey}
             provenanceNotices={props.provenanceNotices}
             onOpenMomentDiff={props.onOpenMomentDiff}
@@ -1059,7 +1065,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
                   accessEnabled={props.accessEnabled ?? false}
                   online={props.online ?? false}
                   signedIn={props.signedIn ?? false}
-                  receivedShare={props.receivedShare ?? false}
+                  receivedShare={receivedShare}
                   refreshKey={props.refreshKey}
                   sharing={props.sharing}
                   sharesRevision={props.sharesRevision}
@@ -1069,8 +1075,8 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
                   onOpenAboutSection={(section) =>
                     props.onOpenAboutSection?.(section, props.path, props.groupId)
                   }
-                  onUndoAgentRun={props.receivedShare ? undefined : props.onUndoAgentRun}
-                  onUndoRestoreBatch={props.receivedShare ? undefined : props.onUndoRestoreBatch}
+                  onUndoAgentRun={allows.undoable ? props.onUndoAgentRun : undefined}
+                  onUndoRestoreBatch={allows.undoable ? props.onUndoRestoreBatch : undefined}
                 />
               ) : null
             }
@@ -1079,18 +1085,18 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             iconRequest={props.iconRequest}
             onIconRequestConsumed={props.onIconRequestConsumed}
             onOpenPath={props.onOpenPath}
-            onSharePath={props.onSharePath}
+            onSharePath={onSharePath}
             onSaveStateChange={props.onSaveStateChange}
             onLiveReadOnly={props.onLiveReadOnly}
             registerDraftFlush={props.registerDraftFlush}
             knownFiles={props.knownMarkdownFiles}
             pendingUndo={pendingTextUndo}
             onPendingUndoConsumed={props.onPendingUndoConsumed}
-            forceReadOnly={props.readOnly}
+            forceReadOnly={readOnly}
             readOnlyRefreshPending={awaitingReadOnlyRead}
             levelMark={props.levelMark}
-            liveEditingPaused={props.liveEditingPaused}
-            pendingShare={props.pendingShare}
+            liveEditingPaused={receivedShare ? undefined : props.liveEditingPaused}
+            pendingShare={!receivedShare && props.pendingShare}
             onOpenLiveDocuments={props.onOpenLiveDocuments}
             reopenKey={props.engineVersionKey}
             switchReadPending={switchReadPending.current}
@@ -1108,7 +1114,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             // A shared view's session drops Edit anyway's consent, so a
             // received share doesn't offer it.
             onEditAnyway={
-              props.receivedShare
+              receivedShare
                 ? undefined
                 : () => {
                     const source = typeof boundSource === "string" ? boundSource : contentHash;
@@ -1162,7 +1168,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
           refreshAfterConflict={refreshAfterConflict}
           workspaceId={props.workspaceId}
           path={props.path}
-          readOnly={!!props.readOnly}
+          readOnly={readOnly}
           autoFocus={props.autoFocus}
           truncated={truncated}
           reopenKey={props.engineVersionKey}
@@ -1198,14 +1204,14 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             path={props.path}
             onOpenPath={props.onOpenPath}
             truncated={truncated}
-            readOnly={!!props.readOnly}
+            readOnly={readOnly}
             reopenKey={props.engineVersionKey}
             switchReadPending={switchReadPending.current}
             switchUnresyncedRef={switchUnresyncedRef}
             onSaveStateChange={props.onSaveStateChange}
             registerDraftFlush={props.registerDraftFlush}
             localBuffer={localBuffer}
-            csvSource={props.receivedShare ? "received-share" : "workspace-file"}
+            csvSource={receivedShare ? "received-share" : "workspace-file"}
             onShare={onShareCurrentPath}
             onError={props.onButtonError}
             onNotice={props.onButtonNotice}
@@ -1235,7 +1241,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             workspaceId={props.workspaceId}
             path={props.path}
             truncated={truncated}
-            readOnly={!!props.readOnly}
+            readOnly={readOnly}
             reopenKey={props.engineVersionKey}
             switchReadPending={switchReadPending.current}
             switchUnresyncedRef={switchUnresyncedRef}
@@ -1254,7 +1260,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             onRun={runApp}
             inApp={!!props.inAppFolder || !!appFolder}
             appLookup={props.appLookup}
-            receivedShare={props.receivedShare}
+            receivedShare={receivedShare}
             registerSourceToggle={props.registerSourceToggle}
             onOpenExternally={() =>
               openExternally({
@@ -1316,8 +1322,8 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
               path={props.path}
               fileOpenStartMark={props.fileOpenStartMark}
               refreshKey={props.refreshKey}
-              onSharePath={props.onSharePath}
-              readOnly={props.readOnly}
+              onSharePath={onSharePath}
+              readOnly={readOnly}
               onError={props.onButtonError}
             />
           </PreloadableFallback>

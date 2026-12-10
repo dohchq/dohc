@@ -2,6 +2,7 @@ import type { AccessAnswer, AccessObjectRef } from "@dohc/workspace-contracts/ac
 import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import type { LinksInResult } from "@dohc/workspace-contracts/links";
 import { isSharedWithMePath } from "@dohc/workspace-core/paths";
+import { pathAllows } from "../shell/pathAllows";
 import {
   ChevronRight,
   CloudOff,
@@ -103,10 +104,7 @@ export type AccessSetup = {
 // can still go unanswered: the account or server the share went to differs,
 // or the list has not arrived. The renderer cannot tell those apart.
 export function accessReasonFor(facts: AccessFacts, path: string): AccessReason {
-  return accessReasonForLane(
-    facts,
-    facts.shareView || isSharedWithMePath(path) ? "received" : "granted",
-  );
+  return accessReasonForLane(facts, pathAllows(facts, path).received ? "received" : "granted");
 }
 
 // A row in a section, inset from the panel's edges like the drawing's rows.
@@ -1720,14 +1718,12 @@ export function AboutAccess(props: {
         : accessReasonForLane(facts, props.received ? "received" : "granted");
   // The workspace's server answers for its own shares only. What was shared
   // with this account may live on another, so that cause names none.
-  const owned =
-    subject.kind === "path"
-      ? !facts.shareView && !isSharedWithMePath(subject.path)
-      : props.received === false;
+  const allows = subject.kind === "path" ? pathAllows(facts, subject.path) : null;
+  const owned = allows ? !allows.received : props.received === false;
   const server = owned ? props.context.server : null;
   // Only the owner shares a file further, from the same dialog as its header's Share.
   const { share, openSharing } = props.context;
-  const sharePath = owned && subject.kind === "path" && share ? subject.path : null;
+  const sharePath = subject.kind === "path" && allows?.shareable && share ? subject.path : null;
   const versionId = subject.kind === "path" ? (subject.versionId ?? null) : null;
   // The key names the subject in full, kind first so a path never reads as a
   // wire id, and a read keyed on it asks about the ref it was built from.

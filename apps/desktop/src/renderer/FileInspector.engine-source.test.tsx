@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { isLossyMarkdown } from "@dohc/ydoc-projection/lossy-markdown";
 import { FileInspector } from "./FileInspector";
+import { pathAllows } from "./shell/pathAllows";
 import { replaceYDocWithMarkdown } from "./FileInspector.remote-fixture";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import { captureOrphanedDraft, resetOrphanedDrafts } from "./orphanedDrafts";
@@ -266,7 +267,13 @@ describe("engine markdown source view", () => {
       expect(screen.getByTestId("markdown-editor").getAttribute("contenteditable")).toBe("false"),
     );
 
-    view.rerender(<FileInspector workspaceId="ws-1" path="a.md" readOnly />);
+    view.rerender(
+      <FileInspector
+        workspaceId="ws-1"
+        path="a.md"
+        allows={pathAllows({ shareView: true }, "a.md")}
+      />,
+    );
     await waitFor(() => expect(screen.queryByTestId("markdown-source-toggle")).toBeNull());
     expect(screen.getByTestId("markdown-edit-toggle").getAttribute("aria-disabled")).toBe("true");
     const reason = screen.getByTestId("markdown-save-state").getAttribute("title")!;
@@ -610,7 +617,13 @@ describe("engine markdown source view", () => {
 
       // The shell turns the path read-only (a share mount lands on it). The
       // document STAYS MOUNTED, so no unmount clears the armed autosave.
-      view.rerender(<FileInspector workspaceId="ws-1" path="a.md" readOnly />);
+      view.rerender(
+        <FileInspector
+          workspaceId="ws-1"
+          path="a.md"
+          allows={pathAllows({ shareView: true }, "a.md")}
+        />,
+      );
       expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);

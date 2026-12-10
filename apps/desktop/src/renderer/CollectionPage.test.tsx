@@ -1402,3 +1402,67 @@ describe("a new record in the table", () => {
     expect(screen.queryByRole("button", { name: "New record" })).toBeNull();
   });
 });
+
+describe("CollectionPage change marks on a received share", () => {
+  // Someone else's edit, as main lists it: a relay-confirmed person who is not you.
+  const othersEdit = {
+    id: "m-owner",
+    versionId: "main",
+    path: "tasks/Plan.md",
+    recordedAtMs: Date.now() - 60_000,
+    operation: "write" as const,
+    origin: "api" as const,
+    momentOrder: 10,
+    authors: [
+      { kind: "human" as const, humanId: "u-owner", humanName: "Sam", relayConfirmed: true },
+    ],
+    authorPresentations: [{ group: "u-owner", hue: "teal" as const, self: false }],
+  };
+
+  function renderWithMoments(view: { readOnly: boolean; receivedShare: boolean }) {
+    const bridge = {
+      ...makeBridge([record("rec-1", "Plan")]),
+      listEngineMoments: vi.fn(async () => ({ moments: [othersEdit] })),
+      getCollectionRecordHistory: vi.fn(async () => ({ entries: [] })),
+    };
+    vi.stubGlobal("dohcDesktop", bridge);
+    render(
+      <>
+        <CollectionPage
+          workspaceId="ws-1"
+          collectionPath="tasks"
+          readOnly={view.readOnly}
+          receivedShare={view.receivedShare}
+          activeViewName={null}
+          onActiveViewChange={() => undefined}
+          onNewRecord={() => undefined}
+          onOpenRecord={() => undefined}
+          onOpenRecordHistory={() => undefined}
+          {...SHELL_PROPS}
+        />
+        <CollectionFieldWriteHost />
+      </>,
+    );
+    return bridge;
+  }
+
+  it("marks another person's edit in the workspace's own Collection", async () => {
+    renderWithMoments({ readOnly: false, receivedShare: false });
+    await screen.findByText("Plan");
+    await waitFor(() =>
+      expect(document.querySelector('[data-row-changed="collaborator"]')).not.toBeNull(),
+    );
+  });
+
+  // A share view at Edit level is writable, yet still a received share: the
+  // table marks authors as the record's own page does.
+  it("marks no collaborator edit in a share view at Edit level, as the record's page does", async () => {
+    const bridge = renderWithMoments({ readOnly: false, receivedShare: true });
+    await screen.findByText("Plan");
+    await waitFor(() => expect(bridge.listEngineMoments).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.querySelector("[data-row-changed]")).toBeNull();
+  });
+});
