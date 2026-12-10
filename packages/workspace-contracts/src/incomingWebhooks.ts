@@ -178,7 +178,7 @@ export const IncomingWebhookRecentDelivery = z
 export type IncomingWebhookRecentDelivery = z.infer<typeof IncomingWebhookRecentDelivery>;
 
 /** A Dataset action marked for webhooks, by name. */
-export const IncomingWebhookAction = z.string().min(1).max(64);
+const IncomingWebhookAction = z.string().min(1).max(64);
 
 export const IncomingWebhookSummary = z
   .object({
