@@ -356,7 +356,7 @@ describe("Collection files in snapshots", () => {
       pending = datasetBlobPath(store, "w", sha256(Buffer.from("pending")));
     let path: string;
     try {
-      live.storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+      live.storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
       const receipt = randomBytes(3 * 1024 * 1024);
       addFile(f.relayPath, "w", receipt);
       // A recovery import holding the same bytes, and another workspace's file.
@@ -401,7 +401,7 @@ describe("Collection files in snapshots", () => {
     const f = fixture(),
       live = openRelayDeployment(f.configPath);
     try {
-      live.storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+      live.storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
       // As if its delete committed after the copy and unlinked the bytes before the seal read them.
       addFile(f.relayPath, "w", Buffer.from("gone"), {
         stored: false,
@@ -419,7 +419,7 @@ describe("Collection files in snapshots", () => {
       opened = join(plain.root, "opened");
     const relay = openRelayDeployment(plain.configPath);
     try {
-      relay.storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+      relay.storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
       await withRelaySnapshot(plain.options, async (snapshot) =>
         openRelaySnapshot(snapshot.path, plain.key, opened),
       );

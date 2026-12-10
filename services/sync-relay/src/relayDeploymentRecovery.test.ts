@@ -58,7 +58,7 @@ describe("relay recovery snapshots", () => {
       sha = createHash("sha256").update(bytes).digest("hex"),
       stored = datasetBlobPath(relayDatasetBlobDirectory(f.relayPath), "w", sha);
     try {
-      live.storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+      live.storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
       const db = new DatabaseSync(f.relayPath),
         metadata = JSON.stringify({ sha256: sha, byteLength: bytes.length });
       db.exec("CREATE TABLE sync_relay_dataset_files(workspace_id TEXT, metadata TEXT)");
