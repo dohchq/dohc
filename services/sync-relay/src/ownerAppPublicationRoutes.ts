@@ -300,6 +300,7 @@ export function createOwnerAppPublicationRoutes(options: {
           expectedAuthorityRevision: Number(input.expectedAuthorityRevision),
           agent,
           movedFromPublicationId: movedFromPublicationId(input.movedFromPublicationId),
+          nowMs: options.nowMs(),
         }),
       );
     }
@@ -310,22 +311,26 @@ export function createOwnerAppPublicationRoutes(options: {
     const input = own
       ? record(raw, ["audience", "candidate", "expectedCurrentPublicationId"], ["agent"])
       : workspace
-        ? record(raw, ["audience", "candidate"], ["agent"])
+        ? record(raw, ["audience", "candidate", "expectedCurrentPublicationId"], ["agent"])
         : record(
             raw,
-            ["shareId", "grantId", "expectedGrantGeneration", "candidate"],
+            [
+              "shareId",
+              "grantId",
+              "expectedGrantGeneration",
+              "candidate",
+              "expectedCurrentPublicationId",
+            ],
             ["agent", "movedFromPublicationId"],
           );
+    // The version the publisher reviewed against, so an update never silently replaces another one.
+    const expected = input.expectedCurrentPublicationId;
+    if (expected !== null && (typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected)))
+      throw badRequest("Invalid current publication.");
+    const expectedCurrentPublicationId = typeof expected === "string" ? expected : null;
     let owner;
     if (own) {
-      const expected = input.expectedCurrentPublicationId;
-      if (expected !== null && (typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected)))
-        throw badRequest("Invalid current publication.");
-      owner = {
-        workspaceId: route.workspaceId,
-        ownerUserId,
-        expectedCurrentPublicationId: typeof expected === "string" ? expected : null,
-      };
+      owner = { workspaceId: route.workspaceId, ownerUserId };
     } else if (workspace) {
       const membership = getWorkspaceMembership(storage as StorageContext, route.workspaceId);
       if (!membership)
@@ -392,6 +397,7 @@ export function createOwnerAppPublicationRoutes(options: {
     return response(
       storage.publishAppPublication({
         ...owner,
+        expectedCurrentPublicationId,
         agent,
         movedFromPublicationId: movedFromPublicationId(input.movedFromPublicationId),
         candidate,

@@ -123,6 +123,7 @@ describe.skipIf(loopbackListenDenied)("sync relay main process", () => {
         shareId: share.shareId,
         grantId: share.grantId,
         expectedGrantGeneration: share.generation,
+        expectedCurrentPublicationId: null,
         candidate,
       });
       expect(publishedResponse.status, await publishedResponse.clone().text()).toBe(200);

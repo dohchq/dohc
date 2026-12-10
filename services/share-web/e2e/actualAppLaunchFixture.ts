@@ -143,10 +143,11 @@ export function actualAppLaunchFixture(
       ],
     });
   }
-  function publish(appRoot: string) {
+  function publish(appRoot: string, sourceRevision = candidate.sourceRevision) {
     const entryPath = `${appRoot}/index.js`;
     const app = {
       ...candidate,
+      sourceRevision,
       appRoot,
       entryPath,
       dependencies: [entryPath],
@@ -238,6 +239,16 @@ export function actualAppLaunchFixture(
           "INSERT INTO sync_relay_link_principals(principal_id,grant_id,mint_generation,profile_token_hash,created_at_ms,blocked_at_ms,storage_bytes) VALUES('blocked','g',1,?,1,2,1)",
         )
         .run(hashLinkProfileSecret(profile, key));
+    },
+    restore(publicationId: string, expectedAuthorityRevision: number) {
+      storage.reactivateAppPublication({
+        workspaceId: "w",
+        ownerUserId: "owner",
+        publicationId,
+        expectedAuthorityRevision,
+        limits,
+        nowMs: Date.now(),
+      });
     },
     withdraw() {
       storage.withdrawAppPublication({

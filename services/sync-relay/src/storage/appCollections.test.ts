@@ -1013,7 +1013,7 @@ it("operator takedown refuses Collection writes and receipt retries from an exis
     f.accept({ idempotencyKey: "guessed-revision", expectedAuthorityRevision: 3 }),
   ).toThrow(/not found/i);
   expect(() =>
-    f.storage.reactivateAppPublication({ ...f.owner, expectedAuthorityRevision: 3 }),
+    f.storage.reactivateAppPublication({ ...f.owner, expectedAuthorityRevision: 3, nowMs: 3 }),
   ).toThrow(/operator disabled/);
   f.restart();
   expect(() => f.accept({ idempotencyKey: "after-restart" })).toThrow(/not found/i);

@@ -411,7 +411,8 @@ async function httpFixture(
     );
     const candidate = {
       ...previous.candidate,
-      ...(sourceRevision ? { sourceRevision } : {}),
+      // Another source is another app, not a newer version of this one.
+      ...(sourceRevision ? { sourceRevision, appRoot: `${previous.candidate.appRoot}/other` } : {}),
       files: previous.candidate.files.filter((file) => file.path === "bundle.js"),
       capabilities: [capability],
     };
@@ -666,6 +667,7 @@ it("runs a shared app's outside calls on the server with the secret its owner ap
       shareId: "s",
       grantId: "g",
       expectedGrantGeneration: 1,
+      expectedCurrentPublicationId: f.publicationId,
       candidate: { ...previous, sourceRevision: "e".repeat(64), capabilities: [], external },
     });
   // Only the desktop app shares it, and sharing names a secret the server must hold.
@@ -2417,6 +2419,7 @@ async function liveTwoCollectionApp(workoutsRead: "owner" | "link") {
     shareId: owner.shareId,
     grantId: owner.grantId,
     expectedGrantGeneration: owner.generation,
+    expectedCurrentPublicationId: basePub.publicationId,
     candidate: multiCandidate,
   });
   const app = (await published.json()) as { publicationId: string; authorityRevision: number };
@@ -2853,7 +2856,11 @@ it("supports multi-Collection local apps on the relay and enforces isolation and
 it("publishes a two-Collection app to the workspace's members, and refuses one that creates Collection files", async () => {
   const { f, multiCandidate } = await multiCollectionFixture();
   const publish = (candidate: unknown) =>
-    f.http("w/app-publications", { audience: "workspace", candidate });
+    f.http("w/app-publications", {
+      audience: "workspace",
+      candidate,
+      expectedCurrentPublicationId: null,
+    });
   expect((await publish(multiCandidate)).status).toBe(409);
   f.storage.inviteWorkspaceMember({
     workspaceId: "w",
@@ -2899,7 +2906,11 @@ it("tells the owner what a workspace app gives each member now, and no one else"
     nowMs: 5,
   });
   const app = (await (
-    await f.http("w/app-publications", { audience: "workspace", candidate: multiCandidate })
+    await f.http("w/app-publications", {
+      audience: "workspace",
+      candidate: multiCandidate,
+      expectedCurrentPublicationId: null,
+    })
   ).json()) as { publicationId: string; authorityRevision: number };
   const path = `w/app-publications/${app.publicationId}/readiness`;
   const readiness = async (query = "") => {
@@ -3003,6 +3014,7 @@ it("publishes, activates, invokes, withdraws, and deletes a two-Collection link 
     shareId: owner.shareId,
     grantId: owner.grantId,
     expectedGrantGeneration: owner.generation,
+    expectedCurrentPublicationId: basePub.publicationId,
     candidate: multiCandidate,
   });
   expect(published.status).toBe(200);
@@ -3017,9 +3029,18 @@ it("publishes, activates, invokes, withdraws, and deletes a two-Collection link 
   const activate = () =>
     f.http(`w/app-publications/${app.publicationId}/backend/activate`, { authorityRevision });
   expect((await invoke("expenses", { name: "Early" }, "early")).status).toBe(404);
+  // The earlier version's link keeps opening it until the new version's Collections are bound.
+  const openedFrom = async (publicationId: string) =>
+    (
+      await (
+        await f.http(`link/app-publications/${publicationId}`, undefined, f.publicHeaders)
+      ).json()
+    ).publicationId;
+  expect(await openedFrom(basePub.publicationId)).toBe(basePub.publicationId);
 
   const activated = await activate();
   expect(activated.status).toBe(200);
+  expect(await openedFrom(basePub.publicationId)).toBe(app.publicationId);
   expect(await activated.json()).toEqual({
     publicationId: app.publicationId,
     authorityRevision,
