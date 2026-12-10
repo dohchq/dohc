@@ -2,9 +2,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { runInNewContext } from "node:vm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createAppClient, type AppClient, type AskAgentResult } from "dohc/app";
-import { bakedWaterLights, pennant, sailboat, waterBase, wren } from "./game/art.ts";
+import { bakedWaterLights, drawWater, pennant, sailboat, waterBase, wren } from "./game/art.ts";
 import { makeNoise } from "./game/audio.ts";
 import { EMPTY, MESSAGES, bottles } from "./game/bottles.ts";
 import {
@@ -58,14 +58,16 @@ import {
 import { nextReaction, settle } from "./game/laws.ts";
 import { OPENING, openingScene } from "./game/opening.ts";
 import { Pace } from "./game/pace.ts";
-import { MOORING, draw, restLight, worldPoint } from "./game/render.ts";
+import { MOORING, draw, restLight, tileAt, worldPoint } from "./game/render.ts";
 import { islandView } from "../../apps/desktop/src/renderer/islandView.ts";
 import { parseDatasetDefinition } from "../../packages/security-contract/src/dataset.ts";
 import {
+  HEIGHT,
   LANDINGS,
   SPOT_TILES,
   TILE,
   TOCK_TILE,
+  WIDTH,
   findPath,
   regionAt,
   type Ground,
@@ -3525,36 +3527,61 @@ describe("Workshop Island on a slow machine", () => {
     (globalThis as { document?: unknown }).document = had;
   });
 
+  const context = (canvas: Recorded) => canvas.getContext() as unknown as CanvasRenderingContext2D;
+  // A frame on art at world size, the page's, and an overlay at the device's: one canvas at one to one.
   const frameAt = (scale: number, width: number, height: number, now: number, still: boolean) => {
     const scene = openingScene(world);
     scene.game.update(now, 0);
-    const canvas = recordingCanvas(width, height);
+    const art = recordingCanvas(Math.ceil(width / scale), Math.ceil(height / scale));
+    const over = scale > 1 ? recordingCanvas(width, height) : art;
     restLight();
-    draw(canvas.getContext() as unknown as CanvasRenderingContext2D, {
-      ...scene,
-      scale,
-      reducedMotion: still,
-    });
-    return canvas;
+    const drew = draw(context(art), context(over), { ...scene, scale, reducedMotion: still });
+    return { art, over, drew };
   };
 
-  it("draws the island's art once per frame above one device pixel per world pixel", () => {
-    const shown = frameAt(4, 1920, 1080, 0, true);
-    const copies = shown.calls.filter((call) => call.name === "drawImage");
-    expect(copies).toHaveLength(1);
-    const [art, x, y, w, h] = copies[0]!.args as [Recorded, number, number, number, number];
-    expect([art.width, art.height]).toEqual([480, 270]);
-    expect([x, y, w, h]).toEqual([0, 0, 1920, 1080]);
-    // A box that doesn't divide by the scale still fills every device pixel.
-    const odd = frameAt(5, 1366, 771, 0, true).calls.find((call) => call.name === "drawImage")!;
-    const [part, , , ow, oh] = odd.args as [Recorded, number, number, number, number];
-    expect([part.width, part.height]).toEqual([274, 155]);
-    expect(ow).toBeGreaterThanOrEqual(1366);
-    expect(oh).toBeGreaterThanOrEqual(771);
+  it("draws the island's art at world size, and nothing over it with nothing to say", () => {
+    for (const [scale, width, height, past] of [
+      [4, 1920, 1080, false],
+      [5, 1366, 771, false],
+      [4, 3000, 2400, true],
+    ] as const) {
+      const { art, over, drew } = frameAt(scale, width, height, 0, true);
+      // The page scales the art up: nothing is copied at the device's resolution.
+      expect(art.calls.filter((call) => call.name === "drawImage").length).toBeGreaterThan(10);
+      const marks = over.calls.filter(
+        (call) => call.name !== "setTransform" && call.name !== "clearRect",
+      );
+      expect(marks).toEqual([]);
+      expect(drew).toBe(false);
+      // Still water covers the island, so only art past its edge is filled with the background first.
+      const first = art.calls.find((call) => call.name === "fillRect")!;
+      expect(first.args.join() === [0, 0, art.width, art.height].join()).toBe(past);
+      expect(art.width * scale).toBeGreaterThanOrEqual(width);
+      expect(art.height * scale).toBeGreaterThanOrEqual(height);
+    }
+  });
+
+  it("finds the world pixel under every device pixel of a view that doesn't divide by the scale", () => {
+    // 1072 device pixels at three to a world pixel: the art's last column shows only one of its three.
+    const view = { width: 1072, height: 724 };
+    const { art } = frameAt(3, view.width, view.height, 0, true);
+    expect([art.width, art.height]).toEqual([358, 242]);
+    const moved = art.calls.find((call) => call.name === "setTransform" && call.args[4] !== 0)!;
+    const [left, top] = [-(moved.args[4] as number), -(moved.args[5] as number)];
+    const frame = { camera: openingScene(world).camera, scale: 3 };
+    // The page shows art pixel n over device pixels 3n to 3n + 2, from the view's corner.
+    for (let x = 0; x < view.width; x++)
+      expect(Math.floor(worldPoint(x, 0, frame, view).x)).toBe(left + Math.floor(x / 3));
+    for (let y = 0; y < view.height; y++)
+      expect(Math.floor(worldPoint(0, y, frame, view).y)).toBe(top + Math.floor(y / 3));
+    expect(tileAt(1071, 723, frame, view)).toEqual({
+      x: Math.floor((left + 357) / TILE),
+      y: Math.floor((top + 241) / TILE),
+    });
   });
 
   it("draws straight onto a canvas at one device pixel per world pixel, as the poster does", () => {
-    const shown = frameAt(1, 704, 528, 0, true);
+    const shown = frameAt(1, 704, 528, 0, true).art;
     const copies = shown.calls.filter((call) => call.name === "drawImage");
     // The terrain lands on the canvas itself, cut to the view, and nothing is copied over the whole canvas after.
     const whole = (call: (typeof copies)[number]) => {
@@ -3572,29 +3599,35 @@ describe("Workshop Island on a slow machine", () => {
     ] as const)
       for (const near of [true, false]) {
         const scene = openingScene(world);
-        const canvas = recordingCanvas(width, height);
+        const camera = near ? MOORING : scene.camera;
+        const art = recordingCanvas(width / scale, height / scale);
+        const over = recordingCanvas(width, height);
         restLight();
         // A later load: the boat is already in, and Wren is ashore. Away from the beacon, neither is drawn.
-        draw(canvas.getContext() as unknown as CanvasRenderingContext2D, {
-          ...scene,
-          camera: near ? MOORING : scene.camera,
-          scale,
-          reducedMotion: false,
-          westLight: 4,
-          westFrom: 0,
-        });
-        const copies = canvas.calls.filter((call) => call.name === "drawImage");
-        expect(copies).toHaveLength(1);
-        const art = copies[0]!.args[0] as Recorded;
+        const frame = { ...scene, camera, scale, reducedMotion: false, westLight: 4, westFrom: 0 };
+        expect(draw(context(art), context(over), frame)).toBe(near);
         for (const sprite of [wren("night"), sailboat("night")])
           expect(
             art.calls.some((call) => call.name === "drawImage" && call.args[0] === sprite),
           ).toBe(near);
         expect(art.calls.some((call) => call.name === "fillText")).toBe(false);
         expect(
-          canvas.calls.filter((call) => call.name === "fillText").map((call) => call.args[0]),
+          over.calls.filter((call) => call.name === "fillText").map((call) => call.args[0]),
         ).toEqual(near ? ["Wren"] : []);
-        art.calls.length = 0;
+        if (near) {
+          // The next frame clears what this one drew over the art, a pixel more all round, and no more.
+          const [x, y, w, h] = over.calls.find((call) => call.name === "fillRect")!
+            .args as number[];
+          const corner = worldPoint(0, 0, { camera, scale }, over);
+          over.calls.length = 0;
+          expect(draw(context(art), context(over), { ...frame, westLight: 0 })).toBe(false);
+          expect(over.calls.find((call) => call.name === "clearRect")!.args).toEqual([
+            (x! - corner.x) * scale - 1,
+            (y! - corner.y) * scale - 1,
+            w! * scale + 2,
+            h! * scale + 2,
+          ]);
+        }
       }
   });
 
@@ -3608,10 +3641,52 @@ describe("Workshop Island on a slow machine", () => {
             call.args[2] === 22 * TILE - 6,
         )
         .map((call) => call.args[0]);
-    const still = [0, 260, 520, 9000].map((now) => flags(frameAt(1, 704, 528, now, true)));
+    const still = [0, 260, 520, 9000].map((now) => flags(frameAt(1, 704, 528, now, true).art));
     for (const seen of still) expect(seen).toEqual([pennant(0, "night")]);
-    const moving = [0, 260, 520].map((now) => flags(frameAt(1, 704, 528, now, false))[0]);
+    const moving = [0, 260, 520].map((now) => flags(frameAt(1, 704, 528, now, false).art)[0]);
     expect(new Set(moving).size).toBe(3);
+  });
+
+  it("composes the foam again only round the stream when the stream alone has moved", () => {
+    const canvas = recordingCanvas(WIDTH * TILE, HEIGHT * TILE);
+    const ctx = canvas.getContext() as unknown as CanvasRenderingContext2D;
+    const island = { x: 0, y: 0, w: WIDTH, h: HEIGHT };
+    // A new view composes it all.
+    drawWater(ctx, "lit", 1100, { x: 0, y: 0, w: 1, h: 1 });
+    drawWater(ctx, "lit", 1100, island);
+    const sources = canvas.calls.map((call) => call.args[0] as Recorded);
+    const layer = sources.find((source) =>
+      source.calls?.some((call) => call.name === "drawImage"),
+    )!;
+    const scratch = layer.calls.find((call) => call.name === "drawImage")!.args[0] as Recorded;
+    const masks = scratch.calls
+      .filter((call) => call.name === "drawImage")
+      .map((call) => call.args);
+    expect(masks.slice(-5).map((args) => args.slice(1, 5))).toEqual(
+      Array(5).fill([0, 0, WIDTH * TILE, HEIGHT * TILE]),
+    );
+    // The stream is the fourth layer. Between these frames it moves on a pixel; the sea, bay, strait and glitter don't.
+    const alpha = (masks.at(-2)![0] as Recorded).image!.data;
+    const [xs, ys]: number[][] = [[], []];
+    for (let p = 0; p < alpha.length / 4; p++)
+      if (alpha[p * 4 + 3]) {
+        xs.push(p % (WIDTH * TILE));
+        ys.push(Math.floor(p / (WIDTH * TILE)));
+      }
+    const [left, top] = [xs, ys].map((v) => v.reduce((a, b) => Math.min(a, b)));
+    const [right, bottom] = [xs, ys].map((v) => v.reduce((a, b) => Math.max(a, b)) + 1);
+    const rect = [left, top, right! - left!, bottom! - top!];
+    expect(rect[2]! * rect[3]!).toBeLessThan((WIDTH * TILE * HEIGHT * TILE) / 4);
+    scratch.calls.length = 0;
+    drawWater(ctx, "lit", 1130, island);
+    const cleared = scratch.calls
+      .filter((call) => call.name === "clearRect")
+      .map((call) => call.args);
+    const masked = scratch.calls
+      .filter((call) => call.name === "drawImage")
+      .map((call) => call.args.slice(1));
+    expect(cleared).toEqual(Array(5).fill(rect));
+    expect(masked).toEqual(Array(5).fill([...rect, ...rect]));
   });
 
   it("keeps every light's water once baked, so going back to a light never bakes it again", () => {
@@ -3619,11 +3694,42 @@ describe("Workshop Island on a slow machine", () => {
     const first = lights.map((light) => waterBase(light));
     expect([...bakedWaterLights()].sort()).toEqual([...lights].sort());
     expect(lights.map((light) => waterBase(light))).toEqual(first);
-    // Every pixel of still water is opaque, and each light colours it its own way.
+    // Every pixel of still water is opaque, so the frame needs no background under it, and each light colours it its
+    // own way.
     const pixels = first.map((canvas) => (canvas as unknown as Recorded).image!.data);
-    for (const data of pixels)
-      for (let i = 3; i < data.length; i += 4 * 97) expect(data[i]).toBe(255);
+    for (const data of pixels) expect(data.every((v, i) => i % 4 !== 3 || v === 255)).toBe(true);
     expect(pixels[0]).not.toEqual(pixels[3]);
+  });
+
+  it("bakes the next light ahead a band of rows at a time, the same as all at once", async () => {
+    // Two copies of the art that haven't baked a thing yet.
+    const fresh = async () => {
+      vi.resetModules();
+      return [await import("./game/render.ts"), await import("./game/art.ts")] as const;
+    };
+    const [[render, banded], [, whole]] = [await fresh(), await fresh()];
+    // At night, the next light is the lamp's.
+    const next = render.nextLight(openingScene(world).island, false)!;
+    expect(next[0]).toBe("lit");
+    const steps = banded.bakeAhead(...next, 24);
+    let paused = 0;
+    while (!steps.next().done) paused++;
+    // A pause after each band but a picture's last, for the still water, its two rings of foam and the terrain.
+    expect(paused).toBe(4 * (Math.ceil((HEIGHT * TILE) / 24) - 1));
+    expect(banded.bakedWaterLights()).toEqual(["lit"]);
+    expect(banded.bakeAhead(...next, 24).next().done).toBe(true);
+    const pictures = (art: typeof banded) => {
+      const canvas = recordingCanvas(WIDTH * TILE, HEIGHT * TILE);
+      art.drawWater(context(canvas), "lit", 0, { x: 0, y: 0, w: WIDTH, h: HEIGHT });
+      const drawn = [
+        ...canvas.calls.map((call) => call.args[0]),
+        art.terrain(...next),
+      ] as Recorded[];
+      return drawn.flatMap((source) => (source.image ? [source.image.data] : []));
+    };
+    const ahead = pictures(banded);
+    expect(ahead).toHaveLength(4);
+    expect(ahead).toEqual(pictures(whole));
   });
 });
 

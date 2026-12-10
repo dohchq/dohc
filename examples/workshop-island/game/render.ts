@@ -161,25 +161,28 @@ function progress(step: Step, now: number): number {
   return Math.min(1, Math.max(0, (now - step.start) / (step.end - step.start)));
 }
 
-// One frame of the island, drawn at an integer scale so every pixel stays crisp. Above one device pixel per world
-// pixel, the island's art is drawn once at world size and scaled up in a single copy; only text and the arrows to
-// chain steps off screen are drawn at the device's own resolution, on top.
+// One frame of the island, drawn at an integer scale so every pixel stays crisp. The island's art is drawn on `art`
+// at world size, at least the view's size over `scale`; the page scales it up. Only text, a click's mark and the
+// arrows to chain steps off screen are drawn on `over`, the view's size in device pixels: what the last frame drew
+// there is cleared first. Returns whether anything is on `over`. At one device pixel per world pixel, both can be
+// the one canvas.
 // The open sea in the map's top-left corner, eight tiles square, tiled above the map's top edge.
 const OPEN_SEA = 8 * TILE;
 
-export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
+export function draw(art: CanvasRenderingContext2D, over: CanvasRenderingContext2D, frame: Frame) {
   const { game, island, scale, camera } = frame;
   const now = game.now;
   const light = frame.dusk ? "night" : island.light;
-  const width = ctx.canvas.width / scale;
-  const height = ctx.canvas.height / scale;
+  const width = over.canvas.width / scale;
+  const height = over.canvas.height / scale;
   const { left, top } = viewOrigin(camera, width, height, frame.inset);
-  ctx.imageSmoothingEnabled = false;
-  const art = scale > 1 ? worldBuffer(Math.ceil(width), Math.ceil(height)) : ctx;
   art.imageSmoothingEnabled = false;
   art.setTransform(1, 0, 0, 1, 0, 0);
-  art.fillStyle = "#0b1626";
-  art.fillRect(0, 0, art.canvas.width, art.canvas.height);
+  // Still water covers the whole island: only art past its edge needs the background.
+  if (left + art.canvas.width > WIDTH * TILE || top + art.canvas.height > HEIGHT * TILE) {
+    art.fillStyle = "#0b1626";
+    art.fillRect(0, 0, art.canvas.width, art.canvas.height);
+  }
   art.setTransform(1, 0, 0, 1, -left, -top);
 
   const view = {
@@ -373,24 +376,41 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   art.setTransform(1, 0, 0, 1, 0, 0);
   drawSky(art, game.world, island, light, width, now, frame.reducedMotion);
 
-  if (art !== ctx) {
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(art.canvas, 0, 0, art.canvas.width * scale, art.canvas.height * scale);
-  }
-  ctx.setTransform(scale, 0, 0, scale, -left * scale, -top * scale);
+  // The box round all that is drawn over the art, in world pixels.
+  const box = [Infinity, Infinity, -Infinity, -Infinity];
+  const drawn = (x0: number, y0: number, x1: number, y1: number) => {
+    [box[0], box[1]] = [Math.min(box[0]!, x0), Math.min(box[1]!, y0)];
+    [box[2], box[3]] = [Math.max(box[2]!, x1), Math.max(box[3]!, y1)];
+  };
+  over.setTransform(1, 0, 0, 1, 0, 0);
+  if (over !== art) over.clearRect(...overDrawn);
+  over.setTransform(scale, 0, 0, scale, -left * scale, -top * scale);
   for (const effect of frame.effects)
-    if (overlay(effect)) drawEffect(ctx, effect, now, light, frame.reducedMotion);
+    if (overlay(effect)) {
+      drawEffect(over, effect, now, light, frame.reducedMotion);
+      drawn(effect.x - 24, effect.y - 24, effect.x + 24, effect.y + 24);
+    }
   // The focus ring stays; its label shows only when it says what E would pick up.
   const named = held || frame.ending ? null : focus;
   const all = frame.labels && !frame.ending;
   // Carrying, where E would put it down wears its name, as a pile wears its line.
   const drop = held && !frame.ending && focus === null ? game.dropAt() : null;
-  if (all || named !== null || drop) drawLabels(ctx, game, all, named, light, now, drop);
-  if (ashore) nameWren(ctx, light);
+  if (all || named !== null || drop) drawLabels(over, game, all, named, light, now, drop, drawn);
+  if (ashore) {
+    nameWren(over, light);
+    drawn(WREN_ASHORE.x - 12, WREN_ASHORE.y - 26, WREN_ASHORE.x + 12, WREN_ASHORE.y - 17);
+  }
 
-  ctx.setTransform(scale, 0, 0, scale, 0, 0);
-  drawOffscreen(ctx, game.shown, left, top, width, height, now);
+  over.setTransform(scale, 0, 0, scale, 0, 0);
+  drawOffscreen(over, game.shown, left, top, width, height, now, drawn);
+  // A pixel more all round, for text and arrows that land between pixels.
+  const [x0, y0, x1, y1] = box.map((v, n) => (v - (n % 2 ? top : left)) * scale + (n < 2 ? -1 : 1));
+  overDrawn = [Math.floor(x0!), Math.floor(y0!), Math.ceil(x1! - x0!), Math.ceil(y1! - y0!)];
+  return x1! > x0!;
 }
+
+// What the last frame drew over the art, in device pixels: infinite when nothing was, which clears nothing.
+let overDrawn: [number, number, number, number] = [0, 0, 0, 0];
 
 // Drawn at the device's resolution over the island's art: text, and a click's mark.
 function overlay(effect: Effect): boolean {
@@ -398,21 +418,6 @@ function overlay(effect: Effect): boolean {
 }
 
 const bodies: { y: number; paint: () => void }[] = [];
-
-// The island's art at one pixel per world pixel, kept between frames.
-let worldCanvas: HTMLCanvasElement | null = null;
-let worldContext: CanvasRenderingContext2D | null = null;
-function worldBuffer(w: number, h: number): CanvasRenderingContext2D {
-  if (!worldCanvas || !worldContext) {
-    worldCanvas = document.createElement("canvas");
-    worldContext = worldCanvas.getContext("2d", { alpha: false })!;
-  }
-  if (worldCanvas.width !== w || worldCanvas.height !== h) {
-    worldCanvas.width = w;
-    worldCanvas.height = h;
-  }
-  return worldContext;
-}
 
 function blit(
   ctx: CanvasRenderingContext2D,
@@ -1264,6 +1269,16 @@ export function lightSettling(now: number): boolean {
   return grade.to !== null && faded(now) < 1;
 }
 
+// The light the island turns to next, with its terrain then, or null in the last light: the lamp lights the night;
+// the sun brings a grey dawn, or morning if the beacon guides; a guiding beacon turns the grey to morning.
+export function nextLight(island: Island, barrelBurst: boolean): [Light, TerrainState] | null {
+  const { gateOpen, lampLit, beacon } = island;
+  const now = { gateOpen, barrelBurst, lampLit, beacon };
+  const guiding = { ...now, beacon: { lit: true, aimed: true } };
+  if (island.sunUp) return beacon.guiding ? null : ["morning", guiding];
+  return lampLit ? [beacon.guiding ? "morning" : "grey", now] : ["lit", { ...now, lampLit: true }];
+}
+
 function faded(now: number): number {
   return Math.min(1, Math.max(0, (now - grade.at) / (grade.to === "morning" ? 3200 : 1200)));
 }
@@ -1300,6 +1315,7 @@ function drawLabels(
   light: Light,
   now: number,
   drop: { text: string; x: number; y: number } | null,
+  drawn: (x0: number, y0: number, x1: number, y1: number) => void,
 ): void {
   ctx.font = "6px monospace";
   ctx.textAlign = "center";
@@ -1327,6 +1343,7 @@ function drawLabels(
     placed.push(label);
   }
   for (const { line, text, w, x, y } of placed.reverse()) {
+    drawn(x - w / 2, y - 6, x + w / 2, y + 8);
     ctx.fillStyle = light === "night" ? "rgba(10,18,34,0.85)" : "rgba(30,24,16,0.8)";
     ctx.fillRect(x - w / 2, y - 6, w, 9);
     ctx.fillStyle = line === focus ? "#ffe9a8" : "#f4efe4";
@@ -1374,6 +1391,7 @@ function drawOffscreen(
   width: number,
   height: number,
   now: number,
+  drawn: (x0: number, y0: number, x1: number, y1: number) => void,
 ): void {
   for (const s of shown) {
     if (!s.step) continue;
@@ -1382,6 +1400,7 @@ function drawOffscreen(
     if (x >= 0 && x <= width && y >= 0 && y <= height) continue;
     const cx = Math.max(8, Math.min(width - 8, x));
     const cy = Math.max(8, Math.min(height - 8, y));
+    drawn(left + cx - 6, top + cy - 6, left + cx + 6, top + cy + 6);
     const a = Math.atan2(y - cy, x - cx);
     ctx.save();
     ctx.translate(cx, cy);
@@ -1408,11 +1427,12 @@ function viewOrigin(camera: { x: number; y: number }, width: number, height: num
   };
 }
 
+// The tile and the world point under a device pixel of a view `canvas` device pixels in size.
 export function tileAt(
   x: number,
   y: number,
   frame: { camera: { x: number; y: number }; scale: number; inset?: number },
-  canvas: HTMLCanvasElement,
+  canvas: { readonly width: number; readonly height: number },
 ): Tile {
   const { left, top } = viewOrigin(
     frame.camera,
@@ -1430,7 +1450,7 @@ export function worldPoint(
   x: number,
   y: number,
   frame: { camera: { x: number; y: number }; scale: number; inset?: number },
-  canvas: HTMLCanvasElement,
+  canvas: { readonly width: number; readonly height: number },
 ): { x: number; y: number } {
   const { left, top } = viewOrigin(
     frame.camera,

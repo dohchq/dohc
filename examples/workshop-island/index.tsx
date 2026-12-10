@@ -10,6 +10,7 @@ import {
   type WorkSummary,
 } from "dohc/app";
 import worldJson from "./world.json";
+import { bakeAhead } from "./game/art.ts";
 import {
   createIslandAudio,
   prewarmIslandAudio,
@@ -113,6 +114,7 @@ import {
   draw,
   effectsFor,
   lightSettling,
+  nextLight,
   restLight,
   tileAt,
   worldPoint,
@@ -277,6 +279,7 @@ function App() {
   const crateOut = crateLog?.find((row) => row.lines === null) ?? null;
   const crateChanges = things ? changesSince(things, crateOut) : 0;
   const canvas = useRef<HTMLCanvasElement>(null);
+  const overlayCanvas = useRef<HTMLCanvasElement>(null);
   const game = useRef<Game | null>(null);
   const audio = useRef<IslandAudio | null>(null);
   const hintLater = useRef(() => {});
@@ -863,17 +866,32 @@ function App() {
     const pace = new Pace();
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
     const element = canvas.current;
+    const overlay = overlayCanvas.current;
     let ctx: CanvasRenderingContext2D | null = null;
-    // The canvas's size in CSS pixels, read again only when it resizes.
-    let cssWidth = element?.clientWidth ?? 0;
-    let cssHeight = element?.clientHeight ?? 0;
+    let over: CanvasRenderingContext2D | null = null;
+    // The size the canvases were last given, in device pixels, with the scale and the device's pixel ratio.
+    let sized = "";
+    // The view's size in CSS pixels, read again only when it resizes.
+    let cssWidth = overlay?.clientWidth ?? 0;
+    let cssHeight = overlay?.clientHeight ?? 0;
     const resized = new ResizeObserver(() => {
-      if (!element) return;
-      cssWidth = element.clientWidth;
-      cssHeight = element.clientHeight;
+      if (!overlay) return;
+      cssWidth = overlay.clientWidth;
+      cssHeight = overlay.clientHeight;
       pace.now();
     });
-    if (element) resized.observe(element);
+    if (overlay) resized.observe(overlay);
+    // The light the island turns to next is baked while the page is idle, a band of rows at a time, so lighting the
+    // lamp or the sun coming up doesn't stall a frame. A browser without idle callbacks bakes a band every 50 ms.
+    let bakedFor = "";
+    let baking: Generator<void, void> | null = null;
+    const later = (run: (deadline?: IdleDeadline) => void) =>
+      window.requestIdleCallback?.(run, { timeout: 1000 }) ?? setTimeout(run, 50);
+    const bakeIdle = (deadline?: IdleDeadline): void => {
+      while (baking?.next().done === false)
+        if ((deadline?.timeRemaining() ?? 0) < 4) return void later(bakeIdle);
+      baking = null;
+    };
     // A key or the pointer draws the next frame, and every frame for a moment after.
     const poke = () => {
       input = performance.now();
@@ -906,19 +924,28 @@ function App() {
       const g = game.current;
       const state = ui.current;
       state.reducedMotion = media.matches;
-      if (!element) return;
+      if (!element || !overlay) return;
       const dpr = window.devicePixelRatio || 1;
       const width = Math.round(cssWidth * dpr);
       const height = Math.round(cssHeight * dpr);
-      if (element.width !== width || element.height !== height) {
-        element.width = width;
-        element.height = height;
+      const css = Math.max(2, Math.min(4, Math.floor(cssWidth / 300)));
+      state.scale = Math.max(1, Math.round(css * dpr));
+      // The art is drawn at world size and shown exactly `scale` times larger, from the view's top-left corner, so
+      // the browser's upscale lands every world pixel on whole device pixels. Text is drawn over it at full size.
+      const artWidth = Math.ceil(width / state.scale);
+      const artHeight = Math.ceil(height / state.scale);
+      const size = `${width} ${height} ${state.scale} ${dpr}`;
+      if (size !== sized) {
+        sized = size;
+        [overlay.width, overlay.height] = [width, height];
+        [element.width, element.height] = [artWidth, artHeight];
+        element.style.width = `${(artWidth * state.scale) / dpr}px`;
+        element.style.height = `${(artHeight * state.scale) / dpr}px`;
         pace.now();
       }
       ctx ??= element.getContext("2d", { alpha: false });
-      if (!ctx) return;
-      const css = Math.max(2, Math.min(4, Math.floor(cssWidth / 300)));
-      state.scale = Math.max(1, Math.round(css * dpr));
+      over ??= overlay.getContext("2d");
+      if (!ctx || !over) return;
       if (!g) {
         // The island's page can start at no size, and its light can't be drawn into nothing.
         if (!width || !height) return;
@@ -926,7 +953,7 @@ function App() {
         if (at === openingAt) return;
         openingAt = at;
         opening ??= openingScene(WORLD);
-        draw(ctx, { ...opening, scale: state.scale });
+        overlay.toggleAttribute("data-clear", !draw(ctx, over, { ...opening, scale: state.scale }));
         restLight();
         return;
       }
@@ -970,7 +997,7 @@ function App() {
           : card
             ? {
                 x: CHART_AT.x,
-                y: CHART_AT.y - boardDrop(card, element.getBoundingClientRect(), state.scale / dpr),
+                y: CHART_AT.y - boardDrop(card, overlay.getBoundingClientRect(), state.scale / dpr),
               }
             : { x: you.x + state.lead.x, y: you.y + state.lead.y };
       const ease = state.reducedMotion ? 1 : 1 - Math.exp(-dt / (ending ? 900 : 220));
@@ -1006,10 +1033,10 @@ function App() {
       };
       if (TOUCH && time - state.insetAt > 250) {
         state.insetAt = time;
-        state.inset = topCover(element, state.scale / dpr);
+        state.inset = topCover(overlay, state.scale / dpr);
       }
       // The view's top-left corner and scale, for scripts that click a tile the way a player would.
-      const corner = worldPoint(0, 0, state, element);
+      const corner = worldPoint(0, 0, state, overlay);
       const view = `${Math.round(corner.x)},${Math.round(corner.y)},${state.scale}`;
       if (element.dataset.view !== view) element.dataset.view = view;
       // Anything moving, easing or fading draws every frame; an island at rest draws at the resting pace.
@@ -1029,7 +1056,7 @@ function App() {
         lightSettling(now);
       if (!pace.due(time, busy)) return;
       const started = performance.now();
-      draw(ctx, {
+      const drew = draw(ctx, over, {
         game: g,
         island,
         keeper: keeperView,
@@ -1067,11 +1094,21 @@ function App() {
             : 0,
         tockAwake: state.tockAwake,
       });
+      // An empty overlay is hidden, so the page doesn't blend a clear canvas over the art every frame.
+      overlay.toggleAttribute("data-clear", !drew);
       if (TOUCH && g) {
         const next = actionOf(g);
         if (next !== state.action) setAction((state.action = next));
       }
       pace.drew(time, performance.now() - started);
+      const next = nextLight(island, state.barrelBurst);
+      const key = JSON.stringify(next);
+      if (key !== bakedFor) {
+        // One run of idle callbacks bakes at a time, for as long as there is something to bake.
+        if (!baking) later(bakeIdle);
+        bakedFor = key;
+        baking = next && bakeAhead(...next, 24);
+      }
     };
     step(last);
     if (!document.hidden) frame = requestAnimationFrame(tick);
@@ -1083,6 +1120,7 @@ function App() {
     window.addEventListener("pointermove", poke, true);
     return () => {
       cancelAnimationFrame(frame);
+      baking = null;
       resized.disconnect();
       document.removeEventListener("visibilitychange", shown);
       window.removeEventListener("keydown", poke, true);
@@ -1802,7 +1840,8 @@ function App() {
 
   const pointAt = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const g = game.current;
-    const element = canvas.current;
+    // The overlay is the view at the device's resolution, whatever size the art is drawn at.
+    const element = overlayCanvas.current;
     if (!g || !element) return null;
     const rect = element.getBoundingClientRect();
     const dpr = element.width / rect.width;
@@ -1976,6 +2015,7 @@ function App() {
         onPointerDown={(event) => event.pointerType === "mouse" && onClick(event)}
         onPointerUp={(event) => event.pointerType !== "mouse" && onClick(event)}
       />
+      <canvas ref={overlayCanvas} className="island-over" aria-hidden="true" />
       {guide && burst && guide.beat < 8 && !ending && !bottle && !crateShown && (
         <GoalPanel
           key={guide.beat}
