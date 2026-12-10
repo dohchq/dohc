@@ -106,9 +106,3 @@ export const samplePages: Record<string, SamplePage> = {
     properties: [],
   },
 };
-
-/** The file chat rows are named after the file; the page lives at its path. */
-export const pagePathForFile: Record<string, string> = {
-  "packing-list.md": "trip/packing-list.md",
-  "budget.md": "trip/budget.md",
-};

@@ -14,8 +14,8 @@ The phone shares desktop terminology and voice (`.agents/skills/dohc-interface/S
 
 ## Write gates & safety invariants
 
-- **Sample isolation.** Installable builds never ship or display sample data. Gate sample modules behind `src/sampleBuild.ts` and export build-specific routes with `sampleOnly` or `signedInOnly`.
-- **Phone write gate.** Signed-in builds stay read-only unless `phoneWrites` (`src/server/phoneWrites.ts`) is enabled; check `writesIn` / `canWriteGroupChat` for owner vs joined workspaces. App Revoke is the sole exception.
+- **Sample isolation.** Installable builds never ship or display sample data. Gate sample modules behind `src/sampleBuild.ts` and export build-specific routes with `sampleOnly` or `signedInOnly`. Prefer serving sample data to the server's screens through `src/account/SampleAccount.tsx` over a second, sample-only screen.
+- **Phone write gate.** Signed-in builds stay read-only unless `phoneWrites` (`src/server/phoneWrites.ts`) is enabled; check `writesIn` / `canWriteGroupChat` for owner vs joined workspaces. A chat reads the gate as `AccountStores.writesOn`, which the sample account turns on for its in-memory outbox. App Revoke is the sole exception.
 - **Sign-in & request generations.** Always check `SignIn.isCurrent()` before applying async server results, and use `requestGenerations()` (`src/server/client.ts`) for superseding reads so a sign-out, 401, or slower earlier read never overwrites newer state.
 - **Persistence.** Each cached view declares a `codec` (`workspaceData.ts`) that types its value and checks it on restore; `CACHE_FORMAT` follows the `cache.db` table SQL by itself. To retire cached values whose meaning changed but whose shape didn't, change the codec. Durable user work lives in `kept.db` through `keptStore.ts` `transaction` (never silently delete a damaged `kept.db` without user consent).
 - **App WebView parity.** Keep Android's Kotlin navigation rules in `modules/app-web-view` aligned with `src/apps/appNavigation.ts` and `src/apps/AppRunner.tsx`.

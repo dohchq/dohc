@@ -48,9 +48,13 @@ import {
 } from "../src/notices/toastSlots";
 import { AlertTaps } from "../src/push/AlertTaps";
 import { ChoiceSheetHost } from "../src/ChoiceSheet";
-import { sampleBuild } from "../src/sampleBuild";
 import { WarmEditor } from "../src/pages/WarmEditor";
 import { useTheme } from "../src/theme";
+
+// A sample build signs in to no server: its account serves the sample's data from memory (src/account/SampleAccount.tsx).
+// src/routes.test.ts reads the next statement as text, on one line.
+// oxfmt-ignore
+const SampleAccount = __DEV__ || process.env.EXPO_PUBLIC_DOHC_SAMPLE === "1" ? (require("../src/account/SampleAccount") as typeof import("../src/account/SampleAccount")).SampleAccount : null;
 
 // Agent testing on the iOS Simulator opens a sample screen at launch (src/testRoute/sample.ts). The sample test is
 // written out, so a build without sample data leaves that module out (src/sampleBuild.ts).
@@ -305,8 +309,10 @@ export default function RootLayout() {
   // menus have it too.
   return (
     <KeyboardProvider>
-      {sampleBuild ? (
-        <ToastHost signedIn={false}>{app}</ToastHost>
+      {SampleAccount ? (
+        <SampleAccount>
+          <ToastHost signedIn={false}>{app}</ToastHost>
+        </SampleAccount>
       ) : (
         <AccountProvider>
           <AccountGate>

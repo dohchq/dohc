@@ -127,7 +127,6 @@ export interface Message {
   };
   /** The question or poll it asks, with this phone's answer over the server's state. */
   readonly decision?: Decision;
-  readonly working?: string;
   /** Only this phone has it, in its outbox: its state shows where the time would. */
   readonly local?: LocalMark;
   /**

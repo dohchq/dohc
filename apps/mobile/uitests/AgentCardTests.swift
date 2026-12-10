@@ -43,8 +43,8 @@ final class AgentCardTests: XCTestCase {
   func testAConnectedAgentsMarkOpensItsCardAndASwipeDownClosesIt() {
     let app = launch("chat-agent")
     XCTAssertFalse(app.buttons["Members and details"].exists, "The header should have no Members and details")
-    let mark = app.buttons["Scout, connected agent"].firstMatch
-    XCTAssertTrue(mark.waitForExistence(timeout: 15), "VoiceOver should hear Scout's mark as a connected agent")
+    let mark = app.buttons["Scout, agent"].firstMatch
+    XCTAssertTrue(mark.waitForExistence(timeout: 15), "VoiceOver should hear Scout's mark as an agent, as a server's message names it")
     XCTAssertGreaterThan(mark.frame.width, 56, "The one target should span the mark and the name")
     tapMark(mark)
     let sheet = card(app, scoutCard)
@@ -56,7 +56,7 @@ final class AgentCardTests: XCTestCase {
   @MainActor
   func testAnAgentsNameOpensItsCardAndATapOutsideClosesIt() {
     let app = launch("chat-agent")
-    let mark = app.buttons["Scout, connected agent"].firstMatch
+    let mark = app.buttons["Scout, agent"].firstMatch
     XCTAssertTrue(mark.waitForExistence(timeout: 15), "Scout's mark should show")
     // The message's words beside the mark, under the name, aren't the target.
     mark.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 60, dy: 34)).tap()

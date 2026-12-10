@@ -30,7 +30,7 @@ import { ProblemLine } from "../account/ProblemLine";
 import { chatTitle } from "../chats/chatLabels";
 import type { ChatKind } from "../chats/types";
 import type { WakeTarget } from "../server/chatWakes";
-import { canWriteGroupChat, phoneWrites, writesIn } from "../server/phoneWrites";
+import { canWriteGroupChat, writesIn } from "../server/phoneWrites";
 import { views, type ViewState, type WorkspaceData } from "../server/workspaceData";
 import type {
   ChatGroup,
@@ -138,13 +138,13 @@ export function ServerConversation() {
     /** A thread opened to answer one of its messages' questions. */
     answer?: string;
   }>();
-  const { data } = useAccountStores();
+  const { data, writesOn } = useAccountStores();
   const { state: chatsState, retry: retryChats } = useView(views.chats);
   const chats = chatsState.value;
   const joined = data?.joined === true;
   const elsewhere = workspace !== undefined && data?.workspaceId !== workspace;
   const isThread = thread === "1" || id.startsWith("thread-") || id.startsWith("browser-thread:");
-  const joinedThreadId = !elsewhere && isThread && phoneWrites && joined ? id : null;
+  const joinedThreadId = !elsewhere && isThread && writesOn && joined ? id : null;
   const threadView = useMemo(
     () => (joinedThreadId !== null ? views.thread(joinedThreadId) : null),
     [joinedThreadId],
@@ -165,7 +165,7 @@ export function ServerConversation() {
   const listedGroup = isThread ? null : groupForStream(chats, id);
   const streamId = listedGroup?.id ?? id;
   const writesKey = `${data?.instance ?? 0}:${isThread ? id : streamId}`;
-  const writes = writesIn(data);
+  const writes = writesIn(data, writesOn);
   if (isThread) {
     const joinedWritable =
       joinedThreadId !== null &&
@@ -186,7 +186,7 @@ export function ServerConversation() {
     );
   }
   if (writes) return <OwnerWritableStream key={writesKey} groupId={streamId} name={name ?? ""} />;
-  if (canWriteGroupChat(data, listedGroup) && listedGroup?.channelWireId) {
+  if (canWriteGroupChat(data, listedGroup, writesOn) && listedGroup?.channelWireId) {
     return (
       <WritableStream
         key={writesKey}
@@ -311,7 +311,7 @@ interface ScreenWrites {
  */
 function useScreenWrites(target: string, threads: readonly string[] = []) {
   const signIn = useSignIn();
-  const { data, outbox } = useAccountStores();
+  const { data, outbox, writesOn } = useAccountStores();
   const state = useOutboxState(outbox);
   // The screen's store and target, from the commit that shows them until another replaces them or the screen closes,
   // so a controller made for them stops asking, and stays stopped if they return.
@@ -322,12 +322,12 @@ function useScreenWrites(target: string, threads: readonly string[] = []) {
     () => signIn.isCurrent() && activation !== null && scope.shows(activation),
     [signIn, scope, activation],
   );
-  const writes = useConversationWrites(outbox, phoneWrites, isCurrent);
-  const blocked = state ? blockedBy(state, phoneWrites) : "loading";
+  const writes = useConversationWrites(outbox, writesOn, isCurrent);
+  const blocked = state ? blockedBy(state, writesOn) : "loading";
   // Read when called, for a step that runs after an alert or an answer: the outbox may have changed before a render.
   const writable = useCallback(
-    () => isCurrent() && blockedBy(outbox.state(), phoneWrites) === null,
-    [isCurrent, outbox],
+    () => isCurrent() && blockedBy(outbox.state(), writesOn) === null,
+    [isCurrent, outbox, writesOn],
   );
   const actions = useLocalActions(writes, blocked !== null);
   const workspaceId = data?.workspaceId ?? null;

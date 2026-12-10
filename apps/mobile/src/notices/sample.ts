@@ -125,7 +125,7 @@ export const replySample: PhoneNotice = {
   minutesAgo: 5760,
   read: true,
   open: "reply",
-  openChat: { id: "thread-porto", thread: "1", reply: "r2" },
+  openChat: { id: "thread-porto", thread: "1", reply: "r2", workspace: sampleScope.workspaceId },
   dismissible: true,
 };
 

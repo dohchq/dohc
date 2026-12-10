@@ -1,216 +1,433 @@
-import type { PhoneChatWake } from "@dohc/workspace-contracts/chat-wakes";
+import type { PhoneChatWake, PhoneMentionCandidate } from "@dohc/workspace-contracts/chat-wakes";
+import { sampleWorkspaces } from "../chats/sample";
+import type { ChatKind } from "../chats/types";
+import type { WakeTarget } from "../server/chatWakes";
 import type { ChatWrite } from "../server/chatWrites";
 import { OutboxError, type OutboxState } from "../server/outbox";
-import { retryable, type RetryGate, type WakeRetry } from "./chatWakeState";
-import type { Lanes, WriteOutbox } from "./conversationWrites";
-import type { Asked } from "./decisionAnswers";
-import type { Author, Message } from "./types";
+import type { FeedState, View, ViewState, WorkspaceData } from "../server/workspaceData";
+import type {
+  ChatGroup,
+  ChatGroupKind,
+  ChatMessage,
+  ChatReaction,
+  ChatThread,
+  GroupStream,
+  StreamItem,
+  StreamLanes,
+} from "../server/workspaceReads";
+import {
+  retryable,
+  type ChatWakes,
+  type RetryGate,
+  type WakeRetry,
+  type WakeView,
+} from "./chatWakeState";
+import type { WriteOutbox } from "./conversationWrites";
+import type { Author } from "./types";
 
-// Sample conversation for design review only. Real messages come from the server's chat operations.
+// Sample data for design review only: the reads a server would give the phone's chat screens, by view ID, and the
+// sample's agents' wakes and outbox, all in memory. src/account/SampleAccount.tsx serves them to the server's screens.
 
-const maya: Author = {
-  id: "maya",
-  name: "Maya Chen",
-  kind: "person",
-  initials: "MC",
-  hue: "#b4583e",
-};
-const sam: Author = {
-  id: "sam",
-  name: "Sam Ortiz",
-  kind: "person",
-  initials: "SO",
-  hue: "#4f6aa8",
-};
-const me: Author = { id: "me", name: "You", kind: "person", initials: "IV", hue: "#3f7f86" };
-const nova: Author = { id: "nova", name: "Nova", kind: "agent", owner: "Ice" };
-const scout: Author = {
-  id: "scout",
-  name: "Scout",
-  kind: "agent",
-  connected: true,
-  agentHue: "amber",
-  reported: { product: "Claude Code", version: "2.1", model: "Claude Opus 5.5" },
-};
+type Person = Pick<ChatMessage, "authorKind" | "authorName" | "authorUserId">;
+const maya: Person = { authorKind: "human", authorName: "Maya Chen", authorUserId: "maya" };
+const sam: Person = { authorKind: "human", authorName: "Sam Ortiz", authorUserId: "sam" };
+const me: Person = { authorKind: "human", authorName: "You", authorUserId: "me" };
+const nova: Person = { authorKind: "agent", authorName: "Nova" };
+const scout: Person = { authorKind: "agent", authorName: "Scout" };
 
-export const sampleConversation = { name: "planning", members: 6 };
+/** The sample's agents for their cards, by the author ID a server message gives them. */
+const agents: readonly Author[] = [
+  { id: "agent:Nova", name: "Nova", kind: "agent", owner: "Ice" },
+  {
+    id: "agent:Scout",
+    name: "Scout",
+    kind: "agent",
+    connected: true,
+    agentHue: "amber",
+    reported: { product: "Claude Code", version: "2.1", model: "Claude Opus 5.5" },
+  },
+];
+
+/** An agent in this sample, by its author ID, for its card. */
+export const sampleAgent = (id: string): Author | undefined =>
+  agents.find((agent) => agent.id === id);
+
+/** Today at the time given, so the sample's times read as today's. */
+const today = (hour: number, minute: number) => new Date().setHours(hour, minute, 0, 0);
+const minutesAgo = (minutes: number) => Date.now() - minutes * 60_000;
+
+const reactions = (emoji: string, people: readonly Person[]): ChatReaction[] =>
+  people.map((person) => ({
+    emoji,
+    authorId: person.authorUserId ?? `agent:${person.authorName}`,
+    authorKind: person.authorKind === "agent" ? "agent" : "human",
+    authorName: person.authorName,
+    atMs: 0,
+  }));
+
+const message = (
+  id: string,
+  threadId: string,
+  author: Person,
+  createdAtMs: number,
+  body: string,
+  fields: Partial<ChatMessage> = {},
+): ChatMessage => ({
+  id,
+  threadId,
+  ...author,
+  body,
+  createdAtMs,
+  parentMessageId: null,
+  attachments: [],
+  needsDecision: false,
+  decisionState: null,
+  options: [],
+  optionDetails: [],
+  chosenOption: null,
+  resolvedByMessageId: null,
+  reactions: [],
+  ...fields,
+});
 
 /** #planning's chat, as one thread, as a Group's chat lane is. */
 const PLANNING_THREAD = "t-planning";
 /** The thread that hangs from the Porto day trip message. */
-export const PORTO_THREAD = "thread-porto";
+const PORTO_THREAD = "thread-porto";
 
-/** The message the Porto thread hangs from. */
-const portoAsk: Message = {
-  id: "m4",
-  threadId: PORTO_THREAD,
-  author: me,
-  at: "9:24",
-  minute: 22,
-  body: [
-    { mention: "Nova", agent: true },
-    { text: " can you add the Porto day trip to the itinerary app and check train times?" },
-  ],
-};
+const portoAsk = message(
+  "m4",
+  PORTO_THREAD,
+  me,
+  today(9, 24),
+  "@Nova can you add the Porto day trip to the itinerary app and check train times?",
+);
 
-export const sampleMessages: readonly Message[] = [
-  {
-    id: "m1",
-    threadId: PLANNING_THREAD,
-    author: maya,
-    at: "9:02",
-    minute: 0,
-    body: [{ text: "Booked the flat in Alfama 🎉 Check-in is from 3pm on the 12th." }],
-    reactions: [
-      { emoji: "🙌", count: 3, mine: true },
-      { emoji: "🏠", count: 1 },
-    ],
-  },
-  {
-    id: "m2",
-    threadId: PLANNING_THREAD,
-    author: maya,
-    at: "9:03",
-    minute: 1,
-    body: [{ text: "It has a terrace, so dinners at home are an option." }],
-  },
-  {
-    id: "m3",
-    threadId: PLANNING_THREAD,
-    author: sam,
-    at: "9:20",
-    minute: 18,
-    body: [{ text: "Nice. Can someone look at trains from Porto on the 15th?" }],
-  },
-  { ...portoAsk, replies: { count: 3, last: "9:31", people: [nova, sam] } },
-  {
-    id: "m5",
-    threadId: PLANNING_THREAD,
-    author: nova,
-    at: "9:31",
-    minute: 29,
-    body: [
-      {
-        text: "The 8:09 Alfa Pendular gets you to Porto at 10:58. Which return should the itinerary use?",
-      },
-    ],
-  },
-  {
-    id: "m6",
-    threadId: PLANNING_THREAD,
-    author: sam,
-    at: "9:40",
-    minute: 38,
-    body: [{ text: "19:52 works for me, gives us dinner by the river." }],
-    reactions: [{ emoji: "👍", count: 2 }],
-  },
-  {
-    id: "m7",
-    threadId: PLANNING_THREAD,
-    author: nova,
-    at: "9:41",
-    minute: 39,
-    body: [],
-    working: "Updating the itinerary app",
-  },
+const planning: readonly ChatMessage[] = [
+  message(
+    "m1",
+    PLANNING_THREAD,
+    maya,
+    today(9, 2),
+    "Booked the flat in Alfama 🎉 Check-in is from 3pm on the 12th.",
+    { reactions: [...reactions("🙌", [me, sam, nova]), ...reactions("🏠", [sam])] },
+  ),
+  message(
+    "m2",
+    PLANNING_THREAD,
+    maya,
+    today(9, 3),
+    "It has a terrace, so dinners at home are an option.",
+  ),
+  message(
+    "m3",
+    PLANNING_THREAD,
+    sam,
+    today(9, 20),
+    "Nice. Can someone look at trains from Porto on the 15th?",
+  ),
+  portoAsk,
+  message(
+    "m5",
+    PLANNING_THREAD,
+    nova,
+    today(9, 31),
+    "The 8:09 Alfa Pendular gets you to Porto at 10:58. Which return should the itinerary use?",
+    {
+      needsDecision: true,
+      decisionState: "resolved",
+      options: ["17:52", "19:52", "21:07"],
+      chosenOption: "19:52",
+      resolvedByMessageId: "m6",
+    },
+  ),
+  message(
+    "m6",
+    PLANNING_THREAD,
+    sam,
+    today(9, 40),
+    "19:52 works for me, gives us dinner by the river.",
+    { reactions: reactions("👍", [maya, nova]) },
+  ),
+  message(
+    "m7",
+    PLANNING_THREAD,
+    nova,
+    today(9, 41),
+    "Updating the itinerary app with the 19:52 return.",
+  ),
 ];
 
-// A direct chat with one agent shows only you and that agent.
-const novaMessages: readonly Message[] = [
-  {
-    id: "n1",
-    author: me,
-    at: "8:40",
-    minute: 0,
-    body: [{ text: "Can you draft a packing list for the 12th to the 19th? It should be warm." }],
-  },
-  {
-    id: "n2",
-    author: nova,
-    at: "8:42",
-    minute: 2,
-    body: [
-      { text: "Added packing-list.md with clothes, documents and the adapter Sam mentioned." },
-    ],
-  },
+/** Design review only: the open poll and question `talk-decisions` adds to #planning, before Nova's last message. */
+const openDecisions: readonly ChatMessage[] = [
+  message("d1", PLANNING_THREAD, maya, today(9, 40), "Dinner on the 13th: where should I book?", {
+    needsDecision: true,
+    decisionState: "open",
+    options: ["Time Out Market", "Taberna da Rua das Flores", "Cook on the terrace"],
+  }),
+  message("d2", PLANNING_THREAD, nova, today(9, 41), "What should I call the shared photo album?", {
+    needsDecision: true,
+    decisionState: "open",
+  }),
 ];
 
-const scoutMessages: readonly Message[] = [
-  {
-    id: "s1",
-    author: me,
-    at: "10:12",
-    minute: 0,
-    body: [{ text: "Can you check the flat's cancellation terms?" }],
-  },
-  {
-    id: "s2",
-    author: scout,
-    at: "10:14",
-    minute: 2,
-    body: [
-      {
-        text: "Free cancellation until Nov 5. After that, the first night is charged. I added this to budget.md under Lodging.",
-      },
-    ],
-  },
-  {
-    id: "s3",
-    author: me,
-    at: "10:15",
-    minute: 3,
-    body: [{ text: "Thanks. Remind me on the 4th." }],
-  },
-];
-
-/** Design review only: the open poll and question `talk-decisions` adds to #planning, before Nova's work. */
-const openDecisions: readonly Message[] = [
-  {
-    id: "d1",
-    threadId: PLANNING_THREAD,
-    author: maya,
-    at: "9:40",
-    minute: 38,
-    body: [{ text: "Dinner on the 13th: where should I book?" }],
-  },
-  {
-    id: "d2",
-    threadId: PLANNING_THREAD,
-    author: nova,
-    at: "9:41",
-    minute: 39,
-    body: [{ text: "What should I call the shared photo album?" }],
-  },
-];
-
-/** Your message in #planning that mentions an agent. */
-const asking = (id: string, minute: number, agent: string, text: string): Message => ({
-  id,
-  threadId: PLANNING_THREAD,
-  author: me,
-  at: `10:${String(minute).padStart(2, "0")}`,
-  minute,
-  body: [{ mention: agent, agent: true }, { text }],
-});
+/** Your message in #planning that mentions agents, for `talk-wakes`. */
+const asking = (id: string, minute: number, body: string) =>
+  message(id, PLANNING_THREAD, me, today(10, minute), body);
 
 /** Design review only: `talk-wakes` shows #planning as these messages, each waking agents. */
-const wakeMessages: readonly Message[] = [
-  asking("k1", 0, "Nova", " can you book a table for Friday?"),
-  asking("k2", 10, "Scout", " check the flat's wifi, and ask the other agent too."),
-  asking("k3", 20, "Nova", " add the museum hours to the itinerary."),
-  asking("k4", 30, "Scout", " update the budget with the train fares."),
-  {
-    ...asking("k5", 40, "Atlas", " and "),
-    body: [
-      { mention: "Atlas", agent: true },
-      { text: " and " },
-      { mention: "Echo", agent: true },
-      { text: ", that's all for today." },
-    ],
-  },
-  asking("k6", 50, "Scout", " book the airport transfer."),
-  asking("k7", 55, "Iris", " draft the dinner menu."),
+const wakeMessages: readonly ChatMessage[] = [
+  asking("k1", 0, "@Nova can you book a table for Friday?"),
+  asking("k2", 10, "@Scout check the flat's wifi, and ask the other agent too."),
+  asking("k3", 20, "@Nova add the museum hours to the itinerary."),
+  asking("k4", 30, "@Scout update the budget with the train fares."),
+  asking("k5", 40, "@Atlas and @Echo, that's all for today."),
+  asking("k6", 50, "@Scout book the airport transfer."),
+  asking("k7", 55, "@Iris draft the dinner menu."),
 ];
+
+/** #planning's messages, with `talk-decisions`'s open poll and question before Nova's last. */
+const planningFor = (demo: string | null): readonly ChatMessage[] =>
+  demo === "talk-wakes"
+    ? wakeMessages
+    : demo === "talk-decisions"
+      ? [...planning.slice(0, -1), ...openDecisions, ...planning.slice(-1)]
+      : planning;
+
+const portoThread: readonly ChatMessage[] = [
+  portoAsk,
+  message(
+    "r1",
+    PORTO_THREAD,
+    nova,
+    today(9, 27),
+    "Added a Porto day on the 15th to the itinerary app, with the 8:09 train out.",
+    { reactions: [...reactions("👍", [maya, sam]), ...reactions("🎉", [me])] },
+  ),
+  message(
+    "r2",
+    PORTO_THREAD,
+    sam,
+    today(9, 29),
+    "Can we leave a bit later? 8:09 is early after a late dinner.",
+  ),
+  message(
+    "r3",
+    PORTO_THREAD,
+    nova,
+    today(9, 31),
+    "The 9:09 gets in at 11:58. I kept 8:09 for now and noted the later one.",
+    { reactions: reactions("👀", [maya]) },
+  ),
+];
+
+/** #announcements' posts, oldest first, each the first message of its own thread. */
+const posts: readonly ChatMessage[] = [
+  message(
+    "p1",
+    "thread-p1",
+    nova,
+    minutesAgo(26 * 60),
+    "I totaled flights, the Alfama flat and the train passes. We're at €1,840 each, €60 under what we agreed.\nThe breakdown by day is in the budget page.",
+    { reactions: reactions("👍", [maya, sam, me]) },
+  ),
+  message(
+    "p2",
+    "thread-p2",
+    maya,
+    minutesAgo(95),
+    "Flights are booked for the 12th\nWe land at 10:40, so the first afternoon is free. Bring a light jacket for the evenings by the river.",
+    { reactions: reactions("🎉", [sam, me]) },
+  ),
+  message("p3", "thread-p3", sam, minutesAgo(12), "Who wants the room with the balcony?"),
+];
+const postReplies: Readonly<Record<string, number>> = { p1: 2, p3: 4 };
+
+const chatItem = (entry: ChatMessage): StreamItem =>
+  entry === portoAsk
+    ? { lane: "chat", message: entry, replyCount: 3, lastReplyAtMs: today(9, 31) }
+    : { lane: "chat", message: entry, replyCount: 0, lastReplyAtMs: null };
+const postItem = (entry: ChatMessage): StreamItem => {
+  const replies = postReplies[entry.id] ?? 0;
+  return {
+    lane: "posts",
+    message: entry,
+    replyCount: replies,
+    lastReplyAtMs: replies > 0 ? entry.createdAtMs + 30 * 60_000 : null,
+  };
+};
+
+const groupKinds: Readonly<Record<ChatKind, ChatGroupKind>> = {
+  group: "group",
+  person: "dm",
+  agent: "agent",
+  comment: "dm",
+};
+
+/** What the sample's server would give a chat, beyond an empty one named for its row. */
+interface SampleChat {
+  readonly items: readonly StreamItem[];
+  readonly lanes?: Pick<StreamLanes, "canPost" | "canSend">;
+  readonly group?: Partial<ChatGroup>;
+}
+
+const seededChats = (demo: string | null): Readonly<Record<string, SampleChat | undefined>> => {
+  const chat = planningFor(demo);
+  const announcements = {
+    type: "posts",
+    postThreadIds: posts.map((entry) => entry.threadId),
+    postTitles: { "thread-p1": "Trip budget is ready" },
+  } as const;
+  return {
+    "g-planning": {
+      items: chat.map(chatItem),
+      group: { threadIds: [PLANNING_THREAD, PORTO_THREAD] },
+    },
+    "g-announcements": {
+      items: posts.map(postItem),
+      lanes: { canPost: true, canSend: false },
+      group: announcements,
+    },
+    "g-food": {
+      items: [...posts.map(postItem), ...chat.map(chatItem)],
+      group: { ...announcements, type: "both" },
+    },
+    "a-nova": {
+      items: [
+        message(
+          "n1",
+          "t-nova",
+          me,
+          today(8, 40),
+          "Can you draft a packing list for the 12th to the 19th? It should be warm.",
+        ),
+        message(
+          "n2",
+          "t-nova",
+          nova,
+          today(8, 42),
+          "Added packing-list.md with clothes, documents and the adapter Sam mentioned.",
+        ),
+      ].map(chatItem),
+    },
+    "a-scout": {
+      items: [
+        message("s1", "t-scout", me, today(10, 12), "Can you check the flat's cancellation terms?"),
+        message(
+          "s2",
+          "t-scout",
+          scout,
+          today(10, 14),
+          "Free cancellation until Nov 5. After that, the first night is charged. I added this to budget.md under Lodging.",
+        ),
+        message("s3", "t-scout", me, today(10, 15), "Thanks. Remind me on the 4th."),
+      ].map(chatItem),
+    },
+  };
+};
+
+/**
+ * The reads the sample's server would give, by view ID: the Chats rows of both sample workspaces as chats, each with
+ * its stream and lanes, and every thread they show. A file's row opens an empty chat named for the file, which the
+ * chats read doesn't list, as a server's doesn't.
+ */
+function sampleReads(demo: string | null): ReadonlyMap<string, unknown> {
+  const seeded = seededChats(demo);
+  const reads = new Map<string, unknown>();
+  const chats: ChatGroup[] = [];
+  for (const row of sampleWorkspaces.flatMap((each) =>
+    each.sections.flatMap((section) => section.rows),
+  )) {
+    const groupKind = groupKinds[row.kind];
+    const { items, lanes, group } = seeded[row.id] ?? { items: [] };
+    reads.set(`stream:${row.id}`, {
+      kind: "stream",
+      name: row.name,
+      groupKind,
+      items,
+      readPosition: null,
+    } satisfies GroupStream);
+    reads.set(`lanes:${row.id}`, {
+      kind: "lanes",
+      groupKind,
+      canPost: groupKind === "group",
+      canSend: true,
+      ...lanes,
+    } satisfies StreamLanes);
+    if (row.kind !== "comment")
+      chats.push({
+        id: row.id,
+        name: row.name,
+        kind: groupKind,
+        threadIds: [...new Set(items.map((item) => item.message.threadId))],
+        unreadCount: 0,
+        unreadThreadIds: [],
+        unreadByThread: {},
+        messagesByThread: {},
+        ...group,
+      });
+  }
+  reads.set("chats", chats);
+  // Each message once, in the thread it's in: the Porto thread's first, so its ask leads it.
+  const threads = new Map<string, ChatMessage[]>();
+  const shown = Object.values(seeded).flatMap(
+    (chat) => chat?.items.map((item) => item.message) ?? [],
+  );
+  for (const entry of new Set([...portoThread, ...shown]))
+    threads.set(entry.threadId, [...(threads.get(entry.threadId) ?? []), entry]);
+  for (const [id, messages] of threads)
+    reads.set(`thread:${id}`, { kind: "thread", id, title: "", messages } satisfies ChatThread);
+  return reads;
+}
+
+const nothing = () => undefined;
+const FEED: FeedState = { problem: null, failures: 0, reach: "answering", drops: 0 };
+
+/**
+ * The sample's open workspace, in memory: each view answers at once with the sample's read, the same object every
+ * time, or as a server would for a chat it doesn't have. Nothing reads again, and read marks go nowhere.
+ */
+export function createSampleWorkspace(demo: string | null): WorkspaceData {
+  const reads = sampleReads(demo);
+  const states = new Map<string, ViewState<unknown>>();
+  return {
+    workspaceId: sampleScope.workspaceId,
+    role: "owner",
+    isOpen: () => true,
+    joined: false,
+    instance: 1,
+    state<T>(view: View<T>) {
+      let state = states.get(view.id);
+      if (!state) {
+        const missing = /^(stream|lanes|thread):/u.test(view.id) ? { kind: "missing" } : null;
+        state = {
+          value: reads.get(view.id) ?? missing,
+          loading: false,
+          problem: null,
+          failures: 0,
+        };
+        states.set(view.id, state);
+      }
+      return state as ViewState<T>;
+    },
+    subscribe: () => nothing,
+    prefetch: nothing,
+    prefetchAhead: nothing,
+    prefetchPages: nothing,
+    retry: nothing,
+    refresh: () => Promise.resolve(),
+    invalidate: nothing,
+    feed: () => FEED,
+    subscribeFeed: () => nothing,
+    retryFeed: nothing,
+    retryFailed: nothing,
+    suspect: () => false,
+    resume: nothing,
+    pause: nothing,
+    stop: nothing,
+    markRead: () => Promise.resolve(),
+  };
+}
 
 /** A wake as the server's context would give it for `talk-wakes`. */
 const sampleWake = (
@@ -334,45 +551,41 @@ const wakesByMessage: ReadonlyMap<string, readonly PhoneChatWake[]> = new Map([
   ],
 ]);
 
-/** The wakes a sample chat shows by message: only `talk-wakes` has any. */
-export const sampleWakesFor = (
-  demo: string | null,
-): ReadonlyMap<string, readonly PhoneChatWake[]> | null =>
-  demo === "talk-wakes" ? wakesByMessage : null;
+/** Who the sample's chats can mention: its agents, each on Ice's Mac. */
+const mentions: readonly PhoneMentionCandidate[] = ["Nova", "Scout", "Atlas", "Echo", "Iris"].map(
+  (name) => ({ kind: "agent", handle: name, label: name, computers: ["Ice's Mac"] }),
+);
 
 /** How long the sample's Try again takes to answer, so its busy pill shows. */
 const SAMPLE_RETRY_MS = 1200;
-
-/** A sample chat's wakes and their Try again, in memory: the same states and gate as a server conversation's. */
-export interface SampleWakes {
-  /** The wakes by message, or null for a chat with none. The same object until one changes. */
-  byMessage(): ReadonlyMap<string, readonly PhoneChatWake[]> | null;
-  retries(): ReadonlyMap<string, WakeRetry>;
-  subscribe(listener: () => void): () => void;
-  retry(wake: PhoneChatWake, gate: RetryGate): void;
-  /** Leaving the chat: a Try again on its way, or an alert still showing, never answers. */
-  stop(): void;
-}
+const NO_RETRIES: ReadonlyMap<string, WakeRetry> = new Map();
 
 /**
- * Design review only: Try again on a sample wake asks as a server conversation does, shows the line busy, then shows
- * the agent waiting at the next generation. It never reaches a server.
+ * The sample's wakes, in memory: only #planning's stream has any, in `talk-wakes`. Try again asks as a server
+ * conversation's does, shows the line busy, then shows the agent waiting at the next generation. It never reaches a
+ * server.
  */
-export function createSampleWakes(demo: string | null): SampleWakes {
-  let wakes = sampleWakesFor(demo);
-  let retries: ReadonlyMap<string, WakeRetry> = new Map();
+export function createSampleWakes(demo: string | null): ChatWakes {
+  let planning: WakeView = {
+    byMessage: demo === "talk-wakes" ? wakesByMessage : new Map(),
+    failed: false,
+    mentions,
+  };
+  const other: WakeView = { byMessage: new Map(), failed: false, mentions };
+  let retries = NO_RETRIES;
   let next = 100;
-  /** Raised by each stop: an alert shown before it sends nothing. */
-  let life = 0;
+  let version = 0;
   const confirming = new Set<string>();
-  const timers = new Set<ReturnType<typeof setTimeout>>();
   const listeners = new Set<() => void>();
   const changed = () => {
+    version += 1;
     for (const listener of listeners) listener();
   };
+  const isPlanning = (target: WakeTarget) =>
+    target.kind === "stream" && target.groupId === "g-planning";
   const shows = (wake: PhoneChatWake) =>
-    wakes
-      ?.get(wake.messageId)
+    planning.byMessage
+      .get(wake.messageId)
       ?.some(
         (each) =>
           each.wakeId === wake.wakeId &&
@@ -380,223 +593,65 @@ export function createSampleWakes(demo: string | null): SampleWakes {
           each.state === wake.state &&
           retryable(each),
       ) ?? false;
-  const send = (wake: PhoneChatWake, gate: RetryGate) => {
-    retries = new Map<string, WakeRetry>([
-      ...retries,
-      [wake.wakeId, { generation: wake.generation, phase: "sending" }],
-    ]);
-    changed();
-    const timer = setTimeout(() => {
-      timers.delete(timer);
-      retries = new Map([...retries].filter(([wakeId]) => wakeId !== wake.wakeId));
-      // The screen moved on, or writes became blocked: the answer is dropped, as a server conversation's is.
-      if (!gate.allowed()) return changed();
-      const successor: PhoneChatWake = {
-        ...wake,
-        wakeId: `wake-${String(next).padStart(32, "0")}`,
-        generation: wake.generation + 1,
-        state: "waiting",
-        winnerLabel: null,
-        canRetry: false,
-      };
-      next += 1;
-      const map = new Map(wakes);
-      map.set(
-        wake.messageId,
-        (map.get(wake.messageId) ?? []).map((each) =>
-          each.wakeId === wake.wakeId ? successor : each,
-        ),
-      );
-      wakes = map;
+  const send = (wake: PhoneChatWake, gate: RetryGate) =>
+    new Promise<void>((resolve) => {
+      retries = new Map([
+        ...retries,
+        [wake.wakeId, { generation: wake.generation, phase: "sending" }],
+      ]);
       changed();
-    }, SAMPLE_RETRY_MS);
-    timers.add(timer);
-  };
+      setTimeout(() => {
+        retries = new Map([...retries].filter(([wakeId]) => wakeId !== wake.wakeId));
+        // The screen moved on, or writes became blocked: the answer is dropped, as a server conversation's is.
+        if (gate.allowed()) {
+          const successor: PhoneChatWake = {
+            ...wake,
+            wakeId: `wake-${String(next).padStart(32, "0")}`,
+            generation: wake.generation + 1,
+            state: "waiting",
+            winnerLabel: null,
+            canRetry: false,
+          };
+          next += 1;
+          const byMessage = new Map(planning.byMessage);
+          byMessage.set(
+            wake.messageId,
+            (byMessage.get(wake.messageId) ?? []).map((each) =>
+              each.wakeId === wake.wakeId ? successor : each,
+            ),
+          );
+          planning = { ...planning, byMessage };
+        }
+        changed();
+        resolve();
+      }, SAMPLE_RETRY_MS);
+    });
   return {
-    byMessage: () => wakes,
-    retries: () => retries,
+    want: () => nothing,
+    view: (_workspaceId, target) => (isPlanning(target) ? planning : other),
+    version: () => version,
     subscribe(listener) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    retry(wake, gate) {
-      if (retries.has(wake.wakeId) || confirming.has(wake.wakeId)) return;
+    refresh: nothing,
+    retries: (_workspaceId, target) => (isPlanning(target) ? retries : NO_RETRIES),
+    async retry(_workspaceId, target, wake, gate) {
+      if (!isPlanning(target) || retries.has(wake.wakeId) || confirming.has(wake.wakeId)) return;
       if (!shows(wake) || !gate.allowed()) return;
-      if (wake.state === "unclaimed") return send(wake, gate);
-      confirming.add(wake.wakeId);
-      const asked = life;
-      void gate.confirm(wake).then((yes) => {
+      if (wake.state !== "unclaimed") {
+        confirming.add(wake.wakeId);
+        const yes = await gate.confirm(wake);
         confirming.delete(wake.wakeId);
-        if (asked === life && yes && shows(wake) && gate.allowed()) send(wake, gate);
-      });
+        if (!yes || !shows(wake) || !gate.allowed()) return;
+      }
+      await send(wake, gate);
     },
-    stop() {
-      life += 1;
-      for (const timer of timers) clearTimeout(timer);
-      timers.clear();
-      if (retries.size === 0) return;
-      retries = new Map();
-      changed();
-    },
+    pause: nothing,
+    resume: nothing,
+    stop: nothing,
   };
 }
-
-/** #planning's messages, with `talk-decisions`'s open poll and question before Nova's work. */
-const planningFor = (demo: string | null): readonly Message[] =>
-  demo === "talk-wakes"
-    ? wakeMessages
-    : demo === "talk-decisions"
-      ? [...sampleMessages.slice(0, -1), ...openDecisions, ...sampleMessages.slice(-1)]
-      : sampleMessages;
-
-/** The question or poll a sample message asks, as the server would give it. */
-const asked = (id: string, fields: Partial<Asked>): Asked => ({
-  id,
-  threadId: PLANNING_THREAD,
-  parentMessageId: null,
-  decisionState: "open",
-  options: [],
-  optionDetails: [],
-  chosenOption: null,
-  resolvedByMessageId: null,
-  ...fields,
-});
-
-/** The sample's questions and polls, by message: Nova's answered return train, and `talk-decisions`'s open two. */
-export const sampleAsks: ReadonlyMap<string, Asked> = new Map([
-  [
-    "m5",
-    asked("m5", {
-      decisionState: "resolved",
-      options: ["17:52", "19:52", "21:07"],
-      chosenOption: "19:52",
-      resolvedByMessageId: "m6",
-    }),
-  ],
-  [
-    "d1",
-    asked("d1", {
-      options: ["Time Out Market", "Taberna da Rua das Flores", "Cook on the terrace"],
-    }),
-  ],
-  ["d2", asked("d2", {})],
-]);
-
-/** #announcements takes only posts, so it's a feed. */
-export const sampleFeed = "g-announcements";
-export const sampleBoth = "g-food";
-
-/** Minutes since the epoch, `ago` minutes back, so the feed's times read as today's and yesterday's. */
-const minutesAgo = (ago: number) => Math.floor(Date.now() / 60_000) - ago;
-const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-
-const announcementPost = (
-  id: string,
-  author: Author,
-  ago: number,
-  text: string,
-  extras: Partial<Message> = {},
-): Message => ({
-  id,
-  threadId: `thread-${id}`,
-  author,
-  at: clock.format(minutesAgo(ago) * 60_000),
-  minute: minutesAgo(ago),
-  body: [{ text }],
-  post: true,
-  ...extras,
-});
-
-/** #announcements' posts, oldest first, as a stream's read gives them. */
-const announcementPosts: readonly Message[] = [
-  announcementPost(
-    "p1",
-    nova,
-    26 * 60,
-    "I totaled flights, the Alfama flat and the train passes. We're at €1,840 each, €60 under what we agreed.\nThe breakdown by day is in the budget page.",
-    {
-      title: [{ text: "Trip budget is ready" }],
-      reactions: [{ emoji: "👍", count: 3 }],
-      replies: { count: 2, last: "", people: [] },
-    },
-  ),
-  announcementPost(
-    "p2",
-    maya,
-    95,
-    "Flights are booked for the 12th\nWe land at 10:40, so the first afternoon is free. Bring a light jacket for the evenings by the river.",
-    { reactions: [{ emoji: "🎉", count: 2, mine: true }] },
-  ),
-  announcementPost("p3", sam, 12, "Who wants the room with the balcony?", {
-    replies: { count: 4, last: "", people: [] },
-  }),
-];
-
-/**
- * The sample messages for a chat: the agents' direct chats and #announcements have their own; every other chat shows
- * #planning's, with the open decisions when `demo` is `talk-decisions`.
- */
-export function sampleMessagesFor(chatId: string, demo: string | null = null): readonly Message[] {
-  if (chatId === sampleFeed) return announcementPosts;
-  if (chatId === sampleBoth) return [...announcementPosts, ...planningFor(demo)];
-  if (chatId === "a-nova") return novaMessages;
-  if (chatId === "a-scout") return scoutMessages;
-  return planningFor(demo);
-}
-
-/** The Porto thread: the message it hangs from, then its replies. */
-const portoMessages: readonly Message[] = [
-  portoAsk,
-  {
-    id: "r1",
-    threadId: PORTO_THREAD,
-    author: nova,
-    at: "9:27",
-    minute: 25,
-    body: [
-      { text: "Added a Porto day on the 15th to the itinerary app, with the 8:09 train out." },
-    ],
-    reactions: [
-      { emoji: "👍", count: 2 },
-      { emoji: "🎉", count: 1, mine: true },
-    ],
-  },
-  {
-    id: "r2",
-    threadId: PORTO_THREAD,
-    author: sam,
-    at: "9:29",
-    minute: 27,
-    body: [{ text: "Can we leave a bit later? 8:09 is early after a late dinner." }],
-  },
-  {
-    id: "r3",
-    threadId: PORTO_THREAD,
-    author: nova,
-    at: "9:31",
-    minute: 29,
-    body: [{ text: "The 9:09 gets in at 11:58. I kept 8:09 for now and noted the later one." }],
-    reactions: [{ emoji: "👀", count: 1 }],
-  },
-];
-
-/** A thread's messages: the Porto thread's, a post's own, and #planning's for its chat, which is one thread. */
-export function sampleThreadFor(threadId: string, demo: string | null = null): readonly Message[] {
-  const post = announcementPosts.find((each) => each.threadId === threadId);
-  if (post) {
-    const { replies: _replies, ...opening } = post;
-    return [opening];
-  }
-  return threadId === PORTO_THREAD ? portoMessages : planningFor(demo);
-}
-
-/** An agent in this sample, by its author id, for its card. */
-export function sampleAgent(id: string): Author | undefined {
-  return [nova, scout].find((agent) => agent.id === id);
-}
-
-/** The author of what the sample's composer sends. */
-export const sampleYou = me;
 
 /** Whose records the sample's outbox keeps, and where. */
 export const sampleScope = {
@@ -604,9 +659,6 @@ export const sampleScope = {
   accountId: "me",
   workspaceId: "sample",
 } as const;
-
-/** The sample's chats take what the desktop's do: a Group takes posts and messages, and every other chat messages. */
-export const sampleLanes = (kind: string): Lanes => ({ post: kind === "group", send: true });
 
 type SampleRecord = OutboxState["records"][number];
 
