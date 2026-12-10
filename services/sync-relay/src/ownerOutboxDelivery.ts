@@ -11,6 +11,7 @@ import {
   liveAuthorCheckpointAnticipated,
 } from "./storage/liveAuthorWindow";
 import type { ServiceActivationAccess } from "./storage/serviceActivationAccess";
+import type { Workspaces } from "./storage/workspaces";
 import { OwnerYDocOutbox } from "@dohc/workspace-engine-client";
 import type { EngineClient } from "@dohc/workspace-engine-client/daemon";
 import {
@@ -608,4 +609,3 @@ export async function drainOwnerOutbox(
     refusals.release(held);
   }
 }
-import type { Workspaces } from "./storage/workspaces";

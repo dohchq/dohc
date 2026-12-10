@@ -1475,17 +1475,21 @@ export interface NoticeReachRead {
 // check reads.
 export function noticeReachReads(storage: StorageContext, userId: string): NoticeReachRead[] {
   const reads: NoticeReachRead[] = [];
-  const recording = new Proxy(storage, {
-    get(target, property, receiver) {
-      const value: unknown = Reflect.get(target, property, receiver);
-      if (typeof value !== "function") return value;
-      return (...args: unknown[]) => {
-        const result: unknown = value.apply(target, args);
-        reads.push({ method: String(property), args, result });
-        return result;
-      };
-    },
-  });
+  // A domain module such as `workspaces` is an object on the storage; its reads count too.
+  const record = <T extends object>(target: T, prefix = ""): T =>
+    new Proxy(target, {
+      get(inner, property, receiver) {
+        const value: unknown = Reflect.get(inner, property, receiver);
+        if (property === "workspaces" && !prefix) return record(value as object, "workspaces.");
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]) => {
+          const result: unknown = value.apply(inner, args);
+          reads.push({ method: prefix + String(property), args, result });
+          return result;
+        };
+      },
+    });
+  const recording = record(storage);
   for (const { grant } of recording.listSharesReceivedBy(userId)) {
     authorizeShareGrantAction({
       storage: recording,

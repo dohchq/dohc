@@ -11,6 +11,7 @@ import {
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
+import { noticeReachReads } from "./storage/notices";
 import {
   claimWorkspace,
   closeTestStorage,
@@ -527,6 +528,12 @@ describe("pulling changes", () => {
 });
 
 describe("notices after access ends", () => {
+  it("digests the owner check the access check makes on each grant", async () => {
+    const { storage } = await sharedTrip();
+    const reads = noticeReachReads(storage as unknown as StorageContext, "ana");
+    expect(reads.some((read) => read.method === "workspaces.isOwnedBy")).toBe(true);
+  });
+
   it("moves a notice to another grant that admits it, or drops its target", async () => {
     const { h, storage, shareId } = await sharedTrip();
     const tasksShare = grant({ paths: ["trip/tasks"], recipientUserId: "ana" });
