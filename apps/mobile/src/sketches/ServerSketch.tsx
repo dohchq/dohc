@@ -42,8 +42,21 @@ const CLEAN_EDIT = {
 export function ServerSketch() {
   const theme = useTheme();
   const { data } = useAccountStores();
-  const { path = "" } = useLocalSearchParams<{ path?: string }>();
+  const params = useLocalSearchParams<{
+    path?: string | string[];
+    workspace?: string | string[];
+  }>();
+  const path = typeof params.path === "string" ? params.path : "";
+  const workspace = typeof params.workspace === "string" ? params.workspace : undefined;
   const joinedOptions = useMemo(() => ({ title: sketchTitle(path) }), [path]);
+  if (workspace !== undefined && data?.workspaceId !== workspace) {
+    return (
+      <View style={[pageStyles.screen, { backgroundColor: theme.bg }]}>
+        <Stack.Screen options={joinedOptions} />
+        <ScreenFailure text={documentWords.noLongerAvailable} />
+      </View>
+    );
+  }
   if (!data)
     return (
       <View style={[pageStyles.screen, { backgroundColor: theme.bg }]}>

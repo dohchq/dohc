@@ -4,7 +4,7 @@ import { documentWords } from "@dohc/interface-words/documents";
 import type { FieldDefinition } from "@dohc/workspace-contracts/collection";
 import { haptics } from "../haptics";
 import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
-import { Ellipsis, Plus } from "../icons";
+import { ArrowUpDown, Ellipsis, Plus } from "../icons";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -21,6 +21,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { ProblemLine } from "../account/ProblemLine";
+import { useBackCloses } from "../backCloses";
 import { useShownWorkspaces } from "../chats/Workspaces";
 import { choose } from "../confirm";
 import { SheetModal, useFileLifecycle } from "../home/FileNameSheet";
@@ -38,11 +39,13 @@ import {
 } from "../server/phoneDocumentCollections";
 import { views, type ReadProblem, type WorkspaceData } from "../server/workspaceData";
 import { useTheme } from "../theme";
+import { useLatest } from "../useLatest";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { RowPressable } from "../useRowPress";
 import { EmptyLine, HoldRow, ScreenFailure } from "../workspace/ListStates";
 import { useProblemText, useView } from "../workspace/useView";
 import { draftOf, rowText, shownValue, type Draft } from "./collectionFields";
+import { COLLECTION_SEARCH_MAX_LENGTH, CollectionSearchBar } from "./CollectionSearchBar";
 import { FieldInput, type FieldInputSpec } from "./FieldInput";
 import { RelationPicker } from "./RelationPicker";
 
@@ -59,6 +62,47 @@ function fieldSpec(field: FieldDefinition): FieldInputSpec {
     ...(field.type === "select" || field.type === "multi-select" ? { options: field.options } : {}),
     ...(field.type === "relation" ? { relation: { many: field.many } } : {}),
   };
+}
+
+/** How many records client-side sort reads across pages, matching the relay's search scan cap. */
+const SORT_SCAN_LIMIT = 200;
+const SORTABLE: ReadonlySet<FieldDefinition["type"]> = new Set([
+  "text",
+  "number",
+  "date",
+  "select",
+  "checkbox",
+]);
+/** A sort the phone applies to the records it has read: by title when `field` is null. */
+type RecordSort = { readonly field: string | null; readonly ascending: boolean };
+
+const isEmptyValue = (value: RecordValue | undefined) =>
+  value === null || value === undefined || value === "";
+
+function compareValues(a: RecordValue, b: RecordValue): number {
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  if (typeof a === "boolean" && typeof b === "boolean") return Number(a) - Number(b);
+  return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
+}
+
+/** The records in `sort`'s order, with empty values last in either direction. */
+function sortRecords(
+  records: readonly DocumentCollectionRecord[],
+  sort: RecordSort | null,
+): readonly DocumentCollectionRecord[] {
+  if (!sort) return records;
+  const { field, ascending } = sort;
+  const valueOf = (record: DocumentCollectionRecord) =>
+    field === null ? record.title : record.values[field];
+  return [...records].sort((a, b) => {
+    const x = valueOf(a);
+    const y = valueOf(b);
+    const xEmpty = isEmptyValue(x);
+    const yEmpty = isEmptyValue(y);
+    if (xEmpty || yEmpty || x === undefined || y === undefined)
+      return Number(xEmpty) - Number(yEmpty);
+    return ascending ? compareValues(x, y) : compareValues(y, x);
+  });
 }
 
 const toJsonKeyLabels = (raw?: Readonly<Record<string, string>>) =>
@@ -98,10 +142,19 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const [records, setRecords] = useState<readonly DocumentCollectionRecord[]>([]);
   const [relationLabels, setRelationLabels] = useState<Readonly<Record<string, string>>>({});
   const [nextPath, setNextPath] = useState<string | null>(null);
+  const nextPathRef = useRef(nextPath);
+  nextPathRef.current = nextPath;
   const [missing, setMissing] = useState(false);
   const [reading, setReading] = useState<"first" | "refresh" | "more" | null>("first");
   const [problem, setProblem] = useState<{ cause: ReadProblem; more: boolean } | null>(null);
   const [creating, setCreating] = useState(false);
+  const [searchInput, setSearchInput] = useState("");
+  // The search the records were last asked for, trimmed: the field's text applies after a pause, or at once when cleared.
+  const [search, setSearch] = useState("");
+  const searchRef = useRef(search);
+  const [sort, setSort] = useState<RecordSort | null>(null);
+  const sortRef = useRef(sort);
+  sortRef.current = sort;
   const lifecycle = useFileLifecycle(current?.name ?? "");
   const abortRef = useRef<AbortController | null>(null);
   const loadedRef = useRef(false);
@@ -122,12 +175,17 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       setProblem(null);
       const lands = () =>
         mounted.current && !abort.signal.aborted && signIn.isCurrent() && active.isOpen();
+      const searchQuery = searchRef.current.slice(0, COLLECTION_SEARCH_MAX_LENGTH);
       const read = async (afterPath: string | undefined) =>
         (
           await readDocumentCollectionRecords(
             signIn.client,
             active.workspaceId,
-            { collectionPath, ...(afterPath ? { afterPath } : {}) },
+            {
+              collectionPath,
+              ...(afterPath ? { afterPath } : {}),
+              ...(searchQuery ? { search: searchQuery } : {}),
+            },
             abort.signal,
           )
         ).value;
@@ -139,14 +197,16 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           setReading(null);
           return;
         }
-        // A refresh reads again as many records as show, so coming back from a record on page 5 keeps pages 1 to 5
-        // and shows that record's edits.
+        // A refresh reads again as many records as show, and an active sort reads up to SORT_SCAN_LIMIT records
+        // so sorting covers later pages instead of only the first 50.
         const shown = mode === "refresh" ? recordsRef.current.length : 0;
+        const target =
+          sortRef.current !== null && !after ? Math.max(shown, SORT_SCAN_LIMIT) : shown;
         const found = [...value.records];
         const seen = new Set(found.map((r) => r.path));
         let labels = value.relationLabels;
         let next = value.nextPath;
-        while (next !== null && found.length < shown) {
+        while (next !== null && found.length < target) {
           const page = await read(next);
           if (!lands()) return;
           if (page.kind === "missing") {
@@ -217,6 +277,76 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     if (focused && loadedRef.current) void load("refresh");
   }, [collectionFilesKey, focused, load]);
 
+  const applySearch = useCallback(
+    (raw: string) => {
+      const trimmed = raw.trim().slice(0, COLLECTION_SEARCH_MAX_LENGTH);
+      if (trimmed === searchRef.current) return;
+      searchRef.current = trimmed;
+      setSearch(trimmed);
+      setNextPath(null);
+      void load("first");
+    },
+    [load],
+  );
+  useEffect(() => {
+    const trimmed = searchInput.trim().slice(0, COLLECTION_SEARCH_MAX_LENGTH);
+    if (trimmed === searchRef.current) return;
+    if (!trimmed) {
+      applySearch("");
+      return;
+    }
+    const timer = setTimeout(() => applySearch(trimmed), 200);
+    return () => clearTimeout(timer);
+  }, [searchInput, applySearch]);
+  const clearQuery = useCallback(() => {
+    setSearchInput("");
+    sortRef.current = null;
+    setSort(null);
+    applySearch("");
+  }, [applySearch]);
+  useBackCloses(Boolean(searchInput || sort), clearQuery);
+  const shownRecords = useMemo(() => sortRecords(records, sort), [records, sort]);
+  const sortFields = useMemo(
+    () =>
+      (collection?.fields ?? [])
+        .filter((f) => SORTABLE.has(f.type) && f.name.toLowerCase() !== "title")
+        .map((f) => f.name),
+    [collection],
+  );
+  // The header's button reads the latest sort and fields, so the header is sent again only when its label changes.
+  const pickSort = useLatest(async () => {
+    const items: Array<{ label: string; next: RecordSort | null }> = [
+      ...(sort
+        ? [
+            { label: collectionWords.reverseOrder, next: { ...sort, ascending: !sort.ascending } },
+            { label: collectionWords.defaultOrder, next: null },
+          ]
+        : []),
+      ...[null, ...sortFields].map((field) => ({
+        label: field ?? collectionWords.title,
+        next: { field, ascending: !(sort?.field === field && sort.ascending) },
+      })),
+    ];
+    const picked = await choose({
+      title: collectionWords.sortBy,
+      options: items.map((item) => ({ label: item.label })),
+    });
+    if (picked !== null && mounted.current) {
+      const nextSort = items[picked]?.next ?? null;
+      sortRef.current = nextSort;
+      setSort(nextSort);
+      if (
+        nextSort !== null &&
+        nextPathRef.current !== null &&
+        recordsRef.current.length < SORT_SCAN_LIMIT
+      )
+        void load("refresh");
+    }
+  });
+  const sortLabel = sort
+    ? collectionWords.sortedBy(sort.field ?? collectionWords.title, sort.ascending)
+    : collectionWords.sort;
+
   const removeRecord = (record: DocumentCollectionRecord) => {
     if (!canEdit) return;
     lifecycle.confirmDelete({
@@ -267,6 +397,8 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     [canEdit, deletingPath, jsonLabels, openRecord, openRecordActions, rowFields],
   );
 
+  const sorted = sort !== null;
+  const showSort = collection !== null && !missing;
   const displayName = collection?.name ?? collectionPath.split("/").pop() ?? collectionPath;
   const options = useMemo(
     () => ({
@@ -274,22 +406,43 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       headerTransparent: false,
       headerStyle: { backgroundColor: theme.bg },
       headerShadowVisible: false,
-      headerRight: canEdit
-        ? () => (
-            <Pressable
-              onPress={() => setCreating(true)}
-              hitSlop={8}
-              android_ripple={ripple(theme, true)}
-              style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.7)]}
-              accessibilityRole="button"
-              accessibilityLabel={collectionWords.newRecord}
-            >
-              <Plus size={24} color={theme.ink} strokeWidth={2} />
-            </Pressable>
-          )
-        : undefined,
+      headerRight:
+        showSort || canEdit
+          ? () => (
+              <View style={styles.headerButtons}>
+                {showSort ? (
+                  <Pressable
+                    onPress={() => void pickSort.current()}
+                    hitSlop={8}
+                    android_ripple={ripple(theme, true)}
+                    style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.7)]}
+                    accessibilityRole="button"
+                    accessibilityLabel={sortLabel}
+                  >
+                    <ArrowUpDown
+                      size={22}
+                      color={sorted ? theme.accent : theme.ink}
+                      strokeWidth={2}
+                    />
+                  </Pressable>
+                ) : null}
+                {canEdit ? (
+                  <Pressable
+                    onPress={() => setCreating(true)}
+                    hitSlop={8}
+                    android_ripple={ripple(theme, true)}
+                    style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.7)]}
+                    accessibilityRole="button"
+                    accessibilityLabel={collectionWords.newRecord}
+                  >
+                    <Plus size={24} color={theme.ink} strokeWidth={2} />
+                  </Pressable>
+                ) : null}
+              </View>
+            )
+          : undefined,
     }),
-    [displayName, theme, canEdit],
+    [displayName, theme, showSort, canEdit, pickSort, sortLabel, sorted],
   );
   const header = <Stack.Screen options={options} />;
 
@@ -304,6 +457,16 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   return (
     <View style={[styles.flex, { backgroundColor: theme.bg }]}>
       {header}
+      <CollectionSearchBar
+        value={searchInput}
+        onChangeText={setSearchInput}
+        onSubmit={() => applySearch(searchInput)}
+        onClear={() => {
+          setSearchInput("");
+          applySearch("");
+        }}
+        accessibilityLabel={collectionWords.searchField(displayName)}
+      />
       {problem ? (
         <View style={styles.pad}>
           <ProblemLine
@@ -321,19 +484,44 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
         style={styles.flex}
         contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
         keyboardShouldPersistTaps="handled"
-        data={records}
+        data={shownRecords}
         keyExtractor={recordPath}
         renderItem={renderItem}
         ListEmptyComponent={
           reading === "first" ? (
             <HoldRow />
           ) : problem ? undefined : (
-            <EmptyLine text={collectionWords.noRecords} />
+            <EmptyLine text={search ? collectionWords.noMatches : collectionWords.noRecords} />
           )
         }
-        ListFooterComponent={reading === "more" ? <HoldRow /> : undefined}
+        ListFooterComponent={
+          reading === "more" ? (
+            <HoldRow />
+          ) : sort !== null && nextPath !== null && reading === null ? (
+            <View style={styles.sortCap}>
+              <Text style={[styles.sortCapText, { color: theme.subtle }]}>
+                {`Sorted the first ${records.length} records.`}
+              </Text>
+              <Pressable
+                onPress={() => {
+                  sortRef.current = null;
+                  setSort(null);
+                }}
+                hitSlop={8}
+                android_ripple={ripple(theme)}
+                style={({ pressed }) => [styles.sortCapBtn, pressOpacity(pressed)]}
+                accessibilityRole="button"
+                accessibilityLabel={collectionWords.defaultOrder}
+              >
+                <Text style={[styles.sortCapAction, { color: theme.accent }]}>
+                  {collectionWords.defaultOrder}
+                </Text>
+              </Pressable>
+            </View>
+          ) : undefined
+        }
         onEndReached={() => {
-          if (nextPath && reading === null) void load("more", nextPath);
+          if (nextPath && reading === null && sort === null) void load("more", nextPath);
         }}
         onEndReachedThreshold={0.5}
         refreshControl={
@@ -778,6 +966,7 @@ function PropertyEditorBody(props: {
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   iconBtn: { minWidth: TOUCH, minHeight: TOUCH, alignItems: "center", justifyContent: "center" },
+  headerButtons: { flexDirection: "row" },
   pad: { paddingHorizontal: 16, paddingBottom: 8 },
   errLine: { fontSize: 14, paddingHorizontal: 16, paddingBottom: 8 },
   errPad: { paddingTop: 12 },
@@ -807,4 +996,8 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   fieldError: { fontSize: 14, lineHeight: 20 },
+  sortCap: { alignItems: "center", gap: 4, paddingHorizontal: 16, paddingVertical: 16 },
+  sortCapText: { fontSize: 13, textAlign: "center" },
+  sortCapBtn: { minHeight: TOUCH, justifyContent: "center", paddingHorizontal: 12 },
+  sortCapAction: { fontSize: 14, fontWeight: "600" },
 });

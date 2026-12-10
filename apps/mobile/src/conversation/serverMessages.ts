@@ -57,7 +57,13 @@ export const timeOf = (ms: number) => {
  */
 function author(entry: ChatMessage, fills: readonly string[]): Author {
   const id = `${entry.authorKind}:${entry.authorName}`;
-  if (entry.authorKind === "agent") return { id, name: entry.authorName, kind: "agent" };
+  if (entry.authorKind === "agent")
+    return {
+      id,
+      name: entry.authorName,
+      kind: "agent",
+      ...(entry.authorReported ? { reported: entry.authorReported } : {}),
+    };
   return personAuthor(id, entry.authorName, fills);
 }
 

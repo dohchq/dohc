@@ -383,4 +383,25 @@ describe("a server message drawn again", () => {
     expect(before.decision?.state).toEqual({ kind: "answered", chosen: null });
     expect(after.decision?.state).toEqual({ kind: "answered", chosen: null, declined: true });
   });
+
+  it("carries reported agent details without guessing connected vs owned", () => {
+    const fills = ["#000000"];
+    const reported = serverMessage(
+      {
+        ...entry("a1", "agent", "Scout", 0),
+        authorReported: { product: "Claude Code", version: "2.1", model: "Opus" },
+      },
+      null,
+      fills,
+    );
+    expect(reported.author).toEqual({
+      id: "agent:Scout",
+      name: "Scout",
+      kind: "agent",
+      reported: { product: "Claude Code", version: "2.1", model: "Opus" },
+    });
+
+    const plain = serverMessage(entry("a2", "agent", "Nova", 1), null, fills);
+    expect(plain.author).toEqual({ id: "agent:Nova", name: "Nova", kind: "agent" });
+  });
 });

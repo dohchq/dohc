@@ -1,3 +1,4 @@
+import { documentWords } from "@dohc/interface-words/documents";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { File } from "expo-file-system";
 import { Stack, useLocalSearchParams } from "expo-router";
@@ -43,7 +44,8 @@ type State =
 
 export function FileViewerScreen() {
   const params = useLocalSearchParams<{
-    path?: string;
+    path?: string | string[];
+    workspace?: string | string[];
     datasetId?: string;
     tableId?: string;
     recordId?: string;
@@ -59,6 +61,8 @@ export function FileViewerScreen() {
   const problemText = useProblemText();
   const showToast = useShowToast();
   const workspaceId = data?.workspaceId ?? null;
+  const expectedWorkspace = typeof params.workspace === "string" ? params.workspace : undefined;
+  const elsewhere = expectedWorkspace !== undefined && workspaceId !== expectedWorkspace;
   const attachment =
     params.datasetId && params.tableId && params.fieldId && params.fileId && params.recordId
       ? {
@@ -69,7 +73,8 @@ export function FileViewerScreen() {
           fileId: params.fileId,
         }
       : null;
-  const filePath = !attachment && params.path ? params.path : null;
+  const paramPath = typeof params.path === "string" ? params.path : undefined;
+  const filePath = !attachment && paramPath ? paramPath : null;
   const title = params.name || (filePath ? filePath.slice(filePath.lastIndexOf("/") + 1) : "File");
   const [state, setState] = useState<State>({ status: "loading" });
   const [imageError, setImageError] = useState(false);
@@ -77,6 +82,10 @@ export function FileViewerScreen() {
 
   useEffect(() => {
     setImageError(false);
+    if (elsewhere) {
+      setState({ status: "missing" });
+      return;
+    }
     if (!workspaceId || (!filePath && !attachment)) {
       setState({ status: "missing" });
       return;
@@ -129,6 +138,7 @@ export function FileViewerScreen() {
     title,
     signIn,
     attempt,
+    elsewhere,
   ]);
 
   const openExternal = useCallback(
@@ -156,7 +166,7 @@ export function FileViewerScreen() {
   );
   const actionLabel =
     Platform.OS === "ios" ? workspaceWords.shareFile : workspaceWords.openInAnotherApp;
-  const loaded = state.status === "ready" ? state.loaded : null;
+  const loaded = !elsewhere && state.status === "ready" ? state.loaded : null;
   const options = useMemo(
     () => ({
       title,
@@ -187,6 +197,15 @@ export function FileViewerScreen() {
     }),
     [title, theme, loaded, actionLabel, openExternal],
   );
+
+  if (elsewhere) {
+    return (
+      <View style={[styles.flex, { backgroundColor: theme.bg }]}>
+        <Stack.Screen options={options} />
+        <ScreenFailure text={documentWords.noLongerAvailable} />
+      </View>
+    );
+  }
 
   return (
     <View style={[styles.flex, { backgroundColor: theme.bg }]}>

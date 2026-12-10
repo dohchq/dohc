@@ -20,6 +20,8 @@ import { chatWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { PhoneChatWake } from "@dohc/workspace-contracts/chat-wakes";
 import { AgentMark } from "../AgentMark";
+import { useAccountStores } from "../account/AccountProvider";
+import { rememberAgentCard } from "../chats/AgentCardSheet";
 import { copyText, useCopiedMark } from "../copy";
 import { ActionPill } from "../notices/ActionPill";
 import { sampleBuild } from "../sampleBuild";
@@ -90,8 +92,8 @@ export const MessageRow = memo(function MessageRow({
 }) {
   const theme = useTheme();
   const paddingTop = continued ? (afterExtras ? 12 : 8) : 14;
-  // An agent's mark and name open its card, which only the sample has yet.
-  const agent = sampleBuild && !continued && message.author.kind === "agent";
+  // An agent's mark and name open its card.
+  const agent = !continued && message.author.kind === "agent";
   const [name, setName] = useState<Box | null>(null);
   const copy =
     message.local && localOffers(message.local, quiet).copy ? null : (
@@ -100,7 +102,7 @@ export const MessageRow = memo(function MessageRow({
   return (
     <View style={[styles.row, { paddingTop }]}>
       <View style={styles.gutter}>
-        {continued ? null : <Avatar author={message.author} theme={theme} size={36} />}
+        {continued ? null : <Avatar author={message.author} size={36} />}
       </View>
       <View style={styles.main}>
         {continued ? null : (
@@ -181,7 +183,7 @@ export const MessageRow = memo(function MessageRow({
           >
             <View style={styles.pile}>
               {message.replies.people.map((person) => (
-                <Avatar key={person.id} author={person} theme={theme} size={20} />
+                <Avatar key={person.id} author={person} size={20} />
               ))}
             </View>
             <Text style={[styles.repliesText, { color: theme.accent }]}>
@@ -281,7 +283,7 @@ export const PostRow = memo(function PostRow({
         style={[styles.postHead, pressOpacity(press.pressed)]}
       >
         <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-          <Avatar author={message.author} theme={theme} size={36} />
+          <Avatar author={message.author} size={36} />
         </View>
         <View style={styles.main}>
           <View style={styles.byline}>
@@ -771,7 +773,71 @@ function ReactionFooter({
 // over both, taking touches only on the mark and the name, so a tap on the message's words beside the mark doesn't open
 // it. VoiceOver hears it once, framed around both, as the name and "connected agent" or "agent".
 function AgentTarget({ author, top, name }: { author: Author; top: number; name: Box | null }) {
+  return sampleBuild ? (
+    <SampleAgentTarget author={author} top={top} name={name} />
+  ) : (
+    <ServerAgentTarget author={author} top={top} name={name} />
+  );
+}
+
+function SampleAgentTarget({
+  author,
+  top,
+  name,
+}: {
+  author: Author;
+  top: number;
+  name: Box | null;
+}) {
   const router = useRouter();
+  return (
+    <AgentTargetButton
+      author={author}
+      top={top}
+      name={name}
+      onPress={() => router.push({ pathname: "/agent-card", params: { id: author.id } })}
+    />
+  );
+}
+
+function ServerAgentTarget({
+  author,
+  top,
+  name,
+}: {
+  author: Author;
+  top: number;
+  name: Box | null;
+}) {
+  const router = useRouter();
+  const { data } = useAccountStores();
+  return (
+    <AgentTargetButton
+      author={author}
+      top={top}
+      name={name}
+      onPress={() => {
+        if (!data) return;
+        router.push({
+          pathname: "/agent-card",
+          params: { card: rememberAgentCard(author, data.instance) },
+        });
+      }}
+    />
+  );
+}
+
+function AgentTargetButton({
+  author,
+  top,
+  name,
+  onPress,
+}: {
+  author: Author;
+  top: number;
+  name: Box | null;
+  onPress(): void;
+}) {
   // The byline starts after the 36 pt mark and the row's 10 pt gap.
   const nameLeft = name ? 46 + name.x : 36;
   const width = name ? nameLeft + name.width : 36;
@@ -779,7 +845,7 @@ function AgentTarget({ author, top, name }: { author: Author; top: number; name:
   const height = name ? Math.max(36, name.y + name.height) : 36;
   return (
     <Pressable
-      onPress={() => router.push({ pathname: "/agent-card", params: { id: author.id } })}
+      onPress={onPress}
       pointerEvents="box-none"
       accessibilityRole="button"
       accessibilityLabel={`${author.name}, ${author.connected ? "connected agent" : "agent"}`}
@@ -873,7 +939,7 @@ function Words({
   );
 }
 
-export function Avatar({ author, size }: { author: Author; theme?: Theme; size: number }) {
+export function Avatar({ author, size }: { author: Author; size: number }) {
   if (author.kind === "agent")
     return <AgentMark hue={author.agentHue} connected={author.connected} size={size} />;
   return (
