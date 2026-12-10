@@ -8,7 +8,7 @@ import {
   AppBackendLimitError,
   type AppBackendJson,
 } from "@dohc/security-contract/app-backend";
-import type { DatasetDescription } from "@dohc/security-contract/dataset";
+import type { DatasetContractType, DatasetDescription } from "@dohc/security-contract/dataset";
 import type { TransactionalInvoke } from "./TransactionalCollectionPage";
 import { Overlay } from "./Overlay";
 import { inputClass } from "./collections/FieldForm";
@@ -184,7 +184,18 @@ function ScopedAction(props: CollectionActionDialogProps) {
                 }}
               />
             </label>
-            <p className="m-0 text-[12px] text-muted">Enter the input for this action.</p>
+            <p className="m-0 text-[12px] text-muted">
+              {operation.contract?.input ? (
+                <>
+                  This action takes{" "}
+                  <code className="font-mono text-ink">
+                    {contractShape(operation.contract.input)}
+                  </code>
+                </>
+              ) : (
+                "Enter the input for this action."
+              )}
+            </p>
             {invalid ? (
               <p role="alert" className="m-0 text-[12px] text-danger">
                 {invalid}
@@ -229,6 +240,19 @@ function ScopedAction(props: CollectionActionDialogProps) {
       </form>
     </Overlay>
   );
+}
+// An action's declared input, written the way its JSON looks. The host bounds a contract's depth and size.
+function contractShape(type: DatasetContractType): string {
+  if (typeof type === "string") return type;
+  if ("enum" in type) return type.enum.map((value) => JSON.stringify(value)).join(" | ");
+  if ("array" in type) return `[${contractShape(type.array)}]`;
+  if ("nullable" in type) return `${contractShape(type.nullable)} | null`;
+  const optional = new Set(type.optional);
+  const members = Object.entries(type.object).map(
+    ([key, value]) =>
+      `${JSON.stringify(key)}${optional.has(key) ? "?" : ""}: ${contractShape(value)}`,
+  );
+  return members.length ? `{ ${members.join(", ")} }` : "{}";
 }
 // The words of a failure, with copy beside them for a report.
 function Cause({ text }: { text: string }) {

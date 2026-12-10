@@ -335,6 +335,8 @@
           output: { object: { crate: "number" } },
         },
       },
+      // A Word cell edit in the table takes the first edit operation that lists Word, so rewrite stays ahead of pack,
+      // here and in dataset.json.
       {
         operationId: "accad81b-ed9a-5ea4-a1de-dabb8d084537",
         name: "pack",
@@ -1732,8 +1734,10 @@
       'SELECT "since","pieces","crate" FROM "crates" WHERE "since" IS NOT NULL AND "lines" IS NULL',
       [],
     )[0];
-    const lines = open ? open.pieces.split(" ").map(Number) : [];
-    const repack = (open && own(REPACKED, open.crate) ? REPACKED[open.crate] : []).find(
+    // History's Undo of a Repack after its crate is kept finds none open.
+    if (!open) ctx.refuse("stale_record", "That crate is kept. Its pieces stay as they are.");
+    const lines = open.pieces.split(" ").map(Number);
+    const repack = (own(REPACKED, open.crate) ? REPACKED[open.crate] : []).find(
       ([piece]) => lines[piece] === input.id,
     );
     const thing =
@@ -1741,6 +1745,8 @@
     const was = thing && named(thing.word);
     const packing = !!thing && was === repack[1] && word === repack[2];
     const landed = packing && thing.place === PIECES[open.crate - 1][repack[0]][1];
+    // The helper packs only a piece still where it landed. Taken back with an Undo, the piece has left, so the helper
+    // can't pack it again here; the app also stops asking (crates in game/crates.ts).
     if (!(helper ? landed : packing || (!!thing && was === repack[2] && word === repack[1])))
       ctx.refuse("invalid_input", "Only a crate's own repacked piece can be packed.");
     const result = generatedPack(ctx, input);

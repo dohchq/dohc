@@ -114,6 +114,36 @@ describe("CollectionActionDialog", () => {
     });
     expect(onSettled).toHaveBeenCalledOnce();
   });
+  it("shows the input an action declares, and asks for input when it declares none", () => {
+    setup({
+      dataset: {
+        ...dataset,
+        operations: [
+          {
+            ...dataset.operations[0]!,
+            contract: {
+              input: {
+                object: {
+                  crate: "number",
+                  note: { nullable: "string" },
+                  kind: { enum: ["page", "file"] },
+                  tags: { array: "string" },
+                },
+                optional: ["note"],
+              },
+            },
+          },
+        ],
+      },
+    });
+    expect(screen.getByText(/This action takes/).textContent).toBe(
+      'This action takes { "crate": number, "note"?: string | null, "kind": "page" | "file", "tags": [string] }',
+    );
+    expect((screen.getByLabelText("Advanced JSON input") as HTMLTextAreaElement).value).toBe("{}");
+    cleanup();
+    setup();
+    expect(screen.getByText("Enter the input for this action.")).toBeTruthy();
+  });
   it("retains the exact request and key after uncertain results", async () => {
     const invoke = vi
       .fn<CollectionActionDialogProps["invoke"]>()

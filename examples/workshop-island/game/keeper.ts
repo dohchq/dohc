@@ -4,7 +4,7 @@ import type { Tile } from "./map.ts";
 import type { Island } from "./progress.ts";
 import type { Motion } from "./scene.ts";
 import type { Thing, Write } from "./types.ts";
-import { FLOORS, LAND, LINES, STRAIT, has, isShore, kindOf, type World } from "./world.ts";
+import { FLOORS, LAND, LINES, STRAIT, has, isFloor, isShore, kindOf, type World } from "./world.ts";
 
 // The keeper: where they wait in each beat, what they say, and the hints H climbs through. Dry and warm, under
 // 90 characters a line, and a dohc control is always named the way dohc names it.
@@ -332,10 +332,28 @@ export const BOTTLE_WAITING = "There's a bottle out there. Write bottle in Thing
 // Wren's chart on the lighthouse, and the pieces tell why the maps burn and where Wren went. Lines follow CRATES in
 // crates.ts, one entry per crate.
 type Pieces = readonly (Thing | undefined)[];
+// Whether Wren's helper repacked the open crate. The app knows when it saw the crate open: false until a Repack
+// lands. After a reload it reads the island: a piece the helper packs that is still where it landed was never
+// packed, since the helper's lens breaks the nest and everything in it falls.
+export function repacked(open: Opened, island: Island, seen: boolean | null): boolean {
+  const crate = CRATES[open.crate - 1]!;
+  if (!crate.packed) return false;
+  return (
+    seen ??
+    crate.packed.some(
+      ([piece]) => island.line(open.pieces[piece]!)?.where !== crate.pieces[piece]![1],
+    )
+  );
+}
 // A chapter three crate's first hint speaks of it as it opened: once a piece has moved or changed, H skips it.
-export function hintsFor(crate: number, pieces: Pieces, island: Island): readonly string[] {
+export function hintsFor(
+  crate: number,
+  pieces: Pieces,
+  island: Island,
+  helped = true,
+): readonly string[] {
   const { hints } = CRATE_LINES[crate - 1]!;
-  const all = typeof hints === "function" ? hints(island, pieces) : hints;
+  const all = typeof hints === "function" ? hints(island, pieces, helped) : hints;
   const packed = CRATES[crate - 1]!.pieces;
   const moved = pieces.some((piece, index) => !piece || !untouched(island, piece, packed[index]));
   // A crate its helper repacked has moved before anyone touched it.
@@ -343,21 +361,28 @@ export function hintsFor(crate: number, pieces: Pieces, island: Island): readonl
 }
 // H in an open crate: what the table shows, then the next hint, skipping none but a first one a moved piece made stale.
 // In chapter three a line already heard gives way. Steps are said in turn, and the last one again once all are heard.
-// Chapter four's way back is a step too, so H never falls back to a plan for pieces that have moved on.
-export function crateHint(open: Opened, island: Island, ui: { hint: number; told: Set<string> }) {
+// Chapter four's way back is a step too, so H never falls back to a plan for pieces that have moved on, and once the
+// piece the lid meant has been named, the way back comes next.
+export function crateHint(
+  open: Opened,
+  island: Island,
+  ui: { hint: number; told: Set<string>; helped?: boolean | null },
+) {
   const pieces = open.pieces.map((line) => island.line(line));
+  const helped = repacked(open, island, ui.helped ?? null);
   const { stuck } = CRATE_LINES[open.crate - 1]!;
-  const back = stuck?.(pieces, island);
-  const said =
-    meant(open.crate, pieces, island) ??
-    (open.crate > 3 * CHAPTER && typeof back === "string" ? [back] : back);
+  const back = stuck?.(pieces, island, helped);
+  const four = open.crate > 3 * CHAPTER;
+  const way = four && typeof back === "string" ? [back] : back;
+  const own = meant(open.crate, pieces, island);
+  const said = own && !(four && way && ui.told.has(own)) ? own : way;
   const steps = typeof said !== "string" && !!said;
   const shows =
     typeof said === "string" || !said
       ? said
       : (said.find((line) => !ui.told.has(line)) ?? said[said.length - 1]);
-  const hints = hintsFor(open.crate, pieces, island);
-  const skipped = hintsFor(open.crate, [], island).length - hints.length;
+  const hints = hintsFor(open.crate, pieces, island, helped);
+  const skipped = hintsFor(open.crate, [], island, helped).length - hints.length;
   const next = Math.max(ui.hint, skipped);
   const fresh = shows && (open.crate <= 2 * CHAPTER || steps || !ui.told.has(shows));
   if (!fresh) ui.hint = next + 1;
@@ -368,16 +393,28 @@ export function crateHint(open: Opened, island: Island, ui: { hint: number; told
 export interface CrateLines {
   // Said as it opens, of the island as it opens.
   readonly read: string | ((island: Island) => string);
-  readonly hints: readonly string[] | ((island: Island, pieces: Pieces) => readonly string[]);
+  // Helped is whether Wren's helper repacked it (see repacked), for lines that name the helper's History rows.
+  readonly hints:
+    | readonly string[]
+    | ((island: Island, pieces: Pieces, helped: boolean) => readonly string[]);
   // Said once it's kept, with where its piece ended up, like "the beach".
   readonly solved: (where: string) => string | readonly string[];
   // What its piece of the chart shows.
   readonly chart: string;
   // A hint that reads the island, said ahead of the others while it applies. As steps: where to look, the rule, the answer.
-  readonly stuck?: (pieces: Pieces, island: Island) => string | readonly string[] | null;
+  readonly stuck?: (
+    pieces: Pieces,
+    island: Island,
+    helped: boolean,
+  ) => string | readonly string[] | null;
   // Why a tempting move went wrong, said once, as soon as the island shows it. H says stuck instead: how to come back.
   // Laws are the ones that acted on its pieces since your last change.
-  readonly wrong?: (pieces: Pieces, island: Island, laws?: ReadonlySet<string>) => string | null;
+  readonly wrong?: (
+    pieces: Pieces,
+    island: Island,
+    laws: ReadonlySet<string> | undefined,
+    helped: boolean,
+  ) => string | null;
   // Its plan burns embers on purpose, so its embers go out without a warning.
   readonly embers?: boolean;
 }
@@ -514,7 +551,8 @@ function wayHome(island: Island, piece: Thing | undefined, want: string, packed?
     : `a ${want}: it rises and floats home`;
   if (piece.where === "ledge")
     return `${offRock(island, word)} Then ${!rockLit(island) ? `write it as a ${want}` : stoneFloats(island) ? `carry it to the shore and write it as a ${want}` : `write it as ${rise}`}.`;
-  if (piece.where === "bay-floor") return `The ${word}'s on the bay floor. Write it as ${rise}.`;
+  if (isFloor(piece.where))
+    return `The ${word}'s on the ${piece.where === "bay-floor" ? "bay" : "strait"} floor. Write it as ${rise}.`;
   if (isShore(piece.where))
     return word !== want ? `It's home. Write the ${word} as a ${want}.` : null;
   const then = word === want ? "" : `, then write it as a ${want}`;
@@ -578,10 +616,19 @@ export function meant(crate: number, pieces: Pieces, island: Island): string | n
   return null;
 }
 // Why an open crate went wrong as a step leaves it: the piece its lid meant, its own line, or what the fire burned.
-export function causeOf(out: Opened, island: Island, laws: Set<string>, write: Write, was: string) {
+// Seen is what the app saw of the helper's Repack, as repacked takes it.
+export function causeOf(
+  out: Opened,
+  island: Island,
+  laws: Set<string>,
+  write: Write,
+  was: string,
+  seen: boolean | null = null,
+) {
   const pieces = out.pieces.map((line) => island.line(line));
   const { wrong } = CRATE_LINES[out.crate - 1]!;
-  const own = meant(out.crate, pieces, island) ?? wrong?.(pieces, island, laws) ?? null;
+  const helped = repacked(out, island, seen);
+  const own = meant(out.crate, pieces, island) ?? wrong?.(pieces, island, laws, helped) ?? null;
   if (write.law !== "fire" || pieces[out.pieces.indexOf(write.line)]?.where !== "ledge") return own;
   const word = kindOf(island.world, was).name;
   const packed = CRATES[out.crate - 1]!.pieces[out.pieces.indexOf(write.line)]![0];
@@ -988,10 +1035,21 @@ export const CRATE_LINES: readonly CrateLines[] = [
           `${wayHome(island, crab, "fish")} Then carry it in to the hearth.`,
         ];
       const word = named(island, crab);
-      // Down from Gull Rock, or raised and drifted ashore: the rest of the way is a carry.
-      if (crab && (isShore(crab.where) || crab.where === "pack"))
+      // Down from Gull Rock, raised and drifted ashore, or set down short of the hearth: the rest of the way is a carry.
+      const ashore =
+        crab &&
+        crab.where !== "hearth" &&
+        (isShore(crab.where) ||
+          crab.where === "pack" ||
+          (LAND as readonly string[]).includes(crab.where));
+      if (ashore)
         return `${word === "fish" ? "" : `Write the ${word} as a fish. `}Carry it in to the hearth. The key on the gate opens the way.`;
-      if (crab?.where !== "hearth" || !embers) return null;
+      // Still in the water or under it, as an anchor dropped off Gull Rock is: home first, then the carry.
+      if (crab && crab.where !== "hearth") {
+        const home = wayHome(island, crab, "fish", ["crab", "strait-floor-1"]);
+        return home && `${home} Then carry it in to the hearth.`;
+      }
+      if (!crab || !embers) return null;
       if (word !== "fish") return `Write the ${word} as a fish.`;
       if (embers.where === "hearth" && named(island, embers) === "embers") return null;
       return [
@@ -1025,9 +1083,10 @@ export const CRATE_LINES: readonly CrateLines[] = [
         const old = untouched(island, anchor!, ["anchor", "bay-floor"])
           ? `Then write ${OLD_ANCHOR}`
           : wayHome(island, anchor, "map");
-        return [wayHome(island, nest, "nest", ["nest", "nest"]), old].filter(
+        const steps = [wayHome(island, nest, "nest", ["nest", "nest"]), old].filter(
           (step) => !!step,
         ) as string[];
+        return steps.length ? steps : null;
       }
       // Out of the nest some other way, as crate 1's map came out.
       if (map && map.where !== "nest" && !(FLOORS as readonly string[]).includes(map.where))
@@ -1064,7 +1123,8 @@ export const CRATE_LINES: readonly CrateLines[] = [
     stuck: ([crab], island) => {
       if (!crab || untouched(island, crab, ["crab", "strait-floor-1"])) return null;
       const word = named(island, crab);
-      const anchor = word === "anchor" ? "" : `Write the ${word} as an anchor. `;
+      const anchor = word === "anchor" ? "" : `Write the ${word} as an anchor.`;
+      const then = (rest: string) => (anchor ? `${anchor} ${rest}` : rest);
       if (crab.where.startsWith("strait-floor"))
         return [
           `Look down. The ${word}'s still on the strait floor.`,
@@ -1073,12 +1133,12 @@ export const CRATE_LINES: readonly CrateLines[] = [
         ];
       if (crab.where === "bay-floor") return anchor || null;
       if (crab.where === "ledge")
-        return `${anchor}Heavy, it falls off Gull Rock into the bay and sinks.`;
-      if (crab.where === "bay") return `${anchor}It sinks where it floats.`;
+        return then("Heavy, it falls off Gull Rock into the bay and sinks.");
+      if (crab.where === "bay") return then("It sinks where it floats.");
       return [
         `Look at the ${word} ${lying(crab.where)}. It's out of the water.`,
         "Anything heavy sinks where it goes in the water.",
-        `${anchor}Carry it to the beach, and throw it in the bay.`,
+        then("Carry it to the beach, and throw it in the bay."),
       ];
     },
     wrong: ([crab], island) =>
@@ -1090,21 +1150,35 @@ export const CRATE_LINES: readonly CrateLines[] = [
   },
   {
     read: "A map, a nest and a bottle. Wren's note: my helper packs the crates after me. I asked it for a light for the mast, nothing else. What it changed is in History.",
-    hints: [
-      "Look in History. Each row opens with a click, and shows the word a line had before.",
-      "The helper's rows say pack, and both made a light. A mast's light has to float. Undo edit puts the other back, and counts as a change.",
-      "Undo edit on the pack row whose word was map: it rises and floats home. Then the nest: Undo edit on the rewrite row whose word was nest, or write the sticks as a nest.",
-    ],
-    stuck: ([map, , bottle], island) =>
-      bottle && bottle.where !== "nest" && named(island, bottle) === "bottle"
+    // Written before the helper got to it, the crate has no pack rows: it's packed like any other.
+    hints: (_, __, helped) =>
+      helped
+        ? [
+            "Look in History. Each row opens with a click, and shows the word a line had before.",
+            "The helper's rows say pack, and both made a light. A mast's light has to float. Undo edit puts the other back, and counts as a change.",
+            "Undo edit on the pack row whose word was map: it rises and floats home. Then the nest: Undo edit on the rewrite row whose word was nest, or write the sticks as a nest.",
+          ]
+        : [
+            "You got there before the helper. Nothing in History says pack.",
+            "A lantern floats, so it can ride a mast. Nothing leaves a nest while it's a nest.",
+            "Write the bottle as a lantern. Write the nest as anything else, and the map floats home. Then write it back as a nest.",
+          ],
+    stuck: ([map, nest, bottle], island, helped) => {
+      if (!helped)
+        return (
+          wayHome(island, map, "map", ["map", "nest"]) ??
+          (named(island, nest) === "nest" ? null : wayHome(island, nest, "nest", ["nest", "nest"]))
+        );
+      return bottle && bottle.where !== "nest" && named(island, bottle) === "bottle"
         ? [
             "Look at the bottle. It was the helper's lantern.",
             "A lantern floats, so it can ride a mast. A lens is heavy: it sinks. Undo edit on the pack row whose word was map.",
             "Write the bottle as a lantern again.",
           ]
-        : wayHome(island, map, "map", ["lens", "bay-floor"]),
-    wrong: ([map, , bottle], island) =>
-      bottle && bottle.where !== "nest" && named(island, bottle) === "bottle"
+        : wayHome(island, map, "map", ["lens", "bay-floor"]);
+    },
+    wrong: ([map, , bottle], island, _, helped) =>
+      helped && bottle && bottle.where !== "nest" && named(island, bottle) === "bottle"
         ? "That Undo took back the lantern, the light that floats. The bottle's a bottle again."
         : map?.where === "bay-floor" && named(island, map) === "lens"
           ? "Down on the bay floor. The lens broke the nest."
@@ -1209,6 +1283,8 @@ export interface Captions {
   queue: Caption[];
   cut: boolean;
   next: boolean;
+  // H asked again for the line showing: it stays its full time from now.
+  renew: boolean;
   beat: number;
   release: number;
 }
@@ -1250,6 +1326,10 @@ export function nextCaption(current: Shown | null, c: Captions, now: number): Sh
     );
     if (current?.wait)
       current = { ...current, wait: false, until: current.start + readMs(current.text) };
+  }
+  if (c.renew) {
+    c.renew = false;
+    if (current && !current.wait) return { ...current, until: now + readMs(current.text) };
   }
   const seen = !!current && now - current.start > 900;
   const passed = current?.beat != null && current.beat !== c.beat;
