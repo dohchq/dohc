@@ -53,7 +53,7 @@ const READ_ONLY_DISABLED_FEATURES = [
 const REPLY_ONLY_DISABLED_FEATURES = ["shell_tool", "unified_exec", "view_image"];
 const CODEX_TAIL = ["--skip-git-repo-check", "--ephemeral", "-"];
 // Before a reply-only run, dohc asks Codex which MCP servers the run's own
-// arguments start (chatRunnerProcess.ts). Codex reads no stdin for it.
+// arguments start (codexDriver.ts). Codex reads no stdin for it.
 if (profileTool === "codex" && process.argv[3] === "mcp") {
   const args = process.argv.slice(3);
   const run = [

@@ -558,7 +558,7 @@ export const REPLY_ONLY_DISABLED_FEATURES = ["shell_tool", "unified_exec", "view
 
 // The MCP servers the person's config names, other than dohc's. A --config
 // key splits at each dot, so a name with other characters stays on, and the
-// check before a read-only run refuses it (chatRunnerProcess.ts).
+// check before a read-only run refuses it (codexDriver.ts).
 function ownerServers(tables: readonly ConfigTable[]): string[] {
   const names = tables.flatMap(({ table }) =>
     isTable(table.mcp_servers) ? Object.keys(table.mcp_servers) : [],

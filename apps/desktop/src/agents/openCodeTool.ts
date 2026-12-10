@@ -23,6 +23,7 @@ export const openCodeTool = {
       : "unknown";
   },
   hint: "dohc adds its reply tool and permissions. The conversation arrives through stdin. Flags you add apply only to runs you start.",
+  // The one whose settings and permissions dohc's runs were checked against.
   minVersion: "1.19.6",
   flagsProblem(flags) {
     if (flags.some((flag) => flag.startsWith("-") && !OPENCODE_OWN_FLAG.test(flag)))
@@ -36,7 +37,7 @@ export const openCodeTool = {
     return new Set(names).size < names.length ? "Each of its flags can appear only once." : null;
   },
   // An OpenCode run gets its server and rules through its environment
-  // (chatRunnerProcess.ts). Each event it prints names its session.
+  // (openCodeDriver.ts). Each event it prints names its session.
   arguments: ({ own, runArguments, memory }) => [
     "run",
     ...own,

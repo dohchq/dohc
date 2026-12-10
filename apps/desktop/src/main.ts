@@ -980,7 +980,8 @@ import {
 } from "./agents/chatDispatchService";
 import { createOwedRunNotices } from "./agents/owedRunNotices";
 import { agentMemoryId, createAgentMemory } from "./agents/agentMemory";
-import { findToolThread, listToolThreads, type AgentTool } from "./agents/agentToolThreads";
+import { agentToolDriver } from "./agents/agentToolDriver";
+import type { AgentTool } from "./agents/agentToolThreads";
 import { AGENT_TOOLS, launchProfile } from "./agents/agentToolCatalog";
 import {
   isAppImageBoot,
@@ -14141,7 +14142,7 @@ function registerIpcHandlers(): void {
       });
     },
     listAgentToolThreads: async ({ workspaceId, tool, titleContains }, { operation }) =>
-      listToolThreads(tool, operation.workspace.rootPath, toolThreadStores, {
+      agentToolDriver(tool).listThreads(operation.workspace.rootPath, toolThreadStores, {
         ...(titleContains ? { titleContains } : {}),
         held: new Set(
           (
@@ -14157,8 +14158,7 @@ function registerIpcHandlers(): void {
       const { profile, memoryId } = await toolThreadAgent(agentId, rootPath);
       const held = await agentMemory.held(workspaceId, agentId, memoryId);
       if (!held?.started) return { threadId: null };
-      const found = await findToolThread(
-        profile.tool,
+      const found = await agentToolDriver(profile.tool).findThread(
         rootPath,
         held.sessionId,
         toolThreadStores,
@@ -14184,7 +14184,7 @@ function registerIpcHandlers(): void {
       if (profile.tool !== tool) throw new Error("This agent no longer runs with this tool.");
       if (
         threadId !== null &&
-        !(await findToolThread(tool, rootPath, threadId, toolThreadStores, true))
+        !(await agentToolDriver(tool).findThread(rootPath, threadId, toolThreadStores, true))
       )
         throw new Error(`${toolName(tool)} has no such conversation in this workspace's folder.`);
       await agentMemory.choose({

@@ -23,7 +23,7 @@ export interface AgentToolCard {
   auth(output: ProbeOutput): AgentToolDetection["auth"];
 }
 
-/** A tool dohc starts with its own flags. Its Node side is the runner's (chatRunnerProcess.ts). */
+/** A tool dohc starts with its own flags. Its Node side is its driver (agentToolDriver.ts). */
 export interface ProfileToolCard extends AgentToolCard {
   id: ProfileTool;
   /** The line under the command field: what dohc adds when it starts the command. */
@@ -179,7 +179,6 @@ export const AGENTS_RESTRICTED_MESSAGE =
   "In Restricted Mode, dohc does not start agents in this workspace.";
 
 // dohc checks a tool's minVersion in Settings and again before each run.
-// OpenCode's is the one whose settings and permissions dohc's runs were checked against.
 export function supportsAgentProfile(tool: AgentToolId, version: string | null): boolean {
   const card = profileCard(tool);
   if (!card) return false;

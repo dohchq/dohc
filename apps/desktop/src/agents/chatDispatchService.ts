@@ -415,7 +415,7 @@ function signalExitCode(signal: NodeJS.Signals | null): number {
 }
 
 // How a runner posts its reply. A tool profile's run replies through the dohc
-// MCP server that its launch starts (chatRunnerProcess.ts replyServerArguments).
+// MCP server that its launch starts (agentToolDriver.ts).
 // A custom command replies through the dohc CLI.
 type ReplyForm = "argument" | "mcp";
 
@@ -461,7 +461,7 @@ function replyToolCall(
 // A Claude Code run loads only the person's own Claude Code settings
 // (claudeCodeTool.ts), a Codex run doesn't trust the workspace
 // (codexRunConfig.ts), and an OpenCode run loads none of the workspace's
-// OpenCode settings (chatRunnerProcess.ts). All leave out the workspace's
+// OpenCode settings (openCodeDriver.ts). All leave out the workspace's
 // instruction files. Every tool's profile refuses anything that needs approval, so the run hears
 // it before a refusal turns its reply into an explanation. A file chip,
 // `@[path]`, opens from chat, and a link from `dohc_link` opens a chat,

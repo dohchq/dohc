@@ -1,0 +1,144 @@
+import { writeFileSync } from "node:fs";
+import { readdir, realpath, stat } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { agentProfileArguments } from "./agentToolCatalog";
+import type { AgentToolDriver } from "./agentToolDriver";
+import {
+  edges,
+  field,
+  folderForms,
+  inFolder,
+  listed,
+  oneLine,
+  SHOWN,
+  toolHome,
+  UUID,
+  type ToolThread,
+} from "./agentToolThreads";
+
+function promptText(entry: unknown): string | null {
+  if (field(entry, "type") !== "user" || field(entry, "isMeta") === true) return null;
+  const content = field(field(entry, "message"), "content");
+  const text =
+    typeof content === "string"
+      ? content
+      : Array.isArray(content)
+        ? content
+            .map((part) => (field(part, "type") === "text" ? field(part, "text") : ""))
+            .join(" ")
+        : "";
+  // Commands and their output arrive as tagged text, not as the person's words.
+  return text.trim() === "" || text.trimStart().startsWith("<") ? null : text;
+}
+
+// Claude Code names a project's folder from its path, with each other
+// character as "-". Two paths can share a name, so the conversation's own
+// recorded folder decides.
+async function claudeThread(
+  path: string,
+  forms: Set<string>,
+  startedInTool: boolean,
+): Promise<ToolThread | null> {
+  const id = path.slice(-42, -6);
+  const [{ head, tail }, info] = await Promise.all([edges(path, true), stat(path)]);
+  // Each record names the folder, so a first message too long for the head
+  // leaves later ones that do.
+  const first = [...head, ...tail].find((entry) => typeof field(entry, "cwd") === "string");
+  if (!first || !(await inFolder(forms, field(first, "cwd") as string))) return null;
+  if (startedInTool && field(first, "entrypoint") !== "cli") return null;
+  let title: string | null = null;
+  for (const entry of [...head, ...tail]) {
+    const named = field(entry, "customTitle") ?? field(entry, "aiTitle");
+    if (typeof named === "string" && named.trim()) title = named;
+  }
+  title ??= head.map(promptText).find((text) => text !== null) ?? null;
+  return {
+    id,
+    title: oneLine(title ?? info.mtime.toLocaleString()),
+    updatedAt: info.mtime.toISOString(),
+  };
+}
+
+// Claude Code lowercases nothing, so the folder name keeps the path's case.
+async function claudeProjectFolders(home: string, rootPath: string): Promise<string[]> {
+  const names = new Set<string>();
+  for (const path of [resolve(rootPath), await realpath(rootPath).catch(() => null)]) {
+    if (path)
+      names.add(
+        join(home, "projects", path.replace(/[\\/]+$/u, "").replace(/[^a-zA-Z0-9]/gu, "-")),
+      );
+  }
+  return [...names];
+}
+
+async function claudeFiles(
+  home: string,
+  rootPath: string,
+): Promise<{ path: string; mtime: number }[]> {
+  const files = await Promise.all(
+    (await claudeProjectFolders(home, rootPath)).map(async (folder) => {
+      const names = await readdir(folder).catch(() => [] as string[]);
+      return Promise.all(
+        names
+          .filter((name) => name.endsWith(".jsonl") && UUID.test(name.slice(0, -6)))
+          .map(async (name) => {
+            const path = join(folder, name);
+            const info = await stat(path).catch(() => null);
+            return info?.isFile() ? [{ path, mtime: info.mtimeMs }] : [];
+          }),
+      ).then((each) => each.flat());
+    }),
+  );
+  return files.flat().sort((a, b) => b.mtime - a.mtime);
+}
+
+export const claudeCodeDriver: AgentToolDriver = {
+  // Claude Code starts dohc's MCP server in the workspace, from a config file beside the run's log.
+  async launch(run) {
+    const configPath = `${run.logPath}.mcp.json`;
+    const { command, args } = run.server;
+    writeFileSync(
+      configPath,
+      JSON.stringify({ mcpServers: { dohc: { type: "stdio", command, args } } }),
+      { mode: 0o600 },
+    );
+    return {
+      args: agentProfileArguments(
+        run.profile,
+        ["--mcp-config", configPath],
+        run.readOnly,
+        run.shell,
+        run.memory,
+      ),
+      env: run.env,
+    };
+  },
+
+  async listThreads(rootPath, stores, options) {
+    const forms = await folderForms(rootPath);
+    const home = toolHome(stores, "CLAUDE_CONFIG_DIR", ".claude");
+    if (home === null) return { threads: [], limit: null };
+    const keep = listed(options);
+    const found: ToolThread[] = [];
+    for (const { path } of await claudeFiles(home, rootPath)) {
+      if (found.length >= SHOWN) break;
+      const thread = await claudeThread(path, forms, true).catch(() => null);
+      if (keep(thread)) found.push(thread);
+    }
+    return { threads: found, limit: null };
+  },
+
+  async findThread(rootPath, id, stores, startedInTool) {
+    if (!UUID.test(id)) return null;
+    const home = toolHome(stores, "CLAUDE_CONFIG_DIR", ".claude");
+    if (home === null) return null;
+    const forms = await folderForms(rootPath);
+    for (const folder of await claudeProjectFolders(home, rootPath)) {
+      const thread = await claudeThread(join(folder, `${id}.jsonl`), forms, startedInTool).catch(
+        () => null,
+      );
+      if (thread) return thread;
+    }
+    return null;
+  },
+};
