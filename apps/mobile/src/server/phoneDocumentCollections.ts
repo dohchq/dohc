@@ -2,6 +2,7 @@ import { collectionWords } from "@dohc/interface-words/collections";
 import type { CollectionFieldType, FieldDefinition } from "@dohc/workspace-contracts/collection";
 import { validateFieldValue } from "@dohc/workspace-contracts/collection-values";
 import { workspaceNameError } from "@dohc/workspace-contracts/workspace-paths";
+import { z } from "zod";
 import { valueOf, type Draft } from "../collections/collectionFields";
 import { each, isFields, okAnswer, segment, text } from "./api";
 import type { ServerClient } from "./client";
@@ -16,6 +17,33 @@ export interface DocumentCollectionSummary {
   readonly status: "valid" | "degraded";
   readonly fields: readonly FieldDefinition[];
 }
+
+/** The fields as the phone keeps them: a select's colors are left out. */
+const FieldDefinitionKept = z.union([
+  z.object({
+    name: z.string(),
+    type: z.enum(["text", "number", "checkbox", "date", "person", "url", "button"]),
+  }),
+  z.object({
+    name: z.string(),
+    type: z.enum(["select", "multi-select"]),
+    options: z.array(z.string()),
+  }),
+  z.object({
+    name: z.string(),
+    type: z.literal("relation"),
+    collection: z.string(),
+    many: z.boolean(),
+  }),
+]);
+
+export const DocumentCollectionSummary: z.ZodType<DocumentCollectionSummary> = z.object({
+  path: z.string(),
+  name: z.string(),
+  description: z.nullable(z.string()),
+  status: z.enum(["valid", "degraded"]),
+  fields: z.array(FieldDefinitionKept),
+});
 
 export interface DocumentCollectionRecord {
   readonly path: string;

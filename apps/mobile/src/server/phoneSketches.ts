@@ -1,4 +1,5 @@
 import type { ElementSnapshot, JsonObject } from "@dohc/excalidraw-scene";
+import { z } from "zod";
 import { each, isFields, okAnswer, segment, text } from "./api";
 import type { ServerClient } from "./client";
 import { isCursor } from "./workspaceReads";
@@ -27,6 +28,35 @@ export interface SketchScene {
 export type SketchReadResult =
   | ({ readonly kind: "sketch" } & SketchScene)
   | { readonly kind: "missing" | "too-large" | "invalid" };
+
+/** An element and the scene's app state keep every field Excalidraw gave them: only what the phone reads is checked. */
+export const SketchReadResult: z.ZodType<SketchReadResult> = z.union([
+  z.object({
+    kind: z.literal("sketch"),
+    path: z.string(),
+    objectId: z.string(),
+    elements: z.array(
+      z.custom<ElementSnapshot>(
+        (item) => isFields(item) && typeof item.id === "string" && typeof item.type === "string",
+      ),
+    ),
+    appState: z.custom<JsonObject>(isFields),
+    files: z.record(
+      z.string(),
+      z.object({
+        id: z.string(),
+        mimeType: z.string(),
+        dataURL: z.string(),
+        created: z.number(),
+        lastRetrieved: z.optional(z.number()),
+        version: z.optional(z.number()),
+      }),
+    ),
+    missingAssets: z.number(),
+    readOnly: z.optional(z.literal(true)),
+  }),
+  z.object({ kind: z.enum(["missing", "too-large", "invalid"]) }),
+]);
 export type SketchCreateResult =
   | { readonly kind: "created"; readonly path: string; readonly objectId: string }
   | { readonly kind: "exists" };

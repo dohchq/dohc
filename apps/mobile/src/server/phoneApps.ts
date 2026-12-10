@@ -1,4 +1,5 @@
-import { accountOperations, each, isFields, text } from "./api";
+import { z } from "zod";
+import { accountOperations, each, isFields, text, type Model } from "./api";
 import { exchange, ServerError, statusProblem, type Fetch, type ServerClient } from "./client";
 
 // The account operations for a workspace's published apps (the relay's phoneApps.ts), and the launch exchange with the
@@ -6,37 +7,41 @@ import { exchange, ServerError, statusProblem, type Fetch, type ServerClient } f
 // share-web gets the one-use grant alone, with no token, cookie or Origin.
 
 /** Whether the person allowed what a Member app can do: not yet, still, or not since it came to reach more. */
-export type MemberConsent = "none" | "current" | "changed";
+const MemberConsent = z.enum(["none", "current", "changed"]);
+export type MemberConsent = Model<typeof MemberConsent>;
 
 /**
  * A Member app: one a workspace member shared, which runs within both its author's reach and the viewer's, and opens
  * only once the viewer allowed what it can do.
  */
-export interface MemberApp {
-  readonly name: string;
-  readonly author: string | null;
-  readonly consent: MemberConsent;
-}
+const MemberApp = z.object({
+  name: z.string(),
+  author: z.nullable(z.string()),
+  consent: MemberConsent,
+});
+export type MemberApp = Model<typeof MemberApp>;
+
+const AppAudience = z.enum(["owner", "workspace", "link"]);
+export type AppAudience = Model<typeof AppAudience>;
 
 /**
  * One published version of an app. Approval holds only for this exact publication and revision, and for a Member app
  * only while the person's allowing still covers what it can do.
  */
-export interface PhoneApp {
-  readonly publicationId: string;
-  readonly authorityRevision: number;
-  readonly appRoot: string;
-  readonly sourceRevision: string;
-  readonly approved: boolean;
+export const PhoneApp = z.object({
+  publicationId: z.string(),
+  authorityRevision: z.number(),
+  appRoot: z.string(),
+  sourceRevision: z.string(),
+  approved: z.boolean(),
   /** Who it was published to: the owner's phones alone, the workspace's members, or anyone with its link. */
-  readonly audience: AppAudience;
+  audience: AppAudience,
   /** Null for the owner's own published app. */
-  readonly member: MemberApp | null;
+  member: z.nullable(MemberApp),
   /** When it was published. Older servers leave it out. */
-  readonly createdAtMs?: number;
-}
-
-export type AppAudience = "owner" | "workspace" | "link";
+  createdAtMs: z.optional(z.number()),
+});
+export type PhoneApp = Model<typeof PhoneApp>;
 
 export interface PhoneCatalog {
   readonly apps: readonly PhoneApp[];

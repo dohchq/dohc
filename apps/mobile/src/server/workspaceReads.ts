@@ -2,7 +2,8 @@ import { workspaceWords } from "@dohc/interface-words/workspace";
 import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { AGENT_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
-import { each, isFields, okAnswer, segment, text, type Fields } from "./api";
+import { z } from "zod";
+import { each, isFields, okAnswer, segment, text, type Fields, type Model } from "./api";
 import { createSharedFlights, REQUEST_TIMEOUT_MS, ServerError, type ServerClient } from "./client";
 
 /** A read's value, and the feed's cursor for what the server's copy had synced when it answered. */
@@ -48,12 +49,13 @@ function operation<T>(
   );
 }
 
-export interface WorkspaceFile {
-  readonly path: string;
-  readonly objectId: string;
+export const WorkspaceFile = z.object({
+  path: z.string(),
+  objectId: z.string(),
   /** A Markdown page, by the desktop's rule, which the phone opens to read. */
-  readonly page: boolean;
-}
+  page: z.boolean(),
+});
+export type WorkspaceFile = Model<typeof WorkspaceFile>;
 
 /** Every file in the workspace, in lexical order, as the desktop lists them. */
 export function readFiles(
@@ -82,39 +84,45 @@ export function readFiles(
   );
 }
 
-export type ChatGroupKind = "group" | "dm" | "agent";
+const ChatGroupKind = z.enum(["group", "dm", "agent"]);
+export type ChatGroupKind = Model<typeof ChatGroupKind>;
 const isGroupKind = (value: unknown): value is ChatGroupKind =>
   value === "group" || value === "dm" || value === "agent";
 
-export type ChatGroupType = "posts" | "chat" | "both";
+const ChatGroupType = z.enum(["posts", "chat", "both"]);
+export type ChatGroupType = Model<typeof ChatGroupType>;
 const isGroupType = (value: unknown): value is ChatGroupType =>
   value === "posts" || value === "chat" || value === "both";
 
-export interface ChatGroup {
-  readonly id: string;
-  readonly channelWireId?: string;
-  readonly name: string;
-  readonly kind: ChatGroupKind;
-  readonly type?: ChatGroupType;
-  readonly access?: "read-write" | "read-only";
+const Access = z.enum(["read-write", "read-only"]);
+const ByThread = z.record(z.string(), z.number());
+
+export const ChatGroup = z.object({
+  id: z.string(),
+  channelWireId: z.optional(z.string()),
+  name: z.string(),
+  kind: ChatGroupKind,
+  type: z.optional(ChatGroupType),
+  access: z.optional(Access),
   /** The threads in it, so a change to one can find the chat it's in. */
-  readonly threadIds: readonly string[];
+  threadIds: z.array(z.string()),
   /** The threads in its posts lane, each a post's own, whose answers go at its top. Absent when it has none. */
-  readonly postThreadIds?: readonly string[];
+  postThreadIds: z.optional(z.array(z.string())),
   /** Each post's title, by its thread. Absent when it has no posts. */
-  readonly postTitles?: Readonly<Record<string, string>>;
+  postTitles: z.optional(z.record(z.string(), z.string())),
   /** The account's unread messages across its threads. */
-  readonly unreadCount: number;
-  readonly unreadThreadIds: readonly string[];
+  unreadCount: z.number(),
+  unreadThreadIds: z.array(z.string()),
   /** Each unread thread's count, so a thread read on this phone can come off the group's. */
-  readonly unreadByThread: Readonly<Record<string, number>>;
+  unreadByThread: ByThread,
   /** Each unread thread's messages, replies included, so a stream can tell whether it shows them all. */
-  readonly messagesByThread: Readonly<Record<string, number>>;
+  messagesByThread: ByThread,
   /** An agent's chat whose agent none of the account's computers has now. Absent otherwise. */
-  readonly archived?: true;
+  archived: z.optional(z.literal(true)),
   /** The owner's chats only: the folder a message's added files go into, which the server answers by the desktop's rule. */
-  readonly fileFolder?: string;
-}
+  fileFolder: z.optional(z.string()),
+});
+export type ChatGroup = Model<typeof ChatGroup>;
 
 /** The workspace's groups, direct messages and agent chats, with the account's unread counts. A phone's read never creates General. */
 export function readChats(
@@ -204,43 +212,46 @@ export function readChats(
 }
 
 /** A file a message names, by its object, its path when sent, or both. */
-export interface ChatAttachment {
-  readonly objectId: string | null;
-  readonly pathHint: string | null;
-}
+const ChatAttachment = z.object({
+  objectId: z.nullable(z.string()),
+  pathHint: z.nullable(z.string()),
+});
+export type ChatAttachment = Model<typeof ChatAttachment>;
 
 /** One person's or agent's reaction to a message. */
-export interface ChatReaction {
-  readonly emoji: string;
-  readonly authorId: string;
-  readonly authorKind: "human" | "agent";
-  readonly authorName: string;
-  readonly atMs: number;
-}
+const ChatReaction = z.object({
+  emoji: z.string(),
+  authorId: z.string(),
+  authorKind: z.enum(["human", "agent"]),
+  authorName: z.string(),
+  atMs: z.number(),
+});
+export type ChatReaction = Model<typeof ChatReaction>;
 
-export interface ChatMessage {
-  readonly id: string;
-  readonly threadId: string;
-  readonly authorKind: "human" | "agent" | "automation" | "link";
-  readonly authorName: string;
+const ChatMessage = z.object({
+  id: z.string(),
+  threadId: z.string(),
+  authorKind: z.enum(["human", "agent", "automation", "link"]),
+  authorName: z.string(),
   /** The sender's account, for a signed-in send. */
-  readonly authorUserId?: string;
-  readonly body: string;
-  readonly createdAtMs: number;
+  authorUserId: z.optional(z.string()),
+  body: z.string(),
+  createdAtMs: z.number(),
   /** The message it replies to, or null for one at the top of its thread. */
-  readonly parentMessageId: string | null;
-  readonly attachments: readonly ChatAttachment[];
+  parentMessageId: z.nullable(z.string()),
+  attachments: z.array(ChatAttachment),
   /** Whether it asks a question or a poll. The rest describe that decision, and are empty or null when it asks none. */
-  readonly needsDecision: boolean;
-  readonly decisionState: "open" | "resolved" | null;
+  needsDecision: z.boolean(),
+  decisionState: z.nullable(z.enum(["open", "resolved"])),
   /** A poll's choices. A question has none. */
-  readonly options: readonly string[];
+  options: z.array(z.string()),
   /** One explanation per choice, or null for a choice without one. Empty when the poll has none. */
-  readonly optionDetails: readonly (string | null)[];
-  readonly chosenOption: string | null;
-  readonly resolvedByMessageId: string | null;
-  readonly reactions: readonly ChatReaction[];
-}
+  optionDetails: z.array(z.nullable(z.string())),
+  chosenOption: z.nullable(z.string()),
+  resolvedByMessageId: z.nullable(z.string()),
+  reactions: z.array(ChatReaction),
+});
+export type ChatMessage = Model<typeof ChatMessage>;
 
 const isAuthorKind = (value: unknown): value is ChatMessage["authorKind"] =>
   value === "human" || value === "agent" || value === "automation" || value === "link";
@@ -340,40 +351,41 @@ function readMessage(item: unknown): ChatMessage | null {
   };
 }
 
-export interface StreamItem {
+const Lane = z.enum(["posts", "chat"]);
+
+const StreamItem = z.object({
   /** A post, which opens its thread, or a message in the chat's conversation. */
-  readonly lane: "posts" | "chat";
-  readonly message: ChatMessage;
+  lane: Lane,
+  message: ChatMessage,
   /** The replies under a post, which open its thread. */
-  readonly replyCount: number;
-  readonly lastReplyAtMs: number | null;
-}
+  replyCount: z.number(),
+  lastReplyAtMs: z.nullable(z.number()),
+});
+export type StreamItem = Model<typeof StreamItem>;
 
 /** A chat or thread the server no longer has, or this account can't reach, as the server's `missing` refusal says. */
-export interface MissingChat {
-  readonly kind: "missing";
-}
+const MissingChat = z.object({ kind: z.literal("missing") });
+export type MissingChat = Model<typeof MissingChat>;
 
 const missingChat = (result: unknown): MissingChat | null =>
   isFields(result) && result.ok === false && result.refusal === "missing"
     ? { kind: "missing" }
     : null;
 
-interface StreamPosition {
-  readonly createdAtMs: number;
-  readonly lane: "posts" | "chat";
-  readonly id: string;
-}
+const StreamPosition = z.object({ createdAtMs: z.number(), lane: Lane, id: z.string() });
+type StreamPosition = Model<typeof StreamPosition>;
 
-export interface GroupStream {
-  readonly kind: "stream";
-  readonly name: string;
-  readonly groupKind: ChatGroupKind;
+const GroupStream = z.object({
+  kind: z.literal("stream"),
+  name: z.string(),
+  groupKind: ChatGroupKind,
   /** Oldest first. */
-  readonly items: readonly StreamItem[];
+  items: z.array(StreamItem),
   /** The newest item the account has read, or null when it has read none. */
-  readonly readPosition: StreamPosition | null;
-}
+  readPosition: z.nullable(StreamPosition),
+});
+export type GroupStream = Model<typeof GroupStream>;
+export const StreamOrMissing = z.union([GroupStream, MissingChat]);
 
 const isLane = (value: unknown): value is "posts" | "chat" => value === "posts" || value === "chat";
 const readPosition = (value: unknown): StreamPosition | null =>
@@ -435,12 +447,14 @@ export function readStream(
 }
 
 /** Which writes a chat's stream takes, as the server says for the account. */
-export interface StreamLanes {
-  readonly kind: "lanes";
-  readonly groupKind: ChatGroupKind;
-  readonly canPost: boolean;
-  readonly canSend: boolean;
-}
+const StreamLanes = z.object({
+  kind: z.literal("lanes"),
+  groupKind: ChatGroupKind,
+  canPost: z.boolean(),
+  canSend: z.boolean(),
+});
+export type StreamLanes = Model<typeof StreamLanes>;
+export const LanesOrMissing = z.union([StreamLanes, MissingChat]);
 
 const streamContextFlights = new WeakMap<
   ServerClient,
@@ -529,14 +543,16 @@ export function readStreamLanes(
 const memberAccess = (value: unknown): "read-write" | "read-only" | undefined =>
   value === "read-write" || value === "read-only" ? value : undefined;
 
-export interface ChatThread {
-  readonly kind: "thread";
-  readonly id: string;
-  readonly title: string;
-  readonly access?: "read-write" | "read-only";
+const ChatThread = z.object({
+  kind: z.literal("thread"),
+  id: z.string(),
+  title: z.string(),
+  access: z.optional(Access),
   /** Oldest first. */
-  readonly messages: readonly ChatMessage[];
-}
+  messages: z.array(ChatMessage),
+});
+export type ChatThread = Model<typeof ChatThread>;
+export const ThreadOrMissing = z.union([ChatThread, MissingChat]);
 
 export function readThread(
   client: ServerClient,
@@ -571,17 +587,15 @@ export function readThread(
   );
 }
 
-export interface FileCommentThread {
-  readonly id: string;
-  readonly title: string;
-  readonly updatedAtMs: number;
-}
+const FileCommentThread = z.object({ id: z.string(), title: z.string(), updatedAtMs: z.number() });
+export type FileCommentThread = Model<typeof FileCommentThread>;
 
-export interface FileChatsRead {
-  readonly fileObjectId: string | null;
-  readonly access?: "read-write" | "read-only";
-  readonly threads: readonly FileCommentThread[];
-}
+export const FileChatsRead = z.object({
+  fileObjectId: z.nullable(z.string()),
+  access: z.optional(Access),
+  threads: z.array(FileCommentThread),
+});
+export type FileChatsRead = Model<typeof FileChatsRead>;
 
 export function readFileChats(
   client: ServerClient,
@@ -643,10 +657,12 @@ export function markThreadRead(
  * workspace's store read before the page went, which it keeps showing. `too-large` is a file over the desktop's
  * editor limit, which the server refuses before reading it.
  */
-export type PageRead =
-  | { readonly kind: "page"; readonly markdown: string; readonly objectId?: string }
-  | { readonly kind: "missing"; readonly last?: string }
-  | { readonly kind: "too-large" };
+export const PageRead = z.union([
+  z.object({ kind: z.literal("page"), markdown: z.string(), objectId: z.optional(z.string()) }),
+  z.object({ kind: z.literal("missing"), last: z.optional(z.string()) }),
+  z.object({ kind: z.literal("too-large") }),
+]);
+export type PageRead = Model<typeof PageRead>;
 
 export function readPage(
   client: ServerClient,

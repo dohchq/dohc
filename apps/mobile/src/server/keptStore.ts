@@ -95,9 +95,6 @@ CREATE TABLE IF NOT EXISTS captures (
   reason TEXT
 ) STRICT`;
 
-/** Raise it when a table's layout, or the shape of a view's value, changes: an older cache.db is then deleted unread. */
-export const CACHE_FORMAT = 12;
-
 /**
  * `scopes`: each workspace scope's last use and total cached bytes.
  * `view_rows`: one row per view, split into eager listings (`listing = 1`) and on-demand bodies (`listing = 0`).
@@ -121,6 +118,21 @@ CREATE TABLE IF NOT EXISTS view_rows (
   PRIMARY KEY (scope, view_id)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS lists (scope TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT`;
+
+/**
+ * cache.db's format: a hash of its tables' SQL, so a change to a table deletes an older file unread. A view's value
+ * needs no number: restore checks each value against its view's codec (workspaceData.ts), and one that fails reads as
+ * absent until the view reads again. A value saved before an optional field was added still shows, without it, until
+ * then. To retire values whose meaning changed but whose shape didn't, change the codec, as by renaming the field.
+ */
+export const CACHE_FORMAT = formatOf(CACHE_SCHEMA);
+
+/** FNV-1a over the SQL's UTF-16 units, in 31 bits for SQLite's user_version, and never 0, which a new file has. */
+function formatOf(sql: string) {
+  let hash = 2166136261;
+  for (let at = 0; at < sql.length; at += 1) hash = Math.imul(hash ^ sql.charCodeAt(at), 16777619);
+  return hash >>> 1 || 1;
+}
 
 /** Deletes every row kept.db holds for the account, in the caller's transaction. Sign out runs it in one commit. */
 export async function deleteAccountRows(sql: Sql, account: { origin: string; userId: string }) {

@@ -1,16 +1,14 @@
 import type { ServerProblemKind } from "@dohc/interface-words/account";
+import { z } from "zod";
 import type { AccountState, SignIn } from "./account";
 import { accountWorkspace, each, selectOpenWorkspace, type WorkspaceRole } from "./api";
 import type { CacheRows, SavedView, SavedViewMeta } from "./cacheRows";
 import { requestGenerations, ServerError, shownProblem, type ServerClient } from "./client";
 import { sleep } from "./deviceFlow";
-import { appOperations, type PhoneApp } from "./phoneApps";
-import { collectionOperations, type PhoneCollection } from "./phoneCollections";
-import {
-  readDocumentCollections,
-  type DocumentCollectionSummary,
-} from "./phoneDocumentCollections";
-import { readSketch, type SketchReadResult } from "./phoneSketches";
+import { appOperations, PhoneApp } from "./phoneApps";
+import { collectionOperations, PhoneCollection } from "./phoneCollections";
+import { readDocumentCollections, DocumentCollectionSummary } from "./phoneDocumentCollections";
+import { readSketch, SketchReadResult } from "./phoneSketches";
 import { readLane } from "./readLane";
 import {
   earlierCursor,
@@ -27,21 +25,24 @@ import {
   readStream,
   readStreamLanes,
   readThread,
+  ChatGroup,
+  FileChatsRead,
+  LanesOrMissing,
+  PageRead,
+  StreamOrMissing,
+  ThreadOrMissing,
+  WorkspaceFile,
   type ChatAttachment,
-  type ChatGroup,
   type ChatMessage,
   type ChatReaction,
   type ChatThread,
   type FeedAnswer,
   type FeedChanges,
-  type FileChatsRead,
   type GroupStream,
   type MissingChat,
-  type PageRead,
   type Read,
   type StreamItem,
   type StreamLanes,
-  type WorkspaceFile,
 } from "./workspaceReads";
 import type { SavedList } from "./workspaceList";
 
@@ -100,6 +101,8 @@ export interface Known {
 export interface View<T> {
   readonly id: string;
   readonly ownerOnly?: true;
+  /** The value cache.db keeps for it. A restored value that fails it, as one an earlier build saved, reads as absent. */
+  readonly codec: { safeParse(value: unknown): { success: true; data: T } | { success: false } };
   read(
     client: ServerClient,
     workspaceId: string,
@@ -198,6 +201,7 @@ const samePosition = (a: GroupStream["readPosition"], b: GroupStream["readPositi
 export const views = {
   files: {
     id: "files",
+    codec: z.array(WorkspaceFile),
     read: readFiles,
     carry: (previous, next) =>
       previous === null ? next : keep(previous, next, (file) => file.path, sameFile),
@@ -205,11 +209,13 @@ export const views = {
   } satisfies View<readonly WorkspaceFile[]>,
   chats: {
     id: "chats",
+    codec: z.array(ChatGroup),
     read: readChats,
     affectedBy: (changes) => changes.chats !== undefined,
   } satisfies View<readonly ChatGroup[]>,
   apps: {
     id: "apps",
+    codec: z.array(PhoneApp),
     read: (client, workspaceId, signal) =>
       appOperations(client, workspaceId, signal)
         .list()
@@ -218,6 +224,7 @@ export const views = {
   } satisfies View<readonly PhoneApp[]>,
   collections: {
     id: "collections",
+    codec: z.array(PhoneCollection),
     read: (client, workspaceId, signal) =>
       collectionOperations(client, workspaceId, signal)
         .list()
@@ -227,6 +234,7 @@ export const views = {
   documentCollections: {
     id: "documentCollections",
     ownerOnly: true,
+    codec: z.array(DocumentCollectionSummary),
     read: readDocumentCollections,
     affectedBy: (changes) => changes.files !== undefined,
   } satisfies View<readonly DocumentCollectionSummary[]>,
@@ -235,6 +243,7 @@ export const views = {
   stream(groupId: string): View<GroupStream | MissingChat> {
     return {
       id: `stream:${groupId}`,
+      codec: StreamOrMissing,
       read: (client, workspaceId, signal) => readStream(client, workspaceId, groupId, signal),
       carry(previous, next) {
         if (next.kind === "missing") return previous?.kind === "missing" ? previous : next;
@@ -270,6 +279,7 @@ export const views = {
   lanes(groupId: string): View<StreamLanes | MissingChat> {
     return {
       id: `lanes:${groupId}`,
+      codec: LanesOrMissing,
       read: (client, workspaceId, signal) => readStreamLanes(client, workspaceId, groupId, signal),
       affectedBy(changes, known) {
         if (changes.chats === undefined) return false;
@@ -286,6 +296,7 @@ export const views = {
   thread(threadId: string): View<ChatThread | MissingChat> {
     return {
       id: `thread:${threadId}`,
+      codec: ThreadOrMissing,
       read: (client, workspaceId, signal) => readThread(client, workspaceId, threadId, signal),
       carry(previous, next) {
         if (next.kind === "missing") return previous?.kind === "missing" ? previous : next;
@@ -309,6 +320,7 @@ export const views = {
   fileChats(path: string): View<FileChatsRead> {
     return {
       id: `fileChats:${path}`,
+      codec: FileChatsRead,
       read: (client, workspaceId, signal) => readFileChats(client, workspaceId, path, signal),
       threads: (value) => value.threads.map((thread) => thread.id),
       affectedBy: (changes) => changes.chats !== undefined || changes.files !== undefined,
@@ -322,6 +334,7 @@ export const views = {
   page(path: string): View<PageRead> {
     return {
       id: `page:${path}`,
+      codec: PageRead,
       read: (client, workspaceId, signal) => readPage(client, workspaceId, path, signal),
       carry(previous, next) {
         if (next.kind !== "missing") return next;
@@ -359,6 +372,7 @@ export const views = {
     return {
       id: `sketch:${path}`,
       ownerOnly: true,
+      codec: SketchReadResult,
       read: (client, workspaceId, signal) => readSketch(client, workspaceId, path, signal),
       affectedBy: (changes) => changes.files !== undefined,
     };
@@ -567,13 +581,14 @@ export function createReadCache(files?: CacheRows): ReadCache {
             return null;
           }
           const view = viewOf(found.id);
-          if (!view || (found.cursor !== null && !isCursor(found.cursor))) {
+          const checked = view?.codec.safeParse(found.value);
+          if (!view || !checked?.success || (found.cursor !== null && !isCursor(found.cursor))) {
             lazyScopes.get(scope)?.delete(viewId);
             return null;
           }
           const hydrated: Cached = {
             view,
-            value: found.value,
+            value: checked.data,
             cursor: found.cursor,
             // Honor any feed invalidation that landed while SQLite read this row.
             stale: found.stale || latestMeta.stale,
@@ -630,10 +645,11 @@ export function createReadCache(files?: CacheRows): ReadCache {
           const viewsMap = new Map<string, Cached>();
           for (const item of found) {
             const view = viewOf(item.id);
-            if (view && (item.cursor === null || isCursor(item.cursor)))
+            const checked = view?.codec.safeParse(item.value);
+            if (view && checked?.success && (item.cursor === null || isCursor(item.cursor)))
               viewsMap.set(view.id, {
                 view,
-                value: item.value,
+                value: checked.data,
                 cursor: item.cursor,
                 stale: item.stale,
                 prefetched: item.prefetched,
@@ -738,6 +754,7 @@ export function cachedList<T>(
 ) {
   const scope = cacheScope(signIn, workspaceId, role);
   return {
+    // The view's codec checked a restored value, and `save` takes only a T.
     value: () => (cache.get(scope, view.id)?.value as T | undefined) ?? null,
     restored: cache.restore(scope) ?? Promise.resolve(),
     save: (value: T) => cache.set(scope, { view, value, cursor: null, stale: false }),

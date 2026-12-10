@@ -527,6 +527,9 @@ importers:
       yjs:
         specifier: 13.6.30
         version: 13.6.30(patch_hash=c939e845e1a34d2f05d2651ac34a20c7e7c5c6244535e5e03273b9e5ddfdebeb)
+      zod:
+        specifier: ^4.4.3
+        version: 4.4.3
     devDependencies:
       '@excalidraw/excalidraw':
         specifier: 0.18.1
