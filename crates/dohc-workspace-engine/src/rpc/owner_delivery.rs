@@ -671,20 +671,20 @@ impl EngineService {
                 }
                 .map_err(map_runtime)?
                 .map_err(map_owner_outbox)?;
-                for session in service.sessions.lock_for_test().values_mut() {
-                    if session.workspace == guard.workspace
-                        && let Some(draft) = &mut session.owner_draft
-                        && draft.binding == binding
-                        && draft.relay_database_namespace == namespace
-                        && draft.revision == p.expected_revision
-                        && draft.accepted_cursor == p.previous_accepted_cursor
-                        && draft.native_head_sequence == p.expected_native_head_sequence
-                    {
-                        draft.revision = result.revision;
-                        draft.accepted_cursor = result.accepted_cursor;
-                        draft.native_head_sequence = result.native_head_sequence;
-                    }
-                }
+                service
+                    .sessions
+                    .update_owner_drafts(&guard.workspace, |draft| {
+                        if draft.binding == binding
+                            && draft.relay_database_namespace == namespace
+                            && draft.revision == p.expected_revision
+                            && draft.accepted_cursor == p.previous_accepted_cursor
+                            && draft.native_head_sequence == p.expected_native_head_sequence
+                        {
+                            draft.revision = result.revision;
+                            draft.accepted_cursor = result.accepted_cursor;
+                            draft.native_head_sequence = result.native_head_sequence;
+                        }
+                    });
                 service.notify_owner_sessions(&guard.workspace, &binding);
                 Ok::<_, WireError>(result)
             }

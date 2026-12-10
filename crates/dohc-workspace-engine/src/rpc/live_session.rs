@@ -171,6 +171,22 @@ impl LiveSessions {
         }
     }
 
+    /// Change the owner drafts of a workspace's sessions in place, as an
+    /// accepted owner write moves them on.
+    pub(super) fn update_owner_drafts(
+        &self,
+        workspace: &WorkspaceHandle,
+        mut update: impl FnMut(&mut OwnerDraftDescriptor),
+    ) {
+        for session in self.map().values_mut() {
+            if session.workspace == *workspace
+                && let Some(draft) = &mut session.owner_draft
+            {
+                update(draft);
+            }
+        }
+    }
+
     /// Clear the owner draft of every session on a released note.
     pub(super) fn clear_owner_draft(
         &self,
