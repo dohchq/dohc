@@ -14,11 +14,7 @@ import type { SharedLocalDocument } from "./sharedLocalDocument";
 
 export const AUTOSAVE_DEBOUNCE_MS = 800;
 
-export function publishOwnedUnmountDraft(
-  buffer: SharedLocalDocument,
-  body: string,
-  source: object,
-): void {
+function publishOwnedUnmountDraft(buffer: SharedLocalDocument, body: string, source: object): void {
   const current = buffer.getSnapshot();
   if (current.source !== null && current.source !== source) return;
   buffer.publishDraft(body, source);
@@ -28,12 +24,12 @@ export type DraftFlushOptions = { captureOnFailure?: boolean };
 
 export type DraftFlush = (options?: DraftFlushOptions) => Promise<void>;
 
-// The plain-text autosave, used by every non-markdown editable view (CSV,
-// JSON, text). It carries the same three write seams as MarkdownView (an
-// armed timer, an unmount flush, and the shell's flush) and the same opening
-// gate. A version switch bumps `reopenKey`, the reread it triggers leaves the
-// pre-switch body on screen, and without the gate the armed timer would land
-// that body on the post-switch tree.
+// The autosave for every file that is not engine-backed: CSV, JSON, text,
+// drawings, and the Markdown a Page edits without a live document. It owns
+// three write seams (an armed timer, an unmount flush, and the shell's flush)
+// and the opening gate. A version switch bumps `reopenKey`, the reread it
+// triggers leaves the pre-switch body on screen, and without the gate the
+// armed timer would land that body on the post-switch tree.
 //
 // Every gate here reads a REF at call time, never a prop. Routing the signal
 // through `disabled` (or any dep) is actively worse: the unmount-flush effect
@@ -49,8 +45,8 @@ export function useAutosavedTextDraft(props: {
   workspaceId: string;
   path: string;
   disabled?: boolean;
-  // Bumped when the active version changes. The transition sets a pending
-  // draft aside exactly as MarkdownView's render-phase capture does.
+  // Bumped when the active version changes or the document reopens. The
+  // transition sets a pending draft aside.
   reopenKey?: number;
   // Reactive wake signal for the reread landing. The shared ref below remains
   // armed until this hook applies the landed body.
@@ -60,6 +56,18 @@ export function useAutosavedTextDraft(props: {
   registerDraftFlush?: (flush: DraftFlush | null) => void;
   refreshAfterConflict: () => void;
   localBuffer: SharedLocalDocument;
+  // A refusal the parent assigns during its own render. It reaches a write
+  // even in the commit that unmounts this view.
+  writesRefusedRef?: { readonly current: boolean };
+  // For a surface whose editor keeps what a read would lose (the Page's rich
+  // editor keeps its caret and undo). Landed reads wait while it is editing,
+  // and every version switch resyncs it, not only one with a pending draft.
+  // While `live`, a live document owns the text, and a switch leaves it alone.
+  holdReads?: { editing: boolean; live: boolean };
+  // The text shown was replaced: a read was accepted or the surface resynced
+  // ("read"), another pane's draft was adopted ("peer"), or this pane's draft
+  // reached disk ("written").
+  onReplaced?: (text: string, cause: "read" | "peer" | "written") => void;
 }) {
   const [draft, setDraft] = useState(props.body);
   const [saveState, setSaveStateValue] = useState<SaveState>(SAVED_HERE);
@@ -75,6 +83,13 @@ export function useAutosavedTextDraft(props: {
     props.localBuffer.getSnapshot,
     props.localBuffer.getSnapshot,
   );
+  const pendingDraftOwner = useSyncExternalStore(
+    props.localBuffer.subscribe,
+    props.localBuffer.getPendingDraftSource,
+    props.localBuffer.getPendingDraftSource,
+  );
+  const onReplaced = useRef(props.onReplaced);
+  onReplaced.current = props.onReplaced;
   const sharedRevision = useRef<{
     buffer: SharedLocalDocument;
     revision: number;
@@ -126,6 +141,7 @@ export function useAutosavedTextDraft(props: {
   captureStalledExit.current = () => {
     // A previous recovery may have been dismissed. Capture a fresh copy for
     // this stalled exit before releasing its hold.
+    props.localBuffer.materializePendingDraft();
     capturedConflictDraft.current = null;
     captureFailedFlush();
     exitCapturedDraft.current = { generation: editGeneration.current, text: latestDraft.current };
@@ -136,9 +152,12 @@ export function useAutosavedTextDraft(props: {
   disabledRef.current = props.disabled;
   const switchReadPendingRef = useRef(props.switchReadPending);
   switchReadPendingRef.current = props.switchReadPending;
+  const writesRefused = useRef(props.writesRefusedRef);
+  writesRefused.current = props.writesRefusedRef;
   const writesBlocked = () =>
     disabledRef.current === true ||
     props.switchUnresyncedRef.current === true ||
+    writesRefused.current?.current === true ||
     staleBaseline.current;
   // What a write did to the file it wrote, for the shell's save notices.
   // Their Try again saves the newest draft only while this editor still
@@ -189,12 +208,23 @@ export function useAutosavedTextDraft(props: {
     }
     valueRevision.current += 1;
     setDraft(sharedSnapshot.body);
+    onReplaced.current?.(sharedSnapshot.body, "peer");
   }, [sharedSnapshot]);
 
-  function captureLatestConflictDraft(text = latestDraft.current) {
-    if (capturedConflictDraft.current === text) return;
-    conflictDraftId.current = captureOrphanedDraft(props.workspaceId, props.path, text);
-    capturedConflictDraft.current = text;
+  // Another pane's lazy draft is unsaved work the shared body cannot show yet.
+  useEffect(() => {
+    if (pendingDraftOwner !== null && disabledRef.current !== true) setSaveState(SAVING);
+  }, [pendingDraftOwner, props.disabled]);
+
+  function captureLatestConflictDraft(text?: string) {
+    const captured =
+      text ??
+      (unmounted.current
+        ? latestDraft.current
+        : (props.localBuffer.takePendingDraft(localSource.current) ?? latestDraft.current));
+    if (capturedConflictDraft.current === captured) return;
+    conflictDraftId.current = captureOrphanedDraft(props.workspaceId, props.path, captured);
+    capturedConflictDraft.current = captured;
   }
 
   function captureFailedFlush() {
@@ -266,6 +296,7 @@ export function useAutosavedTextDraft(props: {
     latestDraft.current = snapshot.body;
     setSaveState(state);
     props.switchUnresyncedRef.current = false;
+    onReplaced.current?.(snapshot.body, "read");
     return true;
   }
 
@@ -332,6 +363,34 @@ export function useAutosavedTextDraft(props: {
       reconcileConflictSnapshot();
       return;
     }
+    // On a held surface, a write that raced a newer read is checked against
+    // that read, even after the surface turned read-only. A different file is
+    // a conflict.
+    const snapshot = latestSnapshot.current;
+    const floor = verifyAfterRequestId.current;
+    if (
+      props.holdReads &&
+      !props.holdReads.live &&
+      floor !== null &&
+      snapshot.requestId > floor &&
+      !unsavedDraft.current &&
+      writersLive.current === 0
+    ) {
+      if (snapshot.contentHash === props.localBuffer.getSnapshot().contentHash) {
+        verifyAfterRequestId.current = null;
+        baseContentRequestId.current = snapshot.requestId;
+        acceptedRequestFloor.current = Math.max(acceptedRequestFloor.current, snapshot.requestId);
+        setSaveState(SAVED_HERE);
+        return;
+      }
+      flushConflict.current = true;
+      conflictContentHash.current = snapshot.contentHash;
+      conflictRequestId.current = snapshot.requestId;
+      captureLatestConflictDraft();
+      acceptSnapshot(snapshot, saveProblem("error", "dohc could not confirm the file was saved."));
+      return;
+    }
+    if (props.holdReads?.editing) return;
     acceptLandedRead();
     // acceptSnapshot reads mutable write state and the exact body/hash pair
     // above. The dependencies name the authoritative snapshot identity.
@@ -343,8 +402,28 @@ export function useAutosavedTextDraft(props: {
     sharedSnapshot,
     props.switchReadPending,
     props.switchUnresyncedRef,
+    props.holdReads?.editing,
     writerSettledEpoch,
   ]);
+
+  // A switch can swap the buffer in the render that sets the draft aside, so a
+  // lazy draft is taken from the buffer it was typed on.
+  const lazyDraftBuffer = useRef(props.localBuffer);
+  function setAsideDraft() {
+    unsavedDraft.current = false;
+    const text =
+      lazyDraftBuffer.current.takePendingDraft(localSource.current) ?? latestDraft.current;
+    captureOrphanedDraft(props.workspaceId, props.path, text);
+  }
+
+  function showResynced(body: string) {
+    valueRevision.current += 1;
+    setDraft(body);
+    latestDraft.current = body;
+    baseContentRequestId.current = props.contentRequestId;
+    acceptedRequestFloor.current = Math.max(acceptedRequestFloor.current, props.contentRequestId);
+    onReplaced.current?.(body, "read");
+  }
 
   // Cancel-and-restore, during the render that first sees the new version.
   // The armed write would land the previous version's text on the tree the
@@ -356,7 +435,8 @@ export function useAutosavedTextDraft(props: {
   // Two moments, one transition: the switch itself, and the reread landing
   // with something typed while writes were refused. Both leave a draft built
   // on the version the user has left.
-  const refusalLifted = wasRefused.current === true && props.switchReadPending !== true;
+  const refusalLifted =
+    !props.holdReads && wasRefused.current === true && props.switchReadPending !== true;
   wasRefused.current = props.switchReadPending;
   if (props.reopenKey !== reopenKeyRef.current || refusalLifted) {
     reopenKeyRef.current = props.reopenKey;
@@ -365,8 +445,7 @@ export function useAutosavedTextDraft(props: {
       saveTimer.current = null;
     }
     if (unsavedDraft.current) {
-      unsavedDraft.current = false;
-      captureOrphanedDraft(props.workspaceId, props.path, latestDraft.current);
+      setAsideDraft();
       let resyncBody = props.body;
       let resyncSaveState: SaveState = SAVED_HERE;
       if (refusalLifted) {
@@ -384,14 +463,35 @@ export function useAutosavedTextDraft(props: {
           props.localBuffer.reset(props.body, props.contentHash, localSource.current);
         }
       }
-      valueRevision.current += 1;
       setSaveState(resyncSaveState);
-      setDraft(resyncBody);
-      latestDraft.current = resyncBody;
-      baseContentRequestId.current = props.contentRequestId;
-      acceptedRequestFloor.current = Math.max(acceptedRequestFloor.current, props.contentRequestId);
+      showResynced(resyncBody);
     }
   }
+
+  // A held surface resyncs when the switch reread lands, in an effect: the
+  // reset notifies every pane that shares the document.
+  const liftArmed = useRef(false);
+  if (props.switchReadPending) liftArmed.current = true;
+  useEffect(() => {
+    if (!props.holdReads || props.switchReadPending || !liftArmed.current) return;
+    liftArmed.current = false;
+    if (props.holdReads.live) return;
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    if (unsavedDraft.current) {
+      setAsideDraft();
+      setSaveState(SAVED_HERE);
+    }
+    // A pane whose read landed first may already have published an edit on
+    // this version. That draft owns the document.
+    const shared = props.localBuffer.getSnapshot();
+    const peerDraftPending = shared.dirty && shared.source !== localSource.current;
+    if (peerDraftPending) setSaveState(shared.saveState);
+    else props.localBuffer.reset(props.body, props.contentHash, localSource.current);
+    showResynced(peerDraftPending ? shared.body : props.body);
+  }, [props.switchReadPending]);
 
   async function writeDraftNow(
     options: {
@@ -411,6 +511,7 @@ export function useAutosavedTextDraft(props: {
     }
     const enteredEditGeneration = editGeneration.current;
     const run = async (): Promise<void> => {
+      props.localBuffer.materializePendingDraft();
       if (
         enteredEditGeneration <= blockedEditGeneration.current &&
         !props.localBuffer.getSnapshot().dirty
@@ -441,6 +542,7 @@ export function useAutosavedTextDraft(props: {
         publishOwnedUnmountDraft(props.localBuffer, options.textSnapshot, localSource.current);
       }
       const issuedBaseRequestId = baseContentRequestId.current;
+      const issuedEditGeneration = editGeneration.current;
       unsavedDraft.current = false;
       if (!unmounted.current) setSaveState(SAVING);
       let issuedText: string | null = null;
@@ -485,7 +587,7 @@ export function useAutosavedTextDraft(props: {
           if (!unmounted.current)
             setSaveState(saveProblem("error", "dohc could not confirm the file was saved."));
           if (options.rejectOnError) {
-            throw new Error("dohc cannot save this draft without a content hash.");
+            throw new Error("dohc cannot save this draft without the current file version.");
           }
           return;
         }
@@ -522,10 +624,15 @@ export function useAutosavedTextDraft(props: {
           }
           return;
         }
-        // A user can keep typing while this write is in flight. Never repaint
+        // A user can keep typing while this write is in flight, and a lazy
+        // draft does not change the text until it is serialized. Never repaint
         // that newer draft with the older text that just reached disk.
-        if (!unmounted.current && latestDraft.current === text) {
+        if (unmounted.current) return;
+        if (editGeneration.current === issuedEditGeneration && latestDraft.current === text) {
           setDraft(text);
+          setSaveState(SAVED_HERE);
+          onReplaced.current?.(text, "written");
+        } else if (!unsavedDraft.current) {
           setSaveState(SAVED_HERE);
         }
       } catch (error) {
@@ -563,16 +670,37 @@ export function useAutosavedTextDraft(props: {
   }
 
   async function saveNow(): Promise<void> {
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
     await writeDraftNow();
   }
   saveNowRef.current = saveNow;
 
-  function scheduleSave(next: string) {
+  // A string is the whole draft. A function is a lazy draft: the surface's
+  // editor serializes it only when something needs the text.
+  function scheduleSave(next: string | (() => string)) {
+    if (typeof next === "function") {
+      lazyDraftBuffer.current = props.localBuffer;
+      props.localBuffer.setPendingDraft({
+        source: localSource.current,
+        materialize: () => {
+          latestDraft.current = next();
+          return latestDraft.current;
+        },
+      });
+      editGeneration.current += 1;
+      armSave();
+      return;
+    }
     // A busy renderer can deliver an edit before the effect above accepts the
     // read this surface already shows. Once the edit marks the draft unsaved,
     // that effect never accepts it, and the draft has no baseline to save
-    // against. An edit of exactly that read's text accepts it first.
+    // against. An edit of exactly that read's text accepts it first. A held
+    // surface accepts its read while opening and never mid-edit.
     if (
+      !props.holdReads &&
       !switchReadPendingRef.current &&
       !staleBaseline.current &&
       latestDraft.current === latestSnapshot.current.body
@@ -594,8 +722,13 @@ export function useAutosavedTextDraft(props: {
     }
     setDraft(next);
     latestDraft.current = next;
+    props.localBuffer.clearPendingDraft(localSource.current);
     props.localBuffer.publishDraft(next, localSource.current);
     editGeneration.current += 1;
+    armSave();
+  }
+
+  function armSave() {
     // Deliberately not gated on writesBlocked(): swallowing the keystroke here
     // would lose it silently when the reread lands and the sync effect
     // repaints. It arms as normal, the write seams refuse it, and the capture
@@ -661,13 +794,13 @@ export function useAutosavedTextDraft(props: {
       ) {
         props.switchUnresyncedRef.current = false;
       }
+      const text = localBuffer.materializePendingDraft() ?? latestDraft.current;
       if (writesBlocked()) {
         unsavedDraft.current = false;
-        captureOrphanedDraft(workspaceId, path, latestDraft.current);
+        captureOrphanedDraft(workspaceId, path, text);
         retireAfterSettlement();
         return;
       }
-      const text = latestDraft.current;
       const operationSettlement = flushInFlight.current;
       void writeDraftNow({
         textSnapshot: text,
@@ -699,6 +832,7 @@ export function useAutosavedTextDraft(props: {
       }
       flushBarrier.current = true;
       const startedAfterUnmount = unmounted.current;
+      props.localBuffer.materializePendingDraft();
       const localWritePending = writersLive.current > 0;
       const flush = (async () => {
         try {
@@ -763,5 +897,34 @@ export function useAutosavedTextDraft(props: {
     saveNow,
     getDraft: () => latestDraft.current,
     valueRevision: valueRevision.current,
+    hasUnsavedDraft: () => unsavedDraft.current,
+    // Serializes a pending lazy draft, any pane's, into the text shown here.
+    // Returns that text, or null when nothing was pending.
+    materializeDraft: (): string | null => {
+      const text = props.localBuffer.materializePendingDraft();
+      if (text !== null) latestDraft.current = text;
+      setDraft(latestDraft.current);
+      return text;
+    },
+    // On focus: show another pane's newer draft before this pane edits.
+    takeSharedDraft: () => {
+      const owner = props.localBuffer.getPendingDraftSource();
+      if (owner !== null && owner !== localSource.current) {
+        props.localBuffer.materializePendingDraft();
+      }
+      const shared = props.localBuffer.getSnapshot();
+      if (
+        !shared.initialized ||
+        shared.source === null ||
+        shared.source === localSource.current ||
+        shared.body === latestDraft.current
+      ) {
+        return;
+      }
+      latestDraft.current = shared.body;
+      valueRevision.current += 1;
+      setDraft(shared.body);
+      onReplaced.current?.(shared.body, "peer");
+    },
   };
 }

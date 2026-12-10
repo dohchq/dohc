@@ -12,7 +12,11 @@ import {
   acquireSharedLocalDocument,
   resetSharedLocalDocumentsForTests,
 } from "./sharedLocalDocument";
-import { useAutosavedTextDraft, type DraftFlush } from "./useAutosavedTextDraft";
+import {
+  AUTOSAVE_DEBOUNCE_MS,
+  useAutosavedTextDraft,
+  type DraftFlush,
+} from "./useAutosavedTextDraft";
 import {
   EDITOR_WRITE_STALL_MS,
   hasPendingEditorDrafts,
@@ -412,6 +416,179 @@ describe("useAutosavedTextDraft", () => {
       });
       recovery.unmount();
     }
+  });
+
+  it.each([
+    ["the file it wrote", "typed", "typed-hash", "saved-here", [], {}],
+    ["another change", "outside", "outside-hash", "error", ["typed"], {}],
+    [
+      "another change that lands read-only",
+      "outside",
+      "outside-hash",
+      "error",
+      ["typed"],
+      { holdReads: { editing: false, live: false }, disabled: true },
+    ],
+  ])(
+    "holds reads while a held surface edits, and checks a raced write against %s",
+    async (_, body, contentHash, saveState, setAside, landing) => {
+      const writeWorkspaceText = vi
+        .fn<DohcDesktopBridge["writeWorkspaceText"]>()
+        .mockResolvedValue({ status: "written", contentHash: "typed-hash" });
+      vi.stubGlobal("dohcDesktop", { ...disk.calls, platform: "linux", writeWorkspaceText });
+      const document = documentProps("workspace", "page.md", "disk");
+      const onReplaced = vi.fn();
+      const recovery = renderHook(() => useOrphanedDrafts("workspace", "page.md"));
+      const editing = {
+        ...document,
+        holdReads: { editing: true, live: false },
+        disabled: false,
+        onReplaced,
+      };
+      const read = (requestId: number, text: string, hash: string) => ({
+        body: text,
+        contentHash: hash,
+        contentRequestId: requestId,
+        latestContentRequestId: requestId,
+        contentReadTicket: document.localBuffer.beginRead(),
+      });
+      const editor = renderHook(useAutosavedTextDraft, { initialProps: editing });
+      try {
+        editor.rerender({ ...editing, ...read(2, "landed", "landed-hash") });
+        expect(editor.result.current.draft).toBe("disk");
+        editor.rerender({
+          ...editing,
+          ...read(2, "landed", "landed-hash"),
+          holdReads: { editing: false, live: false },
+        });
+        expect(editor.result.current.draft).toBe("landed");
+        expect(onReplaced).toHaveBeenLastCalledWith("landed", "read");
+
+        act(() => editor.result.current.setDraft("typed"));
+        editor.rerender({
+          ...editing,
+          ...read(2, "landed", "landed-hash"),
+          latestContentRequestId: 3,
+        });
+        await act(async () => editor.result.current.saveNow());
+        expect(editor.result.current.saveState.kind).toBe("saving");
+        expect(document.refreshAfterConflict).toHaveBeenCalledOnce();
+        onReplaced.mockClear();
+        // The write raced read 3, so it asked for read 4 to check against.
+        editor.rerender({ ...editing, ...read(4, body, contentHash), ...landing });
+
+        expect(editor.result.current.saveState.kind).toBe(saveState);
+        expect(editor.result.current.draft).toBe(body);
+        await waitFor(() =>
+          expect(recovery.result.current.map((draft) => draft.text)).toEqual(setAside),
+        );
+        expect(onReplaced).toHaveBeenCalledTimes(setAside.length);
+      } finally {
+        editor.unmount();
+        recovery.unmount();
+      }
+    },
+  );
+
+  it("serializes a lazy draft once, when it is written", async () => {
+    vi.useFakeTimers();
+    const writeWorkspaceText = vi
+      .fn<DohcDesktopBridge["writeWorkspaceText"]>()
+      .mockResolvedValue({ status: "written", contentHash: "saved" });
+    vi.stubGlobal("dohcDesktop", { ...disk.calls, platform: "linux", writeWorkspaceText });
+    const serialize = vi.fn(() => "rich text");
+    const editor = renderHook(useAutosavedTextDraft, {
+      initialProps: documentProps("workspace", "page.md", "disk"),
+    });
+    try {
+      act(() => editor.result.current.setDraft(serialize));
+      act(() => editor.result.current.setDraft(serialize));
+      expect(serialize).not.toHaveBeenCalled();
+      expect(editor.result.current.saveState.kind).toBe("saving");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AUTOSAVE_DEBOUNCE_MS);
+      });
+      expect(serialize).toHaveBeenCalledOnce();
+      expect(writeWorkspaceText).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ text: "rich text" }),
+      );
+      expect(editor.result.current.draft).toBe("rich text");
+      expect(editor.result.current.saveState.kind).toBe("saved-here");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sets a lazy draft aside when the version it was typed on closes", async () => {
+    vi.stubGlobal("dohcDesktop", { ...disk.calls, platform: "linux", writeWorkspaceText: vi.fn() });
+    const document = documentProps("workspace", "page.md", "disk");
+    const { buffer: switched, release } = acquireSharedLocalDocument(
+      documentVersionKey("workspace", "page.md", 2),
+    );
+    releases.push(release);
+    const recovery = renderHook(() => useOrphanedDrafts("workspace", "page.md"));
+    const editor = renderHook(useAutosavedTextDraft, {
+      initialProps: { ...document, reopenKey: 0, disabled: false },
+    });
+    act(() => editor.result.current.setDraft(() => "rich text"));
+    editor.rerender({ ...document, reopenKey: 1, localBuffer: switched, disabled: true });
+    await waitFor(() =>
+      expect(recovery.result.current).toEqual([expect.objectContaining({ text: "rich text" })]),
+    );
+    recovery.unmount();
+  });
+
+  it("resyncs a held surface when the switched version lands read-only", async () => {
+    vi.stubGlobal("dohcDesktop", { ...disk.calls, platform: "linux", writeWorkspaceText: vi.fn() });
+    const document = documentProps("workspace", "page.md", "disk");
+    const onReplaced = vi.fn();
+    const recovery = renderHook(() => useOrphanedDrafts("workspace", "page.md"));
+    const held = {
+      ...document,
+      holdReads: { editing: true, live: false },
+      onReplaced,
+      switchReadPending: true,
+      disabled: false,
+    };
+    const editor = renderHook(useAutosavedTextDraft, { initialProps: held });
+    act(() => editor.result.current.setDraft("typed during the switch"));
+    editor.rerender({
+      ...held,
+      switchReadPending: false,
+      disabled: true,
+      body: "switched",
+      contentHash: "switched-hash",
+      contentRequestId: 2,
+      latestContentRequestId: 2,
+      contentReadTicket: document.localBuffer.beginRead(),
+    });
+    expect(editor.result.current.draft).toBe("switched");
+    expect(editor.result.current.hasUnsavedDraft()).toBe(false);
+    expect(onReplaced).toHaveBeenLastCalledWith("switched", "read");
+    await waitFor(() =>
+      expect(recovery.result.current).toEqual([
+        expect.objectContaining({ text: "typed during the switch" }),
+      ]),
+    );
+    recovery.unmount();
+  });
+
+  it("sets a lazy draft aside on unmount while the parent refuses writes", async () => {
+    const writeWorkspaceText = vi.fn();
+    vi.stubGlobal("dohcDesktop", { ...disk.calls, platform: "linux", writeWorkspaceText });
+    const writesRefusedRef = { current: false };
+    const recovery = renderHook(() => useOrphanedDrafts("workspace", "page.md"));
+    const editor = renderHook(useAutosavedTextDraft, {
+      initialProps: { ...documentProps("workspace", "page.md", "disk"), writesRefusedRef },
+    });
+    act(() => editor.result.current.setDraft(() => "rich text"));
+    writesRefusedRef.current = true;
+    editor.unmount();
+    expect(writeWorkspaceText).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(recovery.result.current).toEqual([expect.objectContaining({ text: "rich text" })]),
+    );
+    recovery.unmount();
   });
 });
 
