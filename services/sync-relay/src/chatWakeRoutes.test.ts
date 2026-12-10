@@ -33,8 +33,8 @@ const wakeOf = (messageId: string, name = "claude", generation = 1) =>
 
 async function relay() {
   const storage = await testStorage();
-  storage.claimWorkspace({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
-  storage.claimWorkspace({ workspaceId: "bens", ownerUserId: "ben", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "bens", ownerUserId: "ben", createdAtMs: 1 });
   // `Bearer session:<user>:<session>` is a valid sign-in, under `rename` while it is set. `holdSession(n)` holds the
   // nth sign-in check from now until its release.
   let rename: string | null = null;

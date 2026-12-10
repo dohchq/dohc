@@ -218,7 +218,7 @@ function fixture(
     ),
   };
   const storage = {
-    workspaceOwner: () => "owner",
+    workspaces: { owner: () => "owner" },
     resolveCurrentLiveDocumentBinding: () => ({
       kind: "current",
       host,

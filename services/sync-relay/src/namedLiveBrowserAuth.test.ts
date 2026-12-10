@@ -33,7 +33,7 @@ function fixture(
   const storage = {
     getShare: (id: string) => (id === currentShare.shareId ? currentShare : null),
     getShareGrant: vi.fn((id: string) => (id === currentGrant.grantId ? currentGrant : null)),
-    workspaceIsOwnedBy: () => true,
+    workspaces: { isOwnedBy: () => true },
     findChannelCreateKind: () => null,
   };
   return {

@@ -333,7 +333,7 @@ export function createDatasetRoutes(
     if (route.action === "import") {
       if (!route.transferId || !["GET", "POST"].includes(request.method))
         throw relayError("method_not_allowed");
-      if (!storage.workspaceIsOwnedBy(route.workspaceId, auth.userId)) throw notFound();
+      if (!storage.workspaces.isOwnedBy(route.workspaceId, auth.userId)) throw notFound();
       if (new URL(request.url).search) throw badRequest("Dataset imports do not accept a query.");
       const scope = {
         workspaceId: route.workspaceId,
@@ -408,7 +408,7 @@ export function createDatasetRoutes(
           try {
             for (;;) {
               signal.throwIfAborted();
-              if (!storage.workspaceIsOwnedBy(scope.workspaceId, auth.userId)) throw notFound();
+              if (!storage.workspaces.isOwnedBy(scope.workspaceId, auth.userId)) throw notFound();
               const item = await reader.read();
               signal.throwIfAborted();
               // Bound idle receipt, then give installation its own deadline.
@@ -485,7 +485,7 @@ export function createDatasetRoutes(
     const signal = AbortSignal.any([request.signal, storage.unavailable, deadline]);
     const scope = { workspaceId: route.workspaceId, datasetId: route.datasetId! };
     // Read before admission, so a slow sender holds no slot.
-    const owner = !auth.grantId && storage.workspaceIsOwnedBy(scope.workspaceId, auth.userId);
+    const owner = !auth.grantId && storage.workspaces.isOwnedBy(scope.workspaceId, auth.userId);
     const { raw, requestBytes } = read
       ? { raw: undefined, requestBytes: undefined }
       : await json(request, signal, datasetRequestBytes(route.action, owner));
@@ -494,7 +494,7 @@ export function createDatasetRoutes(
         dataset: JSON.stringify([route.workspaceId, route.datasetId ?? "catalog"]),
         participant: auth.userId,
         organizer:
-          storage.workspaceIsOwnedBy(route.workspaceId, auth.userId) ||
+          storage.workspaces.isOwnedBy(route.workspaceId, auth.userId) ||
           host.memberAdmin(auth, route.workspaceId),
       },
       route.action,
@@ -530,11 +530,11 @@ export function createDatasetRoutes(
           return host.trace(auth, { ...scope, limit: page.limit });
         }
         if (route.action === "deletion-status") {
-          if (!storage.workspaceIsOwnedBy(scope.workspaceId, auth.userId)) throw notFound();
+          if (!storage.workspaces.isOwnedBy(scope.workspaceId, auth.userId)) throw notFound();
           return host.deletionStatus(auth, scope);
         }
         if (route.action === "delete-preview") {
-          if (!storage.workspaceIsOwnedBy(scope.workspaceId, auth.userId)) throw notFound();
+          if (!storage.workspaces.isOwnedBy(scope.workspaceId, auth.userId)) throw notFound();
           if (page.limit !== undefined && page.limit > 100)
             throw badRequest("Invalid deletion preview page size.");
           return host.deletePreview(auth, { ...scope, ...page });
@@ -610,7 +610,7 @@ export function createDatasetRoutes(
             : host.reconcileAttempt(auth, input);
         }
         if (route.action === "delete") {
-          if (!storage.workspaceIsOwnedBy(scope.workspaceId, auth.userId)) throw notFound();
+          if (!storage.workspaces.isOwnedBy(scope.workspaceId, auth.userId)) throw notFound();
           const body = record(raw, ["expected", "reviewToken", "acknowledge"]);
           if (body.acknowledge !== true)
             throw badRequest("Permanent deletion requires acknowledgment.");
@@ -823,7 +823,7 @@ export function createDatasetRoutes(
           const agent = owningAgent(body.agent);
           if (
             agent &&
-            (auth.grantId || !storage.workspaceIsOwnedBy(scope.workspaceId, auth.userId))
+            (auth.grantId || !storage.workspaces.isOwnedBy(scope.workspaceId, auth.userId))
           )
             throw notFound();
           const named = request.headers.get(APP_BACKEND_CATCH_UP_HEADER);
@@ -852,7 +852,7 @@ export function createDatasetRoutes(
           // needs no other request. Only the owner reads the journal, as on the copy's routes.
           if (
             after === undefined ||
-            !storage.workspaceIsOwnedBy(scope.workspaceId, auth.userId) ||
+            !storage.workspaces.isOwnedBy(scope.workspaceId, auth.userId) ||
             auth.grantId
           )
             return invocationResponse(result);
@@ -949,7 +949,7 @@ export function createDatasetRoutes(
         error instanceof RelayError &&
         error.code === "not_found" &&
         GOVERNANCE_ACTIONS.includes(route.action) &&
-        !storage.workspaceIsOwnedBy(route.workspaceId, auth.userId) &&
+        !storage.workspaces.isOwnedBy(route.workspaceId, auth.userId) &&
         storage.workspaceRoleOf(route.workspaceId, auth.userId)?.role !== "admin"
       )
         throw relayError("members_forbidden");

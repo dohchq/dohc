@@ -103,7 +103,7 @@ function directShareInput(
 
 function claimStorageWorkspace(storage: SyncRelayStorage): void {
   expect(
-    storage.claimWorkspace({
+    storage.workspaces.claim({
       workspaceId: WORKSPACE,
       ownerUserId: GRANTER,
       createdAtMs: 1_000,

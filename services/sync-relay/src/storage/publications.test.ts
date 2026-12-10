@@ -89,8 +89,8 @@ afterEach(() => {
   for (const close of cleanups.splice(0).reverse()) close();
 });
 function seed(storage: SyncRelayStorage, paths = ["app", "shared"]) {
-  storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
-  storage.claimWorkspace({ workspaceId: "other", ownerUserId: "other-owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "other", ownerUserId: "other-owner", createdAtMs: 1 });
   storage.createShare({
     share: {
       shareId: "s",
@@ -396,7 +396,7 @@ it("publishes through authenticated bounded HTTP and withdraws without disclosin
   expect(published.createdAtMs).toBe(20);
   const path = `w/app-publications/${published.publicationId}`;
   expect((await f.http(path)).status).toBe(200);
-  f.storage.claimWorkspace({ workspaceId: "same-owner", ownerUserId: "owner", createdAtMs: 1 });
+  f.storage.workspaces.claim({ workspaceId: "same-owner", ownerUserId: "owner", createdAtMs: 1 });
   expect((await f.http(`same-owner/app-publications/${published.publicationId}`)).status).toBe(404);
   expect(
     (
@@ -817,7 +817,7 @@ it("holds the owner's app publishing after a takedown until the operator lifts t
       })
     ).status,
   ).toBe(409);
-  f.storage.claimWorkspace({ workspaceId: "moved", ownerUserId: "owner", createdAtMs: 1 });
+  f.storage.workspaces.claim({ workspaceId: "moved", ownerUserId: "owner", createdAtMs: 1 });
   const moved = { ...request(), ...addShare(f.storage, "moved", "moved") };
   expect(() => f.storage.publishAppPublication(moved)).toThrow(held);
   const elsewhere = { ...request(), ...addShare(f.storage, "other", "elsewhere", "other-owner") };

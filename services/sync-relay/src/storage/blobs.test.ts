@@ -19,7 +19,7 @@ const orphan = "f".repeat(64);
 async function fixture() {
   const storage = await testStorage({ blobGraceMs: 100 });
   for (const workspaceId of ["w", "other"]) {
-    storage.claimWorkspace({ workspaceId, ownerUserId: "owner", createdAtMs: 1 });
+    storage.workspaces.claim({ workspaceId, ownerUserId: "owner", createdAtMs: 1 });
   }
   const db = (storage as StorageContext).db;
   const put = (sha256: string, createdAtMs = 1, workspaceId = "w") =>

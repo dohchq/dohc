@@ -17,6 +17,7 @@ import type {
   SyncRelayLinkCredentialRow,
   SyncRelayShareGrantRow,
 } from "./storage";
+import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 
 export const LINK_BEARER_BYTES = 32;
 export const LINK_HANDOFF_CODE_BYTES = 32;
@@ -302,12 +303,9 @@ export interface ValidatedLinkCapability {
 export function validateLinkCapability(input: {
   storage: Pick<
     SyncRelayStorage,
-    | "findLinkSessionByCapabilityHash"
-    | "getShare"
-    | "getShareGrant"
-    | "workspaceIsOwnedBy"
-    | "findChannelCreateKind"
-  >;
+    "findLinkSessionByCapabilityHash" | "getShare" | "getShareGrant" | "findChannelCreateKind"
+  > &
+    WorkspaceOwnerCheck;
   capabilityToken: string;
   linkKey: BinaryLike;
   nowMs: number;

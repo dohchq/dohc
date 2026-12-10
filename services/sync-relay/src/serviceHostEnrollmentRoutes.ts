@@ -53,7 +53,7 @@ export function serviceHostSharePaths(
     !share ||
     share.workspaceId !== input.workspaceId ||
     share.granterUserId !== input.ownerUserId ||
-    !storage.workspaceIsOwnedBy(input.workspaceId, input.ownerUserId) ||
+    !storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId) ||
     !selector ||
     !isLiveEditShareSelector(selector) ||
     !canonicalLiveSelector(share, selector)
@@ -429,7 +429,7 @@ export function serviceHostReadiness(options: {
 }) {
   const { storage, history, host, activation } = options;
   const changed = (row: ServiceHostEnrollment) =>
-    !storage.workspaceIsOwnedBy(row.workspaceId, row.ownerUserId) ||
+    !storage.workspaces.isOwnedBy(row.workspaceId, row.ownerUserId) ||
     storage.verifyWorkspaceIdentity(row) !== "matched";
   // Nothing its owner does, not even a Pause or Stop, continues a document
   // whose hosted replica diverged. Its store stays for the operator.
@@ -638,7 +638,7 @@ export function createServiceHostEnrollmentRoutes(options: {
         request.signal.throwIfAborted();
         if (
           actor.workspaceId !== workspaceId ||
-          !storage.workspaceIsOwnedBy(workspaceId, actor.userId)
+          !storage.workspaces.isOwnedBy(workspaceId, actor.userId)
         )
           throw notFound();
       };
@@ -872,7 +872,7 @@ export function createServiceHostEnrollmentRoutes(options: {
           });
         // Stop waits for the host to deliver the document's edits and block new ones.
         const objectId =
-          input.retire !== true || !storage.workspaceIsOwnedBy(workspaceId, actor.userId)
+          input.retire !== true || !storage.workspaces.isOwnedBy(workspaceId, actor.userId)
             ? undefined
             : ((input.objectId as string | undefined) ??
               storage.readServiceHostEnrollment(workspaceId, input.path)?.objectId);

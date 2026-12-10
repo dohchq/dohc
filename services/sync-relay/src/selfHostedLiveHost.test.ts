@@ -816,7 +816,7 @@ it("keeps a diverged store in place and its workspace detached across passes and
     ownerUserId = "owner-2",
     shareId = "share-2",
     path = "docs/other.md";
-  f.storage.claimWorkspace({ workspaceId, ownerUserId, createdAtMs: 1 });
+  f.storage.workspaces.claim({ workspaceId, ownerUserId, createdAtMs: 1 });
   f.storage.claimWorkspaceIdentity({
     workspaceId,
     replicationEpoch: "epoch-2",
@@ -997,7 +997,7 @@ it("adds another owner's workspace with a separate root and scoped credential", 
     ownerUserId = "owner-2",
     shareId = "share-2",
     path = "docs/other.md";
-  f.storage.claimWorkspace({ workspaceId, ownerUserId, createdAtMs: 1 });
+  f.storage.workspaces.claim({ workspaceId, ownerUserId, createdAtMs: 1 });
   f.storage.claimWorkspaceIdentity({
     workspaceId,
     replicationEpoch: "epoch-2",
@@ -1028,7 +1028,7 @@ it("removes a deleted account's hosted stores, parked state and markers on a run
   await f.waitUpdate(["docs/a.md"]);
   const sibling = "workspace-3",
     path = "docs/other.md";
-  f.storage.claimWorkspace({ workspaceId: sibling, ownerUserId: "owner-1", createdAtMs: 1 });
+  f.storage.workspaces.claim({ workspaceId: sibling, ownerUserId: "owner-1", createdAtMs: 1 });
   f.storage.claimWorkspaceIdentity({
     workspaceId: sibling,
     replicationEpoch: "epoch",

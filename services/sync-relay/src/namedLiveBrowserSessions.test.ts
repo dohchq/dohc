@@ -61,7 +61,7 @@ function fixture(
   const storage = {
     getShare: (id: string) => shares.get(id) ?? null,
     getShareGrant: vi.fn((id: string) => grants.get(id) ?? null),
-    workspaceIsOwnedBy: () => true,
+    workspaces: { isOwnedBy: () => true },
     findChannelCreateKind: () => null,
   };
   const resolveActor = vi.fn<ResolveActor>(async (request, workspaceId) => {

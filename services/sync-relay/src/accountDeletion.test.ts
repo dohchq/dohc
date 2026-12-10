@@ -827,7 +827,7 @@ async function fixture() {
           .all()
           .map((row) => row.inviter_user_id),
       ).toEqual(["other"]);
-      expect(storage.workspaceIsOwnedBy(otherWorkspace, "other")).toBe(true);
+      expect(storage.workspaces.isOwnedBy(otherWorkspace, "other")).toBe(true);
       expect(
         storage.db
           .prepare("SELECT body FROM sync_relay_share_discussion_messages WHERE share_id=?")
@@ -914,7 +914,7 @@ it("refuses account, link, and service access while runtime purge is pending", a
   const f = await fixture();
   const deletion = f.manager();
   deletion.fence(deleted, email);
-  expect(f.storage.workspaceIsOwnedBy(workspace, deleted)).toBe(false);
+  expect(f.storage.workspaces.isOwnedBy(workspace, deleted)).toBe(false);
   expect(f.storage.currentServiceHostWorkspace(workspace)).toBeNull();
   expect(f.serviceAccess()).toBeNull();
   expect((await f.h(request(deleted, "/sync/" + workspace + "/log"))).status).toBe(404);

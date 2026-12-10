@@ -158,7 +158,7 @@ export function approveAppCollection(storage: StorageContext, input: ApproveAppC
       !row ||
       row.workspace_id !== input.workspaceId ||
       row.owner_user_id !== input.ownerUserId ||
-      !storage.workspaceIsOwnedBy(input.workspaceId, input.ownerUserId)
+      !storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)
     )
       throw notFound();
     const revision = Number(row.authority_revision);

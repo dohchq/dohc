@@ -99,7 +99,6 @@ import type { StorageContext } from "./storage/context";
 import type { LiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
 import { liveRoomPaused } from "./storage/liveRoomPauses";
 import type { SyncRelayStorage } from "./storage/types";
-import { workspaceOwner } from "./storage/workspaces";
 
 export type NamedLiveConfig = ReturnType<typeof parseNamedLiveConfig>;
 type RelayApplication = ReturnType<typeof createSyncRelayHandler>;
@@ -714,7 +713,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
       validate: namedLiveConfig.validate,
       // A room saves as the workspace's owner, whoever is connected.
       async openSaver(document, signal) {
-        const ownerUserId = workspaceOwner(storage as StorageContext, document.workspaceId);
+        const ownerUserId = storage.workspaces.owner(document.workspaceId);
         if (!ownerUserId) throw new Error("The workspace has no owner.");
         const current = storage.resolveCurrentLiveDocumentBinding({
           document,

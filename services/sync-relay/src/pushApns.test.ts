@@ -155,7 +155,7 @@ async function relay(people: Array<[string, string]> = [["owner", "Kim"]]) {
   };
   for (const [userId, name] of people) {
     const workspaceId = `w-${userId}`;
-    storage.claimWorkspace({ workspaceId, ownerUserId: userId, createdAtMs: 1 });
+    storage.workspaces.claim({ workspaceId, ownerUserId: userId, createdAtMs: 1 });
     append(
       workspaceId,
       [

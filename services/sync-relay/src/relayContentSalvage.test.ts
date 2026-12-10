@@ -68,7 +68,7 @@ it("exports stale snapshot files without continuity and preserves original evide
   const text = "# Recoverable work\n",
     binary = Buffer.from([0, 1, 254, 255]);
   try {
-    live.storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+    live.storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
     live.storage.putBlob({
       workspaceId: "w",
       sha256: sha256(text),
@@ -130,7 +130,7 @@ it("exports stale snapshot files without continuity and preserves original evide
   }
   await backupRelayDeployment(f.configPath, directory);
   const newer = openRelayDeployment(f.configPath);
-  newer.storage.claimWorkspace({ workspaceId: "later", ownerUserId: "owner", createdAtMs: 2 });
+  newer.storage.workspaces.claim({ workspaceId: "later", ownerUserId: "owner", createdAtMs: 2 });
   newer.storage.close();
   await expect(checkRelayBackup(f.configPath, directory)).rejects.toThrow(/continuity/);
   // Disaster salvage reads only the backup. It does not need or recreate authority.

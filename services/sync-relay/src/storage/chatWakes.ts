@@ -393,13 +393,7 @@ export function replaceChatRunners(
   },
 ): boolean {
   return storage.tx(() => {
-    if (
-      !storage.db
-        .prepare("SELECT 1 FROM sync_relay_workspaces WHERE workspace_id = ? AND owner_user_id = ?")
-        .get(input.workspaceId, input.accountId)
-    ) {
-      return false;
-    }
+    if (!storage.workspaces.isOwnedBy(input.workspaceId, input.accountId)) return false;
     storage.db
       .prepare(
         "DELETE FROM sync_relay_chat_runners WHERE workspace_id = ? AND account_id = ? AND install_id = ?",

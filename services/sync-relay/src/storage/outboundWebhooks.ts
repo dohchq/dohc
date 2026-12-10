@@ -1,5 +1,4 @@
 import { MAX_WORKSPACE_HTTP_APPROVALS } from "@dohc/workspace-contracts/http-step-approvals";
-import { accountIsFenced, workspaceIsDeleted } from "./accountDeletion";
 import type { StorageContext } from "./context";
 import type { SqliteDb } from "./types";
 import { assertWorkspaceQuota } from "./workspaces";
@@ -135,22 +134,6 @@ export function initializeOutboundWebhookSchema(db: SqliteDb): void {
   `);
 }
 
-function ownerMayMutateWorkspace(
-  storage: StorageContext,
-  workspaceId: string,
-  ownerUserId: string,
-): boolean {
-  if (accountIsFenced(storage, ownerUserId) || workspaceIsDeleted(storage, workspaceId)) {
-    return false;
-  }
-  const row = storage.db
-    .prepare(
-      "SELECT 1 FROM sync_relay_workspaces WHERE workspace_id = ? AND owner_user_id = ? LIMIT 1",
-    )
-    .get(workspaceId, ownerUserId);
-  return row !== undefined;
-}
-
 export function listWorkspaceHttpStepApprovals(
   storage: StorageContext,
   workspaceId: string,
@@ -194,7 +177,7 @@ export function approveWorkspaceHttpStep(
 ): ApproveWorkspaceHttpStepResult {
   const now = Math.trunc(input.nowMs);
   return storage.tx(() => {
-    if (!ownerMayMutateWorkspace(storage, input.workspaceId, input.ownerUserId)) {
+    if (!storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)) {
       return { ok: false, reason: "unauthorized" };
     }
     storage.db
@@ -293,7 +276,7 @@ export function reserveWorkspaceHttpDispatch<Refusal = never>(
   const now = Math.trunc(input.nowMs);
   const cutoff = Math.max(0, now - HTTP_DISPATCH_RETENTION_MS);
   return storage.tx(() => {
-    if (!ownerMayMutateWorkspace(storage, input.workspaceId, input.ownerUserId)) {
+    if (!storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)) {
       return { ok: false, reason: "unauthorized" };
     }
     if (input.beforeReserve) {

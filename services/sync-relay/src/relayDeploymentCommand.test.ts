@@ -92,7 +92,7 @@ it("initializes a fresh deployment once and preserves it on a repeated command",
   const { storage } = openRelayDeployment(target.config);
   try {
     expect(
-      storage.claimWorkspace({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 }),
+      storage.workspaces.claim({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 }),
     ).toBe("created");
   } finally {
     storage.close();
@@ -101,7 +101,7 @@ it("initializes a fresh deployment once and preserves it on a repeated command",
   expect(await readFile(target.config)).toEqual(before);
   const reopened = openRelayDeployment(target.config).storage;
   try {
-    expect(reopened.workspaceIsOwnedBy("workspace", "owner")).toBe(true);
+    expect(reopened.workspaces.isOwnedBy("workspace", "owner")).toBe(true);
   } finally {
     reopened.close();
   }

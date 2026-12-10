@@ -181,7 +181,7 @@ export async function createPresenceFixture(options: {
   };
   try {
     assert.equal(
-      storage.claimWorkspace({
+      storage.workspaces.claim({
         workspaceId: workspace.workspaceId,
         ownerUserId: owner,
         createdAtMs: Date.now(),

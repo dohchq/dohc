@@ -38,7 +38,7 @@ async function fixture(
   maxPendingRequests = limits.maxPendingRequests,
 ) {
   const storage = await testStorage();
-  storage.claimWorkspace({ workspaceId, ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId, ownerUserId: "owner", createdAtMs: 1 });
   storage.appendLogBatch({
     workspaceId,
     originId: "owner",

@@ -87,7 +87,7 @@ const startReplicas = (options: AutomationOptions) =>
 
 async function relay() {
   const storage = await testStorage();
-  storage.claimWorkspace({ workspaceId: WORKSPACE, ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: WORKSPACE, ownerUserId: "owner", createdAtMs: 1 });
   storage.claimWorkspaceIdentity({
     workspaceId: WORKSPACE,
     replicationEpoch: "epoch-1",
@@ -1015,7 +1015,7 @@ describe("the automation replicas", () => {
 
   it("settles the phone's writes before removing every copy when copies are off, and keeps one whose receipts can't be read", async () => {
     const { storage, raw } = await relay();
-    storage.claimWorkspace({ workspaceId: "ledger", ownerUserId: "owner", createdAtMs: 1 });
+    storage.workspaces.claim({ workspaceId: "ledger", ownerUserId: "owner", createdAtMs: 1 });
     storage.claimWorkspaceIdentity({
       workspaceId: "ledger",
       replicationEpoch: "epoch",

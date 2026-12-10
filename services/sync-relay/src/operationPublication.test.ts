@@ -105,7 +105,7 @@ const lost = (stageKey: string, winnerMessageId: string) => ({
 
 async function relay() {
   const storage = await testStorage();
-  storage.claimWorkspace({ workspaceId: WORKSPACE, ownerUserId: OWNER, createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: WORKSPACE, ownerUserId: OWNER, createdAtMs: 1 });
   storage.claimWorkspaceIdentity({
     workspaceId: WORKSPACE,
     replicationEpoch: "epoch",

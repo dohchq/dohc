@@ -294,7 +294,7 @@ it("preserves native ACKs, accepted feed, and registration lifetime through the 
     const validate = validationExecutor.validator(validationPolicy);
     const { storage } = deployment;
     expect(
-      storage.claimWorkspace({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 }),
+      storage.workspaces.claim({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 }),
     ).toBe("created");
     expect(
       storage.provisionLiveHostControl({

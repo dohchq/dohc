@@ -3,15 +3,13 @@ import { authorizeShareGrantAction, type AuthorizedShareAction } from "./shareAu
 import { collectionEditSelector, coversCollectionFolder, type ShareSelector } from "./shareFilter";
 import { readCurrentShareGrant } from "./storage/currentShareGrant";
 import type { SyncRelayStorage } from "./storage/types";
+import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 
 type GrantStorage = Pick<
   SyncRelayStorage,
-  | "findChannelCreateKind"
-  | "getShare"
-  | "getShareGrant"
-  | "listActiveShareGrantsForRecipient"
-  | "workspaceIsOwnedBy"
->;
+  "findChannelCreateKind" | "getShare" | "getShareGrant" | "listActiveShareGrantsForRecipient"
+> &
+  WorkspaceOwnerCheck;
 
 /**
  * The caller's named Edit grant on a share, found before the request body is

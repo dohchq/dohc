@@ -339,7 +339,7 @@ it("keeps public submission separate from discovery and rejects forged cross-wor
   await expect(f.invoke(link, id(6), {}, publicationId)).rejects.toThrow();
   await expect(f.invoke(link, id(5), { name: "friend" })).rejects.toThrow();
   const otherOwner: AppBackendAuth = { kind: "named", workspaceId: "other", userId: "other-owner" };
-  f.storage.claimWorkspace({ workspaceId: "other", ownerUserId: "other-owner", createdAtMs: 1 });
+  f.storage.workspaces.claim({ workspaceId: "other", ownerUserId: "other-owner", createdAtMs: 1 });
   await expect(
     f.host.activate(otherOwner, { ...scope, revision, schemaSql, operationSource }),
   ).rejects.toThrow();
@@ -551,7 +551,7 @@ it("rejects cross-workspace grant targets and returns metadata quota on revocati
   expect(workspaceUsageBytes(f.storage, "w")).toBeGreaterThan(before);
   f.host.setDataGrant(owner, { ...scope, grantId: "helper-grant", grant: null });
   expect(workspaceUsageBytes(f.storage, "w")).toBe(before);
-  f.storage.claimWorkspace({ workspaceId: "other", ownerUserId: "other-owner", createdAtMs: 1 });
+  f.storage.workspaces.claim({ workspaceId: "other", ownerUserId: "other-owner", createdAtMs: 1 });
   f.storage.createShare({
     share: {
       shareId: "other-share",

@@ -301,7 +301,7 @@ it("uses registered callers, scopes authority, and preserves chain depth and rec
   expect(f.ledger.claims(automationId).claims).toHaveLength(1);
   expect(wake).toHaveBeenCalledWith("w", false);
   stop();
-  f.storage.claimWorkspace({ workspaceId: "other", ownerUserId: "owner", createdAtMs: 1 });
+  f.storage.workspaces.claim({ workspaceId: "other", ownerUserId: "owner", createdAtMs: 1 });
   const other = f.host.automations.workspace("other", "owner", f.lifetime.signal);
   await expect(other.invoke(context, input)).rejects.toThrow();
   expect(() => f.host.automations.workspace("w", "stranger", f.lifetime.signal)).toThrow();

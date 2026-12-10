@@ -253,7 +253,7 @@ describe("an automation's notices on this server", () => {
   let clock = 10_000;
   async function relay() {
     const storage = await testStorage();
-    storage.claimWorkspace({ workspaceId: WORKSPACE, ownerUserId: "owner", createdAtMs: clock });
+    storage.workspaces.claim({ workspaceId: WORKSPACE, ownerUserId: "owner", createdAtMs: clock });
     return storage;
   }
   function share(storage: SyncRelayStorage, recipientUserId: string, paths: string[]) {

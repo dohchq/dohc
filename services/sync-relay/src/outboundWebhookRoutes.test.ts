@@ -204,7 +204,7 @@ async function approveStep(
 
 async function setup(overrides: HandlerOverrides = {}) {
   const storage = (await testStorage()) as StorageContext;
-  storage.claimWorkspace({ workspaceId: WORKSPACE, ownerUserId: OWNER, createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: WORKSPACE, ownerUserId: OWNER, createdAtMs: 1 });
   const sent: SafeOutboundRequest[] = [];
   const handler = testHandler(storage, {
     resolvePhoneCapableAccountSession: resolveDesktopOrOtherSession,

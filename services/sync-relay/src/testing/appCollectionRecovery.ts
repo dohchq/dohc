@@ -92,7 +92,7 @@ if (phase === "prepare") {
   const { storage } = openRelayDeployment(configPath),
     context = storage as StorageContext;
   try {
-    storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+    storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
     storage.createShare({
       share: {
         shareId: "s",

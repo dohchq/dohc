@@ -65,7 +65,7 @@ const MAX_IDENTITY_BYTES = 512;
 export function createWorkspaceReplicationRoutes(
   storage: Pick<
     SyncRelayStorage,
-    | "claimWorkspace"
+    | "workspaces"
     | "claimWorkspaceIdentity"
     | "getWorkspaceBootstrap"
     | "rotateWorkspaceIdentity"
@@ -77,7 +77,6 @@ export function createWorkspaceReplicationRoutes(
     | "getWorkspaceIdentity"
     | "verifyWorkspaceIdentity"
     | "getEpochLogFloor"
-    | "workspaceIsOwnedBy"
     | "listWorkReferences"
     | "prepareWorkReferenceRegistration"
     | "deletedMessageCount"
@@ -97,10 +96,10 @@ export function createWorkspaceReplicationRoutes(
     if (request.method === "POST") {
       const input = await readJsonObject(request);
       const workspaceId = parseWorkspaceId(input.workspaceId);
-      // Parse before claimWorkspace mutates storage: a malformed partial
+      // Parse before workspaces.claim mutates storage: a malformed partial
       // identity must not reserve a brand-new workspace row.
       const identity = parseOptionalWorkspaceIdentity(input);
-      const result = storage.claimWorkspace({
+      const result = storage.workspaces.claim({
         workspaceId,
         ownerUserId: actor.userId,
         createdAtMs: nowMs(),
@@ -195,7 +194,7 @@ export function createWorkspaceReplicationRoutes(
         (route.serviceHost && workReferences.length)
       )
         throw notFound();
-      if (workReferences.length && !storage.workspaceIsOwnedBy(route.workspaceId, actor.userId))
+      if (workReferences.length && !storage.workspaces.isOwnedBy(route.workspaceId, actor.userId))
         throw notFound();
       let references;
       try {
@@ -407,7 +406,7 @@ export function createWorkspaceReplicationRoutes(
       // again: a session revoked during the wait learns nothing.
       await input.reauthenticate();
       input.guard();
-      if (!storage.workspaceIsOwnedBy(workspaceId, userId)) throw notFound();
+      if (!storage.workspaces.isOwnedBy(workspaceId, userId)) throw notFound();
       since = Math.max(
         input.requestedSince,
         enforceWorkspaceIdentity(storage, workspaceId, input.identity),

@@ -348,7 +348,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     if (
       auth.kind !== "named" ||
       auth.workspaceId !== workspaceId ||
-      !storage.workspaceIsOwnedBy(workspaceId, auth.userId)
+      !storage.workspaces.isOwnedBy(workspaceId, auth.userId)
     )
       throw notFound();
     const launch = auth.launch;
@@ -393,7 +393,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       auth.workspaceId === key.workspaceId &&
       !auth.agent &&
       !auth.launch &&
-      !storage.workspaceIsOwnedBy(key.workspaceId, auth.userId)
+      !storage.workspaces.isOwnedBy(key.workspaceId, auth.userId)
     ) {
       const standing = workspaceStanding(storage, key.workspaceId, auth.userId);
       if (
@@ -850,7 +850,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       !row ||
       row.active !== 1 ||
       (row.member_slug === null &&
-        !storage.workspaceIsOwnedBy(auth.workspaceId, String(row.owner_user_id)))
+        !storage.workspaces.isOwnedBy(auth.workspaceId, String(row.owner_user_id)))
     )
       throw notFound();
     const bytes = storage.getBlob(auth.workspaceId, String(row.manifest_sha256));
@@ -1147,7 +1147,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       return app(auth, request.workspaceId, request.datasetId, request.access.appId).authority;
     }
     if (auth.kind !== "named" || auth.workspaceId !== request.workspaceId) throw notFound();
-    if (storage.workspaceIsOwnedBy(auth.workspaceId, auth.userId))
+    if (storage.workspaces.isOwnedBy(auth.workspaceId, auth.userId))
       return auth.agent
         ? { ...owner(auth, auth.workspaceId), agent: auth.agent }
         : owner(auth, auth.workspaceId);
@@ -2431,7 +2431,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         current();
         const { workspaceId, publicationId } = input;
         return storage.readTx(() => {
-          if (!storage.workspaceIsOwnedBy(workspaceId, input.ownerUserId)) throw notFound();
+          if (!storage.workspaces.isOwnedBy(workspaceId, input.ownerUserId)) throw notFound();
           const row = storage.db
             .prepare(
               "SELECT * FROM sync_relay_app_publications p WHERE workspace_id=? AND publication_id=? AND owner_user_id=? AND audience='workspace' AND NOT EXISTS (SELECT 1 FROM sync_relay_member_apps m WHERE m.publication_id=p.publication_id)",

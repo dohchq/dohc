@@ -15,7 +15,7 @@ afterEach(closeTestStorages);
 
 async function fixture() {
   let storage = await testStorage();
-  storage.claimWorkspace({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 });
   const path = storagePath(storage);
   const raw = inspectDatabase(path);
   const binding = {

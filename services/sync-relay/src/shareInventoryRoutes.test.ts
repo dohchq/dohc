@@ -57,7 +57,7 @@ function seed(
   });
 }
 function claim(storage: SyncRelayStorage, workspaceId = WORKSPACE, ownerUserId = OWNER) {
-  storage.claimWorkspace({ workspaceId, ownerUserId, createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId, ownerUserId, createdAtMs: 1 });
 }
 
 describe("moving a link share path", () => {
@@ -352,12 +352,15 @@ describe("workspace granted pages", () => {
     );
     expect((await h(request(OWNER, "/sync/shares?workspaceId=missing"))).status).toBe(404);
     let owned = true;
-    const raced = testHandler(interceptStorage(storage, { workspaceIsOwnedBy: () => owned }), {
-      lookupUserEmail: async () => {
-        owned = false;
-        return "recipient@dohc.test";
+    const raced = testHandler(
+      interceptStorage(storage, { workspaces: { isOwnedBy: () => owned } }),
+      {
+        lookupUserEmail: async () => {
+          owned = false;
+          return "recipient@dohc.test";
+        },
       },
-    });
+    );
     expect((await raced(request(OWNER, `/sync/shares?workspaceId=${WORKSPACE}`))).status).toBe(404);
   });
 });

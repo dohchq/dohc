@@ -804,7 +804,7 @@ export function automationRecordBinding(
   ownerUserId: string,
   path: string,
 ) {
-  if (!storage.workspaceIsOwnedBy(workspaceId, ownerUserId))
+  if (!storage.workspaces.isOwnedBy(workspaceId, ownerUserId))
     throw new Error("Automation workspace ownership changed.");
   const document = currentLiveDocument(storage, workspaceId, path);
   if (!document) return null;
@@ -1052,7 +1052,7 @@ export function ticketScopeIsCurrent(storage: StorageContext, scope: LiveTicketS
   // The route checks the phone's sign-in itself. Here the workspace must be the account's and show on its phone.
   if (scope.kind === "owner")
     return (
-      storage.workspaceIsOwnedBy(scope.workspaceId, scope.userId) &&
+      storage.workspaces.isOwnedBy(scope.workspaceId, scope.userId) &&
       showsOnPhone(storage, scope.userId, scope.workspaceId)
     );
   if (scope.kind === "personal")
@@ -1901,7 +1901,7 @@ export function authorizeLiveDocument(
     });
     bound = bindOwnedLiveDocument(storage, document, stored);
   } else {
-    if (!storage.workspaceIsOwnedBy(document.workspaceId, actor.userId))
+    if (!storage.workspaces.isOwnedBy(document.workspaceId, actor.userId))
       return { kind: "refused", reason: "not-authorized" };
     authority = parseServerDerivedLiveUpdateAuthority({
       principalKind: "owner",

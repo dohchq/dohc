@@ -25,7 +25,7 @@ export function createDatasetRecoveryExport(
     if (
       request.method !== "GET" ||
       auth.grantId ||
-      !storage.workspaceIsOwnedBy(route.workspaceId, auth.userId)
+      !storage.workspaces.isOwnedBy(route.workspaceId, auth.userId)
     )
       throw notFound();
     const signal = AbortSignal.any([

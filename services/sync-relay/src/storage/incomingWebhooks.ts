@@ -249,30 +249,6 @@ function formPendingCount(storage: StorageContext, webhookId: string): number | 
   return row === undefined ? null : Number(row.count);
 }
 
-function ownerMayMutateWorkspace(
-  storage: StorageContext,
-  workspaceId: string,
-  ownerUserId: string,
-): boolean {
-  if (accountIsFenced(storage, ownerUserId) || workspaceIsDeleted(storage, workspaceId)) {
-    return false;
-  }
-  const row = storage.db
-    .prepare(
-      "SELECT 1 FROM sync_relay_workspaces WHERE workspace_id = ? AND owner_user_id = ? LIMIT 1",
-    )
-    .get(workspaceId, ownerUserId);
-  return row !== undefined;
-}
-
-function workspaceOwnerOf(storage: StorageContext, workspaceId: string): string | null {
-  if (workspaceIsDeleted(storage, workspaceId)) return null;
-  const row = storage.db
-    .prepare("SELECT owner_user_id FROM sync_relay_workspaces WHERE workspace_id = ? LIMIT 1")
-    .get(workspaceId);
-  return row && typeof row.owner_user_id === "string" ? row.owner_user_id : null;
-}
-
 function readAutomationHostRow(
   storage: StorageContext,
   workspaceId: string,
@@ -497,7 +473,7 @@ export function admitIncomingWebhookOpsInTransaction(
     const webhookId = extractWebhookIdFromMomentPayload(op.payloadJson);
     if (webhookId === null) continue;
 
-    const ownerUserId = workspaceOwnerOf(storage, workspaceId);
+    const ownerUserId = storage.workspaces.owner(workspaceId);
     const webhook = storage.db
       .prepare(
         `SELECT collection_path, paused
@@ -515,7 +491,6 @@ export function admitIncomingWebhookOpsInTransaction(
         : false;
     const allowed =
       ownerUserId !== null &&
-      !accountIsFenced(storage, ownerUserId) &&
       webhook !== undefined &&
       Number(webhook.paused) === 0 &&
       moment !== null &&
@@ -653,7 +628,7 @@ export function createIncomingWebhook(
 
   // Pre-check authority and assign the server as automation host when the workspace has no host yet.
   // Runs outside the INSERT transaction because chooseAutomationHost manages its own transaction.
-  if (!ownerMayMutateWorkspace(storage, input.workspaceId, input.ownerUserId)) {
+  if (!storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)) {
     return { ok: false, reason: "unauthorized" };
   }
   const initialHost = readAutomationHostRow(storage, input.workspaceId);
@@ -711,7 +686,7 @@ export function createIncomingWebhook(
   }
 
   return storage.tx((): CreateIncomingWebhookResult => {
-    if (!ownerMayMutateWorkspace(storage, input.workspaceId, input.ownerUserId)) {
+    if (!storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)) {
       return { ok: false, reason: "unauthorized" };
     }
     if (!workspaceHasServerAutomationHost(storage, input.workspaceId)) {
@@ -815,7 +790,7 @@ export function updateIncomingWebhook(
 ): UpdateIncomingWebhookResult {
   const now = Math.trunc(input.nowMs);
   return storage.tx(() => {
-    if (!ownerMayMutateWorkspace(storage, input.workspaceId, input.ownerUserId)) {
+    if (!storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)) {
       return { ok: false, reason: "unauthorized" };
     }
     const existing = storage.db
@@ -916,7 +891,7 @@ export function rotateIncomingWebhookToken(
 ): RotateIncomingWebhookResult {
   const now = Math.trunc(input.nowMs);
   return storage.tx(() => {
-    if (!ownerMayMutateWorkspace(storage, input.workspaceId, input.ownerUserId)) {
+    if (!storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)) {
       return { ok: false, reason: "unauthorized" };
     }
     const result = storage.db
@@ -949,7 +924,7 @@ export function deleteIncomingWebhook(
   webhookId: string,
 ): DeleteIncomingWebhookResult {
   return storage.tx(() => {
-    if (!ownerMayMutateWorkspace(storage, workspaceId, ownerUserId)) {
+    if (!storage.workspaces.isOwnedBy(workspaceId, ownerUserId)) {
       return { ok: false, reason: "unauthorized" };
     }
     const deleted =
@@ -1413,7 +1388,7 @@ export function claimNextIncomingWebhookDelivery(
 ): ClaimedIncomingWebhookDelivery | null {
   const now = Math.trunc(input.nowMs);
   return storage.tx(() => {
-    if (!ownerMayMutateWorkspace(storage, input.workspaceId, input.ownerUserId)) return null;
+    if (!storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)) return null;
     const host = readAutomationHostRow(storage, input.workspaceId);
     if (
       host === null ||
@@ -1560,7 +1535,7 @@ export function verifyIncomingWebhookPublicationAuthority(
       readonly ok: false;
       readonly reason: "fenced" | "delivery-changed" | "paused" | "shared" | "missing";
     } {
-  if (!ownerMayMutateWorkspace(storage, input.workspaceId, input.ownerUserId)) {
+  if (!storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)) {
     return { ok: false, reason: "fenced" };
   }
   const host = readAutomationHostRow(storage, input.workspaceId);
@@ -1846,7 +1821,7 @@ export function hasPendingIncomingWebhookDeliveries(
   ownerUserId?: string,
   leaseId?: string,
 ): boolean {
-  if (ownerUserId !== undefined && !ownerMayMutateWorkspace(storage, workspaceId, ownerUserId)) {
+  if (ownerUserId !== undefined && !storage.workspaces.isOwnedBy(workspaceId, ownerUserId)) {
     return false;
   }
   const host = readAutomationHostRow(storage, workspaceId);
@@ -1906,7 +1881,7 @@ export function nextIncomingWebhookRetryAtMs(
   workspaceId: string,
   ownerUserId?: string,
 ): number | null {
-  if (ownerUserId !== undefined && !ownerMayMutateWorkspace(storage, workspaceId, ownerUserId)) {
+  if (ownerUserId !== undefined && !storage.workspaces.isOwnedBy(workspaceId, ownerUserId)) {
     return null;
   }
   if (!workspaceHasServerAutomationHost(storage, workspaceId)) {
@@ -1940,8 +1915,5 @@ export function workspacesWithIncomingWebhooks(storage: StorageContext): string[
     .all(AUTOMATION_SERVER_INSTALL_ID);
   return rows
     .map((row) => String(row.workspace_id))
-    .filter((workspaceId) => {
-      const owner = workspaceOwnerOf(storage, workspaceId);
-      return owner !== null && !accountIsFenced(storage, owner);
-    });
+    .filter((workspaceId) => storage.workspaces.owner(workspaceId) !== null);
 }

@@ -26,6 +26,7 @@ import { readJsonObject } from "./requestInputs";
 import { authorizeLinkShareAction, type AuthorizedShareAction } from "./shareAuthorization";
 import type { PathShareSelector } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
+import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 
 /** A link exchange's body: one link secret. */
 export const LINK_EXCHANGE_MAX_BODY_BYTES = 4096;
@@ -42,9 +43,9 @@ export function createLinkCredentialRoutes(
     | "redeemLinkHandoffCode"
     | "getShare"
     | "getShareGrant"
-    | "workspaceIsOwnedBy"
     | "findChannelCreateKind"
-  >,
+  > &
+    WorkspaceOwnerCheck,
   linkKey: string | Uint8Array | undefined,
   relayExchangeKeyConfigured: boolean,
   hasValidRelayExchangeKey: (request: Request) => boolean,

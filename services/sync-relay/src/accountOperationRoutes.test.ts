@@ -219,7 +219,7 @@ async function relay(
     ["notes", "ana"],
     ["budget", "ben"],
   ] as const) {
-    storage.claimWorkspace({ workspaceId, ownerUserId, createdAtMs: 1 });
+    storage.workspaces.claim({ workspaceId, ownerUserId, createdAtMs: 1 });
     if (workspaceId !== "notes")
       storage.claimWorkspaceIdentity({
         workspaceId,
@@ -862,7 +862,7 @@ describe("an account's chat writes through the server's copy", () => {
   ) {
     const storage = await testStorage();
     const context = storage as StorageContext;
-    storage.claimWorkspace({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
+    storage.workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
     storage.claimWorkspaceIdentity({
       workspaceId: "trip",
       replicationEpoch: "epoch",
@@ -1904,8 +1904,8 @@ describe("a Member's phone reads in a workspace they joined", () => {
 
   it("routes a Member's openPage to phonePages without touching ServerCopies while refusing all owner-only file, sketch, and Document Collection ops", async () => {
     const storage = await testStorage();
-    storage.claimWorkspace({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
-    storage.claimWorkspace({ workspaceId: "notes", ownerUserId: "ana", createdAtMs: 1 });
+    storage.workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
+    storage.workspaces.claim({ workspaceId: "notes", ownerUserId: "ana", createdAtMs: 1 });
     storage.claimWorkspaceIdentity({
       workspaceId: "trip",
       replicationEpoch: "epoch",

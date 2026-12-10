@@ -73,7 +73,7 @@ function mockFiles(
 
 async function memberFixture(rules: ReadonlyArray<{ folder: string; yaml: string }>) {
   const storage = await testStorage();
-  storage.claimWorkspace({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
   storage.inviteWorkspaceMember({
     workspaceId: "trip",
     actorUserId: "ana",

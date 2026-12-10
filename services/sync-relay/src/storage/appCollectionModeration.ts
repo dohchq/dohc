@@ -43,7 +43,7 @@ export function readOwnerAppCollectionAcceptances(
   )
     throw badRequest("Invalid collection moderation page.");
   return storage.readTx(() => {
-    if (!storage.workspaceIsOwnedBy(input.workspaceId, input.ownerUserId)) throw notFound();
+    if (!storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)) throw notFound();
     const grant = storage.getShareGrant(input.grantId),
       share = grant && storage.getShare(grant.shareId);
     if (

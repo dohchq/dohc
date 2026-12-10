@@ -1863,7 +1863,7 @@ export async function startAutomationServer(options: AutomationServerOptions) {
       !ws ||
       ws.closed ||
       ws.replica.ownerUserId !== ownerUserId ||
-      !storage.workspaceIsOwnedBy(workspaceId, ownerUserId)
+      !storage.workspaces.isOwnedBy(workspaceId, ownerUserId)
     ) {
       throw notFound();
     }

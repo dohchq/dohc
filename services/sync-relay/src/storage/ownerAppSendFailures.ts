@@ -49,7 +49,7 @@ export function reportUnsentApps(storage: StorageContext, report: UnsentAppRepor
   return storage.tx(() => {
     if (
       accountIsFenced(storage, ownerUserId) ||
-      !storage.workspaceIsOwnedBy(workspaceId, ownerUserId)
+      !storage.workspaces.isOwnedBy(workspaceId, ownerUserId)
     )
       throw notFound();
     db.prepare(`DELETE FROM ${TABLE} WHERE workspace_id=? AND install_id=?`).run(

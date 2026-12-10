@@ -89,7 +89,7 @@ const createPushSender = (
 
 async function fixture(kind: "channel" | "dm" = "channel", pushConfigured = true) {
   const storage = (await testStorage({ pushConfigured })) as StorageContext;
-  storage.claimWorkspace({ workspaceId, ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId, ownerUserId: "owner", createdAtMs: 1 });
   const append = (ops: ReturnType<typeof chatMessageAppend>[], originId = "owner") =>
     storage.appendLogBatch({
       workspaceId,

@@ -50,7 +50,7 @@ async function relay() {
     ["other", "ana"],
     ["bens", "ben"],
   ] as const) {
-    storage.claimWorkspace({ workspaceId, ownerUserId, createdAtMs: 1 });
+    storage.workspaces.claim({ workspaceId, ownerUserId, createdAtMs: 1 });
   }
   return storage;
 }
@@ -136,7 +136,7 @@ it("creates the chat wake tables on an older relay once, and refuses an unmarked
   older.close();
 
   const upgraded = reopenTestStorage(path);
-  upgraded.claimWorkspace({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
+  upgraded.workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
   expect(
     upgraded.replaceChatRunners({
       accountId: "ana",
@@ -172,7 +172,7 @@ it("creates the chat wake tables on an older relay once, and refuses an unmarked
 
 it("adds runners' memory to a relay that has chat wakes, once, keeping its runners", async () => {
   const storage = await testStorage();
-  storage.claimWorkspace({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
   storage.replaceChatRunners({
     accountId: "ana",
     workspaceId: "trip",
@@ -561,7 +561,7 @@ it("adds the agent lists to an older relay once", async () => {
     DELETE FROM sync_relay_migrations WHERE migration_id = 'chat-agent-lists-v1';`);
   older.close();
   const upgraded = reopenTestStorage(path);
-  upgraded.claimWorkspace({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
+  upgraded.workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
   upgraded.replaceChatRunners({
     accountId: "ana",
     workspaceId: "trip",

@@ -434,7 +434,7 @@ export class ServiceActivationStore {
         )
         .get(document.workspaceId, document.objectId);
       if (
-        !this.storage.workspaceIsOwnedBy(document.workspaceId, String(row.owner_user_id)) ||
+        !this.storage.workspaces.isOwnedBy(document.workspaceId, String(row.owner_user_id)) ||
         !identity ||
         !enrollment ||
         enrollment.owner_user_id !== row.owner_user_id ||
@@ -792,12 +792,8 @@ export class ServiceActivationStore {
     const sourceJson = JSON.stringify(source);
     // The workspace owner holds the activation.
     const owner = () => {
-      const ownerUserId = this.storage.workspaceOwner(document.workspaceId);
-      if (
-        ownerUserId === null ||
-        !this.storage.workspaceIsOwnedBy(document.workspaceId, ownerUserId)
-      )
-        throw new Error("Service activation owner is unavailable.");
+      const ownerUserId = this.storage.workspaces.owner(document.workspaceId);
+      if (ownerUserId === null) throw new Error("Service activation owner is unavailable.");
       return ownerUserId;
     };
     // A retained activation replays checking only its baseline; a retired one is a predecessor, so its successor checks its full state.

@@ -20,6 +20,7 @@ import {
   type SyncRelayLogInput,
   type SyncRelayStorage,
 } from "./storage";
+import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 
 export type ShareProposalRoute =
   // The recipient's half of the proposal lane is share-scoped; the
@@ -76,11 +77,11 @@ export function createProposalRoutes(
     | "listShareProposalsForWorkspace"
     | "maxOriginSeq"
     | "appendLogBatch"
-    | "workspaceIsOwnedBy"
     | "settleShareProposalInTransaction"
     | "isHostedForLiveEditing"
     | "findChannelCreateKind"
-  >,
+  > &
+    WorkspaceOwnerCheck,
   nowMs: () => number,
   newId: () => string,
   lookupUserEmail: ((userId: string) => Promise<string | null> | string | null) | undefined,
@@ -446,7 +447,7 @@ export function createProposalRoutes(
         // happens. A second accept finds the row already moved and its whole
         // batch rolls back.
         guard: () => {
-          if (!storage.workspaceIsOwnedBy(route.workspaceId, actorUserId)) throw notFound();
+          if (!storage.workspaces.isOwnedBy(route.workspaceId, actorUserId)) throw notFound();
           const live = touched.filter((file) =>
             storage.isHostedForLiveEditing(route.workspaceId, file.objectId),
           );

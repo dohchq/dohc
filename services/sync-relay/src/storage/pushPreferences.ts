@@ -252,7 +252,7 @@ export function updatePushNotificationPreferences(
     if (patch.workspaceMute !== undefined) {
       const { workspaceId, muted } = patch.workspaceMute;
       if (
-        !storage.workspaceIsOwnedBy(workspaceId, userId) ||
+        !storage.workspaces.isOwnedBy(workspaceId, userId) ||
         workspaceIsDeleted(storage, workspaceId)
       )
         throw notFound();

@@ -108,8 +108,8 @@ async function routeRelay(options: { apns?: boolean; nowMs?: () => number } = {}
     nowMs,
     ...(options.apns === false ? {} : { apnsConfig }),
   });
-  storage.claimWorkspace({ workspaceId: "ws-ana", ownerUserId: "ana", createdAtMs: 1 });
-  storage.claimWorkspace({ workspaceId: "ws-ben", ownerUserId: "ben", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "ws-ana", ownerUserId: "ana", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "ws-ben", ownerUserId: "ben", createdAtMs: 1 });
 
   const call = (
     path: string,
@@ -178,7 +178,7 @@ async function deliveryFixture(nowRef: { ms: number }) {
     });
 
   for (const workspaceId of ["ws-1", "ws-2"]) {
-    storage.claimWorkspace({ workspaceId, ownerUserId: "owner", createdAtMs: 1 });
+    storage.workspaces.claim({ workspaceId, ownerUserId: "owner", createdAtMs: 1 });
     append(
       workspaceId,
       [

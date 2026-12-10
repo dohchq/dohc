@@ -74,7 +74,7 @@ export function createRelayCallers({
   issuesLinks: boolean;
 }): RelayCallers {
   const owns = (workspaceId: string, userId: string) =>
-    storage.workspaceIsOwnedBy(workspaceId, userId);
+    storage.workspaces.isOwnedBy(workspaceId, userId);
   return {
     signedIn: (request, route) =>
       resolveActor(request, "workspaceId" in route ? (route.workspaceId ?? "") : ""),

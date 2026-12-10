@@ -22,6 +22,7 @@ import {
   type SyncRelayStorage,
 } from "../storage";
 import type { SqliteDb } from "../storage/types";
+import type { Workspaces } from "../storage/workspaces";
 
 export const LINK_KEY = "test-link-key-with-at-least-thirty-two-bytes";
 export const RELAY_EXCHANGE_KEY = "share-web-relay-exchange-key-at-least-32";
@@ -189,12 +190,27 @@ export type StorageMethod = {
     : never;
 }[keyof SyncRelayStorage];
 
+type Replacements<Domain> = {
+  [M in keyof Domain]?: Domain[M] extends (...args: infer Args) => infer Result
+    ? (target: Domain, ...args: Args) => Result
+    : never;
+};
+
 export type StorageOverrides = {
   [M in StorageMethod]?: (
     target: SyncRelayStorage,
     ...args: Parameters<SyncRelayStorage[M]>
   ) => ReturnType<SyncRelayStorage[M]>;
-};
+} & { workspaces?: Replacements<Workspaces> };
+
+function replaced<Domain extends object>(real: Domain, replacements: Replacements<Domain>): Domain {
+  const domain = { ...real };
+  for (const [name, replace] of Object.entries(replacements)) {
+    const run = replace as (target: Domain, ...args: unknown[]) => unknown;
+    Object.assign(domain, { [name]: (...args: unknown[]) => run(real, ...args) });
+  }
+  return domain;
+}
 
 /**
  * A storage whose overridden methods run the replacement instead, with the
@@ -208,6 +224,8 @@ export function interceptStorage(
 ): SyncRelayStorage {
   return new Proxy(storage, {
     get(target, property, receiver) {
+      if (property === "workspaces" && overrides.workspaces)
+        return replaced(target.workspaces, overrides.workspaces);
       const override =
         typeof property === "string" ? overrides[property as StorageMethod] : undefined;
       if (override) {

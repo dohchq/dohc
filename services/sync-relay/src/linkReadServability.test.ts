@@ -138,7 +138,7 @@ it("refuses a holder's live request that also names an agent's address", async (
 
 async function fixture(access: "view" | "comment" | "edit" | "read-only" | "read-write" = "view") {
   const storage = await testStorage();
-  storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner@dohc.test", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner@dohc.test", createdAtMs: 1 });
   storage.claimWorkspaceIdentity({
     workspaceId: "w",
     replicationEpoch: "epoch",

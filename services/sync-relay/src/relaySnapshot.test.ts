@@ -284,7 +284,7 @@ describe("online relay snapshots", () => {
       live = openRelayDeployment(f.configPath);
     let snapshotPath: string;
     try {
-      live.storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+      live.storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
       snapshotPath = await withRelaySnapshot(f.options, (snapshot) =>
         saveRelaySnapshot(snapshot, join(f.root, "saved")),
       );
@@ -298,13 +298,17 @@ describe("online relay snapshots", () => {
     const reopened = openRelayDeployment(f.configPath);
     try {
       expect(
-        reopened.storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 }),
+        reopened.storage.workspaces.claim({
+          workspaceId: "w",
+          ownerUserId: "owner",
+          createdAtMs: 1,
+        }),
       ).toBe("owned");
     } finally {
       reopened.storage.close();
     }
     const next = openRelayDeployment(f.configPath);
-    next.storage.claimWorkspace({ workspaceId: "second", ownerUserId: "owner", createdAtMs: 2 });
+    next.storage.workspaces.claim({ workspaceId: "second", ownerUserId: "owner", createdAtMs: 2 });
     next.storage.close();
     await expect(checkRelayBackup(f.configPath, verified)).rejects.toThrow(/continuity/);
   });
@@ -314,7 +318,7 @@ describe("sealed snapshot packages", () => {
   async function sealed(f: ReturnType<typeof fixture>) {
     const live = openRelayDeployment(f.configPath);
     try {
-      live.storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+      live.storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
       return await withRelaySnapshot(f.options, (snapshot) =>
         saveRelaySnapshot(snapshot, join(f.root, "saved")),
       );
@@ -379,7 +383,7 @@ async function uploadInParts(
 ) {
   const live = openRelayDeployment(f.configPath);
   try {
-    live.storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+    live.storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
     return await withRelaySnapshot(f.options, async (snapshot) => {
       const partBytes = Math.ceil(statSync(snapshot.path).size / 3);
       const key = await uploadRelaySnapshot(snapshot, s3.storage, "daily", {
@@ -403,7 +407,7 @@ describe("off-site upload", () => {
       paths: string[] = [];
     try {
       for (const createdAtMs of [1, 2]) {
-        live.storage.claimWorkspace({
+        live.storage.workspaces.claim({
           workspaceId: `w${createdAtMs}`,
           ownerUserId: "owner",
           createdAtMs,

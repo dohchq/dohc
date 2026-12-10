@@ -1760,7 +1760,7 @@ export function createSyncRelayHandler({
         const actor = await resolveActor(actorRequest, route.workspaceId);
         request.signal.throwIfAborted();
         if (actor.workspaceId !== route.workspaceId) throw notFound();
-        if (!storage.workspaceIsOwnedBy(route.workspaceId, actor.userId)) {
+        if (!storage.workspaces.isOwnedBy(route.workspaceId, actor.userId)) {
           await claimPendingShares(actor.userId, request.signal);
           request.signal.throwIfAborted();
         }

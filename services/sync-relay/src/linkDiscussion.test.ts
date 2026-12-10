@@ -82,14 +82,14 @@ async function fixture(
   });
   const dbPath = storagePath(storage);
   expect(
-    storage.claimWorkspace({
+    storage.workspaces.claim({
       workspaceId: WORKSPACE,
       ownerUserId: OWNER,
       createdAtMs: 1_000,
     }),
   ).toBe("created");
   expect(
-    storage.claimWorkspace({
+    storage.workspaces.claim({
       workspaceId: OTHER_WORKSPACE,
       ownerUserId: OWNER,
       createdAtMs: 1_000,

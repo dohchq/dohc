@@ -369,7 +369,11 @@ it("authenticates two accounts through the production browser transport and pres
       const authUrl = `http://127.0.0.1:${(authHttp.address() as { port: number }).port}`;
       const { storage } = deployment;
       expect(
-        storage.claimWorkspace({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 }),
+        storage.workspaces.claim({
+          workspaceId: "workspace",
+          ownerUserId: "owner",
+          createdAtMs: 1,
+        }),
       ).toBe("created");
       expect(
         storage.provisionLiveHostControl({

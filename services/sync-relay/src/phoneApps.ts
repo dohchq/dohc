@@ -272,7 +272,7 @@ export function createPhoneApps(options: {
   ) =>
     isMemberApp(workspaceId, id)
       ? memberApp(userId, workspaceId, id, reviewing)
-      : storage.workspaceIsOwnedBy(workspaceId, userId)
+      : storage.workspaces.isOwnedBy(workspaceId, userId)
         ? publication(userId, workspaceId, id, phone, running, allowRestorable)
         : workspaceApp(userId, workspaceId, id);
   // The sign-in, read from the session table, then the rest after that wait, and the publication in full.
@@ -401,7 +401,7 @@ export function createPhoneApps(options: {
             phoneAppApproval(storage, { userId, workspaceId, publicationId: row.publicationId })
               ?.authorityRevision === row.authorityRevision,
         });
-        if (!storage.workspaceIsOwnedBy(workspaceId, userId)) {
+        if (!storage.workspaces.isOwnedBy(workspaceId, userId)) {
           const page = workspaceAppPage(context, workspaceId, `w${cursor ?? ""}`);
           return {
             apps: page.rows.flatMap(({ kind, publicationId }) => {

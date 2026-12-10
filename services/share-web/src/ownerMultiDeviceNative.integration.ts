@@ -243,7 +243,7 @@ it("preserves and delivers owner drafts across two real native replicas and auth
       const validate = validationExecutor.validator(validationPolicy);
       const { storage } = deployment;
       expect(
-        storage.claimWorkspace({
+        storage.workspaces.claim({
           workspaceId: "workspace",
           ownerUserId: ownerUser.id,
           createdAtMs: 1,

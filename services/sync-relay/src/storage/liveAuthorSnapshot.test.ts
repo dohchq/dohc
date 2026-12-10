@@ -59,7 +59,7 @@ function fixture() {
   cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
   const storage = openSyncRelayStorage(join(directory, "relay.sqlite")) as StorageContext;
   cleanups.push(() => storage.close());
-  storage.claimWorkspace({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 });
   storage.createShare({
     share: {
       shareId: "share",
@@ -135,7 +135,7 @@ it("refuses a principal from another grant and detects a damaged mapping", () =>
     storage.tx(() => ensureLiveLinkPublicPrincipal(storage, { ...link, grantId: "other-grant" })),
   ).toThrow(/unavailable/);
   storage.tx(() => ensureLiveLinkPublicPrincipal(storage, link));
-  storage.claimWorkspace({
+  storage.workspaces.claim({
     workspaceId: "other-workspace",
     ownerUserId: "other-owner",
     createdAtMs: 1,

@@ -36,34 +36,45 @@ async function fencedFixture() {
         jsonBody({ paths: ["docs"], access: "view", ...body }),
       ),
     );
-  return { storage, share };
+  return { storage, share, deletion };
 }
 
-it("refuses a deleted account inside the transaction that writes the grant", async () => {
-  const { storage } = await fencedFixture();
-  const created = storage.createShare({
+function directShare(granterUserId: string, principalUserId: string) {
+  return {
     share: {
       shareId: "direct",
       workspaceId: WORKSPACE,
-      granterUserId: OWNER,
+      granterUserId,
       selectorJson: JSON.stringify({ paths: ["docs"], versionId: null }),
       createdAtMs: 1,
     },
     grant: {
       grantId: "direct-grant",
       shareId: "direct",
-      principalKind: "user",
-      principalUserId: DELETED,
+      principalKind: "user" as const,
+      principalUserId,
       principalEmail: null,
-      access: "view",
+      access: "view" as const,
       generation: 1,
-      status: "active",
+      status: "active" as const,
       createdAtMs: 1,
       revokedAtMs: null,
       parentGrantId: null,
     },
-  });
-  expect(created).toBe(false);
+  };
+}
+
+it("refuses a deleted account inside the transaction that writes the grant", async () => {
+  const { storage } = await fencedFixture();
+  expect(storage.createShare(directShare(OWNER, DELETED))).toBe(false);
+  expect(storage.getShare("direct")).toBeNull();
+  expect(storage.getShareGrant("direct-grant")).toBeNull();
+});
+
+it("refuses a granter being deleted inside the transaction that writes the share", async () => {
+  const { storage, deletion } = await fencedFixture();
+  deletion.fence(OWNER, `${OWNER}@dohc.test`);
+  expect(storage.createShare(directShare(OWNER, "survivor"))).toBe(false);
   expect(storage.getShare("direct")).toBeNull();
   expect(storage.getShareGrant("direct-grant")).toBeNull();
 });
@@ -84,32 +95,38 @@ it("invites a deleted account's email as an address with no account, with the sa
   });
 });
 
-it("writes no share for an owner whose deletion began while the request waited", async () => {
-  const storage = (await testStorage()) as StorageContext;
-  const deletion = createAccountDeletionRoute({
-    storage,
-    key: "bearer-test",
-    fenceKey: "fence-test",
-    invalidate() {},
-    deleteRuntime: async () => {},
-  });
-  // The request has passed its owner check and waits on the account lookup when deletion begins.
-  const h = testHandler(storage, {
-    resolveUserIdByEmail: async () => {
-      deletion.fence(OWNER, `${OWNER}@dohc.test`);
-      return null;
-    },
-  });
-  await claimWorkspace(h, OWNER, WORKSPACE);
-  const response = await h(
-    request(
-      OWNER,
-      `/sync/${WORKSPACE}/shares`,
-      jsonBody({ paths: ["docs"], access: "view", recipientEmail: "invitee@example.test" }),
-    ),
-  );
-  expect(response.status).toBe(404);
-  expect(storage.getShare("share-0")).toBeNull();
-  expect(storage.getShareGrant("grant-0")).toBeNull();
-  expect(storage.hasPendingInvite("invitee@example.test")).toBe(false);
-});
+it.each([
+  ["has no account", null],
+  ["has an account", "survivor"],
+])(
+  "writes no share for an owner whose deletion began while the request waited, when the invitee %s",
+  async (_, resolved) => {
+    const storage = (await testStorage()) as StorageContext;
+    const deletion = createAccountDeletionRoute({
+      storage,
+      key: "bearer-test",
+      fenceKey: "fence-test",
+      invalidate() {},
+      deleteRuntime: async () => {},
+    });
+    // The request has passed its owner check and waits on the account lookup when deletion begins.
+    const h = testHandler(storage, {
+      resolveUserIdByEmail: async () => {
+        deletion.fence(OWNER, `${OWNER}@dohc.test`);
+        return resolved;
+      },
+    });
+    await claimWorkspace(h, OWNER, WORKSPACE);
+    const response = await h(
+      request(
+        OWNER,
+        `/sync/${WORKSPACE}/shares`,
+        jsonBody({ paths: ["docs"], access: "view", recipientEmail: "invitee@example.test" }),
+      ),
+    );
+    expect(response.status).toBe(404);
+    expect(storage.getShare("share-0")).toBeNull();
+    expect(storage.getShareGrant("grant-0")).toBeNull();
+    expect(storage.hasPendingInvite("invitee@example.test")).toBe(false);
+  },
+);

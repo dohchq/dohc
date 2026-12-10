@@ -302,7 +302,7 @@ export async function executeRelayOutboundWebhook(
   if (
     accountIsFenced(storage, ownerUserId) ||
     workspaceIsDeleted(storage, workspaceId) ||
-    !storage.workspaceIsOwnedBy(workspaceId, ownerUserId)
+    !storage.workspaces.isOwnedBy(workspaceId, ownerUserId)
   ) {
     throw notFound();
   }
@@ -913,7 +913,7 @@ export async function executeRelayOutboundWebhook(
       if (
         accountIsFenced(storage, ownerUserId) ||
         workspaceIsDeleted(storage, workspaceId) ||
-        !storage.workspaceIsOwnedBy(workspaceId, ownerUserId)
+        !storage.workspaces.isOwnedBy(workspaceId, ownerUserId)
       ) {
         throw notFound();
       }
@@ -1045,7 +1045,7 @@ export function createOutboundWebhookRoutes(deps: OutboundWebhookExecutionDepend
         if (
           accountIsFenced(deps.storage, ownerUserId) ||
           workspaceIsDeleted(deps.storage, route.workspaceId) ||
-          !deps.storage.workspaceIsOwnedBy(route.workspaceId, ownerUserId)
+          !deps.storage.workspaces.isOwnedBy(route.workspaceId, ownerUserId)
         ) {
           throw notFound();
         }

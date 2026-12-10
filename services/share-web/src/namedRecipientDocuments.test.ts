@@ -73,7 +73,7 @@ async function fixture(
 ) {
   resetOpSeq();
   const storage = await testStorage();
-  storage.claimWorkspace({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 });
   storage.createShare({
     share: {
       shareId: "share",

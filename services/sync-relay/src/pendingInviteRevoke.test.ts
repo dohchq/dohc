@@ -13,7 +13,7 @@ afterEach(closeTestStorages);
 
 async function fixture() {
   const storage = await testStorage({ blobGraceMs: 0 });
-  storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
   storage.createShare({
     share: {
       shareId: "s",

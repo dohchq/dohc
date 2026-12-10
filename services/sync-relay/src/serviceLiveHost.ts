@@ -1608,7 +1608,7 @@ export async function startServiceLiveHost(options: {
           target: ServiceActivationTarget;
           objectId: string;
         }) => {
-          const ownerUserId = storage.workspaceOwner(target.workspaceId),
+          const ownerUserId = storage.workspaces.owner(target.workspaceId),
             document = { workspaceId: target.workspaceId, objectId };
           if (ownerUserId === null) return true;
           // The share that enrolled the document is only where the coverage check looks first.

@@ -144,7 +144,7 @@ export function answerButtonInspection(
   if (
     !held ||
     held.source.workspaceId !== scope.workspaceId ||
-    !storage.workspaceIsOwnedBy(scope.workspaceId, scope.ownerUserId)
+    !storage.workspaces.isOwnedBy(scope.workspaceId, scope.ownerUserId)
   )
     throw notFound();
   if (held.generation !== scope.generation || !isRunningHost(storage, scope)) {

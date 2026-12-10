@@ -450,6 +450,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return workReferenceStorage.listWorkReferences(this, input);
   }
   readonly newDiscussionId: () => string;
+  readonly workspaces: workspacesStorage.Workspaces;
   private readingLiveAuthority = false;
   private readonly liveHostObservers = new Set<RelayWriteObserver>();
   private liveHostProbe?: NodeJS.Timeout;
@@ -461,6 +462,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     private readonly owner: RelayWriteOwner,
   ) {
     this.newDiscussionId = options.newDiscussionId;
+    this.workspaces = workspacesStorage.createWorkspaces(this, {
+      account: (userId) => accountIsFenced(this, userId),
+      workspace: (workspaceId) => workspaceIsDeleted(this, workspaceId),
+    });
   }
 
   invalidate(): void {
@@ -944,14 +949,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return hostControlStorage.activateLiveHostTransition(this, input);
   }
 
-  claimWorkspace(input: {
-    workspaceId: string;
-    ownerUserId: string;
-    createdAtMs: number;
-  }): "created" | "owned" | "not-owner" {
-    return workspacesStorage.claimWorkspace(this, input);
-  }
-
   getWorkspaceIdentity(workspaceId: string): WorkspaceSyncIdentity | null {
     return workspacesStorage.getWorkspaceIdentity(this, workspaceId);
   }
@@ -992,16 +989,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
       input,
       liveEditors(this).liveObjects(input.workspaceId),
     );
-  }
-
-  workspaceIsOwnedBy(workspaceId: string, ownerUserId: string): boolean {
-    return (
-      !accountIsFenced(this, ownerUserId) &&
-      workspacesStorage.workspaceIsOwnedBy(this, workspaceId, ownerUserId)
-    );
-  }
-  workspaceOwner(workspaceId: string): string | null {
-    return workspacesStorage.workspaceOwner(this, workspaceId);
   }
 
   postAutomationWake(
@@ -1693,7 +1680,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     operationId: string,
     ownerUserId: string,
   ): { shareId: string; grantId: string; requestJson: string } | null {
-    if (!this.workspaceIsOwnedBy(workspaceId, ownerUserId)) return null;
+    if (!this.workspaces.isOwnedBy(workspaceId, ownerUserId)) return null;
     const row = this.db
       .prepare(
         "SELECT * FROM sync_relay_link_creations WHERE workspace_id=? AND operation_id=? AND owner_user_id=?",

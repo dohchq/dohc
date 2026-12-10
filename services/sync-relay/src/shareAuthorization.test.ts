@@ -47,7 +47,7 @@ function storageFixture(
     getShare: () => storedShare,
     getShareGrant: () => storedGrant,
     listActiveShareGrantsForRecipient: () => (storedGrant ? [storedGrant] : []),
-    workspaceIsOwnedBy: () => options.ownerStanding ?? true,
+    workspaces: { isOwnedBy: () => options.ownerStanding ?? true },
     findChannelCreateKind: () => options.channelKind ?? "channel",
   };
 }
@@ -79,7 +79,7 @@ function receivedAuthorityStorage(options: {
       options.onScan?.();
       return options.grants;
     },
-    workspaceIsOwnedBy: () => options.ownerStanding ?? true,
+    workspaces: { isOwnedBy: () => options.ownerStanding ?? true },
     findChannelCreateKind: () => options.channelKind ?? "channel",
   };
 }

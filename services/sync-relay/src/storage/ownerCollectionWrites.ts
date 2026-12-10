@@ -66,7 +66,7 @@ export function readOwnerCollectionWrites(
     throw badRequest("Invalid collection write page.");
   }
   return storage.readTx(() => {
-    if (!storage.workspaceIsOwnedBy(input.workspaceId, input.ownerUserId)) throw notFound();
+    if (!storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)) throw notFound();
     const grant = storage.getShareGrant(input.grantId);
     const share = grant && storage.getShare(grant.shareId);
     if (

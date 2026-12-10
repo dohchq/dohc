@@ -69,7 +69,7 @@ async function setup(options?: { nowMs?: () => number; automationServerEnabled?:
   let clock = 1_760_000_000_000;
   const nowMs = options?.nowMs ?? (() => clock);
   const storage = (await testStorage()) as StorageContext;
-  storage.claimWorkspace({ workspaceId: "ws-1", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "ws-1", ownerUserId: "owner", createdAtMs: 1 });
   const automationServerEnabled = options?.automationServerEnabled ?? true;
   const handler = testHandler(storage, {
     nowMs,
@@ -1575,7 +1575,7 @@ describe("incoming webhooks relay routes and drain", () => {
     const full = await setup({ automationServerEnabled: true });
     for (let i = 0; i < AUTOMATION_SERVER_MAX_WORKSPACES; i += 1) {
       const wsId = `ws-cap-${i}`;
-      full.storage.claimWorkspace({ workspaceId: wsId, ownerUserId: "owner", createdAtMs: 1 });
+      full.storage.workspaces.claim({ workspaceId: wsId, ownerUserId: "owner", createdAtMs: 1 });
       full.storage.chooseAutomationHost({
         workspaceId: wsId,
         ownerUserId: "owner",

@@ -525,7 +525,7 @@ export interface AutomationHostTakeOverInput extends AutomationHostReadInput {
 }
 
 function requireOwner(storage: StorageContext, scope: OwnerScope): void {
-  if (!storage.workspaceIsOwnedBy(scope.workspaceId, scope.ownerUserId)) throw notFound();
+  if (!storage.workspaces.isOwnedBy(scope.workspaceId, scope.ownerUserId)) throw notFound();
 }
 
 function readHost(storage: StorageContext, workspaceId: string): RelayAutomationHost | null {

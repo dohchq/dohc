@@ -35,8 +35,8 @@ const DAY = 24 * 60 * 60 * 1000;
 
 async function relay() {
   const storage = await testStorage();
-  storage.claimWorkspace({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
-  storage.claimWorkspace({ workspaceId: "bens", ownerUserId: "ben", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "bens", ownerUserId: "ben", createdAtMs: 1 });
   let clock = NOW;
   let rename: string | null = null;
   let checks = 0;

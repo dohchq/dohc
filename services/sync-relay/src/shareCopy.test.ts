@@ -16,8 +16,12 @@ const path = (workspaceId = "workspace", shareId = "share", grantId = "grant") =
   `/sync/${workspaceId}/shares/${shareId}/grants/${grantId}/copy`;
 async function fixture() {
   const storage = await testStorage();
-  storage.claimWorkspace({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 });
-  storage.claimWorkspace({ workspaceId: "other-workspace", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 });
+  storage.workspaces.claim({
+    workspaceId: "other-workspace",
+    ownerUserId: "owner",
+    createdAtMs: 1,
+  });
   const grant = {
     grantId: "grant",
     shareId: "share",

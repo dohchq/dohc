@@ -23,7 +23,7 @@ afterEach(async () => {
 // ana owns "trip"; ben is a Member at the default level and cy an Admin.
 async function trip() {
   const storage = (await testStorage()) as StorageContext;
-  storage.claimWorkspace({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
   for (const name of ["ben", "cy"]) {
     expect(
       storage.inviteWorkspaceMember({

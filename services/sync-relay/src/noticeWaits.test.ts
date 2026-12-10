@@ -45,9 +45,9 @@ const fakeTime = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout",
 
 async function relay(options: { seedFull?: boolean } = {}) {
   const storage = await testStorage();
-  storage.claimWorkspace({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
-  storage.claimWorkspace({ workspaceId: "diary", ownerUserId: "ana", createdAtMs: 1 });
-  storage.claimWorkspace({ workspaceId: "bens", ownerUserId: "ben", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "diary", ownerUserId: "ana", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "bens", ownerUserId: "ben", createdAtMs: 1 });
   storage.setShowOnPhone({ userId: "ana", workspaceId: "diary", showOnPhone: false });
   if (options.seedFull)
     seedFullNoticeList(storage, {

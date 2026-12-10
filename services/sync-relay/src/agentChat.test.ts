@@ -87,7 +87,7 @@ async function fixture(folder = "team"): Promise<Fixture> {
   const storage = await testStorage();
   const clock = { value: 2_000 };
   const activity = new DiscussionActivityHub();
-  storage.claimWorkspace({ workspaceId, ownerUserId: OWNER, createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId, ownerUserId: OWNER, createdAtMs: 1 });
   appendOwnerOps(storage, [
     chatChannelCreate(channelWireId, { name: "Team", type: "both", folderPath: folder }),
     chatThreadCreate("thread-team", channelWireId),

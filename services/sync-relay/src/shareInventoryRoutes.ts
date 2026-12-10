@@ -32,6 +32,7 @@ import type {
   SyncRelayShareWithGrantRow,
   SyncRelayStorage,
 } from "./storage";
+import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 
 const MOVED_FILES_MAX = 1000;
 const isMovedFile = (value: unknown): value is { path: string; sha256: string } =>
@@ -74,13 +75,13 @@ export function createShareInventoryRoutes(
     | "getCurrentLinkCredential"
     | "listActiveShareGrantsForRecipient"
     | "findChannelCreateKind"
-    | "workspaceIsOwnedBy"
     | "listLinkGrantsByWorkspace"
     | "lookupHistoryAccounts"
     | "listActiveIndependentShareGrants"
     | "workspaceRoleOf"
     | "workspaceLevelChangedBy"
-  >,
+  > &
+    WorkspaceOwnerCheck,
   nowMs: () => number,
   claimPendingShares: (userId: string) => Promise<void>,
   lookupUserEmail: ((userId: string) => Promise<string | null> | string | null) | undefined,
@@ -182,7 +183,7 @@ export function createShareInventoryRoutes(
         !share ||
         share.workspaceId !== route.workspaceId ||
         share.granterUserId !== actor.userId ||
-        !storage.workspaceIsOwnedBy(route.workspaceId, actor.userId) ||
+        !storage.workspaces.isOwnedBy(route.workspaceId, actor.userId) ||
         !grant ||
         grant.shareId !== share.shareId ||
         (grant.principalKind !== "user" && grant.principalKind !== "email")
@@ -279,14 +280,14 @@ export function createShareInventoryRoutes(
       }
       if (url.searchParams.has("workspaceId")) {
         const workspaceId = parseWorkspaceId(url.searchParams.get("workspaceId"));
-        if (!storage.workspaceIsOwnedBy(workspaceId, actor.userId)) throw notFound();
+        if (!storage.workspaces.isOwnedBy(workspaceId, actor.userId)) throw notFound();
         const cursor = grantedInventoryCursor.decode(url.searchParams.get("cursor"));
         const page = storage.listSharesGrantedPage(actor.userId, workspaceId, cursor);
         const granterEmail = lookupUserEmail ? await lookupUserEmail(actor.userId) : null;
         const granted = await Promise.all(
           page.granted.map((row) => grantedShareSummary(row, { granterEmail })),
         );
-        if (!storage.workspaceIsOwnedBy(workspaceId, actor.userId)) throw notFound();
+        if (!storage.workspaces.isOwnedBy(workspaceId, actor.userId)) throw notFound();
         return jsonResponse({
           ok: true,
           granterUserId: actor.userId,
@@ -372,7 +373,7 @@ export function createShareInventoryRoutes(
       if (
         !share ||
         share.granterUserId !== actor.userId ||
-        !storage.workspaceIsOwnedBy(share.workspaceId, actor.userId) ||
+        !storage.workspaces.isOwnedBy(share.workspaceId, actor.userId) ||
         !storage.shareHasActiveGrants(share.shareId)
       )
         throw notFound();
@@ -428,7 +429,7 @@ export function createShareInventoryRoutes(
     workspaceId: string,
     actor: { userId: string },
   ): Promise<Response> {
-    if (!storage.workspaceIsOwnedBy(workspaceId, actor.userId)) throw notFound();
+    if (!storage.workspaces.isOwnedBy(workspaceId, actor.userId)) throw notFound();
     const url = new URL(request.url);
     if (
       url.searchParams.getAll("cursor").length > 1 ||
@@ -456,7 +457,7 @@ export function createShareInventoryRoutes(
       const emails = accounts.length
         ? await lookupUserEmails?.([...new Set(accounts.map((account) => account.recipientUserId))])
         : undefined;
-      if (!storage.workspaceIsOwnedBy(workspaceId, actor.userId)) throw notFound();
+      if (!storage.workspaces.isOwnedBy(workspaceId, actor.userId)) throw notFound();
       return jsonResponse({
         ok: true,
         holders: accounts.map((account) => ({
@@ -487,7 +488,7 @@ export function createShareInventoryRoutes(
           ),
       Promise.all(independentGrantPage.grants.map(independentGrantSummary)),
     ]);
-    if (!storage.workspaceIsOwnedBy(workspaceId, actor.userId)) throw notFound();
+    if (!storage.workspaces.isOwnedBy(workspaceId, actor.userId)) throw notFound();
     return jsonResponse(
       {
         ok: true,

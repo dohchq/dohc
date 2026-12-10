@@ -127,7 +127,7 @@ it("takes down one publication through the running relay without adding a TCP li
   const token = "A".repeat(43),
     key = "test-key";
   try {
-    storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+    storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
     expect(
       storage.createFileLinkShare({
         guard: () => {},

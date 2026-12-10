@@ -352,9 +352,9 @@ export function createAccountOperationRoute(options: {
       search ||
       memberWrite ||
       isAccountOperation(route.operation);
-    const owner = storage.workspaceOwner(route.workspaceId);
+    const owner = storage.workspaces.owner(route.workspaceId);
     const reaches = (userId: string) => {
-      if (browser) return storage.workspaceIsOwnedBy(route.workspaceId, userId);
+      if (browser) return storage.workspaces.isOwnedBy(route.workspaceId, userId);
       const role = storage.phoneRole(userId, route.workspaceId);
       return role === "owner" || (role !== null && joinedAllowed);
     };
@@ -401,7 +401,7 @@ export function createAccountOperationRoute(options: {
         current.sessionId !== caller.sessionId ||
         current.userId !== caller.userId ||
         !reaches(caller.userId) ||
-        storage.workspaceOwner(route.workspaceId) !== owner
+        storage.workspaces.owner(route.workspaceId) !== owner
       )
         throw notFound();
       if (
@@ -674,7 +674,7 @@ export function createAccountOperationRoute(options: {
           if (
             role === null ||
             role === "owner" ||
-            storage.workspaceOwner(route.workspaceId) !== owner
+            storage.workspaces.owner(route.workspaceId) !== owner
           )
             throw notFound();
           const fresh = memberShare(storage, route.workspaceId, caller.userId, "read");

@@ -53,7 +53,6 @@ import { streamsRequestBody } from "./relayRoutes";
 import { authorizeServiceHostReplication } from "./serviceHostCredential";
 import { createServiceHostReplication } from "./serviceHostReplication";
 import { LIVE_ROOM_EDITS } from "./storage/liveRoomEdits";
-import { workspaceOwner } from "./storage/workspaces";
 import type { StorageContext } from "./storage/context";
 import { closeTestStorages, tempRoot } from "./testing";
 
@@ -283,7 +282,7 @@ async function startRealMemberStack() {
     validate: namedLiveConfig.validate,
     saveEveryMs: 100,
     async openSaver(document, signal) {
-      const ownerUserId = workspaceOwner(storage, document.workspaceId);
+      const ownerUserId = storage.workspaces.owner(document.workspaceId);
       if (!ownerUserId) throw new Error("Workspace has no owner.");
       const current = storage.resolveCurrentLiveDocumentBinding({
         document,

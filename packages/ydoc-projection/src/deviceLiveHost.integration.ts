@@ -327,7 +327,7 @@ syncBuiltinESMExports();\n`,
   try {
     const { storage } = deployment;
     expect(
-      storage.claimWorkspace({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 }),
+      storage.workspaces.claim({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 }),
     ).toBe("created");
     active = await launch();
     const baseline = Y.encodeStateAsUpdate(doc);

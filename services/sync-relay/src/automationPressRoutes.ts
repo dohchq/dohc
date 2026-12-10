@@ -226,7 +226,7 @@ export function createAutomationPressRoutes(input: {
     ownerUserId: string,
   ): Promise<Response> {
     const { workspaceId } = route;
-    if (!storage.workspaceIsOwnedBy(workspaceId, ownerUserId)) throw notFound();
+    if (!storage.workspaces.isOwnedBy(workspaceId, ownerUserId)) throw notFound();
     if (route.action === "list") {
       if (request.method !== "GET") throw relayError("method_not_allowed");
       const url = new URL(request.url);

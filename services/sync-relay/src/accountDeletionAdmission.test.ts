@@ -14,8 +14,8 @@ it("loads pending jobs once before serving and fences only their accounts", asyn
     },
   } as unknown as Pool;
   const storage = (await testStorage()) as StorageContext;
-  storage.claimWorkspace({ workspaceId: "owned", ownerUserId: "deleted", createdAtMs: 1 });
-  storage.claimWorkspace({ workspaceId: "survivor", ownerUserId: "other", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "owned", ownerUserId: "deleted", createdAtMs: 1 });
+  storage.workspaces.claim({ workspaceId: "survivor", ownerUserId: "other", createdAtMs: 1 });
   const deletion = createAccountDeletionRoute({
     storage,
     key: "bearer-test",
@@ -26,8 +26,8 @@ it("loads pending jobs once before serving and fences only their accounts", asyn
   expect(await fencePendingAccountDeletions(pool, deletion)).toHaveLength(1);
   expect(reads).toBe(1);
   expect(accountIsFenced(storage, "deleted")).toBe(true);
-  expect(storage.workspaceIsOwnedBy("owned", "deleted")).toBe(false);
-  expect(storage.workspaceIsOwnedBy("survivor", "other")).toBe(true);
+  expect(storage.workspaces.isOwnedBy("owned", "deleted")).toBe(false);
+  expect(storage.workspaces.isOwnedBy("survivor", "other")).toBe(true);
   await deletion.purge("deleted", "deleted@example.test");
   expect(reads).toBe(1);
 });

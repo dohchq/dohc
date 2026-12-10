@@ -1022,13 +1022,13 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
                 done ||
                 Date.now() >= account.expiresAtMs ||
                 accountIsFenced(storage, account.userId) ||
-                !storage.workspaceIsOwnedBy(document.workspaceId, account.userId) ||
+                !storage.workspaces.isOwnedBy(document.workspaceId, account.userId) ||
                 (ownerPhone && !storage.showsOnPhone(account.userId, document.workspaceId))
               )
                 throw new Error("The owner's access ended.");
             }
           : undefined;
-        if (!storage.workspaceIsOwnedBy(document.workspaceId, actor.userId)) throw new Error();
+        if (!storage.workspaces.isOwnedBy(document.workspaceId, actor.userId)) throw new Error();
         const current = storage.resolveCurrentLiveDocumentBinding({
           document,
           actor: { kind: "owner", userId: actor.userId },
