@@ -110,7 +110,7 @@ const COLOR_SCHEME_SCRIPT =
   'if(scheme!==sent){sent=scheme;parent.postMessage({kind:"dohc-color-scheme",scheme},"*");}};' +
   'dark.addEventListener("change",report);addEventListener("DOMContentLoaded",report);addEventListener("load",report);' +
   // Changes that land within one frame are read once, in that frame.
-  "let queued;const watch=new MutationObserver(()=>{queued||=requestAnimationFrame(()=>{queued=0;report();});});" +
+  'let queued;const watch=new MutationObserver(()=>{if(typeof requestAnimationFrame==="function")queued||=requestAnimationFrame(()=>{queued=0;report();});else report();});' +
   "watch.observe(document.documentElement,{attributes:true});" +
   'watch.observe(document.head,{childList:true,subtree:true,attributeFilter:["content"]});report();}';
 const FRAME_SCRIPT = LINK_SCRIPT + COLOR_SCHEME_SCRIPT;
