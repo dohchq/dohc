@@ -982,6 +982,9 @@ importers:
       '@dohc/security-contract':
         specifier: workspace:*
         version: link:../security-contract
+      '@dohc/service-http':
+        specifier: workspace:*
+        version: link:../service-http
       '@dohc/workspace-contracts':
         specifier: workspace:*
         version: link:../workspace-contracts

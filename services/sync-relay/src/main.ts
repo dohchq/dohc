@@ -26,6 +26,7 @@ import {
 import { readApnsConfig, readPushConfig } from "./pushConfig";
 import { createPushSender } from "./pushSender";
 import { createApnsClient } from "./apnsClient";
+import { purgeAppSignInWorkspaces, sweepAppSignIns } from "@dohc/workspace-auth/appAuth";
 import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
 import { createSmtpSender, smtpSettingsFromEnv } from "@dohc/workspace-auth/smtp";
 import { SHARE_INVITATION_EMAIL_TIMEOUT_MS } from "./shareInvitationEmail";
@@ -717,6 +718,10 @@ setInterval(() => {
   sweepInBatches(() => storage.reclaimOwnerPublicationBatch(nowMs)).catch((error: unknown) => {
     console.error("[sync-relay] replaced owner app sweep failed:", serverLogLine(error));
   });
+  if (pool)
+    sweepAppSignIns(pool).catch((error: unknown) => {
+      console.error("[sync-relay] app sign-in sweep failed:", serverLogLine(error));
+    });
 }, AUTOMATION_PRESS_PRUNE_INTERVAL_MS).unref();
 
 const host = testAuthSeam ? "127.0.0.1" : (process.env.SYNC_RELAY_BIND ?? "0.0.0.0");
@@ -857,6 +862,8 @@ async function startLiveHosts(): Promise<RelayLiveHosts> {
         );
       await configuredServiceHost?.deleteWorkspaces(ids);
       if (serviceHostConfig) await deleteConfiguredServiceWorkspaceRoots(serviceHostConfig, ids);
+      // The workspaces' app users live in Postgres, which only main holds.
+      if (pool) await purgeAppSignInWorkspaces(pool, ids);
     },
   };
 }
