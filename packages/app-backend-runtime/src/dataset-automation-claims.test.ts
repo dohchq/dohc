@@ -10,6 +10,7 @@ import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifac
 import { createDatasetJournal, type DatasetScope } from "./journal.ts";
 import { createDatasetSupervisor } from "./supervisor.ts";
 import { createDatasetHost, type DatasetAuthority } from "./dataset-host.ts";
+import { readDatasetHistory } from "./dataset-history.ts";
 import {
   createDatasetAutomationClaims,
   DATASET_AUTOMATION_CHAIN_STOPPED,

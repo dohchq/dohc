@@ -16,6 +16,7 @@ import {
   type DatasetHostOptions,
 } from "./dataset-host.ts";
 import { createDatasetAttempts } from "./dataset-attempts.ts";
+import { recoveryManifestSha256 } from "./recovery.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
