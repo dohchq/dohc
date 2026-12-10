@@ -244,6 +244,41 @@ export function emailHtml(input: {
 </html>`;
 }
 
+/**
+ * The sign-in code for a shared app. Every word is fixed by dohc: an app's
+ * name or text never appears, so the email can't be made to read as another
+ * sender's.
+ */
+export function appSignInCodeEmail(input: {
+  to: string;
+  code: string;
+  siteOrigin: string;
+  minutes: number;
+}): EmailMessage {
+  const subject = "Your dohc sign-in code";
+  const intro = `Enter this code in the dohc sign-in window on ${new URL(input.siteOrigin).host} to sign in to an app. It works for ${input.minutes} minutes.`;
+  const warning =
+    "Enter it only in the dohc sign-in window. An app never asks you for it. If you did not try to sign in, ignore this email.";
+  return {
+    to: input.to,
+    subject,
+    text: [intro, "", input.code, "", warning, ""].join("\n"),
+    html: emailHtml({
+      title: subject,
+      preheader: intro,
+      card: [
+        heading("Your sign-in code", true),
+        body(intro),
+        markup(
+          `<div class="ink" style="font-family:${MONO};font-size:32px;line-height:40px;font-weight:700;letter-spacing:6px;color:${INK};">${escapeHtml(input.code)}</div>`,
+        ),
+        note(warning),
+      ],
+      footer: [],
+    }),
+  };
+}
+
 /** An account email: one action behind a link that expires, as text and HTML. */
 export function accountEmail(input: {
   to: string;

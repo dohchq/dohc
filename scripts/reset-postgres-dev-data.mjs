@@ -18,7 +18,11 @@ try {
       "invitation",
       "organization",
       "deviceCode",
-      "user"
+      "user",
+      app_auth_users,
+      app_auth_sessions,
+      app_auth_codes,
+      app_auth_limits
     restart identity cascade
   `);
 } finally {

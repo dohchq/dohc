@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./appAuth": "./src/appAuth.ts",
     "./betterAuth": "./src/betterAuth.ts",
     "./session": "./src/session.ts",
     "./signUp": "./src/signUp.ts",
@@ -19,6 +20,7 @@
   },
   "dependencies": {
     "@dohc/security-contract": "workspace:*",
+    "@dohc/service-http": "workspace:*",
     "@dohc/workspace-contracts": "workspace:*",
     "better-auth": "^1.6.26",
     "nodemailer": "10.0.10"

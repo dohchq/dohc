@@ -87,13 +87,15 @@ describe.skipIf(!pgAvailable)("applyMigrations bootstraps the full Postgres sche
       device_tbl: string | null;
       workspaces_tbl: string | null;
       crash_reports_tbl: string | null;
+      app_users_tbl: string | null;
     }>(
       `select
          to_regclass('"${schema}"."user"') as user_tbl,
          to_regclass('"${schema}"."session"') as session_tbl,
          to_regclass('"${schema}"."deviceCode"') as device_tbl,
          to_regclass('"${schema}".workspaces') as workspaces_tbl,
-         to_regclass('"${schema}".crash_reports') as crash_reports_tbl`,
+         to_regclass('"${schema}".crash_reports') as crash_reports_tbl,
+         to_regclass('"${schema}".app_auth_users') as app_users_tbl`,
     );
     const row = tables.rows[0];
     expect(row.user_tbl).not.toBeNull();
@@ -101,6 +103,7 @@ describe.skipIf(!pgAvailable)("applyMigrations bootstraps the full Postgres sche
     expect(row.device_tbl).not.toBeNull();
     expect(row.workspaces_tbl).toBeNull();
     expect(row.crash_reports_tbl).not.toBeNull();
+    expect(row.app_users_tbl).not.toBeNull();
 
     const ledger = await client.query<{ id: string }>(
       `select id from "${schema}".dohc_migrations order by id`,
@@ -163,6 +166,7 @@ describe.skipIf(!pgAvailable)("applyMigrations bootstraps the full Postgres sche
         "0005_credential_fences",
         "0006_session_created_on_database_clock",
         "0007_session_client_kind",
+        "0008_app_sign_in",
       ]);
 
       for (const table of RETIRED_TABLES) {
