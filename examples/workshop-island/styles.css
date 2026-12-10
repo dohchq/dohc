@@ -45,14 +45,15 @@ body,
 
 body {
   background: var(--wi-sea);
-  overflow: hidden;
+  overflow: clip;
   font-family: var(--wi-font);
 }
 
 .island {
   position: relative;
   height: 100%;
-  overflow: hidden;
+  /* Non-scroll clipping keeps the oversized pixel-locked art canvas from scrolling the view on focus. */
+  overflow: clip;
   user-select: none;
 }
 
