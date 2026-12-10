@@ -20,16 +20,9 @@ import {
   openRelayDeployment,
 } from "../../sync-relay/src/relayDeployment.js";
 import { startServiceLiveHost } from "../../sync-relay/src/serviceLiveHost.js";
-import { createSyncRelayHandler } from "../../sync-relay/src/server.js";
-import { createNamedLiveRoutes } from "../../sync-relay/src/namedLiveRoutes.js";
-import { createLiveTickets } from "../../sync-relay/src/liveTickets.js";
-import { createLiveHostReports } from "../../sync-relay/src/namedLiveHostReports.js";
+import { startRelay } from "../../sync-relay/src/relay.js";
 import { createNamedFrameChanges } from "../../sync-relay/src/liveHostChanges.js";
-import { createServiceHostReplication } from "../../sync-relay/src/serviceHostReplication.js";
-import {
-  authorizeServiceHostReplication,
-  deriveServiceHostBearer,
-} from "../../sync-relay/src/serviceHostCredential.js";
+import { deriveServiceHostBearer } from "../../sync-relay/src/serviceHostCredential.js";
 import { createShareWebApplication } from "./server.js";
 import { createLiveGateway } from "./liveGateway.js";
 import { createNamedLiveRelayRoute, namedLiveGatewayRequest } from "./namedLiveRelayRoute.js";
@@ -391,38 +384,42 @@ it("resumes a real configured service activation after a lost native adoption re
     const { storage, history } = deployment,
       frameChanges = createNamedFrameChanges(16),
       validate = validationExecutor.validator(validationPolicy);
-    let routes: ReturnType<typeof createNamedLiveRoutes> | undefined;
-    const relayApp = createSyncRelayHandler({
-      storage,
-      shareWebOrigin: audience,
-      relayExchangeKey: exchangeKey,
-      resolveActor: createSessionActorResolver(relayAuth),
-      namedBrowserSessionLimits: { ...browserLimits, maxSessions: 4, retentionMs: 120000 },
-    });
-    // The service host replicates through its scoped feed, with the credential this relay derives for it.
+    // The relay checks the service host's bearer with this same key: its link key and namespace.
     const serviceKey = { key: Buffer.from(ticketKey), namespace: history.namespace };
-    const serviceReplication = createServiceHostReplication({
-      activity: { wakeLog() {} },
+    // The relay main runs, with this proof's service host, accounts and limits.
+    const relay = await startRelay({
       storage,
-      prefix: "dohc-service-v1.",
-      hostedFeed: true,
-      authorize: (input) => authorizeServiceHostReplication(storage, { ...serviceKey, ...input }),
+      deployment,
+      accounts: { actor: createSessionActorResolver(relayAuth) },
+      linkKey: ticketKey,
+      exchangeKey,
+      serviceReplication: true,
+      shareWeb: {
+        origin: audience,
+        browserSessions: { ...browserLimits, maxSessions: 4, retentionMs: 120000 },
+      },
+      live: {
+        config: {
+          tickets: { retainedTicketsPerPrincipalGrant: 4, expiredTicketCleanupBatchSize: 2 },
+          transport: routeLimits,
+          frames,
+          host: {
+            maxClientVectorBytes: 100000,
+            maxSyncOutputBytes: 1_000_000,
+            maxAppliedUpdateBytes: 1_000_000,
+            maxSubmissionBytes: 1_000_000,
+            maxAdmissionBytes: 4_000_000,
+          },
+          validation: validationPolicy,
+          validate,
+          maxListeners: 16,
+        },
+        frameChanges,
+      },
+      liveHosts: () => ({ service: () => active }),
     });
-    const relayHttp = serveFetchHandler({
-      handler: (request) =>
-        request.headers.get("authorization")?.startsWith("Bearer dohc-service-v1.")
-          ? serviceReplication(request)
-          : new URL(request.url).pathname === "/sync/live/named-tickets"
-            ? routes!.handle(request)
-            : relayApp(request),
-      maxBodyBytes: () => 8_000_000,
-      oversized: () => new Response(null, { status: 404 }),
-      failure: () => new Response(null, { status: 500 }),
-    });
-    relayHttp.listen(0, "127.0.0.1");
-    await once(relayHttp, "listening");
-    closes.push(() => new Promise<void>((done) => relayHttp.close(() => done())));
-    const relayUrl = `http://127.0.0.1:${(relayHttp.address() as { port: number }).port}`;
+    closes.push(() => relay.close());
+    const relayUrl = relay.url;
     harness.relayUrl = relayUrl;
     owner = await createEngineClient({
       command: executable,
@@ -698,38 +695,6 @@ it("resumes a real configured service activation after a lost native adoption re
       firstConnectionId,
       completed: true,
     };
-    const captureNative = (...args: Parameters<NonNullable<typeof active>["captureNative"]>) =>
-      active!.captureNative(...args);
-    const tickets = createLiveTickets({
-      storage,
-      audience,
-      key: ticketKey,
-      hostReports: createLiveHostReports({ storage, captureNative }),
-    });
-    routes = createNamedLiveRoutes({
-      kind: "named",
-      storage,
-      hosts: new Set([new URL(relayUrl).host]),
-      publicOrigin: audience,
-      exchangeKey,
-      frames,
-      limits: routeLimits,
-      bounds: {
-        maxClientVectorBytes: 100000,
-        maxSyncOutputBytes: 1_000_000,
-        maxAppliedUpdateBytes: 1_000_000,
-        maxSubmissionBytes: 1_000_000,
-        maxAdmissionBytes: 4_000_000,
-      },
-      validate,
-      sessions: { resolve: relayApp.resolveNamedBrowserSession },
-      tickets,
-      captureNative,
-    });
-    closes.push(async () => routes!.close());
-    relayHttp.on("upgrade", (request, socket, head) => {
-      upgrades.push(routes!.handleUpgrade(request, socket, head));
-    });
     const application = createShareWebApplication({
       relayUrl,
       publicRelayUrl: audience,
@@ -855,6 +820,14 @@ it("resumes a real configured service activation after a lost native adoption re
     await provider.reconnect();
     await stateWhen(provider, (state) => state.status === "live");
     expect(yDocToMarkdown(provider.doc)).toBe(yDocToMarkdown(ownerDoc));
+    // The relay's room answers a browser's edit at once and saves it to the journal later,
+    // under the room's own delivery. The engine only ever sees those saves.
+    const journal = () => {
+      const read = storage.readLiveUpdateJournalCut({ document });
+      if (read.kind !== "cut") throw new Error("Live journal cut unavailable.");
+      return read.cut.suffix.map((row) => row.metadata.accepted.receipt);
+    };
+    const earlier = journal().map((row) => row.deliveryId);
     const beforeNamedCursor = provider.state().lastApplied?.journalCursor ?? 0;
     expect(
       provider.edit(() => provider.doc.getMap("frontmatter").set("named", "after-service-resume")),
@@ -867,6 +840,15 @@ it("resumes a real configured service activation after a lost native adoption re
       )
     ).lastApplied!;
     results.namedAck = ack;
+    const roomSave = await vi.waitFor(
+      () => {
+        const saved = journal().find((row) => !earlier.includes(row.deliveryId));
+        expect(saved).toBeDefined();
+        return saved!;
+      },
+      { timeout: 30000 },
+    );
+    await active.drain(document);
     const binding = storage.resolveCurrentLiveDocumentBinding({
       document,
       actor: { kind: "owner", userId: ownerUser.id },
@@ -883,9 +865,9 @@ it("resumes a real configured service activation after a lost native adoption re
           registrationId: capture.registrationId,
           deadlineMs: capture.deadlineMs,
         },
-        { deliveryId: ack.deliveryId, updateDigest: ack.updateDigest },
+        { deliveryId: roomSave.deliveryId, updateDigest: roomSave.updateDigest },
       ),
-    ).toEqual({ ...ack, applicationReplayed: true });
+    ).toMatchObject({ ...roomSave, applicationReplayed: true });
     const settled = await active.settle(document);
     const expected = yDocToMarkdown(provider.doc);
     expect(readFileSync(join(workspace, "docs/a.md"), "utf8")).toBe(expected);
@@ -904,7 +886,7 @@ it("resumes a real configured service activation after a lost native adoption re
               payload.record?.binding?.mainVersionId === mainVersionId &&
               payload.record?.binding?.objectId === objectId &&
               payload.record?.binding?.lineageClaimId === lineageClaimId &&
-              payload.record?.terminalCursor === ack.journalCursor &&
+              payload.record?.terminalCursor === roomSave.journalCursor &&
               payload.record?.markdownDigest === hash(Buffer.from(expected))
             );
           }),
@@ -947,7 +929,9 @@ it("resumes a real configured service activation after a lost native adoption re
         )
         .all();
       expect(results.persistedApplications).toEqual(
-        expect.arrayContaining([{ delivery_id: ack.deliveryId, update_digest: ack.updateDigest }]),
+        expect.arrayContaining([
+          { delivery_id: roomSave.deliveryId, update_digest: roomSave.updateDigest },
+        ]),
       );
     } finally {
       engine.close();
