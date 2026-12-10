@@ -7,6 +7,17 @@ import { z } from "zod";
 const text = (max = 4096) => z.string().min(1).max(max);
 const revision = z.int().min(1);
 const PublicationId = z.string().regex(/^[0-9a-f]{64}$/);
+const count = z.int().min(0);
+const id = text(256);
+const title = z.string().max(4096);
+const GroupKind = z.enum(["group", "dm", "agent"]);
+const Lane = z.enum(["posts", "chat"]);
+/** A Member's access, which the owner's answers leave out. An unknown one reads as absent. */
+const access = z.optional(z.enum(["read-write", "read-only"])).catch(undefined);
+/** A read the server's copy couldn't do. The phone tells apart only the refusals named here. */
+const failed = z.object({ ok: z.literal(false) });
+const refused = <const R extends readonly [string, ...string[]]>(...refusals: R) =>
+  failed.extend({ refusal: z.optional(z.enum(refusals)) });
 
 /** A transactional Collection as its list names it. */
 export const CollectionListItem = z.object({ datasetId: text(64), name: text(1024) });
@@ -57,6 +68,52 @@ export const MemberAppListItem = AppVersion.extend({
   consent: z.enum(["none", "current", "changed"]),
 });
 
+/** The chats on a file. */
+export const FileChats = z.object({
+  fileObjectId: z.nullable(id),
+  access,
+  threads: z.array(z.object({ id, title, updatedAtMs: count })),
+});
+
+const StreamPosition = z.object({ createdAtMs: count, lane: Lane, id });
+
+const ChatMessage = z
+  .object({
+    id,
+    threadId: id,
+    authorKind: z.enum(["human", "agent", "automation", "link"]),
+    authorDisplayName: text(256),
+    authorUserId: z.optional(id),
+    body: z.string().max(1_048_576),
+    createdAtMs: count,
+    parentMessageId: z.optional(id),
+    attachments: z.array(z.object({ objectId: z.optional(id), pathHint: z.optional(text()) })),
+    needsDecision: z.boolean(),
+    decisionState: z.optional(z.enum(["open", "resolved"])),
+    options: z.optional(z.array(text())),
+    optionDetails: z.optional(z.array(z.nullable(text()))),
+    chosenOption: z.optional(text()),
+    resolvedByMessageId: z.optional(id),
+    reactions: z.optional(
+      z.array(
+        z.object({
+          emoji: text(256),
+          authorId: id,
+          authorKind: z.enum(["human", "agent"]),
+          authorDisplayName: z.string().max(256),
+          atMs: count,
+        }),
+      ),
+    ),
+  })
+  // A message asks a decision exactly when it has a decision's state, and explains each option or none.
+  .refine(
+    (message) =>
+      message.needsDecision === (message.decisionState !== undefined) &&
+      (message.optionDetails === undefined ||
+        message.optionDetails.length === (message.options?.length ?? 0)),
+  );
+
 export const PHONE_READS = {
   listFiles: z.discriminatedUnion("ok", [
     z.object({
@@ -84,6 +141,75 @@ export const PHONE_READS = {
     collections: z.array(DocumentCollectionSummary),
     nextPath: z.optional(z.nullable(text(1024))),
   }),
+  groupsFull: z.discriminatedUnion("ok", [
+    z.object({
+      ok: z.literal(true),
+      groups: z.array(
+        z.object({
+          id,
+          name: text(500),
+          kind: GroupKind,
+          // Each of these reads as absent when it is null or malformed, and `archived` when it isn't `true`.
+          channelWireId: z.optional(z.nullable(id)).catch(undefined),
+          type: z.optional(z.enum(["posts", "chat", "both"])).catch(undefined),
+          access,
+          fileFolder: z.optional(z.nullable(z.string())).catch(undefined),
+          archived: z.optional(z.literal(true)).catch(undefined),
+          threads: z.array(
+            z.object({
+              id,
+              title,
+              /** Absent on an older server's threads. */
+              lane: z.optional(Lane),
+              unreadCount: count,
+              messageCount: count,
+            }),
+          ),
+        }),
+      ),
+    }),
+    failed,
+  ]),
+  // `chatStream` and `chatThread` are both the op `chat`: asked for a group, it answers its stream, and asked for a
+  // thread, the thread.
+  chatStream: z.discriminatedUnion("ok", [
+    z.object({
+      ok: z.literal(true),
+      stream: z.object({
+        group: z.object({ name: text(500), kind: GroupKind }),
+        items: z.array(
+          z.object({
+            position: StreamPosition,
+            message: ChatMessage,
+            // A post's replies. A malformed one, or a malformed field of it, reads as absent.
+            post: z
+              .optional(
+                z.object({
+                  replyCount: z.optional(count).catch(undefined),
+                  lastReplyAtMs: z.optional(count).catch(undefined),
+                }),
+              )
+              .catch(undefined),
+          }),
+        ),
+        readPosition: z.nullable(StreamPosition),
+      }),
+    }),
+    refused("missing"),
+  ]),
+  chatThread: z.discriminatedUnion("ok", [
+    z.object({
+      ok: z.literal(true),
+      thread: z.object({ id, title, access }),
+      messages: z.array(ChatMessage),
+    }),
+    refused("missing"),
+  ]),
+  fileChats: z.discriminatedUnion("ok", [FileChats.extend({ ok: z.literal(true) }), failed]),
+  documentRead: z.discriminatedUnion("ok", [
+    z.object({ ok: z.literal(true), markdown: z.string(), objectId: z.optional(id) }),
+    refused("missing", "too-large"),
+  ]),
 };
 
 export type PhoneReadName = keyof typeof PHONE_READS;
