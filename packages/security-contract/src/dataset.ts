@@ -166,7 +166,9 @@ export interface AppDatasetCapability extends AppDatasetBinding {
   alias?: string;
   name: string;
   operations: Array<
-    Pick<DatasetOperation, "operationId" | "name" | "access" | "readOnly"> & {
+    Pick<DatasetOperation, "operationId" | "name" | "readOnly"> & {
+      /** An app never runs a webhook action. */
+      access: Exclude<DatasetOperation["access"], "webhook">;
       fields?: Array<{ fieldId: string; name: string }>;
       display?: AppDatasetOperationDisplay;
     }
@@ -1623,7 +1625,7 @@ export function parseAppDatasetCapability(value: unknown): AppDatasetCapability 
       return {
         operationId: uuid(item.operationId, `${opPath}.operationId`),
         name: opName,
-        access: item.access as DatasetOperation["access"],
+        access: item.access as AppDatasetCapability["operations"][number]["access"],
         readOnly: boolean(item.readOnly, `${opPath}.readOnly`),
         ...(fields ? { fields } : {}),
         ...(display ? { display } : {}),

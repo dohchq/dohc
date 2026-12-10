@@ -435,6 +435,7 @@ export function assessAppDatasetDrift(
     if (prev.access === "link" && next.access !== "link")
       push(`Action "${label}" is no longer available on share links.`);
     else if (
+      next.access === "webhook" ||
       (prev.access === "owner" && next.access !== "owner") ||
       (prev.access === "helper" && next.access === "link")
     )

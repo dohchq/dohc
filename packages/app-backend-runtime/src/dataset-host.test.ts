@@ -281,6 +281,73 @@ it("runs only the one webhook action its ceiling names, as the webhook, and neve
     await archive.dispose();
   }
 });
+it("never lets a link or named caller discover or run a webhook action", async () => {
+  const f = await fixture({
+    resolveAuthority: (context, request) =>
+      context === "owner"
+        ? { principalKey: "owner", caller: { kind: "owner", userId: "owner" } }
+        : {
+            principalKey: context,
+            ...(request.access.kind === "app" ? { appId: "form" } : {}),
+            caller:
+              context === "helper"
+                ? {
+                    kind: "named",
+                    userId: "helper",
+                    grantId: "member",
+                    access: "edit",
+                    helper: true,
+                  }
+                : { kind: "link", principalId: "friend", grantId: "public-link" },
+          },
+  });
+  await f.host.activate("owner", {
+    workspaceId: scope.workspaceId,
+    revision,
+    schemaSql,
+    operationSource: source,
+  });
+  f.host.setBinding("owner", {
+    ...scope,
+    appId: "form",
+    binding: {
+      kind: "dataset",
+      datasetId: id(1),
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      operationIds: [id(11)],
+    },
+  });
+  for (const context of ["helper", "friend"] as const) {
+    f.host.setDataGrant("owner", {
+      ...scope,
+      principalKey: context,
+      grant: {
+        revision: 1,
+        revisionSha256: revision.revisionSha256,
+        operationIds: [id(11)],
+        discover: true,
+      },
+    });
+    const app = { kind: "app" as const, appId: "form" };
+    expect(
+      f.host.describe(context, scope).operations.map((operation) => operation.operationId),
+    ).toEqual([id(11)]);
+    for (const access of [undefined, app])
+      await expect(
+        f.host.invoke(context, {
+          ...scope,
+          revision: 1,
+          revisionSha256: revision.revisionSha256,
+          operationId: id(10),
+          input: { value: context },
+          idempotencyKey: `${context}-${access?.kind ?? "data"}`,
+          ...(access ? { access } : {}),
+        }),
+      ).rejects.toThrow("You do not have access to this Collection.");
+  }
+  expect(f.host.history("owner", scope).entries).toEqual([]);
+});
 type Context = "owner" | "helper" | "friend";
 async function fixture(overrides: Partial<DatasetHostOptions<Context>> = {}, maxWorkers?: number) {
   const directory = await mkdtemp(join(tmpdir(), "dohc-dataset-host-"));

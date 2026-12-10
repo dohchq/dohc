@@ -879,7 +879,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       ).filter(
         (operation) =>
           verified.caller.kind === "owner" ||
-          (operation.access !== "helper" && !verified.operationCeiling?.grantedOnly) ||
+          (operation.access === "link" && !verified.operationCeiling?.grantedOnly) ||
           allowedHelperIds.has(operation.operationId),
       );
       token = JSON.stringify([row.token, dataToken]);
