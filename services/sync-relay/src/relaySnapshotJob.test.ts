@@ -16,6 +16,7 @@ function job(options: { heartbeatUrl?: string } = {}) {
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const emails: EmailMessage[] = [],
     pings: string[] = [],
+    prefixes: string[] = [],
     stateAtEmail: string[] = [];
   let clock = Date.parse("2026-10-17T00:00:00Z"),
     failing: string | undefined,
@@ -26,7 +27,8 @@ function job(options: { heartbeatUrl?: string } = {}) {
     createSnapshotJob(
       { statePath, alertEmail: "operator@team.invalid", serverName: "Team server", ...options },
       {
-        snapshot: async () => {
+        snapshot: async (prefix) => {
+          prefixes.push(prefix);
           if (failing) throw new Error(failing);
           return "namespace/snapshot.dohc-snapshot";
         },
@@ -63,6 +65,7 @@ function job(options: { heartbeatUrl?: string } = {}) {
   return {
     emails,
     pings,
+    prefixes,
     statePath,
     stateAtEmail,
     pass,
@@ -162,5 +165,54 @@ describe("snapshot job notifications", () => {
     await j.pass();
     expect(j.emails).toHaveLength(1);
     expect(JSON.parse(readFileSync(j.statePath, "utf8")).recoveryEmailOwed).toBe(true);
+  });
+});
+
+describe("snapshot job prefixes", () => {
+  it("sends the first success of each UTC day to daily/ and the rest to hourly/", async () => {
+    const j = job();
+    for (let index = 0; index < 24; index++) await j.pass();
+    expect(j.prefixes).toEqual(["daily", ...Array(22).fill("hourly"), "daily"]);
+    expect(JSON.parse(readFileSync(j.statePath, "utf8")).lastDailyDate).toBe("2026-10-18");
+  });
+
+  it("hands daily/ to the next pass when the daily pass fails", async () => {
+    const j = job();
+    j.fail("broken");
+    await j.pass();
+    j.fail(undefined);
+    await j.pass();
+    await j.pass();
+    expect(j.prefixes).toEqual(["daily", "daily", "hourly"]);
+  });
+
+  it("keeps the email memory of a state file written before daily snapshots", async () => {
+    const j = job();
+    writeFileSync(
+      j.statePath,
+      JSON.stringify({
+        version: 1,
+        failingSince: "2026-10-16T20:00:00.000Z",
+        lastFailureEmailAt: "2026-10-16T20:00:00.000Z",
+        recoveryEmailOwed: true,
+        lastSuccessAt: null,
+      }),
+    );
+    j.fail("broken");
+    await j.pass();
+    expect(j.emails).toEqual([]);
+    expect(j.prefixes).toEqual(["daily"]);
+    j.fail(undefined);
+    await j.pass();
+    expect(j.emails[0]!.text).toContain("failed since 2026-10-16T20:00:00.000Z");
+  });
+
+  it("starts again from a state file with a malformed daily date", async () => {
+    const j = job();
+    await j.pass();
+    const state = JSON.parse(readFileSync(j.statePath, "utf8"));
+    writeFileSync(j.statePath, JSON.stringify({ ...state, lastDailyDate: "yesterday" }));
+    await j.pass();
+    expect(j.prefixes).toEqual(["daily", "daily"]);
   });
 });

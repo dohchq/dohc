@@ -51,6 +51,10 @@ import {
   createAgentRunUndoActions,
   type AgentRunUndoActionDependencies,
 } from "../ipc/agentRunUndoActions";
+import {
+  createWorkspaceVersionActions,
+  type WorkspaceVersionActionDependencies,
+} from "../ipc/workspaceVersionActions";
 import { handleCliRequestLine } from "./cliServer";
 import type { CliServerOptions, CliServerHandle } from "./cliServer";
 import type { RegistryEntry } from "../workspaces/registryStore";
@@ -81,9 +85,19 @@ function deferred() {
 
 type State = Record<string, never>;
 type Dependencies = Parameters<typeof createDesktopCliServer<State>>[0];
-// What the CLI reads from the engine, plus History's undo, which the shared action reads.
+// What the CLI reads from the engine, plus what the shared History undo and version changes call.
 type Capture = NonNullable<ReturnType<Dependencies["activity"]["engineCaptureFor"]>> &
-  Pick<WorkspaceEngineCapture, "planUndoAgentRun" | "undoAgentRun">;
+  Pick<
+    WorkspaceEngineCapture,
+    | "planUndoAgentRun"
+    | "undoAgentRun"
+    | "createVersion"
+    | "switchVersion"
+    | "mergeVersionIntoMain"
+    | "updateVersionFromMain"
+    | "setVersionArchived"
+    | "resolveConflict"
+  >;
 
 // A share view of some files, at View.
 const SHARED_VIEW: ShareViewWriteScope = { access: "view", ended: false, membership: false };
@@ -300,8 +314,21 @@ function fixture(
     notifyRenderer: vi.fn(),
     refreshPendingShare: vi.fn(),
   };
+  // The shared version changes, run at once as if no window were open.
+  const workspaceVersionDependencies: WorkspaceVersionActionDependencies = {
+    requireEngineCapture: async () => {
+      if (!currentCapture) throw new Error("No capture in this fixture.");
+      return { capture: currentCapture };
+    },
+    versionRound: (_workspaceId, change) => change(),
+    notifyRenderer: vi.fn(),
+    refreshPendingShare: vi.fn(),
+    queueCloudSync: vi.fn(),
+    noticesChanged: vi.fn(),
+  };
   const dependencies: Dependencies = {
     agentRunUndo: createAgentRunUndoActions(agentRunUndoDependencies),
+    workspaceVersions: createWorkspaceVersionActions(workspaceVersionDependencies),
     notices: vi.fn(async () => []),
     heldChanges: { change: vi.fn(async () => null) },
     reads: {
@@ -458,8 +485,6 @@ function fixture(
     localUserDisplayName: () => "Local name",
     localPersonId: () => "person-local",
     notifyRenderer: vi.fn(),
-    notifyNoticesChanged: vi.fn(),
-    versionRound: (_workspaceId, change) => change(),
     syncSharedChannelsForChatTarget: vi.fn(async () => undefined),
     chatDispatchService: {
       scanWorkspace: vi.fn(async () => undefined),
@@ -486,6 +511,7 @@ function fixture(
     handle,
     dependencies,
     agentRunUndoDependencies,
+    workspaceVersionDependencies,
     chatWrites,
     create: () => createDesktopCliServer(dependencies),
     options: () => options,
@@ -981,7 +1007,7 @@ describe("desktop CLI workspace context", () => {
       const f = fixture(root);
       // The round as main runs it, recording what each change tells the windows.
       const rounds: Array<{ workspaceId: string; told: { activeVersionId?: string } | null }> = [];
-      f.dependencies.versionRound = async (workspaceId, change, announce) => {
+      f.workspaceVersionDependencies.versionRound = async (workspaceId, change, announce) => {
         try {
           const result = await change();
           rounds.push({ workspaceId, told: announce.done(result) });
@@ -1155,7 +1181,11 @@ describe("desktop CLI workspace context", () => {
       });
       expect(f.capture.resolveConflict).not.toHaveBeenCalled();
       await cli("version", "resolve", "c2", "--keep", "incoming");
-      expect(f.capture.resolveConflict).toHaveBeenLastCalledWith("c2", { kind: "apply-incoming" });
+      expect(f.capture.resolveConflict).toHaveBeenLastCalledWith(
+        "c2",
+        { kind: "apply-incoming" },
+        undefined,
+      );
       f.capture.listOpenConflictsPage.mockResolvedValueOnce(open).mockResolvedValueOnce({
         conflicts: [conflict("c2", "logo.png", binary)],
         nextAfterConflictId: null,
@@ -1163,19 +1193,22 @@ describe("desktop CLI workspace context", () => {
       expect((await cli("version", "resolve", "c1", "--text", "mine and theirs")).stdout).toBe(
         "c2 · merge · logo.png · binary\n",
       );
-      expect(f.capture.resolveConflict).toHaveBeenLastCalledWith("c1", {
-        kind: "apply-merged",
-        text: "mine and theirs",
+      expect(f.capture.resolveConflict).toHaveBeenLastCalledWith(
+        "c1",
+        { kind: "apply-merged", text: "mine and theirs" },
+        undefined,
+      );
+      expect(f.workspaceVersionDependencies.noticesChanged).toHaveBeenCalled();
+      expect(f.workspaceVersionDependencies.notifyRenderer).toHaveBeenCalledWith({
+        workspaceId: "workspace",
       });
-      expect(f.dependencies.notifyNoticesChanged).toHaveBeenCalled();
-      expect(f.dependencies.notifyRenderer).toHaveBeenCalledWith({ workspaceId: "workspace" });
       f.capture.resolveConflict.mockRejectedValueOnce(new Error("The engine stopped."));
       expect(
         await mcp("versionResolve", { conflictId: "c1", resolution: { keep: "current" } }),
       ).toEqual({ ok: false, reason: "The engine stopped." });
       expect(rounds.at(-1)!.told).toEqual({});
 
-      f.dependencies.versionRound = async () => {
+      f.workspaceVersionDependencies.versionRound = async () => {
         throw new Error("A Collection write failed. Try again.");
       };
       await f.create().startDesktopCliServer();

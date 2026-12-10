@@ -221,6 +221,86 @@ test("verify mounts no deployment volume and passes only the snapshot key", asyn
   assert.throws(() => parseRecoveryArguments(["backup", join(root, "b"), "--snapshot", snapshot]));
 });
 
+test("usage reads the relay volume read-only, offline, with no secrets and no directory", async (t) => {
+  const root = await fixture(t),
+    envFile = join(root, "env");
+  await writeFile(envFile, "DOHC_SNAPSHOT_KEY=not-passed\nPOSTGRES_PASSWORD=not-passed\n");
+  const served = {
+    ...config,
+    volumes: { dohc_self_host_sync_relay: { name: "recovery_relay" }, ...config.volumes },
+  };
+  const calls = [];
+  let volumeMissing = false;
+  const run = (args, env) => {
+    calls.push({ args, env });
+    if (args[0] === "volume" && volumeMissing) throw new Error("no such volume");
+    return args.includes("config") ? JSON.stringify(served) : "report";
+  };
+  const logged = [];
+  await runRecovery(
+    parseRecoveryArguments(["usage", "--top", "5", "--env-path", envFile]),
+    run,
+    (line) => logged.push(line),
+    ["compose"],
+  );
+  assert.deepEqual(logged, ["report"]);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[1].args, ["volume", "inspect", "recovery_relay"]);
+  const usage = calls.at(-1);
+  assert.equal(usage.env, undefined);
+  assert.deepEqual(usage.args.slice(0, 11), [
+    "run",
+    "--rm",
+    "--network",
+    "none",
+    "--read-only",
+    "--tmpfs",
+    "/tmp",
+    "--cap-drop",
+    "ALL",
+    "--security-opt",
+    "no-new-privileges:true",
+  ]);
+  assert.deepEqual(usage.args.slice(11), [
+    "--mount",
+    "type=volume,source=recovery_relay,target=/data,readonly",
+    "--entrypoint",
+    "node",
+    "image",
+    "/app/services/sync-relay/dist/relay-snapshot.js",
+    "usage",
+    "--database",
+    "/data/sync-relay.sqlite",
+    "--top",
+    "5",
+  ]);
+  await runRecovery(parseRecoveryArguments(["usage", "--env-path", envFile]), run, () => {}, [
+    "compose",
+  ]);
+  assert.ok(!calls.at(-1).args.includes("--top"));
+  assert.throws(() => parseRecoveryArguments(["usage", join(root, "out")]));
+  assert.throws(() => parseRecoveryArguments(["usage", "--top", "0"]));
+  assert.throws(() => parseRecoveryArguments(["snapshot", join(root, "out"), "--top", "5"]));
+  // A missing volume is refused before docker run could create an empty one.
+  volumeMissing = true;
+  const before = calls.length;
+  await assert.rejects(
+    runRecovery(parseRecoveryArguments(["usage", "--env-path", envFile]), run, () => {}, [
+      "compose",
+    ]),
+    /no such volume/,
+  );
+  assert.ok(!calls.slice(before).some(({ args }) => args[0] === "run"));
+  volumeMissing = false;
+  delete served.volumes.dohc_self_host_sync_relay;
+  await assert.rejects(
+    runRecovery(parseRecoveryArguments(["usage", "--env-path", envFile]), run, () => {}, [
+      "compose",
+    ]),
+    /no relay volume/,
+  );
+});
+
 test("snapshot and verify refuse to run without a snapshot key", async (t) => {
   const root = await fixture(t),
     envFile = join(root, "env"),

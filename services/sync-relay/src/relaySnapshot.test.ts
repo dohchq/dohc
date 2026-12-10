@@ -1,6 +1,14 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -114,12 +122,26 @@ interface StoredObject {
   body: Buffer;
   headers: IncomingMessage["headers"];
 }
-async function fakeS3(behavior: { dropAfterBytes?: number } = {}) {
+const skew = 15 * 60 * 1000;
+const amzTime = (value: string) =>
+  Date.parse(value.replace(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/, "$1-$2-$3T$4:$5:$6Z"));
+
+/**
+ * Multipart S3 as the upload uses it. Each request is checked against its signature, its body
+ * checksums, and a clock that advances 10 minutes per request.
+ */
+async function fakeS3(
+  behavior: { dropAfterBytes?: number; failPart?: number; completeBody?: string } = {},
+) {
   const objects = new Map<string, StoredObject>(),
+    uploads = new Map<string, Map<number, Buffer>>(),
     methods: string[] = [],
     received: Buffer[] = [];
+  let clock = Date.parse("2026-10-17T00:00:00Z");
   const server: Server = createServer((request, response) => {
-    methods.push(request.method ?? "");
+    const url = new URL(request.url!, "http://s3.invalid");
+    const query = Object.fromEntries(url.searchParams);
+    methods.push(`${request.method} ${Object.keys(query).sort().join(",")}`);
     const chunks: Buffer[] = [];
     let length = 0;
     request.on("data", (chunk: Buffer) => {
@@ -133,31 +155,76 @@ async function fakeS3(behavior: { dropAfterBytes?: number } = {}) {
     request.on("end", () => {
       const body = Buffer.concat(chunks),
         headers = request.headers;
-      const signed = {
-        "content-md5": String(headers["content-md5"]),
+      const signed: Record<string, string> = {
         host: headers.host!,
         "x-amz-content-sha256": String(headers["x-amz-content-sha256"]),
         "x-amz-date": String(headers["x-amz-date"]),
       };
+      if (headers["content-md5"]) signed["content-md5"] = String(headers["content-md5"]);
       const expected = signS3Request({
         method: request.method!,
-        path: request.url!,
+        path: url.pathname,
+        query,
         headers: signed,
         ...credentials,
       });
-      // S3 stores an object only when the body is whole and matches its signed checksums. A bucket with Object Lock requires Content-MD5.
+      const date = amzTime(signed["x-amz-date"]!),
+        now = clock;
+      clock += 10 * 60 * 1000;
+      const fail = (status: number, code: string) =>
+        response.writeHead(status).end(`<Error><Code>${code}</Code></Error>`);
+      if (headers.authorization !== expected) return fail(403, "SignatureDoesNotMatch");
+      if (!(Math.abs(date - now) <= skew)) return fail(403, "RequestTimeTooSkewed");
+      // A bucket with Object Lock requires Content-MD5 on every part.
       if (
-        request.method !== "PUT" ||
-        headers.authorization !== expected ||
         sha256(body) !== signed["x-amz-content-sha256"] ||
-        createHash("md5").update(body).digest("base64") !== signed["content-md5"] ||
+        (body.length > 0 &&
+          createHash("md5").update(body).digest("base64") !== signed["content-md5"]) ||
         body.length !== Number(headers["content-length"])
-      ) {
-        response.writeHead(400).end("<Error><Code>BadDigest</Code></Error>");
-        return;
+      )
+        return fail(400, "BadDigest");
+      const upload = uploads.get(query.uploadId!);
+      if (request.method === "POST" && "uploads" in query) {
+        // Upload ids may hold +, / and =, which the query must encode.
+        const id = `${randomBytes(6).toString("base64")}+/=`;
+        uploads.set(id, new Map());
+        return response
+          .writeHead(200)
+          .end(
+            `<InitiateMultipartUploadResult><UploadId>${id}</UploadId></InitiateMultipartUploadResult>`,
+          );
       }
-      objects.set(request.url!, { body, headers });
-      response.writeHead(200).end();
+      if (!upload) return fail(404, "NoSuchUpload");
+      if (request.method === "PUT") {
+        const part = Number(query.partNumber);
+        if (part === behavior.failPart) return fail(500, "InternalError");
+        upload.set(part, body);
+        return response.writeHead(200, { etag: `"${md5Hex(body)}"` }).end();
+      }
+      if (request.method === "DELETE") {
+        uploads.delete(query.uploadId!);
+        return response.writeHead(204).end();
+      }
+      if (behavior.completeBody !== undefined)
+        return response.writeHead(200).end(behavior.completeBody);
+      const listed = [
+        ...body.toString().matchAll(/<PartNumber>(\d+)<\/PartNumber><ETag>([^<]+)<\/ETag>/g),
+      ];
+      if (
+        listed.length !== upload.size ||
+        listed.some(([, part], index) => Number(part) !== index + 1) ||
+        listed.some(([, part, etag]) => etag !== `"${md5Hex(upload.get(Number(part))!)}"`)
+      )
+        return fail(400, "InvalidPart");
+      objects.set(url.pathname, {
+        body: Buffer.concat(listed.map(([, part]) => upload.get(Number(part))!)),
+        headers,
+      });
+      uploads.delete(query.uploadId!);
+      // S3 holds a slow completion open with whitespace before the result.
+      response
+        .writeHead(200)
+        .end("  \n<CompleteMultipartUploadResult></CompleteMultipartUploadResult>");
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -168,8 +235,9 @@ async function fakeS3(behavior: { dropAfterBytes?: number } = {}) {
     bucket: "dohc-snapshots",
     ...credentials,
   };
-  return { storage, objects, methods, received };
+  return { storage, objects, uploads, methods, received, now: () => new Date(clock) };
 }
+const md5Hex = (bytes: Uint8Array) => createHash("md5").update(bytes).digest("hex");
 const credentials = {
   region: "auto",
   accessKeyId: "AKIDEXAMPLE",
@@ -303,6 +371,28 @@ describe("sealed snapshot packages", () => {
   });
 });
 
+/** Uploads one fresh package in about three parts. */
+async function uploadInParts(
+  s3: Awaited<ReturnType<typeof fakeS3>>,
+  f = fixture(),
+  saved?: string,
+) {
+  const live = openRelayDeployment(f.configPath);
+  try {
+    live.storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+    return await withRelaySnapshot(f.options, async (snapshot) => {
+      const partBytes = Math.ceil(statSync(snapshot.path).size / 3);
+      const key = await uploadRelaySnapshot(snapshot, s3.storage, "daily", {
+        now: s3.now,
+        partBytes,
+      });
+      return { key, saved: saved && (await saveRelaySnapshot(snapshot, saved)) };
+    });
+  } finally {
+    live.storage.close();
+  }
+}
+
 describe("off-site upload", () => {
   it("uploads the same package that --directory saves, under a unique name, and never deletes", async () => {
     const f = fixture(),
@@ -319,7 +409,7 @@ describe("off-site upload", () => {
           createdAtMs,
         });
         await withRelaySnapshot(f.options, async (snapshot) => {
-          keys.push(await uploadRelaySnapshot(snapshot, s3.storage));
+          keys.push(await uploadRelaySnapshot(snapshot, s3.storage, "hourly", { now: s3.now }));
           paths.push(await saveRelaySnapshot(snapshot, saved));
         });
       }
@@ -327,7 +417,8 @@ describe("off-site upload", () => {
       live.storage.close();
     }
     expect(new Set(keys).size).toBe(2);
-    expect(s3.methods).toEqual(["PUT", "PUT"]);
+    expect(keys.every((key) => key.startsWith("hourly/"))).toBe(true);
+    expect(s3.methods.filter((method) => method.startsWith("DELETE"))).toEqual([]);
     expect(readdirSync(saved).sort()).toEqual(
       paths.map((path) => path.slice(saved.length + 1)).sort(),
     );
@@ -344,23 +435,82 @@ describe("off-site upload", () => {
     expect(stamps[1]).toBeGreaterThan(stamps[0]!);
   });
 
-  it("leaves no stored object after an interrupted upload, and the partial bytes do not verify", async () => {
-    const f = fixture(),
-      s3 = await fakeS3({ dropAfterBytes: 1024 }),
-      live = openRelayDeployment(f.configPath);
-    try {
-      live.storage.claimWorkspace({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
-      await expect(
-        withRelaySnapshot(f.options, (snapshot) => uploadRelaySnapshot(snapshot, s3.storage)),
-      ).rejects.toThrow();
-    } finally {
-      live.storage.close();
-    }
+  it("sends a package of three parts whole, dating each request when it is sent", async () => {
+    const s3 = await fakeS3(),
+      f = fixture();
+    const { key, saved } = await uploadInParts(s3, f, join(f.root, "saved"));
+    expect(key).toMatch(/^daily\/[a-f0-9-]{36}\/dohc-relay-.+\.dohc-snapshot$/);
+    // Five requests span 40 minutes of the storage clock, past the 15-minute signature window.
+    expect(s3.methods).toEqual([
+      "POST uploads",
+      ...Array(3).fill("PUT partNumber,uploadId"),
+      "POST uploadId",
+    ]);
+    const object = s3.objects.get(`/dohc-snapshots/${key}`)!;
+    expect(object.body.equals(readFileSync(saved!))).toBe(true);
+    const uploaded = join(f.root, "uploaded.dohc-snapshot");
+    writeFileSync(uploaded, object.body);
+    await openRelaySnapshot(uploaded, f.key, join(f.root, "verified"));
+  });
+
+  it("aborts after a failed part and stores nothing", async () => {
+    const s3 = await fakeS3({ failPart: 2 });
+    await expect(uploadInParts(s3)).rejects.toThrow(/HTTP 500 InternalError/);
+    expect(s3.methods).toEqual([
+      "POST uploads",
+      "PUT partNumber,uploadId",
+      "PUT partNumber,uploadId",
+      "DELETE uploadId",
+    ]);
     expect(s3.objects.size).toBe(0);
+    expect(s3.uploads.size).toBe(0);
+  });
+
+  it.each([
+    ["an error", "<Error><Code>InternalError</Code></Error>"],
+    ["whitespace, then an error", "   \n  <Error><Code>SlowDown</Code></Error>"],
+    ["an empty body", ""],
+  ])("fails and aborts when completion succeeds with %s", async (_, completeBody) => {
+    const s3 = await fakeS3({ completeBody });
+    await expect(uploadInParts(s3)).rejects.toThrow(/refused the upload/);
+    expect(s3.methods.at(-1)).toBe("DELETE uploadId");
+    expect(s3.objects.size).toBe(0);
+    expect(s3.uploads.size).toBe(0);
+  });
+
+  it("leaves no stored object after an interrupted upload, and the partial bytes do not verify", async () => {
+    const s3 = await fakeS3({ dropAfterBytes: 1024 }),
+      f = fixture();
+    await expect(uploadInParts(s3, f)).rejects.toThrow();
+    expect(s3.objects.size).toBe(0);
+    expect(s3.uploads.size).toBe(0);
+    expect(s3.methods.at(-1)).toBe("DELETE uploadId");
     const partial = join(f.root, "partial.dohc-snapshot");
     writeFileSync(partial, s3.received[0]!);
     await expect(openRelaySnapshot(partial, f.key, join(f.root, "out"))).rejects.toThrow(
-      /could not be decrypted/,
+      /could not be decrypted|not a dohc relay snapshot/,
+    );
+  });
+
+  it("signs a request with a query string like the AWS example", () => {
+    // GET Bucket (List Objects) from the S3 Signature Version 4 header-auth examples.
+    expect(
+      signS3Request({
+        method: "GET",
+        path: "/",
+        query: { prefix: "J", "max-keys": "2" },
+        headers: {
+          host: "examplebucket.s3.amazonaws.com",
+          "x-amz-content-sha256":
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "x-amz-date": "20130524T000000Z",
+        },
+        region: "us-east-1",
+        accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+        secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+      }),
+    ).toBe(
+      "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7",
     );
   });
 });

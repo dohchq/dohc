@@ -126,20 +126,31 @@ It opens the database read-only and does not mount continuity.
 It encrypts each copy and uploads it to an S3-compatible bucket, such as Cloudflare R2 or Amazon S3.
 The service stays off until you configure the bucket.
 
+The first snapshot of each UTC day goes under the `daily/` prefix, and the others under `hourly/`.
+The job never deletes snapshots, so lifecycle rules control how long each prefix keeps them.
+
 1. Create a private bucket for snapshots.
-2. Add a bucket lifecycle rule that deletes objects 30 days after creation.
-   The job never deletes snapshots, so the lifecycle rule controls retention.
-   On Amazon S3, Object Lock turns on versioning, and that action alone keeps each snapshot as a noncurrent version.
-   Add a second action to the same rule that permanently deletes noncurrent versions 1 day after they become noncurrent.
-   S3 then removes the leftover delete markers itself, so each snapshot is gone about 31 days after it was taken.
-3. Lock the bucket's objects for 30 days, the same length as the lifecycle rule.
-   On Cloudflare R2, add a bucket lock rule.
-   On Amazon S3, turn on Object Lock with a default retention in compliance mode.
-   Governance mode also works if the snapshot credentials lack `s3:BypassGovernanceRetention`.
+2. Add these lifecycle rules:
+   - Delete objects under `hourly/` 2 days after creation.
+   - Delete objects under `daily/` 30 days after creation.
+   - Abort incomplete multipart uploads 1 day after they start, for the whole bucket.
+     A failed upload aborts itself, but an upload cut off by a crash leaves parts that the bucket charges for.
+
+   On Amazon S3, Object Lock turns on versioning, and an expiry alone keeps each snapshot as a noncurrent version.
+   Add a second action to each prefix's rule that permanently deletes noncurrent versions: after 1 day for `hourly/` and after 30 days for `daily/`.
+   A daily snapshot that is replaced or hidden then stays recoverable for 30 days.
+   S3 removes the leftover delete markers itself.
+3. Lock the bucket's objects so the host cannot delete or replace them.
    R2 tokens cannot be limited to writing, and S3 write access can replace an object.
    The host holds these credentials, so without a lock an attacker who controls the host can delete or replace your snapshots.
+   - On Cloudflare R2, add bucket lock rules: 2 days for the `hourly/` prefix and 30 days for the `daily/` prefix.
+   - On Amazon S3, turn on Object Lock with a default retention of 2 days in compliance mode.
+     Governance mode also works if the snapshot credentials lack `s3:BypassGovernanceRetention`.
+     The default covers both prefixes, so a daily snapshot is locked for 2 days and its noncurrent version is kept for 30.
+     To keep every daily snapshot locked for 30 days, set a 30-day default instead. Hourly snapshots are then kept for 30 days too.
 4. Create credentials that can write objects to that bucket.
-   The job does not read, list or delete objects.
+   On Amazon S3, grant only `s3:PutObject` and `s3:AbortMultipartUpload`.
+   The job does not read, list or delete objects. It only aborts its own unfinished uploads.
 5. Set these values in `.env.self-host`:
 
 ```dotenv
@@ -162,11 +173,28 @@ node tools/self-host/bootstrap.mjs start
 ```
 
 The job takes the first snapshot after the relay is healthy, then one every hour.
-Each upload uses a new object name under the deployment's namespace.
+Each upload uses a new object name, `hourly/NAMESPACE/FILE` or `daily/NAMESPACE/FILE`, where `NAMESPACE` is the deployment's namespace.
 The storage provider can read each object name, which holds the deployment's namespace, the time and the stamp.
 The stamp counts the relay's accepted writes.
+The job uploads each snapshot in parts of 64 MiB, one at a time.
 An interrupted upload leaves no object under its name.
-A single upload is limited to 5 GB. A larger snapshot fails; save it with `snapshot` instead.
+If a daily snapshot fails, the next successful snapshot that day goes under `daily/` instead.
+
+### Move an existing bucket to the two prefixes
+
+Snapshots taken before this release are under `NAMESPACE/` with no prefix.
+Change the bucket's rules in this order, so existing snapshots stay locked throughout:
+
+1. Narrow the existing 30-day lifecycle rule to the `NAMESPACE/` prefix.
+   Left on the whole bucket, its 1-day deletion of noncurrent versions on Amazon S3 would also apply to `daily/`.
+   Then add the lifecycle rules from step 2 above, including the rule that aborts incomplete multipart uploads.
+2. On Cloudflare R2, add the lock rules for `hourly/` and `daily/`, and a 30-day lock rule for the `NAMESPACE/` prefix.
+   Then remove the lock rule without a prefix.
+   Record the date. Thirty days later, remove the rules for `NAMESPACE/`.
+3. On Amazon S3, change the default retention to 2 days. Snapshots already taken keep the retention they were written with.
+4. On Amazon S3, add `s3:AbortMultipartUpload` to the snapshot credentials.
+
+You can update the server before or after these steps.
 
 If a snapshot fails, the job emails `DOHC_SNAPSHOT_ALERT_EMAIL` through the server's SMTP settings.
 It sends at most one failure email a day, and one email when snapshots work again.
@@ -204,7 +232,7 @@ Copy the key to a password manager or other storage that does not depend on this
 If you lose the key, you cannot open any snapshot encrypted with it.
 The hourly job, `snapshot` and `verify` refuse to run without it.
 A deployment without snapshots does not need it.
-If you replace the key, keep the old key until the lifecycle rule deletes its snapshots.
+If you replace the key, keep the old key until the `daily/` lifecycle rule deletes its snapshots, 30 days later.
 
 ## Save an encrypted snapshot locally
 

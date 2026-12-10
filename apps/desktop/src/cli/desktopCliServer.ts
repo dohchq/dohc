@@ -69,6 +69,7 @@ import type {
 import type { LocalPersonAuthor } from "../workspaces/desktopRecordEdits";
 import { captureRefusal } from "../workspaces/engineCaptureGate";
 import type { AgentRunUndoActions, UndoAgentRunInput } from "../ipc/agentRunUndoActions";
+import type { VersionDoor, WorkspaceVersionActions } from "../ipc/workspaceVersionActions";
 import { resolveEngineFileTargets } from "../workspaces/resolveEngineFiles";
 import { shareViewWriteLevel, type ShareViewWriteScope } from "../workspaces/shareWriteGate";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
@@ -117,7 +118,6 @@ import {
 } from "../workspaces/workspaceEnginePolicyFile";
 import { versionConflictForIpc } from "../ipc/engineHistoryIpc";
 import { workspaceVersionForIpc } from "../ipc/workspaceVersionsIpc";
-import type { createVersionRounds } from "../versionRounds";
 import type { DocumentProjection } from "../workspaces/documentProjection";
 import { FRONTMATTER_REFUSAL, startsWithFrontmatter } from "@dohc/ydoc-projection";
 import { lossyNoteRefusal, unreadNoteRefusal } from "@dohc/ydoc-projection/lossy-markdown";
@@ -315,12 +315,6 @@ interface DesktopCliServerDependencies<State> {
       | "compareVersions"
       | "listOpenConflictsPage"
       | "writeAuthoredFile"
-      | "createVersion"
-      | "switchVersion"
-      | "mergeVersionIntoMain"
-      | "updateVersionFromMain"
-      | "setVersionArchived"
-      | "resolveConflict"
       | "changePathsAs"
     > | null;
     queueCloudSync(workspaceId: string): void;
@@ -414,6 +408,8 @@ interface DesktopCliServerDependencies<State> {
   localPerson(): Promise<LocalPersonAuthor>;
   /** History's undo of an agent's run, shared with the window. */
   agentRunUndo: Pick<AgentRunUndoActions<never>, "undo">;
+  /** The version changes, shared with the window. */
+  workspaceVersions: WorkspaceVersionActions;
   withEngineAdapter<Result>(
     workspace: EngineWorkspace,
     work: (adapter: VersionedLiveAdapter) => Promise<Result>,
@@ -430,15 +426,12 @@ interface DesktopCliServerDependencies<State> {
   localUserDisplayName(): string;
   localPersonId(): string;
   notifyRenderer(input: { workspaceId: string; chatChanged?: true; paths?: string[] }): void;
-  notifyNoticesChanged(): void;
   // The signed-in person's Notices rows that open in one workspace.
   notices(workspaceId: string): Promise<AgentNotice[]>;
   /** Settings' automation host and incoming webhooks, without a workspace lease (main.ts). */
   agentSetup?: CliServerOptions["agentSetup"];
   updates?: CliServerOptions["updates"];
   direct?: CliServerOptions["direct"];
-  /** Runs a version change after the windows showing the workspace save their open edits (versionRounds.ts). */
-  versionRound: ReturnType<typeof createVersionRounds<unknown>>["run"];
   syncSharedChannelsForChatTarget(
     workspaceId: string,
     target?: ChatRelayIdentityTarget,
@@ -616,6 +609,15 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
             throw new Error("This workspace changed while this ran. Try again.");
           return action(operation, input);
         });
+    const versions = dependencies.workspaceVersions;
+    // A version change as an agent asks for it, on this workspace while it stays attached.
+    const asAgent = <Input, Result>(
+      change: (
+        operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
+        input: Input,
+        door: VersionDoor,
+      ) => Promise<Result>,
+    ) => attached((operation, input: Input) => change(operation, input, "agent"));
     const writeNewFile = (
       path: string,
       text: string,
@@ -1260,91 +1262,46 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                   nextAfterConflictId: page.nextAfterConflictId,
                 };
               },
-              // Each change tells the windows what changed, as the versions
-              // IPC handlers do for the window's own changes. Each closes the
-              // editors' documents before it can fail, so a failed change
-              // still has the windows reopen on whichever version is active.
-              create: (name) =>
-                dependencies.versionRound(
-                  workspace.workspaceId,
-                  async () => {
-                    const snapshot = await capture.createVersion(name);
-                    notifyRenderer({ workspaceId: workspace.workspaceId });
-                    const created = snapshot.versions.find(
-                      (version) => version.id === snapshot.activeVersionId,
-                    )!;
-                    return { id: created.id, name: created.name };
-                  },
-                  { done: (created) => ({ activeVersionId: created.id }), failed: {} },
-                ),
-              switch: (versionId) =>
-                dependencies.versionRound(
-                  workspace.workspaceId,
-                  async () => {
-                    const switched = await capture.switchVersion(versionId);
-                    notifyRenderer({ workspaceId: workspace.workspaceId });
-                    return switched;
-                  },
-                  {
-                    done: (switched) => ({ activeVersionId: switched.activeVersionId }),
-                    failed: {},
-                  },
-                ),
-              merge: (versionId) =>
-                dependencies.versionRound(
-                  workspace.workspaceId,
-                  async () => {
-                    const { mergedFileCount, unchangedFileCount, conflictCount } =
-                      await capture.mergeVersionIntoMain(versionId);
-                    notifyRenderer({ workspaceId: workspace.workspaceId });
-                    return { mergedFileCount, unchangedFileCount, conflictCount };
-                  },
-                  { done: () => ({}), failed: {} },
-                ),
-              update: (versionId) =>
-                dependencies.versionRound(
-                  workspace.workspaceId,
-                  async () => {
-                    const {
-                      mergedFileCount,
-                      unchangedFileCount,
-                      conflictCount,
-                      skippedProtectedPaths,
-                    } = await capture.updateVersionFromMain(versionId);
-                    notifyRenderer({ workspaceId: workspace.workspaceId });
-                    return {
-                      mergedFileCount,
-                      unchangedFileCount,
-                      conflictCount,
-                      skippedProtectedFileCount: skippedProtectedPaths.length,
-                    };
-                  },
-                  { done: () => ({}), failed: {} },
-                ),
-              archive: async (versionId, archived) => {
-                await capture.setVersionArchived(versionId, archived);
-                notifyRenderer({ workspaceId: workspace.workspaceId });
+              create: async (name) => {
+                const snapshot = await asAgent(versions.create)({ name });
+                const created = snapshot.versions.find(
+                  (version) => version.id === snapshot.activeVersionId,
+                )!;
+                return { id: created.id, name: created.name };
               },
-              resolve: (conflictId, resolution) =>
-                dependencies.versionRound(
-                  workspace.workspaceId,
-                  async () => {
-                    await capture.resolveConflict(
-                      conflictId,
-                      resolution.keep === "combined"
-                        ? { kind: "apply-merged", text: resolution.text }
-                        : resolution.keep === "current"
-                          ? { kind: "keep-current" }
-                          : { kind: "apply-incoming" },
-                    );
-                    // As the window's resolve does: the other computer hears of it
-                    // promptly, and Notices drops a resolved sync conflict.
-                    activity.queueCloudSync(workspace.workspaceId);
-                    notifyRenderer({ workspaceId: workspace.workspaceId });
-                    dependencies.notifyNoticesChanged();
-                  },
-                  { done: () => ({}), failed: {} },
-                ),
+              switch: (versionId) => asAgent(versions.switch)({ versionId }),
+              merge: async (versionId) => {
+                const { mergedFileCount, unchangedFileCount, conflictCount } = await asAgent(
+                  versions.merge,
+                )({ versionId });
+                return { mergedFileCount, unchangedFileCount, conflictCount };
+              },
+              update: async (versionId) => {
+                const {
+                  mergedFileCount,
+                  unchangedFileCount,
+                  conflictCount,
+                  skippedProtectedPaths,
+                } = await asAgent(versions.update)({ versionId });
+                return {
+                  mergedFileCount,
+                  unchangedFileCount,
+                  conflictCount,
+                  skippedProtectedFileCount: skippedProtectedPaths.length,
+                };
+              },
+              archive: (versionId, archived) => asAgent(versions.archive)({ versionId, archived }),
+              resolve: async (conflictId, resolution) => {
+                await asAgent(versions.resolve)({
+                  conflictId,
+                  resolution:
+                    resolution.keep === "combined"
+                      ? { kind: "apply-merged", text: resolution.text }
+                      : resolution.keep === "current"
+                        ? { kind: "keep-current" }
+                        : { kind: "apply-incoming" },
+                });
+              },
             },
             keptCopies: {
               list: () => capture.listKeptCopies(),

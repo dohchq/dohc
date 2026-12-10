@@ -10,12 +10,15 @@ import {
   uploadRelaySnapshot,
   withRelaySnapshot,
 } from "./relaySnapshot";
+import { formatRelayUsage, readRelayUsage } from "./relayUsage";
 import { createSnapshotJob, pingHeartbeat, saveSnapshotJobState } from "./relaySnapshotJob";
 
 const usage = `run --database PATH --state-directory PATH
 Take an encrypted relay snapshot every hour and upload it to the configured S3-compatible bucket.
 Requires DOHC_SNAPSHOT_KEY, DOHC_SNAPSHOT_S3_*, DOHC_SNAPSHOT_ALERT_EMAIL and the DOHC_SMTP_* settings.
-The job never deletes snapshots. Configure retention as a bucket lifecycle rule.
+The first snapshot of each UTC day goes under daily/, the rest under hourly/.
+The job never deletes snapshots and only aborts its own unfinished uploads.
+Configure retention for each prefix as a bucket lifecycle rule.
 
 snapshot --database PATH --state-directory PATH --directory PATH
 Take one encrypted relay snapshot of the running relay and save it in the directory.
@@ -24,6 +27,10 @@ verify --file PATH --output NEW_PATH
 Decrypt a snapshot and check its checksum, SQLite integrity and manifest.
 The new directory receives relay.sqlite and manifest.json for check-backup, restore or salvage.
 It contains unencrypted workspace data. Protect it like the relay volume.
+
+usage --database PATH [--top N]
+Report stored bytes per workspace owner and for direct messages, file contents and the database file.
+Reads the running relay read-only and needs no snapshot key. --top N lists the N largest owners' account ids.
 
 All paths must be absolute. DOHC_SNAPSHOT_KEY must hold the key that sealed the snapshot.`;
 
@@ -48,6 +55,14 @@ async function main(args: string[]): Promise<void> {
     return;
   }
   const [action, ...rest] = args;
+  if (action === "usage") {
+    const at = rest.indexOf("--top");
+    const top = at < 0 ? "0" : rest.splice(at, 2)[1];
+    if (!/^(0|[1-9]\d{0,3})$/.test(top ?? "")) throw new Error();
+    const report = await readRelayUsage(fields(rest, ["--database"]).get("--database")!);
+    console.log(formatRelayUsage(report, Number(top)));
+    return;
+  }
   const key = relaySnapshotKey(process.env.DOHC_SNAPSHOT_KEY);
   if (action === "verify") {
     const values = fields(rest, ["--file", "--output"]);
@@ -103,10 +118,10 @@ async function main(args: string[]): Promise<void> {
       serverName: process.env.DOHC_SERVER_NAME?.trim() || "your dohc server",
     },
     {
-      snapshot: () =>
+      snapshot: (prefix) =>
         withRelaySnapshot(
           { relayPath: values.get("--database")!, stateDirectory, key, release: relayRelease() },
-          (snapshot) => uploadRelaySnapshot(snapshot, storage),
+          (snapshot) => uploadRelaySnapshot(snapshot, storage, prefix),
         ),
       sendEmail: createSmtpSender(smtp),
       ping: pingHeartbeat,

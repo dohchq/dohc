@@ -181,14 +181,16 @@ The first delivery test comes after the first start, in [Accept the server](#acc
 
 The job takes its first snapshot as soon as the relay is healthy after the first start. Create its bucket, lock, and check first.
 
-1. **Provider:** Create a private R2 bucket and a lifecycle rule that deletes objects 30 days after creation.
-2. **Approval:** Add an R2 bucket lock rule of 30 days. A locked snapshot cannot be deleted before the lock ends.
+1. **Provider:** Create a private R2 bucket with lifecycle rules that delete objects under `hourly/` after 2 days and under `daily/` after 30 days, and abort incomplete multipart uploads after 1 day.
+2. **Approval:** Add R2 bucket lock rules of 2 days for `hourly/` and 30 days for `daily/`. A locked snapshot cannot be deleted before the lock ends.
+   A bucket made before the two prefixes changes its rules in the order in [Move an existing bucket to the two prefixes](../how-to/self-host-recovery.md#move-an-existing-bucket-to-the-two-prefixes).
 3. **Provider:** Create an R2 token with Object Read & Write permission for that bucket only.
    R2 tokens cannot be limited to writing. The bucket lock keeps a token on a compromised server from deleting snapshots.
 4. **Provider:** Create a Healthchecks.io check with a period of 1 hour. Send its alerts to the operator.
 5. **Provider:** Create a second Healthchecks.io check for the disk, with a period of 1 hour. Send its alerts to the operator.
 
 The job takes a snapshot every hour after the first, and pings Healthchecks.io only after an upload succeeds.
+The first snapshot of each UTC day goes under `daily/`, the others under `hourly/`.
 A failed snapshot emails `DOHC_SNAPSHOT_ALERT_EMAIL` at most once a day.
 Missing pings show a job that stopped or cannot email.
 See [Take hourly off-site snapshots](../how-to/self-host-recovery.md#take-hourly-off-site-snapshots) and [Verify an encrypted snapshot](../how-to/self-host-recovery.md#verify-an-encrypted-snapshot).
@@ -454,9 +456,9 @@ Record what each browser showed before and after the reload.
 
 Do this on a Linux host other than the Droplet, with the same release bundle and its loaded image.
 
-1. **Provider:** Wait until Healthchecks.io shows the first ping. Then confirm that the R2 bucket holds the first snapshot.
+1. **Provider:** Wait until Healthchecks.io shows the first ping. Then confirm that the R2 bucket holds the first snapshot under `daily/<namespace>/`.
 2. **Operator:** Write the password manager copy of `drive.env` to `$HOME/drive-check/drive.env`, with mode 0600.
-3. **Operator:** Download the newest snapshot from the R2 bucket into `$HOME/drive-check/offsite`.
+3. **Operator:** Download the newest snapshot under `hourly/<namespace>/` or `daily/<namespace>/` from the R2 bucket into `$HOME/drive-check/offsite`.
 4. **Operator:** Verify it, as in [Verify an encrypted snapshot](../how-to/self-host-recovery.md#verify-an-encrypted-snapshot):
 
    ```sh
@@ -568,6 +570,7 @@ If the volume is lost, Drive cannot restore its server.
 Salvage the files from the latest snapshot:
 
 1. **Operator:** Download the latest snapshot from R2 to a private folder on a host with the release image.
+   Look under both `hourly/<namespace>/` and `daily/<namespace>/`; `hourly/` keeps 2 days and `daily/` keeps 30.
 2. **Operator:** Verify it with the snapshot key, as in [Verify an encrypted snapshot](../how-to/self-host-recovery.md#verify-an-encrypted-snapshot).
 3. **Operator:** Export its files, as in [Salvage portable files from an old snapshot](../how-to/self-host-recovery.md#salvage-portable-files-from-an-old-snapshot).
 

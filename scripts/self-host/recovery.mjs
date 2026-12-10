@@ -16,9 +16,11 @@ import { archiveDeployment } from "./archive.mjs";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const usage = `node scripts/self-host/recovery.mjs <backup|check-backup|restore|archive|snapshot> <directory>
 node scripts/self-host/recovery.mjs verify <new-directory> --snapshot FILE
+node scripts/self-host/recovery.mjs usage [--top N]
   [--env-path PATH] [--compose-file PATH] [--project-name NAME]
 
 Snapshot saves an encrypted relay snapshot of the running deployment in the directory without stopping it.
+Usage reports stored bytes per workspace owner from the running relay, read-only. --top N lists the N largest owners' account ids.
 Verify decrypts a snapshot with DOHC_SNAPSHOT_KEY and checks it. The new directory receives unencrypted relay data.
 The other commands stop this Compose project. Backup, check-backup, and archive restart its previously running services after success.
 Restore leaves services stopped for inspection. Replaced relay files remain in the relay volume.
@@ -27,6 +29,20 @@ The snapshot must match current continuity on the original host. Old snapshots a
 Archive saves stopped deployment volumes and configuration, including private credentials. It provides no full-deployment restore.`;
 
 const snapshotCommand = "/app/services/sync-relay/dist/relay-snapshot.js";
+
+const hardened = [
+  "run",
+  "--rm",
+  "--network",
+  "none",
+  "--read-only",
+  "--tmpfs",
+  "/tmp",
+  "--cap-drop",
+  "ALL",
+  "--security-opt",
+  "no-new-privileges:true",
+];
 
 function docker(args, env = {}) {
   const result = spawnSync("docker", args, {
@@ -51,16 +67,18 @@ function docker(args, env = {}) {
 }
 
 export function parseRecoveryArguments(args) {
-  const [action, directory, ...rest] = args;
+  const [action, ...rest] = args;
+  const directory = action === "usage" ? undefined : rest.shift();
   if (
-    !["backup", "check-backup", "restore", "archive", "snapshot", "verify"].includes(action) ||
-    !directory ||
-    directory.startsWith("--")
+    !["backup", "check-backup", "restore", "archive", "snapshot", "verify", "usage"].includes(
+      action,
+    ) ||
+    (action !== "usage" && (!directory || directory.startsWith("--")))
   )
     throw new Error(usage);
   const options = {
     action,
-    directory: resolve(directory),
+    directory: directory && resolve(directory),
     envFile: resolve(root, ".env.self-host"),
     composeFiles: [],
     project: undefined,
@@ -76,6 +94,8 @@ export function parseRecoveryArguments(args) {
       options.project = value;
     else if (flag === "--snapshot" && action === "verify" && !options.snapshot)
       options.snapshot = resolve(value);
+    else if (flag === "--top" && action === "usage" && /^[1-9]\d{0,3}$/.test(value))
+      options.top = value;
     else throw new Error(usage);
   }
   if ((action === "verify") !== Boolean(options.snapshot)) throw new Error(usage);
@@ -120,7 +140,7 @@ const exists = (path) =>
   );
 
 export async function runRecovery(options, run = docker, log = console.log, composePrefix) {
-  const { parent, name } = mountable(options.directory);
+  const { parent, name } = options.directory ? mountable(options.directory) : {};
   const source = options.snapshot && mountable(options.snapshot);
   const sealed = options.action === "snapshot" || options.action === "verify";
   const key = sealed ? readSettings(options.envFile).DOHC_SNAPSHOT_KEY : undefined;
@@ -138,7 +158,7 @@ export async function runRecovery(options, run = docker, log = console.log, comp
     if (await exists(options.directory))
       throw new Error("Choose a new backup directory. Existing backups are never overwritten.");
     await mkdir(parent, { recursive: true, mode: 0o700 });
-  } else if (!(await stat(options.directory)).isDirectory())
+  } else if (options.action !== "usage" && !(await stat(options.directory)).isDirectory())
     throw new Error("The backup directory does not exist.");
   const compose = composePrefix ?? recoveryComposeArgs(options);
   const config = JSON.parse(run([...compose, "config", "--format", "json"]));
@@ -146,22 +166,34 @@ export async function runRecovery(options, run = docker, log = console.log, comp
   if (relay?.environment?.DOHC_RELAY_DEPLOYMENT_CONFIG !== "/continuity/deployment.json") {
     throw new Error("This command requires the supported self-host deployment layout.");
   }
+  if (options.action === "usage") {
+    const volume = config.volumes?.dohc_self_host_sync_relay?.name;
+    if (!volume) throw new Error("This deployment has no relay volume.");
+    // Mounting a missing volume would create an empty one that the deployment's own settings then conflict with.
+    run(["volume", "inspect", volume]);
+    log(
+      run([
+        ...hardened,
+        "--mount",
+        `type=volume,source=${volume},target=/data,readonly`,
+        "--entrypoint",
+        "node",
+        relay.image,
+        snapshotCommand,
+        "usage",
+        "--database",
+        "/data/sync-relay.sqlite",
+        ...(options.top ? ["--top", options.top] : []),
+      ]).trim(),
+    );
+    return;
+  }
   if (source) {
     // Verification mounts no deployment volume, so it also works on a replacement host before setup.
     log(
       run(
         [
-          "run",
-          "--rm",
-          "--network",
-          "none",
-          "--read-only",
-          "--tmpfs",
-          "/tmp",
-          "--cap-drop",
-          "ALL",
-          "--security-opt",
-          "no-new-privileges:true",
+          ...hardened,
           "--env",
           "DOHC_SNAPSHOT_KEY",
           "--mount",
