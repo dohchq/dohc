@@ -448,7 +448,7 @@ export function createIncomingWebhookRoutes(options: {
       }
     }
 
-    // A signed sender's own id wins over headers it didn't sign.
+    // The sender's own delivery id wins over generic idempotency headers.
     const rawDeliveryKey =
       nativeDeliveryKey ??
       request.headers.get("idempotency-key") ??
