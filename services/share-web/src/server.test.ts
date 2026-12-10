@@ -194,6 +194,99 @@ describe("share-web sessions", () => {
     }
   });
 
+  it("lets browsers keep the viewer's hashed files and nothing else", async () => {
+    const viewerAssetsDir = await mkdtemp(join(tmpdir(), "dohc-share-web-cache-"));
+    try {
+      await mkdir(join(viewerAssetsDir, "assets", "fonts", "Virgil"), { recursive: true });
+      await writeFile(join(viewerAssetsDir, "index.html"), "page");
+      await writeFile(join(viewerAssetsDir, "assets", "link-AbC12_-9.js"), "script");
+      await writeFile(join(viewerAssetsDir, "assets", "viewer.js"), "unhashed");
+      await writeFile(join(viewerAssetsDir, "assets", "favicon-AbC12_-9.svg"), "<svg/>");
+      await writeFile(
+        join(viewerAssetsDir, "assets", "fonts", "Virgil", "Virgil-Regular.woff2"),
+        "font",
+      );
+      const handler = createShareWebHandler({
+        relayUrl: "http://relay.test",
+        publicHosts: new Set([HOST]),
+        fetchRelay: vi.fn(),
+        viewerAssetsDir,
+      });
+      const kept = await handler(request("/s/assets/link-AbC12_-9.js"));
+      expect([kept.status, await kept.text()]).toEqual([200, "script"]);
+      expect(kept.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+      // A browser uses an icon only when it is served as SVG.
+      const icon = await handler(request("/s/assets/favicon-AbC12_-9.svg"));
+      expect(icon.headers.get("content-type")).toBe("image/svg+xml");
+
+      const uncached = await Promise.all(
+        [
+          "/s",
+          `/s/${SECRET_ALPHA}`,
+          "/s/assets",
+          "/s/assets/",
+          "/s/assets/fonts",
+          "/s/assets/fonts/Virgil/Virgil-Regular.woff2",
+          "/s/assets/viewer.js",
+          "/s/assets/missing-AbC12_-9.js",
+          "/s/assets/%2e%2e/index.html",
+          "/s/edit/assets/link-AbC12_-9.js",
+          "/s/assets%2Flink-AbC12_-9.js",
+          `/s/assets/${SECRET_ALPHA}`,
+        ].map(async (path) => {
+          const served = await handler(request(path));
+          return [path, served.status, served.headers.get("cache-control")];
+        }),
+      );
+      expect(uncached).toEqual([
+        ["/s", 200, "private, no-store"],
+        [`/s/${SECRET_ALPHA}`, 200, "private, no-store"],
+        ["/s/assets", 200, "private, no-store"],
+        ["/s/assets/", 404, "private, no-store"],
+        ["/s/assets/fonts", 404, "private, no-store"],
+        ["/s/assets/fonts/Virgil/Virgil-Regular.woff2", 200, "public, no-cache"],
+        ["/s/assets/viewer.js", 200, "public, no-cache"],
+        ["/s/assets/missing-AbC12_-9.js", 404, "private, no-store"],
+        ["/s/assets/%2e%2e/index.html", 200, "private, no-store"],
+        ["/s/edit/assets/link-AbC12_-9.js", 404, "private, no-store"],
+        ["/s/assets%2Flink-AbC12_-9.js", 200, "private, no-store"],
+        [`/s/assets/${SECRET_ALPHA}`, 404, "private, no-store"],
+      ]);
+
+      // Unhashed Excalidraw fonts revalidate via ETag/304 (never immutable).
+      const font200 = await handler(request("/s/assets/fonts/Virgil/Virgil-Regular.woff2"));
+      const fontEtag = font200.headers.get("etag")!;
+      expect(fontEtag).toMatch(/^"[0-9a-f]{64}"$/u);
+      expect(font200.headers.get("cache-control")).toBe("public, no-cache");
+      for (const inm of [fontEtag, `W/${fontEtag}`]) {
+        const font304 = await handler(
+          request("/s/assets/fonts/Virgil/Virgil-Regular.woff2", {
+            headers: { "if-none-match": inm },
+          }),
+        );
+        expect(font304.status).toBe(304);
+        expect(font304.headers.get("etag")).toBe(fontEtag);
+        expect(font304.headers.get("cache-control")).toBe("public, no-cache");
+        expectSecurityHeaders(font304);
+        expect(await font304.text()).toBe("");
+      }
+
+      // Unhashed compressible assets under /s/assets/ keep Vary: Accept-Encoding on 304.
+      const viewerJs200 = await handler(request("/s/assets/viewer.js"));
+      const viewerJs304 = await handler(
+        request("/s/assets/viewer.js", {
+          headers: { "if-none-match": viewerJs200.headers.get("etag")! },
+        }),
+      );
+      expect(viewerJs304.status).toBe(304);
+      expect(viewerJs304.headers.get("vary")).toBe("Accept-Encoding");
+      expect(viewerJs304.headers.get("cache-control")).toBe("public, no-cache");
+      expectSecurityHeaders(viewerJs304);
+    } finally {
+      await rm(viewerAssetsDir, { recursive: true, force: true });
+    }
+  });
+
   it("identifies exchange requests to the relay with the configured key", async () => {
     const relayExchangeKey = "share-web-to-relay-test-exchange-key";
     const clientAddress = "198.51.100.23";
@@ -1773,6 +1866,256 @@ describe("share-web HTTP compression, BREACH allowlist, Undici proxy safety, and
       expect(disc.headers["content-encoding"]).toBe("zstd");
       expect(Number(disc.headers["content-length"])).toBe(disc.body.byteLength);
       expect(JSON.parse(zstdDecompressSync(disc.body).toString("utf8"))).toEqual(largeDiscussion);
+    } finally {
+      await Promise.all([
+        new Promise<void>((r) => {
+          shareWebServer.closeAllConnections();
+          shareWebServer.close(() => r());
+        }),
+        new Promise<void>((r) => {
+          relayServer.closeAllConnections();
+          relayServer.close(() => r());
+        }),
+      ]);
+    }
+  });
+
+  it("proxies weak-aware ETag/304 with private, no-cache on view meta/current/blob and fails closed on revoke", async () => {
+    const blobSha = "b".repeat(64);
+    const blobBytes = Buffer.from("# Shared document\n".repeat(40), "utf8");
+    const currentPayload = {
+      ok: true,
+      access: "view",
+      files: Array.from({ length: 20 }, (_, i) => ({
+        path: `notes/note-${i}.md`,
+        blobSha256: blobSha,
+        contentKind: "text",
+      })),
+      nextCursor: 20,
+      epochLogFloor: 0,
+    };
+    const metaPayload = {
+      ok: true,
+      access: "view",
+      subjectName: "Team handbook ".repeat(40),
+      effectiveSelector: { paths: ["notes"], versionId: null, access: "view" },
+      lastSettledAtMs: 1_000,
+      lastSettledKnown: true,
+    };
+    const etagOf = (b: Buffer) => `"${Buffer.from(b).byteLength.toString(16).padStart(64, "a")}"`;
+    const metaBytes = Buffer.from(JSON.stringify(metaPayload), "utf8");
+    const currentBytes = Buffer.from(JSON.stringify(currentPayload), "utf8");
+    const metaEtag = etagOf(metaBytes);
+    const currentEtag = etagOf(currentBytes);
+    const blobEtag = `"${blobSha}"`;
+    let revoked = false;
+    let now = 1_000;
+
+    const relayServer = serveFetchHandler({
+      compress: (url) => !url.pathname.includes("/blobs/"),
+      maxBodyBytes: () => 64 * 1024,
+      oversized: () => new Response(null, { status: 413 }),
+      failure: () => new Response(null, { status: 500 }),
+      handler: async (req) => {
+        const { pathname } = new URL(req.url);
+        if (pathname === "/sync/link-exchange") {
+          return Response.json({
+            ok: true,
+            grantId: "grant-etag",
+            capabilityToken: CAP_ALPHA_1,
+            capabilityExpiresAtMs: 401_000,
+          });
+        }
+        if (pathname === "/sync/link-refresh") {
+          return Response.json({
+            ok: true,
+            grantId: "grant-etag",
+            capabilityToken: CAP_ALPHA_2,
+            capabilityExpiresAtMs: 901_000,
+          });
+        }
+        if (revoked) return new Response(null, { status: 404 });
+        const inm = req.headers.get("if-none-match");
+        const match = (etag: string) => inm === etag || inm === `W/${etag}`;
+        if (pathname === "/sync/link/share") {
+          if (match(metaEtag))
+            return new Response(null, {
+              status: 304,
+              headers: {
+                etag: metaEtag,
+                "cache-control": "private, no-cache",
+                vary: "Accept-Encoding",
+              },
+            });
+          return new Response(metaBytes, {
+            headers: {
+              "content-type": "application/json",
+              etag: metaEtag,
+              "cache-control": "private, no-cache",
+            },
+          });
+        }
+        if (pathname === "/sync/link/current") {
+          if (match(currentEtag))
+            return new Response(null, {
+              status: 304,
+              headers: {
+                etag: currentEtag,
+                "cache-control": "private, no-cache",
+                vary: "Accept-Encoding",
+              },
+            });
+          return new Response(currentBytes, {
+            headers: {
+              "content-type": "application/json",
+              etag: currentEtag,
+              "cache-control": "private, no-cache",
+            },
+          });
+        }
+        if (pathname === `/sync/link/blobs/${blobSha}`) {
+          if (match(blobEtag))
+            return new Response(null, {
+              status: 304,
+              headers: { etag: blobEtag, "cache-control": "private, no-cache" },
+            });
+          return new Response(blobBytes, {
+            headers: {
+              "content-type": "application/octet-stream",
+              etag: blobEtag,
+              "cache-control": "private, no-cache",
+            },
+          });
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    await new Promise<void>((resolve) => relayServer.listen(0, "127.0.0.1", resolve));
+    const relayPort = (relayServer.address() as AddressInfo).port;
+    const app = createShareWebApplication({
+      relayUrl: `http://127.0.0.1:${relayPort}`,
+      publicRelayUrl: `http://127.0.0.1:${relayPort}`,
+      publicHosts: new Set([HOST]),
+      nowMs: () => now,
+      newSessionToken: () => Buffer.alloc(32, 62).toString("base64url"),
+      newProfileSecret: () => PROFILE_ALPHA,
+    });
+    const shareWebServer = serveFetchHandler({
+      handler: app.handle,
+      compress: isCompressibleShareWebResponse,
+      maxBodyBytes: () => 64 * 1024,
+      oversized: () => new Response(null, { status: 413 }),
+      failure: () => new Response(null, { status: 500 }),
+    });
+    await new Promise<void>((resolve) => shareWebServer.listen(0, "127.0.0.1", resolve));
+    const swPort = (shareWebServer.address() as AddressInfo).port;
+    const rawReq = (method: string, path: string, headers: Record<string, string>, body?: string) =>
+      new Promise<{
+        status: number;
+        headers: Record<string, string | string[] | undefined>;
+        body: Buffer;
+      }>((resolve, reject) => {
+        const req = httpRequest(
+          `http://127.0.0.1:${swPort}${path}`,
+          { method, headers: { host: HOST, ...headers } },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                headers: res.headers,
+                body: Buffer.concat(chunks),
+              }),
+            );
+          },
+        ).on("error", reject);
+        if (body !== undefined) req.write(body);
+        req.end();
+      });
+
+    try {
+      const exch = await rawReq(
+        "POST",
+        "/api/exchange",
+        {
+          "content-type": "application/json",
+          [SHARE_WEB_API_VERSION_HEADER]: String(SHARE_WEB_API_VERSION),
+        },
+        JSON.stringify({ secret: SECRET_ALPHA }),
+      );
+      expect(exch.status).toBe(200);
+      expect(exch.headers["cache-control"]).toBe("private, no-store");
+      const { session } = JSON.parse(exch.body.toString("utf8")) as { session: string };
+      const setCookies = exch.headers["set-cookie"] ?? [];
+      const cookies = (Array.isArray(setCookies) ? setCookies : [setCookies])
+        .map((c) => c.split(";", 1)[0]!)
+        .join("; ");
+      const base = {
+        cookie: cookies,
+        "x-dohc-link-session": session,
+        [SHARE_WEB_API_VERSION_HEADER]: String(SHARE_WEB_API_VERSION),
+      };
+
+      // Compressed 200 on meta & current produces weak W/"..." ETag and private, no-cache;
+      // sending that weak ETag back yields 304 Not Modified with empty body.
+      for (const path of ["/api/view/meta", "/api/view/current"]) {
+        const cold = await rawReq("GET", path, { ...base, "accept-encoding": "zstd, br, gzip" });
+        expect(cold.status, path).toBe(200);
+        expect(cold.headers["content-encoding"]).toBe("zstd");
+        expect(cold.headers["cache-control"]).toBe("private, no-cache");
+        const wireEtag = String(cold.headers["etag"]);
+        expect(wireEtag.startsWith('W/"'), `${path} weak etag`).toBe(true);
+
+        // Identity client still gets clean decompressed body with no stale encoding/length
+        const coldId = await rawReq("GET", path, { ...base, "accept-encoding": "identity" });
+        expect(coldId.status).toBe(200);
+        expect(coldId.headers["content-encoding"]).toBeUndefined();
+        expect(JSON.parse(coldId.body.toString("utf8"))).toEqual(
+          path === "/api/view/meta" ? metaPayload : currentPayload,
+        );
+
+        const warm = await rawReq("GET", path, {
+          ...base,
+          "accept-encoding": "zstd, br, gzip",
+          "if-none-match": wireEtag,
+        });
+        expect(warm.status, `warm ${path}`).toBe(304);
+        expect(warm.headers["cache-control"]).toBe("private, no-cache");
+        expect(warm.headers["vary"]).toBe("Accept-Encoding");
+        expect(warm.headers["content-security-policy"]).toBe(SHARE_WEB_CSP);
+        expect(warm.body.byteLength).toBe(0);
+      }
+
+      // Blob returns strong ETag + private, no-cache and 304 on match, plus preserves renewed Set-Cookie.
+      const blobCold = await rawReq("GET", `/api/view/blob/${blobSha}`, base);
+      expect(blobCold.status).toBe(200);
+      expect(blobCold.headers["etag"]).toBe(blobEtag);
+      expect(blobCold.headers["cache-control"]).toBe("private, no-cache");
+      expect(blobCold.body).toEqual(blobBytes);
+
+      now = 150_000; // Inside renewal window so 304 must still carry Set-Cookie
+      const blobWarm = await rawReq("GET", `/api/view/blob/${blobSha}`, {
+        ...base,
+        "if-none-match": blobEtag,
+      });
+      expect(blobWarm.status).toBe(304);
+      expect(blobWarm.headers["etag"]).toBe(blobEtag);
+      expect(blobWarm.headers["cache-control"]).toBe("private, no-cache");
+      expect(blobWarm.headers["set-cookie"]).toBeDefined();
+      expect(blobWarm.body.byteLength).toBe(0);
+
+      // Revoked link fails closed with 404 + private, no-store even with matching If-None-Match.
+      revoked = true;
+      for (const [path, etag] of [
+        ["/api/view/current", currentEtag],
+        [`/api/view/blob/${blobSha}`, blobEtag],
+        ["/api/view/meta", metaEtag],
+      ] as const) {
+        const res = await rawReq("GET", path, { ...base, "if-none-match": etag });
+        expect(res.status, `revoked ${path}`).toBe(404);
+        expect(res.headers["cache-control"]).toBe("private, no-store");
+      }
     } finally {
       await Promise.all([
         new Promise<void>((r) => {
