@@ -887,9 +887,10 @@ Main refuses `..`, absolute paths, and any path whose resolved location leaves t
 
 ## Incoming webhooks
 
-Incoming webhooks accept unauthenticated HTTPS `POST` deliveries at `/sync/hooks/:token`
-and turn each delivery into a quarantined Markdown record inside a private Collection
-(defaulting to `Inbox`) owned by the workspace owner.
+Incoming webhooks accept unauthenticated HTTPS `POST` deliveries at `/sync/hooks/:token`.
+A document webhook turns each delivery into a quarantined Markdown record inside a private
+Collection (defaulting to `Inbox`) owned by the workspace owner. A Collection action webhook
+runs one action of a Collection the server hosts, with the JSON body as its input.
 
 - **Routing and log redaction.** `/sync/hooks/:token` is matched before `/sync/:workspaceId`
   and `hooks` is a reserved workspace ID. Request logs collapse the route to
@@ -1001,9 +1002,35 @@ and turn each delivery into a quarantined Markdown record inside a private Colle
   terminal failure (updating `sync_relay_workspace_usage` via SQLite triggers). Hourly relay
   maintenance prunes expired settled/failed/paused delivery metadata after the 7-day idempotency
   window.
-- **Private-Collection boundary.** Incoming webhooks deliver only to private solo Collections
-  in v1. Creating, retuning, or undoing the removal of any share grant (View, Comment, or Edit,
-  including whole-version `paths: []` shares) covering a webhook's Collection or any ancestor
+- **Collection action webhooks.** A webhook created with `action` targets the Collection whose
+  `<folder>/dataset.json` names it, and only an action whose `access` is `webhook`. Such an action
+  is never part of an app binding, a grant, a folder default, a shared automation, or a link,
+  member, or named caller's operations. The webhook stores the action's operation ID and the
+  Collection rules it was created under. Ingress takes only `application/json` up to 64 KiB, and
+  its `413` names the limit and the bytes sent. The drain runs the action as a sealed caller: an
+  object frozen and held in a `WeakMap` for that one delivery, so a copy of its fields is an
+  ordinary named caller with no grant, which the relay refuses. Its authority is
+  `{ kind: "webhook", webhookId }` with an operation ceiling of that one operation ID, and it
+  reaches only its own workspace, Collection, and data access. History names the webhook.
+  Authority is checked when the call is admitted and again inside the commit, so a pause, delete,
+  account fence, host change, or lost lease that lands mid-run rolls the change back. The same
+  commit settles the delivery and frees its body before it counts the change's bytes, so storage
+  never counts both, and a restart after the commit finds the delivery settled. The idempotency
+  key `whd:` plus the delivery ID makes a replayed run return the first result. An action that
+  refuses the body, or a body that isn't JSON or breaks a limit, fails at once with one owner
+  Notice; other errors take the 5-attempt retry. When a delivery is claimed, the webhook pauses
+  with one owner Notice and frees every waiting body if its Collection is archived, deleted, or
+  missing its `dataset.json`, if the action is gone or no longer `webhook`, or if the rules
+  changed so the stored operation no longer fits. A rules change that keeps the action
+  compatible keeps the webhook running. Like a document webhook, it needs the server to host the
+  workspace's automations. The action sees the sender's `X-Dohc-Chain-Depth` as its chain depth;
+  a signature doesn't cover that header, so it stops loops, not senders. Anyone with the address
+  runs the action; the CLI and MCP text says so.
+- **Private-Collection boundary.** Document webhooks deliver only to private solo Collections
+  in v1. A Collection action webhook doesn't pause when its Collection is shared, since the
+  Collection's rules, not its sharing, decide what the action may do. Creating, retuning, or
+  undoing the removal of any share grant (View, Comment, or Edit, including whole-version
+  `paths: []` shares) covering a document webhook's Collection or any ancestor
   folder atomically pauses the webhook and clears queued payload bytes; resuming is refused with
   `409` while the share remains active. Both the drain and `appendLogBatchInTransaction` (under
   SQLite `BEGIN IMMEDIATE`) enforce Collection privacy: any in-flight replica write from a webhook
@@ -1013,7 +1040,8 @@ and turn each delivery into a quarantined Markdown record inside a private Colle
   keeping the coordinate's `op_kind` intact so the pushing replica's pull advances without
   `OriginDiverged` and the drain confirms publication before settling. Account deletion
   purges all webhook definitions and deliveries via `ON DELETE CASCADE`.
-  See the [incoming webhook route and drain tests](../../services/sync-relay/src/incomingWebhookRoutes.test.ts).
+  See the [incoming webhook route and drain tests](../../services/sync-relay/src/incomingWebhookRoutes.test.ts)
+  and the [Collection action webhook tests](../../services/sync-relay/src/datasetWebhooks.test.ts).
 
 ## Direct messages and attachments
 

@@ -51,7 +51,7 @@ Every violation fails validation (for full slug-based `formatVersion: 2` details
 - Column field types: `text`, `number`, `checkbox`, `date`, `select`, `multi-select`, `url`, `attachment`, `relation`, `vector` (plus `button` fields which have only `{ fieldId?, name, type: "button" }`).
 - A `vector` field needs `dimensions` (1 to 4096) and can't be required, unique, the primary key, or have a default. Create and edit operations write it as an array of exactly that many numbers; no read operation may list it. Add one in the Collection's definition: the Fields dialog doesn't add or change vectors.
 - `select` and `multi-select` require non-empty unique `options: string[]`. Other field types must omit `options`.
-- Each operation has `name`, `label`, `tableId` (or `table` in v2), `kind` (`"read" | "create" | "edit" | "delete" | "action"`), `access` (`"link" | "helper" | "owner"`), `readOnly`, and `fieldIds` (or `fields` in v2).
+- Each operation has `name`, `label`, `tableId` (or `table` in v2), `kind` (`"read" | "create" | "edit" | "delete" | "action"`), `access` (`"link" | "helper" | "owner" | "webhook"`), `readOnly`, and `fieldIds` (or `fields` in v2). Only a writable `"action"` can have `"webhook"` access, and only an incoming webhook runs it.
 - `readOnly` must be `true` when `kind === "read"`, and `false` when `kind` is `"create"`, `"edit"`, or `"delete"`. `"action"` may be either.
 - `kind === "delete"` must have `fieldIds: []`.
 - `kind === "create"` must NOT list a `generated: "record-id"` field in `fieldIds`.
@@ -85,7 +85,7 @@ globalThis.operations = {
 - `ctx.db.query(sql, params)` returns rows; `ctx.db.execute(sql, params)` returns `{ changes }`. Parameters are strings, finite numbers, or `null`, up to 256 KiB as JSON per statement. Another type is refused as `invalid_input`.
 - Pass a list as JSON text and read it with `json_each(?)`. SQL the operation can't use is refused as `sql_not_allowed`, naming the table or function.
 - `ctx.refuse(code, message)` rolls back the transaction and returns a structured refusal (`code` matches `/^[a-z][a-z0-9_]{0,63}$/`).
-- `ctx.caller.kind` is `"owner"`, `"named"`, `"link"`, or `"automation"`. A `"link"` caller has `grantId`, the link's ID. The owner copies it from Share → Link options → **Copy link ID**; `dohc_publish_app` `createLink` returns it too.
+- `ctx.caller.kind` is `"owner"`, `"named"`, `"link"`, `"automation"`, or `"webhook"` (with `webhookId`). A `"link"` caller has `grantId`, the link's ID. The owner copies it from Share → Link options → **Copy link ID**; `dohc_publish_app` `createLink` returns it too.
 - `ctx.localDate(timeZone)` returns today's `YYYY-MM-DD` at `ctx.nowMs` in a zone name such as `Asia/Singapore`. The caller picks the zone, so use it for calendar checks, never access.
 - `ctx.search.fts(table, query, { columns, limit, prefix })` returns `[{ id, score }]`, best first, matching every word in the table's text columns, ignoring case and accents. Read-only operations only; at most 256 characters, 16 words, and 100 results (20 by default). Search syntax counts as plain words. The Collection's search box doesn't use it.
 - `ctx.search.vector(table, column, vector, { limit })` returns `[{ id, score }]`, most similar first by cosine, from a vector field's SQL column. The search vector has the field's length. `ctx.search.hybrid(table, { query, column, vector, limit, columns, prefix })` ranks with both searches and fuses the ranks. dohc stores no embedding model: the app or agent computes vectors and writes them.
