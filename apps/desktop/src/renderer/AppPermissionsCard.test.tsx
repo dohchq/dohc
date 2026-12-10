@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseAppExternalDeclaration } from "@dohc/security-contract/app-external";
 import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
-import { AppAccessSummary, DatasetPermissionCard } from "./AppPermissionsCard";
+import { AppAccessSummary, DatasetPermissionCard, ExternalCallsCard } from "./AppPermissionsCard";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
