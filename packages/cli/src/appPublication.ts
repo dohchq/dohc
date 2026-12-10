@@ -488,6 +488,11 @@ const APP_PUBLICATION_REQUEST_OPTIONS = [
     stageId: z.string().uuid(),
   }),
   appPublicationAction({
+    action: z.literal("updateIsland"),
+    workspaceId: id,
+    check: z.boolean().optional(),
+  }),
+  appPublicationAction({
     action: z.literal("launchLocal"),
     workspaceId: id,
     publicationId: hash,
@@ -785,6 +790,19 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
     })
     .strict(),
   z.object({ kind: z.literal("staged"), stage: StagedAppSummary }).strict(),
+  z
+    .object({
+      kind: z.literal("islandUpdate"),
+      state: z.enum(["none", "current", "available"]),
+      // Files the island's newer release has, but its Collection still waits for approval.
+      finish: z.boolean().optional(),
+      notes: z.array(z.string().min(1).max(280)).max(64).optional(),
+      // Shipped files the person changed, which the update replaces. History keeps their copies.
+      changed: z.array(z.string().min(1).max(1024)).max(256).optional(),
+      refusal: z.string().min(1).max(512).optional(),
+      stage: StagedAppSummary.optional(),
+    })
+    .strict(),
   z.object({ kind: z.literal("stagedListed"), stages: z.array(StagedAppSummary).max(16) }).strict(),
   z
     .object({

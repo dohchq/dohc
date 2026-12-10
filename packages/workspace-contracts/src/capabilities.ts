@@ -935,6 +935,10 @@ const LISTED_CAPABILITIES = {
     "Discard a staged app proposal on this computer without changing workspace files.",
     { mcp: publishAppTool },
   ),
+  "app.island.update": capability(
+    "Check for, or write and stage for review, an update of the workspace's Workshop Island to the one this dohc ships.",
+    { mcp: publishAppTool },
+  ),
   "app.local.launch": capability("Get a local URL for an approved app.", { mcp: publishAppTool }),
   "app.publication.list": capability("List an app's shared publications.", { mcp: publishAppTool }),
   "app.publication.readiness": capability(

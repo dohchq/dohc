@@ -2510,6 +2510,15 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
       "Removes only the local staged review under .dohc/local/. Workspace source files stay untouched.",
     ],
   },
+  updateIsland: {
+    summary:
+      "Check for, or start, an update of the workspace's Workshop Island to the one this dohc ships.",
+    notes: [
+      "Pass check true to read the state only: none (no approved island), current, or available with notes, the files the person changed, and any refusal.",
+      "Without check, writes the island's files as one History change and stages them with the Collection migration. The person approves the staged review in the dohc window.",
+      "Files the person changed are replaced; their old copies stay in History. world.json keeps the words the person changed.",
+    ],
+  },
   launchLocal: {
     summary: "Get a local URL for an approved app.",
     notes: ["The URL works on this computer while dohc is open. It is not a share link."],

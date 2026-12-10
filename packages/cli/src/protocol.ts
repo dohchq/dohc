@@ -1390,6 +1390,7 @@ export const APP_PUBLICATION_CAPABILITIES = {
   listStaged: "app.local.staged.list",
   approveStaged: "app.local.staged.approve",
   discardStaged: "app.local.staged.discard",
+  updateIsland: "app.island.update",
   launchLocal: "app.local.launch",
   list: "app.publication.list",
   prepare: "app.publication.prepare",

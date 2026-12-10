@@ -149,4 +149,6 @@ export interface ExplorerApps extends WorkspaceApps {
   onSetPinned: (appRoot: string, pinned: boolean) => void;
   onNewApp?: (() => void) | undefined;
   onAddWorkshopIsland?: (() => void) | undefined;
+  // The workspace's Workshop Island has an update waiting.
+  islandUpdate?: boolean;
 }
