@@ -3065,6 +3065,7 @@ const DECLARED_WRITERS: {
           ...(request.args.form ? { form: request.args.form } : {}),
           ...(request.args.signing ? { signing: request.args.signing } : {}),
           ...(request.args.eventTypes ? { eventTypes: request.args.eventTypes } : {}),
+          ...(request.args.action ? { action: request.args.action } : {}),
         },
       );
       return { ok: true as const, webhook, endpointUrl };

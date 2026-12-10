@@ -3072,9 +3072,11 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         const collection = lastValue(input, "--collection");
         if (!name || !collection) fail("webhook create requires a name and --collection <path>");
         const formFields = lastValue(input, "--form-fields");
+        const action = lastValue(input, "--action");
         const parsed = AgentIncomingWebhookCreateInput.safeParse({
           name,
           collection,
+          ...(action === undefined ? {} : { action }),
           ...webhookSigningInput(input),
           ...(formFields === undefined
             ? {}

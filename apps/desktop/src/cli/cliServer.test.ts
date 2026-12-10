@@ -1804,6 +1804,12 @@ describe("CLI socket server", () => {
         collectionPath: "waitlist",
         form: { fields: ["email"] },
       });
+      await send("webhookCreate", { name: "Orders", collection: "orders", action: "record" });
+      expect(agentSetup.createWebhook).toHaveBeenLastCalledWith(WORKSPACE_ID, {
+        name: "Orders",
+        collectionPath: "orders",
+        action: "record",
+      });
       expect(await send("webhookList")).toMatchObject({
         ok: true,
         result: { kind: "ready", webhooks: [webhook] },
