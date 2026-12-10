@@ -896,46 +896,62 @@ test("desktop releases start only by dispatch, use pinned GitHub images, and pre
   }
 });
 
-test("the upgrade check opens the newest published nightly, and only legacy nightlies skip it", () => {
-  const nightly = (
+test("the upgrade check opens the newest published release across channels, and only legacy releases skip it", () => {
+  const release = (
     tag_name,
     published_at,
     names = [`dohc-${tag_name}-linux-x86_64.AppImage`],
     draft = false,
   ) => ({ tag_name, published_at, draft, assets: names.map((name) => ({ name })) });
-  const older = nightly("v0.1.2-nightly.20261017.40.1", "2026-10-17T04:00:00Z");
-  const newer = nightly("v0.1.2-nightly.20261018.41.1", "2026-10-18T04:00:00Z");
-  const stable = nightly("v0.1.2", "2026-10-19T04:00:00Z");
-  const draft = nightly("v0.1.2-nightly.20261019.42.1", "2026-10-19T05:00:00Z", undefined, true);
+  const older = release("v0.1.2-nightly.20261017.40.1", "2026-10-17T04:00:00Z");
+  const newer = release("v0.1.2-nightly.20261018.41.1", "2026-10-18T04:00:00Z");
+  const stable = release("v0.2.0", "2026-10-19T04:00:00Z");
+  const draft = release("v0.2.1", "2026-10-19T05:00:00Z", undefined, true);
   assert.deepEqual(
     selectUpgradeNightly([older, newer, stable, draft]),
-    { tag: newer.tag_name },
-    "drafts and stable releases are not nightlies",
+    { tag: stable.tag_name },
+    "drafts are skipped and a newer numbered release beats an older nightly",
   );
-  assert.match(selectUpgradeNightly([stable]).notice, /No nightly is published yet/u);
+  assert.deepEqual(selectUpgradeNightly([older, newer]), { tag: newer.tag_name });
+  assert.match(selectUpgradeNightly([draft]).notice, /No release is published yet/u);
   assert.equal(selectUpgradeNightly([]).tag, null);
   assert.deepEqual(LEGACY_NIGHTLIES, ["v0.1.1-nightly.20260622.15.1"]);
-  const legacy = nightly(LEGACY_NIGHTLIES[0], "2026-06-22T09:42:56Z");
+  const legacy = release(LEGACY_NIGHTLIES[0], "2026-06-22T09:42:56Z");
   assert.equal(
     selectUpgradeNightly([legacy]).tag,
     null,
-    "a nightly from before the packaged engine skips the check",
+    "a release from before the packaged engine skips the check",
   );
   assert.equal(
     selectUpgradeNightly([legacy, older]).tag,
     older.tag_name,
-    "a later nightly replaces the legacy one",
+    "a later release replaces the legacy one",
   );
-  const windowsOnly = nightly("v0.1.2-nightly.20261019.43.1", "2026-10-19T06:00:00Z", [
-    "dohc-setup.exe",
-  ]);
+  const windowsOnly = release("v0.2.0", "2026-10-19T06:00:00Z", ["dohc-setup.exe"]);
   assert.throws(
     () => selectUpgradeNightly([older, windowsOnly]),
-    /v0\.1\.2-nightly\.20261019\.43\.1, the newest published nightly, has no Linux AppImage/u,
+    /v0\.2\.0, the newest published release, has no Linux AppImage/u,
   );
   assert.throws(
     () => selectUpgradeNightly([{ ...older, published_at: null }]),
     /no publication time/u,
+  );
+});
+
+test("desktop release defaults to latest and requires Windows signing from 1.0.0 onward", () => {
+  assert.equal(releaseWorkflow.on.workflow_dispatch.inputs.channel.default, "latest");
+  const signing = releaseWorkflow.jobs.build.steps.find((step) => step.id === "signing");
+  assert.ok(signing, "signing resolution step exists");
+  assert.equal(signing.env.RELEASE_VERSION, "${{ needs.preflight.outputs.version }}");
+  assert.match(
+    signing.run,
+    /elif \[\[ "\$RELEASE_CHANNEL" == "latest" && "\$RELEASE_VERSION" != 0\.\* \]\]; then\n\s+require=1/u,
+    "1.0.0 and later on latest require Windows signing",
+  );
+  assert.match(
+    signing.run,
+    /elif \[\[ "\$has_credentials" == "1" \]\]; then\n\s+require=1/u,
+    "0.x releases still sign Windows when WIN_CSC_LINK is configured",
   );
 });
 

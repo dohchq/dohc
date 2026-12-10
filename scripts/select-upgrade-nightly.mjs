@@ -2,21 +2,21 @@
 
 import { appendFile, readFile } from "node:fs/promises";
 
-// These nightlies predate the packaged engine, so they have no engine store to
-// upgrade. Every later nightly must ship an AppImage with an executable engine.
+// These releases predate the packaged engine, so they have no engine store to
+// upgrade. Every later release must ship an AppImage with an executable engine.
 export const LEGACY_NIGHTLIES = ["v0.1.1-nightly.20260622.15.1"];
 
 /**
- * The published nightly whose engine the release opens a workspace with. The
- * newest nightly is chosen before its assets are read, so a nightly without an
- * AppImage fails the check instead of handing it to an older one.
+ * The published release whose engine the release opens a workspace with. The
+ * newest published release is chosen before its assets are read, so a release
+ * without an AppImage fails the check instead of handing it to an older one.
  *
  * @returns {{ tag: string | null, notice?: string }} a null tag skips the check.
  */
 export function selectUpgradeNightly(releases) {
   if (!Array.isArray(releases))
     throw new Error("Release history must be an array of GitHub releases.");
-  const nightlies = releases.filter((release) => {
+  const published = releases.filter((release) => {
     if (
       !release ||
       typeof release.draft !== "boolean" ||
@@ -25,17 +25,17 @@ export function selectUpgradeNightly(releases) {
     ) {
       throw new Error("Release history contains an invalid GitHub release.");
     }
-    return !release.draft && release.tag_name.includes("-nightly.");
+    return !release.draft;
   });
-  if (nightlies.some((release) => typeof release.published_at !== "string")) {
-    throw new Error("A published nightly has no publication time.");
+  if (published.some((release) => typeof release.published_at !== "string")) {
+    throw new Error("A published release has no publication time.");
   }
   // ISO 8601 UTC times sort as strings.
-  const newest = nightlies.sort((a, b) => b.published_at.localeCompare(a.published_at))[0];
+  const newest = published.sort((a, b) => b.published_at.localeCompare(a.published_at))[0];
   if (!newest)
     return {
       tag: null,
-      notice: "No nightly is published yet, so the engine upgrade check has nothing to open.",
+      notice: "No release is published yet, so the engine upgrade check has nothing to open.",
     };
   if (LEGACY_NIGHTLIES.includes(newest.tag_name)) {
     return {
@@ -49,7 +49,7 @@ export function selectUpgradeNightly(releases) {
     )
   ) {
     throw new Error(
-      `${newest.tag_name}, the newest published nightly, has no Linux AppImage to check an engine upgrade from.`,
+      `${newest.tag_name}, the newest published release, has no Linux AppImage to check an engine upgrade from.`,
     );
   }
   return { tag: newest.tag_name };

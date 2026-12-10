@@ -66,13 +66,13 @@ describe("Titlebar", () => {
     expect(screen.queryByTestId("agent-run-indicator")).toBeNull();
   });
 
-  it("marks a nightly build as an alpha, and no other build", () => {
-    vi.stubGlobal("dohcDesktop", { platform: "win32", releaseChannel: "nightly" });
+  it("marks an alpha build as an alpha, and no other build", () => {
+    vi.stubGlobal("dohcDesktop", { platform: "win32", isAlpha: true });
     render(<Titlebar workspace={workspace} workspaces={[workspace]} />);
     expect(screen.getByTestId("titlebar-alpha").textContent).toBe("Alpha");
     cleanup();
 
-    vi.stubGlobal("dohcDesktop", { platform: "win32", releaseChannel: "latest" });
+    vi.stubGlobal("dohcDesktop", { platform: "win32", isAlpha: false });
     render(<Titlebar workspace={workspace} workspaces={[workspace]} />);
     expect(screen.queryByTestId("titlebar-alpha")).toBeNull();
   });
