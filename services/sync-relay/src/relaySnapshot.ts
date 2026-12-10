@@ -128,12 +128,18 @@ export async function* relayBlobBytes(path: string, ref: RelayBlobRef): AsyncGen
     throw new Error("A Collection file does not match the row that names it.");
 }
 
+/** A write can take fewer bytes than it was given. */
+async function writeAll(handle: FileHandle, bytes: Buffer): Promise<void> {
+  for (let written = 0; written < bytes.length;)
+    written += (await handle.write(bytes, written)).bytesWritten;
+}
+
 /** Copies one file's checked bytes to a new, synced file. */
 export async function copyRelayBlob(from: string, to: string, ref: RelayBlobRef): Promise<void> {
   await mkdir(dirname(to), { recursive: true, mode: 0o700 });
   const output = await open(to, "wx", 0o600);
   try {
-    for await (const chunk of relayBlobBytes(from, ref)) await output.write(chunk);
+    for await (const chunk of relayBlobBytes(from, ref)) await writeAll(output, chunk);
     await output.sync();
   } catch (error) {
     await output.close();
@@ -306,20 +312,24 @@ export async function sealRelaySnapshot(
   const manifestBytes = Buffer.from(JSON.stringify(manifest));
   const handle = await open(output, "wx", 0o600);
   try {
-    await handle.write(prefix);
-    await handle.write(cipher.update(Buffer.concat([u32(manifestBytes.length), manifestBytes])));
-    await handle.write(cipher.update(u32(blobs.length)));
+    await writeAll(handle, prefix);
+    await writeAll(
+      handle,
+      cipher.update(Buffer.concat([u32(manifestBytes.length), manifestBytes])),
+    );
+    await writeAll(handle, cipher.update(u32(blobs.length)));
     for (const blob of blobs) {
       const length = Buffer.alloc(8);
       length.writeBigUInt64BE(BigInt(blob.byteLength));
       const scope = createHash("sha256").update(blob.workspaceId).digest();
-      await handle.write(
+      await writeAll(
+        handle,
         cipher.update(Buffer.concat([scope, Buffer.from(blob.sha256, "hex"), length])),
       );
       try {
         const path = datasetBlobPath(blobDirectory, blob.workspaceId, blob.sha256);
         for await (const chunk of relayBlobBytes(path, blob))
-          await handle.write(cipher.update(chunk));
+          await writeAll(handle, cipher.update(chunk));
       } catch (error) {
         // A delete that committed after the copy unlinks bytes only the copy still names.
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -329,9 +339,9 @@ export async function sealRelaySnapshot(
       }
     }
     for await (const chunk of createReadStream(databasePath, { highWaterMark: 1024 * 1024 }))
-      await handle.write(cipher.update(chunk));
-    await handle.write(cipher.final());
-    await handle.write(cipher.getAuthTag());
+      await writeAll(handle, cipher.update(chunk));
+    await writeAll(handle, cipher.final());
+    await writeAll(handle, cipher.getAuthTag());
     await handle.sync();
   } finally {
     await handle.close();
@@ -415,7 +425,8 @@ export async function openRelaySnapshot(
     const manifestBytes = await read.take(manifestLength);
     // The final names appear only after every check, so an interrupted run leaves no usable-looking copy.
     const blobsPath = join(outputDirectory, "dataset-blobs.partial");
-    const count = fields.version === 1 ? 0 : (await read.take(4)).readUInt32BE(0);
+    const count = fields.version === 1 ? 0 : (await read.take(4)).readUInt32BE(0),
+      folders = new Set<string>();
     if (count * 72 > size) throw damaged();
     for (let index = 0; index < count; index++) {
       const head = await read.take(72);
@@ -436,18 +447,21 @@ export async function openRelaySnapshot(
       try {
         for await (const chunk of read.bytes(Number(length))) {
           hash.update(chunk);
-          await blob.write(chunk);
+          await writeAll(blob, chunk);
         }
         await blob.sync();
       } finally {
         await blob.close();
       }
       if (hash.digest("hex") !== sha256) throw damaged();
+      folders.add(dirname(path)).add(dirname(dirname(path)));
     }
+    for (const folder of folders) await syncDirectory(folder);
+    if (count) await syncDirectory(blobsPath);
     const databasePath = join(outputDirectory, "relay.sqlite.partial");
     const database = await open(databasePath, "wx", 0o600);
     try {
-      for await (const chunk of read.bytes()) await database.write(chunk);
+      for await (const chunk of read.bytes()) await writeAll(database, chunk);
       await database.sync();
     } finally {
       await database.close();

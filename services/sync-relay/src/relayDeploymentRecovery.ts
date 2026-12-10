@@ -208,7 +208,10 @@ async function checkedSnapshot(
       await canonical(file);
       if (!(await lstat(file)).isFile()) throw new Error("not a file");
       for await (const _ of relayBlobBytes(file, blob));
-    } catch {
+    } catch (error) {
+      // Permission and disk errors keep their own message.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code && code !== "ENOENT" && code !== "ENOTDIR") throw error;
       throw new Error(
         "The snapshot is missing Collection files its database names, or holds changed ones.",
       );
