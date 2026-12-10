@@ -11,6 +11,7 @@ import type { PhoneWorkspace } from "./types";
 import { useWorkspaceMenu } from "./workspaceMenu";
 import { symbolFallback } from "../symbolFallback";
 import { pressOpacity, ripple, TOUCH } from "../touch";
+import { WorkspaceMark } from "../WorkspaceMark";
 
 // The sample's "you", in a sample build only (src/sampleBuild.ts).
 // src/routes.test.ts reads the next statement as text, on one line.
@@ -56,11 +57,7 @@ export function ChatsHeader({
               : `Workspace: ${workspace.name}. Switch workspace`
           }
         >
-          <View style={[styles.mark, { backgroundColor: workspace.color }]}>
-            <Text style={styles.markText} allowFontScaling={false}>
-              {workspace.initial}
-            </Text>
-          </View>
+          <WorkspaceMark color={workspace.color} initial={workspace.initial} />
           <Text style={[styles.name, { color: theme.ink }]} numberOfLines={1}>
             {workspace.name}
           </Text>
@@ -125,8 +122,6 @@ const styles = StyleSheet.create({
     minHeight: TOUCH,
     borderRadius: 8,
   },
-  mark: { width: 32, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center" },
-  markText: { color: "#fff", fontSize: 15, fontWeight: "700" },
   name: { fontSize: 22, fontWeight: "700", flexShrink: 1 },
   chevron: { marginLeft: -3 },
   actions: { flexDirection: "row", alignItems: "center" },

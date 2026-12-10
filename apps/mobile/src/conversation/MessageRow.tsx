@@ -31,7 +31,7 @@ import { AgentMark } from "../AgentMark";
 import { copyText, useCopiedMark } from "../copy";
 import { ActionPill } from "../notices/ActionPill";
 import { sampleBuild } from "../sampleBuild";
-import { useTheme, type Theme } from "../theme";
+import { markColor, useTheme, type Theme } from "../theme";
 import { DecisionCard } from "./DecisionCard";
 import { FileButtons, FileChip, FilePicture } from "./MessageFiles";
 import { RevealAboveComposer } from "./revealAboveComposer";
@@ -910,7 +910,7 @@ function Working({ label, theme }: { label: string; theme: Theme }) {
   );
 }
 
-export function Avatar({ author, theme, size }: { author: Author; theme: Theme; size: number }) {
+export function Avatar({ author, size }: { author: Author; theme?: Theme; size: number }) {
   if (author.kind === "agent")
     return <AgentMark hue={author.agentHue} connected={author.connected} size={size} />;
   return (
@@ -922,7 +922,7 @@ export function Avatar({ author, theme, size }: { author: Author; theme: Theme; 
           height: size,
           flex: 0,
           borderRadius: size / 2,
-          backgroundColor: author.hue ?? theme.subtle,
+          backgroundColor: author.hue ?? markColor(author.id),
         },
       ]}
     >
@@ -941,7 +941,7 @@ const styles = StyleSheet.create({
   main: { flex: 1, gap: 2 },
   byline: { flexDirection: "row", alignItems: "baseline", gap: 8 },
   author: { fontSize: 15, fontWeight: "600" },
-  time: { fontSize: 12 },
+  time: { fontSize: 12, fontVariant: ["tabular-nums"] },
   body: { fontSize: 16, lineHeight: 22 },
   postTitle: { fontSize: 16, lineHeight: 22, fontWeight: "600" },
   post: { paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: StyleSheet.hairlineWidth },

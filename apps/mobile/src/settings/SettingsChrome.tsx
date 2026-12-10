@@ -9,9 +9,10 @@ import { countText } from "../chats/chatLabels";
 import { ActionPill } from "../notices/ActionPill";
 import { symbolFallback } from "../symbolFallback";
 import { useAccessibilityTextSize } from "../textScale";
-import { markColor, useTheme, type Theme } from "../theme";
-import { ripple, TOUCH } from "../touch";
+import { markColor, useTheme } from "../theme";
+import { pressFill, ripple, TOUCH } from "../touch";
 import { HoldRow } from "../workspace/ListStates";
+import { WorkspaceMark } from "../WorkspaceMark";
 import type { ServerLoad } from "./useServerList";
 
 const decorative = {
@@ -19,9 +20,6 @@ const decorative = {
   accessibilityElementsHidden: true,
   importantForAccessibility: "no-hide-descendants" as const,
 };
-
-export const cardPressFill = (theme: Theme) =>
-  theme.raised === theme.panel2 ? theme.line : theme.panel2;
 
 type GroupProps = {
   title?: string;
@@ -181,18 +179,11 @@ export function SettingsWorkspaceMark({
   dimmed?: boolean;
 }) {
   return (
-    <View
-      {...decorative}
-      style={[
-        styles.workspaceMark,
-        { backgroundColor: markColor(workspaceId) },
-        dimmed ? styles.dimmed : null,
-      ]}
-    >
-      <Text style={styles.workspaceInitial} allowFontScaling={false}>
-        {[...name][0]?.toUpperCase() ?? ""}
-      </Text>
-    </View>
+    <WorkspaceMark
+      color={markColor(workspaceId)}
+      initial={[...name][0]?.toUpperCase() ?? ""}
+      dimmed={dimmed}
+    />
   );
 }
 
@@ -210,7 +201,6 @@ type LinkRowProps = {
 export function SettingsLinkRow(props: LinkRowProps) {
   const theme = useTheme();
   const roomy = useAccessibilityTextSize();
-  const pressedFill = cardPressFill(theme);
   const shownBadge = props.badge && props.badge > 0 ? countText(props.badge) : null;
   const label = [props.title, props.value, shownBadge].filter(Boolean).join(", ");
   const valueColor = props.disabled ? theme.subtle : props.valueDanger ? theme.danger : theme.muted;
@@ -222,10 +212,7 @@ export function SettingsLinkRow(props: LinkRowProps) {
       disabled={props.disabled}
       android_ripple={ripple(theme)}
       onPress={props.onPress}
-      style={({ pressed }) => [
-        styles.row,
-        pressed && Platform.OS === "ios" ? { backgroundColor: pressedFill } : null,
-      ]}
+      style={({ pressed }) => [styles.row, pressFill(theme, pressed)]}
     >
       {props.icon ? <SettingsIconWell icon={props.icon} color={props.iconColor} /> : null}
       <View style={roomy ? styles.rowText : styles.linkTextRow}>
@@ -281,15 +268,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  workspaceMark: {
-    width: 32,
-    height: 32,
-    borderRadius: 8,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  workspaceInitial: { color: "#fff", fontSize: 15, fontWeight: "700" },
-  dimmed: { opacity: 0.45 },
   row: {
     flexDirection: "row",
     alignItems: "center",

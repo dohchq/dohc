@@ -13,7 +13,7 @@ import { workspaceGap, type WorkspaceGap } from "../server/workspaceList";
 import { useTheme } from "../theme";
 import { TOUCH } from "../touch";
 
-// The states a list on a tab shows in its own place, as the desktop's Home and chat list do.
+// The states a list shows in its own place, as the desktop's Home and chat list do.
 
 /**
  * A list that could not load: the desktop's RetryRow, a warning mark and Try again. The cause is in the toast and the
@@ -36,8 +36,8 @@ export function RetryRow({ label, onRetry }: { label: string; onRetry(): void })
 }
 
 /**
- * A list still being read: one row's height, blank, so nothing claims to be empty too soon. Past 150 ms it says so to
- * VoiceOver, as the desktop does.
+ * A list still being read: one row's height, blank, so nothing claims to be empty too soon. Past 150 ms it says so to a
+ * screen reader, as the desktop does.
  */
 export function HoldRow() {
   const shown = useHeld();
@@ -116,8 +116,7 @@ export function NoWorkspace() {
 
 /**
  * A chat or page that could not be read, in place of it, as the desktop's empty state: a failure draws the triangle in
- * danger and offers Try again; something that's gone draws the dohc mark and offers nothing. A screen outside the tabs
- * shows its failure here, since toasts show only on the tabs (dohc-interface, "The phone app").
+ * danger and offers Try again; something that's gone draws the dohc mark and offers nothing.
  */
 export function ScreenFailure({
   text,

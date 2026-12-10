@@ -279,6 +279,6 @@ const styles = StyleSheet.create({
   body: { fontSize: 15, lineHeight: 20 },
   actions: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 6 },
   actionControls: { marginLeft: 12 },
-  meta: { fontSize: 13, marginTop: 2 },
+  meta: { fontSize: 13, marginTop: 2, fontVariant: ["tabular-nums"] },
   swipe: { width: 88, alignItems: "center", justifyContent: "center" },
 });

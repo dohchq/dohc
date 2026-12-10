@@ -71,7 +71,7 @@ const styles = StyleSheet.create({
     paddingRight: 6,
     paddingBottom: 8,
   },
-  title: { flex: 1, fontSize: 22, lineHeight: 28, fontWeight: "700" },
+  title: { flex: 1, fontSize: 22, lineHeight: 28, fontWeight: "500" },
   button: {
     minWidth: TOUCH,
     minHeight: TOUCH,

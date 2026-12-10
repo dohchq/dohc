@@ -3,6 +3,7 @@ import { Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions } f
 import Animated, { FadeIn, ReduceMotion, SlideInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { showSheetWith, type Choices } from "./confirm";
+import { ENTER_MS, MOVE_MS } from "./motion";
 import { useTheme } from "./theme";
 import { ripple, TOUCH } from "./touch";
 
@@ -13,8 +14,8 @@ interface Asked {
   answer(index: number | null): void;
 }
 
-const SCRIM_IN = FadeIn.duration(150).reduceMotion(ReduceMotion.System);
-const SHEET_IN = SlideInDown.duration(220).reduceMotion(ReduceMotion.System);
+const SCRIM_IN = FadeIn.duration(ENTER_MS).reduceMotion(ReduceMotion.System);
+const SHEET_IN = SlideInDown.duration(MOVE_MS).reduceMotion(ReduceMotion.System);
 
 export function ChoiceSheetHost() {
   const theme = useTheme();
@@ -54,7 +55,10 @@ export function ChoiceSheetHost() {
       navigationBarTranslucent
       onRequestClose={() => answer(null)}
     >
-      <Animated.View entering={SCRIM_IN} style={[styles.scrim, StyleSheet.absoluteFill]}>
+      <Animated.View
+        entering={SCRIM_IN}
+        style={[StyleSheet.absoluteFill, { backgroundColor: theme.scrim }]}
+      >
         <Pressable
           style={StyleSheet.absoluteFill}
           onPress={() => answer(null)}
@@ -103,7 +107,6 @@ export function ChoiceSheetHost() {
 }
 
 const styles = StyleSheet.create({
-  scrim: { backgroundColor: "rgba(0,0,0,0.32)" },
   sheet: {
     position: "absolute",
     left: 0,

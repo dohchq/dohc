@@ -4,7 +4,7 @@ import { Ban, CircleAlert } from "../icons";
 import { memo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { AgentMark } from "../AgentMark";
-import { useTheme, type Theme } from "../theme";
+import { markColor, useTheme, type Theme } from "../theme";
 import { chatWords, countText } from "./chatLabels";
 import type { ChatRowData } from "./types";
 import { symbolFallback } from "../symbolFallback";
@@ -110,7 +110,7 @@ function Leading({ row, theme, pressed }: { row: ChatRowData; theme: Theme; pres
     );
   return (
     <View style={styles.lead}>
-      <View style={[styles.person, { backgroundColor: row.hue ?? theme.subtle }]}>
+      <View style={[styles.person, { backgroundColor: row.hue ?? markColor(row.id) }]}>
         <Text style={styles.initials} allowFontScaling={false}>
           {row.initials}
         </Text>

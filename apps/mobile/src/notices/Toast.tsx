@@ -3,7 +3,13 @@ import { CircleCheck, TriangleAlert } from "../icons";
 import { createContext, useContext, useEffect, useState } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
-import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
+import Animated, {
+  FadeIn,
+  FadeOut,
+  Keyframe,
+  ReduceMotion,
+  useReducedMotion,
+} from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLineClamp } from "../textScale";
 import { useTheme } from "../theme";
@@ -14,7 +20,7 @@ import { TitleControls } from "./TitleControls";
 import { toastBottomOffset } from "./toastPosition";
 import { copyText } from "../copy";
 import { demoMode } from "../demo";
-import { QUICK_MS } from "../motion";
+import { EASE_SETTLE, ENTER_MS, QUICK_MS } from "../motion";
 
 export interface ToastMessage {
   /** Names what the toast is about, so a later success can take it back. */
@@ -76,6 +82,7 @@ export function Toast({
   const [open, setOpen] = useState(false);
   const toggle = () => setOpen((value) => !value);
   const fades = success && !message.holdsUndo;
+  const reduced = useReducedMotion();
   useEffect(() => {
     if (!fades) return;
     const timer = setTimeout(onClose, FADING_TOAST_MS);
@@ -83,7 +90,7 @@ export function Toast({
   }, [fades, onClose]);
   return (
     <Animated.View
-      entering={FADE_IN}
+      entering={reduced ? FADE_IN : RISE_IN}
       exiting={FADE_OUT}
       style={[
         styles.toast,
@@ -102,6 +109,10 @@ export function Toast({
       ]}
       accessibilityRole="alert"
     >
+      <View
+        pointerEvents="none"
+        style={[styles.highlight, { backgroundColor: theme.toastHighlight }]}
+      />
       <View style={styles.titleLine}>
         {message.sender ? (
           <SenderMark kind={message.sender} failed={message.tone === "failure"} />
@@ -162,7 +173,14 @@ export function Toast({
   );
 }
 
-const FADE_IN = FadeIn.duration(QUICK_MS).reduceMotion(ReduceMotion.Never);
+// A 6pt rise as it fades in; under Reduce Motion, the fade alone.
+const RISE_IN = new Keyframe({
+  0: { opacity: 0, transform: [{ translateY: 6 }] },
+  100: { opacity: 1, transform: [{ translateY: 0 }], easing: EASE_SETTLE },
+})
+  .duration(ENTER_MS)
+  .reduceMotion(ReduceMotion.Never);
+const FADE_IN = FadeIn.duration(ENTER_MS).reduceMotion(ReduceMotion.Never);
 const FADE_OUT = FadeOut.duration(QUICK_MS).reduceMotion(ReduceMotion.Never);
 
 // The tab bar's height, and a gap above it: iOS's bar is 49pt, Material's navigation bar 80dp.
@@ -180,12 +198,20 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     padding: 14,
     gap: 2,
-    shadowColor: "#000",
+    shadowColor: "#1c1b18",
     shadowOpacity: 0.14,
     shadowRadius: 16,
     shadowOffset: { width: 0, height: 6 },
     // Android draws no shadow* styles; it lifts the toast as a Material snackbar.
     elevation: 6,
+  },
+  // Dark mode's lit top edge, inside the border and clear of the corners.
+  highlight: {
+    position: "absolute",
+    top: 0,
+    left: 16,
+    right: 16,
+    height: StyleSheet.hairlineWidth,
   },
   titleLine: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
   mark: { width: 30, height: 30, alignItems: "center", justifyContent: "center" },
