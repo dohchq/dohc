@@ -1,4 +1,4 @@
-import type { AppClient } from "dohc/app";
+import type { AppClient, AskAgentResult } from "dohc/app";
 
 // The Things table's ID, which dohc derives from dataset.json. dohc opens a table only by its ID.
 const THINGS = "6f11c623-23f3-56f0-a2fa-9ec7f9c83a1c";
@@ -9,4 +9,16 @@ export function openThings(
   input: { readonly history?: boolean; readonly record?: number },
 ): Promise<boolean> {
   return client.openCollection({ table: THINGS, ...input }).catch(() => false);
+}
+
+// A file from the island's own folder, beside it.
+export function openOwnFile(client: AppClient, path: string): Promise<boolean> {
+  return client.openFile?.({ path }).catch(() => false) ?? Promise.resolve(false);
+}
+
+// The owner's agent, through dohc: with a job, dohc posts it in the agent's chat; without one, it checks there's an
+// agent to run on, or opens Settings to add one. A host without it answers "unavailable".
+export function askAgent(client: AppClient, text?: string): Promise<AskAgentResult> {
+  const unavailable = (): AskAgentResult => "unavailable";
+  return client.askAgent?.({ text }).catch(unavailable) ?? Promise.resolve(unavailable());
 }

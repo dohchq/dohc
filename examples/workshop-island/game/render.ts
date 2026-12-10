@@ -8,6 +8,7 @@ import {
   sailboat,
   sprite,
   terrain,
+  tock,
   tuft,
   tuftSpots,
   visitor,
@@ -18,7 +19,7 @@ import {
 } from "./art.ts";
 import type { Bottles } from "./bottles.ts";
 import type { Game } from "./game.ts";
-import { CHART_TILE, HEIGHT, SPOT_TILES, TILE, WIDTH, type Tile } from "./map.ts";
+import { CHART_TILE, HEIGHT, SPOT_TILES, TILE, TOCK_TILE, WIDTH, type Tile } from "./map.ts";
 import type { Island, Light } from "./progress.ts";
 import type { Shown, Step } from "./scene.ts";
 import { LAND, LINES, kindOf, type Region, type World } from "./world.ts";
@@ -88,6 +89,8 @@ export interface Frame {
   readonly carryingCrate: boolean;
   // Crates work has sent that wait their turn offshore.
   readonly waiting: number;
+  // Tock has found an agent to run on this visit.
+  readonly tockAwake: boolean;
 }
 
 export function effectsFor(step: Step, now: number): Effect[] {
@@ -250,6 +253,13 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   bodies.push({
     y: CHART_TILE.y * TILE + 8,
     paint: () => drawChart(art, frame.chart, frame.landing, frame.reducedMotion),
+  });
+  // Awake, Tock bobs a pixel on its feet.
+  const hum = frame.tockAwake && !frame.reducedMotion ? Math.round(Math.sin(now / 320)) : 0;
+  bodies.push({
+    y: TOCK_TILE.y * TILE + 8,
+    paint: () =>
+      blit(art, tock(frame.tockAwake, light), TOCK_TILE.x * TILE + 8, TOCK_TILE.y * TILE + 4 + hum),
   });
   for (const shown of game.shown) {
     if (shown.under || shown.where === "pack") continue;

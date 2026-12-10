@@ -85,8 +85,16 @@ export const LANDINGS: Readonly<Record<Region, Tile>> = {
 export const GATE_TILE: Tile = { x: 35, y: 13 };
 // The board by the lighthouse that Wren's chart is pinned to.
 export const CHART_TILE: Tile = { x: 12, y: 23 };
-// The workshop's furniture and the chart's board: you face these, you never stand on them.
-const PROPS = new Set(["35,15", "35,17", "33,15", `${CHART_TILE.x},${CHART_TILE.y}`]);
+// Tock, Wren's robot, sits on the grass west of the lighthouse.
+export const TOCK_TILE: Tile = { x: 14, y: 25 };
+// The workshop's furniture, the chart's board and Tock: you face these, you never stand on them.
+const PROPS = new Set([
+  "35,15",
+  "35,17",
+  "33,15",
+  `${CHART_TILE.x},${CHART_TILE.y}`,
+  `${TOCK_TILE.x},${TOCK_TILE.y}`,
+]);
 const WATER_SPOT_AT = new Map<string, Spot>([
   ["20,19", "stream"],
   ["10,27", "bay"],

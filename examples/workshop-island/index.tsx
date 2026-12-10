@@ -41,10 +41,11 @@ import {
   type Opened,
 } from "./game/crates.ts";
 import { Game, STEP, type Facing, type GameEvent } from "./game/game.ts";
-import { openThings as openTable } from "./game/host.ts";
+import { askAgent, openOwnFile, openThings as openTable } from "./game/host.ts";
 import {
   BEATS,
   BOARD,
+  BUILD_REQUEST,
   BOTTLES,
   BOTTLES_DONE,
   BOTTLE_STALE,
@@ -75,6 +76,13 @@ import {
   OPENING_LINES,
   stepOf,
   stepReaction,
+  TOCK_AWAKE,
+  TOCK_AWAY,
+  TOCK_BUSY,
+  TOCK_COPIED,
+  TOCK_MEET,
+  TOCK_NOT_NOW,
+  TOCK_SENT,
   workWaits,
   type Beat,
   type Caption,
@@ -87,6 +95,7 @@ import {
   GATE_TILE,
   SPOT_TILES,
   TILE,
+  TOCK_TILE,
   at,
   findPath,
   insideWorkshop,
@@ -249,6 +258,8 @@ const MOVED = reaction("moved");
 function agentRequest(word: string): string {
   return `Teach Workshop Island the word "${word}". In the island's folder, add "${word}" to the words in world.json with the flags it should have and art drawn in the palette, like the raft example at the top. Then I'll approve the change.`;
 }
+// Tock passes on only a plain word, so a Word in Things can't put other instructions in the agent's chat.
+const PLAIN_WORD = /^[a-z][a-z ]{0,23}$/;
 
 function App() {
   const client = useApp();
@@ -310,6 +321,8 @@ function App() {
   };
   const [muted, setMuted] = useState(false);
   const [copied, setCopied] = useState(false);
+  // Tock's card: met, waiting while the owner adds an agent in Settings, or out of reach.
+  const [tockCard, setTockCard] = useState<"meet" | "setup" | "away" | null>(null);
   const [problems] = useState(() => WORLD.problems);
 
   const ui = useRef({
@@ -392,6 +405,9 @@ function App() {
     // The bottle write in flight, and the last one sent, so a frame never sends the same one twice.
     asking: false,
     asked: "",
+    // Tock has been met, and has found an agent to run on, this visit.
+    tockMet: false,
+    tockAwake: false,
     // When the morning you made began, on the island's clock, until its card is put away.
     endingAt: null as number | null,
     heard: null as Heard,
@@ -514,10 +530,46 @@ function App() {
       await copyText(text);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
+      return true;
     } catch {
       setCopied(false);
+      return false;
     }
   }, []);
+
+  // Tock passes a job to the owner's agent. With no job, it wakes when there's an agent to run on. Out of reach of
+  // one, a job is copied for the owner to paste instead.
+  const askTock = useCallback(
+    async (text?: string) => {
+      const answer = await askAgent(client, text);
+      const state = ui.current;
+      if (answer === "ready" || answer === "sent") {
+        setTockCard(null);
+        if (!state.tockAwake) {
+          state.tockAwake = true;
+          audio.current?.sfx("beacon-lit");
+          const now = game.current?.now ?? 0;
+          const at = { x: TOCK_TILE.x * TILE + 8, y: TOCK_TILE.y * TILE - 2 };
+          state.effects.push({ kind: "sparkle", ...at, start: now, end: now + 600 });
+          if (answer === "ready") say(TOCK_AWAKE, true);
+        }
+        if (answer === "sent") say(TOCK_SENT, true);
+      } else if (answer === "setup") setTockCard("setup");
+      else if (answer === "busy") say(TOCK_BUSY, true);
+      else if (text === undefined) setTockCard("away");
+      else say((await copy(text)) ? TOCK_COPIED : TOCK_AWAY, true);
+      return answer;
+    },
+    [client, copy, say],
+  );
+  // A press on Tock, or E facing it: the keeper names it once, and its card says what waking it does.
+  const meetTock = useCallback(() => {
+    const state = ui.current;
+    if (state.tockAwake) return say(TOCK_AWAKE[1]!, true);
+    if (!state.tockMet) say(TOCK_MEET, true);
+    state.tockMet = true;
+    setTockCard("meet");
+  }, [say]);
 
   // Make the game once the ledger has loaded, and feed it every later read.
   useEffect(() => {
@@ -715,6 +767,7 @@ function App() {
       case "say":
         // The board reads until you do something; it never holds up what the island says next.
         if (event.topic === "board") say(BOARD, true);
+        else if (event.topic === "tock") meetTock();
         else if (event.topic === "chart") {
           // Wren's reply holds the view until the list is up, so the board waits for it, as H does.
           if (state.lookWest || state.listAfter) break;
@@ -962,6 +1015,7 @@ function App() {
           state.heard?.on && (state.crates?.kept.length ?? 0) >= CHAPTER
             ? Math.min(state.heard.arrivals.length, CRATES.length - (state.crateLog?.length ?? 0))
             : 0,
+        tockAwake: state.tockAwake,
       });
       pace.drew(time, performance.now() - started);
     };
@@ -1640,6 +1694,7 @@ function App() {
           break;
         case "Escape":
           setParcel(null);
+          setTockCard(null);
           break;
       }
     };
@@ -1697,7 +1752,7 @@ function App() {
     const hit = pointAt(event);
     if (!g || !hit) return;
     g.hover = hit.line;
-    const reads = hit.line === null && !g.heldThing() && onBoard(hit.tile);
+    const reads = hit.line === null && ((!g.heldThing() && onBoard(hit.tile)) || onTock(hit.tile));
     event.currentTarget.style.cursor = hit.line !== null || reads ? "pointer" : "default";
   };
 
@@ -1712,6 +1767,8 @@ function App() {
     const hit = pointAt(event);
     if (!g || !hit) return;
     closeChart();
+    // Tock answers a click from anywhere, hands full or not.
+    if (hit.line === null && onTock(hit.tile)) return meetTock();
     const held = g.heldThing();
     // Wren's chart: walk up to the board and read it.
     if (hit.line === null && !held && onBoard(hit.tile)) {
@@ -1808,19 +1865,44 @@ function App() {
           done={guide.done}
           onOpen={(index, open) => {
             ui.current.opened = Math.max(ui.current.opened, index);
-            if (open.record) openRecord(open.record);
+            if (open.file)
+              void openOwnFile(client, open.file).then(
+                (opened) =>
+                  opened || say(`${open.file} is in Files, in the island's folder.`, true),
+              );
+            else if (open.record) openRecord(open.record);
             else void openThings({ history: open.history });
           }}
+          onAsk={(text) => void askTock(text)}
           onFocus={() => canvas.current?.focus()}
         />
       )}
-      {parcel && (
+      {parcel && !tockCard && (
         <div className="island-card island-parcel" role="dialog" aria-label="An unknown word">
-          <p>The island doesn't know "{parcel.word}". Yet.</p>
+          <p>
+            The island doesn't know "{parcel.word}". Yet.{" "}
+            {PLAIN_WORD.test(parcel.word)
+              ? "Tock, Wren's robot, can ask your agent to teach it."
+              : "Tock only passes on plain words, so copy a request for your agent instead."}
+          </p>
+          {beat === 1 && <p>Or write torch. The island knows that one.</p>}
           <div className="island-card-actions">
-            <button type="button" onClick={() => void copy(agentRequest(parcel.word))}>
-              {copied ? "Copied" : "Copy a request for your agent"}
-            </button>
+            {PLAIN_WORD.test(parcel.word) ? (
+              <button
+                type="button"
+                onClick={() =>
+                  void askTock(agentRequest(parcel.word)).then(
+                    (answer) => answer === "sent" && setParcel(null),
+                  )
+                }
+              >
+                Ask Tock to teach {parcel.word}
+              </button>
+            ) : (
+              <button type="button" onClick={() => void copy(agentRequest(parcel.word))}>
+                {copied ? "Copied" : "Copy a request for your agent"}
+              </button>
+            )}
             <button type="button" className="quiet" onClick={() => setParcel(null)}>
               Close
             </button>
@@ -1888,7 +1970,7 @@ function App() {
           )}
         </div>
       )}
-      {ending && (
+      {ending && !tockCard && (
         <div className="island-card island-ending" role="dialog" aria-label="Morning">
           <h2>Morning on Workshop Island</h2>
           <p>
@@ -1896,15 +1978,8 @@ function App() {
             file. The island is a folder you own, and so is everything else in dohc.
           </p>
           <div className="island-card-actions">
-            <button
-              type="button"
-              onClick={() =>
-                void copy(
-                  "Build me a small app in a new folder in this workspace, with its own Collection, for something I do every week.",
-                )
-              }
-            >
-              {copied ? "Copied" : "Copy a request for your agent"}
+            <button type="button" onClick={() => void askTock(BUILD_REQUEST)}>
+              Ask Tock to build you an app
             </button>
             <button
               type="button"
@@ -1963,6 +2038,7 @@ function App() {
             bottle={bottle}
             result={result}
             onOpen={() => void openThings({})}
+            onAsk={(text) => void askTock(text)}
             onClose={() => {
               setShelved(true);
               ui.current.shelved = true;
@@ -1970,6 +2046,16 @@ function App() {
             onRules={() => canvas.current?.focus()}
           />
         )}
+      {tockCard && (
+        <TockCard
+          shows={tockCard}
+          onWake={() => void askTock()}
+          onClose={() => {
+            if (tockCard !== "away") say(TOCK_NOT_NOW, true);
+            setTockCard(null);
+          }}
+        />
+      )}
       <button
         type="button"
         className="island-mute"
@@ -2006,6 +2092,11 @@ function onBoard(tile: { x: number; y: number }): boolean {
   return (
     Math.abs(tile.x - CHART_TILE.x) <= 2 && tile.y <= CHART_TILE.y && tile.y >= CHART_TILE.y - 3
   );
+}
+
+// Tock's tile and the one its head reaches into, where a click meets it.
+function onTock(tile: { x: number; y: number }): boolean {
+  return tile.x === TOCK_TILE.x && (tile.y === TOCK_TILE.y || tile.y === TOCK_TILE.y - 1);
 }
 
 // A kept crate's beat: its piece lands on the chart, then the next crate may wash up.
@@ -2054,9 +2145,10 @@ function GoalPanel(props: {
   // The steps the island shows done, one bit each.
   done: number;
   onOpen: (index: number, open: NonNullable<Step["open"]>) => void;
+  onAsk: (text: string) => void;
   onFocus: () => void;
 }) {
-  const { goal, steps, about } = BEATS[props.beat]!;
+  const { goal, steps, about, ask } = BEATS[props.beat]!;
   const [hidden, setHidden] = useState(false);
   const [answer, setAnswer] = useState<string | null>(null);
   if (hidden)
@@ -2105,8 +2197,47 @@ function GoalPanel(props: {
           );
         })}
       </ol>
+      {ask && (
+        <div className="island-card-actions island-goal-ask">
+          <span>Or let your agent do it.</span>
+          <button type="button" onClick={() => props.onAsk(ask)}>
+            Ask Tock to do it
+          </button>
+        </div>
+      )}
       {about && <p className="island-goal-about">About dohc: {about}</p>}
     </section>
+  );
+}
+
+// Tock's card says what waking it does before dohc opens anything: what an agent is, and that its jobs show in chat.
+const TOCK_SAYS = {
+  meet: "Wake it, and Tock passes jobs the island writes to your agent. You'll see them in chat.",
+  setup: "No agent yet. dohc opened Settings beside the island. Add one there, then wake Tock.",
+  away: "Tock can't reach an agent from here. The island still plays by hand.",
+} as const;
+
+function TockCard(props: {
+  shows: keyof typeof TOCK_SAYS;
+  onWake: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <div className="island-card island-tock" role="dialog" aria-label="Tock">
+      <h2>Tock, Wren's robot</h2>
+      <p>Tock runs on an agent: an AI helper in dohc that works on your files when you ask.</p>
+      <p>{TOCK_SAYS[props.shows]}</p>
+      <div className="island-card-actions">
+        {props.shows !== "away" && (
+          <button type="button" onClick={props.onWake}>
+            Wake Tock
+          </button>
+        )}
+        <button type="button" className="quiet" onClick={props.onClose}>
+          {props.shows === "away" ? "Close" : "Not now"}
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -2114,10 +2245,13 @@ function BottleCard(props: {
   bottle: Bottles;
   result: string | null;
   onOpen: () => void;
+  onAsk: (text: string) => void;
   onClose: () => void;
   onRules: () => void;
 }) {
   const { read, open, message, changes, took } = props.bottle;
+  const [answer, setAnswer] = useState(false);
+  const tock = BOTTLES[read]?.tock;
   if (open && message)
     return (
       <div className="island-card island-bottle" role="status">
@@ -2129,6 +2263,24 @@ function BottleCard(props: {
           <p>Gull Rock is the rock in the bay, west of the lighthouse. Feet can't reach it.</p>
         )}
         <p className="island-bottle-count">{BOTTLES[read]!.law}</p>
+        {tock && answer && (
+          <p>
+            <b>Answer:</b> {tock.answer}
+          </p>
+        )}
+        {tock && (
+          <div className="island-card-actions">
+            {answer ? (
+              <button type="button" onClick={() => props.onAsk(tock.ask)}>
+                Ask Tock to do it
+              </button>
+            ) : (
+              <button type="button" className="quiet" onClick={() => setAnswer(true)}>
+                Hint
+              </button>
+            )}
+          </div>
+        )}
         {/* Closed, so the card stays short enough to leave the beacon in view in a narrow pane. A click hands the
             keys back to the island; Enter or Space on the focused summary opens and closes it as usual. */}
         <details className="island-bottle-count">

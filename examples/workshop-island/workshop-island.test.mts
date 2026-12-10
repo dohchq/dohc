@@ -25,8 +25,15 @@ import {
   BEATS,
   BOARD,
   BOTTLE_ARRIVES,
+  BOTTLES,
   CRATE_LINES,
   OPENING_LINES,
+  TOCK_AWAKE,
+  TOCK_BUSY,
+  TOCK_COPIED,
+  TOCK_MEET,
+  TOCK_NOT_NOW,
+  TOCK_SENT,
   WORK_ELSEWHERE,
   WORK_HANDOVER,
   broughtBy,
@@ -56,6 +63,7 @@ import {
   LANDINGS,
   SPOT_TILES,
   TILE,
+  TOCK_TILE,
   findPath,
   regionAt,
   type Ground,
@@ -494,6 +502,20 @@ describe("Workshop Island bottles", () => {
 });
 
 describe("Workshop Island map", () => {
+  it("stands Tock west of the lighthouse, where you face it and never walk through it", () => {
+    const ground: Ground = { gateOpen: true, bankBlocked: false, platforms: new Set() };
+    const below = { x: TOCK_TILE.x, y: TOCK_TILE.y + 1 };
+    expect(findPath(LANDINGS.south, TOCK_TILE, ground)).toBeNull();
+    expect(findPath(LANDINGS.south, below, ground)).not.toBeNull();
+    const things = seeds();
+    const game = new Game(things, world, { send: async () => {}, read: async () => things });
+    const said: string[] = [];
+    game.emit = (event) => void (event.kind === "say" && said.push(event.topic));
+    Object.assign(game.visitor, { tile: below, facing: "up" });
+    game.interact();
+    expect(said).toEqual(["tock"]);
+  });
+
   it("reaches every spot on foot as the beats allow, and crosses the rock wall only at the bank", () => {
     const waters: Spot[] = ["stream", "bay", "strait-1", "strait-2", "strait-3"];
     const open: Ground = { gateOpen: true, bankBlocked: false, platforms: new Set(waters) };
@@ -761,6 +783,19 @@ describe("Workshop Island keeper", () => {
       );
     }
     said.push(...BEATS[8]!.intro);
+    const bell = BOTTLES[2]!.tock!;
+    said.push(
+      TOCK_MEET,
+      ...TOCK_AWAKE,
+      TOCK_SENT,
+      TOCK_BUSY,
+      TOCK_NOT_NOW,
+      TOCK_COPIED,
+      bell.answer,
+    );
+    // What Tock passes to the owner's agent changes only the island's own world.json.
+    for (const ask of [BEATS[5]!.ask!, bell.ask])
+      expect(ask).toMatch(/^In Workshop Island's folder, open world\.json /);
     for (const line of said) {
       expect(line.length, line).toBeLessThan(90);
       // dohc's words: a Collection and its records.
@@ -805,8 +840,8 @@ describe("Workshop Island keeper", () => {
     expect(at(play, 0)).toEqual([4, 1]);
     play.rewrite(LINES.compass, "compass");
     expect(at(play)).toEqual([5, 0]);
-    // Back at beat 5, its buttons count as pressed, but it has none: nothing there is ticked.
-    expect(at(play, Infinity)).toEqual([5, 0]);
+    // Beat 5's first step is its Open world.json button, so pressing it ticks that step.
+    expect(at(play, 0)).toEqual([5, 1]);
     const b6 = new Play(play.things, withFlags(FLOATING)).settled();
     b6.move(LINES.visitor, "islet");
     expect(at(b6)).toEqual([6, 0]);
