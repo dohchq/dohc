@@ -1856,12 +1856,12 @@ export function NoticeCenter(props: {
   // Recovery forgets the dismissal, so the next failure is announced again
   // instead of staying silent behind an answer about an older one. A status
   // not read yet after a remount forgets nothing.
-  const knownStatus = props.syncStatus;
   useEffect(() => {
-    if (!knownStatus) return;
-    if (knownStatus.ownerLiveDelivery !== "retrying") toldConditions.delete(liveDeliveryPlace);
-    if (!knownStatus.hasOwnerLiveRefusals) toldConditions.delete(refusalsPlace);
-  }, [knownStatus, liveDeliveryPlace, refusalsPlace]);
+    const status = props.syncStatus;
+    if (!status) return;
+    if (status.ownerLiveDelivery !== "retrying") toldConditions.delete(liveDeliveryPlace);
+    if (!status.hasOwnerLiveRefusals) toldConditions.delete(refusalsPlace);
+  }, [props.syncStatus, liveDeliveryPlace, refusalsPlace]);
   const closeLiveDelivery = () => {
     if (liveDeliveryKey) tell(liveDeliveryPlace, liveDeliveryKey);
   };

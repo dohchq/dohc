@@ -30,28 +30,33 @@ async function switchTo(page: Page, workspaceId: string): Promise<void> {
   await waitForWorkspaceReady(page);
 }
 
-// From now on, main's sync status for one workspace also reports live editing
-// refused for a share and a file its sharing declined, as a shared workspace
-// would. Electron looks the handler up on each invoke, so every later read
-// carries them.
+// From now on, main's sync status for one workspace, both the one an open
+// answers with and every later read, also reports live editing refused for a
+// share and a file its sharing declined, as a shared workspace would.
+// Electron looks the handler up on each invoke, so every later call carries
+// them.
 async function warnAboutSharing(app: ElectronApplication, workspaceId: string): Promise<void> {
   await app.evaluate(
     ({ ipcMain }, input) => {
       type InvokeHandler = (...args: unknown[]) => unknown;
       const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, InvokeHandler> })
         ._invokeHandlers;
-      const original = handlers.get(input.channel);
-      if (!original) throw new Error(`main has no handler for ${input.channel}`);
-      handlers.set(input.channel, async (...args: unknown[]) => {
-        const status = await original(...args);
-        const payload = args[1] as { workspaceId?: unknown } | undefined;
-        return payload?.workspaceId === input.workspaceId
-          ? { ...(status as object), hasOwnerLiveRefusals: true, sharingDeclined: [input.declined] }
-          : status;
-      });
+      for (const channel of input.channels) {
+        const original = handlers.get(channel);
+        if (!original) throw new Error(`main has no handler for ${channel}`);
+        handlers.set(channel, async (...args: unknown[]) => {
+          const status = (await original(...args)) as Record<string, unknown>;
+          const payload = args[1] as { workspaceId?: unknown } | undefined;
+          if (payload?.workspaceId !== input.workspaceId) return status;
+          // Main's own answer to an open, before the warnings are added.
+          if (channel === "desktop:open-workspace")
+            (globalThis as OpenSeen).__dohcOpenNamedLiveEditing = "ownerLivePausedPaths" in status;
+          return { ...status, hasOwnerLiveRefusals: true, sharingDeclined: [input.declined] };
+        });
+      }
     },
     {
-      channel: "desktop:get-sync-status",
+      channels: ["desktop:open-workspace", "desktop:get-sync-status"],
       workspaceId,
       declined: {
         path: "notes/large.md",
@@ -66,6 +71,8 @@ async function warnAboutSharing(app: ElectronApplication, workspaceId: string): 
     },
   );
 }
+
+type OpenSeen = { __dohcOpenNamedLiveEditing?: boolean };
 
 async function unreadNotices(page: Page): Promise<number> {
   const label = await page.getByTestId("notice-center-toggle").getAttribute("aria-label");
@@ -187,6 +194,11 @@ test("@status-warnings-switch a closed status toast and a dismissed status row s
     await switchTo(page, A);
     await expect(refusalsToast).toBeVisible();
     await expect(declinedToast).toBeVisible();
+    // Main's open answer names live editing as every later read does, so the
+    // first status after a switch cannot read as a recovery.
+    expect(await app.evaluate(() => (globalThis as OpenSeen).__dohcOpenNamedLiveEditing)).toBe(
+      true,
+    );
     await page.screenshot({ path: test.info().outputPath("status-warnings-announced.png") });
     const announced = await unreadNotices(page);
 
