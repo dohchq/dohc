@@ -566,7 +566,13 @@ fn assert_peer_fold_with_base(
         origin.write_with(&NoFaults, |tx| {
             dohc_engine_collab::record_update_in_tx(tx, &key, &delta, Some("editor"), None, 1550)
             .map_err(SyncError::corrupt)?;
-            dohc_engine_collab::author_coverage::advance_in(tx, &key, reserved).map_err(SyncError::corrupt)?;
+            if reserved {
+                dohc_engine_collab::author_coverage::reserve_for_test_in(tx, &key)
+            } else {
+                dohc_engine_collab::author_coverage::record_settlement_in(tx, &key, &dohc_engine_collab::author_coverage::Settlement {
+                    sha256: None, moment_order: None, path: None, coverage: dohc_engine_collab::author_coverage::Coverage::Head,
+                }, 1550)
+            }.map_err(SyncError::corrupt)?;
             let result = dohc_engine_domain::write_projected_text_in_tx(tx, &dohc_engine_domain::WriteText {
                 workspace_id: "ws".into(), version_id: "main".into(), object_id: key.object_id.clone(),
                 path: PATH.into(), text: settled.into(), moment_id: "live-settle".into(),

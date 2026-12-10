@@ -1,5 +1,6 @@
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use dohc_engine_collab::author_coverage::{self as settlement, Coverage, Settlement};
 use dohc_engine_collab::{
     CollabError, ContentKind, DocKey, Ydoc, markdown_write_obligations as obligations,
 };
@@ -203,9 +204,9 @@ impl ActorHandle {
                     dohc_engine_domain::synchronize_collection_frontmatter_index_in_tx(tx,
                         &key.workspace_id, &key.version_id, &key.object_id, &doc.frontmatter_json())?;
                 } else {
-                    dohc_engine_collab::author_coverage::advance_in(tx, &key, false)?;
-                    tx.execute("UPDATE ydoc_docs SET last_settled_sha=?4 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                        params![key.workspace_id,key.version_id,key.object_id,head.blob_sha256]).map_err(StorageError::persist_public)?;
+                    settlement::record_settlement_in(tx, &key, &Settlement {
+                        sha256: Some(&head.blob_sha256), moment_order: None, path: None, coverage: Coverage::Head,
+                    }, now_ms)?;
                     super::collections::synchronize_collection_index_from_head_in_tx(tx, &key, &path)?;
                 }
                 Ok(HeldChangeResult {path: path.clone(), token, authors: result_authors, held, history_moment_id})

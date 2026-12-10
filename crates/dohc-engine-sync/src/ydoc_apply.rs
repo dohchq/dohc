@@ -1,3 +1,4 @@
+use dohc_engine_collab::author_coverage::{self as settlement, Coverage, Settlement};
 use dohc_engine_collab::limits::DEFAULT_COMPACTION_THRESHOLD;
 use dohc_engine_collab::live_update_application::owner_activations::CURRENT_ACTIVATIONS;
 use dohc_engine_collab::live_update_application::{
@@ -5538,24 +5539,16 @@ fn settle_ydoc_marker_to_text(
     // Its committed moment retains credit; advance consumes only the new interval.
     dohc_engine_collab::author_coverage::supersede_in(tx, key, now_ms)
         .map_err(map_collab_hard_error)?;
-    dohc_engine_collab::author_coverage::advance_in(tx, key, false)
-        .map_err(map_collab_hard_error)?;
     // The lineage at its current head projects to `text`, the head it settles
     // to here, so it covers every update up to that head.
-    tx.execute(
-        "UPDATE ydoc_docs SET path=?4, last_settled_sha=?5, updated_at_ms=?6 \
-         WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-        params![
-            key.workspace_id,
-            key.version_id,
-            key.object_id,
-            path,
-            dohc_engine_storage::hex_sha256(text.as_bytes()),
-            now_ms,
-        ],
-    )
-    .map_err(SyncError::persist)?;
-    Ok(())
+    let sha = dohc_engine_storage::hex_sha256(text.as_bytes());
+    let settled = Settlement {
+        sha256: Some(&sha),
+        moment_order: None,
+        path: Some(path),
+        coverage: Coverage::Head,
+    };
+    settlement::record_settlement_in(tx, key, &settled, now_ms).map_err(map_collab_hard_error)
 }
 
 /// The conflict side that names a text head exactly, as resolution checks it.
@@ -6945,23 +6938,14 @@ pub(crate) fn record_lineage_side_in_tx(
         )
         .map_err(map_domain_hard_error)?;
     }
-    dohc_engine_collab::author_coverage::advance_in(tx, key, false)
-        .map_err(map_collab_hard_error)?;
-    tx.execute(
-        "UPDATE ydoc_docs SET settle_seq=?4, last_settled_sha=?5, updated_at_ms=?6, path=?7 \
-         WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-        params![
-            key.workspace_id,
-            key.version_id,
-            key.object_id,
-            result.moment.moment_order,
-            hex_sha256(content.as_bytes()),
-            now_ms,
-            path,
-        ],
-    )
-    .map_err(SyncError::persist)?;
-    Ok(())
+    let sha = hex_sha256(content.as_bytes());
+    let settled = Settlement {
+        sha256: Some(&sha),
+        moment_order: Some(result.moment.moment_order),
+        path: Some(path),
+        coverage: Coverage::Head,
+    };
+    settlement::record_settlement_in(tx, key, &settled, now_ms).map_err(map_collab_hard_error)
 }
 
 /// Keep a lineage projection the head cannot show as a recovery copy beside
@@ -6995,9 +6979,13 @@ pub(crate) fn recover_lineage_side_in_tx(
     // text, so the settled hash stays the file's last settled text.
     dohc_engine_collab::author_coverage::supersede_in(tx, key, now_ms)
         .map_err(map_collab_hard_error)?;
-    dohc_engine_collab::author_coverage::advance_in(tx, key, false)
-        .map_err(map_collab_hard_error)?;
-    Ok(())
+    let settled = Settlement {
+        sha256: None,
+        moment_order: None,
+        path: None,
+        coverage: Coverage::Head,
+    };
+    settlement::record_settlement_in(tx, key, &settled, now_ms).map_err(map_collab_hard_error)
 }
 
 fn ydoc_current_side_request_id(conflict_id: &str) -> String {
@@ -7707,23 +7695,18 @@ pub fn project_and_write_in_tx(
     {
         // The original projection already consumed its interval. A retry must
         // leave edits made afterward for their own settlement.
-        if !replayed {
-            dohc_engine_collab::author_coverage::advance_in(tx, key, false)
-                .map_err(map_collab_hard_error)?;
-        }
-        tx.execute(
-            "UPDATE ydoc_docs SET last_settled_sha = ?4, updated_at_ms = ?5, path = ?6 \
-             WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
-            params![
-                key.workspace_id,
-                key.version_id,
-                key.object_id,
-                snapshot.blob_sha256,
-                now_ms,
-                path,
-            ],
-        )
-        .map_err(SyncError::persist)?;
+        let settled = Settlement {
+            sha256: Some(&snapshot.blob_sha256),
+            moment_order: None,
+            path: Some(path),
+            coverage: if replayed {
+                Coverage::Untouched
+            } else {
+                Coverage::Head
+            },
+        };
+        settlement::record_settlement_in(tx, key, &settled, now_ms)
+            .map_err(map_collab_hard_error)?;
         if content_kind == dohc_engine_collab::ContentKind::Richdoc {
             dohc_engine_domain::synchronize_collection_frontmatter_index_in_tx(
                 tx,
@@ -7820,7 +7803,13 @@ pub fn project_and_write_in_tx(
             .map_err(map_owner_retirement_error)?;
     // Later envelopes may supersede this disk projection; the history moment already covers its interval.
     if !(replayed && result.deduped) {
-        dohc_engine_collab::author_coverage::advance_in(tx, key, false)
+        let consumed = Settlement {
+            sha256: None,
+            moment_order: None,
+            path: None,
+            coverage: Coverage::Head,
+        };
+        settlement::record_settlement_in(tx, key, &consumed, now_ms)
             .map_err(map_collab_hard_error)?;
     }
     if settles_owner_edits && crate::workspace_journals_file_moments_in_tx(tx, &key.workspace_id)? {
@@ -7830,21 +7819,15 @@ pub fn project_and_write_in_tx(
     // it): advance the marker exactly like a local settle would. Leaving the
     // old locally-settled sha behind would make the next session's settle
     // expectation trail the remote head — permanent ConflictStaleTarget.
-    tx.execute(
-        "UPDATE ydoc_docs SET settle_seq = ?4, last_settled_sha = ?5, updated_at_ms = ?6, \
-         path = ?7 \
-         WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
-        params![
-            key.workspace_id,
-            key.version_id,
-            key.object_id,
-            result.moment.moment_order,
-            projected_sha,
-            now_ms,
-            path,
-        ],
-    )
-    .map_err(SyncError::persist)?;
+    // The journal above reads the artifact refusals this hash clears, so it
+    // lands after the journal.
+    let settled = Settlement {
+        sha256: Some(&projected_sha),
+        moment_order: Some(result.moment.moment_order),
+        path: Some(path),
+        coverage: Coverage::Untouched,
+    };
+    settlement::record_settlement_in(tx, key, &settled, now_ms).map_err(map_collab_hard_error)?;
     if let Some(conflict_id) = ydoc_current_side.as_deref() {
         crate::moment_apply::coalesce_conflict_side(
             tx,
