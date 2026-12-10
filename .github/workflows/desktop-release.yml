@@ -12,13 +12,13 @@ on:
       channel:
         description: Release channel
         required: true
-        default: nightly
+        default: latest
         type: choice
         options:
           - latest
           - nightly
       version:
-        description: Stable version, for example 0.1.0 or v0.1.0
+        description: Release version, for example 0.2.0 or v0.2.0
         required: false
         type: string
       platforms:
@@ -338,6 +338,7 @@ jobs:
         shell: bash
         env:
           RELEASE_CHANNEL: ${{ needs.preflight.outputs.release_channel }}
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
           DRY_RUN: ${{ needs.preflight.outputs.dry_run }}
           OS_NAME: ${{ matrix.os }}
           REQUIRE_SIGNING: ${{ matrix.require_signing }}
@@ -354,12 +355,12 @@ jobs:
 
           if [[ "$DRY_RUN" == "true" || "$REQUIRE_SIGNING" != "1" ]]; then
             require=0
-          elif [[ "$RELEASE_CHANNEL" == "latest" ]]; then
+          elif [[ "$RELEASE_CHANNEL" == "latest" && "$RELEASE_VERSION" != 0.* ]]; then
             require=1
           elif [[ "$has_credentials" == "1" ]]; then
             require=1
           else
-            echo "::warning::Signing credentials are not configured; building unsigned nightly ${OS_NAME} artifacts."
+            echo "::warning::Signing credentials are not configured; building unsigned ${RELEASE_VERSION} ${OS_NAME} artifacts."
           fi
 
           echo "require=$require" >> "$GITHUB_OUTPUT"

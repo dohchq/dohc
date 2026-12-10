@@ -575,7 +575,11 @@ import {
   type AutoUpdateController,
   type PublicUpdateState,
 } from "./updates/electronUpdater";
-import { initialUpdateState, releaseChannelPreloadArguments } from "./updates/updateMachine";
+import {
+  alphaBuildPreloadArguments,
+  initialUpdateState,
+  isAlphaBuild,
+} from "./updates/updateMachine";
 import { createUpdateAfterFailure } from "./updates/updateAfterFailure";
 import {
   confirmDownloadDialog,
@@ -1700,10 +1704,10 @@ function workspaceSummaries(): WorkspaceSummary[] {
 // every renderer's preload, so a packaged app with the env var set shows
 // nothing.
 const devToolsGranted = devToolsEnabled(process.env, app);
-// Every window's preload gets that decision and this build's release channel.
+// Every window's preload gets that decision and whether this packaged build is an alpha.
 const preloadArguments = [
   ...devToolsPreloadArguments(devToolsGranted),
-  ...releaseChannelPreloadArguments(resolveUpdateChannel(app.getVersion())),
+  ...alphaBuildPreloadArguments(isAlphaBuild(app.getVersion(), app.isPackaged)),
 ];
 
 const desktopWindows = createDesktopWindows({

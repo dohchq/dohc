@@ -320,7 +320,7 @@ type DemoDesktopBridge = Pick<
   | "leaveSharedChannel"
   | "revokeRelayShare"
   | "exportDocumentFile"
-  | "releaseChannel"
+  | "isAlpha"
   | "listChatBookmarks"
   | "saveChatBookmark"
   | "chatFileMentionsPage"
@@ -612,7 +612,7 @@ subscribeDemo(() => {
 
 const demoBridge = {
   platform: DEMO_PLATFORM,
-  releaseChannel: "latest" as const,
+  isAlpha: false,
   onLocalAppsChanged() {
     return () => undefined;
   },

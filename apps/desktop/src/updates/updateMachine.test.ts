@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  alphaBuildPreloadArguments,
   initialUpdateState,
-  releaseChannelFromArgv,
-  releaseChannelPreloadArguments,
+  isAlphaBuild,
+  isAlphaBuildFromArgv,
   transition,
   type UpdateEvent,
   type UpdateState,
@@ -145,14 +146,19 @@ describe("updateMachine", () => {
   });
 });
 
-describe("release channel preload argument", () => {
-  it("carries the build's channel from main to the preload", () => {
-    expect(releaseChannelFromArgv(["electron", ...releaseChannelPreloadArguments("nightly")])).toBe(
-      "nightly",
-    );
-    expect(releaseChannelFromArgv(["electron", ...releaseChannelPreloadArguments("latest")])).toBe(
-      "latest",
-    );
-    expect(releaseChannelFromArgv(["electron"])).toBe("latest");
+describe("alpha build preload argument", () => {
+  it("marks packaged 0.x versions as alpha, leaving 1.0+ and unpackaged builds unmarked", () => {
+    expect(isAlphaBuild("0.2.0", true)).toBe(true);
+    expect(isAlphaBuild("0.1.1-nightly.20261209.203.1", true)).toBe(true);
+    expect(isAlphaBuild("1.0.0", true)).toBe(false);
+    expect(isAlphaBuild("1.0.0-rc.1", true)).toBe(false);
+    expect(isAlphaBuild("0.1.0", false)).toBe(false);
+    expect(isAlphaBuild("0.1.1-nightly.20261209.203.1", false)).toBe(false);
+  });
+
+  it("carries the alpha-build flag from main to the preload", () => {
+    expect(isAlphaBuildFromArgv(["electron", ...alphaBuildPreloadArguments(true)])).toBe(true);
+    expect(isAlphaBuildFromArgv(["electron", ...alphaBuildPreloadArguments(false)])).toBe(false);
+    expect(isAlphaBuildFromArgv(["electron"])).toBe(false);
   });
 });

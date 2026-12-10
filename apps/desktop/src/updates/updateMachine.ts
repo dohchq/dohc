@@ -2,18 +2,23 @@
 // events arrive as plain UpdateEvent values (electronUpdater.ts owns that
 // wiring), so this module and its tests never touch Electron.
 
-import { UPDATE_STATUSES, type UpdateChannel } from "@dohc/workspace-contracts/desktop-update";
+import { UPDATE_STATUSES } from "@dohc/workspace-contracts/desktop-update";
 
-// Main hands the build's channel to every preload as a process argument, so
-// the renderer reads it as a constant, like the platform.
-const RELEASE_CHANNEL_ARGUMENT = "--dohc-release-channel=";
+// Main hands the alpha-build flag to every preload as a process argument, so
+// the renderer reads it as a constant, like the platform. Every packaged 0.x
+// build is an alpha; unpackaged development and test builds stay unmarked.
+const ALPHA_BUILD_ARGUMENT = "--dohc-alpha-build";
 
-export function releaseChannelPreloadArguments(channel: UpdateChannel): string[] {
-  return [`${RELEASE_CHANNEL_ARGUMENT}${channel}`];
+export function isAlphaBuild(version: string, isPackaged: boolean): boolean {
+  return isPackaged && /^0\.\d+\.\d+(?:[-+]|$)/.test(version.trim());
 }
 
-export function releaseChannelFromArgv(argv: readonly string[]): UpdateChannel {
-  return argv.includes(`${RELEASE_CHANNEL_ARGUMENT}nightly`) ? "nightly" : "latest";
+export function alphaBuildPreloadArguments(isAlpha: boolean): string[] {
+  return isAlpha ? [ALPHA_BUILD_ARGUMENT] : [];
+}
+
+export function isAlphaBuildFromArgv(argv: readonly string[]): boolean {
+  return argv.includes(ALPHA_BUILD_ARGUMENT);
 }
 
 export type UpdateState =

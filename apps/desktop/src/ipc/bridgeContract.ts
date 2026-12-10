@@ -174,7 +174,6 @@ import {
 import {
   UpdateActionResult,
   UpdateCheckResult,
-  type UpdateChannel,
   UpdateStateEvent,
 } from "@dohc/workspace-contracts/desktop-update";
 export {
@@ -10227,9 +10226,9 @@ export interface DohcDesktopBridge
   // renderer shows the debug panel on it; every dev channel is separately
   // gated in main, so this is a hint, not authority.
   devTools: boolean;
-  // Constant: this build's release channel, which main reads from the app
-  // version. The titlebar marks a nightly as an alpha.
-  releaseChannel: UpdateChannel;
+  // Constant: whether this packaged build is an alpha (0.x), read by main
+  // from the app version. The titlebar marks alpha builds beside the mark.
+  isAlpha: boolean;
   // Constant: main's read of this computer when the window opened. "lite"
   // holds looping motion and costly paint effects still; it drops no content.
   renderTier: "full" | "lite";

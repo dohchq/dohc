@@ -29,7 +29,7 @@ body:
     attributes:
       label: dohc version
       description: In dohc, open Settings. The version is in the Updates row.
-      placeholder: 0.1.1-nightly.20261030.42.1 · nightly
+      placeholder: 0.2.0
     validations:
       required: true
   - type: input

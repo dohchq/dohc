@@ -12,30 +12,29 @@ This skill provides instructions, not credentials or repository permissions.
 ## Prepare the release
 
 Confirm the requested channel, source commit, platforms, and publication intent from the conversation.
-Default releases to the nightly channel and `platforms=windows-linux`.
+Default releases to the `latest` channel and `platforms=windows-linux`.
 A published nightly must select `platforms=windows-linux`.
 Publish at most one nightly per nightly day. A nightly day starts at 18:00 UTC.
 For a dry run, select fewer platforms when the request names them: `platforms=windows` or `platforms=linux`.
 The workflow builds no macOS files. The Mac release command adds them after the workflow publishes.
-For a stable release, check previous releases on its channel before selecting platforms.
-Continue including platforms that already receive updates on that channel.
+For a `latest` release, check previous releases on its channel before selecting platforms and keep `platforms=windows-linux` so Windows and Linux updates ship together.
 A request to prepare a release authorizes preparation and a dry run.
-A request to cut or publish a nightly authorizes publishing that testing build, including its macOS files.
+A request to cut or publish a release authorizes publishing that build, including its macOS files.
 Preserve any broader publication authorization already given in the conversation.
 
-For a stable release, inspect changes since the previous stable release.
+For a `latest` release, inspect changes since the previous release.
 Apply the project's agreed versioning policy to supported contracts and user-visible changes.
-During initial development, use patch versions for fixes and minor versions for meaningful features or changed contracts.
+During `0.x` alpha development, use patch versions for fixes and minor versions for meaningful features or changed contracts.
 Prepare the version change and release notes through the repository's review procedure.
-The stable version must match the committed desktop package version.
+The `latest` version must match the committed desktop package version.
+Releases `1.0.0` and later require Windows signing; `0.x` releases sign Windows when `WIN_CSC_LINK` is configured and warn when building unsigned.
 
 ## Run the workflow
 
-Nightlies publish on a schedule from the Mac mini. See "Publish nightlies on a schedule" in the release procedure.
-While that job is installed, do not dispatch a nightly by hand unless Ice asks.
-Before starting any nightly work, read `~/dohc-release/nightly.log` on the Mac mini, `gh release list`, and `gh run list --workflow desktop-release.yml`.
-To test the workflow without publishing, run `node scripts/release-nightly.mjs run --dry-run` on the Mac mini.
 Check the live workflow and its inputs before dispatching.
+If the scheduled nightly job is installed on the Mac mini, do not dispatch a nightly by hand unless Ice asks.
+Before starting any nightly work, read `~/dohc-release/nightly.log` on the Mac mini, `gh release list`, and `gh run list --workflow desktop-release.yml`.
+To test the nightly workflow without publishing, run `node scripts/release-nightly.mjs run --dry-run` on the Mac mini.
 The workflow uses fresh GitHub-hosted Windows and Linux runners.
 Release jobs accept only reviewed code on `main`.
 Record the dispatched commit and inputs before starting the run.

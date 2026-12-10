@@ -44,7 +44,7 @@ import {
 } from "./ipc/ownerAppPublicationContract";
 import { datasetOperations } from "./ipc/datasetOperations";
 import { OwnerAppResponsesRequest, OwnerAppResponsesResult } from "@dohc/cli/app-responses";
-import { releaseChannelFromArgv } from "./updates/updateMachine";
+import { isAlphaBuildFromArgv } from "./updates/updateMachine";
 import type {
   CreateLocalWorkspacePayload,
   DohcDesktopBridge,
@@ -216,7 +216,7 @@ const bridge: DohcDesktopBridge = {
   ...operationBridge(directMessageOperations, invoke),
   platform: process.platform,
   devTools: devToolsGranted(process.argv),
-  releaseChannel: releaseChannelFromArgv(process.argv),
+  isAlpha: isAlphaBuildFromArgv(process.argv),
   ...machineProfileFromArgv(process.argv),
   insecureLoopbackServersForTests: insecureLoopbackServersForTests(process.env),
   windowRole:
