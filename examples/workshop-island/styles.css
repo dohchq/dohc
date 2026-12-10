@@ -45,27 +45,42 @@ body,
 
 body {
   background: var(--wi-sea);
-  overflow: hidden;
+  overflow: clip;
   font-family: var(--wi-font);
 }
 
 .island {
   position: relative;
   height: 100%;
-  overflow: hidden;
+  /* Non-scroll clipping keeps the oversized pixel-locked art canvas from scrolling the view on focus. */
+  overflow: clip;
   user-select: none;
 }
 
+/* Sized by the frame loop: a whole number of device pixels per world pixel, from the view's top-left corner. */
 .island-canvas {
   display: block;
-  width: 100%;
-  height: 100%;
   image-rendering: pixelated;
   outline: none;
   touch-action: none;
 }
 
-.island-canvas:focus-visible {
+/* The view at the device's resolution, over the art: labels, a click's mark, and the focus ring, which the art,
+   a little larger than the view, could clip. */
+.island-over {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.island-over[data-clear] {
+  visibility: hidden;
+}
+
+.island-canvas:focus-visible + .island-over {
+  visibility: visible;
   box-shadow: inset 0 0 0 2px var(--wi-focus);
 }
 

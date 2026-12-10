@@ -23,7 +23,7 @@ const canvas = document.createElement("canvas");
 canvas.width = WIDTH * TILE;
 canvas.height = HEIGHT * TILE;
 const context = canvas.getContext("2d");
-draw(context, openingScene(parseWorld(JSON.stringify(worldJson))));
+draw(context, context, openingScene(parseWorld(JSON.stringify(worldJson))));
 window.poster = [canvas.width, Array.from(context.getImageData(0, 0, canvas.width, canvas.height).data)];
 `;
 const bundle = await build({
