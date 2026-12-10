@@ -1321,14 +1321,8 @@ function ProductDemoWindow() {
     <NoticeCenter
       workspaceId={WORKSPACE_ID}
       host="rail"
-      syncStatus={null}
       activeAgentRun={null}
-      conflictSummaries={[]}
       onOpenHistory={showHistory}
-      onOpenSettings={openSettings}
-      onOpenConflicts={() => undefined}
-      onRefreshShareView={() => undefined}
-      onRebuildEngineStore={() => undefined}
       workspaceErrors={shellErrors.map((error) => ({
         ...error,
         copy: { report: error.message },

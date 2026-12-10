@@ -195,14 +195,8 @@ export function ConnectionNotices(props: {
         <NoticeCenter
           workspaceId={NO_WORKSPACE}
           host="corner"
-          syncStatus={null}
           activeAgentRun={null}
-          conflictSummaries={[]}
           onOpenHistory={NOOP}
-          onOpenSettings={NOOP}
-          onOpenConflicts={NOOP}
-          onRefreshShareView={NOOP}
-          onRebuildEngineStore={NOOP}
           workspaceErrors={props.notices}
           onRetryWorkspaceError={props.onRetry}
           {...(props.onAction ? { onWorkspaceErrorAction: props.onAction } : {})}

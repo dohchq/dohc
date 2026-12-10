@@ -188,14 +188,12 @@ import {
 import { PendingShareMarks, type PathMarks } from "../workbench/pendingShareMarks";
 import { NotVersionedMarks, type NotVersionedPaths } from "../workbench/notVersionedMarks";
 import { explorerMenuEntries, type ExplorerMenuScope } from "../../workspaces/explorerMenu";
+import { LocalNoticeRow, NoticesAllClear, WorkspaceErrorToast } from "../workbench/NoticeCenter";
 import {
-  LocalNoticeRow,
-  NoticesAllClear,
-  WorkspaceErrorToast,
   accountUnconfirmedNotice,
   notConnectedNotice,
   signInExpiredNotice,
-} from "../workbench/NoticeCenter";
+} from "../shell/useStatusNotices";
 import { TRIED_AGAIN, UNDO_ENDED } from "../shell/useShellError";
 import { doneNotice, undoRefusedNotice } from "../workbench/explorerOperationNotices";
 import { EMPTY_ART, type EmptyArtKind } from "../workbench/EmptyArt";

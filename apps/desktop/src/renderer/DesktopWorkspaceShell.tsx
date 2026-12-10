@@ -205,6 +205,7 @@ import { useWorkspacePathOpenFailures } from "./shell/workspacePathOpenFailures"
 import { useUsageRecordStops } from "./shell/usageRecordStops";
 import { useSyncFailureNotice } from "./shell/useSyncFailureNotice";
 import { useCollectionsWaitingNotice } from "./shell/useCollectionsWaitingNotice";
+import { useStatusNotices } from "./shell/useStatusNotices";
 import { useRetainedCopiesNotice } from "./shell/useRetainedCopiesNotice";
 import { useSavedTabsReread } from "./shell/useSavedTabsReread";
 import { leaveAppPage, routeAppTab } from "./shell/appTabOrder";
@@ -2737,7 +2738,7 @@ function WorkspaceShell(props: {
   // For a lookup that must not act on a version a later switch replaced.
   const versionEpochRef = useRef(versionEpoch);
   versionEpochRef.current = versionEpoch;
-  const engineRebuildReturnFocusRef = useRef<HTMLButtonElement | null>(null);
+  const engineRebuildReturnFocusRef = useRef<HTMLElement | null>(null);
   const engineRebuildOpen = engineRebuild !== null;
   useEffect(() => {
     if (engineRebuildOpen) return;
@@ -9974,6 +9975,31 @@ function WorkspaceShell(props: {
     clear: clearSyncFailure,
   });
   const openSyncSettings = useCallback(() => openSettings("cloud"), [openSettings]);
+  const statusNotices = useStatusNotices({
+    workspaceId,
+    status: syncStatus,
+    failedSaves,
+    conflictSummaries,
+    steps: {
+      openConflicts: () => setConflictReviewOpen(true),
+      refreshShareView: () => void refreshShareView(),
+      // Rebuild runs from Notices, which hands focus back to its toggle first.
+      rebuildEngineStore: () => {
+        const refusal = syncStatus?.engineStoreRefused;
+        if (!refusal || engineStoreRefusalRecovery(refusal) !== "rebuild") return;
+        engineRebuildReturnFocusRef.current =
+          document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setEngineRebuild({ phase: "confirm", refusal });
+      },
+      retryLiveDelivery,
+      openSharingDeclined,
+      connectServer: cloudSettings.onConnect,
+      signInAgain,
+      confirmSyncAccount,
+      openSyncSettings,
+      ...(shareView ? {} : { openLiveDocuments: () => openLiveDocuments(workspaceId) }),
+    },
+  });
   const collectionsWaitingNotice = useCollectionsWaitingNotice({
     workspaceId,
     waiting: syncStatus === null ? undefined : (syncStatus.collectionsWaitingForSync ?? null),
@@ -11025,29 +11051,13 @@ function WorkspaceShell(props: {
                                 agentRunning={agentRunState.active}
                                 workspaceId={workspaceId}
                                 openRequest={noticeOpenRequest}
-                                syncStatus={syncStatus}
-                                failedSaves={failedSaves}
                                 activeAgentRun={activeAgentRun}
-                                conflictSummaries={conflictSummaries}
                                 onOpenHistory={openHistoryView}
-                                onOpenConflicts={() => setConflictReviewOpen(true)}
-                                onRefreshShareView={() => void refreshShareView()}
+                                statusNotices={statusNotices}
                                 keptTyping={keptTyping.keptTyping}
                                 onDismissKeptTyping={keptTyping.dismiss}
                                 shareChangeNotices={shareChangeNotices}
                                 onReviewShareChanges={setReviewProposalId}
-                                onOpenSettings={() => openSettings()}
-                                onConnectServer={cloudSettings.onConnect}
-                                onSignInAgain={signInAgain}
-                                onConfirmSyncAccount={confirmSyncAccount}
-                                onOpenSyncSettings={openSyncSettings}
-                                onRebuildEngineStore={(returnFocus) => {
-                                  const refusal = syncStatus?.engineStoreRefused;
-                                  if (!refusal || engineStoreRefusalRecovery(refusal) !== "rebuild")
-                                    return;
-                                  engineRebuildReturnFocusRef.current = returnFocus;
-                                  setEngineRebuild({ phase: "confirm", refusal });
-                                }}
                                 workspaceErrors={workspaceErrors}
                                 onRetryWorkspaceError={retryShellError}
                                 onWorkspaceErrorAction={runShellErrorAction}
@@ -11055,14 +11065,7 @@ function WorkspaceShell(props: {
                                 onReadWorkspaceError={readWorkspaceError}
                                 onDismissWorkspaceError={dismissWorkspaceError}
                                 onWorkspaceErrorShown={reportsNoticeShown}
-                                onRetryLiveDelivery={retryLiveDelivery}
-                                onOpenSharingDeclined={openSharingDeclined}
                                 onOpenTarget={openNoticeRowTarget}
-                                {...(shareView
-                                  ? {}
-                                  : {
-                                      onOpenLiveDocuments: () => openLiveDocuments(workspaceId),
-                                    })}
                                 {...crashReportNotice}
                                 automationHolds={automationHolds}
                                 onAllowAutomationHold={allowAutomationHold}

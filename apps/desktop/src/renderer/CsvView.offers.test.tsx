@@ -70,14 +70,8 @@ function Shell(props: {
       <NoticeCenter
         workspaceId={workspaceId}
         host="corner"
-        syncStatus={null}
         activeAgentRun={null}
-        conflictSummaries={[]}
         onOpenHistory={noop}
-        onOpenConflicts={noop}
-        onRefreshShareView={noop}
-        onOpenSettings={noop}
-        onRebuildEngineStore={noop}
         workspaceErrors={shell.shellErrors.map((error) => ({
           id: error.id,
           ...(error.tone ? { tone: error.tone } : {}),

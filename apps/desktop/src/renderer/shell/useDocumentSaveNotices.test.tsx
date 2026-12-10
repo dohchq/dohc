@@ -102,14 +102,8 @@ function ActionNotices() {
     <NoticeCenter
       workspaceId="ws-1"
       host="corner"
-      syncStatus={null}
       activeAgentRun={null}
-      conflictSummaries={[]}
       onOpenHistory={() => {}}
-      onOpenConflicts={() => {}}
-      onRefreshShareView={() => {}}
-      onOpenSettings={() => {}}
-      onRebuildEngineStore={() => {}}
       workspaceErrors={shell.shellErrors.map((error) => ({
         id: error.id,
         ...(error.title ? { title: error.title } : {}),

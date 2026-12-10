@@ -9,6 +9,7 @@ import {
   type SentNotice,
   type WorkspaceErrorNotice,
 } from "./NoticeCenter";
+import { useStatusNotices } from "../shell/useStatusNotices";
 
 describe("a failure that tries again in place", () => {
   const failed: WorkspaceErrorNotice = {
@@ -71,25 +72,58 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function noticeElement(props: Partial<Parameters<typeof NoticeCenter>[0]> = {}) {
+// What the shell hands useStatusNotices, named as the steps it offers.
+type StatusProps = {
+  syncStatus?: SyncStatusResult | null;
+  failedSaves?: number;
+  conflictSummaries?: string[];
+  onOpenConflicts?: () => void;
+  onRefreshShareView?: () => void;
+  onRebuildEngineStore?: () => void;
+  onRetryLiveDelivery?: () => void;
+  onOpenLiveDocuments?: () => void;
+  onOpenSharingDeclined?: (versionId: string, objectId: string) => void;
+  onConnectServer?: () => void;
+  onSignInAgain?: () => void;
+  onConfirmSyncAccount?: () => void;
+  onOpenSyncSettings?: () => void;
+};
+type NoticeProps = Partial<Parameters<typeof NoticeCenter>[0]> & StatusProps;
+
+function noticeElement(props: NoticeProps = {}) {
+  return <ShellNotices {...props} />;
+}
+
+// NoticeCenter as the shell mounts it: its sync status rows come from
+// useStatusNotices.
+function ShellNotices(props: NoticeProps) {
+  const workspaceId = props.workspaceId ?? "ws-status-test";
+  const statusNotices = useStatusNotices({
+    workspaceId,
+    status: props.syncStatus ?? null,
+    failedSaves: props.failedSaves ?? 0,
+    conflictSummaries: props.conflictSummaries ?? [],
+    steps: {
+      openConflicts: props.onOpenConflicts ?? (() => {}),
+      refreshShareView: props.onRefreshShareView ?? (() => {}),
+      rebuildEngineStore: props.onRebuildEngineStore ?? (() => {}),
+      retryLiveDelivery: props.onRetryLiveDelivery,
+      openLiveDocuments: props.onOpenLiveDocuments,
+      openSharingDeclined: props.onOpenSharingDeclined,
+      connectServer: props.onConnectServer,
+      signInAgain: props.onSignInAgain,
+      confirmSyncAccount: props.onConfirmSyncAccount,
+      openSyncSettings: props.onOpenSyncSettings,
+    },
+  });
   return (
     <NoticeCenter
-      workspaceId={props.workspaceId ?? "ws-status-test"}
+      workspaceId={workspaceId}
       {...(props.host ? { host: props.host } : {})}
       {...(props.agentRunning ? { agentRunning: props.agentRunning } : {})}
-      syncStatus={props.syncStatus ?? null}
-      {...(props.failedSaves !== undefined ? { failedSaves: props.failedSaves } : {})}
       activeAgentRun={props.activeAgentRun ?? null}
-      conflictSummaries={props.conflictSummaries ?? []}
       onOpenHistory={props.onOpenHistory ?? (() => {})}
-      onOpenConflicts={props.onOpenConflicts ?? (() => {})}
-      onRefreshShareView={props.onRefreshShareView ?? (() => {})}
-      onOpenSettings={props.onOpenSettings ?? (() => {})}
-      {...(props.onConnectServer ? { onConnectServer: props.onConnectServer } : {})}
-      {...(props.onSignInAgain ? { onSignInAgain: props.onSignInAgain } : {})}
-      {...(props.onConfirmSyncAccount ? { onConfirmSyncAccount: props.onConfirmSyncAccount } : {})}
-      {...(props.onOpenSyncSettings ? { onOpenSyncSettings: props.onOpenSyncSettings } : {})}
-      onRebuildEngineStore={props.onRebuildEngineStore ?? (() => {})}
+      statusNotices={statusNotices}
       {...(props.workspaceErrors ? { workspaceErrors: props.workspaceErrors } : {})}
       {...(props.onRetryWorkspaceError
         ? { onRetryWorkspaceError: props.onRetryWorkspaceError }
@@ -100,11 +134,6 @@ function noticeElement(props: Partial<Parameters<typeof NoticeCenter>[0]> = {}) 
       {...(props.onHideWorkspaceError ? { onHideWorkspaceError: props.onHideWorkspaceError } : {})}
       {...(props.onDismissWorkspaceError
         ? { onDismissWorkspaceError: props.onDismissWorkspaceError }
-        : {})}
-      {...(props.onRetryLiveDelivery ? { onRetryLiveDelivery: props.onRetryLiveDelivery } : {})}
-      {...(props.onOpenLiveDocuments ? { onOpenLiveDocuments: props.onOpenLiveDocuments } : {})}
-      {...(props.onOpenSharingDeclined
-        ? { onOpenSharingDeclined: props.onOpenSharingDeclined }
         : {})}
       {...(props.automationHolds ? { automationHolds: props.automationHolds } : {})}
       {...(props.onAllowAutomationHold
@@ -149,7 +178,7 @@ function noticeElement(props: Partial<Parameters<typeof NoticeCenter>[0]> = {}) 
   );
 }
 
-function renderNotices(props: Partial<Parameters<typeof NoticeCenter>[0]> = {}) {
+function renderNotices(props: NoticeProps = {}) {
   return render(noticeElement(props));
 }
 
@@ -341,6 +370,34 @@ describe("notice center", () => {
       "owner-live-refusals-toast",
       "sharing-declined-toast",
     ]);
+  });
+
+  // The shell's question returns focus to whatever had it when Rebuild ran.
+  it("runs Rebuild with focus back on the Notices toggle", async () => {
+    let focused: Element | null = null;
+    renderNotices({
+      syncStatus: {
+        state: "synced",
+        pendingChangeCount: 0,
+        lastSyncedAtMs: null,
+        liveSessionsGeneration: 0,
+        historyCaptureFailed: true,
+        engineStoreRefused: "state-corrupt",
+        historyRecordingUnavailable: false,
+        historyShareView: false,
+      },
+      onRebuildEngineStore: () => {
+        focused = document.activeElement;
+      },
+    });
+
+    await userEvent.click(screen.getByTestId("notice-center-toggle"));
+    await userEvent.click(
+      within(screen.getByTestId("notice-engine-store-refused")).getByRole("button", {
+        name: "Rebuild",
+      }),
+    );
+    expect(focused).toBe(screen.getByTestId("notice-center-toggle"));
   });
 });
 

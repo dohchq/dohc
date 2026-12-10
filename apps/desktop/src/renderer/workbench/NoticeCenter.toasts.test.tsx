@@ -96,14 +96,8 @@ function Center(props: Partial<Shown>) {
   return (
     <NoticeCenter
       workspaceId="ws"
-      syncStatus={null}
       activeAgentRun={null}
-      conflictSummaries={[]}
       onOpenHistory={noop}
-      onOpenSettings={noop}
-      onOpenConflicts={noop}
-      onRefreshShareView={noop}
-      onRebuildEngineStore={noop}
       workspaceErrors={shown.errors}
       onHideWorkspaceError={(id) => {
         hiddenErrors.push(id);
