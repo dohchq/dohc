@@ -39,6 +39,7 @@ export const MEMBER_APPS_WRITE_DECLARATIONS = {
     },
     socket: {
       verb: "memberAppShare",
+      wait: "until-answered",
       input: MemberAppShareInput,
       result: MemberAppShareSocketResult,
       admission,
@@ -62,6 +63,8 @@ export const MEMBER_APPS_WRITE_DECLARATIONS = {
       description:
         "Share a Personal app (a folder in the Personal app folder) with the members of a workspace you joined, or update the one you shared under the same slug. Members review and allow it in their browser before it runs. It can do only what both its author and each viewer can do.",
       levels: EVERY_MCP_LEVEL,
+      hints: "change-server",
+      group: "sharing-and-agents",
       reason,
     },
   },
@@ -76,6 +79,7 @@ export const MEMBER_APPS_WRITE_DECLARATIONS = {
     },
     socket: {
       verb: "memberAppFork",
+      wait: "until-answered",
       input: MemberAppForkInput,
       result: MemberAppForkSocketResult,
       admission,
@@ -91,6 +95,8 @@ export const MEMBER_APPS_WRITE_DECLARATIONS = {
       description:
         "Copy a Member app's source into a new folder in the Personal app folder, to read or change it. The copy is a Personal app that only you use until you approve or share it. Refuses a folder that exists.",
       levels: EVERY_MCP_LEVEL,
+      hints: "add",
+      group: "sharing-and-agents",
       reason,
     },
   },
@@ -105,6 +111,7 @@ export const MEMBER_APPS_WRITE_DECLARATIONS = {
     },
     socket: {
       verb: "memberAppPromote",
+      wait: "until-answered",
       input: MemberAppPromoteInput,
       result: MemberAppPromoteSocketResult,
       admission,
@@ -123,6 +130,8 @@ export const MEMBER_APPS_WRITE_DECLARATIONS = {
       description:
         "Copy a Member app's source into a new folder of a synced workspace the person you work for owns, on Main, so its owner can review and publish it as an official app. Refuses a folder that exists and apps that call outside services. The copy runs for no one until the owner publishes it. Ask the person you work for first.",
       levels: ["owner"],
+      hints: "add",
+      group: "sharing-and-agents",
       reason:
         "Writes workspace files the owner later publishes, so shared profiles omit it. The handler refuses a workspace the caller doesn't own.",
     },
@@ -156,6 +165,8 @@ export const MEMBER_APPS_WRITE_DECLARATIONS = {
       description:
         "Stop sharing a Member app. Authors withdraw their own; the workspace owner and admins can withdraw any member's app. Members can no longer open it. The author can share it again. Ask the person you work for before you withdraw someone else's app.",
       levels: EVERY_MCP_LEVEL,
+      hints: "change-server",
+      group: "sharing-and-agents",
       reason,
     },
   },
@@ -188,6 +199,8 @@ export const MEMBER_APPS_WRITE_DECLARATIONS = {
       description:
         "Turn on or off whether members of a workspace can share apps with each other. Only its owner and admins can change it. Off pauses the apps members shared until it is on again; apps admins shared keep working. Ask the person you work for first.",
       levels: EVERY_MCP_LEVEL,
+      hints: "change-server",
+      group: "sharing-and-agents",
       reason,
     },
   },

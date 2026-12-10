@@ -2,6 +2,20 @@ import type { z } from "zod";
 
 export type McpAccessLevel = "owner" | "view" | "comment" | "edit";
 
+// The reference's MCP tool groups, in their order. Titles and summaries stay in
+// the MCP package's reference.ts.
+export const MCP_TOOL_GROUP_IDS = [
+  "core-building",
+  "files-and-links",
+  "chat-and-groups",
+  "automations-and-buttons",
+  "versions-and-history",
+  "sharing-and-agents",
+  "sync-and-recovery",
+  "app-updates",
+] as const;
+export type McpToolGroup = (typeof MCP_TOOL_GROUP_IDS)[number];
+
 // The fields a door sets around a declared input: the CLI request and its args
 // (requestBase and argsBase in packages/cli/src/protocol.ts), and the IPC row's
 // workspace. An input that named one could let a caller replace the value the
@@ -63,6 +77,10 @@ export interface OperationDeclaration {
     readonly tool: string;
     readonly description: string;
     readonly levels: readonly McpAccessLevel[];
+    readonly group: McpToolGroup;
+    // The sentence the reference prints when a shared view does not offer the
+    // tool. allDeclarations.ts requires it when levels omit "view".
+    readonly notShared?: string;
   };
 }
 

@@ -24,6 +24,7 @@ export const CHAT_DECLARATIONS = {
     mcp: {
       tool: "dohc_chat_links",
       levels: EVERY_MCP_LEVEL,
+      group: "chat-and-groups",
       description:
         "Read one bounded page of accessible files mentioned in a chat. Use channelWireId from dohc_list_groups, and continue nextCursor until null. Coverage can be partial.",
     },
@@ -54,6 +55,7 @@ export const CHAT_DECLARATIONS = {
     mcp: {
       tool: "dohc_chat_file_mentions",
       levels: EVERY_MCP_LEVEL,
+      group: "chat-and-groups",
       description:
         "Read a bounded page of accessible chat mentions of files. Optional subject selects one file. Continue nextCursor until null; complete and sharedChannelRowsUncovered report coverage.",
     },

@@ -249,6 +249,33 @@ describe("executeCli", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  // The desktop gives each relay request up to 120 s and finishes it after the CLI stops waiting.
+  it.each([
+    {
+      argv: ["share", "trip-board"],
+      result: { publicationId: "a".repeat(64), slug: "trip-board" },
+    },
+    { argv: ["fork", "a".repeat(64), "trip-copy"], result: { personalApp: "trip-copy" } },
+  ])("waits until the desktop answers member-apps $argv.0", async ({ argv, result }) => {
+    const stateDir = await tempStateDir();
+    const transport = vi.fn(async () => ({
+      protocolVersion: CLI_PROTOCOL_VERSION,
+      ok: true,
+      result: { ok: true, ...result },
+    }));
+    const run = await executeCli({
+      argv: ["member-apps", ...argv],
+      env: {},
+      client: { stateDir, transport, platform: "linux" },
+    });
+    expect(run.exitCode).toBe(0);
+    expect(transport).toHaveBeenCalledWith(
+      join(stateDir, "dohc-cli.sock"),
+      expect.any(String),
+      undefined,
+    );
+  });
+
   it("passes the ambient run id through every chat write request only", async () => {
     const requests: CliRequestWithoutToken[] = [];
     const request = async (value: CliRequestWithoutToken): Promise<unknown> => {

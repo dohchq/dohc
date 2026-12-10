@@ -1,5 +1,4 @@
 import { HistoryOperationId } from "@dohc/workspace-contracts/history-operation";
-import { UPDATE_RESTART_ANSWER_MS } from "@dohc/workspace-contracts/desktop-update";
 import {
   WorkspaceSyncPause,
   workspaceSyncPauseStatus,
@@ -77,6 +76,7 @@ import {
   collectionQueryCursorSchema,
   collectionQueryFilterSchema,
   collectionSetFieldsFieldsSchema,
+  declaredWait,
   MAX_REPORTED_AGENT_CHARS,
   parseCliResult,
   reportedAgentPartSchema,
@@ -2261,14 +2261,13 @@ async function requestCli<Verb extends CliVerb>(
         verb,
         await (signal ? ctx.request(request, { signal }) : ctx.request(request)),
       );
+    const wait = declaredWait(verb);
     return await sendCliRequest(request, {
       stateDir: ctx.home,
       ...(signal ? { signal } : {}),
       ...(verb === "watch" ? { timeoutMs: 30_000 } : {}),
-      ...(verb === "dataset" || verb === "appPublication" || verb === "updateCheck"
-        ? { timeoutMs: 90_000 }
-        : {}),
-      ...(verb === "updateRestart" ? { timeoutMs: UPDATE_RESTART_ANSWER_MS + 30_000 } : {}),
+      ...(verb === "dataset" || verb === "appPublication" ? { timeoutMs: 90_000 } : {}),
+      ...(typeof wait === "number" ? { timeoutMs: wait } : {}),
     });
   } catch (error) {
     return { ok: false as const, reason: cliFailureReason(error, verb) };

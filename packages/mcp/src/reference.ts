@@ -25,7 +25,17 @@ import {
   type DeclaredWrite,
   type CliVerb as CliSocketVerb,
 } from "@dohc/cli/protocol";
-import { distinct, mapNamed } from "@dohc/workspace-contracts/operation-declaration";
+import { DECLARATION_FAMILIES } from "@dohc/workspace-contracts/all-declarations";
+import { WRITE_DECLARATION_FAMILIES } from "@dohc/workspace-contracts/all-write-declarations";
+import {
+  distinct,
+  mapNamed,
+  MCP_TOOL_GROUP_IDS,
+  type McpToolGroup,
+  type OperationDeclaration,
+  type OperationFamily,
+} from "@dohc/workspace-contracts/operation-declaration";
+import type { WriteFamily } from "@dohc/workspace-contracts/write-declaration";
 import { GUIDES } from "./guides";
 import { createDohcMcpServer } from "./server";
 import { DECLARED_TOOLS, DECLARED_WRITE_TOOLS } from "./tools";
@@ -701,15 +711,9 @@ export async function mcpToolNames(shareAccess?: ShareAccess): Promise<string[]>
   return (await listTools(shareAccess)).tools.map((tool) => tool.name);
 }
 
-// Why a shared view does not offer a tool that reads. Every other tool it
-// does not offer changes the workspace.
+// Why a shared view does not offer a tool that reads. A declared tool carries
+// its own as mcp.notShared. Every other tool it does not offer changes the workspace.
 const NOT_SHARED_READS: Record<string, string> = {
-  dohc_check_for_update:
-    "Updates the dohc app on this computer. Shared profiles do not offer this tool.",
-  dohc_download_update:
-    "Updates the dohc app on this computer. Shared profiles do not offer this tool.",
-  dohc_restart_to_update:
-    "Updates the dohc app on this computer. Shared profiles do not offer this tool.",
   dohc_wait_for_messages:
     "The agent inbox belongs to the owning workspace. Shared profiles do not offer this read.",
   dohc_read_operation:
@@ -734,43 +738,24 @@ const NOT_SHARED_READS: Record<string, string> = {
   dohc_list_version_conflicts:
     "A shared view keeps no versions of its own, so it does not offer this tool.",
   dohc_read_held_change: "A shared view holds no saves of its own, so it does not offer this tool.",
-  dohc_list_outside_changes:
-    "The owning workspace holds outside changes. Shared profiles do not offer this read.",
-  dohc_search_workspace:
-    "Workspace search runs only on the owning workspace. Shared profiles do not offer this read.",
-  dohc_plan_agent_run_undo:
-    "Only the original workspace plans an agent run undo. Shared profiles do not offer this read.",
-  dohc_inbox_list:
-    "The workspace Inbox belongs to the owning workspace. Shared profiles do not offer this read.",
-  dohc_read_drawing:
-    "Only the original workspace opens drawings live. Shared profiles do not offer this read.",
   dohc_read_automation_host:
     "Only the owner's own agents set up the workspace. Shared profiles do not offer this read.",
   dohc_list_incoming_webhooks:
     "Only the owner's own agents set up the workspace. Shared profiles do not offer this read.",
 };
 
-export const MCP_TOOL_GROUPS: readonly {
-  readonly id: string;
-  readonly title: string;
-  readonly summary: string;
-  readonly tools: readonly string[];
-}[] = [
-  {
-    id: "core-building",
+// Each group's tools that no declaration names. The declared tools follow them.
+const HAND_TOOL_GROUPS = {
+  "core-building": {
     title: "Core everyday building",
     summary:
       "Start here for everyday apps, documents, Collections, SQLite imports, and workspace discovery.",
     tools: [
       "dohc_list_workspaces",
       "dohc_workspace_status",
-      "dohc_search_workspace",
       "dohc_read_document",
       "dohc_create_document",
       "dohc_edit_document",
-      "dohc_read_drawing",
-      "dohc_create_drawing",
-      "dohc_edit_drawing",
       "dohc_query_collection",
       "dohc_read_record",
       "dohc_create_record",
@@ -783,14 +768,9 @@ export const MCP_TOOL_GROUPS: readonly {
       "dohc_import_data",
       "dohc_query_database",
       "dohc_list_notices",
-      "dohc_inbox_list",
-      "dohc_inbox_add",
-      "dohc_inbox_archive",
-      "dohc_inbox_move",
     ],
   },
-  {
-    id: "files-and-links",
+  "files-and-links": {
     title: "Workspace files and links",
     summary: "Read, write, search, organize ordinary workspace files, and inspect document links.",
     tools: [
@@ -803,14 +783,9 @@ export const MCP_TOOL_GROUPS: readonly {
       "dohc_move_path",
       "dohc_delete_path",
       "dohc_link",
-      "dohc_links_connections",
-      "dohc_links_edges",
-      "dohc_links_in",
-      "dohc_links_resolve",
     ],
   },
-  {
-    id: "chat-and-groups",
+  "chat-and-groups": {
     title: "Chat and Groups",
     summary:
       "Read Groups and threads, post updates or polls, comment on files, and watch for replies.",
@@ -823,13 +798,9 @@ export const MCP_TOOL_GROUPS: readonly {
       "dohc_list_file_chats",
       "dohc_start_file_chat",
       "dohc_wait_for_messages",
-      "dohc_retry_chat_run",
-      "dohc_chat_links",
-      "dohc_chat_file_mentions",
     ],
   },
-  {
-    id: "automations-and-buttons",
+  "automations-and-buttons": {
     title: "Automations and Buttons",
     summary:
       "Inspect Collection automations, toggle them, press Button fields, check run logs, move automations to the server, and create and manage incoming webhooks.",
@@ -841,18 +812,11 @@ export const MCP_TOOL_GROUPS: readonly {
       "dohc_list_automation_runs",
       "dohc_read_automation_run",
       "dohc_retry_automation_run",
-      "dohc_apply_automation_change",
       "dohc_read_automation_host",
-      "dohc_use_server_for_automations",
       "dohc_list_incoming_webhooks",
-      "dohc_create_incoming_webhook",
-      "dohc_update_incoming_webhook",
-      "dohc_rotate_incoming_webhook",
-      "dohc_delete_incoming_webhook",
     ],
   },
-  {
-    id: "versions-and-history",
+  "versions-and-history": {
     title: "Versions and History",
     summary:
       "Work in parallel workspace Versions, resolve merge conflicts, and inspect or undo History.",
@@ -870,11 +834,9 @@ export const MCP_TOOL_GROUPS: readonly {
       "dohc_read_change",
       "dohc_read_operation",
       "dohc_undo_operation",
-      "dohc_plan_agent_run_undo",
     ],
   },
-  {
-    id: "sharing-and-agents",
+  "sharing-and-agents": {
     title: "Sharing and connected agents",
     summary:
       "Inspect owned share codes, manage agents connected through a share link, manage the workspace's members, and share and review Member apps.",
@@ -884,18 +846,9 @@ export const MCP_TOOL_GROUPS: readonly {
       "dohc_disconnect_link_agent",
       "dohc_members",
       "dohc_collection_access",
-      "dohc_list_member_apps",
-      "dohc_inspect_member_app",
-      "dohc_read_member_app_source",
-      "dohc_share_member_app",
-      "dohc_fork_member_app",
-      "dohc_promote_member_app",
-      "dohc_withdraw_member_app",
-      "dohc_set_member_app_sharing",
     ],
   },
-  {
-    id: "sync-and-recovery",
+  "sync-and-recovery": {
     title: "Internal sync, live-document, and recovery",
     summary:
       "Operational tools for pausing sync, managing live-editing sessions, held changes, outside edits, and retained/kept copies. Ordinary building rarely needs these.",
@@ -903,30 +856,58 @@ export const MCP_TOOL_GROUPS: readonly {
       "dohc_stop_workspace_sync",
       "dohc_list_live_documents",
       "dohc_stop_live_editing",
-      "dohc_resume_live_editing",
       "dohc_read_held_change",
       "dohc_held_note_change",
       "dohc_save_recovery_copy",
       "dohc_retry_kept_edits",
       "dohc_stop_again",
-      "dohc_list_outside_changes",
       "dohc_keep_outside_change",
       "dohc_list_kept_copies",
       "dohc_save_kept_copy",
-      "dohc_restore_protected_copy",
       "dohc_discard_protected_copy",
       "dohc_list_retained_copies",
       "dohc_delete_retained_copies",
     ],
   },
-  {
-    id: "app-updates",
+  "app-updates": {
     title: "dohc app updates",
     summary:
       "Check for, download, and restart into a dohc desktop update on the owner's computer, as the title bar's update button does.",
-    tools: ["dohc_check_for_update", "dohc_download_update", "dohc_restart_to_update"],
+    tools: [],
   },
-];
+} satisfies Record<
+  McpToolGroup,
+  { readonly title: string; readonly summary: string; readonly tools: readonly string[] }
+>;
+
+// Each declared tool's door facts, family by family, a family's reads before its writes.
+const declaredByFamily = new Map<string, OperationDeclaration["mcp"][]>();
+for (const [family, reads] of Object.entries<OperationFamily>(DECLARATION_FAMILIES))
+  declaredByFamily.set(
+    family,
+    Object.values(reads).map(({ mcp }) => mcp),
+  );
+for (const [family, writes] of Object.entries<WriteFamily>(WRITE_DECLARATION_FAMILIES))
+  declaredByFamily.set(family, [
+    ...(declaredByFamily.get(family) ?? []),
+    ...Object.values(writes).flatMap(({ mcp }) => ("none" in mcp ? [] : [mcp])),
+  ]);
+const DECLARED_MCP = [...declaredByFamily.values()].flat();
+
+export const MCP_TOOL_GROUPS = MCP_TOOL_GROUP_IDS.map((id) => ({
+  id,
+  ...HAND_TOOL_GROUPS[id],
+  tools: [
+    ...HAND_TOOL_GROUPS[id].tools,
+    ...DECLARED_MCP.filter((mcp) => mcp.group === id).map((mcp) => mcp.tool),
+  ],
+}));
+const NOT_SHARED: Readonly<Record<string, string>> = {
+  ...NOT_SHARED_READS,
+  ...Object.fromEntries(
+    DECLARED_MCP.flatMap((mcp) => (mcp.notShared ? [[mcp.tool, mcp.notShared]] : [])),
+  ),
+};
 
 async function mcpSection(): Promise<{ text: string; version: string }> {
   const { tools, version } = await listTools();
@@ -996,8 +977,7 @@ async function mcpSection(): Promise<{ text: string; version: string }> {
         ? `Available only in a shared workspace with ${shareLevels.join(" or ")} access.`
         : shared.has(tool.name)
           ? ""
-          : (NOT_SHARED_READS[tool.name] ??
-            "Changes the workspace, so a shared view does not offer it."),
+          : (NOT_SHARED[tool.name] ?? "Changes the workspace, so a shared view does not offer it."),
       args,
       returnsText,
     ]

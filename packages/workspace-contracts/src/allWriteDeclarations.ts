@@ -37,6 +37,8 @@ for (const family of Object.values<WriteFamily>(WRITE_DECLARATION_FAMILIES)) {
       if (!allowed.includes(socket.admission[rule]))
         throw new Error(`${name} has no listed ${rule} rule.`);
     }
+    if (typeof socket.wait === "number" && !(Number.isInteger(socket.wait) && socket.wait > 0))
+      throw new Error(`${name} waits ${socket.wait} ms. A wait is a positive whole number.`);
     // An input that reaches the socket cannot name a run id either: only the run rule adds one.
     const socketInputs = [socket.input];
     if (!("none" in mcp) && mcp.input) socketInputs.push(mcp.input);

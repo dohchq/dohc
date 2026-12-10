@@ -28,6 +28,9 @@ export const AGENT_RUN_HISTORY_DECLARATIONS = {
     mcp: {
       tool: "dohc_plan_agent_run_undo",
       levels: ["owner"],
+      group: "versions-and-history",
+      notShared:
+        "Only the original workspace plans an agent run undo. Shared profiles do not offer this read.",
       description:
         'Inspect which files saved during one agent run (or one agent-run undo batch when kind is "restore-batch") can be safely restored to before it, and which files would be skipped because of later edits, renames, path collisions, live editing, or protection.',
     },

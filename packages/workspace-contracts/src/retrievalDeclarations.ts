@@ -48,6 +48,9 @@ export const RETRIEVAL_DECLARATIONS = {
     mcp: {
       tool: "dohc_search_workspace",
       levels: ["owner"],
+      group: "core-building",
+      notShared:
+        "Workspace search runs only on the owning workspace. Shared profiles do not offer this read.",
       description:
         "Search across pages, Document Collections and their records, Data Collections by name (collectionKind transactional, not their records), and chats in one ranked call, with 1-hop linked context (wikilinks, Collection relations, chat mentions). Use this first to recall context in the owning workspace before listing files or grepping chat. Check complete, indexBuilding, policyDegraded, mountsCovered, sharedChannelRowsUncovered, and truncated for coverage.",
     },

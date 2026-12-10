@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { UPDATE_RESTART_ANSWER_MS } from "@dohc/workspace-contracts/desktop-update";
 import { parseCliArguments, type ParsedCliCommand } from "./args";
 import { sendCliRequest, VERSION_CHANGE_VERBS, type CliClientOptions } from "./client";
 import { cliErrorLine, DohcCliError } from "./errors";
@@ -16,6 +15,7 @@ import {
   parseCliResult,
   isDeclaredVerb,
   DECLARED_WRITES,
+  declaredWait,
   isDeclaredWriteVerb,
   type CliRequestWithoutToken,
   type CliResultByVerb,
@@ -888,34 +888,29 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
           throw new DohcCliError("desktop app returned an invalid response");
         }
       } else {
+        const wait = declaredWait(command.verb);
         result = await sendCliRequest<typeof command.verb>(request, {
           ...options.client,
           signal: options.signal ?? options.client?.signal,
           timeoutMs:
             options.client?.timeoutMs ??
-            (command.verb === "accountDelete"
-              ? 120_000
-              : command.verb === "updateRestart"
-                ? UPDATE_RESTART_ANSWER_MS + 30_000
-                : // The server may take 5 minutes to prepare an earlier store, and dohc waits up to 6.
-                  command.verb === "saveRecoveryCopy"
-                  ? 420_000
-                  : // A paced Access refresh waits up to a minute for the next roster check.
-                    command.verb === "historyUndo" ||
-                      command.verb === "accessRefresh" ||
-                      command.verb === "undoAgentRun" ||
-                      command.verb === "automationUseServer" ||
-                      command.verb === "automationApply" ||
-                      command.verb === "updateCheck" ||
-                      command.verb === "dataset" ||
-                      command.verb === "appPublication" ||
-                      command.verb === "ownerAppResponses" ||
-                      command.verb === "memberAppShare" ||
-                      command.verb === "memberAppFork" ||
-                      command.verb === "memberAppPromote" ||
-                      VERSION_CHANGE_VERBS.has(command.verb)
-                    ? 90_000
-                    : DEFAULT_RESPONSE_TIMEOUT_MS),
+            (wait === "until-answered"
+              ? undefined
+              : (wait ??
+                (command.verb === "accountDelete"
+                  ? 120_000
+                  : // The server may take 5 minutes to prepare an earlier store, and dohc waits up to 6.
+                    command.verb === "saveRecoveryCopy"
+                    ? 420_000
+                    : // A paced Access refresh waits up to a minute for the next roster check.
+                      command.verb === "historyUndo" ||
+                        command.verb === "accessRefresh" ||
+                        command.verb === "dataset" ||
+                        command.verb === "appPublication" ||
+                        command.verb === "ownerAppResponses" ||
+                        VERSION_CHANGE_VERBS.has(command.verb)
+                      ? 90_000
+                      : DEFAULT_RESPONSE_TIMEOUT_MS))),
           env,
         });
       }

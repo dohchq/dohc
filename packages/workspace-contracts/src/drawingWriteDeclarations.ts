@@ -37,6 +37,8 @@ export const DRAWING_WRITE_DECLARATIONS = {
     mcp: {
       tool: "dohc_create_drawing",
       levels: ["owner"],
+      hints: "add",
+      group: "core-building",
       reason: REASON,
       description: `Create a new .excalidraw drawing, optionally with elements, without replacing an existing file. History records it as yours. ${ELEMENT_NOTE} The answer lists each element's id and version. ${UNDO} Owner workspace only.`,
     },
@@ -66,6 +68,8 @@ export const DRAWING_WRITE_DECLARATIONS = {
     mcp: {
       tool: "dohc_edit_drawing",
       levels: ["owner"],
+      hints: "change",
+      group: "core-building",
       reason: REASON,
       description: `Change an .excalidraw drawing: add elements, update fields of existing ones, or delete them. An open canvas shows the change at once and keeps what the person draws meanwhile. update and delete need each element's id and the version from dohc_read_drawing as expectedVersion; the whole edit is refused if someone changed one of those elements since, so read again and retry. Deleting a shape deletes its text too. ${ELEMENT_NOTE} Send requestId to retry safely: the same id answers again without applying twice. ${UNDO} Owner workspace only.`,
     },

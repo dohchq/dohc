@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import type { EnvelopeField, McpAccessLevel } from "./operationDeclaration";
+import type { EnvelopeField, McpAccessLevel, McpToolGroup } from "./operationDeclaration";
 
 // What a caller sends to one door. The type refuses a shape that names an
 // envelope field, and allWriteDeclarations.ts refuses one at load.
@@ -81,6 +81,10 @@ export interface WriteDeclaration {
     readonly result: z.ZodType;
     // Each rule is required and comes from its list above.
     readonly admission: SocketAdmission;
+    // How long the CLI and MCP wait for the desktop's answer, in milliseconds,
+    // when not their own default (CLI 30 s, MCP none). "until-answered" means
+    // the desktop bounds its own server calls, so neither door stops waiting.
+    readonly wait?: number | "until-answered";
   };
   readonly cli:
     | {
@@ -104,6 +108,12 @@ export interface WriteDeclaration {
         // The share levels at which the MCP server registers the tool, and why only those.
         readonly levels: readonly McpAccessLevel[];
         readonly reason: string;
+        // The MCP hints: whether the tool adds or changes data, and whether it reaches a server.
+        readonly hints: "add" | "change" | "add-server" | "change-server";
+        readonly group: McpToolGroup;
+        // The sentence the reference prints when a shared view does not offer
+        // the tool, in place of its default. reason is for reviewers; this is public.
+        readonly notShared?: string;
         // What the tool takes, when that is not the socket's input. tools.ts
         // then turns it into the socket's input by hand.
         readonly input?: SocketFields;

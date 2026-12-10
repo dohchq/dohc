@@ -46,6 +46,8 @@ export const STOPPED_RUN_WRITE_DECLARATIONS = {
       description:
         "Run an agent's stopped request in a dohc Chat thread again, as Try again does under its message. dohc_read_chat reports a stopped run under dispatch.lastRun. Each request gets two attempts. Only the computer that ran it can run it again, and only for someone who may post in the thread.",
       levels: ["owner"],
+      hints: "add",
+      group: "chat-and-groups",
       reason: "Only the computer that ran a request can run it again. Shared profiles omit it.",
       input: z.object({ threadId: z.string().min(1).max(200) }),
     },
