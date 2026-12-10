@@ -12567,6 +12567,11 @@ function registerIpcHandlers(): void {
       return { deferredWrites: settled.unjournalablePaths.map((entry) => entry.path) };
     },
   });
+  // Only where no one else edits the app's source, so no one else's change runs unreviewed with the owner's access.
+  const liveReloadAllowed = (workspaceId: string) => {
+    const entry = findWorkspace(workspaceId);
+    return !!entry && !entry.remote && !entry.pausedRemote && !shareViewIsPresent(entry.shareView);
+  };
   appViews = registerAppViews<DesktopRendererWorkspaceOperation["workspace"]>({
     activePublication: async (operation, appRoot, versionId) => {
       const listed = await localPublication(
@@ -12620,20 +12625,12 @@ function registerIpcHandlers(): void {
         operation.signal,
         { keepAlive: true, ...actions },
       ),
-    // Only where no one else edits the app's source, so no one else's change runs unreviewed with the owner's access.
-    liveReloadAllowed: (workspace) => {
-      const entry = findWorkspace(workspace.workspaceId);
-      return (
-        !!entry && !entry.remote && !entry.pausedRemote && !shareViewIsPresent(entry.shareView)
-      );
-    },
+    liveReloadAllowed: (workspace) => liveReloadAllowed(workspace.workspaceId),
     liveLaunch: ({ workspaceId, appRoot, publicationId, actions, build, after, onSelected }) =>
       workspaceAuthorities.withOperation(workspaceId, async (operation) => {
         const { workspace, signal } = operation;
         const current = () => operation.assertCurrent();
-        const entry = findWorkspace(workspaceId);
-        if (!entry || entry.remote || entry.pausedRemote || shareViewIsPresent(entry.shareView))
-          throw new Error(LIVE_RELOAD_UNAVAILABLE);
+        if (!liveReloadAllowed(workspaceId)) throw new Error(LIVE_RELOAD_UNAVAILABLE);
         let built: { files: LocalAppPrepared["files"]; sourceRevision: string } | undefined;
         if (build) {
           const approved = (

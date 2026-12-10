@@ -1009,13 +1009,8 @@ export function SitePreviewPage(props: {
   useEffect(() => {
     if (arrival === "leaving" && props.visible === false) setArrival(null);
   }, [arrival, props.visible]);
-  // The owner's Main tab, in a workspace no one else edits. Main refuses anywhere else.
-  const canLiveReload =
-    isOwnerLocalApp &&
-    versionId === "main" &&
-    props.onOpenCollection !== undefined &&
-    !props.access?.server &&
-    appView.state.status === "open";
+  // Main says where it allows live reload: the owner's Main tab, in a workspace no one else edits.
+  const canLiveReload = appView.state.status === "open" && appView.state.liveReload;
   const showPublication = isWorkspaceOwner;
   const showDataButton = isWorkspaceOwner && declaresApp;
   const showCopyShareLink = isWorkspaceOwner && !!activeShareUrl;

@@ -56,7 +56,7 @@ type ViewState =
   // `ended`: this view had opened the app, so its approval ended since.
   | { status: "unapproved"; ended: boolean }
   // `launch` keys the webview, so each launch gets a new guest.
-  | { status: "open"; url: string; partition: string; launch: number }
+  | { status: "open"; url: string; partition: string; launch: number; liveReload: boolean }
   | { status: "failed"; message: string };
 
 export type AppView = ReturnType<typeof useAppView>;
@@ -189,6 +189,7 @@ export function useAppView(options: {
         url: result.url,
         partition: result.partition,
         launch: ++launches.current,
+        liveReload: result.liveReload,
       });
     } catch (error) {
       if (!current()) return;

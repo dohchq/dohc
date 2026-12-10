@@ -4574,6 +4574,7 @@ export const AppViewResult = z.discriminatedUnion("kind", [
       publicationId: z.string(),
       url: z.string(),
       partition: z.string(),
+      liveReload: z.boolean(),
     })
     .strict(),
   z.object({ kind: z.literal("unapproved"), viewId: AppViewId }).strict(),

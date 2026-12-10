@@ -29,7 +29,14 @@ type AppViewRequest =
   | { action: "close"; workspaceId: string; viewId: string }
   | { action: "colorScheme"; workspaceId: string; colorScheme: "light" | "dark" };
 type AppViewResult =
-  | { kind: "opened"; viewId: string; publicationId: string; url: string; partition: string }
+  | {
+      kind: "opened";
+      viewId: string;
+      publicationId: string;
+      url: string;
+      partition: string;
+      liveReload: boolean;
+    }
   | { kind: "unapproved"; viewId: string }
   | { kind: "closed"; viewId: string }
   | { kind: "colorScheme" };
@@ -108,6 +115,7 @@ const opened = (request: OpenRequest): AppViewResult => ({
   publicationId,
   url: `http://127.0.0.1:4310${++launches}/`,
   partition: `dohc-app-view-${request.viewId}`,
+  liveReload: request.inEditorTab,
 });
 const appView = vi.fn(async (request: AppViewRequest): Promise<AppViewResult> => {
   if (request.action === "open")
@@ -464,6 +472,7 @@ describe("an owner app in its tab", () => {
         publicationId,
         url: "http://127.0.0.1:49999/",
         partition: "stale",
+        liveReload: false,
       }),
     );
     expect(webview().getAttribute("src")).toBe(fresh);
@@ -471,10 +480,12 @@ describe("an owner app in its tab", () => {
   });
 
   it("turns live reload on in the owner's tab and shows why a save didn't run", async () => {
-    const { rerender } = render(<Page />);
+    const { unmount } = render(<Page />);
     await openedView();
     expect(screen.queryByTestId("app-view-live-reload")).toBeNull();
-    rerender(<Page onOpenCollection={() => undefined} />);
+    unmount();
+    appView.mockClear();
+    render(<Page onOpenCollection={() => undefined} />);
     const toggle = await screen.findByTestId("app-view-live-reload");
     const user = userEvent.setup();
     await user.click(toggle);

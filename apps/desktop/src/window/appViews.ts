@@ -568,6 +568,11 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
   });
   // An ended approval removes the page. Any other ending keeps it on screen until the tab reloads or closes. A session
   // live reload replaced ends quietly.
+  // The owner's Main tab in the editor, in a workspace no one else edits.
+  const liveReloadable = (entry: Entry, workspace: Workspace) =>
+    !!entry.actions?.workSummary &&
+    !!dependencies.liveLaunch &&
+    !!dependencies.liveReloadAllowed?.(workspace);
   const watchEnd = (entry: Entry, launch: LocalAppLaunchSession) => {
     const ended = () => {
       if (entry.launch !== launch) return;
@@ -588,13 +593,21 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       actions: entry.actions!,
       build,
       after: live.revision,
-      onSelected: (paths) => paths.forEach((path) => inputs.add(path)),
+      // Watched from the moment the build picks them, so a save while it compiles rebuilds again.
+      onSelected: (paths) =>
+        paths.forEach((path) => {
+          inputs.add(path);
+          live.inputs.add(path);
+        }),
     }).finally(() => {
       if (inputs.size) live.inputs = inputs;
     });
     // The tab keeps its running app until a later save fits the approval again, or the owner reviews it.
-    if (result.kind === "needs-review")
+    if (result.kind === "needs-review" && entry.live === live)
       emit(entry, { kind: "live-needs-review", viewId: entry.viewId });
+    // Saved back to what the tab runs, so an earlier error or review no longer applies.
+    if (result.kind === "unchanged" && entry.live === live)
+      emit(entry, { kind: "live-reloaded", viewId: entry.viewId });
     if (result.kind !== "launched") return;
     const next = result.launch;
     const url = appViewLaunchUrl(next.url);
@@ -628,7 +641,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           emit(entry, {
             kind: "live-error",
             viewId: entry.viewId,
-            message: message.slice(0, 4000),
+            message: message.slice(0, 4000) || "The build stopped without a message.",
           });
         });
       } while (live.again && entry.live === live);
@@ -669,12 +682,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         throw Error("Open this app before turning on live reload.");
       const live = entry.live;
       if (input.on && !live) {
-        if (
-          !entry.actions?.workSummary ||
-          !entry.guest ||
-          !dependencies.liveLaunch ||
-          !dependencies.liveReloadAllowed?.(operation.workspace)
-        )
+        if (!entry.guest || !liveReloadable(entry, operation.workspace))
           throw Error(LIVE_RELOAD_UNAVAILABLE);
         entry.live = { inputs: new Set(), running: false, again: false };
         void rebuild(entry, entry.live);
@@ -829,6 +837,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           publicationId,
           url,
           partition: entry.partition,
+          liveReload: liveReloadable(entry, operation.workspace),
         };
       } catch (error) {
         await close(entry);

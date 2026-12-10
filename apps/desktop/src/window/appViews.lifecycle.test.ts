@@ -592,22 +592,26 @@ it("live reload moves the owner's Main tab to a new session for each clean build
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   cleanups.push(async () => void vi.useRealTimers());
   const builds: Array<() => Promise<LiveLaunch>> = [];
+  let selected = ["app/main.tsx", "shared/theme.ts"];
   const liveLaunch = vi.fn(
     async (
       input: Parameters<NonNullable<Parameters<typeof registerAppViews>[0]["liveLaunch"]>>[0],
     ) => {
-      input.onSelected(["app/main.tsx", "shared/theme.ts"]);
+      input.onSelected(selected);
       return input.build ? builds.shift()!() : launched(undefined);
     },
   );
-  const f = fixture({ liveLaunch, liveReloadAllowed: () => true });
+  let allowed = false;
+  const f = fixture({ liveLaunch, liveReloadAllowed: () => allowed });
   const launched = async (sourceRevision: string | undefined): Promise<LiveLaunch> => ({
     kind: "launched",
     launch: (await f.launch(undefined, "approved", {})) as never,
     ...(sourceRevision ? { sourceRevision } : {}),
   });
   const attach = async (viewId: string, inEditorTab: boolean) => {
-    const opened = (await f.open(viewId, inEditorTab)) as { url: string };
+    const opened = (await f.open(viewId, inEditorTab)) as { url: string; liveReload: boolean };
+    // The tab shows the switch only where main allows live reload.
+    expect(opened.liveReload).toBe(inEditorTab && allowed);
     f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
     const guest = Object.assign(new EventEmitter(), {
       id: nextId++,
@@ -628,6 +632,9 @@ it("live reload moves the owner's Main tab to a new session for each clean build
     f.invoke({ action: "liveReload", workspaceId: "w", viewId, on });
   const sent = () => f.owner.send.mock.calls.map(([, event]) => event as { kind: string });
 
+  await attach("synced", true);
+  await expect(live("synced", true)).rejects.toThrow(/doesn't sync/);
+  allowed = true;
   await attach("side", false);
   await expect(live("side", true)).rejects.toThrow(/Main, in the app's own tab/);
   const guest = await attach("tab", true);
@@ -676,6 +683,23 @@ it("live reload moves the owner's Main tab to a new session for each clean build
     message: 'main.tsx:3:1: Expected ";"\nbut found "}"',
   });
   expect(dev.stop).not.toHaveBeenCalled();
+  // Saving back to the source the tab runs takes the error back.
+  builds.push(async () => ({ kind: "unchanged" }));
+  f.manager.filesChanged("w", ["app/main.tsx"]);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(sent().at(-1)).toEqual({ kind: "live-reloaded", viewId: "tab" });
+  expect(dev.stop).not.toHaveBeenCalled();
+  // A file the build picks is watched while it compiles, so a save to it then builds again.
+  selected = ["app/main.tsx", "shared/extra.ts"];
+  let compiled!: () => void;
+  builds.push(() => new Promise((resolve) => (compiled = () => resolve({ kind: "unchanged" }))));
+  builds.push(async () => ({ kind: "unchanged" }));
+  f.manager.filesChanged("w", ["app/main.tsx"]);
+  await vi.advanceTimersByTimeAsync(300);
+  f.manager.filesChanged("w", ["shared/extra.ts"]);
+  compiled();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(liveLaunch).toHaveBeenCalledTimes(7);
 
   // Off, the tab runs the approved app again, and saves no longer rebuild.
   await live("tab", false);
@@ -684,7 +708,16 @@ it("live reload moves the owner's Main tab to a new session for each clean build
   expect(guest.loadURL).toHaveBeenLastCalledWith(f.launches.at(-1)!.url);
   f.manager.filesChanged("w", ["app/main.tsx"]);
   await vi.advanceTimersByTimeAsync(300);
-  expect(liveLaunch).toHaveBeenCalledTimes(5);
+  expect(liveLaunch).toHaveBeenCalledTimes(8);
+  // A build still running when the owner turns live reload off says nothing once it ends.
+  let finish!: (result: LiveLaunch) => void;
+  builds.push(() => new Promise((resolve) => (finish = resolve)));
+  await live("tab", true);
+  await live("tab", false);
+  const before = sent().length;
+  finish({ kind: "needs-review" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(sent().slice(before)).toEqual([]);
   // The session the tab runs now still ends the tab when its approval ends.
   f.launches.at(-1)!.end("needs-approval");
   expect(sent()).toContainEqual({ kind: "approval-ended", viewId: "tab" });
