@@ -185,8 +185,9 @@ If a daily snapshot fails, the next successful snapshot that day goes under `dai
 Snapshots taken before this release are under `NAMESPACE/` with no prefix.
 Change the bucket's rules in this order, so existing snapshots stay locked throughout:
 
-1. Add the lifecycle rules from step 2 above, including the rule that aborts incomplete multipart uploads.
-   Keep the rule that deletes objects after 30 days for the old `NAMESPACE/` prefix.
+1. Narrow the existing 30-day lifecycle rule to the `NAMESPACE/` prefix.
+   Left on the whole bucket, its 1-day deletion of noncurrent versions on Amazon S3 would also apply to `daily/`.
+   Then add the lifecycle rules from step 2 above, including the rule that aborts incomplete multipart uploads.
 2. On Cloudflare R2, add the lock rules for `hourly/` and `daily/`, and a 30-day lock rule for the `NAMESPACE/` prefix.
    Then remove the lock rule without a prefix.
    Record the date. Thirty days later, remove the rules for `NAMESPACE/`.
