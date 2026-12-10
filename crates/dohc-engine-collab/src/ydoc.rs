@@ -64,9 +64,11 @@ mod outside_save_fold_tests;
 mod reference_links;
 mod removed_text;
 mod restore_copy;
+mod settled_markdown;
 mod wikilinks;
 
 pub use removed_text::RemovedText;
+pub use settled_markdown::MarkdownReader;
 
 /// The declared dohc root schema. The Yjs v1 wire format does not carry
 /// root-type kinds — a root's kind is defined by typed API access — so both
@@ -975,6 +977,10 @@ impl Ydoc {
     /// be the one that reproduces the canonical state. Neither drops content.
     /// Both keep a block's text as written, so the source's text must also
     /// read, block by block, as the projection's text does.
+    ///
+    /// This strict rule is what a peer holding no file computes: the relay,
+    /// the live baseline and export compare with it. Anything compared with
+    /// the version's file uses [`Ydoc::settled_markdown`].
     pub fn preserved_markdown_source(&self, canonical_projection: &str) -> Option<String> {
         let reference = self.markdown_source_reference()?;
         if reference.projection_sha256 != crate::hex_sha256(canonical_projection.as_bytes()) {
@@ -990,19 +996,11 @@ impl Ydoc {
             .then_some(source)
     }
 
-    /// The exact Markdown source for the version's file, where `snapshot_text`
-    /// reads the file's current snapshot. This is
-    /// [`Ydoc::preserved_markdown_source`], or else a source whose body is the
-    /// snapshot's body and that still rebuilds the document. That body is
-    /// already the version's file, so keeping it writes no bytes the file did
-    /// not hold, even where a Markdown reader sees structure the engine's
-    /// reader keeps as text, such as raw HTML. Without it, a
-    /// frontmatter-only engine edit rewrote such a body. Every projection
-    /// compared with the version's file uses this rule, so a settle, a later
-    /// check that the version is settled, and live activation agree. The
-    /// live baseline keeps the strict rule. A format-2 note holds a file it
-    /// cannot hold as the nearest reading, so it keeps any source that still
-    /// rebuilds it, whatever the snapshot holds.
+    /// The witness source [`Ydoc::settled_markdown`] keeps, where
+    /// `snapshot_text` reads the version's file. Without the body rule, a
+    /// frontmatter-only engine edit rewrote a raw HTML body. A format-2 note
+    /// holds a file it cannot hold as the nearest reading, so it keeps any
+    /// source that still rebuilds it, whatever the snapshot holds.
     pub fn settled_markdown_source<E>(
         &self,
         canonical_projection: &str,
@@ -13603,6 +13601,10 @@ mod successor_format_two_tests;
 #[cfg(test)]
 #[path = "ydoc/body_sequence_fold_tests.rs"]
 mod body_sequence_fold_tests;
+
+#[cfg(test)]
+#[path = "ydoc/settled_bytes_tests.rs"]
+mod settled_bytes_tests;
 
 #[cfg(test)]
 #[path = "ydoc/released_format_two_tests.rs"]

@@ -341,6 +341,162 @@ async fn markdown_hold_link_rename_reports_unchecked_and_undo_completes_safe_and
     service.workspace_close(Some(handle)).await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn link_rename_and_undo_rewrite_an_open_note_whose_file_kept_an_outside_save() {
+    use dohc_engine_collab::{
+        ContentKind, DocKey, LocalAppend, MarkerCreation, Regime, WriterDocCache,
+    };
+    let root = ScratchDir::new().unwrap();
+    let binding = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    crate::root_binding::write_root_binding(&root, binding).unwrap();
+    let db = engine_db_path(&root).unwrap();
+    let mut store = EngineStore::open(&db, 1).unwrap();
+    store.bind_root_token(binding, &NoFaults).unwrap();
+    VersionedTextStore::new(&mut store)
+        .ensure_main_version(WS, "main", 1, &NoFaults)
+        .unwrap();
+    // The note cannot hold the link around the code, so it keeps the file
+    // as its source; the strict rule refuses that file.
+    let links = "See [[old]] here\n";
+    let before = format!("Run [`npm install`](https://example.com) first\n\n{links}");
+    let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
+    doc.format_two_wikilinks_for_test(&format!("Run `npm install` first\n\n{links}"))
+        .unwrap();
+    doc.preserve_folded_markdown_source(&before).unwrap();
+    let projection = doc.project(ContentKind::Richdoc).unwrap();
+    assert_eq!(doc.preserved_markdown_source(&projection.content), None);
+    assert_eq!(
+        doc.settled_markdown(projection, || Ok::<_, ()>(Some(before.clone())), None)
+            .unwrap()
+            .content,
+        before
+    );
+    VersionedTextStore::new(&mut store)
+        .write_text(&write("kept", "kept.md", &before, "seed-kept"), &NoFaults)
+        .unwrap();
+    std::fs::write(root.join("kept.md"), &before).unwrap();
+    dohc_engine_collab::record_local_update(
+        &mut store,
+        &mut WriterDocCache::new(),
+        &DocKey::new(WS, "main", "kept").unwrap(),
+        &doc.encode_full_state(),
+        LocalAppend {
+            marker: Some(MarkerCreation {
+                path: Some("kept.md"),
+                content_kind: ContentKind::Richdoc,
+                regime: Regime::LocalOnly,
+            }),
+            ..Default::default()
+        },
+        &NoFaults,
+        2,
+        |_, _, _| Ok(()),
+    )
+    .unwrap();
+    VersionedTextStore::new(&mut store)
+        .write_text(
+            &write("target", "old.md", "target body", "seed-target"),
+            &NoFaults,
+        )
+        .unwrap();
+    std::fs::write(root.join("old.md"), "target body").unwrap();
+    store
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "INSERT INTO link_pending(workspace_id,version_id,object_id,queued_at_ms) \
+            SELECT workspace_id,version_id,object_id,1 FROM snapshots WHERE workspace_id=?1 \
+            ON CONFLICT(workspace_id,version_id,object_id) DO UPDATE SET revision=revision+1",
+                [WS],
+            )
+            .map_err(dohc_engine_storage::StorageError::persist_public)
+        })
+        .unwrap();
+    drop(store);
+    let service = Arc::new(EngineService::with_capture_apply_probe_for_harness(
+        crate::capture_driver::CaptureApplyProbe::default(),
+    ));
+    let transport = InProcessTransport::new(service.clone());
+    let opened = service
+        .workspace_open(
+            &RequestContext::unbounded(),
+            json!({"rootDir":root.to_string_lossy(),"workspaceId":WS}),
+        )
+        .await
+        .unwrap();
+    let handle: WorkspaceHandle = serde_json::from_value(opened["workspace"].clone()).unwrap();
+    let open = service.open(Some(&handle)).unwrap();
+    let _links_hold = open.actor.hold_link_drain();
+    lock(&open.capture).as_ref().unwrap().request_shutdown();
+    drop(open.capture_apply_gate.lock().await);
+    service
+        .ydoc_open(
+            &RequestContext::unbounded(),
+            Some(handle.clone()),
+            json!({"versionId":"main","path":"kept.md","contentKind":"richdoc"}),
+            101,
+        )
+        .await
+        .unwrap();
+    std::fs::rename(root.join("old.md"), root.join("new.md")).unwrap();
+    open.actor
+        .versioned_text_rename(
+            RenameTextFile {
+                workspace_id: WS.into(),
+                version_id: "main".into(),
+                from_path: "old.md".into(),
+                to_path: "new.md".into(),
+                moment_id: "rename".into(),
+                request_id: None,
+                metadata_origin: "api".into(),
+                metadata_summary: None,
+                metadata_correlation_id: Some(OP.into()),
+                author_json: None,
+                now_ms: 3,
+            },
+            open.root.clone(),
+            Arc::new(service.self_writes.scoped(&open.root)),
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let head = || async {
+        open.actor
+            .versioned_text_read(
+                WS.into(),
+                "main".into(),
+                "kept.md".into(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .text
+    };
+    let forward = rpc(&transport, &handle, "history.rewriteLinks", "forward-kept").await;
+    assert_eq!(forward["uncheckedCount"], 0, "{forward}");
+    assert_eq!(forward["documents"], 1, "{forward}");
+    assert_eq!(
+        head().await,
+        "Run [`npm install`](https://example.com) first\n\nSee [[new]] here\n"
+    );
+    let undone = rpc(&transport, &handle, "history.undo", "undo-kept").await;
+    assert_eq!(undone["notRestored"], json!([]), "{undone}");
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while rpc(&transport, &handle, "history.undo", "undo-kept").await["materialized"] != true {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("committed Undo placement must finish");
+    assert_eq!(head().await, before);
+    assert_eq!(
+        std::fs::read_to_string(root.join("kept.md")).unwrap(),
+        before
+    );
+    service.workspace_close(Some(handle)).await.unwrap();
+}
+
 async fn pending_rewrite_proof(sources: usize, later_edit: bool, publisher_in_gap: bool) {
     let root = ScratchDir::new().unwrap();
     let binding = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
