@@ -158,10 +158,18 @@ export async function describeRelaySnapshot(
 /** A read-only mount cannot create SQLite's WAL index; a stopped relay uses the cold backup instead. */
 async function requireRunningRelay(relayPath: string) {
   if (!(await exists(relayPath + "-wal"))) {
-    throw new Error(
-      "Online snapshots need the running relay. Use backup while the relay is stopped.",
-    );
+    throw new Error("The relay must be running. While it is stopped, use backup instead.");
   }
+}
+
+/** A separate read-only connection to the running relay. */
+export async function openRunningRelay(relayPath: string): Promise<DatabaseSync> {
+  await requireRunningRelay(relayPath);
+  const uri = pathToFileURL(relayPath);
+  uri.searchParams.set("mode", "ro");
+  const source = new DatabaseSync(uri.href, { readOnly: true });
+  source.exec("PRAGMA busy_timeout=5000");
+  return source;
 }
 
 /**
@@ -173,12 +181,8 @@ export async function captureRelaySnapshot(
   output: string,
   release: string,
 ): Promise<RelaySnapshotManifest> {
-  await requireRunningRelay(relayPath);
-  const uri = pathToFileURL(relayPath);
-  uri.searchParams.set("mode", "ro");
-  const source = new DatabaseSync(uri.href, { readOnly: true });
+  const source = await openRunningRelay(relayPath);
   try {
-    source.exec("PRAGMA busy_timeout=5000");
     source.prepare("VACUUM INTO ?").run(output);
   } finally {
     source.close();

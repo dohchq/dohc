@@ -10,6 +10,7 @@ import {
   uploadRelaySnapshot,
   withRelaySnapshot,
 } from "./relaySnapshot";
+import { formatRelayUsage, readRelayUsage } from "./relayUsage";
 import { createSnapshotJob, pingHeartbeat, saveSnapshotJobState } from "./relaySnapshotJob";
 
 const usage = `run --database PATH --state-directory PATH
@@ -26,6 +27,10 @@ verify --file PATH --output NEW_PATH
 Decrypt a snapshot and check its checksum, SQLite integrity and manifest.
 The new directory receives relay.sqlite and manifest.json for check-backup, restore or salvage.
 It contains unencrypted workspace data. Protect it like the relay volume.
+
+usage --database PATH [--top N]
+Report stored bytes per workspace owner and for direct messages, file contents and the database file.
+Reads the running relay read-only and needs no snapshot key. --top N lists the N largest owners' account ids.
 
 All paths must be absolute. DOHC_SNAPSHOT_KEY must hold the key that sealed the snapshot.`;
 
@@ -50,6 +55,14 @@ async function main(args: string[]): Promise<void> {
     return;
   }
   const [action, ...rest] = args;
+  if (action === "usage") {
+    const at = rest.indexOf("--top");
+    const top = at < 0 ? "0" : rest.splice(at, 2)[1];
+    if (!/^(0|[1-9]\d{0,3})$/.test(top ?? "")) throw new Error();
+    const report = await readRelayUsage(fields(rest, ["--database"]).get("--database")!);
+    console.log(formatRelayUsage(report, Number(top)));
+    return;
+  }
   const key = relaySnapshotKey(process.env.DOHC_SNAPSHOT_KEY);
   if (action === "verify") {
     const values = fields(rest, ["--file", "--output"]);
