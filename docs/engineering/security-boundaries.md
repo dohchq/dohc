@@ -662,9 +662,9 @@ Storage follows the workspace's sync mode:
   `DOHC_RELAY_SECRET_KEYS` (`id:key,id:key`, each key at least 32 bytes): its first key
   seals, and every listed key opens. `DOHC_RELAY_LINK_KEY` always opens rows sealed under
   `relay-link-v1`, and seals only when `DOHC_RELAY_SECRET_KEYS` is unset. At startup with
-  `DOHC_RELAY_SECRET_KEYS` set, the relay reseals every readable row under the active key
-  with a guarded update and logs how many rows it resealed, found current, could not open,
-  or found changed. The relay
+  `DOHC_RELAY_SECRET_KEYS` set, the relay reseals every readable row, and every incoming
+  webhook signing secret, under the active key with a guarded update and logs how many
+  rows it resealed, found current, could not open, or found changed. The relay
   accepts only cookie-less desktop owner Bearer sessions (`resolveAccountSession` with
   `clientKind === "desktop"`), refusing browser sessions (cookie or Bearer), phone
   sessions, personal agents, share links, and non-owners, and rechecks session authority,

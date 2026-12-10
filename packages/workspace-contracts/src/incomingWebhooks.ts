@@ -95,6 +95,66 @@ export const IncomingWebhookForm = z
   .strict();
 export type IncomingWebhookForm = z.infer<typeof IncomingWebhookForm>;
 
+const INCOMING_WEBHOOK_SIGNING_SCHEMES = ["stripe", "github", "hmac-sha256"] as const;
+export const DEFAULT_INCOMING_WEBHOOK_TOLERANCE_SECONDS = 300;
+const MAX_INCOMING_WEBHOOK_TOLERANCE_SECONDS = 3600;
+const MAX_INCOMING_WEBHOOK_EVENT_TYPES = 32;
+
+const IncomingWebhookSigningScheme = z.enum(INCOMING_WEBHOOK_SIGNING_SCHEMES);
+const IncomingWebhookToleranceSeconds = z
+  .number()
+  .int()
+  .min(1)
+  .max(
+    MAX_INCOMING_WEBHOOK_TOLERANCE_SECONDS,
+    `Signature tolerance is at most ${MAX_INCOMING_WEBHOOK_TOLERANCE_SECONDS} seconds.`,
+  );
+
+/** What a summary shows about a signed webhook. The secret never leaves the server. */
+export const IncomingWebhookSigning = z
+  .object({
+    scheme: IncomingWebhookSigningScheme,
+    /** Stripe only: how old its signed timestamp may be. */
+    toleranceSeconds: IncomingWebhookToleranceSeconds.optional(),
+  })
+  .strict();
+export type IncomingWebhookSigning = z.infer<typeof IncomingWebhookSigning>;
+
+/** A sender's signing secret, such as Stripe's `whsec_...` or the secret set on a GitHub webhook. */
+export const IncomingWebhookSigningInput = z
+  .object({
+    scheme: IncomingWebhookSigningScheme,
+    secret: z
+      .string()
+      .min(16, "A signing secret has at least 16 characters.")
+      .max(256, "A signing secret has at most 256 characters.")
+      .regex(/^[\x21-\x7e]+$/u, "A signing secret is printable text without spaces."),
+    toleranceSeconds: IncomingWebhookToleranceSeconds.optional(),
+  })
+  .strict()
+  .refine(
+    (value) => value.scheme === "stripe" || value.toleranceSeconds === undefined,
+    "Only Stripe signatures carry a time, so only they take a tolerance.",
+  );
+export type IncomingWebhookSigningInput = z.infer<typeof IncomingWebhookSigningInput>;
+
+/** Event types to keep, matched exactly. Others are answered 200 and dropped. */
+export const IncomingWebhookEventTypes = z
+  .array(
+    z
+      .string()
+      .regex(
+        /^[A-Za-z0-9._:-]{1,128}$/u,
+        "An event type has 1 to 128 letters, digits, and . _ : -, such as checkout.session.completed.",
+      ),
+  )
+  .min(1, "List at least one event type.")
+  .max(
+    MAX_INCOMING_WEBHOOK_EVENT_TYPES,
+    `List at most ${MAX_INCOMING_WEBHOOK_EVENT_TYPES} event types.`,
+  )
+  .refine((types) => new Set(types).size === types.length, "List each event type once.");
+
 export const IncomingWebhookDeliveryState = z.enum([
   "pending",
   "accepted",
@@ -129,6 +189,8 @@ export const IncomingWebhookSummary = z
     updatedAtMs: z.number().int().nonnegative(),
     lastDeliveryAtMs: z.number().int().nonnegative().nullable(),
     form: IncomingWebhookForm.optional(),
+    signing: IncomingWebhookSigning.optional(),
+    eventTypes: IncomingWebhookEventTypes.optional(),
     pendingCount: z.number().int().nonnegative(),
     recentDeliveries: z.array(IncomingWebhookRecentDelivery).max(20),
   })
@@ -140,6 +202,8 @@ export const IncomingWebhookCreateInput = z
     name: IncomingWebhookName,
     collectionPath: IncomingWebhookCollectionPath.default(INBOX_COLLECTION_PATH),
     form: IncomingWebhookForm.optional(),
+    signing: IncomingWebhookSigningInput.optional(),
+    eventTypes: IncomingWebhookEventTypes.optional(),
   })
   .strict();
 export type IncomingWebhookCreateInput = z.infer<typeof IncomingWebhookCreateInput>;
@@ -149,11 +213,14 @@ export const IncomingWebhookUpdateInput = z
     webhookId: IncomingWebhookId,
     name: IncomingWebhookName.optional(),
     paused: z.boolean().optional(),
+    signing: IncomingWebhookSigningInput.nullable().optional(),
+    eventTypes: IncomingWebhookEventTypes.nullable().optional(),
   })
   .strict()
   .refine(
-    (value) => value.name !== undefined || value.paused !== undefined,
-    "Provide a new name or paused state.",
+    (value) =>
+      Object.entries(value).some(([key, entry]) => key !== "webhookId" && entry !== undefined),
+    "Provide a new name, paused state, signing secret, or event types.",
   );
 export type IncomingWebhookUpdateInput = z.infer<typeof IncomingWebhookUpdateInput>;
 
@@ -176,18 +243,22 @@ export const AgentIncomingWebhookCreateInput = z
       "Choose a Collection folder, not the workspace root.",
     ),
     form: IncomingWebhookForm.optional(),
+    signing: IncomingWebhookSigningInput.optional(),
+    eventTypes: IncomingWebhookEventTypes.optional(),
   })
   .strict();
 export const AgentIncomingWebhookCreated = IncomingWebhookCreatedResult.pick({
   webhook: true,
   endpointUrl: true,
 });
-// No object-level refine: declared writes extend their input. The handler asks for a name or paused.
+// No object-level refine: declared writes extend their input. The handler asks for a change.
 export const AgentIncomingWebhookUpdateInput = z
   .object({
     webhookId: IncomingWebhookId,
     name: IncomingWebhookName.optional(),
     paused: z.boolean().optional(),
+    signing: IncomingWebhookSigningInput.nullable().optional(),
+    eventTypes: IncomingWebhookEventTypes.nullable().optional(),
   })
   .strict();
 

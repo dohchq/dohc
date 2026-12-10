@@ -3063,6 +3063,8 @@ const DECLARED_WRITERS: {
           name: request.args.name,
           collectionPath: request.args.collection,
           ...(request.args.form ? { form: request.args.form } : {}),
+          ...(request.args.signing ? { signing: request.args.signing } : {}),
+          ...(request.args.eventTypes ? { eventTypes: request.args.eventTypes } : {}),
         },
       );
       return { ok: true as const, webhook, endpointUrl };
@@ -3073,14 +3075,17 @@ const DECLARED_WRITERS: {
   webhookUpdate: async (request, context, options) => {
     const refused = ownerSetupRefusal(context, options);
     if (refused) return { ok: false as const, reason: refused };
-    const { webhookId, name, paused } = request.args;
-    if (name === undefined && paused === undefined)
-      return { ok: false as const, reason: "Provide a new name or paused state." };
+    const { webhookId, name, paused, signing, eventTypes } = request.args;
+    const changes = { name, paused, signing, eventTypes };
+    if (Object.values(changes).every((value) => value === undefined))
+      return {
+        ok: false as const,
+        reason: "Provide a new name, paused state, signing secret, or event types.",
+      };
     try {
       const state = await options.agentSetup!.updateWebhook(context.workspaceId, {
         webhookId,
-        ...(name === undefined ? {} : { name }),
-        ...(paused === undefined ? {} : { paused }),
+        ...Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined)),
       });
       const webhook =
         state.kind === "ready"

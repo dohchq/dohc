@@ -870,6 +870,7 @@ export function createSyncRelayHandler({
     nowMs,
     limiters: incomingWebhookLimiters,
     automationServer: automationServer ?? null,
+    secretKeyring: secretKeyring ?? null,
   });
 
   const noticeWaits = createNoticeWaits(storage, discussionActivity);
