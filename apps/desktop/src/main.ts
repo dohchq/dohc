@@ -1059,6 +1059,7 @@ import { createWorkspaceSearchDaemonQuery } from "./workspaces/workspaceSearchDa
 import { rgPath } from "@vscode/ripgrep";
 import { createDesktopCliServer, workspaceRequesters } from "./cli/desktopCliServer";
 import { createAgentRunUndoActions } from "./ipc/agentRunUndoActions";
+import { type DeclaredReadHandlers, windowReads } from "./ipc/declaredReads";
 import { createWorkspaceVersionActions } from "./ipc/workspaceVersionActions";
 import { startCliServer, type CliRunMessageLink } from "./cli/cliServer";
 import { makeProcessDiagnosticsNonFatal } from "./process/stdioResilience";
@@ -8710,6 +8711,34 @@ const anyAgentRun = () =>
         workspaceActivity.hasAgentRun(lease.state.activity),
       ),
     );
+// Each declared read once, for the window and the socket alike. Chat's and the
+// Inbox's window rows register with their own hosts in chatsIpc and inboxIpc.
+const declaredReads: DeclaredReadHandlers<DesktopWorkspaceOperation, WebContents> = {
+  chatLinks: (operation, input) => workspaceChatLinks(operation.workspace.workspaceId, input),
+  chatFileMentions: (operation, input) =>
+    workspaceChatFileMentions(operation.workspace.workspaceId, input),
+  linksConnections: (operation) => workspaceConnections.connections(operation.workspace),
+  linksEdges: (operation, input) => workspaceLinks.edges(operation.workspace, input),
+  linksIn: (operation, input) => workspaceLinks.incoming(operation.workspace, input),
+  linksResolve: (operation, input) => workspaceLinks.resolve(operation.workspace, input),
+  outsideChanges: async (operation) => {
+    if (shareViewIsPresent(operation.workspace.shareView))
+      throw new Error("Only the original workspace holds outside changes.");
+    return await workspaceOutsideChanges(operation.workspace);
+  },
+  drawingRead: (operation, input) => workspaceDrawing(operation.workspace, input),
+  planUndoAgentRun: (operation, input, door) => agentRunUndo.plan(operation, input, door),
+  inboxList: (operation, input) => {
+    const { workspace } = operation;
+    return listInboxItems(workspace, input, {
+      withAdapter: (work) => withEngineAdapter(workspace, work),
+    });
+  },
+  workspaceSearch: (operation, input) => workspaceRetrieval.search(operation.workspace, input),
+  memberAppsList: (operation, input) => memberApps.list(operation, input),
+  memberAppInspect: (operation, input) => memberApps.inspect(operation, input),
+  memberAppSource: (operation, input) => memberApps.source(operation, input),
+};
 const { startDesktopCliServer } = createDesktopCliServer({
   accountReadOwner: async (workspace, store, threadId) => {
     await warmCredentialCache();
@@ -8897,37 +8926,7 @@ const { startDesktopCliServer } = createDesktopCliServer({
       return { result, waiting };
     },
   }),
-  reads: {
-    chatLinks: (workspace, input) => workspaceChatLinks(workspace.workspaceId, input),
-    chatFileMentions: (workspace, input) => workspaceChatFileMentions(workspace.workspaceId, input),
-    linksConnections: (workspace) => workspaceConnections.connections(workspace),
-    linksEdges: (workspace, input) => workspaceLinks.edges(workspace, input),
-    linksIn: (workspace, input) => workspaceLinks.incoming(workspace, input),
-    linksResolve: (workspace, input) => workspaceLinks.resolve(workspace, input),
-    outsideChanges: (workspace) => workspaceOutsideChanges(workspace),
-    drawingRead: (workspace, input) => workspaceDrawing(workspace, input),
-    planUndoAgentRun: (workspace, input) =>
-      workspaceAuthorities.withOperation(workspace.workspaceId, (operation) =>
-        agentRunUndo.plan(operation, input, { door: "agent" }),
-      ),
-    inboxList: (workspace, input) =>
-      listInboxItems(workspace, input, {
-        withAdapter: (work) => withEngineAdapter(workspace, work),
-      }),
-    workspaceSearch: (workspace, input) => workspaceRetrieval.search(workspace, input),
-    memberAppsList: (workspace, input) =>
-      workspaceAuthorities.withOperation(workspace.workspaceId, (operation) =>
-        memberApps.list(operation, input),
-      ),
-    memberAppInspect: (workspace, input) =>
-      workspaceAuthorities.withOperation(workspace.workspaceId, (operation) =>
-        memberApps.inspect(operation, input),
-      ),
-    memberAppSource: (workspace, input) =>
-      workspaceAuthorities.withOperation(workspace.workspaceId, (operation) =>
-        memberApps.source(operation, input),
-      ),
-  },
+  reads: declaredReads,
   agentRunUndo,
   inboxHostFor: (operation) => inboxHostForOperation(operation),
   heldChanges: workspaceHeldChanges,
@@ -10926,35 +10925,19 @@ function registerIpcHandlers(): void {
     currentCredentialGeneration: () => credentialCacheGeneration,
     relayJson: (credentials, path) => relayShareJsonWithCredentials(credentials, path),
   });
-  registerOperations(operationBoundary, linksOperations, {
-    linksConnections: (_input, { operation }) =>
-      workspaceConnections.connections(operation.workspace),
-    linksEdges: ({ workspaceId: _workspaceId, ...input }, { operation }) =>
-      workspaceLinks.edges(operation.workspace, input),
-    linksIn: ({ workspaceId: _workspaceId, ...input }, { operation }) =>
-      workspaceLinks.incoming(operation.workspace, input),
-    linksResolve: ({ workspaceId: _workspaceId, ...input }, { operation }) =>
-      workspaceLinks.resolve(operation.workspace, input),
-  });
-  registerOperations(operationBoundary, retrievalOperations, {
-    workspaceSearch: ({ workspaceId: _workspaceId, ...input }, { operation }) =>
-      workspaceRetrieval.search(operation.workspace, input),
-  });
-  registerOperations(operationBoundary, drawingOperations, {
-    drawingRead: ({ workspaceId: _workspaceId, ...input }, { operation }) =>
-      workspaceDrawing(operation.workspace, input),
-  });
-  registerOperations(operationBoundary, captureOperations, {
-    outsideChanges: async (_input, { operation }) => {
-      if (shareViewIsPresent(operation.workspace.shareView))
-        throw new Error("Only the original workspace holds outside changes.");
-      return await workspaceOutsideChanges(operation.workspace);
-    },
-  });
-  registerOperations(operationBoundary, agentRunHistoryOperations, {
-    planUndoAgentRun: (input, { event, operation }) =>
-      agentRunUndo.plan(operation, input, { door: "window", sender: event.sender }),
-  });
+  registerOperations(operationBoundary, linksOperations, windowReads("links", declaredReads));
+  registerOperations(
+    operationBoundary,
+    retrievalOperations,
+    windowReads("retrieval", declaredReads),
+  );
+  registerOperations(operationBoundary, drawingOperations, windowReads("drawing", declaredReads));
+  registerOperations(operationBoundary, captureOperations, windowReads("capture", declaredReads));
+  registerOperations(
+    operationBoundary,
+    agentRunHistoryOperations,
+    windowReads("agentRunHistory", declaredReads),
+  );
   registerOperations(operationBoundary, agentRunUndoOperations, {
     undoAgentRun: (input, { event, operation }) =>
       agentRunUndo.undo(operation, input, { door: "window", sender: event.sender }),
@@ -10979,14 +10962,11 @@ function registerIpcHandlers(): void {
   registerOperations(operationBoundary, memberOperations, {
     workspaceMembers: ({ request }, { operation }) => workspaceMembers(operation, request),
   });
-  registerOperations(operationBoundary, memberAppsReadOperations, {
-    memberAppsList: ({ workspaceId: _, ...input }, { operation }) =>
-      memberApps.list(operation, input),
-    memberAppInspect: ({ workspaceId: _, ...input }, { operation }) =>
-      memberApps.inspect(operation, input),
-    memberAppSource: ({ workspaceId: _, ...input }, { operation }) =>
-      memberApps.source(operation, input),
-  });
+  registerOperations(
+    operationBoundary,
+    memberAppsReadOperations,
+    windowReads("memberApps", declaredReads),
+  );
   registerOperations(operationBoundary, memberAppsWriteOperations, {
     memberAppShare: ({ workspaceId: _, ...input }, { operation }) =>
       memberApps.share(operation, input),
