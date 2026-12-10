@@ -106,7 +106,7 @@
       "label": "Read crates",
       "table": "crates",
       "kind": "read",
-      "fields": ["crate", "line", "since", "pieces", "lines", "fair", "world"]
+      "fields": ["crate", "line", "since", "pieces", "lines", "fair", "world", "helped"]
     },
     {
       "name": "tide",

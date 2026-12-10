@@ -1,6 +1,8 @@
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
+import { runInNewContext } from "node:vm";
+import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
 import { afterEach, expect, it } from "vitest";
 import { compileClosedApp } from "./closedAppCompiler";
 import { createLocalDatasetHost, type LocalDatasetHost } from "./localDatasetHost";
@@ -445,4 +447,23 @@ it("lets History's Undo edit take back crate 22's Repack, and the Undo of that U
   await move(map, "beach");
   // The two Undo edits on the lantern, and one each on the map and the nest: 4 changes, the helper's none.
   await expect(invoke("keep", { crate: 22 })).resolves.toEqual({ crate: 22, lines: 4 });
+});
+
+it("ships operations.js with the Collection dataset.json describes", async () => {
+  const read = (name: string) => readFile(join(EXAMPLE_ROOT, name), "utf8");
+  const want = JSON.parse(
+    JSON.stringify(parseDatasetDefinition(JSON.parse(await read("dataset.json")))),
+  );
+  // The generated copy names each table and field by its id.
+  want.name = want.datasetId;
+  for (const table of want.tables) {
+    table.name = table.tableId;
+    for (const field of table.fields) field.name = field.fieldId;
+  }
+  const source = await read("operations.js");
+  const start = source.indexOf("const definition = ");
+  const generated = runInNewContext(
+    `${source.slice(start, source.indexOf("\n  };\n", start) + 5)} definition`,
+  );
+  expect(JSON.parse(JSON.stringify(generated))).toEqual(want);
 });
