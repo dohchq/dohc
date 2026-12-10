@@ -87,6 +87,7 @@ export function IslandUpdateButton(props: {
         onClick={() => {
           setError(null);
           setOpen(true);
+          props.onRefresh();
         }}
         className="inline-flex items-center gap-1 border-warning/40! bg-warning/10! font-medium text-warning! enabled:hover:bg-warning/20! enabled:hover:text-warning!"
       >

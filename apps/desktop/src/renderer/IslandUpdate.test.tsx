@@ -35,6 +35,8 @@ it("shows what's new and the files Update replaces before it writes anything", a
   const publishOwnerApp = vi.fn(async () => ({ ...available, stage: {} }));
   const { onStaged, onRefresh } = show(available, publishOwnerApp);
   fireEvent.click(screen.getByRole("button", { name: "Update available" }));
+  // Opening checks again, so a refusal the player has since resolved in this window clears.
+  expect(onRefresh).toHaveBeenCalledOnce();
   expect(screen.getByText("Chapter four: a crossing.")).toBeTruthy();
   expect(screen.getByTestId("island-update-changed").textContent).toContain("game/keeper.ts");
   expect(screen.getByText(/Collection change can't be undone/)).toBeTruthy();
@@ -44,7 +46,7 @@ it("shows what's new and the files Update replaces before it writes anything", a
   });
   expect(publishOwnerApp).toHaveBeenCalledWith({ action: "updateIsland", workspaceId: "ws" });
   expect(onStaged).toHaveBeenCalledOnce();
-  expect(onRefresh).toHaveBeenCalledOnce();
+  expect(onRefresh).toHaveBeenCalledTimes(2);
   expect(screen.queryByTestId("island-update-dialog")).toBeNull();
 });
 
