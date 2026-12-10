@@ -7,7 +7,7 @@ import type {
 
 // What the view keeps: the flat merged share listing. This is not the contract
 // result — that one may answer "the relay was unreachable", which is not
-// storable as rows. commitShareListing translates, lane by lane. The relay
+// storable as rows. chatList's commitShares translates, lane by lane. The relay
 // rows carry the session they were read under, because they are
 // account-scoped: preservation through an outage may only ever keep the same
 // session's rows.
@@ -22,6 +22,19 @@ export interface ShareListing {
   joined: JoinedChannelAnswer[];
   sessionKey: string | null;
 }
+
+// Why a committed share read carried no rows. "unreachable" covers both a
+// relay that did not answer and a listing the IPC rejected outright: dohc
+// could not read it, and a retry is the honest next step. "over-limit" is the
+// answer that did arrive and that dohc cannot list — retrying repeats it
+// exactly, so the surface owes the count and the limit instead of a button.
+export type ShareReadFailure =
+  | { kind: "unreachable" }
+  | {
+      kind: "over-limit";
+      lanes: ReadonlyArray<{ lane: "granted" | "received"; rows: number }>;
+      limit: number;
+    };
 
 // What this surface is showing, and therefore the only channels it may ask
 // the joined lane about: the channels in the list, plus the invitations under
@@ -73,7 +86,7 @@ export type JoinedLaneOrder = {
   // The highest ticket that has answered each wire id. The lane orders per
   // WIRE, not per lane: one watermark for the whole lane let a newer read
   // outrank an older one for channels the newer read never mentioned. A
-  // refreshShares issuing from a stale overview took the watermark, and the
+  // share read issuing from a stale overview took the watermark, and the
   // overview response that alone knew about a freshly imported channel was
   // then barred whole — leaving that channel unanswered, and therefore
   // locked, until some later refresh. A newer claim outranks only what it
@@ -176,9 +189,9 @@ export function mergeShareLanes(
 //
 // It writes one key, and applyJoinedAnswers is what keeps it: a read issued
 // before the create never named this channel, so when it lands it replaces the
-// channels it did name and leaves this entry alone. refreshShares is
-// deliberately not liveToken-guarded, so a token bump would not have been
-// enough on its own.
+// channels it did name and leaves this entry alone. A share read deliberately
+// survives navigation, so a navigation bump would not have been enough on its
+// own.
 export function answerCreatedChannel(
   current: ShareListing | null,
   channel: ChatChannelRecord,

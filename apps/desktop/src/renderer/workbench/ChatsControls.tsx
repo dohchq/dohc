@@ -5,19 +5,7 @@ import type { AgentPresenceActivity } from "../../collab/agentPresence";
 import { PanelHeader } from "../ui/recipes";
 import { SecondaryButton } from "../ui/controls";
 import { WorkLinkText } from "./workReferences";
-
-// Why a committed share read carried no rows. "unreachable" covers both a
-// relay that did not answer and a listing the IPC rejected outright: dohc
-// could not read it, and a retry is the honest next step. "over-limit" is the
-// answer that did arrive and that dohc cannot list — retrying repeats it
-// exactly, so the surface owes the count and the limit instead of a button.
-export type ShareReadFailure =
-  | { kind: "unreachable" }
-  | {
-      kind: "over-limit";
-      lanes: ReadonlyArray<{ lane: "granted" | "received"; rows: number }>;
-      limit: number;
-    };
+import type { ShareReadFailure } from "./chatShareLanes";
 
 // The rail names the concrete action when it can: "Running codex" beats
 // "working", and an idle agent owes no word at all, only the dot.

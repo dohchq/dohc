@@ -1,14 +1,19 @@
 import type {
   ChannelThreadRecord,
   ChatAttachmentRecord,
+  ChatChannelRecord,
   ChatDecisionRecord,
   ChatDispatchStateForThreadResult,
   ChatMessageRecord,
+  JoinedSharedChannelRow,
+  ListChatChannelSharesResult,
   WorkspaceActivityEvent,
 } from "../../ipc/bridgeContract";
+import type { ChatListPort } from "./chatList";
 import type { ChatThreadPort } from "./chatThreadView";
 
-type Method = keyof ChatThreadPort;
+type Port = ChatThreadPort & ChatListPort;
+type Method = keyof Port;
 
 interface Thread {
   record: ChannelThreadRecord;
@@ -37,6 +42,17 @@ export function inMemoryChat(workspaceId = "workspace-a") {
   const failing = new Map<Method, Error>();
   let dispatch = IDLE;
   let at = 0;
+  // The Chats list: the workspace's channels, the shared channels it joined,
+  // and what the relay answers under which account.
+  const channels: ChatChannelRecord[] = [];
+  const joined = new Map<string, JoinedSharedChannelRow>();
+  let relay: ListChatChannelSharesResult["relay"] = {
+    state: "answered",
+    granted: [],
+    received: [],
+    removed: [],
+  };
+  let sessionKey: string | null = "session-a";
 
   const answer = async <T>(method: Method, input: unknown, read: () => T): Promise<T> => {
     calls.push({ method, input });
@@ -55,8 +71,14 @@ export function inMemoryChat(workspaceId = "workspace-a") {
   const owns = (input: { workspaceId: string }) => {
     if (input.workspaceId !== workspaceId) throw new Error(`No workspace ${input.workspaceId}.`);
   };
+  // One answer per named channel: the grant this workspace joined, or null.
+  const joinedAnswers = (wireIds: Iterable<string>) =>
+    [...new Set(wireIds)].map((channelWireId) => {
+      const row = joined.get(channelWireId);
+      return { channelWireId, joined: row ? { ...row } : null };
+    });
 
-  const port: ChatThreadPort = {
+  const port: Port = {
     listChannelThreads: (input) =>
       answer("listChannelThreads", input, () => {
         owns(input);
@@ -116,6 +138,30 @@ export function inMemoryChat(workspaceId = "workspace-a") {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
+    listChatChannels: (input) =>
+      answer("listChatChannels", input, () => {
+        owns(input);
+        return { channels: channels.map((each) => ({ ...each })), fileThreads: [] };
+      }),
+    // A full share read also answers the invitations it lists, as main does.
+    listChatChannelShares: (input) =>
+      answer("listChatChannelShares", input, () => {
+        owns(input);
+        const invited = relay.state === "answered" ? relay.received : [];
+        return {
+          joined: joinedAnswers([
+            ...input.channelWireIds,
+            ...invited.map((row) => row.channelWireId),
+          ]),
+          sessionKey,
+          relay: structuredClone(relay),
+        };
+      }),
+    listJoinedSharedChannels: (input) =>
+      answer("listJoinedSharedChannels", input, () => {
+        owns(input);
+        return { joined: joinedAnswers(input.channelWireIds) };
+      }),
   };
 
   return {
@@ -174,6 +220,33 @@ export function inMemoryChat(workspaceId = "workspace-a") {
         pathHint: `${attachmentId}.md`,
         createdAtMs: at,
       });
+    },
+    // A Group in the workspace's list. Its wire id is its id unless given.
+    addChannel(id: string, overrides: Partial<ChatChannelRecord> = {}): ChatChannelRecord {
+      at += 1;
+      const record: ChatChannelRecord = {
+        id,
+        name: id,
+        slug: id,
+        kind: "channel",
+        createdAtMs: at,
+        updatedAtMs: at,
+        threadCount: 0,
+        unreadCount: 0,
+        wireId: id,
+        ...overrides,
+      };
+      channels.push(record);
+      return record;
+    },
+    // This workspace joined a channel someone shared with it.
+    joinShared(row: JoinedSharedChannelRow) {
+      joined.set(row.channelWireId, row);
+    },
+    // What the relay answers from now on, under which account.
+    setRelay(next: ListChatChannelSharesResult["relay"], key: string | null = sessionKey) {
+      relay = next;
+      sessionKey = key;
     },
     setDispatch(next: Partial<ChatDispatchStateForThreadResult>) {
       dispatch = { ...IDLE, ...next };
