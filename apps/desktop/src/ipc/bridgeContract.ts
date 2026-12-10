@@ -30,7 +30,7 @@ export {
 } from "@dohc/workspace-contracts/share-link-agents";
 import { accessOperations } from "./accessOperations";
 import { memberOperations } from "./memberOperations";
-import { DirectChangedEvent, directMessageOperations } from "./directMessageOperations";
+import { directMessageOperations } from "./directMessageOperations";
 import {
   LastSeenObjectKeySchema,
   WorkspaceLastSeenCursorSchema,
@@ -8627,6 +8627,7 @@ export const MarkNoticesPayload = z.object({
 });
 export type MarkNoticesPayload = z.infer<typeof MarkNoticesPayload>;
 export const NoticesChangedEvent = z.undefined();
+export const DirectChangedEvent = z.undefined();
 // Run now on a skipped schedule's notice, from the list for `account`.
 export const RunSkippedScheduleNowPayload = z.object({
   account: NoticeAccountKey,
