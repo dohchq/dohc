@@ -156,7 +156,6 @@ export function createChatList(input: {
   let live = true;
   let lifetime = 0;
   const commit = (next: Partial<ChatListing>) => {
-    if (!live) return;
     const changed = (Object.keys(next) as (keyof ChatListing)[]).some(
       (field) => next[field] !== state[field],
     );

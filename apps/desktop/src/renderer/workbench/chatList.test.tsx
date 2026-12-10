@@ -197,6 +197,10 @@ describe("chat list", () => {
 
     expect(list.get().overview).toEqual({ status: "loading" });
     expect(repaints).toBe(0);
+
+    list.retire();
+    await list.read("asked");
+    expect(repaints).toBe(0);
   });
 
   it("keeps one badge listing in flight and runs one more pass for activity meanwhile", async () => {
