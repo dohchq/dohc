@@ -325,11 +325,19 @@ describe("useAutosavedTextDraft", () => {
   });
 
   it.each([
-    ["the file it wrote", "typed", "typed-hash", "saved-here", []],
-    ["another change", "outside", "outside-hash", "error", ["typed"]],
+    ["the file it wrote", "typed", "typed-hash", "saved-here", [], {}],
+    ["another change", "outside", "outside-hash", "error", ["typed"], {}],
+    [
+      "another change that lands read-only",
+      "outside",
+      "outside-hash",
+      "error",
+      ["typed"],
+      { holdReads: { editing: false, live: false }, disabled: true },
+    ],
   ])(
     "holds reads while a held surface edits, and checks a raced write against %s",
-    async (_, body, contentHash, saveState, setAside) => {
+    async (_, body, contentHash, saveState, setAside, landing) => {
       const writeWorkspaceText = vi
         .fn<DohcDesktopBridge["writeWorkspaceText"]>()
         .mockResolvedValue({ status: "written", contentHash: "typed-hash" });
@@ -337,7 +345,12 @@ describe("useAutosavedTextDraft", () => {
       const document = documentProps("workspace", "page.md", "disk");
       const onReplaced = vi.fn();
       const recovery = renderHook(() => useOrphanedDrafts("workspace", "page.md"));
-      const editing = { ...document, holdReads: { editing: true, live: false }, onReplaced };
+      const editing = {
+        ...document,
+        holdReads: { editing: true, live: false },
+        disabled: false,
+        onReplaced,
+      };
       const read = (requestId: number, text: string, hash: string) => ({
         body: text,
         contentHash: hash,
@@ -368,7 +381,7 @@ describe("useAutosavedTextDraft", () => {
         expect(document.refreshAfterConflict).toHaveBeenCalledOnce();
         onReplaced.mockClear();
         // The write raced read 3, so it asked for read 4 to check against.
-        editor.rerender({ ...editing, ...read(4, body, contentHash) });
+        editor.rerender({ ...editing, ...read(4, body, contentHash), ...landing });
 
         expect(editor.result.current.saveState.kind).toBe(saveState);
         expect(editor.result.current.draft).toBe(body);

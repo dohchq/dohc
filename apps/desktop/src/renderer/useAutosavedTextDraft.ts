@@ -363,13 +363,19 @@ export function useAutosavedTextDraft(props: {
       reconcileConflictSnapshot();
       return;
     }
-    if (props.holdReads?.editing) {
-      // A write that raced a newer read is checked against that read. The
-      // read is not shown while editing, so a different file is a conflict.
-      const snapshot = latestSnapshot.current;
-      const floor = verifyAfterRequestId.current;
-      if (floor === null || snapshot.requestId <= floor) return;
-      if (unsavedDraft.current || writersLive.current > 0) return;
+    // On a held surface, a write that raced a newer read is checked against
+    // that read, even after the surface turned read-only. A different file is
+    // a conflict.
+    const snapshot = latestSnapshot.current;
+    const floor = verifyAfterRequestId.current;
+    if (
+      props.holdReads &&
+      !props.holdReads.live &&
+      floor !== null &&
+      snapshot.requestId > floor &&
+      !unsavedDraft.current &&
+      writersLive.current === 0
+    ) {
       if (snapshot.contentHash === props.localBuffer.getSnapshot().contentHash) {
         verifyAfterRequestId.current = null;
         baseContentRequestId.current = snapshot.requestId;
@@ -384,6 +390,7 @@ export function useAutosavedTextDraft(props: {
       acceptSnapshot(snapshot, saveProblem("error", "dohc could not confirm the file was saved."));
       return;
     }
+    if (props.holdReads?.editing) return;
     acceptLandedRead();
     // acceptSnapshot reads mutable write state and the exact body/hash pair
     // above. The dependencies name the authoritative snapshot identity.
