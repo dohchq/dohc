@@ -16,6 +16,7 @@ import { request as httpsRequest } from "node:https";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { datasetBlobPath } from "@dohc/app-backend-runtime/dataset-blobs";
 
 /** One manifest for cold backups and sealed off-site snapshots. Every field comes from the completed copy. */
 export interface RelaySnapshotManifest {
@@ -72,6 +73,80 @@ function u32(value: number): Buffer {
   const bytes = Buffer.alloc(4);
   bytes.writeUInt32BE(value);
   return bytes;
+}
+
+/** Collection file bytes live beside the relay database. */
+export const relayDatasetBlobDirectory = (relayPath: string) =>
+  join(dirname(relayPath), "dataset-blobs");
+
+export interface RelayBlobRef {
+  workspaceId: string;
+  sha256: string;
+  byteLength: number;
+}
+
+/**
+ * The bytes a relay database's rows name, once per workspace and hash. The manifest's checksum
+ * covers these rows and each file is named by its own hash, so the manifest vouches for every
+ * byte. A table that still keeps bytes inline names none: the relay moves them when it starts.
+ */
+export function relayDatabaseBlobs(db: DatabaseSync): RelayBlobRef[] {
+  const refs = new Map<string, RelayBlobRef>();
+  for (const table of ["sync_relay_dataset_files", "sync_relay_dataset_import_files"]) {
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+    if (!columns.length || columns.some((column) => column.name === "content")) continue;
+    for (const row of db.prepare(`SELECT workspace_id,metadata FROM ${table}`).all()) {
+      const { sha256, byteLength } = JSON.parse(String(row.metadata)) as RelayBlobRef;
+      if (!/^[a-f0-9]{64}$/.test(sha256) || !Number.isSafeInteger(byteLength) || byteLength < 1)
+        throw new Error("The relay database names a Collection file it does not describe.");
+      const workspaceId = String(row.workspace_id);
+      refs.set(`${workspaceId}\0${sha256}`, { workspaceId, sha256, byteLength });
+    }
+  }
+  return [...refs.values()];
+}
+function databaseBlobs(path: string): RelayBlobRef[] {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    return relayDatabaseBlobs(db);
+  } finally {
+    db.close();
+  }
+}
+
+/** A file's bytes, checked against the row that names them once the last chunk is read. */
+export async function* relayBlobBytes(path: string, ref: RelayBlobRef): AsyncGenerator<Buffer> {
+  const hash = createHash("sha256");
+  let size = 0;
+  for await (const chunk of createReadStream(path, { highWaterMark: 1024 * 1024 })) {
+    size += (chunk as Buffer).length;
+    if (size > ref.byteLength) break;
+    hash.update(chunk as Buffer);
+    yield chunk as Buffer;
+  }
+  if (size !== ref.byteLength || hash.digest("hex") !== ref.sha256)
+    throw new Error("A Collection file does not match the row that names it.");
+}
+
+/** A write can take fewer bytes than it was given. */
+async function writeAll(handle: FileHandle, bytes: Buffer): Promise<void> {
+  for (let written = 0; written < bytes.length;)
+    written += (await handle.write(bytes, written)).bytesWritten;
+}
+
+/** Copies one file's checked bytes to a new, synced file. */
+export async function copyRelayBlob(from: string, to: string, ref: RelayBlobRef): Promise<void> {
+  await mkdir(dirname(to), { recursive: true, mode: 0o700 });
+  const output = await open(to, "wx", 0o600);
+  try {
+    for await (const chunk of relayBlobBytes(from, ref)) await writeAll(output, chunk);
+    await output.sync();
+  } catch (error) {
+    await output.close();
+    await rm(to, { force: true });
+    throw error;
+  }
+  await output.close();
 }
 
 export function parseRelaySnapshotManifest(value: unknown): RelaySnapshotManifest {
@@ -207,18 +282,25 @@ export function relaySnapshotKey(value: string | undefined): Buffer {
 const keyId = (key: Buffer) =>
   createHash("sha256").update("dohc-relay-snapshot-key\0").update(key).digest("hex").slice(0, 16);
 
-/** AES-256-GCM over the manifest and database together. The plaintext header is authenticated data. */
+/**
+ * AES-256-GCM over the manifest, the Collection files the database names, and the database. The
+ * plaintext header is authenticated data. Version 2 adds the files: a u32 count, then for each the
+ * SHA-256 of its workspace, its own SHA-256 and a u64 length before its bytes. Version 1 packages
+ * hold no files and still open.
+ */
 export async function sealRelaySnapshot(
   databasePath: string,
   manifest: RelaySnapshotManifest,
   key: Buffer,
   output: string,
+  blobDirectory: string,
 ): Promise<void> {
+  const blobs = databaseBlobs(databasePath);
   const iv = randomBytes(12);
   const header = Buffer.from(
     JSON.stringify({
       format: packageFormat,
-      version: 1,
+      version: 2,
       cipher: "aes-256-gcm",
       iv: iv.toString("base64url"),
       key: keyId(key),
@@ -230,12 +312,36 @@ export async function sealRelaySnapshot(
   const manifestBytes = Buffer.from(JSON.stringify(manifest));
   const handle = await open(output, "wx", 0o600);
   try {
-    await handle.write(prefix);
-    await handle.write(cipher.update(Buffer.concat([u32(manifestBytes.length), manifestBytes])));
+    await writeAll(handle, prefix);
+    await writeAll(
+      handle,
+      cipher.update(Buffer.concat([u32(manifestBytes.length), manifestBytes])),
+    );
+    await writeAll(handle, cipher.update(u32(blobs.length)));
+    for (const blob of blobs) {
+      const length = Buffer.alloc(8);
+      length.writeBigUInt64BE(BigInt(blob.byteLength));
+      const scope = createHash("sha256").update(blob.workspaceId).digest();
+      await writeAll(
+        handle,
+        cipher.update(Buffer.concat([scope, Buffer.from(blob.sha256, "hex"), length])),
+      );
+      try {
+        const path = datasetBlobPath(blobDirectory, blob.workspaceId, blob.sha256);
+        for await (const chunk of relayBlobBytes(path, blob))
+          await writeAll(handle, cipher.update(chunk));
+      } catch (error) {
+        // A delete that committed after the copy unlinks bytes only the copy still names.
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        throw new Error(
+          `Collection files in ${blobDirectory} changed during the snapshot, so no snapshot was taken. Try again.`,
+        );
+      }
+    }
     for await (const chunk of createReadStream(databasePath, { highWaterMark: 1024 * 1024 }))
-      await handle.write(cipher.update(chunk));
-    await handle.write(cipher.final());
-    await handle.write(cipher.getAuthTag());
+      await writeAll(handle, cipher.update(chunk));
+    await writeAll(handle, cipher.final());
+    await writeAll(handle, cipher.getAuthTag());
     await handle.sync();
   } finally {
     await handle.close();
@@ -277,7 +383,7 @@ export async function openRelaySnapshot(
     if (
       Object.keys(fields).sort().join() !== "cipher,format,iv,key,version" ||
       fields.format !== packageFormat ||
-      fields.version !== 1 ||
+      (fields.version !== 1 && fields.version !== 2) ||
       fields.cipher !== "aes-256-gcm" ||
       typeof fields.iv !== "string" ||
       Buffer.from(fields.iv, "base64url").length !== 12
@@ -295,50 +401,74 @@ export async function openRelaySnapshot(
 
     await mkdir(outputDirectory, { mode: 0o700 });
     created = true;
-    // The final name appears only after every check, so an interrupted run leaves no usable-looking copy.
-    const databasePath = join(outputDirectory, "relay.sqlite.partial");
-    const database = await open(databasePath, "wx", 0o600);
-    let lead = Buffer.alloc(0),
-      manifestLength: number | undefined;
-    try {
-      const write = async (plain: Buffer) => {
-        if (manifestLength === undefined || lead.length < 4 + manifestLength) {
-          lead = Buffer.concat([lead, plain]);
-          if (manifestLength === undefined && lead.length >= 4) {
-            manifestLength = lead.readUInt32BE(0);
-            if (manifestLength > manifestLimit)
-              throw new Error(
-                "The relay snapshot could not be decrypted. It is damaged or was changed.",
-              );
-          }
-          if (manifestLength === undefined || lead.length < 4 + manifestLength) return;
-          plain = lead.subarray(4 + manifestLength);
-          lead = lead.subarray(0, 4 + manifestLength);
-        }
-        if (plain.length) await database.write(plain);
-      };
+    const damaged = () =>
+      new Error("The relay snapshot could not be decrypted. It is damaged or was changed.");
+    async function* plaintext(): AsyncGenerator<Buffer> {
       for await (const chunk of source.createReadStream({
         start: prefix.length,
         end: size - tagBytes - 1,
         autoClose: false,
         highWaterMark: 1024 * 1024,
-      })) {
-        await write(decipher.update(chunk as Buffer));
-      }
+      }))
+        yield decipher.update(chunk as Buffer);
       try {
-        await write(decipher.final());
+        yield decipher.final();
       } catch {
-        throw new Error("The relay snapshot could not be decrypted. It is damaged or was changed.");
+        throw damaged();
       }
+    }
+    // Lengths come from bytes the tag has not checked yet: each is bounded, and nothing written
+    // before the tag passes survives a failure.
+    const read = byteReader(plaintext(), damaged);
+    const manifestLength = (await read.take(4)).readUInt32BE(0);
+    if (manifestLength > manifestLimit) throw damaged();
+    const manifestBytes = await read.take(manifestLength);
+    // The final names appear only after every check, so an interrupted run leaves no usable-looking copy.
+    const blobsPath = join(outputDirectory, "dataset-blobs.partial");
+    const count = fields.version === 1 ? 0 : (await read.take(4)).readUInt32BE(0),
+      folders = new Set<string>();
+    if (count * 72 > size) throw damaged();
+    for (let index = 0; index < count; index++) {
+      const head = await read.take(72);
+      const length = head.readBigUInt64BE(64);
+      if (length < 1n || length > BigInt(size)) throw damaged();
+      const sha256 = head.subarray(32, 64).toString("hex");
+      const path = join(
+        blobsPath,
+        head.subarray(0, 32).toString("hex"),
+        sha256.slice(0, 2),
+        sha256,
+      );
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+      const blob = await open(path, "wx", 0o600).catch(() => {
+        throw damaged();
+      });
+      const hash = createHash("sha256");
+      try {
+        for await (const chunk of read.bytes(Number(length))) {
+          hash.update(chunk);
+          await writeAll(blob, chunk);
+        }
+        await blob.sync();
+      } finally {
+        await blob.close();
+      }
+      if (hash.digest("hex") !== sha256) throw damaged();
+      folders.add(dirname(path)).add(dirname(dirname(path)));
+    }
+    for (const folder of folders) await syncDirectory(folder);
+    if (count) await syncDirectory(blobsPath);
+    const databasePath = join(outputDirectory, "relay.sqlite.partial");
+    const database = await open(databasePath, "wx", 0o600);
+    try {
+      for await (const chunk of read.bytes()) await writeAll(database, chunk);
       await database.sync();
     } finally {
       await database.close();
     }
-    if (manifestLength === undefined || lead.length !== 4 + manifestLength)
-      throw new Error("The relay snapshot has no manifest.");
     let manifestValue: unknown;
     try {
-      manifestValue = JSON.parse(lead.subarray(4).toString("utf8"));
+      manifestValue = JSON.parse(manifestBytes.toString("utf8"));
     } catch {
       throw new Error("The relay snapshot has no manifest.");
     }
@@ -356,6 +486,10 @@ export async function openRelaySnapshot(
     ) {
       throw new Error("The relay snapshot database does not match its manifest.");
     }
+    for (const blob of databaseBlobs(databasePath))
+      if (!(await exists(datasetBlobPath(blobsPath, blob.workspaceId, blob.sha256))))
+        throw new Error("The relay snapshot is missing Collection files its database names.");
+    if (count) await rename(blobsPath, join(outputDirectory, "dataset-blobs"));
     await rename(databasePath, join(outputDirectory, "relay.sqlite"));
     await writeFile(
       join(outputDirectory, "manifest.json"),
@@ -371,6 +505,41 @@ export async function openRelaySnapshot(
   } finally {
     await source.close();
   }
+}
+
+/** Exact-length reads from a stream of chunks. A stream that ends early is `damaged`. */
+function byteReader(chunks: AsyncIterator<Buffer>, damaged: () => Error) {
+  let held: Buffer = Buffer.alloc(0),
+    done = false;
+  const more = async () => {
+    const next = await chunks.next();
+    if (next.done) done = true;
+    else held = held.length ? Buffer.concat([held, next.value]) : next.value;
+  };
+  return {
+    async take(length: number): Promise<Buffer> {
+      while (held.length < length && !done) await more();
+      if (held.length < length) throw damaged();
+      const taken = held.subarray(0, length);
+      held = held.subarray(length);
+      return taken;
+    },
+    /** `length` bytes, or every byte left when it is omitted. */
+    async *bytes(length = Infinity): AsyncGenerator<Buffer> {
+      while (length > 0) {
+        if (!held.length) {
+          if (done) break;
+          await more();
+          continue;
+        }
+        const chunk = held.subarray(0, Math.min(length, held.length));
+        held = held.subarray(chunk.length);
+        length -= chunk.length;
+        yield chunk;
+      }
+      if (length > 0 && length !== Infinity) throw damaged();
+    },
+  };
 }
 
 export interface SealedRelaySnapshot {
@@ -401,6 +570,7 @@ const fileSize = (path: string) =>
 /**
  * At its peak a snapshot holds the copy and the sealed package, and the copy's read lock makes the
  * relay's WAL grow. The relay's commits get headroom of its own size, between 1 GiB and a tenth of the disk.
+ * The snapshots folder's disk also holds the Collection files inside the package.
  */
 export function relaySnapshotSpaceNeeded(databaseBytes: number, filesystemBytes: number): number {
   return (
@@ -444,12 +614,19 @@ export async function withRelaySnapshot<T>(
       await requireRunningRelay(options.relayPath);
       const databaseBytes =
         (await fileSize(options.relayPath)) + (await fileSize(`${options.relayPath}-wal`));
-      for (const [path, disk] of [
-        [dirname(options.relayPath), "the relay's disk"],
-        [staging, "the snapshots folder's disk"],
+      const live = await openRunningRelay(options.relayPath);
+      let blobBytes = 0;
+      try {
+        for (const blob of relayDatabaseBlobs(live)) blobBytes += blob.byteLength;
+      } finally {
+        live.close();
+      }
+      for (const [path, disk, files] of [
+        [dirname(options.relayPath), "the relay's disk", 0],
+        [staging, "the snapshots folder's disk", blobBytes],
       ] as const) {
         const { free, total } = await (options.space ?? filesystemSpace)(path);
-        const needed = relaySnapshotSpaceNeeded(databaseBytes, total);
+        const needed = relaySnapshotSpaceNeeded(databaseBytes, total) + files;
         if (free < needed) {
           throw new Error(
             `A snapshot needs ${gibText(needed)} free on ${disk} and ${gibText(free)} is free. ` +
@@ -462,7 +639,13 @@ export async function withRelaySnapshot<T>(
       const time = manifest.createdAt.replace(/[-:]|\.\d{3}/g, "");
       const name = `dohc-relay-${time}-${manifest.stamp}-${randomBytes(4).toString("hex")}.dohc-snapshot`;
       const path = join(staging, name);
-      await sealRelaySnapshot(plain, manifest, options.key, path);
+      await sealRelaySnapshot(
+        plain,
+        manifest,
+        options.key,
+        path,
+        relayDatasetBlobDirectory(options.relayPath),
+      );
       await rm(plain);
       return await deliver({ path, name, manifest });
     } finally {

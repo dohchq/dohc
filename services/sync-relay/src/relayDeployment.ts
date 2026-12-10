@@ -19,6 +19,7 @@ import {
   attachLiveJournalHistory,
 } from "./storage/liveJournalHistory";
 import type { StorageContext } from "./storage/context";
+import { relayDatasetBlobDirectory } from "./relaySnapshot";
 
 export interface DeploymentConfig {
   version: 1;
@@ -404,7 +405,7 @@ export function openRelayDeployment(configPath: string, options: OpenSyncRelaySt
       storage,
       history,
       datasetDirectory: join(dirname(config.relayPath), "dataset-workers"),
-      datasetBlobDirectory: join(dirname(config.relayPath), "dataset-blobs"),
+      datasetBlobDirectory: relayDatasetBlobDirectory(config.relayPath),
     };
   } catch (error) {
     if (!transferred) {
