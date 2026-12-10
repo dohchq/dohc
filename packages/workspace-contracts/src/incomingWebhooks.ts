@@ -177,6 +177,9 @@ export const IncomingWebhookRecentDelivery = z
   .strict();
 export type IncomingWebhookRecentDelivery = z.infer<typeof IncomingWebhookRecentDelivery>;
 
+/** A Dataset action marked for webhooks, by name. */
+export const IncomingWebhookAction = z.string().min(1).max(64);
+
 export const IncomingWebhookSummary = z
   .object({
     webhookId: IncomingWebhookId,
@@ -191,6 +194,11 @@ export const IncomingWebhookSummary = z
     form: IncomingWebhookForm.optional(),
     signing: IncomingWebhookSigning.optional(),
     eventTypes: IncomingWebhookEventTypes.optional(),
+    /** Set when each delivery runs this action of the Dataset in `collectionPath`. */
+    dataset: z
+      .object({ datasetId: z.string().min(1).max(64), action: IncomingWebhookAction })
+      .strict()
+      .optional(),
     pendingCount: z.number().int().nonnegative(),
     recentDeliveries: z.array(IncomingWebhookRecentDelivery).max(20),
   })
@@ -204,6 +212,7 @@ export const IncomingWebhookCreateInput = z
     form: IncomingWebhookForm.optional(),
     signing: IncomingWebhookSigningInput.optional(),
     eventTypes: IncomingWebhookEventTypes.optional(),
+    action: IncomingWebhookAction.optional(),
   })
   .strict();
 export type IncomingWebhookCreateInput = z.infer<typeof IncomingWebhookCreateInput>;
@@ -245,6 +254,7 @@ export const AgentIncomingWebhookCreateInput = z
     form: IncomingWebhookForm.optional(),
     signing: IncomingWebhookSigningInput.optional(),
     eventTypes: IncomingWebhookEventTypes.optional(),
+    action: IncomingWebhookAction.optional(),
   })
   .strict();
 export const AgentIncomingWebhookCreated = IncomingWebhookCreatedResult.pick({

@@ -871,6 +871,7 @@ export function createSyncRelayHandler({
     limiters: incomingWebhookLimiters,
     automationServer: automationServer ?? null,
     secretKeyring: secretKeyring ?? null,
+    ...(datasetHost ? { datasetWebhooks: datasetHost.webhooks } : {}),
   });
 
   const noticeWaits = createNoticeWaits(storage, discussionActivity);

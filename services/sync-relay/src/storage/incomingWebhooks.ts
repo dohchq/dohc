@@ -122,6 +122,17 @@ const SIGNING_COLUMN =
 const EVENT_TYPES_COLUMN =
   "event_types_json TEXT CHECK (event_types_json IS NULL OR (json_valid(event_types_json) AND length(event_types_json) <= 8192))";
 const SIGNING_MIGRATION_ID = "incoming-webhook-signing-v1";
+const DATASET_COLUMN =
+  "dataset_target_json TEXT CHECK (dataset_target_json IS NULL OR (json_valid(dataset_target_json) AND length(dataset_target_json) <= 2048))";
+
+/** The Dataset action a webhook runs, bound to the rules it was created or resumed under. */
+export interface IncomingWebhookDatasetTarget {
+  readonly datasetId: string;
+  readonly operationId: string;
+  readonly action: string;
+  readonly revision: number;
+  readonly revisionSha256: string;
+}
 
 /** A signed webhook's scheme and window, with its secret sealed under the relay keyring. */
 export interface StoredIncomingWebhookSigning extends IncomingWebhookSigning {
@@ -147,7 +158,8 @@ export function initializeIncomingWebhookSchema(db: SqliteDb): void {
       storage_bytes INTEGER NOT NULL CHECK (storage_bytes > 0),
       ${FORM_COLUMN},
       ${SIGNING_COLUMN},
-      ${EVENT_TYPES_COLUMN}
+      ${EVENT_TYPES_COLUMN},
+      ${DATASET_COLUMN}
     ) STRICT;
     CREATE INDEX IF NOT EXISTS idx_sync_relay_incoming_webhooks_workspace
       ON sync_relay_incoming_webhooks(workspace_id, created_at_ms);
@@ -231,6 +243,7 @@ export function initializeIncomingWebhookSchema(db: SqliteDb): void {
   `);
   addColumnsOnce(db, FORM_MIGRATION_ID, [FORM_COLUMN]);
   addColumnsOnce(db, SIGNING_MIGRATION_ID, [SIGNING_COLUMN, EVENT_TYPES_COLUMN]);
+  addColumnsOnce(db, "incoming-webhook-dataset-target-v1", [DATASET_COLUMN]);
 }
 
 function addColumnsOnce(db: SqliteDb, migrationId: string, definitions: readonly string[]): void {
@@ -262,6 +275,23 @@ function storedSigning(value: unknown): StoredIncomingWebhookSigning | null {
 
 function storedEventTypes(value: unknown): string[] | null {
   return typeof value === "string" ? IncomingWebhookEventTypes.parse(JSON.parse(value)) : null;
+}
+
+function storedDataset(value: unknown): IncomingWebhookDatasetTarget | null {
+  return typeof value === "string" ? (JSON.parse(value) as IncomingWebhookDatasetTarget) : null;
+}
+
+/** A Dataset's rules decide who runs its webhook action, so only document targets pause on sharing. */
+function targetShared(
+  storage: StorageContext,
+  workspaceId: string,
+  ownerUserId: string,
+  row: Record<string, unknown>,
+): boolean {
+  return (
+    row.dataset_target_json == null &&
+    collectionHasAnyActiveShareGrant(storage, workspaceId, ownerUserId, String(row.collection_path))
+  );
 }
 
 function jsonOrNull(value: unknown): string | null {
@@ -399,46 +429,95 @@ export function pauseIncomingWebhooksForShareInTx(
     .prepare(
       `SELECT webhook_id, collection_path
          FROM sync_relay_incoming_webhooks
-         WHERE workspace_id = ? AND paused = 0`,
+         WHERE workspace_id = ? AND paused = 0 AND dataset_target_json IS NULL`,
     )
     .all(input.workspaceId);
   if (activeWebhooks.length === 0) return 0;
 
-  const now = Math.trunc(input.nowMs);
   let pausedCount = 0;
   for (const row of activeWebhooks) {
-    const webhookId = String(row.webhook_id);
     const collectionPath = String(row.collection_path);
     if (!selectorCoversCollectionPath(input.selectorJson, input.access, collectionPath)) continue;
-    storage.db
-      .prepare(
-        `UPDATE sync_relay_incoming_webhooks
-            SET paused = 1,
-                pause_reason = ?,
-                updated_at_ms = CASE WHEN updated_at_ms < ? THEN ? ELSE updated_at_ms END
-          WHERE webhook_id = ?`,
-      )
-      .run(SHARE_PAUSE_REASON, now, now, webhookId);
-    storage.db
-      .prepare(
-        `UPDATE sync_relay_webhook_deliveries
-            SET state = 'paused',
-                payload_blob = NULL,
-                payload_bytes = 0,
-                storage_bytes = 0,
-                accepted_by = NULL,
-                accepted_generation = NULL,
-                accepted_lease_id = NULL,
-                next_attempt_at_ms = 0,
-                error = ?,
-                settled_at_ms = ?,
-                updated_at_ms = CASE WHEN updated_at_ms < ? THEN ? ELSE updated_at_ms END
-          WHERE webhook_id = ? AND state IN ('pending', 'accepted')`,
-      )
-      .run(SHARE_PAUSE_REASON, now, now, now, webhookId);
+    pauseIncomingWebhookInTx(storage, String(row.webhook_id), SHARE_PAUSE_REASON, input.nowMs);
     pausedCount += 1;
   }
   return pausedCount;
+}
+
+/** Pauses a webhook and drops every delivery still waiting, so none of their bytes stay counted. */
+function pauseIncomingWebhookInTx(
+  storage: StorageContext,
+  webhookId: string,
+  reason: string,
+  nowMs: number,
+): void {
+  const now = Math.trunc(nowMs);
+  const bounded = truncateUtf8Bytes(reason, MAX_ERROR_BYTES);
+  storage.db
+    .prepare(
+      `UPDATE sync_relay_incoming_webhooks
+          SET paused = 1,
+              pause_reason = ?,
+              updated_at_ms = CASE WHEN updated_at_ms < ? THEN ? ELSE updated_at_ms END
+        WHERE webhook_id = ?`,
+    )
+    .run(bounded, now, now, webhookId);
+  storage.db
+    .prepare(
+      `UPDATE sync_relay_webhook_deliveries
+          SET state = 'paused',
+              payload_blob = NULL,
+              payload_bytes = 0,
+              storage_bytes = 0,
+              accepted_by = NULL,
+              accepted_generation = NULL,
+              accepted_lease_id = NULL,
+              next_attempt_at_ms = 0,
+              error = ?,
+              settled_at_ms = ?,
+              updated_at_ms = CASE WHEN updated_at_ms < ? THEN ? ELSE updated_at_ms END
+        WHERE webhook_id = ? AND state IN ('pending', 'accepted')`,
+    )
+    .run(bounded, now, now, now, webhookId);
+}
+
+/**
+ * Settles a Dataset delivery inside the commit that ran its action, before that
+ * commit counts its own bytes. It keeps the lease, so the commit's last check
+ * still knows the delivery as this drain's, and a crash after commit replays nothing.
+ */
+export function settleDatasetIncomingWebhookDeliveryInTx(
+  storage: StorageContext,
+  input: {
+    workspaceId: string;
+    deliveryId: string;
+    installId: string;
+    generation: number;
+    leaseId: string;
+    nowMs: number;
+  },
+): void {
+  const now = Math.trunc(input.nowMs);
+  const changed = storage.db
+    .prepare(
+      `UPDATE sync_relay_webhook_deliveries
+          SET state = 'settled', payload_blob = NULL, payload_bytes = 0, storage_bytes = 0,
+              next_attempt_at_ms = 0, error = NULL, settled_at_ms = ?,
+              updated_at_ms = CASE WHEN updated_at_ms < ? THEN ? ELSE updated_at_ms END
+        WHERE workspace_id = ? AND delivery_id = ? AND state = 'accepted'
+          AND accepted_by = ? AND accepted_generation = ? AND accepted_lease_id = ?`,
+    )
+    .run(
+      now,
+      now,
+      now,
+      input.workspaceId,
+      input.deliveryId,
+      input.installId,
+      input.generation,
+      input.leaseId,
+    ).changes;
+  if (Number(changed) !== 1) throw new Error("This webhook delivery changed. Try again.");
 }
 
 function readCommittedDocumentCollectionId(
@@ -520,7 +599,7 @@ export function admitIncomingWebhookOpsInTransaction(
       .prepare(
         `SELECT collection_path, paused
            FROM sync_relay_incoming_webhooks
-          WHERE workspace_id = ? AND webhook_id = ?
+          WHERE workspace_id = ? AND webhook_id = ? AND dataset_target_json IS NULL
           LIMIT 1`,
       )
       .get(workspaceId, webhookId);
@@ -582,6 +661,7 @@ function summaryForRow(
     )
     .all(webhookId, RECENT_DELIVERIES_LIMIT);
 
+  const dataset = storedDataset(row.dataset_target_json);
   const recentDeliveries: IncomingWebhookRecentDelivery[] = deliveryRows.map((entry) => ({
     deliveryId: String(entry.delivery_id),
     state: String(entry.state) as IncomingWebhookDeliveryState,
@@ -604,6 +684,7 @@ function summaryForRow(
     lastDeliveryAtMs: row.last_delivery_at_ms == null ? null : Number(row.last_delivery_at_ms),
     ...(row.form_json == null ? {} : { form: storedForm(row.form_json)! }),
     ...signingSummary(row),
+    ...(dataset ? { dataset: { datasetId: dataset.datasetId, action: dataset.action } } : {}),
     pendingCount: Number(pendingRow?.count ?? 0),
     recentDeliveries,
   };
@@ -635,7 +716,7 @@ export function listIncomingWebhooks(
     .prepare(
       `SELECT webhook_id, name, collection_path, collection_id, paused, pause_reason,
               created_at_ms, updated_at_ms, last_delivery_at_ms, form_json,
-              signing_json, event_types_json
+              signing_json, event_types_json, dataset_target_json
          FROM sync_relay_incoming_webhooks
          WHERE workspace_id = ?
          ORDER BY created_at_ms ASC, webhook_id ASC`,
@@ -677,6 +758,7 @@ export function createIncomingWebhook(
     readonly form: IncomingWebhookForm | null;
     readonly signing: StoredIncomingWebhookSigning | null;
     readonly eventTypes: readonly string[] | null;
+    readonly dataset: IncomingWebhookDatasetTarget | null;
     readonly tokenHash: string;
     readonly nowMs: number;
     readonly automationServer: AutomationServer | null;
@@ -716,6 +798,7 @@ export function createIncomingWebhook(
       };
     }
     if (
+      input.dataset === null &&
       collectionHasAnyActiveShareGrant(
         storage,
         input.workspaceId,
@@ -730,7 +813,11 @@ export function createIncomingWebhook(
       input.workspaceId,
       normalizedPath,
     );
-    if (preCollectionId === null && normalizedPath !== INBOX_COLLECTION_PATH) {
+    if (
+      input.dataset === null &&
+      preCollectionId === null &&
+      normalizedPath !== INBOX_COLLECTION_PATH
+    ) {
       return { ok: false, reason: "collection-not-found" };
     }
     try {
@@ -772,6 +859,7 @@ export function createIncomingWebhook(
       };
     }
     if (
+      input.dataset === null &&
       collectionHasAnyActiveShareGrant(
         storage,
         input.workspaceId,
@@ -781,18 +869,21 @@ export function createIncomingWebhook(
     ) {
       return { ok: false, reason: "collection-shared" };
     }
-    const collectionId = readCommittedDocumentCollectionId(
-      storage,
-      input.workspaceId,
-      normalizedPath,
-    );
-    if (collectionId === null && normalizedPath !== INBOX_COLLECTION_PATH) {
+    const collectionId = input.dataset
+      ? null
+      : readCommittedDocumentCollectionId(storage, input.workspaceId, normalizedPath);
+    if (
+      input.dataset === null &&
+      collectionId === null &&
+      normalizedPath !== INBOX_COLLECTION_PATH
+    ) {
       return { ok: false, reason: "collection-not-found" };
     }
 
     const formJson = jsonOrNull(input.form);
     const signingJson = jsonOrNull(input.signing);
     const eventTypesJson = jsonOrNull(input.eventTypes);
+    const datasetJson = jsonOrNull(input.dataset);
     const storageBytes = webhookRowBytes([
       input.webhookId,
       input.name,
@@ -801,6 +892,7 @@ export function createIncomingWebhook(
       formJson,
       signingJson,
       eventTypesJson,
+      datasetJson,
     ]);
     assertWorkspaceQuota(storage, input.workspaceId, storageBytes);
 
@@ -810,8 +902,8 @@ export function createIncomingWebhook(
             webhook_id, workspace_id, name, collection_path, collection_id,
             token_hash, paused, pause_reason, created_at_ms, updated_at_ms,
             last_delivery_at_ms, daily_cap_notified_day, storage_bytes, form_json,
-            signing_json, event_types_json
-          ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, NULL, NULL, ?, ?, ?, ?)`,
+            signing_json, event_types_json, dataset_target_json
+          ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, NULL, NULL, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.webhookId,
@@ -826,6 +918,7 @@ export function createIncomingWebhook(
         formJson,
         signingJson,
         eventTypesJson,
+        datasetJson,
       );
 
     const webhooks = listIncomingWebhooks(storage, input.workspaceId);
@@ -873,7 +966,7 @@ export function updateIncomingWebhook(
     const existing = storage.db
       .prepare(
         `SELECT webhook_id, name, collection_path, collection_id, paused, pause_reason, storage_bytes,
-                form_json, signing_json, event_types_json
+                form_json, signing_json, event_types_json, dataset_target_json
            FROM sync_relay_incoming_webhooks
            WHERE workspace_id = ? AND webhook_id = ?`,
       )
@@ -899,17 +992,8 @@ export function updateIncomingWebhook(
         return { ok: false, reason: "host-not-server" };
       }
     }
-    if (!nextPaused) {
-      if (
-        collectionHasAnyActiveShareGrant(
-          storage,
-          input.workspaceId,
-          input.ownerUserId,
-          collectionPath,
-        )
-      ) {
-        return { ok: false, reason: "collection-shared" };
-      }
+    if (!nextPaused && targetShared(storage, input.workspaceId, input.ownerUserId, existing)) {
+      return { ok: false, reason: "collection-shared" };
     }
     const nextPauseReason = nextPaused
       ? input.paused === true
@@ -927,6 +1011,7 @@ export function updateIncomingWebhook(
       existing.form_json,
       signingJson,
       eventTypesJson,
+      existing.dataset_target_json,
     ]);
     const prevStorageBytes = Number(existing.storage_bytes);
     if (nextStorageBytes > prevStorageBytes) {
@@ -1037,6 +1122,7 @@ export interface ResolvedIncomingWebhook {
   readonly form: IncomingWebhookForm | null;
   readonly signing: StoredIncomingWebhookSigning | null;
   readonly eventTypes: readonly string[] | null;
+  readonly dataset: IncomingWebhookDatasetTarget | null;
   readonly hostReady: boolean;
 }
 
@@ -1050,7 +1136,7 @@ export function lookupActiveIncomingWebhookByToken(
     .prepare(
       `SELECT w.webhook_id, w.workspace_id, w.name, w.collection_path, w.collection_id,
               w.token_hash, w.paused, w.form_json, w.signing_json, w.event_types_json,
-              ws.owner_user_id
+              w.dataset_target_json, ws.owner_user_id
          FROM sync_relay_incoming_webhooks w
          JOIN sync_relay_workspaces ws ON ws.workspace_id = w.workspace_id
         WHERE w.token_hash = ?
@@ -1076,6 +1162,7 @@ export function lookupActiveIncomingWebhookByToken(
     form: storedForm(row.form_json),
     signing: storedSigning(row.signing_json),
     eventTypes: storedEventTypes(row.event_types_json),
+    dataset: storedDataset(row.dataset_target_json),
     hostReady: workspaceHasServerAutomationHost(storage, workspaceId),
   };
 }
@@ -1251,7 +1338,7 @@ export function enqueueIncomingWebhookDelivery(
     const row = storage.db
       .prepare(
         `SELECT w.webhook_id, w.workspace_id, w.name, w.collection_path, w.token_hash, w.paused,
-                ws.owner_user_id
+                w.dataset_target_json, ws.owner_user_id
            FROM sync_relay_incoming_webhooks w
            JOIN sync_relay_workspaces ws ON ws.workspace_id = w.workspace_id
           WHERE w.webhook_id = ?
@@ -1271,7 +1358,7 @@ export function enqueueIncomingWebhookDelivery(
     if (workspaceIsDeleted(storage, workspaceId) || accountIsFenced(storage, ownerUserId)) {
       return { ok: false, reason: "not-found" };
     }
-    if (collectionHasAnyActiveShareGrant(storage, workspaceId, ownerUserId, collectionPath)) {
+    if (targetShared(storage, workspaceId, ownerUserId, row)) {
       storage.db
         .prepare(
           `UPDATE sync_relay_incoming_webhooks
@@ -1442,6 +1529,7 @@ export interface ClaimedIncomingWebhookDelivery {
   readonly headersJson: string;
   readonly payloadBytes: Uint8Array;
   readonly chainDepth: number;
+  readonly dataset: IncomingWebhookDatasetTarget | null;
   readonly createdAtMs: number;
   readonly acceptedGeneration: number;
   readonly acceptedLeaseId: string;
@@ -1503,7 +1591,8 @@ export function claimNextIncomingWebhookDelivery(
     const candidates = storage.db
       .prepare(
         `SELECT d.delivery_id, d.webhook_id, d.content_type, d.headers_json, d.payload_blob,
-                d.chain_depth, d.created_at_ms, w.name, w.collection_path, w.collection_id, w.paused
+                d.chain_depth, d.created_at_ms, w.name, w.collection_path, w.collection_id, w.paused,
+                w.dataset_target_json
            FROM sync_relay_webhook_deliveries d
            JOIN sync_relay_incoming_webhooks w ON w.webhook_id = d.webhook_id
           WHERE d.workspace_id = ?
@@ -1539,12 +1628,7 @@ export function claimNextIncomingWebhookDelivery(
       const webhookId = String(row.webhook_id);
       const collectionPath = String(row.collection_path);
       const isPaused = Number(row.paused) === 1;
-      const isShared = collectionHasAnyActiveShareGrant(
-        storage,
-        input.workspaceId,
-        input.ownerUserId,
-        collectionPath,
-      );
+      const isShared = targetShared(storage, input.workspaceId, input.ownerUserId, row);
       if (isPaused || isShared) {
         const reason = isShared ? SHARE_PAUSE_REASON : "Webhook is paused.";
         if (isShared && !isPaused) {
@@ -1608,6 +1692,7 @@ export function claimNextIncomingWebhookDelivery(
         headersJson: String(row.headers_json),
         payloadBytes,
         chainDepth: Number(row.chain_depth ?? 0),
+        dataset: storedDataset(row.dataset_target_json),
         createdAtMs: Number(row.created_at_ms),
         acceptedGeneration: input.generation,
         acceptedLeaseId: input.leaseId,
@@ -1656,7 +1741,8 @@ export function verifyIncomingWebhookPublicationAuthority(
     .get(input.workspaceId, input.deliveryId);
   if (
     !delivery ||
-    String(delivery.state) !== "accepted" ||
+    // Only the commit that runs a Dataset action settles a delivery and keeps its lease.
+    !["accepted", "settled"].includes(String(delivery.state)) ||
     String(delivery.accepted_by) !== input.installId ||
     Number(delivery.accepted_generation) !== input.generation ||
     String(delivery.accepted_lease_id) !== input.leaseId
@@ -1665,7 +1751,7 @@ export function verifyIncomingWebhookPublicationAuthority(
   }
   const webhook = storage.db
     .prepare(
-      `SELECT collection_path, collection_id, paused
+      `SELECT collection_path, collection_id, paused, dataset_target_json
          FROM sync_relay_incoming_webhooks
          WHERE workspace_id = ? AND webhook_id = ? LIMIT 1`,
     )
@@ -1673,9 +1759,7 @@ export function verifyIncomingWebhookPublicationAuthority(
   if (!webhook) return { ok: false, reason: "missing" };
   if (Number(webhook.paused) === 1) return { ok: false, reason: "paused" };
   const collectionPath = String(webhook.collection_path);
-  if (
-    collectionHasAnyActiveShareGrant(storage, input.workspaceId, input.ownerUserId, collectionPath)
-  ) {
+  if (targetShared(storage, input.workspaceId, input.ownerUserId, webhook)) {
     return { ok: false, reason: "shared" };
   }
   return {
@@ -1762,21 +1846,7 @@ export function settleIncomingWebhookDelivery(
     }
 
     if (input.pauseWebhookReason) {
-      storage.db
-        .prepare(
-          `UPDATE sync_relay_incoming_webhooks
-              SET paused = 1,
-                  pause_reason = ?,
-                  updated_at_ms = CASE WHEN updated_at_ms < ? THEN ? ELSE updated_at_ms END
-            WHERE workspace_id = ? AND webhook_id = ?`,
-        )
-        .run(
-          truncateUtf8Bytes(input.pauseWebhookReason, MAX_ERROR_BYTES),
-          now,
-          now,
-          input.workspaceId,
-          input.webhookId,
-        );
+      pauseIncomingWebhookInTx(storage, input.webhookId, input.pauseWebhookReason, now);
     }
 
     return true;
