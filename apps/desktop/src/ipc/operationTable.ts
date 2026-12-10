@@ -25,24 +25,31 @@ type OperationRow<Payload extends z.ZodType> = {
     }
 );
 
+// A workspace call that changes nothing. A window repeats it after workspace
+// activity, so when the window has stopped its workspace it drops the failure
+// instead of reporting it. A call without it reports its failure, as a change
+// that was not saved must.
+type Reads = { readonly reads?: true };
+
 export type OperationDefinition =
   // Any trusted window may call it.
   | (OperationRow<z.ZodType> & { readonly guard: "trusted-sender" } & (
         | { readonly scope: "device" }
         // Describes existing handler admission without wrapping its lifetime.
-        | {
+        | (Reads & {
             readonly scope: "workspace";
             readonly handlerCheck: { readonly check: string; readonly reason: string };
-          }
+          })
       ))
   // The handler runs inside the sending window's workspace operation. It fails
   // with inactiveMessage, before or after the handler, unless the payload's
   // workspace is the one open in that window.
-  | (OperationRow<z.ZodType<{ readonly workspaceId: string }>> & {
-      readonly guard: "active-workspace";
-      readonly scope: "workspace";
-      readonly inactiveMessage: string;
-    });
+  | (OperationRow<z.ZodType<{ readonly workspaceId: string }>> &
+      Reads & {
+        readonly guard: "active-workspace";
+        readonly scope: "workspace";
+        readonly inactiveMessage: string;
+      });
 
 export type OperationTable = Readonly<Record<string, OperationDefinition>>;
 
@@ -52,6 +59,7 @@ type InWorkspace<Input> = (Input extends Record<string, never> ? unknown : Input
 type DeclaredRow<Declaration extends OperationDeclaration> = {
   readonly capabilityId: CapabilityId;
   readonly channel: Declaration["ipc"]["channel"];
+  readonly reads: true;
   readonly scope: "workspace";
   readonly guard: "active-workspace";
   readonly inactiveMessage: string;
@@ -86,6 +94,7 @@ export function declaredRows<Key extends keyof Families>(
       {
         capabilityId: declaration.capabilityId,
         channel: declaration.ipc.channel,
+        reads: true,
         scope: "workspace",
         guard: "active-workspace",
         inactiveMessage: declaration.ipc.inactiveMessage,

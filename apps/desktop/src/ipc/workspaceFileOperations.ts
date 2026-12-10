@@ -35,6 +35,7 @@ export const workspaceFileOperations = {
   listWorkspaceFiles: {
     capabilityId: "file.list",
     channel: "desktop:list-workspace-files",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "File listing stopped because this window changed workspaces.",
@@ -181,6 +182,7 @@ export const workspaceFileOperations = {
   readWorkspaceText: {
     capabilityId: "file.text.read",
     channel: "desktop:read-workspace-text",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "File read stopped because this window changed workspaces.",

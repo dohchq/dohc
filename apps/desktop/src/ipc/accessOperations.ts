@@ -13,6 +13,7 @@ export const accessOperations = {
   getObjectAccess: {
     capabilityId: "access.object.read",
     channel: "desktop:get-object-access",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "This workspace is no longer open in this window.",
@@ -22,6 +23,7 @@ export const accessOperations = {
   listSharingAccess: {
     capabilityId: "access.sharing.read",
     channel: "desktop:list-sharing-access",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "This workspace is no longer open in this window.",

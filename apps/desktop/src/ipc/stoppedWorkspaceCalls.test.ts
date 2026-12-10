@@ -1,4 +1,9 @@
+import { DECLARATION_FAMILIES } from "@dohc/workspace-contracts/all-declarations";
+import { WRITE_DECLARATION_FAMILIES } from "@dohc/workspace-contracts/all-write-declarations";
+import type { OperationFamily } from "@dohc/workspace-contracts/operation-declaration";
+import type { WriteFamily } from "@dohc/workspace-contracts/write-declaration";
 import { describe, expect, it, vi } from "vitest";
+import { accessOperations } from "./accessOperations";
 import { chatOperations } from "./chatOperations";
 import { CHANNELS } from "./channels";
 import { datasetOperations } from "./datasetOperations";
@@ -10,6 +15,8 @@ import {
   readError,
   refusalCode,
 } from "./errorWords";
+import { heldChangeOperations } from "./heldChangeOperations";
+import { relayShareOperations } from "./shareOperations";
 import { stoppedWorkspaceCall } from "./stoppedWorkspaceCalls";
 
 const INACTIVE = "This workspace is no longer open in this window.";
@@ -46,6 +53,24 @@ describe("a call on the workspace its window has stopped", () => {
       expect(isStoppedWorkspaceRead(error)).toBe(false);
       expect(isStoppedWorkspaceCall(error)).toBe(true);
     }
+  });
+
+  it("drops every declared read and no declared write", () => {
+    const stopped = () => "w1";
+    const reads = [
+      ...Object.values<OperationFamily>(DECLARATION_FAMILIES).flatMap((family) =>
+        Object.values(family).map(({ ipc }) => ipc.channel),
+      ),
+      heldChangeOperations.readHeldChange.channel,
+      accessOperations.listSharingAccess.channel,
+      relayShareOperations.listRelayShareLinks.channel,
+    ];
+    for (const channel of reads)
+      expect(stoppedWorkspaceCall(channel, { workspaceId: "w1" }, stopped), channel).toBe("read");
+    for (const family of Object.values<WriteFamily>(WRITE_DECLARATION_FAMILIES))
+      for (const { ipc } of Object.values(family))
+        if (!("none" in ipc))
+          expect(stoppedWorkspaceCall(ipc.channel, { workspaceId: "w1" }, stopped)).toBe("call");
   });
 
   it("keeps the failure's own code and what it means", () => {

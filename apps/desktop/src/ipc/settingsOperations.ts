@@ -125,6 +125,7 @@ export const settingsOperations = {
   getWorkspaceSettings: {
     capabilityId: "settings.workspace.read",
     channel: "desktop:get-workspace-settings",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Workspace settings read stopped because this window changed workspaces.",
@@ -152,6 +153,7 @@ export const settingsOperations = {
   getWorkspaceUiState: {
     capabilityId: "workspace.ui.read",
     channel: "desktop:get-workspace-ui-state",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "UI state read stopped because this window changed workspaces.",

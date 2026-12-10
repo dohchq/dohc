@@ -9,6 +9,7 @@ export const heldChangeOperations = {
   readHeldChange: {
     capabilityId: "document.held.read",
     channel: "desktop:read-held-change",
+    reads: true,
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage:
