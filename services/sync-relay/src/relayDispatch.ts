@@ -49,7 +49,7 @@ export type RelayRouteHandlers = {
 
 export interface RelayCallers {
   /** The account behind a cookie or a Bearer credential. Not its standing in the workspace. */
-  signedIn(request: Request, route: SyncRelayRoute): Promise<Actor>;
+  signedIn(request: Request, route: SyncRelayRoute): ReturnType<ResolveActor>;
   desktopOwner(request: Request, workspaceId: string): Promise<DesktopOwner>;
   /** The only owner check in dispatch. */
   owns(workspaceId: string, userId: string): boolean;
@@ -71,8 +71,8 @@ export function createRelayCallers({
   const owns = (workspaceId: string, userId: string) =>
     storage.workspaceIsOwnedBy(workspaceId, userId);
   return {
-    signedIn: async (request, route) =>
-      await resolveActor(request, "workspaceId" in route ? (route.workspaceId ?? "") : ""),
+    signedIn: (request, route) =>
+      resolveActor(request, "workspaceId" in route ? (route.workspaceId ?? "") : ""),
     async desktopOwner(request, workspaceId) {
       if (!resolveDesktopSession) throw notFound();
       const authorize = async () => {
@@ -116,12 +116,21 @@ export function createRelayDispatch(
   callers: RelayCallers,
   handlers: RelayRouteHandlers,
 ): (request: Request) => Promise<Response> {
-  const callerOf = async (request: Request, route: SyncRelayRoute) => {
+  // Each tier awaits its caller once, so a handler starts in the same tick it
+  // did before routes shared this dispatcher. Long-poll waiters rely on that.
+  return async (request) => {
+    const route = parseRoute(request);
+    SYNC_RELAY_REQUEST_LOG.mark(request, RELAY_ROUTES[route.route].pattern);
+    const handler = handlers[route.route] as
+      | ((request: Request, route: SyncRelayRoute, caller: unknown) => Promise<Response> | Response)
+      | undefined;
+    if (!handler) throw notFound();
     const declaration = relayRouteDeclaration(route);
-    if (declaration.tier === "handler") return undefined;
+    if (declaration.tier === "handler") return await handler(request, route, undefined);
     const { workspaceId } = route as { workspaceId: string };
-    if (declaration.tier === "desktop-owner")
-      return await callers.desktopOwner(request, workspaceId);
+    if (declaration.tier === "desktop-owner") {
+      return await handler(request, route, await callers.desktopOwner(request, workspaceId));
+    }
     const actor = await callers.signedIn(request, route);
     if (declaration.issuesLink && request.method === "POST" && !callers.issuesLinks) {
       throw notFound();
@@ -133,15 +142,6 @@ export function createRelayDispatch(
       throw relayError("workspace_share_managed");
     }
     if (declaration.tier === "owner" && !callers.owns(workspaceId, actor.userId)) throw notFound();
-    return actor;
-  };
-  return async (request) => {
-    const route = parseRoute(request);
-    SYNC_RELAY_REQUEST_LOG.mark(request, RELAY_ROUTES[route.route].pattern);
-    const handler = handlers[route.route] as
-      | ((request: Request, route: SyncRelayRoute, caller: unknown) => Promise<Response> | Response)
-      | undefined;
-    if (!handler) throw notFound();
-    return await handler(request, route, await callerOf(request, route));
+    return await handler(request, route, actor);
   };
 }
