@@ -551,7 +551,7 @@ function PublicationDialog(
   const [notice, setNotice] = useState<string | null>(null);
   const [publications, setPublications] = useState<Publication[]>([]);
   const [pendingWithdraw, setPendingWithdraw] = useState<Publication[] | null>(null);
-  // Publish changes replaces these once the new revision is live, so a link never serves two revisions.
+  // The versions Publish changes replaces. The server ends them once the new one is live, and their links open it.
   const [supersedes, setSupersedes] = useState<Publication[]>([]);
   // A link made here, with its URL from createLink, until the link list reads it back.
   const [createdLink, setCreatedLink] = useState<{ grantId: string; url: string } | null>(null);
@@ -789,7 +789,7 @@ function PublicationDialog(
           if (
             (row.manifestUnavailable ||
               ((row.movedToRoot ?? row.appRoot) === props.appRoot &&
-                !row.successorPublicationId)) &&
+                !(row.movedToRoot && row.successorPublicationId))) &&
             !rows.some((value) => value.publicationId === row.publicationId)
           )
             rows.push(row);
@@ -1416,36 +1416,17 @@ function PublicationDialog(
         throw new Error("dohc could not confirm this publication.");
       candidate.current = null;
       localChanged();
-      let replaced = true;
-      for (const old of supersedes) {
-        if (old.publicationId === result.publicationId) continue;
-        const ended = await api
-          .publishOwnerApp({
-            action: "withdraw",
-            workspaceId: props.workspaceId,
-            publicationId: old.publicationId,
-            expectedAuthorityRevision: old.authorityRevision,
-          })
-          .catch(() => null);
-        if (ended?.kind !== "withdrawn") replaced = false;
-      }
-      if (!alive.current || mine !== request.current) return;
       setPublicationsReload((value) => value + 1);
       setPrepared(null);
-      if (!replaced)
-        setError(
-          "Published. dohc could not unpublish the earlier version. Unpublish it in Manage publications.",
-        );
-      else
-        setNotice(
-          reactivating
-            ? "App republished."
-            : supersedes.length > 0
-              ? "Changes published."
-              : preparedForMembers
-                ? "App published for workspace members."
-                : "App published. Anyone with the link can open it.",
-        );
+      setNotice(
+        reactivating
+          ? "App republished."
+          : supersedes.length > 0
+            ? "Changes published."
+            : preparedForMembers
+              ? "App published for workspace members."
+              : "App published. Anyone with the link can open it.",
+      );
     } catch (cause) {
       if (alive.current && mine === request.current) {
         cancel(prepared);
@@ -1786,7 +1767,7 @@ function PublicationDialog(
       return void prepareWith(newAppLink(), `New view link to ${folderLabel}`, [], newLinkNote);
     const note =
       replaces.length > 0
-        ? "People who open the link get the new version. App links copied before stop working, so copy the new one."
+        ? "People who open the link, or an app link copied before, get the new version."
         : `Uses your existing view link to ${folderLabel}. Anyone who has it can open the app.`;
     const stored = withdrawn(false, old.grantId);
     if (stored) return void reviewReactivation(stored, replaces, note);
@@ -2657,7 +2638,7 @@ function PublicationDialog(
                             className="flex items-center justify-between gap-3"
                           >
                             <div className="min-w-0 text-[12px] text-muted">
-                              <p className="m-0 break-all">
+                              <p className="m-0 break-words">
                                 {audience} ·{" "}
                                 {publication.operatorTakedown
                                   ? "Disabled by server operator"
@@ -2667,7 +2648,10 @@ function PublicationDialog(
                                       ? "Published"
                                       : !publication.manifestUnavailable && publication.movedToRoot
                                         ? sharingWords.appLinkPaused
-                                        : "Unpublished"}
+                                        : !publication.manifestUnavailable &&
+                                            publication.successorPublicationId
+                                          ? "Replaced by a newer version"
+                                          : "Unpublished"}
                               </p>
                               {publication.operatorTakedown ? (
                                 <>

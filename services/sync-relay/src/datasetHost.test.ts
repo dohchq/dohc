@@ -748,6 +748,10 @@ it("serves an app that requests nothing in the workspace its files, and no backe
   for (const action of ["activate", "invoke", "upload", "file", "attempt"] as const)
     await expect(call(owner, action)).rejects.toThrow();
 
+  // A member who opens an earlier version gets the version that replaced it.
+  const update = f.publishWith([]);
+  expect((await (await call(helper, "descriptor")).json()).publicationId).toBe(update);
+
   // Nobody else reads its files: a stranger, a link visitor, or a member whose grant was revoked.
   await expect(
     call({ kind: "named", workspaceId: "w", userId: "stranger" }, "descriptor"),

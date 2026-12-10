@@ -41,6 +41,8 @@ import { badRequest, notFound, relayError, RelayError } from "./errors";
 import type { AppEventWaits } from "./appEventWaits";
 import { parseLinkLogHold } from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
+import type { StorageContext } from "./storage/context";
+import { sharedSuccessor } from "./storage/publications";
 
 /** The largest JSON body a dataset action reads. */
 export function datasetRequestBytes(action: DatasetRoute["action"], owner = false): number {
@@ -1095,6 +1097,13 @@ export function createDatasetAppRoutes(
       const call = options.external;
       return response(() => call(served, raw, stillServed, signal), deadline);
     }
+    // A signed-in person opening an app that was updated gets the version that replaced it.
+    const successor =
+      route.action === "descriptor" && auth.kind === "named" && !publishedOnly
+        ? sharedSuccessor(storage as StorageContext, auth.workspaceId, route.publicationId)
+        : null;
+    if (successor)
+      return serve(request, { ...route, publicationId: successor }, auth, publishedOnly, signedIn);
     const reviewing =
       route.action === "summary" || route.action === "consent" || route.action === "blob";
     const published = host.servedPublication(auth, route.publicationId, reviewing);

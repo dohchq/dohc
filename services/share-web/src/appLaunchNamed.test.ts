@@ -13,6 +13,7 @@ function fixture() {
     materialDown = false,
     collectionMissing = false,
     member = false,
+    updatedTo: string | null = null,
     changed: unknown = [{ dataset: "trips", revision: 2 }];
   const requests: Request[] = [],
     resolutions: unknown[] = [];
@@ -42,7 +43,7 @@ function fixture() {
       if (materialDown) return { ok: false, status: 503 };
       if (
         workspace !== workspaceId ||
-        publication !== publicationId ||
+        (publication !== publicationId && publication !== updatedTo) ||
         cookie !== "account=owner-session"
       )
         return { ok: false, status: 401 };
@@ -61,7 +62,7 @@ function fixture() {
           if (collectionMissing)
             return Response.json(linkRefusalBody("app_collection_missing"), { status: 410 });
           const url = new URL(request.url);
-          expect(url.pathname).toContain(`/sync/link/app-publications/${publicationId}`);
+          expect(url.pathname).toContain(`/sync/link/app-publications/${publication}`);
           if (member && url.pathname.endsWith("/summary"))
             return Response.json({
               ...memberSummary,
@@ -86,7 +87,12 @@ function fixture() {
               ? Response.json({ result: { updated: true }, revision: 2, replayed: false })
               : new Response(null, { status: 404 });
           }
-          return Response.json({ publicationId, authorityRevision: revision, files: [file] });
+          // The relay answers a replaced version with the version that replaced it.
+          return Response.json({
+            publicationId: updatedTo ?? publication,
+            authorityRevision: revision,
+            files: [file],
+          });
         },
       };
     },
@@ -156,6 +162,9 @@ function fixture() {
     },
     loseCollection() {
       collectionMissing = true;
+    },
+    update(to: string) {
+      updatedTo = to;
     },
     becomeMemberApp() {
       member = true;
@@ -386,4 +395,17 @@ it("gives a signed-in launch the same opening and stopped page, with no workspac
     "relay.example.org",
   ])
     expect(html).not.toContain(detail);
+});
+
+it("opens an updated app at its newest version for a signed-in person, and tells an open one it was updated", async () => {
+  const f = fixture();
+  const running = await f.open();
+  const newer = "b".repeat(64);
+  f.update(newer);
+  const status = await running.call("/status");
+  expect(status.status).toBe(409);
+  expect(await status.json()).toEqual(linkRefusalBody("app_updated"));
+  expect(running.html).toContain(LINK_REFUSALS.app_updated.error);
+  expect((await f.issue()).status).toBe(200);
+  expect(f.resolutions.at(-1)).toMatchObject({ publication: newer });
 });

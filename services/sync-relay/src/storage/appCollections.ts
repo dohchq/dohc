@@ -27,6 +27,7 @@ import {
 } from "../shareFilter";
 import type { StorageContext } from "./context";
 import {
+  activateSharedPublication,
   requireLinkAppPublication,
   type LinkAppPublicationInput,
   type ReadAppPublicationInput,
@@ -227,6 +228,8 @@ export function approveAppCollection(storage: StorageContext, input: ApproveAppC
         "UPDATE sync_relay_app_publications SET authority_revision=authority_revision+1 WHERE publication_id=?",
       )
       .run(input.publicationId);
+    // An approved app replaces its older versions on the link.
+    if (capability) activateSharedPublication(storage, input.publicationId);
     return { publicationId: input.publicationId, authorityRevision: revision + 1, capability };
   });
 }

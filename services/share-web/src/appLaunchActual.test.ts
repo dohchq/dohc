@@ -1,5 +1,6 @@
 import { it, expect } from "vitest";
 import { actualAppLaunchFixture } from "../e2e/actualAppLaunchFixture";
+import { linkRefusalBody } from "@dohc/security-contract/link-refusal";
 it("real relay checks grants, known profile blocks after reexchange, and withdrawal", async () => {
   const f = actualAppLaunchFixture(Buffer.from("document.body.textContent='ok'"));
   try {
@@ -48,7 +49,7 @@ it("real relay checks grants, known profile blocks after reexchange, and withdra
   }
 });
 
-it("opens a copied app link after a move and keeps the previous launch ended", async () => {
+it("opens a copied app link after a move and tells the previous launch the app was updated", async () => {
   const f = actualAppLaunchFixture(Buffer.from("document.body.textContent='moved app'"));
   const viewer = "https://viewer.example.com";
   const send = (url: string, body: string, headers: Record<string, string>) =>
@@ -108,7 +109,7 @@ it("opens a copied app link after a move and keeps the previous launch ended", a
     f.publish("renamed");
     const current = await launch();
     expect((await current("/document")).status).toBe(200);
-    expect((await old("/status")).status).toBe(404);
+    expect(await (await old("/status")).json()).toEqual(linkRefusalBody("app_updated"));
   } finally {
     f.close();
   }

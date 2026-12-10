@@ -165,7 +165,11 @@ it("takes down one publication through the running relay without adding a TCP li
     publicationId = storage.publishAppPublication(request()).publicationId;
     otherId = storage.publishAppPublication({
       ...request(),
-      candidate: { ...request().candidate, sourceRevision: digest("other revision") },
+      candidate: {
+        ...request().candidate,
+        appRoot: "app/other",
+        sourceRevision: digest("other revision"),
+      },
     }).publicationId;
     storage.mintLinkSession({
       session: {

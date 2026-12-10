@@ -90,6 +90,7 @@ function harness() {
         };
       if (path.endsWith("/withdraw"))
         return { publicationId, active: false, authorityRevision: 2, owner: { workspaceId: "w" } };
+      if (path.includes("/app-publications?")) return { publications: [], nextCursor: null };
       const body = JSON.parse(String(init!.body));
       if (path.endsWith("/blobs/have")) return { ok: true, missing: body.sha256s };
       if (path.endsWith("/collection-approval"))
@@ -459,7 +460,11 @@ describe("owner app publication", () => {
     expect(h.compile.mock.calls[0]![0].inputs.map((file) => file.path)).toEqual(
       prepared.sourcePaths,
     );
-    expect(h.relay.mock.calls.every((call) => call[1].endsWith("/shares/links"))).toBe(true);
+    expect(
+      h.relay.mock.calls.every(
+        (call) => call[1].endsWith("/shares/links") || call[1].includes("/app-publications?"),
+      ),
+    ).toBe(true);
     expect(await h.approve(prepared)).toMatchObject({ kind: "published", authorityRevision: 2 });
     const publishBody = JSON.parse(String(h.relay.mock.calls.at(-2)![2]!.body));
     expect(publishBody.candidate.capabilities).toEqual([capability]);
@@ -937,7 +942,10 @@ describe("owner app publication", () => {
     await expect(h.approve(prepared)).rejects.toThrow("upload failed");
     expect(
       h.relay.mock.calls.every(
-        (call) => call[1].endsWith("/shares/links") || call[1].endsWith("/blobs/have"),
+        (call) =>
+          call[1].endsWith("/shares/links") ||
+          call[1].endsWith("/blobs/have") ||
+          call[1].includes("/app-publications?"),
       ),
     ).toBe(true);
   });
