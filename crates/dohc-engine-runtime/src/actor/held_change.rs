@@ -197,7 +197,10 @@ impl ActorHandle {
                     obligations::record_in(tx, &obligations::Obligation {
                         order: 0, key: key.clone(), lineage_claim_id: marker.lineage_claim_id.clone().unwrap_or_default(),
                         operation_id: format!("undo-held-drop:{token}"), kind: obligations::Kind::Session, path: path.clone(),
-                        retry_inputs: serde_json::json!({"expectedHeadSha256":head.blob_sha256,"restoreGeneration":restore,"useReader":true,"headUpdateSeq":appended.seq}),
+                        retry_inputs: obligations::SettleRetry {
+                            expected_head_sha256: Some(head.blob_sha256.clone()), restore_generation: restore,
+                            use_reader: true, head_update_seq: Some(appended.seq),
+                        }.to_value(),
                         held_checkpoint_sha256: Some(hex_sha256(&doc.encode_full_state())), held_head_sha256: Some(head.blob_sha256.clone()),
                         source_sha256: None, settled_head_sha256: None,
                     }, now_ms)?;

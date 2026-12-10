@@ -2002,20 +2002,16 @@ async fn stop_after_a_lost_receipt_credits_each_edit_once() {
         .await
         .unwrap();
     actor
-        .ydoc_settle(
+        .ydoc_settle_owner_stop(
             f.root.path().to_owned(),
             key,
             f.binding.current_path.clone(),
-            ContentKind::Richdoc,
-            Some(f.binding.lineage_claim_id.clone()),
+            f.binding.lineage_claim_id.clone(),
             state.head_blob_sha256,
-            "owner-live-stop".into(),
             Arc::new(()),
             44,
             Arc::new(NoFaults),
             CancellationToken::new(),
-            None,
-            None,
         )
         .await
         .unwrap();

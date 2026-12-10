@@ -1,7 +1,10 @@
 use super::ActorHandle;
 use super::capture::{WorkspaceRootGuard, validate_workspace_root};
 use super::materialization::SelfWriteRecorder;
-use super::ydoc::{ydoc_open_state_on_store, ydoc_record_update_on_store, ydoc_settle_on_store};
+use super::ydoc::{
+    SettlePurpose, SettleRequest, ydoc_open_state_on_store, ydoc_record_update_on_store,
+    ydoc_settle_on_store,
+};
 use crate::error::RuntimeError;
 use dohc_engine_collab::{
     CollabError, ContentKind, DocKey, LeaseRegistry, Regime, WriterDocCache, Ydoc,
@@ -1278,28 +1281,31 @@ fn adopt_collection_record_on_store(
         now_ms,
     )?;
     let expected_head = collection_boundary_head(store, &owed, state.head_blob_sha256)?;
+    let request = SettleRequest {
+        key: &state.key,
+        path: &candidate.file_path,
+        content_kind: ContentKind::Richdoc,
+        lineage_claim_id: lineage_claim_id.as_deref(),
+        expected_head_sha: expected_head,
+        restore_generation: None,
+        drain_deferred: false,
+        use_reader: false,
+        consent: None,
+        purpose: SettlePurpose::CollectionAdoption {
+            operation: &operation,
+            content: settled_content_override.as_deref(),
+        },
+    };
     let result = ydoc_settle_on_store(
         store,
         doc_cache,
         root_dir,
-        &state.key,
-        &candidate.file_path,
-        ContentKind::Richdoc,
-        false,
-        lineage_claim_id.as_deref(),
-        expected_head,
-        settled_content_override,
-        &operation,
+        &request,
         self_writes,
         now_ms,
         faults,
         token,
         root_guard,
-        None,
-        None,
-        super::ydoc::SettlementKind::CollectionAdoption,
-        false,
-        None,
     )
     .and_then(super::ydoc::YdocSettleOutcome::into_settlement_for_internal_caller);
     let settlement = match result {
@@ -1514,28 +1520,28 @@ fn cleanup_collection_relation_on_store(
     }
     let expected_head = collection_boundary_head(store, &owed, state.head_blob_sha256)?;
     validate_workspace_root(root_dir, root_guard)?;
+    let request = SettleRequest {
+        key: &state.key,
+        path: &candidate.source_file_path,
+        content_kind: ContentKind::Richdoc,
+        lineage_claim_id: lineage_claim_id.as_deref(),
+        expected_head_sha: expected_head,
+        restore_generation: None,
+        drain_deferred: false,
+        use_reader: false,
+        consent: None,
+        purpose: SettlePurpose::RelationCleanup(&operation),
+    };
     let settlement = ydoc_settle_on_store(
         store,
         doc_cache,
         root_dir,
-        &state.key,
-        &candidate.source_file_path,
-        ContentKind::Richdoc,
-        false,
-        lineage_claim_id.as_deref(),
-        expected_head,
-        None,
-        &operation,
+        &request,
         self_writes,
         now_ms,
         faults,
         token,
         root_guard,
-        None,
-        None,
-        super::ydoc::SettlementKind::Document,
-        false,
-        None,
     )
     .and_then(super::ydoc::YdocSettleOutcome::into_settlement_for_internal_caller);
     let settlement = match settlement {
@@ -1579,7 +1585,11 @@ fn record_collection_boundary(
         operation_id: operation.to_owned(),
         kind,
         path: path.to_owned(),
-        retry_inputs: serde_json::json!({"expectedHeadSha256":head,"restoreGeneration":null,"useReader":false}),
+        retry_inputs: markdown_write_obligations::SettleRetry {
+            expected_head_sha256: head.map(ToOwned::to_owned),
+            ..Default::default()
+        }
+        .to_value(),
         held_checkpoint_sha256: None,
         held_head_sha256: head.map(ToOwned::to_owned),
         source_sha256: None,

@@ -69,20 +69,16 @@ async fn release_and_settle(
         .await
         .unwrap();
     actor
-        .ydoc_settle(
+        .ydoc_settle_owner_stop(
             f.root.path().to_owned(),
             key,
             f.binding.current_path.clone(),
-            ContentKind::Richdoc,
-            Some(f.binding.lineage_claim_id.clone()),
+            f.binding.lineage_claim_id.clone(),
             state.head_blob_sha256,
-            "owner-live-stop".into(),
             Arc::new(()),
             44,
             Arc::new(NoFaults),
             CancellationToken::new(),
-            None,
-            None,
         )
         .await
         .unwrap();

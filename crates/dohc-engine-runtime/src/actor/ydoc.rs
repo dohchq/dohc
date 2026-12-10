@@ -12,6 +12,7 @@ use crate::search::upsert_file_search_index;
 use dohc_engine_collab::author_coverage::{self as settlement, Coverage, Settlement};
 use dohc_engine_collab::markdown_write_obligations::{
     self as write_obligations, Kind as WriteObligationKind, Obligation as WriteObligation,
+    SettleRetry,
 };
 use dohc_engine_collab::markdown_write_safety::{
     self, MarkdownConversionConsent, MarkdownWriteSafety,
@@ -1238,28 +1239,70 @@ impl ActorHandle {
         conversion_consent: Option<Arc<MarkdownConversionConsent>>,
     ) -> Result<YdocSettleOutcome, RuntimeError> {
         self.run_draining(token.clone(), move |store, cache| {
+            let request = SettleRequest {
+                key: &key,
+                path: &path,
+                content_kind,
+                lineage_claim_id: expected_lineage_claim_id.as_deref(),
+                expected_head_sha: expected_head_sha.clone(),
+                restore_generation,
+                drain_deferred: true,
+                use_reader: true,
+                consent: conversion_consent.as_deref(),
+                purpose: SettlePurpose::Session(&session_id),
+            };
             ydoc_settle_on_store(
                 store,
                 cache,
                 &root_dir,
-                &key,
-                &path,
-                content_kind,
-                true,
-                expected_lineage_claim_id.as_deref(),
-                expected_head_sha.clone(),
-                None,
-                &session_id,
+                &request,
                 self_writes.as_ref(),
                 now_ms,
                 faults.as_ref(),
                 &token,
                 None,
+            )
+        })
+        .await
+    }
+
+    /// The owner's live stop settles the note it releases.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn ydoc_settle_owner_stop(
+        &self,
+        root_dir: PathBuf,
+        key: DocKey,
+        path: String,
+        expected_lineage_claim_id: String,
+        expected_head_sha: Option<String>,
+        self_writes: Arc<dyn SelfWriteRecorder>,
+        now_ms: i64,
+        faults: Arc<dyn FaultInjector>,
+        token: CancellationToken,
+    ) -> Result<YdocSettleOutcome, RuntimeError> {
+        self.run_draining(token.clone(), move |store, cache| {
+            let request = SettleRequest {
+                key: &key,
+                path: &path,
+                content_kind: ContentKind::Richdoc,
+                lineage_claim_id: Some(&expected_lineage_claim_id),
+                expected_head_sha: expected_head_sha.clone(),
+                restore_generation: None,
+                drain_deferred: true,
+                use_reader: true,
+                consent: None,
+                purpose: SettlePurpose::OwnerStop,
+            };
+            ydoc_settle_on_store(
+                store,
+                cache,
+                &root_dir,
+                &request,
+                self_writes.as_ref(),
+                now_ms,
+                faults.as_ref(),
+                &token,
                 None,
-                restore_generation,
-                SettlementKind::Document,
-                true,
-                conversion_consent.as_deref(),
             )
         })
         .await
@@ -1283,28 +1326,28 @@ impl ActorHandle {
         conversion_consent: Option<Arc<MarkdownConversionConsent>>,
     ) -> Result<YdocSettleOutcome, RuntimeError> {
         self.run_with_reader_retry(move |store, cache| {
+            let request = SettleRequest {
+                key: &key,
+                path: &path,
+                content_kind,
+                lineage_claim_id: expected_lineage_claim_id.as_deref(),
+                expected_head_sha: expected_head_sha.clone(),
+                restore_generation,
+                drain_deferred: false,
+                use_reader: true,
+                consent: conversion_consent.as_deref(),
+                purpose: SettlePurpose::Session(&session_id),
+            };
             ydoc_settle_on_store(
                 store,
                 cache,
                 &root_dir,
-                &key,
-                &path,
-                content_kind,
-                false,
-                expected_lineage_claim_id.as_deref(),
-                expected_head_sha.clone(),
-                None,
-                &session_id,
+                &request,
                 self_writes.as_ref(),
                 now_ms,
                 faults.as_ref(),
                 &token,
                 None,
-                None,
-                restore_generation,
-                SettlementKind::Document,
-                true,
-                conversion_consent.as_deref(),
             )
         })
         .await
@@ -3359,10 +3402,72 @@ fn settled_collection_record_reconcile_required(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum SettlementKind {
-    Document,
-    CollectionAdoption,
+/// One settle of a note: what the caller expects of it, and why it settles.
+pub(super) struct SettleRequest<'a> {
+    pub(super) key: &'a DocKey,
+    pub(super) path: &'a str,
+    pub(super) content_kind: ContentKind,
+    pub(super) lineage_claim_id: Option<&'a str>,
+    pub(super) expected_head_sha: Option<String>,
+    pub(super) restore_generation: Option<i64>,
+    /// Apply deferred remote updates first, as a live session's settle does.
+    pub(super) drain_deferred: bool,
+    pub(super) use_reader: bool,
+    pub(super) consent: Option<&'a MarkdownConversionConsent>,
+    pub(super) purpose: SettlePurpose<'a>,
+}
+
+/// Why a note settles. The purpose names the settle's operation and the obligation a held or interrupted settle
+/// leaves, and recovery rebuilds it from that row.
+#[derive(Clone, Copy)]
+pub(super) enum SettlePurpose<'a> {
+    /// A live session's settle, or recovery replaying a session row.
+    Session(&'a str),
+    /// The owner's live stop settles the note before release.
+    OwnerStop,
+    /// A link rewrite settles the note before rewriting it.
+    LinkBaseline,
+    /// A Collection adopts the note. `content` replaces the projection only when it adds the record id.
+    CollectionAdoption {
+        operation: &'a str,
+        content: Option<&'a str>,
+    },
+    /// A Collection relation cleanup settles its source note.
+    RelationCleanup(&'a str),
+    /// A live application settles the changes it accepted.
+    Audited(&'a dohc_engine_collab::live_update_application::LiveSettlementAudit),
+}
+
+impl<'a> SettlePurpose<'a> {
+    fn obligation_kind(self) -> WriteObligationKind {
+        match self {
+            Self::Session(_) => WriteObligationKind::Session,
+            Self::OwnerStop => WriteObligationKind::OwnerStop,
+            Self::LinkBaseline => WriteObligationKind::LinkBaseline,
+            Self::CollectionAdoption { .. } => WriteObligationKind::CollectionAdoption,
+            Self::RelationCleanup(_) => WriteObligationKind::RelationCleanup,
+            Self::Audited(_) => WriteObligationKind::AuditedSettle,
+        }
+    }
+
+    /// Names the settle's moment and its obligation row, so a replay reuses both.
+    fn operation_id(self) -> String {
+        match self {
+            Self::Session(id)
+            | Self::RelationCleanup(id)
+            | Self::CollectionAdoption { operation: id, .. } => id.to_owned(),
+            Self::OwnerStop => "owner-live-stop".to_owned(),
+            Self::LinkBaseline => "link-rewrite-baseline".to_owned(),
+            Self::Audited(audit) => audit.markdown_operation_id(),
+        }
+    }
+
+    fn audit(self) -> Option<&'a dohc_engine_collab::live_update_application::LiveSettlementAudit> {
+        match self {
+            Self::Audited(audit) => Some(audit),
+            _ => None,
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3370,87 +3475,98 @@ pub(super) fn ydoc_settle_on_store(
     store: &mut EngineStore,
     doc_cache: &mut WriterDocCache,
     root_dir: &std::path::Path,
-    key: &DocKey,
-    path: &str,
-    content_kind: ContentKind,
-    drain_deferred: bool,
-    expected_lineage_claim_id: Option<&str>,
-    expected_head_sha: Option<String>,
-    settled_content_override: Option<String>,
-    session_id: &str,
+    request: &SettleRequest<'_>,
     self_writes: &dyn SelfWriteRecorder,
     now_ms: i64,
     faults: &dyn FaultInjector,
     token: &CancellationToken,
     root_guard: Option<&dyn WorkspaceRootGuard>,
-    live_audit: Option<&dohc_engine_collab::live_update_application::LiveSettlementAudit>,
-    restore_generation: Option<i64>,
-    kind: SettlementKind,
-    use_reader: bool,
-    conversion_consent: Option<&MarkdownConversionConsent>,
 ) -> Result<YdocSettleOutcome, RuntimeError> {
     super::store_root::check_root()?;
     let result = ydoc_settle_attempt_on_store(
         store,
         doc_cache,
         root_dir,
-        key,
-        path,
-        content_kind,
-        drain_deferred,
-        expected_lineage_claim_id,
-        expected_head_sha.clone(),
-        settled_content_override,
-        session_id,
+        request,
         self_writes,
         now_ms,
         faults,
         token,
         root_guard,
-        live_audit,
-        restore_generation,
-        kind,
-        use_reader,
-        conversion_consent,
     );
+    let (key, path, purpose) = (request.key, request.path, request.purpose);
+    let (expected_lineage_claim_id, restore_generation) =
+        (request.lineage_claim_id, request.restore_generation);
+    let live_audit = purpose.audit();
+    let operation_id = purpose.operation_id();
     if super::pending_reader_preparation(&result).is_some() {
         // Persist the retry before the async driver starts the requested preparation.
-        let head = dohc_engine_collab::read_last_settled_sha(store, key)?.or(expected_head_sha);
+        let head = dohc_engine_collab::read_last_settled_sha(store, key)?
+            .or_else(|| request.expected_head_sha.clone());
         match store.write_with(&NoFaults, |tx| -> Result<(), RuntimeError> {
-            let marker = dohc_engine_collab::read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
+            let marker =
+                dohc_engine_collab::read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
             if marker.lineage_claim_id.as_deref() != expected_lineage_claim_id {
                 return Err(CollabError::LineageWriteStale {
-                    expected: expected_lineage_claim_id.map(ToOwned::to_owned), observed: marker.lineage_claim_id,
-                }.into());
+                    expected: expected_lineage_claim_id.map(ToOwned::to_owned),
+                    observed: marker.lineage_claim_id,
+                }
+                .into());
             }
+            let mut retry = SettleRetry {
+                expected_head_sha256: head.clone(),
+                restore_generation,
+                use_reader: request.use_reader,
+                head_update_seq: None,
+            };
             let mut owed = WriteObligation {
-                order: 0, key: key.clone(), lineage_claim_id: marker.lineage_claim_id.clone().unwrap_or_default(),
-                operation_id: session_id.to_owned(), kind: settlement_obligation_kind(kind, session_id, live_audit.is_some()),
+                order: 0,
+                key: key.clone(),
+                lineage_claim_id: marker.lineage_claim_id.clone().unwrap_or_default(),
+                operation_id: operation_id.clone(),
+                kind: purpose.obligation_kind(),
                 path: path.to_owned(),
-                retry_inputs: live_audit.map_or_else(|| serde_json::json!({
-                    "expectedHeadSha256":head,"restoreGeneration":restore_generation,"useReader":use_reader,
-                }), |audit| audit.markdown_retry_inputs()),
-                held_checkpoint_sha256: None, held_head_sha256: head.clone(),
-                source_sha256: None, settled_head_sha256: None,
+                retry_inputs: live_audit
+                    .map_or_else(|| retry.to_value(), |audit| audit.markdown_retry_inputs()),
+                held_checkpoint_sha256: None,
+                held_head_sha256: head.clone(),
+                source_sha256: None,
+                settled_head_sha256: None,
             };
             if live_audit.is_none() {
                 dohc_engine_collab::owner_outbox::draft::require_ordinary_write(tx, key)?;
-                dohc_engine_collab::live_update_application::require_restore_generation(tx, key, restore_generation)?;
-                if let Some(retry) = write_obligations::AuditedRetry::adopted_owner_in(tx, key, marker.head_update_seq)? {
+                dohc_engine_collab::live_update_application::require_restore_generation(
+                    tx,
+                    key,
+                    restore_generation,
+                )?;
+                if let Some(retry) = write_obligations::AuditedRetry::adopted_owner_in(
+                    tx,
+                    key,
+                    marker.head_update_seq,
+                )? {
                     owed.kind = WriteObligationKind::AuditedSettle;
                     owed.operation_id = retry.operation_id();
-                    owed.retry_inputs = serde_json::to_value(retry).map_err(StorageError::persist_public)?;
+                    owed.retry_inputs =
+                        serde_json::to_value(retry).map_err(StorageError::persist_public)?;
                 }
             }
             // A preparation retry must not erase a previously confirmed hold or its dismissal identity.
-            if let Some(previous) = write_obligations::pending_in(tx, &key.workspace_id)?.into_iter()
-                .find(|row| row.key == *key && row.lineage_claim_id == owed.lineage_claim_id
-                    && row.kind == owed.kind && row.operation_id == owed.operation_id) {
+            if let Some(previous) = write_obligations::pending_in(tx, &key.workspace_id)?
+                .into_iter()
+                .find(|row| {
+                    row.key == *key
+                        && row.lineage_claim_id == owed.lineage_claim_id
+                        && row.kind == owed.kind
+                        && row.operation_id == owed.operation_id
+                })
+            {
+                if owed.kind != WriteObligationKind::AuditedSettle {
+                    retry.head_update_seq = previous.settle_retry()?.head_update_seq;
+                    owed.retry_inputs = retry.to_value();
+                }
                 owed.held_checkpoint_sha256 = previous.held_checkpoint_sha256;
                 owed.held_head_sha256 = previous.held_head_sha256;
-                if owed.kind != WriteObligationKind::AuditedSettle {
-                    owed.retry_inputs["headUpdateSeq"] = previous.retry_inputs["headUpdateSeq"].clone();
-                }
             }
             if owed.kind == WriteObligationKind::AuditedSettle {
                 write_obligations::record_audited_in(tx, &owed, now_ms)?;
@@ -3459,7 +3575,7 @@ pub(super) fn ydoc_settle_on_store(
             }
             Ok(())
         })? {
-            TxnOutcome::Committed(()) => {},
+            TxnOutcome::Committed(()) => {}
             TxnOutcome::Crashed { .. } => return Err(RuntimeError::OperationCrashed),
         }
     } else if matches!(&result, Ok(YdocSettleOutcome::Settled(_))) && live_audit.is_none() {
@@ -3469,8 +3585,8 @@ pub(super) fn ydoc_settle_on_store(
         for owed in owed.into_iter().filter(|owed| {
             owed.key == *key
                 && owed.lineage_claim_id == expected_lineage_claim_id.unwrap_or("")
-                && owed.operation_id == session_id
-                && owed.kind == settlement_obligation_kind(kind, session_id, false)
+                && owed.operation_id == operation_id
+                && owed.kind == purpose.obligation_kind()
         }) {
             match store.write_with(&NoFaults, |tx| {
                 write_obligations::complete_in(tx, &owed, now_ms)
@@ -3483,50 +3599,33 @@ pub(super) fn ydoc_settle_on_store(
     result
 }
 
-fn settlement_obligation_kind(
-    kind: SettlementKind,
-    session_id: &str,
-    audited: bool,
-) -> WriteObligationKind {
-    if audited {
-        WriteObligationKind::AuditedSettle
-    } else if kind == SettlementKind::CollectionAdoption {
-        WriteObligationKind::CollectionAdoption
-    } else if session_id.starts_with("collection-relation-cleanup:") {
-        WriteObligationKind::RelationCleanup
-    } else if session_id == "owner-live-stop" {
-        WriteObligationKind::OwnerStop
-    } else if session_id == "link-rewrite-baseline" {
-        WriteObligationKind::LinkBaseline
-    } else {
-        WriteObligationKind::Session
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn ydoc_settle_attempt_on_store(
     store: &mut EngineStore,
     doc_cache: &mut WriterDocCache,
     root_dir: &std::path::Path,
-    key: &DocKey,
-    path: &str,
-    content_kind: ContentKind,
-    drain_deferred: bool,
-    expected_lineage_claim_id: Option<&str>,
-    expected_head_sha: Option<String>,
-    settled_content_override: Option<String>,
-    session_id: &str,
+    request: &SettleRequest<'_>,
     self_writes: &dyn SelfWriteRecorder,
     now_ms: i64,
     faults: &dyn FaultInjector,
     token: &CancellationToken,
     root_guard: Option<&dyn WorkspaceRootGuard>,
-    live_audit: Option<&dohc_engine_collab::live_update_application::LiveSettlementAudit>,
-    restore_generation: Option<i64>,
-    kind: SettlementKind,
-    use_reader: bool,
-    conversion_consent: Option<&MarkdownConversionConsent>,
 ) -> Result<YdocSettleOutcome, RuntimeError> {
+    let (key, path, content_kind, purpose) = (
+        request.key,
+        request.path,
+        request.content_kind,
+        request.purpose,
+    );
+    let (expected_lineage_claim_id, restore_generation) =
+        (request.lineage_claim_id, request.restore_generation);
+    let (use_reader, conversion_consent) = (request.use_reader, request.consent);
+    let operation_id = purpose.operation_id();
+    let live_audit = purpose.audit();
+    let (adoption, settled_content_override) = match purpose {
+        SettlePurpose::CollectionAdoption { content, .. } => (true, content.map(ToOwned::to_owned)),
+        _ => (false, None),
+    };
     #[cfg(any(test, feature = "fault-injection"))]
     MARKDOWN_BEFORE_SETTLE
         .with(|slot| slot.borrow_mut().take())
@@ -3596,7 +3695,9 @@ fn ydoc_settle_attempt_on_store(
             // like their opens. The rows stay queued for the next pull,
             // open, settle, or close; the later drain applies and projects the
             // remote content over whatever the pass settled.
-            if drain_deferred && restore_generation.is_none() && marker.regime == Regime::Replicated
+            if request.drain_deferred
+                && restore_generation.is_none()
+                && marker.regime == Regime::Replicated
             {
                 let drained = drain_deferred_ydoc_for_live_session_rpc(
                     store,
@@ -3682,8 +3783,8 @@ fn ydoc_settle_attempt_on_store(
             now_ms,
         )?;
     }
-    let expected_head_sha =
-        dohc_engine_collab::read_last_settled_sha(store, key)?.or(expected_head_sha);
+    let expected_head_sha = dohc_engine_collab::read_last_settled_sha(store, key)?
+        .or_else(|| request.expected_head_sha.clone());
     let probe_sha = head_probe
         .as_ref()
         .map(|snapshot| snapshot.blob_sha256.clone());
@@ -3992,7 +4093,7 @@ fn ydoc_settle_attempt_on_store(
         let source_preserving = projection.markdown_write_safety
             == MarkdownWriteSafety::SourcePreserving
             && override_text == projection.content;
-        let adoption = kind == SettlementKind::CollectionAdoption
+        let adoption = adoption
             && dohc_engine_domain::collections::markdown_frontmatter_json_with_body(override_text)
                 .is_some_and(|(fields, _)| fields == doc.frontmatter_json())
             && head_probe.as_ref().is_some_and(|head| {
@@ -4030,7 +4131,7 @@ fn ydoc_settle_attempt_on_store(
             let moment_id = settle_moment_id(
                 key,
                 path,
-                session_id,
+                &operation_id,
                 previous_moment,
                 &source_state_vector_sha256,
             );
@@ -4100,20 +4201,19 @@ fn ydoc_settle_attempt_on_store(
                 consent.permits_audited(key, current_marker.lineage_claim_id.as_deref(),
                     audit.binding().restore_fence_generation, witness_source_sha256.as_deref(), current_sha.as_deref())
             } else {
-                !adopted_owner && consent.permits(key, session_id,
+                !adopted_owner && consent.permits(key, &operation_id,
                     current_marker.lineage_claim_id.as_deref(), restore_generation,
                     witness_source_sha256.as_deref(), current_sha.as_deref())
             }
         });
         let mut obligation = WriteObligation {
             order: 0, key: key.clone(), lineage_claim_id: current_marker.lineage_claim_id.clone().unwrap_or_default(),
-            operation_id: session_id.to_owned(),
-            kind: settlement_obligation_kind(kind, session_id, live_audit.is_some()),
+            operation_id: operation_id.clone(),
+            kind: purpose.obligation_kind(),
             path: path.to_owned(),
             retry_inputs: if let Some(audit) = live_audit { audit.markdown_retry_inputs() } else {
-                serde_json::json!({"expectedHeadSha256": expected_head_sha,
-                    "restoreGeneration": restore_generation, "useReader": use_reader,
-                    "headUpdateSeq": current_marker.head_update_seq}) },
+                SettleRetry { expected_head_sha256: expected_head_sha.clone(), restore_generation, use_reader,
+                    head_update_seq: Some(current_marker.head_update_seq) }.to_value() },
             held_checkpoint_sha256: Some(checkpoint_sha256.clone()), held_head_sha256: current_sha.clone(),
             source_sha256: None, settled_head_sha256: None,
         };
@@ -4133,8 +4233,8 @@ fn ydoc_settle_attempt_on_store(
                         || live_audit.is_some_and(|audit| row.operation_id == audit.markdown_operation_id()))
                     && row.held_head_sha256 == current_sha
                     && row.held_checkpoint_sha256.is_some()
-                    && row.retry_inputs.get("headUpdateSeq").and_then(serde_json::Value::as_i64)
-                        == Some(current_marker.head_update_seq)) {
+                    // An audited row's retry names headUpdateSeq too.
+                    && row.settle_retry().is_ok_and(|retry| retry.head_update_seq == Some(current_marker.head_update_seq))) {
                 obligation.held_checkpoint_sha256 = previous.held_checkpoint_sha256;
                 obligation.held_head_sha256 = previous.held_head_sha256;
             }
@@ -4163,7 +4263,7 @@ fn ydoc_settle_attempt_on_store(
         let moment_id = settle_moment_id(
             key,
             path,
-            session_id,
+            &operation_id,
             previous_moment,
             &source_state_vector_sha256,
         );
@@ -4264,7 +4364,7 @@ fn ydoc_settle_attempt_on_store(
                 .map_err(|error| DomainError::Storage(StorageError::persist_public(error)))?;
         if owner_saves && result.deduped {
             journal_owner_save_outbound_in_tx(tx, key, &result.moment.moment_id)?;
-        } else if live_audit.is_none() && (kind == SettlementKind::CollectionAdoption || owner_saves) {
+        } else if live_audit.is_none() && (adoption || owner_saves) {
             journal_moment_outbound_in_tx(
                 tx,
                 &key.workspace_id,
@@ -4424,7 +4524,7 @@ fn ydoc_settle_attempt_on_store(
 fn settle_moment_id(
     key: &DocKey,
     path: &str,
-    session_id: &str,
+    operation_id: &str,
     previous_moment: &str,
     source_state_vector_sha256: &str,
 ) -> String {
@@ -4434,7 +4534,7 @@ fn settle_moment_id(
         key.version_id,
         key.object_id,
         path,
-        session_id,
+        operation_id,
         previous_moment,
         source_state_vector_sha256,
     );

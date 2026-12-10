@@ -680,20 +680,16 @@ impl EngineService {
             .map_err(map_runtime)?;
         let settled = open
             .actor
-            .ydoc_settle(
+            .ydoc_settle_owner_stop(
                 open.root.clone(),
                 key,
                 row.document.current_path.clone(),
-                ContentKind::Richdoc,
-                Some(b.lineage_claim_id.clone()),
+                b.lineage_claim_id.clone(),
                 state.head_blob_sha256,
-                "owner-live-stop".into(),
                 Arc::new(self.self_writes.scoped(&open.root)),
                 now_ms()?,
                 Arc::new(NoFaults),
                 cancellation.token(),
-                None,
-                None,
             )
             .await;
         let settled = match settled {

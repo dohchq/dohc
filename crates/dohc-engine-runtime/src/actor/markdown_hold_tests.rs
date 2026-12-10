@@ -1,6 +1,6 @@
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use dohc_engine_collab::{Ydoc, reader_resolver};
+use dohc_engine_collab::{LeaseRegistry, Ydoc, reader_resolver};
 use dohc_engine_domain::WriteText;
 use dohc_engine_reader::Reader;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -301,6 +301,91 @@ async fn markdown_hold_no_reader_session_and_queue_keep_durable_edits_until_cons
         assert!(grant.is_consumed());
         f.supervisor.close(&f.db).unwrap();
     }
+}
+
+struct RecoveryRoot(PathBuf);
+impl WorkspaceRootGuard for RecoveryRoot {
+    fn validate(&self, root: &std::path::Path) -> Result<(), RuntimeError> {
+        assert_eq!(root, self.0);
+        assert!(root.is_dir());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn markdown_hold_recovery_replays_a_row_stored_before_the_retry_had_a_type() {
+    let mut f = Fixture::new().await;
+    assert!(matches!(
+        f.settle(false, None).await,
+        Err(RuntimeError::MarkdownWriteHeld { .. })
+    ));
+    f.supervisor.close(&f.db).unwrap();
+    f.actor = f.supervisor.open(&f.db, 20).unwrap().actor;
+    let resolver = reader_resolver::ReaderResolver::new(Arc::new(Reader::new(Some(
+        super::super::reader_tests::fake_reader(&f.scratch, "witness-unsafe"),
+    ))));
+    f.actor
+        .configure_reader_resolver(Arc::new(resolver))
+        .await
+        .unwrap();
+    let key = f.key.clone();
+    f.actor
+        .run(move |store, _| {
+            let doc = dohc_engine_collab::load_persisted(store, &key)?
+                .unwrap()
+                .doc;
+            let clear = doc.clear_markdown_source_witness();
+            store.write_with(&NoFaults, |tx| {
+                // A settle that waited on the reader stored its retry without `headUpdateSeq`.
+                tx.execute(
+                    "UPDATE markdown_write_obligations SET retry_inputs_json=?1",
+                    [r#"{"expectedHeadSha256":null,"restoreGeneration":null,"useReader":true}"#],
+                )
+                .map_err(StorageError::persist_public)?;
+                dohc_engine_collab::record_update_in_tx(tx, &key, &clear, None, None, 21)
+            })?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let candidates = f
+        .actor
+        .markdown_recovery_candidates("w".into())
+        .await
+        .unwrap();
+    assert_eq!(candidates.len(), 1);
+    let owed = candidates[0].obligation.clone();
+    assert_eq!(
+        owed.settle_retry().unwrap(),
+        SettleRetry {
+            use_reader: true,
+            ..SettleRetry::default()
+        }
+    );
+    let root = f.scratch.path().to_owned();
+    assert!(
+        f.actor
+            .recover_markdown_write(
+                owed,
+                root.clone(),
+                Arc::new(RecoveryRoot(root.clone())),
+                LeaseRegistry::new(),
+                Arc::new(()),
+                22,
+                CancellationToken::new()
+            )
+            .await
+            .unwrap()
+    );
+    let pending = f
+        .actor
+        .run(|store, _| Ok(store.read_with(|conn| write_obligations::pending_in(conn, "w"))?))
+        .await
+        .unwrap();
+    assert!(pending.is_empty());
+    let saved = std::fs::read_to_string(root.join("note.md")).unwrap();
+    assert_eq!(saved.matches("Accepted text remains available").count(), 1);
+    f.supervisor.close(&f.db).unwrap();
 }
 
 #[tokio::test]
