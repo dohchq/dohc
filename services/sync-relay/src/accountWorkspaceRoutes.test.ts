@@ -243,6 +243,63 @@ describe("the account's workspace list", () => {
     expect(isAccountWorkspacePath("/sync/accounts/workspaces")).toBe(false);
     expect(isAccountWorkspacePath("/sync/account/%E0")).toBe(false);
   });
+
+  it("answers GET with ETag and 304 (strong & weak) post-auth, and 200 after workspace rename", async () => {
+    const { storage, h } = await relay();
+    const cold = await h(list(account("ana")));
+    expect(cold.status).toBe(200);
+    const etag = cold.headers.get("etag");
+    expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
+    expect(cold.headers.get("cache-control")).toBe("private, no-cache");
+
+    for (const header of [etag!, `W/${etag!}`]) {
+      const warm = await h(list(account("ana", { headers: { "if-none-match": header } })));
+      expect(warm.status, header).toBe(304);
+      expect(warm.headers.get("etag")).toBe(etag);
+      expect(await warm.text()).toBe("");
+    }
+
+    // Mutating workspace name changes ETag and returns 200.
+    expect(
+      (
+        await h(
+          request("ana", "/sync/workspaces/trip/name", {
+            method: "PUT",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ name: "Porto trip" }),
+          }),
+        )
+      ).status,
+    ).toBe(200);
+    const mutated = await h(list(account("ana", { headers: { "if-none-match": etag! } })));
+    expect(mutated.status).toBe(200);
+    const nextEtag = mutated.headers.get("etag");
+    expect(nextEtag).not.toBe(etag);
+    expect((await json(mutated)).workspaces).toContainEqual(
+      expect.objectContaining({ workspaceId: "trip", name: "Porto trip" }),
+    );
+
+    // Post-auth: invalid bearer -> 401 and fenced account -> 404 even with matching If-None-Match.
+    expect(
+      (
+        await h(
+          list({
+            headers: { authorization: "Bearer user:ana", "if-none-match": nextEtag! },
+          }),
+        )
+      ).status,
+    ).toBe(401);
+    createAccountDeletionRoute({
+      storage,
+      key: "bearer-test",
+      fenceKey: "fence-test",
+      invalidate() {},
+      deleteRuntime: async () => {},
+    }).fence("ana", "ana@example.test");
+    expect(
+      (await h(list(account("ana", { headers: { "if-none-match": nextEtag! } })))).status,
+    ).toBe(404);
+  });
 });
 
 describe("Show on phone", () => {

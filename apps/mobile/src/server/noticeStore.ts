@@ -12,12 +12,12 @@ import {
 } from "@dohc/workspace-contracts/relay";
 import type { AccountState, SignIn } from "./account";
 import { each } from "./api";
-import { ServerError, shownProblem } from "./client";
+import { ServerError, shownProblem, type ConditionalResult } from "./client";
 import { sleep } from "./deviceFlow";
 import type { KeptStore, Row } from "./keptStore";
 import {
   noticeRecord,
-  readNotices,
+  readNoticesConditional,
   sendNoticeMarks,
   type NoticeChange,
   type NoticePage,
@@ -331,6 +331,7 @@ export function createNoticeStore(options: {
   /** Ends the wait before an owed commit's next try: a newer commit, or the store's end. */
   let saveWait: AbortController | null = null;
   let lastKey: string | null = null;
+  let fullEtag: { readonly etag: string; readonly cursor: string } | null = null;
   let unsubscribe: (() => void) | null = null;
   /** Shows the list again when its soonest row expires, while the store runs. */
   let expiry: ReturnType<typeof setTimeout> | null = null;
@@ -367,7 +368,10 @@ export function createNoticeStore(options: {
       rows.delete(id);
       pruned = true;
     }
-    if (pruned) saveList();
+    if (pruned) {
+      fullEtag = null;
+      saveList();
+    }
     // A result expires no sooner than the row it was sent against, so a late copy of that row is past its expiry too
     // and is pruned without the entry. The held row, given the result's expiry, goes in the same pass.
     for (const [id, entry] of acked) if (entry.result.expiresAtMs <= at) acked.delete(id);
@@ -561,11 +565,18 @@ export function createNoticeStore(options: {
     while (!signal.aborted && live()) {
       const asked = now();
       const waitMs = caughtUp ? NOTICE_WAIT_MAX_MS : 0;
-      let page: NoticePage;
+      const sentEtag: { readonly etag: string; readonly cursor: string } | null =
+        cursor === null && waitMs === 0 && known ? fullEtag : null;
+      let answer: ConditionalResult<NoticePage>;
       try {
-        page = await readNotices(signIn.client, { cursor, waitMs }, signal);
+        answer = await readNoticesConditional(
+          signIn.client,
+          { cursor, waitMs, ifNoneMatch: sentEtag?.etag },
+          signal,
+        );
       } catch (error) {
         if (signal.aborted || !live() || ended(error)) return;
+        fullEtag = null;
         failures += 1;
         confirmed = false;
         const delay = Math.min(NOTICE_RETRY_MS * 2 ** (failures - 1), NOTICE_RETRY_MAX_MS);
@@ -592,6 +603,20 @@ export function createNoticeStore(options: {
       failures = 0;
       shown = false;
       if (reads.problem !== null) reads = { ...reads, problem: null };
+      if (answer.notModified) {
+        if (!sentEtag || fullEtag !== sentEtag) {
+          cursor = null;
+          caughtUp = false;
+          continue;
+        }
+        fullEtag = { etag: answer.etag ?? sentEtag.etag, cursor: sentEtag.cursor };
+        cursor = sentEtag.cursor;
+        caughtUp = confirmed = true;
+        publish();
+        settleRefreshes();
+        continue;
+      }
+      const page = answer.value;
       const unchanged =
         caughtUp && !page.replace && page.changes.length === 0 && page.nextCursor === cursor;
       if (page.replace || cursor === null) building = new Map();
@@ -602,8 +627,13 @@ export function createNoticeStore(options: {
         building = null;
         known = true;
         for (const id of acked.keys()) if (!rows.has(id)) acked.delete(id);
+        fullEtag =
+          cursor === null && answer.etag ? { etag: answer.etag, cursor: page.nextCursor } : null;
         saveList();
-      } else if (!building && page.changes.length > 0) saveList();
+      } else if (!building && page.changes.length > 0) {
+        fullEtag = null;
+        saveList();
+      } else if (cursor === null && page.hasMore) fullEtag = null;
       cursor = page.nextCursor;
       caughtUp = !page.hasMore;
       confirmed = caughtUp;
@@ -644,6 +674,7 @@ export function createNoticeStore(options: {
           }),
         ),
     );
+    fullEtag = null;
     persist();
     return Promise.all(kept).then((each) => each.every(Boolean));
   }
@@ -755,6 +786,7 @@ export function createNoticeStore(options: {
             if (!superseded) acked.set(entry.noticeId, { seq: sent.changeSeq, result });
           }
         // The marks' rows go in the same commit as the list they left.
+        fullEtag = null;
         if (!refused) saveList();
         persist();
         publish();
@@ -780,6 +812,7 @@ export function createNoticeStore(options: {
     const key = visibilityKey(list.state());
     // The first list read restarts a read already on its way too: the relay answered that read before this list.
     const changed = key !== null && key !== lastKey && (lastKey !== null || pull !== null);
+    if (dropped || changed) fullEtag = null;
     if (key !== null) lastKey = key;
     if (changed) confirmed = false;
     publish();
@@ -877,6 +910,7 @@ export function createNoticeStore(options: {
     stop() {
       stopped = true;
       running = false;
+      fullEtag = null;
       // Marks not kept yet resolve as not kept. A commit whose body already ran may still land their rows; they then
       // send at that account's next sign-in.
       for (const mark of marks) if (!mark.kept) mark.settle?.(false);

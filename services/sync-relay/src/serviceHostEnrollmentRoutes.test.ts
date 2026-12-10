@@ -2019,3 +2019,71 @@ it("refuses an idle retire or its undo from anyone but the workspace's owner, an
     expect.objectContaining({ objectId: enrolled.objectId, enabled: true }),
   ]);
 });
+
+it("answers GET /live-host and ?refusals=1 with ETag and 304 (strong & weak) post-auth, and 200 on change", async () => {
+  const f = await fixture();
+  const cold = await f.handle(f.request());
+  expect(cold.status).toBe(200);
+  const etag = cold.headers.get("etag");
+  expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
+  expect(cold.headers.get("cache-control")).toBe("private, no-store");
+
+  for (const header of [etag!, `W/${etag!}`]) {
+    const warm = await f.handle(
+      new Request(`https://relay.test/sync/${scope.workspaceId}/live-host`, {
+        headers: { authorization: "Bearer account-token", "if-none-match": header },
+      }),
+    );
+    expect(warm.status, header).toBe(304);
+    expect(warm.headers.get("etag")).toBe(etag);
+    expect(await warm.text()).toBe("");
+  }
+
+  // Enrolling a document mutates the payload -> 200 with new ETag.
+  f.storage.ensureOwnedLiveDocument({ intent: "share", ...f.input });
+  const mutated = await f.handle(
+    new Request(`https://relay.test/sync/${scope.workspaceId}/live-host`, {
+      headers: { authorization: "Bearer account-token", "if-none-match": etag! },
+    }),
+  );
+  expect(mutated.status).toBe(200);
+  const nextEtag = mutated.headers.get("etag");
+  expect(nextEtag).not.toBe(etag);
+
+  // Refusals endpoint also returns ETag + 304.
+  const refCold = await f.handle(
+    new Request(`https://relay.test/sync/${scope.workspaceId}/live-host?refusals=1`, {
+      headers: { authorization: "Bearer account-token" },
+    }),
+  );
+  expect(refCold.status).toBe(200);
+  const refEtag = refCold.headers.get("etag");
+  expect(refEtag).toMatch(/^"[0-9a-f]{64}"$/);
+  const refWarm = await f.handle(
+    new Request(`https://relay.test/sync/${scope.workspaceId}/live-host?refusals=1`, {
+      headers: { authorization: "Bearer account-token", "if-none-match": `W/${refEtag!}` },
+    }),
+  );
+  expect(refWarm.status).toBe(304);
+
+  // Post-auth: non-owner fails closed with 404 even with matching If-None-Match.
+  f.setActor({ workspaceId: scope.workspaceId, userId: "editor-1" });
+  expect(
+    (
+      await f.handle(
+        new Request(`https://relay.test/sync/${scope.workspaceId}/live-host`, {
+          headers: { authorization: "Bearer account-token", "if-none-match": nextEtag! },
+        }),
+      )
+    ).status,
+  ).toBe(404);
+  expect(
+    (
+      await f.handle(
+        new Request(`https://relay.test/sync/${scope.workspaceId}/live-host?refusals=1`, {
+          headers: { authorization: "Bearer account-token", "if-none-match": refEtag! },
+        }),
+      )
+    ).status,
+  ).toBe(404);
+});

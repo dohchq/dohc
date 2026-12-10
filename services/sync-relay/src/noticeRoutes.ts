@@ -29,6 +29,7 @@ import type { ResolveAccountSession } from "@dohc/workspace-auth/session";
 import { asRecord } from "@dohc/workspace-core";
 import { accountDisplayName } from "./accountDisplayName";
 import { bearerAccountSession } from "./accountWorkspaceRoutes";
+import { conditionalJsonResponse } from "./conditionalJson";
 import { DiscussionActivityCapacityError, type DiscussionActivityHub } from "./discussionActivity";
 import { badRequest, notFound, RelayError, relayError } from "./errors";
 import { observeNoticeChanges } from "./relayWriteChanges";
@@ -209,10 +210,10 @@ export function createNoticeRoutes(
               signal: request.signal,
               shouldPark: () => storage.noticeHead(userId) === caughtUpAt,
             });
-      if (parked === null) return jsonResponse({ ok: true, ...page }, 200);
+      if (parked === null) return conditionalJsonResponse(request, { ok: true, ...page });
       await parked;
       // Closing: the held page is caught up, so it carries no row, and storage may already be gone.
-      if (account.waits.closed()) return jsonResponse({ ok: true, ...page }, 200);
+      if (account.waits.closed()) return conditionalJsonResponse(request, { ok: true, ...page });
     }
   }
 
@@ -273,7 +274,7 @@ export function createNoticeRoutes(
         limit: parseNoticePageLimit(url.searchParams.get("limit")),
         nowMs: nowMs(),
       });
-      return jsonResponse({ ok: true, ...page }, 200);
+      return conditionalJsonResponse(request, { ok: true, ...page });
     }
     if (route.route === "notices" && request.method === "POST") {
       const userId = await caller();

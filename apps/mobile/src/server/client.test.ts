@@ -247,6 +247,30 @@ describe("the server client", () => {
       vi.useRealTimers();
     }
   });
+
+  it("sends If-None-Match on getConditional, returns notModified on 304, and rejects unexpected 304", async () => {
+    const server = testServer();
+    server.on(
+      "GET",
+      "/sync/account/workspaces",
+      { status: 200, body: WORKSPACES, headers: { etag: 'W/"abc"' } },
+      { status: 304, headers: { etag: 'W/"abc"' } },
+      { status: 304 },
+    );
+    const c = client(server);
+    const first = await c.getConditional("/sync/account/workspaces", (v) => v);
+    expect(first).toEqual({ notModified: false, value: WORKSPACES, etag: 'W/"abc"' });
+    expect(server.calls[0]!.headers["if-none-match"]).toBeUndefined();
+
+    const second = await c.getConditional("/sync/account/workspaces", (v) => v, {
+      ifNoneMatch: 'W/"abc"',
+    });
+    expect(second).toEqual({ notModified: true, etag: 'W/"abc"' });
+    expect(server.calls[1]!.headers["if-none-match"]).toBe('W/"abc"');
+
+    // A 304 when no If-None-Match was sent must not be treated as notModified.
+    expect(await problemOf(c.getConditional("/sync/account/workspaces", (v) => v))).toBe("refused");
+  });
 });
 
 describe("request generations", () => {

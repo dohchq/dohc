@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServerClient, REQUEST_TIMEOUT_MS, type Fetch } from "./client";
-import { noticePage, readNotices, sendNoticeMarks } from "./notices";
+import { noticePage, readNoticesConditional, sendNoticeMarks } from "./notices";
 import { noticePageBody, relayRow } from "./testServer";
 
 const ORIGIN = "https://dohc.example.com";
@@ -74,9 +74,9 @@ describe("reading and marking Notices", () => {
       return { status: 200, json: async () => page([]) };
     };
     const signal = new AbortController().signal;
-    await readNotices(client(fetch), { cursor: null, waitMs: 0 }, signal);
-    await readNotices(client(fetch), { cursor: "4.9", waitMs: 0 }, signal);
-    await readNotices(client(fetch), { cursor: "12", waitMs: 25_000 }, signal);
+    await readNoticesConditional(client(fetch), { cursor: null, waitMs: 0 }, signal);
+    await readNoticesConditional(client(fetch), { cursor: "4.9", waitMs: 0 }, signal);
+    await readNoticesConditional(client(fetch), { cursor: "12", waitMs: 25_000 }, signal);
     expect(urls).toEqual([
       `${ORIGIN}/sync/notices?scope=phone&limit=100`,
       `${ORIGIN}/sync/notices?scope=phone&limit=100&cursor=4.9`,
@@ -90,7 +90,7 @@ describe("reading and marking Notices", () => {
       new Promise((_resolve, reject) =>
         init.signal.addEventListener("abort", () => reject(new Error("aborted"))),
       );
-    const read = readNotices(
+    const read = readNoticesConditional(
       client(fetch),
       { cursor: "12", waitMs: 25_000 },
       new AbortController().signal,

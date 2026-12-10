@@ -1,6 +1,7 @@
 import { jsonResponse, type TokenBucketLimiter } from "@dohc/service-http";
 import type { AccountSession, ResolveAccountSession } from "@dohc/workspace-auth/session";
 import { parseWorkspaceLastSeenCursor } from "@dohc/workspace-contracts/last-seen";
+import { conditionalJsonResponse } from "./conditionalJson";
 import { badRequest, notFound, RelayError, relayError } from "./errors";
 import { parseWorkspaceId, readJsonObject, relayPathSegments } from "./requestInputs";
 import { accountIsFenced } from "./storage/accountDeletion";
@@ -162,7 +163,7 @@ export function createAccountWorkspaceRoutes(options: {
       if (request.method !== "GET") throw relayError("method_not_allowed");
       const userId = await account(request);
       const fileWritesAvailable = options.fileWritesAvailable?.() ?? false;
-      return jsonResponse({
+      return conditionalJsonResponse(request, {
         ok: true,
         workspaces: storage.listAccountWorkspaces(userId).map((workspace) => ({
           ...workspace,

@@ -967,7 +967,8 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
       expect(resp.status, path).toBe(200);
       expect(resp.headers.get("content-type"), path).toBe("application/octet-stream");
       expect(resp.headers.get("x-content-type-options"), path).toBe("nosniff");
-      expect(resp.headers.get("cache-control"), path).toBe("private, no-store");
+      expect(resp.headers.get("cache-control"), path).toBe("private, no-cache");
+      expect(resp.headers.get("etag"), path).toMatch(/^"[0-9a-f]{64}"$/);
       expect(new Uint8Array(await resp.arrayBuffer())).toEqual(expected);
     }
 
@@ -1008,7 +1009,98 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
     const memberAllowed = await hNoCopies(getBytes("trip", "docs/invoice.pdf", "ben"));
     expect(memberAllowed.status).toBe(200);
     expect(memberAllowed.headers.get("content-type")).toBe("application/octet-stream");
+    expect(memberAllowed.headers.get("cache-control")).toBe("private, no-cache");
+    const pdfEtag = memberAllowed.headers.get("etag");
+    expect(pdfEtag).toBe(`"${createHash("sha256").update(pdfBytes).digest("hex")}"`);
     expect(new Uint8Array(await memberAllowed.arrayBuffer())).toEqual(pdfBytes);
+
+    // Strong and weak If-None-Match return 304 post-auth with zero body bytes.
+    for (const header of [pdfEtag!, `W/${pdfEtag!}`]) {
+      const warm = await hNoCopies(
+        new Request(
+          `http://relay.test/sync/trip/ops/fileBytes?path=${encodeURIComponent("docs/invoice.pdf")}`,
+          {
+            method: "GET",
+            headers: { authorization: "Bearer session:ben:phone", "if-none-match": header },
+          },
+        ),
+      );
+      expect(warm.status, header).toBe(304);
+      expect(warm.headers.get("etag")).toBe(pdfEtag);
+      expect(warm.headers.get("cache-control")).toBe("private, no-cache");
+      expect(await warm.text()).toBe("");
+    }
+
+    // Invalid bearer fails 401 even with matching If-None-Match.
+    expect(
+      (
+        await hNoCopies(
+          new Request(
+            `http://relay.test/sync/trip/ops/fileBytes?path=${encodeURIComponent("docs/invoice.pdf")}`,
+            {
+              method: "GET",
+              headers: { authorization: "Bearer bad", "if-none-match": pdfEtag! },
+            },
+          ),
+        )
+      ).status,
+    ).toBe(401);
+
+    // Updating the file changes blobSha256 / ETag and returns 200 with new bytes.
+    const updatedPdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x32, 0x2e, 0x30]);
+    const pdfObjectId = storage.objectIdAtPathInVersion({
+      workspaceId: "trip",
+      versionId: "main",
+      path: "docs/invoice.pdf",
+    });
+    expect(pdfObjectId).toBeTruthy();
+    const prevPdfSha = createHash("sha256").update(pdfBytes).digest("hex");
+    const nextPdfSha = createHash("sha256").update(updatedPdf).digest("hex");
+    storage.putBlob({
+      workspaceId: "trip",
+      sha256: nextPdfSha,
+      content: updatedPdf,
+      createdAtMs: 10 + seq,
+    });
+    storage.appendLogBatch({
+      workspaceId: "trip",
+      originId: "origin-owner",
+      ops: [
+        {
+          originSeq: seq++,
+          opKind: "moment.append",
+          recordedAtMs: 10 + seq,
+          payloadJson: JSON.stringify({
+            momentId: `mom-${seq}`,
+            versionId: "main",
+            objectId: pdfObjectId!,
+            operation: "write",
+            path: "docs/invoice.pdf",
+            payloadBeforePath: "docs/invoice.pdf",
+            payloadBeforeBlobSha256: prevPdfSha,
+            payloadAfterPath: "docs/invoice.pdf",
+            payloadAfterBlobSha256: nextPdfSha,
+            payloadAfterContentKind: "binary",
+            payloadAfterByteLength: updatedPdf.byteLength,
+            recordedAtMs: 10 + seq,
+          }),
+        },
+      ],
+    });
+    const refreshed = await hNoCopies(
+      new Request(
+        `http://relay.test/sync/trip/ops/fileBytes?path=${encodeURIComponent("docs/invoice.pdf")}`,
+        {
+          method: "GET",
+          headers: { authorization: "Bearer session:ben:phone", "if-none-match": pdfEtag! },
+        },
+      ),
+    );
+    expect(refreshed.status).toBe(200);
+    const updatedEtag = refreshed.headers.get("etag");
+    expect(updatedEtag).toBe(`"${createHash("sha256").update(updatedPdf).digest("hex")}"`);
+    expect(updatedEtag).not.toBe(pdfEtag);
+    expect(new Uint8Array(await refreshed.arrayBuffer())).toEqual(updatedPdf);
 
     expect((await hNoCopies(getBytes("trip", "private/secret.png", "ben"))).status).toBe(404);
     expect((await hNoCopies(getBytes("trip", ".env", "ben"))).status).toBe(404);
@@ -1021,6 +1113,29 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
             requestId: "req-mem",
             bytesBase64: Buffer.from(pngBytes).toString("base64"),
           }),
+        )
+      ).status,
+    ).toBe(404);
+
+    // Revoking member access returns 404 even with matching If-None-Match.
+    expect(
+      storage.removeWorkspaceMember({
+        workspaceId: "trip",
+        actorUserId: "ana",
+        memberId: "member-ben",
+        nowMs: 200,
+      }),
+    ).toMatchObject({ ok: true });
+    expect(
+      (
+        await hNoCopies(
+          new Request(
+            `http://relay.test/sync/trip/ops/fileBytes?path=${encodeURIComponent("docs/invoice.pdf")}`,
+            {
+              method: "GET",
+              headers: { authorization: "Bearer session:ben:phone", "if-none-match": updatedEtag! },
+            },
+          ),
         )
       ).status,
     ).toBe(404);

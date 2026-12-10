@@ -207,6 +207,10 @@ async function fetchTimed(
   }
 }
 
+export type ConditionalResult<T> =
+  | { readonly notModified: true; readonly etag: string | null }
+  | { readonly notModified: false; readonly value: T; readonly etag: string | null };
+
 /**
  * Sends one JSON request and reads its JSON answer, and rejects with `offline` when nothing answers within the
  * timeout. Once headers arrive, active streaming transfers get a per-chunk stall timeout so slow links complete
@@ -225,7 +229,7 @@ export async function exchange(
     readonly keepAnswer?: boolean;
     readonly onHeaders?: () => void;
   },
-): Promise<{ readonly status: number; readonly body: unknown }> {
+): Promise<{ readonly status: number; readonly body: unknown; readonly etag: string | null }> {
   const { signal } = request;
   const headerTimeout = request.timeoutMs ?? REQUEST_TIMEOUT_MS;
   const strictShort = request.timeoutMs !== undefined && request.timeoutMs < REQUEST_TIMEOUT_MS;
@@ -248,7 +252,9 @@ export async function exchange(
   request.onHeaders?.();
   try {
     let body: unknown;
-    if (response.body && typeof response.body.getReader === "function") {
+    if (response.status === 304 || response.status === 204) {
+      void response.body?.cancel().catch(() => undefined);
+    } else if (response.body && typeof response.body.getReader === "function") {
       clearTimer();
       const stallMs = strictShort ? headerTimeout : BODY_STALL_TIMEOUT_MS;
       const totalMs = strictShort ? headerTimeout : BODY_TOTAL_TIMEOUT_MS;
@@ -283,7 +289,7 @@ export async function exchange(
       }
     }
     if (signal.aborted && !request.keepAnswer) throw new ServerError("cancelled");
-    return { status: response.status, body };
+    return { status: response.status, body, etag: response.headers?.get("etag") ?? null };
   } finally {
     done();
   }
@@ -351,6 +357,12 @@ export interface ServerClient {
     body?: unknown,
     options?: SendOptions,
   ): Promise<T>;
+  /** Sends a conditional GET with optional `If-None-Match`, returning `notModified` on 304 or the parsed value and `etag`. */
+  getConditional<T>(
+    path: string,
+    read: (body: unknown) => T | null,
+    options?: SendOptions & { readonly ifNoneMatch?: string | null },
+  ): Promise<ConditionalResult<T>>;
   /** Sends raw binary bytes with custom headers and parses a JSON response. */
   upload<T>(
     path: string,
@@ -441,6 +453,48 @@ export function createServerClient(options: {
   };
   const effectiveTimeout = (explicit?: number) =>
     explicit ?? options.timeoutMs ?? (slow ? SLOW_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
+  const runJson = <T>(
+    method: Method,
+    path: string,
+    read: (body: unknown) => T | null,
+    body?: unknown,
+    request?: SendOptions & { readonly ifNoneMatch?: string | null },
+  ): Promise<ConditionalResult<T>> =>
+    withScopedSignals([options.signal, request?.signal], async (signal) => {
+      const started = Date.now();
+      let ttfbMs: number | null = null;
+      let answer: { readonly status: number; readonly body: unknown; readonly etag: string | null };
+      try {
+        answer = await exchange(options.fetch, `${options.origin}${path}`, {
+          method,
+          body,
+          signal,
+          timeoutMs: effectiveTimeout(request?.timeoutMs),
+          headers: {
+            authorization: `Bearer ${options.token}`,
+            ...(request?.ifNoneMatch ? { "if-none-match": request.ifNoneMatch } : {}),
+          },
+          onHeaders: () => {
+            ttfbMs = Date.now() - started;
+          },
+        });
+      } catch (error) {
+        if (error instanceof ServerError && error.problem === "offline")
+          observe(Date.now() - started, true, request?.held);
+        throw error;
+      }
+      observe(ttfbMs ?? Date.now() - started, false, request?.held);
+      if (answer.status === 304 && request?.ifNoneMatch)
+        return { notModified: true, etag: answer.etag ?? request.ifNoneMatch };
+      if (answer.status < 200 || answer.status > 299) {
+        const problem = statusProblem(answer.status);
+        if (problem === "signed-out") options.onSignedOut?.();
+        throw new ServerError(problem, answer.status, refusalCode(answer.body));
+      }
+      const value = read(answer.body);
+      if (value === null) throw new ServerError("invalid", answer.status);
+      return { notModified: false, value, etag: answer.etag };
+    });
   return {
     origin: options.origin,
     slowLink: () => slow,
@@ -460,38 +514,11 @@ export function createServerClient(options: {
       socket.addEventListener("close", () => options.signal.removeEventListener("abort", abort));
       return socket;
     },
-    send(method, path, read, body, request) {
-      return withScopedSignals([options.signal, request?.signal], async (signal) => {
-        const started = Date.now();
-        let ttfbMs: number | null = null;
-        let answer: { readonly status: number; readonly body: unknown };
-        try {
-          answer = await exchange(options.fetch, `${options.origin}${path}`, {
-            method,
-            body,
-            signal,
-            timeoutMs: effectiveTimeout(request?.timeoutMs),
-            headers: { authorization: `Bearer ${options.token}` },
-            onHeaders: () => {
-              ttfbMs = Date.now() - started;
-            },
-          });
-        } catch (error) {
-          if (error instanceof ServerError && error.problem === "offline")
-            observe(Date.now() - started, true, request?.held);
-          throw error;
-        }
-        observe(ttfbMs ?? Date.now() - started, false, request?.held);
-        if (answer.status < 200 || answer.status > 299) {
-          const problem = statusProblem(answer.status);
-          if (problem === "signed-out") options.onSignedOut?.();
-          throw new ServerError(problem, answer.status, refusalCode(answer.body));
-        }
-        const value = read(answer.body);
-        if (value === null) throw new ServerError("invalid", answer.status);
-        return value;
-      });
-    },
+    send: (method, path, read, body, request) =>
+      runJson(method, path, read, body, request).then(
+        (res) => (res as { value: ReturnType<typeof read> & {} }).value,
+      ),
+    getConditional: (path, read, request) => runJson("GET", path, read, undefined, request),
     upload(path, read, bytes, headers, request) {
       return withScopedSignals([options.signal, request?.signal], async (signal) => {
         const started = Date.now();

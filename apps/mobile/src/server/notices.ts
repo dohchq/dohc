@@ -12,7 +12,7 @@ import {
   type NoticeTarget,
 } from "@dohc/workspace-contracts/relay";
 import { each, isFields, okAnswer, text } from "./api";
-import { REQUEST_TIMEOUT_MS, type ServerClient } from "./client";
+import { REQUEST_TIMEOUT_MS, type ConditionalResult, type ServerClient } from "./client";
 
 // The account's Notices as the phone reads and marks them (services/sync-relay/src/noticeRoutes.ts). Every request
 // carries `scope=phone`, so the relay leaves out what the phone may not show. That is a display scope, not an access
@@ -155,21 +155,26 @@ export function noticePage(body: unknown): NoticePage | null {
  * Reads the page after `cursor`, or the whole list's first page without one. With `waitMs`, a caught-up read is held
  * that long for the next change, so the request waits that much longer before it counts as offline.
  */
-export function readNotices(
+export function readNoticesConditional(
   client: ServerClient,
-  request: { readonly cursor: string | null; readonly waitMs: number },
+  request: {
+    readonly cursor: string | null;
+    readonly waitMs: number;
+    readonly ifNoneMatch?: string | null;
+  },
   signal: AbortSignal,
-): Promise<NoticePage> {
+): Promise<ConditionalResult<NoticePage>> {
   const query = [
     "scope=phone",
     `limit=${NOTICE_PAGE_LIMIT}`,
     ...(request.cursor === null ? [] : [`cursor=${encodeURIComponent(request.cursor)}`]),
     ...(request.waitMs > 0 ? [`wait=${request.waitMs}`] : []),
   ].join("&");
-  return client.send("GET", `/sync/notices?${query}`, noticePage, undefined, {
+  return client.getConditional(`/sync/notices?${query}`, noticePage, {
     signal,
     timeoutMs: request.waitMs + REQUEST_TIMEOUT_MS,
     held: request.waitMs > 0,
+    ifNoneMatch: request.ifNoneMatch,
   });
 }
 

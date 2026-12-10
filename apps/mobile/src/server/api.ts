@@ -147,11 +147,13 @@ export const accountWorkspace = (item: unknown): AccountWorkspace | null =>
       }
     : null;
 
-export function listWorkspaces(client: ServerClient): Promise<AccountWorkspace[]> {
-  return client.send("GET", "/sync/account/workspaces", (body) =>
-    each(okAnswer(body)?.workspaces, accountWorkspace),
-  );
-}
+const parseWorkspaces = (body: unknown) => each(okAnswer(body)?.workspaces, accountWorkspace);
+
+export const listWorkspaces = (client: ServerClient): Promise<AccountWorkspace[]> =>
+  client.send("GET", "/sync/account/workspaces", parseWorkspaces);
+
+export const listWorkspacesConditional = (client: ServerClient, ifNoneMatch?: string | null) =>
+  client.getConditional("/sync/account/workspaces", parseWorkspaces, { ifNoneMatch });
 
 /** Resolves the setting as the server stored it. */
 export async function setShowOnPhone(

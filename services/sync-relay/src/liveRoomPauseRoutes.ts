@@ -1,4 +1,5 @@
 import { SHA256_HEX_PATTERN } from "@dohc/security-contract/wire-patterns";
+import { conditionalJsonResponse } from "./conditionalJson";
 import { badRequest, notFound, relayError } from "./errors";
 import { readJsonObject } from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
@@ -37,7 +38,11 @@ export function createLiveRoomPauseRoutes(storage: SyncRelayStorage) {
     const method = action === undefined || action === "copy" ? "GET" : "POST";
     if (request.method !== method) throw relayError("method_not_allowed");
     if (pauseId === undefined || action === undefined)
-      return Response.json({ pauses: liveRoomPauses(context, workspaceId) }, { headers: PRIVATE });
+      return conditionalJsonResponse(
+        request,
+        { pauses: liveRoomPauses(context, workspaceId) },
+        PRIVATE,
+      );
     if (action === "copy") {
       const copy = liveRoomPauseCopy(context, workspaceId, pauseId);
       if (!copy) throw notFound();
