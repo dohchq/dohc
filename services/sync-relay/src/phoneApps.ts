@@ -151,8 +151,8 @@ export function createPhoneApps(options: {
     }
   }
 
-  // Active, not taken down, its share still current, not under a hidden path, and over one transactional
-  // Collection or nothing in the workspace. An Owner Publication reaches only a phone, and while not current only
+  // Active, not taken down, its share still current, not under a hidden path, and over transactional
+  // Collections only or nothing in the workspace. An Owner Publication reaches only a phone, and while not current only
   // the launch still running it or a retained approved rollback while reviewing or restoring.
   function publication(
     userId: string,

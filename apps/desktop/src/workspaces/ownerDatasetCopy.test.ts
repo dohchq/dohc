@@ -1087,8 +1087,10 @@ it("serves warm app reads locally via readIfReady, survives short-lived IPC abor
       });
 
     // Missing dataset.json stops warm local reads until restored.
+    expect(copy.isReady(pinned)).toBe(true);
     copy.setCollectionFileMissing(true);
     expect(await copy.readIfReady(pinned)).toBeNull();
+    expect(copy.isReady(pinned)).toBe(false);
     copy.setCollectionFileMissing(false);
     expect(await copy.readIfReady(pinned)).toMatchObject({
       result: {
@@ -1105,6 +1107,7 @@ it("serves warm app reads locally via readIfReady, survives short-lived IPC abor
     await copy.readIfReady(pinned);
     await expect.poll(() => captureCount).toBeGreaterThan(capturesBefore);
     await expect.poll(async () => copy.readIfReady(pinned)).toBeNull();
+    expect(copy.isReady(pinned)).toBe(false);
   } finally {
     bgLifetime.abort();
     await copy.close();
