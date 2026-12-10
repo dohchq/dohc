@@ -1487,19 +1487,8 @@ function pathMask(): { path: Uint8Array; edge: Uint8Array } {
   for (let i = 0; i < path.length; i++) {
     if (!edge[i]) continue;
     const x = i % PW;
-    const y = (i / PW) | 0;
-    let inner = true;
-    for (const [dx, dy] of [
-      [1, 0],
-      [-1, 0],
-      [0, 1],
-      [0, -1],
-    ] as const) {
-      const nx = x + dx;
-      const ny = y + dy;
-      if (nx < 0 || ny < 0 || nx >= PW || ny >= PH || !path[ny * PW + nx]) inner = false;
-    }
-    if (inner) edge[i] = 0;
+    if (x > 0 && x < PW - 1 && path[i - 1] && path[i + 1] && path[i - PW] && path[i + PW])
+      edge[i] = 0;
   }
   return { path, edge };
 }
@@ -1517,11 +1506,16 @@ function ground(): Ground {
   const landValue = tileValues((ch) => (isWaterTile(ch) ? 0 : 1));
   const rockValue = tileValues((ch) => (ch === "#" ? 1 : 0));
   const { path, edge } = pathMask();
+  // A tile with water all round stays water whatever the noise: skip it.
+  const around = [-GW - 1, -GW, -GW + 1, -1, 0, 1, GW - 1, GW, GW + 1];
+  const sea = landValue.map((_, o) => +around.every((d) => landValue[o + d] === 0));
 
   for (let py = 0; py < PH; py++)
     for (let px = 0; px < PW; px++) {
       const i = py * PW + px;
-      const own = structure[(Math.floor(py / TILE) + 1) * GW + Math.floor(px / TILE) + 1] === 1;
+      const t = (Math.floor(py / TILE) + 1) * GW + Math.floor(px / TILE) + 1;
+      if (sea[t] && !structure[t]) continue;
+      const own = structure[t] === 1;
       const wobble =
         (noise(px, py, 26, 10) - 0.5) * 0.5 +
         (noise(px, py, 10, 11) - 0.5) * 0.26 +
@@ -2489,16 +2483,36 @@ function stampState(layer: Layer, state: TerrainState): void {
   stamp(layer, barrel(state.barrelBurst), b.x * TILE, b.y * TILE);
 }
 
-function paint(layer: Layer, light: Light): HTMLCanvasElement {
+// The pixels of a picture of the whole island from one index up to another.
+type Band = { pixels: Uint32Array; data: Uint8ClampedArray; from: number; to: number };
+
+// Bakes a picture of the whole island `rows` rows at a time, pausing after each band but the last.
+function* bands(rows: number, fill: (band: Band) => void) {
   const canvas = makeCanvas(PW, PH);
   const ctx = context(canvas);
   const image = ctx.createImageData(PW, PH);
   const data = image.data;
   const pixels = new Uint32Array(data.buffer, data.byteOffset, data.length >> 2);
+  for (let y = 0; ; y += rows) {
+    fill({ pixels, data, from: y * PW, to: Math.min(PH, y + rows) * PW });
+    ctx.putImageData(image, 0, 0, 0, y, PW, rows);
+    if (y + rows >= PH) return canvas;
+    yield;
+  }
+}
+
+// Runs a bake through to its end.
+function done<T>(steps: Generator<void, T>): T {
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+function paint(layer: Layer, light: Light, { pixels, data, from, to }: Band) {
   const table = rgbaTable(light);
   const words = rgbaWords(light);
   const deep = light === "morning" ? [0.78, 0.7, 0.72] : [0.72, 0.74, 0.86];
-  for (let i = 0; i < layer.idx.length; i++) {
+  for (let i = from; i < to; i++) {
     const k = layer.idx[i]!;
     if (k === 0) continue;
     const s = layer.shade[i]!;
@@ -2513,13 +2527,16 @@ function paint(layer: Layer, light: Light): HTMLCanvasElement {
     data[o + 2] = table[k * 4 + 2]! * f * (deep[2]! / 0.86);
     data[o + 3] = table[k * 4 + 3]!;
   }
-  ctx.putImageData(image, 0, 0);
-  return canvas;
 }
 
 const terrainCache = new Map<string, HTMLCanvasElement>();
 
 export function terrain(light: Light, state: TerrainState): HTMLCanvasElement {
+  return done(terrainSteps(light, state, PH));
+}
+
+// The terrain of `light` and `state`, baked `rows` rows a step unless it's kept.
+function* terrainSteps(light: Light, state: TerrainState, rows: number) {
   const key = `${light}|${+state.gateOpen}${+state.barrelBurst}${+state.lampLit}${+state.beacon.lit}${+state.beacon.aimed}`;
   const hit = terrainCache.get(key);
   if (hit) {
@@ -2530,10 +2547,17 @@ export function terrain(light: Light, state: TerrainState): HTMLCanvasElement {
   const base = ground();
   const layer: Layer = { idx: base.idx.slice(), shade: base.shade.slice() };
   stampState(layer, state);
-  const canvas = paint(layer, light);
+  const canvas = yield* bands(rows, (band) => paint(layer, light, band));
   terrainCache.set(key, canvas);
   if (terrainCache.size > 6) terrainCache.delete(terrainCache.keys().next().value!);
   return canvas;
+}
+
+// Bakes the still water of `light` and its terrain for `state` ahead of time, `rows` rows a step, so the light can
+// come in without a pause. What it bakes is kept where `waterBase` and `terrain` look first.
+export function* bakeAhead(light: Light, state: TerrainState, rows: number): Generator<void, void> {
+  if (!waterCache.has(light)) yield* waterSteps(light, rows);
+  yield* terrainSteps(light, state, rows);
 }
 
 // Taller grass the wind can bend: three blades leaning by `lean`, baked once per light.
@@ -2612,6 +2636,8 @@ const FLOW: Readonly<
 interface WaterShape {
   readonly masks: Readonly<Record<Body, HTMLCanvasElement>>;
   readonly open: HTMLCanvasElement;
+  // Each mask's bounds, by body and then the open water, in pixels.
+  readonly boxes: readonly { x0: number; y0: number; x1: number; y1: number }[];
   // The colour key of every pixel of still water, and the pixels of each ring of shore foam. Light only recolours them.
   readonly keys: Uint8Array;
   readonly rings: readonly [Int32Array, Int32Array];
@@ -2669,18 +2695,39 @@ function waterShape(): WaterShape {
   }
   const toLand = distanceTo(solid, 1);
   const body = new Uint8Array(PW * PH);
+  // A tile with the one body all round it stays that body, however the noise blends it.
+  const calm = Array.from({ length: WIDTH * HEIGHT }, (_, o) => {
+    const [x, y] = [o % WIDTH, Math.floor(o / WIDTH)];
+    const b = BODY_OF[at(x, y)];
+    return [-1, 0, 1].every((d) => [-1, 0, 1].every((e) => BODY_OF[at(x + e, y + d)] === b)) && b;
+  });
   for (let py = 0; py < PH; py++)
     for (let px = 0; px < PW; px++) {
+      // Only water off the shore has a body, and only near another body does it need working out.
+      if (toLand[py * PW + px]! <= 1) continue;
+      const still = calm[Math.floor(py / TILE) * WIDTH + Math.floor(px / TILE)];
+      if (still) {
+        body[py * PW + px] = BODIES.indexOf(still);
+        continue;
+      }
       // Blend the borders between bodies with a little noise so the sea and the strait don't meet on a grid line.
       const jx = px + (noise(px, py, 9, 131) - 0.5) * 14;
       const jy = py + (noise(px, py, 9, 132) - 0.5) * 14;
       body[py * PW + px] = BODIES.indexOf(bodyAt(jx, jy));
     }
+  const boxes: { x0: number; y0: number; x1: number; y1: number }[] = [];
   const mask = (keep: (i: number) => boolean) => {
     const canvas = makeCanvas(PW, PH);
     const ctx = context(canvas);
     const image = ctx.createImageData(PW, PH);
-    for (let i = 0; i < solid.length; i++) if (keep(i)) image.data[i * 4 + 3] = 255;
+    const box = { x0: PW, y0: PH, x1: 0, y1: 0 };
+    for (let i = 0; i < solid.length; i++)
+      if (keep(i)) {
+        image.data[i * 4 + 3] = 255;
+        [box.x0, box.x1] = [Math.min(box.x0, i % PW), Math.max(box.x1, (i % PW) + 1)];
+        [box.y0, box.y1] = [Math.min(box.y0, (i / PW) | 0), ((i / PW) | 0) + 1];
+      }
+    boxes.push(box);
     ctx.putImageData(image, 0, 0);
     return canvas;
   };
@@ -2733,6 +2780,7 @@ function waterShape(): WaterShape {
   shapeMemo = {
     masks,
     open,
+    boxes,
     keys,
     rings: [ring(1.5, 3.2, 171), ring(3.6, 5.4, 172)],
   };
@@ -2743,18 +2791,17 @@ function waterShape(): WaterShape {
 const waterCache = new Map<Light, WaterLight>();
 
 function waterFor(light: Light): WaterLight {
-  const hit = waterCache.get(light);
-  if (hit) return hit;
+  return waterCache.get(light) ?? done(waterSteps(light, PH));
+}
+
+function* waterSteps(light: Light, rows: number): Generator<void, WaterLight> {
   const shape = waterShape();
   const table = rgbaTable(light);
   const words = rgbaWords(light);
-  const base = makeCanvas(PW, PH);
-  const bctx = context(base);
-  const image = bctx.createImageData(PW, PH);
-  const pixels = new Uint32Array(image.data.buffer, image.data.byteOffset, PW * PH);
   const keys = shape.keys;
-  for (let i = 0; i < keys.length; i++) pixels[i] = words[keys[i]!]!;
-  bctx.putImageData(image, 0, 0);
+  const base = yield* bands(rows, ({ pixels, from, to }) => {
+    for (let i = from; i < to; i++) pixels[i] = words[keys[i]!]!;
+  });
 
   const foam = keyIndex("foam");
   const foamDim = keyIndex("foamDim");
@@ -2785,14 +2832,12 @@ function waterFor(light: Light): WaterLight {
   const ringWord = new Uint32Array(
     Uint8ClampedArray.of(foamRgb[0]!, foamRgb[1]!, foamRgb[2]!, 200).buffer,
   )[0]!;
+  // A ring's points are in order, so each band sets the next run of them.
   const ring = (points: Int32Array) => {
-    const canvas = makeCanvas(PW, PH);
-    const ctx = context(canvas);
-    const img = ctx.createImageData(PW, PH);
-    const out = new Uint32Array(img.data.buffer, img.data.byteOffset, PW * PH);
-    for (let n = 0; n < points.length; n++) out[points[n]!] = ringWord;
-    ctx.putImageData(img, 0, 0);
-    return canvas;
+    let n = 0;
+    return bands(rows, ({ pixels, to }) => {
+      for (; n < points.length && points[n]! < to; n++) pixels[points[n]!] = ringWord;
+    });
   };
 
   const glint =
@@ -2816,7 +2861,7 @@ function waterFor(light: Light): WaterLight {
   const made: WaterLight = {
     base,
     foam: foamPatterns,
-    rings: [ring(shape.rings[0]), ring(shape.rings[1])],
+    rings: [yield* ring(shape.rings[0]), yield* ring(shape.rings[1])],
     glitter,
   };
   waterCache.set(light, made);
@@ -2870,18 +2915,28 @@ export function drawWater(
     foamNext[5 + n * 2] = Math.round(f.dx * travel) % f.w;
     foamNext[6 + n * 2] = Math.round(f.dy * travel) % f.h;
   });
-  let same = foamLight === light && foamLayer !== null;
-  for (let n = 0; same && n < foamNext.length; n++) same = foamKept[n] === foamNext[n];
-  if (!same) {
-    foamKept.set(foamNext);
-    foamLight = light;
+  // A new view or light composes it all. Otherwise only the box round each body whose foam moved, and round the open
+  // water when its glitter turns, is composed again, every layer in order, so it comes out the same.
+  const moved = (n: number) => foamKept[n] !== foamNext[n];
+  const full = foamLight !== light || foamLayer === null || [0, 1, 2, 3].some(moved);
+  let [rx0, ry0, rx1, ry1] = full ? [x0, y0, x1, y1] : [x1, y1, x0, y0];
+  shape.boxes.forEach((box, n) => {
+    const at = n < BODIES.length ? 5 + n * 2 : 4;
+    if (full || (!moved(at) && (at === 4 || !moved(at + 1)))) return;
+    [rx0, ry0] = [Math.max(x0, Math.min(rx0, box.x0)), Math.max(y0, Math.min(ry0, box.y0))];
+    [rx1, ry1] = [Math.min(x1, Math.max(rx1, box.x1)), Math.min(y1, Math.max(ry1, box.y1))];
+  });
+  foamKept.set(foamNext);
+  foamLight = light;
+  if (rx1 > rx0 && ry1 > ry0) {
+    const [lx, ly, lw, lh] = [rx0 - x0, ry0 - y0, rx1 - rx0, ry1 - ry0];
     foamLayer ??= makeCanvas(w, h);
     if (foamLayer.width < w || foamLayer.height < h) {
       foamLayer.width = Math.max(foamLayer.width, w);
       foamLayer.height = Math.max(foamLayer.height, h);
     }
     const out = context(foamLayer);
-    out.clearRect(0, 0, w, h);
+    out.clearRect(lx, ly, lw, lh);
     const s = scratchContext(w, h);
     const layer = (
       fill: CanvasPattern,
@@ -2892,16 +2947,16 @@ export function drawWater(
     ) => {
       s.setTransform(1, 0, 0, 1, 0, 0);
       s.globalCompositeOperation = "source-over";
-      s.clearRect(0, 0, w, h);
+      s.clearRect(lx, ly, lw, lh);
       s.setTransform(1, 0, 0, 1, -x0 + ox, -y0 + oy);
       s.fillStyle = fill;
-      s.fillRect(x0 - ox, y0 - oy, w, h);
+      s.fillRect(rx0 - ox, ry0 - oy, lw, lh);
       s.setTransform(1, 0, 0, 1, 0, 0);
       s.globalCompositeOperation = "destination-in";
-      s.drawImage(mask, x0, y0, w, h, 0, 0, w, h);
+      s.drawImage(mask, rx0, ry0, lw, lh, lx, ly, lw, lh);
       s.globalCompositeOperation = "source-over";
       out.globalAlpha = alpha;
-      out.drawImage(scratch!, 0, 0, w, h, 0, 0, w, h);
+      out.drawImage(scratch!, lx, ly, lw, lh, lx, ly, lw, lh);
       out.globalAlpha = 1;
     };
     BODIES.forEach((b, n) =>
