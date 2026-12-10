@@ -1017,9 +1017,8 @@ describe("the document open's capture-chain hold", () => {
         .catch((error: unknown) => error);
       expect(refusal).toBeInstanceOf(YDocSessionUnreleasedError);
 
-      // A version switch sweeps live sessions for the paths it is about to
-      // rewrite, and this orphan is one of them.
-      await engine.settleAndCloseLiveSessionsForPath("note.md").catch(() => undefined);
+      // Pausing sync sweeps every live session, and this orphan is one of them.
+      await engine.settleAndCloseLiveSessionsForSyncPause().catch(() => undefined);
 
       for (const call of closeCalls) {
         expect(
