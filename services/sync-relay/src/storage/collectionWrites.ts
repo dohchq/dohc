@@ -68,7 +68,7 @@ import {
 } from "./personalAgents";
 import type { SqliteDb } from "./types";
 import { assertWorkspaceQuota } from "./workspaces";
-import { workspaceMemberGrantId, workspaceRoleOf } from "./workspaceMembers";
+import { workspaceRoleOf } from "./workspaceMembers";
 import { assertMemberChanges } from "../memberActions";
 
 // The same bound the relay puts on a schema it reads for an app Collection.
@@ -711,7 +711,7 @@ export function memberFolders(
           currentFile(storage, workspaceId, folder === "" ? file : `${folder}/${file}`) !== null,
       ),
     createsFolders: role.role === "admin",
-    ...(role.role === "admin" && grantId === workspaceMemberGrantId(storage, workspaceId, userId)
+    ...(role.role === "admin" && grantId === role.grantId
       ? {
           datasetFolderFor: (path: string) => {
             for (let end = path.lastIndexOf("/"); end > 0; end = path.lastIndexOf("/", end - 1)) {

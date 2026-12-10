@@ -53,11 +53,8 @@ import {
   requireLinkAppPublication,
   WHOLE_WORKSPACE,
 } from "./storage/publications";
-import {
-  getWorkspaceMembership,
-  workspaceMemberGrantId,
-  workspaceRoleOf,
-} from "./storage/workspaceMembers";
+import { getWorkspaceMembership, workspaceRoleOf } from "./storage/workspaceMembers";
+import { workspaceStanding } from "./storage/workspaceStanding";
 import { readCurrentShareGrant } from "./storage/currentShareGrant";
 import { linkWriteRefusal } from "./storage/linkEnrollment";
 import { authorizeShareGrantAction, authorizeShareAction } from "./shareAuthorization";
@@ -369,15 +366,14 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
   function grantManager(auth: AppBackendAuth, workspaceId: string): AppBackendAuth {
     current();
     if (auth.kind === "named" && auth.workspaceId === workspaceId && !auth.launch) {
-      const role = workspaceRoleOf(storage, workspaceId, auth.userId);
+      const standing = workspaceStanding(storage, workspaceId, auth.userId);
       const ownerRow = storage.db
         .prepare("SELECT owner_user_id FROM sync_relay_workspaces WHERE workspace_id=?")
         .get(workspaceId);
       if (
-        role?.role === "admin" &&
+        standing?.role === "admin" &&
         ownerRow &&
-        (auth.grantId === undefined ||
-          auth.grantId === workspaceMemberGrantId(storage, workspaceId, auth.userId))
+        (auth.grantId === undefined || auth.grantId === standing.grantId)
       )
         return { kind: "named", workspaceId, userId: String(ownerRow.owner_user_id) };
     }
@@ -396,22 +392,21 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       !auth.launch &&
       !storage.workspaceIsOwnedBy(key.workspaceId, auth.userId)
     ) {
-      const role = workspaceRoleOf(storage, key.workspaceId, auth.userId),
-        grantId = workspaceMemberGrantId(storage, key.workspaceId, auth.userId);
+      const standing = workspaceStanding(storage, key.workspaceId, auth.userId);
       if (
-        role?.role !== "admin" ||
-        !grantId ||
-        (auth.grantId !== undefined && auth.grantId !== grantId)
+        standing?.role !== "admin" ||
+        (auth.grantId !== undefined && auth.grantId !== standing.grantId)
       )
         throw new DatasetHostError(
           "not_authorized",
           "Only the Owner or an Admin can change this Collection's rules.",
         );
+      const { memberId, grantId } = standing;
       const generation = storage.getShareGrant(grantId)?.generation ?? null;
       return {
         role: "admin",
         userId: auth.userId,
-        token: JSON.stringify(["admin", role.memberId, grantId, generation]),
+        token: JSON.stringify(["admin", memberId, grantId, generation]),
       };
     }
     const authority = resolveAuthority(auth, { ...key, access: { kind: "data" } });
@@ -609,7 +604,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     }
     const paths = [candidate.appRoot, ...candidate.inputs.map((file) => file.path)];
     const resolve = (datasetId?: string) => {
-      const grantId = workspaceMemberGrantId(storage, auth.workspaceId, auth.userId);
+      const grantId = workspaceStanding(storage, auth.workspaceId, auth.userId)?.grantId;
       if (!grantId || (auth.grantId !== undefined && auth.grantId !== grantId)) throw notFound();
       return launched(
         auth,
@@ -648,10 +643,11 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     };
   }
   function memberReach(workspaceId: string, userId: string, datasetId: string | undefined) {
-    const role = workspaceRoleOf(storage, workspaceId, userId)?.role;
-    if (role === "owner") return { access: "edit" as ShareAccess, operationIds: null, token: role };
-    const grantId = workspaceMemberGrantId(storage, workspaceId, userId);
-    if (!grantId) return null;
+    const standing = workspaceStanding(storage, workspaceId, userId);
+    if (!standing) return null;
+    if (standing.role === "owner")
+      return { access: "edit" as ShareAccess, operationIds: null, token: standing.role };
+    const { grantId } = standing;
     let authority: DatasetAuthority;
     try {
       authority = named(workspaceId, grantId, userId, datasetId);
@@ -758,7 +754,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       authorUserId = String(row.owner_user_id),
       authorityRevision = Number(row.authority_revision);
     const slug = String(row.member_slug);
-    const viewerGrantId = workspaceMemberGrantId(storage, workspaceId, auth.userId);
+    const viewerGrantId = workspaceStanding(storage, workspaceId, auth.userId)?.grantId ?? null;
     if (
       (auth.grantId !== undefined && auth.grantId !== viewerGrantId) ||
       getWorkspaceMembership(storage, workspaceId)?.shareId !== row.share_id ||
@@ -1166,11 +1162,9 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       : authority;
   }
   function adminOf(auth: Extract<AppBackendAuth, { kind: "named" }>) {
-    return (
-      !auth.launch &&
-      workspaceRoleOf(storage, auth.workspaceId, auth.userId)?.role === "admin" &&
-      auth.grantId === workspaceMemberGrantId(storage, auth.workspaceId, auth.userId)
-    );
+    if (auth.launch) return false;
+    const standing = workspaceStanding(storage, auth.workspaceId, auth.userId);
+    return standing?.role === "admin" && auth.grantId === standing.grantId;
   }
   function publication(auth: AppBackendAuth, publicationId: string, reviewing = false) {
     current();
@@ -1773,13 +1767,14 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     }
     return {
       /** An active Admin acting as themselves or on their own member grant, not through a phone launch. */
-      memberAdmin: (auth: Extract<AppBackendAuth, { kind: "named" }>, workspaceId: string) =>
-        auth.workspaceId === workspaceId &&
-        adminOf({
-          ...auth,
-          grantId:
-            auth.grantId ?? workspaceMemberGrantId(storage, workspaceId, auth.userId) ?? undefined,
-        }),
+      memberAdmin: (auth: Extract<AppBackendAuth, { kind: "named" }>, workspaceId: string) => {
+        if (auth.workspaceId !== workspaceId || auth.launch) return false;
+        const standing = workspaceStanding(storage, workspaceId, auth.userId);
+        return (
+          standing?.role === "admin" &&
+          (auth.grantId === undefined || auth.grantId === standing.grantId)
+        );
+      },
       keeps: (workspaceId: string, datasetId: string) =>
         storage.db
           .prepare("SELECT 1 FROM dohc_dataset_catalog WHERE workspace_id=? AND dataset_id=?")
@@ -2512,7 +2507,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             .all(workspaceId, ...(input.memberId === undefined ? [] : [input.memberId]));
           const members = rows.slice(0, MAX_READINESS_MEMBERS).map((member) => {
             const userId = String(member.user_id),
-              grantId = workspaceMemberGrantId(storage, workspaceId, userId);
+              grantId = workspaceStanding(storage, workspaceId, userId)?.grantId;
             const identity = {
               memberId: String(member.member_id),
               name: accountName(storage, userId),
