@@ -2347,6 +2347,8 @@ function GoalPanel(props: {
       <ol>
         {steps.map((step, index) => {
           const now = index === props.step;
+          // A phone opens no files: world.json's step is done on the computer.
+          const open = AWAY && step.open?.file ? undefined : step.open;
           return (
             <li
               key={step.text}
@@ -2356,11 +2358,11 @@ function GoalPanel(props: {
               }
             >
               {phoneWords(step.text)}
-              {now && (step.open || step.answer) && (
+              {now && (open || step.answer) && (
                 <span className="island-card-actions">
-                  {step.open && !(AWAY && step.open.file) && (
-                    <button type="button" onClick={() => props.onOpen(index, step.open!)}>
-                      {AWAY && step.open.history ? "Open Things" : step.open.label}
+                  {open && (
+                    <button type="button" onClick={() => props.onOpen(index, open)}>
+                      {AWAY && open.history ? "Open Things" : open.label}
                     </button>
                   )}
                   {step.answer && answer !== step.answer && (
