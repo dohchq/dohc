@@ -41,7 +41,7 @@ import { bridge } from "../bridge";
 import { SYNC_UNCONFIRMED_ACCOUNT } from "../cloudSyncWords";
 import { ipcErrorMessage } from "../ipcError";
 import { formatChatTime, formatShortTime } from "../time";
-import { RetryRow, SecondaryButton } from "../ui/controls";
+import { RetryRow, SecondaryButton, SectionActionButton } from "../ui/controls";
 import { KindGlyph, ObjectGlyph } from "../ui/KindGlyph";
 import { PendingState } from "../ui/PendingState";
 import { StateMark } from "../ui/StateMark";
@@ -235,29 +235,6 @@ export function AboutSection(props: {
         </div>
       ) : null}
     </section>
-  );
-}
-
-export function AboutSectionAction(props: {
-  testId: string;
-  label: string;
-  icon: LucideIcon;
-  onClick: () => void;
-  disabled?: boolean;
-}) {
-  const Icon = props.icon;
-  return (
-    <button
-      type="button"
-      data-testid={props.testId}
-      aria-label={props.label}
-      title={props.label}
-      disabled={props.disabled}
-      onClick={props.onClick}
-      className="grid size-6 shrink-0 cursor-pointer place-items-center rounded text-subtle group-hover:text-muted hover:bg-hover hover:text-ink focus-visible:-outline-offset-2 disabled:pointer-events-none disabled:opacity-30"
-    >
-      <Icon size={13} aria-hidden />
-    </button>
   );
 }
 
@@ -1285,12 +1262,13 @@ export function AboutHistoryView(props: {
       onToggle={props.onToggle}
       actions={
         props.onOpenHistory ? (
-          <AboutSectionAction
+          <SectionActionButton
             testId="about-history-all"
             label="Open History"
-            icon={History}
             onClick={props.onOpenHistory}
-          />
+          >
+            <History size={13} aria-hidden />
+          </SectionActionButton>
         ) : undefined
       }
     >
@@ -2142,12 +2120,13 @@ export function AboutAccessView(props: {
       onToggle={props.onToggle}
       actions={
         props.onShare ? (
-          <AboutSectionAction
+          <SectionActionButton
             testId="about-access-share"
             label="Share file"
-            icon={Share2}
             onClick={props.onShare}
-          />
+          >
+            <Share2 size={13} aria-hidden />
+          </SectionActionButton>
         ) : undefined
       }
     >

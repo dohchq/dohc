@@ -22,7 +22,7 @@ export const ROW_PRESS = `not-disabled:not-aria-disabled:active:bg-selected ${PR
 const FILL_PRESS = `transition-[opacity,background-color] enabled:not-aria-disabled:hover:opacity-90 enabled:not-aria-disabled:active:opacity-100 ${PRESS}`;
 const primaryButtonClass = `h-fit min-h-8 rounded-md py-1 bg-accent px-3 text-[13px] font-medium text-bg ${FILL_PRESS} enabled:not-aria-disabled:active:bg-accent-press disabled:cursor-not-allowed disabled:bg-line disabled:text-subtle`;
 const secondaryButtonClass = `h-fit min-h-8 rounded-md py-1 border border-line bg-transparent px-3 text-[13px] text-muted transition-colors ${PRESS} enabled:hover:bg-hover enabled:hover:text-ink enabled:not-aria-disabled:active:bg-selected enabled:not-aria-disabled:active:text-ink disabled:text-subtle`;
-const iconButtonClass = `grid size-6 place-items-center rounded-md text-subtle transition-colors ${PRESS} hover:bg-hover hover:text-ink enabled:not-aria-disabled:active:bg-selected enabled:not-aria-disabled:active:text-ink disabled:pointer-events-none disabled:opacity-40`;
+const iconButtonClass = `grid size-6 place-items-center rounded-md text-subtle transition-colors ${PRESS} hover:bg-hover hover:text-ink enabled:not-aria-disabled:active:bg-selected enabled:not-aria-disabled:active:text-ink disabled:pointer-events-none disabled:opacity-40 aria-pressed:bg-selected aria-pressed:text-ink`;
 const ghostButtonClass = `inline-flex h-6 items-center gap-2 whitespace-nowrap rounded-md px-2 text-[12px] text-muted transition-colors ${PRESS} enabled:hover:bg-hover enabled:hover:text-ink enabled:not-aria-disabled:active:bg-selected enabled:not-aria-disabled:active:text-ink disabled:text-subtle`;
 // The ghost recipe at the default button height, for a page's toolbar beside
 // a PrimaryButton. Pressed, it takes the selected fill, as an active row does.
@@ -117,6 +117,26 @@ export const IconButton = forwardRef<HTMLButtonElement, NativeButtonProps>(funct
       ref={ref}
       type={type ?? "button"}
       className={cx(iconButtonClass, className)}
+      {...rest}
+    />
+  );
+});
+
+/**
+ * The action a section header offers on the right, always visible so a new
+ * user can find it. It brightens while the pointer is over its `group` header.
+ */
+export const SectionActionButton = forwardRef<
+  HTMLButtonElement,
+  NativeButtonProps & { label: string; testId?: string }
+>(function SectionActionButton({ label, testId, className, ...rest }, ref) {
+  return (
+    <IconButton
+      ref={ref}
+      data-testid={testId}
+      aria-label={label}
+      title={label}
+      className={cx("shrink-0 group-hover:text-muted focus-visible:-outline-offset-2", className)}
       {...rest}
     />
   );

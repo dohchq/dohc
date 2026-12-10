@@ -453,8 +453,9 @@ describe("History timeline changes", () => {
     expect(actor.getAttribute("title")).toBe("Margaret Okonkwo-Fitzgerald");
     expect(shrinkOf(actor)).toBeGreaterThanOrEqual(STEP);
     expect(actor.className).not.toContain("max-w-");
-    const base = within(open).getByText("product-planning-notes");
-    expect(base.className).toContain("truncate");
+    const start = within(open).getByText("product-planning-");
+    expect(start.className).toContain("truncate");
+    expect(within(open).getByText("notes").className).toContain("shrink-0");
     expect(open.textContent).not.toContain(".md");
     const folder = within(open).getByTestId("engine-moment-folder");
     expect(folder.textContent).toBe("work/clients");
@@ -466,7 +467,7 @@ describe("History timeline changes", () => {
 
     // A summary that does not name the file gives way first, cut at its end.
     const summarized = row({ summary: "Added the ferry times" });
-    expect(within(summarized).getByText("product-planning-notes")).toBeTruthy();
+    expect(within(summarized).getByText("product-planning-")).toBeTruthy();
     const summary = within(summarized).getByTestId("engine-moment-summary");
     expect(summary.textContent).toBe("Added the ferry times");
     expect(shrinkOf(summary) / shrinkOf(actor)).toBeGreaterThanOrEqual(STEP);
@@ -484,7 +485,7 @@ describe("History timeline changes", () => {
     // Its trailing space stays; `truncate`'s nowrap would drop it.
     expect(verb!.className).not.toContain("truncate");
     expect(fileName!.className).toContain("text-ink");
-    expect(fileName!.firstElementChild!.textContent).toBe("product-planning-notes");
+    expect(fileName!.textContent).toBe("product-planning-notes");
     const moved = row({ summary: "Moved product-planning-notes.md to the archive" });
     const [, , rest] = [...within(moved).getByTestId("engine-moment-summary").children];
     expect(rest!.textContent).toBe(" to the archive");

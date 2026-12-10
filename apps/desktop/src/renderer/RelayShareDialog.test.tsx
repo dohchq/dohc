@@ -821,10 +821,11 @@ describe("RelayShareDialog", () => {
     );
     const title = screen.getByRole("heading", { level: 2 });
     expect(title.textContent).toBe("Share quarterly-product-plan.csv");
+    expect(title.getAttribute("aria-label")).toBe("Share quarterly-product-plan.csv");
     expect(within(title).getByTitle("docs/2026/quarterly-product-plan.csv").textContent).toBe(
       "quarterly-product-plan.csv",
     );
-    expect(within(title).getByText(".csv")).toBeTruthy();
+    expect(within(title).getByText("-plan.csv")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
 
     view.rerender(

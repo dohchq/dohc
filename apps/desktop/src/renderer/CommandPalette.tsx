@@ -426,6 +426,8 @@ export function CommandPalette(props: {
                     <button
                       type="button"
                       aria-label={command.ariaLabel}
+                      // The row cuts a long name; the pointer reads all of it.
+                      title={command.ariaLabel}
                       data-active={index === selected || undefined}
                       // A result Tab reaches becomes the selected one, so its fill
                       // shows focus without a halo, as the arrows' does.

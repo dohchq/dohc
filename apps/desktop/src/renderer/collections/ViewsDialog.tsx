@@ -206,7 +206,6 @@ export function ViewsDialog(props: {
                 </SecondaryButton>
                 <SecondaryButton
                   aria-label={`Delete view ${view.name}`}
-                  className="text-danger hover:text-danger"
                   disabled={pending}
                   onClick={() => void remove(view.name)}
                 >

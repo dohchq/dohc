@@ -510,6 +510,18 @@ describe("OpenSharedView defaults for a pasted code", () => {
     expect(modeHelp()).toBe("Opens as its own editable workspace.");
   });
 
+  it("moves the choice with the arrow keys, and only the chosen half takes Tab", async () => {
+    const user = userEvent.setup();
+    await paste(received("view"));
+
+    const mount = screen.getByTestId("open-share-mode-mount");
+    mount.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(modeChecked("separate")).toBe("true");
+    expect(document.activeElement).toBe(screen.getByTestId("open-share-mode-separate"));
+    expect(mount.tabIndex).toBe(-1);
+  });
+
   it("asks again for a code entered again after its lookup failed, and then defaults Edit to Open separately", async () => {
     bridgeMock.getRelayReceivedShare
       .mockRejectedValueOnce(new Error("offline"))

@@ -20,7 +20,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { prefersReducedMotion } from "../reducedMotion";
+import { EASE, MOTION, prefersReducedMotion } from "../reducedMotion";
 
 // A tab's name in the strip. The start surface's Recent uses it too, so the
 // two always agree.
@@ -40,8 +40,6 @@ const SPLIT_RIGHT = COMMAND_ROWS["new-editor-group-right"].label;
 const CORNER_RADIUS = 8;
 const MORPH_RANGE = 20;
 const DRAG_THRESHOLD = 4;
-const SETTLE_MS = 160;
-const SETTLE_EASING = "cubic-bezier(0.2, 0.8, 0.3, 1)";
 
 export function cornerRadius(distance: number): number {
   return CORNER_RADIUS * Math.min(1, Math.max(0, distance / MORPH_RANGE));
@@ -354,8 +352,8 @@ function settleTab(tab: HTMLElement, visualLeft: number) {
     return;
   }
   const animation = tab.animate([{ transform: `translateX(${delta}px)` }, { transform: "none" }], {
-    duration: SETTLE_MS,
-    easing: SETTLE_EASING,
+    duration: MOTION.move,
+    easing: EASE.settle,
   });
   settling.set(tab, animation);
   animation.addEventListener("finish", () => settling.delete(tab));

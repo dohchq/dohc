@@ -50,6 +50,7 @@ import { RELAY_API_VERSION_CAUSE, type NoticeKind } from "@dohc/workspace-contra
 import { historyHeldWords, noticesWords } from "@dohc/interface-words/notices";
 import {
   DangerButton,
+  IconButton,
   ROW_PRESS,
   RetryRow,
   SecondaryButton,
@@ -417,15 +418,15 @@ function RowCorner(props: {
   onDismiss?: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
   const dismiss = props.onDismiss ? (
-    <button
-      type="button"
+    <IconButton
       data-testid={`${props.testId}-dismiss`}
       aria-label="Dismiss notice"
+      title="Dismiss notice"
       onClick={props.onDismiss}
-      className={`grid size-5 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
+      className="shrink-0"
     >
       <X size={11} aria-hidden />
-    </button>
+    </IconButton>
   ) : null;
   const wordClass = "whitespace-nowrap text-[12px] tabular-nums text-subtle";
   if (props.busy) {
@@ -1373,14 +1374,14 @@ export function WorkspaceErrorToast(props: {
         )}
       </NoticeText>
       {props.onHide ? (
-        <button
-          type="button"
+        <IconButton
           aria-label={notice ? "Dismiss workspace notice" : "Dismiss workspace error"}
+          title={notice ? "Dismiss workspace notice" : "Dismiss workspace error"}
           onClick={() => props.onHide?.(error.id)}
-          className={`grid size-6 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
+          className="shrink-0"
         >
           <X size={12} aria-hidden />
-        </button>
+        </IconButton>
       ) : null}
     </ToastFrame>
   );
@@ -2815,14 +2816,14 @@ export function NoticeCenter(props: {
                       </div>
                       {details.icon}
                       {onHideSentNoticeToast ? (
-                        <button
-                          type="button"
+                        <IconButton
                           aria-label="Close"
+                          title="Close"
                           onClick={hideSentToast}
-                          className={`grid size-6 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
+                          className="shrink-0"
                         >
                           <X size={12} aria-hidden />
-                        </button>
+                        </IconButton>
                       ) : null}
                     </ToastFrame>
                   )}
@@ -2866,14 +2867,14 @@ export function NoticeCenter(props: {
                         {details.block}
                       </div>
                       {details.icon}
-                      <button
-                        type="button"
+                      <IconButton
                         aria-label="Dismiss live editing notice"
+                        title="Dismiss live editing notice"
                         onClick={() => setDismissedLiveDeliveryKey(liveDeliveryKey)}
-                        className={`grid size-6 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
+                        className="shrink-0"
                       >
                         <X size={12} aria-hidden />
-                      </button>
+                      </IconButton>
                     </ToastFrame>
                   )}
                 </WithDetails>
@@ -2917,14 +2918,14 @@ export function NoticeCenter(props: {
                       </div>
                       {details.icon}
                       {/* Closing ends the announcement; the row stays in Notices. */}
-                      <button
-                        type="button"
+                      <IconButton
                         aria-label="Dismiss live editing refusals notice"
+                        title="Dismiss live editing refusals notice"
                         onClick={() => setDismissedRefusalsKey(refusalsKey)}
-                        className={`grid size-6 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
+                        className="shrink-0"
                       >
                         <X size={12} aria-hidden />
-                      </button>
+                      </IconButton>
                     </ToastFrame>
                   )}
                 </WithDetails>
@@ -2974,14 +2975,14 @@ export function NoticeCenter(props: {
                       </div>
                       {details.icon}
                       {/* Closing ends the announcement; the row stays in Notices. */}
-                      <button
-                        type="button"
+                      <IconButton
                         aria-label={`Close notice for ${declineToast.path}`}
+                        title={`Close notice for ${declineToast.path}`}
                         onClick={() => closeDecline(declineToast)}
-                        className={`grid size-6 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
+                        className="shrink-0"
                       >
                         <X size={12} aria-hidden />
-                      </button>
+                      </IconButton>
                     </ToastFrame>
                   )}
                 </WithDetails>
@@ -3021,14 +3022,14 @@ export function NoticeCenter(props: {
                       </div>
                       {details.icon}
                       {/* Closing ends the announcement; the row stays in Notices. */}
-                      <button
-                        type="button"
+                      <IconButton
                         aria-label="Close crash report notice"
+                        title="Close crash report notice"
                         onClick={props.onReadCrashReport}
-                        className={`grid size-6 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
+                        className="shrink-0"
                       >
                         <X size={12} aria-hidden />
-                      </button>
+                      </IconButton>
                     </ToastFrame>
                   )}
                 </WithDetails>

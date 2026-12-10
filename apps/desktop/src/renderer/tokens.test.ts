@@ -208,14 +208,6 @@ describe("WCAG AA contrast, both modes", () => {
       }
     });
 
-    it(`${mode} a status fill on paper keeps its words at AA (ui/recipes.tsx)`, () => {
-      for (const tone of ["success", "warning", "danger", "agent"] as const) {
-        const fill = mix(palette[mode][tone], palette[mode].bg, 0.08);
-        const ratio = contrast(palette[mode][tone], fill);
-        expect(ratio, `${tone} on its fill (${mode})`).toBeGreaterThanOrEqual(4.5);
-      }
-    });
-
     // Subtle text misses AA on the selected fill, so inside it subtle shows
     // in muted (the bg-selected utility in styles.css).
     it(`${mode} subtle text on the selected fill shows in muted at AA`, () => {

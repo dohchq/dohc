@@ -62,7 +62,7 @@ function HandoffCard(props: { title: string; onBack?: () => void; children?: Rea
     >
       <div className="flex items-center gap-2">
         {props.onBack ? (
-          <IconButton aria-label="Back" onClick={props.onBack} className="shrink-0">
+          <IconButton aria-label="Back" title="Back" onClick={props.onBack} className="shrink-0">
             <ArrowLeft size={13} aria-hidden />
           </IconButton>
         ) : null}

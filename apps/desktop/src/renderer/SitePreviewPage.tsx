@@ -1395,7 +1395,7 @@ export function SitePreviewPage(props: {
                   aria-pressed={inspectorOpen}
                   title={`Inspect data (${shortcutText("app-inspect", bridge().platform)})`}
                   onClick={toggleInspector}
-                  className={`size-7 ${inspectorOpen ? "bg-selected text-ink" : ""}`}
+                  className="size-7"
                 >
                   <Terminal size={13} aria-hidden />
                 </IconButton>

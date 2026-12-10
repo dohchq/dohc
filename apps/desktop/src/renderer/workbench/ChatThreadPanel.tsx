@@ -20,7 +20,7 @@ import {
 } from "../../ipc/bridgeContract";
 import type { MentionCandidate } from "@dohc/workspace-contracts/chat-mentions";
 import { formatClock, formatRunDuration, formatShortTime, sameChatDay } from "../time";
-import { PRESS, SecondaryButton } from "../ui/controls";
+import { IconButton, PRESS, SecondaryButton } from "../ui/controls";
 import { ChatAvatar, useAgentInk } from "./ChatAvatar";
 import { ChatMarkdown } from "./ChatMarkdown";
 import {
@@ -596,28 +596,28 @@ export function ChatThreadPanel(props: {
         className={`flex shrink-0 items-center gap-2 border-b border-line ${props.narrow ? "h-11 px-2" : "h-12 pl-4 pr-3"}`}
       >
         {props.narrow ? (
-          <button
-            type="button"
+          <IconButton
             data-testid={`${props.testIdPrefix}-thread-back`}
             aria-label="Back to the conversation"
+            title="Back to the conversation"
             onClick={props.onClose}
-            className="grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-hover hover:text-ink"
+            className="size-7 shrink-0"
           >
             <ChevronLeft size={16} aria-hidden />
-          </button>
+          </IconButton>
         ) : null}
         <h2 className="m-0 shrink-0 text-[14px] font-semibold text-ink">Thread</h2>
         <span className="min-w-0 truncate text-[12px] text-subtle">{props.place}</span>
         {props.narrow ? null : (
-          <button
-            type="button"
+          <IconButton
             data-testid={`${props.testIdPrefix}-thread-close`}
             aria-label="Close thread"
+            title="Close thread"
             onClick={props.onClose}
-            className="ml-auto grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-hover hover:text-ink"
+            className="ml-auto size-7 shrink-0"
           >
             <X size={16} aria-hidden />
-          </button>
+          </IconButton>
         )}
       </header>
       {props.banner}

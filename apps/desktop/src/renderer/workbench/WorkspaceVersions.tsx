@@ -1803,7 +1803,6 @@ function ConflictResolver(props: {
                 data-testid="version-conflict-keep-current"
                 disabled={busy}
                 onClick={() => void resolve({ kind: "keep-current" })}
-                className="px-2"
               >
                 {labels.keepCurrent}
               </SecondaryButton>
@@ -1820,7 +1819,6 @@ function ConflictResolver(props: {
                 data-testid="version-conflict-keep-incoming"
                 disabled={busy}
                 onClick={() => void resolve({ kind: "keep-incoming" })}
-                className="px-2"
               >
                 {labels.keepIncoming}
               </SecondaryButton>
@@ -1885,7 +1883,6 @@ function ConflictResolver(props: {
                   data-testid="version-conflict-apply-combined"
                   disabled={busy}
                   onClick={() => void resolve({ kind: "keep-combined", text: combined ?? "" })}
-                  className="px-2"
                 >
                   Use this combined copy
                 </PrimaryButton>
@@ -1997,7 +1994,6 @@ function ConflictList(props: {
             data-testid="conflict-list-show-more"
             disabled={loadingMore}
             onClick={loadMore}
-            className="px-2"
           >
             {loadingMore ? "Loading…" : "Show more files"}
           </SecondaryButton>

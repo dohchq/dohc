@@ -2016,7 +2016,12 @@ function PublicationDialog(
             >
               {title}
             </h2>
-            <IconButton aria-label="Close" disabled={committing} onClick={props.onClose}>
+            <IconButton
+              aria-label="Close"
+              title="Close"
+              disabled={committing}
+              onClick={props.onClose}
+            >
               <X size={14} aria-hidden />
             </IconButton>
             <div className="col-span-2 col-start-2 mt-1 flex min-w-0 items-center gap-3 text-[12px] text-muted empty:hidden">
