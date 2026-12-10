@@ -8716,8 +8716,8 @@ const { startDesktopCliServer } = createDesktopCliServer({
   },
   notices: async (workspaceId) =>
     agentNotices((await noticeStore().list()).notices, workspaceSummaries(), workspaceId),
+  anyAgentRun,
   agentSetup: {
-    anyAgentRun,
     readHost: (workspaceId) => scheduleHostState(workspaceId),
     useServer: (workspaceId, generation) =>
       scheduleHostState(workspaceId, {
@@ -8738,7 +8738,6 @@ const { startDesktopCliServer } = createDesktopCliServer({
   beforeMove: moveAcceptedEdits.beforeMove,
   recordShareMove,
   updates: {
-    anyAgentRun,
     check: () => updateActions.check(),
     download: () => updateActions.download(),
     install: () => updateActions.install(),

@@ -341,6 +341,7 @@ function fixture(
     agentRunUndo: createAgentRunUndoActions(agentRunUndoDependencies),
     workspaceVersions: createWorkspaceVersionActions(workspaceVersionDependencies),
     notices: vi.fn(async () => []),
+    anyAgentRun: vi.fn(() => false),
     heldChanges: { change: vi.fn(async () => null) },
     reads: {
       chatFileMentions: vi.fn(async () => null),

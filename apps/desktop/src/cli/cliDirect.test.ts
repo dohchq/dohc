@@ -110,9 +110,9 @@ function makeHarness(
     dispatchedRunSecret: () => null,
     agentWriteRunId: () => null,
     agentRunWorkspace: () => undefined,
+    anyAgentRun: vi.fn(() => running),
     connectedAgent: async () => null,
     updates: {
-      anyAgentRun: vi.fn(() => running),
       check: vi.fn(async () => {
         throw new Error("unused");
       }),
