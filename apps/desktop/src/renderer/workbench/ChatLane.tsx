@@ -5,20 +5,15 @@ import type {
   ChatChannelRecord,
   ChatDecisionRecord,
   ChatRunRecord,
-  ChatDispatchStateForThreadResult,
   ChatMessageRecord,
+  WorkspaceHeadingRecord,
 } from "../../ipc/bridgeContract";
 import {
   extractChatFileReferences,
   type MentionCandidate,
 } from "@dohc/workspace-contracts/chat-mentions";
-import {
-  CHAT_DISPATCH_POST_THREADS_MAX,
-  type WorkspaceHeadingRecord,
-} from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
-import { withErrorWords } from "../../ipc/errorWords";
 import {
   MessageGoneLine,
   type ChatMessageListHandle,
@@ -29,7 +24,6 @@ import { FailedRunLine, failedRunEnd, WaitingLine, type ChatWorking } from "./Ch
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
 import { ThreadedChat } from "./ThreadedChat";
 import { useMessageDelete } from "./messageDelete";
-import { useReactions } from "./reactionStore";
 import {
   MentionComposer,
   type AddMessageFiles,
@@ -57,9 +51,9 @@ import { agentChatIdentity, type SettingsAgent } from "./agentChat";
 import { focusMessage, TARGET_FLASH_MS } from "./landOnMessage";
 import { WorkStatus } from "./WorkCard";
 import { neutralPresentation } from "./actorPresentation";
-import { compareMessageOrder } from "@dohc/workspace-contracts/chat-order";
 import { answerPlace } from "@dohc/workspace-contracts/conversation";
-import { keepChatView, type ChatViewCache } from "./chatViewCache";
+import type { ChatViewCache } from "./chatViewCache";
+import { useChatThreadView } from "./chatThreadView";
 
 // The change to a Collection's rules a message asks a person to apply.
 const changeFileOf = (message: ChatMessageRecord) =>
@@ -68,47 +62,15 @@ const changeFileOf = (message: ChatMessageRecord) =>
       attachment.pathHint !== undefined && COLLECTION_CHANGE_FILE.test(attachment.pathHint),
   )?.pathHint;
 
-type PaintedLane = {
-  // The conversation's threads, oldest first.
-  laneIds: string;
-  // Each one's revision.
-  revisions: string;
-  // An agent DM's earlier posts, by id, last change and size.
-  postsKey: string;
-  // A run ends without a new message, so its details repaint when the run changes.
-  liveRunId: string | null;
-  // How many messages each conversation thread held when painted, to mark read.
-  read: readonly { threadId: string; messageCount: number }[];
-  readState: "retry" | "pending" | "done";
-};
-
-export interface LaneView {
-  laneIds: readonly string[];
-  postThreadIds: readonly string[];
-  messages: ChatMessageRecord[];
-  decisions: ChatDecisionRecord[];
-  runs: Readonly<Record<string, ChatRunRecord>>;
-}
-
-const byAge = (
-  left: { createdAtMs: number; id: string },
-  right: { createdAtMs: number; id: string },
-) => left.createdAtMs - right.createdAtMs || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
-
-function postAsThread(messages: readonly ChatMessageRecord[]): ChatMessageRecord[] {
-  const first = messages[0];
-  if (!first) return [];
-  return messages.map((message, at) =>
-    at === 0 || message.parentMessageId ? message : { ...message, parentMessageId: first.id },
-  );
-}
+const NO_IDS: readonly string[] = [];
+const NO_MESSAGES: ChatMessageRecord[] = [];
+const NO_DECISIONS: ChatDecisionRecord[] = [];
+const NO_RUNS: Readonly<Record<string, ChatRunRecord>> = {};
 
 // A conversation: a group's chat lane or an agent DM. The lane shows every
 // chat-lane thread of the group, since two devices can each start one before
 // they sync; a new message goes on in the oldest. The first message starts
 // it. Any message can start a thread, which opens beside the conversation.
-// Every response is guarded by the mount token so a slow answer for a group
-// the user left never repaints the one they opened.
 export function ChatLane(props: {
   workspaceId: string;
   channel: ChatChannelRecord;
@@ -163,48 +125,43 @@ export function ChatLane(props: {
   // What each conversation last showed. This one shows its own until it reads again.
   viewCache?: ChatViewCache | null;
 }) {
-  const [shownAtMount] = useState(() => props.viewCache?.lanes.get(props.channel.id) ?? null);
+  const { workspaceId, onError, focusMessageId } = props;
+  const channelId = props.channel.id;
+  const agentDm = props.channel.kind === "agent";
+  const chatAgentId = agentDm ? props.channel.agentId : undefined;
+  const dispatchPaused = props.dispatchPaused === true;
+  const view = useChatThreadView({
+    workspaceId,
+    scope: { lane: channelId, withPosts: agentDm },
+    viewCache: props.viewCache,
+    computerPaused: dispatchPaused,
+    revision: props.revision,
+    focusMessageId,
+    retryWords: `dohc could not start ${props.agentName ?? "your agent"}'s run again.`,
+    onError,
+    onThreadRead: props.onThreadRead,
+  });
+  const { show, refresh, stop, resume, retryRun, readAgain } = view;
+  const { loading, failed, gone, dispatch, firstUnreadMessageId } = view;
+  const { stopping, resuming, retrying } = view.busy;
   // The conversation's threads, oldest first. A new message goes in the first.
-  const [laneIds, setLaneIds] = useState<readonly string[]>(shownAtMount?.laneIds ?? []);
+  const laneIds = view.shown?.laneIds ?? NO_IDS;
   const threadId = laneIds[0] ?? null;
-  const [postThreadIds, setPostThreadIds] = useState<readonly string[]>(
-    shownAtMount?.postThreadIds ?? [],
-  );
-  const [messages, setMessages] = useState<ChatMessageRecord[]>(shownAtMount?.messages ?? []);
-  const [decisions, setDecisions] = useState<ChatDecisionRecord[]>(shownAtMount?.decisions ?? []);
-  const [runs, setRuns] = useState<Readonly<Record<string, ChatRunRecord>>>(
-    shownAtMount?.runs ?? {},
-  );
-  // The channel the messages above were read for.
-  const [shownFor, setShownFor] = useState<string | null>(shownAtMount ? props.channel.id : null);
-  const reactions = useReactions();
-  const [loading, setLoading] = useState(!shownAtMount);
-  const [failed, setFailed] = useState(false);
-  const [gone, setGone] = useState(false);
-  const reported = useRef(false);
+  const postThreadIds = view.shown?.postThreadIds ?? NO_IDS;
+  const messages = view.shown?.messages ?? NO_MESSAGES;
+  const decisions = view.shown?.decisions ?? NO_DECISIONS;
+  const runs = view.shown?.runs ?? NO_RUNS;
   const ownText = useTextDraft();
   const text = props.draft?.text ?? ownText;
   const [ownPoll, setOwnPoll] = useState<ComposerPollDraft | null>(null);
   const poll = props.draft ? props.draft.poll : ownPoll;
   const setPoll = props.draft?.onPollChange ?? setOwnPoll;
   const [sending, setSending] = useState(false);
-  const [dispatch, setDispatch] = useState<ChatDispatchStateForThreadResult | null>(null);
-  const [stopping, setStopping] = useState(false);
-  const [resuming, setResuming] = useState(false);
-  // The first message the reader had not seen when the lane opened.
-  const [firstUnreadMessageId, setFirstUnreadMessageId] = useState<string | null>(null);
+  // Every response is guarded by the mount token so a slow answer for a group
+  // the user left never repaints the one they opened.
   const token = useRef(0);
-  const loadSequence = useRef(0);
-  const loadsDone = useRef(0);
-  const onThreadRead = useRef(props.onThreadRead);
-  onThreadRead.current = props.onThreadRead;
   const listRef = useRef<ChatMessageListHandle | null>(null);
   const composerHandle = useRef<MentionComposerHandle>(null);
-  const paintedRevision = useRef<PaintedLane | null>(null);
-  const { workspaceId, onError, focusMessageId } = props;
-  const focus = useRef(focusMessageId);
-  focus.current = focusMessageId;
-  const channelId = props.channel.id;
   // Lands once per message asked for: scrolls to it, washes it and moves
   // focus to it.
   const [flashMessageId, setFlashMessageId] = useState<string | null>(null);
@@ -213,8 +170,6 @@ export function ChatLane(props: {
   onFocusLanded.current = props.onFocusLanded;
   const flashTimer = useRef(0);
   useEffect(() => () => window.clearTimeout(flashTimer.current), []);
-  const agentDm = props.channel.kind === "agent";
-  const chatAgentId = agentDm ? props.channel.agentId : undefined;
   const agentOffer = useAgentOffer({
     workspaceId,
     scope: `${workspaceId}:lane:${channelId}`,
@@ -223,283 +178,17 @@ export function ChatLane(props: {
     reach: props.workspacePath,
   });
 
-  const markRead = useCallback(
-    (painted: PaintedLane) => {
-      if (painted.readState !== "retry" || painted.read.length === 0) return;
-      const current = token.current;
-      const isCurrent = () => current === token.current && paintedRevision.current === painted;
-      painted.readState = "pending";
-      void Promise.all(
-        painted.read.map((read) =>
-          bridge().markChatThreadRead({
-            workspaceId,
-            threadId: read.threadId,
-            upToSequence: read.messageCount,
-          }),
-        ),
-      ).then(
-        () => {
-          if (!isCurrent()) return;
-          painted.readState = "done";
-          onThreadRead.current?.();
-        },
-        () => {
-          if (isCurrent()) painted.readState = "retry";
-        },
-      );
-    },
-    [workspaceId],
-  );
-
-  const revisionOf = useCallback(
-    (id: string) =>
-      bridge()
-        .getChatThreadRevision({ workspaceId, threadId: id })
-        .then((read) => read.revision),
-    [workspaceId],
-  );
-
-  const readThread = useCallback(
-    async (id: string) => {
-      const [page, reacted, polled, ran] = await Promise.all([
-        bridge().listChatMessages({ workspaceId, threadId: id }),
-        bridge().listChatReactions({ workspaceId, threadId: id }),
-        bridge().listChatThreadDecisions({ workspaceId, threadId: id }),
-        // Without an agent's runs the chat still shows.
-        bridge()
-          .chatRunRecordsForThread({ workspaceId, threadId: id })
-          .catch(() => null),
-      ]);
-      return {
-        id,
-        messages: page.messages,
-        reacted,
-        decisions: polled.decisions,
-        runs: ran?.runs ?? {},
-      };
-    },
-    [workspaceId],
-  );
-
-  const load = useCallback(
-    async (force = false) => {
-      const current = token.current;
-      const sequence = ++loadSequence.current;
-      const isCurrent = () => current === token.current && sequence === loadSequence.current;
-      const askedFor = focus.current;
-      const judge = (shown: readonly ChatMessageRecord[]) => {
-        setFailed(false);
-        reported.current = false;
-        if (askedFor === undefined || shown.some((message) => message.id === askedFor)) return;
-        setGone(true);
-        onFocusLanded.current?.(askedFor);
-      };
-      try {
-        const [listed, listedPosts] = await Promise.all([
-          bridge().listChannelThreads({ workspaceId, channelId, lane: "chat" }),
-          agentDm ? bridge().listChannelThreads({ workspaceId, channelId, lane: "posts" }) : null,
-        ]);
-        if (!isCurrent()) return;
-        const lane = [...listed.threads].sort(byAge);
-        const nextLaneIds = lane.map((each) => each.id);
-        const laneKey = nextLaneIds.join("|");
-        const posts = listedPosts?.threads ?? [];
-        const postsKey = posts
-          .map((post) => `${post.id}:${post.updatedAtMs}:${post.messageCount}`)
-          .join("|");
-        if (lane.length === 0 && posts.length === 0) {
-          paintedRevision.current = null;
-          setLaneIds([]);
-          setPostThreadIds([]);
-          setMessages([]);
-          setDecisions([]);
-          setRuns({});
-          setDispatch(null);
-          setShownFor(channelId);
-          setLoading(false);
-          judge([]);
-          return;
-        }
-        // Read the watermark before content so a concurrent write cannot be
-        // remembered as painted until its content has actually been loaded.
-        // A run can start or end without a new message, so the dispatch is
-        // read on every pass. Without it the lane shows no Stop, not no chat.
-        // A reply to an earlier post can wait for the agent too, so the one
-        // read covers the posts.
-        const postIds = posts.slice(0, CHAT_DISPATCH_POST_THREADS_MAX).map((post) => post.id);
-        const laneRest = nextLaneIds.slice(1, CHAT_DISPATCH_POST_THREADS_MAX + 1);
-        const [revisionList, nextDispatch] = await Promise.all([
-          Promise.all(nextLaneIds.map(revisionOf)),
-          bridge()
-            .chatDispatchStateForThread({
-              workspaceId,
-              threadId: nextLaneIds[0] ?? null,
-              ...(postIds.length > 0 ? { postThreadIds: postIds } : {}),
-              ...(laneRest.length > 0 ? { laneThreadIds: laneRest } : {}),
-            })
-            .catch(() => null),
-        ]);
-        if (!isCurrent()) return;
-        setDispatch(nextDispatch);
-        const nextRunId = nextDispatch?.liveRunId ?? null;
-        const revisions = revisionList.join("|");
-        const painted = paintedRevision.current;
-        if (
-          !force &&
-          askedFor === undefined &&
-          painted?.laneIds === laneKey &&
-          painted.revisions === revisions &&
-          painted.postsKey === postsKey &&
-          painted.liveRunId === nextRunId
-        ) {
-          setFailed(false);
-          reported.current = false;
-          markRead(painted);
-          return;
-        }
-        const ticket = reactions.ticket();
-        const reads = await Promise.all([
-          ...lane.map((each) => readThread(each.id)),
-          ...posts.map((post) => readThread(post.id)),
-        ]);
-        reactions.ingest(reads.map((read) => ({ threadId: read.id, ...read.reacted, ticket })));
-        if (!isCurrent()) return;
-        const laneReads = reads.slice(0, lane.length);
-        const postReads = reads.slice(lane.length);
-        if (lane.length > 0 && paintedRevision.current?.laneIds !== laneKey) {
-          // The earliest message the reader had not seen, in any of its threads.
-          const firstUnread = lane
-            .flatMap((each, at) => {
-              const unread = laneReads[at]?.messages[each.lastReadSequence];
-              return each.unreadCount > 0 && unread ? [unread] : [];
-            })
-            .sort(compareMessageOrder)[0];
-          setFirstUnreadMessageId(firstUnread?.id ?? null);
-        }
-        const next: PaintedLane = {
-          laneIds: laneKey,
-          revisions,
-          postsKey,
-          liveRunId: nextRunId,
-          read: laneReads.map((read) => ({
-            threadId: read.id,
-            messageCount: read.messages.length,
-          })),
-          readState: "retry",
-        };
-        paintedRevision.current = next;
-        setLaneIds(nextLaneIds);
-        setPostThreadIds(posts.map((post) => post.id));
-        const shown = [
-          ...postReads.flatMap((read) => postAsThread(read.messages)),
-          ...laneReads.flatMap((read) => read.messages),
-        ].sort(compareMessageOrder);
-        setMessages(shown);
-        judge(shown);
-        setDecisions(reads.flatMap((read) => read.decisions));
-        setRuns(Object.assign({}, ...reads.map((read) => read.runs)));
-        setShownFor(channelId);
-        setLoading(false);
-        markRead(next);
-        // A post shown here is read: there's nowhere else to open it.
-        posts.forEach((post, at) => {
-          const read = postReads[at];
-          if (post.unreadCount === 0 || !read) return;
-          void bridge()
-            .markChatThreadRead({
-              workspaceId,
-              threadId: post.id,
-              upToSequence: read.messages.length,
-            })
-            .then(
-              () => {
-                if (isCurrent()) onThreadRead.current?.();
-              },
-              () => {},
-            );
-        });
-      } catch (error) {
-        if (!isCurrent()) return;
-        setLoading(false);
-        setFailed(true);
-        if (reported.current) return;
-        reported.current = true;
-        onError(ipcErrorMessage(error, "dohc could not load this chat."), error, () => {
-          if (current !== token.current) return;
-          reported.current = false;
-          void load(true);
-        });
-      } finally {
-        if (sequence === loadSequence.current) loadsDone.current = sequence;
-      }
-    },
-    [agentDm, channelId, markRead, onError, reactions, readThread, revisionOf, workspaceId],
-  );
-
-  const rereadThread = useCallback(
-    async (id: string) => {
-      const painted = paintedRevision.current;
-      const at = painted?.laneIds.split("|").indexOf(id) ?? -1;
-      if (!painted || at < 0) return load(true);
-      const current = token.current;
-      const behind = loadsDone.current !== loadSequence.current;
-      const sequence = ++loadSequence.current;
-      const isCurrent = () => current === token.current && sequence === loadSequence.current;
-      try {
-        const ticket = reactions.ticket();
-        const revision = await revisionOf(id);
-        const read = await readThread(id);
-        reactions.ingest([{ threadId: id, ...read.reacted, ticket }]);
-        if (!isCurrent() || paintedRevision.current !== painted) return;
-        const next: PaintedLane = {
-          ...painted,
-          revisions: painted.revisions
-            .split("|")
-            .map((each, index) => (index === at ? String(revision) : each))
-            .join("|"),
-          read: painted.read.map((each) =>
-            each.threadId === id ? { threadId: id, messageCount: read.messages.length } : each,
-          ),
-          readState: "retry",
-        };
-        paintedRevision.current = next;
-        loadsDone.current = sequence;
-        setMessages((shown) =>
-          [...shown.filter((each) => each.threadId !== id), ...read.messages].sort(
-            compareMessageOrder,
-          ),
-        );
-        setDecisions((shown) => [
-          ...shown.filter((each) => each.threadId !== id),
-          ...read.decisions,
-        ]);
-        setRuns((shown) => ({ ...shown, ...read.runs }));
-        markRead(next);
-        if (behind) void load();
-      } catch {
-        if (isCurrent()) void load(true);
-      }
-    },
-    [load, markRead, reactions, readThread, revisionOf],
-  );
-
   // A message that saved while a later step failed. Try again reloads the
   // conversation it saved in, while this lane still shows it.
   const reportUnshown = useCallback(
     (words: string, failure: string) => {
       const current = token.current;
       onError(words, failure, () => {
-        if (current === token.current) void load(true);
+        if (current === token.current) void refresh();
       });
     },
-    [load, onError],
+    [onError, refresh],
   );
-
-  const applyResolvedDecisions = useCallback((resolved: readonly ChatDecisionRecord[]) => {
-    if (resolved.length === 0) return;
-    const byId = new Map(resolved.map((entry) => [entry.messageId, entry]));
-    setDecisions((existing) => existing.map((entry) => byId.get(entry.messageId) ?? entry));
-  }, []);
 
   // An answer whose reply saved while one or more questions stayed open.
   // Try again marks every remaining question answered with that reply, while
@@ -537,84 +226,34 @@ export function ChatLane(props: {
               }
             }
             if (current !== token.current) return;
-            applyResolvedDecisions(resolved);
-            if (resolved.length > 0) void load(true);
+            show({ decisions: resolved });
+            if (resolved.length > 0) void refresh();
             if (remaining.length > 0) report(lastError, remaining);
           })();
         });
       report(failure, answers);
     },
-    [applyResolvedDecisions, load, onError, workspaceId],
+    [onError, refresh, show, workspaceId],
   );
 
-  const viewCache = useRef(props.viewCache);
-  viewCache.current = props.viewCache;
   useEffect(() => {
-    const shown = viewCache.current?.lanes.get(channelId);
-    setLaneIds(shown?.laneIds ?? []);
-    setPostThreadIds(shown?.postThreadIds ?? []);
-    setMessages(shown?.messages ?? []);
-    setDecisions(shown?.decisions ?? []);
-    setRuns(shown?.runs ?? {});
-    setShownFor(shown ? channelId : null);
     ownText.set("");
     setOwnPoll(null);
     setSending(false);
-    setDispatch(null);
-    setStopping(false);
-    setRetrying(false);
-    setResuming(false);
-    setFirstUnreadMessageId(null);
-    setFailed(false);
-    setGone(false);
-    reported.current = false;
-    paintedRevision.current = null;
-    setLoading(!shown);
     return () => {
       token.current += 1;
     };
   }, [channelId, workspaceId]);
 
-  // Keep what this conversation shows, including the user's own sends, so its
-  // tab can show it again at once. An empty one isn't kept: its first send
-  // starts the conversation, so it waits for a read that might find one started.
-  useEffect(() => {
-    if (shownFor !== channelId || !viewCache.current) return;
-    if (laneIds.length === 0) {
-      viewCache.current.lanes.delete(channelId);
-      return;
-    }
-    keepChatView(viewCache.current.lanes, channelId, {
-      laneIds,
-      postThreadIds,
-      messages,
-      decisions,
-      runs,
-    });
-  }, [channelId, decisions, laneIds, messages, postThreadIds, runs, shownFor]);
-
-  useEffect(() => {
-    void load();
-    return () => {
-      loadSequence.current += 1;
-    };
-  }, [load, props.revision]);
-
   const judged = useRef(focusMessageId);
   useEffect(() => {
     const asked = focusMessageId !== judged.current;
     judged.current = focusMessageId;
-    if (!asked || focusMessageId === undefined) return;
-    landed.current = null;
-    setGone(false);
-    void load(true);
-  }, [focusMessageId, load]);
-
-  const readAgain = () => {
-    setLoading(shownFor !== channelId);
-    reported.current = false;
-    void load(true);
-  };
+    if (asked && focusMessageId !== undefined) landed.current = null;
+  }, [focusMessageId]);
+  useEffect(() => {
+    if (gone !== null) onFocusLanded.current?.(gone);
+  }, [gone]);
 
   useEffect(() => {
     if (
@@ -642,33 +281,6 @@ export function ChatLane(props: {
     return () => cancelAnimationFrame(frame);
   }, [flashMessageId]);
 
-  // A resume puts requests back to waiting on the busy agent, and no
-  // activity says so, so the lane reads its dispatch again.
-  const dispatchPaused = props.dispatchPaused === true;
-  const wasPaused = useRef(dispatchPaused);
-  useEffect(() => {
-    const resumed = wasPaused.current && !dispatchPaused;
-    wasPaused.current = dispatchPaused;
-    if (resumed) void load();
-  }, [dispatchPaused, load]);
-
-  useEffect(() => {
-    let queued = false;
-    let active = true;
-    const unsubscribe = bridge().onWorkspaceActivity((event) => {
-      if ((event.workspaceId !== undefined && event.workspaceId !== workspaceId) || queued) return;
-      queued = true;
-      queueMicrotask(() => {
-        queued = false;
-        if (active) void load();
-      });
-    });
-    return () => {
-      active = false;
-      unsubscribe();
-    };
-  }, [load, workspaceId]);
-
   const pending = usePendingSends();
   const conversation = `group:${channelId}`;
   const send = useCallback(() => {
@@ -695,14 +307,14 @@ export function ChatLane(props: {
   usePendingSaved((saved) => {
     const rootId = saved.conversation.startsWith("reply:") ? saved.conversation.slice(6) : null;
     if (saved.conversation !== conversation && !messages.some((each) => each.id === rootId)) return;
-    if (saved.thread) setLaneIds((ids) => (ids.length > 0 ? ids : [saved.threadId]));
     const message =
       saved.message && rootId ? { ...saved.message, parentMessageId: rootId } : saved.message;
-    if (message)
-      setMessages((existing) =>
-        existing.some((each) => each.id === message.id) ? existing : [...existing, message],
-      );
-    void rereadThread(saved.threadId);
+    show({
+      threadId: saved.threadId,
+      ...(saved.thread ? { thread: saved.thread } : {}),
+      ...(message ? { message } : {}),
+    });
+    void refresh(saved.threadId);
   });
 
   // A reply goes under the message the thread hangs from. A reply to an
@@ -727,12 +339,8 @@ export function ChatLane(props: {
         if (current !== token.current) return false;
         if (!("failure" in result)) {
           if (result.waitsForTrust) props.onAgentWaitsForTrust?.(workspaceId);
-          loadSequence.current += 1;
           const reply = post ? { ...result.message, parentMessageId: rootId } : result.message;
-          setMessages((existing) =>
-            existing.some((message) => message.id === reply.id) ? existing : [...existing, reply],
-          );
-          applyResolvedDecisions(result.resolved ?? []);
+          show({ message: reply, decisions: result.resolved ?? [] });
         }
         const resolveFailure = result.resolveFailures?.[0];
         if (answers && resolveFailure) {
@@ -749,7 +357,7 @@ export function ChatLane(props: {
           );
         } else if ("failure" in result)
           reportUnshown("Sent your reply. dohc could not show it yet.", result.failure);
-        void load(true);
+        void refresh();
         return true;
       } catch (error) {
         if (current === token.current)
@@ -758,15 +366,15 @@ export function ChatLane(props: {
       }
     },
     [
-      applyResolvedDecisions,
-      load,
       messages,
       onError,
       postThreadIds,
       props.locked,
       props.onAgentWaitsForTrust,
+      refresh,
       reportStillOpen,
       reportUnshown,
+      show,
       threadId,
       workspaceId,
     ],
@@ -828,14 +436,8 @@ export function ChatLane(props: {
         input.onSaved?.();
         if (!("failure" in result)) {
           if (result.waitsForTrust) props.onAgentWaitsForTrust?.(workspaceId);
-          loadSequence.current += 1;
           listRef.current?.scrollToEnd();
-          setMessages((existing) =>
-            existing.some((message) => message.id === result.message.id)
-              ? existing
-              : [...existing, result.message],
-          );
-          applyResolvedDecisions(result.resolved ?? []);
+          show({ message: result.message, decisions: result.resolved ?? [] });
         }
         if (result.resolveFailures && result.resolveFailures.length > 0) {
           const choiceById = new Map(
@@ -864,20 +466,20 @@ export function ChatLane(props: {
       } finally {
         if (current === token.current) {
           setSending(false);
-          void load(true);
+          void refresh();
         }
       }
     },
     [
-      applyResolvedDecisions,
-      load,
       loading,
       onError,
       props.locked,
       props.onAgentWaitsForTrust,
+      refresh,
       reportStillOpen,
       reportUnshown,
       sending,
+      show,
       workspaceId,
     ],
   );
@@ -959,15 +561,8 @@ export function ChatLane(props: {
       });
       if (current !== token.current) return;
       // A reply that saved is not posted again, so this does not throw for it.
-      if (!("failure" in result)) {
-        loadSequence.current += 1;
-        setMessages((existing) =>
-          existing.some((message) => message.id === result.message.id)
-            ? existing
-            : [...existing, result.message],
-        );
-        applyResolvedDecisions(result.resolved ?? []);
-      }
+      if (!("failure" in result))
+        show({ message: result.message, decisions: result.resolved ?? [] });
       const resolveFailure = result.resolveFailures?.[0];
       if (resolveFailure)
         onError(
@@ -976,35 +571,17 @@ export function ChatLane(props: {
         );
       else if ("failure" in result)
         reportUnshown("Sent your reply. dohc could not show it yet.", result.failure);
-      void load(true);
+      void refresh();
     },
-    [applyResolvedDecisions, load, onError, postThreadIds, reportUnshown, workspaceId],
+    [onError, postThreadIds, refresh, reportUnshown, show, workspaceId],
   );
 
   const liveRunId = dispatch?.liveRunId ?? null;
   const resumeDispatch = useCallback(
-    async (targetThreadId?: string) => {
-      if (props.locked || resuming) return;
-      const current = token.current;
-      setResuming(true);
-      try {
-        await (targetThreadId
-          ? bridge().resumeThreadDispatch({ workspaceId, threadId: targetThreadId })
-          : bridge().setChatDispatchPaused({ paused: false }));
-        if (targetThreadId && current === token.current) void load();
-      } catch (error) {
-        if (current === token.current)
-          onError(
-            targetThreadId
-              ? ipcErrorMessage(error, "dohc could not resume agent replies.")
-              : withErrorWords("dohc could not resume agent replies on this computer.", error),
-            error,
-          );
-      } finally {
-        if (current === token.current) setResuming(false);
-      }
+    (targetThreadId?: string) => {
+      if (!props.locked) void resume(targetThreadId);
     },
-    [load, onError, props.locked, resuming, workspaceId],
+    [props.locked, resume],
   );
   const computerPausedStrip =
     dispatchPaused &&
@@ -1025,49 +602,10 @@ export function ChatLane(props: {
     [dispatch?.pausedOtherThreadIds, postThreadIds],
   );
   const stopRun = useCallback(async () => {
-    if (liveRunId === null || stopping) return;
-    const current = token.current;
-    setStopping(true);
-    try {
-      await bridge().stopAgentRun({ workspaceId, runId: liveRunId });
-      if (current !== token.current) return;
-      // Stop leaves with the strip, so the reader goes on in the composer.
-      composerHandle.current?.focus();
-      void load();
-    } catch (error) {
-      if (current === token.current)
-        onError(ipcErrorMessage(error, "dohc could not stop this agent run."), error);
-    } finally {
-      if (current === token.current) setStopping(false);
-    }
-  }, [liveRunId, load, onError, stopping, workspaceId]);
-
-  // Try again on an eligible failed run puts its request back in
-  // line. The failure's own Try again only asks again: the run's update
-  // refreshes the conversation.
+    // Stop leaves with the strip, so the reader goes on in the composer.
+    if (await stop()) composerHandle.current?.focus();
+  }, [stop]);
   const failedRun = dispatch?.failedRun ?? null;
-  const [retrying, setRetrying] = useState(false);
-  const retryRun = useCallback(async () => {
-    if (!failedRun?.retryable || retrying || threadId === null) return;
-    const current = token.current;
-    const input = { workspaceId, threadId, runId: failedRun.runId };
-    const failed = (error: unknown) =>
-      withErrorWords(`dohc could not start ${props.agentName ?? "your agent"}'s run again.`, error);
-    setRetrying(true);
-    try {
-      await bridge().retryStoppedRun(input);
-      if (current === token.current) void load();
-    } catch (error) {
-      if (current !== token.current) return;
-      const again = () =>
-        void bridge()
-          .retryStoppedRun(input)
-          .catch((retryError: unknown) => onError(failed(retryError), retryError, again));
-      onError(failed(error), error, again);
-    } finally {
-      if (current === token.current) setRetrying(false);
-    }
-  }, [failedRun, load, onError, props.agentName, retrying, threadId, workspaceId]);
 
   // The agent at work on this computer. Its answer lands in the thread it was
   // asked in, or at the end of the conversation. Anyone who can post here can
@@ -1114,8 +652,7 @@ export function ChatLane(props: {
   // Reactions live with each message's own thread: the conversation's, or an
   // earlier post's.
   const reactionThreads = useMemo(() => [...laneIds, ...postThreadIds], [laneIds, postThreadIds]);
-  const reactionViews = reactionThreads.map((id) => reactions.view(id));
-  const viewerAuthorId = reactionViews.find((view) => view.viewerAuthorId)?.viewerAuthorId ?? "";
+  const { viewerAuthorId } = view.reactions;
   // Only a Group's messages can be deleted: not General's, an agent's or a DM's.
   const messageDelete = useMessageDelete({
     workspaceId,
@@ -1123,20 +660,12 @@ export function ChatLane(props: {
     enabled: isWorkspaceGroup(props.channel.wireId ?? null, props.channel.kind),
   });
   const reactionControls: ChatReactionControls | undefined =
-    reactionViews.length > 0
+    reactionThreads.length > 0
       ? {
-          // One thread keeps its list as it is, so rows only redraw on a change.
-          reactions:
-            reactionViews.length === 1
-              ? reactionViews[0]!.reactions
-              : reactionViews.flatMap((view) => view.reactions),
+          reactions: view.reactions.reactions,
           viewerAuthorId,
           readOnly: props.locked,
-          onToggle: (input) => {
-            const target = messages.find((message) => message.id === input.messageId)?.threadId;
-            if (!viewerAuthorId || !target) return;
-            reactions.toggle({ ...input, threadId: target, viewerAuthorId, onError });
-          },
+          onToggle: view.reactions.toggle,
         }
       : undefined;
 
@@ -1337,7 +866,7 @@ export function ChatLane(props: {
               testIdPrefix="chats-lane"
               locked={props.locked}
               resuming={resuming}
-              onResume={() => void resumeDispatch(message.threadId)}
+              onResume={() => resumeDispatch(message.threadId)}
             />
           ) : null}
         </>
@@ -1406,7 +935,7 @@ export function ChatLane(props: {
                 testIdPrefix="chats-lane"
                 locked={props.locked}
                 resuming={resuming}
-                onResume={() => void resumeDispatch(pausedLaneThreadId)}
+                onResume={() => resumeDispatch(pausedLaneThreadId)}
               />
             ) : null}
           </>
@@ -1418,7 +947,7 @@ export function ChatLane(props: {
               computer
               locked={props.locked}
               resuming={resuming}
-              onResume={() => void resumeDispatch()}
+              onResume={() => resumeDispatch()}
             />
           ) : null
         }

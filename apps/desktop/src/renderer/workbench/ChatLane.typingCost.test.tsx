@@ -9,6 +9,7 @@ import { ChatLane } from "./ChatLane";
 import { bridgeMock, channel, message, thread } from "./ChatsView.testHarness";
 import { PendingSendsProvider } from "./pendingSends";
 import { ReactionStoreProvider } from "./reactionStore";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 
 // ChatLane calls this hook once per render of its whole body.
 vi.mock("./AgentOffer", { spy: true });
@@ -29,20 +30,22 @@ describe("Group chat lane typing", () => {
     bridgeMock.listChatMessages.mockResolvedValue({ messages: [message({ body: "Old message" })] });
     bridgeMock.markChatThreadRead.mockResolvedValue(undefined);
     render(
-      <ReactionStoreProvider workspaceId="workspace-a">
-        <PendingSendsProvider workspaceId="workspace-a">
-          <ChatLane
-            workspaceId="workspace-a"
-            channel={channel({ id: "channel-1", type: "chat", kind: "channel" })}
-            locked={false}
-            mentionCandidates={[]}
-            onError={vi.fn()}
-            onThreadRead={vi.fn()}
-            revision={0}
-            dispatchPaused={false}
-          />
-        </PendingSendsProvider>
-      </ReactionStoreProvider>,
+      <WorkspaceSessionProvider workspaceId="workspace-a">
+        <ReactionStoreProvider workspaceId="workspace-a">
+          <PendingSendsProvider workspaceId="workspace-a">
+            <ChatLane
+              workspaceId="workspace-a"
+              channel={channel({ id: "channel-1", type: "chat", kind: "channel" })}
+              locked={false}
+              mentionCandidates={[]}
+              onError={vi.fn()}
+              onThreadRead={vi.fn()}
+              revision={0}
+              dispatchPaused={false}
+            />
+          </PendingSendsProvider>
+        </ReactionStoreProvider>
+      </WorkspaceSessionProvider>,
     );
     const composer = (await screen.findByTestId("chats-lane-composer")) as HTMLTextAreaElement;
     await screen.findByText("Old message");

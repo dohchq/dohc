@@ -1,5 +1,5 @@
 import type { ChannelSnapshot, ThreadView } from "./ChatsView";
-import type { LaneView } from "./ChatLane";
+import type { ChatThreadShown } from "./chatThreadView";
 import type { PersonalFeed } from "./usePersonalChatFeed";
 
 export type GroupLane = "posts" | "chat";
@@ -14,7 +14,7 @@ export interface ChatViewCache {
   // By thread id.
   threads: Map<string, ThreadView>;
   // By channel id.
-  lanes: Map<string, LaneView>;
+  lanes: Map<string, ChatThreadShown>;
   // By channel id.
   groupLanes: Map<string, GroupLane>;
   home: PersonalFeed | null;

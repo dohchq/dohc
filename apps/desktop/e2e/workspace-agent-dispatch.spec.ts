@@ -143,17 +143,26 @@ test("Add an agent in Chats opens the Settings sheet, each installed tool replie
   }
 });
 
-type RunnerMode = "report" | "silent-fail" | "ask" | "multi-ask" | "write-report" | "react";
+type RunnerMode =
+  | "report"
+  | "silent-fail"
+  | "ask"
+  | "multi-ask"
+  | "write-report"
+  | "react"
+  | "hold";
 
-function runnerCommand(mode: RunnerMode): string {
-  return `node "${fakeRunner.replaceAll('"', '\\"')}" ${mode}`;
+function runnerCommand(mode: RunnerMode, ...args: string[]): string {
+  const quoted = (value: string) => `"${value.replaceAll('"', '\\"')}"`;
+  return [`node ${quoted(fakeRunner)} ${mode}`, ...args.map(quoted)].join(" ");
 }
 
 async function seedRunnerSettings(
   temp: Pick<TempWorkspace, "homeDir">,
   mode: RunnerMode,
+  ...args: string[]
 ): Promise<string> {
-  const command = runnerCommand(mode);
+  const command = runnerCommand(mode, ...args);
   const settings: DesktopUserSettings = {
     ...DEFAULT_USER_SETTINGS,
     profile: { preferredName: "Sam" },
@@ -254,6 +263,33 @@ test("the agent dispatches a fresh successful run for each human message", async
     await expect(agentReplies).toHaveCount(2);
     await expect(page.getByTestId("chats-lane-message")).toHaveCount(4);
     await expect(agentReplies.nth(1).getByTestId("chats-lane-agent-badge")).toHaveText("Agent");
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
+test("Stop in the agent's chat ends its live run and returns to the composer", async () => {
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    await seedWorkspaceManifest(temp, "agent-dispatch-stop-e2e");
+    // The runner holds until dohc ends its run, so Stop stays until pressed.
+    await seedRunnerSettings(temp, "hold", join(temp.baseDir, "held-run.json"));
+    desktop = await launchDesktopApp({ workspace: temp });
+    await openWorkspaceFromFirstRun(desktop.page, temp);
+    await trustOpenWorkspace(desktop);
+    const page = desktop.page;
+    await openMyAgent(page);
+
+    const composer = page.getByTestId("chats-lane-composer");
+    await composer.fill("keep working");
+    await composer.press("Enter");
+    const stop = page.getByTestId("chats-lane-stop-agent-run");
+    await expect(stop).toBeVisible();
+
+    await stop.click();
+    await expect(stop).toHaveCount(0);
+    await expect(composer).toBeFocused();
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
