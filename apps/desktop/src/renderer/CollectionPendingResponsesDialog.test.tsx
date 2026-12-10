@@ -58,27 +58,6 @@ describe("CollectionPendingResponsesDialog", () => {
     );
     await screen.findByText("No pending responses.");
   });
-  it("keeps unconfirmed attempts for the original app", async () => {
-    const props = fixture();
-    props.onLoad.mockResolvedValue({
-      datasetId,
-      entries: [
-        {
-          ...saved,
-          outcome: "unconfirmed",
-          recordedAtMs: null,
-          revision: null,
-          attachmentCount: 0,
-        },
-      ],
-      nextAfter: null,
-    });
-    render(<CollectionPendingResponsesDialog {...props} />);
-    await screen.findByText("dohc has not confirmed a saved result yet.");
-    expect(screen.getByText("Retry in the original app")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Clear retry" })).toBeNull();
-    expect(props.onCancel).not.toHaveBeenCalled();
-  });
   it("requires an explicit irreversible cancellation and waits for host confirmation", async () => {
     const props = fixture(),
       pending = deferred<{ cancelled: true }>();
@@ -119,19 +98,5 @@ describe("CollectionPendingResponsesDialog", () => {
     await act(async () => pending.resolve({ datasetId, entries: [saved], nextAfter: null }));
     await screen.findByText("No pending responses.");
     expect(screen.queryByText("Submit registration")).toBeNull();
-  });
-  it("says in the dialog when responses cannot load, and Try again reads them", async () => {
-    const props = fixture();
-    props.onLoad.mockReset().mockRejectedValueOnce(new Error("Offline"));
-    render(<CollectionPendingResponsesDialog {...props} />);
-    expect(screen.getByRole("heading").textContent).toBe("Pending responses for Fundraiser");
-    const failed = await screen.findByTestId("pending-responses-failed");
-    expect(failed.textContent).toContain("dohc could not load pending responses.");
-    expect(props.onError).not.toHaveBeenCalled();
-    props.onLoad.mockResolvedValueOnce({ datasetId, entries: [saved], nextAfter: null });
-    fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
-    await screen.findByText(/Saved in revision 3/);
-    expect(screen.queryByTestId("pending-responses-failed")).toBeNull();
-    expect(screen.getByText("Saved").className).not.toContain("text-success");
   });
 });

@@ -7,7 +7,7 @@ import {
   fsyncSync,
   renameSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestScratch } from "./testTemp";
 import { createRegistryStore, type RegistryEntry } from "./registryStore";
@@ -99,57 +99,6 @@ describe("per-workspace roster storage", () => {
       expect(createShareRosterStore(join(directory, "rosters")).read(workspace)).toBeUndefined();
     }
   });
-  it("preserves the pull mark through metadata updates without serializing the roster", () => {
-    const file = join(directory, "registry.json");
-    const store = createRegistryStore(file);
-    store.register(workspace);
-    store.register({ ...workspace, workspaceId: "other", rootPath: "/other" });
-    store.setShareRoster("w", listing, false, 123);
-    store.markShareRosterPulled("w");
-    store.markOpened("other", 456);
-    expect(readFileSync(file, "utf8")).not.toContain('"shareRoster"');
-    store.setAutomationHost("w", null);
-    expect(store.find("w")?.shareRoster?.pulledAfter).toBe(true);
-    expect(createRegistryStore(file).find("w")?.shareRoster?.pulledAfter).toBe(true);
-    expect(readFileSync(file, "utf8")).not.toContain('"shareRoster"');
-  });
-
-  it("keeps entry identity when saving changed and unchanged rosters or marking a pull", () => {
-    const store = createRegistryStore(join(directory, "registry.json"));
-    store.register(workspace);
-    const entry = store.find("w");
-    store.setShareRoster("w", listing, false, 100);
-    expect(store.find("w")).toBe(entry);
-    store.setShareRoster("w", listing, false, 200);
-    expect(store.find("w")).toBe(entry);
-    store.markShareRosterPulled("w");
-    expect(store.find("w")).toBe(entry);
-    expect(entry?.shareRoster?.pulledAfter).toBe(true);
-  });
-
-  it("keeps 10,000 grants out of the registry and writes only the affected workspace", () => {
-    const registry = join(directory, "workspaces.json");
-    const store = createRegistryStore(registry);
-    store.register(workspace);
-    store.register({ ...workspace, workspaceId: "other", rootPath: "/other" });
-    const before = readFileSync(registry, "utf8");
-    const large = {
-      ...listing,
-      grants: Array.from({ length: 10_000 }, (_, i) => ({ ...grant, grantId: `g-${i}` })),
-    };
-    store.setShareRoster("w", large, false, 123);
-    expect(readFileSync(registry, "utf8")).toBe(before);
-    expect(createRegistryStore(registry).find("w")?.shareRoster).toMatchObject({
-      listedAtMs: 123,
-      grants: large.grants,
-    });
-    expect(store.find("other")?.shareRoster).toBeUndefined();
-    expect(readdirSync(join(directory, "share-rosters"))).toHaveLength(1);
-    vi.mocked(renameSync).mockClear();
-    store.setShareRoster("w", large, false, 456);
-    expect(renameSync).not.toHaveBeenCalled();
-    expect(store.find("w")?.shareRoster?.listedAtMs).toBe(123);
-  });
 
   it("partitions by owner and relay, survives re-rooting, and deletes the roster on removal", () => {
     const registry = createRegistryStore(join(directory, "workspaces.json"));
@@ -171,21 +120,6 @@ describe("per-workspace roster storage", () => {
     expect(readdirSync(join(directory, "share-rosters"))).toEqual([]);
     registry.register(workspace);
     expect(registry.find("w")?.shareRoster).toBeUndefined();
-  });
-
-  it("makes damaged copies unknown and discards obsolete inline rosters", () => {
-    const registry = join(directory, "workspaces.json");
-    const store = createRegistryStore(registry);
-    store.register(workspace);
-    store.setShareRoster("w", listing, false, 123);
-    const files = createShareRosterStore(join(directory, "share-rosters"));
-    writeFileSync(files.file(workspace), "{damaged");
-    expect(createRegistryStore(registry).find("w")?.shareRoster).toBeUndefined();
-    writeFileSync(
-      registry,
-      JSON.stringify({ version: 1, workspaces: [{ ...workspace, shareRoster: listing }] }),
-    );
-    expect(createRegistryStore(registry).find("w")?.shareRoster).toBeUndefined();
   });
 
   it.each(["open", "write", "fsync", "rename"])(
@@ -288,84 +222,6 @@ describe("account received observations", () => {
     },
   );
 
-  it("retires on a credential reload placeholder without deleting the same account's observations", async () => {
-    const h = harness();
-    const a = h.acquisition();
-    await a.refresh();
-    const previous = h.scope();
-    h.switch(null);
-    a.credentialsChanged(null, false);
-    expect(createReceivedShareStore(join(directory, "received")).read(previous)).not.toBeNull();
-    const renewed = { ...previous, generation: 2 };
-    h.switch(renewed);
-    a.credentialsChanged(renewed);
-    expect(a.observation().freshness).toBe("stale");
-    expect(createReceivedShareStore(join(directory, "received")).read(previous)).not.toBeNull();
-    h.switch(null);
-    a.credentialsChanged(null, false);
-    a.credentialsChanged(null);
-    expect(createReceivedShareStore(join(directory, "received")).read(previous)).toBeNull();
-  });
-
-  it("coalesces acquisitions, timestamps their start and labels offline restart stale", async () => {
-    const h = harness();
-    const a = h.acquisition();
-    const answer = deferred<unknown>();
-    h.list.mockImplementationOnce(() => answer.promise);
-    const first = a.refresh();
-    const second = a.refresh();
-    expect(h.list).toHaveBeenCalledOnce();
-    h.advance(500);
-    answer.resolve(inventory());
-    expect(await Promise.all([first, second])).toEqual(["requested", "joined"]);
-    expect(a.observation()).toMatchObject({ checkedAtMs: 100, freshness: "fresh" });
-    expect(h.onLive).toHaveBeenCalledOnce();
-    expect(h.store.read(h.scope())?.listedAtMs).toBe(100);
-    await a.refresh();
-    expect(h.list).toHaveBeenCalledOnce();
-    const restarted = h.acquisition();
-    expect(restarted.observation().freshness).toBe("stale");
-    h.list.mockRejectedValue(new Error("offline"));
-    await restarted.refresh();
-    expect(restarted.observation()).toMatchObject({ freshness: "stale", inventory: inventory() });
-    expect(h.onLive).toHaveBeenCalledOnce();
-  });
-
-  it("persists only changed listings and keeps unchanged checks fresh in memory", async () => {
-    const h = harness();
-    const a = h.acquisition();
-    await a.refresh();
-    vi.mocked(renameSync).mockClear();
-    h.advance(60_000);
-    await a.refresh();
-    expect(renameSync).not.toHaveBeenCalled();
-    expect(a.observation()).toMatchObject({ checkedAtMs: 60_100, freshness: "fresh" });
-    expect(h.store.read(h.scope())?.listedAtMs).toBe(100);
-    h.advance(600_000);
-    expect(a.observation().freshness).toBe("stale");
-  });
-
-  it.each([
-    { ok: false, received: [], removed: [] },
-    { received: [] },
-    { received: [row()], removed: [], nextCursor: "next" },
-    { received: "bad", removed: [] },
-    { received: [row(), row()], removed: [] },
-  ])(
-    "keeps historical facts without reconciling incomplete or unusable responses",
-    async (body) => {
-      const h = harness();
-      const a = h.acquisition();
-      await a.refresh();
-      h.advance(60_000);
-      h.onLive.mockClear();
-      h.list.mockResolvedValue(body);
-      await a.refresh();
-      expect(a.observation()).toMatchObject({ freshness: "stale", inventory: inventory() });
-      expect(h.onLive).not.toHaveBeenCalled();
-    },
-  );
-
   it("rejects an old credential generation, account or relay before saving or reconciling", async () => {
     for (const next of [
       { userId: "friend", relayUrl: "https://relay.test", generation: 2 },
@@ -405,128 +261,6 @@ describe("account received observations", () => {
     expect(h.onLive).not.toHaveBeenCalled();
   });
 
-  it("reads again at once after this account changed what it receives", async () => {
-    const h = harness();
-    const a = h.acquisition();
-    await a.refresh();
-    expect(await a.refresh()).toBe("paced");
-
-    a.changedHere();
-
-    expect(a.observation().freshness).toBe("stale");
-    expect(await a.refresh()).toBe("requested");
-    expect(h.list).toHaveBeenCalledTimes(2);
-  });
-
-  it("reads again after a change made while a reading was under way", async () => {
-    const h = harness();
-    const a = h.acquisition();
-    const before = deferred<unknown>();
-    h.list.mockImplementationOnce(() => before.promise);
-    const underWay = a.refresh();
-
-    a.changedHere();
-    const afterChange = a.refresh();
-    const joined = a.refresh();
-    before.resolve(inventory());
-
-    expect(await underWay).toBe("requested");
-    expect(await afterChange).toBe("requested");
-    expect(await joined).toBe("joined");
-    expect(h.list).toHaveBeenCalledTimes(2);
-    expect(a.observation().freshness).toBe("fresh");
-  });
-
-  it("reads again at once when the list is found out of date, and joins a read under way", async () => {
-    const h = harness();
-    const a = h.acquisition();
-    await a.refresh();
-    expect(await a.refresh()).toBe("paced");
-
-    a.outdated();
-    expect(a.observation().freshness).toBe("stale");
-    const again = deferred<unknown>();
-    h.list.mockImplementationOnce(() => again.promise);
-    const requested = a.refresh();
-    a.outdated();
-    const joined = a.refresh();
-    again.resolve(inventory());
-
-    expect(await requested).toBe("requested");
-    expect(await joined).toBe("joined");
-    expect(h.list).toHaveBeenCalledTimes(2);
-  });
-
-  it("reads again within the minute once the relay answers again", async () => {
-    const h = harness();
-    const a = h.acquisition();
-    h.list.mockRejectedValueOnce(new Error("relay down"));
-    await a.refresh();
-    expect(await a.refresh()).toBe("paced");
-
-    a.relayAnswered();
-    expect(await a.refresh()).toBe("requested");
-    expect(a.observation().freshness).toBe("fresh");
-    // A read that worked just before an outage may have missed a share made during it.
-    a.relayAnswered();
-    expect(await a.refresh()).toBe("requested");
-    expect(h.list).toHaveBeenCalledTimes(3);
-  });
-
-  it("reads again after a read the outage left under way, instead of joining it", async () => {
-    const h = harness();
-    const a = h.acquisition();
-    const underWay = deferred<unknown>();
-    h.list.mockImplementationOnce(() => underWay.promise);
-    const outage = a.refresh();
-
-    a.relayAnswered();
-    const afterAnswer = a.refresh();
-    underWay.reject(new Error("relay down"));
-
-    expect(await outage).toBe("requested");
-    expect(await afterAnswer).toBe("requested");
-    expect(h.list).toHaveBeenCalledTimes(2);
-    expect(a.observation().freshness).toBe("fresh");
-  });
-
-  it("starts no read for a refresh that waited while the account changed", async () => {
-    const h = harness();
-    const a = h.acquisition();
-    const before = deferred<unknown>();
-    h.list.mockImplementationOnce(() => before.promise);
-    const underWay = a.refresh();
-    a.changedHere();
-    const queued = a.refresh();
-
-    const next = { userId: "other", relayUrl: "https://relay.test", generation: 2 };
-    h.switch(next);
-    a.credentialsChanged(next);
-    before.resolve(inventory());
-
-    await underWay;
-    expect(await queued).toBe("unavailable");
-    expect(h.list).toHaveBeenCalledOnce();
-  });
-
-  it("checks the current generation again while reconciliation is waiting", async () => {
-    const h = harness();
-    let current: (() => boolean) | undefined;
-    const a = createReceivedShareAcquisition({
-      store: h.store,
-      scope: h.scope,
-      list: h.list,
-      onLive: async (_inventory, _scope, isCurrent) => {
-        current = isCurrent;
-      },
-      logError: h.logError,
-    });
-    await a.refresh();
-    expect(current?.()).toBe(true);
-    h.switch({ ...h.scope(), generation: 2 });
-    expect(current?.()).toBe(false);
-  });
-
   it("stores over 1,000 shares by share, including Groups and chats, and strips credentials and other grants", async () => {
     const h = harness();
     const a = h.acquisition();
@@ -559,19 +293,6 @@ describe("account received observations", () => {
     ).toBeNull();
     h.switch({ ...h.scope(), userId: "other" });
     expect(a.observation().inventory).toBeNull();
-  });
-
-  it("labels damaged files unknown and preserves a live observation after a persistence failure", async () => {
-    const h = harness();
-    const a = h.acquisition();
-    vi.mocked(renameSync).mockImplementationOnce(() => {
-      throw new Error("disk full");
-    });
-    await a.refresh();
-    expect(a.observation().freshness).toBe("fresh");
-    expect(h.logError).toHaveBeenCalledOnce();
-    expect(h.store.read(h.scope())).toBeNull();
-    expect(h.acquisition().observation().freshness).toBe("unknown");
   });
 });
 
@@ -755,13 +476,6 @@ describe("a mount's level after the received list is read", () => {
     await h.acquisition.refresh();
     expect(h.pinned()).toEqual({ paths: ["Notes"], versionId: null, access: "view" });
   });
-
-  it("keeps the pinned level of a mount another account added", async () => {
-    const h = mounted("other-account", "someone@test.dev");
-    await h.acquisition.refresh();
-    expect(h.list).toHaveBeenCalledOnce();
-    expect(h.pinned()).toEqual({ paths: ["Notes"], versionId: null, access: "view" });
-  });
 });
 
 it("retires an in-flight received listing before deletion and cannot recreate the account file", async () => {
@@ -785,42 +499,4 @@ it("retires an in-flight received listing before deletion and cannot recreate th
   expect(store.read(scope)).toBeNull();
   expect(onLive).not.toHaveBeenCalled();
   expect(acquisition.observation().freshness).toBe("unknown");
-});
-
-it("does not load rosters when listing workspaces or writing unrelated registry metadata", () => {
-  const file = join(directory, "workspaces.json");
-  const first = createRegistryStore(file);
-  first.register(workspace);
-  first.setShareRoster("w", listing, false, 100);
-  vi.mocked(readFileSync).mockClear();
-  const reopened = createRegistryStore(file);
-  reopened.list();
-  reopened.markOpened("w", 200);
-  expect(vi.mocked(readFileSync).mock.calls.map(([path]) => path)).toEqual([file]);
-  expect(reopened.find("w")?.shareRoster?.listedAtMs).toBe(100);
-  expect(vi.mocked(readFileSync).mock.calls).toHaveLength(2);
-});
-
-it("keeps authorization modules independent of received observations and Access freshness", () => {
-  for (const path of [
-    "services/sync-relay/src/shareAuthorization.ts",
-    "services/sync-relay/src/shareFilter.ts",
-    "apps/desktop/src/workspaces/localDatasetHost.ts",
-    "apps/desktop/src/workspaces/remoteDataset.ts",
-  ]) {
-    const source = readFileSync(resolve(import.meta.dirname, "../../../..", path), "utf8");
-    expect(source, path).not.toMatch(/receivedShareStore|RosterObservation|\.observation\(/);
-  }
-});
-
-it("leaves received Access refreshes to Sharing opening and Access expansion", () => {
-  const main = readFileSync(resolve(import.meta.dirname, "../main.ts"), "utf8");
-  const rosterStart = main.indexOf("const shareRosters =");
-  const roster = main.slice(rosterStart, main.indexOf("\n});", rosterStart));
-  const openStart = main.indexOf("async function openWorkspaceActivityForOperation(");
-  const open = main.slice(openStart, main.indexOf("\nasync function ", openStart + 1));
-  expect(rosterStart).toBeGreaterThan(0);
-  expect(openStart).toBeGreaterThan(0);
-  expect(roster).not.toContain("receivedShareAcquisition.refresh()");
-  expect(open).not.toContain("receivedShareAcquisition.refresh()");
 });

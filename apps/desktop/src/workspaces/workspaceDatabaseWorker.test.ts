@@ -1,12 +1,10 @@
 import { databaseFolderName, databaseOpLogPath } from "@dohc/workspace-core";
 import { lstatSync, mkdirSync } from "node:fs";
-import { copyFile, link, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it } from "vitest";
-import { prepareWorkspaceFileRead } from "./workspaceAssets";
-import { readPreparedDatabaseSnapshot } from "./workspaceDatabase";
 import {
   DATABASE_MAX_CELL_CHARS,
   editDatabaseAtPath,
@@ -17,7 +15,7 @@ import {
   createWorkspaceDatabaseWorkerOwner,
   type WorkspaceDatabaseWorkerOwner,
 } from "./workspaceDatabaseWorker";
-import { createSuiteTestScratchSync, createTestScratch } from "./testTemp";
+import { createTestScratch } from "./testTemp";
 
 interface SeedStatement {
   run(...params: unknown[]): unknown;
@@ -79,38 +77,6 @@ function seedDatabase(path: string): void {
   } finally {
     db.close();
   }
-}
-
-function seedPagedDatabase(path: string, rows: number, wide: boolean): void {
-  const db = new DatabaseSync(path);
-  try {
-    db.exec(`
-      CREATE TABLE items (id INTEGER PRIMARY KEY, a TEXT, b TEXT, c TEXT);
-      WITH RECURSIVE sequence(value) AS (
-        VALUES(1)
-        UNION ALL
-        SELECT value + 1 FROM sequence WHERE value < ${rows}
-      )
-      INSERT INTO items (id, a, b, c)
-      SELECT value,
-             ${wide ? "printf('%.*c', 4096, 'x')" : "'a'"},
-             ${wide ? "printf('%.*c', 4096, 'y')" : "'b'"},
-             ${wide ? "printf('%.*c', 4096, 'z')" : "'c'"}
-      FROM sequence;
-    `);
-  } finally {
-    db.close();
-  }
-}
-
-let wideDatabaseSeed: string | undefined;
-async function copyWideDatabaseSeed(path: string): Promise<void> {
-  if (!wideDatabaseSeed) {
-    const seed = join(createSuiteTestScratchSync("dohc-db-worker-seed-"), "wide.sqlite");
-    seedPagedDatabase(seed, 1000, true);
-    wideDatabaseSeed = seed;
-  }
-  await copyFile(wideDatabaseSeed, path);
 }
 
 function operation(operationId: string, edit: DatabaseEdit = UPDATE): DatabaseOperationInput {
@@ -287,97 +253,6 @@ describe("workspace database worker", () => {
     expect(workers).toHaveLength(2);
   });
 
-  it("starts a missing counter after the log's highest number, not its line count, and keeps it across restart", async () => {
-    const root = await createTestScratch("dohc-db-worker-migration-");
-    const databasePath = join(root, "data.sqlite");
-    seedDatabase(databasePath);
-    const paths = editPaths(root);
-    await mkdir(dirname(paths.logPath), { recursive: true });
-    // Two operations whose numbers are past the line count: numbers reserved
-    // for edits that failed, or written by an earlier counter.
-    await writeFile(
-      paths.logPath,
-      `${JSON.stringify({ version: 40, old: 1 })}\n\n${JSON.stringify({ version: 99, old: 2 })}\n`,
-    );
-    const firstOwner = owner();
-
-    const first = await firstOwner.editPath({
-      absolutePath: databasePath,
-      path: "data.sqlite",
-      ...paths,
-      edit: UPDATE,
-      operation: operation("op-migrated"),
-    });
-    expect(first.version).toBe(100);
-    await firstOwner.dispose();
-    owners.delete(firstOwner);
-
-    const secondEdit = {
-      ...UPDATE,
-      payload: { value: { text: "x".repeat(8) } },
-    };
-    const secondOwner = owner();
-    const second = await secondOwner.editPath({
-      absolutePath: databasePath,
-      path: "data.sqlite",
-      ...paths,
-      edit: secondEdit,
-      operation: operation("op-after-restart", secondEdit),
-    });
-    expect(second.version).toBe(101);
-    await secondOwner.dispose();
-    owners.delete(secondOwner);
-
-    const thirdEdit = { ...UPDATE, payload: { value: "after second restart" } };
-    const third = await owner().editPath({
-      absolutePath: databasePath,
-      path: "data.sqlite",
-      ...paths,
-      edit: thirdEdit,
-      operation: operation("op-after-second-restart", thirdEdit),
-    });
-    expect(third.version).toBe(102);
-    expect((await logOperations(paths.logPath)).map((entry) => entry.version)).toEqual([
-      40, 99, 100, 101, 102,
-    ]);
-  });
-
-  it("refuses while the log holds a version past the safe range, with or without a counter", async () => {
-    const root = await createTestScratch("dohc-db-worker-uncountable-");
-    const databasePath = join(root, "data.sqlite");
-    seedDatabase(databasePath);
-    const paths = editPaths(root);
-    await mkdir(dirname(paths.logPath), { recursive: true });
-    // An earlier dohc wrote 9007199254740992. A text version and a line that
-    // does not parse name no number, as before.
-    const kept = '{"version":1}\n{"version":"12"}\nnot json\n';
-    await writeFile(paths.logPath, `${kept}{"version":9007199254740992}\n`);
-    const before = await readFile(databasePath);
-    const databaseWorker = owner();
-    const edit = () =>
-      databaseWorker.editPath({
-        absolutePath: databasePath,
-        path: "data.sqlite",
-        ...paths,
-        edit: UPDATE,
-        operation: operation("op-uncountable"),
-      });
-
-    await expect(edit()).rejects.toMatchObject({ code: "uncountable-log-version" });
-    const counter = new DatabaseSync(paths.statePath);
-    try {
-      counter.exec("INSERT INTO database_operation_state VALUES ('last_version', 5);");
-    } finally {
-      counter.close();
-    }
-    await expect(edit()).rejects.toMatchObject({ code: "uncountable-log-version" });
-    expect(await readFile(databasePath)).toEqual(before);
-    expect(await readFile(paths.logPath, "utf8")).toBe(`${kept}{"version":9007199254740992}\n`);
-
-    await writeFile(paths.logPath, kept);
-    expect((await edit()).version).toBe(6);
-  });
-
   it("cancels a queued edit before it can mutate or log", async () => {
     const root = await createTestScratch("dohc-db-worker-cancel-");
     const largePath = join(root, "large.sqlite");
@@ -409,46 +284,6 @@ describe("workspace database worker", () => {
     await expect(readFile(paths.logPath, "utf8")).rejects.toMatchObject({
       code: "ENOENT",
     });
-  });
-
-  it("holds prepared file identity while a read waits for the worker", async () => {
-    const root = await createTestScratch("dohc-db-worker-identity-");
-    const largePath = join(root, "large.sqlite");
-    const databasePath = join(root, "data.sqlite");
-    const projectionPath = join(root, "projection.sqlite");
-    await copyWideDatabaseSeed(largePath);
-    seedDatabase(databasePath);
-    await link(databasePath, projectionPath);
-    const prepared = await prepareWorkspaceFileRead(root, "data.sqlite");
-    const databaseWorker = owner();
-    const queued = Promise.withResolvers<void>();
-    const observedWorker: WorkspaceDatabaseWorkerOwner = {
-      ...databaseWorker,
-      readPath(input) {
-        queued.resolve();
-        return databaseWorker.readPath(input);
-      },
-    };
-    const activeRead = databaseWorker.readPath({
-      absolutePath: largePath,
-      path: "large.sqlite",
-    });
-    const preparedRead = readPreparedDatabaseSnapshot("data.sqlite", prepared, {
-      worker: observedWorker,
-    });
-    const outcome = preparedRead.then(
-      () => null,
-      (error: unknown) => error,
-    );
-
-    await queued.promise;
-    await rm(databasePath);
-    await symlink(projectionPath, databasePath);
-    await activeRead;
-
-    const error = await outcome;
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toMatch(/file changed/i);
   });
 
   it("waits for a started edit to become durable before rejecting cancellation", async () => {

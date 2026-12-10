@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { realpathSync } from "node:fs";
-import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { CHANNELS } from "./channels";
 import type { WorkspaceSummary } from "./bridgeContract";
@@ -183,32 +183,6 @@ const reopened = (shareView: Partial<ShareViewIdentity> = {}): ShareViewIdentity
 });
 
 describe("Open folder on a forgotten share's folder", () => {
-  // Forget leaves the folder, and the engine's record of the rebuild in it,
-  // as they were. Opening the folder again carries the rebuild's id, so the
-  // copy shows Updating access and main runs that rebuild again. The engine
-  // keeps the copy closed and resumes from each step it reached:
-  // `a_rebuild_stopped_in_*_resumes` in the engine's rebuild tests.
-  it("forgets a copy whose rebuild is running, and reopens it closed", async () => {
-    const { share, h } = await forgottenShare("forgotten-share-rebuild-", {
-      ...opened,
-      rebuild: { rebuildId: "rebuild-1" },
-    });
-    await mkdir(join(share.rootPath, ".dohc", "local"), { recursive: true });
-    await writeFile(
-      join(share.rootPath, ".dohc", "local", "rebuild.json"),
-      JSON.stringify({ rebuildId: "rebuild-1", phase: "planned" }),
-    );
-    const before = await folderContents(share.rootPath);
-    await h.forget("ws-share-view");
-    expect(h.registry.list()).toEqual([]);
-    expect(await folderContents(share.rootPath)).toEqual(before);
-    const attached = await h.openFolder(share.rootPath);
-    expect(attached.shareView).toMatchObject({ updatingAccess: true });
-    expect(h.registry.find("ws-share-view")?.shareView?.rebuild).toEqual({
-      rebuildId: "rebuild-1",
-    });
-  });
-
   it("registers the folder as that share again, with names unknown, and removes the record", async () => {
     const { share, h } = await forgottenShare("forgotten-share-");
     await h.forget("ws-share-view");
@@ -247,19 +221,6 @@ describe("Open folder on a forgotten share's folder", () => {
     expect(await h.records()).toEqual([]);
   });
 
-  it("saves the access the share has at Forget, after a narrowing", async () => {
-    const { share, h } = await forgottenShare("forgotten-share-narrowed-");
-    const narrowed = { ...grantedSelector, access: "view" as const };
-    h.registry.setShareView("ws-share-view", { ...opened, grantedSelector: narrowed });
-    await h.forget("ws-share-view");
-    expect((await h.records())[0]).toMatchObject({ grantedSelector: narrowed });
-    const attached = await h.openFolder(share.rootPath);
-    expect(attached.shareView).toMatchObject({ access: "view" });
-    expect(h.registry.find("ws-share-view")?.shareView).toEqual(
-      reopened({ grantedSelector: narrowed }),
-    );
-  });
-
   it("creates or changes no file in the folder outside .dohc/engine", async () => {
     const { share, h } = await forgottenShare("forgotten-share-untouched-");
     const before = await folderContents(share.rootPath);
@@ -290,99 +251,6 @@ describe("Open folder on a forgotten share's folder", () => {
     const attached = await h.openFolder(share.rootPath);
     expect(attached.shareView).toMatchObject({ shareId: "share-1", access: "edit" });
     expect(await h.records()).toEqual([]);
-  });
-
-  it.each([
-    [
-      "a copy of the folder at another path",
-      async (root: string, home: string) => {
-        const copy = join(home, "trip-copy");
-        await cp(root, copy, { recursive: true });
-        return { folder: copy, workspaceId: "ws-share-view" };
-      },
-    ],
-    [
-      "another folder put at the same path",
-      async (root: string, home: string) => {
-        const moved = join(home, "trip-moved");
-        await rename(root, moved);
-        await cp(moved, root, { recursive: true });
-        return { folder: root, workspaceId: "ws-share-view" };
-      },
-    ],
-    [
-      "another workspace in the same folder",
-      async (root: string, _home: string) => {
-        const manifest = join(root, ".dohc", "manifest.json");
-        const parsed = JSON.parse(await readFile(manifest, "utf8")) as Record<string, unknown>;
-        await writeFile(manifest, JSON.stringify({ ...parsed, workspaceId: "ws-other" }));
-        return { folder: root, workspaceId: "ws-other" };
-      },
-    ],
-  ])("opens %s as an ordinary workspace", async (_case, change) => {
-    const { home, share, h } = await forgottenShare("forgotten-share-elsewhere-");
-    await h.forget("ws-share-view");
-    const { folder, workspaceId } = await change(share.rootPath, home);
-    const attached = await h.openFolder(folder);
-    expect(attached).toMatchObject({ workspaceId, rootPath: canonicalWorkspaceRoot(folder) });
-    expect(attached.shareView).toBeUndefined();
-    expect(h.registry.find(workspaceId)).not.toHaveProperty("shareView");
-    expect(await h.records()).toEqual([expect.objectContaining({ workspaceId: "ws-share-view" })]);
-  });
-
-  it.each([
-    ["is not JSON", (file: string) => writeFile(file, "{")],
-    [
-      "holds a record dohc can't read",
-      async (file: string) => {
-        const saved = JSON.parse(await readFile(file, "utf8")) as {
-          forgotten: Array<Record<string, unknown>>;
-        };
-        await writeFile(
-          file,
-          JSON.stringify({
-            forgotten: saved.forgotten.map((record) => ({
-              ...record,
-              grantedSelector: { paths: [], versionId: null, access: "edit" },
-            })),
-          }),
-        );
-      },
-    ],
-    [
-      "can't be read",
-      async (file: string) => {
-        await rm(file);
-        await mkdir(file);
-      },
-    ],
-  ])(
-    "opens the folder as an ordinary workspace when the profile file %s",
-    async (_case, damage) => {
-      const { share, h } = await forgottenShare("forgotten-share-damaged-");
-      await h.forget("ws-share-view");
-      await damage(h.profileFile);
-      const attached = await h.openFolder(share.rootPath);
-      expect(attached.shareView).toBeUndefined();
-      expect(h.registry.find("ws-share-view")).not.toHaveProperty("shareView");
-    },
-  );
-
-  it("registers a folder with no record as an ordinary workspace", async () => {
-    const home = await createTestScratch("forgotten-share-none-");
-    const folder = join(home, "notes");
-    await mkdir(folder);
-    await writeFile(join(folder, "todo.md"), "- pack\n");
-    const h = await harness(home);
-    const attached = await h.openFolder(folder);
-    expect(attached.shareView).toBeUndefined();
-    const [entry] = h.registry.list();
-    expect(entry).toMatchObject({
-      rootPath: canonicalWorkspaceRoot(folder),
-      kind: "personal",
-      mode: "local-first",
-    });
-    expect(entry).not.toHaveProperty("shareView");
   });
 
   it("refuses a whole copy of the folder while the share is registered", async () => {

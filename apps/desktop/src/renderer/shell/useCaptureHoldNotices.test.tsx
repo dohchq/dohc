@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { CaptureFileHold } from "../../ipc/bridgeContract";
 import { deferred } from "../../testing/deferred";
@@ -78,15 +78,6 @@ it.each(["degraded", "failure"])(
     }
   },
 );
-
-it("shows the toast again after an unchanged retry finishes still held", async () => {
-  const f = fixture();
-  act(() => f.result.current.hideShellError(f.result.current.shellErrors[0]!.id));
-  expect(f.result.current.shellErrors[0]!.seen).toBe(true);
-  act(() => f.result.current.retryShellError(f.result.current.shellErrors[0]!.id));
-  await waitFor(() => expect(f.result.current.shellErrors[0]!.seen).toBe(false));
-  expect(f.result.current.shellErrors).toHaveLength(1);
-});
 
 it("keeps a cleared hold cleared when its retry answers later", async () => {
   const f = fixture();

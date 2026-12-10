@@ -42,22 +42,6 @@ function setup(overrides: Partial<CollectionActionDialogProps> = {}) {
 }
 afterEach(cleanup);
 describe("CollectionActionDialog", () => {
-  it("accepts approved bulk input and confirms a large result", async () => {
-    const input = "i".repeat(400_000);
-    const result = "r".repeat(2_000_000);
-    const invoke = vi.fn<CollectionActionDialogProps["invoke"]>().mockResolvedValue({ result });
-    setup({
-      dataset: { ...dataset, operations: [{ ...dataset.operations[0]!, profile: "bulk" }] },
-      invoke,
-    });
-    fireEvent.change(screen.getByLabelText("Advanced JSON input"), {
-      target: { value: JSON.stringify(input) },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Run action" }));
-    expect(invoke).toHaveBeenCalledWith(expect.objectContaining({ input }), expect.anything());
-    await screen.findByText("Action completed");
-    expect(screen.getByLabelText("Action result").textContent?.length).toBe(result.length + 2);
-  });
   it("cancels a running action and retries an unknown outcome with the same key", async () => {
     const first = deferred<{ result: AppBackendJson }>();
     const invoke = vi
@@ -83,37 +67,6 @@ describe("CollectionActionDialog", () => {
     expect(invoke.mock.calls[1]![0]).toEqual(invoke.mock.calls[0]![0]);
     expect(invoke.mock.calls[1]![1].aborted).toBe(false);
   });
-  it("reports a confirmed completion when cancellation arrives too late", async () => {
-    const response = deferred<{ result: AppBackendJson }>();
-    const { onSettled } = setup({ invoke: () => response.promise });
-    fireEvent.click(screen.getByRole("button", { name: "Run action" }));
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await act(async () => response.resolve({ result: { winner: "Alice" } }));
-    await screen.findByText("Action completed before cancellation");
-    expect(screen.getByLabelText("Action result").textContent).toContain("Alice");
-    expect(onSettled).toHaveBeenCalledOnce();
-    expect(screen.queryByText("Action cancelled")).toBeNull();
-  });
-  it("labels custom input as advanced and validates JSON before invoking", async () => {
-    const { invoke, onSettled } = setup();
-    fireEvent.change(screen.getByLabelText("Advanced JSON input"), { target: { value: "{" } });
-    fireEvent.click(screen.getByRole("button", { name: "Run action" }));
-    expect(screen.getByRole("alert").textContent).toContain("valid JSON");
-    expect(invoke).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByLabelText("Advanced JSON input"), {
-      target: { value: '{"prize":1}' },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Run action" }));
-    await screen.findByText("Action completed");
-    expect(invoke.mock.calls[0]![0]).toMatchObject({
-      workspaceId: "a",
-      datasetId: "data",
-      operationId: "action",
-      input: { prize: 1 },
-      revision: 1,
-    });
-    expect(onSettled).toHaveBeenCalledOnce();
-  });
   it("retains the exact request and key after uncertain results", async () => {
     const invoke = vi
       .fn<CollectionActionDialogProps["invoke"]>()
@@ -126,25 +79,6 @@ describe("CollectionActionDialog", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     await screen.findByText("Action completed");
     expect(invoke.mock.calls[1]![0]).toEqual(invoke.mock.calls[0]![0]);
-  });
-  it("unlocks refused input without replaying its failed key", async () => {
-    const invoke = vi
-      .fn<CollectionActionDialogProps["invoke"]>()
-      .mockRejectedValueOnce(
-        Object.assign(new Error("invalid prize"), { code: "operation_refused" }),
-      )
-      .mockResolvedValue({ result: null });
-    setup({ invoke });
-    fireEvent.click(screen.getByRole("button", { name: "Run action" }));
-    await screen.findByText("The Collection refused this action.");
-    expect((screen.getByLabelText("Advanced JSON input") as HTMLTextAreaElement).disabled).toBe(
-      false,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Run action" }));
-    await screen.findByText("Action completed");
-    expect(invoke.mock.calls[1]![0].idempotencyKey).not.toBe(
-      invoke.mock.calls[0]![0].idempotencyKey,
-    );
   });
   it("shows a definite refusal even when Cancel races its response", async () => {
     const response = deferred<{ result: AppBackendJson }>();

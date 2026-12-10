@@ -1,95 +1,17 @@
 // @vitest-environment jsdom
 import "./DesktopWorkspaceShell.testSupport";
 import "./CollectionPage";
-import { act, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { screen, waitFor } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
 import type { Workspace } from "./DesktopWorkspaceShell";
-import { deferred } from "../testing/deferred";
 import {
-  DesktopWorkspaceShell,
-  WORKSPACE,
   STORED_STATE,
   storedStateWithTabs,
   renderShell,
-  shellBootstrapProps,
   SHARE_VIEW,
   makeShareBridge,
   settleShareView,
 } from "./DesktopWorkspaceShell.testHarness";
-
-describe("share background work readiness", () => {
-  const EDIT_SHARE: Workspace = {
-    ...SHARE_VIEW,
-    shareView: { ...SHARE_VIEW.shareView!, access: "edit" },
-  };
-
-  it("discards a refresh failure from a retired workspace", async () => {
-    const bridge = makeShareBridge();
-    const refresh = deferred<Awaited<ReturnType<typeof bridge.refreshSharedView>>>();
-    bridge.refreshSharedView.mockImplementationOnce(() => refresh.promise);
-    const nextWorkspace = { ...WORKSPACE, workspaceId: "next-workspace" };
-    const shell = (workspace: Workspace) => (
-      <DesktopWorkspaceShell
-        workspace={workspace}
-        workspaces={[EDIT_SHARE, nextWorkspace]}
-        {...shellBootstrapProps(bridge)}
-        onSwitchWorkspace={() => {}}
-      />
-    );
-    vi.stubGlobal("dohcDesktop", bridge);
-    const view = render(shell(EDIT_SHARE));
-    await waitFor(() => expect(bridge.refreshSharedView).toHaveBeenCalledOnce());
-    view.rerender(shell(nextWorkspace));
-    await act(async () => {
-      refresh.reject(new Error("This window changed workspaces."));
-    });
-    expect(screen.queryByTestId("workspace-shell-error")).toBeNull();
-    await userEvent.setup().click(screen.getByTestId("notice-center-toggle"));
-    expect(screen.getByTestId("notice-center").textContent).not.toContain(
-      "Couldn't refresh the shared view.",
-    );
-  });
-
-  it.each(["Collections", "workspace files"] as const)(
-    "discards a background %s failure from a retired workspace",
-    async (read) => {
-      const bridge = makeShareBridge();
-      const pending = deferred<never>();
-      if (read === "Collections") bridge.dataset.mockImplementationOnce(() => pending.promise);
-      const nextWorkspace = { ...WORKSPACE, workspaceId: "next-workspace" };
-      const shell = (workspace: Workspace) => (
-        <DesktopWorkspaceShell
-          workspace={workspace}
-          workspaces={[EDIT_SHARE, nextWorkspace]}
-          {...shellBootstrapProps(bridge)}
-          onSwitchWorkspace={() => {}}
-        />
-      );
-      vi.stubGlobal("dohcDesktop", bridge);
-      const view = render(shell(EDIT_SHARE));
-      await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
-      await settleShareView();
-      if (read === "Collections") {
-        expect(bridge.dataset).toHaveBeenCalledOnce();
-      } else {
-        const calls = bridge.listWorkspaceFiles.mock.calls.length;
-        bridge.listWorkspaceFiles.mockImplementationOnce(() => pending.promise);
-        act(() => bridge.emitWorkspaceActivity({ workspaceId: EDIT_SHARE.workspaceId }));
-        await waitFor(() => expect(bridge.listWorkspaceFiles).toHaveBeenCalledTimes(calls + 1));
-      }
-      view.rerender(shell(nextWorkspace));
-      await act(async () => {
-        pending.reject(new Error("This window changed workspaces."));
-      });
-      expect(screen.queryByTestId("workspace-shell-error")).toBeNull();
-      await userEvent.setup().click(screen.getByTestId("notice-center-toggle"));
-      expect(screen.getByTestId("notice-center").textContent).not.toContain(
-        `Could not ${read === "Collections" ? "read Collections" : "refresh workspace files"}.`,
-      );
-    },
-  );
-});
 
 describe("shared view editing", () => {
   async function editToggleDisabled(

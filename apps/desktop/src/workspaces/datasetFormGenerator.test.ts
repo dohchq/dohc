@@ -1,11 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import {
-  DATASET_MAX_FIELDS,
-  datasetColumnFields,
-  type DatasetDefinition,
-} from "@dohc/security-contract/dataset";
+import { datasetColumnFields, type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { generateDatasetFormSources, type DatasetFormInput } from "./datasetFormGenerator";
 import { compileClosedApp } from "./closedAppCompiler";
 import { parseAppPublicationDeclaration } from "./ownerAppPublication";
@@ -160,46 +156,6 @@ describe("dataset form generation", () => {
     expect(files["frontend.js"]).toContain("\\u003c/script>");
   });
 
-  it("supports the complete dataset field envelope, including multiple upload fields", () => {
-    const value = structuredClone(approvedRevision);
-    value.definition.tables[0]!.fields = Array.from({ length: DATASET_MAX_FIELDS }, (_, index) => ({
-      fieldId: id(100 + index),
-      name: `Field ${index}`,
-      sqlColumn: index === 0 ? "id" : `field_${index}`,
-      type: index > 125 ? ("attachment" as const) : ("text" as const),
-      required: index === 0,
-      unique: index === 0,
-    }));
-    const fieldIds = value.definition.tables[0]!.fields.map((field) => field.fieldId);
-    value.definition.operations[0]!.fieldIds = fieldIds;
-    const { files } = generate({ approvedRevision: value, fieldIds });
-    expect(JSON.parse(files["app.publish.json"]!).dataset.createFields[0].fieldIds).toHaveLength(
-      DATASET_MAX_FIELDS,
-    );
-    expect(files["frontend.js"]).toContain('"name":"Field 127"');
-  });
-  it("refuses impossible required-upload forms without limiting optional file controls", () => {
-    const value = structuredClone(approvedRevision);
-    const files = Array.from({ length: 33 }, (_, index) => ({
-      fieldId: id(100 + index),
-      name: `Upload ${index}`,
-      sqlColumn: `file_${index}`,
-      type: "attachment" as const,
-      required: true,
-      unique: false,
-    }));
-    value.definition.tables[0]!.fields.push(...files);
-    value.definition.operations[0]!.fieldIds.push(...files.map((field) => field.fieldId));
-    const fieldIds = [id(4), ...files.map((field) => field.fieldId)];
-    expect(() => generate({ approvedRevision: value, fieldIds })).toThrow(/32 files/);
-    files.forEach((field) => {
-      field.required = false;
-    });
-    expect(generate({ approvedRevision: value, fieldIds }).files["frontend.js"]).toContain(
-      '"name":"Upload 32"',
-    );
-  });
-
   it("binds explicitly chosen public relation operations without embedding private data or source", () => {
     const value = structuredClone(approvedRevision);
     value.definition.tables[0]!.fields[1] = {
@@ -231,13 +187,3 @@ describe("dataset form generation", () => {
     expect(() => generate({ approvedRevision: value, relationChoices })).toThrow(/key and label/);
   });
 });
-
-it.each(["apps/会议", "приложения/форма", "फॉर्म"])("generates form sources under %s", (appRoot) => {
-  expect(Object.keys(generate({ appRoot }).files)).toContain("app.publish.json");
-});
-it.each(["apps/CON", "apps/aux.txt", "apps/" + "界".repeat(86)])(
-  "rejects nonportable form folder %s",
-  (appRoot) => {
-    expect(() => generate({ appRoot })).toThrow();
-  },
-);

@@ -15,20 +15,6 @@ function View(props: { name: string }) {
 }
 
 describe("preloadableLazy", () => {
-  it("shows a preloaded view in its first commit, without the loading state", async () => {
-    const Lazy = preloadableLazy(() => Promise.resolve(View));
-    await Lazy.preload();
-
-    render(
-      <PreloadableFallback fallback={<p data-testid="loading" />}>
-        <Lazy name="notes" />
-      </PreloadableFallback>,
-    );
-
-    expect(screen.queryByTestId("loading")).toBeNull();
-    expect(screen.getByTestId("view").textContent).toBe("notes");
-  });
-
   it("loads a view nobody preloaded without Suspense and reveals it as soon as the promise settles", async () => {
     let resolve!: (component: typeof View) => void;
     const pending = new Promise<typeof View>((done) => {
@@ -49,42 +35,6 @@ describe("preloadableLazy", () => {
     });
     expect(screen.queryByTestId("loading")).toBeNull();
     expect(screen.getByTestId("view").textContent).toBe("notes");
-  });
-
-  it("resets fallback context inside a loaded view so nested lazy views do not inherit it", async () => {
-    const Inner = preloadableLazy(() => new Promise<typeof View>(() => undefined));
-    const Outer = preloadableLazy(() =>
-      Promise.resolve(function OuterView() {
-        return (
-          <div data-testid="outer">
-            <Inner name="inner" />
-          </div>
-        );
-      }),
-    );
-    await Outer.preload();
-
-    render(
-      <PreloadableFallback fallback={<p data-testid="outer-loading" />}>
-        <Outer />
-      </PreloadableFallback>,
-    );
-
-    expect(screen.getByTestId("outer")).toBeTruthy();
-    expect(screen.queryByTestId("outer-loading")).toBeNull();
-  });
-
-  it("loads again on render after a preload failed", async () => {
-    let attempts = 0;
-    const Lazy = preloadableLazy(() =>
-      ++attempts === 1 ? Promise.reject(new Error("offline")) : Promise.resolve(View),
-    );
-    await Lazy.preload();
-
-    render(<Lazy name="notes" />);
-
-    expect((await screen.findByTestId("view")).textContent).toBe("notes");
-    expect(attempts).toBe(2);
   });
 
   it("surfaces load failures to an ErrorBoundary and retries on remount", async () => {

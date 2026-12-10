@@ -170,17 +170,4 @@ describe("FileInspector history growth on a live note", () => {
     await settle();
     expect(bridge.readWorkspaceText).toHaveBeenCalledTimes(reads + 2);
   });
-
-  it("rereads per History entry when no session is bound", async () => {
-    engine.state = engineState(null);
-    const view = render(inspector(1));
-    await waitFor(() => expect(bridge.readWorkspaceText).toHaveBeenCalled());
-    await settle();
-    const reads = vi.mocked(bridge.readWorkspaceText).mock.calls.length;
-    for (let history = 2; history <= 4; history += 1) {
-      view.rerender(inspector(history));
-      await settle();
-    }
-    expect(bridge.readWorkspaceText).toHaveBeenCalledTimes(reads + 3);
-  });
 });

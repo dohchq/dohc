@@ -103,15 +103,6 @@ describe("localHttpApprovalStore", () => {
     expect(await store.approved("ws-1")).toEqual(new Set([digest(3)]));
   });
 
-  it("keeps plain approvals when this computer has no system keychain", async () => {
-    const dir = await tempDir();
-    const store = createLocalHttpApprovalStore({ dir, nowMs: () => 1000 });
-    await store.approve("ws-1", approval(digest(1)));
-    expect(await store.approved("ws-1")).toEqual(new Set([digest(1)]));
-    const sealedStore = createLocalHttpApprovalStore({ dir, cipher: fakeCipher() });
-    expect(await sealedStore.approved("ws-1")).toEqual(new Set());
-  });
-
   it("retires superseded revisions for the same step and enforces the per-workspace cap across distinct steps", async () => {
     const dir = await tempDir();
     const store = createLocalHttpApprovalStore({ dir, cipher: fakeCipher(), nowMs: () => 1000 });

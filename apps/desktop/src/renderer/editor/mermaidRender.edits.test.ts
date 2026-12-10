@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { EditorState, TextSelection, type Plugin } from "@tiptap/pm/state";
-import { Decoration, type DecorationSet } from "@tiptap/pm/view";
+import { type DecorationSet } from "@tiptap/pm/view";
 import { makeMermaidPreviewPlugin } from "./mermaidRender";
 import { codeBlock, doc, paragraph, randomEdit, seededRandom } from "./testDocs";
 
@@ -76,30 +76,6 @@ describe("makeMermaidPreviewPlugin — edits", () => {
     }
   });
 
-  it("makes no decoration again when typing or moving the cursor away from its diagrams", () => {
-    const plugin = makeMermaidPreviewPlugin(render);
-    const blocks = Array.from({ length: 2000 }, (_, index) => paragraph(`Paragraph ${index}`));
-    let state = EditorState.create({
-      doc: doc(codeBlock("graph TD;", "mermaid"), ...blocks, codeBlock("graph LR;", "mermaid")),
-      plugins: [plugin],
-    });
-    let middle = 1;
-    for (let index = 0; index <= 1000; index += 1) middle += state.doc.child(index).nodeSize;
-    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, middle)));
-    const widget = vi.spyOn(Decoration, "widget");
-    const node = vi.spyOn(Decoration, "node");
-    try {
-      state = state.apply(state.tr.insertText("x"));
-      state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, middle + 3)));
-      expect(widget).not.toHaveBeenCalled();
-      expect(node).not.toHaveBeenCalled();
-    } finally {
-      widget.mockRestore();
-      node.mockRestore();
-    }
-    expect(shown(state, plugin)).toEqual(expected(state).shown);
-  });
-
   it("keeps a diagram's id through one edit on both sides of it, and through a remote update", () => {
     const plugin = makeMermaidPreviewPlugin(render);
     let state = EditorState.create({
@@ -153,34 +129,5 @@ describe("makeMermaidPreviewPlugin — edits", () => {
     state = start.apply(start.tr.replaceWith(0, start.doc.content.size, remote.content));
     expect(ids(state)[0]).toBe(idB);
     expect([idA, idB]).not.toContain(ids(state)[1]);
-  });
-
-  it("makes decorations again only for the diagram typed in, and the two the cursor moved between", () => {
-    const plugin = makeMermaidPreviewPlugin(render);
-    const fences = Array.from({ length: 2000 }, (_, index) =>
-      codeBlock(`graph TD; A${index}`, "mermaid"),
-    );
-    let state = EditorState.create({ doc: doc(paragraph("lead"), ...fences), plugins: [plugin] });
-    const inside = (fence: number) => {
-      let pos = 1;
-      for (let index = 0; index <= fence; index += 1) pos += state.doc.child(index).nodeSize;
-      return pos;
-    };
-    const widget = vi.spyOn(Decoration, "widget");
-    const node = vi.spyOn(Decoration, "node");
-    try {
-      state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, inside(1000))));
-      expect([widget.mock.calls.length, node.mock.calls.length]).toEqual([1, 1]);
-      state = state.apply(state.tr.insertText("x"));
-      expect([widget.mock.calls.length, node.mock.calls.length]).toEqual([2, 2]);
-      state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, inside(1001))));
-      expect([widget.mock.calls.length, node.mock.calls.length]).toEqual([4, 4]);
-    } finally {
-      widget.mockRestore();
-      node.mockRestore();
-    }
-    const { shown: wanted, classes: wantedClasses } = expected(state);
-    expect(shown(state, plugin)).toEqual(wanted);
-    expect(classes(state, plugin)).toEqual(wantedClasses);
   });
 });

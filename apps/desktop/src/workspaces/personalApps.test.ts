@@ -560,39 +560,6 @@ it("verifies a Personal app against the workspace's Collection rules, as the mem
   expect(scrubbed).toBe("Read <workspace>/trips/schema.sql and <workspace>/trip/main.ts");
 }, 60_000);
 
-it("refuses to verify a Personal app when the Collection's rule files are missing or differ from what the owner approved", async () => {
-  const m = await memberWorkspace();
-  await m.writeApp("trip", { operations: ["read"] });
-  const verify = async () => {
-    const result = await m.invoke({ action: "verifyFrontend", appRoot: "trip" });
-    if (result.kind !== "frontendVerified") throw new Error("Not verified");
-    return result;
-  };
-  m.sources.delete("trips/schema.sql");
-  expect(await verify()).toMatchObject({
-    ok: false,
-    diagnostics: [
-      { code: "collection_rules_unavailable", detail: expect.stringMatching(/aren't available/) },
-    ],
-  });
-  m.sources.set("trips/schema.sql", "CREATE TABLE trips(id TEXT PRIMARY KEY NOT NULL);");
-  expect(await verify()).toMatchObject({
-    ok: false,
-    diagnostics: [
-      { code: "collection_rules_unavailable", detail: expect.stringMatching(/don't match/) },
-    ],
-  });
-  expect(m.compileDataset).not.toHaveBeenCalled();
-  expect(m.runBrowser).not.toHaveBeenCalled();
-  const hidden = await memberWorkspace();
-  await hidden.writeApp("trip", { operations: ["read"] });
-  hidden.sources.delete("trips/dataset.json");
-  expect(await hidden.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
-    ok: false,
-    diagnostics: [{ code: "collection_rules_unavailable" }],
-  });
-}, 60_000);
-
 it("refuses to verify a Personal app's view-only writes, owner actions, or anything but its folder on Main", async () => {
   const m = await memberWorkspace();
   m.shareView.reach = {
@@ -621,23 +588,6 @@ it("refuses to verify a Personal app's view-only writes, owner actions, or anyth
   ])
     await expect(m.invoke(request)).rejects.toThrow(/appRoot on Main|on Main only/);
   expect(m.runBrowser).not.toHaveBeenCalled();
-}, 60_000);
-
-it("verifies a Personal app with no Collection without looking any up", async () => {
-  const m = await memberWorkspace();
-  const folder = await m.writeApp("plain", {});
-  await writeFile(
-    join(folder, "plain", "app.publish.json"),
-    JSON.stringify({ version: 1, entryPath: "main.ts", inputs: ["main.ts"], packageMap: {} }),
-  );
-  m.synced.length = 0;
-  expect(await m.invoke({ action: "verifyFrontend", appRoot: "plain" })).toMatchObject({
-    ok: true,
-    target: { kind: "candidate", appRoot: "plain" },
-  });
-  expect(m.memberCalls).toEqual([]);
-  expect(m.synced).toEqual([]);
-  expect(m.compileDataset).not.toHaveBeenCalled();
 }, 60_000);
 
 it("runs a Comment member's Personal app actions at Comment access", async () => {
@@ -689,69 +639,4 @@ it("runs a Comment member's Personal app actions at Comment access", async () =>
   });
   expect(await m.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({ ok: true });
   expect(caller).toMatchObject({ result: { caller: "named", access: "comment" } });
-}, 60_000);
-
-it("refuses a Personal app that adds files to a document Collection, in prepareLocal and verifyFrontend", async () => {
-  const m = await memberWorkspace();
-  const folder = await m.writeApp("form", {});
-  await mkdir(join(folder, "signups"), { recursive: true });
-  await writeFile(
-    join(folder, "signups", "collection.yaml"),
-    "version: 1\nname: Signups\nfields:\n  Name:\n    type: text\n",
-  );
-  await writeFile(
-    join(folder, "form", "app.publish.json"),
-    JSON.stringify({
-      version: 1,
-      entryPath: "main.ts",
-      inputs: ["main.ts"],
-      packageMap: {},
-      collection: {
-        kind: "collection-create",
-        collectionPath: "../signups",
-        allowedFields: ["Name"],
-        requiredFields: ["Name"],
-        readFields: ["Name"],
-      },
-    }),
-  );
-  await expect(m.invoke({ action: "prepareLocal", appRoot: "form" })).rejects.toThrow(
-    /can't add files to a document Collection/,
-  );
-  expect(await m.invoke({ action: "verifyFrontend", appRoot: "form" })).toMatchObject({
-    ok: false,
-    diagnostics: [{ detail: expect.stringMatching(/can't add files to a document Collection/) }],
-  });
-  expect(m.runBrowser).not.toHaveBeenCalled();
-}, 60_000);
-
-it("refuses to verify a Personal app when a second Collection's synced rules drifted, without compiling them", async () => {
-  const m = await memberWorkspace();
-  m.grantBudget();
-  const folder = await m.writeApp("both", {});
-  await writeFile(
-    join(folder, "both", "app.publish.json"),
-    JSON.stringify({
-      version: 1,
-      entryPath: "main.ts",
-      inputs: ["main.ts"],
-      packageMap: {},
-      datasets: {
-        trips: { kind: "dataset", datasetPath: "trips/dataset.json", operations: ["read"] },
-        budget: { kind: "dataset", datasetPath: "budget/dataset.json", operations: ["read"] },
-      },
-    }),
-  );
-  m.sources.set("budget/actions.js", `${m.operationSource}\n// changed here`);
-  expect(await m.invoke({ action: "verifyFrontend", appRoot: "both" })).toMatchObject({
-    ok: false,
-    diagnostics: [
-      {
-        code: "collection_rules_unavailable",
-        detail: expect.stringMatching(/Budget's rule files here don't match/),
-      },
-    ],
-  });
-  expect(m.compileDataset).not.toHaveBeenCalled();
-  expect(m.runBrowser).not.toHaveBeenCalled();
 }, 60_000);

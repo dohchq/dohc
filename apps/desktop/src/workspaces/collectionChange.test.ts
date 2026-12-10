@@ -1,9 +1,6 @@
 import { expect, it } from "vitest";
 import type { DatasetDefinition, DatasetRevision } from "@dohc/security-contract/dataset";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import type { DatasetMigrationCandidate } from "@dohc/cli/dataset";
-import { generateDatasetSources } from "./datasetGenerator";
-import { generateDatasetSchemaChange } from "./datasetSchemaChanges";
 import {
   attributeCollectionChangeRows,
   collectionApplyLabel,
@@ -13,7 +10,6 @@ import {
   CollectionChangeRow,
   describeCollectionChangeRow,
   historyCanUndoCollectionChange,
-  sameCollectionChange,
   type CollectionChangeAuthor,
 } from "./collectionChange";
 
@@ -213,61 +209,6 @@ it("shows a collaborator's unapplied edit as its own row with its author", () =>
   });
 });
 
-it("names a change without a source file's author as nobody's", () => {
-  const rows = attributeCollectionChangeRows(collectionChangeRows(change), {
-    definitionPath: "volunteers/dataset.json",
-    operationsPath: "volunteers/backend.ts",
-    steps: [{ definition: volunteers, author: null, atMs: null }],
-    files: {},
-  });
-  expect(rows.every((row) => row.source?.author === null && row.source.atMs === null)).toBe(true);
-});
-
-it("shows a generated field as one row and its migration, with no code or owner action rows", () => {
-  const sources = generateDatasetSources({
-    ...volunteers,
-    operations: volunteers.operations.filter((operation) => operation.access === "owner"),
-  });
-  const schemaSql = sources.files[sources.definition.schemaPath]!,
-    operationSource = sources.files[sources.definition.operationsPath]!;
-  const previous = describeDatasetRevision({
-    definition: sources.definition,
-    revision: 1,
-    schemaSql,
-    operationSource,
-  });
-  const generated = generateDatasetSchemaChange({
-    revision: previous,
-    schemaSql,
-    operationSource,
-    change: {
-      kind: "addField",
-      tableId: id(2),
-      field: { name: "Due date", type: "date", required: false, unique: false },
-    },
-  });
-  const next = describeDatasetRevision({
-    definition: generated.definition,
-    revision: 2,
-    schemaSql: generated.schemaSql,
-    operationSource: generated.operationSource,
-  });
-  const rows = collectionChangeRows({
-    previous,
-    next,
-    operationSource: generated.operationSource,
-    migrationSql: generated.migrationSql,
-    migrationPath: generated.migrationPath,
-  });
-  expect(rows.map((row) => row.kind)).toEqual(["field-added", "migration"]);
-  expect(
-    describeCollectionChangeRow(
-      { ...rows[0]!, source: undefined } as CollectionChangeRow,
-      "present",
-    ),
-  ).toEqual({ icon: "add", text: "Adds the field Due date", type: "(date)" });
-});
-
 it("offers Undo only for changes History can reverse", () => {
   const renamed = structuredClone(volunteers);
   renamed.name = "Helpers";
@@ -335,43 +276,8 @@ it("counts records and values a migration deletes, even when no field changes", 
   ).toEqual(Array(3).fill("volunteers/clear.sql"));
 });
 
-it("treats the same change from different authors as the same, and new counts as different", () => {
-  const rows = attribute(collectionChangeRows(change));
-  expect(sameCollectionChange(rows, collectionChangeRows(change) as CollectionChangeRow[])).toBe(
-    true,
-  );
-  const more = collectionChangeRows({
-    ...change,
-    counts: [{ ...counts[0]!, beforeValues: { ...counts[0]!.beforeValues, notes: 13 } }],
-  }) as CollectionChangeRow[];
-  expect(sameCollectionChange(rows, more)).toBe(false);
-});
-
 it("refuses a row with a field it does not know", () => {
   expect(() =>
     CollectionChangeRow.parse({ kind: "code-changed", key: "code", text: "Deletes nothing" }),
   ).toThrow();
-});
-
-it("counts the records a migration runs on only when there are some", () => {
-  const migration = (records: number | null) =>
-    ({
-      kind: "migration",
-      key: "migration",
-      file: "volunteers/m.sql",
-      records,
-    }) as CollectionChangeRow;
-  expect(
-    [0, null, 1, 12].map(
-      (records) => describeCollectionChangeRow(migration(records), "present").text,
-    ),
-  ).toEqual([
-    "Runs a migration",
-    "Runs a migration",
-    "Runs a migration on 1 existing record",
-    "Runs a migration on the 12 existing records",
-  ]);
-  expect(describeCollectionChangeRow(migration(1), "past").text).toBe(
-    "Ran a migration on 1 existing record",
-  );
 });

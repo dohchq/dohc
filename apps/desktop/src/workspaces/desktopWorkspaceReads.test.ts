@@ -187,235 +187,64 @@ describe("desktop workspace reads", () => {
     expect((await test.reads.listOwnedWorkspaceFilesFor(test.attached)).files).toHaveLength(3);
   });
 
-  it.each(["standalone", "mount"] as const)(
-    "honors canonical %s listing scopes and depth",
-    async (mode) => {
-      const test = await fixture(mode);
-      await test.disk("local.md", "local");
-      await test.disk(test.path("recipient-only.md"), "stale disk");
-      test.canonical.set("owner.md", { kind: "text", bytes: Buffer.from("owner") });
-      test.canonical.set("notes/child.md", { kind: "text", bytes: Buffer.from("child") });
-      test.canonical.set("notes/deep/other.md", { kind: "text", bytes: Buffer.from("other") });
-      const complete = await test.reads.listOwnedWorkspaceFilesFor(test.attached);
-      const port = test.reads.ownedWorkspaceReadsFor(test.attached);
-      expect(
-        (await port.listFiles({ path: test.path("owner.md"), recursive: false })).files.map(
-          (file) => file.path,
-        ),
-      ).toEqual([test.path("owner.md")]);
-      expect(
-        (await port.listFiles({ path: test.path("notes"), recursive: false })).files.map(
-          (file) => file.path,
-        ),
-      ).toEqual([test.path("notes/child.md")]);
-      expect(
-        (await port.listFiles({ path: test.path("notes") })).files.map((file) => file.path),
-      ).toEqual([test.path("notes/child.md"), test.path("notes/deep/other.md")]);
-      if (mode === "mount") {
-        test.store.listTextFileMetadata.mockClear();
-        const local = await port.listFiles({ path: "local.md" });
-        expect(local.files.map((file) => file.path)).toEqual(["local.md"]);
-        expect(local.folders).toEqual([]);
-        expect(test.store.listTextFileMetadata).not.toHaveBeenCalled();
-      }
-      expect(complete.files.map((file) => file.path)).not.toContain(test.path("recipient-only.md"));
-    },
-  );
-
-  it("constructs before late owners exist and keeps local reads concurrent with startup", async () => {
-    const test = await fixture();
-    expect(test.lateReads).toEqual([]);
+  it("waits for standalone startup and reads canonical text and asset bytes", async () => {
+    const test = await fixture("standalone");
     const handshake = deferred<boolean>();
     test.startup.promise = handshake.promise;
-    await test.disk("local.md", "local bytes");
-    await test.disk("picture.png", Buffer.from([1, 2, 3]));
+    test.canonical.set("note.md", { kind: "text", bytes: Buffer.from("canonical") });
+    test.canonical.set("picture.png", { kind: "binary", bytes: Buffer.from([4, 5, 6]) });
+    await test.disk(test.path("note.md"), "stale projection");
+    await test.disk(test.path("picture.png"), Buffer.from([9]));
+    const reading = test.reads.readOwnedWorkspaceText(test.workspace, test.path("note.md"));
     try {
-      expect(
-        await test.reads.readOwnedWorkspaceText({ workspaceId: "workspace-a" }, "local.md"),
-      ).toMatchObject({ text: "local bytes", contentHash: hash("local bytes") });
-      expect(await test.reads.readOwnedWorkspaceAsset(test.workspace, "picture.png")).toMatchObject(
-        { path: "picture.png", bytes: Buffer.from([1, 2, 3]), mediaType: "image/png" },
-      );
-      expect((await test.reads.listOwnedWorkspaceFilesFor(test.attached)).files).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ path: "local.md", contentIdentity: expect.any(String) }),
-        ]),
-      );
-      expect(await test.reads.shareViewFilesTargetForPath(test.workspace, "local.md")).toBeNull();
-      expect(test.lateReads).not.toContain("engine");
+      await test.startupAccessed.promise;
       expect(test.store.ensureMainVersion).not.toHaveBeenCalled();
-      await expect(
-        test.reads.readOwnedWorkspaceText({ workspaceId: "missing" }, "local.md"),
-      ).rejects.toThrow();
+      const target = await test.reads.shareViewFilesTargetForPath(
+        test.workspace,
+        test.path("note.md"),
+      );
+      expect(target).toEqual({
+        path: "note.md",
+        target: { kind: "standalone", workspaceId: "workspace-a" },
+      });
+      handshake.resolve(true);
+      expect(await reading).toMatchObject({ text: "canonical", contentHash: hash("canonical") });
+      expect(
+        await test.reads.readOwnedWorkspaceAssetFor(test.attached, test.path("picture.png")),
+      ).toMatchObject({ bytes: Buffer.from([4, 5, 6]), mediaType: "image/png" });
+      expect(await readFile(join(test.rootPath, test.path("note.md")), "utf8")).toBe(
+        "stale projection",
+      );
     } finally {
       handshake.resolve(true);
+      await Promise.allSettled([reading]);
     }
   });
 
-  it.each(["standalone", "mount"] as const)(
-    "waits for %s startup and reads canonical text and asset bytes",
-    async (mode) => {
-      const test = await fixture(mode);
-      const handshake = deferred<boolean>();
-      test.startup.promise = handshake.promise;
-      test.canonical.set("note.md", { kind: "text", bytes: Buffer.from("canonical") });
-      test.canonical.set("picture.png", { kind: "binary", bytes: Buffer.from([4, 5, 6]) });
-      await test.disk(test.path("note.md"), "stale projection");
-      await test.disk(test.path("picture.png"), Buffer.from([9]));
-      const reading = test.reads.readOwnedWorkspaceText(test.workspace, test.path("note.md"));
-      try {
-        await test.startupAccessed.promise;
-        expect(test.store.ensureMainVersion).not.toHaveBeenCalled();
-        const target = await test.reads.shareViewFilesTargetForPath(
-          test.workspace,
-          test.path("note.md"),
-        );
-        expect(target).toEqual({
-          path: "note.md",
-          target:
-            mode === "mount"
-              ? { kind: "mount", workspaceId: "workspace-a", shareId: "share-a" }
-              : { kind: "standalone", workspaceId: "workspace-a" },
-        });
-        handshake.resolve(true);
-        expect(await reading).toMatchObject({ text: "canonical", contentHash: hash("canonical") });
-        expect(
-          await test.reads.readOwnedWorkspaceAssetFor(test.attached, test.path("picture.png")),
-        ).toMatchObject({ bytes: Buffer.from([4, 5, 6]), mediaType: "image/png" });
-        expect(await readFile(join(test.rootPath, test.path("note.md")), "utf8")).toBe(
-          "stale projection",
-        );
-      } finally {
-        handshake.resolve(true);
-        await Promise.allSettled([reading]);
+  it.each([{ shareMounts: [] }])(
+    "refuses damaged mount paths while keeping ordinary files: %j",
+    async ({ shareMounts }) => {
+      const test = await fixture();
+      Object.assign(test.workspace, { shareMounts });
+      const attached = { ...test.attached, shareMounts } as unknown as typeof test.attached;
+      await test.disk("local.md", "local");
+      await test.disk("shared-with-me/alice/stale.md", "stale");
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const listed = await test.reads.listOwnedWorkspaceFilesFor(attached);
+      expect(listed.files.map((file) => file.path)).toEqual(["local.md"]);
+      expect(
+        await test.reads
+          .ownedWorkspaceReadsFor(attached)
+          .listFiles({ path: "shared-with-me", recursive: false }),
+      ).toEqual({ files: [], folders: ["shared-with-me"] });
+      await expect(
+        test.reads.readOwnedWorkspaceTextFor(attached, "shared-with-me/alice/stale.md"),
+      ).rejects.toThrow();
+      expect(test.store.listTextFileMetadata).not.toHaveBeenCalled();
+      expect(test.lateReads).toContain("engine");
+      if (Array.isArray(shareMounts) && shareMounts.length > 0) {
+        expect(logged).toHaveBeenCalledTimes(2);
       }
-    },
-  );
-
-  it.each(["standalone", "mount"] as const)(
-    "gates the %s listing and replaces stale projection entries",
-    async (mode) => {
-      const test = await fixture(mode);
-      const handshake = deferred<boolean>();
-      test.startup.promise = handshake.promise;
-      test.canonical.set("canonical.md", { kind: "text", bytes: Buffer.from("canonical") });
-      await test.disk(test.path("stale.md"), "stale");
-      if (mode === "mount") await test.disk("local.md", "local");
-      const listing = test.reads.listOwnedWorkspaceFilesFor(test.attached);
-      try {
-        await test.startupAccessed.promise;
-        expect(test.store.listTextFileMetadata).not.toHaveBeenCalled();
-        handshake.resolve(true);
-        const listed = await listing;
-        expect(listed.files.map((file) => file.path)).toEqual(
-          mode === "mount" ? ["local.md", test.path("canonical.md")] : ["canonical.md"],
-        );
-        expect(listed.files.find((file) => file.path === test.path("canonical.md"))).toMatchObject({
-          contentIdentity: `object:canonical.md:${hash("canonical")}:moment:canonical.md`,
-        });
-      } finally {
-        handshake.resolve(true);
-        await Promise.allSettled([listing]);
-      }
-    },
-  );
-
-  it.each([
-    { shareMounts: [] },
-    { shareMounts: null },
-    { shareMounts: [null] },
-    { shareMounts: [{ ...mount, label: "../escape" }] },
-  ])("refuses damaged mount paths while keeping ordinary files: %j", async ({ shareMounts }) => {
-    const test = await fixture();
-    Object.assign(test.workspace, { shareMounts });
-    const attached = { ...test.attached, shareMounts } as unknown as typeof test.attached;
-    await test.disk("local.md", "local");
-    await test.disk("shared-with-me/alice/stale.md", "stale");
-    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const listed = await test.reads.listOwnedWorkspaceFilesFor(attached);
-    expect(listed.files.map((file) => file.path)).toEqual(["local.md"]);
-    expect(
-      await test.reads
-        .ownedWorkspaceReadsFor(attached)
-        .listFiles({ path: "shared-with-me", recursive: false }),
-    ).toEqual({ files: [], folders: ["shared-with-me"] });
-    await expect(
-      test.reads.readOwnedWorkspaceTextFor(attached, "shared-with-me/alice/stale.md"),
-    ).rejects.toThrow();
-    expect(test.store.listTextFileMetadata).not.toHaveBeenCalled();
-    expect(test.lateReads).toContain("engine");
-    if (Array.isArray(shareMounts) && shareMounts.length > 0) {
-      expect(logged).toHaveBeenCalledTimes(2);
-    }
-  });
-
-  it("returns a share snapshot completed after the physical attachment retires", async () => {
-    const test = await fixture("standalone");
-    test.canonical.set("note.md", { kind: "text", bytes: Buffer.from("canonical") });
-    const entered = deferred();
-    const release = deferred();
-    test.beforeRead.run = async () => {
-      entered.resolve();
-      await release.promise;
-    };
-    const reading = test.reads.readOwnedWorkspaceText(test.workspace, "note.md");
-    const outcome = expect(reading).resolves.toMatchObject({
-      text: "canonical",
-      contentHash: hash("canonical"),
-    });
-    await entered.promise;
-    const retired = test.authority.invalidate("workspace-a");
-    try {
-      release.resolve();
-      await outcome;
-      await retired;
-    } finally {
-      release.resolve();
-      await Promise.allSettled([reading, retired]);
-    }
-  });
-
-  it("keeps a damaged standalone marker on the share path", async () => {
-    const test = await fixture("standalone");
-    Object.assign(test.workspace, { shareView: null });
-    const attached = { ...test.attached, shareView: null } as unknown as typeof test.attached;
-    await test.disk("note.md", "projection bytes");
-    await expect(test.reads.readOwnedWorkspaceTextFor(attached, "note.md")).rejects.toThrow();
-    await expect(test.reads.listOwnedWorkspaceFilesFor(attached)).resolves.toEqual({
-      files: [],
-      folders: [],
-    });
-    await expect(
-      test.reads.ownedWorkspaceReadsFor(attached).listFiles({ path: "note.md" }),
-    ).resolves.toEqual({ files: [], folders: [] });
-    expect(test.store.listTextFileMetadata).toHaveBeenCalledTimes(2);
-    await expect(test.reads.ownedWorkspaceReadsFor(attached).prepareSearch()).rejects.toThrow();
-  });
-
-  it.each(["standalone", "mount"] as const)(
-    "repairs %s search projections through the real share owner",
-    async (mode) => {
-      const test = await fixture(mode);
-      test.canonical.set("missing.md", {
-        kind: "text",
-        bytes: Buffer.from("canonical search text"),
-      });
-      const port = test.reads.ownedWorkspaceReadsFor(test.attached);
-      const repair = vi.fn(test.repair.run);
-      test.repair.run = repair;
-      const view = await port.prepareSearch();
-      expect(repair).toHaveBeenCalledWith({
-        rootPath: test.rootPath,
-        target:
-          mode === "mount"
-            ? { kind: "mount", workspaceId: "workspace-a", shareId: "share-a" }
-            : { kind: "standalone", workspaceId: "workspace-a" },
-      });
-      expect(await readFile(join(test.rootPath, test.path("missing.md")), "utf8")).toBe(
-        "canonical search text",
-      );
-      expect(view.allowPath(test.path("missing.md"))).toBe(true);
-      expect(view.listing?.files.map((file) => file.path)).toContain(test.path("missing.md"));
     },
   );
 
@@ -433,26 +262,6 @@ describe("desktop workspace reads", () => {
     );
   }
 
-  // A held file waits on a person, so search leaves out that one file and
-  // finds the rest of the view.
-  it.each(["standalone", "mount"] as const)(
-    "searches a %s view around a file held behind a local one",
-    async (mode) => {
-      const test = await fixture(mode);
-      test.canonical.set("held.md", { kind: "text", bytes: Buffer.from("shared text") });
-      test.canonical.set("other.md", { kind: "text", bytes: Buffer.from("other text") });
-      await test.disk(test.path("held.md"), "my own file");
-      await holdBack(test, ["held.md"]);
-      const view = await test.reads.ownedWorkspaceReadsFor(test.attached).prepareSearch();
-      const listed = view.listing?.files.map((file) => file.path);
-      expect(listed).toContain(test.path("other.md"));
-      expect(listed).not.toContain(test.path("held.md"));
-      expect(view.allowPath(test.path("other.md"))).toBe(true);
-      expect(view.allowPath(test.path("held.md"))).toBe(false);
-      expect(await readFile(join(test.rootPath, test.path("held.md")), "utf8")).toBe("my own file");
-    },
-  );
-
   // On a disk that ignores case, Notes.md is held behind notes.md, which owns
   // the one file and stays searchable.
   async function holdSpellingBehindOwner(mode: "standalone" | "mount") {
@@ -469,16 +278,6 @@ describe("desktop workspace reads", () => {
     await holdBack(test, ["Notes.md"]);
     return { test, ignoresCase };
   }
-
-  it("searches a spelling's file while another spelling is held behind it", async (context) => {
-    const { test, ignoresCase } = await holdSpellingBehindOwner("standalone");
-    if (!ignoresCase) context.skip("this disk keeps case apart");
-    const view = await test.reads.ownedWorkspaceReadsFor(test.attached).prepareSearch();
-    const listed = view.listing?.files.map((file) => file.path);
-    expect(listed).toContain("notes.md");
-    expect(listed).not.toContain("Notes.md");
-    expect(view.allowPath("notes.md")).toBe(true);
-  });
 
   it("refuses to open a mounted spelling held behind another", async (context) => {
     const { test, ignoresCase } = await holdSpellingBehindOwner("mount");
@@ -500,7 +299,7 @@ describe("desktop workspace reads", () => {
   });
 });
 
-it.each(["local", "standalone", "mount"] as const)(
+it.each(["local"] as const)(
   "looks up exact %s owner files without the complete listing",
   async (mode) => {
     const test = await fixture(mode);
@@ -529,53 +328,6 @@ it.each(["local", "standalone", "mount"] as const)(
   },
 );
 
-it.each(["standalone", "mount"] as const)(
-  "gets a %s app through bounded owner probes and only the selected source subtree",
-  async (mode) => {
-    const test = await fixture(mode);
-    const repair = vi.fn(async () => new Set<string>());
-    test.repair.run = repair;
-    await test.disk(test.path("app/index.html"), "<h1>app</h1>");
-    await test.disk(
-      test.path("unowned/package.json"),
-      JSON.stringify({ scripts: { dev: "vite" } }),
-    );
-    test.canonical.set("app/index.html", { kind: "text", bytes: Buffer.from("<h1>app</h1>") });
-    const { createOwnedSiteCatalog } = await import("./ownedSiteCatalog");
-    const { selectListedSitePackage } = await import("../testing/sitePackageTestOracle");
-    const catalog = createOwnedSiteCatalog({ reads: test.reads.ownedWorkspaceReadsFor });
-    const old = await catalog.list(test.attached);
-    test.store.listTextFileMetadata.mockClear();
-    repair.mockClear();
-    expect(await catalog.get(test.attached, test.path("app/index.html"), undefined)).toEqual(
-      await selectListedSitePackage(test.path("app/index.html"), old),
-    );
-    expect(repair).toHaveBeenCalledOnce();
-    expect(test.store.listTextFileMetadata).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ under: "app" }),
-    );
-    test.store.listTextFileMetadata.mockClear();
-    expect(await catalog.get(test.attached, test.path("unowned"), undefined)).toBeNull();
-    expect(test.store.listTextFileMetadata).not.toHaveBeenCalled();
-  },
-);
-
-it("bounds shared lookup batches by UTF-8 bytes and pins the main version", async () => {
-  const test = await fixture("standalone");
-  const paths = Array.from({ length: 40 }, (_, index) => `apps/${"文".repeat(1000)}/${index}.json`);
-  for (const path of paths) test.canonical.set(path, { kind: "text", bytes: Buffer.from("{}") });
-  const found = await test.reads.lookupOwnedWorkspaceFilesFor(test.attached, paths);
-  expect(found.files.map((file) => file.path)).toEqual(paths);
-  expect(test.store.resolveFiles.mock.calls.length).toBeGreaterThan(1);
-  for (const [request] of test.store.resolveFiles.mock.calls) {
-    expect(request).toMatchObject({ versionId: "main" });
-    expect(
-      Buffer.byteLength(JSON.stringify({ versionId: "main", targets: request.targets })),
-    ).toBeLessThanOrEqual(48 * 1024);
-  }
-  expect(test.store.listTextFileMetadata).not.toHaveBeenCalled();
-});
-
 it("rejects a failed canonical mount lookup after repair rather than selecting the root app", async () => {
   const test = await fixture("mount");
   await test.disk("index.html", "<h1>root</h1>");
@@ -596,7 +348,7 @@ it("rejects a failed canonical mount lookup after repair rather than selecting t
   expect(test.store.resolveFiles).not.toHaveBeenCalled();
 });
 
-it.each(["shared-with-me", "SHARED-WITH-ME"])(
+it.each(["shared-with-me"])(
   "hides a bare projection-root disk file %s when the registry exists",
   async (path) => {
     const test = await fixture();

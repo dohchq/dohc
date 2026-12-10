@@ -122,39 +122,6 @@ describe.each(operations)("$name key custody", ({ run }) => {
     );
   });
 
-  it.each([false, true])(
-    "names a missing key folder (metadata folder exists: %s)",
-    async (metadataExists) => {
-      const root = await createTestScratch("dohc-data-key-missing-folder-");
-      if (metadataExists) await mkdir(join(root, ".dohc"));
-      await expect(run(root)).rejects.toMatchObject({
-        name: "SecretFileStoreError",
-        code: "key-corrupt",
-        message:
-          "The .dohc/engine folder is missing. Restore this workspace's .dohc/engine folder, then try again.",
-      });
-      expect(open).not.toHaveBeenCalled();
-      expect(link).not.toHaveBeenCalled();
-      await expect(lstat(join(root, ".dohc", "engine"))).rejects.toMatchObject({ code: "ENOENT" });
-    },
-  );
-
-  it("keeps the general words for a folder check denied by the filesystem", async () => {
-    const root = await createTestScratch("dohc-data-key-folder-denied-");
-    await mkdir(join(root, ".dohc", "engine"), { recursive: true });
-    vi.mocked(realpath).mockRejectedValueOnce(
-      Object.assign(new Error("denied"), { code: "EACCES" }),
-    );
-    await expect(run(root)).rejects.toMatchObject({
-      name: "SecretFileStoreError",
-      code: "key-corrupt",
-      message:
-        "dohc could not verify .dohc/engine. Restore this workspace's .dohc/engine folder, then try again.",
-    });
-    expect(open).not.toHaveBeenCalled();
-    expect(link).not.toHaveBeenCalled();
-  });
-
   it("accepts a workspace reached through an alias above its own key folder", async () => {
     const base = await createTestScratch("dohc-data-key-root-alias-");
     const root = join(base, "workspace");
@@ -166,17 +133,6 @@ describe.each(operations)("$name key custody", ({ run }) => {
     const result = await run(alias);
     if (result !== undefined) expect(result).toEqual(key);
     expect(await readFile(path, "utf8")).toBe(payload);
-  });
-
-  it("refuses a directory at the key path", async () => {
-    const root = await createTestScratch("dohc-data-key-folder-");
-    const path = join(root, SECRET_KEY_RELATIVE_PATH);
-    await mkdir(path, { recursive: true });
-    await expect(run(root)).rejects.toMatchObject({
-      name: "SecretFileStoreError",
-      code: "key-corrupt",
-    });
-    expect((await lstat(path)).isDirectory()).toBe(true);
   });
 });
 

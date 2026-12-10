@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useState } from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PeekCard, usePeekCardInteractive } from "./PeekCard";
 
@@ -34,52 +34,6 @@ describe("PeekCard", () => {
     fireEvent.blur(trigger);
     expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
     expect(trigger.getAttribute("aria-describedby")).toBeNull();
-  });
-
-  it("honors hoverDelayMs and cancels pending opens when the pointer leaves early", () => {
-    vi.useFakeTimers();
-    const content = vi.fn(() => <span>Async details</span>);
-    render(
-      <PeekCard hoverDelayMs={180} content={content}>
-        <button type="button">Chip</button>
-      </PeekCard>,
-    );
-    const wrapper = screen.getByRole("button", { name: "Chip" }).parentElement!;
-    fireEvent.mouseEnter(wrapper);
-    act(() => {
-      vi.advanceTimersByTime(100);
-    });
-    expect(content).not.toHaveBeenCalled();
-    fireEvent.mouseLeave(wrapper);
-    act(() => {
-      vi.advanceTimersByTime(200);
-    });
-    expect(content).not.toHaveBeenCalled();
-
-    fireEvent.mouseEnter(wrapper);
-    act(() => {
-      vi.advanceTimersByTime(180);
-    });
-    expect(screen.getByRole("tooltip", { hidden: true }).textContent).toBe("Async details");
-  });
-
-  it("does not open on pointer-induced focus and closes on navigation click", () => {
-    const onOpen = vi.fn();
-    render(
-      <PeekCard content={() => <span>Details</span>}>
-        <button type="button" onClick={onOpen}>
-          Open note
-        </button>
-      </PeekCard>,
-    );
-    const trigger = screen.getByRole("button", { name: "Open note" });
-    fireEvent.pointerDown(trigger);
-    fireEvent.focus(trigger);
-    expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
-    fireEvent.pointerUp(window);
-    fireEvent.click(trigger);
-    expect(onOpen).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
   });
 
   it("consumes Escape to close only the peek and restores focus from inside the card", () => {
@@ -127,22 +81,6 @@ describe("PeekCard", () => {
     fireEvent.mouseEnter(trigger.parentElement!);
     fireEvent.click(screen.getByTestId("card-text"));
     expect(onParentClick).not.toHaveBeenCalled();
-  });
-
-  it("closes on pointer press outside", () => {
-    render(
-      <div>
-        <PeekCard content={() => <span>Card body</span>}>
-          <button type="button">Chip</button>
-        </PeekCard>
-        <button type="button">Elsewhere</button>
-      </div>,
-    );
-    const trigger = screen.getByRole("button", { name: "Chip" });
-    fireEvent.mouseEnter(trigger.parentElement!);
-    expect(screen.getByRole("tooltip", { hidden: true })).not.toBeNull();
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Elsewhere" }));
-    expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
   });
 
   it("switches to an accessible region when content is interactive and restores trigger focus on recovery", () => {

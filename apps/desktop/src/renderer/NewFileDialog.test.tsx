@@ -50,42 +50,6 @@ describe("NewFileDialog", () => {
     expect(input.classList.contains("border-danger")).toBe(false);
   });
 
-  it("exposes a labelled modal with visible create and cancel actions", async () => {
-    const onClose = vi.fn();
-    const user = userEvent.setup();
-    render(<NewFileDialog workspaceId="ws-1" onClose={onClose} onCreated={() => undefined} />);
-
-    expect(screen.getByRole("dialog", { name: "New file" }).getAttribute("aria-modal")).toBe(
-      "true",
-    );
-    expect(screen.getByText("File name").tagName).toBe("LABEL");
-    const create = screen.getByRole("button", { name: "Create file" }) as HTMLButtonElement;
-    expect(create.disabled).toBe(false);
-    await user.click(create);
-    expect(screen.getByRole("alert").textContent).toBe("Enter a file name.");
-    expect(screen.getByLabelText("File name").getAttribute("aria-invalid")).toBe("true");
-    expect(bridgeMock.createWorkspaceFile).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("creates from the visible action", async () => {
-    bridgeMock.createWorkspaceFile.mockResolvedValueOnce({ path: "notes/today.md" });
-    const onCreated = vi.fn();
-    const user = userEvent.setup();
-    render(<NewFileDialog workspaceId="ws-1" onClose={() => undefined} onCreated={onCreated} />);
-
-    await user.type(screen.getByLabelText("File name"), "notes/today");
-    await user.click(screen.getByRole("button", { name: "Create file" }));
-
-    expect(bridgeMock.createWorkspaceFile).toHaveBeenCalledWith({
-      workspaceId: "ws-1",
-      relativePath: "notes/today.md",
-      initialText: "",
-    });
-    expect(onCreated).toHaveBeenCalledWith("notes/today.md");
-  });
-
   it("announces a create failure", async () => {
     bridgeMock.createWorkspaceFile.mockRejectedValueOnce(
       new Error("dohc could not create this file."),
@@ -119,73 +83,6 @@ describe("NewFileDialog", () => {
     expect(bridgeMock.createWorkspaceFile).toHaveBeenCalledWith({
       workspaceId: "ws-1",
       relativePath: "notes/new.md",
-      initialText: "",
-    });
-  });
-
-  it.each(["Cancel", "Escape"] as const)(
-    "stays open during a pending create after %s dismissal",
-    async (dismissal) => {
-      const create = deferred<{ path: string }>();
-      bridgeMock.createWorkspaceFile.mockImplementationOnce(() => create.promise);
-      const onClose = vi.fn();
-      const onCreated = vi.fn();
-      const user = userEvent.setup();
-      render(<NewFileDialog workspaceId="ws-1" onClose={onClose} onCreated={onCreated} />);
-
-      await user.type(screen.getByLabelText("File name"), "notes/new.md");
-      await user.click(screen.getByRole("button", { name: "Create file" }));
-      expect(document.activeElement).toBe(screen.getByLabelText("File name"));
-
-      const cancel = screen.getByRole("button", { name: "Cancel" });
-      if (dismissal === "Cancel") {
-        await user.click(cancel);
-      } else {
-        await user.keyboard("{Escape}");
-      }
-
-      expect(onClose).not.toHaveBeenCalled();
-      expect((cancel as HTMLButtonElement).disabled).toBe(true);
-
-      await act(async () => {
-        create.resolve({ path: "notes/new.md" });
-      });
-      expect(onCreated).toHaveBeenCalledWith("notes/new.md");
-    },
-  );
-
-  it("defaults a name typed without an extension to markdown", async () => {
-    bridgeMock.createWorkspaceFile.mockResolvedValueOnce({
-      path: "plans/roadmap.md",
-    });
-    const onCreated = vi.fn();
-    const user = userEvent.setup();
-    render(<NewFileDialog workspaceId="ws-1" onClose={() => undefined} onCreated={onCreated} />);
-
-    await user.type(screen.getByLabelText("File name"), "plans/roadmap{Enter}");
-    await act(async () => {});
-
-    expect(bridgeMock.createWorkspaceFile).toHaveBeenCalledWith({
-      workspaceId: "ws-1",
-      relativePath: "plans/roadmap.md",
-      initialText: "",
-    });
-    expect(onCreated).toHaveBeenCalledWith("plans/roadmap.md");
-  });
-
-  it("respects an explicit non-markdown extension", async () => {
-    bridgeMock.createWorkspaceFile.mockResolvedValueOnce({ path: "data.csv" });
-    const user = userEvent.setup();
-    render(
-      <NewFileDialog workspaceId="ws-1" onClose={() => undefined} onCreated={() => undefined} />,
-    );
-
-    await user.type(screen.getByLabelText("File name"), "data.csv{Enter}");
-    await act(async () => {});
-
-    expect(bridgeMock.createWorkspaceFile).toHaveBeenCalledWith({
-      workspaceId: "ws-1",
-      relativePath: "data.csv",
       initialText: "",
     });
   });

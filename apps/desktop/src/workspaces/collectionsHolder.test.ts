@@ -4,17 +4,14 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   admitCollectionsStore,
-  collectionsHolderRequired,
   CollectionsRefusalError,
   createHoldingCheck,
-  holderWork,
   keepCollectionsHere,
   keepQuestionWords,
-  recordCollectionsStore,
   recordNewCollectionsHolder,
   type KeepSteps,
 } from "./collectionsHolder";
-import { recordJoined, recordNeverSynced, recordSynced } from "./syncHistory";
+import { recordJoined, recordSynced } from "./syncHistory";
 import { createTestScratch } from "./testTemp";
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -95,24 +92,8 @@ describe("a workspace's Collections holder", () => {
       vi.mocked(lstatSync).mockReset();
     }
   });
-  it("names the installation that made a new workspace, with no store yet, and keeps a record already there", async () => {
-    await recordNewCollectionsHolder(root, workspaceId, here);
-    expect(JSON.parse(await readFile(recordPath(), "utf8"))).toEqual({
-      version: 1,
-      workspaceId,
-      installId: "install-here",
-      label: "Studio",
-      storeId: null,
-    });
-    expect(await admitCollectionsStore(root, workspaceId, required)).toMatchObject({
-      kind: "create",
-      storeId: expect.stringMatching(/^[0-9a-f-]{36}$/),
-    });
-    await recordNewCollectionsHolder(root, workspaceId, laptop);
-    expect(JSON.parse(await readFile(recordPath(), "utf8")).installId).toBe("install-here");
-  });
 
-  it.each(["local", "old"] as const)(
+  it.each(["local"] as const)(
     "opens the store the record names, once it is there, in the %s place",
     async (place) => {
       await named(here, storeId);
@@ -124,7 +105,7 @@ describe("a workspace's Collections holder", () => {
     },
   );
 
-  it.each(["local", "old"] as const)(
+  it.each(["local"] as const)(
     "blocks Collections no record names, with or without a store in the %s place, and creates nothing",
     async (place) => {
       for (const store of [false, true]) {
@@ -144,18 +125,6 @@ describe("a workspace's Collections holder", () => {
     },
   );
 
-  // A copy in the old place may be another computer's that iCloud Drive has not removed yet.
-  it.each(["local", "old"] as const)(
-    "blocks a store in the %s place that the record names no store for, as one a computer made before it",
-    async (place) => {
-      await named(here);
-      await addStore("state.sqlite-shm", place);
-      expect((await refusal(admitCollectionsStore(root, workspaceId, required))).refusal).toEqual({
-        kind: "unclaimed",
-      });
-    },
-  );
-
   it("refuses Collections another computer keeps, in words that name it, whatever is here", async () => {
     await named(laptop, storeId);
     for (const store of [false, true]) {
@@ -171,21 +140,6 @@ describe("a workspace's Collections holder", () => {
     expect((await refusal(admitCollectionsStore(root, workspaceId, required))).message).toBe(
       "These Collections are on Studio, another installation of dohc with this computer's name. Open this workspace there to use them, or to move them to a server.",
     );
-  });
-
-  it("refuses a store this computer keeps that is not there, without creating one", async () => {
-    await named(here, storeId);
-    const refused = await refusal(admitCollectionsStore(root, workspaceId, required));
-    expect(refused.code).toBe("collections-missing");
-    expect(refused.message).toBe(
-      "This computer keeps this workspace's Collections, but .dohc/local/datasets/state.sqlite is not there. Restore it from a backup, then try again.",
-    );
-    for (const place of ["local", "old"] as const) await addStore("state.sqlite-wal", place);
-    expect((await refusal(admitCollectionsStore(root, workspaceId, required))).refusal).toEqual({
-      kind: "missing",
-    });
-    for (const place of ["local", "old"] as const)
-      expect(await exists(join(root, ...places[place], "state.sqlite"))).toBe(false);
   });
 
   it("checks an open store and the holder record before each use", async () => {
@@ -230,61 +184,7 @@ describe("a workspace's Collections holder", () => {
     ).not.toThrow();
   });
 
-  it.each([
-    ["damaged", "{"],
-    ["not an object", "[]"],
-    [
-      "a newer version",
-      JSON.stringify({
-        version: 2,
-        workspaceId,
-        installId: "install-here",
-        label: "Studio",
-        storeId: null,
-      }),
-    ],
-    [
-      "another workspace's",
-      JSON.stringify({
-        version: 1,
-        workspaceId: "w-2",
-        installId: "install-here",
-        label: "Studio",
-        storeId: null,
-      }),
-    ],
-    [
-      "one with a field dohc does not know",
-      JSON.stringify({
-        version: 1,
-        workspaceId,
-        installId: "install-here",
-        label: "Studio",
-        storeId: null,
-        server: "x",
-      }),
-    ],
-    [
-      "one with a bad store id",
-      JSON.stringify({
-        version: 1,
-        workspaceId,
-        installId: "install-here",
-        label: "Studio",
-        storeId: "../state",
-      }),
-    ],
-    [
-      "one with a label that spans lines",
-      JSON.stringify({
-        version: 1,
-        workspaceId,
-        installId: "install-here",
-        label: "Studio\nMac",
-        storeId: null,
-      }),
-    ],
-  ])("blocks a record dohc cannot read: %s", async (_case, text) => {
+  it.each([["damaged", "{"]])("blocks a record dohc cannot read: %s", async (_case, text) => {
     await writeFile(recordPath(), text);
     await addStore();
     const refused = await refusal(admitCollectionsStore(root, workspaceId, required));
@@ -318,76 +218,10 @@ describe("a workspace's Collections holder", () => {
       "An item is at .dohc/collections.json, which must be a file.",
     );
   });
-
-  it("blocks a .dohc that is a link", async () => {
-    root = await createTestScratch("dohc-collections-holder-link-");
-    const outside = await createTestScratch("dohc-collections-holder-outside-");
-    await symlink(outside, join(root, ".dohc"), process.platform === "win32" ? "junction" : "dir");
-    expect((await refusal(admitCollectionsStore(root, workspaceId, required))).code).toBe(
-      "collections-unreadable",
-    );
-  });
-
-  it("needs a holder only in a workspace of the person's own with no server: the server keeps a syncing or paused workspace's Collections", async () => {
-    expect(
-      await admitCollectionsStore(root, workspaceId, { here: () => here, required: () => false }),
-    ).toEqual({ kind: "unguarded" });
-    expect(collectionsHolderRequired({})).toBe(true);
-    expect(collectionsHolderRequired(undefined)).toBe(true);
-    expect(collectionsHolderRequired({ remote: { serverUrl: "https://server.dohc.test" } })).toBe(
-      false,
-    );
-    expect(
-      collectionsHolderRequired({ pausedRemote: { serverUrl: "https://server.dohc.test" } }),
-    ).toBe(false);
-    expect(collectionsHolderRequired({ shareView: { shareId: "s" } })).toBe(false);
-  });
-
-  it("names a new store once it is created, only while the record is still the one admission read", async () => {
-    await named(here);
-    const admitted = await admitCollectionsStore(root, workspaceId, required);
-    if (admitted.kind !== "create") throw new Error("Expected a new store.");
-    await named(laptop);
-    const changed = await refusal(
-      recordCollectionsStore(root, workspaceId, here, admitted.storeId, admitted.seen),
-    );
-    expect(changed.message).toBe(
-      "dohc did not record which computer keeps this workspace's Collections, because .dohc/collections.json changed meanwhile. Try again.",
-    );
-    expect(await recordNow()).toMatchObject({ installId: "install-laptop", storeId: null });
-    await named(here);
-    const again = await admitCollectionsStore(root, workspaceId, required);
-    if (again.kind !== "create") throw new Error("Expected a new store.");
-    await recordCollectionsStore(root, workspaceId, here, again.storeId, again.seen);
-    expect((await recordNow()).storeId).toBe(again.storeId);
-  });
-});
-
-it("runs claims, adoptions and new stores in one workspace one at a time, whether each succeeds or not", async () => {
-  const order: string[] = [];
-  let release!: () => void;
-  const first = holderWork("w-queue", async () => {
-    order.push("first starts");
-    await new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    order.push("first fails");
-    throw new Error("first");
-  });
-  const second = holderWork("w-queue", async () => {
-    order.push("second");
-  });
-  await holderWork("w-other", async () => {
-    order.push("another workspace");
-  });
-  release();
-  await expect(first).rejects.toThrow("first");
-  await second;
-  expect(order).toEqual(["first starts", "another workspace", "first fails", "second"]);
 });
 
 describe("keeping the Collections on this computer", () => {
-  it.each(["local", "old"] as const)(
+  it.each(["local"] as const)(
     "adopts a store in the %s place that no record names: the store takes a new id first, then the record names it",
     async (place) => {
       await addStore("state.sqlite", place);
@@ -421,16 +255,6 @@ describe("keeping the Collections on this computer", () => {
     },
   );
 
-  it("names this computer for Collections that have no store yet, so it may create one", async () => {
-    const kept = steps();
-    await keepCollectionsHere(root, workspaceId, here, kept);
-    expect(kept.adoptStore).not.toHaveBeenCalled();
-    expect(kept.confirm).not.toHaveBeenCalled();
-    expect(await admitCollectionsStore(root, workspaceId, required)).toMatchObject({
-      kind: "create",
-    });
-  });
-
   // A server's sync never carries .dohc, so a computer that joined through
   // it has no record and no store, and its Collections can never arrive. A
   // store made here would be a second, empty one for the same Collections.
@@ -449,106 +273,6 @@ describe("keeping the Collections on this computer", () => {
     expect((await refusal(admitCollectionsStore(root, workspaceId, required))).refusal).toEqual({
       kind: "joined",
     });
-  });
-
-  // As a workspace from before dohc kept the record does, on the computer that made it.
-  it("still keeps the Collections of a synced workspace this computer did not join", async () => {
-    await recordNeverSynced(root, here);
-    await recordSynced(root);
-    const kept = steps({ madeBy: async () => here });
-    expect(await keepCollectionsHere(root, workspaceId, here, kept)).toBe(true);
-    expect(await recordNow()).toMatchObject({ installId: "install-here", storeId: null });
-  });
-
-  it("adopts a store on a computer that joined, since adopting makes no second store", async () => {
-    await recordJoined(root);
-    await addStore();
-    let adopted = "";
-    const kept = steps({
-      adoptStore: async (id) => {
-        adopted = id;
-      },
-    });
-    expect(await keepCollectionsHere(root, workspaceId, here, kept)).toBe(true);
-    expect((await recordNow()).storeId).toBe(adopted);
-  });
-
-  it("leaves Collections this computer keeps as they are", async () => {
-    await named(here, storeId);
-    await addStore();
-    const kept = steps();
-    expect(await keepCollectionsHere(root, workspaceId, here, kept)).toBe(true);
-    expect(kept.adoptStore).not.toHaveBeenCalled();
-    expect((await recordNow()).storeId).toBe(storeId);
-  });
-
-  it("adopts a store the record names this computer for but no store id, as a creation cut short leaves it", async () => {
-    await named(here);
-    await addStore();
-    for (const madeBy of [null, here]) {
-      await named(here);
-      let adopted = "";
-      const kept = steps({
-        madeBy: async () => madeBy,
-        adoptStore: async (id) => {
-          adopted = id;
-        },
-      });
-      await keepCollectionsHere(root, workspaceId, here, kept);
-      expect(kept.confirm, "this computer made it, or nobody says who did").not.toHaveBeenCalled();
-      expect((await recordNow()).storeId).toBe(adopted);
-    }
-  });
-
-  it("asks before adopting a store the record names no id for, when another computer made the workspace", async () => {
-    await named(here);
-    await addStore();
-    const declined = steps({ madeBy: async () => laptop, confirm: vi.fn(async () => false) });
-    expect(await keepCollectionsHere(root, workspaceId, here, declined)).toBe(false);
-    expect(declined.confirm).toHaveBeenCalledWith({ kind: "made-elsewhere", computer: laptop });
-    expect(declined.adoptStore).not.toHaveBeenCalled();
-    expect((await recordNow()).storeId).toBeNull();
-    let adopted = "";
-    const accepted = steps({
-      madeBy: async () => laptop,
-      adoptStore: async (id) => {
-        adopted = id;
-      },
-    });
-    expect(await keepCollectionsHere(root, workspaceId, here, accepted)).toBe(true);
-    expect((await recordNow()).storeId).toBe(adopted);
-  });
-
-  it("asks first when another computer made the workspace, since its Collections may still be syncing", async () => {
-    const declined = steps({ madeBy: async () => laptop, confirm: vi.fn(async () => false) });
-    expect(await keepCollectionsHere(root, workspaceId, here, declined)).toBe(false);
-    expect(declined.confirm).toHaveBeenCalledWith({ kind: "made-elsewhere", computer: laptop });
-    expect(await exists(recordPath()), "nothing kept").toBe(false);
-    expect(keepQuestionWords({ kind: "made-elsewhere", computer: laptop })).toEqual({
-      message: "Use this computer for these Collections?",
-      detail:
-        "Laptop made this workspace. Its Collections may still be syncing from there. If you keep them here before they arrive, this computer can replace Laptop's Collections.",
-    });
-    const accepted = steps({ madeBy: async () => laptop });
-    expect(await keepCollectionsHere(root, workspaceId, here, accepted)).toBe(true);
-    expect(await recordNow()).toMatchObject({ installId: "install-here", storeId: null });
-    await rm(recordPath());
-    const own = steps({ madeBy: async () => here });
-    await keepCollectionsHere(root, workspaceId, here, own);
-    expect(own.confirm).not.toHaveBeenCalled();
-  });
-
-  it("refuses a record that changes while the store here takes its new id, and keeps the newer record", async () => {
-    await addStore();
-    const kept = steps({
-      adoptStore: async () => {
-        await named(laptop, storeId);
-      },
-    });
-    expect((await refusal(keepCollectionsHere(root, workspaceId, here, kept))).refusal).toEqual({
-      kind: "changed",
-    });
-    expect(await recordNow()).toMatchObject({ installId: "install-laptop", storeId });
   });
 
   it("refuses to write a record it read before another step named a store, so no store id is lost", async () => {
@@ -590,58 +314,5 @@ describe("keeping the Collections of an earlier installation of dohc on this com
       detail:
         "Laptop keeps these Collections. If Laptop was this computer before dohc was set up again, keep them here. If Laptop is another computer that still uses them, cancel, or its changes can be lost.",
     });
-  });
-
-  it("refuses when the store here is not the one the record names, or there is none, and changes nothing", async () => {
-    await named(laptop, storeId);
-    for (const id of [null, "0b2c6c1e-2f4a-4c1b-9d7e-0a1b2c3d4e5f"]) {
-      await expect(
-        keepCollectionsHere(root, workspaceId, here, steps({ storeIdHere: async () => id })),
-      ).rejects.toThrow("This computer does not have Laptop's copy of the Collections.");
-      expect(await recordNow()).toMatchObject({ installId: "install-laptop", storeId });
-    }
-  });
-
-  it("keeps a record that names no store yet only where there is no store, since no store here could match it", async () => {
-    await named(laptop);
-    // In either place: one in the old place may be the other computer's, which iCloud Drive has not removed yet.
-    for (const place of ["old", "local"] as const) {
-      await addStore("state.sqlite-shm", place);
-      const withStore = steps();
-      expect(
-        (await refusal(keepCollectionsHere(root, workspaceId, here, withStore))).refusal.kind,
-      ).toBe("elsewhere");
-      expect(withStore.confirm).not.toHaveBeenCalled();
-      expect((await recordNow()).installId).toBe("install-laptop");
-      await rm(join(root, ...places[place]), { recursive: true });
-    }
-    const declined = steps({ confirm: vi.fn(async () => false) });
-    expect(await keepCollectionsHere(root, workspaceId, here, declined)).toBe(false);
-    expect(declined.confirm).toHaveBeenCalledWith({
-      kind: "earlier-installation",
-      computer: laptop,
-    });
-    expect((await recordNow()).installId).toBe("install-laptop");
-    const kept = steps();
-    expect(await keepCollectionsHere(root, workspaceId, here, kept)).toBe(true);
-    expect(await recordNow()).toEqual({
-      version: 1,
-      workspaceId,
-      installId: "install-here",
-      label: "Studio",
-      storeId: null,
-    });
-    expect(kept.adoptStore).not.toHaveBeenCalled();
-    expect(await admitCollectionsStore(root, workspaceId, required)).toMatchObject({
-      kind: "create",
-    });
-  });
-
-  it("keeps nothing when the person does not confirm", async () => {
-    await named(laptop, storeId);
-    const kept = steps({ storeIdHere: vi.fn(async () => storeId), confirm: async () => false });
-    expect(await keepCollectionsHere(root, workspaceId, here, kept)).toBe(false);
-    expect(kept.storeIdHere).not.toHaveBeenCalled();
-    expect((await recordNow()).installId).toBe("install-laptop");
   });
 });

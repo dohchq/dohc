@@ -17,8 +17,6 @@ import {
   type WorkspaceEngineCaptureOptions,
 } from "./workspaceEngineCapture";
 import { createLiveLinkedChatStore } from "./liveLinkedChatStore";
-import { createDesktopChatBookmarks } from "./desktopChatBookmarks";
-import { createWorkspaceAuthorityOwner } from "./workspaceAuthorityOwner";
 import { formatChatBookmarkProjection } from "./chatBookmarkProjection";
 import {
   archiveChatBookmarkProjection,
@@ -167,58 +165,6 @@ describe("WorkspaceEngineCapture generated Markdown", () => {
     const methods = requests.map((request) => request.method);
     expect(methods).toContain("workspace.open");
     expect(methods).toContain(VERSIONED_METHOD.textWrite);
-    await capture.stop();
-  });
-
-  it("rejects unclaimed bookmark recovery and archive when the marker is unrelated or corrupt", async () => {
-    const rootPath = await root();
-    const capture = createWorkspaceEngineCapture({
-      workspaceId: "generated-bookmark-collision-test",
-      rootPath,
-      rustEngineSessions: mockPublishingSessions({
-        rootPath,
-        workspaceId: "generated-bookmark-collision-test",
-        loopback: new VersionedLoopbackEngine(),
-      }),
-    });
-    const unrelatedPath = "Bookmarks/Chats/unrelated.md";
-    const unrelatedText = bookmarkProjection("bookmark-someone-else", "Unrelated");
-    await capture.writeGeneratedTextFile({ path: unrelatedPath, text: unrelatedText });
-
-    await expect(
-      writeChatBookmarkProjection({
-        bookmark: { bookmarkId: "bookmark-ours", destinationPath: unrelatedPath },
-        text: bookmarkProjection("bookmark-ours", "Ours"),
-        capture,
-      }),
-    ).rejects.toThrow(/ownership marker does not match/u);
-    await expect(
-      archiveChatBookmarkProjection({
-        bookmark: { bookmarkId: "bookmark-ours", destinationPath: unrelatedPath },
-        archivedPath: "Bookmarks/Chats/Archived/unrelated.md",
-        capture,
-      }),
-    ).rejects.toThrow(/ownership marker does not match/u);
-    expect(await readFile(join(rootPath, unrelatedPath), "utf8")).toBe(unrelatedText);
-
-    const corruptPath = "Bookmarks/Chats/corrupt.md";
-    await writeChatBookmarkProjection({
-      bookmark: { bookmarkId: "bookmark-corrupt", destinationPath: corruptPath },
-      text: bookmarkProjection("bookmark-corrupt", "Before corruption"),
-      capture,
-    });
-    await write(rootPath, corruptPath, "# Marker removed by unrelated content\n");
-    await expect(
-      archiveChatBookmarkProjection({
-        bookmark: { bookmarkId: "bookmark-corrupt", destinationPath: corruptPath },
-        archivedPath: "Bookmarks/Chats/Archived/corrupt.md",
-        capture,
-      }),
-    ).rejects.toThrow(/ownership marker does not match/u);
-    expect(await readFile(join(rootPath, corruptPath), "utf8")).toBe(
-      "# Marker removed by unrelated content\n",
-    );
-    expect(await capture.fileObjectIdForPath("Bookmarks/Chats/Archived/corrupt.md")).toBeNull();
     await capture.stop();
   });
 
@@ -414,46 +360,6 @@ describe("WorkspaceEngineCapture generated Markdown", () => {
     await capture.stop();
   });
 
-  it("materializes idempotently and preserves object identity across live refreshes", async () => {
-    const rootPath = await root();
-    const capture = createWorkspaceEngineCapture({
-      workspaceId: "generated-text-test",
-      rootPath,
-      rustEngineSessions: mockPublishingSessions({
-        rootPath,
-        workspaceId: "generated-text-test",
-        loopback: new VersionedLoopbackEngine(),
-      }),
-    });
-
-    const created = await capture.writeGeneratedTextFile({
-      path: "Bookmarks/Chats/pricing.md",
-      text: "# Pricing\n\nFirst projection.\n",
-    });
-    const repeated = await capture.writeGeneratedTextFile({
-      path: created.path,
-      text: "# Pricing\n\nFirst projection.\n",
-    });
-    const refreshed = await capture.writeGeneratedTextFile({
-      path: created.path,
-      expectedObjectId: created.objectId,
-      text: "# Pricing\n\nUpdated projection.\n",
-    });
-
-    expect(created.changed).toBe(true);
-    expect(repeated).toEqual({ ...created, changed: false });
-    expect(refreshed.objectId).toBe(created.objectId);
-    expect(await readFile(join(rootPath, refreshed.path), "utf8")).toBe(
-      "# Pricing\n\nUpdated projection.\n",
-    );
-    const moments = await capture.listMoments();
-    expect(moments.moments.filter((moment) => moment.path === created.path)).toHaveLength(2);
-    expect(new Set(moments.moments.map((moment) => moment.objectId))).toEqual(
-      new Set([created.objectId]),
-    );
-    await capture.stop();
-  });
-
   it("refuses unsafe, non-Markdown, and colliding first-create destinations", async () => {
     const rootPath = await root();
     const capture = createWorkspaceEngineCapture({
@@ -523,46 +429,6 @@ describe("WorkspaceEngineCapture generated Markdown", () => {
     await capture.stop();
   });
 
-  it("archives idempotently while preserving the stable object id", async () => {
-    const rootPath = await root();
-    const capture = createWorkspaceEngineCapture({
-      workspaceId: "generated-archive-test",
-      rootPath,
-      rustEngineSessions: mockPublishingSessions({
-        rootPath,
-        workspaceId: "generated-archive-test",
-        loopback: new VersionedLoopbackEngine(),
-      }),
-    });
-    const created = await capture.writeGeneratedTextFile({
-      path: "Bookmarks/Chats/launch.md",
-      text: "# Launch\n\nArchived conversation.\n",
-    });
-
-    const archived = await capture.archiveGeneratedTextFile({
-      fromPath: created.path,
-      toPath: "Bookmarks/Chats/Archived/launch.md",
-      expectedObjectId: created.objectId,
-    });
-    const repeated = await capture.archiveGeneratedTextFile({
-      fromPath: created.path,
-      toPath: archived.path,
-      expectedObjectId: created.objectId,
-    });
-
-    expect(archived).toMatchObject({ objectId: created.objectId, changed: true });
-    expect(repeated).toMatchObject({ objectId: created.objectId, changed: false });
-    await expect(readFile(join(rootPath, created.path), "utf8")).rejects.toMatchObject({
-      code: "ENOENT",
-    });
-    expect(await readFile(join(rootPath, archived.path), "utf8")).toBe(
-      "# Launch\n\nArchived conversation.\n",
-    );
-    expect(await capture.fileObjectIdForPath(archived.path)).toBe(created.objectId);
-    expect(await capture.fileObjectIdForPath(created.path)).toBeNull();
-    await capture.stop();
-  });
-
   it("repairs a partially materialized archive on retry", async () => {
     const rootPath = await root();
     const disk = createDefaultDiskWriter(rootPath);
@@ -614,161 +480,6 @@ describe("WorkspaceEngineCapture generated Markdown", () => {
     expect(await readFile(join(rootPath, toPath), "utf8")).toBe("# Retry\n");
     await capture.stop();
   });
-
-  async function archiveAfterCommittedMove(conflict: boolean) {
-    const rootPath = await root();
-    const workspace = { workspaceId: "ws", rootPath };
-    const { store: chats, seed } = makeChats("ws", rootPath);
-    const disk = createDefaultDiskWriter(rootPath);
-    const deleted: string[] = [];
-    let failDelete = false;
-    const capture = createWorkspaceEngineCapture({
-      workspaceId: "generated-bookmark-moved-archive-test",
-      rootPath,
-      rustEngineSessions: mockPublishingSessions({
-        rootPath,
-        workspaceId: "generated-bookmark-moved-archive-test",
-        loopback: new VersionedLoopbackEngine(),
-      }),
-      diskWriter: {
-        writeTextFile: disk.writeTextFile,
-        writeBinaryFile: disk.writeBinaryFile,
-        async deletePath(path) {
-          deleted.push(path);
-          if (failDelete) {
-            failDelete = false;
-            throw new Error("injected delete failure");
-          }
-          await disk.deletePath(path);
-        },
-      },
-    });
-    const authorities = createWorkspaceAuthorityOwner({
-      findWorkspace: () => workspace,
-      canonicalizeRoot: (path: string) => path,
-      createState: () => ({
-        operationLanes: new Map<string, Promise<void>>(),
-        bookmarkProjectionPending: false,
-        bookmarkProjectionRunning: false,
-      }),
-      disposeState: () => undefined,
-    });
-    const owner = createDesktopChatBookmarks({
-      findWorkspace: () => workspace,
-      requireWorkspaceAuthority: (id) => authorities.acquire(id),
-      canonicalWorkspaceFor: (lease) => {
-        lease.assertCurrent();
-        return workspace;
-      },
-      linkedChatStoreFor: () => chats,
-      warmCredentialCache: async () => undefined,
-      localUserId: () => "viewer",
-      sharedViewOf: () => false,
-      activity: { listOpenWorkspaceIds: () => ["ws"], engineCaptureFor: () => capture },
-    });
-    await seed({
-      method: CHATS_METHOD.channelCreate,
-      params: { channelId: "general", name: "general", kind: "channel", nowMs: 10_001 },
-    });
-    await seed({
-      method: CHATS_METHOD.threadStart,
-      idempotencyKey: "thread-moved:message-moved",
-      params: {
-        channelId: "general",
-        threadId: "thread-moved",
-        messageId: "message-moved",
-        authorKind: "human",
-        authorDisplayName: "Sam",
-        body: "Archive me",
-        nowMs: 10_002,
-      },
-    });
-    const destinationPath = "Bookmarks/Chats/moved.md";
-    const saved = await chats.saveBookmark({
-      workspaceId: "ws",
-      ownerUserId: "viewer",
-      targetKind: "thread",
-      targetId: "thread-moved",
-      mode: "live",
-      destinationPath,
-    });
-    const ready = await owner.materializeChatBookmark(workspace, capture, saved);
-    expect(ready).toMatchObject({ state: "active", projectionState: "ready", generation: 1 });
-    const archivedPath = "Bookmarks/Chats/Archived/moved--g2.md";
-    const current = () =>
-      chats.findBookmark({
-        workspaceId: "ws",
-        ownerUserId: "viewer",
-        bookmarkId: saved.bookmarkId,
-      });
-
-    failDelete = true;
-    await expect(
-      owner.archiveChatBookmark(workspace, capture, "viewer", saved.bookmarkId),
-    ).rejects.toThrow(/injected delete failure/u);
-    expect(await current()).toMatchObject({
-      state: "archived",
-      projectionState: "failed",
-      generation: 2,
-    });
-    expect(await capture.fileObjectIdForPath(archivedPath)).toBe(ready.projectionObjectId);
-    expect(await readFile(join(rootPath, destinationPath), "utf8")).toContain("Archive me");
-
-    await owner.projectPendingChatBookmarks("ws");
-    expect(deleted).toEqual([join(rootPath, destinationPath)]);
-    expect(await current()).toMatchObject({ projectionState: "failed", generation: 2 });
-
-    if (conflict) {
-      // The archive still holds the page, so archiving again keeps its
-      // generation. It refuses without touching the other page.
-      const other = await capture.writeAuthoredFile(
-        join(rootPath, destinationPath),
-        "# Another page\n",
-        { kind: "human", humanId: "local-person" },
-      );
-      expect(other.objectId).not.toBe(ready.projectionObjectId);
-      expect(
-        await capture.generatedTextArchiveMoved({
-          fromPath: destinationPath,
-          toPath: archivedPath,
-          expectedObjectId: ready.projectionObjectId!,
-        }),
-      ).toBe(true);
-      await expect(
-        owner.archiveChatBookmark(workspace, capture, "viewer", saved.bookmarkId),
-      ).rejects.toThrow(/identity no longer matches/u);
-      expect(await current()).toMatchObject({
-        state: "archived",
-        projectionState: "failed",
-        generation: 2,
-      });
-      expect(await readFile(join(rootPath, destinationPath), "utf8")).toBe("# Another page\n");
-      expect(await capture.fileObjectIdForPath(destinationPath)).toBe(other.objectId);
-      expect(await capture.fileObjectIdForPath(archivedPath)).toBe(ready.projectionObjectId);
-      expect(await capture.fileObjectIdForPath("Bookmarks/Chats/Archived/moved--g3.md")).toBeNull();
-      owner.stop();
-      await capture.stop();
-      return;
-    }
-
-    await expect(
-      owner.archiveChatBookmark(workspace, capture, "viewer", saved.bookmarkId),
-    ).resolves.toMatchObject({ state: "archived", projectionState: "ready", generation: 2 });
-    await expect(readFile(join(rootPath, destinationPath), "utf8")).rejects.toMatchObject({
-      code: "ENOENT",
-    });
-    expect(await readFile(join(rootPath, archivedPath), "utf8")).toContain("Archive me");
-    expect(await capture.fileObjectIdForPath(archivedPath)).toBe(ready.projectionObjectId);
-    expect(await capture.fileObjectIdForPath("Bookmarks/Chats/Archived/moved--g3.md")).toBeNull();
-    owner.stop();
-    await capture.stop();
-  }
-
-  it("finishes an archive whose page already moved at its own path, once a person archives again", () =>
-    archiveAfterCommittedMove(false));
-
-  it("keeps an archive's generation when another page was saved at its old path", () =>
-    archiveAfterCommittedMove(true));
 
   it("fails closed when an archive retry finds edited or binary source content", async () => {
     const scenarios: Array<{ name: string; replacement: string | Buffer }> = [

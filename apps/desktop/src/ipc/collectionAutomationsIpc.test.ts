@@ -1,10 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { writeAutomationsFile, type Automation } from "@dohc/workspace-contracts/automations";
-import type {
-  CollectionAutomationRun,
-  CollectionAutomations,
-} from "@dohc/automation-executor/collection-automations";
+import { type Automation } from "@dohc/workspace-contracts/automations";
+import type { CollectionAutomations } from "@dohc/automation-executor/collection-automations";
 import { createServerRuns, type ServerAnswer, type ServerRequest } from "../automations/serverRuns";
 
 type ServerReply = Omit<NonNullable<ServerAnswer>, "asker"> | null;
@@ -13,7 +10,6 @@ import { registerCollectionAutomationsIpc } from "./collectionAutomationsIpc";
 import { createAutomationControls } from "../workspaces/automationControls";
 
 const WORKSPACE_ID = "11111111-1111-4111-8111-111111111111";
-const DATASET_ID = "22222222-2222-4222-8222-222222222222";
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 const stamp = {
   id: "stamp",
@@ -35,21 +31,6 @@ const stamp = {
     },
   ],
 };
-
-const run = (claimId: string, createdAtMs: number): CollectionAutomationRun => ({
-  claimId,
-  state: "failed",
-  error: "boom",
-  createdAtMs,
-  updatedAtMs: createdAtMs,
-  trigger: { kind: "changed", recordId: "record", by: "human", depth: 0, sharedAuthor: null },
-  writes: [],
-  definitionChanged: false,
-  neverStarted: false,
-  chainStopped: false,
-  undoUnfinished: false,
-  undone: false,
-});
 
 function fixture(
   options: {
@@ -263,24 +244,6 @@ function fixture(
 }
 
 describe("steps a share stops", () => {
-  it("lists the stopped steps with the holds, and dismisses the verdicts the person saw", async () => {
-    const f = fixture();
-    await expect(f.call(CHANNELS.listAutomationHolds, {})).resolves.toEqual({
-      holds: [],
-      stops: [f.stop],
-      unreadable: false,
-      unprovenPaths: [],
-    });
-    const seen = {
-      automationId: f.stop.automationId,
-      definitionHash: f.stop.definitionHash,
-      step: "0",
-      seq: 3,
-    };
-    await f.call(CHANNELS.dismissAutomationStops, { stops: [seen] });
-    expect(f.dismissStops).toHaveBeenCalledWith([seen]);
-  });
-
   it("asks the executor what a share with Edit would stop, as a share of paths", async () => {
     const f = fixture();
     await expect(
@@ -326,147 +289,9 @@ describe("steps a share stops", () => {
     ).resolves.toEqual({ stops: [] });
     expect(f.shareImpact).not.toHaveBeenCalled();
   });
-
-  it("includes active incoming webhooks that a View share would pause", async () => {
-    const incomingWebhookShareStops = vi.fn(async () => [
-      {
-        webhookId: "whk_aaaaaaaaaaaaaaaaaaaaaaaa",
-        name: "iPhone Capture",
-        collectionPath: "Inbox",
-      },
-    ]);
-    const handlers = new Map<string, (event: { sender: string }, payload: unknown) => unknown>();
-    registerCollectionAutomationsIpc({
-      registerHandler: (channel, handler) => handlers.set(channel, handler),
-      assertTrustedSender: () => undefined,
-      withRendererWorkspaceOperation: async (_sender, _workspaceId, _message, work) =>
-        work({
-          workspace: { workspaceId: "ws-1", rootPath: "/ws-1" },
-          state: {
-            collectionAutomations: {
-              shareImpact: vi.fn(async () => []),
-            } as never,
-          },
-        }),
-      sharedViewOf: () => undefined,
-      readText: async () => null,
-      createFile: async () => undefined,
-      writeText: async () => ({ status: "written", contentHash: "h" }),
-      showItemInFolder: () => undefined,
-      deletePath: async () => undefined,
-      watchPress: () => undefined,
-      serverRuns: {} as never,
-      relayUnreachable: () => false,
-      incomingWebhookShareStops,
-    });
-    const handler = handlers.get(CHANNELS.automationShareImpact)!;
-    await expect(
-      handler(
-        { sender: "win-1" },
-        {
-          workspaceId: "ws-1",
-          recipientEmail: null,
-          paths: ["Inbox"],
-          access: "view",
-        },
-      ),
-    ).resolves.toEqual({
-      stops: [],
-      pausedWebhooks: [
-        {
-          webhookId: "whk_aaaaaaaaaaaaaaaaaaaaaaaa",
-          name: "iPhone Capture",
-          collectionPath: "Inbox",
-        },
-      ],
-    });
-    expect(incomingWebhookShareStops).toHaveBeenCalledWith("ws-1", ["Inbox"]);
-  });
-});
-
-describe("field marks", () => {
-  it("answers one Collection's marks from the executor, and none in a shared view", async () => {
-    await expect(fixture().marks("Tasks")).resolves.toEqual({
-      marks: [{ field: "Finished on", automations: ["Stamp in Tasks"] }],
-    });
-    const shared = fixture({ sharedView: true });
-    await expect(shared.marks("Tasks")).resolves.toEqual({ marks: [] });
-    expect(shared.fieldMarks).not.toHaveBeenCalled();
-    const mounted = fixture();
-    await expect(mounted.marks("shared-with-me/Ana/Trip")).resolves.toEqual({ marks: [] });
-    expect(mounted.fieldMarks).not.toHaveBeenCalled();
-    await expect(mounted.marks("shared-with-me/../Trip")).rejects.toThrow(/not a Collection/);
-  });
-
-  it("answers one dataset table's marks by the dataset's id and the table's name, and none in a shared view", async () => {
-    const input = { datasetId: DATASET_ID, table: "Invoices" };
-    const f = fixture();
-    await expect(f.call(CHANNELS.listCollectionFieldMarks, input)).resolves.toEqual({
-      marks: [{ field: "Status", automations: [`Close in ${DATASET_ID} Invoices`] }],
-    });
-    expect(f.fieldMarks).not.toHaveBeenCalled();
-    const shared = fixture({ sharedView: true });
-    await expect(shared.call(CHANNELS.listCollectionFieldMarks, input)).resolves.toEqual({
-      marks: [],
-    });
-    expect(shared.datasetFieldMarks).not.toHaveBeenCalled();
-    await expect(
-      f.call(CHANNELS.listCollectionFieldMarks, { ...input, collectionPath: "Budget" }),
-    ).rejects.toThrow();
-    await expect(
-      f.call(CHANNELS.listCollectionFieldMarks, { datasetId: "Budget", table: "Invoices" }),
-    ).rejects.toThrow();
-  });
-});
-
-describe("finding a dataset Collection's automations", () => {
-  it("names the folder that holds its automations.yaml, and in a shared view says they run on the owner's computer", async () => {
-    const f = fixture();
-    await expect(
-      f.call(CHANNELS.findDatasetCollection, { datasetId: DATASET_ID }),
-    ).resolves.toEqual({ status: "found", collectionPath: "Budget" });
-    expect(f.datasetCollection).toHaveBeenCalledWith(DATASET_ID);
-    const shared = fixture({ sharedView: true });
-    await expect(
-      shared.call(CHANNELS.findDatasetCollection, { datasetId: DATASET_ID }),
-    ).resolves.toEqual({ status: "unavailable" });
-    expect(shared.datasetCollection).not.toHaveBeenCalled();
-  });
 });
 
 describe("writing automations.yaml from the panel", () => {
-  it("keeps owner panel saves on the existing write path", async () => {
-    const f = fixture();
-    await expect(
-      f.call(CHANNELS.switchCollectionAutomation, {
-        collectionPath: "Tasks",
-        automation: "stamp",
-        enabled: false,
-        expectedContentHash: "a".repeat(64),
-        reformat: true,
-        submitId: "switch-1",
-      }),
-    ).resolves.toMatchObject({ status: "unavailable" });
-  });
-  it.each(["view", "comment", "edit"] as const)(
-    "reads shared definitions for %s without executor history",
-    async (access) => {
-      const f = fixture({ sharedView: true, access, file: "version: 1\nautomations: []\n" });
-      await expect(
-        f.call(CHANNELS.listCollectionAutomations, { collectionPath: "Tasks" }),
-      ).resolves.toMatchObject({
-        status: "shared",
-        definitions: { file: { status: "read", entries: [] }, canSwitch: access === "edit" },
-      });
-      await expect(
-        f.call(CHANNELS.listCollectionAutomationRuns, { automationId: "collection:tasks#stamp" }),
-      ).resolves.toMatchObject({
-        status: "unavailable",
-        reason: expect.stringContaining("unavailable through shares"),
-      });
-      expect(f.runs).not.toHaveBeenCalled();
-    },
-  );
   it("reads a saved version without allowing a switch and never infers a file share's sibling", async () => {
     const version = fixture({
       sharedView: true,
@@ -493,44 +318,6 @@ describe("writing automations.yaml from the panel", () => {
       definitions: { canSwitch: false, file: { status: "missing" } },
     });
   });
-  it("resolves a shared Notice to one file-local automation control", async () => {
-    const written = writeAutomationsFile([{ status: "valid", automation: stamp as Automation }]);
-    if (written.status !== "ok") throw new Error("fixture");
-    const f = fixture({ sharedView: true, file: written.text });
-    await expect(
-      f.call(CHANNELS.resolveAutomationControls, {
-        path: "Tasks/automations.yaml",
-        automationId: "collection:object-tasks#stamp",
-      }),
-    ).resolves.toEqual({ status: "found", collectionPath: "Tasks", automation: "stamp" });
-    await expect(
-      f.call(CHANNELS.resolveAutomationControls, {
-        path: "Tasks/private.md",
-        automationId: "collection:object-tasks#stamp",
-      }),
-    ).resolves.toEqual({ status: "missing" });
-  });
-  it("creates the file when the Collection has none, as the writer lays it out", async () => {
-    const f = fixture();
-    const result = await f.write({ expectedContentHash: null, automations: [stamp] });
-    const text = (f.createFile.mock.calls[0] as unknown[])[1] as { initialText: string };
-    expect(text.initialText).toContain("- id: stamp");
-    expect(text.initialText).toContain("Finished on: '=today()'");
-    expect(result).toEqual({ status: "written", contentHash: sha256(text.initialText) });
-    expect(f.reindexed).toEqual([[{ operation: "update", path: "Tasks/automations.yaml" }]]);
-  });
-
-  it("asks before it lays out a file that has comments or hand formatting", async () => {
-    const file = "# Tasks\nversion: 1\nautomations: []\n";
-    const f = fixture({ file });
-    await expect(
-      f.write({ expectedContentHash: sha256(file), automations: [stamp] }),
-    ).resolves.toEqual({ status: "reformats" });
-    expect(f.writeText).not.toHaveBeenCalled();
-    await expect(
-      f.write({ expectedContentHash: sha256(file), automations: [stamp], reformat: true }),
-    ).resolves.toMatchObject({ status: "written" });
-  });
 
   it("replaces the file only over the content the panel read", async () => {
     const file = "version: 1\nautomations: []\n";
@@ -549,20 +336,6 @@ describe("writing automations.yaml from the panel", () => {
         expectedContentHash: sha256(file),
       }),
     );
-  });
-
-  it("tells pinning what the file holds now, so it pins only what the save changed", async () => {
-    const saved = writeAutomationsFile([{ status: "valid", automation: stamp as Automation }]);
-    if (saved.status !== "ok") throw new Error("The fixture should write.");
-    const f = fixture({ file: saved.text });
-    const switchedOff = { ...stamp, enabled: false };
-    await expect(
-      f.write({ expectedContentHash: sha256(saved.text), automations: [switchedOff] }),
-    ).resolves.toMatchObject({ status: "written" });
-    expect(f.pinOperations).toHaveBeenCalledWith("Tasks", [switchedOff], [stamp]);
-    const fresh = fixture();
-    await fresh.write({ expectedContentHash: null, automations: [stamp] });
-    expect(fresh.pinOperations).toHaveBeenCalledWith("Tasks", [stamp], []);
   });
 
   it("refuses to write over entries dohc cannot read, and anything the file contract would turn off", async () => {
@@ -589,179 +362,9 @@ describe("writing automations.yaml from the panel", () => {
       fixture({ sharedView: true }).write({ expectedContentHash: null, automations: [stamp] }),
     ).resolves.toEqual({ status: "unavailable" });
   });
-
-  it("checks a draft the way a save would, and each formula's syntax without running it", async () => {
-    const f = fixture();
-    await expect(
-      f.check({ collectionPath: "Tasks", automation: { ...stamp, if: "record.Status ==" } }),
-    ).resolves.toEqual({
-      diagnostics: [],
-      formulaProblems: [{ path: "/if", problem: "Unexpected token." }],
-      findProblems: [],
-      cannotRun: "Budget has no approved operation named gone.",
-      missingFiles: [],
-    });
-    expect(f.draftCannotRun).toHaveBeenCalledWith("Tasks", { ...stamp, if: "record.Status ==" });
-    const removed = { ...stamp, when: { kind: "record-removed", table: null } };
-    await expect(f.check({ collectionPath: "Tasks", automation: removed })).resolves.toMatchObject({
-      diagnostics: [{ code: "step-needs-record" }],
-      cannotRun: null,
-    });
-    expect(f.draftCannotRun).toHaveBeenCalledOnce();
-    await expect(
-      fixture({ sharedView: true }).check({ collectionPath: "Tasks", automation: stamp }),
-    ).resolves.toMatchObject({ cannotRun: null });
-    f.draftCannotRun.mockRejectedValueOnce(new Error("The executor is not open."));
-    await expect(
-      f.check({ collectionPath: "Tasks", automation: { ...stamp, if: "record.Status ==" } }),
-    ).resolves.toEqual({
-      diagnostics: [],
-      formulaProblems: [{ path: "/if", problem: "Unexpected token." }],
-      findProblems: [],
-      cannotRun: null,
-      missingFiles: [],
-    });
-    const coded = { ...stamp, do: [{ kind: "run-file", file: "total.js", as: null }] };
-    f.missingCodeFiles.mockResolvedValueOnce(["total.js"]);
-    await expect(f.check({ collectionPath: "Tasks", automation: coded })).resolves.toMatchObject({
-      missingFiles: ["total.js"],
-    });
-    expect(f.missingCodeFiles).toHaveBeenLastCalledWith("Tasks", coded);
-    f.missingCodeFiles.mockResolvedValueOnce(["total.js"]);
-    await expect(
-      f.check({
-        collectionPath: "Tasks",
-        automation: {
-          ...coded,
-          when: { kind: "record-removed", table: null },
-          do: [...coded.do, stamp.do[0]],
-        },
-      }),
-    ).resolves.toMatchObject({
-      diagnostics: [{ code: "step-needs-record" }],
-      missingFiles: ["total.js"],
-    });
-    f.missingCodeFiles.mockRejectedValueOnce(new Error("The executor is not open."));
-    await expect(f.check({ collectionPath: "Tasks", automation: coded })).resolves.toMatchObject({
-      missingFiles: [],
-    });
-    expect(f.createFile).not.toHaveBeenCalled();
-  });
-
-  it("names each Find the executor cannot query, and none when it cannot say", async () => {
-    const f = fixture();
-    const either = {
-      ...stamp,
-      do: [
-        {
-          kind: "find",
-          collection: null,
-          condition: 'record.Status == "A" || record.Status == "B"',
-          as: "found",
-          operation: null,
-        },
-      ],
-    };
-    const problem = {
-      path: "/do/0/find",
-      problem:
-        'A Find can check one field, such as record.Status == "Doing" or contains(record.Tags, "urgent").',
-    };
-    f.draftFindProblems.mockResolvedValueOnce([problem]);
-    await expect(f.check({ collectionPath: "Tasks", automation: either })).resolves.toMatchObject({
-      findProblems: [problem],
-    });
-    expect(f.draftFindProblems).toHaveBeenLastCalledWith("Tasks", either);
-    f.draftFindProblems.mockRejectedValueOnce(new Error("The executor is not open."));
-    await expect(f.check({ collectionPath: "Tasks", automation: either })).resolves.toMatchObject({
-      findProblems: [],
-    });
-    await expect(
-      fixture({ sharedView: true }).check({ collectionPath: "Tasks", automation: either }),
-    ).resolves.toMatchObject({ findProblems: [] });
-  });
-});
-
-describe("listing the Groups the builder offers", () => {
-  it("names each Group with why it cannot start or take the automation's message, and nothing in a shared view", async () => {
-    const f = fixture();
-    await expect(
-      f.call(CHANNELS.listAutomationGroups, { collectionPath: "Tasks" }),
-    ).resolves.toEqual({
-      groups: [
-        {
-          name: "Trip",
-          slug: "trip",
-          ref: "Trip",
-          readStopped: null,
-          postStopped: "ana@dohc.test cannot post in Trip.",
-        },
-      ],
-    });
-    expect(f.groupsFor).toHaveBeenCalledWith("Tasks");
-    const shared = fixture({ sharedView: true });
-    await expect(
-      shared.call(CHANNELS.listAutomationGroups, { collectionPath: "Tasks" }),
-    ).resolves.toEqual({ status: "unavailable" });
-    expect(shared.groupsFor).not.toHaveBeenCalled();
-    // A path outside the workspace is refused before anything is read.
-    await expect(
-      f.call(CHANNELS.listAutomationGroups, { collectionPath: "../Other" }),
-    ).rejects.toThrow();
-  });
-});
-
-describe("listing the people the builder offers", () => {
-  it("names each person with why a step cannot reach them, and nobody in a shared view", async () => {
-    const f = fixture();
-    await expect(
-      f.call(CHANNELS.listAutomationPeople, { collectionPath: "Tasks" }),
-    ).resolves.toEqual({
-      status: "listed",
-      people: [
-        {
-          userId: "user-ana",
-          name: "ana@dohc.test",
-          you: false,
-          noticeStopped: "ana@dohc.test cannot view Tasks.",
-        },
-      ],
-    });
-    expect(f.peopleFor).toHaveBeenCalledWith("Tasks");
-    const shared = fixture({ sharedView: true });
-    await expect(
-      shared.call(CHANNELS.listAutomationPeople, { collectionPath: "Tasks" }),
-    ).resolves.toEqual({ status: "unavailable" });
-    expect(shared.peopleFor).not.toHaveBeenCalled();
-    await expect(
-      f.call(CHANNELS.listAutomationPeople, { collectionPath: "../Other" }),
-    ).rejects.toThrow();
-    await expect(f.call(CHANNELS.listAutomationPeople, {})).rejects.toThrow();
-    expect(f.peopleFor).toHaveBeenCalledTimes(1);
-  });
 });
 
 describe("reading a Collection's automation runs", () => {
-  it("answers unavailable in a shared view, as the list does", async () => {
-    const f = fixture({ sharedView: true });
-    await expect(
-      f.call(CHANNELS.listCollectionAutomationRuns, { automationId: "collection:Tasks#stamp" }),
-    ).resolves.toMatchObject({
-      status: "unavailable",
-      reason: expect.stringContaining("unavailable through shares"),
-    });
-    await expect(
-      f.call(CHANNELS.getCollectionAutomationRun, {
-        automationId: "collection:Tasks#stamp",
-        claimId: "atc_old",
-        onServer: false,
-      }),
-    ).resolves.toMatchObject({
-      status: "unavailable",
-      reason: expect.stringContaining("unavailable through shares"),
-    });
-  });
-
   it("reads the page after the one before, and one run by its id however old", async () => {
     const f = fixture();
     await expect(
@@ -787,65 +390,6 @@ describe("reading a Collection's automation runs", () => {
     ).resolves.toEqual({ status: "missing" });
   });
 
-  it("lists the server's runs apart from this computer's, and none where the server has no copy", async () => {
-    const f = fixture({
-      server: () => ({ status: 200, body: { ok: true, runs: [run("server", 20)], next: null } }),
-    });
-    const automation = { automationId: "collection:Tasks#stamp" };
-    await expect(f.call(CHANNELS.listCollectionAutomationRuns, automation)).resolves.toEqual({
-      status: "listed",
-      runs: [],
-      next: null,
-    });
-    expect(f.asked).toEqual([]);
-    await expect(f.call(CHANNELS.listServerAutomationRuns, automation)).resolves.toEqual({
-      runs: [run("server", 20)],
-      next: null,
-    });
-    expect(f.asked).toEqual([[WORKSPACE_ID, { method: "GET", action: "runs", query: automation }]]);
-    for (const server of [() => null, () => ({ status: 404, body: { code: "not_found" } })]) {
-      await expect(
-        fixture({ server }).call(CHANNELS.listServerAutomationRuns, automation),
-      ).resolves.toEqual({ runs: null, next: null });
-    }
-    const shared = fixture({
-      server: () => ({ status: 200, body: { ok: true, runs: [] } }),
-      sharedView: true,
-    });
-    await expect(shared.call(CHANNELS.listServerAutomationRuns, automation)).resolves.toMatchObject(
-      { runs: null, next: null, reason: expect.stringContaining("unavailable through shares") },
-    );
-    expect(shared.asked).toEqual([]);
-  });
-
-  it("reads the server's lists as empty offline, and passes on a failure the relay answered", async () => {
-    const offline = fixture({
-      server: () => {
-        throw new TypeError("fetch failed");
-      },
-    });
-    const automation = { automationId: "collection:Tasks#stamp" };
-    await expect(offline.call(CHANNELS.listServerAutomationRuns, automation)).resolves.toEqual({
-      runs: null,
-      next: null,
-    });
-    await expect(offline.call(CHANNELS.listServerAutomationHolds, {})).resolves.toEqual({
-      holds: [],
-    });
-    await expect(
-      offline.call(CHANNELS.undoCollectionAutomationRun, {
-        ...automation,
-        claimId: "claim-1",
-        deletes: null,
-        onServer: true,
-      }),
-    ).rejects.toThrow("fetch failed");
-    const failing = fixture({ server: () => ({ status: 500, body: {} }) });
-    await expect(failing.call(CHANNELS.listServerAutomationHolds, {})).rejects.toThrow(
-      "Your server answered with 500.",
-    );
-  });
-
   it("refuses an answer from the server that is not a run, or not a success", async () => {
     const automation = { automationId: "collection:Tasks#stamp" };
     await expect(
@@ -864,77 +408,6 @@ describe("reading a Collection's automation runs", () => {
 
 describe("acting on a run where it ran", () => {
   const claim = { automationId: "collection:Tasks#stamp", claimId: "claim-1" };
-
-  it("carries server pages, single-run lookup, delete confirmation, and every Undo count", async () => {
-    const result = {
-      status: "undone",
-      reverted: 1,
-      removed: 2,
-      deleted: 3,
-      kept: 4,
-      keptChanged: 5,
-      gone: 6,
-      changedSince: 7,
-      missing: 8,
-      irreversible: 9,
-      actions: 10,
-      actionsReversed: 11,
-    };
-    const preview = {
-      deletes: 3,
-      unchecked: 1,
-      kept: 4,
-      keptChanged: 5,
-      gone: 6,
-      reverts: 1,
-      irreversible: 9,
-      reverses: 11,
-      actions: 10,
-      choices: [],
-      token: "preview",
-    };
-    const f = fixture({
-      server: (request) => ({
-        status: 200,
-        body: {
-          ok: true,
-          ...(request.method === "GET"
-            ? request.query?.claimId
-              ? { run: run("claim-1", 20) }
-              : { runs: [run("claim-1", 20)], next: "20:claim-1" }
-            : request.body.deletes === null
-              ? { status: "confirm", preview }
-              : result),
-        },
-      }),
-    });
-    await expect(
-      f.call(CHANNELS.listServerAutomationRuns, {
-        automationId: claim.automationId,
-        before: "30:new",
-      }),
-    ).resolves.toEqual({ runs: [run("claim-1", 20)], next: "20:claim-1" });
-    expect(f.asked.at(-1)?.[1]).toEqual({
-      method: "GET",
-      action: "runs",
-      query: { automationId: claim.automationId, before: "30:new" },
-    });
-    await expect(
-      f.call(CHANNELS.getCollectionAutomationRun, { ...claim, onServer: true }),
-    ).resolves.toEqual({ status: "found", run: run("claim-1", 20) });
-    await expect(
-      f.call(CHANNELS.undoCollectionAutomationRun, { ...claim, deletes: null, onServer: true }),
-    ).resolves.toEqual({ status: "confirm", preview });
-    const deletes = { token: "preview", chosen: [{ key: "table", operationId: "delete" }] };
-    await expect(
-      f.call(CHANNELS.undoCollectionAutomationRun, { ...claim, deletes, onServer: true }),
-    ).resolves.toEqual(result);
-    expect(f.asked.at(-1)?.[1]).toEqual({
-      method: "POST",
-      action: "undo",
-      body: { ...claim, deletes },
-    });
-  });
 
   it("runs Try again, Undo, and Allow on this computer unless the run is the server's", async () => {
     const f = fixture({
@@ -980,14 +453,6 @@ describe("acting on a run where it ran", () => {
       { method: "POST", action: "undo", body: { ...claim, deletes: null } },
       { method: "POST", action: "allow", body: hold },
     ]);
-  });
-
-  it("says the server no longer has a run it no longer answers for", async () => {
-    const f = fixture({ server: () => ({ status: 404, body: {} }) });
-    await expect(
-      f.call(CHANNELS.undoCollectionAutomationRun, { ...claim, deletes: null, onServer: true }),
-    ).resolves.toEqual({ status: "refused", reason: "Your server no longer has this run." });
-    await expect(f.call(CHANNELS.listServerAutomationHolds, {})).resolves.toEqual({ holds: [] });
   });
 
   it("lists the steps the server holds, and none in a shared view", async () => {

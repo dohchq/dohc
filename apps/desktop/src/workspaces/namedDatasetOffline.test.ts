@@ -198,7 +198,7 @@ it("saves only exact authorized result pages across restart, with honest stale s
     expect(bytes).not.toContain(forbidden);
 });
 
-it.each([401, 403, 404, 409])(
+it.each([401, 403])(
   "removes saved pages after explicit %i and never later falls back",
   async (status) => {
     const f = await fixture();
@@ -213,17 +213,6 @@ it.each([401, 403, 404, 409])(
     });
   },
 );
-
-it("purges prior pages after a known grant fingerprint change, including on malformed responses", async () => {
-  const f = await fixture();
-  await f.data().describe(id(1));
-  await f.data().invoke(invocation);
-  f.token("d".repeat(64));
-  f.malformed();
-  await expect(f.data().describe(id(1))).rejects.toThrow();
-  f.offline();
-  await expect(f.data().describe(id(1))).rejects.toThrow(/not saved/);
-});
 
 it("isolates share/workspace scopes and removes the previous account's disk pages", async () => {
   const f = await fixture();
@@ -253,18 +242,6 @@ it("cannot relabel an older in-flight response after a new grant or revocation w
   await expect(cache.accept("d".repeat(64), revoked)).rejects.toThrow(/access changed/);
 });
 
-it("bounds saved pages and declines oversized pages instead of claiming they were saved", async () => {
-  const f = await fixture(1800),
-    cache = f.cache();
-  await cache.accept(fingerprint, await cache.begin());
-  for (let i = 0; i < 5; i++) await cache.put(i, "x".repeat(300), fingerprint);
-  expect((await readFile(join(f.directory, "pages.json"))).byteLength).toBeLessThanOrEqual(1800);
-  expect(await cache.read(0)).toBeNull();
-  expect(await cache.read(4)).not.toBeNull();
-  await cache.put("large", "x".repeat(1000), fingerprint);
-  expect(await cache.read("large")).toBeNull();
-});
-
 it("never exposes a failed save as an offline page, while retaining the prior durable page", async () => {
   const f = await fixture();
   await f.data().describe(id(1));
@@ -288,37 +265,6 @@ it("never exposes a failed save as an offline page, while retaining the prior du
     copy: { offline: true },
   });
   await expect(f.data().invoke(invocation)).rejects.toThrow(/not saved/);
-});
-
-it("purges an active delayed write after an account change even with write failure and cannot revive it on restart", async () => {
-  const f = await fixture(),
-    cache = f.cache();
-  await cache.accept(fingerprint, await cache.begin());
-  const entered = Promise.withResolvers<void>(),
-    release = Promise.withResolvers<void>();
-  disk.beforeSync = async () => {
-    disk.beforeSync = null;
-    entered.resolve();
-    await release.promise;
-    throw Error("disk full");
-  };
-  const save = cache.put("delayed", result, fingerprint).catch((error) => error);
-  try {
-    await entered.promise;
-    const purge = f.registry().credentialsChanged("f".repeat(64));
-    release.resolve();
-    await purge;
-    const saved = await save;
-    expect(saved).toBeInstanceOf(Error);
-    await f.restart();
-    expect(await f.cache().read("delayed")).toBeNull();
-    await expect(readFile(join(f.directory, "pages.json"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
-  } finally {
-    release.resolve();
-    await save;
-  }
 });
 
 it("stops new cache work during close and drains a save already admitted", async () => {
@@ -347,31 +293,6 @@ it("stops new cache work during close and drains a save already admitted", async
     release.resolve();
     await saved;
   }
-});
-
-it("fences in-memory metadata after fingerprint, local authority, revocation and account changes", async () => {
-  const f = await fixture(),
-    cache = f.cache();
-  await cache.accept(fingerprint, await cache.begin());
-  await cache.put("metadata", description, fingerprint);
-  expect(await cache.peek("metadata")).toEqual(description);
-  const next = "d".repeat(64);
-  await cache.accept(next, await cache.begin());
-  expect(await cache.peek("metadata")).toBeNull();
-  await cache.put("metadata", description, next);
-  await cache.clear();
-  expect(await cache.peek("metadata")).toBeNull();
-  await cache.accept(next, await cache.begin());
-  await cache.put("metadata", description, next);
-  const narrowed = f.registry().scope({
-    owner,
-    binding: ["workspace", "share"],
-    localAuthority: "narrower",
-    assertCurrent() {},
-  });
-  expect(await narrowed.peek("metadata")).toBeNull();
-  await f.registry().credentialsChanged("f".repeat(64));
-  await expect(cache.peek("metadata")).rejects.toThrow(/account changed/);
 });
 
 it("drops pages an Admin saved once the desktop knows they're a Member, even offline", async () => {

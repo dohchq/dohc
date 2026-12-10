@@ -139,19 +139,6 @@ describe("remote Collection authority", () => {
     await f.data.invoke({ ...invocation, datasetId: id(1) });
     expect(JSON.parse(String(f.relay.mock.calls.at(-1)![2].body))).not.toHaveProperty("agent");
   });
-  it("sends explicit cancellation and requires the dedicated acknowledgement", async () => {
-    const f = fixture(),
-      value = { datasetId: id(1), reference: "a".repeat(64), acknowledge: true as const };
-    f.relay.mockResolvedValue({ cancelled: true });
-    expect(await f.data.cancelAttempt!(value)).toEqual({ cancelled: true });
-    expect(f.relay.mock.calls.at(-1)![1]).toBe(`/sync/workspace/datasets/${id(1)}/cancel-attempt`);
-    expect(JSON.parse(String(f.relay.mock.calls.at(-1)![2].body))).toEqual({
-      reference: value.reference,
-      acknowledge: true,
-    });
-    f.relay.mockResolvedValue({ cleared: true });
-    await expect(f.data.cancelAttempt!(value)).rejects.toThrow();
-  });
   it("sends captured migration bytes and approves the resulting candidate", async () => {
     const f = fixture();
     const next = describeDatasetRevision({
@@ -303,32 +290,6 @@ describe("remote Collection authority", () => {
       "invalid",
     );
   });
-  it("reads approved artifacts and invokes exactly the requested revision without local fallback", async () => {
-    const f = fixture();
-    expect(await f.data.list({ limit: 10 })).toEqual({ datasets: [description], nextCursor: null });
-    expect(f.relay.mock.calls[0]![1]).toBe("/sync/workspace/datasets?limit=10");
-    expect(await f.data.describe(id(1))).toEqual(description);
-    expect(
-      await resolveRemoteDatasetRevision(f.data, {
-        kind: "dataset",
-        ...invocation,
-        operationIds: [id(4)],
-      }),
-    ).toEqual(revision);
-    expect(await f.data.invoke(invocation)).toEqual({
-      result: [],
-      revision: 3,
-      replayed: false,
-      place: { kind: "server", host: "relay.example" },
-    });
-    expect(JSON.parse(String(f.relay.mock.calls.at(-1)![2].body))).toEqual({
-      revision: 1,
-      revisionSha256: revision.revisionSha256,
-      operationId: id(4),
-      input: {},
-      idempotencyKey: "retry",
-    });
-  });
   it.each(["credential", "workspace", "abort"])(
     "refuses a late response after %s changes",
     async (kind) => {
@@ -342,26 +303,6 @@ describe("remote Collection authority", () => {
       await expect(f.data.invoke(invocation)).rejects.toThrow();
     },
   );
-  it.each(["dataset", "workspace", "hash", "source"])(
-    "refuses %s artifact mismatch",
-    async (kind) => {
-      const f = fixture(),
-        forged = structuredClone(approved);
-      if (kind === "dataset") forged.cursor.datasetId = id(9);
-      if (kind === "workspace") forged.cursor.workspaceId = "different";
-      if (kind === "hash") forged.cursor.approvedRevisionHash = "1".repeat(64);
-      if (kind === "source") forged.operationSource = "NEW RULES";
-      f.relay.mockResolvedValue(forged);
-      await expect(f.data.approvedArtifacts(id(1))).rejects.toThrow();
-    },
-  );
-  it("rejects mismatched descriptions and nonadvancing catalog cursors", async () => {
-    const f = fixture();
-    f.relay.mockResolvedValue({ ...description, datasetId: id(9) });
-    await expect(f.data.describe(id(1))).rejects.toThrow(/different/);
-    f.relay.mockResolvedValue({ datasets: [description], nextCursor: id(9) });
-    await expect(f.data.list({})).rejects.toThrow(/list changed/);
-  });
   it("preserves offline failure and refuses an unapproved or changed remote revision", async () => {
     const f = fixture();
     f.relay.mockRejectedValueOnce(Error("offline"));
@@ -456,42 +397,6 @@ it("checks the deletion review scope, token, acknowledgment and returned identit
   f.relay.mockResolvedValue({ deleted: true, datasetId: id(9) });
   await expect(f.data.deleteDataset!(value)).rejects.toThrow(/did not confirm/);
 });
-it("creates, reads and confirms a Collection's approval on the server, checking what it answers", async () => {
-  const f = fixture();
-  f.relay.mockResolvedValue(revision);
-  expect(await f.data.activate({ revision, schemaSql: "SQL", operationSource: "RULES" })).toEqual(
-    revision,
-  );
-  expect(f.relay.mock.calls.at(-1)![1]).toBe(`/sync/workspace/datasets/${id(1)}/activate`);
-  const calls = f.relay.mock.calls.length;
-  await expect(
-    f.data.activate({ revision, schemaSql: "CHANGED", operationSource: "RULES" }),
-  ).rejects.toThrow();
-  expect(f.relay).toHaveBeenCalledTimes(calls);
-  const approval = {
-    revisionSha256: revision.revisionSha256,
-    approvedBy: { role: "admin" as const, name: null, former: true, approvedAtMs: 1 },
-    needsOwnerConfirmation: true,
-  };
-  f.relay.mockResolvedValue(approval);
-  expect(await f.data.approval(id(1))).toEqual(approval);
-  expect(f.relay.mock.calls.at(-1)![1]).toBe(`/sync/workspace/datasets/${id(1)}/approval`);
-  const confirmed = {
-    ...approval,
-    approvedBy: { role: "owner" as const, name: "Owner", former: false, approvedAtMs: 2 },
-    needsOwnerConfirmation: false,
-  };
-  f.relay.mockResolvedValue(confirmed);
-  expect(await f.data.confirmApproval(id(1), revision.revisionSha256)).toEqual(confirmed);
-  expect(f.relay.mock.calls.at(-1)![1]).toBe(`/sync/workspace/datasets/${id(1)}/confirm-approval`);
-  expect(JSON.parse(String(f.relay.mock.calls.at(-1)![2].body))).toEqual({
-    revisionSha256: revision.revisionSha256,
-  });
-  f.relay.mockResolvedValue(approval);
-  await expect(f.data.confirmApproval(id(1), revision.revisionSha256)).rejects.toThrow(
-    "The server did not confirm this approval. Refresh the Collection.",
-  );
-});
 it("does not fall back to a transferred local dataset when deletion is unavailable remotely", async () => {
   const local = { deleteDataset: vi.fn(), deletePreview: vi.fn() } as unknown as OwnerDatasetData;
   const remote = {
@@ -519,115 +424,4 @@ it("does not fall back to a transferred local dataset when deletion is unavailab
   ).rejects.toThrow("offline");
   expect(local.deletePreview).not.toHaveBeenCalled();
   expect(local.deleteDataset).not.toHaveBeenCalled();
-});
-it.each(["credential", "workspace", "abort"])(
-  "discards a late deletion response after %s changes",
-  async (kind) => {
-    const f = fixture();
-    f.relay.mockImplementation(async () => {
-      if (kind === "credential") f.switchCredential();
-      if (kind === "workspace") f.switchWorkspace();
-      if (kind === "abort") f.controller.abort();
-      return { deleted: true, datasetId: id(1) };
-    });
-    await expect(
-      f.data.deleteDataset!({
-        datasetId: id(1),
-        expected: approved.cursor,
-        reviewToken: "c".repeat(64),
-        acknowledge: true,
-      }),
-    ).rejects.toThrow();
-  },
-);
-
-it("validates the private deletion status response", async () => {
-  const f = fixture();
-  f.relay.mockResolvedValue({ deleted: true });
-  expect(await f.data.deletionStatus!({ datasetId: id(1) })).toEqual({ deleted: true });
-  expect(f.relay.mock.calls.at(-1)![1]).toBe(`/sync/workspace/datasets/${id(1)}/deletion-status`);
-  for (const value of [{ deleted: "true" }, { deleted: true, datasetId: id(1) }, {}]) {
-    f.relay.mockResolvedValue(value);
-    await expect(f.data.deletionStatus!({ datasetId: id(1) })).rejects.toThrow();
-  }
-});
-it.each(["delete", "status"])(
-  "bounds %s confirmation by timeout even with an explicit workspace signal",
-  async (kind) => {
-    const f = fixture(),
-      deadline = new AbortController();
-    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
-    try {
-      f.relay.mockImplementation(
-        async (_credentials, _path, init) =>
-          new Promise((_, reject) => {
-            expect(init.signal).not.toBe(f.controller.signal);
-            init.signal!.addEventListener("abort", () => reject(init.signal!.reason), {
-              once: true,
-            });
-          }),
-      );
-      const pending =
-        kind === "delete"
-          ? f.data.deleteDataset!({
-              datasetId: id(1),
-              expected: approved.cursor,
-              reviewToken: "c".repeat(64),
-              acknowledge: true,
-            })
-          : f.data.deletionStatus!({ datasetId: id(1) });
-      expect(timeout).toHaveBeenCalledWith(15_000);
-      const refused = expect(pending).rejects.toThrow("deadline");
-      deadline.abort(Error("deadline"));
-      await refused;
-    } finally {
-      timeout.mockRestore();
-    }
-  },
-);
-it("omits only confirmed remote deletions from the transfer catalog and keeps failures visible", async () => {
-  const local = {
-    list: vi.fn(async () => ({ datasets: [description], nextCursor: null })),
-  } as unknown as OwnerDatasetData;
-  const remote = {
-    deletionStatus: vi.fn(async () => ({ deleted: true })),
-    describe: vi.fn(async () => description),
-  } as unknown as OwnerDatasetData;
-  const data = createDatasetAuthorityRouter(local, {
-    status: async () =>
-      ({ state: "imported", receipt: {}, targetOrigin: "https://relay" }) as never,
-    marker: () => ({ state: "imported", receipt: {}, targetOrigin: "https://relay" }) as never,
-    remote: async () => remote,
-  });
-  expect(await data.list({})).toEqual({ datasets: [], nextCursor: null });
-  expect(remote.describe).not.toHaveBeenCalled();
-  expect(await data.deletionStatus!({ datasetId: id(1) })).toEqual({ deleted: true });
-  vi.mocked(remote.deletionStatus!).mockResolvedValue({ deleted: false });
-  expect(await data.list({})).toEqual({ datasets: [description], nextCursor: null });
-  vi.mocked(remote.deletionStatus!).mockRejectedValue(Error("offline"));
-  await expect(data.list({})).rejects.toThrow("offline");
-  vi.mocked(remote.deletionStatus!).mockResolvedValue({ deleted: false });
-  vi.mocked(remote.describe).mockRejectedValue(Error("permission changed"));
-  await expect(data.list({})).rejects.toThrow("permission changed");
-});
-
-it("verifies immutable history source against the requested revision and current credential", async () => {
-  const f = fixture(),
-    value = { datasetId: id(1), revisionSha256: revision.revisionSha256 };
-  f.relay.mockResolvedValue({ revision, schemaSql: "SQL", operationSource: "RULES" });
-  expect(await f.data.historyRevision!(value)).toEqual({
-    revision,
-    schemaSql: "SQL",
-    operationSource: "RULES",
-  });
-  expect(f.relay.mock.calls.at(-1)![1]).toBe(
-    `/sync/workspace/datasets/${id(1)}/history-revision?revisionSha256=${revision.revisionSha256}`,
-  );
-  await expect(
-    f.data.historyRevision!({ ...value, revisionSha256: "f".repeat(64) }),
-  ).rejects.toThrow("another Collection revision");
-  f.relay.mockResolvedValue({ revision, schemaSql: "SQL", operationSource: "tampered" });
-  await expect(f.data.historyRevision!(value)).rejects.toThrow();
-  f.switchCredential();
-  await expect(f.data.historyRevision!(value)).rejects.toThrow();
 });

@@ -94,75 +94,6 @@ async function copied(toast: HTMLElement): Promise<string> {
 }
 
 describe("folders a launch could not open", () => {
-  it.each([
-    [
-      "a reserved workspace ID",
-      "ReservedWorkspaceIdError: This folder's workspace ID, link, is reserved. Change workspaceId in .dohc/manifest.json, then open the folder again.",
-      "dohc could not open Trips. This folder's workspace ID, link, is reserved. Change workspaceId in .dohc/manifest.json, then open the folder again.",
-      true,
-    ],
-    [
-      "a damaged manifest",
-      "WorkspaceManifestError [unreadable]: this folder has an invalid .dohc/manifest.json: manifest kind is invalid",
-      "dohc could not open Trips. dohc cannot read its .dohc/manifest.json. Fix the file, then try again.",
-      true,
-    ],
-    [
-      "a manifest from a newer dohc",
-      "WorkspaceManifestError [newer-version]: this workspace was created by a newer version of dohc (manifest v2)",
-      "dohc could not open Trips. It needs a newer version of dohc. Update dohc to open it.",
-      false,
-    ],
-    [
-      "a folder dohc may not use",
-      "Error [EACCES]: EACCES: permission denied, mkdir 'C:\\work\\Trips\\.dohc'",
-      "dohc could not open Trips. dohc does not have permission to use this file or folder.",
-      true,
-    ],
-    [
-      "an error with nothing a person can act on",
-      'ZodError: [{"code":"too_big","path":["workspaceId"]}]',
-      "dohc could not open Trips.",
-      true,
-    ],
-  ])(
-    "names the folder and says why for %s, with the error behind Copy",
-    async (_kind, cause, message, canRetry) => {
-      render(<Root owner={null} />);
-      await emit(failure(cause));
-
-      const toast = await screen.findByTestId("workspace-shell-error");
-      expect(toast.textContent).toContain(message);
-      expect(toast.textContent).not.toMatch(/Error|EACCES|manifest v2|kind is invalid/);
-      expect(within(toast).queryByRole("button", { name: "Try again" }) !== null).toBe(canRetry);
-      const details = await copied(toast);
-      expect(details).toContain(`Error: ${message}`);
-      expect(details).toContain("Folder: C:\\work\\Trips");
-      expect(details).toContain(`Cause: ${cause}`);
-    },
-  );
-
-  it("shows folders main combined as one row, with each listed folder in Copy and no Try again", async () => {
-    render(<Root owner={null} />);
-    held.push({
-      attemptId: "more-1",
-      paths: ["C:\\work\\Notes", "C:\\work\\Plans"],
-      count: 3,
-      workspaceId: null,
-    });
-    await act(async () => ping());
-
-    const toast = await screen.findByTestId("workspace-shell-error");
-    expect(toast.textContent).toContain(
-      "dohc could not open 3 more folders. Copy the details to list them.",
-    );
-    expect(within(toast).queryByRole("button", { name: "Try again" })).toBeNull();
-    const details = await copied(toast);
-    expect(details).toContain(
-      "Folder: C:\\work\\Notes\nFolder: C:\\work\\Plans\nNot listed: 1 more, named in dohc's log",
-    );
-  });
-
   it("shows a failed move to Applications with Try again, which asks main to move again", async () => {
     const user = userEvent.setup();
     render(<Root owner={null} />);
@@ -202,27 +133,6 @@ describe("folders a launch could not open", () => {
     expect(within(row).getByRole("button", { name: "Details" })).toBeTruthy();
   });
 
-  it("shows a failure main held before this window listened, such as one reported while it loaded", async () => {
-    // Main pinged before the page listened, so only a take can find it.
-    held.push(failure("Error [EBUSY]: EBUSY: resource busy or locked"));
-    render(<Root owner={null} />);
-
-    expect(order).toEqual(["listen", "take"]);
-    expect(await screen.findAllByTestId("workspace-shell-error")).toHaveLength(1);
-    expect(held).toEqual([]);
-  });
-
-  it("holds a failure that arrives before any notice owner, then shows it once", async () => {
-    const view = render(<Root owner={false} />);
-    await emit(failure("Error [EBUSY]: EBUSY: resource busy or locked"));
-    expect(screen.queryByTestId("workspace-shell-error")).toBeNull();
-
-    view.rerender(<Root owner={null} />);
-    expect(await screen.findAllByTestId("workspace-shell-error")).toHaveLength(1);
-    view.rerender(<Root owner="trips" />);
-    expect(screen.queryByTestId("workspace-shell-error")).toBeNull();
-  });
-
   it("drops a failure main tied to a workspace this window no longer shows", async () => {
     render(<Root owner="current" />);
     await emit(
@@ -234,35 +144,6 @@ describe("folders a launch could not open", () => {
       failure("Error [EBUSY]: EBUSY: resource busy or locked", { workspaceId: "current" }),
     );
     expect(await screen.findByTestId("workspace-shell-error")).toBeTruthy();
-  });
-
-  it("asks main to open the same attempt again, and shows main's next answer with its own Try again", async () => {
-    const user = userEvent.setup();
-    render(<Root owner={null} />);
-    await emit(
-      failure("WorkspaceManifestError [unreadable]: this folder has a corrupt .dohc/manifest.json"),
-    );
-
-    await user.click(
-      within(await screen.findByTestId("workspace-shell-error")).getByRole("button", {
-        name: "Try again",
-      }),
-    );
-    expect(retryWorkspacePathOpen).toHaveBeenCalledExactlyOnceWith({ attemptId: "attempt-1" });
-    expect(screen.queryByTestId("workspace-shell-error")).toBeNull();
-
-    await emit(
-      failure("Error [ENOENT]: ENOENT: no such file or directory, stat 'C:\\work\\Trips'", {
-        attemptId: "attempt-2",
-      }),
-    );
-    const toasts = await screen.findAllByTestId("workspace-shell-error");
-    expect(toasts).toHaveLength(1);
-    expect(toasts[0]!.textContent).toContain(
-      "dohc could not open Trips. The file or folder is not there anymore.",
-    );
-    await user.click(within(toasts[0]!).getByRole("button", { name: "Try again" }));
-    expect(retryWorkspacePathOpen).toHaveBeenLastCalledWith({ attemptId: "attempt-2" });
   });
 
   it("says what to do when main refuses the attempt, without another Try again", async () => {

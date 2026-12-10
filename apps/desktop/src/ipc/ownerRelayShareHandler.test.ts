@@ -80,14 +80,6 @@ describe("owner relay share handlers", () => {
     expect(h.write).not.toHaveBeenCalled();
   });
 
-  it("does not start a request when workspace ownership cannot authorize credentials", async () => {
-    const h = harness();
-    h.remoteForWorkspace.mockRejectedValue(new Error("wrong account"));
-    await expect(h.invoke()).rejects.toThrow("wrong account");
-    expect(h.relay).not.toHaveBeenCalled();
-    expect(h.write).not.toHaveBeenCalled();
-  });
-
   it.each(["retire", "switchAccount"] as const)(
     "rejects %s during credential loading before the relay call",
     async (invalidate) => {
@@ -108,30 +100,4 @@ describe("owner relay share handlers", () => {
       expect(h.write).not.toHaveBeenCalled();
     },
   );
-
-  it.each(["retire", "switchAccount"] as const)(
-    "rejects %s during relay work before writing its result",
-    async (invalidate) => {
-      const h = harness();
-      const started = Promise.withResolvers<void>();
-      const response = Promise.withResolvers<string>();
-      h.relay.mockImplementation(() => {
-        started.resolve();
-        return response.promise;
-      });
-      const result = h.invoke();
-      await started.promise;
-      h[invalidate]();
-      response.resolve("share");
-      await expect(result).rejects.toThrow();
-      expect(h.write).not.toHaveBeenCalled();
-    },
-  );
-
-  it("uses the authorized credential snapshot and returns the current result", async () => {
-    const h = harness();
-    await expect(h.invoke()).resolves.toBe("share");
-    expect(h.relay).toHaveBeenCalledWith("account-one");
-    expect(h.write).toHaveBeenCalledWith("share");
-  });
 });

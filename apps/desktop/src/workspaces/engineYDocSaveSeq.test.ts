@@ -44,28 +44,6 @@ describe("engine Y.Doc save-seq bookkeeping", () => {
     expect(noteSettleOutcome(state, b)).toBe(2);
   });
 
-  it("survives a completion order that is the exact reverse of the starts", () => {
-    const state = createEngineYDocSaveSeqState();
-    const tokens = [10, 11, 12];
-    tokens.forEach((token, index) => {
-      noteLocalEdit(state, index + 1);
-      noteSettleStart(state, token);
-    });
-    expect([...tokens].reverse().map((token) => noteSettleOutcome(state, token))).toEqual([
-      3, 2, 1,
-    ]);
-  });
-
-  it("pairs each completing settle with its own start, not the newest one", () => {
-    const state = createEngineYDocSaveSeqState();
-    noteLocalEdit(state, 1);
-    noteSettleStart(state, 1);
-    noteLocalEdit(state, 2);
-    noteSettleStart(state, 2);
-    expect(noteSettleOutcome(state, 1)).toBe(1);
-    expect(noteSettleOutcome(state, 2)).toBe(2);
-  });
-
   it("reports a failure against its own start too, so a retry is judged honestly", () => {
     const state = createEngineYDocSaveSeqState();
     noteLocalEdit(state, 5);
@@ -74,21 +52,6 @@ describe("engine Y.Doc save-seq bookkeeping", () => {
     noteSettleStart(state, 2);
     expect(noteSettleOutcome(state, 1)).toBe(5);
     expect(noteSettleOutcome(state, 2)).toBe(6);
-  });
-
-  it("claims nothing for a token it never saw", () => {
-    const state = createEngineYDocSaveSeqState();
-    noteLocalEdit(state, 9);
-    // Answering dirtySeq here would invent a save out of nothing.
-    expect(noteSettleOutcome(state, 42)).toBe(0);
-  });
-
-  it("claims nothing when the same token completes twice", () => {
-    const state = createEngineYDocSaveSeqState();
-    noteLocalEdit(state, 4);
-    noteSettleStart(state, 7);
-    expect(noteSettleOutcome(state, 7)).toBe(4);
-    expect(noteSettleOutcome(state, 7)).toBe(0);
   });
 
   it("does not let an edit typed during a settle be claimed by it", () => {

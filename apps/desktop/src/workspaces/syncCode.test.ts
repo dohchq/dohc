@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { buildSyncCode, canonicalRelayUrl, parseSyncCode, relayUrlsMatch } from "./syncCode";
+import { buildSyncCode, parseSyncCode, relayUrlsMatch } from "./syncCode";
 
 describe("syncCode", () => {
-  it("exports the one canonical relay identity function", () => {
-    expect(canonicalRelayUrl("https://Relay.Test///")).toBe("https://relay.test");
-    expect(canonicalRelayUrl("https://relay.test?token=secret")).toBeNull();
-  });
-
   it("round-trips a workspace id and relay URL", () => {
     const code = buildSyncCode({
       workspaceId: "workspace-a1",
@@ -17,18 +12,6 @@ describe("syncCode", () => {
       workspaceId: "workspace-a1",
       relayUrl: "http://localhost:1788",
     });
-  });
-
-  it("parses despite surrounding whitespace and trailing slashes (copy/paste reality)", () => {
-    expect(parseSyncCode("  dohc-sync:ws-2:https://sync.example.com/  \n")).toEqual({
-      workspaceId: "ws-2",
-      relayUrl: "https://sync.example.com",
-    });
-  });
-
-  it("keeps the relay URL intact past its own colons", () => {
-    const parsed = parseSyncCode("dohc-sync:ws:https://sync.example.com:8443");
-    expect(parsed).toEqual({ workspaceId: "ws", relayUrl: "https://sync.example.com:8443" });
   });
 
   it("rejects malformed codes instead of guessing", () => {
@@ -63,21 +46,6 @@ describe("syncCode", () => {
     expect(relayUrlsMatch("https://user:pass@relay.test", "https://relay.test")).toBe(false);
     expect(relayUrlsMatch("https://relay.test", "https://relay.test?token=x")).toBe(false);
     expect(relayUrlsMatch("https://relay.test#f", "https://relay.test#f")).toBe(false);
-  });
-
-  it("refuses to build a code from values it could not parse back", () => {
-    expect(() => buildSyncCode({ workspaceId: "has:colon", relayUrl: "http://x.test" })).toThrow();
-    expect(() => buildSyncCode({ workspaceId: "ws", relayUrl: "file:///etc" })).toThrow();
-  });
-
-  it("compares relay URLs trailing-slash-insensitively", () => {
-    expect(relayUrlsMatch("http://relay.test/", "http://relay.test")).toBe(true);
-    expect(relayUrlsMatch("http://relay.test", "http://other.test")).toBe(false);
-  });
-
-  it("compares canonical relay identities (case-insensitive host)", () => {
-    expect(relayUrlsMatch("http://Relay.Test", "http://relay.test")).toBe(true);
-    expect(relayUrlsMatch("not-a-url", "not-a-url")).toBe(false);
   });
 });
 

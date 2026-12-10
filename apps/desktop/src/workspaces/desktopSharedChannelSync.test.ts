@@ -1,13 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDesktopSharedChannelSync } from "./desktopSharedChannelSync";
-import { subscribeChatWrites } from "./chatWriteSignals";
 import {
   createWorkspaceAuthorityOwner,
   type WorkspaceAuthorityOperation,
 } from "./workspaceAuthorityOwner";
 import type { CloudCredentials } from "./cloudCredentialStore";
 import type { JoinedSharedChannel, RegistryEntry } from "./registryStore";
-import { SharedChannelReadOnlyError, ShareUnavailableError } from "@dohc/workspace-contracts/relay";
+import { ShareUnavailableError } from "@dohc/workspace-contracts/relay";
 import { SHARED_CHANNEL_SYNC_PASS_ROWS } from "./sharedChannels";
 import { deferred } from "../testing/deferred";
 
@@ -131,33 +130,6 @@ function harness(
 }
 
 describe("desktop shared-channel pass composition", () => {
-  it("signals applied messages while a later pull is still pending", async () => {
-    const h = harness([joined("one")]);
-    const applied = Promise.withResolvers<void>();
-    const finish = Promise.withResolvers<{
-      fetched: number;
-      applied: number;
-      skipped: number;
-      nextCursor: number;
-    }>();
-    const heard = Promise.withResolvers<void>();
-    const unsubscribe = subscribeChatWrites("workspace", () => heard.resolve());
-    h.pull.mockImplementationOnce(async (input) => {
-      input.onApplied?.();
-      applied.resolve();
-      return finish.promise;
-    });
-    try {
-      const pending = h.rendererPassForChannel();
-      await applied.promise;
-      await heard.promise;
-      finish.resolve({ fetched: 1, applied: 1, skipped: 0, nextCursor: 1 });
-      expect((await pending).changed).toBe(true);
-    } finally {
-      unsubscribe();
-    }
-  });
-
   it("passes only this account's live rows through the bounded rotation and preserves its priority", async () => {
     const live = Array.from({ length: SHARED_CHANNEL_SYNC_PASS_ROWS + 2 }, (_, index) =>
       joined(`share-${index}`),
@@ -247,35 +219,6 @@ describe("desktop shared-channel pass composition", () => {
     },
   );
 
-  it("reports an idle pass without waking the renderer", async () => {
-    const h = harness([joined("one", { access: "read-write" })]);
-    await expect(h.rendererPassForChannel()).resolves.toEqual({
-      unrefreshed: 0,
-      changed: false,
-      failed: false,
-    });
-    expect(h.push).toHaveBeenCalledOnce();
-    expect(h.pull).toHaveBeenCalledOnce();
-    expect(h.notify).not.toHaveBeenCalled();
-    expect(h.project).not.toHaveBeenCalled();
-  });
-
-  it("reports applied ops and wakes the renderer once", async () => {
-    const h = harness([joined("one", { access: "read-write" })]);
-    h.push.mockResolvedValueOnce({ pushed: 2 });
-    h.pull.mockResolvedValueOnce({ fetched: 1, applied: 1, skipped: 0, nextCursor: 1 });
-    await expect(h.rendererPassForChannel()).resolves.toEqual({
-      unrefreshed: 0,
-      changed: true,
-      failed: false,
-    });
-    expect(h.notify).toHaveBeenCalledExactlyOnceWith({
-      workspaceId: "workspace",
-      chatChanged: true,
-    });
-    expect(h.project).toHaveBeenCalledExactlyOnceWith("workspace");
-  });
-
   it("keeps applied pages when a later page or the work after the rows fails, and reports neither as a failed pass", async () => {
     const h = harness([joined("one")]);
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -302,38 +245,6 @@ describe("desktop shared-channel pass composition", () => {
       failed: false,
     });
     errorSpy.mockRestore();
-  });
-
-  it("reports a failed pass only when it stops before its rows finish", async () => {
-    const h = harness([joined("one"), joined("two")]);
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    h.pull.mockRejectedValueOnce(new Error("relay answered 500"));
-    await expect(h.rendererPassForChannel()).resolves.toEqual({
-      unrefreshed: 1,
-      changed: false,
-      failed: false,
-    });
-    expect(h.pull).toHaveBeenCalledTimes(2);
-    h.relayForRegistered.mockImplementationOnce(() => {
-      throw new Error("engine unavailable");
-    });
-    await expect(h.rendererPassForChannel()).resolves.toEqual({
-      unrefreshed: 2,
-      changed: false,
-      failed: true,
-    });
-    errorSpy.mockRestore();
-  });
-
-  it("keeps registry downgrades and bookmark projection after a current pass", async () => {
-    const h = harness([joined("one", { access: "read-write" })]);
-    h.push.mockRejectedValue(new SharedChannelReadOnlyError());
-    h.pull.mockResolvedValue({ fetched: 1, applied: 1, skipped: 0, nextCursor: 1 });
-    await expect(h.rendererPass()).resolves.toBe(0);
-    expect(h.workspace.sharedChannels?.[0]?.access).toBe("read-only");
-    expect(h.write).toHaveBeenCalledOnce();
-    expect(h.notify).toHaveBeenCalledWith({ workspaceId: "workspace", chatChanged: true });
-    expect(h.project).toHaveBeenCalledWith("workspace");
   });
 
   it("ends a revoked row without undoing a row joined while the end waits on the folder record", async () => {

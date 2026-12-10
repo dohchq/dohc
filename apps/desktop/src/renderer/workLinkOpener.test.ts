@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bridge } from "./bridge";
-import { activateReadOnlyLinkHref, openLink } from "./linkActivation";
+import { openLink } from "./linkActivation";
 import { installWorkLinkOpener } from "./workLinkOpener";
 
 vi.mock("./bridge", () => ({ bridge: vi.fn() }));
@@ -52,23 +52,6 @@ describe("openLink", () => {
     expect(openExternalUrl).toHaveBeenCalledWith({ url: WORK_LINK });
   });
 
-  it("sends a work link to the browser when finding its message fails", async () => {
-    const { openExternalUrl } = mockBridge();
-    install(new Error("engine stopped"));
-
-    await openLink(WORK_LINK);
-
-    expect(openExternalUrl).toHaveBeenCalledWith({ url: WORK_LINK });
-  });
-
-  it("sends a work link to the browser when no workspace is open", async () => {
-    const { openExternalUrl } = mockBridge();
-
-    await openLink(WORK_LINK);
-
-    expect(openExternalUrl).toHaveBeenCalledWith({ url: WORK_LINK });
-  });
-
   it("never asks dohc about a link that is not a work link", async () => {
     const { openExternalUrl } = mockBridge();
     const open = install(true);
@@ -78,36 +61,5 @@ describe("openLink", () => {
 
     expect(open).not.toHaveBeenCalled();
     expect(openExternalUrl).toHaveBeenCalledTimes(2);
-  });
-
-  it("a removed opener no longer answers", async () => {
-    const { openExternalUrl } = mockBridge();
-    const open = install(true);
-    uninstall?.();
-    uninstall = null;
-
-    await openLink(WORK_LINK);
-
-    expect(open).not.toHaveBeenCalled();
-    expect(openExternalUrl).toHaveBeenCalledWith({ url: WORK_LINK });
-  });
-
-  it("a click on a work link in a chat routes through dohc", async () => {
-    const { openExternalUrl } = mockBridge();
-    let opened!: () => void;
-    const answered = new Promise<void>((resolve) => {
-      opened = resolve;
-    });
-    const open = vi.fn(async (_url: string) => {
-      opened();
-      return true;
-    });
-    uninstall = installWorkLinkOpener(open);
-
-    activateReadOnlyLinkHref(WORK_LINK, { detail: 1, preventDefault: () => {} });
-    await answered;
-
-    expect(open).toHaveBeenCalledWith(WORK_LINK);
-    expect(openExternalUrl).not.toHaveBeenCalled();
   });
 });

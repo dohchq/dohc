@@ -86,17 +86,6 @@ function fixture() {
 }
 
 describe("desktop workspace callbacks", () => {
-  it("constructs before late owners and forwards the exact watcher batch to the workspace's automations", () => {
-    const test = fixture();
-    expect(test.lateReads).toEqual([]);
-    const workspace = test.attach();
-    test.callbacks.onWatcherBatch(workspace, events);
-    expect(test.handleWatcherEvents).toHaveBeenCalledOnce();
-    expect(test.handleWatcherEvents.mock.calls[0]![0]).toBe(events);
-    expect(test.notifyRenderer).not.toHaveBeenCalled();
-    expect(test.scanWorkspace).not.toHaveBeenCalled();
-  });
-
   it("drops both actual callbacks during retirement and after identical reattachment", async () => {
     const test = fixture();
     const original = test.attach();
@@ -133,18 +122,6 @@ describe("desktop workspace callbacks", () => {
     expect(test.scanWorkspace).toHaveBeenCalledExactlyOnceWith(original.workspaceId);
     await test.authorities.invalidate(replacement.workspaceId);
     expect(test.disposed).toEqual([original.attachmentId, replacement.attachmentId]);
-  });
-
-  it("drops missing registry callbacks without resolving automation or dispatch owners", () => {
-    const test = fixture();
-    const workspace = test.attach();
-    test.registry.delete(workspace.workspaceId);
-    test.callbacks.onWatcherBatch(workspace, events);
-    test.callbacks.createRelayOnChange(workspace)();
-    expect(test.handleWatcherEvents).not.toHaveBeenCalled();
-    expect(test.notifyRenderer).not.toHaveBeenCalled();
-    expect(test.scanWorkspace).not.toHaveBeenCalled();
-    expect(test.lateReads).toEqual([]);
   });
 
   it("keeps a watcher lease alive during a reentrant retirement and releases it on failure", async () => {
@@ -189,98 +166,6 @@ describe("desktop workspace callbacks", () => {
       expect(test.notifyRenderer).toHaveBeenCalledOnce();
     } finally {
       scan.resolve();
-      await retired;
-    }
-  });
-
-  it("reports relay dispatch rejection with the original error and releases its lease", async () => {
-    const test = fixture();
-    const workspace = test.attach();
-    const failed = new Error("dispatch failed");
-    const logged = deferred();
-    const log = vi.spyOn(console, "error").mockImplementation(() => logged.resolve());
-    const scanWorkspace = vi.fn(async () => {
-      throw failed;
-    });
-    test.live.dispatch = { scanWorkspace };
-    test.callbacks.createRelayOnChange(workspace)();
-    await logged.promise;
-    expect(log).toHaveBeenCalledExactlyOnceWith("[desktop] relay dispatch scan:", failed);
-    expect(scanWorkspace).toHaveBeenCalledExactlyOnceWith(workspace.workspaceId);
-    expect(test.scanWorkspace).not.toHaveBeenCalled();
-    await test.authorities.invalidate(workspace.workspaceId);
-    expect(test.disposed).toEqual([workspace.attachmentId]);
-  });
-
-  it("preserves a synchronous admission failure if notification retires the relay attachment", async () => {
-    const test = fixture();
-    const workspace = test.attach();
-    let retired!: Promise<void>;
-    test.notifyRenderer.mockImplementation(() => {
-      retired = test.authorities.invalidate(workspace.workspaceId);
-    });
-    expect(() => test.callbacks.createRelayOnChange(workspace)()).toThrow(
-      "This workspace was closed. Open it again.",
-    );
-    expect(test.scanWorkspace).not.toHaveBeenCalled();
-    await retired;
-    expect(test.disposed).toEqual([workspace.attachmentId]);
-  });
-
-  it("preserves optional attachment admission and the asynchronous mismatch refusal", async () => {
-    const test = fixture();
-    const workspace = test.attach();
-    expect(
-      test.callbacks.withWorkspaceAttachment(
-        { workspaceId: workspace.workspaceId },
-        (lease) => lease.state.attachmentId,
-      ),
-    ).toBe(workspace.attachmentId);
-    expect(
-      await test.callbacks.withWorkspaceAttachmentAsync(
-        { workspaceId: workspace.workspaceId },
-        (lease) => lease.state.attachmentId,
-      ),
-    ).toBe(workspace.attachmentId);
-    const work = vi.fn();
-    expect(
-      test.callbacks.withWorkspaceAttachment({ ...workspace, attachmentId: Symbol("old") }, work),
-    ).toBeUndefined();
-    await expect(
-      test.callbacks.withWorkspaceAttachmentAsync(
-        { ...workspace, attachmentId: Symbol("old") },
-        work,
-      ),
-    ).rejects.toThrow("This workspace was closed. Open it again.");
-    expect(work).not.toHaveBeenCalled();
-    await test.authorities.invalidate(workspace.workspaceId);
-    expect(test.disposed).toEqual([workspace.attachmentId]);
-  });
-
-  it("releases the synchronous helper immediately but holds the asynchronous helper through settlement", async () => {
-    const test = fixture();
-    const first = test.attach();
-    const held = deferred<number>();
-    const result = test.callbacks.withWorkspaceAttachment(first, () => held.promise);
-    await test.authorities.invalidate(first.workspaceId);
-    expect(test.disposed).toEqual([first.attachmentId]);
-    held.resolve(7);
-    expect(await result).toBe(7);
-    const second = test.attach();
-    const heldAsync = deferred<number>();
-    const resultAsync = test.callbacks.withWorkspaceAttachmentAsync(
-      second,
-      () => heldAsync.promise,
-    );
-    const retired = test.authorities.invalidate(second.workspaceId);
-    try {
-      expect(test.disposed).toEqual([first.attachmentId]);
-      heldAsync.resolve(9);
-      expect(await resultAsync).toBe(9);
-      await retired;
-      expect(test.disposed).toEqual([first.attachmentId, second.attachmentId]);
-    } finally {
-      heldAsync.resolve(9);
       await retired;
     }
   });

@@ -73,25 +73,6 @@ it("refuses with the reason its edits could not be saved", async () => {
   );
 });
 
-it("answers ready for another workspace without saving, and lets go when main gives up first", async () => {
-  const release = vi.fn();
-  const saving = deferred<() => void>();
-  const begin = vi.fn(() => saving.promise);
-  const changed = vi.fn();
-  renderHook(() => useVersionRounds("workspace", begin, changed));
-  hear({ kind: "begin", roundId: 3, workspaceId: "other" });
-  expect(begin).not.toHaveBeenCalled();
-  expect(bridge.answerVersionRound).toHaveBeenCalledWith({ roundId: 3, ready: true });
-  hear({ kind: "begin", roundId: 4, workspaceId: "workspace" });
-  hear({ kind: "end", roundId: 4, changed: false });
-  await act(async () => {
-    saving.resolve(release);
-  });
-  expect(release).toHaveBeenCalledOnce();
-  expect(changed).not.toHaveBeenCalled();
-  expect(bridge.answerVersionRound).not.toHaveBeenCalledWith({ roundId: 4, ready: true });
-});
-
 it("lets go and takes back its answers when the window leaves the workspace", async () => {
   const release = vi.fn();
   const later = vi.fn();

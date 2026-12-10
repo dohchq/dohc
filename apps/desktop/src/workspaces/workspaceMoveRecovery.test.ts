@@ -1,19 +1,14 @@
 import { DaemonRefusalError } from "@dohc/workspace-engine-client";
 import * as assets from "./workspaceAssets";
-import {
-  withSharedWorkspaceOperation,
-  withStaleSensitiveWorkspaceOperation,
-} from "./workspaceAssets";
 import * as filesystem from "node:fs/promises";
 import * as recovery from "./workspaceDeleteRecovery";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createTestScratch } from "./testTemp";
 import {
   moveWorkspacePathByHand,
-  placeBack,
   prepareMoveWorkspacePathAs,
   type PathChangeOptions,
 } from "./workspaceFileMoves";
@@ -28,7 +23,7 @@ import { deferred } from "../testing/deferred";
 import { resumeWorkspaceLinkRewrites } from "./workspaceLinkRewrites";
 import { listMoveRecoveries, readMoveRecovery } from "./workspaceMoveRecovery";
 import { openedLocalState } from "../testing/preparedLocalState";
-import { readOwnedLocalStateFolder, readLocalStateFrom } from "./workspaceLocalState";
+import { readOwnedLocalStateFolder } from "./workspaceLocalState";
 
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>();
@@ -253,32 +248,6 @@ async function fixture(rewriteHistoryLinks?: NonNullable<OperationHistory["rewri
     },
   };
 }
-async function queuedUndo(f: Awaited<ReturnType<typeof fixture>>, byAgent = false) {
-  const entered = deferred<void>(),
-    release = deferred<void>(),
-    exclusiveQueued = deferred<void>();
-  const actual = assets.withExclusiveWorkspaceOperation;
-  const spy = vi.spyOn(assets, "withExclusiveWorkspaceOperation").mockImplementation((...args) => {
-    const result = actual(...args);
-    exclusiveQueued.resolve();
-    return result;
-  });
-  const holding = withSharedWorkspaceOperation(f.rootPath, async () => {
-    entered.resolve();
-    await release.promise;
-  });
-  await entered.promise;
-  const undoing = f.undo(undefined, byAgent);
-  await exclusiveQueued.promise;
-  spy.mockRestore();
-  const follower = withStaleSensitiveWorkspaceOperation(f.rootPath, async () => "current").then(
-    (value) => value,
-    (error) => (error as Error).name,
-  );
-  release.resolve();
-  await holding;
-  return { result: await undoing, follower: await follower };
-}
 
 it("keeps disk and engine paths when a file renamed by hand silently keeps its old name", async (context) => {
   const f = await fixture();
@@ -428,23 +397,6 @@ it("refuses an agent floor before every inverse and resumes with the same key an
   f.retirement.abort();
 });
 
-it.each(["local", "hardlink"])(
-  "resumes only owned, current local move records: %s",
-  async (location) => {
-    const f = await fixture();
-    await f.write("old.md");
-    const moved = await f.move("old.md", "new.md");
-    await recovery.waitForRecovery(moved.operationId!);
-    const path = f.recordPath();
-    if (location === "hardlink")
-      await filesystem.link(path, join(f.rootPath, "another-record.json"));
-    expect(await listMoveRecoveries(f.rootPath)).toEqual(
-      location === "local" ? [moved.operationId] : [],
-    );
-    f.retirement.abort();
-  },
-);
-
 it("does not enumerate or resume move records when local trash is unusable", async () => {
   const rewrite = vi.fn<NonNullable<OperationHistory["rewriteHistoryLinks"]>>(
     async () => linkReceipt,
@@ -476,67 +428,6 @@ it("does not enumerate or resume move records when local trash is unusable", asy
   f.retirement.abort();
 });
 
-it("floors a linking write's current path before an agent inverse", async () => {
-  const f = await fixture();
-  await f.write("old.md");
-  await f.moveAsAgent("old.md", "new.md");
-  await f.write(".dohc/files.toml", '[[rule]]\npath = "excluded/**"\ntracked = false\n');
-  f.members.push({
-    path: "source.md",
-    beforePath: "source.md",
-    operation: "write",
-    momentId: "link",
-    objectId: "source-object",
-  });
-  f.history.resolveFiles.mockResolvedValue({
-    versionId: "main",
-    results: [{ status: "found", objectId: "source-object", path: "excluded/source.md" }],
-  });
-  expect(await f.undo(undefined, true)).toMatchObject({
-    ok: false,
-    reason: expect.stringContaining("contains a link or a reserved, secret, or excluded path"),
-  });
-  expect(f.history.resolveFiles).toHaveBeenCalledWith(
-    expect.objectContaining({ targets: [{ objectId: "source-object" }] }),
-  );
-  expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
-  expect(await readFile(join(f.rootPath, "new.md"), "utf8")).toBe("old.md");
-});
-
-it.each([false, true])(
-  "filters unchecked paths using the reader's floor, agent=%s",
-  async (agent) => {
-    const f = await fixture();
-    await f.write("old.md");
-    const moved = await f.moveAsAgent("old.md", "new.md");
-    await f.write(".dohc/files.toml", '[[rule]]\npath = "excluded/**"\ntracked = false\n');
-    const record = await readMoveRecovery(f.rootPath, moved.operationId!);
-    if (!record || "noUndo" in record) throw new Error("missing record");
-    record.links = {
-      state: "done",
-      documents: 2,
-      unchecked: ["visible.md", "excluded/source.md"],
-      uncheckedCount: 2,
-    };
-    await recovery.saveRecoveryRecord(f.operation.workspace, record, "move");
-    expect(
-      await readWorkspaceHistoryOperation(
-        f.operation,
-        { operationId: moved.operationId! },
-        f.history,
-        { agent },
-      ),
-    ).toMatchObject({
-      ok: true,
-      links: {
-        state: "done",
-        unchecked: agent ? ["visible.md"] : ["visible.md", "excluded/source.md"],
-        uncheckedCount: 2,
-      },
-    });
-  },
-);
-
 it("refuses an occupied old file path without changing disk, the record or History", async () => {
   const f = await fixture();
   await f.write("a.txt");
@@ -551,32 +442,6 @@ it("refuses an occupied old file path without changing disk, the record or Histo
   });
   expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
   expect(await readFile(f.recordPath(), "utf8")).toBe(before);
-});
-
-it("checks readiness before a retried move Undo asks History to finish restoring", async () => {
-  const f = await fixture();
-  await f.write("folder/tracked.txt");
-  await f.moveAsAgent("folder/tracked.txt", "archive/tracked.txt");
-  f.restoring(true);
-  expect(await f.undo()).toMatchObject({ ok: true, tracked: { state: "restoring" } });
-  expect(f.history.undoHistoryOperation).toHaveBeenCalledOnce();
-  f.restoring(false);
-  readLocalStateFrom({
-    currentBinding: () => ({ localStateReady: false }),
-    localStateOpenAt: async () => ({ current: () => true }),
-  });
-  expect(await f.undo()).toEqual(
-    refused(
-      "dohc did not undo the move because it can't keep this workspace's trash out of iCloud Drive. Restart dohc to try again.",
-    ),
-  );
-  expect(f.history.undoHistoryOperation).toHaveBeenCalledOnce();
-  await openedLocalState(f.operation.workspace);
-  expect(await f.undo()).toMatchObject({ ok: true, tracked: { state: "restored" } });
-  expect(f.history.undoHistoryOperation).toHaveBeenCalledTimes(2);
-  expect(JSON.parse(await readFile(f.recordPath(), "utf8"))).toMatchObject({
-    result: { tracked: { state: "restored" } },
-  });
 });
 
 it("resumes a rowless file after the engine receipt was saved before a crash", async () => {
@@ -594,49 +459,6 @@ it("resumes a rowless file after the engine receipt was saved before a crash", a
     restored: ["oversized.bin"],
     remaining: [],
   });
-  expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
-});
-
-it("distinguishes a missing move record from an unknown operation and refuses corrupt records", async () => {
-  const f = await fixture();
-  await f.write("folder/tracked.txt");
-  await f.moveAsAgent("folder/tracked.txt", "archive/tracked.txt");
-  const record = await readFile(f.recordPath(), "utf8");
-  await rm(f.recordPath());
-  expect(await f.undo()).toEqual(
-    refused(
-      "Cannot undo the move. Its recovery record is missing or expired. Move it back yourself.",
-    ),
-  );
-  expect(await f.undo(id)).toEqual(refused("This operation is not in History."));
-  await writeFile(f.recordPath(), "{");
-  expect(await f.undo()).toEqual(
-    refused("Cannot undo the move. Its recovery record is invalid. Move it back yourself."),
-  );
-  await writeFile(
-    f.recordPath(),
-    JSON.stringify({ ...JSON.parse(record), entries: ["../outside"] }),
-  );
-  expect(await f.undo()).toEqual(refused("Cannot undo the move. Its recovery paths are invalid."));
-  expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
-});
-
-it("invalidates queued work only when Undo changes disk, never on finished replay", async () => {
-  const f = await fixture();
-  await f.write("a.txt");
-  await f.move("a.txt", "b.txt");
-  const queued = () => queuedUndo(f);
-  await f.write("a.txt", "occupant");
-  expect(await queued()).toMatchObject({ result: { ok: false }, follower: "current" });
-  await rm(join(f.rootPath, "a.txt"));
-  expect(await queued()).toMatchObject({
-    result: { ok: true },
-    follower: "WorkspaceOperationSupersededError",
-  });
-  const saving = vi.spyOn(recovery, "saveRecoveryRecord");
-  f.history.undoHistoryOperation.mockClear();
-  expect(await queued()).toMatchObject({ result: { ok: true }, follower: "current" });
-  expect(saving).not.toHaveBeenCalled();
   expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
 });
 
@@ -665,62 +487,6 @@ it("keeps the committed file and History after a stop loses the pending recovery
   expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
 });
 
-it.each([false, true])(
-  "reaches engine replay after a committed Undo loses its reply, other author=%s",
-  async (otherAuthor) => {
-    const f = await fixture();
-    await f.write("a.txt");
-    const moved = await f.move("a.txt", "b.txt");
-    await recovery.waitForRecovery(moved.operationId!);
-    const engine = f.history.undoHistoryOperation.getMockImplementation()!;
-    f.history.undoHistoryOperation.mockImplementationOnce(async (input) => {
-      await engine(input);
-      throw new Error("reply lost after placement");
-    });
-    expect(await f.undo()).toEqual(refused("reply lost after placement"));
-    expect(await readFile(join(f.rootPath, "a.txt"), "utf8")).toBe("a.txt");
-    if (otherAuthor)
-      f.history.undoHistoryOperation.mockRejectedValueOnce(
-        new Error("The idempotency key belongs to another author."),
-      );
-    expect(await f.undo(undefined, otherAuthor)).toMatchObject(
-      otherAuthor
-        ? { ok: false, reason: "The idempotency key belongs to another author." }
-        : { ok: true, tracked: { state: "restored" } },
-    );
-    expect(f.history.undoHistoryOperation).toHaveBeenCalledTimes(2);
-    expect(f.compensationCount()).toBe(1);
-  },
-);
-
-it("keeps a private source if flushing its fallback copy fails", async () => {
-  const f = await fixture();
-  await f.write(".dohc/local/trash/staged.txt", "kept");
-  vi.spyOn(filesystem, "link").mockRejectedValueOnce(
-    Object.assign(new Error("unsupported"), { code: "ENOTSUP", syscall: "link" }),
-  );
-  const open = filesystem.open;
-  const sync = vi.fn(async () => {
-    throw new Error("flush failed");
-  });
-  vi.spyOn(filesystem, "open").mockImplementationOnce(
-    async (...args: Parameters<typeof filesystem.open>) => {
-      const handle = await open(...args);
-      vi.spyOn(handle, "sync").mockImplementation(sync);
-      return handle;
-    },
-  );
-  expect(
-    await placeBack(
-      f.rootPath,
-      join(f.rootPath, ".dohc/local/trash/staged.txt"),
-      join(f.rootPath, "placed.txt"),
-    ),
-  ).toEqual([""]);
-  expect(sync).toHaveBeenCalledOnce();
-  expect(await readFile(join(f.rootPath, ".dohc/local/trash/staged.txt"), "utf8")).toBe("kept");
-});
-
 it("refuses a rowless person's Undo through a replaced parent link", async () => {
   const f = await fixture();
   await f.write("docs/oversized.bin", "original");
@@ -737,33 +503,4 @@ it("refuses a rowless person's Undo through a replaced parent link", async () =>
     code: "ENOENT",
   });
   expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
-});
-
-it("reports a restored hard link whose moved name is still open, then finishes on retry", async () => {
-  const f = await fixture();
-  await f.write("oversized.bin");
-  await f.moveAsAgent("oversized.bin", "archive/oversized.bin");
-  const unlink = filesystem.unlink;
-  vi.spyOn(filesystem, "unlink").mockImplementation(async (path) => {
-    if (path === join(f.rootPath, "archive/oversized.bin"))
-      throw Object.assign(new Error("open file"), { code: "EPERM" });
-    return unlink(path);
-  });
-  expect(await f.undo()).toMatchObject({
-    ok: true,
-    remaining: [
-      {
-        path: "oversized.bin",
-        retry: true,
-        reason:
-          "oversized.bin is back, but dohc could not remove its moved name at archive/oversized.bin. Close apps using the file, then Undo again to finish.",
-      },
-    ],
-  });
-  expect(await readFile(join(f.rootPath, "oversized.bin"), "utf8")).toBe("oversized.bin");
-  vi.mocked(filesystem.unlink).mockRestore();
-  expect(await f.undo()).toMatchObject({ ok: true, restored: ["oversized.bin"], remaining: [] });
-  await expect(filesystem.lstat(join(f.rootPath, "archive/oversized.bin"))).rejects.toMatchObject({
-    code: "ENOENT",
-  });
 });

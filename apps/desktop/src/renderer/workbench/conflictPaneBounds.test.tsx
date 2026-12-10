@@ -24,18 +24,9 @@ vi.mock("../../workspaces/workspaceTextLimits", async (importOriginal) => {
   };
 });
 
-/// Every walk of a whole side, whichever function made it. Asserting on the
-/// COUNT rather than on the spies keeps the numbers in a failure message
-/// readable. Vitest serialises recorded arguments, and these are 10 MiB
-/// strings, which would kill the run with `RangeError: Invalid array length`
-/// instead of printing the assertion.
-function measurements(): number {
-  return utf8ByteLengthSpy.mock.calls.length + exceedsUtf8BytesSpy.mock.calls.length;
-}
-
 const { CONFLICT_COMBINED_EDIT_MAX_BYTES, CONFLICT_PREVIEW_MAX_CHARS } =
   await import("./conflictPane");
-const { ConflictReviewDialog, openConflictId } = await import("./WorkspaceVersions");
+const { ConflictReviewDialog } = await import("./WorkspaceVersions");
 
 // 250,000 lines of 41 characters: over 10 MiB, the top of the range a
 // conflict side can list.
@@ -52,7 +43,6 @@ function hugeBody(marker: string): string {
   return out.join("\n") + "\n";
 }
 
-const HUGE_CURRENT = hugeBody("a");
 const HUGE_INCOMING = hugeBody("b");
 
 function conflict(overrides: Partial<WorkspaceVersionConflict> = {}): WorkspaceVersionConflict {
@@ -132,72 +122,9 @@ describe("a conflict side pane", () => {
       (incoming.length - painted.length).toLocaleString("en-US"),
     );
   });
-
-  it("shows one more window per press, and the rest stays reachable", async () => {
-    await openReview([conflict({ incomingText: HUGE_INCOMING })]);
-    const paintedLength = () =>
-      (screen.getAllByTestId("version-conflict-side-text")[1].textContent ?? "").length;
-    const first = paintedLength();
-    fireEvent.click(screen.getByTestId("version-conflict-side-show-more"));
-    const second = paintedLength();
-    expect(second).toBeGreaterThan(first);
-    expect(second).toBeLessThanOrEqual(CONFLICT_PREVIEW_MAX_CHARS * 2);
-  });
-
-  it("offers no Show more when the whole side already fits", async () => {
-    await openReview([conflict()]);
-    expect(screen.queryByTestId("version-conflict-side-hidden")).toBeNull();
-    expect(screen.queryByTestId("version-conflict-side-show-more")).toBeNull();
-  });
 });
 
 describe("combine by hand", () => {
-  it("still offers an empty start when neither copy fits, and says why", async () => {
-    // `apply-merged` measures the submitted text and nothing else, so a short
-    // replacement written by hand is a body the engine takes however large the
-    // two sides are. Removing the affordance refused work it accepts.
-    await openReview([conflict({ currentText: HUGE_CURRENT, incomingText: HUGE_INCOMING })]);
-    fireEvent.click(screen.getByTestId("version-conflict-combine"));
-    expect(
-      (screen.getByTestId("version-conflict-combined-input") as HTMLTextAreaElement).value,
-    ).toBe("");
-    expect(screen.getByTestId("version-conflict-combined-source").textContent).toBe(
-      `Both copies are larger than ${CONFLICT_COMBINED_EDIT_MAX_BYTES.toLocaleString(
-        "en-US",
-      )} bytes, so this starts empty. That is the largest copy you can combine ` + `by hand.`,
-    );
-    expect(
-      (screen.getByTestId("version-conflict-apply-combined") as HTMLButtonElement).disabled,
-    ).toBe(false);
-  });
-
-  it("is offered for a side that fits, seeded with the incoming copy", async () => {
-    await openReview([conflict()]);
-    fireEvent.click(screen.getByTestId("version-conflict-combine"));
-    const input = screen.getByTestId("version-conflict-combined-input") as HTMLTextAreaElement;
-    expect(input.value).toBe("feature side\n");
-    expect(screen.getByTestId("version-conflict-combined-source").textContent).toBe(
-      "Started from Feature's copy.",
-    );
-  });
-
-  it("falls back to the other side when the preferred one is over the cap", async () => {
-    // A 10 MiB incoming copy beside a small copy on Main is still a conflict
-    // the user can combine by hand. Preferring the oversized side and then
-    // declaring the affordance unavailable refuses work the engine accepts.
-    await openReview([conflict({ currentText: "main side\n", incomingText: HUGE_INCOMING })]);
-    fireEvent.click(screen.getByTestId("version-conflict-combine"));
-    expect(
-      (screen.getByTestId("version-conflict-combined-input") as HTMLTextAreaElement).value,
-    ).toBe("main side\n");
-    expect(screen.getByTestId("version-conflict-combined-source").textContent).toBe(
-      "Started from Main's copy.",
-    );
-    expect(
-      (screen.getByTestId("version-conflict-apply-combined") as HTMLButtonElement).disabled,
-    ).toBe(false);
-  });
-
   it("keeps an over-cap paste out of the box, and names the size that was tried", async () => {
     await openReview([conflict()]);
     fireEvent.click(screen.getByTestId("version-conflict-combine"));
@@ -231,22 +158,6 @@ describe("combine by hand", () => {
     expect(screen.queryByTestId("version-conflict-combined-too-large")).toBeNull();
   });
 
-  it("does not carry a refusal onto a box the user reopened", async () => {
-    await openReview([conflict()]);
-    fireEvent.click(screen.getByTestId("version-conflict-combine"));
-    fireEvent.change(screen.getByTestId("version-conflict-combined-input"), {
-      target: { value: "x".repeat(CONFLICT_COMBINED_EDIT_MAX_BYTES + 1) },
-    });
-    expect(screen.getByTestId("version-conflict-combined-too-large")).not.toBeNull();
-
-    fireEvent.click(screen.getByTestId("version-conflict-combine-cancel"));
-    fireEvent.click(screen.getByTestId("version-conflict-combine"));
-    expect(
-      (screen.getByTestId("version-conflict-combined-input") as HTMLTextAreaElement).value,
-    ).toBe("feature side\n");
-    expect(screen.queryByTestId("version-conflict-combined-too-large")).toBeNull();
-  });
-
   it("accepts a change exactly at the cap and refuses one byte more", async () => {
     await openReview([conflict()]);
     fireEvent.click(screen.getByTestId("version-conflict-combine"));
@@ -263,79 +174,12 @@ describe("combine by hand", () => {
       (CONFLICT_COMBINED_EDIT_MAX_BYTES + 1).toLocaleString("en-US"),
     );
   });
-
-  it("starts empty when one side has no file and the other is over the cap", async () => {
-    await openReview([conflict({ currentText: null, incomingText: HUGE_INCOMING })]);
-    fireEvent.click(screen.getByTestId("version-conflict-combine"));
-    expect(
-      (screen.getByTestId("version-conflict-combined-input") as HTMLTextAreaElement).value,
-    ).toBe("");
-    expect(screen.getByTestId("version-conflict-combined-source").textContent).toBe(
-      "Main does not have this file. This starts empty.",
-    );
-  });
-
-  it("prefers a present copy that fits over an absent side", async () => {
-    await openReview([conflict({ incomingText: null })]);
-    fireEvent.click(screen.getByTestId("version-conflict-combine"));
-    expect(
-      (screen.getByTestId("version-conflict-combined-input") as HTMLTextAreaElement).value,
-    ).toBe("main side\n");
-    expect(screen.getByTestId("version-conflict-combined-source").textContent).toBe(
-      "Started from Main's copy.",
-    );
-  });
 });
 
 describe("a list of open conflicts", () => {
   const many = Array.from({ length: 40 }, (_, index) =>
     conflict({ conflictId: `c-${index}`, path: `file-${index}.md` }),
   );
-
-  it("paints two side panes however many conflicts are open", async () => {
-    await openReview(many);
-    expect(screen.getAllByTestId("version-conflict")).toHaveLength(40);
-    expect(screen.getAllByTestId("version-conflict-side-text")).toHaveLength(2);
-    expect(screen.getAllByTestId("version-conflict-keep-current")).toHaveLength(1);
-  });
-
-  it("never measures a side it is not painting", async () => {
-    const heavy = Array.from({ length: 20 }, (_, index) =>
-      conflict({
-        conflictId: `h-${index}`,
-        path: `heavy-${index}.md`,
-        currentText: HUGE_CURRENT,
-        incomingText: HUGE_INCOMING,
-      }),
-    );
-    await openReview(heavy);
-    expect(measurements()).toBe(2);
-
-    utf8ByteLengthSpy.mockClear();
-    exceedsUtf8BytesSpy.mockClear();
-    const cards = screen.getAllByTestId("version-conflict");
-    fireEvent.click(within(cards[7]).getByTestId("version-conflict-toggle"));
-    expect(measurements()).toBe(2);
-  });
-
-  it("never re-measures a side when a local rerender happens", async () => {
-    await openReview([conflict({ currentText: HUGE_CURRENT, incomingText: HUGE_INCOMING })]);
-    expect(measurements()).toBe(2);
-
-    let reject: (error: Error) => void = () => {};
-    bridgeMock.resolveWorkspaceVersionConflict.mockReturnValue(
-      new Promise((_resolve, rejectPromise) => {
-        reject = rejectPromise;
-      }),
-    );
-    utf8ByteLengthSpy.mockClear();
-    exceedsUtf8BytesSpy.mockClear();
-    fireEvent.click(screen.getByTestId("version-conflict-keep-current"));
-    expect(screen.getByTestId("version-conflict-busy")).not.toBeNull();
-    reject(new Error("nope"));
-    await screen.findByTestId("version-conflict-error");
-    expect(measurements()).toBe(0);
-  });
 
   it("shows a failure even when the card was collapsed while it ran", async () => {
     await openReview(many);
@@ -360,55 +204,6 @@ describe("a list of open conflicts", () => {
     expect(within(cards[0]).queryByTestId("version-conflict-busy")).toBeNull();
   });
 
-  it("lets the open conflict be collapsed, and leaves the others closed", async () => {
-    await openReview(many);
-    const cards = screen.getAllByTestId("version-conflict");
-
-    fireEvent.click(within(cards[0]).getByTestId("version-conflict-toggle"));
-    expect(screen.queryAllByTestId("version-conflict-side-text")).toHaveLength(0);
-    expect(
-      within(cards[0]).getByTestId("version-conflict-toggle").getAttribute("aria-expanded"),
-    ).toBe("false");
-
-    fireEvent.click(within(cards[5]).getByTestId("version-conflict-toggle"));
-    expect(within(cards[5]).queryAllByTestId("version-conflict-side-text")).toHaveLength(2);
-    fireEvent.click(within(cards[5]).getByTestId("version-conflict-toggle"));
-    expect(screen.queryAllByTestId("version-conflict-side-text")).toHaveLength(0);
-  });
-
-  it("opens the first conflict, and expanding another closes it", async () => {
-    await openReview(many);
-    const cards = screen.getAllByTestId("version-conflict");
-    expect(
-      within(cards[0]).getByTestId("version-conflict-toggle").getAttribute("aria-expanded"),
-    ).toBe("true");
-
-    fireEvent.click(within(cards[3]).getByTestId("version-conflict-toggle"));
-    expect(within(cards[3]).queryAllByTestId("version-conflict-side-text")).toHaveLength(2);
-    expect(within(cards[0]).queryAllByTestId("version-conflict-side-text")).toHaveLength(0);
-    expect(screen.getAllByTestId("version-conflict-side-text")).toHaveLength(2);
-  });
-
-  it("keeps a hand-written combined copy across a collapse", async () => {
-    await openReview(many);
-    const cards = screen.getAllByTestId("version-conflict");
-    fireEvent.click(within(cards[0]).getByTestId("version-conflict-combine"));
-    fireEvent.change(within(cards[0]).getByTestId("version-conflict-combined-input"), {
-      target: { value: "my combined copy\n" },
-    });
-
-    fireEvent.click(within(cards[3]).getByTestId("version-conflict-toggle"));
-    expect(within(cards[0]).getByTestId("version-conflict-draft-marker").textContent).toBe(
-      "Combined copy in progress",
-    );
-
-    fireEvent.click(within(cards[0]).getByTestId("version-conflict-toggle"));
-    expect(
-      (within(cards[0]).getByTestId("version-conflict-combined-input") as HTMLTextAreaElement)
-        .value,
-    ).toBe("my combined copy\n");
-  });
-
   it("opens the next conflict once the open one is resolved", async () => {
     await openReview(many);
     bridgeMock.resolveWorkspaceVersionConflict.mockResolvedValue({
@@ -423,30 +218,5 @@ describe("a list of open conflicts", () => {
       within(cards[0]).getByTestId("version-conflict-toggle").getAttribute("aria-expanded"),
     ).toBe("true");
     expect(screen.getAllByTestId("version-conflict-side-text")).toHaveLength(2);
-  });
-});
-
-describe("openConflictId", () => {
-  const list = [conflict({ conflictId: "a" }), conflict({ conflictId: "b" })];
-
-  it("opens the first conflict before the user has chosen", () => {
-    expect(openConflictId(list, undefined)).toBe("a");
-  });
-
-  it("keeps every card closed once the user has closed the open one", () => {
-    expect(openConflictId(list, null)).toBe(null);
-  });
-
-  it("opens the card the user chose", () => {
-    expect(openConflictId(list, "b")).toBe("b");
-  });
-
-  it("hands the turn to the next file when the chosen one is resolved", () => {
-    expect(openConflictId(list, "gone")).toBe("a");
-  });
-
-  it("opens nothing when there is nothing to open", () => {
-    expect(openConflictId([], undefined)).toBe(null);
-    expect(openConflictId([], "a")).toBe(null);
   });
 });

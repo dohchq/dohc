@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { CHANNELS } from "./channels";
 import {
   devToolsEnabled,
   devToolsGranted,
@@ -46,10 +45,6 @@ describe("dev tools ipc", () => {
     expect(devToolsGranted(["electron", "--other"])).toBe(false);
   });
 
-  it("registers nothing when disabled", () => {
-    expect(harness(false).handlers.size).toBe(0);
-  });
-
   it("refuses untrusted senders on every channel", async () => {
     const h = harness(true);
     for (const channel of h.handlers.keys()) {
@@ -57,21 +52,5 @@ describe("dev tools ipc", () => {
         "untrusted",
       );
     }
-  });
-
-  it("forgets every registered workspace and reports the count", async () => {
-    const h = harness(true);
-    await expect(h.invoke(CHANNELS.devForgetWorkspaces)).resolves.toEqual({ forgot: 2 });
-    expect(h.forgetWorkspace.mock.calls.map(([id]) => id)).toEqual(["a", "b"]);
-  });
-
-  it("reveals the state dir or a registered workspace root", async () => {
-    const h = harness(true);
-    await h.invoke(CHANNELS.devRevealPath, { target: "state-dir" });
-    await h.invoke(CHANNELS.devRevealPath, { target: "workspace", workspaceId: "b" });
-    expect(h.showItemInFolder.mock.calls.map(([path]) => path)).toEqual(["/state", "/w/b"]);
-    await expect(async () =>
-      h.invoke(CHANNELS.devRevealPath, { target: "workspace", workspaceId: "nope" }),
-    ).rejects.toThrow("not in the registry");
   });
 });

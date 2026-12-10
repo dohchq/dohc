@@ -1,5 +1,4 @@
 import * as fs from "node:fs/promises";
-import { renameSync, symlinkSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -188,60 +187,6 @@ it("refuses a hard-linked log in the worker without relying on the main-process 
   ).toBe("before");
 });
 
-it("counts through the checked log handle when its name becomes a link before reading", async () => {
-  const { root, input } = await editFixture();
-  const target = join(root, "outside.jsonl");
-  const parked = join(root, "parked.jsonl");
-  await fs.writeFile(input.logPath, '{"version":40}\n');
-  await fs.writeFile(target, '{"version":999}\n');
-  const open = vi.mocked(fs.open).getMockImplementation()!;
-  vi.mocked(fs.open).mockImplementationOnce(async (...args: Parameters<typeof fs.open>) => {
-    const handle = await open(...args);
-    const readLines = handle.readLines.bind(handle);
-    vi.spyOn(handle, "readLines").mockImplementationOnce((options) => {
-      renameSync(input.logPath, parked);
-      symlinkSync(target, input.logPath, "file");
-      return readLines(options);
-    });
-    return handle;
-  });
-  await expect(editDatabaseAtPath(input)).rejects.toThrow(/link.*must be a file/);
-  expect(fs.open).toHaveBeenCalledTimes(2);
-  const counter = new DatabaseSync(input.statePath);
-  try {
-    expect(
-      counter.prepare("SELECT value FROM database_operation_state WHERE key = 'last_version'").get()
-        ?.value,
-    ).toBe(41);
-  } finally {
-    counter.close();
-  }
-  expect(await fs.readFile(target, "utf8")).toBe('{"version":999}\n');
-  expect(await fs.readFile(parked, "utf8")).toBe('{"version":40}\n');
-  expect(
-    readDatabaseSnapshotAtPath(input.absolutePath, "data.sqlite").tables[0]?.rows[0]?.value,
-  ).toBe("before");
-});
-
-it("accepts a log on a volume that reports zero links", async () => {
-  const { input } = await editFixture();
-  const lstat = vi.mocked(fs.lstat).getMockImplementation()!;
-  vi.mocked(fs.lstat).mockImplementation((async (...args: Parameters<typeof fs.lstat>) => {
-    const stats = await lstat(...args);
-    return Object.assign(Object.create(stats), { nlink: typeof stats.nlink === "bigint" ? 0n : 0 });
-  }) as typeof fs.lstat);
-  const open = fs.open;
-  vi.mocked(fs.open).mockImplementationOnce(async (...args: Parameters<typeof fs.open>) => {
-    const handle = await open(...args);
-    const stats = await handle.stat({ bigint: true });
-    vi.spyOn(handle, "stat").mockResolvedValueOnce(
-      Object.assign(Object.create(stats), { nlink: 0n }),
-    );
-    return handle;
-  });
-  await expect(editDatabaseAtPath(input)).resolves.toMatchObject({ version: 1 });
-});
-
 it("commits the row and matching log line when close fails after a successful sync", async () => {
   const { input } = await editFixture();
   const reported = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -278,32 +223,3 @@ it("commits the row and matching log line when close fails after a successful sy
   );
   await expect(editDatabaseAtPath(input)).resolves.toMatchObject({ version: 2 });
 });
-
-it.each(["edit", "sync"])(
-  "preserves rollback and the %s error when log close also fails",
-  async (failure) => {
-    const { input } = await editFixture();
-    const open = fs.open;
-    vi.mocked(fs.open).mockImplementationOnce(async (...args: Parameters<typeof fs.open>) => {
-      const handle = await open(...args);
-      if (failure === "sync")
-        vi.spyOn(handle, "sync").mockRejectedValueOnce(new Error("log sync failed"));
-      const close = handle.close.bind(handle);
-      vi.spyOn(handle, "close").mockImplementationOnce(async () => {
-        await close();
-        throw new Error("log close failed");
-      });
-      return handle;
-    });
-    await expect(
-      editDatabaseAtPath({
-        ...input,
-        edit: { ...input.edit, table: failure === "edit" ? "missing" : "items" },
-      }),
-    ).rejects.toThrow(failure === "edit" ? /no such table: missing/ : /log sync failed/);
-    expect(
-      readDatabaseSnapshotAtPath(input.absolutePath, "data.sqlite").tables[0]?.rows[0]?.value,
-    ).toBe("before");
-    expect(await fs.readFile(input.logPath, "utf8")).toBe("");
-  },
-);

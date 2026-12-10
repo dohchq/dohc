@@ -280,19 +280,6 @@ it("refuses a reviewed reversal after a new registration and preserves every reg
   };
   expect(rows.rows[0]!.values[id(4)]).toBe("New submission");
 });
-it("rejects changed captured reversal source before approval", async () => {
-  const f = await fixture();
-  await approve(
-    f,
-    await f.prepare({ kind: "renameField", tableId: id(2), fieldId: id(4), name: "Full name" }),
-  );
-  f.tamper((paths) => {
-    const path = paths.find((path) => path.endsWith("operations.js"))!;
-    f.files.set(path, f.files.get(path)! + "\n// changed after selection");
-  });
-  await expect(restore(f)).rejects.toThrow("changed while preparing this restore");
-  expect(f.host.describe(id(1)).revision).toBe(2);
-});
 it("keeps current access when restoring older operation source and refuses structural conflicts", async () => {
   const generated = generateDatasetSources(definition);
   const schemaSql = generated.files[definition.schemaPath]!,

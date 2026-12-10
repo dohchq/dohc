@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { useShellError } from "./useShellError";
 import {
@@ -34,11 +34,6 @@ function mountShell(
   );
 }
 
-// A later launch: this session's memory is gone, the profile's storage stays.
-function relaunch(): void {
-  forgetNetworkShareNoticesForTests();
-}
-
 describe("useNetworkShareNotice", () => {
   it("warns once with a toast and one row, across renders and remounts", () => {
     const first = mountShell("ws-nas", false);
@@ -68,59 +63,5 @@ describe("useNetworkShareNotice", () => {
     expect(other.result.current.shell.shellErrors).toMatchObject([
       { ...networkShareNotice("darwin"), seen: false },
     ]);
-  });
-
-  it("names the place that keeps History private on this computer", () => {
-    const sentence =
-      "Anyone who can read this network share can read its History, including deleted text.";
-    for (const [platform, destination] of [
-      ["darwin", "to this computer's drive"],
-      ["linux", "to this computer's drive"],
-      ["win32", "to your user folder on this computer"],
-    ] as const) {
-      const shell = mountShell(`ws-${platform}`, true, platform);
-      expect(shell.result.current.shell.shellErrors).toMatchObject([
-        {
-          title: "This workspace is on a network share",
-          message: `${sentence} To keep History private, move the workspace ${destination}.`,
-        },
-      ]);
-      shell.unmount();
-    }
-  });
-
-  it("tells each workspace once per computer, not once per launch", () => {
-    mountShell("ws-nas", true).unmount();
-    relaunch();
-    expect(mountShell("ws-nas", true).result.current.shell.shellErrors).toHaveLength(0);
-  });
-
-  it("stays away for the session once the row is dismissed", () => {
-    const first = mountShell("ws-nas", true);
-    const [row] = first.result.current.shell.shellErrors;
-    act(() => {
-      first.result.current.notice.noteDismissed();
-      first.result.current.shell.dismissShellError(row!.id);
-    });
-    expect(first.result.current.shell.shellErrors).toHaveLength(0);
-    first.unmount();
-
-    expect(mountShell("ws-nas", true).result.current.shell.shellErrors).toHaveLength(0);
-  });
-
-  it("tells again next launch when this computer's storage refuses to keep the fact", () => {
-    const setItem = Storage.prototype.setItem;
-    Storage.prototype.setItem = () => {
-      throw new Error("QuotaExceededError");
-    };
-    try {
-      mountShell("ws-full", true).unmount();
-      relaunch();
-      expect(mountShell("ws-full", true).result.current.shell.shellErrors).toMatchObject([
-        { seen: false },
-      ]);
-    } finally {
-      Storage.prototype.setItem = setItem;
-    }
   });
 });

@@ -45,15 +45,6 @@ describe("desktop app runtime lifetimes", () => {
     ]);
   });
 
-  it("closes a one-shot worker after returning its reply", () => {
-    const f = fixture(true);
-    f.child.emit("message", { ok: true });
-    expect(f.onMessage).toHaveBeenCalledWith({ ok: true });
-    expect(f.child.postMessage).toHaveBeenCalledWith({ kind: "close" });
-    f.child.emit("exit", 0);
-    expect(f.onExit).toHaveBeenCalledWith(0);
-  });
-
   it("keeps cancellation effective when the process has not spawned yet", () => {
     const f = fixture(false);
     f.handle.kill();

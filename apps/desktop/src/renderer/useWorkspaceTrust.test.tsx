@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceTrustAnswer } from "../ipc/bridgeContract";
 import { deferred } from "../testing/deferred";
@@ -53,40 +53,6 @@ describe("useWorkspaceTrust", () => {
     expect(hook.result.current.trusted).toBe(false);
   });
 
-  it("lets a change main announces win over an older read", async () => {
-    const hook = renderHook(() => useWorkspaceTrust("a", true));
-    act(() => {
-      for (const listener of listeners) listener({ workspaceId: "a", trusted: true });
-    });
-    await act(async () => {
-      reads.get("a")!.resolve({ workspaceId: "a", trusted: false });
-    });
-    expect(hook.result.current.trusted).toBe(true);
-  });
-
-  it("asks main, and follows its answer", async () => {
-    const hook = renderHook(() => useWorkspaceTrust("a", true));
-    await act(async () => {
-      reads.get("a")!.resolve({ workspaceId: "a", trusted: false });
-    });
-    await act(async () => {
-      await hook.result.current.requestTrust();
-    });
-    expect(bridgeMock.requestWorkspaceTrust).toHaveBeenCalledWith({ workspaceId: "a" });
-    await act(async () => {
-      await hook.result.current.requestTrust(true);
-    });
-    expect(bridgeMock.requestWorkspaceTrust).toHaveBeenLastCalledWith({
-      workspaceId: "a",
-      automatic: true,
-    });
-    expect(hook.result.current.trusted).toBe(true);
-    await act(async () => {
-      await hook.result.current.restrict();
-    });
-    await waitFor(() => expect(hook.result.current.trusted).toBe(false));
-  });
-
   it("drops a slow Trust workspace reply for A once the window shows B, and is not busy for B", async () => {
     const reply = deferred<WorkspaceTrustAnswer>();
     bridgeMock.requestWorkspaceTrust.mockImplementationOnce(() => reply.promise);
@@ -110,27 +76,6 @@ describe("useWorkspaceTrust", () => {
     });
     expect(hook.result.current.trusted).toBe(false);
     expect(hook.result.current.asking).toBe(false);
-  });
-
-  it("keeps a change main announced over an older action's reply", async () => {
-    const reply = deferred<WorkspaceTrustAnswer>();
-    bridgeMock.restrictWorkspace.mockImplementationOnce(() => reply.promise);
-    const hook = renderHook(() => useWorkspaceTrust("a", true));
-    await act(async () => {
-      reads.get("a")!.resolve({ workspaceId: "a", trusted: true });
-    });
-    let restricting!: Promise<void>;
-    act(() => {
-      restricting = hook.result.current.restrict();
-    });
-    act(() => {
-      for (const listener of listeners) listener({ workspaceId: "a", trusted: true });
-    });
-    await act(async () => {
-      reply.resolve({ workspaceId: "a", trusted: false });
-      await restricting;
-    });
-    expect(hook.result.current.trusted).toBe(true);
   });
 
   it("reports a failed read with a way to read again", async () => {

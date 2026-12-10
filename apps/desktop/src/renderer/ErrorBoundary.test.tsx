@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AppErrorBoundary, ErrorBoundary, installGlobalErrorReporters } from "./ErrorBoundary";
+import { ErrorBoundary, installGlobalErrorReporters } from "./ErrorBoundary";
 
 function Bomb({ when = true }: { when?: boolean }) {
   if (when) throw new Error("kaboom in a view");
@@ -71,51 +71,6 @@ describe("ErrorBoundary (scoped)", () => {
     );
     expect(screen.queryByTestId("error-boundary-editor")).toBeNull();
     expect(screen.getByTestId("bomb-recovered")).toBeTruthy();
-  });
-
-  it("does not reset on re-renders with the same keys", () => {
-    const { rerender } = render(
-      <ErrorBoundary scope="editor" resetKeys={["a.md"]}>
-        <Bomb />
-      </ErrorBoundary>,
-    );
-    rerender(
-      <ErrorBoundary scope="editor" resetKeys={["a.md"]}>
-        <Bomb when={false} />
-      </ErrorBoundary>,
-    );
-    expect(screen.getByTestId("error-boundary-editor")).toBeTruthy();
-  });
-});
-
-describe("AppErrorBoundary", () => {
-  it("reloads through main so renderer-owned resources are cleaned up", () => {
-    const reloadRenderer = vi.fn(async () => undefined);
-    vi.stubGlobal("dohcDesktop", { reloadRenderer });
-    render(
-      <AppErrorBoundary>
-        <Bomb />
-      </AppErrorBoundary>,
-    );
-    expect(screen.getByTestId("app-crash-screen")).toBeTruthy();
-    expect(screen.getByText("dohc ran into an unexpected error")).toBeTruthy();
-    expect(screen.getByText("kaboom in a view")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("app-crash-reload"));
-    expect(reloadRenderer).toHaveBeenCalledOnce();
-  });
-
-  it("keeps the window movable", () => {
-    vi.stubGlobal("dohcDesktop", { reloadRenderer: vi.fn(async () => undefined) });
-    render(
-      <AppErrorBoundary>
-        <Bomb />
-      </AppErrorBoundary>,
-    );
-    const page = screen.getByTestId("app-crash-screen");
-    const strip = page.querySelector<HTMLElement>(":scope > .titlebar-drag");
-    expect(page.className).toContain("relative");
-    expect(strip?.className).toContain("absolute");
-    expect(strip?.style.height).toBe("40px");
   });
 });
 

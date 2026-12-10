@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { Editor } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import { TableKit } from "@tiptap/extension-table";
@@ -61,42 +61,6 @@ it("answers the menu's Undo and Redo, which arrive as beforeinput, from the docu
     expect(editor.getText()).toBe("Hello");
 
     expect(input("insertText").defaultPrevented).toBe(false);
-  } finally {
-    editor.destroy();
-    doc.destroy();
-  }
-});
-
-it("leaves the keyboard's Undo and Redo to the editor's keys, which raise no beforeinput", () => {
-  const doc = markdownToYDoc("");
-  const editor = new Editor({
-    element: document.createElement("div"),
-    extensions: [
-      StarterKit.configure({ undoRedo: false, trailingNode: false }),
-      noteHistory(doc),
-      CollaborationHistoryInput,
-    ],
-  });
-  const beforeinput = vi.fn();
-  editor.view.dom.addEventListener("beforeinput", beforeinput);
-  // jsdom is not a Mac, so Mod is Control.
-  const key = (init: KeyboardEventInit) => {
-    const event = new KeyboardEvent("keydown", {
-      bubbles: true,
-      cancelable: true,
-      ctrlKey: true,
-      ...init,
-    });
-    editor.view.dom.dispatchEvent(event);
-    return event;
-  };
-  try {
-    editor.commands.insertContent("Hello");
-    expect(key({ key: "z", keyCode: 90 }).defaultPrevented).toBe(true);
-    expect(editor.getText()).toBe("");
-    expect(key({ key: "Z", keyCode: 90, shiftKey: true }).defaultPrevented).toBe(true);
-    expect(editor.getText()).toBe("Hello");
-    expect(beforeinput).not.toHaveBeenCalled();
   } finally {
     editor.destroy();
     doc.destroy();

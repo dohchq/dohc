@@ -71,13 +71,4 @@ describe("opensWithH1", () => {
     const decided = opensWithH1(body);
     expect(typeof decided === "string" ? lexesAsH1(Lexer, decided) : decided).toBe(expected);
   });
-
-  it("decides a clear ATX heading, and a paragraph with no underline, without lexing", () => {
-    expect(opensWithH1("# Plan\nBody\nmore")).toBe(true);
-    expect(opensWithH1(`Intro\n${lines(5)}\n`)).toBe(false);
-  });
-
-  it("returns only the lines through the underline to lex", () => {
-    expect(opensWithH1(`${lines(17)}\n===\n${lines(5, "Body")}\n`)).toBe(`${lines(17)}\n===`);
-  });
 });

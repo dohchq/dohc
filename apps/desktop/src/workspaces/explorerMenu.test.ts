@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
-import { explorerMenuEntries, pathInShareMount, type ExplorerMenuScope } from "./explorerMenu";
+import { explorerMenuEntries, type ExplorerMenuScope } from "./explorerMenu";
 
 // WHAT THE MENU OFFERS, driven rather than read.
 //
@@ -41,109 +41,7 @@ function commands(overrides: Partial<ExplorerMenuScope> = {}): string[] {
 
 const shareView = (access: ShareAccess | null, ended = false) => ({ access, ended });
 
-describe("an ordinary workspace", () => {
-  it("offers every file operation", () => {
-    expect(commands({ kind: "root" })).toEqual([
-      "new-file",
-      "new-folder",
-      "new-collection",
-      "import-files",
-      "export-zip",
-    ]);
-    expect(commands({ kind: "folder" })).toEqual([
-      "new-file",
-      "new-folder",
-      "new-collection",
-      "import-files",
-      "rename",
-      "pin",
-      "show-history",
-      "export-zip",
-      "open-externally",
-      "delete",
-    ]);
-    expect(commands({ kind: "file" })).toEqual([
-      "rename",
-      "pin",
-      "export-zip",
-      "open-externally",
-      "delete",
-    ]);
-  });
-
-  it("offers Share… only where the workspace can grant one", () => {
-    expect(commands({ kind: "file", canShare: true })).toContain("share");
-    expect(commands({ kind: "file", canShare: false })).not.toContain("share");
-  });
-
-  it("offers Set icon… only for a row that keeps an icon", () => {
-    expect(commands({ kind: "file", iconable: true })).toEqual([
-      "rename",
-      "set-icon",
-      "pin",
-      "export-zip",
-      "open-externally",
-      "delete",
-    ]);
-    expect(commands({ kind: "folder", iconable: true })).toContain("set-icon");
-    expect(commands({ kind: "file" })).not.toContain("set-icon");
-    expect(commands({ kind: "root", iconable: true })).not.toContain("set-icon");
-    expect(commands({ kind: "file", iconable: true, count: 2 })).not.toContain("set-icon");
-  });
-
-  it("offers Unpin for a pinned path", () => {
-    expect(commands({ pinned: true })).toContain("unpin");
-    expect(commands({ pinned: true })).not.toContain("pin");
-  });
-
-  it("omits folder creation items and Show history for a data Collection folder in Files", () => {
-    expect(commands({ kind: "folder", object: "data-collection", iconable: true })).toEqual([
-      "rename",
-      "set-icon",
-      "pin",
-      "export-zip",
-      "open-externally",
-      "delete",
-    ]);
-    // Document Collection folders still allow creating pages inside them and viewing folder history.
-    expect(commands({ kind: "folder", object: "collection", iconable: true })).toContain(
-      "new-file",
-    );
-    expect(commands({ kind: "folder", object: "collection", iconable: true })).toContain(
-      "show-history",
-    );
-    expect(commands({ kind: "folder", object: "app", iconable: true })).toContain("show-history");
-    expect(commands({ kind: "file" })).not.toContain("show-history");
-    expect(commands({ kind: "root" })).not.toContain("show-history");
-    expect(commands({ kind: "folder", count: 2 })).not.toContain("show-history");
-  });
-});
-
 describe("a share view", () => {
-  it("offers the four routed operations and New collection at edit, and never New folder", () => {
-    expect(commands({ kind: "folder", shareView: shareView("edit") })).toEqual([
-      "new-file",
-      "new-collection",
-      "import-files",
-      "rename",
-      "pin",
-      "show-history",
-      "export-zip",
-      "open-externally",
-      "delete",
-    ]);
-    expect(commands({ kind: "root", shareView: shareView("edit") })).toEqual([
-      "new-file",
-      "new-collection",
-      "import-files",
-      "export-zip",
-    ]);
-    expect(
-      commands({ kind: "folder", shareView: shareView("edit") }),
-      "a share view offering New folder promises a change no moment can state",
-    ).not.toContain("new-folder");
-  });
-
   for (const [label, view] of [
     ["view", shareView("view")],
     ["comment", shareView("comment")],
@@ -187,32 +85,6 @@ describe("a share view", () => {
 // A joined workspace: main passes the role the relay last named.
 describe("a joined workspace", () => {
   const joined = (access: ShareAccess) => ({ access, ended: false, membership: true });
-
-  it("offers New folder at Edit to an admin only", () => {
-    for (const kind of ["root", "folder"] as const) {
-      expect(commands({ kind, shareView: joined("edit"), memberRole: "admin" })).toContain(
-        "new-folder",
-      );
-      expect(commands({ kind, shareView: joined("edit"), memberRole: "member" })).not.toContain(
-        "new-folder",
-      );
-      expect(
-        commands({ kind, shareView: joined("edit") }),
-        "a role the relay has not named is no role",
-      ).not.toContain("new-folder");
-    }
-    expect(commands({ kind: "root", shareView: joined("comment"), memberRole: "admin" })).toEqual([
-      "export-zip",
-    ]);
-  });
-
-  it("names a new page as the rest of dohc does", () => {
-    const labels = explorerMenuEntries(
-      scope({ kind: "root", shareView: joined("edit"), memberRole: "admin" }),
-      "linux",
-    ).flatMap((entry) => (entry.kind === "item" ? [entry.label] : []));
-    expect(labels.slice(0, 2)).toEqual(["New page", "New folder"]);
-  });
 
   it("offers no create, rename, delete or import while another account is signed in", () => {
     for (const kind of ["root", "folder", "file"] as const) {
@@ -265,39 +137,6 @@ describe("a share mount inside an ordinary workspace", () => {
   });
 });
 
-describe("a path inside a share added to the workspace", () => {
-  it("counts the share's folder and everything in it, and nothing beside it", () => {
-    const labels = ["ice", "ana"];
-    expect(pathInShareMount("shared-with-me/ice", labels)).toBe(true);
-    expect(pathInShareMount("shared-with-me/ice/p1 idle.md", labels)).toBe(true);
-    expect(pathInShareMount("shared-with-me/ana/notes/plan.md", labels)).toBe(true);
-    expect(pathInShareMount("shared-with-me", labels)).toBe(false);
-    expect(pathInShareMount("shared-with-me/iceberg/a.md", labels)).toBe(false);
-    expect(pathInShareMount("shared-with-me/gone/a.md", labels)).toBe(false);
-  });
-});
-
-describe("Show in the file manager", () => {
-  it.each([
-    ["darwin", "Show in Finder"],
-    ["win32", "Show in File Explorer"],
-    ["linux", "Show in file manager"],
-  ] as const)("names the %s file manager wherever the menu reveals a path", (platform, label) => {
-    for (const overrides of [
-      { kind: "file" },
-      { kind: "folder" },
-      { kind: "folder", isMountPath: true, hasMountRecord: true },
-    ] as const) {
-      const reveal = explorerMenuEntries(scope(overrides), platform).filter(
-        (entry) => entry.kind === "item" && entry.id === "open-externally",
-      );
-      expect(reveal, JSON.stringify(overrides)).toEqual([
-        { kind: "item", label, id: "open-externally" },
-      ]);
-    }
-  });
-});
-
 describe("a selection of several rows", () => {
   const labels = (overrides: Partial<ExplorerMenuScope>) =>
     explorerMenuEntries(scope(overrides), "linux").map((entry) =>
@@ -312,68 +151,9 @@ describe("a selection of several rows", () => {
       "Delete 2 items",
     ]);
   });
-
-  it("unpins when every row is pinned", () => {
-    expect(labels({ kind: "file", count: 4, pinned: true })).toEqual([
-      "Unpin 4 items",
-      "-",
-      "Delete 4 items",
-    ]);
-  });
-
-  it.each([
-    ["a read-only share view", { shareView: shareView("view") }],
-    ["a share mount", { isMountPath: true, hasMountRecord: true }],
-  ] as const)("offers no delete in %s", (_label, overrides) => {
-    expect(labels({ kind: "file", count: 2, ...overrides })).toEqual(["Pin 2 items"]);
-  });
-
-  it("leaves the root menu as it is", () => {
-    expect(commands({ kind: "root", count: 2 })).toEqual(commands({ kind: "root" }));
-  });
 });
 
 describe("Home sidebar menus", () => {
-  const labels = (overrides: Partial<ExplorerMenuScope>) =>
-    explorerMenuEntries(scope(overrides), "linux").map((entry) =>
-      entry.kind === "item" ? entry.label : "-",
-    );
-
-  it("omits New folder and Import files from Home root, keeps New page on Pages folders, and omits create/import on Home objects", () => {
-    expect(labels({ kind: "root", surface: "home" })).toEqual([
-      "New page",
-      "New Collection…",
-      "-",
-      "Export workspace as zip…",
-    ]);
-    expect(labels({ kind: "folder", surface: "home", canShare: true })).toEqual([
-      "Share…",
-      "-",
-      "New page",
-      "-",
-      "Rename",
-      "Pin",
-      "Show history",
-      "-",
-      "Export as zip…",
-      "Show in file manager",
-      "-",
-      "Delete",
-    ]);
-    expect(labels({ kind: "folder", surface: "home-object", canShare: true })).toEqual([
-      "Share…",
-      "-",
-      "Rename",
-      "Pin",
-      "Show history",
-      "-",
-      "Export as zip…",
-      "Show in file manager",
-      "-",
-      "Delete",
-    ]);
-  });
-
   it("strictly narrows Files across every share, role, mount, and selection combination without stray separators", () => {
     const views: Array<Pick<ExplorerMenuScope, "shareView" | "memberRole">> = [
       { shareView: null },

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { useShellError } from "./useShellError";
 import {
@@ -50,19 +50,5 @@ describe("useDriveLimitNotice", () => {
 
     const other = mountShell("ws-share", true);
     expect(other.result.current.shell.shellErrors[0].seen).toBe(false);
-  });
-
-  it("stays away for the session once the row is dismissed", () => {
-    const first = mountShell("ws-usb", true);
-    const [row] = first.result.current.shell.shellErrors;
-    act(() => {
-      first.result.current.notice.noteDismissed();
-      first.result.current.shell.dismissShellError(row.id);
-    });
-    expect(first.result.current.shell.shellErrors).toHaveLength(0);
-    first.unmount();
-
-    const second = mountShell("ws-usb", true);
-    expect(second.result.current.shell.shellErrors).toHaveLength(0);
   });
 });

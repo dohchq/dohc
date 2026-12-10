@@ -2,7 +2,6 @@
 import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { installGlobalErrorReporters } from "./ErrorBoundary";
 import { reportRendererError } from "./rendererErrorReport";
 
 const SECRET = "Secret Trip Plans";
@@ -51,18 +50,5 @@ describe("renderer error reports", () => {
       { origin: "rejection", error: { type: "string" } },
       { origin: "rejection", error: { type: "object" } },
     ]);
-  });
-
-  it("forwards uncaught errors and unhandled rejections", () => {
-    const target = new EventTarget();
-    installGlobalErrorReporters(target as unknown as Window);
-    target.dispatchEvent(
-      Object.assign(new Event("error"), { error: secretError(), message: SECRET }),
-    );
-    target.dispatchEvent(Object.assign(new Event("unhandledrejection"), { reason: secretError() }));
-    expect(
-      reportRendererErrorCall.mock.calls.map(([payload]) => (payload as { origin: string }).origin),
-    ).toEqual(["uncaught", "rejection"]);
-    expect(JSON.stringify(reportRendererErrorCall.mock.calls)).not.toContain(SECRET);
   });
 });

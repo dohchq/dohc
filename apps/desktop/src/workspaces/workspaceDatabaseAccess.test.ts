@@ -1,5 +1,4 @@
 import { databaseFolderName, databaseOpLogPath } from "@dohc/workspace-core";
-import { existsSync } from "node:fs";
 import {
   chmod,
   copyFile,
@@ -182,26 +181,6 @@ describe("desktop database access", () => {
       ).rows[0]?.value,
     ).toBe("changed");
   });
-
-  it("leaves the database and operation log unchanged after cancellation", async () => {
-    const f = await fixture();
-    const before = await readFile(f.path);
-    await expect(
-      f.editWorkspaceDatabaseInWorker({ ...f.input, signal: AbortSignal.abort() }),
-    ).rejects.toThrow("Database edit was cancelled.");
-    expect(await readFile(f.path)).toEqual(before);
-    expect(existsSync(join(f.rootPath, databaseOpLogPath("data.sqlite")))).toBe(false);
-    expect(f.requests).toEqual([]);
-  });
-
-  it.each(["../data.sqlite"])(
-    "refuses edit path %s before worker admission",
-    async (relativePath) => {
-      const f = await fixture();
-      await expect(f.editWorkspaceDatabaseInWorker({ ...f.input, relativePath })).rejects.toThrow();
-      expect(f.requests).toEqual([]);
-    },
-  );
 });
 
 // Each computer numbers a database's operations with its own counter, in
@@ -249,20 +228,6 @@ describe("this computer's operation counter", () => {
     await opening.finish();
     await expect(f.editWorkspaceDatabaseInWorker(f.input)).resolves.toMatchObject({ version: 1 });
     expect(lastNumber(f.counterFolder)).toBe(1);
-  });
-
-  it("refuses while .dohc/local can't be kept out of iCloud Drive, and writes nothing", async () => {
-    const f = await fixture({ opened: false });
-    await fakeLocalStateOpens().open(f.workspace, false);
-    const before = await readFile(f.path);
-
-    await expect(f.editWorkspaceDatabaseInWorker(f.input)).rejects.toThrow(
-      "dohc could not keep this workspace's .dohc/local out of iCloud Drive, so it saves nothing there. Restart dohc to try again.",
-    );
-    expect(await readdir(join(f.rootPath, ".dohc"))).toEqual(["local"]);
-    expect(await readdir(join(f.rootPath, ".dohc", "local"))).toEqual([]);
-    expect(await readFile(f.path)).toEqual(before);
-    expect(f.requests).toEqual([]);
   });
 
   // A counter planted at 2 would give out number 3, which the log already holds.

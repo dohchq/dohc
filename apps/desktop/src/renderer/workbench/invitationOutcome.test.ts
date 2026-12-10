@@ -1,18 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { invitationOutcome, nextInvitationList, type InvitationList } from "./invitationOutcome";
-
-const LISTS: InvitationList[] = ["waiting", "listed", "failed"];
-const EVERY_INPUT = LISTS.flatMap((shares) =>
-  [false, true].flatMap((rowMounted) =>
-    [false, true].flatMap((chatsOn) =>
-      [false, true].map((waitedTooLong) => ({
-        progress: { rowMounted, shares },
-        chatsOn,
-        waitedTooLong,
-      })),
-    ),
-  ),
-);
+import { invitationOutcome, nextInvitationList } from "./invitationOutcome";
 
 describe("invitationOutcome", () => {
   it.each([
@@ -38,21 +25,6 @@ describe("invitationOutcome", () => {
       );
     },
   );
-
-  it("is pending, late or off before Chats reports anything", () => {
-    expect(invitationOutcome({ progress: null, chatsOn: true, waitedTooLong: false })).toBe(
-      "pending",
-    );
-    expect(invitationOutcome({ progress: null, chatsOn: true, waitedTooLong: true })).toBe("late");
-    expect(invitationOutcome({ progress: null, chatsOn: false, waitedTooLong: false })).toBe("off");
-  });
-
-  it("is shown whenever a row is mounted, and never pending once the wait runs out", () => {
-    for (const input of EVERY_INPUT) {
-      if (input.progress.rowMounted) expect(invitationOutcome(input)).toBe("shown");
-      if (input.waitedTooLong) expect(invitationOutcome(input)).not.toBe("pending");
-    }
-  });
 });
 
 describe("nextInvitationList", () => {

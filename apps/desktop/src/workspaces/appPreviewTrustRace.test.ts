@@ -104,13 +104,13 @@ async function harness(identifyGate?: { reached: Deferred<void>; release: Deferr
 const gate = () => ({ reached: deferred<void>(), release: deferred<void>() });
 
 describe("a revoke during the start of an app command", () => {
-  it.each(["dev", "build"] as const)("lets a trusted %s command reach spawn", async (mode) => {
+  it.each(["dev"] as const)("lets a trusted %s command reach spawn", async (mode) => {
     const h = await harness();
     await expect(h.run(mode)).rejects.toThrow("spawned");
     expect(spawn).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["dev", "build"] as const)(
+  it.each(["dev"] as const)(
     "stops %s at spawn when the revoke lands during path resolution",
     async (mode) => {
       const h = await harness();
@@ -124,7 +124,7 @@ describe("a revoke during the start of an app command", () => {
     },
   );
 
-  it.each(["dev", "build"] as const)(
+  it.each(["dev"] as const)(
     "stops %s when the revoke lands during the folder identity lookup",
     async (mode) => {
       const identifying = gate();

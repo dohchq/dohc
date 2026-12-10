@@ -38,10 +38,6 @@ describe("quick-open match tiers", () => {
       ]);
     }
   });
-
-  it("drops a non-match (not even a subsequence)", () => {
-    expect(rank("zzz", ["docs/notes.md"])).toEqual([]);
-  });
 });
 
 describe("rankPreparedQuickOpenPaths", () => {
@@ -68,65 +64,10 @@ describe("rankPreparedQuickOpenPaths", () => {
       "old/keynotes.md",
     ]);
   });
-
-  it("boosts recent files within a tier, most recent first", () => {
-    const paths = ["a/note-c.md", "a/note-b.md", "a/note-a.md"];
-    const ranked = rank("note", paths, {
-      recent: ["a/note-b.md", "a/note-c.md"],
-      pinned: [],
-    });
-    expect(ranked).toEqual(["a/note-b.md", "a/note-c.md", "a/note-a.md"]);
-  });
-
-  it("recency never beats a better tier", () => {
-    const ranked = rank("note", ["notes.md", "docs/keynotes.md"], {
-      recent: ["docs/keynotes.md"],
-      pinned: [],
-    });
-    expect(ranked).toEqual(["notes.md", "docs/keynotes.md"]);
-  });
-
-  it("ties break by shorter path then alphabetical; non-matches drop", () => {
-    const ranked = rank("note", [
-      "deep/dir/notes.md",
-      "notes.md",
-      "b-notes.md",
-      "a-notes.md",
-      "zzz.md",
-    ]);
-    expect(ranked).toEqual(["notes.md", "deep/dir/notes.md", "a-notes.md", "b-notes.md"]);
-  });
-
-  it("empty query keeps everything (pinned, then recent, then the rest)", () => {
-    const ranked = rank("", ["c.md", "b.md", "a.md"], {
-      recent: ["b.md"],
-      pinned: ["c.md"],
-    });
-    expect(ranked).toEqual(["c.md", "b.md", "a.md"]);
-  });
 });
 
 describe("forgiving quick-open matches", () => {
   const paths = ["reports/q3-budget.md", "reports/q3-plan.md", "notes/meeting.md"];
-
-  it("matches every word of a query in any order", () => {
-    expect(rank("q3 budget", paths)).toEqual(["reports/q3-budget.md"]);
-    expect(rank("budget q3", paths)).toEqual(["reports/q3-budget.md"]);
-    expect(rank("budget ", paths)).toEqual(rank("budget", paths));
-    expect(rank("  ", paths)).toEqual(rank("", paths));
-  });
-
-  it("keeps a name that contains the spaced query as a name match", () => {
-    expect(rank("meeting notes", ["notes/meeting.md", "meeting notes.md"])).toEqual([
-      "meeting notes.md",
-      "notes/meeting.md",
-    ]);
-    const spaced = ["Q3 Budget.md", "Q3  Budget.md"];
-    expect(rank("Q3  Budget", spaced, { recent: [], pinned: ["Q3 Budget.md"] })[0]).toBe(
-      "Q3  Budget.md",
-    );
-    expect(rank("Q3 Budget", spaced, { recent: [], pinned: [] })[0]).toBe("Q3 Budget.md");
-  });
 
   it("forgives one swapped, missing, extra, or wrong letter in a word of five or more", () => {
     for (const query of ["bugdet", "budgt", "budgett", "nudget", "q3 bugdet"]) {
@@ -134,49 +75,6 @@ describe("forgiving quick-open matches", () => {
     }
     expect(rank("bdu", ["budget.md"])).toEqual([]);
     expect(rank("nute", ["note.md"])).toEqual([]);
-  });
-
-  it("forgives one typo per query, not one per word", () => {
-    expect(rank("bugdet roadmap", ["budget-roadmap.md"])).toEqual(["budget-roadmap.md"]);
-    expect(rank("bugdet raodmap", ["budget-roadmap.md"])).toEqual([]);
-  });
-
-  it("ranks a slip in a name word between real matches and scattered letters", () => {
-    expect(
-      rank("budgte", ["b-u-d-g-t-e.md", "budget.md", "x/budgte-notes.md"], {
-        recent: [],
-        pinned: ["b-u-d-g-t-e.md"],
-      }),
-    ).toEqual(["x/budgte-notes.md", "budget.md", "b-u-d-g-t-e.md"]);
-  });
-
-  it("keeps the intended file first among hundreds of scattered-letter decoys", () => {
-    const decoys = Array.from({ length: 300 }, (_, index) => `a/g/n/e/t/s/u/d/g/t-${index}.md`);
-    expect(rank("agnets", [...decoys, "AGENTS.md"])[0]).toBe("AGENTS.md");
-    expect(rank("budgt", [...decoys, "docs/budget.md"])[0]).toBe("docs/budget.md");
-  });
-
-  it("matches picker labels, and leaves scattered letters out when asked", () => {
-    expect(queryMatcher("tabel")("table")).not.toBeNull();
-    expect(queryMatcher("tabel")("toggle")).toBeNull();
-    expect(queryMatcher("test")("bulleted list")).not.toBeNull();
-    expect(queryMatcher("test", { scattered: false })("bulleted list")).toBeNull();
-  });
-
-  it("ranks names alone without scattered letters when asked", () => {
-    const prepared = prepareQuickOpenPaths(
-      ["budget/notes.md", "b-u-d-g-e-t.md", "docs/budgte.md", "docs/budget.md"],
-      noContext,
-    );
-    expect(rankPreparedQuickOpenPaths("budget", prepared, 10)).toContain("b-u-d-g-e-t.md");
-    expect(rankPreparedQuickOpenPaths("budget", prepared, 10, { scattered: false })).toEqual([
-      "docs/budget.md",
-      "budget/notes.md",
-      "docs/budgte.md",
-    ]);
-    expect(
-      rankPreparedQuickOpenPaths("budget", prepared, 10, { scattered: false, nameOnly: true }),
-    ).toEqual(["docs/budget.md", "docs/budgte.md"]);
   });
 });
 

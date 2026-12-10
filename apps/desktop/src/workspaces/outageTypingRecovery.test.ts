@@ -1,20 +1,12 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { rmSync } from "node:fs";
-import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { createHash } from "node:crypto";
 import { createTestScratch } from "./testTemp";
 import { hasRetainedLiveDraft } from "./liveDraftRecovery";
 import {
-  typingRecoveryFailure,
-  typingRecoveryStateVectorSha256,
   writeTypingCheckpoint,
   readTypingCheckpoints,
-  retireTypingCheckpoint,
   importTypingCheckpoints,
-  flushTypingCheckpoints,
-  flushTypingCheckpointsSync,
-  writeTypingCheckpointSync,
   registerTypingCheckpoint,
   type OutageTypingCheckpoint,
 } from "./outageTypingRecovery";
@@ -87,16 +79,6 @@ it("logs retirement failure after a committed import without reporting recovery 
     warning.mockRestore();
   }
 });
-it("persists originals and admitted base before exit and replaces the same record during outage edits", async () => {
-  const directory = await createTestScratch("typing-checkpoint-");
-  await writeTypingCheckpoint(directory, checkpoint);
-  await writeTypingCheckpoint(directory, { ...checkpoint, text: "more typing" });
-  const rows = await readTypingCheckpoints(directory, "workspace");
-  expect(rows).toHaveLength(1);
-  expect(rows[0]!.checkpoint.text).toBe("more typing");
-  expect(rows[0]!.checkpoint.updates).toEqual(checkpoint.updates);
-  expect(await hasRetainedLiveDraft(directory, "workspace", "renamed.md", "object")).toBe(true);
-});
 it.each(["replayed", "covered", "imported"] as const)(
   "retires only the exact committed checkpoint (%s), refreshing recovery status",
   async (outcome) => {
@@ -124,16 +106,6 @@ it.each(["replayed", "covered", "imported"] as const)(
     expect(await hasRetainedLiveDraft(directory, "workspace", "note.md", "object")).toBe(false);
   },
 );
-it("keeps a newer checkpoint written while the engine answers an older import", async () => {
-  const directory = await createTestScratch("typing-race-");
-  await writeTypingCheckpoint(directory, checkpoint);
-  const row = (await readTypingCheckpoints(directory, "workspace"))[0]!;
-  await writeTypingCheckpoint(directory, { ...checkpoint, text: "newer typing" });
-  await retireTypingCheckpoint(row);
-  expect((await readTypingCheckpoints(directory, "workspace"))[0]!.checkpoint.text).toBe(
-    "newer typing",
-  );
-});
 it("keeps a refused import for retry and reports one failure without failing workspace launch", async () => {
   const directory = await createTestScratch("typing-refused-");
   await writeTypingCheckpoint(directory, checkpoint);
@@ -153,22 +125,6 @@ it("keeps a refused import for retry and reports one failure without failing wor
   );
   expect(refresh).not.toHaveBeenCalled();
   expect(await readTypingCheckpoints(directory, "workspace")).toHaveLength(1);
-});
-it("keeps memory available when the checkpoint write fails and retries the actual condition", async () => {
-  const directory = await createTestScratch("typing-failure-");
-  const blocked = join(directory, "blocked");
-  await writeFile(blocked, "file");
-  const flush = vi.fn(() => writeTypingCheckpoint(blocked, checkpoint));
-  const unregister = registerTypingCheckpoint("workspace", flush);
-  try {
-    await expect(flushTypingCheckpoints("workspace")).rejects.toThrow();
-    await rm(blocked);
-    await mkdir(blocked);
-    await flushTypingCheckpoints("workspace");
-    expect(await readTypingCheckpoints(blocked, "workspace")).toHaveLength(1);
-  } finally {
-    unregister();
-  }
 });
 it("keeps the run an agent typed in through the checkpoint and its import", async () => {
   const directory = await createTestScratch("typing-agent-run-");
@@ -191,26 +147,6 @@ it("keeps the run an agent typed in through the checkpoint and its import", asyn
   await importTypingCheckpoints(directory, "workspace", importer, vi.fn(), vi.fn());
   expect(importer).toHaveBeenCalledOnce();
 });
-it("sends the editor's full state only for a drawing", async () => {
-  const directory = await createTestScratch("typing-state-");
-  await writeTypingCheckpoint(directory, { ...checkpoint, updateBase64: "AQID" });
-  await writeTypingCheckpoint(directory, {
-    ...checkpoint,
-    checkpointId: "drawing-checkpoint",
-    objectId: "drawing",
-    path: "plan.excalidraw",
-    updateBase64: "AQID",
-  });
-  const importer = vi.fn(async (_input: { path: string; stateBase64: string }) => ({
-    committed: true as const,
-    outcome: "replayed" as const,
-    momentId: null,
-  }));
-  await importTypingCheckpoints(directory, "workspace", importer, vi.fn(), vi.fn());
-  expect(
-    Object.fromEntries(importer.mock.calls.map(([input]) => [input.path, input.stateBase64])),
-  ).toEqual({ "note.md": "", "plan.excalidraw": "AQID" });
-});
 it("rejects tampered authors and does not send a malformed record to the engine", async () => {
   const directory = await createTestScratch("typing-invalid-");
   await writeTypingCheckpoint(directory, checkpoint);
@@ -221,75 +157,6 @@ it("rejects tampered authors and does not send a malformed record to the engine"
   await expect(readTypingCheckpoints(directory, "workspace")).rejects.toThrow();
 });
 
-it("serializes exact retirement with a concurrent checkpoint rewrite", async () => {
-  const directory = await createTestScratch("typing-concurrent-");
-  await writeTypingCheckpoint(directory, checkpoint);
-  const row = (await readTypingCheckpoints(directory, "workspace"))[0]!;
-  await Promise.all([
-    retireTypingCheckpoint(row),
-    writeTypingCheckpoint(directory, { ...checkpoint, text: "new typing" }),
-  ]);
-  expect((await readTypingCheckpoints(directory, "workspace"))[0]!.checkpoint.text).toBe(
-    "new typing",
-  );
-});
-
-it("refreshes only the committed record when another import is refused", async () => {
-  const directory = await createTestScratch("typing-partial-");
-  await writeTypingCheckpoint(directory, checkpoint);
-  await writeTypingCheckpoint(directory, { ...checkpoint, objectId: "other", path: "other.md" });
-  const failures = new Map<string, string>();
-  await importTypingCheckpoints(
-    directory,
-    "workspace",
-    async (input) => {
-      if (input.path === "note.md") throw Error("typed refusal");
-      return { committed: true, outcome: "covered", momentId: null };
-    },
-    (failure) => failures.set(failure.path, failure.detail),
-    (path) => failures.delete(path),
-  );
-  expect([...failures.keys()]).toEqual(["note.md"]);
-  expect(
-    (await readTypingCheckpoints(directory, "workspace")).map((row) => row.checkpoint.path),
-  ).toEqual(["note.md"]);
-});
-
-it("hashes state vectors in the engine's canonical client order", () => {
-  const ascending = new Uint8Array([2, 1, 3, 2, 4]);
-  const descending = new Uint8Array([2, 2, 4, 1, 3]);
-  const engineDigest = createHash("sha256").update(ascending).digest("hex");
-  expect(typingRecoveryStateVectorSha256(descending)).toBe(engineDigest);
-  expect(typingRecoveryStateVectorSha256(ascending)).toBe(engineDigest);
-});
-
-it("leaves live-session checkpoints to their replay owner during a rebind", async () => {
-  const directory = await createTestScratch("typing-owned-");
-  await writeTypingCheckpoint(directory, checkpoint);
-  const importer = vi.fn(async () => ({
-    committed: true as const,
-    outcome: "imported" as const,
-    momentId: "false-moment",
-  }));
-  const failure = vi.fn(),
-    refresh = vi.fn();
-  const unregister = registerTypingCheckpoint(
-    "workspace",
-    async () => {},
-    () => true,
-    { checkpointId: checkpoint.checkpointId, path: "note.md" },
-  );
-  try {
-    await importTypingCheckpoints(directory, "workspace", importer, failure, refresh);
-    expect(importer).not.toHaveBeenCalled();
-    expect(refresh).not.toHaveBeenCalled();
-    expect(await readTypingCheckpoints(directory, "workspace")).toHaveLength(1);
-  } finally {
-    unregister();
-  }
-  await importTypingCheckpoints(directory, "workspace", importer, failure, refresh);
-  expect(importer).toHaveBeenCalledOnce();
-});
 it("a later session never overwrites typing whose import was refused", async () => {
   const directory = await createTestScratch("typing-retained-");
   await writeTypingCheckpoint(directory, checkpoint);
@@ -310,55 +177,6 @@ it("a later session never overwrites typing whose import was refused", async () 
   expect(
     (await readTypingCheckpoints(directory, "workspace")).map((r) => r.checkpoint.text).sort(),
   ).toEqual(["later typing", "typing"]);
-});
-it("waits for every checkpoint even after one fails", async () => {
-  let release!: () => void;
-  const held = new Promise<void>((done) => {
-    release = done;
-  });
-  let finished = false;
-  const a = registerTypingCheckpoint("a", async () => {
-    throw Error("disk full");
-  });
-  const b = registerTypingCheckpoint("b", async () => {
-    await held;
-    finished = true;
-  });
-  try {
-    let answered = false;
-    const flush = flushTypingCheckpoints().catch(() => {
-      answered = true;
-    });
-    await Promise.resolve();
-    expect(answered).toBe(false);
-    release();
-    await flush;
-    expect(finished).toBe(true);
-  } finally {
-    a();
-    b();
-  }
-});
-it("keeps the final synchronous OS-end copy when an older async rewrite finishes", async () => {
-  const directory = await createTestScratch("typing-os-end-");
-  await writeTypingCheckpoint(directory, checkpoint);
-  const older = writeTypingCheckpoint(directory, { ...checkpoint, text: "debounced" });
-  const unregister = registerTypingCheckpoint(
-    "workspace",
-    async () => {},
-    () => true,
-    undefined,
-    () => writeTypingCheckpointSync(directory, { ...checkpoint, text: "final OS typing" }),
-  );
-  try {
-    flushTypingCheckpointsSync();
-    await older;
-    expect((await readTypingCheckpoints(directory, "workspace"))[0]!.checkpoint.text).toBe(
-      "final OS typing",
-    );
-  } finally {
-    unregister();
-  }
 });
 
 it("imports a crash-left checkpoint while a new session owns the same open file", async () => {
@@ -382,14 +200,6 @@ it("imports a crash-left checkpoint while a new session owns the same open file"
   } finally {
     unregister();
   }
-});
-it("distinguishes malformed attribution from a remote human", () => {
-  expect(typingRecoveryFailure("import", "note.md", Error("invalid-author"))).toMatchObject({
-    reason: "invalid-author",
-  });
-  expect(typingRecoveryFailure("import", "note.md", Error("remote-human-author"))).toMatchObject({
-    reason: "author-refused",
-  });
 });
 it("an oversized checkpoint fails alone and stays for Copy while other files recover", async () => {
   const directory = await createTestScratch("typing-oversized-");

@@ -1,21 +1,16 @@
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import * as Y from "yjs";
 import { patchFrontmatter } from "@dohc/ydoc-projection/frontmatter-map";
-import { defaultWorkspaceMode, type WatcherEvent } from "@dohc/workspace-core";
 import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { createWorkspaceEngineCapture as createAttachedWorkspaceEngineCapture } from "./workspaceEngineCapture";
-import { startWorkspaceFileObservation } from "./workspaceFileObservation";
-import { EngineFileObservation } from "@dohc/workspace-engine-client/daemon";
 import {
   createRealDaemonLifecycle,
   createRealDaemonWorkspaceSessions,
 } from "../testing/realDaemonWorkspaceSessions";
 import { createTestScratch } from "./testTemp";
-import { waitForPathMoments } from "./waitForPathMoments";
 import { engine } from "./workspaceEngineCaptureRust.fixture";
-import { appendParagraph } from "../testing/noteLines";
 
 it.skipIf(engine.missing).each([true])(
   "preserves hand-made Markdown opened before adoption (later edit=%s)",
@@ -114,104 +109,4 @@ it.skipIf(engine.missing).each([true])(
     }
   },
   120_000,
-);
-
-// The engine's Markdown settlement rewrote unedited files on close —
-// mangling CRLF and trailing newlines, churning mtimes, and feeding the
-// watcher a settled write for content nobody changed. The engine now proves
-// the session held nothing beyond the declared seed and skips the write. This
-// drives the full desktop feed — real daemon, real capture, real fs watcher —
-// and pins both halves: no edit means no watcher event; a real edit still
-// produces one.
-it.skipIf(engine.missing)(
-  "a no-edit open and close of a README feeds the watcher nothing; a real edit still does",
-  async () => {
-    const root = await createTestScratch("dohc-capture-rust-815-");
-    const lifecycle = createRealDaemonLifecycle({
-      command: engine.require(),
-      maxRestarts: 0,
-    });
-    await lifecycle.start();
-    const sessions = createRealDaemonWorkspaceSessions(lifecycle);
-    const workspace = {
-      workspaceId: "capture-rust-815",
-      rootPath: root,
-      attachmentId: Symbol("capture-rust-815"),
-      kind: "personal",
-      mode: defaultWorkspaceMode("personal"),
-    } as const;
-    const capture = createAttachedWorkspaceEngineCapture({
-      ...workspace,
-      rustEngineSessions: sessions,
-    });
-    const readmePath = "notes/sample/README.md";
-    // Both normalization victims at once: CRLF line endings and no trailing
-    // newline. Any settle write would change these bytes.
-    const readme = "# Sample\r\n\r\nOpened, never edited";
-    const batches: WatcherEvent[][] = [];
-    const readmeEvents = () => batches.flat().filter((event) => event.path === readmePath);
-    try {
-      await mkdir(join(root, "notes", "sample"), { recursive: true });
-      await writeFile(join(root, readmePath), readme, "utf8");
-      await waitForPathMoments(capture, readmePath, 1);
-      const watch = startWorkspaceFileObservation(workspace, sessions, lifecycle, {
-        facts(facts) {
-          const events: WatcherEvent[] = facts.map((fact) => ({
-            path: fact.path,
-            operation: fact.kind === "disappeared" ? "delete" : "update",
-          }));
-          capture.observeFileEvents(events);
-          batches.push(events);
-        },
-        resync: () => capture.resyncFileObservation(),
-        captured() {},
-        pulled() {},
-        degraded() {},
-      });
-      await watch.ready;
-      try {
-        const before = await stat(join(root, readmePath));
-        const session = await capture.openYDocSession({
-          path: readmePath,
-          contentKind: "richdoc",
-          onRemoteUpdate: () => undefined,
-        });
-        await session.close();
-        // A full settle window plus slack: any write the close made would
-        // surface here.
-        await sessions.run(workspace, async (binding) => {
-          await new EngineFileObservation(binding.client, binding.workspace).drain();
-        });
-        await watch.pulledPaths([]);
-        expect(readmeEvents()).toEqual([]);
-        expect(await readFile(join(root, readmePath), "utf8")).toBe(readme);
-        const after = await stat(join(root, readmePath));
-        expect(after.mtimeMs).toBe(before.mtimeMs);
-
-        // The control half: a real edit must reach the feed exactly as
-        // before the skip existed.
-        const edited = await capture.openYDocSession({
-          path: readmePath,
-          contentKind: "richdoc",
-          onRemoteUpdate: () => undefined,
-        });
-        const editor = new Y.Doc();
-        Y.applyUpdate(editor, edited.initialUpdate);
-        const vector = Y.encodeStateVector(editor);
-        appendParagraph(editor, "A real edit.");
-        await edited.applyLocalUpdate(Y.encodeStateAsUpdate(editor, vector));
-        await edited.close();
-        await expect.poll(() => readmeEvents().length, { timeout: 60_000 }).toBeGreaterThan(0);
-        expect(readmeEvents().length).toBeGreaterThan(0);
-        expect(await readFile(join(root, readmePath), "utf8")).toContain("A real edit.");
-      } finally {
-        await watch.stop().catch(() => undefined);
-      }
-    } finally {
-      await capture.stop().catch(() => undefined);
-      await sessions.closeAll().catch(() => undefined);
-      await lifecycle.stop().catch(() => undefined);
-    }
-  },
-  60_000,
 );

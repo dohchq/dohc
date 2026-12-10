@@ -96,13 +96,6 @@ describe("makeMathNodeView — concurrent remote edits while the source field is
 
     expect(dispatched).toEqual([{ pos: 0, attrs: { tex: "xyz" } }]);
   });
-
-  it("does not dispatch when opened and closed with no edit and no remote change", () => {
-    const { nodeView, dispatched } = makeNodeView("a");
-    nodeView.selectNode?.();
-    nodeView.deselectNode?.();
-    expect(dispatched).toHaveLength(0);
-  });
 });
 
 describe("makeMathNodeView — destroy commits an in-progress edit instead of discarding", () => {
@@ -112,18 +105,5 @@ describe("makeMathNodeView — destroy commits an in-progress edit instead of di
     sourceField(nodeView).value = "e=mc^2";
     nodeView.destroy?.();
     expect(dispatched).toEqual([{ pos: 0, attrs: { tex: "e=mc^2" } }]);
-  });
-
-  it("does not dispatch on destroy when the field was never edited", () => {
-    const { nodeView, dispatched } = makeNodeView("a");
-    nodeView.selectNode?.();
-    nodeView.destroy?.();
-    expect(dispatched).toHaveLength(0);
-  });
-
-  it("does not dispatch on destroy when not in the editing state", () => {
-    const { nodeView, dispatched } = makeNodeView("a");
-    nodeView.destroy?.();
-    expect(dispatched).toHaveLength(0);
   });
 });

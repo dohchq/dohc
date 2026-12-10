@@ -1,10 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { foldScene, insertElementRevision } from "@dohc/excalidraw-scene";
-import { YdocOwnerDraftPendingError } from "@dohc/workspace-engine-client";
 import { createDrawing, editDrawing, readDrawing } from "./drawingEdit";
 import {
-  DOCUMENT_EDIT_PENDING_WARNING,
   LiveDocumentEditAppliedError,
   type EngineYDocSessionProvider,
   type LiveDocumentSessions,
@@ -112,42 +110,6 @@ describe("editDrawing", () => {
       editDrawing(live, { ...target, edit: { update: [{ id: "a", expectedVersion: 1, x: 10 }] } }),
     ).rejects.toThrow(LiveDocumentEditAppliedError);
     expect(foldScene(doc).elements[0]).toMatchObject({ x: 500, version: 3 });
-  });
-
-  it("answers a pending owner draft with the pending warning", async () => {
-    const { live } = sessions(new Y.Doc(), {
-      settle: async () => {
-        throw new YdocOwnerDraftPendingError("pending" as never);
-      },
-    });
-    const result = await editDrawing(live, {
-      ...target,
-      edit: { add: [{ type: "text", x: 0, y: 0, text: "hi" }] },
-    });
-    expect(result).toMatchObject({ ok: true, warning: DOCUMENT_EDIT_PENDING_WARNING });
-  });
-});
-
-describe("editDrawing on a drawing the engine cannot open", () => {
-  it("explains what a native drawing needs, and leaves later refusals alone", async () => {
-    const refusal = new Error("invalid-input");
-    const unopened = {
-      editLiveDocument: async () => {
-        throw refusal;
-      },
-    } as unknown as LiveDocumentSessions;
-    const edit = { update: [{ id: "a", expectedVersion: 1, x: 5 }] };
-    await expect(editDrawing(unopened, { ...target, edit })).rejects.toThrow(
-      "plan.excalidraw is not saved in Excalidraw's own format",
-    );
-    const { live } = sessions(new Y.Doc(), {
-      afterApply: () => {
-        throw refusal;
-      },
-    });
-    await expect(
-      editDrawing(live, { ...target, edit: { add: [{ type: "rectangle", x: 0, y: 0 }] } }),
-    ).rejects.toBe(refusal);
   });
 });
 

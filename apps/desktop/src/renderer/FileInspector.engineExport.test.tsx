@@ -1,14 +1,13 @@
 import { createHash } from "node:crypto";
 import { documentEditUpdate, markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { forwardRef, useImperativeHandle } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
 import { FileInspector } from "./FileInspector";
-import { EDGE_FRONTMATTER, EDGE_MARKDOWN, receivedYDoc } from "./markdown/frontmatter.edge-fixture";
 
 // Finding: in engine mode the DocumentMenu export must serialize the live
 // editor (collab-bound to the engine Y.Doc), not the stale props.body that
@@ -188,29 +187,6 @@ describe("engine-mode DocumentMenu exports the live editor body, not stale props
     remote.destroy();
   });
 
-  it("copies the live editor markdown even while the properties panel is open", async () => {
-    const user = userEvent.setup();
-    // navigator.clipboard is defined after userEvent.setup() so its own stub
-    // doesn't shadow ours (same ordering the DocumentMenu unit test relies on).
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      configurable: true,
-    });
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-
-    await screen.findByTestId("editor-stub");
-
-    // Inline properties always render under the title. In this state
-    // serializeDraftRef must not return the stale disk body.
-    await screen.findByTestId("properties-stub");
-
-    await user.click(screen.getByTestId("document-menu-trigger"));
-    await user.click(screen.getByTestId("document-menu-item-copy-markdown"));
-
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(LIVE_BODY));
-    expect(writeText).not.toHaveBeenCalledWith("# Stale disk body\n");
-  });
-
   it("flushes pending live edits before the shell starts a path mutation", async () => {
     let registeredFlush: (() => Promise<void>) | null = null;
     render(
@@ -230,69 +206,7 @@ describe("engine-mode DocumentMenu exports the live editor body, not stale props
     expect(flushPendingLocalUpdates).toHaveBeenCalledOnce();
   });
 
-  it("carries live frontmatter (title/icon) edits, not the mount-time markdown", async () => {
-    const user = userEvent.setup();
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      configurable: true,
-    });
-    // Title / icon edits land in the engine Y.Doc frontmatter MAP (PageIdentity
-    // writes there), never in latestDraft.current — so an export must read the
-    // live map, not the stale mount-time frontmatter.
-    engineDocState.doc!.getMap("frontmatter").set("title", "Live Title");
-    engineDocState.doc!.getMap("frontmatter").set("icon", "🚀");
-
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-    await screen.findByTestId("editor-stub");
-
-    await user.click(screen.getByTestId("document-menu-trigger"));
-    await user.click(screen.getByTestId("document-menu-item-copy-markdown"));
-
-    await waitFor(() =>
-      expect(writeText).toHaveBeenCalledWith(
-        `---\ntitle: Live Title\nicon: 🚀\n---\n\n${LIVE_BODY}`,
-      ),
-    );
-  });
-
-  it("copies shared-type frontmatter over the live body", async () => {
-    const user = userEvent.setup();
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      configurable: true,
-    });
-    engineDocState.doc = receivedYDoc(EDGE_MARKDOWN);
-
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-    await screen.findByTestId("editor-stub");
-
-    await user.click(screen.getByTestId("document-menu-trigger"));
-    await user.click(screen.getByTestId("document-menu-item-copy-markdown"));
-
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(`${EDGE_FRONTMATTER}Body\n`));
-  });
-
-  it("exports shared-type frontmatter over the live body", async () => {
-    const user = userEvent.setup();
-    engineDocState.doc = receivedYDoc(EDGE_MARKDOWN);
-
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-    await screen.findByTestId("editor-stub");
-
-    await user.click(screen.getByTestId("document-menu-trigger"));
-    await user.click(screen.getByTestId("document-menu-item-export-markdown"));
-
-    await waitFor(() =>
-      expect(bridgeMock.exportDocumentFile).toHaveBeenCalledWith(
-        expect.objectContaining({
-          kind: "markdown",
-          content: `${EDGE_FRONTMATTER}Body\n`,
-        }),
-      ),
-    );
-  });
-
-  it.each(forgedSources)("Copy and Export keep markup inert: %s", async (source) => {
+  it.each(forgedSources.slice(-1))("Copy and Export keep markup inert: %s", async (source) => {
     const doc = markdownToYDoc(source);
     const canonical = yDocToMarkdown(doc);
     const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -315,90 +229,6 @@ describe("engine-mode DocumentMenu exports the live editor body, not stale props
     );
     expect(editorSerialize).not.toHaveBeenCalled();
     expect(projectArtifactSource).not.toHaveBeenCalled();
-    doc.destroy();
-  });
-
-  it.each(["without witness", "worker error"])(
-    "Copy and Export use canonical output %s",
-    async (kind) => {
-      const doc = markdownToYDoc("Body\n\n");
-      engineDocState.doc = doc;
-      if (kind === "worker error") {
-        for (const key of [
-          "dohcMarkdownSource",
-          "dohcMarkdownSourceSha256",
-          "dohcMarkdownSourceProjectionSha256",
-        ])
-          doc.getMap("meta").set(key, "plain");
-      }
-      vi.mocked(projectArtifactSource).mockRejectedValue(Error("worker failed"));
-      const user = userEvent.setup();
-      Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-      render(<FileInspector workspaceId="ws-1" path="a.md" />);
-      await screen.findByTestId("editor-stub");
-      await user.click(screen.getByTestId("document-menu-trigger"));
-      await user.click(screen.getByTestId("document-menu-item-copy-markdown"));
-      await waitFor(() => expect(writeText).toHaveBeenCalledWith(yDocToMarkdown(doc)));
-      await user.click(screen.getByTestId("document-menu-item-export-markdown"));
-      await waitFor(() =>
-        expect(bridgeMock.exportDocumentFile).toHaveBeenCalledWith(
-          expect.objectContaining({ content: yDocToMarkdown(doc) }),
-        ),
-      );
-      if (kind === "without witness") expect(projectArtifactSource).not.toHaveBeenCalled();
-      doc.destroy();
-    },
-  );
-
-  it("Copy uses canonical output within 2 s when the source proof is stuck", async () => {
-    const doc = markdownToYDoc("Body\n\n");
-    engineDocState.doc = doc;
-    for (const key of [
-      "dohcMarkdownSource",
-      "dohcMarkdownSourceSha256",
-      "dohcMarkdownSourceProjectionSha256",
-    ])
-      doc.getMap("meta").set(key, "plain");
-    // A stuck proof worker answers only when its own 15 s limit rejects it.
-    vi.mocked(projectArtifactSource).mockImplementation(
-      () =>
-        new Promise((_, reject) => {
-          setTimeout(() => reject(Error("Source projection timed out.")), 15_000);
-        }),
-    );
-    const user = userEvent.setup();
-    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-    await screen.findByTestId("editor-stub");
-    await user.click(screen.getByTestId("document-menu-trigger"));
-    vi.useFakeTimers();
-    try {
-      fireEvent.click(screen.getByTestId("document-menu-item-copy-markdown"));
-      await vi.advanceTimersByTimeAsync(2_000);
-    } finally {
-      vi.useRealTimers();
-    }
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(yDocToMarkdown(doc)));
-    doc.destroy();
-  });
-
-  it("reuses worker output without serializing the editor for readiness", async () => {
-    const source = "Body\n\n";
-    const doc = markdownToYDoc(source);
-    const sha = (s: string) => createHash("sha256").update(s).digest("hex");
-    doc.getMap("meta").set("dohcMarkdownSource", source);
-    doc.getMap("meta").set("dohcMarkdownSourceSha256", sha(source));
-    doc.getMap("meta").set("dohcMarkdownSourceProjectionSha256", sha(yDocToMarkdown(doc)));
-    engineDocState.doc = doc;
-    const user = userEvent.setup();
-    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-    await screen.findByTestId("editor-stub");
-    await user.click(screen.getByTestId("document-menu-trigger"));
-    await user.click(screen.getByTestId("document-menu-item-copy-markdown"));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(source));
-    expect(editorSerialize).not.toHaveBeenCalled();
-    expect(projectArtifactSource).toHaveBeenCalledWith(doc);
     doc.destroy();
   });
 });

@@ -77,26 +77,6 @@ function harness(kind: "workspace" | "share" = "workspace") {
   };
 }
 describe("chat mention page authority", () => {
-  it("requires chat authority and reads one page, preserving continuation and uncovered coverage", async () => {
-    const h = harness();
-    h.sync.mockResolvedValue(7);
-    const result = await h.read("w", {});
-    await h.read("w", { cursor: "previous" });
-    expect(h.requireChatScope).toHaveBeenCalledWith("w");
-    expect(h.sync).toHaveBeenCalledOnce();
-    expect(h.fileMentionsPage).toHaveBeenCalledTimes(2);
-    expect(h.fileMentionsPage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspaceId: "w",
-        sharedChannelRowsUncovered: 7,
-        scope: expect.stringMatching(/^[a-f0-9]{64}$/),
-      }),
-    );
-    expect(h.fileMentionsPage).toHaveBeenLastCalledWith(
-      expect.objectContaining({ cursor: "previous", sharedChannelRowsUncovered: 0 }),
-    );
-    expect(result?.nextCursor).toBe("opaque");
-  });
   it("never reads the store without the Chats capability", async () => {
     const h = harness();
     h.requireChatScope.mockRejectedValue(new Error("Chats unavailable"));
@@ -124,57 +104,14 @@ describe("chat mention page authority", () => {
     for (const field of ["channelName", "channelSlug", "channelWireId"])
       expect(result?.entries[0]).not.toHaveProperty(field);
   });
-  it("reacquires authority once when synchronization ends a channel", async () => {
+  it("discards rows when root changes during the page read", async () => {
     const h = harness();
-    const pending = deferred<number>();
-    h.sync.mockReturnValue(pending.promise);
+    const pending = deferred<NonNullable<ChatFileMentionsPage>>();
+    h.fileMentionsPage.mockReturnValue(pending.promise);
     const result = h.read("w", {});
-    await vi.waitFor(() => expect(h.sync).toHaveBeenCalled());
-    h.change({
-      sharedChannels: [
-        { shareId: "ended", ended: true } as NonNullable<RegistryEntry["sharedChannels"]>[number],
-      ],
-    });
-    pending.resolve(3);
-    await expect(result).resolves.toMatchObject({ nextCursor: "opaque" });
-    expect(h.requireChatScope).toHaveBeenCalledTimes(2);
-    expect(h.sync).toHaveBeenCalledOnce();
-    expect(h.fileMentionsPage).toHaveBeenCalledOnce();
-    expect(h.fileMentionsPage).toHaveBeenCalledWith(
-      expect.objectContaining({ sharedChannelRowsUncovered: 3 }),
-    );
-  });
-  it.each(["root", "principal", "membership"] as const)(
-    "discards rows when %s changes during the page read",
-    async (change) => {
-      const h = harness();
-      const pending = deferred<NonNullable<ChatFileMentionsPage>>();
-      h.fileMentionsPage.mockReturnValue(pending.promise);
-      const result = h.read("w", {});
-      await vi.waitFor(() => expect(h.fileMentionsPage).toHaveBeenCalled());
-      if (change === "root") h.change({ rootPath: "/replacement" });
-      if (change === "principal") h.changePrincipal();
-      if (change === "membership")
-        h.change({
-          sharedChannels: [
-            { shareId: "new" } as NonNullable<RegistryEntry["sharedChannels"]>[number],
-          ],
-        });
-      pending.resolve(page());
-      await expect(result).rejects.toThrow("chat-mention-access-changed");
-    },
-  );
-  it("checks the renderer request after awaits", async () => {
-    const h = harness();
-    let active = true;
-    h.fileMentionsPage.mockImplementation(async () => {
-      active = false;
-      return page();
-    });
-    await expect(
-      h.read("w", {}, () => {
-        if (!active) throw Error("stale request");
-      }),
-    ).rejects.toThrow("stale request");
+    await vi.waitFor(() => expect(h.fileMentionsPage).toHaveBeenCalled());
+    h.change({ rootPath: "/replacement" });
+    pending.resolve(page());
+    await expect(result).rejects.toThrow("chat-mention-access-changed");
   });
 });

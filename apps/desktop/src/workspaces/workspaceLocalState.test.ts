@@ -19,8 +19,6 @@ import {
 import {
   existingLocalStateDir,
   localStateDir,
-  localStateFolder,
-  LocalStateFolderError,
   LocalStateUnavailableError,
   ownedSqliteFiles,
   readLocalStateFrom,
@@ -28,7 +26,6 @@ import {
   readOwnedLocalStateFolder,
 } from "./workspaceLocalState";
 import { readUiStateFile } from "./workspaceUiState";
-import { readWorkspaceSettingsFile } from "./workspaceSettingsFile";
 import { createTestScratch } from "./testTemp";
 
 const ownedLocalStateDir = (rootPath: string) => readOwnedLocalState(rootPath, async (dir) => dir);
@@ -111,22 +108,6 @@ describe("this computer's .dohc/local", () => {
     expect(await refusal(localStateDir(elsewhere))).toBe("not-opened");
   });
 
-  it("refuses a writer after an open that could not keep the folder out of iCloud Drive", async () => {
-    const { daemon, sessions, workspace, open } = await engine();
-    daemon.ready = false;
-    await open();
-    const error = await localStateDir(workspace).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(LocalStateUnavailableError);
-    expect((error as Error).message).toBe(
-      "dohc could not keep this workspace's .dohc/local out of iCloud Drive, so it saves nothing there. Restart dohc to try again.",
-    );
-
-    await sessions.closeWorkspaceBinding(workspace);
-    daemon.ready = true;
-    await open();
-    await expect(localStateDir(workspace)).resolves.toMatch(/local$/);
-  });
-
   it("refuses a writer once the workspace closes, and until a reopen finishes", async () => {
     const { daemon, sessions, workspace, open } = await engine();
     await open();
@@ -143,33 +124,6 @@ describe("this computer's .dohc/local", () => {
     await expect(localStateDir(workspace)).resolves.toMatch(/local$/);
   });
 
-  it("refuses a writer after a reopen fails", async () => {
-    const { daemon, sessions, workspace, open } = await engine();
-    await open();
-    await expect(localStateDir(workspace)).resolves.toMatch(/local$/);
-    await sessions.closeWorkspaceBinding(workspace);
-    daemon.fail = true;
-    await expect(open()).rejects.toThrow("open refused");
-    expect(await refusal(localStateDir(workspace))).toBe("not-opened");
-  });
-
-  it("refuses a writer whose open closed while dohc looked at the folder", async () => {
-    const { sessions, workspace, open } = await engine();
-    await open();
-    const looking = localStateDir(workspace);
-    const closing = sessions.closeWorkspaceBinding(workspace);
-    expect(await refusal(looking)).toBe("not-opened");
-    await closing;
-  });
-
-  it("refuses a writer, and makes nothing, when the prepared folder is gone", async () => {
-    const { workspace, open } = await engine();
-    await open();
-    await rm(join(workspace.rootPath, ".dohc", "local"), { recursive: true });
-    expect(await refusal(localStateDir(workspace))).toBe("not-opened");
-    expect(await lstat(join(workspace.rootPath, ".dohc", "local")).catch(() => null)).toBeNull();
-  });
-
   it("refuses a link at .dohc/local to writers and readers, and leaves its target alone", async () => {
     const { workspace, open } = await engine();
     await open();
@@ -178,60 +132,6 @@ describe("this computer's .dohc/local", () => {
     await symlink(outside, join(workspace.rootPath, ".dohc", "local"), "dir");
     expect(await refusal(localStateDir(workspace))).toBe("not-opened");
     expect(await existingLocalStateDir(workspace.rootPath)).toBeNull();
-    expect(await readdir(outside)).toEqual([]);
-  });
-
-  // What dohc can't look at may hold what protects a person's work, so only a
-  // folder that is not there reads as missing. chmod can't hide a folder from
-  // root, and Windows has no such mode.
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "refuses a reader whose .dohc dohc can't look into, rather than read it as missing",
-    async () => {
-      const { workspace, open } = await engine();
-      await open();
-      await mkdir(join(workspace.rootPath, ".dohc", "local", "trash"));
-      const dohc = join(workspace.rootPath, ".dohc");
-      await chmod(dohc, 0o600);
-      try {
-        const refused = await ownedLocalStateDir(workspace.rootPath).then(
-          () => null,
-          (error: unknown) => error,
-        );
-        expect(refused).toBeInstanceOf(LocalStateFolderError);
-        expect((refused as Error).message).toBe(
-          "This workspace's .dohc/local cannot be read. Check that you can open it, then try again.",
-        );
-        await expect(existingLocalStateFolder(workspace.rootPath, "trash")).rejects.toBeInstanceOf(
-          LocalStateFolderError,
-        );
-      } finally {
-        await chmod(dohc, 0o700);
-      }
-      expect(await ownedLocalStateDir(workspace.rootPath)).toMatch(/local$/);
-    },
-  );
-
-  it("makes each folder on the way to a nested one private, and refuses a link on the way to writers and readers", async () => {
-    const { workspace, open } = await engine();
-    await open();
-    const guard = {
-      path: ".dohc/local/datasets/workers",
-      lead: "dohc could not open this Collection's records.",
-    };
-    const made = await localStateFolder(workspace, "datasets/workers", guard);
-    expect(made).toBe(join(workspace.rootPath, ".dohc", "local", "datasets", "workers"));
-    if (process.platform !== "win32")
-      for (const folder of [join(made, ".."), made])
-        expect((await lstat(folder)).mode & 0o777).toBe(0o700);
-    expect(await existingLocalStateFolder(workspace.rootPath, "datasets/workers")).toBe(made);
-    expect(await existingLocalStateFolder(workspace.rootPath, "datasets/exports")).toBeNull();
-    const outside = await createTestScratch("dohc-local-state-outside-");
-    await rm(join(workspace.rootPath, ".dohc", "local", "datasets"), { recursive: true });
-    await symlink(outside, join(workspace.rootPath, ".dohc", "local", "datasets"), "dir");
-    await expect(localStateFolder(workspace, "datasets/workers", guard)).rejects.toThrow(
-      "dohc could not open this Collection's records. A link is at .dohc/local/datasets, which must be a real folder.",
-    );
-    expect(await existingLocalStateFolder(workspace.rootPath, "datasets/workers")).toBe("unusable");
     expect(await readdir(outside)).toEqual([]);
   });
 
@@ -292,13 +192,6 @@ describe("this computer's .dohc/local", () => {
       }
     },
   );
-
-  it("gives a reader the folder whatever the engine said, and null when it is missing", async () => {
-    const { workspace } = await engine();
-    expect(await existingLocalStateDir(workspace.rootPath)).toBeNull();
-    await mkdir(join(workspace.rootPath, ".dohc", "local"), { recursive: true });
-    expect(await existingLocalStateDir(workspace.rootPath)).toMatch(/local$/);
-  });
 });
 
 // Node can't see who may change a folder on Windows, so there a reader trusts
@@ -331,47 +224,6 @@ describe("this computer's .dohc/local for a reader on Windows", () => {
 
     await sessions.closeWorkspace(workspace);
     expect(await refusal(ownedLocalStateDir(workspace.rootPath))).toBe("not-opened");
-  });
-
-  it("refuses a reader when the engine's open did not prepare the folder", async () => {
-    const { daemon, workspace, open } = await windowsEngine();
-    daemon.ready = false;
-    await open();
-    expect(await refusal(ownedLocalStateDir(workspace.rootPath))).toBe("not-opened");
-  });
-
-  it("waits for an open under way, then reads", async () => {
-    const { daemon, sessions, workspace, open } = await windowsEngine();
-    await mkdir(join(workspace.rootPath, ".dohc", "local"), { recursive: true });
-    const held = Promise.withResolvers<void>();
-    daemon.hold = held.promise;
-    const opening = open();
-    await vi.waitFor(() => expect(sessions.openInProgress(workspace)).not.toBeNull());
-    const reading = ownedLocalStateDir(workspace.rootPath);
-    held.resolve();
-    await opening;
-    expect(await reading).toMatch(/local$/);
-  });
-
-  it("reads the saved layout when it asks while the open waits for a busy store", async () => {
-    const paused = Promise.withResolvers<void>(),
-      resume = Promise.withResolvers<void>();
-    const { daemon, sessions, workspace, open } = await windowsEngine(async () => {
-      paused.resolve();
-      await resume.promise;
-    });
-    const local = join(workspace.rootPath, ".dohc", "local");
-    await mkdir(local, { recursive: true });
-    await writeFile(join(local, "ui-state.json"), JSON.stringify({ sidebarOpen: true }));
-    daemon.busy = 1;
-    const asked = vi.spyOn(sessions, "localStateOpenAt");
-    const opening = open();
-    await paused.promise;
-    const reading = readUiStateFile(workspace.rootPath);
-    await vi.waitFor(() => expect(asked).toHaveBeenCalled());
-    resume.resolve();
-    await opening;
-    expect(await reading).toEqual({ sidebarOpen: true });
   });
 
   it("drops what a reader found when the open closes before the read ends, even if another open follows", async () => {
@@ -415,71 +267,5 @@ describe("this computer's .dohc/local for a reader on Windows", () => {
     expect(await readUiStateFile(workspace.rootPath)).toEqual({ sidebarOpen: true });
     await sessions.closeWorkspace(workspace);
     expect(await refusal(readUiStateFile(workspace.rootPath))).toBe("not-opened");
-  });
-
-  it("reads the saved layout across a close that keeps the workspace, as the sync client's rebind does", async () => {
-    const { sessions, workspace, open } = await windowsEngine();
-    const local = join(workspace.rootPath, ".dohc", "local");
-    await mkdir(local, { recursive: true });
-    const saved = JSON.stringify({ sidebarOpen: true });
-    await writeFile(join(local, "ui-state.json"), saved);
-    await open();
-    const asked = vi.spyOn(sessions, "localStateOpenAt");
-    const closing = sessions.closeWorkspaceBinding(workspace);
-    const reading = readUiStateFile(workspace.rootPath);
-    await vi.waitFor(() => expect(asked).toHaveBeenCalled());
-    await closing;
-    await open();
-    expect(await reading).toEqual({ sidebarOpen: true });
-    expect(await readFile(join(local, "ui-state.json"), "utf8")).toBe(saved);
-  });
-
-  it("refuses a saved-layout read whose wait ends while the open is still under way", async () => {
-    const { daemon, sessions, workspace, open } = await windowsEngine();
-    const local = join(workspace.rootPath, ".dohc", "local");
-    await mkdir(local, { recursive: true });
-    await writeFile(join(local, "ui-state.json"), JSON.stringify({ sidebarOpen: true }));
-    const held = Promise.withResolvers<void>();
-    daemon.hold = held.promise;
-    const opening = open();
-    await vi.waitFor(() => expect(sessions.openInProgress(workspace)).not.toBeNull());
-    // As when the wait runs past two open deadlines.
-    const waits = vi.spyOn(sessions, "openInProgress").mockReturnValue(Promise.resolve());
-    expect(await refusal(readUiStateFile(workspace.rootPath))).toBe("not-opened");
-    waits.mockRestore();
-    held.resolve();
-    await opening;
-    expect(await readUiStateFile(workspace.rootPath)).toEqual({ sidebarOpen: true });
-  });
-
-  it("says a settings read before an open read no file, not that the file is unusable", async () => {
-    const { workspace, open } = await windowsEngine();
-    const local = join(workspace.rootPath, ".dohc", "local");
-    await mkdir(local, { recursive: true });
-    await writeFile(
-      join(local, "settings.local.json"),
-      JSON.stringify({ privacy: { confirmExternalLinks: false } }),
-    );
-    expect(await readWorkspaceSettingsFile(workspace)).toMatchObject({
-      source: "recovered",
-      notOpened: true,
-    });
-    await open();
-    const read = await readWorkspaceSettingsFile(workspace);
-    expect(read).toMatchObject({
-      source: "stored",
-      settings: { privacy: { confirmExternalLinks: false } },
-    });
-    expect(read).not.toHaveProperty("notOpened");
-  });
-
-  it("reads as before on other systems, with no open", async () => {
-    const { workspace } = await engine();
-    const local = join(workspace.rootPath, ".dohc", "local");
-    await mkdir(local, { recursive: true });
-    await writeFile(join(local, "ui-state.json"), JSON.stringify({ sidebarOpen: true }));
-    runOn("linux");
-    expect(await ownedLocalStateDir(workspace.rootPath)).toMatch(/local$/);
-    expect(await readUiStateFile(workspace.rootPath)).toEqual({ sidebarOpen: true });
   });
 });

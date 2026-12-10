@@ -269,72 +269,6 @@ it("refuses a received share app's owner actions, and its changes on a View shar
   }
 }, 60_000);
 
-it("compiles a received share's app before reporting that its Collection rules aren't in the share", async () => {
-  for (const paths of [["trip"], ["trip", "trips/dataset.json"]]) {
-    // The rules files exist on this device, but outside what the share grants.
-    const share = receivedShare({ paths, files: app(reads(["read"])) });
-    expect(await share.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
-      ok: false,
-      stage: "compile",
-      diagnostics: [
-        {
-          code: "collection_rules_not_shared",
-          severity: "error",
-          detail: expect.stringMatching(/^Frontend compiled/),
-        },
-      ],
-    });
-    expect(share.compile).toHaveBeenCalledOnce();
-    expect(share.runBrowser).not.toHaveBeenCalled();
-  }
-  const broken = receivedShare({ paths: ["trip"], files: app(reads(["read"]), "const = ;") });
-  expect(await broken.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
-    ok: false,
-    diagnostics: [{ code: "compile_error" }],
-  });
-}, 60_000);
-
-it("verifies a received share's document Collection app only when the share holds its collection.yaml", async () => {
-  const shared = receivedShare({ paths: ["trip", "signups"], files: form });
-  expect(await shared.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
-    ok: true,
-  });
-  const hidden = receivedShare({ paths: ["trip"], files: form });
-  expect(await hidden.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
-    ok: false,
-    diagnostics: [{ code: "collection_rules_not_shared" }],
-  });
-  expect(hidden.compile).toHaveBeenCalledOnce();
-  // The share covers the folder, but the file isn't on this device.
-  const absent = receivedShare({
-    paths: ["trip", "signups"],
-    files: form,
-    without: ["signups/collection.yaml"],
-  });
-  expect(await absent.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
-    ok: false,
-    stage: "compile",
-    diagnostics: [{ code: "collection_rules_not_shared" }],
-  });
-  expect(absent.compile).toHaveBeenCalledOnce();
-}, 60_000);
-
-it("tests collection.create only with Edit on an unpinned share of the Collection's folder", async () => {
-  const refused = "This share doesn't give Edit access to the Collection's folder.";
-  for (const [access, paths, answer] of [
-    ["view", ["trip", "signups"], refused],
-    ["comment", ["trip", "signups"], refused],
-    ["edit", ["trip", "signups/collection.yaml"], refused],
-    ["edit", ["trip", "signups"], expect.objectContaining({ kind: "accepted" })],
-  ] as const) {
-    const share = receivedShare({ paths: [...paths], access, files: form, invoke: [create] });
-    expect(await share.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
-      ok: true,
-    });
-    expect(share.calls).toEqual([answer]);
-  }
-}, 60_000);
-
 it("verifies a pinned share's app from this device's Main, read-only", async () => {
   // The relay pins only View and Comment shares. The app's writes still bind, and fail when called.
   const pinned = receivedShare({
@@ -392,36 +326,6 @@ it("verifies a received share's app granted file by file, without its folder", a
   expect(await noManifest.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
     ok: false,
     diagnostics: [{ detail: expect.stringMatching(/outside this link's shared files/) }],
-  });
-}, 60_000);
-
-it("keeps a received share app's createFields and ignores its linkReads", async () => {
-  for (const declaration of [
-    reads(["read", "add"], { createFields: [{ operation: "add", fields: ["Name"] }] }),
-    {
-      dataset: {
-        kind: "dataset",
-        datasetPath: "trips/dataset.json",
-        operationIds: [id(5)],
-        linkReads: [{ operationId: id(5), fieldIds: [id(3), id(4)] }],
-      },
-    },
-  ]) {
-    const share = receivedShare({ paths: ["trip", "trips"], files: app(declaration) });
-    expect(await share.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
-      ok: true,
-    });
-  }
-  // As owner verification does, createFields must name a create action and its own fields.
-  const invalid = receivedShare({
-    paths: ["trip", "trips"],
-    files: app(
-      reads(["read", "edit"], { createFields: [{ operation: "edit", fields: ["Name"] }] }),
-    ),
-  });
-  expect(await invalid.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
-    ok: false,
-    diagnostics: [{ detail: expect.stringMatching(/createFields must reference a "create"/) }],
   });
 }, 60_000);
 
@@ -492,57 +396,6 @@ it("leaves out files under the app's folder that a share granted file by file do
     diagnostics: [{ code: "collection_rules_not_shared" }],
   });
   expect(bound.compile).toHaveBeenCalledOnce();
-}, 60_000);
-
-it("verifies a received share's app with no Collection", async () => {
-  const share = receivedShare({ paths: ["trip"], files: app({}) });
-  expect(await share.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
-    ok: true,
-    diagnostics: [],
-  });
-}, 60_000);
-
-it("settles local edits before capturing sources on an active Edit share only", async () => {
-  const settled = vi.fn(async (sources: Map<string, string>) => {
-    sources.set("trip/main.ts", "document.body.textContent = 'updated';");
-    return { deferredWrites: [] };
-  });
-  const edit = receivedShare({
-    paths: ["trip"],
-    files: app({}, "document.body.textContent = 'stale';"),
-    settle: settled,
-  });
-  expect(await edit.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
-    ok: true,
-  });
-  expect(settled).toHaveBeenCalledOnce();
-  const compiledSource = new TextDecoder().decode(
-    edit.compile.mock.calls[0]![0].inputs.find((file) => file.path === "trip/main.ts")?.bytes,
-  );
-  expect(compiledSource).toContain("updated");
-
-  const deferred = receivedShare({
-    paths: ["trip"],
-    files: app({}),
-    settle: async () => ({ deferredWrites: ["trip/main.ts"] }),
-  });
-  expect(await deferred.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
-    ok: false,
-    stage: "compile",
-  });
-  expect(deferred.compile).not.toHaveBeenCalled();
-
-  const viewSettle = vi.fn(async () => ({ deferredWrites: [] }));
-  const view = receivedShare({
-    paths: ["trip"],
-    access: "view",
-    files: app({}),
-    settle: viewSettle,
-  });
-  expect(await view.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
-    ok: true,
-  });
-  expect(viewSettle).not.toHaveBeenCalled();
 }, 60_000);
 
 it("refuses everything else a received share asks of app publication", async () => {

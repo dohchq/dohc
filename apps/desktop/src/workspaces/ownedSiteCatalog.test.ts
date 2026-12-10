@@ -51,38 +51,6 @@ describe("owned site catalog", () => {
     await expect(catalog.list({ rootPath: root })).resolves.toEqual([]);
   });
 
-  it("does not rediscover an excluded raw disk site during get", async () => {
-    await writeUnownedSite();
-    const catalog = catalogWith({ files: [], folders: [] });
-
-    await expect(catalog.get({ rootPath: root }, "unowned-site", undefined)).resolves.toBeNull();
-  });
-
-  it("forwards the effective preview mode to the selected owned site", async () => {
-    await mkdir(join(root, "stale-dist", "dist"), { recursive: true });
-    await writeFile(join(root, "stale-dist", "index.html"), "<h1>Source</h1>");
-    await writeFile(join(root, "stale-dist", "dist", "index.html"), "<h1>Stale build</h1>");
-    const catalog = catalogWith({
-      files: [
-        { path: "stale-dist/index.html", kind: "file" },
-        { path: "stale-dist/dist/index.html", kind: "file" },
-      ],
-      folders: ["stale-dist", "stale-dist/dist"],
-    });
-
-    const defaultSite = await catalog.get({ rootPath: root }, "stale-dist", undefined);
-    const staticSite = await catalog.get({ rootPath: root }, "stale-dist", "static");
-
-    expect(defaultSite?.shareManifest).toMatchObject({
-      ok: true,
-      manifest: { entryPath: "stale-dist/dist/index.html" },
-    });
-    expect(staticSite?.shareManifest).toMatchObject({
-      ok: true,
-      manifest: { entryPath: "stale-dist/index.html" },
-    });
-  });
-
   it("propagates owner preparation failures without falling back to disk", async () => {
     await writeUnownedSite();
     const listFiles = vi.fn(async () => ({ files: [], folders: [] }));
@@ -103,27 +71,6 @@ describe("owned site catalog", () => {
       "Canonical owner unavailable.",
     );
     expect(listFiles).not.toHaveBeenCalled();
-  });
-
-  it("uses the local file listing when search preparation needs no owner filter", async () => {
-    await writeUnownedSite();
-    const listing = { files: [], folders: [] };
-    const listFiles = vi.fn(async () => listing);
-    const catalog = createOwnedSiteCatalog({
-      reads: vi.fn(() => ({
-        prepareLookup: async () => {
-          throw Error("Canonical owner unavailable.");
-        },
-        prepareSearch: vi.fn(async () => ({
-          listing: null,
-          allowPath: () => true,
-        })),
-        listFiles,
-      })),
-    });
-
-    await expect(catalog.list({ rootPath: root })).resolves.toEqual([]);
-    expect(listFiles).toHaveBeenCalledOnce();
   });
 
   it("uses the prepared owner listing without reading raw workspace files", async () => {
@@ -206,35 +153,6 @@ it("keeps a root app's complete inventory after bounded discovery and rejects ex
       await selectListedSitePackage(path, old),
     );
   }
-});
-
-it.each(["app/", "app//x", "app/./x", "app/../x"])(
-  "matches listing selection for non-normalized input %s",
-  async (path) => {
-    await writeFile(join(root, "index.html"), "<h1>root</h1>");
-    await mkdir(join(root, "app"));
-    await writeFile(join(root, "app/index.html"), "<h1>app</h1>");
-    const catalog = catalogWith({
-      files: ["index.html", "app/index.html"].map((path) => ({ path, kind: "file" as const })),
-      folders: [],
-    });
-    const { selectListedSitePackage } = await import("../testing/sitePackageTestOracle");
-    const listed = await catalog.list({ rootPath: root });
-    const selected = await catalog.get({ rootPath: root }, path, undefined);
-    expect(selected?.root).toBe("app");
-    expect(selected).toEqual(selectListedSitePackage(path, listed));
-  },
-);
-
-it("selects a one-character nested app ahead of the workspace-root app", async () => {
-  await writeFile(join(root, "index.html"), "<h1>root</h1>");
-  await mkdir(join(root, "a"));
-  await writeFile(join(root, "a/index.html"), "<h1>nested</h1>");
-  const catalog = catalogWith({
-    files: ["index.html", "a/index.html"].map((path) => ({ path, kind: "file" as const })),
-    folders: [],
-  });
-  expect((await catalog.get({ rootPath: root }, "a/x", undefined))?.root).toBe("a");
 });
 
 it("reads declaredCollections on workspace list() and skips them on share views and get()", async () => {

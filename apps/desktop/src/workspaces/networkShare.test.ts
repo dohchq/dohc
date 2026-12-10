@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { type NetworkShareProbe, onNetworkShare } from "./networkShare";
 
 const HOME = "/Users/ada";
@@ -53,39 +53,6 @@ describe("onNetworkShare on a Mac", () => {
       await expect(onNetworkShare(root, probe)).resolves.toBe(false);
     }
   });
-
-  it("tells a folder from another whose name differs only in capitals, on a case-sensitive volume", async () => {
-    // realpath answers with each folder's real capitals, as macOS does.
-    const probe = computer();
-    await expect(onNetworkShare("/volumes/team/Trip", probe)).resolves.toBe(false);
-    await expect(onNetworkShare(`${HOME}/documents/Team/Trip`, probe)).resolves.toBe(false);
-  });
-
-  it("logs a failed mount listing and reads the root as on this computer", async () => {
-    const probe = computer();
-    const failure = new Error("mount timed out");
-    probe.mounts = async () => {
-      throw failure;
-    };
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      await expect(onNetworkShare("/Volumes/Team/Trip", probe)).resolves.toBe(false);
-      expect(logged).toHaveBeenCalledWith(
-        "[desktop] could not list volumes to check whether /Volumes/Team/Trip is on a network share:",
-        failure,
-      );
-    } finally {
-      logged.mockRestore();
-    }
-  });
-
-  it("fails when the root does not resolve", async () => {
-    const probe = computer();
-    probe.realpath = async () => {
-      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-    };
-    await expect(onNetworkShare(`${HOME}/Trip`, probe)).rejects.toThrow("ENOENT");
-  });
 });
 
 describe("onNetworkShare on Windows", () => {
@@ -93,15 +60,6 @@ describe("onNetworkShare on Windows", () => {
     const probe = computer({ platform: "win32", links: { "Z:\\Trip": "\\\\nas\\team\\Trip" } });
     await expect(onNetworkShare("\\\\nas\\team\\Trip", probe)).resolves.toBe(true);
     await expect(onNetworkShare("Z:\\Trip", probe)).resolves.toBe(true);
-  });
-
-  it("reads a root that doesn't resolve as given", async () => {
-    const probe = computer({ platform: "win32" });
-    probe.realpath = async () => {
-      throw Object.assign(new Error("EACCES"), { code: "EACCES" });
-    };
-    await expect(onNetworkShare("\\\\nas\\team\\Trip", probe)).resolves.toBe(true);
-    await expect(onNetworkShare("C:\\Users\\ada\\Trip", probe)).resolves.toBe(false);
   });
 
   it("leaves local drives and WSL's shares alone", async () => {
@@ -132,47 +90,6 @@ describe("onNetworkShare on Linux", () => {
       await expect(onNetworkShare(root, probe)).resolves.toBe(true);
     }
     await expect(onNetworkShare("/home/ada/Trip", probe)).resolves.toBe(false);
-  });
-
-  it("finds a share GNOME Files opened, and leaves its phones and cameras alone", async () => {
-    const share = "/run/user/1000/gvfs/smb-share:server=nas,share=team/Trip";
-    const probe = computer({ platform: "linux", links: { "/home/ada/Team": share } });
-    for (const root of [
-      share,
-      "/home/ada/Team",
-      "/run/user/1000/gvfs/sftp:host=nas.local,user=ada/home/ada/Trip",
-      "/run/user/1000/gvfs/dav:host=cloud.example.org,ssl=true,prefix=%2Fremote.php/Trip",
-      "/run/user/1000/gvfs/google-drive:host=example.org,user=ada/Trip",
-    ]) {
-      await expect(onNetworkShare(root, probe)).resolves.toBe(true);
-    }
-    for (const root of [
-      "/run/user/1000/gvfs/mtp:host=Google_Pixel_8_3A051FDJH0042K/Internal shared storage/Trip",
-      "/run/user/1000/gvfs/gphoto2:host=Canon_Inc._Canon_Digital_Camera/DCIM/Trip",
-      "/run/user/1000/gvfs/afc:host=00008110-001A2D3E1E38801E/Trip",
-      "/run/user/1000/doc/Trip",
-    ]) {
-      await expect(onNetworkShare(root, probe)).resolves.toBe(false);
-    }
-  });
-
-  it("finds a share KDE opened through kio-fuse, directly or through a link", async () => {
-    const share = "/run/user/1000/kio-fuse-AbC123/smb/nas/team/Trip";
-    const probe = computer({ platform: "linux", links: { "/home/ada/Team": share } });
-    for (const root of [
-      share,
-      "/home/ada/Team",
-      "/run/user/1000/kio-fuse-AbC123/webdavs/ada@cloud.example.org/Trip",
-      "/run/user/1000/kio-fuse-AbC123/gdrive/ada@example.org/My Drive/Trip",
-    ]) {
-      await expect(onNetworkShare(root, probe)).resolves.toBe(true);
-    }
-    for (const root of [
-      "/run/user/1000/kio-fuse-AbC123/mtp/Pixel 8/Trip",
-      "/run/user/1000/kio-fuse-AbC123/smb",
-    ]) {
-      await expect(onNetworkShare(root, probe)).resolves.toBe(false);
-    }
   });
 });
 

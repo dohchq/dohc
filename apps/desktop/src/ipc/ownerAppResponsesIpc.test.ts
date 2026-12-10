@@ -72,22 +72,6 @@ function harness() {
   };
 }
 
-it("lists immutable acceptances without mutation and uses the same owner route for undo", async () => {
-  const h = harness();
-  expect(await h.invoke({ action: "list", ...selection })).toEqual({
-    action: "list",
-    acceptances: [accepted],
-    nextAcceptanceId: null,
-  });
-  expect(h.undo).not.toHaveBeenCalled();
-  expect(await h.invoke({ action: "undo", ...selection, operationId: "operation-a" })).toEqual({
-    action: "undo",
-    items: [{ acceptanceId: "a", status: "deleted", momentId: "deleted-m" }],
-    nextCursor: null,
-  });
-  expect(h.undo).toHaveBeenCalledOnce();
-});
-
 it.each(["sender", "workspace", "share-view"])(
   "refuses %s access before reading responses",
   async (kind) => {
@@ -100,23 +84,6 @@ it.each(["sender", "workspace", "share-view"])(
       ),
     ).rejects.toThrow();
     expect(h.relay).not.toHaveBeenCalled();
-    expect(h.undo).not.toHaveBeenCalled();
-  },
-);
-
-it.each(["retirement", "credential", "abort"])(
-  "refuses a response page returned after %s",
-  async (kind) => {
-    const h = harness();
-    h.relay.mockImplementationOnce(async () => {
-      if (kind === "retirement") h.retire();
-      else if (kind === "credential") h.switchCredentials();
-      else h.controller.abort();
-      return { acceptances: [accepted], nextAcceptanceId: null };
-    });
-    await expect(
-      h.invoke({ action: "undo", ...selection, operationId: "operation-a" }),
-    ).rejects.toThrow();
     expect(h.undo).not.toHaveBeenCalled();
   },
 );

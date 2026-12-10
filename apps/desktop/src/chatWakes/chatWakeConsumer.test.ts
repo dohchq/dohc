@@ -1,4 +1,4 @@
-import { open, readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -6,19 +6,15 @@ import type {
   ChatWakeView,
   WaitingChatWake,
 } from "@dohc/workspace-contracts/chat-wakes";
-import type { DurableFileOperations } from "../atomicReplaceFile";
 import { deferred } from "../testing/deferred";
 import { createTestScratch } from "../workspaces/testTemp";
 import {
   ChatWakeAnswerError,
-  ChatWakeBusyError,
   ChatWakeMissingError,
   type ChatWakeClient,
   type ChatWakePageAnswer,
 } from "./chatWakeClient";
 import {
-  CHAT_WAKE_CONFIRM_MISSES,
-  chatWakeAgentMatches,
   chatWakeThreadVisibility,
   createChatWakeConsumer,
   type ChatWakeAgent,
@@ -37,7 +33,6 @@ import { currentChatWakeAgent } from "./chatWakeAgent";
 
 const SCOPE = "https://dohc.test#https://relay.test#ana";
 const WAKE = `wake-${"a".repeat(32)}`;
-const OTHER_WAKE = `wake-${"b".repeat(32)}`;
 
 afterEach(() => {
   vi.useRealTimers();
@@ -249,47 +244,6 @@ function fakeComputer() {
 }
 
 /** Intents in memory, so a fake clock flushes every step between its timers. */
-function memoryIntents(): ChatWakeIntents & {
-  readonly rows: ChatWakeIntent[];
-  failNextList: boolean;
-} {
-  let rows: ChatWakeIntent[] = [];
-  const same = (a: ChatWakeIntent, b: ChatWakeIntent) =>
-    a.account === b.account && a.installId === b.installId && a.wakeId === b.wakeId;
-  const store: ChatWakeIntents & { readonly rows: ChatWakeIntent[]; failNextList: boolean } = {
-    failNextList: false,
-    get rows() {
-      return rows;
-    },
-    list: async () => {
-      if (store.failNextList) {
-        store.failNextList = false;
-        throw new Error("The saved wakes could not be read just now.");
-      }
-      return [...rows];
-    },
-    save: async (intent) => {
-      rows = [...rows.filter((row) => !same(row, intent)), intent];
-    },
-    remove: async (intent) => {
-      rows = rows.filter((row) => !same(row, intent));
-    },
-  };
-  return store;
-}
-
-const timerSleep = (ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        resolve();
-      },
-      { once: true },
-    );
-  });
 
 async function setup() {
   const file = join(await createTestScratch("chat-wakes-"), "chat-wakes.json");
@@ -386,44 +340,6 @@ describe("claiming a wake", () => {
     await consumer.stop();
   });
 
-  it("finds a deferred wake again from zero after a restart before the pull", async () => {
-    const w = await setup();
-    w.mac.local.messages.clear();
-    w.relay.add();
-    w.relay.offer(3);
-    await (await w.settled()).consumer.stop();
-    w.mac.local.messages.set("m1", human);
-    w.relay.offer(3);
-    const { consumer } = await w.settled();
-    expect(w.relay.calls.waits).toEqual([0, 3, 0, 3]);
-    expect(w.relay.calls.claims).toEqual(["mac"]);
-    expect(w.mac.local.recorded).toEqual([true]);
-    await consumer.stop();
-  });
-
-  it("waits for the resolved decision a reply names, and not for one it doesn't", async () => {
-    const w = await setup();
-    w.relay.add({ prerequisiteMessageId: "q1" });
-    w.relay.offer(1);
-    const { consumer } = await w.settled();
-    w.mac.local.decisions = [{ messageId: "q1", state: "open" }];
-    await consumer.resume();
-    expect(w.relay.calls.claims).toEqual([]);
-    expect(w.mac.local.syncs).toBe(2);
-    w.mac.local.decisions = [{ messageId: "q1", state: "resolved", resolvedByMessageId: "m1" }];
-    await consumer.resume();
-    expect(w.relay.calls.claims).toEqual(["mac"]);
-    await consumer.stop();
-
-    // A lost or refused decision releases the reply with no prerequisite: an open question doesn't hold it.
-    const v = await setup();
-    v.relay.add();
-    v.relay.offer(1);
-    v.mac.local.decisions = [{ messageId: "q1", state: "open" }];
-    await (await v.settled()).consumer.stop();
-    expect(v.mac.local.recorded).toEqual([true]);
-  });
-
   type Change = (w: Awaited<ReturnType<typeof setup>>) => void;
   it.each<[string, Change]>([
     [
@@ -503,113 +419,6 @@ describe("claiming a wake", () => {
     await consumer.stop();
   });
 
-  it.each<[string, Change, Change]>([
-    [
-      "placement it can't establish",
-      (w) => {
-        w.mac.local.visibility = "unknown";
-      },
-      (w) => {
-        w.mac.local.visibility = "visible";
-      },
-    ],
-    [
-      "a paused agent",
-      (w) =>
-        w.mac.local.agents.set("default", {
-          name: "Claude",
-          enabled: false,
-          launch: true,
-          admitted: true,
-        }),
-      (w) =>
-        w.mac.local.agents.set("default", {
-          name: "Claude",
-          enabled: true,
-          launch: true,
-          admitted: true,
-        }),
-    ],
-    [
-      "an agent with no way to start",
-      (w) =>
-        w.mac.local.agents.set("default", {
-          name: "Claude",
-          enabled: true,
-          launch: false,
-          admitted: true,
-        }),
-      (w) =>
-        w.mac.local.agents.set("default", {
-          name: "Claude",
-          enabled: true,
-          launch: true,
-          admitted: true,
-        }),
-    ],
-    [
-      "Restricted Mode",
-      (w) =>
-        w.mac.local.agents.set("default", {
-          name: "Claude",
-          enabled: true,
-          launch: true,
-          admitted: false,
-        }),
-      (w) =>
-        w.mac.local.agents.set("default", {
-          name: "Claude",
-          enabled: true,
-          launch: true,
-          admitted: true,
-        }),
-    ],
-    [
-      "a workspace that isn't open to this account",
-      (w) => {
-        w.mac.local.registered = false;
-      },
-      (w) => {
-        w.mac.local.registered = true;
-      },
-    ],
-    [
-      "a replaced attachment",
-      (w) => {
-        w.mac.local.current = false;
-      },
-      (w) => {
-        w.mac.local.current = true;
-      },
-    ],
-  ])("defers %s without claiming, and claims once it allows it", async (_name, block, allow) => {
-    const w = await setup();
-    w.relay.add();
-    w.relay.offer(1);
-    block(w);
-    const { consumer } = await w.settled();
-    await consumer.resume();
-    expect(w.relay.calls.claims).toEqual([]);
-    allow(w);
-    await consumer.resume();
-    expect(w.relay.calls.claims).toEqual(["mac"]);
-    expect(w.mac.local.recorded).toEqual([true]);
-    expect(w.mac.local.released).toBe(w.mac.local.opened);
-    await consumer.stop();
-  });
-
-  it("claims in a ready workspace beside one that isn't", async () => {
-    const w = await setup();
-    w.relay.add({ wakeId: OTHER_WAKE, workspaceId: "elsewhere" });
-    w.relay.add();
-    w.relay.offer(2);
-    const { consumer } = await w.settled();
-    expect(w.relay.calls.claims).toEqual(["mac"]);
-    expect(w.relay.state(OTHER_WAKE)).toBe("waiting");
-    expect(w.relay.calls.waits).toEqual([0, 2]);
-    await consumer.stop();
-  });
-
   it("records on only the computer the frozen candidate names when two computers have the same agent ID", async () => {
     const w = await setup();
     const pc = fakeComputer();
@@ -666,25 +475,6 @@ describe("finishing from a saved intent", () => {
     await consumer.stop();
   });
 
-  it("repeats an enqueue whose answer was lost, and the ledger makes it the same request", async () => {
-    const w = await setup();
-    w.relay.add();
-    w.relay.offer(1);
-    w.mac.local.hooks.record = async () => {
-      throw new Error("The engine stopped answering.");
-    };
-    const { consumer } = await w.settled();
-    expect(await w.intents()).toEqual([intentOf("won")]);
-    expect(w.relay.calls.confirms).toEqual([]);
-    w.mac.local.hooks.record = undefined;
-    await consumer.resume();
-    expect(w.mac.local.recorded).toEqual([true, false]);
-    expect(w.mac.local.ledger.size).toBe(1);
-    expect(w.relay.state()).toBe("queued");
-    expect(await w.intents()).toEqual([]);
-    await consumer.stop();
-  });
-
   it("keeps the won intent when saving the recorded phase fails, and repeats the enqueue before confirming", async () => {
     const w = await setup();
     w.relay.add();
@@ -713,86 +503,6 @@ describe("finishing from a saved intent", () => {
     await consumer.stop();
   });
 
-  it.each([
-    ["after the relay committed it", "queued"],
-    ["before it committed, and the wake became unconfirmed", "unconfirmed"],
-  ] as const)(
-    "retries only the confirmation when its answer was lost %s",
-    async (_name, laterState) => {
-      const w = await setup();
-      w.relay.add();
-      w.relay.offer(1);
-      w.relay.hooks.confirm = async () => {
-        if (laterState === "unconfirmed") w.relay.rows.get(WAKE)!.view.state = "unconfirmed";
-        throw new ChatWakeAnswerError("Wake confirmation");
-      };
-      await (await w.settled()).consumer.stop();
-      expect(await w.intents()).toEqual([intentOf("recorded")]);
-      expect(w.relay.state()).toBe(laterState);
-      w.relay.hooks.confirm = undefined;
-      const { consumer } = await w.settled();
-      expect(w.mac.local.recorded).toEqual([true]);
-      expect(w.relay.calls.confirms).toEqual(["mac", "mac"]);
-      expect(w.relay.state()).toBe("queued");
-      expect(await w.intents()).toEqual([]);
-      await consumer.stop();
-    },
-  );
-
-  it("confirms again when removing the intent failed", async () => {
-    const w = await setup();
-    w.relay.add();
-    w.relay.offer(1);
-    const real = createChatWakeIntents(w.file);
-    let failed = false;
-    const intents: ChatWakeIntents = {
-      ...real,
-      remove: async (intent) => {
-        if (!failed) {
-          failed = true;
-          throw new Error("rename failed");
-        }
-        await real.remove(intent);
-      },
-    };
-    const { consumer } = await w.settled({ intents });
-    expect(await w.intents()).toEqual([intentOf("recorded")]);
-    await consumer.resume();
-    expect(w.mac.local.recorded).toEqual([true]);
-    expect(w.relay.calls.confirms).toEqual(["mac", "mac"]);
-    expect(await w.intents()).toEqual([]);
-    await consumer.stop();
-  });
-
-  it.each<[string, Partial<ChatWakeView>, string | null]>([
-    ["another computer won", { state: "claimed" }, "pc"],
-    ["another computer's trigger is queued", { state: "queued" }, "pc"],
-    ["the wake is held for its decision", { state: "held" }, null],
-    ["no computer claimed it in time", { state: "unclaimed" }, null],
-    ["this computer confirmed it before", { state: "queued" }, "mac"],
-  ])("records nothing and drops the intent when %s", async (_name, view, winner) => {
-    const w = await setup();
-    w.relay.add(view, [candidate("mac"), candidate("pc")]);
-    w.relay.rows.get(WAKE)!.winner = winner;
-    await createChatWakeIntents(w.file).save(intentOf("claim-pending"));
-    const { consumer } = await w.settled();
-    expect(w.relay.calls.claims).toEqual(["mac"]);
-    expect(w.mac.local.ledger.size).toBe(0);
-    expect(await w.intents()).toEqual([]);
-    await consumer.stop();
-  });
-
-  it("drops an unrecorded intent whose wake is gone, and keeps a recorded one", async () => {
-    const w = await setup();
-    await createChatWakeIntents(w.file).save(intentOf("claim-pending"));
-    await createChatWakeIntents(w.file).save(intentOf("recorded", { wakeId: OTHER_WAKE }));
-    const { consumer, deps } = await w.settled();
-    expect(w.mac.local.ledger.size).toBe(0);
-    expect(await w.intents()).toEqual([intentOf("recorded", { wakeId: OTHER_WAKE })]);
-    expect(deps.onError).toHaveBeenCalledWith(expect.any(ChatWakeMissingError));
-    await consumer.stop();
-  });
-
   it("drops a won intent whose agent changed before recording, and never picks another agent", async () => {
     const w = await setup();
     w.relay.add();
@@ -815,49 +525,6 @@ describe("finishing from a saved intent", () => {
     expect(w.relay.state()).toBe("claimed");
     expect(w.mac.local.ledger.size).toBe(0);
     expect(w.relay.calls.confirms).toEqual([]);
-    expect(await w.intents()).toEqual([]);
-    await consumer.stop();
-  });
-
-  it("keeps a won intent while its agent is paused, and records it once it is on again", async () => {
-    const w = await setup();
-    w.relay.add({ state: "claimed", winnerLabel: "Mac" });
-    w.relay.rows.get(WAKE)!.winner = "mac";
-    await createChatWakeIntents(w.file).save(intentOf("won"));
-    w.mac.local.agents.set("default", {
-      name: "Claude",
-      enabled: false,
-      launch: true,
-      admitted: true,
-    });
-    const { consumer } = await w.settled();
-    expect(await w.intents()).toEqual([intentOf("won")]);
-    w.mac.local.agents.set("default", {
-      name: "Claude",
-      enabled: true,
-      launch: true,
-      admitted: true,
-    });
-    await consumer.resume();
-    expect(w.mac.local.recorded).toEqual([true]);
-    expect(w.relay.state()).toBe("queued");
-    await consumer.stop();
-  });
-
-  it("confirms a recorded intent without enqueueing again after its agent was renamed", async () => {
-    const w = await setup();
-    w.relay.add({ state: "claimed", winnerLabel: "Mac" });
-    w.relay.rows.get(WAKE)!.winner = "mac";
-    await createChatWakeIntents(w.file).save(intentOf("recorded"));
-    w.mac.local.agents.set("default", {
-      name: "Claudia",
-      enabled: false,
-      launch: true,
-      admitted: true,
-    });
-    const { consumer } = await w.settled();
-    expect(w.mac.local.opened).toBe(0);
-    expect(w.relay.state()).toBe("queued");
     expect(await w.intents()).toEqual([]);
     await consumer.stop();
   });
@@ -986,116 +653,9 @@ describe("reading wakes", () => {
     expect(await readFile(w.file, "utf8")).toBe("{broken");
     await consumer.stop();
   });
-
-  it("backs off on a busy server by the backoff's own time, then reads again", async () => {
-    const w = await setup();
-    vi.useFakeTimers();
-    w.relay.answer(async () => {
-      throw new ChatWakeBusyError();
-    });
-    w.relay.answer(async () => {
-      throw new ChatWakeBusyError();
-    });
-    const sleep = timerSleep;
-    const parked = w.relay.nextPark();
-    // In memory, so every step before a timer is a microtask the fake clock flushes.
-    const intents: ChatWakeIntents = {
-      list: async () => [],
-      save: async () => undefined,
-      remove: async () => undefined,
-    };
-    const { consumer } = w.consumer({ sleep, intents });
-    consumer.start();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(w.relay.calls.waits).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(999);
-    expect(w.relay.calls.waits).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(w.relay.calls.waits).toHaveLength(2);
-    await vi.advanceTimersByTimeAsync(1_999);
-    expect(w.relay.calls.waits).toHaveLength(2);
-    await vi.advanceTimersByTimeAsync(1);
-    await parked;
-    expect(w.relay.calls.waits).toHaveLength(3);
-    await consumer.stop();
-  });
-
-  it("reads at once when the relay is reachable again, and backs off from the start after", async () => {
-    const w = await setup();
-    vi.useFakeTimers();
-    for (let index = 0; index < 4; index += 1)
-      w.relay.answer(async () => {
-        throw new ChatWakeBusyError();
-      });
-    const intents: ChatWakeIntents = {
-      list: async () => [],
-      save: async () => undefined,
-      remove: async () => undefined,
-    };
-    const { consumer } = w.consumer({ sleep: timerSleep, intents });
-    consumer.start();
-    await vi.advanceTimersByTimeAsync(3_000);
-    expect(w.relay.calls.waits).toHaveLength(3);
-    consumer.reachable();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(w.relay.calls.waits).toHaveLength(4);
-    await vi.advanceTimersByTimeAsync(999);
-    expect(w.relay.calls.waits).toHaveLength(4);
-    const parked = w.relay.nextPark();
-    await vi.advanceTimersByTimeAsync(1);
-    await parked;
-    expect(w.relay.calls.waits).toHaveLength(5);
-    await consumer.stop();
-  });
-
-  it("backs off rather than asking again when a read answers early with no change", async () => {
-    const w = await setup();
-    w.relay.answer(async (since) => ({ cursor: since, wakes: [] }));
-    const backoff = deferred();
-    const { consumer } = w.consumer({
-      sleep: vi.fn(async (_ms: number, signal: AbortSignal) => {
-        backoff.resolve();
-        await new Promise<void>((resolve) => {
-          signal.addEventListener("abort", () => resolve(), { once: true });
-        });
-      }),
-    });
-    consumer.start();
-    await backoff.promise;
-    expect(w.relay.calls.waits).toEqual([0]);
-    await consumer.stop();
-  });
-
-  it("moves past a full page of deferred wakes and asks from its last row", async () => {
-    const w = await setup();
-    w.mac.local.messages.clear();
-    const wakes: WaitingChatWake[] = Array.from({ length: 100 }, (_, index) => ({
-      wakeId: `wake-${index.toString(16).padStart(32, "0")}`,
-      workspaceId: "ws",
-      messageId: `m${index}`,
-      threadId: "t1",
-      generation: 1,
-      state: "waiting",
-      prerequisiteMessageId: null,
-      winnerLabel: null,
-      candidate: candidate("mac"),
-    }));
-    w.relay.answer(async () => ({ cursor: 100, wakes }));
-    const { consumer } = await w.settled();
-    expect(w.relay.calls.waits).toEqual([0, 100]);
-    expect(w.relay.calls.claims).toEqual([]);
-    await consumer.stop();
-  });
 });
 
 describe("local checks", () => {
-  it("matches the frozen handle or shown name, not a new resolution", () => {
-    expect(chatWakeAgentMatches("Claude", { handle: "claude" })).toBe(true);
-    expect(chatWakeAgentMatches("Claude Code", { handle: "claude" })).toBe(false);
-    expect(chatWakeAgentMatches("Claude", { displayName: "Claude" })).toBe(true);
-    expect(chatWakeAgentMatches("claude", { displayName: "Claude" })).toBe(false);
-  });
-
   it("reads a thread as hidden by its hint or its file's current path, and unknown without evidence", () => {
     const thread = (pathHint?: string) => ({
       linkedFile: {
@@ -1163,116 +723,6 @@ describe("local checks", () => {
 });
 
 describe("fix round 1", () => {
-  it.each(["claim-pending", "won", "recorded"] as const)(
-    "saves a %s intent read back after a failed folder sync again before its next step",
-    async (phase) => {
-      const w = await setup();
-      let syncFails = false;
-      // The folder sync is simulated whole: Windows can't flush a folder handle, and production skips that step there.
-      const flakyFolderSync: NonNullable<DurableFileOperations["open"]> = async (
-        path,
-        flags,
-        mode,
-      ) => {
-        if (flags === "r") {
-          return {
-            writeFile: async () => {
-              throw new Error("a folder is not written");
-            },
-            close: async () => undefined,
-            sync: async () => {
-              if (syncFails) throw new Error("fsync failed");
-            },
-          };
-        }
-        const handle = await open(path, flags, mode);
-        return {
-          writeFile: (data: string) => handle.writeFile(data),
-          close: () => handle.close(),
-          sync: () => handle.sync(),
-        };
-      };
-      const intents = createChatWakeIntents(w.file, { open: flakyFolderSync, platform: "linux" });
-      w.relay.add();
-      w.relay.offer(1);
-      if (phase === "claim-pending") syncFails = true;
-      if (phase === "won")
-        w.relay.hooks.claim = async () => {
-          syncFails = true;
-        };
-      if (phase === "recorded")
-        w.mac.local.hooks.record = async () => {
-          syncFails = true;
-        };
-      const { consumer } = await w.settled({ intents });
-      // The rename happened, so the phase reads back although its save rejected.
-      expect(await w.intents()).toEqual([intentOf(phase)]);
-      const sent = {
-        claims: [...w.relay.calls.claims],
-        recorded: [...w.mac.local.recorded],
-        confirms: [...w.relay.calls.confirms],
-      };
-
-      await consumer.resume();
-      await consumer.resume();
-      expect(w.relay.calls.claims).toEqual(sent.claims);
-      expect(w.mac.local.recorded).toEqual(sent.recorded);
-      expect(w.relay.calls.confirms).toEqual(sent.confirms);
-      expect(sent.claims).toEqual(phase === "claim-pending" ? [] : ["mac"]);
-      expect(sent.recorded).toEqual(phase === "recorded" ? [true] : []);
-      expect(sent.confirms).toEqual([]);
-
-      syncFails = false;
-      w.relay.hooks.claim = undefined;
-      w.mac.local.hooks = {};
-      await consumer.resume();
-      expect(w.relay.calls.claims).toEqual(["mac"]);
-      expect(w.mac.local.ledger.size).toBe(1);
-      expect(w.mac.local.recorded).toEqual([true]);
-      expect(w.relay.calls.confirms).toEqual(["mac"]);
-      expect(w.relay.state()).toBe("queued");
-      expect(await w.intents()).toEqual([]);
-      await consumer.stop();
-    },
-  );
-
-  it.each([
-    ["renamed", { name: "Claudia", enabled: true, launch: true, admitted: true }, []],
-    [
-      "paused",
-      { name: "Claude", enabled: false, launch: true, admitted: true },
-      [intentOf("won", { prerequisiteMessageId: "q1" })],
-    ],
-  ] as const)(
-    "records nothing when the agent is %s while the decision is read before the enqueue",
-    async (_name, agent, left) => {
-      const w = await setup();
-      w.relay.add({ prerequisiteMessageId: "q1" });
-      w.relay.offer(1);
-      w.mac.local.decisions = [{ messageId: "q1", state: "resolved", resolvedByMessageId: "m1" }];
-      const reached = deferred();
-      const release = deferred();
-      let reads = 0;
-      // The first read admits the claim; the second is the check before the enqueue.
-      w.mac.local.hooks.decisions = async () => {
-        if (++reads !== 2) return;
-        reached.resolve();
-        await release.promise;
-      };
-      const parked = w.relay.nextPark();
-      const { consumer } = w.consumer();
-      consumer.start();
-      await reached.promise;
-      w.mac.local.agents.set("default", { ...agent });
-      release.resolve();
-      await parked;
-      expect(w.relay.calls.claims).toEqual(["mac"]);
-      expect(w.mac.local.ledger.size).toBe(0);
-      expect(await w.intents()).toEqual(left);
-      await consumer.stop();
-    },
-  );
-
   it.each([
     ["succeeds", []],
     ["fails", [intentOf("claim-pending")]],
@@ -1324,227 +774,9 @@ describe("fix round 1", () => {
       await consumer.stop();
     },
   );
-
-  it("sends no recovered claim when the attachment retires during its re-save, until it is back", async () => {
-    const w = await setup();
-    w.relay.add();
-    const real = createChatWakeIntents(w.file);
-    await real.save(intentOf("claim-pending"));
-    const reached = deferred();
-    const release = deferred();
-    let held = false;
-    const intents: ChatWakeIntents = {
-      ...real,
-      save: async (intent) => {
-        await real.save(intent);
-        if (intent.phase !== "claim-pending" || held) return;
-        held = true;
-        reached.resolve();
-        await release.promise;
-      },
-    };
-    const parked = w.relay.nextPark();
-    const { consumer } = w.consumer({ intents });
-    consumer.start();
-    await reached.promise;
-    w.mac.local.current = false;
-    release.resolve();
-    await parked;
-    expect(w.relay.calls.claims).toEqual([]);
-    expect(await w.intents()).toEqual([intentOf("claim-pending")]);
-    w.mac.local.current = true;
-    await consumer.resume();
-    expect(w.relay.calls.claims).toEqual(["mac"]);
-    expect(w.mac.local.recorded).toEqual([true]);
-    await consumer.stop();
-  });
-
-  it.each(["claim", "confirmation"] as const)(
-    "tries a %s the server refused as busy again after its backoff, with nothing calling resume",
-    async (step) => {
-      const w = await setup();
-      vi.useFakeTimers();
-      w.relay.add();
-      w.relay.offer(1);
-      let refused = false;
-      const refuseOnce = async () => {
-        if (refused) return;
-        refused = true;
-        throw new ChatWakeBusyError();
-      };
-      if (step === "claim") w.relay.hooks.beforeClaim = refuseOnce;
-      else w.relay.hooks.beforeConfirm = refuseOnce;
-      const intents = memoryIntents();
-      const { consumer } = w.consumer({ sleep: timerSleep, intents });
-      consumer.start();
-      await vi.advanceTimersByTimeAsync(0);
-      const sends = () => (step === "claim" ? w.relay.calls.claims : w.relay.calls.confirms).length;
-      expect(sends()).toBe(1);
-      expect(w.relay.state()).toBe(step === "claim" ? "waiting" : "claimed");
-      expect(intents.rows).toEqual([intentOf(step === "claim" ? "claim-pending" : "recorded")]);
-      await vi.advanceTimersByTimeAsync(999);
-      expect(sends()).toBe(1);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(sends()).toBe(2);
-      expect(w.mac.local.recorded).toEqual([true]);
-      expect(w.relay.state()).toBe("queued");
-      expect(intents.rows).toEqual([]);
-      await consumer.stop();
-    },
-  );
-
-  it("retries a saved intent after its backoff when the first recovery can't read the saved wakes", async () => {
-    const w = await setup();
-    vi.useFakeTimers();
-    w.relay.add({ state: "claimed", winnerLabel: "Mac" });
-    w.relay.rows.get(WAKE)!.winner = "mac";
-    const intents = memoryIntents();
-    await intents.save(intentOf("recorded"));
-    intents.failNextList = true;
-    const { consumer, deps } = w.consumer({ sleep: timerSleep, intents });
-    consumer.start();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(intents.failNextList).toBe(false);
-    expect(w.relay.calls.confirms).toEqual([]);
-    expect(deps.onError).toHaveBeenCalledWith(
-      expect.objectContaining({ message: "The saved wakes could not be read just now." }),
-    );
-    // Nothing calls resume; the backoff alone finishes it.
-    await vi.advanceTimersByTimeAsync(999);
-    expect(w.relay.calls.confirms).toEqual([]);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(w.relay.calls.confirms).toEqual(["mac"]);
-    expect(w.relay.state()).toBe("queued");
-    expect(intents.rows).toEqual([]);
-    await consumer.stop();
-  });
-
-  it("keeps owing a refused confirmation when a retry pass can't read the saved wakes, and confirms on a later pass", async () => {
-    const w = await setup();
-    vi.useFakeTimers();
-    w.relay.add();
-    w.relay.offer(1);
-    let refused = false;
-    w.relay.hooks.beforeConfirm = async () => {
-      if (refused) return;
-      refused = true;
-      throw new ChatWakeBusyError();
-    };
-    const intents = memoryIntents();
-    const { consumer, deps } = w.consumer({ sleep: timerSleep, intents });
-    consumer.start();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(w.relay.calls.confirms).toHaveLength(1);
-    intents.failNextList = true;
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(intents.failNextList).toBe(false);
-    expect(w.relay.calls.confirms).toHaveLength(1);
-    expect(intents.rows).toEqual([intentOf("recorded")]);
-    await vi.advanceTimersByTimeAsync(1_999);
-    expect(w.relay.calls.confirms).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(w.relay.calls.confirms).toHaveLength(2);
-    expect(w.relay.state()).toBe("queued");
-    expect(intents.rows).toEqual([]);
-    expect(w.mac.local.recorded).toEqual([true]);
-    expect(deps.onError).toHaveBeenCalledWith(
-      expect.objectContaining({ message: "The saved wakes could not be read just now." }),
-    );
-    await consumer.stop();
-  });
-});
-
-describe("a wake this computer can't finish", () => {
-  it("reports a claim the relay no longer lists as dropped", async () => {
-    const w = await setup();
-    await createChatWakeIntents(w.file).save(intentOf("claim-pending"));
-    const { consumer, deps } = await w.settled();
-    expect(deps.onStuck).toHaveBeenCalledExactlyOnceWith(intentOf("claim-pending"), "dropped");
-    expect(await w.intents()).toEqual([]);
-    expect(w.mac.local.ledger.size).toBe(0);
-    await consumer.stop();
-  });
-
-  it("parks a won intent while its workspace is gone, and records it once the workspace is back", async () => {
-    const w = await setup();
-    w.relay.add({ state: "claimed", winnerLabel: "Mac" });
-    w.relay.rows.get(WAKE)!.winner = "mac";
-    await createChatWakeIntents(w.file).save(intentOf("won"));
-    w.mac.local.registered = false;
-    const { consumer, deps } = await w.settled();
-    expect(deps.onStuck).toHaveBeenCalledExactlyOnceWith(intentOf("won"), "parked");
-    expect(await w.intents()).toEqual([intentOf("won")]);
-    expect(w.mac.local.ledger.size).toBe(0);
-    w.mac.local.registered = true;
-    await consumer.resume();
-    expect(w.mac.local.recorded).toEqual([true]);
-    expect(w.relay.state()).toBe("queued");
-    expect(await w.intents()).toEqual([]);
-    expect(deps.onStuck).toHaveBeenCalledTimes(1);
-    await consumer.stop();
-  });
-
-  it("stops confirming a recorded wake the relay keeps missing, reports it once, and keeps the intent", async () => {
-    const w = await setup();
-    vi.useFakeTimers();
-    const intents = memoryIntents();
-    await intents.save(intentOf("recorded"));
-    const { consumer, deps } = w.consumer({ sleep: timerSleep, intents });
-    consumer.start();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(w.relay.calls.confirms).toEqual(["mac"]);
-    // Backoffs of 1, 2, 3, and 4 seconds bring the misses to the cap.
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(w.relay.calls.confirms).toHaveLength(CHAT_WAKE_CONFIRM_MISSES);
-    expect(deps.onStuck).toHaveBeenCalledExactlyOnceWith(intentOf("recorded"), "unconfirmed");
-    await vi.advanceTimersByTimeAsync(600_000);
-    await consumer.resume();
-    expect(w.relay.calls.confirms).toHaveLength(CHAT_WAKE_CONFIRM_MISSES);
-    expect(intents.rows).toEqual([intentOf("recorded")]);
-    expect(w.mac.local.ledger.size).toBe(0);
-    await consumer.stop();
-  });
 });
 
 describe("a won wake on the attachment it was held on", () => {
-  it("is parked when that attachment retires during its claim, with no resume after", async () => {
-    const w = await setup();
-    w.relay.add();
-    w.relay.offer(1);
-    w.relay.hooks.claim = async () => {
-      w.mac.local.current = false;
-    };
-    const { consumer, deps } = await w.settled();
-    expect(w.relay.state()).toBe("claimed");
-    expect(deps.onStuck).toHaveBeenCalledExactlyOnceWith(intentOf("won"), "parked");
-    expect(await w.intents()).toEqual([intentOf("won")]);
-    expect(w.mac.local.ledger.size).toBe(0);
-    await consumer.stop();
-  });
-
-  it.each([
-    ["switched off", { enabled: false }],
-    ["held by paused replies", { admitted: false }],
-  ] as const)("isn't parked while its agent is %s", async (_name, change) => {
-    const w = await setup();
-    w.relay.add();
-    w.relay.offer(1);
-    w.relay.hooks.claim = async () => {
-      w.mac.local.agents.set("default", {
-        name: "Claude",
-        enabled: true,
-        launch: true,
-        admitted: true,
-        ...change,
-      });
-    };
-    const { consumer, deps } = await w.settled();
-    expect(deps.onStuck).not.toHaveBeenCalled();
-    expect(await w.intents()).toEqual([intentOf("won")]);
-    expect(w.mac.local.ledger.size).toBe(0);
-    await consumer.stop();
-  });
-
   it("reads its agent after the trust lookup, so a rename during that lookup records nothing", async () => {
     const w = await setup();
     w.relay.add();

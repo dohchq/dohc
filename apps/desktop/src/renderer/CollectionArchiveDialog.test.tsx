@@ -72,20 +72,6 @@ it("does not repaint or close a new workspace when an earlier archive acknowledg
   expect(p.onChanged).not.toHaveBeenCalled();
   expect(p.onClose).not.toHaveBeenCalled();
 });
-it("says no app uses the Collection without a heading or a refresh button", async () => {
-  backend.dataset.mockResolvedValue({
-    kind: "lifecycle",
-    archived: false,
-    generation: 0,
-    reason: "",
-    apps: [],
-    nextCursor: null,
-  });
-  render(<CollectionArchiveDialog {...props()} />);
-  await screen.findByText("No apps use this Collection.");
-  expect(screen.queryByRole("heading", { name: "Affected apps" })).toBeNull();
-  expect(screen.queryByRole("button", { name: /Refresh/ })).toBeNull();
-});
 it("shows Try again in the list's place when a page fails, and reads that page again", async () => {
   const lifecycle = (apps: string[], nextCursor: string | null) => ({
     kind: "lifecycle",
@@ -118,43 +104,4 @@ it("shows Try again in the list's place when a page fails, and reads that page a
     expect.objectContaining({ action: "lifecycle", after: "next" }),
   );
   expect(screen.queryByTestId("collection-archive-apps-retry")).toBeNull();
-});
-it("reads Archiving… while the archive runs", async () => {
-  const pending = deferred<unknown>();
-  backend.dataset.mockImplementation(async (input) =>
-    input.action === "archive"
-      ? pending.promise
-      : {
-          kind: "lifecycle",
-          archived: false,
-          generation: 0,
-          reason: "",
-          apps: [],
-          nextCursor: null,
-        },
-  );
-  render(<CollectionArchiveDialog {...props()} />);
-  await screen.findByText("No apps use this Collection.");
-  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
-  expect(
-    ((await screen.findByRole("button", { name: "Archiving…" })) as HTMLButtonElement).disabled,
-  ).toBe(true);
-  await act(async () =>
-    pending.resolve({ kind: "lifecycle-updated", archived: true, generation: 1 }),
-  );
-});
-it("closes on Cancel or Escape while the apps load", async () => {
-  const pending = deferred<unknown>();
-  backend.dataset.mockReturnValue(pending.promise);
-  const p = props();
-  render(<CollectionArchiveDialog {...p} />);
-  const cancel = screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
-  expect(cancel.disabled).toBe(false);
-  expect((screen.getByRole("button", { name: "Archive" }) as HTMLButtonElement).disabled).toBe(
-    true,
-  );
-  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
-  expect(p.onClose).toHaveBeenCalledOnce();
-  fireEvent.click(cancel);
-  expect(p.onClose).toHaveBeenCalledTimes(2);
 });

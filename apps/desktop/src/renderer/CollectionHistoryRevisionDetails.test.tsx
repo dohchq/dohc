@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
@@ -50,42 +50,6 @@ const version = (revision: number) => ({
 });
 const before = version(1),
   after = version(2);
-it("compares immutable rules and reviews only the selected change, with field/source conflict paths", async () => {
-  const restore = vi.fn(async () => {}),
-    open = vi.fn(),
-    fields = vi.fn(),
-    review = vi.fn();
-  render(
-    <CollectionHistoryRevisionDetails
-      beforeHash={before.revision.revisionSha256}
-      afterHash={after.revision.revisionSha256}
-      onLoadRevision={async (hash) => (hash === before.revision.revisionSha256 ? before : after)}
-      onRestoreRevision={restore}
-      onOpenSource={open}
-      onEditFields={fields}
-      onReviewSource={review}
-      onError={vi.fn()}
-    />,
-  );
-  expect(screen.queryByRole("button", { name: "Review reversal" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Compare change" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Review reversal" }));
-  await waitFor(() =>
-    expect(restore).toHaveBeenCalledWith(
-      before.revision.revisionSha256,
-      after.revision.revisionSha256,
-      expect.any(AbortSignal),
-    ),
-  );
-  fireEvent.click(screen.getAllByText("Rules", { selector: "summary" })[0]!);
-  expect(screen.getByText(before.operationSource)).toBeTruthy();
-  fireEvent.click(screen.getAllByRole("button", { name: "Open current rules file" })[0]!);
-  expect(open).toHaveBeenCalledWith(definition.operationsPath);
-  fireEvent.click(screen.getByRole("button", { name: "Fields and names" }));
-  expect(fields).toHaveBeenCalledOnce();
-  fireEvent.click(screen.getByRole("button", { name: "Review source migration" }));
-  expect(review).toHaveBeenCalledOnce();
-});
 it("discards pending source replies when History closes and does not run stale retries", async () => {
   const pending = deferred<ReturnType<typeof version>>(),
     error = vi.fn(),

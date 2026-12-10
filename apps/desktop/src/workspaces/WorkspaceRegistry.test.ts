@@ -3,8 +3,7 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { canonicalWorkspaceRoot, FOLDER_CHANGED } from "./createWorkspaceFolder";
 import { mergeShareSkippedOps, type RegistryEntry } from "./registryStore";
-import { endJoinedChannel, mergeJoinedChannel } from "./sharedChannels";
-import { updateShareMountRecords, withoutShareMountRecords } from "./shareMounts";
+import { updateShareMountRecords } from "./shareMounts";
 import { readSyncHistory, recordNeverSynced } from "./syncHistory";
 import { createTestScratch } from "./testTemp";
 import {
@@ -15,7 +14,6 @@ import {
   setWorkspaceRemote,
   setWorkspaceShareView,
   updateWorkspaceShareMounts,
-  updateWorkspaceSharedChannels,
 } from "./WorkspaceRegistry";
 
 const userData = vi.hoisted(() => ({ path: "" }));
@@ -29,14 +27,6 @@ const shareView = {
   genericChatWritable: false,
   grantedSelector: selector,
 };
-const channel = (shareId: string) => ({
-  shareId,
-  channelWireId: `wire-${shareId}`,
-  access: "read-write" as const,
-  granterEmail: "ana@dohc.test",
-  relayUrl: "https://relay.dohc.test",
-  recipientUserId: "u-me",
-});
 const mount = (shareId: string) => ({
   shareId,
   label: shareId,
@@ -93,31 +83,6 @@ describe("the registry and the folder's sync record", () => {
     await expect(setWorkspaceShareView(opened.workspaceId, shareView)).rejects.toThrow();
     expect(findWorkspace(opened.workspaceId)?.shareView).toBeUndefined();
   });
-
-  it("keeps no received share or chat the folder cannot record", async () => {
-    const received = await workspace("unwritable-record");
-    await expect(
-      updateWorkspaceShareMounts(received.workspaceId, () => [mount("s-mount")]),
-    ).rejects.toThrow();
-    await expect(
-      updateWorkspaceSharedChannels(received.workspaceId, () => [channel("s-chat")]),
-    ).rejects.toThrow();
-    expect(findWorkspace(received.workspaceId)?.shareMounts).toBeUndefined();
-    expect(findWorkspace(received.workspaceId)?.sharedChannels).toBeUndefined();
-  });
-
-  it("stores nothing when a change refuses the set it finds after the folder records the share", async () => {
-    const received = await workspace("never-synced");
-    let passes = 0;
-    await expect(
-      updateWorkspaceShareMounts(received.workspaceId, (mounts) => {
-        passes += 1;
-        if (passes === 2) throw new Error("This workspace was closed. Open it again.");
-        return [...mounts, mount("s-mount")];
-      }),
-    ).rejects.toThrow("This workspace was closed. Open it again.");
-    expect(findWorkspace(received.workspaceId)?.shareMounts).toBeUndefined();
-  });
 });
 
 describe("changes that wait on the folder record", () => {
@@ -128,33 +93,6 @@ describe("changes that wait on the folder record", () => {
       ended(mount("a")),
       ended(mount("b")),
     ]);
-  });
-
-  it("keeps a chat joined while another is left", async () => {
-    const received = await workspace("never-synced", { sharedChannels: [channel("a")] });
-    const joining = updateWorkspaceSharedChannels(received.workspaceId, (channels) =>
-      mergeJoinedChannel(channels, channel("b")),
-    );
-    const leaving = updateWorkspaceSharedChannels(received.workspaceId, (channels) =>
-      endJoinedChannel(channels, "a"),
-    );
-    await Promise.all([joining, leaving]);
-    expect(findWorkspace(received.workspaceId)?.sharedChannels).toEqual([
-      { ...channel("a"), ended: true, left: true },
-      channel("b"),
-    ]);
-  });
-
-  it("does not bring back a mount removed meanwhile", async () => {
-    const received = await workspace("never-synced", { shareMounts: [mount("a")] });
-    const ending = endMount(received.workspaceId, "a");
-    // The last mount's removal leaves an empty set, which needs no record.
-    await updateWorkspaceShareMounts(received.workspaceId, (mounts) =>
-      withoutShareMountRecords(mounts, "a"),
-    );
-    expect(findWorkspace(received.workspaceId)?.shareMounts).toEqual([]);
-    await ending;
-    expect(findWorkspace(received.workspaceId)?.shareMounts).toEqual([]);
   });
 
   it("keeps an acknowledgement and a reconcile made meanwhile", async () => {

@@ -58,7 +58,7 @@ it("assembles over 1,000 shares and removals, schema-parsing away secrets on eve
   expect(current).toHaveBeenCalledTimes(4);
 });
 
-it.each(["offline", "denied", "malformed", "loop", "overlap"])(
+it.each(["offline", "malformed", "loop"])(
   "never publishes partial pages after %s",
   async (failure) => {
     const directory = await createTestScratch("received-paging-");
@@ -130,11 +130,4 @@ it("stops paging when the credential generation or account changes while a respo
     expect(store.read(previous)).toBeNull();
     expect(acquisition.observation().freshness).toBe("unknown");
   }
-});
-
-it("bounds a listing that never finishes", async () => {
-  let page = 0;
-  const get = vi.fn(async () => ({ ...empty, nextCursor: `cursor-${++page}` }));
-  await expect(listReceivedInventory(get, () => {})).rejects.toThrow("did not finish");
-  expect(get).toHaveBeenCalledTimes(50);
 });

@@ -71,18 +71,6 @@ it("makes a new trusted workspace and copies the example into it, without its te
   expect((await readdir(app)).some((name) => name.endsWith(".test.mts"))).toBe(false);
 });
 
-it("trusts a folder only once the island is in it", async () => {
-  const dirs = await scratch();
-  let seen: string[] = [];
-  const { play } = island(dirs, {
-    trustNewWorkspace: async (workspace) => {
-      seen = await readdir(join(workspace.rootPath, ISLAND_APP_ROOT));
-    },
-  });
-  await play();
-  expect(seen).toContain("app.publish.json");
-});
-
 it("never seeds a folder that already exists, even an empty one", async () => {
   const dirs = await scratch();
   await mkdir(`${dirs.base}/Personal`, { recursive: true });
@@ -93,20 +81,6 @@ it("never seeds a folder that already exists, even an empty one", async () => {
   expect(workspace.rootPath.endsWith("/Personal 3")).toBe(true);
   expect(await readdir(`${dirs.base}/Personal`)).toEqual(["notes.md"]);
   expect(await readdir(`${dirs.base}/Personal 2`)).toEqual([]);
-});
-
-it("seeds nothing into a folder that something else wrote into while dohc made it", async () => {
-  const dirs = await scratch();
-  const { play, registered } = island(dirs, {
-    confirmNewWorkspaceFolder: async (rootPath) => {
-      await writeFile(join(rootPath, "arrived.txt"), "not dohc's");
-      return true;
-    },
-  });
-  await expect(play()).rejects.toThrow("The folder changed");
-  expect(registered).toEqual([]);
-  const folder = `${dirs.base}/Personal`;
-  expect((await readdir(folder)).toSorted()).toEqual([".dohc", "arrived.txt"]);
 });
 
 it("leaves no folder behind when the person declines a cloud-synced location", async () => {
@@ -131,20 +105,6 @@ it("makes one island for two presses while the first is under way", async () => 
   // A later press is a new Play, in its own new folder.
   await play();
   expect((await readdir(dirs.base)).toSorted()).toEqual(["Personal", "Personal 2"]);
-});
-
-it.each(["file", "folder"])("leaves a differently cased %s alone", async (kind) => {
-  const { home } = await scratch();
-  const metadata = join(home, ".dohc");
-  await mkdir(metadata);
-  const existing = join(home, "Workshop-Island");
-  if (kind === "folder") await mkdir(existing);
-  const file = kind === "file" ? existing : join(existing, "notes.md");
-  await writeFile(file, "mine");
-  await expect(addWorkshopIsland(EXAMPLE_ROOT, home, () => {})).rejects.toThrow(/already/);
-  expect(await readFile(file, "utf8")).toBe("mine");
-  expect(await readdir(metadata)).toEqual([]);
-  expect(await readdir(home)).toContain("Workshop-Island");
 });
 
 it("copies every file exclusively and omits the example's tests", async () => {

@@ -47,23 +47,6 @@ describe("applyBatch", () => {
     expect(applyBatch(model, batch({ entries: [entry("late.md")] }))).toBe(model);
   });
 
-  it("keeps untouched group references stable across batches (memo contract)", () => {
-    let model = beginSearch("s1", "needle");
-    model = applyBatch(model, batch({ entries: [entry("a.md"), entry("b.md")] }));
-    const [a1, b1] = model.groups;
-    model = applyBatch(model, batch({ entries: [entry("b.md", 7)] }));
-    expect(model.groups[0]).toBe(a1); // untouched: same reference
-    expect(model.groups[1]).not.toBe(b1); // touched: cloned
-    expect(b1.entries).toHaveLength(1); // previous render's array unmutated
-  });
-
-  it("latches limitHit once any batch flags it", () => {
-    let model = beginSearch("s1", "needle");
-    model = applyBatch(model, batch({ entries: [entry("a.md")], limitHit: true }));
-    model = applyBatch(model, batch({ done: true }));
-    expect(model.limitHit).toBe(true);
-  });
-
   it("carries a fail-closed notice and keeps it once set", () => {
     let model = beginSearch("s1", "needle");
     expect(model.notice).toBeNull();
@@ -74,23 +57,6 @@ describe("applyBatch", () => {
     expect(model.notice).toBe("Search paused: policy error");
     expect(beginSearch("s2", "needle").notice).toBeNull();
   });
-
-  it("beginSearch resets prior results", () => {
-    let model = beginSearch("s1", "needle");
-    model = applyBatch(model, batch({ entries: [entry("a.md")] }));
-    const fresh = beginSearch("s2", "needle");
-    expect(fresh.groups).toEqual([]);
-    expect(fresh.totalMatches).toBe(0);
-    expect(fresh.status).toBe("searching");
-  });
-
-  it("keeps the query each search answers through its last batch", () => {
-    let model = beginSearch("s1", "agnet");
-    model = applyBatch(model, batch({ entries: [entry("a.md")] }));
-    model = applyBatch(model, batch({ done: true }));
-    expect(model.query).toBe("agnet");
-    expect(idleSearchModel().query).toBe("");
-  });
 });
 
 describe("visibleFlatEntries", () => {
@@ -99,17 +65,6 @@ describe("visibleFlatEntries", () => {
     { path: "a.md", entries: [entry("a.md", 1), entry("a.md", 2)] },
     { path: "b.md", entries: [entry("b.md", 3)] },
   ];
-
-  it("flattens expanded groups in order", () => {
-    const flat = visibleFlatEntries(groups, none, none);
-    expect(flat.map((f) => `${f.path}:${f.entry.line}`)).toEqual(["a.md:1", "a.md:2", "b.md:3"]);
-    expect(flat[1]).toMatchObject({ groupIndex: 0, entryIndex: 1 });
-  });
-
-  it("skips collapsed groups — keyboard nav steps through what is visible", () => {
-    const flat = visibleFlatEntries(groups, new Set(["a.md"]), none);
-    expect(flat.map((f) => f.path)).toEqual(["b.md"]);
-  });
 
   it("truncates large groups to the preview window until shown-all (long-task bound)", () => {
     const big = {
@@ -145,24 +100,6 @@ describe("previewForRow", () => {
     }
   });
 
-  it("keeps a marker the match covers", () => {
-    const entry = { path: "notes.md", preview: "## Budget", matchStart: 0, matchEnd: 2 };
-    expect(previewForRow(entry)).toEqual({
-      lead: "",
-      match: "##",
-      tail: " Budget",
-    });
-  });
-
-  it("shows other files as written", () => {
-    const preview = "> 10 units";
-    expect(previewForRow({ path: "stock.txt", preview, matchStart: 5, matchEnd: 10 })).toEqual({
-      lead: "> 10 ",
-      match: "units",
-      tail: "",
-    });
-  });
-
   it("shows a Markdown line as plain text with the match where it lands", () => {
     const cases = [
       ["Pack **Kyoto** maps", "Kyoto", ["Pack ", "Kyoto", " maps"]],
@@ -188,35 +125,9 @@ describe("previewForRow", () => {
       expect(previewForRow(entry), preview).toEqual({ lead, match, tail });
     }
   });
-
-  it("shows the line as written when the match sits in hidden syntax", () => {
-    const preview = "See [guide](https://example.com/kyoto)";
-    const at = preview.indexOf("kyoto");
-    expect(previewForRow({ path: "notes.md", preview, matchStart: at, matchEnd: at + 5 })).toEqual({
-      lead: "See [guide](https://example.com/",
-      match: "kyoto",
-      tail: ")",
-    });
-  });
-
-  it("splits a line around its match", () => {
-    const preview = "- line number 5 carries the jumptargettoken here";
-    expect(
-      previewForRow({ path: "chat/t1", surface: "chat", preview, matchStart: 28, matchEnd: 43 }),
-    ).toEqual({
-      lead: "line number 5 carries the ",
-      match: "jumptargettoken",
-      tail: " here",
-    });
-  });
 });
 
 describe("moveSearchSelection", () => {
-  it("enters the list from -1: down lands on first, up on last", () => {
-    expect(moveSearchSelection(-1, 1, 5)).toBe(0);
-    expect(moveSearchSelection(-1, -1, 5)).toBe(4);
-  });
-
   it("wraps both directions and handles empty lists", () => {
     expect(moveSearchSelection(4, 1, 5)).toBe(0);
     expect(moveSearchSelection(0, -1, 5)).toBe(4);

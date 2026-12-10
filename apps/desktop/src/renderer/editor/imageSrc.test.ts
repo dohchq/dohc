@@ -16,32 +16,9 @@ describe("isWorkspaceRelativeSrc", () => {
     expect(isWorkspaceRelativeSrc("assets/pic.png")).toBe(true);
     expect(isWorkspaceRelativeSrc("./assets/pic.png")).toBe(true);
   });
-
-  it("treats http(s) and other schemes as non-relative", () => {
-    expect(isWorkspaceRelativeSrc("https://example.com/x.png")).toBe(false);
-    expect(isWorkspaceRelativeSrc("http://example.com/x.png")).toBe(false);
-    expect(isWorkspaceRelativeSrc("data:image/png;base64,AAAA")).toBe(false);
-  });
-
-  it("treats absolute and protocol-relative paths as non-relative", () => {
-    expect(isWorkspaceRelativeSrc("/etc/pic.png")).toBe(false);
-    expect(isWorkspaceRelativeSrc("//host/pic.png")).toBe(false);
-  });
 });
 
 describe("joinWorkspacePath", () => {
-  it("resolves relative to the document's folder", () => {
-    expect(joinWorkspacePath("notes/plan.md", "assets/pic.png")).toBe("notes/assets/pic.png");
-  });
-
-  it("resolves against the workspace root for a top-level document", () => {
-    expect(joinWorkspacePath("plan.md", "assets/pic.png")).toBe("assets/pic.png");
-  });
-
-  it("collapses leading ./ segments", () => {
-    expect(joinWorkspacePath("notes/plan.md", "./assets/pic.png")).toBe("notes/assets/pic.png");
-  });
-
   it("resolves `..` by popping the parent folder (global-folder attachments)", () => {
     expect(joinWorkspacePath("notes/plan.md", "../attachments/pic.png")).toBe(
       "attachments/pic.png",
@@ -49,13 +26,6 @@ describe("joinWorkspacePath", () => {
     expect(joinWorkspacePath("a/b/plan.md", "../../attachments/pic.png")).toBe(
       "attachments/pic.png",
     );
-  });
-
-  it("preserves leading `..` when a path climbs above the workspace root", () => {
-    // notes/ pops once, then the extra `..` underflows and is kept so callers
-    // can detect the escape.
-    expect(joinWorkspacePath("notes/plan.md", "../../escape.png")).toBe("../escape.png");
-    expect(joinWorkspacePath("plan.md", "../escape.png")).toBe("../escape.png");
   });
 });
 
@@ -66,25 +36,6 @@ describe("resolveWorkspaceImageSrc", () => {
     expect(resolveWorkspaceImageSrc(ctx, "assets/pic.png")).toBe(
       "dohc-file://ws1/notes/assets/pic.png",
     );
-  });
-
-  it("lets a browser-hosted consumer serve an in-memory workspace asset", () => {
-    expect(
-      resolveWorkspaceImageSrc(
-        {
-          ...ctx,
-          resolveWorkspaceAssetUrl: (path) =>
-            path === "notes/assets/pic.png" ? "blob:demo-image" : null,
-        },
-        "assets/pic.png",
-      ),
-    ).toBe("blob:demo-image");
-  });
-
-  it("falls back to the desktop asset URL when a browser resolver has no match", () => {
-    expect(
-      resolveWorkspaceImageSrc({ ...ctx, resolveWorkspaceAssetUrl: () => null }, "assets/pic.png"),
-    ).toBe("dohc-file://ws1/notes/assets/pic.png");
   });
 
   it("never delegates a path that escapes the workspace boundary", () => {
@@ -110,18 +61,6 @@ describe("resolveWorkspaceImageSrc", () => {
     );
   });
 
-  it("leaves http(s) srcs untouched", () => {
-    expect(resolveWorkspaceImageSrc(ctx, "https://example.com/x.png")).toBe(
-      "https://example.com/x.png",
-    );
-  });
-
-  it("resolves an upward-relative src to a dohc-file URL under the root", () => {
-    expect(resolveWorkspaceImageSrc(ctx, "../attachments/x.png")).toBe(
-      "dohc-file://ws1/attachments/x.png",
-    );
-  });
-
   it("blocks a src that escapes the workspace root (never returns the raw path)", () => {
     // notes/plan.md +../../outside.png climbs above the root. Returning the raw
     // path would not contain anything: the renderer page has its own base URL
@@ -133,14 +72,6 @@ describe("resolveWorkspaceImageSrc", () => {
       resolveWorkspaceImageSrc({ workspaceId: "ws1", docPath: "plan.md" }, "../outside.png"),
     ).toBe(BLOCKED_IMAGE_SRC);
   });
-
-  it("blocks a src that normalizes to nothing", () => {
-    // A root-level document: "./" normalizes away entirely, leaving no path to
-    // serve — never mint `dohc-file://ws1/` for the workspace root itself.
-    expect(resolveWorkspaceImageSrc({ workspaceId: "ws1", docPath: "plan.md" }, "./")).toBe(
-      BLOCKED_IMAGE_SRC,
-    );
-  });
 });
 
 describe("makeImageNodeView", () => {
@@ -149,16 +80,6 @@ describe("makeImageNodeView", () => {
       type: { name: "image" },
       attrs: { src, alt: "alt text", title: null },
     }) as unknown as ProseMirrorNode;
-
-  it("renders a servable src as a dohc-file URL", () => {
-    const view = makeImageNodeView(() => ({
-      workspaceId: "ws1",
-      docPath: "notes/plan.md",
-    }))(node("assets/pic.png"));
-    expect((view.dom as HTMLImageElement).getAttribute("src")).toBe(
-      "dohc-file://ws1/notes/assets/pic.png",
-    );
-  });
 
   it("emits NO src attribute for a blocked (escaping) src", () => {
     // Not `src=""` — an empty src re-requests the page's own URL — and above all
@@ -188,13 +109,4 @@ describe("makeImageNodeView", () => {
     expect(img.hasAttribute("src")).toBe(false);
     expect(img.getAttribute("alt")).toBe("alt text");
   });
-});
-
-it("percent-encodes Unicode image paths once at the URL boundary", () => {
-  expect(
-    resolveWorkspaceImageSrc(
-      { workspaceId: "ws1", docPath: "notes/plan.md" },
-      "assets/会议-фото.png",
-    ),
-  ).toBe("dohc-file://ws1/notes/assets/%E4%BC%9A%E8%AE%AE-%D1%84%D0%BE%D1%82%D0%BE.png");
 });

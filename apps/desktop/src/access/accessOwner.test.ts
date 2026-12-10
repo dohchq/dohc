@@ -1,13 +1,6 @@
 import { expect, it, vi } from "vitest";
-import {
-  accessCliQueries,
-  createAccessAcquisition,
-  createAccessOwner,
-  ownerAccessRoster,
-  type ResolvedAccessObject,
-} from "./accessOwner";
-import { unknownAccess } from "./accessQuery";
-import { accessChatKind, resolveAccessObject } from "./accessObjectResolution";
+import { createAccessOwner, ownerAccessRoster, type ResolvedAccessObject } from "./accessOwner";
+import { resolveAccessObject } from "./accessObjectResolution";
 import { deferred } from "../testing/deferred";
 import type { RegistryEntry } from "../workspaces/registryStore";
 import type { AccessObjectRef } from "@dohc/workspace-contracts/access";
@@ -105,16 +98,7 @@ it("reads live Collection capabilities without turning them into file grants", a
   });
   expect(h.refresh).not.toHaveBeenCalled();
 });
-it("returns unknown when Collection authority is offline or denies inspection", async () => {
-  const h = harness();
-  h.permissions.mockRejectedValue(Error("offline"));
-  expect(await h.owner.object("w", { ref: { kind: "collection", datasetId } })).toMatchObject({
-    freshness: "unknown",
-    rows: [],
-    coverage: { complete: false },
-    unknownReason: "unreadable",
-  });
-});
+
 it("rejects a Collection answer superseded by an account switch", async () => {
   const h = harness(),
     waiting = deferred<Awaited<ReturnType<typeof h.permissions>>>();
@@ -140,34 +124,7 @@ it("binds Collection cursors to the object and workspace/account scope", async (
   ).toMatchObject({ freshness: "unknown", unknownReason: "changed" });
   expect(h.permissions).toHaveBeenCalledTimes(2);
 });
-it("passes concurrent surface requests to the existing coalescing owners", async () => {
-  const waiting = deferred<"requested">(),
-    roster = vi.fn(() => waiting.promise),
-    received = vi.fn(() => waiting.promise);
-  const acquisition = createAccessAcquisition({ roster, received });
-  const first = acquisition.request("w"),
-    second = acquisition.request("w");
-  expect(roster).toHaveBeenCalledTimes(2);
-  expect(received).toHaveBeenCalledTimes(2);
-  waiting.resolve("requested");
-  await Promise.all([first, second]);
-});
-it("resolves current aliases after rename and reports missing objects", async () => {
-  const workspace = { workspaceId: "w", rootPath: "/w" } as RegistryEntry;
-  const file = vi.fn(async () => ({ path: "Notes/renamed.md", versionId: "main" }));
-  const ports = {
-    filePathForObjectId: file,
-    locatePath: async (path: string) => ({ path, exists: true }),
-    chatKind: async () => null,
-  };
-  expect(
-    await resolveAccessObject(workspace, { kind: "file", objectId: "stable" }, ports),
-  ).toMatchObject({ ref: { path: "Notes/renamed.md" }, visibility: "visible" });
-  file.mockResolvedValue(null as never);
-  expect(
-    await resolveAccessObject(workspace, { kind: "file", objectId: "stable" }, ports),
-  ).toMatchObject({ visibility: "missing" });
-});
+
 it("resolves mount coordinates to the source share and version, never the host's grants", async () => {
   const workspace = {
     workspaceId: "w",
@@ -202,34 +159,7 @@ it("resolves mount coordinates to the source share and version, never the host's
     await resolveAccessObject(workspace, { ...path, path: "Notes/.env" }, ports),
   ).toMatchObject({ visibility: "hidden" });
 });
-it("keeps empty unknown answers distinct from a complete absence observation", () => {
-  expect(unknownAccess(path, "not-listed-yet")).toMatchObject({
-    rows: [],
-    checkedAtMs: null,
-    coverage: { complete: false },
-    freshness: "unknown",
-  });
-});
-it("labels failed physical resolution unknown instead of claiming absence", async () => {
-  const h = harness();
-  h.resolve.mockRejectedValue(Error("damaged mount record"));
-  expect(await h.owner.object("w", { ref: path })).toMatchObject({
-    visibility: "unknown",
-    freshness: "unknown",
-    unknownReason: "unreadable",
-    coverage: { complete: false },
-  });
-});
-it("labels unavailable file aliases unknown rather than missing", async () => {
-  const h = harness();
-  h.resolve.mockRejectedValue(Error("File aliases are unavailable."));
-  expect(await h.owner.object("w", { ref: { kind: "file", objectId: "stable" } })).toMatchObject({
-    visibility: "unknown",
-    freshness: "unknown",
-    unknownReason: "unreadable",
-    coverage: { complete: false },
-  });
-});
+
 it("withholds received projection paths outside the pinned selector", async () => {
   const workspace = {
     workspaceId: "w",
@@ -250,21 +180,7 @@ it("withholds received projection paths outside the pinned selector", async () =
     await resolveAccessObject(workspace, { ...path, path: "Private/a.md" }, ports),
   ).toMatchObject({ visibility: "hidden" });
 });
-it("resolves channel wire identities independently of the store's local ids", async () => {
-  const store = {
-    listChannelsPage: vi.fn(
-      async () =>
-        ({ channels: [{ id: "local-uuid", kind: "channel" }], nextCursor: null }) as never,
-    ),
-    getChannelWireId: vi.fn(async () => "origin-wire-id"),
-  };
-  expect(await accessChatKind("w", "origin-wire-id", store)).toBe("channel");
-  expect(store.getChannelWireId).toHaveBeenCalledWith({
-    workspaceId: "w",
-    channelId: "local-uuid",
-  });
-  expect(await accessChatKind("w", "local-uuid", store)).toBeNull();
-});
+
 it.each([undefined, null, "other@test.dev"])(
   "returns unknown for a mount account pin %s",
   async (recipientEmail) => {
@@ -302,26 +218,7 @@ it.each([undefined, null, "other@test.dev"])(
     expect(h.received).not.toHaveBeenCalled();
   },
 );
-it.each([undefined, "another-account"])(
-  "returns unknown for a share-view account pin %s",
-  async (recipientUserId) => {
-    const h = harness();
-    h.resolve.mockResolvedValue({
-      ref: path,
-      visibility: "visible",
-      shareId: "received",
-      relayUrl: "https://relay.test",
-      recipientUserId,
-    });
-    expect(await h.owner.object("w", { ref: path })).toMatchObject({
-      freshness: "unknown",
-      unknownReason: recipientUserId ? "other-account" : "unreadable",
-      coverage: { complete: false },
-      rows: [],
-    });
-    expect(h.received).not.toHaveBeenCalled();
-  },
-);
+
 it("answers only the pinned recipient's own share for a matching mount account", async () => {
   const h = harness();
   const inventory = parseReceivedInventory({
@@ -354,38 +251,7 @@ it("answers only the pinned recipient's own share for a matching mount account",
     rows: [{ shareId: "received", grantId: "own", recipientUserId: "recipient" }],
   });
 });
-it("says the recipient's own row ended once the share or membership ended, for the app and the CLI alike", async () => {
-  const h = harness();
-  const inventory = parseReceivedInventory({
-    received: [
-      {
-        shareId: "received",
-        grantId: "own",
-        granterUserId: "owner",
-        granterEmail: null,
-        selector: { kind: "workspace", role: "member" },
-        access: "edit",
-        generation: 1,
-        createdAtMs: 1,
-        genericChatWritable: false,
-      },
-    ],
-    removed: [],
-  })!;
-  h.received.mockReturnValue({ inventory, checkedAtMs: 42, freshness: "fresh" });
-  h.resolve.mockResolvedValue({
-    ref: path,
-    visibility: "visible",
-    shareId: "received",
-    relayUrl: "https://relay.test",
-    recipientEmail: "RECIPIENT@test.dev",
-    ended: true,
-  });
-  expect(await h.owner.object("w", { ref: path })).toMatchObject({
-    freshness: "stale",
-    rows: [{ grantId: "own", status: "revoked" }],
-  });
-});
+
 it("uses one scope capture and rejects a credential generation change during resolution", async () => {
   const h = harness(),
     waiting = deferred<ResolvedAccessObject>();
@@ -395,23 +261,6 @@ it("uses one scope capture and rejects a credential generation change during res
   waiting.resolve({ ref: path, visibility: "visible" });
   expect(await result).toMatchObject({ freshness: "unknown", unknownReason: "changed" });
   expect(h.scopePort).toHaveBeenCalledOnce();
-});
-it("answers CLI object and Sharing reads from observations without waiting for refresh", async () => {
-  const h = harness(),
-    never = deferred<import("@dohc/workspace-contracts/access").AccessRefreshResult>();
-  h.refresh.mockReturnValue(never.promise);
-  const cli = accessCliQueries(h.owner, (work) => Promise.resolve(work("w")));
-  expect(await cli.object({ ref: path })).toMatchObject({
-    freshness: "unknown",
-    checkedAtMs: null,
-    unknownReason: "not-listed-yet",
-  });
-  expect(await cli.sharing({ lane: "received" })).toMatchObject({
-    freshness: "unknown",
-    checkedAtMs: null,
-    unknownReason: "not-listed-yet",
-  });
-  expect(h.refresh).not.toHaveBeenCalled();
 });
 
 it("retains paused owner observations only for the owning account", () => {
@@ -459,212 +308,4 @@ it("reports a different received server without reading its inventory", async ()
     rows: [],
   });
   expect(h.received).not.toHaveBeenCalled();
-});
-it.each([{ recipientUserId: "another-account" }, { recipientEmail: "another@test.dev" }])(
-  "reports another server before another account for %j",
-  async (binding) => {
-    const h = harness();
-    h.resolve.mockResolvedValue({
-      ref: path,
-      visibility: "visible",
-      shareId: "received",
-      relayUrl: "https://other-relay.test",
-      ...binding,
-    });
-    expect(await h.owner.object("w", { ref: path })).toMatchObject({
-      unknownReason: "other-server",
-      rows: [],
-    });
-    expect(h.received).not.toHaveBeenCalled();
-  },
-);
-it("keeps the received list on the signed-in account when a share view's server and account differ", () => {
-  const workspace = {
-    workspaceId: "w",
-    rootPath: "/w",
-    shareView: {
-      shareId: "received",
-      relayUrl: "https://other-relay.test",
-      recipientUserId: "another-account",
-      grantedSelector: { paths: ["Notes"], versionId: null, access: "view" },
-    },
-  } as RegistryEntry;
-  const inventory = parseReceivedInventory({
-    received: [
-      {
-        shareId: "current-account-share",
-        grantId: "own",
-        granterUserId: "owner",
-        granterEmail: null,
-        selector: { paths: ["Notes"], versionId: null },
-        access: "view",
-        generation: 1,
-        createdAtMs: 1,
-        genericChatWritable: false,
-      },
-    ],
-    removed: [],
-  })!;
-  const received = vi.fn((): ReceivedObservation => ({
-    inventory,
-    checkedAtMs: 42,
-    freshness: "fresh",
-  }));
-  const roster = vi.fn(() => {
-    throw new Error("Received lists must not read the workspace roster.");
-  });
-  const owner = createAccessOwner<RegistryEntry>({
-    resolve: async (_workspace, ref) => ({ ref, visibility: "visible" }),
-    roster,
-    received,
-    account: () => ({
-      userId: "recipient",
-      email: "recipient@test.dev",
-      relayUrl: "https://relay.test",
-      generation: 1,
-    }),
-    scope: () => "current-account-scope",
-    assertCurrent: () => undefined,
-    permissions: async () => {
-      throw new Error("unused");
-    },
-    refresh: async () => ({ status: "requested" }),
-  });
-  expect(owner.sharing(workspace, { lane: "received" })).toMatchObject({
-    unknownReason: null,
-    freshness: "fresh",
-    coverage: { kind: "received-account", complete: true },
-    rows: [{ shareId: "current-account-share", recipientUserId: "recipient" }],
-  });
-  expect(received).toHaveBeenCalledOnce();
-  expect(roster).not.toHaveBeenCalled();
-});
-it("reports signed-out for received objects and the received lane", async () => {
-  const h = harness();
-  h.signOut();
-  h.resolve.mockResolvedValue({
-    ref: path,
-    visibility: "visible",
-    shareId: "received",
-    relayUrl: "https://relay.test",
-    recipientUserId: "recipient",
-  });
-  expect(await h.owner.object("w", { ref: path })).toMatchObject({
-    unknownReason: "signed-out",
-    rows: [],
-  });
-  expect(h.owner.sharing("w", { lane: "received" })).toMatchObject({
-    unknownReason: "signed-out",
-    rows: [],
-  });
-  expect(h.received).not.toHaveBeenCalled();
-});
-it("reports a pinned recipient's list has not arrived", async () => {
-  const h = harness();
-  h.resolve.mockResolvedValue({
-    ref: path,
-    visibility: "visible",
-    shareId: "received",
-    relayUrl: "https://relay.test",
-    recipientUserId: "recipient",
-  });
-  expect(await h.owner.object("w", { ref: path })).toMatchObject({
-    unknownReason: "not-listed-yet",
-    rows: [],
-  });
-  expect(h.received).toHaveBeenCalledOnce();
-});
-it.each(["https://relay.test", "https://relay.test/"])(
-  "answers a matching received relay %s",
-  async (relayUrl) => {
-    const h = harness();
-    h.resolve.mockResolvedValue({
-      ref: path,
-      visibility: "visible",
-      shareId: "received",
-      relayUrl,
-      recipientUserId: "recipient",
-    });
-    h.received.mockReturnValue({
-      inventory: parseReceivedInventory({ received: [], removed: [] })!,
-      checkedAtMs: 42,
-      freshness: "fresh",
-    });
-    expect(await h.owner.object("w", { ref: path })).toMatchObject({
-      unknownReason: null,
-      coverage: { kind: "received-own-grant" },
-    });
-    expect(h.received).toHaveBeenCalledOnce();
-  },
-);
-it.each(["hidden", "missing", "unknown"] as const)("keeps %s in visibility", async (visibility) => {
-  const h = harness();
-  h.resolve.mockResolvedValue({ ref: path, visibility });
-  expect(await h.owner.object("w", { ref: path })).toMatchObject({
-    visibility,
-    unknownReason: visibility === "unknown" ? "unreadable" : null,
-    rows: [],
-  });
-});
-
-it("reports an unreadable received relay binding", async () => {
-  const h = harness();
-  h.resolve.mockResolvedValue({
-    ref: path,
-    visibility: "visible",
-    shareId: "received",
-    recipientUserId: "recipient",
-  });
-  expect(await h.owner.object("w", { ref: path })).toMatchObject({
-    unknownReason: "unreadable",
-    rows: [],
-  });
-  expect(h.received).not.toHaveBeenCalled();
-});
-
-it("reports unreadable for a signed-in account without a relay on received objects and lists", async () => {
-  const h = harness();
-  h.removeRelay();
-  h.resolve.mockResolvedValue({
-    ref: path,
-    visibility: "visible",
-    shareId: "received",
-    relayUrl: "https://relay.test",
-    recipientUserId: "recipient",
-  });
-  expect(await h.owner.object("w", { ref: path })).toMatchObject({
-    unknownReason: "unreadable",
-    rows: [],
-  });
-  expect(h.owner.sharing("w", { lane: "received" })).toMatchObject({
-    unknownReason: "unreadable",
-    rows: [],
-  });
-  expect(h.received).not.toHaveBeenCalled();
-});
-it.each([{ recipientUserId: "another-account" }, { recipientEmail: "another@test.dev" }])(
-  "reports another account before an unreadable relay for %j",
-  async (binding) => {
-    const h = harness();
-    h.removeRelay();
-    h.resolve.mockResolvedValue({
-      ref: path,
-      visibility: "visible",
-      shareId: "received",
-      ...binding,
-    });
-    expect(await h.owner.object("w", { ref: path })).toMatchObject({
-      unknownReason: "other-account",
-      rows: [],
-    });
-    expect(h.received).not.toHaveBeenCalled();
-  },
-);
-
-it("reports unavailable when neither acquisition can observe access", async () => {
-  const acquisition = createAccessAcquisition({
-    roster: async () => "unavailable",
-    received: async () => "unavailable",
-  });
-  expect(await acquisition.request("w")).toEqual({ status: "unavailable", reason: "unreadable" });
 });

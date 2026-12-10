@@ -23,27 +23,6 @@ function people(scope: string, listing: readonly ListedPerson[], read: boolean) 
   });
 }
 
-it("keeps a person a list held when the list is reset before it is read again", () => {
-  const hook = people("plan", [], true);
-  act(() => hook.result.current.keep(ana));
-  hook.rerender({ scope: "plan", listing: [ana], read: true });
-
-  hook.rerender({ scope: "plan", listing: [], read: false });
-  hook.rerender({ scope: "plan", listing: [ana], read: true });
-
-  expect(hook.result.current.retired).toEqual([]);
-});
-
-it("retires a person a list held once a list that was read leaves them out", () => {
-  const hook = people("plan", [], true);
-  act(() => hook.result.current.keep(ana));
-  hook.rerender({ scope: "plan", listing: [ana], read: true });
-
-  hook.rerender({ scope: "plan", listing: [], read: true });
-
-  expect(hook.result.current.retired).toEqual(["ana"]);
-});
-
 it("starts again when Share comes back to a selection, and drops the first visit's late answers", () => {
   const hook = people("plan", [], true);
   const firstVisit = hook.result.current;

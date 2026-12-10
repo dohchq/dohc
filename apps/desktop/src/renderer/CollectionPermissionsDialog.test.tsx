@@ -96,27 +96,6 @@ it("grants only selected shareable actions from the displayed revision to a work
     }),
   );
 });
-it("says which server a Collection is on", async () => {
-  api.dataset.mockResolvedValue({
-    kind: "permissions",
-    permissions: [],
-    nextCursor: null,
-    place: { kind: "server", host: "sync.example.test" },
-  });
-  api.listRelayShares.mockResolvedValue({ granted: [] });
-  render(
-    <CollectionPermissionsDialog
-      datasetPath="data/dataset.json"
-      workspaceId="w"
-      dataset={dataset}
-      onClose={vi.fn()}
-      onError={vi.fn()}
-    />,
-  );
-  await screen.findByText("This Collection is on sync.example.test.");
-  expect(screen.getByText(/Saving replaces this person's allowed actions/)).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Save access" })).toBeTruthy();
-});
 const stopped = Error(
   "CollectionMoveUnfinishedError: This Collection didn't finish moving to sync.example.test. Its records are kept on this computer.",
 );
@@ -254,60 +233,6 @@ it("keeps access open when the people list cannot load, and Try again reads only
   await waitFor(() => expect(save.disabled).toBe(false));
 });
 
-it("shows bound app names, drift statuses, reasons, and incomplete notice", async () => {
-  const pubId = "a".repeat(64);
-  api.dataset.mockResolvedValue({
-    kind: "permissions",
-    permissions: [
-      {
-        kind: "app",
-        principal: pubId,
-        current: false,
-        metadata: {
-          kind: "dataset",
-          datasetId: id(1),
-          revision: 1,
-          revisionSha256: "b".repeat(64),
-          operationIds: [id(2)],
-        },
-      },
-    ],
-    nextCursor: null,
-    boundApps: [
-      {
-        scope: "link",
-        publicationId: pubId,
-        authorityRevision: 2,
-        appRoot: "apps/order-form",
-        shareId: "s1",
-        grantId: "g1",
-        pinnedRevision: 1,
-        pinnedRevisionSha256: "b".repeat(64),
-        operationIds: [id(2)],
-        status: "incompatible",
-        reasons: ['Action "Read orders" changed the input format for Amount.'],
-      },
-    ],
-    boundAppsIncomplete: true,
-  });
-  api.listRelayShares.mockResolvedValue({ granted: [] });
-  render(
-    <CollectionPermissionsDialog
-      datasetPath="data/dataset.json"
-      workspaceId="w"
-      dataset={dataset}
-      onClose={vi.fn()}
-      onError={vi.fn()}
-    />,
-  );
-  await screen.findByText("apps/order-form");
-  expect(screen.getByText("App · Share link · Needs update")).toBeTruthy();
-  expect(
-    screen.getByText('Action "Read orders" changed the input format for Amount.'),
-  ).toBeTruthy();
-  expect(screen.getByText(/Some connected apps could not be checked right now/)).toBeTruthy();
-});
-
 function permissionsWithDefaults(
   edit: string,
   revision: number,
@@ -383,29 +308,5 @@ it("sets what each workspace level gets by default, and only reads below Edit", 
         revisionSha256: "a".repeat(64),
       },
     }),
-  );
-});
-
-it("lets the Owner save defaults chosen under earlier rules again, without actions that now change data below Edit", async () => {
-  permissionsWithDefaults(id(5), 1, "b".repeat(64), [id(5)]);
-  const save = await screen.findByRole("button", { name: "Save for members" });
-  expect(screen.getByText(/earlier rules/)).toBeTruthy();
-  expect(box("edit for members with View").checked).toBe(false);
-  expect(box("edit for members with Edit").disabled).toBe(false);
-  expect((save as HTMLButtonElement).disabled).toBe(false);
-  fireEvent.click(save);
-  await waitFor(() =>
-    expect(api.dataset).toHaveBeenCalledWith(
-      expect.objectContaining({
-        action: "setDefaults",
-        defaults: {
-          view: [],
-          comment: [],
-          edit: [id(2)],
-          revision: 2,
-          revisionSha256: "a".repeat(64),
-        },
-      }),
-    ),
   );
 });

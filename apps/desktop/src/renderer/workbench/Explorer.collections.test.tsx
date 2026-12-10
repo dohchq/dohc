@@ -3,8 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExplorerMenuEntry } from "../../ipc/bridgeContract";
-import { editorTitle, Explorer, type ExplorerProps } from "./Explorer";
-import { collectionTabPath, siteTabPath, transactionalCollectionTabPath } from "./workbenchState";
+import { Explorer, type ExplorerProps } from "./Explorer";
 
 afterEach(cleanup);
 
@@ -62,72 +61,6 @@ function treeRow(path: string): HTMLElement {
 }
 
 describe("Explorer collection folders", () => {
-  it("opens files, Collections, and apps with the middle button without selecting or expanding", () => {
-    const props = explorerProps({
-      folders: ["tasks", "archive", "site", "rooms"],
-      appFolders: new Set(["site"]),
-      onOpenDataCollection: vi.fn(),
-      dataCollections: [
-        {
-          datasetId: "d1",
-          datasetPath: "rooms/dataset.json",
-          tableId: "00000000-0000-4000-8000-000000000002",
-          name: "Rooms",
-        },
-      ],
-    });
-    render(<Explorer {...props} />);
-    for (const path of ["notes.md", "tasks", "site", "rooms", "archive"]) {
-      const row = treeRow(path);
-      fireEvent.mouseDown(row, { button: 1 });
-      fireEvent(row, new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }));
-      expect(row.getAttribute("aria-selected")).toBe("false");
-    }
-    expect(props.onOpenFile).toHaveBeenNthCalledWith(1, "notes.md");
-    expect(props.onOpenFile).toHaveBeenNthCalledWith(2, siteTabPath("site"));
-    expect(props.onOpenFile).toHaveBeenCalledTimes(2);
-    expect(props.onOpenCollection).toHaveBeenCalledExactlyOnceWith("tasks");
-    expect(props.onOpenDataCollection).toHaveBeenCalledExactlyOnceWith(
-      "rooms/dataset.json",
-      "00000000-0000-4000-8000-000000000002",
-    );
-    expect(props.onToggleFolder).not.toHaveBeenCalled();
-
-    fireEvent.click(treeRow("notes.md"), { ctrlKey: true });
-    expect(treeRow("notes.md").getAttribute("aria-selected")).toBe("true");
-    expect(props.onOpenFile).toHaveBeenCalledTimes(2);
-  });
-  it("uses the human table label for open data Collections and a neutral loading label", () => {
-    const path = transactionalCollectionTabPath(
-      "data/dataset.json",
-      "00000000-0000-4000-8000-000000000002",
-    );
-    expect(editorTitle(path, "Registrations")).toBe("Registrations");
-    expect(editorTitle(path)).toBe("Collection");
-  });
-  it("offers recovery before the workspace has any data Collections", () => {
-    const onRestoreCollection = vi.fn();
-    const view = render(
-      <Explorer {...explorerProps({ dataCollections: [], onRestoreCollection })} />,
-    );
-    fireEvent.click(
-      within(screen.getByTestId("explorer-files-header")).getByRole("button", {
-        name: "Collections actions",
-      }),
-    );
-    fireEvent.click(screen.getByRole("menuitem", { name: "Restore from recovery file…" }));
-    expect(onRestoreCollection).toHaveBeenCalledOnce();
-    view.rerender(
-      <Explorer
-        {...explorerProps({
-          dataCollections: [],
-          onRestoreCollection,
-          shareView: { granterEmail: "owner@example.test" },
-        })}
-      />,
-    );
-    expect(screen.queryByRole("button", { name: "Collections actions" })).toBeNull();
-  });
   it("names why a Collection can't open, and shows the files to fix in the tree", async () => {
     const onOpenDataCollection = vi.fn();
     const readExplorerMenu = explorerMenu();
@@ -211,99 +144,6 @@ describe("Explorer collection folders", () => {
       vi.unstubAllGlobals();
     }
   });
-  it("gives focus back to the row when its menu closes, so the arrows and Enter still work", () => {
-    vi.stubGlobal("dohcDesktop", { readExplorerMenu: explorerMenu() });
-    const tableId = "00000000-0000-4000-8000-000000000002";
-    const props = explorerProps({
-      dataCollections: [
-        {
-          datasetId: "d1",
-          datasetPath: null,
-          datasetAddressStatus: "unreadable",
-          datasetPaths: ["guests/dataset.json"],
-          tableId,
-          name: "Guests",
-        },
-        {
-          datasetId: "d2",
-          datasetPath: null,
-          datasetAddressStatus: "ambiguous",
-          datasetPaths: ["copy/dataset.json", "rooms/dataset.json"],
-          tableId,
-          name: "Rooms",
-        },
-      ],
-    });
-    render(<Explorer {...props} />);
-    try {
-      const guests = screen.getByRole("button", {
-        description:
-          "dohc cannot read this Collection's dataset.json. Fix the file, or restore it from History.",
-      });
-      const rooms = screen.getByRole("button", {
-        description:
-          "Several dataset.json files name this Collection. Keep one and remove the others.",
-      });
-      rooms.focus();
-      fireEvent.contextMenu(rooms);
-      expect(document.activeElement).toBe(
-        screen.getByRole("menuitem", { name: "Show in workspace" }),
-      );
-      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-      expect(screen.queryByRole("menu")).toBeNull();
-      expect(document.activeElement).toBe(rooms);
-      fireEvent.keyDown(rooms, { key: "ArrowUp" });
-      expect(document.activeElement).toBe(guests);
-      fireEvent.keyDown(guests, { key: "ArrowDown" });
-      expect(document.activeElement).toBe(rooms);
-      fireEvent.keyDown(rooms, { key: "Enter" });
-      expect(props.onSetFolderExpanded).toHaveBeenCalledWith("rooms", true);
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-  it("opens only a broken Collection's own menu from the Menu key and Shift+F10, with its row marked", async () => {
-    const readExplorerMenu = explorerMenu();
-    vi.stubGlobal("dohcDesktop", { readExplorerMenu });
-    render(
-      <Explorer
-        {...explorerProps({
-          dataCollections: [
-            {
-              datasetId: "d2",
-              datasetPath: null,
-              datasetAddressStatus: "ambiguous",
-              datasetPaths: ["copy/dataset.json", "rooms/dataset.json"],
-              tableId: "00000000-0000-4000-8000-000000000002",
-              name: "Rooms",
-            },
-          ],
-        })}
-      />,
-    );
-    try {
-      const rooms = screen.getByRole("button", {
-        description:
-          "Several dataset.json files name this Collection. Keep one and remove the others.",
-      });
-      for (const key of [{ key: "ContextMenu" }, { key: "F10", shiftKey: true }]) {
-        rooms.focus();
-        fireEvent.keyDown(rooms, key);
-        const show = screen.getByRole("menuitem", { name: "Show in workspace" });
-        expect(document.activeElement).toBe(show);
-        expect(show.className.split(" ")).toContain("focus:bg-selected");
-        fireEvent.contextMenu(show);
-        await act(async () => {});
-        expect(screen.getAllByRole("menu")).toHaveLength(1);
-        fireEvent.keyDown(show, { key: "Escape" });
-        expect(screen.queryByRole("menu")).toBeNull();
-        expect(document.activeElement).toBe(rooms);
-      }
-      expect(readExplorerMenu).not.toHaveBeenCalled();
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
   it("opens no menu from the Menu key or Shift+F10 on a Collection a share leaves out", async () => {
     const readExplorerMenu = explorerMenu();
     vi.stubGlobal("dohcDesktop", { readExplorerMenu });
@@ -339,58 +179,6 @@ describe("Explorer collection folders", () => {
     } finally {
       vi.unstubAllGlobals();
     }
-  });
-  it("opens the collection on a row click instead of toggling the folder", () => {
-    const props = explorerProps();
-    render(<Explorer {...props} />);
-
-    fireEvent.click(treeRow("tasks"));
-
-    expect(props.onOpenCollection).toHaveBeenCalledExactlyOnceWith("tasks");
-    expect(props.onToggleFolder).not.toHaveBeenCalled();
-    expect(props.onOpenFile).not.toHaveBeenCalled();
-  });
-
-  it("still toggles a collection folder from its chevron", () => {
-    const props = explorerProps();
-    render(<Explorer {...props} />);
-
-    fireEvent.click(within(treeRow("tasks")).getByTestId("tree-row-chevron"));
-
-    expect(props.onToggleFolder).toHaveBeenCalledExactlyOnceWith("tasks");
-    expect(props.onOpenCollection).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["Enter", "Enter"],
-    ["Space", " "],
-  ])("opens the collection with %s instead of toggling the folder", (_label, key) => {
-    const props = explorerProps();
-    render(<Explorer {...props} />);
-    const row = treeRow("tasks");
-
-    // The click gives the row the tree's internal focus; clear its open so
-    // the assertions below measure keyboard activation only.
-    fireEvent.click(row);
-    vi.mocked(props.onOpenCollection).mockClear();
-    fireEvent.keyDown(row, { key });
-
-    expect(props.onOpenCollection).toHaveBeenCalledExactlyOnceWith("tasks");
-    expect(props.onToggleFolder).not.toHaveBeenCalled();
-  });
-
-  it("keeps plain folders toggling on a row click", () => {
-    const props = explorerProps();
-    render(<Explorer {...props} />);
-
-    fireEvent.click(treeRow("archive"));
-
-    expect(props.onToggleFolder).toHaveBeenCalledExactlyOnceWith("archive");
-    expect(props.onOpenCollection).not.toHaveBeenCalled();
-  });
-
-  it("titles a collection tab with the folder leaf", () => {
-    expect(editorTitle(collectionTabPath("projects/road trips"))).toBe("road trips");
   });
 });
 

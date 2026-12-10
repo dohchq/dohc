@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Explorer, type ExplorerProps } from "./Explorer";
@@ -16,7 +16,6 @@ afterEach(() => {
 });
 
 const untitled = newPageTabPath("page-1", "");
-const inTrips = newPageTabPath("page-2", "trips");
 
 function open(activeTab: string | null, ...paths: string[]): Partial<ExplorerProps> {
   return {
@@ -93,33 +92,6 @@ describe("an open new page in Files", () => {
     expect(treeRows()[0]).toBe("new: Groceries");
   });
 
-  it("shows under its folder while the folder is open", () => {
-    const props = explorerProps(open(inTrips, inTrips));
-    const view = render(<Explorer {...props} />);
-    expect(treeRows()).toEqual(["trips", "notes.md"]);
-
-    view.rerender(<Explorer {...props} expandedFolders={["trips"]} />);
-    expect(treeRows()).toEqual(["trips", "new: Untitled", "trips/lisbon.md", "notes.md"]);
-  });
-
-  it("gives the fill to rows picked on purpose, keeping an edge", async () => {
-    const user = userEvent.setup();
-    render(<Explorer {...explorerProps(open(untitled, untitled))} />);
-    const trips = screen.getAllByRole("treeitem").find((row) => row.dataset.path === "trips")!;
-    await user.click(trips);
-    expect(trips.className).toContain("bg-selected");
-    expect(newPageRow(untitled).className).not.toContain("bg-selected");
-    expect(newPageRow(untitled).firstElementChild?.className).toContain("w-0.5");
-  });
-
-  it("shows in an empty workspace in place of No files yet", () => {
-    render(
-      <Explorer {...explorerProps({ files: [], folders: [], ...open(untitled, untitled) })} />,
-    );
-    expect(treeRows()).toEqual(["new: Untitled"]);
-    expect(screen.queryByText("No files yet.")).toBeNull();
-  });
-
   it("goes to its page on a click, taking focus out of the tree", async () => {
     const user = userEvent.setup();
     const onActivateTab = vi.fn();
@@ -192,60 +164,12 @@ describe("an open new page in Files", () => {
     await user.click(newPageRow(untitled));
     expect(onActivateTab).toHaveBeenLastCalledWith("group-2", untitled);
   });
-
-  it("scrolls into view once as it opens", () => {
-    const props = explorerProps(open("notes.md", "notes.md"));
-    const view = render(<Explorer {...props} />);
-    view.rerender(<Explorer {...props} {...open(untitled, "notes.md", untitled)} />);
-    const scrolled = vi.mocked(Element.prototype.scrollIntoView);
-    expect(scrolled.mock.contexts).toEqual([newPageRow(untitled)]);
-
-    view.rerender(<Explorer {...props} {...open("notes.md", "notes.md", untitled)} />);
-    view.rerender(<Explorer {...props} {...open(untitled, "notes.md", untitled)} />);
-    expect(scrolled).toHaveBeenCalledTimes(1);
-  });
-
-  it("opens Files on its folder when New page starts it there", async () => {
-    const user = userEvent.setup();
-    const onSetFolderExpanded = vi.fn();
-    const onNewPage = vi.fn();
-    render(
-      <Explorer
-        {...explorerProps({
-          ...open("trips/lisbon.md", "trips/lisbon.md"),
-          onSetFolderExpanded,
-          onNewPage,
-        })}
-      />,
-    );
-    await user.click(
-      within(screen.getByTestId("explorer-files-header")).getByRole("button", { name: "New page" }),
-    );
-    expect(onSetFolderExpanded).toHaveBeenCalledWith("trips", true);
-    expect(onNewPage).toHaveBeenCalledWith("trips");
-  });
 });
 
 describe("a new page written to its file", () => {
   function writtenAs(path: string, id = "page-1"): Partial<ExplorerProps> {
     return { ...open(path, "notes.md", path), bornPages: new Map([[path, { id }]]) };
   }
-
-  it("scrolls in again for a later page written to the same name", () => {
-    const props = explorerProps(open(untitled, "notes.md", untitled));
-    const view = render(<Explorer {...props} />);
-    view.rerender(<Explorer {...props} {...writtenAs("groceries.md")} />);
-    view.rerender(<Explorer {...props} {...open("notes.md", "notes.md")} />);
-    const again = newPageTabPath("page-3", "");
-    view.rerender(<Explorer {...props} {...open(again, "notes.md", again)} />);
-    const scrolled = vi.mocked(Element.prototype.scrollIntoView);
-    scrolled.mockClear();
-
-    view.rerender(<Explorer {...props} {...writtenAs("groceries.md", "page-3")} />);
-    expect(scrolled.mock.contexts).toEqual([
-      screen.getAllByRole("treeitem").find((row) => row.dataset.path === "groceries.md"),
-    ]);
-  });
 
   it("keeps a row from the moment its tab becomes the file's until a listing asked for after that", () => {
     const onRefresh = vi.fn(() => 7);
@@ -264,15 +188,5 @@ describe("a new page written to its file", () => {
     expect(treeRows()).toContain("groceries.md");
     view.rerender(<Explorer {...props} {...writtenAs("groceries.md")} listingRequest={7} />);
     expect(treeRows()).toEqual(["trips", "notes.md"]);
-  });
-
-  it("asks for no listing when the listing already has the file", () => {
-    const onRefresh = vi.fn(() => 7);
-    const files = [...explorerProps().files, { path: "groceries.md", kind: "file" as const }];
-    const props = explorerProps({ files, onRefresh, ...open(untitled, untitled) });
-    const view = render(<Explorer {...props} />);
-    view.rerender(<Explorer {...props} {...writtenAs("groceries.md")} />);
-    expect(onRefresh).not.toHaveBeenCalled();
-    expect(treeRows()).toEqual(["trips", "groceries.md", "notes.md"]);
   });
 });

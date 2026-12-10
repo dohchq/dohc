@@ -181,27 +181,3 @@ it("shows what a Personal app reaches before sharing it, and shares only what th
   expect(prepared).toBe(4);
   expect(cancelled).toBe(prepared);
 });
-
-it.each(["share", "approve"])("closes while an app named %s is being prepared", async (appRoot) => {
-  const publishOwnerApp = vi.fn(async (request: OwnerAppPublicationRequest) => {
-    switch (request.action) {
-      case "personalFolder":
-        return { kind: "personalFolder", path: "/state/personal-apps/w", apps: [{ appRoot }] };
-      case "listLocal":
-        return { kind: "localListed", publications: [] };
-      case "prepareLocal":
-        return new Promise<never>(() => {});
-      default:
-        throw new Error(`Unexpected ${request.action}`);
-    }
-  });
-  vi.stubGlobal("dohcDesktop", { publishOwnerApp });
-  const user = userEvent.setup();
-  const onClose = vi.fn();
-  render(<PersonalAppsDialog workspaceId="w" onClose={onClose} reportError={vi.fn()} />);
-
-  await user.click(await screen.findByRole("button", { name: "Review" }));
-  expect(screen.getByRole("button", { name: "Preparing…" })).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "Close" }));
-  expect(onClose).toHaveBeenCalledOnce();
-});

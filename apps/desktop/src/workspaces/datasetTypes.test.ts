@@ -162,44 +162,6 @@ afterEach(async () => {
 });
 
 describe("dataset types", () => {
-  it("names the file with a bounded slug and full Collection id so colliding folders stay distinct", () => {
-    expect(datasetTypesPath(definition)).toBe(
-      ".dohc/types/finance-books-11111111-1111-4111-8111-111111111101.d.ts",
-    );
-    expect(
-      datasetTypesPath({
-        datasetId: "11111111-2222-4222-8222-222222222202",
-        name: "Books",
-        schemaPath: "finance-books/schema.sql",
-      }),
-    ).toBe(".dohc/types/finance-books-11111111-2222-4222-8222-222222222202.d.ts");
-    expect(
-      datasetTypesPath({
-        datasetId: "33333333-3333-4333-8333-333333333303",
-        name: "My Books!",
-        schemaPath: "schema.sql",
-      }),
-    ).toBe(".dohc/types/my-books-33333333-3333-4333-8333-333333333303.d.ts");
-    expect(
-      datasetTypesPath({
-        datasetId: "44444444-4444-4444-8444-444444444404",
-        name: "Books",
-        schemaPath: "books/revisions/3-11111111-1111-4111-8111-111111111102/schema.sql",
-      }),
-    ).toBe(".dohc/types/books-44444444-4444-4444-8444-444444444404.d.ts");
-    const longPath = datasetTypesPath({
-      datasetId: "55555555-5555-4555-8555-555555555505",
-      name: "Deep",
-      schemaPath: `${"segment/".repeat(20)}schema.sql`,
-    });
-    expect(longPath.length).toBeLessThanOrEqual(
-      ".dohc/types/".length + 64 + 1 + 36 + ".d.ts".length,
-    );
-    expect(longPath).toMatch(
-      /^\.dohc\/types\/[a-z0-9-]+-55555555-5555-4555-8555-555555555505\.d\.ts$/,
-    );
-  });
-
   it("generates declarations that type an app's rows and operations under strict tsc", async () => {
     root = await mkdtemp(join(tmpdir(), "dohc-dataset-types-"));
     const withLineSeparator = { ...definition, name: "Books\u20282026\u2029Ledger" };

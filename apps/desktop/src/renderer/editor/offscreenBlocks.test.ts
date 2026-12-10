@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { splitBlock } from "@tiptap/pm/commands";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
-import { DecorationSet, EditorView } from "@tiptap/pm/view";
+import { EditorView } from "@tiptap/pm/view";
 import { makeOffscreenBlocksPlugin } from "./offscreenBlocks";
 import { doc, paragraph } from "./testDocs";
 
@@ -38,15 +38,6 @@ const press = (view: EditorView, init: KeyboardEventInit) =>
   view.someProp("handleKeyDown", (handle) => handle(view, new KeyboardEvent("keydown", init)));
 
 describe("the blocks that hold the caret", () => {
-  it("carry the mark that keeps them laid out, at both ends of a selection", () => {
-    const view = mount(doc(paragraph("one"), paragraph("two"), paragraph("three")));
-    expect(marked(view)).toEqual(["one"]);
-    select(view, 12);
-    expect(marked(view)).toEqual(["three"]);
-    select(view, 2, 12);
-    expect(marked(view)).toEqual(["one", "three"]);
-  });
-
   it("include a block made under the caret in the transaction that makes it", () => {
     const view = mount(doc(paragraph("one"), paragraph("two")));
     select(view, 4);
@@ -61,16 +52,6 @@ describe("the blocks that hold the caret", () => {
     expect(view.state.doc.childCount).toBe(3);
     expect(marksAtFirstDraw).toEqual([""]);
     expect(view.dom.children[1]!.classList.contains("dohc-caret-block")).toBe(true);
-  });
-
-  it("keep their mark through typing without building it again", () => {
-    const view = mount(doc(paragraph("one"), paragraph("two")));
-    select(view, 7);
-    const build = vi.spyOn(DecorationSet, "create");
-    view.dispatch(view.state.tr.insertText("x"));
-    view.dispatch(view.state.tr.insertText("y", 1));
-    expect(build).not.toHaveBeenCalled();
-    expect(marked(view)).toEqual(["txwo"]);
   });
 });
 

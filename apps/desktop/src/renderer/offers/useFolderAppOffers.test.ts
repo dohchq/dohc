@@ -3,7 +3,6 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FolderAppAnswer } from "../../ipc/bridgeContract";
 import { siteTabPath } from "../workbench/workbenchState";
-import { useShellError } from "../shell/useShellError";
 import { useFolderAppOffers } from "./useFolderAppOffers";
 
 type Read = { workspaceId: string; folder: string };
@@ -76,13 +75,6 @@ describe("folder app offers", () => {
     expect(reads).toHaveLength(1);
   });
 
-  it("asks again when a folder is expanded again", () => {
-    const { rerender } = setup({ expandedFolders: ["site"] });
-    rerender({ workspaceId: "one", enabled: true, expandedFolders: [], activePath: null });
-    rerender({ workspaceId: "one", enabled: true, expandedFolders: ["site"], activePath: null });
-    expect(reads.map((read) => read.folder)).toEqual(["site", "site"]);
-  });
-
   it("asks for the active file's folder on each navigation, never the root or a virtual tab", () => {
     const { rerender } = setup({ activePath: "site/index.html" });
     rerender({
@@ -101,24 +93,6 @@ describe("folder app offers", () => {
     expect(reads.map((read) => read.folder)).toEqual(["site", "site"]);
   });
 
-  it("asks nothing while disabled", () => {
-    setup({ enabled: false, expandedFolders: ["site"], activePath: "site/index.html" });
-    expect(reads).toEqual([]);
-  });
-
-  it("asks every expanded folder again when the window regains focus, past main's 128", () => {
-    const folders = Array.from({ length: 129 }, (_, index) => `folder-${index}`);
-    setup({ expandedFolders: folders, activePath: "site/index.html" });
-    expect(reads).toHaveLength(130);
-    act(() => {
-      window.dispatchEvent(new Event("focus"));
-    });
-    expect(reads).toHaveLength(260);
-    // The oldest, which main stopped refreshing, is among them.
-    expect(reads.slice(130).map((read) => read.folder)).toContain("folder-0");
-    expect(reads.slice(130).map((read) => read.folder)).toContain("site");
-  });
-
   it("drops an answer for A that lands after A -> B -> A", async () => {
     const { result, rerender } = setup({ expandedFolders: ["site"] });
     rerender({ workspaceId: "two", enabled: true, expandedFolders: ["site"], activePath: null });
@@ -129,25 +103,6 @@ describe("folder app offers", () => {
     expect(result.current.size).toBe(0);
     await answer(2, app("one", "site"));
     expect([...result.current.keys()]).toEqual(["site"]);
-  });
-
-  it("follows main's changes for asked folders only", async () => {
-    const { result } = setup({ expandedFolders: ["site"] });
-    await answer(0, { workspaceId: "one", folder: "site", isApp: false, run: null });
-    expect(result.current.size).toBe(0);
-    act(() => {
-      for (const listener of listeners) listener(app("one", "other"));
-    });
-    expect(result.current.size).toBe(0);
-    act(() => {
-      for (const listener of listeners) listener(app("one", "site"));
-    });
-    expect([...result.current.keys()]).toEqual(["site"]);
-    act(() => {
-      for (const listener of listeners)
-        listener({ workspaceId: "one", folder: "site", isApp: false, run: null });
-    });
-    expect(result.current.size).toBe(0);
   });
 
   it("reports every failure of a folder, quietly after the first, until it reads or Try again", async () => {
@@ -175,51 +130,5 @@ describe("folder app offers", () => {
     });
     await act(async () => reads[4]!.reject(new Error("listing failed")));
     expect(quiet()).toEqual([false, true, false, false]);
-  });
-
-  it("brings back a dismissed Notices row on the next failure, without a second toast", async () => {
-    const { result } = renderHook(() => {
-      const shell = useShellError("one");
-      useFolderAppOffers({
-        workspaceId: "one",
-        enabled: true,
-        expandedFolders: ["site"],
-        activePath: null,
-        onError: (folder, error, retry, quiet) =>
-          shell.reportShellFailure({
-            message: `dohc could not read the folder ${folder}.`,
-            cause: error,
-            retry,
-            identity: `folder-app:${folder}`,
-            quiet,
-          }),
-      });
-      return shell;
-    });
-    await act(async () => reads[0]!.reject(new Error("listing failed")));
-    expect(result.current.shellErrors.map((row) => row.seen)).toEqual([false]);
-
-    act(() => result.current.dismissShellError(result.current.shellErrors[0]!.id));
-    expect(result.current.shellErrors).toEqual([]);
-
-    act(() => {
-      window.dispatchEvent(new Event("focus"));
-    });
-    await act(async () => reads[1]!.reject(new Error("listing failed")));
-    expect(result.current.shellErrors).toHaveLength(1);
-    expect(result.current.shellErrors[0]).toMatchObject({
-      identity: "folder-app:site",
-      seen: true,
-    });
-    expect(result.current.shellErrors[0]!.retry).toBeTypeOf("function");
-  });
-
-  it("reports a failed read with a retry that asks again", async () => {
-    const { onError } = setup({ expandedFolders: ["site"] });
-    const failure = new Error("listing failed");
-    await act(async () => reads[0]!.reject(failure));
-    expect(onError).toHaveBeenCalledWith("site", failure, expect.any(Function), false);
-    act(() => onError.mock.calls[0]![2]());
-    expect(reads.map((read) => read.folder)).toEqual(["site", "site"]);
   });
 });

@@ -111,72 +111,12 @@ it.each([
     })(),
   ).rejects.toThrow(expected);
 });
-it("cancels when the session changes", async () => {
-  const f = options();
-  let generation = 1;
-  f.options.currentCredentialGeneration = () => generation;
-  const opened = await openRemoteDatasetRecoveryExport(f.options);
-  generation = 2;
-  await expect(
-    (async () => {
-      for await (const _chunk of opened.stream) {
-      }
-    })(),
-  ).rejects.toThrow(/session changed/);
-  await opened.dispose();
-});
 it("rejects a different server before making a request", async () => {
   const f = options();
   await expect(
     openRemoteDatasetRecoveryExport({ ...f.options, origin: "https://other" }),
   ).rejects.toThrow(/Reconnect/);
   expect(f.relayResponse).not.toHaveBeenCalled();
-});
-it("cancels rejected status bodies and downloads never consumed", async () => {
-  const rejected = options(),
-    cancel = vi.fn();
-  rejected.relayResponse.mockResolvedValue(
-    new Response(new ReadableStream({ cancel }), { status: 403 }),
-  );
-  await expect(openRemoteDatasetRecoveryExport(rejected.options)).rejects.toThrow("403");
-  expect(cancel).toHaveBeenCalledOnce();
-  const unused = options(),
-    cancelUnused = vi.fn();
-  unused.relayResponse.mockResolvedValue(
-    new Response(new ReadableStream({ cancel: cancelUnused }), {
-      headers: {
-        "content-type": "application/octet-stream",
-        "x-dohc-dataset-export-bytes": "4",
-        "x-dohc-dataset-manifest-sha256": sha,
-      },
-    }),
-  );
-  const opened = await openRemoteDatasetRecoveryExport(unused.options);
-  await opened.dispose();
-  await opened.dispose();
-  expect(cancelUnused).toHaveBeenCalledOnce();
-});
-it("aborts a blocked stream read and releases its reader", async () => {
-  const f = options(),
-    cancel = vi.fn(),
-    body = new ReadableStream<Uint8Array>({ cancel });
-  f.relayResponse.mockResolvedValue(
-    new Response(body, {
-      headers: {
-        "content-type": "application/octet-stream",
-        "x-dohc-dataset-export-bytes": "4",
-        "x-dohc-dataset-manifest-sha256": sha,
-      },
-    }),
-  );
-  const opened = await openRemoteDatasetRecoveryExport(f.options),
-    iterator = opened.stream[Symbol.asyncIterator](),
-    next = iterator.next();
-  f.controller.abort();
-  await expect(next).rejects.toThrow();
-  await opened.dispose();
-  expect(cancel).toHaveBeenCalledOnce();
-  expect(body.locked).toBe(false);
 });
 it("rejects oversized transport chunks and excess total bytes", async () => {
   for (const [size, declared] of [

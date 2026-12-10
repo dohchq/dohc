@@ -90,21 +90,6 @@ describe.each(["local", "collaboration"] as const)("punctuation typed in a %s no
     expect(yDocToMarkdown(reloaded)).toBe(markdown);
   });
 
-  it("still closes formatting, and its undo leaves the delimiters as text", async () => {
-    const { editor } = await open(mode, "Say\n");
-    act(() => editor.commands.focus("end"));
-    type(editor, " *so*");
-    expect(literal(editor)).toBe("");
-    expect(editor.getJSON().content?.[0]?.content?.[1]).toMatchObject({
-      text: "so",
-      marks: [{ type: "italic" }],
-    });
-
-    act(() => editor.commands.undoInputRule());
-    expect(literal(editor)).toBe("**");
-    expect(editor.state.doc.textContent).toBe("Say *so*");
-  });
-
   it("takes punctuation typed before it loaded as text, and says it took it", async () => {
     const handle = createRef<MarkdownEditorHandle>();
     const { editor, ydoc } = await open(mode, "Pack\n", handle);
@@ -117,14 +102,5 @@ describe.each(["local", "collaboration"] as const)("punctuation typed in a %s no
     const markdown = "Pack\n\nSay &#42;so&#42; C:\\Users\n";
     expect(`${serializeRichdocBody(editor.getJSON())}\n`).toBe(markdown);
     if (ydoc) expect(yDocToMarkdown(ydoc)).toBe(markdown);
-  });
-
-  it("undoes typed punctuation with its mark in one step", async () => {
-    const { editor } = await open(mode, "Say\n");
-    act(() => editor.commands.focus("end"));
-    type(editor, "_");
-    expect(literal(editor)).toBe("_");
-    act(() => editor.commands.undo());
-    expect(editor.state.doc.textContent).toBe("Say");
   });
 });

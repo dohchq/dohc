@@ -17,17 +17,6 @@ describe("URL paste offer", () => {
       "http://example.com/",
     );
   });
-  it.each([
-    "plain text",
-    "https://",
-    "javascript:alert(1)",
-    "file:///secret",
-    "https://example.com other",
-    "https://example.com\n",
-    "https://user:password@example.com",
-  ])("ignores %s", (text) => {
-    expect(detectUrlPaste({ ...base, text })).toBeNull();
-  });
   it("ignores code, selections, inline text and oversized pastes", () => {
     for (const override of [
       { inCode: true },

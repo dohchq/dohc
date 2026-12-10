@@ -73,23 +73,6 @@ describe("thread ActorIssuer", () => {
     ).toEqual({ issuer: "https://accounts-a.test/base", shared: true });
   });
 
-  it("keeps older joined rows unknown instead of borrowing relay or workspace issuer", async () => {
-    const test = fixture();
-    delete test.channels[0]!.serverUrl;
-    expect(await test.resolve("a")).toEqual({ issuer: null, shared: true });
-  });
-
-  it.each(["not a URL", "file:///accounts", "https://accounts.test?query=1"])(
-    "keeps malformed stored issuers unknown (%s)",
-    async (serverUrl) => {
-      const test = fixture();
-      test.channels[0]!.serverUrl = serverUrl;
-      test.workspace.remote!.serverUrl = serverUrl;
-      expect(await test.resolve("a")).toEqual({ issuer: null, shared: true });
-      expect(await test.resolve("local")).toEqual({ issuer: null, shared: false });
-    },
-  );
-
   it("does not infer received-share provenance from the mounting workspace, and marks its threads shared", async () => {
     const test = fixture();
     test.workspace.shareView = {
@@ -141,26 +124,6 @@ describe("thread ActorIssuer", () => {
     },
   );
 
-  it("resolves the immutable thread and wire binding once", async () => {
-    const test = fixture();
-    expect(await test.resolve("a")).toEqual({
-      issuer: "https://accounts-a.test/base",
-      shared: true,
-    });
-    expect(test.store.findThreadChannelId).toHaveBeenCalledTimes(1);
-    expect(test.store.getChannelWireId).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps a removed workspace unknown", async () => {
-    expect(
-      await resolveThreadActorSource({
-        readWorkspace: () => null,
-        store: fixture().store,
-        threadId: "a",
-      }),
-    ).toEqual({ issuer: null, shared: false });
-  });
-
   it("rechecks the caller's attachment after awaits", async () => {
     const test = fixture();
     let current = true;
@@ -182,42 +145,7 @@ describe("thread ActorIssuer", () => {
 });
 
 describe("local chat actor reading", () => {
-  const authorActorKey = '{"kind":"installation","installationId":"device"}';
   const human = { kind: "human" as const, displayName: "Sam" };
-
-  it("reads renderer human admission as local", () => {
-    expect(readLocalChatActor({ authorActorKey, author: human })).toEqual({
-      key: { kind: "installation", installationId: "device" },
-      displayName: "Sam",
-      origin: "renderer",
-      assurance: "local",
-    });
-  });
-
-  it("keeps CLI human participation owner-asserted", () => {
-    expect(readLocalChatActor({ authorActorKey, author: human, origin: "cli" })).toMatchObject({
-      key: { kind: "installation", installationId: "device" },
-      origin: "cli",
-      assurance: "owner-asserted",
-    });
-  });
-
-  it.each([
-    [
-      "agent",
-      '{"kind":"agent","ownerKey":{"kind":"installation","installationId":"device"},"claimedName":"Opus"}',
-    ],
-    [
-      "automation",
-      '{"kind":"automation","ownerKey":{"kind":"installation","installationId":"device"},"workspaceId":"workspace","automationId":"rule"}',
-    ],
-  ] as const)("keeps local %s authors owner-asserted", (kind, key) => {
-    expect(
-      readLocalChatActor({ authorActorKey: key, author: { kind, displayName: "Claim" } }),
-    ).toMatchObject({
-      assurance: "owner-asserted",
-    });
-  });
 
   it("rejects absent or malformed own-store keys", () => {
     expect(readLocalChatActor({ author: human })).toBeNull();

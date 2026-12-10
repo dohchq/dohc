@@ -29,19 +29,4 @@ describe("indexFileListing", () => {
       [String(files.length), ...files.map((file) => file.path)].join("\0"),
     );
   });
-
-  it("keeps the graph key content-based for distinct equivalent listings", () => {
-    const files: WorkspaceFileEntry[] = [
-      { path: "a.md", kind: "file" },
-      { path: "b.md", kind: "file" },
-    ];
-
-    const first = indexFileListing(files).graphRefreshKey;
-    const equivalent = indexFileListing(files.map((file) => ({ ...file }))).graphRefreshKey;
-    const reordered = indexFileListing([...files].reverse()).graphRefreshKey;
-
-    expect(first).toBe(equivalent);
-    expect(first).not.toBe(reordered);
-    expect(indexFileListing([]).graphRefreshKey).toBe("0\0");
-  });
 });

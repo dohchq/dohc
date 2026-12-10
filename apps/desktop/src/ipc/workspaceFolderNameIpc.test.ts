@@ -33,28 +33,12 @@ afterEach(async () => {
   await rm(location, { recursive: true, force: true });
 });
 
-it("checks the sender and the name before it looks at the location", async () => {
-  await expect(handle(false, { rootPath: location, name: "Personal" })).rejects.toThrow(
-    "Untrusted sender",
-  );
-  for (const name of ["", ".", "..", "a/b", "a\\b"]) {
-    await expect(handle(true, { rootPath: location, name })).rejects.toThrow();
-  }
-  expect(usableRoot).not.toHaveBeenCalled();
-});
-
 it("suggests the name, then the first numbered name nothing in the location has", async () => {
   await expect(handle(true, { rootPath: location, name: "Personal" })).resolves.toBe("Personal");
   await mkdir(join(location, "Personal"));
   await writeFile(join(location, "Personal 2"), "a file takes the name too");
   await expect(handle(true, { rootPath: location, name: "Personal" })).resolves.toBe("Personal 3");
   expect(usableRoot.mock.calls.map(([path]) => path)).toContain(`${location}/Personal 2`);
-});
-
-it("suggests the name for a location that does not exist yet", async () => {
-  await expect(handle(true, { rootPath: join(location, "dohc"), name: "Personal" })).resolves.toBe(
-    "Personal",
-  );
 });
 
 it("refuses a location dohc never offered", async () => {

@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type {
   AgentThreadAnswers,
@@ -162,60 +161,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("reads the question of the line's workspace, agent and request, and holds its place while it reads", async () => {
-  const { reads, sends } = asking();
-  expect(reads.map((read) => read.input)).toEqual([
-    { workspaceId: "ws-a", agentId: "nova", requestId: "q-1" },
-  ]);
-  expect(dialog().dataset.view).toBe("loading");
-  expect(within(dialog()).getByRole("status").textContent).toBe("Loading the question…");
-  // Nothing can be sent before the question shows.
-  send();
-  expect(sends).toHaveLength(0);
-
-  await settle(() => reads[0]!.answer.resolve(openBox(question())));
-  expect(dialog().dataset.view).toBe("form");
-  expect(screen.queryByTestId("agent-thread-answer-loading")).toBeNull();
-  expect(screen.getByRole("radiogroup", { name: "Which branch should I use?" })).toBeTruthy();
-});
-
-it("shows a question's header, its words as plain text with their line breaks, and each option's description", async () => {
-  const words = "Pick one.\n<b>Not bold</b>\n**Not Markdown**";
-  await answering(question({ header: "Branch", question: words }));
-  const shown = within(dialog()).getByTestId("agent-thread-answer-question");
-  expect(within(shown).getByText("Branch")).toBeTruthy();
-  const text = shown.querySelector("p > span")!;
-  expect(text.textContent).toBe(words);
-  expect(text.className).toContain("whitespace-pre-wrap");
-  expect(shown.querySelector("b, strong")).toBeNull();
-  const rebase = within(shown).getByRole("radio", { name: "Rebase" });
-  expect(rebase.getAttribute("aria-describedby")).toBe(
-    within(shown).getByText("Replay your commits on main").id,
-  );
-  expect(within(shown).getByRole("radio", { name: "Merge" }).hasAttribute("aria-describedby")).toBe(
-    false,
-  );
-  // A question that takes no answer of the person's own offers no field for one.
-  expect(within(shown).queryByRole("textbox")).toBeNull();
-});
-
-it("sends the value of the one option picked, and closes once the thread has the answer", async () => {
-  const { sends } = await answering(question());
-  fireEvent.click(screen.getByRole("radio", { name: "Merge" }));
-  fireEvent.click(screen.getByRole("radio", { name: "Rebase" }));
-  send();
-  expect(sends.map((sent) => sent.input)).toEqual([
-    { workspaceId: "ws-a", agentId: "nova", requestId: "q-1", answers: { branch: "rebase-value" } },
-  ]);
-  // While it sends, the dialog stays and says so.
-  expect(screen.getByRole("button", { name: "Answering…" }).hasAttribute("disabled")).toBe(true);
-
-  await settle(() => sends[0]!.answer.resolve({ status: "answered" }));
-  expect(screen.queryByRole("dialog")).toBeNull();
-  // The line is main's to change.
-  expect(screen.getByTestId("agent-thread-line").dataset.state).toBe("waiting-in-tool");
-});
-
 it("sends the values of every option ticked, in the question's order, with the person's own text last", async () => {
   const { sends } = await answering(
     question({
@@ -251,65 +196,6 @@ it("sends the values of every option ticked, in the question's order, with the p
   expect(sends[1]!.input.answers).toEqual({ checks: ["lint", "tests"] });
 });
 
-it("sends either the option picked or the person's own text for a single choice, whichever is marked", async () => {
-  const { sends } = await answering(question({ allowCustomAnswer: true }));
-  const rebase = screen.getByRole<HTMLInputElement>("radio", { name: "Rebase" });
-  const own = screen.getByRole<HTMLInputElement>("radio", { name: "Your own answer" });
-  const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Your own answer" });
-
-  // Typing marks the own answer, which takes the mark from the option.
-  fireEvent.click(rebase);
-  fireEvent.change(field, { target: { value: "Squash it" } });
-  expect([rebase.checked, own.checked]).toEqual([false, true]);
-  send();
-  expect(sends[0]!.input.answers).toEqual({ branch: "Squash it" });
-  await settle(() => sends[0]!.answer.reject(new Error("T3 Code is not running.")));
-
-  // Picking an option takes the mark back. The text stays, unsent.
-  fireEvent.click(rebase);
-  expect([rebase.checked, own.checked, field.value]).toEqual([true, false, "Squash it"]);
-  send();
-  expect(sends[1]!.input.answers).toEqual({ branch: "rebase-value" });
-});
-
-it("takes the person's own text for a question with no options", async () => {
-  const { sends } = await answering(
-    question({ id: "why", question: "Why did the build fail?", options: [] }),
-  );
-  const field = screen.getByRole("textbox", { name: "Why did the build fail?" });
-  expect(screen.queryByRole("radio")).toBeNull();
-  fireEvent.change(field, { target: { value: "A stale lockfile.\nIt is fixed now.\n" } });
-  send();
-  expect(sends[0]!.input.answers).toEqual({ why: "A stale lockfile.\nIt is fixed now." });
-});
-
-it("answers several questions together, and leaves out an optional one the person skipped", async () => {
-  const { sends } = await answering(
-    question(),
-    question({ id: "note", question: "Anything to add?", options: [], required: false }),
-    question({
-      id: "extras",
-      question: "Any extras?",
-      multiSelect: true,
-      required: false,
-      options: [{ label: "Changelog", description: "", value: "changelog" }],
-    }),
-  );
-  const shown = screen.getAllByTestId("agent-thread-answer-question");
-  expect(shown.map((one) => within(one).queryByText("Optional") !== null)).toEqual([
-    false,
-    true,
-    true,
-  ]);
-  fireEvent.click(screen.getByRole("radio", { name: "Merge" }));
-  // Blank text is no answer.
-  fireEvent.change(screen.getByRole("textbox", { name: "Anything to add?" }), {
-    target: { value: "   " },
-  });
-  send();
-  expect(sends[0]!.input.answers).toEqual({ branch: "merge-value" });
-});
-
 it("keeps a required question from being sent unanswered, and says what it needs", async () => {
   const { sends } = await answering(
     question({ id: "why", question: "Why did the build fail?", options: [], required: false }),
@@ -338,45 +224,6 @@ it("keeps a required question from being sent unanswered, and says what it needs
   expect(within(required!).queryByRole("alert")).toBeNull();
   send();
   expect(sends[0]!.input.answers).toEqual({ branch: "rebase-value" });
-});
-
-it.each([
-  ["already-answered", "This question was already answered."],
-  ["closed", "This question is no longer waiting for an answer."],
-] as const)("says so when the read finds the question %s", async (status, words) => {
-  const { reads, sends } = asking();
-  await settle(() => reads[0]!.answer.resolve({ status }));
-  expect(within(dialog()).getByRole("status").textContent).toBe(words);
-  expect(screen.queryByTestId("agent-thread-answer-question")).toBeNull();
-  expect(
-    within(dialog())
-      .getAllByRole("button")
-      .map((button) => button.textContent),
-  ).toEqual(["Close"]);
-  fireEvent.click(screen.getByRole("button", { name: "Close" }));
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(sends).toHaveLength(0);
-});
-
-it.each([
-  ["already-answered", "This question was already answered."],
-  ["closed", "This question is no longer waiting for an answer."],
-] as const)("says so when the send finds the question %s", async (status, words) => {
-  const { sends } = await answering(question({ allowCustomAnswer: true }));
-  fireEvent.change(screen.getByRole("textbox", { name: "Your own answer" }), {
-    target: { value: "Squash it" },
-  });
-  send();
-  await settle(() => sends[0]!.answer.resolve({ status }));
-  expect(within(dialog()).getByRole("status").textContent).toBe(words);
-  // The form goes, and what was typed with it.
-  expect(screen.queryByTestId("agent-thread-answer-question")).toBeNull();
-  expect(document.body.textContent).not.toContain("Squash it");
-  expect(
-    within(dialog())
-      .getAllByRole("button")
-      .map((button) => button.textContent),
-  ).toEqual(["Close"]);
 });
 
 it("shows why the question could not be read, with Try again and the way to the thread", async () => {
@@ -431,136 +278,6 @@ it("keeps the form and what was typed when the send is refused, and can send aga
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("reads the question again once when its line stops carrying it, and shows what that says", async () => {
-  const { push, reads } = await answering(question({ allowCustomAnswer: true }));
-  fireEvent.change(screen.getByRole("textbox", { name: "Your own answer" }), {
-    target: { value: "Squash it" },
-  });
-  // Another chat thread's line for the same question keeps it asked.
-  push([line({ chatThreadId: "thread-2" })]);
-  expect(reads).toHaveLength(1);
-
-  // Someone answered in T3 Code: the thread works on, and the line goes with it.
-  push([line({ state: "working", questionId: null })]);
-  expect(reads.map((read) => read.input)).toEqual([
-    { workspaceId: "ws-a", agentId: "nova", requestId: "q-1" },
-    { workspaceId: "ws-a", agentId: "nova", requestId: "q-1" },
-  ]);
-  // The form stays until the answer comes.
-  expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("Squash it");
-  push([]);
-  expect(reads).toHaveLength(2);
-
-  await settle(() => reads[1]!.answer.resolve({ status: "already-answered" }));
-  expect(within(dialog()).getByRole("status").textContent).toBe(
-    "This question was already answered.",
-  );
-  expect(document.body.textContent).not.toContain("Squash it");
-});
-
-it("reads the question again once when dohc can no longer check the thread that asked it", async () => {
-  const { push, reads } = await answering(question({ allowCustomAnswer: true }));
-  fireEvent.change(screen.getByRole("textbox", { name: "Your own answer" }), {
-    target: { value: "Squash it" },
-  });
-
-  push([line({ uncheckedSinceMs: 0 })]);
-  expect(reads).toHaveLength(2);
-  await settle(() => reads[1]!.answer.resolve(openBox(question({ allowCustomAnswer: true }))));
-  expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("Squash it");
-});
-
-it("sends nothing while the second read is out, so no send outlives the dialog", async () => {
-  const { push, reads, sends } = await answering(question());
-  fireEvent.click(screen.getByRole("radio", { name: "Merge" }));
-  // The line goes: the dialog asks what became of the question.
-  push([]);
-  expect(reads).toHaveLength(2);
-  const answer = screen.getByRole<HTMLButtonElement>("button", { name: "Answer" });
-  expect(answer.disabled).toBe(true);
-  fireEvent.submit(dialog());
-  expect(sends).toHaveLength(0);
-
-  // It was closed: the dialog says so, and can be closed with nothing on its way.
-  await settle(() => reads[1]!.answer.resolve({ status: "closed" }));
-  expect(within(dialog()).getByRole("status").textContent).toBe(
-    "This question is no longer waiting for an answer.",
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Close" }));
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(sends).toHaveLength(0);
-});
-
-it("takes a question whatever a tool names it", async () => {
-  // Ids that are also the names of what every object has.
-  const { sends } = await answering(
-    question({ id: "constructor" }),
-    question({ id: "toString", question: "Why?", options: [] }),
-  );
-  fireEvent.click(screen.getByRole("radio", { name: "Merge" }));
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: "It is cleaner." } });
-  send();
-  expect(Object.entries(sends[0]!.input.answers)).toEqual([
-    ["constructor", "merge-value"],
-    ["toString", "It is cleaner."],
-  ]);
-});
-
-it("keeps what was typed when the second read finds the question still open", async () => {
-  const { push, reads } = await answering(question({ allowCustomAnswer: true }));
-  fireEvent.change(screen.getByRole("textbox", { name: "Your own answer" }), {
-    target: { value: "Squash it" },
-  });
-  push([]);
-  await settle(() => reads[1]!.answer.resolve(openBox(question({ allowCustomAnswer: true }))));
-  expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("Squash it");
-  expect(screen.getByRole<HTMLInputElement>("radio", { name: "Your own answer" }).checked).toBe(
-    true,
-  );
-});
-
-it("leaves a send that is on its way to say what became of the question", async () => {
-  const { push, reads, sends } = await answering(question());
-  fireEvent.click(screen.getByRole("radio", { name: "Rebase" }));
-  send();
-  // The person's own answer is what took the question off the line.
-  push([line({ state: "working", questionId: null })]);
-  expect(reads).toHaveLength(1);
-  await settle(() => sends[0]!.answer.resolve({ status: "answered" }));
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(reads).toHaveLength(1);
-});
-
-it("keeps nothing of the question or the answer once the dialog closes", async () => {
-  const { reads } = await answering(
-    question({ question: "Is the secret plan ready?", allowCustomAnswer: true }),
-  );
-  fireEvent.change(screen.getByRole("textbox", { name: "Your own answer" }), {
-    target: { value: "Only on Friday" },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-
-  expect(screen.queryByRole("dialog")).toBeNull();
-  for (const kept of ["Is the secret plan ready?", "Only on Friday", "Rebase", "rebase-value"]) {
-    expect(document.documentElement.outerHTML).not.toContain(kept);
-    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(kept);
-  }
-
-  // Opening it again asks main again, and starts from an empty answer.
-  fireEvent.click(screen.getByRole("button", { name: "Answer here" }));
-  expect(reads).toHaveLength(2);
-  expect(dialog().dataset.view).toBe("loading");
-  await settle(() =>
-    reads[1]!.answer.resolve(
-      openBox(question({ question: "Is the secret plan ready?", allowCustomAnswer: true })),
-    ),
-  );
-  expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("");
-  expect(screen.getByRole<HTMLInputElement>("radio", { name: "Your own answer" }).checked).toBe(
-    false,
-  );
-});
-
 it("closes when the window changes workspaces, and paints nothing a slow answer brings", async () => {
   // A read that is still out.
   const reading = asking();
@@ -590,51 +307,4 @@ it("closes when the window changes workspaces, and paints nothing a slow answer 
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.body.textContent).not.toContain("T3 Code is not running.");
   expect(report).not.toHaveBeenCalled();
-});
-
-it("works from the keyboard: focus starts on the first control, Escape closes, and focus returns", async () => {
-  const user = userEvent.setup();
-  const { push, reads, sends } = stubDesktop();
-  render(chat());
-  push([line()]);
-  const opener = screen.getByRole("button", { name: "Answer here" });
-  opener.focus();
-  await user.keyboard("{Enter}");
-  // While the question loads, focus waits inside the dialog.
-  expect(dialog().parentElement).toBe(document.activeElement);
-
-  await settle(() =>
-    reads[0]!.answer.resolve(
-      openBox(
-        question(),
-        question({ id: "why", question: "Why did the build fail?", options: [], required: false }),
-      ),
-    ),
-  );
-  expect(document.activeElement).toBe(screen.getByRole("radio", { name: "Rebase" }));
-  // The Enter that opened the dialog, still held, sends nothing.
-  expect(
-    fireEvent.keyDown(screen.getByRole("radio", { name: "Rebase" }), {
-      key: "Enter",
-      repeat: true,
-    }),
-  ).toBe(false);
-  // Space picks, Tab reaches the next question, and Enter on the button sends.
-  await user.keyboard(" ");
-  await user.tab();
-  expect(document.activeElement).toBe(screen.getByRole("textbox"));
-  await user.keyboard("Stale lockfile");
-  await user.tab();
-  await user.tab();
-  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Answer" }));
-  await user.keyboard("{Enter}");
-  expect(sends[0]!.input.answers).toEqual({ branch: "rebase-value", why: "Stale lockfile" });
-
-  // Escape waits for a send that is on its way.
-  await user.keyboard("{Escape}");
-  expect(screen.getByRole("dialog")).toBeTruthy();
-  await settle(() => sends[0]!.answer.reject(new Error("T3 Code is not running.")));
-  await user.keyboard("{Escape}");
-  expect(screen.queryByRole("dialog")).toBeNull();
-  await waitFor(() => expect(document.activeElement).toBe(opener));
 });

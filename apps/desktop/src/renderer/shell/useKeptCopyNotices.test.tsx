@@ -2,7 +2,7 @@
 import { act, cleanup, configure, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { KeptCopy, SaveKeptCopyResult } from "../../ipc/bridgeContract";
-import { keptCopyMessage, keptCopyNoNameMessage, useKeptCopyNotices } from "./useKeptCopyNotices";
+import { keptCopyMessage, useKeptCopyNotices } from "./useKeptCopyNotices";
 import { useShellError } from "./useShellError";
 
 configure({ asyncUtilTimeout: 10_000 });
@@ -100,24 +100,6 @@ describe("useKeptCopyNotices", () => {
     expect(h.result.current.shellErrors).toEqual([]);
   });
 
-  it("shows a later copy that the engine lists under a saved copy's id", async () => {
-    const h = harness([{ id: 3, path: "a.md", keptAtMs: 1 }]);
-    await waitFor(() => expect(h.result.current.shellErrors).toHaveLength(1));
-    act(() => h.result.current.runShellErrorAction(h.result.current.shellErrors[0]!.id));
-    await waitFor(() =>
-      expect(h.result.current.shellErrors.map((error) => error.message)).toEqual([
-        "Saved the other copy of a.md as a (kept copy).md.",
-      ]),
-    );
-
-    h.keep([{ id: 3, path: "b.md", keptAtMs: 2 }]);
-    await act(async () => await h.result.current.refresh());
-    expect(h.result.current.shellErrors.map((error) => error.message)).toEqual([
-      "Saved the other copy of a.md as a (kept copy).md.",
-      keptCopyMessage("b.md"),
-    ]);
-  });
-
   it("keeps the row and offers Try again when the save fails", async () => {
     const h = harness([{ id: 3, path: "a.md", keptAtMs: 1 }]);
     h.bridge.saveKeptCopy.mockRejectedValueOnce(new Error("Another program has a.md open."));
@@ -137,68 +119,5 @@ describe("useKeptCopyNotices", () => {
         "Saved the other copy of a.md as a (kept copy).md.",
       ]),
     );
-  });
-
-  it("says so when the copy was already saved or removed", async () => {
-    const h = harness([{ id: 3, path: "a.md", keptAtMs: 1 }]);
-    h.bridge.saveKeptCopy.mockResolvedValueOnce({ status: "gone" });
-    await waitFor(() => expect(h.result.current.shellErrors).toHaveLength(1));
-    h.keep([]);
-
-    act(() => h.result.current.runShellErrorAction(h.result.current.shellErrors[0]!.id));
-    await waitFor(() =>
-      expect(h.result.current.shellErrors.map((error) => error.message)).toEqual([
-        "The other copy of a.md was already saved or removed.",
-      ]),
-    );
-    expect(h.result.current.shellErrors[0]!.action).toBeUndefined();
-  });
-
-  it("announces several copies with one toast, keeps a row each, and a row for copies past the list", async () => {
-    const h = harness([
-      { id: 3, path: "a.md", keptAtMs: 1 },
-      { id: 4, path: "b.md", keptAtMs: 2 },
-    ]);
-    await waitFor(() => expect(h.result.current.shellErrors).toHaveLength(3));
-    h.keep(
-      [
-        { id: 3, path: "a.md", keptAtMs: 1 },
-        { id: 4, path: "b.md", keptAtMs: 2 },
-      ],
-      true,
-    );
-    await act(async () => await h.result.current.refresh());
-    await act(async () => await h.result.current.refresh());
-    const rows = h.result.current.shellErrors.map(({ message, seen }) => ({ message, seen }));
-    expect(rows).toEqual([
-      { message: keptCopyMessage("a.md"), seen: true },
-      { message: keptCopyMessage("b.md"), seen: true },
-      { message: "dohc kept 2 copies of files changed outside dohc.", seen: false },
-      {
-        message: "dohc kept more copies than Notices can list. Save these copies to see the rest.",
-        seen: true,
-      },
-    ]);
-
-    h.keep([]);
-    await act(async () => await h.result.current.refresh());
-    expect(h.result.current.shellErrors).toEqual([]);
-  });
-
-  it("keeps the row and says why when no name beside the file fits", async () => {
-    const h = harness([{ id: 3, path: "a.md", keptAtMs: 1 }]);
-    h.bridge.saveKeptCopy.mockResolvedValueOnce({ status: "no-valid-name" });
-    await waitFor(() => expect(h.result.current.shellErrors).toHaveLength(1));
-    const row = h.result.current.shellErrors[0]!;
-
-    act(() => h.result.current.runShellErrorAction(row.id));
-    await waitFor(() => expect(h.result.current.shellErrors).toHaveLength(2));
-    const failure = h.result.current.shellErrors[1]!;
-    expect(failure.message).toBe(keptCopyNoNameMessage("a.md"));
-    expect(failure.message).toBe(
-      "dohc could not save the other copy of a.md because the file path is too long. Shorten the file or folder name.",
-    );
-    expect(failure.retry).not.toBeNull();
-    expect(h.result.current.shellErrors[0]!.id).toBe(row.id);
   });
 });

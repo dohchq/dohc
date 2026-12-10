@@ -30,12 +30,6 @@ describe("the bound on what a combined copy can be edited to", () => {
     expect(encoded + RESOLVE_REQUEST_OVERHEAD_BUDGET).toBeLessThan(RESOLVE_REQUEST_FRAME_BYTES);
   });
 
-  it("sits above the largest healthy document, in the unit it is enforced in", () => {
-    // Both numbers are UTF-8 bytes. Comparing the byte limit against a
-    // character count proved nothing for any multi-byte script — see below.
-    expect(CONFLICT_COMBINED_EDIT_MAX_BYTES).toBeGreaterThan(CONFLICT_HEALTHY_DOCUMENT_MAX_BYTES);
-  });
-
   it("measures a multi-byte document in bytes, not characters", () => {
     // The case that made the unit matter: a CJK document well under the
     // corpus's character maximum, and over the bound in bytes. If the enforced

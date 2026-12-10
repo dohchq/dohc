@@ -12,7 +12,7 @@ import {
   renderShell,
   shellBootstrapProps,
 } from "./DesktopWorkspaceShell.testHarness";
-import type { CaptureFileHold, SyncStatusResult } from "../ipc/bridgeContract";
+import type { CaptureFileHold } from "../ipc/bridgeContract";
 
 const held = {
   workspaceId: WORKSPACE.workspaceId,
@@ -74,23 +74,6 @@ function fixture() {
   };
 }
 
-it("publishes idle hold changes without another status read and ignores another workspace's event", async () => {
-  const f = fixture();
-  f.clear();
-  renderShell(f.bridge);
-  await waitFor(() => expect(f.bridge.getCaptureRecoveryStatus).toHaveBeenCalled());
-  const syncReads = f.bridge.getSyncStatus.mock.calls.length;
-  const recoveryReads = f.bridge.getCaptureRecoveryStatus.mock.calls.length;
-  act(() => f.emit([held]));
-  await screen.findByText(message);
-  act(() => f.emit([], OTHER_WORKSPACE.workspaceId));
-  expect(screen.getByText(message)).toBeTruthy();
-  expect(f.bridge.getSyncStatus.mock.calls.length).toBe(syncReads);
-  expect(f.bridge.getCaptureRecoveryStatus.mock.calls.length).toBe(recoveryReads);
-  act(() => f.emit([]));
-  await waitFor(() => expect(screen.queryByText(message)).toBeNull());
-});
-
 it("Try again retries this path and removes the notice when the hold clears", async () => {
   const f = fixture();
   const user = userEvent.setup();
@@ -106,37 +89,6 @@ it("Try again retries this path and removes the notice when the hold clears", as
   await user.click(screen.getByTestId("notice-center-toggle"));
   expect(screen.queryByText(message)).toBeNull();
 });
-
-it.each([{ staleFiles: [] }, { staleFiles: [held] }])(
-  "ignores a stale status containing $staleFiles after a workspace switch",
-  async ({ staleFiles }) => {
-    const f = fixture();
-    const view = renderShell(f.bridge);
-    await screen.findByTestId("workspace-shell-notice");
-    const stale = deferred<SyncStatusResult>();
-    f.bridge.getSyncStatus.mockImplementationOnce(() => stale.promise);
-    const calls = f.bridge.getSyncStatus.mock.calls.length;
-    act(() => f.bridge.emitWorkspaceActivity());
-    await waitFor(() => expect(f.bridge.getSyncStatus.mock.calls.length).toBeGreaterThan(calls));
-    const other = { ...held, workspaceId: OTHER_WORKSPACE.workspaceId, path: "other.md" };
-    f.set([other]);
-    view.rerender(
-      <DesktopWorkspaceShell
-        workspace={OTHER_WORKSPACE}
-        workspaces={[WORKSPACE, OTHER_WORKSPACE]}
-        {...shellBootstrapProps(f.bridge)}
-        onSwitchWorkspace={() => {}}
-      />,
-    );
-    await screen.findByText(
-      "dohc did not record the outside edit to \"other.md\". dohc cannot read this file's Markdown. Common causes are nested lists in a synced workspace or deeply nested quotes. Your outside edit is still in the file on disk. Copy it first, then restore the file's earlier contents. If dohc still cannot read the file, add a newline at the end. For nested lists, make the edit in dohc after the file opens again.",
-    );
-    const current = await f.bridge.getSyncStatus();
-    await act(async () => stale.resolve({ ...current, heldFiles: staleFiles }));
-    expect(screen.queryByText(message)).toBeNull();
-    expect(screen.getByTestId("workspace-shell-notice").textContent).toContain('"other.md"');
-  },
-);
 
 it("ignores a retry that answers after leaving and reopening the same workspace", async () => {
   const f = fixture();

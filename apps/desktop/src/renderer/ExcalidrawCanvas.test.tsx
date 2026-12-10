@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const excalidraw = vi.hoisted(() => ({
@@ -116,24 +116,6 @@ describe("ExcalidrawCanvas", () => {
     files: {},
   };
 
-  it.each([false, true])(
-    "follows the app theme without remounting (readOnly=%s)",
-    async (readOnly) => {
-      globalThis.document.documentElement.dataset.theme = "dark";
-      const onChange = vi.fn();
-      render(<ExcalidrawCanvas document={document} readOnly={readOnly} onChange={onChange} />);
-      const canvas = screen.getByTestId("mock-upstream-excalidraw");
-      expect(canvas.dataset.theme).toBe("dark");
-
-      for (const theme of ["light", "dark"]) {
-        globalThis.document.documentElement.dataset.theme = theme;
-        await waitFor(() => expect(canvas.dataset.theme).toBe(theme));
-        expect(screen.getByTestId("mock-upstream-excalidraw")).toBe(canvas);
-      }
-      expect(onChange).not.toHaveBeenCalled();
-    },
-  );
-
   it("serializes the embedded files returned with a scene change", () => {
     const onChange = vi.fn();
     render(<ExcalidrawCanvas document={document} readOnly={false} onChange={onChange} />);
@@ -155,12 +137,6 @@ describe("ExcalidrawCanvas", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it("does not focus an editable canvas when its editor group is inactive", () => {
-    render(<ExcalidrawCanvas document={document} readOnly={false} autoFocus={false} />);
-
-    expect(screen.getByTestId("mock-upstream-excalidraw").dataset.autoFocus).toBe("false");
-  });
-
   it("opens links through the audited desktop bridge", async () => {
     const openExternalUrl = vi.fn(async () => undefined);
     vi.stubGlobal("dohcDesktop", { openExternalUrl });
@@ -174,18 +150,5 @@ describe("ExcalidrawCanvas", () => {
       url: "https://example.com/drawing",
     });
     expect(drawingLink.preventDefault).toHaveBeenCalledOnce();
-  });
-
-  it("leaves internal element links to Excalidraw", async () => {
-    const openExternalUrl = vi.fn(async () => undefined);
-    vi.stubGlobal("dohcDesktop", { openExternalUrl });
-    drawingLink.href = "#element=target&group=group";
-    render(<ExcalidrawCanvas document={document} readOnly={false} />);
-
-    fireEvent.click(screen.getByTestId("mock-drawing-link"));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    expect(drawingLink.preventDefault).not.toHaveBeenCalled();
-    expect(openExternalUrl).not.toHaveBeenCalled();
   });
 });

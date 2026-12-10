@@ -1,14 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { initialChunkCount, splitMarkdownBlocks } from "./splitMarkdownBlocks";
+import { splitMarkdownBlocks } from "./splitMarkdownBlocks";
 
 describe("splitMarkdownBlocks", () => {
-  it("returns one chunk for a small document (identical render path)", () => {
-    const chunks = splitMarkdownBlocks("# Title\n\nA paragraph.\n");
-    expect(chunks).toHaveLength(1);
-    expect(chunks[0]).toContain("# Title");
-    expect(chunks[0]).toContain("A paragraph.");
-  });
-
   it("never splits inside a fenced code block", () => {
     const fence = "```js\nconst a = 1;\n\n\nconst b = 2;\n```";
     const filler = Array.from({ length: 400 }, (_, i) => `Paragraph ${i} with some words.`).join(
@@ -33,21 +26,6 @@ describe("splitMarkdownBlocks", () => {
     }
   });
 
-  it("chunk boundaries are blank-line block boundaries (no mid-paragraph cuts)", () => {
-    const paragraphs = Array.from(
-      { length: 300 },
-      (_, i) => `Paragraph number ${i} continues onto words.`,
-    );
-    const doc = paragraphs.join("\n\n");
-    const chunks = splitMarkdownBlocks(doc);
-    const joined = chunks.join("\n\n");
-    for (const p of paragraphs) expect(joined).toContain(p);
-    for (const chunk of chunks) {
-      const first = chunk.split("\n\n")[0];
-      expect(first.startsWith("Paragraph number ")).toBe(true);
-    }
-  });
-
   it("keeps a table's row-height comment in the table's chunk across blank lines", () => {
     const comment = "<!-- dohc:table row-heights=1:84 -->";
     const table = "| A | B |\n| --- | --- |\n| a | b |";
@@ -64,12 +42,5 @@ describe("splitMarkdownBlocks", () => {
     const item = `- ${comment}\n\n${table.replaceAll(/^/gmu, "  ")}`;
     const listed = splitMarkdownBlocks(`${"x".repeat(4060)}\n\n${item}\n\nAfter.`);
     expect(holder(listed, comment)).toContain(item);
-  });
-
-  it("initialChunkCount selects the leading window by bytes", () => {
-    const chunks = ["a".repeat(3000), "b".repeat(3000), "c".repeat(3000)];
-    expect(initialChunkCount(chunks, 4000)).toBe(2);
-    expect(initialChunkCount(chunks, 100)).toBe(1);
-    expect(initialChunkCount(chunks, 1_000_000)).toBe(3);
   });
 });

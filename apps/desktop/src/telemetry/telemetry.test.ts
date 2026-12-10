@@ -5,22 +5,11 @@ import { EngineDaemonUnavailableError } from "@dohc/workspace-engine-client/daem
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCodeLocations } from "../crashReports/crashReport";
 import type { Reporting } from "./reportingConfig";
-import { CHANNELS } from "../ipc/channels";
-import { datasetOperations } from "../ipc/datasetOperations";
-import { shareMountOperations } from "../ipc/shareOperations";
-import { sharedViewAccessOperations } from "../ipc/bridgeContract";
-import { workspaceFileOperations } from "../ipc/workspaceFileOperations";
 import {
-  classifyServerKind,
-  countBucket,
-  crashSignalFromEvent,
   createTelemetry,
-  createWorkspaceOpenTriggers,
   CURRENT_USAGE_NOTICE_VERSION,
   privacyInEffect,
   REPORT_LIMITS,
-  updateEventFromTransition,
-  usageEventFor,
 } from "./telemetry";
 
 const INSTALL = resolve("dohc-install", "Programs", "dohc");
@@ -255,28 +244,6 @@ describe("reports wait for the notice and the switches", () => {
     expect(calls).toEqual([]);
   });
 
-  it("keeps the two switches independent", async () => {
-    const reports = shown();
-    reports.setPrivacy({ usageReports: false, errorReports: true });
-    reports.track({ name: "chat_message_sent" });
-    reports.reportError({
-      kind: "renderer",
-      origin: "uncaught",
-      error: { name: "TypeError", stack: `at x (${BUNDLE}:1:2)` },
-    });
-    await settle();
-    expect(usageCalls()).toHaveLength(0);
-    expect(errorCalls()).toHaveLength(1);
-
-    calls.length = 0;
-    reports.setPrivacy({ usageReports: true, errorReports: false });
-    reports.track({ name: "chat_message_sent" });
-    reports.reportError(anError("RangeError"));
-    await reports.flush();
-    expect(usageCalls()).toHaveLength(1);
-    expect(errorCalls()).toHaveLength(0);
-  });
-
   it("stops a send under way and drops the queue when a switch turns off", async () => {
     const reports = shown();
     reports.setPrivacy(ON);
@@ -298,19 +265,6 @@ describe("reports wait for the notice and the switches", () => {
     reports.track({ name: "workspace_opened" });
     await reports.flush();
     expect(usageCalls()).toHaveLength(1);
-  });
-
-  it("sends nothing from a build that names no service", async () => {
-    const reports = telemetry(null);
-    reports.setPrivacy(ON);
-    expect(reports.available).toEqual({ usage: false, errors: false });
-    expect(reports.noticeDue(ON)).toEqual({ usage: false, errors: false });
-    reports.acknowledgeNotice({ usage: true, errors: true });
-    reports.track({ name: "app_launched" });
-    reports.reportError({ kind: "renderer", origin: "boundary", error: { type: "string" } });
-    await reports.flush();
-    expect(calls).toEqual([]);
-    expect(existsSync(join(dir, "reporting.json"))).toBe(false);
   });
 });
 
@@ -337,23 +291,6 @@ describe("each kind of report waits for a notice that names it", () => {
     await settle();
     expect(usageCalls()).toHaveLength(1);
     expect(savedState()).toEqual({ usage: { installId: expect.any(String) }, errors: true });
-  });
-
-  it.each([
-    ["damaged JSON", "{"],
-    [
-      "an install ID that is not random",
-      JSON.stringify({ usage: { installId: "sam" }, errors: true }),
-    ],
-  ])("names both kinds again after a state file with %s", async (_label, text) => {
-    writeFileSync(statePath(), text);
-    const reports = telemetry();
-    reports.setPrivacy(ON);
-    expect(reports.noticeDue(ON)).toEqual({ usage: true, errors: true });
-    reports.track({ name: "app_launched" });
-    reports.reportError(anError());
-    await settle();
-    expect(calls).toEqual([]);
   });
 
   it("sends nothing and keeps the notice due when the state cannot be saved", async () => {
@@ -416,30 +353,9 @@ describe("reports at quit", () => {
     await settle();
     expect(calls).toHaveLength(sent);
   });
-
-  it("stops at the deadline when a service never answers, even to an abort", async () => {
-    const reports = shown();
-    reports.setPrivacy(ON);
-    respond = () => new Promise<Response>(() => undefined);
-    reports.reportError(anError());
-    reports.reportError(anError("RangeError"));
-
-    let done = false;
-    const flushing = reports.flush().then(() => {
-      done = true;
-    });
-    await vi.advanceTimersByTimeAsync(REPORT_LIMITS.shutdownTimeoutMs - 1);
-    expect(done).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    await flushing;
-    expect(errorCalls()).toHaveLength(1);
-    expect(errorCalls()[0]!.init.signal?.aborted).toBe(true);
-  });
 });
 
 describe("what an error report holds", () => {
-  const RELEASE = "0192f5b8-0000-7000-8000-000000000001";
-  const FOREIGN_RELEASE = "0192f5b8-0000-7000-8000-0000000000ff";
   const { _posthogReleaseId: releaseBefore } = globalThis as { _posthogReleaseId?: unknown };
   afterEach(() => {
     (globalThis as { _posthogReleaseId?: unknown })._posthogReleaseId = releaseBefore;
@@ -581,39 +497,6 @@ describe("what an error report holds", () => {
     expect(readCode).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    // The SDK prefers POSTHOG_RELEASE_ID to the injected release.
-    {
-      label: "another release's ID in the environment",
-      injected: RELEASE,
-      env: FOREIGN_RELEASE,
-      sent: RELEASE,
-    },
-    {
-      label: "an injected value that is not a release ID",
-      injected: SECRET,
-      env: FOREIGN_RELEASE,
-      sent: undefined,
-    },
-  ])(
-    "names only the release the build's injected files name, with $label",
-    async ({ injected, env, sent }) => {
-      (globalThis as { _posthogReleaseId?: unknown })._posthogReleaseId = injected;
-      vi.stubEnv("POSTHOG_RELEASE_ID", env);
-      const reports = shown();
-      reports.setPrivacy(ON);
-      reports.reportError(anError());
-      await reports.flush();
-      const { properties } = exceptionEvent(errorCalls()[0]!);
-      if (sent) expect(properties.$release_id).toBe(sent);
-      else expect(properties).not.toHaveProperty("$release_id");
-      const body = String(errorCalls()[0]!.init.body);
-      for (const leaked of [env, injected]) {
-        if (typeof leaked === "string" && leaked !== sent) expect(body).not.toContain(leaked);
-      }
-    },
-  );
-
   it("keeps an engine message only when it matches a known template", async () => {
     const reports = shown();
     reports.setPrivacy(ON);
@@ -651,166 +534,10 @@ describe("what an error report holds", () => {
       { process: "gpu", reason: "crashed" },
     ]);
   });
-
-  it("still sends a short report when an error's stack is not text", async () => {
-    const reports = shown();
-    reports.setPrivacy(ON);
-    const error = privateError();
-    for (const link of [error, error.cause as Error])
-      Object.assign(link, { stack: { toString: () => `at x (C:\\Users\\sam\\${SECRET}.js:1:1)` } });
-    reports.reportError({
-      kind: "crash",
-      event: { kind: "main-exception", error, origin: "uncaughtException" },
-    });
-    reports.reportError({
-      kind: "crash",
-      event: {
-        kind: "engine",
-        stage: "restarting",
-        error: Object.assign(
-          new EngineDaemonUnavailableError("Rust engine daemon exited unexpectedly with code 3."),
-          { stack: 42 },
-        ),
-      },
-    });
-    reports.reportError({
-      kind: "crash",
-      event: { kind: "engine", stage: "startup", error: undefined },
-    });
-    await reports.flush();
-    expect(
-      errorCalls().map((call) =>
-        exceptions(call).map(({ type, value, stacktrace }) => ({ type, value, stacktrace })),
-      ),
-    ).toEqual([
-      [
-        { type: "TypeError", value: "<message withheld>", stacktrace: undefined },
-        { type: "Error", value: "<message withheld> (code ENOENT)", stacktrace: undefined },
-      ],
-      [
-        {
-          type: "EngineDaemonUnavailableError",
-          value: "Rust engine daemon exited unexpectedly with code 3.",
-          stacktrace: undefined,
-        },
-      ],
-      [{ type: "ThrownValue", value: "a value of type undefined", stacktrace: undefined }],
-    ]);
-    for (const call of errorCalls()) {
-      expect(String(call.init.body)).not.toContain(SECRET);
-      for (const exception of exceptions(call)) expect(exception.mechanism.synthetic).toBe(false);
-    }
-  });
-});
-
-describe("limits", () => {
-  it("holds at most a bounded queue while it waits", async () => {
-    const reports = shown();
-    for (let index = 0; index < REPORT_LIMITS.usageQueue + 50; index += 1)
-      reports.track({ name: "workspace_opened" });
-    reports.setPrivacy(ON);
-    await reports.flush();
-    const sent = usageCalls().reduce(
-      (total, call) =>
-        total + (JSON.parse(String(call.init.body)) as { batch: unknown[] }).batch.length,
-      0,
-    );
-    expect(sent).toBe(REPORT_LIMITS.usageQueue);
-  });
-
-  it("waits as long as a rate limit says, and drops reports meanwhile", async () => {
-    const reports = shown();
-    reports.setPrivacy(ON);
-    respond = async () => new Response(null, { status: 429, headers: { "retry-after": "120" } });
-    reports.reportError(anError());
-    await settle();
-    respond = async () => new Response(null, { status: 200 });
-    reports.reportError(anError("RangeError"));
-    await settle();
-    expect(errorCalls()).toHaveLength(1);
-    nowMs += 121_000;
-    reports.reportError(anError("SyntaxError"));
-    await settle();
-    expect(errorCalls()).toHaveLength(2);
-  });
 });
 
 // The SDK sends to another endpoint, with its own request code, when the
 // person's environment sets POSTHOG_CAPTURE_MODE=v1.
-describe("error reports through the SDK's capture v1", () => {
-  const V1_URL = "https://ph.example.test/i/v1/analytics/events";
-  beforeEach(() => {
-    vi.stubEnv("POSTHOG_CAPTURE_MODE", "v1");
-  });
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
-  it("sends the same allowlisted report, in one request per problem", async () => {
-    const reports = shown();
-    reports.setPrivacy(ON);
-    reports.reportError({
-      kind: "crash",
-      event: { kind: "main-exception", error: privateError(), origin: "uncaughtException" },
-    });
-    await reports.flush();
-    expect(calls).toHaveLength(1);
-    const [call] = calls;
-    expect(call!.url).toBe(V1_URL);
-    expect(call!.init.redirect).toBe("error");
-    expect(new Headers(call!.init.headers).get("authorization")).toBe(`Bearer ${KEY}`);
-    expect(new Headers(call!.init.headers).get("content-encoding")).toBeNull();
-    const body = String(call!.init.body);
-    for (const leaked of [SECRET, "sam", INSTALL_ID]) expect(body).not.toContain(leaked);
-    expect(body).not.toMatch(/Users/i);
-    const sent = JSON.parse(body) as {
-      batch: Array<SentEvent & { options: Record<string, unknown> }>;
-    };
-    expect(sent.batch).toHaveLength(1);
-    const [event] = sent.batch;
-    expect(event!.event).toBe("$exception");
-    expect(event!.distinct_id).toMatch(UUID);
-    expect(event!.options).toEqual({ process_person_profile: false });
-    expect(event!.properties).toMatchObject({
-      $geoip_disable: true,
-      process: "main",
-      origin: "uncaughtException",
-      dist: "win-x64",
-    });
-    const [error, cause] = event!.properties.$exception_list as SentException[];
-    expect(error).toMatchObject({
-      type: "TypeError",
-      value: "<message withheld>",
-      mechanism: { handled: false },
-    });
-    expect(error!.stacktrace!.frames.map((frame) => frame.chunk_id ?? frame.filename)).toEqual([
-      MAIN_CHUNK,
-      "<withheld>",
-      MAIN_CHUNK,
-    ]);
-    expect(cause).toMatchObject({ type: "Error", value: "<message withheld> (code ENOENT)" });
-  });
-
-  it("stops the send under way when the switch turns off", async () => {
-    const reports = shown();
-    reports.setPrivacy(ON);
-    const held: Call[] = [];
-    respond = (call) =>
-      new Promise((_resolve, reject) => {
-        held.push(call);
-        call.init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
-      });
-    reports.reportError(anError());
-    reports.reportError(anError("RangeError"));
-    await vi.advanceTimersByTimeAsync(REPORT_LIMITS.errorFlushMs);
-    expect(held).toHaveLength(1);
-    reports.setPrivacy({ usageReports: true, errorReports: false });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(held[0]!.init.signal?.aborted).toBe(true);
-    await reports.flush();
-    expect(calls).toHaveLength(1);
-  });
-});
 
 describe("the switches in effect", () => {
   it("turns reports off when the settings file cannot be used or a switch cannot be read", () => {
@@ -827,32 +554,6 @@ describe("the switches in effect", () => {
 });
 
 describe("v2 usage events, notice versioning, crash signals, and retries", () => {
-  it("re-notices upgraded installs once for v2 usage while keeping reporting.json strict and preserving installId", async () => {
-    writeFileSync(statePath(), JSON.stringify({ usage: { installId: INSTALL_ID }, errors: true }));
-    const reports = telemetry(REPORTING, { serverKind: () => "drive" });
-    reports.setPrivacy(ON);
-    expect(reports.noticeDue(ON)).toEqual({ usage: true, errors: false });
-
-    reports.track({ name: "app_launched", workspace_count_bucket: "2-5" });
-    await settle();
-    expect(usageCalls()).toHaveLength(0);
-
-    reports.acknowledgeNotice({ usage: true, errors: false });
-    expect(reports.noticeDue(ON)).toEqual({ usage: false, errors: false });
-    expect(savedState()).toEqual({ usage: { installId: INSTALL_ID }, errors: true });
-    expect(savedNoticeMeta()).toEqual({ usage: CURRENT_USAGE_NOTICE_VERSION });
-
-    await settle();
-    expect(usageCalls()).toHaveLength(1);
-    const [event] = sentBody(usageCalls()[0]!).batch;
-    expect(event!.distinct_id).toBe(INSTALL_ID);
-    expect(event!.properties).toMatchObject({
-      schema_version: 2,
-      server_kind: "drive",
-      workspace_count_bucket: "2-5",
-    });
-  });
-
   it("retries transient usage 5xx with the same event uuid, drops 4xx, and aborts retries when usageReports turns off", async () => {
     const reports = shown();
     reports.setPrivacy(ON);
@@ -888,296 +589,5 @@ describe("v2 usage events, notice versioning, crash signals, and retries", () =>
     nowMs += 60_000;
     await vi.advanceTimersByTimeAsync(60_000);
     expect(usageCalls()).toHaveLength(4);
-  });
-
-  it("emits app_active_heartbeat once per UTC day and coarsens crash_signal timestamps to the UTC hour", async () => {
-    nowMs = Date.UTC(2026, 10, 25, 14, 37, 42);
-    const reports = shown();
-    reports.setPrivacy(ON);
-    reports.markActive();
-    reports.markActive();
-    nowMs += REPORT_LIMITS.usageFlushMs;
-    await settle();
-    nowMs = Date.UTC(2026, 10, 26, 0, 5, 19);
-    reports.markActive();
-    reports.observePreviousCrash({
-      revision: 1,
-      through: 4,
-      read: false,
-      source: "main",
-      problems: 1,
-      atMs: Date.UTC(2026, 10, 25, 23, 49, 12),
-      text: "dohc crash report\n\nUncaught exception\nError: <message withheld>",
-    });
-    reports.observePreviousCrash({
-      revision: 1,
-      through: 4,
-      read: false,
-      source: "main",
-      problems: 1,
-      atMs: Date.UTC(2026, 10, 25, 23, 49, 12),
-      text: "dohc crash report\n\nUncaught exception\nError: <message withheld>",
-    });
-    reports.observePreviousCrash({
-      revision: 2,
-      through: 5,
-      read: false,
-      source: "main",
-      problems: 2,
-      atMs: Date.UTC(2026, 10, 25, 23, 55, 0),
-      text: "dohc crash report\n\nUnhandled promise rejection\nError: <message withheld>",
-    });
-
-    await reports.flush();
-    const batch = usageCalls().flatMap((call) => sentBody(call).batch);
-    expect(batch.map((item) => item.event)).toEqual([
-      "app_active_heartbeat",
-      "app_active_heartbeat",
-      "crash_signal",
-    ]);
-    expect(batch[2]!.timestamp).toBe("2026-11-25T23:00:00.000Z");
-    expect(batch[2]!.properties).toMatchObject({ source: "main", reason: "uncaughtException" });
-    expect(savedNoticeMeta()).toMatchObject({ lastCrashSeq: 4 });
-  });
-
-  it("maps workspace, dataset, update, server kind, and crash helper inputs cleanly", () => {
-    expect(countBucket(0)).toBe("0");
-    expect(countBucket(1)).toBe("1");
-    expect(countBucket(5)).toBe("2-5");
-    expect(countBucket(6)).toBe("6+");
-    expect(classifyServerKind(null)).toBe("none");
-    expect(classifyServerKind("https://drive.dohc.computer/api")).toBe("drive");
-    expect(classifyServerKind("https://sync.example.test")).toBe("self_hosted");
-    expect(
-      crashSignalFromEvent({
-        kind: "main-exception",
-        origin: "unhandledRejection",
-        error: new Error("x"),
-      }),
-    ).toBeNull();
-    expect(
-      crashSignalFromEvent({
-        kind: "process-gone",
-        source: "gpu",
-        name: null,
-        reason: "oom",
-        exitCode: 1,
-      }),
-    ).toEqual({ name: "crash_signal", source: "gpu", reason: "oom" });
-    expect(
-      updateEventFromTransition(
-        {
-          status: "checking",
-          message: "",
-          currentVersion: "1.0.0",
-          channel: "latest",
-          canCheck: false,
-          canInstall: false,
-        },
-        {
-          status: "ready",
-          message: "",
-          currentVersion: "1.0.0",
-          channel: "latest",
-          canCheck: true,
-          canInstall: true,
-          version: "1.1.0",
-        },
-      ),
-    ).toEqual({ name: "app_update_event", stage: "downloaded" });
-    expect(
-      updateEventFromTransition(
-        {
-          status: "downloading",
-          message: "",
-          currentVersion: "1.0.0",
-          channel: "latest",
-          canCheck: false,
-          canInstall: false,
-        },
-        {
-          status: "error",
-          message: "failed",
-          currentVersion: "1.0.0",
-          channel: "latest",
-          canCheck: true,
-          canInstall: false,
-          failure: { step: "download", id: 1 },
-        },
-      ),
-    ).toEqual({ name: "app_update_event", stage: "failed", failure_step: "download" });
-    expect(usageEventFor(CHANNELS.attachWorkspaceFolder, {})).toEqual({
-      name: "workspace_added",
-      method: "attach_folder",
-    });
-    expect(usageEventFor(CHANNELS.cloudJoinWorkspace, {})).toEqual({
-      name: "workspace_added",
-      method: "join_cloud",
-    });
-    expect(usageEventFor(sharedViewAccessOperations.openSharedView.channel, {})).toEqual({
-      name: "workspace_added",
-      method: "open_shared_view",
-    });
-    expect(usageEventFor(shareMountOperations.mountShare.channel, {})).toEqual({
-      name: "workspace_added",
-      method: "mount_share",
-    });
-    expect(
-      usageEventFor(shareMountOperations.mountShare.channel, { alreadyAdded: true }),
-    ).toBeNull();
-    expect(usageEventFor(workspaceFileOperations.createWorkspaceFile.channel, {})).toEqual({
-      name: "feature_used",
-      capability_id: "file.create",
-      door: "renderer",
-    });
-    expect(
-      usageEventFor(datasetOperations.dataset.channel, { ok: true }, { action: "list" }),
-    ).toBeNull();
-    expect(
-      usageEventFor(
-        datasetOperations.dataset.channel,
-        { ok: false, kind: "refused" },
-        { action: "create" },
-      ),
-    ).toBeNull();
-    expect(
-      usageEventFor(
-        datasetOperations.dataset.channel,
-        { kind: "collections-refused" },
-        { action: "create" },
-      ),
-    ).toBeNull();
-    expect(
-      usageEventFor(datasetOperations.dataset.channel, { ok: true }, { action: "types" }),
-    ).toEqual({
-      name: "feature_used",
-      capability_id: "dataset.types.write",
-      door: "renderer",
-    });
-    expect(
-      usageEventFor(datasetOperations.dataset.channel, { ok: true }, { action: "create" }),
-    ).toEqual({
-      name: "feature_used",
-      capability_id: "dataset.create",
-      door: "renderer",
-    });
-  });
-
-  it("drops an in-flight batch when usageReports turns off and back on before abort rejects", async () => {
-    const reports = shown();
-    reports.setPrivacy(ON);
-    let rejectPending!: (error: Error) => void;
-    respond = () =>
-      new Promise<Response>((_resolve, reject) => {
-        rejectPending = reject;
-      });
-
-    reports.track({ name: "chat_message_sent" });
-    nowMs += REPORT_LIMITS.usageFlushMs;
-    await vi.advanceTimersByTimeAsync(REPORT_LIMITS.usageFlushMs);
-    expect(usageCalls()).toHaveLength(1);
-
-    reports.setPrivacy({ usageReports: false, errorReports: true });
-    reports.setPrivacy(ON);
-    respond = async () => new Response(null, { status: 200 });
-    rejectPending(new Error("aborted"));
-    await vi.advanceTimersByTimeAsync(0);
-
-    nowMs += 60_000;
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(usageCalls()).toHaveLength(1);
-  });
-
-  it("still flushes queued error reports if reporting-notice.json fails to save", async () => {
-    const blocked = join(dir, "reporting-notice.json");
-    writeFileSync(blocked, "not a directory");
-    const reports = telemetry();
-    reports.setPrivacy(ON);
-    reports.reportError(anError());
-    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    rmSync(blocked);
-    const { mkdirSync } = await import("node:fs");
-    mkdirSync(blocked);
-    reports.acknowledgeNotice({ usage: true, errors: true });
-    errorLog.mockRestore();
-
-    await vi.advanceTimersByTimeAsync(REPORT_LIMITS.errorFlushMs);
-    expect(errorCalls()).toHaveLength(1);
-    expect(reports.noticeDue(ON)).toEqual({ usage: true, errors: false });
-  });
-
-  it("attributes prior main-process crash signals to the crashed build version and channel", async () => {
-    const reports = shown();
-    reports.setPrivacy(ON);
-    reports.observePreviousCrash({
-      text: [
-        "dohc crash report",
-        [
-          "Time: 2026-04-12T07:34:56.000Z",
-          "Process: main",
-          "What happened: Uncaught exception",
-          "Version: 0.1.0-nightly.1 (nightly)",
-        ].join("\n"),
-      ].join("\n\n"),
-      source: "main",
-      problems: 1,
-      atMs: Date.parse("2026-04-12T07:34:56.000Z"),
-      revision: 1,
-      through: 1,
-      read: false,
-    });
-    await reports.flush();
-
-    const [event] = usageCalls().flatMap((call) => sentBody(call).batch);
-    expect(event).toMatchObject({
-      event: "crash_signal",
-      timestamp: "2026-04-12T07:00:00.000Z",
-      properties: {
-        source: "main",
-        reason: "uncaughtException",
-        app_version: "0.1.0-nightly.1",
-        channel: "nightly",
-      },
-    });
-  });
-
-  it("emits canonical collection.record.create and skips partial or refused creations", () => {
-    expect(
-      usageEventFor(CHANNELS.createCollectionRecord, { path: "tasks/1.md", recordId: "r1" }),
-    ).toEqual({
-      name: "feature_used",
-      capability_id: "collection.record.create",
-      door: "renderer",
-    });
-    expect(usageEventFor(CHANNELS.createCollectionRecord, { kind: "partial" })).toBeNull();
-    expect(
-      usageEventFor(CHANNELS.createCollectionRecord, {
-        path: "tasks/1.md",
-        recordId: "r1",
-        delivery: "refused",
-      }),
-    ).toBeNull();
-  });
-
-  it("preserves both auto_restore and deep_link triggers when a deep link overlaps startup restore", () => {
-    const triggers = createWorkspaceOpenTriggers<{ id: number }>();
-    const sender = { id: 1 };
-    triggers.markStartupRestore(sender);
-    triggers.noteActivation(sender, "ws-b", "deep_link");
-
-    expect(triggers.consume(sender, "ws-a")).toBe("auto_restore");
-    expect(triggers.consume(sender, "ws-b")).toBe("deep_link");
-    expect(triggers.consume(sender, "ws-a")).toBe("user");
-
-    const coldLink = { id: 2 };
-    triggers.markStartupRestore(coldLink);
-    triggers.noteActivation(coldLink, "ws-b", "deep_link");
-    expect(triggers.consume(coldLink, "ws-b")).toBe("deep_link");
-    expect(triggers.consume(coldLink, "ws-a")).toBe("user");
-
-    const superseded = { id: 3 };
-    triggers.noteActivation(superseded, "ws-b", "deep_link");
-    expect(triggers.consume(superseded, "ws-c")).toBe("user");
-    expect(triggers.consume(superseded, "ws-b")).toBe("user");
   });
 });

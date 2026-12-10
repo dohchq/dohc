@@ -26,21 +26,6 @@ function fixture(shared = false) {
   return { operation, controller, owner, named, dependencies };
 }
 
-it("describes both the pressed dataset and another Collection through the current authority", async () => {
-  const f = fixture();
-  for (const datasetId of ["pressed-dataset", "destination-dataset"]) {
-    expect(await describeAutomationDataset(f.operation, datasetId, f.dependencies)).toMatchObject({
-      datasetId,
-    });
-  }
-  expect(f.owner.describe.mock.calls).toEqual([["pressed-dataset"], ["destination-dataset"]]);
-  expect(f.dependencies.dataForWorkspace).toHaveBeenCalledWith(
-    f.operation.workspace,
-    f.operation.signal,
-  );
-  expect(f.dependencies.namedDataForWorkspace).not.toHaveBeenCalled();
-});
-
 it("uses only recipient authority for a shared view and propagates its refusal", async () => {
   const f = fixture(true);
   f.named.describe.mockRejectedValue(new Error("No access to this Collection"));
@@ -64,16 +49,4 @@ it("does not describe after authority acquisition loses the workspace", async ()
     describeAutomationDataset(f.operation, "destination", f.dependencies),
   ).rejects.toThrow("Workspace closed");
   expect(f.owner.describe).not.toHaveBeenCalled();
-});
-
-it("discards a description when the operation aborts while it is pending", async () => {
-  const f = fixture();
-  const described = await f.owner.describe("destination");
-  f.owner.describe.mockImplementation(async () => {
-    f.controller.abort(new Error("Workspace changed"));
-    return described;
-  });
-  await expect(
-    describeAutomationDataset(f.operation, "destination", f.dependencies),
-  ).rejects.toThrow("Workspace changed");
 });

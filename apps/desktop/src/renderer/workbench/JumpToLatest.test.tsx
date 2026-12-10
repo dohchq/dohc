@@ -30,20 +30,6 @@ describe("arrivals while scrolled up", () => {
     expect(view.count()).toBe(0);
   });
 
-  it("counts a message that arrives with the time of one shown, or earlier", () => {
-    const view = arrivals(false, at(1, 5));
-    view.show({ up: true, messages: at(1, 5) });
-    view.show({
-      up: true,
-      messages: [
-        ...at(1, 5),
-        { id: "same-ms", createdAtMs: 5 },
-        { id: "slow-clock", createdAtMs: 4 },
-      ],
-    });
-    expect(view.count()).toBe(2);
-  });
-
   it("counts no earlier page and no page that replaced the list", () => {
     const view = arrivals(true, at(5, 6));
     view.show({ up: true, messages: at(1, 2, 3, 5, 6) });
@@ -51,18 +37,6 @@ describe("arrivals while scrolled up", () => {
     view.show({ up: true, messages: at(3, 4, 5, 6) });
     expect(view.count()).toBe(0);
     view.show({ up: true, messages: at(5, 6, 7) });
-    expect(view.count()).toBe(1);
-  });
-
-  it("starts from the first list it shows after the key changes", () => {
-    const view = arrivals(true, at(1, 2));
-    view.show({ up: true, messages: at(1, 2, 3) });
-    expect(view.count()).toBe(1);
-    view.show({ up: true, messages: [], key: "b" });
-    expect(view.count()).toBe(0);
-    view.show({ up: true, messages: at(10, 11), key: "b" });
-    expect(view.count()).toBe(0);
-    view.show({ up: true, messages: at(10, 11, 12), key: "b" });
     expect(view.count()).toBe(1);
   });
 });

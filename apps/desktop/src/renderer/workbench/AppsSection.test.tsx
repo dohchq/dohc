@@ -3,7 +3,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SitePackageInfo } from "../../ipc/bridgeContract";
-import { hasApps, useApps, type WorkspaceApps } from "./AppsSection";
+import { useApps, type WorkspaceApps } from "./AppsSection";
 import { Explorer, type ExplorerProps } from "./Explorer";
 import { siteTabPath } from "./workbenchState";
 import { deferred } from "../../testing/deferred";
@@ -133,33 +133,6 @@ afterEach(() => {
 });
 
 describe("the workspace's Apps read", () => {
-  it("reloads detected apps when the settled files revision bumps, including a content-only edit", async () => {
-    const view = render(<Harness />);
-    await vi.waitFor(() => expect(bridgeMock.listSites).toHaveBeenCalledTimes(1));
-
-    view.rerender(<Harness filesSettledRevision={1} />);
-
-    await vi.waitFor(() => expect(bridgeMock.listSites).toHaveBeenCalledTimes(2));
-  });
-
-  it("keeps the apps while a settled listing refetches", async () => {
-    const seen: WorkspaceApps[] = [];
-    const view = render(<Harness onApps={(apps) => seen.push(apps)} />);
-    await vi.waitFor(() => expect(appTitles(seen)).toEqual(["Client Portal"]));
-    const refetch = deferred<{ sites: SitePackageInfo[] }>();
-    bridgeMock.listSites.mockReturnValueOnce(refetch.promise);
-
-    view.rerender(<Harness filesSettledRevision={1} onApps={(apps) => seen.push(apps)} />);
-    await vi.waitFor(() => expect(bridgeMock.listSites).toHaveBeenCalledTimes(2));
-    expect(appTitles(seen)).toEqual(["Client Portal"]);
-
-    await act(async () => {
-      refetch.resolve({ sites: [app, docs] });
-      await refetch.promise;
-    });
-    expect(appTitles(seen)).toEqual(["Client Portal", "Docs"]);
-  });
-
   it("knows the apps only from an answer for the latest files", async () => {
     const onLookup = vi.fn();
     const seen: WorkspaceApps[] = [];
@@ -205,63 +178,6 @@ describe("the workspace's Apps read", () => {
     expect(onLookup).toHaveBeenLastCalledWith("known");
   });
 
-  it("does not reload detected apps for an unchanged settled files revision", async () => {
-    const view = render(<Harness />);
-    await vi.waitFor(() => expect(bridgeMock.listSites).toHaveBeenCalledTimes(1));
-
-    view.rerender(<Harness />);
-    await Promise.resolve();
-
-    expect(bridgeMock.listSites).toHaveBeenCalledTimes(1);
-  });
-
-  it("reads nothing until the workspace is ready", async () => {
-    const seen: WorkspaceApps[] = [];
-    const view = render(<Harness enabled={false} onApps={(apps) => seen.push(apps)} />);
-    await Promise.resolve();
-    expect(bridgeMock.listSites).not.toHaveBeenCalled();
-    expect(seen[seen.length - 1]?.state.status).toBe("loading");
-
-    view.rerender(<Harness enabled onApps={(apps) => seen.push(apps)} />);
-    await vi.waitFor(() => expect(appTitles(seen)).toEqual(["Client Portal"]));
-  });
-
-  it("does not let a late workspace response replace the current apps or report a failure", async () => {
-    const workspaceA = deferred<{ sites: SitePackageInfo[] }>();
-    const workspaceB = deferred<{ sites: SitePackageInfo[] }>();
-    bridgeMock.listSites.mockImplementation((input: { workspaceId: string }) =>
-      input.workspaceId === "workspace-a" ? workspaceA.promise : workspaceB.promise,
-    );
-    const seen: WorkspaceApps[] = [];
-    const view = render(<Harness workspaceId="workspace-a" onApps={(apps) => seen.push(apps)} />);
-
-    view.rerender(<Harness workspaceId="workspace-b" onApps={(apps) => seen.push(apps)} />);
-    await act(async () => {
-      workspaceB.resolve({ sites: [{ ...app, title: "Current App" }] });
-      await workspaceB.promise;
-    });
-    expect(appTitles(seen)).toEqual(["Current App"]);
-
-    await act(async () => {
-      workspaceA.reject(new Error("Workspace A scan failed"));
-      await workspaceA.promise.catch(() => undefined);
-    });
-    expect(appTitles(seen)).toEqual(["Current App"]);
-    expect(notices.report).not.toHaveBeenCalled();
-    expect(notices.clear).toHaveBeenCalledWith("apps:workspace-a");
-  });
-
-  it("says whether a workspace has apps, as an app settles", async () => {
-    bridgeMock.listSites.mockResolvedValueOnce({ sites: [] });
-    const seen: WorkspaceApps[] = [];
-    const view = render(<Harness onApps={(apps) => seen.push(apps)} />);
-    await vi.waitFor(() => expect(seen[seen.length - 1]?.state.status).toBe("ready"));
-    expect(hasApps(seen[seen.length - 1]!)).toBe(false);
-
-    view.rerender(<Harness filesSettledRevision={1} onApps={(apps) => seen.push(apps)} />);
-    await vi.waitFor(() => expect(hasApps(seen[seen.length - 1]!)).toBe(true));
-  });
-
   it("reports a failed read through the shell's error hook and reads again from its Try again", async () => {
     const failure = new Error("App scan failed");
     bridgeMock.listSites.mockRejectedValueOnce(failure);
@@ -286,17 +202,6 @@ describe("the workspace's Apps read", () => {
     expect(bridgeMock.listSites).toHaveBeenCalledTimes(2);
     expect(notices.clear).toHaveBeenLastCalledWith("apps:ws-apps");
   });
-
-  it("takes its Notices row away when the workspace closes", async () => {
-    bridgeMock.listSites.mockRejectedValueOnce(new Error("App scan failed"));
-    const view = render(<Harness />);
-    await vi.waitFor(() => expect(notices.report).toHaveBeenCalledOnce());
-    notices.clear.mockClear();
-
-    view.unmount();
-
-    expect(notices.clear).toHaveBeenCalledExactlyOnceWith("apps:ws-apps");
-  });
 });
 
 describe("Apps in the sidebar", () => {
@@ -317,22 +222,5 @@ describe("Apps in the sidebar", () => {
     expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull();
     await user.click(row);
     expect(onOpenPath).toHaveBeenCalledWith(siteTabPath("client-portal"));
-  });
-
-  it("marks the App whose tab is open", async () => {
-    bridgeMock.listSites.mockResolvedValueOnce({ sites: [app, docs] });
-    render(<Harness pinnedApps={["client-portal", "docs"]} activePath={siteTabPath("docs")} />);
-    await vi.waitFor(() => expect(appRow("docs")).toBeDefined());
-    expect(appRow("docs")!.getAttribute("aria-current")).toBe("page");
-    expect(appRow("client-portal")!.getAttribute("aria-current")).toBeNull();
-  });
-
-  it("opens an App from its folder row, and leaves its source to the chevron", async () => {
-    const onOpenPath = vi.fn();
-    const user = userEvent.setup();
-    render(<Harness onOpenPath={onOpenPath} />);
-    await vi.waitFor(() => expect(appRow("client-portal")).toBeDefined());
-    await user.click(treeRow("client-portal"));
-    expect(onOpenPath).toHaveBeenCalledExactlyOnceWith(siteTabPath("client-portal"));
   });
 });

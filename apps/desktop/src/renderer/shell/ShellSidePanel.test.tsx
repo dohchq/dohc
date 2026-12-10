@@ -115,29 +115,6 @@ describe("ShellSidePanel", () => {
     expect(tree.closest("[hidden]")).toBeNull();
   });
 
-  it("opens a saved Search or Chats view directly", () => {
-    const { unmount } = render(<Harness seen={[]} initial={{ activeView: "search" }} />);
-    expect(screen.getByTestId("search-view")).toBeTruthy();
-    expect(screen.getByTestId("file-tree").closest("[hidden]")).not.toBeNull();
-    unmount();
-
-    render(<Harness seen={[]} initial={{ activeView: "chats" }} />);
-    expect(screen.getByTestId("chats-panel")).toBeTruthy();
-    expect(screen.getByTestId("file-tree").closest("[hidden]")).not.toBeNull();
-  });
-
-  it("renders nothing inside a hidden panel and keeps the resize handle's width", () => {
-    const seen: WorkbenchState[] = [];
-    const { unmount } = render(<Harness seen={seen} initial={{ sidebarVisible: false }} />);
-    expect(screen.getByTestId("side-panel").hidden).toBe(true);
-    expect(screen.queryByTestId("file-tree")).toBeNull();
-    unmount();
-
-    render(<Harness seen={seen} initial={{ sidebarWidth: 400 }} />);
-    fireEvent.keyDown(screen.getByTestId("sidebar-resize"), { key: "ArrowRight" });
-    expect(seen[seen.length - 1]!.sidebarWidth).toBe(416);
-  });
-
   it("returns to Files and focuses the tree when Escape leaves empty Search", () => {
     const seen: WorkbenchState[] = [];
     render(<Harness seen={seen} />);

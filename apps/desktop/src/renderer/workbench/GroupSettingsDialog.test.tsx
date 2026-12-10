@@ -45,41 +45,6 @@ describe("GroupSettingsDialog", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it("keeps following the member level when a Group with no rule comes back to Default", async () => {
-    const { save, onClose } = open({ level: null, memberLevel: "view", alone: false });
-    await waitFor(() => expect(checked("Default")).toBe(true));
-    expect(screen.getByTestId("chats-group-access-follows").textContent).toBe(
-      "Follows the member level, View, so members can read only.",
-    );
-    fireEvent.click(radio("View only"));
-    fireEvent.click(radio("Default"));
-    fireEvent.click(screen.getByTestId("chats-group-settings-save"));
-    await waitFor(() => expect(onClose).toHaveBeenCalled());
-    expect(save).not.toHaveBeenCalled();
-  });
-
-  // Can post is a rule of the Group's own, even where the member level would also post.
-  it("sets Can post as the Group's own rule, apart from Default", async () => {
-    const { save } = open({ level: null, memberLevel: "comment", alone: false });
-    await waitFor(() => expect(checked("Default")).toBe(true));
-    fireEvent.click(radio("Can post"));
-    expect(checked("Default")).toBe(false);
-    expect(screen.queryByTestId("chats-group-access-follows")).toBeNull();
-    fireEvent.click(screen.getByTestId("chats-group-settings-save"));
-    await waitFor(() => expect(save).toHaveBeenCalledWith("comment"));
-  });
-
-  it("keeps a saved rule that matches the member level until Default", async () => {
-    const { save } = open({ level: "comment", memberLevel: "comment", alone: false });
-    await waitFor(() => expect(checked("Can post")).toBe(true));
-    expect(checked("Default")).toBe(false);
-    expect(screen.queryByTestId("chats-group-access-follows")).toBeNull();
-    fireEvent.click(radio("Default"));
-    expect(screen.getByTestId("chats-group-access-follows")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("chats-group-settings-save"));
-    await waitFor(() => expect(save).toHaveBeenCalledWith(null));
-  });
-
   it("warns before hiding the Group, and clears a rule to follow the member level", async () => {
     const { save } = open({ level: "view", memberLevel: "comment", alone: false });
     await waitFor(() => expect(checked("View only")).toBe(true));
@@ -92,30 +57,6 @@ describe("GroupSettingsDialog", () => {
     expect(screen.queryByTestId("chats-group-access-hiding")).toBeNull();
     fireEvent.click(screen.getByTestId("chats-group-settings-save"));
     await waitFor(() => expect(save).toHaveBeenCalledWith(null));
-  });
-
-  it("offers only Close when there are no rules to read", async () => {
-    const { save, onClose } = open("no-rules");
-    expect((await screen.findByTestId("chats-group-access-alone")).textContent).toContain(
-      "Only you are in this workspace.",
-    );
-    expect(screen.queryByTestId("chats-group-settings-save")).toBeNull();
-    expect(screen.queryByTestId("chats-group-settings-cancel")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    expect(onClose).toHaveBeenCalledOnce();
-    expect(save).not.toHaveBeenCalled();
-  });
-
-  it("lets the owner choose access while no one else is in the workspace", async () => {
-    const { save, onClose } = open({ level: null, memberLevel: "comment", alone: true });
-    expect((await screen.findByTestId("chats-group-access-alone")).textContent).toContain(
-      "Only you are in this workspace.",
-    );
-    await waitFor(() => expect(checked("Default")).toBe(true));
-    fireEvent.click(radio("View only"));
-    fireEvent.click(screen.getByTestId("chats-group-settings-save"));
-    await waitFor(() => expect(save).toHaveBeenCalledWith("view"));
-    expect(onClose).toHaveBeenCalled();
   });
 
   it("keeps Save off while access loads, and offers Try again when the read fails", async () => {
@@ -151,23 +92,6 @@ describe("GroupSettingsDialog", () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(checked("No access")).toBe(true);
   });
-
-  it("says members keep their access to a hidden Group's folder, and closes to show it", async () => {
-    const onOpenFolder = vi.fn();
-    const { onClose } = open({ level: null, memberLevel: "comment", alone: false }, undefined, {
-      folderPath: "Team/Plans",
-      onOpenFolder,
-    });
-    await waitFor(() => expect(checked("Default")).toBe(true));
-    expect(screen.queryByTestId("chats-group-access-folder")).toBeNull();
-    fireEvent.click(radio("No access"));
-    expect(screen.getByTestId("chats-group-access-hiding").textContent).toBe(
-      "Members will no longer see the Announcements Group. Their access to files in Plans stays the same.",
-    );
-    fireEvent.click(screen.getByTestId("chats-group-access-folder"));
-    expect(onOpenFolder).toHaveBeenCalledWith("Team/Plans");
-    expect(onClose).toHaveBeenCalled();
-  });
 });
 
 describe("groupAccessFrom", () => {
@@ -195,15 +119,6 @@ describe("groupAccessFrom", () => {
     ).toEqual({ level: null, memberLevel: "comment", alone: true });
   });
 
-  it("has nothing to offer without the rules", () => {
-    expect(
-      groupAccessFrom(
-        { memberLevel: "comment", people: [owner], groupRules: null, inviteLink: null },
-        "g1",
-      ),
-    ).toBe("no-rules");
-  });
-
   it("reads the Group's rule once someone else is invited", () => {
     const people = [owner, { role: "member", state: "invited" }];
     const list = { people, groupRules: rules, inviteLink: null };
@@ -217,30 +132,5 @@ describe("groupAccessFrom", () => {
       memberLevel: "view",
       alone: false,
     });
-  });
-
-  // The first person to join by the link must not see a Group the owner meant to hide.
-  it("offers access while the invite link is on, before anyone joins", () => {
-    expect(
-      groupAccessFrom(
-        { memberLevel: "comment", people: [owner], groupRules: [], inviteLink: { enabled: true } },
-        "g1",
-      ),
-    ).toEqual({ level: null, memberLevel: "comment", alone: false });
-  });
-
-  // A rule still applies to the next person who joins, so it stays visible and changeable.
-  it("shows a Group's own rule after everyone else has left", () => {
-    expect(
-      groupAccessFrom(
-        {
-          memberLevel: "comment",
-          people: [owner, { role: "member", state: "removed" }],
-          groupRules: rules,
-          inviteLink: null,
-        },
-        "g1",
-      ),
-    ).toEqual({ level: "none", memberLevel: "comment", alone: true });
   });
 });

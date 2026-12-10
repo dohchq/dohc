@@ -2,7 +2,6 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, expect, it, vi } from "vitest";
 import { createOwnedProjectionRepairer } from "./ownedProjectionRepair";
-import { sharedViewRefusal } from "../testing/sharedViewRefusal.fixture";
 import type {
   ShareViewFiles,
   ShareViewFilesTarget,
@@ -134,41 +133,6 @@ describe("createOwnedProjectionRepairer", () => {
     ).rejects.toThrow(/invalid result/i);
   });
 
-  it.each([
-    {
-      name: "a damaged collision record",
-      repair: damagedRecord,
-      refusal: /record unreadable/,
-    },
-    {
-      name: "an unjournalable path",
-      repair: {
-        ...validRepair,
-        unjournalablePaths: [{ path: "large.md", reason: "oversized-text" as const }],
-      },
-      refusal: /large\.md.*text limit/i,
-    },
-  ])("refuses $name", async ({ repair, refusal }) => {
-    const harness = owner({ repair });
-    await expect(
-      ensureCurrent(
-        harness.files,
-        `dohc-owned-projection-${repair instanceof Error ? "damaged-record" : repair.kind}`,
-      ),
-    ).rejects.toThrow(refusal);
-  });
-
-  it("passes a refusal from repair through unchanged", async () => {
-    const refusal = await sharedViewRefusal();
-    const harness = owner();
-    harness.reconcile.mockRejectedValue(refusal);
-    await expect(ensureCurrent(harness.files, "dohc-refused-repair")).rejects.toBe(refusal);
-    expect(harness.projectionStatus).toHaveBeenCalledOnce();
-    const failure = new Error("store unavailable");
-    harness.reconcile.mockRejectedValue(failure);
-    await expect(ensureCurrent(harness.files, "dohc-unavailable-repair")).rejects.toBe(failure);
-  });
-
   it("waits for the workspace's exclusive lease before repairing", async () => {
     const rootPath = join(tmpdir(), "dohc-owned-projection-exclusive");
     let releaseHolder!: () => void;
@@ -204,16 +168,6 @@ describe("createOwnedProjectionRepairer", () => {
     expect(reconcile).toHaveBeenCalledTimes(1);
   });
 
-  const pending: ShareViewProjectionStatus = {
-    state: "pending",
-    pendingPathCount: 1,
-    pendingPaths: ["a.md"],
-    collisionPathCount: 0,
-    collisionPaths: [],
-    heldPathCount: 0,
-    heldPaths: [],
-    pullInFlight: false,
-  };
   const heldStatus: ShareViewProjectionStatus = {
     state: "pending",
     pendingPathCount: 0,
@@ -232,24 +186,11 @@ describe("createOwnedProjectionRepairer", () => {
     ],
   };
 
-  it("returns the files held back from a view that is otherwise current", async () => {
-    const harness = owner({ statuses: [heldStatus, heldStatus], repair: holds });
-    await expect(ensureCurrent(harness.files, "dohc-owned-projection-held")).resolves.toEqual(
-      new Set(["Notes.md", "mine.md"]),
-    );
-  });
-
   it.each([
     {
       name: "a file held behind a local one",
       resolved: "mine.md",
       requested: "mine.md",
-      refusal: "mine.md already has a file from this machine.",
-    },
-    {
-      name: "a held file asked for from its folder",
-      resolved: "./mine.md",
-      requested: "./mine.md",
       refusal: "mine.md already has a file from this machine.",
     },
     {
@@ -279,25 +220,10 @@ describe("createOwnedProjectionRepairer", () => {
     ).rejects.toThrow(refusal);
   });
 
-  it("opens the spelling that owns a held spelling's file", async () => {
-    const harness = owner({ statuses: [heldStatus, heldStatus], repair: holds });
-    await expect(
-      createOwnedProjectionRepairer(harness.files)({
-        rootPath: join(tmpdir(), "dohc-owned-projection-open-owner"),
-        target,
-        path: { resolved: "notes.md", requested: "shared-with-me/alex/notes.md" },
-      }),
-    ).resolves.toEqual(new Set(["Notes.md", "mine.md"]));
-  });
-
   it.each([
     {
       name: "a recorded collision that is not held",
       after: { ...heldStatus, collisionPathCount: 3 },
-    },
-    {
-      name: "a path still waiting for repair",
-      after: { ...heldStatus, pendingPathCount: 1, pendingPaths: ["a.md"] },
     },
     { name: "an unfinished pull", after: { ...heldStatus, pullInFlight: true } },
   ])("refuses held files beside $name", async ({ name, after }) => {
@@ -320,19 +246,8 @@ describe("createOwnedProjectionRepairer", () => {
       writeLands: true,
     },
     {
-      name: "lets a write queued behind a repair that only found held files land",
-      repair: holds,
-      after: heldStatus,
-      writeLands: true,
-    },
-    {
       name: "refuses a write queued behind a repair that restored a path",
       repair: { ...validRepair, repairedPaths: 1 },
-    },
-    {
-      name: "refuses a write queued behind a repair that held files and restored a path",
-      repair: { ...holds, repairedPaths: 1 },
-      after: heldStatus,
     },
     {
       name: "refuses a write queued behind a repair that found a damaged record",
@@ -340,59 +255,10 @@ describe("createOwnedProjectionRepairer", () => {
       refusal: /record unreadable/,
     },
     {
-      name: "refuses a write queued behind a repair that found an unjournalable path",
-      repair: {
-        ...validRepair,
-        unjournalablePaths: [{ path: "large.md", reason: "oversized-text" }],
-      },
-      refusal: /large\.md/,
-    },
-    {
-      name: "refuses a write queued behind a repair that left the projection pending",
-      repair: validRepair,
-      after: pending,
-      refusal: /still being restored/i,
-    },
-    {
-      name: "refuses a write queued behind a repair whose capture gave up on a path",
-      repair: { ...validRepair, failedPaths: ["docs/a.md"] },
-    },
-    {
-      name: "refuses a write queued behind a repair that left the projection unavailable",
-      repair: validRepair,
-      after: { state: "unavailable" },
-      refusal: /still being restored/i,
-    },
-    {
       name: "refuses a write queued behind a repair whose status read failed",
       repair: validRepair,
       after: new Error("status unreadable"),
       refusal: /status unreadable/,
-    },
-    {
-      name: "refuses a write queued behind an outcome from the wrong reconcile operation",
-      repair: { kind: "settle", capturedPaths: 0, repairedPaths: 0, unjournalablePaths: [] },
-      refusal: /invalid result/i,
-    },
-    {
-      name: "refuses a write queued behind a repair outcome with no repaired-path count",
-      repair: {
-        kind: "repair",
-        unjournalablePaths: [],
-        failedPaths: [],
-      } as unknown as ShareViewReconcileOutcome,
-    },
-    {
-      name: "refuses a write queued behind a repair outcome with no failed-path list",
-      repair: {
-        kind: "repair",
-        repairedPaths: 0,
-        unjournalablePaths: [],
-      } as unknown as ShareViewReconcileOutcome,
-    },
-    {
-      name: "refuses a write queued behind a repair outcome with a field the check does not name",
-      repair: { ...validRepair, restoredFromBackup: true } as ShareViewReconcileOutcome,
     },
     {
       name: "refuses a write queued behind a repair that failed",

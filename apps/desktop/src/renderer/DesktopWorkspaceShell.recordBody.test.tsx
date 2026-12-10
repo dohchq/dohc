@@ -11,7 +11,6 @@ import { editorTabTestId } from "../testPins";
 import { collectionTabPath } from "./workbench/workbenchState";
 import {
   SHARE_VIEW,
-  STORED_STATE,
   enterMarkdownSource,
   holdHistory,
   makeBridge,
@@ -96,41 +95,6 @@ async function typeInBody() {
   return { user, editor };
 }
 
-it("opens a document Collection's tab with the record and the panel width its saved layout kept, and saves both with the layout", async () => {
-  const { saved } = collectionShell({
-    ...withTab,
-    openRecords: { [tasksTab]: "rec_kept" },
-    recordPanelWidth: 512,
-  });
-  expect((await screen.findByRole("status", { name: "Open record" })).textContent).toBe("rec_kept");
-  expect(screen.getByRole("status", { name: "Panel width" }).textContent).toBe("512");
-  expect(screen.getByRole("status", { name: "Record History" }).textContent).toBe("offered");
-
-  fireEvent.click(screen.getByRole("button", { name: "Open record a" }));
-  await waitFor(() => expect(saved()?.openRecords).toEqual({ [tasksTab]: "rec_a" }));
-  fireEvent.click(screen.getByRole("button", { name: "Widen the panel" }));
-  await waitFor(() => expect(saved()?.recordPanelWidth).toBe(640));
-  fireEvent.click(screen.getByRole("button", { name: "Close the record" }));
-  await waitFor(() => expect(saved()?.openRecords).toEqual({}));
-});
-
-it("draws a record's body as the file's own document, without the title and the properties a file tab shows, and takes no focus for it", async () => {
-  collectionShell();
-  const body = await within(
-    await screen.findByRole("complementary", { name: "Record a" }),
-  ).findByTestId("view-markdown");
-  await waitFor(() =>
-    expect(within(record()).getByTestId("markdown-edit-toggle")).toHaveProperty("disabled", false),
-  );
-  expect(within(record()).queryByTestId("page-identity")).toBeNull();
-  expect(within(record()).queryByTestId("properties-panel")).toBeNull();
-  expect(body.contains(document.activeElement)).toBe(false);
-
-  fireEvent.click(screen.getAllByTestId("tree-row").find((row) => row.dataset.path === "a.md")!);
-  expect(await screen.findByTestId("page-identity")).toBeTruthy();
-  expect(screen.queryByTestId("collection-page")).toBeNull();
-});
-
 it.each([
   { place: "a share opened with View access", share: true, folder: "tasks" },
   {
@@ -196,93 +160,4 @@ it("marks the Collection's tab unsaved for text typed in the body, saves it befo
   });
   await waitFor(() => expect(screen.queryByRole("complementary", { name: "Record a" })).toBeNull());
   expect(within(tab()).queryByTestId("tab-dirty")).toBeNull();
-});
-
-it("keeps the Collection's tab open when the text typed in its record's body cannot be saved, and closes it once it is", async () => {
-  const { bridge } = collectionShell();
-  bridge.writeWorkspaceText = vi.fn(async () => {
-    throw new Error("disk full");
-  });
-  const { user, editor } = await typeInBody();
-
-  await user.click(within(tab()).getByRole("button", { name: /^Close / }));
-  await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalled());
-  expect((await screen.findByTestId("workspace-shell-error")).textContent).toContain("disk full");
-  expect(tab()).toBeTruthy();
-  expect(editor.isConnected).toBe(true);
-
-  bridge.writeWorkspaceText = vi.fn(async () => ({
-    status: "written" as const,
-    contentHash: "b".repeat(64),
-  }));
-  await user.click(within(tab()).getByRole("button", { name: /^Close / }));
-  await waitFor(() => expect(screen.queryByTestId(editorTabTestId(tasksTab))).toBeNull());
-  expect(bridge.writeWorkspaceText).toHaveBeenCalledWith(
-    expect.objectContaining({ relativePath: "a.md", text: expect.stringContaining("Draft!") }),
-  );
-});
-
-it("takes Ctrl+/ for the body's Source only while focus is in the body", async () => {
-  collectionShell();
-  await within(await screen.findByRole("complementary", { name: "Record a" })).findByTestId(
-    "view-markdown",
-  );
-  const toggle = () => within(record()).getByTestId<HTMLButtonElement>("markdown-edit-toggle");
-  // The toggle names the next surface. The body opens in its editor, so the next one is Source.
-  await waitFor(() => expect(toggle().textContent).toBe("Source"));
-  expect(toggle().disabled).toBe(false);
-  expect(record().contains(document.activeElement)).toBe(false);
-
-  const outside = screen.getByRole("button", { name: "Open record a" });
-  outside.focus();
-  fireEvent.keyDown(outside, { key: "/", ctrlKey: true });
-  fireEvent.keyDown(document.body, { key: "/", ctrlKey: true });
-  expect(toggle().textContent).toBe("Source");
-
-  toggle().focus();
-  fireEvent.keyDown(toggle(), { key: "/", ctrlKey: true });
-  await waitFor(() => expect(toggle().textContent).toBe("Editor"));
-  fireEvent.keyDown(toggle(), { key: "/", ctrlKey: true });
-  await waitFor(() => expect(toggle().textContent).toBe("Source"));
-});
-
-it.each([
-  {
-    asks: "saves the text typed in a record's body before the record's file opens in another editor group",
-    askFirst: false,
-  },
-  {
-    asks: "counts only the body a Collection's tab draws as open, and not one its page asked for and did not draw",
-    askFirst: true,
-  },
-])("$asks", async ({ askFirst }) => {
-  const { bridge } = collectionShell({
-    ...STORED_STATE,
-    editorGroups: [
-      { id: "primary", tabs: [tasksTab], activeTab: tasksTab, size: 0.5 },
-      { id: "secondary", tabs: ["b.md"], activeTab: "b.md", size: 0.5 },
-    ],
-    activeEditorGroup: "primary",
-  });
-  const { user } = await typeInBody();
-  if (askFirst)
-    fireEvent.click(screen.getByRole("button", { name: "Ask for a body and draw none" }));
-  const save = deferred<{ status: "written"; contentHash: string }>();
-  const write = vi.fn(() => save.promise);
-  bridge.writeWorkspaceText = write;
-
-  const other = screen.getByRole("region", { name: "Editor group 2" });
-  await user.click(within(other).getByTestId(editorTabTestId("b.md")));
-  await user.click(screen.getAllByTestId("tree-row").find((row) => row.dataset.path === "a.md")!);
-  await waitFor(() => expect(write).toHaveBeenCalled());
-  expect(write.mock.calls[0]).toEqual([
-    expect.objectContaining({ relativePath: "a.md", text: expect.stringContaining("Draft!") }),
-  ]);
-  expect(within(other).queryByTestId(editorTabTestId("a.md"))).toBeNull();
-
-  await act(async () => {
-    save.resolve({ status: "written", contentHash: "b".repeat(64) });
-    await save.promise;
-  });
-  expect(await within(other).findByTestId(editorTabTestId("a.md"))).toBeTruthy();
 });

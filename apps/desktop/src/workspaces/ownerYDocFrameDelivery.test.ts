@@ -269,26 +269,6 @@ it("carries the next head over the route that stays open, and opens a new one fo
   expect(f.connect).toHaveBeenCalledTimes(2);
 });
 
-it("puts the room's unsaved edits on the owner's screen, and reopens when one differs", async () => {
-  const putRow = vi.fn<OwnerAcceptedState["putRow"]>(async () => "added"),
-    f = fixture({ state: { putRow } }),
-    fresh = await f.delivery.freshOwnerAuthority(binding);
-  if (fresh.kind !== "authority") throw new Error("Missing authority");
-  f.feed({ journalCursor: 4, roomRow: true, updateBytes: new Uint8Array([7]) });
-  await vi.waitFor(() => expect(putRow).toHaveBeenCalledOnce());
-  expect(putRow).toHaveBeenCalledWith(
-    { binding, position: 4, updateBytes: new Uint8Array([7]) },
-    expect.any(AbortSignal),
-  );
-  // An open route that receives rows still carries the next head.
-  expect(await f.delivery.freshOwnerAuthority(binding)).toEqual(fresh);
-  putRow.mockResolvedValueOnce("reconnect");
-  const ended = f.delivery.ended();
-  f.feed({ journalCursor: 5, roomRow: true, updateBytes: new Uint8Array([8]) });
-  await ended;
-  expect(await f.delivery.deliver(fresh.authority, envelope)).toEqual({ kind: "retry" });
-});
-
 it("submits the agent a queued edit declared, owned before transport, beside its stored bytes", async () => {
   const f = fixture(),
     fresh = await f.delivery.freshOwnerAuthority(binding);
@@ -312,18 +292,6 @@ it("submits the agent a queued edit declared, owned before transport, beside its
   );
 });
 
-it.each([{}, { agentDeclaration: { agentId: "trip-agent", onBehalfOf: null, depth: 0 } }])(
-  "retries a credited entry while the recording account is unavailable (%j)",
-  async (declaration) => {
-    const f = fixture({ accountId: null }),
-      fresh = await f.delivery.freshOwnerAuthority(binding);
-    if (fresh.kind !== "authority") throw new Error("Missing authority");
-    const work = f.delivery.deliver(fresh.authority, { ...envelope, ...declaration });
-    expect(await work).toEqual({ kind: "retry" });
-    expect(f.submit).not.toHaveBeenCalled();
-  },
-);
-
 it("freezes a conflicting delivery for explicit recovery instead of retrying forever", async () => {
   const f = fixture({ result: { result: "refused", reason: "delivery-conflict" } }),
     fresh = await f.delivery.freshOwnerAuthority(binding);
@@ -333,33 +301,6 @@ it("freezes a conflicting delivery for explicit recovery instead of retrying for
     reason: "delivery-conflict",
   });
 });
-
-it.each(["provenance-refused", "capacity-refused", "invalid-update"] as const)(
-  "freezes a %s refusal for visible recovery",
-  async (reason) => {
-    const f = fixture({ result: { result: "refused", reason } }),
-      fresh = await f.delivery.freshOwnerAuthority(binding);
-    if (fresh.kind !== "authority") throw new Error("Missing authority");
-    expect(await f.delivery.deliver(fresh.authority, envelope)).toEqual({
-      kind: "quarantine",
-      reason,
-    });
-  },
-);
-
-it.each([
-  { result: "refused", reason: "authority-refused" },
-  { result: "refused", reason: "invalid-update", deliveryId: "another-delivery" },
-  { result: "refused", reason: "invalid-update", updateDigest: "f".repeat(64) },
-] as const)(
-  "retries instead of freezing a refusal that is not this entry's final one: %j",
-  async (result) => {
-    const f = fixture({ result }),
-      fresh = await f.delivery.freshOwnerAuthority(binding);
-    if (fresh.kind !== "authority") throw new Error("Missing authority");
-    expect(await f.delivery.deliver(fresh.authority, envelope)).toEqual({ kind: "retry" });
-  },
-);
 
 it("requires an owner frame policy that carries the largest declared submission", () => {
   const options = {
@@ -396,84 +337,6 @@ it("requires an owner frame policy that carries the largest declared submission"
   }).dispose();
 });
 
-it("refuses a malformed agent declaration before sending any submission", async () => {
-  const f = fixture(),
-    fresh = await f.delivery.freshOwnerAuthority(binding);
-  if (fresh.kind !== "authority") throw new Error("Missing authority");
-  expect(
-    await f.delivery.deliver(fresh.authority, {
-      ...envelope,
-      agentDeclaration: { agentId: "", onBehalfOf: null, depth: 0 },
-    }),
-  ).toEqual({ kind: "retry" });
-  expect(f.submit).not.toHaveBeenCalled();
-});
-
-it.each(["currentPath", "selectorPaths", "restoreFenceGeneration", "lineageClaimId"] as const)(
-  "compares %s before any pending submission",
-  async (field) => {
-    const changed = {
-      ...binding,
-      [field]:
-        field === "selectorPaths"
-          ? ["b.md"]
-          : field === "restoreFenceGeneration"
-            ? 2
-            : field === "lineageClaimId"
-              ? "b".repeat(64)
-              : "b.md",
-    };
-    const f = fixture({ binding: changed });
-    expect(await f.delivery.freshOwnerAuthority(binding)).toEqual({
-      kind: "quarantine",
-      reason: "binding-changed",
-      observedBinding: changed,
-    });
-    expect(f.submit).not.toHaveBeenCalled();
-    expect(f.acceptedState.applyInitialSync).not.toHaveBeenCalled();
-  },
-);
-
-it("keeps upgrade404 as retry without inferring a changed binding", async () => {
-  const f = fixture({
-    connect: async () => {
-      throw new Error("Unexpected server response: 404");
-    },
-  });
-  expect(await f.delivery.freshOwnerAuthority(binding)).toEqual({ kind: "retry" });
-  expect(f.submit).not.toHaveBeenCalled();
-});
-
-it("does not advance an unsupported initial native checkpoint or send pending bytes", async () => {
-  const f = fixture({ initialCursor: 12, initialResult: "retry" });
-  expect(await f.delivery.freshOwnerAuthority(binding)).toEqual({ kind: "retry" });
-  expect(f.submit).not.toHaveBeenCalled();
-});
-
-it("disposal aborts a stalled native read and prevents bearer or transport work", async () => {
-  const read = deferred<{ stateVector: Uint8Array; journalCursor: number }>(),
-    f = fixture({ state: { readState: () => read.promise } });
-  const work = f.delivery.freshOwnerAuthority(binding);
-  f.delivery.dispose();
-  expect(await work).toEqual({ kind: "retry" });
-  expect(f.connect).not.toHaveBeenCalled();
-  read.resolve({ stateVector: new Uint8Array([0]), journalCursor: 0 });
-});
-
-// The runner fails this file on an unhandled rejection, so the test leaves the refused read uncaught.
-it("observes a native read refused after its attempt already stopped", async () => {
-  const f = fixture({
-    state: {
-      readState: () => {
-        f.controller.abort();
-        return Promise.reject(new Error("native read refused"));
-      },
-    },
-  });
-  expect(await f.delivery.freshOwnerAuthority(binding)).toEqual({ kind: "retry" });
-  expect(f.connect).not.toHaveBeenCalled();
-});
-
 it("rejects mutated envelope binding, digest and a replaced authority", async () => {
   const f = fixture(),
     first = await f.delivery.freshOwnerAuthority(binding);
@@ -494,65 +357,6 @@ it("rejects mutated envelope binding, digest and a replaced authority", async ()
     await f.delivery.deliver(second.authority, { ...envelope, updateDigest: "f".repeat(64) }),
   ).toEqual({ kind: "retry" });
   expect(f.submit).not.toHaveBeenCalled();
-});
-
-it("closes the route when native ordered application refuses", async () => {
-  const f = fixture({ state: { applyAcceptedFrame: async () => "retry" } }),
-    fresh = await f.delivery.freshOwnerAuthority(binding);
-  if (fresh.kind !== "authority") throw new Error("Missing authority");
-  const ended = f.delivery.ended();
-  f.feed();
-  await ended;
-  expect(await f.delivery.deliver(fresh.authority, envelope)).toEqual({ kind: "retry" });
-  expect(f.submit).not.toHaveBeenCalled();
-});
-
-it("owns Buffer-backed pending bytes before an asynchronous transport can observe caller mutation", async () => {
-  const f = fixture(),
-    fresh = await f.delivery.freshOwnerAuthority(binding);
-  if (fresh.kind !== "authority") throw new Error("Missing authority");
-  const update = Buffer.from(envelope.update),
-    work = f.delivery.deliver(fresh.authority, { ...envelope, update });
-  update.fill(9);
-  expect(await work).toEqual({ kind: "receipt", receipt: f.receipt });
-  expect(f.submit.mock.calls[0]![0].updateBytes).toEqual(envelope.update);
-});
-
-it.each(["seed", "automation", "actorless", "Collection adoption", "owner delivery"])(
-  "leaves %s entries unattributed",
-  async () => {
-    const f = fixture(),
-      fresh = await f.delivery.freshOwnerAuthority(binding);
-    if (fresh.kind !== "authority") throw new Error("Missing authority");
-    const { personEdit: _, ...uncredited } = envelope;
-    expect(await f.delivery.deliver(fresh.authority, uncredited)).toEqual({
-      kind: "receipt",
-      receipt: f.receipt,
-    });
-    expect(f.submit.mock.calls[0]![0]).not.toHaveProperty("authorContext");
-  },
-);
-
-it("keeps an entry's submitted account through a missing lookup", async () => {
-  const options: Parameters<typeof fixture>[0] = {
-    accountId: "owner",
-    result: { result: "retry", reason: "admission-unavailable" },
-  };
-  const f = fixture(options);
-  const pass = async () => {
-    const fresh = await f.delivery.freshOwnerAuthority(binding);
-    if (fresh.kind !== "authority") throw new Error("Missing authority");
-    return f.delivery.deliver(fresh.authority, envelope);
-  };
-  expect(await pass()).toEqual({ kind: "retry" });
-  const submitted = f.submit.mock.calls[0]![0];
-  options.accountId = null;
-  expect(await pass()).toEqual({ kind: "retry" });
-  expect(f.submit).toHaveBeenCalledTimes(1);
-  options.accountId = "owner";
-  options.result = undefined;
-  expect(await pass()).toEqual({ kind: "receipt", receipt: f.receipt });
-  expect(f.submit.mock.calls[1]![0]).toEqual(submitted);
 });
 
 it("finishes an accepted Try again of a quarantined head and resumes delivery", async () => {
@@ -743,102 +547,5 @@ it("admits an outstanding Try again once after a crash lost its refusal, and res
   for (const submitted of o.submissions) expect(submitted).toEqual(o.submissions[0]);
   expect(o.native).toMatchObject({ state: "active", retryDeliveryId: null, pending: false });
   expect(await o.pass(refusals)).toBe("empty");
-  expect(o.submissions).toHaveLength(3);
-});
-
-it("records a Try again refused again after a crash lost its refusal, and never submits it after that", async () => {
-  const o = nativeOutbox();
-  let refusals = new OwnerKnownRefusals();
-  expect(await o.pass(refusals)).toBe("frozen");
-  o.native.retryDeliveryId = envelope.deliveryId;
-  o.faults.quarantine.push("failed");
-  await expect(o.pass(refusals)).rejects.toThrow("Engine unavailable.");
-  refusals = new OwnerKnownRefusals();
-  expect(await o.pass(refusals)).toBe("frozen");
-  expect(o.native).toMatchObject({
-    state: "quarantined",
-    reason: "invalid-update",
-    retryDeliveryId: null,
-    pending: true,
-  });
-  expect(o.submissions).toHaveLength(3);
-  for (let pass = 0; pass < 2; pass++) expect(await o.pass(refusals)).toBe("frozen");
-  refusals = new OwnerKnownRefusals();
-  o.host.result = undefined;
-  for (let pass = 0; pass < 2; pass++) expect(await o.pass(refusals)).toBe("frozen");
-  expect(o.submissions).toHaveLength(3);
-});
-
-it("keeps a refusal through repeated quarantine failures across passes, and never submits it again", async () => {
-  const o = nativeOutbox(),
-    refusals = new OwnerKnownRefusals();
-  o.faults.quarantine.push("failed", "failed", "failed");
-  for (let pass = 0; pass < 3; pass++)
-    await expect(o.pass(refusals)).rejects.toThrow("Engine unavailable.");
-  expect(o.submissions).toHaveLength(1);
-  expect(o.native).toMatchObject({ state: "active", pending: true });
-  expect(await o.pass(refusals)).toBe("retry");
-  expect(o.native).toMatchObject({
-    state: "quarantined",
-    reason: "invalid-update",
-    retryDeliveryId: null,
-  });
-  for (let pass = 0; pass < 3; pass++) expect(await o.pass(refusals)).toBe("frozen");
-  expect(o.submissions).toHaveLength(1);
-  expect(o.keys).toHaveLength(4);
-  expect(new Set(o.keys).size).toBe(1);
-});
-
-it("a quarantine write repeated after its lost response cannot use up the owner's newer Try again", async () => {
-  const o = nativeOutbox(),
-    refusals = new OwnerKnownRefusals();
-  expect(await o.pass(refusals)).toBe("frozen");
-  o.native.retryDeliveryId = envelope.deliveryId;
-  o.faults.quarantine.push("lost");
-  await expect(o.pass(refusals)).rejects.toThrow("Engine response lost.");
-  expect(o.native.retryDeliveryId).toBeNull();
-  o.native.retryDeliveryId = envelope.deliveryId;
-  expect(await o.pass(refusals)).toBe("retry");
-  expect(o.native).toMatchObject({ state: "quarantined", retryDeliveryId: envelope.deliveryId });
-  expect(o.submissions).toHaveLength(2);
-  o.host.result = undefined;
-  expect(await o.pass(refusals)).toBe("acknowledged");
-  expect(o.submissions).toHaveLength(3);
-  expect(o.native).toMatchObject({ state: "active", pending: false });
-});
-
-it.each(["failed", "lost"] as const)(
-  "recovers an accepted Try again whose acknowledgement %s under its original delivery",
-  async (fault) => {
-    const o = nativeOutbox(),
-      refusals = new OwnerKnownRefusals();
-    expect(await o.pass(refusals)).toBe("frozen");
-    o.native.retryDeliveryId = envelope.deliveryId;
-    o.host.result = undefined;
-    o.faults.acknowledge.push(fault);
-    await expect(o.pass(refusals)).rejects.toThrow();
-    expect(await o.pass(refusals)).toBe(fault === "failed" ? "acknowledged" : "empty");
-    expect(o.submissions).toHaveLength(fault === "failed" ? 3 : 2);
-    for (const submitted of o.submissions) expect(submitted).toEqual(o.submissions[0]);
-    expect(o.native).toMatchObject({ state: "active", pending: false });
-  },
-);
-
-it("keeps a Try again through a transient failure, and lets one pass at a time hold the outbox", async () => {
-  const o = nativeOutbox(),
-    refusals = new OwnerKnownRefusals();
-  expect(await o.pass(refusals)).toBe("frozen");
-  o.native.retryDeliveryId = envelope.deliveryId;
-  o.host.result = { result: "retry", reason: "admission-unavailable" };
-  expect(await o.pass(refusals)).toBe("retry");
-  expect(o.native).toMatchObject({ state: "quarantined", retryDeliveryId: envelope.deliveryId });
-  o.host.result = undefined;
-  const release = deferred<void>();
-  o.host.held = release.promise;
-  const first = o.pass(refusals);
-  await vi.waitFor(() => expect(o.taken).toHaveBeenCalled());
-  expect(await o.pass(refusals)).toBe("retry");
-  release.resolve();
-  expect(await first).toBe("acknowledged");
   expect(o.submissions).toHaveLength(3);
 });

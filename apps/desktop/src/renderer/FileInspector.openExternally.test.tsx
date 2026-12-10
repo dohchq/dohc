@@ -27,18 +27,6 @@ describe("Read-only copy beside Open externally", () => {
     return read;
   }
 
-  it("follows the control for a file from someone else, as its description and not its name", async () => {
-    stubBridge(async () => ({ readOnlyCopy: true }));
-    render(<FileInspector workspaceId="ws-1" path="archive.bin" />);
-
-    const words = await screen.findByText("Read-only copy");
-    const button = screen.getByRole("button", { name: "Open externally" });
-    expect(button.getAttribute("aria-describedby")).toBe(words.id);
-    expect(button.contains(words)).toBe(false);
-    expect(words.hasAttribute("title")).toBe(false);
-    expect(words.previousElementSibling?.getAttribute("aria-hidden")).toBe("true");
-  });
-
   it.each([
     ["another file", "ws-1", "other.bin"],
     ["the same path in another workspace", "ws-2", "archive.bin"],

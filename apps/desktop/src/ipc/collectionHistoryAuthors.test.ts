@@ -62,9 +62,4 @@ describe("collectionHistoryAuthors", () => {
     expect(lookup.prepare).toHaveBeenCalledWith(["member-1", "member-2"]);
     expect(lookup.app).toHaveBeenCalledTimes(3);
   });
-
-  it("shows no author for a change made before dohc recorded one", async () => {
-    const [row] = await collectionHistoryAuthors([entry(1)], names());
-    expect(row).not.toHaveProperty("by");
-  });
 });

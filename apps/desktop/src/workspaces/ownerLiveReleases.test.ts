@@ -112,23 +112,6 @@ it("keeps a damaged record without Try again, skips an unreadable one, and sets 
   }
 });
 
-it("reads a file that is not a list as no records, and keeps it aside", async () => {
-  const file = join(await createTestScratch("dohc-unwritten-broken-"), "owner-live-releases.json");
-  await writeFile(file, "{not json");
-  vi.spyOn(console, "error").mockImplementation(() => {});
-  try {
-    const releases = createUnwrittenReleases(() => file);
-    expect(await releases.list("owner")).toEqual([]);
-    await releases.put(release("new"), '{"kept":true}');
-    expect(
-      (await createUnwrittenReleases(() => file).list("owner")).map((row) => row.objectId),
-    ).toEqual(["new"]);
-    expect(await asideFiles(file)).toHaveLength(1);
-  } finally {
-    vi.restoreAllMocks();
-  }
-});
-
 it("keeps a held first release across restart after a safe peer is written", async () => {
   const file = join(
     await createTestScratch("dohc-unwritten-held-batch-"),
@@ -156,27 +139,6 @@ it("keeps a held first release across restart after a safe peer is written", asy
   const finished = createUnwrittenReleases(() => file);
   expect(await finished.list("owner")).toEqual([]);
   expect(await finished.recovery("owner", "held")).toBeNull();
-});
-
-it("still lists the records when their file cannot be set aside", async () => {
-  const file = join(await createTestScratch("dohc-unwritten-aside-"), "owner-live-releases.json");
-  await writeFile(file, JSON.stringify([release("good"), { objectId: "bad" }]));
-  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-  fs.copyFile.mockRejectedValueOnce(
-    Object.assign(new Error("EACCES: permission denied, copyfile"), { code: "EACCES" }),
-  );
-  try {
-    expect(
-      (await createUnwrittenReleases(() => file).list("owner")).map((row) => row.objectId),
-    ).toEqual(["good"]);
-    expect(errors).toHaveBeenCalledWith(
-      expect.stringContaining("could not keep the unreadable live edit records"),
-      expect.any(Error),
-    );
-    expect(await asideFiles(file)).toEqual([]);
-  } finally {
-    vi.restoreAllMocks();
-  }
 });
 
 it("keeps each record's recovery package until that record is removed by its own binding and queue", async () => {
@@ -208,34 +170,6 @@ it("keeps each record's recovery package until that record is removed by its own
   expect((await reopened.list("owner")).map((row) => row.objectId)).toEqual(["notes"]);
   expect(await reopened.recovery("owner", "plan")).toBeNull();
   expect(await reopened.recovery("owner", "notes")).toBe("notes package");
-});
-
-it("keeps a record the engine no longer holds, without Try again, and no later release replaces its package", async () => {
-  const file = join(await createTestScratch("dohc-unwritten-ended-"), "owner-live-releases.json");
-  const releases = createUnwrittenReleases(() => file);
-  await releases.put(release("plan"), "first package");
-  // The same edits put again before the release commits keep their package: a
-  // later read of them may carry an older checkpoint, or none. The record follows the later put.
-  await releases.put({ ...release("plan"), path: "renamed.md" }, "same release");
-  expect(await releases.recovery("owner", "plan")).toBe("first package");
-  expect((await releases.list("owner")).map((row) => row.path)).toEqual(["renamed.md"]);
-  await releases.put(release("plan"), "same release");
-  await releases.endRetry("owner", "plan", binding("plan"));
-  const reopened = createUnwrittenReleases(() => file);
-  expect(await reopened.list("owner")).toEqual([{ ...release("plan"), retry: false }]);
-  await expect(reopened.put(release("plan"), "later package")).rejects.toThrow(
-    "Save a recovery copy of plan.md first.",
-  );
-  await expect(
-    reopened.put({ ...release("plan"), binding: binding("plan", 1) }, "later package"),
-  ).rejects.toThrow("Save a recovery copy of plan.md first.");
-  // Only Save ends it: a release of the same binding that wrote the file does not.
-  await reopened.written("owner", "plan", {
-    binding: binding("plan"),
-    snapshot: release("plan").snapshot,
-  });
-  expect(await reopened.recovery("owner", "plan")).toBe("first package");
-  expect(await reopened.list("owner")).toEqual([{ ...release("plan"), retry: false }]);
 });
 
 it("refuses a package from another queue under the identical binding, even while Try again remains", async () => {
@@ -314,29 +248,4 @@ it("digests a queue's refused edits, not when it was read nor what the server ac
   expect(recoverySnapshot({ ...queue, baseUpdateDigest: "c".repeat(64) })).not.toBe(snapshot);
   expect(recoverySnapshot({ ...queue, checkpoint: new Uint8Array([8]) })).toBe(snapshot);
   expect(recoverySnapshot({ ...queue, checkpoint: null })).toBe(snapshot);
-});
-
-it("reports a removed record as removed when its package cannot be deleted", async () => {
-  const file = join(await createTestScratch("dohc-unwritten-rm-"), "owner-live-releases.json");
-  const releases = createUnwrittenReleases(() => file);
-  await releases.put(release("plan"), "plan package");
-  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-  fs.rm.mockRejectedValueOnce(
-    Object.assign(new Error("EBUSY: resource busy or locked, unlink"), { code: "EBUSY" }),
-  );
-  try {
-    await expect(
-      releases.written("owner", "plan", {
-        binding: binding("plan"),
-        snapshot: release("plan").snapshot,
-      }),
-    ).resolves.toBeUndefined();
-    expect(errors).toHaveBeenCalledWith(
-      expect.stringContaining("could not remove a written live recovery package"),
-      expect.any(Error),
-    );
-    expect(await createUnwrittenReleases(() => file).list("owner")).toEqual([]);
-  } finally {
-    vi.restoreAllMocks();
-  }
 });

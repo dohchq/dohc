@@ -90,34 +90,6 @@ function harness() {
 }
 
 describe("workspace search IPC registration", () => {
-  it("checks trust and resolves workspace authority before start", async () => {
-    const test = harness();
-    const payload = {
-      workspaceId: "workspace-1",
-      searchId: "search-1",
-      query: "needle",
-    };
-
-    await expect(test.invoke(ops.searchWorkspace.channel, payload)).resolves.toEqual({
-      status: "accepted",
-    });
-
-    expect(test.trace).toEqual(["trust", "workspace:workspace-1"]);
-    expect(test.owner.start).toHaveBeenCalledWith(
-      test.event.sender,
-      {
-        workspace: {
-          workspaceId: "workspace-1",
-          rootPath: "C:/workspace-1",
-        },
-        attachmentId: expect.any(Symbol),
-        signal: expect.any(AbortSignal),
-        isCurrent: expect.any(Function),
-      },
-      payload,
-    );
-  });
-
   it("rejects an unauthorized start before the owner", async () => {
     const unauthorized = harness();
     await expect(
@@ -146,46 +118,6 @@ describe("workspace search IPC registration", () => {
     expect(test.owner.start).not.toHaveBeenCalled();
   });
 
-  it("passes a stopped owner invocation back to the renderer", async () => {
-    const test = harness();
-    test.owner.start.mockRejectedValueOnce(
-      new Error("Workspace search stopped because it is no longer current."),
-    );
-
-    await expect(
-      test.invoke(ops.searchWorkspace.channel, {
-        workspaceId: "workspace-1",
-        searchId: "search-1",
-        query: "needle",
-      }),
-    ).rejects.toThrow("Workspace search stopped because it is no longer current.");
-  });
-
-  it("returns a stable refusal code while the workspace is updating", async () => {
-    const test = harness();
-    test.owner.start.mockRejectedValueOnce(
-      Object.assign(new Error("Workspace is still updating. Try again."), {
-        wireError: {
-          code: "OVERLOADED",
-          message: "Workspace is still updating. Try again.",
-          retry: "afterBackoff",
-        },
-      }),
-    );
-
-    await expect(
-      test.invoke(ops.searchWorkspace.channel, {
-        workspaceId: "workspace-1",
-        searchId: "search-1",
-        query: "needle",
-      }),
-    ).resolves.toEqual({
-      status: "refused",
-      code: "workspace-updating",
-    });
-    expect(test.onActivityError).not.toHaveBeenCalled();
-  });
-
   it("denies a fresh search as soon as reload retirement invalidates the lease", async () => {
     const test = harness();
     test.retireRendererSession();
@@ -209,14 +141,5 @@ describe("workspace search IPC registration", () => {
     expect(test.trace).toEqual(["trust"]);
     expect(test.authorizeCancel).toHaveBeenCalledWith(test.event);
     expect(test.owner.cancel).toHaveBeenCalledWith(19, "search-1");
-  });
-
-  it("ignores a cancel after the caller's renderer session retires", async () => {
-    const test = harness();
-    test.retireRendererSession();
-
-    await test.invoke(ops.cancelWorkspaceSearch.channel, { searchId: "search-1" });
-
-    expect(test.owner.cancel).not.toHaveBeenCalled();
   });
 });

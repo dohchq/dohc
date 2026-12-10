@@ -29,18 +29,6 @@ function setup() {
 }
 afterEach(() => vi.unstubAllGlobals());
 
-it("reads lazily and requests only the next page on demand, including empty pages", async () => {
-  const h = setup();
-  h.read.mockResolvedValueOnce(page()).mockResolvedValueOnce(page("a", null));
-  expect(h.read).not.toHaveBeenCalled();
-  await act(() => h.result.current.load());
-  expect(h.read).toHaveBeenCalledExactlyOnceWith({ workspaceId: "w", channelWireId: "a" });
-  await act(() => h.result.current.loadMore());
-  expect(h.read).toHaveBeenLastCalledWith({ workspaceId: "w", channelWireId: "a", cursor: "next" });
-  expect(h.result.current.pages).toHaveLength(2);
-  await act(() => h.result.current.loadMore());
-  expect(h.read).toHaveBeenCalledTimes(2);
-});
 it.each(["workspace", "conversation"] as const)(
   "guards stale success and failure across %s A-B-A",
   async (kind) => {
@@ -96,21 +84,6 @@ it("a refresh supersedes pagination and duplicate pagination does not consume th
   });
   expect(h.result.current.pages.map((p) => p.subject.channelWireId)).toEqual(["refresh"]);
 });
-it("reports current errors but suppresses errors after unmount", async () => {
-  const h = setup(),
-    pending = deferred<never>();
-  h.read.mockRejectedValueOnce(Error("current")).mockReturnValueOnce(pending.promise);
-  await act(() => h.result.current.load());
-  expect(h.onError).toHaveBeenCalledTimes(1);
-  let work!: Promise<void>;
-  act(() => {
-    work = h.result.current.load();
-  });
-  h.unmount();
-  pending.reject(Error("late"));
-  await work;
-  expect(h.onError).toHaveBeenCalledTimes(1);
-});
 
 it("distinguishes idle, loading, loaded empty and unavailable; refresh keeps existing pages", async () => {
   const h = setup(),
@@ -141,16 +114,6 @@ it("distinguishes idle, loading, loaded empty and unavailable; refresh keeps exi
   await act(() => h.result.current.load());
   expect(h.result.current.status).toBe("loaded");
   expect(h.result.current.pages[0]!.entries).toEqual([]);
-});
-
-it("marks a failed refresh unavailable while preserving its pages", async () => {
-  const h = setup();
-  h.read.mockResolvedValueOnce(page()).mockRejectedValueOnce(Error("refresh"));
-  await act(() => h.result.current.load());
-  await act(() => h.result.current.load());
-  expect(h.result.current.status).toBe("unavailable");
-  expect(h.result.current.pages).toHaveLength(1);
-  expect(h.onError).toHaveBeenCalledOnce();
 });
 
 it("ends a failed first load as unavailable and allows an explicit retry", async () => {

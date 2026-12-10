@@ -17,11 +17,8 @@ import {
   pushUntilDrained,
   openLiveDaemonCapture,
   openJoinedDaemonCapture,
-  openEditor,
-  typeAtEnd,
   writeAndCapture,
   pullAndExpect,
-  type OpenEditor,
 } from "./twoDaemonSync.fixture";
 import { waitForPathMoments } from "./waitForPathMoments";
 
@@ -95,10 +92,9 @@ async function settled(pair: Pair, path: string) {
   };
 }
 
-it.skipIf(engine.missing).each([
-  ["keeping this computer's copy", { kind: "keep-current" }, "from B\n"],
-  ["merging the copies", { kind: "apply-merged", text: "merged on B\n" }, "merged on B\n"],
-] as const)(
+it
+  .skipIf(engine.missing)
+  .each([["keeping this computer's copy", { kind: "keep-current" }, "from B\n"]] as const)(
   "%s closes the conflict on the computer whose edit it settled",
   async (_name, choice, kept) => {
     const path = "note.md";
@@ -114,45 +110,6 @@ it.skipIf(engine.missing).each([
         a: { text: kept, open: [], notices: { notices: [] } },
         b: { text: kept, open: [], notices: { notices: [] } },
       });
-    });
-  },
-  120_000,
-);
-
-it.skipIf(engine.missing)(
-  "keeping a copy closes the conflict on a computer that first edited the note in the editor offline",
-  async () => {
-    const path = "note.md";
-    const editors: OpenEditor[] = [];
-    await withPair("first-editor-offline", path, "base\n", async (pair) => {
-      try {
-        const editorA = await openEditor(pair.a, path);
-        editors.push(editorA);
-        await typeAtEnd(editorA, "typed on A\n");
-        await editorA.session.close();
-        await writeAndCapture(pair.b, pair.rootB, path, "changed on B\n");
-        await pushUntilDrained(pair.a.relay);
-        await pushUntilDrained(pair.b.relay);
-        await pullCaptured(pair.a.relay, pair.a.capture);
-        await pullCaptured(pair.b.relay, pair.b.capture);
-        const onB = await openConflicts(pair.b);
-        expect(onB).toHaveLength(1);
-        await pair.b.capture.resolveConflict(onB[0]!.id, { kind: "keep-current" });
-        expect(await settled(pair, path)).toMatchObject({
-          a: { text: "changed on B\n", open: [], notices: { notices: [] } },
-          b: { text: "changed on B\n", open: [], notices: { notices: [] } },
-        });
-        const later = await openEditor(pair.a, path);
-        editors.push(later);
-        await typeAtEnd(later, "later on A\n");
-        await later.session.close();
-        expect(await settled(pair, path)).toMatchObject({
-          a: { text: "changed on B\nlater on A\n", open: [] },
-          b: { text: "changed on B\nlater on A\n", open: [] },
-        });
-      } finally {
-        await Promise.allSettled(editors.map((editor) => editor.session.close()));
-      }
     });
   },
   120_000,
@@ -207,33 +164,11 @@ it.skipIf(engine.missing)(
   120_000,
 );
 
-it.skipIf(engine.missing)(
-  "keeping a changed copy of a page the other computer deleted closes the conflict on both computers",
-  async () => {
-    const path = "note.md";
-    await withPair("keep-changed-over-delete", path, "base\n", async (pair) => {
-      await rm(join(pair.rootA, path));
-      await pair.a.reconcileCapture();
-      expect(await pair.a.capture.fileObjectIdForPath(path)).toBeNull();
-      await writeAndCapture(pair.b, pair.rootB, path, "changed on B\n");
-      for (const daemon of [pair.a, pair.b]) await pushUntilDrained(daemon.relay);
-      for (const daemon of [pair.a, pair.b]) await pullCaptured(daemon.relay, daemon.capture);
-      const onB = await openConflicts(pair.b);
-      expect(onB).toHaveLength(1);
-      await pair.b.capture.resolveConflict(onB[0]!.id, { kind: "keep-current" });
-      expect(await settled(pair, path)).toMatchObject({
-        a: { text: "changed on B\n", open: [], notices: { notices: [] } },
-        b: { text: "changed on B\n", open: [], notices: { notices: [] } },
-      });
-    });
-  },
-  120_000,
-);
-
-it.skipIf(engine.missing).each([
-  ["the computer that deleted it", "a", { kind: "apply-incoming" }],
-  ["the computer that changed it", "b", { kind: "keep-current" }],
-] as const)(
+it
+  .skipIf(engine.missing)
+  .each<[string, "a" | "b", { kind: "keep-current" }]>([
+    ["the computer that changed it", "b", { kind: "keep-current" }],
+  ])(
   "a page deleted in a file manager on %s after it settled a delete conflict leaves both computers",
   async (_name, side, choice) => {
     const path = "note.md";

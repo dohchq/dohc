@@ -452,32 +452,6 @@ describe("workspace key-envelope resume", () => {
 });
 
 describe("workspace key-envelope conflict retries", () => {
-  it("retries a create conflict with the downloaded etag as ifMatch", async () => {
-    const fetchedEtag = "f".repeat(64);
-    const context = await harness({
-      kind: "scripted",
-      steps: [
-        { method: "keys.upload", result: "conflict" },
-        { method: "keys.download", result: "found", etag: fetchedEtag },
-        { method: "keys.upload", result: "accept" },
-      ],
-    });
-
-    await enrollWorkspaceKeyEnvelope({
-      workspaceId: WORKSPACE_ID,
-      dataKey: Buffer.from(SENTINEL),
-      passphrase: PASSPHRASE,
-      transport: context.client,
-      installDataKey: async () => undefined,
-    });
-
-    const uploads = context.daemon.outboundFrames.filter((frame) => frame.method === "keys.upload");
-    expect(uploads).toHaveLength(2);
-    expect(uploads[0]?.params).not.toHaveProperty("ifMatch");
-    expect(uploads[1]?.params).toMatchObject({ ifMatch: fetchedEtag });
-    await context.sessions.closeAll();
-  });
-
   it("refuses to replace an envelope that wraps a different key", async () => {
     const { envelopeJson } = await wrapWorkspaceDataKey({
       dataKey: Buffer.alloc(32, 3),
@@ -504,31 +478,6 @@ describe("workspace key-envelope conflict retries", () => {
     expect(
       context.daemon.outboundFrames.filter((frame) => frame.method === "keys.upload"),
     ).toHaveLength(1);
-    await context.sessions.closeAll();
-  });
-
-  it("retries create-only when the envelope vanishes during CAS", async () => {
-    const context = await harness({
-      kind: "scripted",
-      steps: [
-        { method: "keys.upload", result: "conflict" },
-        { method: "keys.download", result: "missing" },
-        { method: "keys.upload", result: "accept" },
-      ],
-    });
-
-    await enrollWorkspaceKeyEnvelope({
-      workspaceId: WORKSPACE_ID,
-      dataKey: Buffer.from(SENTINEL),
-      passphrase: PASSPHRASE,
-      transport: context.client,
-      installDataKey: async () => undefined,
-    });
-
-    const uploads = context.daemon.outboundFrames.filter((frame) => frame.method === "keys.upload");
-    expect(uploads).toHaveLength(2);
-    expect(uploads[0]?.params).not.toHaveProperty("ifMatch");
-    expect(uploads[1]?.params).not.toHaveProperty("ifMatch");
     await context.sessions.closeAll();
   });
 

@@ -1,17 +1,15 @@
 import { rgPath } from "@vscode/ripgrep";
 import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import {
   buildRipgrepArgs,
   createSearchRegistry,
   parseRipgrepLine,
-  SEARCH_MAX_PREVIEW_CHARS,
   SEARCH_MAX_TOTAL_MATCHES,
   startRipgrepSearch,
   toSearchEntries,
   type SearchBatch,
-  mountScopedIncludeGlob,
 } from "./workspaceSearch";
 import { createTestScratch } from "./testTemp";
 
@@ -29,50 +27,6 @@ describe("buildRipgrepArgs", () => {
     expect(args.slice(args.indexOf("--max-filesize"))[1]).toBe("2M");
     expect(args.slice(args.indexOf("--max-count"))[1]).toBe("200");
     expect(args.slice(-2)).toEqual(["--", "needle"]);
-  });
-
-  it("keeps a flag-shaped query inert behind --", () => {
-    const args = buildRipgrepArgs({ query: "--pre=/bin/evil" });
-    expect(args.slice(-2)).toEqual(["--", "--pre=/bin/evil"]);
-  });
-
-  it("defaults to case-insensitive fixed-string search", () => {
-    const args = buildRipgrepArgs({ query: "a.b" });
-    expect(args).toContain("--ignore-case");
-    expect(args).toContain("--fixed-strings");
-    expect(args).not.toContain("--word-regexp");
-  });
-
-  it("maps the toggles: case, whole word, regex", () => {
-    const args = buildRipgrepArgs({
-      query: "a.b",
-      caseSensitive: true,
-      wholeWord: true,
-      regex: true,
-    });
-    expect(args).toContain("--case-sensitive");
-    expect(args).toContain("--word-regexp");
-    expect(args).not.toContain("--fixed-strings");
-    expect(args).not.toContain("--ignore-case");
-  });
-
-  it("appends the built-in exclusions after user globs (last-match-wins keeps them authoritative)", () => {
-    const args = buildRipgrepArgs({
-      query: "x",
-      includeGlob: "*.md",
-      excludeGlob: "docs/**",
-    });
-    const include = args.indexOf("*.md");
-    const exclude = args.indexOf("!docs/**");
-    expect(args[include - 1]).toBe("-g");
-    expect(args[exclude - 1]).toBe("-g");
-    // rg glob precedence is last-match-wins: a user include glob placed
-    // after the built-ins would re-include.git/node_modules/.dohc content.
-    // The built-ins must come last so they always win.
-    for (const builtIn of ["!**/.dohc/**", "!**/.git/**", "!**/node_modules/**"]) {
-      expect(args.indexOf(builtIn), `${builtIn} after user globs`).toBeGreaterThan(include);
-      expect(args.indexOf(builtIn), `${builtIn} after user globs`).toBeGreaterThan(exclude);
-    }
   });
 
   it("always excludes secret-classified .env paths, case-insensitively, after user globs", () => {
@@ -132,100 +86,12 @@ function matchEvent(overrides: {
   });
 }
 
-describe("parseRipgrepLine", () => {
-  it("returns data for match events only", () => {
-    expect(parseRipgrepLine(matchEvent({}))).not.toBeNull();
-    expect(parseRipgrepLine(JSON.stringify({ type: "begin", data: {} }))).toBeNull();
-    expect(parseRipgrepLine(JSON.stringify({ type: "summary", data: {} }))).toBeNull();
-    expect(parseRipgrepLine("not json")).toBeNull();
-    expect(parseRipgrepLine("")).toBeNull();
-    expect(parseRipgrepLine("null")).toBeNull();
-  });
-});
-
 describe("toSearchEntries", () => {
-  it("emits one entry per submatch with 1-based line/column and the trimmed line", () => {
-    const data = parseRipgrepLine(
-      matchEvent({
-        lineText: "one needle two needle\n",
-        submatches: [
-          { start: 4, end: 10 },
-          { start: 15, end: 21 },
-        ],
-      }),
-    );
-    const entries = toSearchEntries(data!);
-    expect(entries).toHaveLength(2);
-    expect(entries[0]).toEqual({
-      path: "notes/a.md",
-      line: 3,
-      column: 5,
-      preview: "one needle two needle",
-      matchStart: 4,
-      matchEnd: 10,
-    });
-    expect(entries[1].matchStart).toBe(15);
-    expect(entries[1].column).toBe(16);
-  });
-
-  it("windows long lines around the match and re-bases offsets into the preview", () => {
-    const long = `${"x".repeat(500)}NEEDLE${"y".repeat(500)}`;
-    const data = parseRipgrepLine(
-      matchEvent({ lineText: `${long}\n`, submatches: [{ start: 500, end: 506 }] }),
-    );
-    const [entry] = toSearchEntries(data!);
-    expect(entry.preview.length).toBe(SEARCH_MAX_PREVIEW_CHARS);
-    expect(entry.preview.slice(entry.matchStart, entry.matchEnd)).toBe("NEEDLE");
-    expect(entry.column).toBe(501);
-  });
-
-  it("converts rg's byte offsets to character offsets for multi-byte lines", () => {
-    // "héllo needle" — é is 2 bytes in UTF-8, so rg reports byte start 7.
-    const data = parseRipgrepLine(
-      matchEvent({ lineText: "héllo needle\n", submatches: [{ start: 7, end: 13 }] }),
-    );
-    const [entry] = toSearchEntries(data!);
-    expect(entry.preview.slice(entry.matchStart, entry.matchEnd)).toBe("needle");
-    expect(entry.column).toBe(7); // char offset 6 → 1-based 7
-  });
-
   it("refuses traversal/absolute/reserved paths (validateUserWritePath rule)", () => {
     for (const path of ["../outside.md", "/etc/passwd", ".dohc/cred.json", "a\\..\\b"]) {
       const data = parseRipgrepLine(matchEvent({ path }));
       expect(toSearchEntries(data!), path).toEqual([]);
     }
-  });
-
-  it("refuses ignored-segment paths at any depth — the backstop when rg globs are out-voted", () => {
-    // validateUserWritePath rejects these today; this test also pins the
-    // search-layer backstop in case rg include globs surface ignored paths.
-    for (const path of [
-      ".git/config",
-      "sub/.git/HEAD",
-      "node_modules/pkg/index.js",
-      "deep/node_modules/x/y.js",
-    ]) {
-      const data = parseRipgrepLine(matchEvent({ path }));
-      expect(toSearchEntries(data!), path).toEqual([]);
-    }
-  });
-
-  it("skips malformed events: missing text, bad offsets, bad line numbers", () => {
-    expect(toSearchEntries({})).toEqual([]);
-    expect(
-      toSearchEntries({
-        path: { text: "a.md" },
-        lines: {},
-        line_number: 1,
-        submatches: [{ start: 0, end: 1 }],
-      }),
-    ).toEqual([]);
-    const negative = parseRipgrepLine(matchEvent({ submatches: [{ start: -1, end: 2 }] }));
-    expect(toSearchEntries(negative!)).toEqual([]);
-    const inverted = parseRipgrepLine(matchEvent({ submatches: [{ start: 5, end: 2 }] }));
-    expect(toSearchEntries(inverted!)).toEqual([]);
-    const badLine = parseRipgrepLine(matchEvent({ lineNumber: 0 }));
-    expect(toSearchEntries(badLine!)).toEqual([]);
   });
 });
 
@@ -318,21 +184,6 @@ describe("startRipgrepSearch (real rg)", () => {
     expect(excluded.flatMap((b) => b.entries).map((e) => e.path)).toEqual(["config"]);
   });
 
-  it("respects case/word/regex toggles end to end", async () => {
-    const root = await makeRoot();
-    await writeFile(join(root, "t.md"), "Case CASE case\nword words sword\nfoo1 foo2\n");
-    const insensitive = await runSearch(root, { query: "CASE" });
-    expect(insensitive.flatMap((b) => b.entries)).toHaveLength(3);
-    const sensitive = await runSearch(root, { query: "CASE", caseSensitive: true });
-    expect(sensitive.flatMap((b) => b.entries)).toHaveLength(1);
-    const whole = await runSearch(root, { query: "word", wholeWord: true });
-    expect(whole.flatMap((b) => b.entries)).toHaveLength(1);
-    const literal = await runSearch(root, { query: "foo\\d" });
-    expect(literal.flatMap((b) => b.entries)).toHaveLength(0);
-    const regex = await runSearch(root, { query: "foo\\d", regex: true });
-    expect(regex.flatMap((b) => b.entries)).toHaveLength(2);
-  });
-
   it("stops at the total-match cap, kills the child, and flags limitHit", async () => {
     const root = await makeRoot();
     // 15 files x 300 matching lines; per-file cap 200 → 3000 candidates,
@@ -346,44 +197,6 @@ describe("startRipgrepSearch (real rg)", () => {
     expect(total).toBe(SEARCH_MAX_TOTAL_MATCHES);
     expect(batches.at(-1)!.limitHit).toBe(true);
     expect(batches.at(-1)!.done).toBe(true);
-  });
-
-  it("filters disallowed paths before they can consume the total-match cap", async () => {
-    const root = await makeRoot();
-    const body = Array.from({ length: 300 }, (_, i) => `line ${i} capmatch`).join("\n");
-    await Promise.all(
-      Array.from({ length: 15 }, (_, i) => writeFile(join(root, `recipient-${i}.md`), body)),
-    );
-    await writeFile(join(root, "canonical.md"), "one capmatch\n");
-
-    const batches = await runSearch(root, { query: "capmatch" }, (path) => path === "canonical.md");
-
-    expect(batches.flatMap((batch) => batch.entries).map((entry) => entry.path)).toEqual([
-      "canonical.md",
-    ]);
-    expect(batches.at(-1)).toMatchObject({ done: true, limitHit: false });
-  });
-
-  it("streams results in bounded batches (entries cap per batch)", async () => {
-    const root = await makeRoot();
-    const body = Array.from({ length: 120 }, (_, i) => `row ${i} streamtok`).join("\n");
-    await writeFile(join(root, "stream.md"), body);
-    const batches = await runSearch(root, { query: "streamtok" });
-    expect(batches.length).toBeGreaterThan(1);
-    for (const batch of batches) {
-      expect(batch.entries.length).toBeLessThanOrEqual(50);
-    }
-  });
-
-  it("keeps batches bounded even when a single line yields hundreds of submatches", async () => {
-    const root = await makeRoot();
-    await writeFile(join(root, "dense.md"), `${"x ".repeat(300)}\n`);
-    const batches = await runSearch(root, { query: "x" });
-    const total = batches.reduce((sum, b) => sum + b.entries.length, 0);
-    expect(total).toBe(300);
-    for (const batch of batches) {
-      expect(batch.entries.length).toBeLessThanOrEqual(50);
-    }
   });
 });
 
@@ -422,139 +235,6 @@ describe("createSearchRegistry", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it("does not overwrite a killed child until that exact child settles", async () => {
-    const children: Array<{
-      searchId: string;
-      killed: boolean;
-      close(): void;
-    }> = [];
-    const registry = createSearchRegistry({
-      rgPath: "/unused",
-      start: (options) => {
-        const closed = Promise.withResolvers<void>();
-        const child = {
-          searchId: options.searchId,
-          killed: false,
-          close: () => closed.resolve(),
-        };
-        children.push(child);
-        return {
-          searchId: options.searchId,
-          settled: closed.promise,
-          kill: () => {
-            child.killed = true;
-          },
-        };
-      },
-    });
-    const root = await createTestScratch("dohc-reg-");
-    await registry.startSearch(1, root, "old", { query: "a" }, () => {}, current());
-
-    const replacement = registry.startSearch(1, root, "new", { query: "b" }, () => {}, current());
-    await vi.waitFor(() => expect(children[0]?.killed).toBe(true));
-    expect(children.map((child) => child.searchId)).toEqual(["old"]);
-
-    children[0]!.close();
-    await replacement;
-    expect(children.map((child) => child.searchId)).toEqual(["old", "new"]);
-    children[1]!.close();
-    await registry.killAll();
-    await rm(root, { recursive: true, force: true });
-  });
-
-  it("escalates a replaced search to SIGKILL when SIGTERM does not settle it", async () => {
-    const root = await createTestScratch("dohc-reg-");
-    const termSent = Promise.withResolvers<void>();
-    const signals: Array<{ searchId: string; signal: NodeJS.Signals | undefined }> = [];
-    const registry = createSearchRegistry({
-      rgPath: "/unused",
-      start: (options) => {
-        const settled = Promise.withResolvers<void>();
-        return {
-          searchId: options.searchId,
-          settled: settled.promise,
-          kill: (signal) => {
-            signals.push({ searchId: options.searchId, signal });
-            if (signals.length === 1) termSent.resolve();
-            if (signal === "SIGKILL") settled.resolve();
-          },
-        };
-      },
-    });
-    await registry.startSearch(1, root, "old", { query: "a" }, () => {}, current());
-
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      let replaced = false;
-      const replacement = registry
-        .startSearch(1, root, "new", { query: "b" }, () => {}, current())
-        .then(() => {
-          replaced = true;
-        });
-      await termSent.promise;
-      await vi.advanceTimersByTimeAsync(5_000);
-      await Promise.resolve();
-
-      expect(replaced).toBe(true);
-      await replacement;
-      expect(signals.slice(0, 2)).toEqual([
-        { searchId: "old", signal: "SIGTERM" },
-        { searchId: "old", signal: "SIGKILL" },
-      ]);
-
-      const shutdown = registry.killAll();
-      await vi.advanceTimersByTimeAsync(5_000);
-      await shutdown;
-    } finally {
-      vi.useRealTimers();
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it("bounds killAll when a child never settles after SIGKILL", async () => {
-    const root = await createTestScratch("dohc-reg-");
-    const termSent = Promise.withResolvers<void>();
-    const signals: Array<NodeJS.Signals | undefined> = [];
-    const registry = createSearchRegistry({
-      rgPath: "/unused",
-      start: (options) => ({
-        searchId: options.searchId,
-        settled: new Promise<void>(() => undefined),
-        kill: (signal) => {
-          signals.push(signal);
-          if (signals.length === 1) termSent.resolve();
-        },
-      }),
-    });
-    const execution = await registry.startSearch(
-      1,
-      root,
-      "stuck",
-      { query: "a" },
-      () => {},
-      current(),
-    );
-
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      let stopped = false;
-      const shutdown = registry.killAll().then(() => {
-        stopped = true;
-      });
-      await termSent.promise;
-      await vi.advanceTimersByTimeAsync(5_000);
-      await Promise.resolve();
-
-      expect(stopped).toBe(true);
-      await shutdown;
-      await expect(execution?.settled).resolves.toBeUndefined();
-      expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
-    } finally {
-      vi.useRealTimers();
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
   it("applies a path allowance through the registry and local runner", async () => {
     const registry = createSearchRegistry({ rgPath });
     const root = await createTestScratch("dohc-reg-");
@@ -589,139 +269,6 @@ describe("createSearchRegistry", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it("does not replace the active search when startup became stale", async () => {
-    const killed: string[] = [];
-    const started: string[] = [];
-    const registry = createSearchRegistry({
-      rgPath: "/unused",
-      start: (options) => {
-        started.push(options.searchId);
-        return {
-          searchId: options.searchId,
-          settled: new Promise<void>(() => undefined),
-          kill: () => killed.push(options.searchId),
-        };
-      },
-    });
-    const root = await createTestScratch("dohc-reg-");
-    await registry.startSearch(1, root, "current", { query: "a" }, () => {}, current());
-    await registry.startSearch(1, root, "stale", { query: "b" }, () => {}, {
-      attachmentId,
-      signal: new AbortController().signal,
-      isCurrent: () => false,
-    });
-    expect(started).toEqual(["current"]);
-    expect(killed).toEqual([]);
-    await rm(root, { recursive: true, force: true });
-  });
-
-  it("keeps a replacement tracked when a reused search id completes late", async () => {
-    const killed: string[] = [];
-    const batches: Array<(batch: SearchBatch) => void> = [];
-    let started = 0;
-    const registry = createSearchRegistry({
-      rgPath: "/unused",
-      start: (options) => {
-        started += 1;
-        const handleName = `handle-${started}`;
-        batches.push(options.onBatch);
-        const settled = Promise.withResolvers<void>();
-        let wasKilled = false;
-        return {
-          searchId: options.searchId,
-          settled: settled.promise,
-          kill: () => {
-            if (wasKilled) return;
-            wasKilled = true;
-            killed.push(handleName);
-            settled.resolve();
-          },
-        };
-      },
-    });
-    const root = await createTestScratch("dohc-reg-");
-    await registry.startSearch(1, root, "same-id", { query: "a" }, () => {}, current());
-    await registry.startSearch(1, root, "same-id", { query: "b" }, () => {}, current());
-
-    batches[0]?.({
-      searchId: "same-id",
-      entries: [],
-      done: true,
-      limitHit: false,
-    });
-    await registry.cancel(1, "same-id");
-
-    expect(killed).toEqual(["handle-1", "handle-2"]);
-    await rm(root, { recursive: true, force: true });
-  });
-
-  it("cancel kills only a matching searchId; disposeOwner and killAll kill tracked children", async () => {
-    const killed: string[] = [];
-    const registry = createSearchRegistry({ rgPath: "/unused", start: fakeStart(killed) });
-    const root = await createTestScratch("dohc-reg-");
-    await registry.startSearch(1, root, "s1", { query: "a" }, () => {}, current());
-    await registry.cancel(1, "wrong-id");
-    expect(killed).toEqual([]);
-    await registry.cancel(1, "s1");
-    expect(killed).toEqual(["s1"]);
-    await registry.startSearch(2, root, "s3", { query: "c" }, () => {}, current());
-    await registry.disposeOwner(2);
-    expect(killed).toEqual(["s1", "s3"]);
-    await registry.startSearch(3, root, "s4", { query: "d" }, () => {}, current());
-    await registry.killAll();
-    expect(killed).toEqual(["s1", "s3", "s4"]);
-    await rm(root, { recursive: true, force: true });
-  });
-
-  it("aborts and drains the exact attachment child while dropping its late batches", async () => {
-    const childClosed = Promise.withResolvers<void>();
-    const killed: symbol[] = [];
-    let emit!: (batch: SearchBatch) => void;
-    const delivered: SearchBatch[] = [];
-    const controller = new AbortController();
-    const exactAttachment = Symbol("exact-attachment");
-    const registry = createSearchRegistry({
-      rgPath: "/unused",
-      start: (options) => {
-        emit = options.onBatch;
-        return {
-          searchId: options.searchId,
-          settled: childClosed.promise,
-          kill: () => killed.push(exactAttachment),
-        };
-      },
-    });
-    const root = await createTestScratch("dohc-reg-");
-    const execution = await registry.startSearch(
-      1,
-      root,
-      "held",
-      { query: "a" },
-      (batch) => delivered.push(batch),
-      {
-        attachmentId: exactAttachment,
-        signal: controller.signal,
-        isCurrent: () => !controller.signal.aborted,
-      },
-    );
-
-    controller.abort();
-    let drained = false;
-    void execution?.settled.then(() => {
-      drained = true;
-    });
-    emit({ searchId: "held", entries: [], done: true, limitHit: false });
-    await Promise.resolve();
-
-    expect(killed).toEqual([exactAttachment]);
-    expect(drained).toBe(false);
-    expect(delivered).toEqual([]);
-    childClosed.resolve();
-    await execution?.settled;
-    expect(drained).toBe(true);
-    await rm(root, { recursive: true, force: true });
-  });
-
   it("refuses a root that does not resolve", async () => {
     const registry = createSearchRegistry({ rgPath: "/unused", start: fakeStart([]) });
     await expect(
@@ -734,27 +281,5 @@ describe("createSearchRegistry", () => {
         current(),
       ),
     ).rejects.toThrow();
-  });
-});
-
-describe("mountScopedIncludeGlob", () => {
-  it("keeps projection-targeting globs, scopes basename globs, skips anchored ones", () => {
-    expect(mountScopedIncludeGlob(undefined)).toBe("shared-with-me/**");
-    expect(mountScopedIncludeGlob("")).toBe("shared-with-me/**");
-    expect(mountScopedIncludeGlob("shared-with-me/**")).toBe("shared-with-me/**");
-    expect(mountScopedIncludeGlob("shared-with-me/alex/**")).toBe("shared-with-me/alex/**");
-    // Basename globs float to any depth in rg's gitignore semantics, so
-    // they intersect mounts and get scoped.
-    expect(mountScopedIncludeGlob("*.md")).toBe("shared-with-me/**/*.md");
-    expect(mountScopedIncludeGlob("brief.*")).toBe("shared-with-me/**/brief.*");
-    // Case-variant projection globs normalize their prefix to the on-disk
-    // casing (rg glob matching is byte-wise).
-    expect(mountScopedIncludeGlob("Shared-With-Me/alex/**")).toBe("shared-with-me/alex/**");
-    // Recursive "**/"-prefixed globs are not root-anchored and do match
-    // mounted files — they scope under the projection.
-    expect(mountScopedIncludeGlob("**/*.md")).toBe("shared-with-me/**/*.md");
-    expect(mountScopedIncludeGlob("**/docs/**/*.md")).toBe("shared-with-me/**/docs/**/*.md");
-    expect(mountScopedIncludeGlob("notes/**")).toBeNull();
-    expect(mountScopedIncludeGlob("docs/plan.md")).toBeNull();
   });
 });

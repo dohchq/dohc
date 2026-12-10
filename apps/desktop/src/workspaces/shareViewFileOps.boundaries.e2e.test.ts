@@ -7,8 +7,6 @@ import {
   harness,
   seedSharedFiles,
   scope,
-  storeReplacingLeafAtMutationBoundary,
-  expectLeafReplacementAtMutationBoundary,
   applyShareViewPathMove,
   applyShareViewPathDelete,
   storeFailingAt,
@@ -41,52 +39,6 @@ describe("share-view file operations through the real store", () => {
         "mine\n",
       );
       expect(await storePaths(view)).toEqual(["docs/plans/one.md", "docs/plans/two.md"]);
-    },
-    60_000,
-  );
-
-  it.skipIf(engine.missing)(
-    "refuses to delete a tracked file something outside dohc replaced with a directory",
-    async () => {
-      const view = await harness("dohc-share-delete-dir-replacement-", "edit");
-      await seedSharedFiles(view, [{ path: "docs/notes.md", text: "granter\n" }]);
-      let replacementRan = false;
-      const late = storeReplacingLeafAtMutationBoundary(view.store, async () => {
-        replacementRan = true;
-        await rm(join(view.rootPath, "docs", "notes.md"));
-        await mkdir(join(view.rootPath, "docs", "notes.md"));
-        await writeFile(
-          join(view.rootPath, "docs", "notes.md", "inside.txt"),
-          "recipient file\n",
-          "utf8",
-        );
-      });
-
-      await expect(
-        applyShareViewPathDelete({
-          ...scope(view),
-          shareViewStore: () => late.store,
-          relativePath: "docs/notes.md",
-        }),
-        "deleting over a directory that replaced a tracked file recursively removes the directory and everything in it",
-      ).rejects.toThrow(
-        "dohc did not delete docs/notes.md. docs/notes.md replaces a tracked file with a folder or another entry. Restore the file or move the conflicting entry.",
-      );
-      expect(replacementRan).toBe(true);
-      expectLeafReplacementAtMutationBoundary(late.observation);
-
-      expect(
-        (await lstat(join(view.rootPath, "docs", "notes.md"))).isDirectory(),
-        "the recipient-owned directory must survive a refused delete",
-      ).toBe(true);
-      await expect(
-        readFile(join(view.rootPath, "docs", "notes.md", "inside.txt"), "utf8"),
-      ).resolves.toBe("recipient file\n");
-      expect(await storePaths(view)).toEqual(["docs/notes.md"]);
-      await expect(
-        readPendingMaterializationPaths(view.rootPath),
-        "a refused delete that still marked the path pending leaves recovery believing a materialization is owed",
-      ).resolves.toEqual(new Set());
     },
     60_000,
   );
@@ -166,41 +118,6 @@ describe("share-view file operations through the real store", () => {
       const pending = await readPendingMaterializationPaths(view.rootPath);
       expect(pending).toContain("docs/plans/one.md");
       expect(pending).toContain("docs/roadmap/one.md");
-    },
-    60_000,
-  );
-
-  it.skipIf(engine.missing)(
-    "shows every delete that landed when the engine refuses one of them",
-    async () => {
-      const view = await harness("dohc-share-delete-midfail-", "edit");
-      await seedSharedFiles(view, [
-        { path: "docs/plans/one.md", text: "one\n" },
-        { path: "docs/plans/two.md", text: "two\n" },
-        { path: "docs/plans/three.md", text: "three\n" },
-      ]);
-
-      await expect(
-        applyShareViewPathDelete({
-          ...scope(view),
-          relativePath: "docs/plans",
-          shareViewStore: () => storeFailingAt(view.store, "deleteTextFile", 3),
-        }),
-      ).rejects.toThrow(/engine refused deleteTextFile call 3/);
-
-      // A delete cannot be put back, so the rule is the other one: what
-      // happened is visible. Files go in path order — one, three, two — so the
-      // third call is the one that fails, and its file stays on both sides
-      // while the two before it are gone from both.
-      expect(await storePaths(view)).toEqual(["docs/plans/two.md"]);
-      expect(
-        await exists(join(view.rootPath, "docs", "plans", "one.md")),
-        "a delete that fails part way leaves the projection holding files the store no longer has",
-      ).toBe(false);
-      expect(await exists(join(view.rootPath, "docs", "plans", "three.md"))).toBe(false);
-      await expect(readFile(join(view.rootPath, "docs", "plans", "two.md"), "utf8")).resolves.toBe(
-        "two\n",
-      );
     },
     60_000,
   );

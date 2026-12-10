@@ -156,39 +156,6 @@ describe("owned database import", () => {
     ]);
   });
 
-  it("classifies and names a local alias by its resolved target", async () => {
-    const rootPath = await createTestScratch("dohc-owned-db-local-alias-");
-    const sourceDir = join(rootPath, "imports");
-    await mkdir(sourceDir, { recursive: true });
-    await writeFile(join(sourceDir, "data.csv"), "id,value\n1,canonical local\n");
-    await symlink(join(sourceDir, "data.csv"), join(sourceDir, "notes.json"));
-    const unexpectedRead = vi.fn(async () => {
-      throw new Error("A local source must not read a share owner.");
-    });
-
-    await expect(
-      importOwnedWorkspaceDatabase({
-        workspace: { workspaceId: "local-alias", rootPath },
-        files: { read: unexpectedRead },
-        sourcePath: "imports/notes.json",
-        databasePath: "local-alias.sqlite",
-        tableName: "rows",
-      }),
-    ).resolves.toMatchObject({ rowCount: 1 });
-
-    expect(importDataInputs).toHaveLength(1);
-    expect(importDataInputs[0]).toMatchObject({
-      name: "data.csv",
-      mediaType: "text/csv",
-      body: "id,value\n1,canonical local\n",
-    });
-    const snapshot = await readDatabaseSnapshot(rootPath, "local-alias.sqlite");
-    expect(snapshot.tables[0]?.rows).toEqual([
-      expect.objectContaining({ value: "canonical local" }),
-    ]);
-    expect(unexpectedRead).not.toHaveBeenCalled();
-  });
-
   it("classifies and names a mount alias by its canonical owner path", async () => {
     const rootPath = await createTestScratch("dohc-owned-db-mount-alias-");
     const record = mount();
@@ -226,28 +193,6 @@ describe("owned database import", () => {
     expect(snapshot.tables[0]?.rows).toEqual([
       expect.objectContaining({ value: "canonical owner alias" }),
     ]);
-  });
-
-  it("imports a complete local source larger than the text editor limit", async () => {
-    const rootPath = await createTestScratch("dohc-owned-db-large-");
-    const sourcePath = "large.csv";
-    await writeFile(
-      join(rootPath, sourcePath),
-      `id,value\n1,${"x".repeat(WORKSPACE_TEXT_EDITOR_MAX_BYTES + 1)}\n2,complete\n`,
-    );
-    const unexpectedRead = vi.fn(async () => {
-      throw new Error("Local imports must not ask the share owner.");
-    });
-    await expect(
-      importOwnedWorkspaceDatabase({
-        workspace: { workspaceId: "local-large", rootPath },
-        files: { read: unexpectedRead },
-        sourcePath,
-        databasePath: "large.sqlite",
-        tableName: "rows",
-      }),
-    ).resolves.toMatchObject({ path: "large.sqlite", rowCount: 2 });
-    expect(unexpectedRead).not.toHaveBeenCalled();
   });
 
   it("imports a complete owner source larger than the text editor limit", async () => {

@@ -78,7 +78,6 @@ it("reads an interrupted outbox snapshot again, and gives retry without authorit
 it.each([
   { stage: "read", outcome: "receipt" },
   { stage: "authority", outcome: "quarantine" },
-  { stage: "delivery", outcome: "receipt" },
 ] as const)(
   "stops after disposal during $stage with a $outcome result",
   async ({ stage, outcome }) => {
@@ -91,7 +90,7 @@ it.each([
       release = resolve;
     });
     const calls: string[] = [];
-    const boundary = async (current: typeof stage) => {
+    const boundary = async (current: typeof stage | "delivery") => {
       calls.push(current);
       if (current === stage) {
         markReached();

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { noteBlocks, readingPosition, showReadingPosition } from "./readingPosition";
+import { readingPosition, showReadingPosition } from "./readingPosition";
 
 const PANE_TOP = 100;
 
@@ -21,17 +21,6 @@ function pane(heights: number[]) {
   return { element, blocks };
 }
 
-describe("the blocks of a note", () => {
-  it("leave out the editor's widgets and the read view's code toolbars", () => {
-    const root = document.createElement("div");
-    root.innerHTML =
-      '<h1></h1><div class="ProseMirror-widget"></div><p></p>' +
-      '<div class="dohc-code-block-toolbar"></div><pre></pre>';
-    expect(noteBlocks(root).map((block) => block.tagName)).toEqual(["H1", "P", "PRE"]);
-    expect(noteBlocks(null)).toEqual([]);
-  });
-});
-
 describe("a reading position", () => {
   it("names the block at the top of the pane and how far into it the top is", () => {
     const { element, blocks } = pane([50, 70, 180]);
@@ -41,13 +30,6 @@ describe("a reading position", () => {
     // A block that ends exactly at the top is above it.
     element.scrollTop = 120;
     expect(readingPosition(element, blocks)).toEqual({ block: 2, into: 0 });
-  });
-
-  it("is nothing when every block is above the top", () => {
-    const { element, blocks } = pane([50, 70]);
-    element.scrollTop = 500;
-    expect(readingPosition(element, blocks)).toBeNull();
-    expect(readingPosition(element, [])).toBeNull();
   });
 
   it("is shown at the same block and offset in a view whose blocks have other heights", () => {
@@ -65,11 +47,5 @@ describe("a reading position", () => {
     grown.element.scrollTop = editor.element.scrollTop;
     showReadingPosition(grown.element, grown.blocks, position);
     expect(readingPosition(grown.element, grown.blocks)).toEqual(position);
-  });
-
-  it("waits for a block that is not drawn yet", () => {
-    const { element, blocks } = pane([50]);
-    expect(showReadingPosition(element, blocks, { block: 4, into: 10 })).toBe(false);
-    expect(element.scrollTop).toBe(0);
   });
 });

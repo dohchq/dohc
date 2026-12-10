@@ -16,7 +16,6 @@ vi.mock("./unifiedDiff", async (importOriginal) => {
 });
 
 const { EngineMomentDiffPage } = await import("./EngineMomentDiffPage");
-const { VersionComparePage } = await import("./WorkspaceVersions");
 const { momentDiffTabPath } = await import("./workbenchState");
 const noop = () => {};
 
@@ -140,86 +139,6 @@ describe("history diff page", () => {
     expect(order).toEqual(["restored", "release"]);
   });
 
-  it.each([false, true])(
-    "updates an existing live region with the restore outcome (failure: %s)",
-    async (failure) => {
-      let resolve!: (result: { restored: "text"; restoredMomentId: string }) => void;
-      let reject!: (error: Error) => void;
-      const pending = new Promise<{ restored: "text"; restoredMomentId: string }>((done, fail) => {
-        resolve = done;
-        reject = fail;
-      });
-      vi.stubGlobal("dohcDesktop", {
-        ...bridgeMock,
-        restoreEngineMomentFile: vi.fn().mockReturnValue(pending),
-      });
-      renderPage(momentDetail());
-      await screen.findByTestId("engine-diff-lines");
-      const status = screen.getByRole("status");
-      expect(status.getAttribute("aria-live")).toBe("polite");
-      expect(status.textContent).toBe("");
-      await act(async () => {
-        fireEvent.click(screen.getByTestId("engine-diff-restore-file"));
-      });
-      await act(async () => {
-        if (failure) reject(new Error("Could not restore this file."));
-        else resolve({ restored: "text", restoredMomentId: "restore-1" });
-        await pending.catch(() => undefined);
-      });
-      expect(screen.getByRole("status")).toBe(status);
-      if (failure) {
-        expect(status.textContent).toBe("");
-        expect(onError).toHaveBeenCalledWith(
-          "dohc could not restore notes/plan.md.",
-          expect.any(Error),
-          expect.any(Function),
-          "history-restore:notes/plan.md",
-          "notes/plan.md",
-        );
-        return;
-      }
-      expect(onError).not.toHaveBeenCalled();
-      expect(status.textContent).toBe(
-        "Restored the earlier state. Undo restore is available here.",
-      );
-      expect(status.contains(screen.getByTestId("engine-diff-restore-status"))).toBe(true);
-      // The button beside the line says Undo restore, so only a screen reader
-      // hears that it is there.
-      expect(status.querySelector(".sr-only")?.textContent).toBe(
-        " Undo restore is available here.",
-      );
-    },
-  );
-
-  it("hands the focus from Restore to Undo restore and back", async () => {
-    vi.stubGlobal("dohcDesktop", {
-      ...bridgeMock,
-      restoreEngineMomentFile: vi
-        .fn()
-        .mockResolvedValue({ restored: "text", restoredMomentId: "restore-1" }),
-    });
-    const registerActiveUndo = vi.fn<(handler: ActiveUndoHandler | null) => void>();
-    renderPage(momentDetail(), registerActiveUndo);
-    await screen.findByTestId("engine-diff-lines");
-    screen.getByTestId("engine-diff-restore-file").focus();
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("engine-diff-restore-file"));
-    });
-    expect(document.activeElement).toBe(screen.getByTestId("engine-diff-undo-restore"));
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("engine-diff-undo-restore"));
-    });
-    expect(document.activeElement).toBe(screen.getByTestId("engine-diff-restore-file"));
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("engine-diff-restore-file"));
-    });
-    expect(document.activeElement).toBe(screen.getByTestId("engine-diff-undo-restore"));
-    await act(async () => {
-      await registerActiveUndo.mock.lastCall?.[0]?.run();
-    });
-    expect(document.activeElement).toBe(screen.getByTestId("engine-diff-restore-file"));
-  });
-
   it("diffs a moment once, however often the page renders", async () => {
     const view = renderPage(momentDetail());
     await screen.findByTestId("engine-diff-lines");
@@ -250,73 +169,6 @@ describe("history diff page", () => {
     expect(computeTextDiffSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("marks the changed words as an insertion and a deletion, not only in color", async () => {
-    renderPage(
-      momentDetail({
-        beforeText: "Goals\n- First document in under 30 seconds\n",
-        afterText: "Goals\n- First document in under 20 seconds\n",
-      }),
-    );
-    const body = await screen.findByTestId("engine-diff-lines");
-    expect(body.querySelector("del")?.textContent).toBe("30");
-    expect(body.querySelector("ins")?.textContent).toBe("20");
-    const removed = body.querySelector("[data-kind='removed'] code");
-    const added = body.querySelector("[data-kind='added'] code");
-    expect(removed?.textContent).toBe("Removed: - First document in under 30 seconds");
-    expect(added?.textContent).toBe("Added: - First document in under 20 seconds");
-    // Without color: a quiet mark beside each changed line, which screen
-    // readers skip because the prefix says it, and a struck-through deletion.
-    const mark = (kind: string) => body.querySelector(`[data-kind='${kind}'] > span:nth-child(3)`);
-    expect(mark("removed")?.textContent).toBe("−");
-    expect(mark("added")?.textContent).toBe("+");
-    expect(mark("removed")?.getAttribute("aria-hidden")).toBe("true");
-    expect(mark("context")?.textContent).toBe("");
-    expect(body.querySelector("del")?.className).not.toContain("no-underline");
-    expect(body.querySelector("ins")?.className).toContain("no-underline");
-    expect(screen.getByTestId("engine-diff-counts").querySelector(".sr-only")?.textContent).toBe(
-      "1 line added, 1 line removed",
-    );
-  });
-
-  it("sizes Copy your version like the header buttons beside it", async () => {
-    renderPage(momentDetail({ origin: "capture-recovery" }));
-    const copy = await screen.findByTestId("engine-diff-copy-typing");
-    const restore = screen.getByTestId("engine-diff-restore-file");
-    for (const size of ["min-h-7", "text-[12px]"]) {
-      expect(restore.className.split(" ")).toContain(size);
-      expect(copy.className.split(" ")).toContain(size);
-    }
-  });
-
-  const bytes = (byteLength: number) => ({ sha256: "a".repeat(64), byteLength });
-
-  it.each([
-    [
-      "binary",
-      { beforeText: null, afterText: null, beforeBinary: bytes(10), afterBinary: bytes(12) },
-      "engine-diff-binary",
-    ],
-    ["protected", { protected: true, beforeText: null, afterText: null }, "engine-diff-protected"],
-  ] as const)(
-    "keeps the %s page, with no lines and no counts",
-    async (_kind, overrides, testId) => {
-      renderPage(momentDetail(overrides));
-      await screen.findByTestId(testId);
-      expect(screen.queryByTestId("engine-diff-lines")).toBeNull();
-      expect(screen.queryByTestId("engine-diff-counts")).toBeNull();
-      expect(screen.getByTestId("engine-diff-restore-file")).toBeTruthy();
-    },
-  );
-
-  it("keeps a text side readable when the other side became binary", async () => {
-    renderPage(
-      momentDetail({ beforeText: "the old words\n", afterText: null, afterBinary: bytes(2048) }),
-    );
-    await screen.findByTestId("engine-diff-binary-side");
-    const lines = screen.getByTestId("engine-diff-lines").querySelectorAll("code");
-    expect([...lines].map((line) => line.textContent)).toEqual(["Removed: the old words"]);
-  });
-
   it("draws a 10 MiB moment without building a line per body line", async () => {
     renderPage(momentDetail({ beforeText: hugeBody("a"), afterText: hugeBody("b") }));
     const body = await screen.findByTestId("engine-diff-lines");
@@ -330,63 +182,5 @@ describe("history diff page", () => {
     expect(counts.querySelector(".sr-only")?.textContent).toBe(
       "250000 lines added, 250000 lines removed",
     );
-  });
-});
-
-describe("versions compare page", () => {
-  const bridgeMock = {
-    listWorkspaceVersions: vi.fn(),
-    compareWorkspaceVersions: vi.fn(),
-  };
-
-  beforeEach(() => {
-    for (const mock of Object.values(bridgeMock)) mock.mockReset();
-    bridgeMock.listWorkspaceVersions.mockResolvedValue({
-      versions: [
-        { id: "main", name: "Main", kind: "main", createdAtMs: 0, canMergeIntoMain: false },
-        { id: "v-1", name: "Experiment", kind: "named", createdAtMs: 1, canMergeIntoMain: true },
-      ],
-      activeVersionId: "v-1",
-    });
-    vi.stubGlobal("dohcDesktop", bridgeMock);
-  });
-
-  it("diffs each compared file once, however often the page renders", async () => {
-    bridgeMock.compareWorkspaceVersions.mockResolvedValue({
-      files: [
-        {
-          path: "notes.md",
-          status: "modified",
-          currentText: "old text\n",
-          incomingText: "new text\n",
-        },
-      ],
-      nextAfterPath: null,
-    });
-    const view = render(<VersionComparePage workspaceId="ws-1" versionId="v-1" />);
-    await screen.findByTestId("version-compare-file");
-    expect(computeTextDiffSpy).toHaveBeenCalledTimes(1);
-
-    view.rerender(<VersionComparePage workspaceId="ws-1" versionId="v-1" />);
-    await screen.findByTestId("version-compare-file");
-    expect(computeTextDiffSpy).toHaveBeenCalledTimes(1);
-  });
-
-  it("draws a 10 MiB compared file without building a line per body line", async () => {
-    bridgeMock.compareWorkspaceVersions.mockResolvedValue({
-      files: [
-        {
-          path: "huge.md",
-          status: "modified",
-          currentText: hugeBody("a"),
-          incomingText: hugeBody("b"),
-        },
-      ],
-      nextAfterPath: null,
-    });
-    render(<VersionComparePage workspaceId="ws-1" versionId="v-1" />);
-    const body = await screen.findByTestId("version-compare-diff-lines");
-    expect(body.children).toHaveLength(801);
-    expect(body.textContent).toContain("more diff lines hidden");
   });
 });

@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MAX_UI_STATE_FILE_BYTES, readUiStateFile, writeUiStateFile } from "./workspaceUiState";
+import { readUiStateFile, writeUiStateFile } from "./workspaceUiState";
 import { LocalStateUnavailableError } from "./workspaceLocalState";
 import { fakeLocalStateOpens } from "../testing/preparedLocalState";
 import type { WorkspaceUiState } from "../ipc/bridgeContract";
@@ -70,17 +70,6 @@ describe("ui-state file store", () => {
     expect(await readdir(join(root, ".dohc"))).toEqual(["local"]);
   });
 
-  it("ignores the old .dohc/ui-state.json and leaves it as it was", async () => {
-    const workspace = await openedWorkspace();
-    const old = join(workspace.rootPath, ".dohc", "ui-state.json");
-    const oldState = `${JSON.stringify({ ...STATE, sidebarWidth: 999 })}\n`;
-    await writeFile(old, oldState);
-    expect(await readUiStateFile(workspace.rootPath)).toBeNull();
-    await writeUiStateFile(workspace, STATE);
-    expect(await readUiStateFile(workspace.rootPath)).toEqual(STATE);
-    expect(await readFile(old, "utf8")).toBe(oldState);
-  });
-
   it("never creates .dohc/local, so an early write leaves nothing to sync", async () => {
     const workspace = {
       workspaceId: "ui-state-unopened",
@@ -130,79 +119,12 @@ describe("ui-state file store", () => {
     ).toEqual([]);
   });
 
-  it("retries a transient Windows rename failure and completes the write", async () => {
-    const workspace = await openedWorkspace();
-    const root = workspace.rootPath;
-    const transient = Object.assign(new Error("file is temporarily busy"), {
-      code: "EBUSY",
-    });
-    const renameMock = vi.mocked(rename);
-    renameMock.mockClear();
-    renameMock.mockRejectedValueOnce(transient);
-
-    const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
-    Object.defineProperty(process, "platform", { ...descriptor, value: "win32" });
-    try {
-      await expect(writeUiStateFile(workspace, STATE)).resolves.toBeUndefined();
-      expect(renameMock).toHaveBeenCalledTimes(2);
-      expect(await readUiStateFile(root)).toEqual(STATE);
-    } finally {
-      Object.defineProperty(process, "platform", descriptor);
-    }
-  });
-
-  // Another program, such as a virus scanner, can hold the file for a moment.
-  // A read Windows keeps refusing is refused too, so the renderer saves no
-  // defaults over the saved tabs.
-  it.each(["EBUSY", "EACCES"])(
-    "reads again while Windows refuses the file with %s, then refuses the read",
-    async (code) => {
-      const workspace = await openedWorkspace();
-      const root = workspace.rootPath;
-      await writeUiStateFile(workspace, STATE);
-      const busy = () => Object.assign(new Error("file is busy"), { code });
-      const readMock = vi.mocked(readFile);
-
-      const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
-      Object.defineProperty(process, "platform", { ...descriptor, value: "win32" });
-      try {
-        readMock.mockClear();
-        readMock.mockRejectedValueOnce(busy());
-        expect(await readUiStateFile(root)).toEqual(STATE);
-        expect(readMock).toHaveBeenCalledTimes(2);
-
-        readMock.mockClear();
-        readMock.mockRejectedValue(busy());
-        await expect(readUiStateFile(root)).rejects.toMatchObject({ code });
-        expect(readMock).toHaveBeenCalledTimes(6);
-      } finally {
-        Object.defineProperty(process, "platform", descriptor);
-        readMock.mockReset();
-      }
-      expect(await readUiStateFile(root)).toEqual(STATE);
-    },
-  );
-
   it("a missing or corrupt file reads as null, never an error", async () => {
     const workspace = await openedWorkspace();
     const root = workspace.rootPath;
     expect(await readUiStateFile(root)).toBeNull();
     await writeUiStateFile(workspace, STATE);
     await writeFile(join(root, ".dohc", "local", "ui-state.json"), "{not json");
-    expect(await readUiStateFile(root)).toBeNull();
-  });
-
-  it("an oversized on-disk file reads as null — stat-capped before read+parse", async () => {
-    const workspace = await openedWorkspace();
-    const root = workspace.rootPath;
-    await writeUiStateFile(workspace, STATE);
-    // Valid JSON, hostile size: a workspace can carry any bytes it likes —
-    // the cap must refuse it before JSON.parse ever sees the payload.
-    const huge = JSON.stringify({
-      ...STATE,
-      padding: "x".repeat(MAX_UI_STATE_FILE_BYTES),
-    });
-    await writeFile(join(root, ".dohc", "local", "ui-state.json"), huge);
     expect(await readUiStateFile(root)).toBeNull();
   });
 

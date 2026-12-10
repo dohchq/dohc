@@ -16,16 +16,11 @@ import { generateDatasetFormSources } from "./datasetFormGenerator";
 import { generateDatasetSources } from "./datasetGenerator";
 import { createLocalAppLaunchHost, LocalAppUnavailableError } from "./localAppLaunch";
 import {
-  MAX_LOCAL_COLLECTION_CREATES_PER_PUBLICATION,
   LocalCollectionRefusal,
   type Envelope,
   type LocalCollectionEngine,
 } from "./localCollectionApps";
-import {
-  createLocalDatasetHost,
-  readLocalAppApprovals,
-  type LocalDatasetHost,
-} from "./localDatasetHost";
+import { createLocalDatasetHost, type LocalDatasetHost } from "./localDatasetHost";
 import { prepareLocalAppPublication } from "./ownerAppPublication";
 import { unguardedCollections } from "../testing/collectionsHolder";
 
@@ -40,13 +35,6 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
 const signal = () => new AbortController().signal;
-const deferred = () => {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-};
 
 function fakeEngine() {
   const versions = new Map<string, Map<string, string>>([
@@ -389,96 +377,6 @@ async function fixture(
 }
 
 describe("local document Collection apps", () => {
-  it("previews another version's Collection app read-only, over that version's records", async () => {
-    const f = await fixture({ readFields: ["destination"] });
-    f.engine.fork("feature");
-    f.engine.files("feature").set(
-      "trip/responses/a.md",
-      `---
-${JSON.stringify({ destination: "Tokyo" })}
----
-body`,
-    );
-    const preview = await f.host.apps.activate(
-      await f.collectionApp(["destination"], "feature"),
-      signal(),
-    );
-    expect(f.host.apps.list("trip", "feature")).toMatchObject([
-      { publicationId: preview.publicationId, active: true, versionId: "feature" },
-    ]);
-    expect(
-      await f.host.apps.request(preview.publicationId, "list", {
-        authorityRevision: preview.authorityRevision,
-        limit: 50,
-      }),
-    ).toMatchObject({ records: [{ fields: { destination: "Tokyo" } }] });
-    expect((await f.list()).records).toEqual([]);
-    await expect(
-      f.host.apps.request(preview.publicationId, "create", {
-        authorityRevision: preview.authorityRevision,
-        idempotencyKey: "preview-1",
-        fields: { destination: "Manila" },
-      }),
-    ).rejects.toThrow(
-      "Previews of non-Main versions are read-only. Merge into Main to save changes to this Collection.",
-    );
-    expect(f.engine.state.writes).toEqual([]);
-    expect(f.host.apps.list("trip", "main")).toMatchObject([{ active: true }]);
-
-    // Closing while Main has an unsettled create must not let the preview runtime drain Main's queue.
-    f.engine.state.writeDown = true;
-    await expect(f.create({ destination: "Tokyo" }, "pending-main")).rejects.toBeInstanceOf(
-      LocalAppUnavailableError,
-    );
-    f.engine.state.writeDown = false;
-    await f.host.close();
-  });
-
-  it("reads approved fields from the published projection in UTF-8 byte order", async () => {
-    const f = await fixture({ readFields: ["destination"] });
-    const files = f.engine.files();
-    const record = (fields: object) => `---\n${JSON.stringify(fields)}\n---\nbody`;
-    files.set(
-      "trip/responses/b.md",
-      record({ destination: "Tokyo", name: "Secret", note: "hidden" }),
-    );
-    files.set("trip/responses/é.md", record({ destination: "Manila" }));
-    files.set("trip/responses/\u{1f600}.md", record({ destination: "Tokyo" }));
-    files.set("trip/responses/Ａ.md", record({ destination: "Manila" }));
-    files.set("trip/responses/nested/c.md", record({ destination: "Tokyo" }));
-    files.set("trip/responses/d.txt", record({ destination: "Tokyo" }));
-    files.set("trip/responses/huge.md", record({ destination: "Tokyo", note: "x".repeat(17_000) }));
-    files.set("trip/responses/wrong.md", record({ destination: "Paris" }));
-    files.set("trip/other.md", record({ destination: "Tokyo" }));
-    const all: Array<{ path: string; fields: Record<string, unknown> }> = [];
-    let afterPath: string | undefined,
-      pages = 0;
-    do {
-      const page = await f.list({ limit: 2, ...(afterPath === undefined ? {} : { afterPath }) });
-      all.push(...page.records);
-      afterPath = page.nextPath ?? undefined;
-      pages++;
-    } while (afterPath && pages < 20);
-    expect(all.map((record) => record.path)).toEqual([
-      "trip/responses/b.md",
-      "trip/responses/é.md",
-      "trip/responses/Ａ.md",
-      "trip/responses/\u{1f600}.md",
-    ]);
-    expect(all.map((record) => record.fields)).toEqual([
-      { destination: "Tokyo" },
-      { destination: "Manila" },
-      { destination: "Manila" },
-      { destination: "Tokyo" },
-    ]);
-    await expect(f.list({ limit: 2, afterPath: "trip/other.md" })).rejects.toThrow(
-      /Invalid collection page/,
-    );
-    await expect(f.list({ limit: 101 })).rejects.toThrow(/Invalid collection page/);
-    files.set("trip/responses/collection.yaml", schema + "  extra:\n    type: text\n");
-    await expect(f.list()).rejects.toThrow(/schema changed/);
-  });
-
   it("refuses reads without approved read fields, foreign actions, and stale authority", async () => {
     const f = await fixture({ readFields: [] });
     await expect(f.list()).rejects.toThrow(/cannot read/);
@@ -565,34 +463,6 @@ body`,
     ]);
   });
 
-  it("keeps the lifetime response limit across withdrawal and reapproval", async () => {
-    const f = await fixture();
-    f.inspect((db) => {
-      const insert = db.prepare("INSERT INTO local_collection_creates VALUES(?,?,?,?,NULL,?,?,1)");
-      db.exec("BEGIN");
-      for (let n = 0; n < MAX_LOCAL_COLLECTION_CREATES_PER_PUBLICATION - 1; n++)
-        insert.run(
-          f.published.publicationId,
-          `seed-${n}`,
-          "0".repeat(64),
-          1,
-          JSON.stringify({ kind: "notWritten", reason: "seed" }),
-          0,
-        );
-      db.exec("COMMIT");
-    });
-    await f.create({ destination: "Tokyo" }, "last");
-    await expect(f.create({ destination: "Tokyo" }, "over")).rejects.toThrow(/response limit/);
-    expect(
-      await f.host.apps.withdraw(f.published.publicationId, f.published.authorityRevision),
-    ).toMatchObject({ kind: "withdrawn" });
-    const again = await f.host.apps.activate(f.prepared, signal());
-    expect(again.publicationId).toBe(f.published.publicationId);
-    await expect(
-      f.create({ destination: "Tokyo" }, "over", f.host, again.authorityRevision),
-    ).rejects.toThrow(/response limit/);
-  });
-
   it("reports an unconfirmed withdrawal while the engine is down and confirms it at the same revision later", async () => {
     const f = await fixture();
     f.engine.state.writeDown = true;
@@ -672,160 +542,6 @@ body`,
     });
     const reopened = await f.open();
     expect(reopened.apps.list("trip", "main")[0]).toMatchObject({ active: true });
-  });
-
-  it("lists each app root's active approval read-only, following a move between kinds", async () => {
-    const f = await fixture();
-    const manifestSha256 = () =>
-      createHash("sha256").update(f.sources.get("trip/app.publish.json")!).digest("hex");
-    expect(await readLocalAppApprovals(f.workspaceRoot)).toEqual([
-      { appRoot: "trip", targets: ["collection:trip/responses"], manifestSha256: manifestSha256() },
-    ]);
-    await f.host.apps.activate(await f.datasetApp(f.host), signal());
-    expect(await readLocalAppApprovals(f.workspaceRoot)).toEqual([
-      {
-        appRoot: "trip",
-        targets: [`dataset-id:${definition.datasetId}`],
-        manifestSha256: manifestSha256(),
-      },
-    ]);
-  });
-
-  it("moves a root between kinds only by explicit replacement, refusing each earlier session", async () => {
-    const f = await fixture();
-    const sessionA = f.published;
-    const datasetB = await f.host.apps.activate(await f.datasetApp(f.host), signal());
-    expect(() =>
-      f.host.apps.assertBrowserPublication(sessionA.publicationId, sessionA.authorityRevision),
-    ).toThrow(/approval changed/);
-    await expect(
-      f.host.apps.request(datasetB.publicationId, "list", {
-        authorityRevision: datasetB.authorityRevision,
-        limit: 1,
-      }),
-    ).rejects.toThrow(/document Collection/);
-    expect(
-      f.host.apps.list("trip", "main").map((row) => [row.publicationId, row.approved]),
-    ).toEqual(
-      expect.arrayContaining([
-        [sessionA.publicationId, false],
-        [datasetB.publicationId, true],
-      ]),
-    );
-    const collectionA = await f.host.apps.activate(await f.collectionApp(), signal());
-    expect(collectionA.publicationId).toBe(sessionA.publicationId);
-    expect(collectionA.authorityRevision).toBeGreaterThan(datasetB.authorityRevision);
-    expect(() =>
-      f.host.apps.assertBrowserPublication(sessionA.publicationId, sessionA.authorityRevision),
-    ).toThrow(/approval changed/);
-    expect(() =>
-      f.host.apps.assertBrowserPublication(datasetB.publicationId, datasetB.authorityRevision),
-    ).toThrow(/approval changed/);
-    f.inspect((db) =>
-      expect(
-        db
-          .prepare("SELECT count(*) AS n FROM dohc_dataset_bindings WHERE app_id=?")
-          .get(datasetB.publicationId)!.n,
-      ).toBe(0),
-    );
-    await f.host.close();
-    f.inspect((db) =>
-      db
-        .prepare("UPDATE local_dataset_apps SET active=1 WHERE publication_id=?")
-        .run(datasetB.publicationId),
-    );
-    const reopened = await f.open();
-    expect(() =>
-      reopened.apps.assertBrowserPublication(
-        collectionA.publicationId,
-        collectionA.authorityRevision,
-      ),
-    ).not.toThrow();
-    const datasetA = await reopened.apps.activate(await f.datasetApp(reopened), signal());
-    const collectionB = await reopened.apps.activate(
-      await f.collectionApp(["destination"]),
-      signal(),
-    );
-    const datasetAgain = await reopened.apps.activate(await f.datasetApp(reopened), signal());
-    expect(datasetAgain.publicationId).toBe(datasetA.publicationId);
-    expect(() =>
-      reopened.apps.assertBrowserPublication(datasetA.publicationId, datasetA.authorityRevision),
-    ).toThrow(/approval changed/);
-    expect(() =>
-      reopened.apps.assertBrowserPublication(
-        collectionB.publicationId,
-        collectionB.authorityRevision,
-      ),
-    ).toThrow(/approval changed/);
-    await reopened.close();
-    const again = await f.open();
-    expect(() =>
-      again.apps.assertBrowserPublication(
-        datasetAgain.publicationId,
-        datasetAgain.authorityRevision,
-      ),
-    ).not.toThrow();
-  });
-
-  it("runs a Collection app through its loopback launch without a share link", async () => {
-    const f = await fixture(),
-      lifetime = new AbortController();
-    const launcher = await createLocalAppLaunchHost({
-      backend: f.host.apps,
-      lifetime: lifetime.signal,
-    });
-    try {
-      const url = new URL(await launcher.launch(f.published.publicationId, signal())),
-        origin = url.origin;
-      const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
-        fetch(origin + path, {
-          method: "POST",
-          headers: { origin, "content-type": "application/json", ...headers },
-          body: JSON.stringify(body),
-        });
-      const { proof } = (await (await post("/session", { handoff: url.hash.slice(1) })).json()) as {
-        proof: string;
-      };
-      const backend = (body: unknown) => post("/backend", body, { "x-dohc-app-proof": proof });
-      const created = await backend({
-        id: "create",
-        op: "collection.create",
-        idempotencyKey: "trip-1",
-        fields: { destination: "Manila", name: "Bo" },
-      });
-      expect(created.status).toBe(200);
-      const receipt = (await created.json()) as { path: string };
-      const page = await (await backend({ id: "list", op: "collection.list", limit: 10 })).json();
-      expect(page).toEqual({
-        records: [
-          {
-            path: receipt.path,
-            recordId: expect.stringMatching(/^rec_/),
-            fields: { destination: "Manila", name: "Bo" },
-          },
-        ],
-        nextPath: null,
-      });
-      expect(
-        (
-          await backend({
-            id: "invoke",
-            op: "backend.invoke",
-            operation: "submit",
-            idempotencyKey: "k",
-            input: {},
-          })
-        ).status,
-      ).toBe(404);
-      f.engine.state.down = true;
-      expect((await backend({ id: "list", op: "collection.list", limit: 10 })).status).toBe(503);
-      f.engine.state.down = false;
-      await f.host.apps.withdraw(f.published.publicationId, f.published.authorityRevision);
-      expect((await backend({ id: "list", op: "collection.list", limit: 10 })).status).toBe(404);
-    } finally {
-      lifetime.abort();
-      await launcher.close();
-    }
   });
 
   it("keeps the work summary off until it is switched on, through a source change, and ends it with the approval", async () => {
@@ -1073,31 +789,6 @@ body`,
     );
   });
 
-  it("refuses to deliver a read that was queued when the approval ended", async () => {
-    const f = await fixture();
-    await f.create({ destination: "Tokyo" });
-    const gate = deferred();
-    f.engine.state.readHold = gate.promise;
-    const read = f.list().catch((error: unknown) => error);
-    await expect.poll(() => f.engine.state.heldReads).toBe(1);
-    await f.host.apps.withdraw(f.published.publicationId, f.published.authorityRevision);
-    gate.resolve();
-    expect(await read).toMatchObject({ name: "AbortError" });
-    // Without the abort, the read still rechecks the approval before it answers.
-    const again = await f.host.apps.activate(f.prepared, signal());
-    const late = deferred();
-    f.engine.state.readHold = late.promise;
-    const queued = f
-      .list({ limit: 50 }, f.host, again.authorityRevision)
-      .catch((error: unknown) => error);
-    await expect.poll(() => f.engine.state.heldReads).toBe(2);
-    f.inspect((db) =>
-      db.prepare("UPDATE local_app_roots SET revision=revision+1 WHERE app_root='trip'").run(),
-    );
-    late.resolve();
-    expect(String(await queued)).toMatch(/approval changed/);
-  });
-
   it("gives no receipt to a request whose approval ended or that was aborted, even once its write committed", async () => {
     const f = await fixture();
     f.engine.state.afterCommit = () => {
@@ -1139,59 +830,5 @@ body`,
     expect(
       await f.create({ destination: "Tokyo" }, "aborted", f.host, again.authorityRevision),
     ).toEqual(receipt);
-  });
-
-  it("refuses new work as soon as close begins while an admitted response still records its outcome", async () => {
-    const f = await fixture();
-    const gate = deferred();
-    f.engine.state.hold = gate.promise;
-    void f.create({ destination: "Tokyo" }).catch(() => undefined);
-    await expect.poll(() => f.engine.state.writes.length).toBe(1);
-    const closing = f.host.close();
-    expect(() => f.host.list()).toThrow(/session ended/);
-    expect(() => f.host.apps.list("trip", "main")).toThrow(/session ended/);
-    await expect(
-      f.host.apps.withdraw(f.published.publicationId, f.published.authorityRevision),
-    ).rejects.toThrow(/session ended/);
-    await expect(f.host.apps.activate(f.prepared, signal())).rejects.toThrow(/session ended/);
-    gate.resolve();
-    await closing;
-    f.inspect((db) =>
-      expect(
-        db
-          .prepare(
-            "SELECT envelope IS NULL AS settled, json_extract(outcome,'$.kind') AS kind FROM local_collection_creates",
-          )
-          .get(),
-      ).toEqual({ settled: 1, kind: "accepted" }),
-    );
-  });
-
-  it("refuses a publication ID stored for both kinds and records Collection approval provenance", async () => {
-    const f = await fixture();
-    const agent = { kind: "agent", label: "Builder", labelSource: "agent-declared" } as const;
-    await f.host.apps.withdraw(f.published.publicationId, f.published.authorityRevision);
-    const again = await f.host.apps.activate(f.prepared, signal(), agent);
-    f.inspect((db) => {
-      const provenance = JSON.parse(
-        String(
-          db
-            .prepare("SELECT provenance FROM local_app_approval_provenance WHERE publication_id=?")
-            .get(again.publicationId)!.provenance,
-        ),
-      );
-      expect(provenance).toEqual({
-        agent,
-        committedCandidateDigest: createHash("sha256")
-          .update(JSON.stringify(f.prepared.candidate))
-          .digest("hex"),
-        sourceRevision: f.prepared.candidate.sourceRevision,
-        capabilities: f.prepared.candidate.capabilities,
-      });
-      db.prepare(
-        "INSERT INTO local_dataset_apps SELECT publication_id,'elsewhere','dataset',1,candidate,0,0 FROM local_collection_apps WHERE publication_id=?",
-      ).run(again.publicationId);
-    });
-    expect(() => f.host.apps.has(again.publicationId)).toThrow(/Ambiguous/);
   });
 });

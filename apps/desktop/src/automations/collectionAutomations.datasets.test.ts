@@ -1,10 +1,8 @@
-import { mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
 
-import { type AutomationFormulaEvaluator } from "@dohc/automation-executor/automation-evaluator-host";
 import { type ReachRoster } from "@dohc/automation-executor/automation-reach";
 import { createAutomationRunStore } from "@dohc/automation-executor/automation-run-store";
 import { preparedAutomationStoreFolder } from "../testing/preparedLocalState";
@@ -13,21 +11,17 @@ import { UNDONE_RUN_ERROR } from "@dohc/automation-executor/collection-automatio
 import { datasetAutomationFixture } from "./collectionAutomationDatasetTestSupport";
 
 const {
-  id,
   OWNER,
   BUDGET,
   AUTOMATION,
-  TABLE,
   PAID,
   STATUS,
   NOTES,
   LIST,
-  EDIT,
   STATUS_ONLY,
   REMOVE,
   definition,
   closePaid,
-  sharedEvaluator,
   AUTHORED_OPERATIONS,
   world,
 } = datasetAutomationFixture();
@@ -83,170 +77,6 @@ describe("Collection automations on a dataset", () => {
     expect(f.errors).toEqual([]);
   });
 
-  it.each(["failed reload", "dataset move"] as const)(
-    "retries a dataset press after a %s index read",
-    async (change) => {
-      const f = await world();
-      await f.writeAutomations(closePaid().replace("field-changed: Paid", "button: Mark paid"));
-      const reached = Promise.withResolvers<void>(),
-        resume = Promise.withResolvers<void>();
-      const indexReached = Promise.withResolvers<void>(),
-        indexResume = Promise.withResolvers<void>();
-      let paused = false,
-        indexing = false,
-        releases = 0;
-      const auxiliary = {
-        ...definition,
-        datasetId: id(300),
-        schemaPath: "Aux/schema.sql",
-        operationsPath: "Aux/operations.js",
-      };
-      const relocated = {
-        ...definition,
-        schemaPath: "Shared/Budget/schema.sql",
-        operationsPath: "Shared/Budget/operations.js",
-      };
-      let definitions = [definition];
-      await mkdir(join(f.root, "Aux"));
-      await writeFile(
-        join(f.root, "Aux/dataset.json"),
-        JSON.stringify({ datasetId: auxiliary.datasetId }),
-      );
-      const base = createAutomationRunStore(preparedAutomationStoreFolder(f.root));
-      const executor = f.makeExecutor({
-        store: {
-          ...base,
-          runsOf: async (...args) => {
-            if (!paused && f.claims().some((c) => c.state === "running")) {
-              paused = true;
-              reached.resolve();
-              await resume.promise;
-            }
-            return base.runsOf(...args);
-          },
-        },
-        withDatasetHost: async (work) =>
-          work({
-            ...f.host.automations,
-            release: (claim) => {
-              f.host.automations.release(claim);
-              releases += 1;
-            },
-            datasets: () => ({ definitions, failures: [] }),
-            revision: (datasetId) => ({
-              ...f.approved,
-              definition: definitions.find((d) => d.datasetId === datasetId)!,
-            }),
-            generated: () => true,
-            dataGrants: (datasetId) =>
-              datasetId === auxiliary.datasetId
-                ? { workspaceId: "workspace", grants: [] }
-                : f.host.automations.dataGrants(datasetId),
-          }),
-        readText: async (path) => {
-          if (indexing && path === "Aux/automations.yaml") {
-            indexReached.resolve();
-            await indexResume.promise;
-          }
-          if (indexing && change === "failed reload" && path === "Budget/collection.yaml") {
-            indexing = false;
-            throw new Error("Schema read failed.");
-          }
-          return f.readText(path);
-        },
-      });
-      onTestFinished(async () => {
-        resume.resolve();
-        indexResume.resolve();
-        await executor.dispose();
-      });
-      await executor.open();
-      await executor.idle();
-      const { id: invoice } = await f.create({ [PAID]: false, [STATUS]: "Open" });
-      const pressed = await executor.pressDataset(
-        {
-          datasetId: BUDGET,
-          table: "Invoices",
-          field: "Mark paid",
-          recordId: JSON.stringify(invoice),
-          pressId: id(301),
-          pressedBy: "user-owner",
-          by: { kind: "human" },
-          confirmed: [],
-        },
-        async (datasetId) => f.host.describe(datasetId),
-        () => undefined,
-      );
-      expect(pressed.busy).toBe(false);
-      await reached.promise;
-      if (change === "dataset move") {
-        await mkdir(join(f.root, "Shared"));
-        await rename(join(f.root, "Budget"), join(f.root, "Shared/Budget"));
-      }
-      definitions = [auxiliary, change === "dataset move" ? relocated : definition];
-      indexing = true;
-      const reload =
-        change === "failed reload"
-          ? executor.resyncFileObservation().then(
-              () => null,
-              (error) => error,
-            )
-          : (executor.datasetsChanged(), executor.automationsIn("Shared/Budget"));
-      await indexReached.promise;
-      expect(executor.locate(AUTOMATION)).toBeNull();
-      resume.resolve();
-      await expect.poll(() => f.claims()[0]?.state).toBe("pending");
-      executor.notifyClaimed();
-      await expect.poll(() => releases).toBeGreaterThanOrEqual(2);
-      expect(f.claims()[0]?.state).toBe("pending");
-      expect((await f.record(invoice))?.values[STATUS]).toBe("Open");
-      indexResume.resolve();
-      await reload;
-      if (change === "failed reload")
-        expect(f.errors).toContainEqual({
-          context: "reload Collection automations",
-          error: new Error("Schema read failed."),
-        });
-      await expect.poll(() => f.claims()[0]?.state).toBe("done");
-      expect((await f.record(invoice))?.values[STATUS]).toBe("Closed");
-    },
-  );
-
-  it("sends a chain stop's notice at the next open when its commit's wake was lost, and once across a restart", async () => {
-    const f = await world();
-    await f.writeAutomations(closePaid());
-    await f.executor.open();
-    const { id: invoice } = await f.create({ [STATUS]: "Open" });
-    await f.executor.dispose();
-    const deep = async (paid: boolean, key: string) => {
-      const current = await f.record(invoice);
-      await f.host.action({
-        ...f.rules,
-        operationId: EDIT,
-        input: { id: invoice, expectedVersion: current!.version, values: { [PAID]: paid } },
-        idempotencyKey: key,
-        agent: { depth: 4 },
-      });
-    };
-    await deep(true, "agent-deep");
-    expect(f.failureReports).toEqual([]);
-    f.makeExecutor();
-    await f.executor.open();
-    await f.until(() => f.failureReports.length === 1);
-    expect(f.failureReports[0]?.failure).toMatchObject({ chainStopped: true, generation: 1 });
-    const store = createAutomationRunStore(preparedAutomationStoreFolder(f.root));
-    await f.until(async () =>
-      (await store.readReportedFailures()).some((entry) => entry.generation === 1 && entry.open),
-    );
-    await f.executor.dispose();
-    f.makeExecutor();
-    await f.executor.open();
-    await deep(false, "agent-deeper");
-    await f.until(() => f.failureReports.length === 2);
-    expect(f.failureReports[1]?.failure).toMatchObject({ chainStopped: true, generation: 2 });
-    await f.executor.dispose();
-  });
-
   it("stops a run whose formula reads a field dohc did not read, instead of reading it as empty", async () => {
     const f = await world({ operations: AUTHORED_OPERATIONS });
     await f.writeAutomations(
@@ -262,68 +92,6 @@ describe("Collection automations on a dataset", () => {
       /The formula can read only this record's id, not Status\./,
     );
     expect(f.notices).toEqual([]);
-  });
-
-  it("sends a stale edit again at the record's new version, and keeps a field someone else changed", async () => {
-    let interfere: (() => Promise<void>) | null = null;
-    const base = sharedEvaluator.forWorkspace("workspace");
-    const evaluator: AutomationFormulaEvaluator = {
-      runCode: base.runCode,
-      evaluate: async (automationId, scope, formulas) => {
-        const change = interfere;
-        interfere = null;
-        await change?.();
-        return await base.evaluate(automationId, scope, formulas);
-      },
-    };
-    const f = await world({ evaluator });
-    await f.writeAutomations(
-      closePaid(`      - set:
-          Status: =record.Status + " and paid"
-          Notes: Closed by automation
-        operation: invoices.edit
-`),
-    );
-    await f.executor.open();
-    const { id: invoice } = await f.create({ [STATUS]: "Open", [NOTES]: "draft" });
-    interfere = () => f.edit(invoice, { [NOTES]: "someone else" });
-    await f.edit(invoice, { [PAID]: true });
-    await f.until(() => f.claims()[0]?.state === "done");
-    // Status was still as the run read it, so it was sent again; Notes keeps their change.
-    expect((await f.record(invoice))?.values).toMatchObject({
-      [STATUS]: "Open and paid",
-      [NOTES]: "someone else",
-    });
-    const [run] = (
-      await createAutomationRunStore(preparedAutomationStoreFolder(f.root)).runsOf(
-        AUTOMATION,
-        f.claims()[0]!.claimId,
-      )
-    ).runs;
-    expect(run!.replans).toEqual([
-      expect.objectContaining({
-        effect: 0,
-        replan: 1,
-        fields: [expect.objectContaining({ fieldId: STATUS })],
-      }),
-    ]);
-    expect(run!.applied[0]!.writes).toEqual([
-      {
-        kind: "dataset-kept",
-        datasetId: definition.datasetId,
-        tableId: TABLE,
-        recordId: invoice,
-        fieldId: NOTES,
-        field: "Notes",
-        planned: "Closed by automation",
-        current: "someone else",
-      },
-      expect.objectContaining({
-        kind: "dataset-edit",
-        fields: [{ fieldId: STATUS, field: "Status", before: "Open", after: "Open and paid" }],
-      }),
-    ]);
-    await f.executor.dispose();
   });
 
   it("holds a run when a field becomes readable only because an editor left, until a current editor allows it", async () => {

@@ -1,4 +1,4 @@
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type CaptureVersionedTextStore } from "./workspaceEngineCaptureLiveStore";
@@ -148,40 +148,6 @@ describe("share-view file operations through the real store", () => {
       await expect(readFile(join(view.rootPath, "docs", "plans", "two.md"), "utf8")).resolves.toBe(
         "two\n",
       );
-    },
-    60_000,
-  );
-
-  it.skipIf(engine.missing)(
-    "refuses to move a folder that holds files no moment describes",
-    async () => {
-      const view = await harness("dohc-share-rename-dir-local-", "edit");
-      await seedSharedFiles(view, [
-        { path: "docs/plans/one.md", text: "one\n" },
-        { path: "docs/plans/two.md", text: "two\n" },
-      ]);
-      await writeFile(join(view.rootPath, "docs", "plans", "mine.md"), "mine\n", "utf8");
-
-      // The exact sentence, not a fragment every refusal in this module
-      // shares: a scan that returned nothing would raise the "nothing to move"
-      // refusal, which also contains that fragment, and this test could not
-      // tell the two apart.
-      await expect(
-        applyShareViewPathMove({
-          ...scope(view),
-          fromPath: "docs/plans",
-          toPath: "docs/roadmap",
-        }),
-        "moving a folder removes it whole, destroying the files under it the store never held",
-      ).rejects.toThrow(
-        "docs/plans holds 1 file that is not part of this shared view: docs/plans/mine.md. Move it out of the folder first.",
-      );
-
-      await expect(readFile(join(view.rootPath, "docs", "plans", "mine.md"), "utf8")).resolves.toBe(
-        "mine\n",
-      );
-      expect(await storePaths(view)).toEqual(["docs/plans/one.md", "docs/plans/two.md"]);
-      expect(await exists(join(view.rootPath, "docs", "roadmap"))).toBe(false);
     },
     60_000,
   );

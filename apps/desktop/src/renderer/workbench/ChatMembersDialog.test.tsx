@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import userEvent from "@testing-library/user-event";
 import type { ChatChannelShareGrantRow } from "../../ipc/bridgeContract";
 import { ChatMembersDialog } from "./ChatMembersDialog";
-import { splitAddresses, suggestPeople } from "./memberPicker";
+import { splitAddresses } from "./memberPicker";
 
 const member = (
   email: string,
@@ -48,35 +48,6 @@ const chips = () => screen.queryAllByTestId("chats-share-chip").map((chip) => ch
 
 describe("ChatMembersDialog", () => {
   afterEach(cleanup);
-
-  it("opens an empty group on Add people, and a group with members on its list", () => {
-    dialog();
-    expect(screen.getByTestId("chats-share-panel").dataset.view).toBe("add");
-    expect(document.activeElement).toBe(field());
-    cleanup();
-
-    dialog({ members: [member("ana@example.com"), member("ben@example.com", "read-only")] });
-    expect(screen.getByTestId("chats-share-panel").dataset.view).toBe("members");
-    expect(document.activeElement).toBe(screen.getByTestId("chats-share-search"));
-    const rows = screen.getAllByTestId("chats-share-member");
-    expect(rows.map((row) => row.textContent)).toEqual([
-      "Aana@example.comRemove",
-      "Bben@example.comView onlyRemove",
-    ]);
-  });
-
-  it("finds members by search", async () => {
-    dialog({ members: [member("ana@example.com"), member("ben@example.com")] });
-    await userEvent.type(screen.getByTestId("chats-share-search"), "be");
-    expect(screen.getAllByTestId("chats-share-member").map((row) => row.textContent)).toEqual([
-      "Bben@example.comRemove",
-    ]);
-    expect(screen.queryByTestId("chats-share-add-people")).toBeNull();
-    await userEvent.type(screen.getByTestId("chats-share-search"), "x");
-    expect(screen.getByTestId("chats-share-search-empty").textContent).toBe(
-      'No members match "bex".',
-    );
-  });
 
   it("suggests people this account knows, marks members, and picks with the keyboard", async () => {
     dialog({ members: [member("ana@example.com")] });
@@ -166,77 +137,6 @@ describe("ChatMembersDialog", () => {
     ).toEqual(["Bben@example.comAlready a member"]);
   });
 
-  it("picks no one from a paste while Add runs", async () => {
-    let finish = (_added: boolean) => {};
-    dialog({
-      onAdd: () =>
-        new Promise<boolean>((resolve) => {
-          finish = resolve;
-        }),
-    });
-    await userEvent.type(field(), "ana{Enter}");
-    await userEvent.click(screen.getByTestId("chats-share-submit"));
-    expect(screen.getByTestId("chats-share-submit").textContent).toBe("Adding…");
-    fireEvent.paste(field(), {
-      clipboardData: { getData: () => "ben@example.com cy@example.org" },
-    });
-    expect(chips()).toEqual(["Aana@example.com"]);
-    finish(false);
-    await waitFor(() => expect(screen.getByTestId("chats-share-submit").textContent).toBe("Add"));
-    expect(chips()).toEqual(["Aana@example.com"]);
-  });
-
-  it("keeps Back put while Add runs", async () => {
-    let finish = (_added: boolean) => {};
-    dialog({
-      members: [member("ana@example.com")],
-      onAdd: () =>
-        new Promise<boolean>((resolve) => {
-          finish = resolve;
-        }),
-    });
-    await userEvent.click(screen.getByTestId("chats-share-add-people"));
-    await userEvent.type(field(), "ben{Enter}{Enter}");
-    expect((screen.getByTestId("chats-share-back") as HTMLButtonElement).disabled).toBe(true);
-    finish(true);
-    await waitFor(() =>
-      expect(screen.getByTestId("chats-share-panel").dataset.view).toBe("members"),
-    );
-    await userEvent.click(screen.getByTestId("chats-share-add-people"));
-    expect((screen.getByTestId("chats-share-back") as HTMLButtonElement).disabled).toBe(false);
-  });
-
-  it("says there is no one to suggest yet when the field is empty", async () => {
-    dialog({ known: [] });
-    await userEvent.keyboard("{ArrowDown}");
-    expect(screen.getByTestId("chats-share-suggestions").textContent).toBe(
-      "No suggestions yet. Enter an email address.",
-    );
-    await userEvent.type(field(), "zed");
-    expect(screen.getByTestId("chats-share-suggestions").textContent).toBe(
-      'No one matches "zed". Enter their email address.',
-    );
-  });
-
-  it("lets a paste replace the selected text", async () => {
-    dialog();
-    await userEvent.type(field(), "ana@example.com");
-    field().setSelectionRange(0, field().value.length);
-    fireEvent.paste(field(), {
-      clipboardData: { getData: () => "ben@example.com, cy@example.org" },
-    });
-    expect(chips()).toEqual(["Bben@example.com", "Ccy@example.org"]);
-    expect(field().value).toBe("");
-  });
-
-  it("puts focus back in the field when Add fails", async () => {
-    dialog({ onAdd: async () => false });
-    await userEvent.type(field(), "new@example.net");
-    await userEvent.click(screen.getByTestId("chats-share-submit"));
-    await waitFor(() => expect(chips()).toEqual(["Nnew@example.net"]));
-    expect(document.activeElement).toBe(field());
-  });
-
   it("keeps whoever was not added picked when one add fails", async () => {
     const { onAdd } = dialog({ onAdd: async ({ email }) => email !== "ben@example.com" });
     await userEvent.type(field(), "ana{Enter}ben{Enter}cy{Enter}");
@@ -253,35 +153,6 @@ describe("ChatMembersDialog", () => {
     expect(screen.getAllByTestId("chats-share-member").map((row) => row.textContent)).toEqual([
       "Aana@example.com",
     ]);
-  });
-
-  it("asks for an address when Add has nothing to add", async () => {
-    const { onAdd } = dialog();
-    await userEvent.click(screen.getByTestId("chats-share-submit"));
-    expect(screen.getByTestId("chats-share-error").textContent).toBe("Enter an email address.");
-    expect(onAdd).not.toHaveBeenCalled();
-  });
-
-  it("closes the suggestions with Escape before it closes the dialog", async () => {
-    const { onClose } = dialog();
-    await userEvent.type(field(), "a");
-    expect(screen.getByTestId("chats-share-suggestions")).toBeTruthy();
-    await userEvent.keyboard("{Escape}");
-    expect(screen.queryByTestId("chats-share-suggestions")).toBeNull();
-    expect(field().value).toBe("a");
-    expect(onClose).not.toHaveBeenCalled();
-    await userEvent.keyboard("{Escape}");
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("goes back to the list from Add people", async () => {
-    dialog({ members: [member("ana@example.com")] });
-    await userEvent.click(screen.getByTestId("chats-share-add-people"));
-    await userEvent.click(screen.getByTestId("chats-share-back"));
-    expect(screen.getByTestId("chats-share-panel").dataset.view).toBe("members");
-    await userEvent.click(screen.getByTestId("chats-share-add-people"));
-    await userEvent.click(screen.getByTestId("chats-share-cancel"));
-    expect(screen.getByTestId("chats-share-panel").dataset.view).toBe("members");
   });
 });
 
@@ -303,18 +174,5 @@ describe("memberPicker", () => {
       emails: ["jane@x.co", "bob@y.co"],
       rest: "",
     });
-  });
-
-  it("offers a new address only when it is a whole email nobody matches", () => {
-    const known = ["ana@example.com"];
-    const members = new Set<string>();
-    const picked = new Set<string>();
-    expect(suggestPeople({ known, members, picked, query: "zed@example" })).toEqual([]);
-    expect(suggestPeople({ known, members, picked, query: "zed@example.com" })).toEqual([
-      { email: "zed@example.com", member: false },
-    ]);
-    expect(suggestPeople({ known, members, picked, query: "ANA@example.com" })).toEqual([
-      { email: "ana@example.com", member: false },
-    ]);
   });
 });

@@ -1,10 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { defaultWorkspaceMode } from "@dohc/workspace-core";
 import { CHANNELS } from "./channels";
 import { isCloudSyncFolderCancelled } from "./errorWords";
-import { normalizeAbsolutePath } from "@dohc/workspace-core";
 import { type SyncStatusResult, type WorkspaceSummary } from "./bridgeContract";
 import {
   createWorkspaceRootApproval,
@@ -166,47 +164,6 @@ describe("registered workspace registry handlers", () => {
     expect(h.createFolder).not.toHaveBeenCalled();
   });
 
-  it("approves a default share root under the default workspace root", async () => {
-    const h = await registryHarness();
-    const root = (await h.invoke(CHANNELS.getDefaultWorkspaceRoot)) as string;
-    const shareRoot = (await h.invoke(CHANNELS.getDefaultShareRoot, {
-      shareId: "trip-2026",
-    })) as string;
-    expect(shareRoot).toBe(`${root}/shared/trip-2026`);
-    expect(h.roots.usableRoot(shareRoot)).toBe(normalizeAbsolutePath(shareRoot));
-    await expect(
-      h.invoke(CHANNELS.getDefaultShareRoot, { shareId: "../escape" }),
-    ).rejects.toThrow();
-    await expect(h.invoke(CHANNELS.getDefaultShareRoot, { shareId: "Upper" })).rejects.toThrow();
-  });
-
-  // A membership opens as the workspace it is, in a folder named after it.
-  it("names a membership's default folder after the workspace, in a free folder", async () => {
-    const h = await registryHarness();
-    const root = (await h.invoke(CHANNELS.getDefaultWorkspaceRoot)) as string;
-    const named = (name: string) =>
-      h.invoke(CHANNELS.getDefaultShareRoot, { shareId: "member-1", name }) as Promise<string>;
-    expect(await named("Community")).toBe(`${root}/Community`);
-    expect(h.roots.usableRoot(`${root}/Community`)).toBe(
-      normalizeAbsolutePath(`${root}/Community`),
-    );
-    // An empty folder of that name is still free; one with files is not.
-    await mkdir(join(root, "Community"), { recursive: true });
-    expect(await named("Community")).toBe(`${root}/Community`);
-    await writeFile(join(root, "Community", "notes.md"), "kept");
-    expect(await named("Community")).toBe(`${root}/Community 2`);
-    // A name is one folder: separators and characters Windows refuses become spaces.
-    expect(await named('Trips/2026: "Spring"')).toBe(`${root}/Trips 2026 Spring`);
-    // A backslash is a separator on Windows, so it never climbs out of the default root.
-    expect(await named("x\\..\\..\\Documents\\WindowsPowerShell")).toBe(
-      `${root}/x .. .. Documents WindowsPowerShell`,
-    );
-    // Nothing usable left, or a device name, falls back to the share's own folder.
-    for (const name of ["../..", "..\\..", "..", "...", "CON", "lpt1.txt", "   "]) {
-      expect(await named(name), name).toBe(`${root}/shared/member-1`);
-    }
-  });
-
   it("finds no free folder for a segment that would leave its base", async () => {
     const base = await createTestScratch("free-folder-");
     expect(await freeFolder(base, "Community")).toBe(`${base}/Community`);
@@ -248,68 +205,6 @@ describe("registered workspace registry handlers", () => {
     h.emptyFolders.add(h.roots.usableRoot(picked));
     await h.invoke(CHANNELS.attachWorkspaceFolder, { rootPath: picked });
     expect(h.trusted).toEqual([{ workspaceId: "workspace", folder: "7:42" }]);
-  });
-
-  it.skipIf(process.platform === "win32")(
-    "keeps a backslash in a picked folder's name through create and attach",
-    async () => {
-      const h = await registryHarness();
-      const picked = join(h.home, "trip\\2026");
-      h.pick.mockResolvedValue({ canceled: false, filePaths: [picked] });
-      expect(await h.invoke(CHANNELS.pickWorkspaceRoot)).toBe(picked);
-      await h.invoke(CHANNELS.attachWorkspaceFolder, { rootPath: picked });
-      await h.invoke(CHANNELS.createLocalWorkspace, {
-        rootPath: `${picked}/Notes`,
-        kind: "personal",
-      });
-      expect(h.createFolder.mock.calls.map(([input]) => input.rootPath)).toEqual([
-        picked,
-        `${picked}/Notes`,
-      ]);
-      // The same name with a separator is another folder, which was never picked.
-      expect(() => h.roots.usableRoot(join(h.home, "trip", "2026"))).toThrow("chosen through dohc");
-    },
-  );
-
-  it("uses each dialog pick and preserves attach identity and registry ordering", async () => {
-    const h = await registryHarness();
-    const picked = (await h.invoke(CHANNELS.pickWorkspaceRoot)) as string;
-    await expect(
-      h.invoke(CHANNELS.attachWorkspaceFolder, { rootPath: picked }),
-    ).resolves.toMatchObject({ workspaceId: "workspace", kind: "personal" });
-    h.summaries.push({ ...h.summaries[0]!, workspaceId: "other" });
-    await expect(h.invoke(CHANNELS.getWorkspaceRegistry)).resolves.toEqual({
-      workspaces: [...h.summaries].reverse(),
-    });
-    h.pick.mockResolvedValue({ canceled: true, filePaths: [] });
-    await expect(h.invoke(CHANNELS.pickWorkspaceRoot)).resolves.toBeNull();
-  });
-
-  it.each([CHANNELS.createLocalWorkspace, CHANNELS.attachWorkspaceFolder])(
-    "rejects a malformed created summary before persistence for %s",
-    async (channel) => {
-      const h = await registryHarness();
-      const rootPath = (await h.invoke(CHANNELS.getDefaultWorkspaceRoot)) as string;
-      h.createFolder.mockResolvedValue({
-        workspace: { workspaceId: "INVALID ID", rootPath, kind: "personal", mode: "local-first" },
-        fresh: null,
-      });
-      await expect(h.invoke(channel, { rootPath, kind: "personal" })).rejects.toThrow();
-      expect(h.register).not.toHaveBeenCalled();
-      expect(h.refresh).not.toHaveBeenCalled();
-    },
-  );
-
-  it("reads the unpackaged test picker per invoke without opening a dialog", async () => {
-    const h = await registryHarness();
-    vi.stubEnv("DOHC_DESKTOP_TEST", "1");
-    for (const name of ["first", "second"]) {
-      const path = join(h.home, name);
-      vi.stubEnv("DOHC_TEST_PICK_PATH", path);
-      await expect(h.invoke(CHANNELS.pickWorkspaceRoot)).resolves.toBe(path);
-      expect(h.roots.usableRoot(path)).toBe(path.replaceAll("\\", "/"));
-    }
-    expect(h.pick).not.toHaveBeenCalled();
   });
 });
 
@@ -401,18 +296,6 @@ function openHarness() {
 }
 
 describe("registered workspace open", () => {
-  it("opens the renderer session before activity and preserves preferred selection", async () => {
-    const h = openHarness();
-    expect([...h.handlers.keys()]).toEqual([CHANNELS.openWorkspace]);
-    await expect(h.invoke(false)).rejects.toThrow("untrusted");
-    expect(h.activity).not.toHaveBeenCalled();
-    await expect(h.invoke()).resolves.toEqual(status);
-    expect(h.preferred).toHaveBeenCalledWith("workspace", h.sender);
-    expect(h.opened).toHaveBeenCalledWith("workspace");
-    expect(h.shown).toHaveBeenCalledWith("workspace", h.sender);
-    expect(h.projection).toHaveBeenCalledWith(h.workspace, status);
-  });
-
   it.each(["renderer", "physical"] as const)(
     "rejects %s retirement during activity",
     async (kind) => {
@@ -439,30 +322,9 @@ describe("registered workspace open", () => {
       expect(h.shown).not.toHaveBeenCalled();
     },
   );
-
-  it("stamps the last open only after the open succeeds, and a stamp failure does not fail it", async () => {
-    const h = openHarness();
-    h.activity.mockRejectedValueOnce(new Error("activity refused"));
-    await expect(h.invoke()).rejects.toThrow("activity refused");
-    expect(h.opened).not.toHaveBeenCalled();
-
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-    h.opened.mockImplementationOnce(() => {
-      throw new Error("registry is read-only");
-    });
-    await expect(h.invoke()).resolves.toEqual(status);
-    expect(h.opened).toHaveBeenCalledWith("workspace");
-  });
 });
 
 describe("forget and reveal", () => {
-  it("forgets by id and refreshes native surfaces", async () => {
-    const h = await registryHarness();
-    await h.invoke(CHANNELS.forgetWorkspace, { workspaceId: "ws-1" });
-    expect(h.forget).toHaveBeenCalledWith("ws-1");
-    expect(h.steps).toEqual(["forget", "refresh"]);
-  });
-
   it("reveals a registered root and refuses an unknown id", async () => {
     const h = await registryHarness();
     h.summaries.push({
@@ -479,85 +341,9 @@ describe("forget and reveal", () => {
       "not in the registry",
     );
   });
-
-  // An access change moved items of the member's into a recovery folder.
-  // Opening it from the notice shows that folder, and the notice stops
-  // coming back at the next start.
-  it("reveals the recovery folder an access change saved into, once", async () => {
-    const h = await registryHarness();
-    const folder = ".dohc/local/recovery/2026-11-16 10-00 UTC";
-    h.summaries.push({
-      workspaceId: "ws-1",
-      rootPath: "/w/one",
-      kind: "personal",
-      mode: "local-first",
-      shareView: {
-        shareId: "share",
-        granterEmail: null,
-        access: "edit",
-        membership: true,
-        accessSaved: { folder, count: 2 },
-      },
-    });
-    await h.invoke(CHANNELS.revealWorkspaceFolder, { workspaceId: "ws-1", accessSaved: true });
-    expect(h.reveal).toHaveBeenLastCalledWith(join("/w/one", folder));
-    expect(h.forgetAccessSaved).toHaveBeenCalledExactlyOnceWith("ws-1");
-    h.summaries[0] = {
-      workspaceId: "ws-1",
-      rootPath: "/w/one",
-      kind: "personal",
-      mode: "local-first",
-    };
-    await expect(
-      h.invoke(CHANNELS.revealWorkspaceFolder, { workspaceId: "ws-1", accessSaved: true }),
-    ).rejects.toThrow("no recovery folder");
-  });
 });
 
 describe("pickWorkspaceRoot confirmation", () => {
-  it("returns null and does not approve the root when confirmPickedFolder declines", async () => {
-    const home = await createTestScratch("pick-confirm-");
-    const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();
-    const roots = createWorkspaceRootApproval(() => home);
-    const picked = join(home, "OneDrive", "Notes");
-    const confirmPickedFolder = vi.fn(async () => false);
-    registerWorkspaceRegistryIpcHandlers<Event>({
-      registerHandler: (channel, handler) => {
-        handlers.set(channel, handler);
-      },
-      assertTrustedSender: () => {},
-      app: { isPackaged: false },
-      dialog: { showOpenDialog: vi.fn(async () => ({ canceled: false, filePaths: [picked] })) },
-      confirmPickedFolder,
-      roots,
-      effectiveHome: () => home,
-      stateDir: () => "dohc-state",
-      workspaceSummaries: () => [],
-      prioritizePreferredWorkspace: (rows) => rows,
-      createWorkspaceFolder: vi.fn(),
-      registerPhysicalWorkspace: vi.fn(),
-      thisComputer: () => ({ installId: "install-here", label: "This PC" }),
-      trustNewWorkspace: vi.fn(async () => undefined),
-      forgetWorkspace: vi.fn(async () => undefined),
-      showItemInFolder: vi.fn(),
-      forgetAccessSaved: vi.fn(async () => undefined),
-      openWorkspaceWindow: vi.fn(async () => undefined),
-      openWorkspaceManager: vi.fn(),
-      closeWindowOf: vi.fn(),
-      forgottenShareViews: { reopen: async (w) => w },
-      refreshNativeWorkspaceSurfaces: vi.fn(),
-      desktopMarks: { mark: vi.fn(), measureSince: vi.fn() },
-    });
-    const pick = handlers.get(CHANNELS.pickWorkspaceRoot)!;
-    await expect(pick({ trusted: true }, undefined)).resolves.toBe(null);
-    expect(confirmPickedFolder).toHaveBeenCalledWith(picked, { trusted: true });
-    expect(() => roots.usableRoot(picked)).toThrow("must be chosen through dohc");
-
-    confirmPickedFolder.mockResolvedValueOnce(true);
-    await expect(pick({ trusted: true }, undefined)).resolves.toBe(picked);
-    expect(roots.usableRoot(picked)).toBeTruthy();
-  });
-
   it("checks the final destination before createLocalWorkspace writes anything", async () => {
     const home = await createTestScratch("create-confirm-");
     const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();

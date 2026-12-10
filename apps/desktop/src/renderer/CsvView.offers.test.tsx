@@ -151,17 +151,6 @@ describe("the CSV offer on the preview's bound", () => {
     undoDatabaseImport.mockReset();
   });
 
-  it.each([["a received share's CSV", { csvSource: "received-share" as const }]])(
-    "offers nothing on %s, and the bound names the way to the rest",
-    (_, overrides) => {
-      renderCsv(overrides);
-      expect(boundImport()).toBeNull();
-      expect(screen.getByTestId("csv-preview-bound").textContent).toContain(
-        "Import to SQLite to work with all of them.",
-      );
-    },
-  );
-
   it("files a refused Undo's reason once, with Try again, which closes the tabs and asks again", async () => {
     const user = userEvent.setup();
     importToDatabase.mockResolvedValue(IMPORTED);

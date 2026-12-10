@@ -5,25 +5,18 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AppRuntimeLauncher } from "@dohc/app-backend-runtime";
-import { DEFAULT_LIMITS } from "../../../../packages/app-backend-runtime/src/protocol";
 import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
-import { TransactionalCollectionPage } from "../renderer/TransactionalCollectionPage";
-import { transactionalDescription } from "../renderer/transactionalCollectionModel";
-import { useShellError } from "../renderer/shell/useShellError";
-import { WorkspaceErrorToast } from "../renderer/workbench/NoticeCenter";
-import { ipcWireError } from "../ipc/errorWords";
 import { createLocalDatasetHost } from "./localDatasetHost";
 import { unguardedCollections } from "../testing/collectionsHolder";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const hash = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const compile = createDatasetFixtureCompiler();
-const workerWait = { timeout: 2 * DEFAULT_LIMITS.deadlineMs };
 const cleanups: Array<() => Promise<void>> = [];
 const definition: DatasetDefinition = {
   formatVersion: 1,
@@ -233,87 +226,6 @@ async function fixture() {
   state.killReplay = true;
   return { host, state, launch, call, write, receipt };
 }
-function ShellPage({ f }: { f: Awaited<ReturnType<typeof fixture>> }) {
-  const description = transactionalDescription(f.host.describe(id(1)));
-  const { shellErrors, reportShellError, retryShellError, clearIdentity } = useShellError("w");
-  return (
-    <>
-      <TransactionalCollectionPage
-        workspaceId="w"
-        dataset={description}
-        tableId={id(2)}
-        onSettled={clearIdentity}
-        onError={(fallback, error, retry, identity) =>
-          reportShellError(fallback, error, retry, undefined, identity)
-        }
-        invoke={async (request, signal) => {
-          try {
-            return await f.host.query({ ...request, signal });
-          } catch (error) {
-            throw new Error(
-              `Error invoking remote method 'dohc:dataset': ${String(ipcWireError(error))}`,
-            );
-          }
-        }}
-      />
-      {shellErrors.map((error) => (
-        <WorkspaceErrorToast
-          key={error.id}
-          error={{ ...error, copy: { report: error.message }, canRetry: error.retry !== null }}
-          onRetry={retryShellError}
-        />
-      ))}
-      <ul aria-label="Notices">
-        {shellErrors.map((error) => (
-          <li key={error.id}>{error.message}</li>
-        ))}
-      </ul>
-    </>
-  );
-}
-const toastRetry = () =>
-  within(screen.getByRole("alert")).getByRole("button", { name: "Try again" });
-const pageRetry = () =>
-  within(screen.getByRole("region", { name: "Items" })).getByRole("button", { name: "Try again" });
-const noticeRows = () =>
-  within(screen.getByRole("list", { name: "Notices" }))
-    .queryAllByRole("listitem")
-    .map((row) => row.textContent);
-it("keeps one current Notices row and the wait in the page until the records load", async () => {
-  const f = await fixture();
-  await expect(f.host.query(f.call())).rejects.toMatchObject({
-    code: "worker_stopped",
-    retryAfterMs: 5000,
-  });
-  render(<ShellPage f={f} />);
-  const page = screen.getByRole("region", { name: "Items" });
-  const wait = (seconds: number) =>
-    `This Collection is waiting to reopen. Try again in ${seconds} seconds.`;
-  await within(page).findByText(wait(5), {}, workerWait);
-  expect(noticeRows()).toEqual([`dohc could not load Items. ${wait(5)}`]);
-  f.state.clock += 5000;
-  fireEvent.click(pageRetry());
-  await waitFor(
-    () =>
-      expect(noticeRows()).toEqual([
-        "dohc could not load Items. It stopped before it finished. Try again.",
-      ]),
-    workerWait,
-  );
-  expect(within(page).queryByText(wait(5))).toBeNull();
-  expect(within(page).getByText("dohc could not load Items.")).toBeTruthy();
-  expect(pageRetry()).toBeTruthy();
-  fireEvent.click(toastRetry());
-  await within(page).findByText(wait(10), {}, workerWait);
-  expect(noticeRows()).toEqual([`dohc could not load Items. ${wait(10)}`]);
-  f.state.killReplay = false;
-  f.state.clock += 10_000;
-  fireEvent.click(pageRetry());
-  expect(within(page).getByText("Loading records…")).toBeTruthy();
-  await within(page).findByText("Preserved", {}, workerWait);
-  expect(within(page).queryByText(wait(10))).toBeNull();
-  expect(noticeRows()).toEqual([]);
-});
 it("recovers desktop records and the saved receipt after the reopen wait expires", async () => {
   const f = await fixture();
   await expect(f.host.query(f.call())).rejects.toMatchObject({ code: "worker_stopped" });

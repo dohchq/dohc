@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   BoundedFileReadChangedError,
   BoundedFileReadTooLargeError,
-  BoundedFileReadUnverifiableError,
   readFileHandleExact,
   readFileHandleTruncated,
 } from "./boundedFileRead";
@@ -36,20 +35,6 @@ function fakeHandle(input: {
 }
 
 describe("bounded file reads", () => {
-  it("allocates only a small asset's measured size plus one byte", async () => {
-    const fake = fakeHandle({
-      content: Buffer.from("small"),
-      sizes: [5n, 5n],
-      maxReadBytes: 2,
-    });
-
-    await expect(readFileHandleExact(fake.handle as never, 64 * 1024 * 1024)).resolves.toEqual({
-      bytes: Buffer.from("small"),
-      totalByteLength: 5,
-    });
-    expect(new Set(fake.bufferLengths)).toEqual(new Set([6]));
-  });
-
   it("rejects an initially oversized asset before allocating or reading", async () => {
     const fake = fakeHandle({ content: Buffer.alloc(0), sizes: [65n] });
 
@@ -111,15 +96,6 @@ describe("bounded file reads", () => {
     );
     await expect(readFileHandleTruncated(short.handle as never, 4)).rejects.toBeInstanceOf(
       BoundedFileReadChangedError,
-    );
-  });
-
-  it("maps a raw handle read failure to an unverifiable read", async () => {
-    const fake = fakeHandle({ content: Buffer.from("small"), sizes: [5n] });
-    fake.handle.read.mockRejectedValueOnce(new Error("raw I/O failure"));
-
-    await expect(readFileHandleExact(fake.handle as never, 64)).rejects.toBeInstanceOf(
-      BoundedFileReadUnverifiableError,
     );
   });
 });

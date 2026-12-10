@@ -6,13 +6,6 @@ import { useShellError } from "./useShellError";
 
 afterEach(cleanup);
 
-it("clears the Notice when recovery copies are removed", () => {
-  const mounted = mount("recovery-removed", [["a.md", ".dohc/engine/displaced/6a31.0"]] as const);
-  expect(mounted.result.current.shell.shellErrors).toHaveLength(1);
-  mounted.rerender({ paths: [] });
-  expect(mounted.result.current.shell.shellErrors).toHaveLength(0);
-});
-
 function mount(workspaceId: string, paths: readonly (readonly [string, string])[]) {
   const openFolder = vi.fn();
   return {

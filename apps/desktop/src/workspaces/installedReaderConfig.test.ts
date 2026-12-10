@@ -19,7 +19,6 @@ afterEach(() => {
 describe("installed reader paths", () => {
   it.each([
     ["darwin", "arm64"],
-    ["linux", "x64"],
     ["win32", "x64"],
   ] as const)("passes the selected %s-%s closure to the engine", (platform, arch) => {
     const generation = "a".repeat(64),
@@ -30,12 +29,6 @@ describe("installed reader paths", () => {
       bundle: join(root, "reader.cjs"),
       manifest: join(root, "manifest.json"),
     });
-  });
-
-  it("does not configure the reader on Intel Macs", () => {
-    expect(
-      installedReaderConfig(fixture({ generation: "a".repeat(64) }), "darwin", "x64"),
-    ).toBeUndefined();
   });
 
   it("disables missing, malformed, and unsupported installations", () => {

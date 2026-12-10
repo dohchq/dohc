@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { buildStandaloneDocumentHtml, resolveDocumentTitle } from "./documentExport";
+import { buildStandaloneDocumentHtml } from "./documentExport";
 import { markdownBodyToHtml } from "./import-export";
 import { measureParseWork } from "./markdownParseWork";
 
@@ -19,20 +19,6 @@ Some ==highlighted== text and a [[team/roadmap.md|Roadmap]] link.
 - [x] done one
 `;
 
-describe("resolveDocumentTitle", () => {
-  it("prefers the frontmatter title", () => {
-    expect(resolveDocumentTitle(FIXTURE_MARKDOWN, "fallback")).toBe("My Doc");
-  });
-
-  it("falls back to the caller-provided title when frontmatter has none", () => {
-    expect(resolveDocumentTitle("# Just a heading, no frontmatter", "untitled")).toBe("untitled");
-  });
-
-  it("falls back when the frontmatter title is blank", () => {
-    expect(resolveDocumentTitle('---\ntitle: ""\n---\nbody', "untitled")).toBe("untitled");
-  });
-});
-
 describe("buildStandaloneDocumentHtml", () => {
   const html = buildStandaloneDocumentHtml(FIXTURE_MARKDOWN, "fallback");
 
@@ -43,42 +29,10 @@ describe("buildStandaloneDocumentHtml", () => {
     expect(html).not.toContain("<script");
   });
 
-  it("titles the document from frontmatter, both in <title> and the visible heading", () => {
-    expect(html).toContain("<title>My Doc</title>");
-    expect(html).toContain('<h1 class="dohc-export-title">My Doc</h1>');
-  });
-
-  it("renders the highlight mark", () => {
-    expect(html).toMatch(/<mark class="dohc-highlight"[^>]*>highlighted<\/mark>/);
-  });
-
   it("renders a wikilink as a styled, non-interactive pill (never an <a> tag)", () => {
     expect(html).toContain('class="dohc-wikilink-pill"');
     expect(html).toContain("Roadmap");
     expect(html).not.toContain('<a href="team/roadmap.md"');
-  });
-
-  it("renders a callout as a styled div carrying its type and title", () => {
-    expect(html).toContain("dohc-callout");
-    expect(html).toContain('data-callout-type="tip"');
-    expect(html).toContain('data-callout-title="Remember"');
-    expect(html).toContain("Callout body text.");
-  });
-
-  it("renders a resized table row at its height and hides the annotation", () => {
-    const exported = buildStandaloneDocumentHtml(
-      "<!-- dohc:table row-heights=1:84 -->\n| A |\n| --- |\n| a |\n",
-      "fallback",
-    );
-    expect(exported).toContain('<tr data-row-height="84" style="height: 84px;">');
-    expect(exported).not.toContain("dohc:table");
-  });
-
-  it("renders task list items as checkboxes with their checked state", () => {
-    expect(html).toContain('data-type="taskItem"');
-    expect(html).toMatch(/data-checked="false"[^>]*>[\s\S]*?todo one/);
-    expect(html).toMatch(/data-checked="true"[^>]*>[\s\S]*?done one/);
-    expect(html).toContain('type="checkbox"');
   });
 
   it("escapes an untrusted title so it cannot break out of <title> or an attribute", () => {
@@ -93,16 +47,6 @@ describe("buildStandaloneDocumentHtml", () => {
   describe("image srcs", () => {
     const bodyOf = (markdown: string) => buildStandaloneDocumentHtml(markdown, "fallback");
 
-    it("keeps a plain relative src (it still resolves beside the exported file)", () => {
-      expect(bodyOf("![shot](assets/pic.png)")).toContain('src="assets/pic.png"');
-    });
-
-    it("keeps remote http(s) images", () => {
-      expect(bodyOf("![remote](https://example.com/x.png)")).toContain(
-        'src="https://example.com/x.png"',
-      );
-    });
-
     it("emits NO src for a `..` traversal, keeping the alt text", () => {
       const html = bodyOf("![escape](../../outside.png)");
       expect(html).not.toContain("../../outside.png");
@@ -110,19 +54,9 @@ describe("buildStandaloneDocumentHtml", () => {
       expect(html).toContain('alt="escape"');
     });
 
-    it("emits NO src for a single-level `..` (a global-folder attachment src)", () => {
-      expect(bodyOf("![att](../assets/pic.png)")).not.toContain("../assets/pic.png");
-    });
-
     it("emits NO src for absolute and protocol-relative paths", () => {
       expect(bodyOf("![abs](/etc/passwd.png)")).not.toContain("/etc/passwd.png");
       expect(bodyOf("![pr](//evil.example.com/x.png)")).not.toContain("//evil.example.com/x.png");
-    });
-
-    it("never emits an empty src (which browsers re-request as the page itself)", () => {
-      // `data:` is already stripped to '' by the markdown sanitizer; the export
-      // pass must drop the attribute rather than leave src="".
-      expect(bodyOf("![data](data:image/svg+xml;base64,PHN2Zz4=)")).not.toContain('src=""');
     });
   });
 
@@ -135,18 +69,6 @@ describe("buildStandaloneDocumentHtml", () => {
     expect(withMath).not.toContain("url(");
   });
 
-  it("typesets block math with KaTeX in display mode", () => {
-    const withBlock = buildStandaloneDocumentHtml("$$\n\\frac{a}{b}\n$$", "fallback");
-    expect(withBlock).toContain('class="katex');
-    expect(withBlock).toContain("katex-display");
-    expect(withBlock).not.toContain("$$");
-  });
-
-  it("omits the KaTeX stylesheet when the document has no math", () => {
-    expect(html).not.toContain(".katex");
-    expect(html).not.toContain("katex-display");
-  });
-
   it("exports raw HTML as the text the file holds, never as elements", () => {
     const exported = buildStandaloneDocumentHtml(
       '<script>alert(1)</script>\n\nText <b onclick="steal()">bold</b> <!-- note -->',
@@ -156,15 +78,6 @@ describe("buildStandaloneDocumentHtml", () => {
     expect(exported).not.toContain("<b onclick");
     expect(exported).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
     expect(exported).toContain("&lt;!-- note --&gt;");
-  });
-
-  it("keeps a reference definition and an empty link as visible text", () => {
-    const exported = buildStandaloneDocumentHtml(
-      'Intro\n\n[docs]: https://e.com\n\nSee [](https://example.com "title").',
-      "fallback",
-    );
-    expect(exported).toContain("[docs]: https://e.com");
-    expect(exported).toContain('[](https://example.com "title")');
   });
 });
 

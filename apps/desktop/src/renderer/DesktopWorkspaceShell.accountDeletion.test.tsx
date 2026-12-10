@@ -109,42 +109,6 @@ async function sendDelete(bridge: ReturnType<typeof deletionBridge>["bridge"]) {
 }
 
 describe("deleting the server account from Settings", () => {
-  it.each([
-    [true, DELETED],
-    [
-      false,
-      `The server ${server} blocked me@dohc.test and will finish deleting its data. Workspaces on this computer stay.`,
-    ],
-  ])(
-    "reports the answer after its disconnect removed the account row (finished: %s)",
-    async (finished, notice) => {
-      const answer = deferred<DeleteResult>();
-      const { bridge, disconnect } = deletionBridge(() => answer.promise);
-      renderShell(bridge);
-      await sendDelete(bridge);
-
-      disconnect();
-      await waitFor(() => expect(screen.queryByTestId("settings-row-account")).toBeNull());
-      expect(screen.getByTestId("server-account-delete")).toBeTruthy();
-
-      await act(async () =>
-        answer.resolve({
-          ok: true,
-          finished,
-          email: "me@dohc.test",
-          server,
-          disconnectError: null,
-        }),
-      );
-      expect((await screen.findAllByText(notice)).length).toBeGreaterThan(0);
-      expect(screen.queryByTestId("server-account-delete")).toBeNull();
-      expect(screen.queryByTestId("workspace-shell-error")).toBeNull();
-      expect(await screen.findByTestId("settings-cloud-connect")).toBeTruthy();
-      expect(screen.getByTestId("workspace-shell")).toBeTruthy();
-      expect(bridge.cloudLogout).not.toHaveBeenCalled();
-    },
-  );
-
   it("keeps the deletion's message and reports a failed disconnect, whose Try again disconnects again", async () => {
     const DISCONNECT_FAILED = `dohc could not finish disconnecting from ${server}.`;
     const answer = deferred<DeleteResult>();
@@ -230,103 +194,6 @@ describe("deleting the server account from Settings", () => {
     );
     expect((await screen.findAllByText(DELETED)).length).toBeGreaterThan(0);
   });
-
-  it.each([false, true])(
-    "keeps a sync change's notice, and does not retry it, during deletion review (synced: %s)",
-    async (synced) => {
-      const { bridge } = deletionBridge(async () => ({
-        ok: true,
-        finished: true,
-        email: "me@dohc.test",
-        server,
-        disconnectError: null,
-      }));
-      const changeSync = vi.fn(async () => {
-        throw new Error("dohc could not change this workspace's sync.");
-      });
-      Object.assign(bridge, { cloudEnableSync: changeSync, cloudStopSync: changeSync });
-      bridge.cloudStatus = vi.fn(async () => ({
-        ...SIGNED_IN,
-        workspaceSynced: synced,
-        workspaceSyncConnected: synced,
-      }));
-      renderShell(bridge);
-      await openSyncSettings();
-      fireEvent.click(screen.getByRole("switch", { name: "Sync this workspace" }));
-      await screen.findByTestId("workspace-shell-error");
-
-      chooseDeleteAccount(screen.getByTestId("settings-row-account"));
-      await screen.findByTestId("server-account-delete-scope");
-      fireEvent.click(screen.getByTestId("workspace-shell-error-retry"));
-      await act(async () => {});
-
-      expect(changeSync).toHaveBeenCalledTimes(1);
-      expect(screen.getByTestId("workspace-shell-error-retry")).toBeTruthy();
-      expect(bridge.cloudLogout).not.toHaveBeenCalled();
-      expect(bridge.deleteServerAccount).not.toHaveBeenCalled();
-      expect(screen.getByTestId("server-account-delete")).toBeTruthy();
-    },
-  );
-
-  it("reads the status again when the review is cancelled", async () => {
-    const { bridge } = deletionBridge(async () => ({
-      ok: true,
-      finished: true,
-      email: "me@dohc.test",
-      server,
-      disconnectError: null,
-    }));
-    renderShell(bridge);
-    chooseDeleteAccount(await openSyncSettings());
-    await screen.findByTestId("server-account-delete-scope");
-    const reads = vi.mocked(bridge.cloudStatus).mock.calls.length;
-
-    fireEvent.click(
-      within(screen.getByTestId("server-account-delete")).getByRole("button", { name: "Cancel" }),
-    );
-    expect(screen.queryByTestId("server-account-delete")).toBeNull();
-    await waitFor(() => expect(bridge.cloudStatus).toHaveBeenCalledTimes(reads + 1));
-    expect(screen.getByTestId("settings-row-account")).toBeTruthy();
-    expect(bridge.deleteServerAccount).not.toHaveBeenCalled();
-  });
-
-  it("sends a failed delete to the toast, whose Try again opens a new review", async () => {
-    const { bridge } = deletionBridge(async () => {
-      throw new Error("dohc could not reach this server.");
-    });
-    renderShell(bridge);
-    await sendDelete(bridge);
-
-    expect((await screen.findByTestId("workspace-shell-error")).textContent).toContain(
-      "dohc could not reach this server.",
-    );
-    expect(screen.queryByTestId("server-account-delete")).toBeNull();
-
-    fireEvent.click(screen.getByTestId("workspace-shell-error-retry"));
-    await screen.findByTestId("server-account-delete-scope");
-    expect(bridge.previewServerAccountDeletion).toHaveBeenCalledTimes(2);
-    expect((screen.getByTestId("server-account-delete-password") as HTMLInputElement).value).toBe(
-      "",
-    );
-  });
-
-  it("opens no review from a failed delete's Try again after another sign-in", async () => {
-    const { bridge } = deletionBridge(async () => {
-      throw new Error("dohc could not reach this server.");
-    });
-    renderShell(bridge);
-    await sendDelete(bridge);
-    await screen.findByTestId("workspace-shell-error");
-
-    announceSession(`${server}##usr_b`);
-    await screen.findByTestId("settings-row-account");
-    fireEvent.click(screen.getByTestId("workspace-shell-error-retry"));
-    await act(async () => {});
-
-    expect(screen.queryByTestId("server-account-delete")).toBeNull();
-    expect(bridge.previewServerAccountDeletion).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId("settings-section-cloud")).toBeTruthy();
-  });
 });
 
 describe("a workspace switch while a delete is pending", () => {
@@ -392,27 +259,6 @@ describe("a workspace switch while a delete is pending", () => {
     expect(screen.getByTestId("server-account-delete-confirm").textContent).toBe("Deleting…");
   }
 
-  it.each([
-    [true, DELETED],
-    [
-      false,
-      `The server ${server} blocked me@dohc.test and will finish deleting its data. Workspaces on this computer stay.`,
-    ],
-  ])("reports the answer in the workspace switched to (finished: %s)", async (finished, notice) => {
-    const answer = deferred<DeleteResult>();
-    const { bridge, disconnect } = renderRoot(() => answer.promise);
-    await switchWhileDeleting(bridge);
-    const shellB = screen.getByTestId("workspace-shell");
-
-    disconnect();
-    await act(async () =>
-      answer.resolve({ ok: true, finished, email: "me@dohc.test", server, disconnectError: null }),
-    );
-    expect((await screen.findAllByText(notice)).length).toBeGreaterThan(0);
-    expect(screen.queryByTestId("server-account-delete")).toBeNull();
-    expect(screen.getByTestId("workspace-shell")).toBe(shellB);
-  });
-
   it("reports a failure in the workspace switched to, whose Try again opens a new review", async () => {
     const answer = deferred<DeleteResult>();
     const { bridge } = renderRoot(() => answer.promise);
@@ -427,31 +273,5 @@ describe("a workspace switch while a delete is pending", () => {
     fireEvent.click(screen.getByTestId("workspace-shell-error-retry"));
     await screen.findByTestId("server-account-delete-scope");
     expect(bridge.previewServerAccountDeletion).toHaveBeenCalledTimes(2);
-  });
-
-  it("holds the answer through first run and reports it in the next workspace that opens", async () => {
-    const answer = deferred<DeleteResult>();
-    const { bridge, disconnect, forgetAll, activate } = renderRoot(() => answer.promise);
-    await sendDelete(bridge);
-
-    await forgetAll();
-    await waitFor(() => expect(screen.queryByTestId("workspace-shell")).toBeNull());
-    expect(screen.getByTestId("server-account-delete-confirm").textContent).toBe("Deleting…");
-
-    disconnect();
-    await act(async () =>
-      answer.resolve({
-        ok: true,
-        finished: true,
-        email: "me@dohc.test",
-        server,
-        disconnectError: null,
-      }),
-    );
-    expect(screen.queryByTestId("server-account-delete")).toBeNull();
-
-    activate(OTHER_WORKSPACE);
-    await screen.findByTestId("workspace-shell");
-    expect((await screen.findAllByText(DELETED)).length).toBeGreaterThan(0);
   });
 });

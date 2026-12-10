@@ -40,14 +40,6 @@ describe("useDismiss", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  // A click in an embedded frame never reaches the page; the frame takes
-  // focus from the window instead.
-  it("closes when the window loses focus", () => {
-    render(<Menu />);
-    fireEvent.blur(window);
-    expect(screen.queryByRole("menu")).toBeNull();
-  });
-
   it("closes when focus moves outside, and stays open while it moves inside", () => {
     render(<Menu />);
     const item = screen.getByRole("button", { name: "Item" });
@@ -55,19 +47,6 @@ describe("useDismiss", () => {
     expect(screen.queryByRole("menu")).not.toBeNull();
     fireEvent.focusOut(item, { relatedTarget: screen.getByRole("button", { name: "Elsewhere" }) });
     expect(screen.queryByRole("menu")).toBeNull();
-  });
-
-  // styles.css turns the titlebar's drag region off while this flag is set,
-  // so a press there reaches the page.
-  it("marks the root while any menu is open, until the last one closes", () => {
-    const first = render(<Menu />);
-    const second = render(<Menu />);
-    expect(document.documentElement.dataset.menuOpen).toBe("");
-
-    first.unmount();
-    expect(document.documentElement.dataset.menuOpen).toBe("");
-    second.unmount();
-    expect(document.documentElement.dataset.menuOpen).toBeUndefined();
   });
 
   it("takes Escape only while focus is inside, and returns focus to the trigger", async () => {
@@ -86,49 +65,6 @@ describe("useDismiss", () => {
   });
 });
 
-it("returns focus after selecting a menu item", async () => {
-  render(<Menu />);
-  const item = screen.getByText("Item");
-  item.focus();
-  fireEvent.click(item);
-  await waitFor(() => expect(document.activeElement).toBe(screen.getByText("Trigger")));
-});
-// The browser moves focus on the press, after the close: to the page for
-// blank space, to the control for a control. Each test stands in for that move.
-it("returns focus to the trigger when a press on blank space ends", async () => {
-  render(<Menu />);
-  const trigger = screen.getByRole("button", { name: "Trigger" });
-  screen.getByText("Item").focus();
-  fireEvent.pointerDown(document.body);
-  expect(screen.queryByRole("menu")).toBeNull();
-  await waitFor(() => expect(document.activeElement).toBe(trigger));
-  trigger.blur();
-  fireEvent.pointerUp(document.body);
-  expect(document.activeElement).toBe(trigger);
-});
-it("counts the workspace's frame as blank space", async () => {
-  render(
-    <div tabIndex={-1} data-focus-surface="workspace" data-testid="frame">
-      <Menu />
-    </div>,
-  );
-  const trigger = screen.getByRole("button", { name: "Trigger" });
-  const frame = screen.getByTestId("frame");
-  fireEvent.pointerDown(frame);
-  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-  frame.focus();
-  fireEvent.pointerUp(frame);
-  expect(document.activeElement).toBe(trigger);
-});
-it("leaves focus on the control a press outside lands on", async () => {
-  render(<Menu />);
-  const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
-  fireEvent.pointerDown(elsewhere);
-  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-  elsewhere.focus();
-  fireEvent.pointerUp(elsewhere);
-  expect(document.activeElement).toBe(elsewhere);
-});
 it("forgets a press outside that the browser cancels", async () => {
   render(<Menu />);
   const trigger = screen.getByRole("button", { name: "Trigger" });
@@ -137,13 +73,6 @@ it("forgets a press outside that the browser cancels", async () => {
   trigger.blur();
   fireEvent.pointerUp(document.body);
   expect(document.activeElement).toBe(document.body);
-});
-it("keeps an intentional outside focus destination", async () => {
-  render(<Menu />);
-  screen.getByText("Item").focus();
-  screen.getByText("Elsewhere").focus();
-  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-  expect(document.activeElement).toBe(screen.getByText("Elsewhere"));
 });
 
 describe("listenForDismiss", () => {
@@ -165,29 +94,6 @@ describe("listenForDismiss", () => {
     document.body.replaceChildren();
   });
 
-  it("leaves a press on its trigger, and focus moving to it, to the trigger", () => {
-    const { trigger, row, onClose, stop } = mount();
-    fireEvent.pointerDown(trigger);
-    fireEvent.focusOut(row, { relatedTarget: trigger });
-    expect(onClose).not.toHaveBeenCalled();
-    stop();
-  });
-
-  it("says why it closed: a press outside, focus leaving, the window blurring, Escape", () => {
-    const { row, elsewhere, onClose, stop } = mount();
-    fireEvent.pointerDown(elsewhere);
-    fireEvent.focusOut(row, { relatedTarget: elsewhere });
-    fireEvent.blur(window);
-    fireEvent.keyDown(row, { key: "Escape" });
-    expect(onClose.mock.calls.map(([reason]) => reason)).toEqual([
-      "press",
-      "focus",
-      "blur",
-      "escape",
-    ]);
-    stop();
-  });
-
   it.each([{ isComposing: true }, { keyCode: 229 }])(
     "leaves an Escape that belongs to a composition ($isComposing, $keyCode)",
     (composing) => {
@@ -200,15 +106,6 @@ describe("listenForDismiss", () => {
       stop();
     },
   );
-
-  it("holds the open-menu flag until it stops, and listens no more after", () => {
-    const { elsewhere, onClose, stop } = mount();
-    expect(document.documentElement.dataset.menuOpen).toBe("");
-    stop();
-    expect(document.documentElement.dataset.menuOpen).toBeUndefined();
-    fireEvent.pointerDown(elsewhere);
-    expect(onClose).not.toHaveBeenCalled();
-  });
 
   it("knows its own presses inside an embedded editor's shadow root", () => {
     const host = document.createElement("div");

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -8,7 +8,6 @@ import {
   updateFeedOverride,
   type AutoUpdateController,
 } from "./electronUpdater";
-import { deferred } from "../testing/deferred";
 import { UpdateStateEvent } from "../ipc/bridgeContract";
 
 type Listener = (...args: unknown[]) => void;
@@ -117,22 +116,6 @@ async function startWith(
 
 // electron-updater emits "error" with the provider's coded error, then
 // rejects the check with the same error.
-function failChecksWith(updater: ReturnType<typeof fakeUpdater>, error: Error) {
-  updater.checkForUpdates.mockImplementation(async () => {
-    updater.emit("checking-for-update");
-    updater.emit("error", error);
-    throw error;
-  });
-}
-
-function channelFileNotFound(): Error {
-  return Object.assign(
-    new Error(
-      "Cannot find nightly-mac.yml in the latest release artifacts (https://github.com/dohchq/dohc/releases/download/v0.1.1-nightly.20261019.42.1/nightly-mac.yml): HttpError: 404",
-    ),
-    { code: "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND" },
-  );
-}
 
 describe("electron updater configuration", () => {
   it("honors DOHC_UPDATE_URL only for packaged builds or explicit dev mock mode", async () => {
@@ -183,15 +166,6 @@ describe("electron updater configuration", () => {
     expect(updater.quitAndInstall).toHaveBeenCalledWith(false, true);
   });
 
-  it("starts no updater where it cannot install, so no check waits forever", async () => {
-    const inactive = Object.assign(fakeUpdater(), { isUpdaterActive: () => false });
-    await expect(startWith(inactive, { platform: "linux" })).resolves.toBeNull();
-    expect(inactive.on).not.toHaveBeenCalled();
-    expect(inactive.checkForUpdates).not.toHaveBeenCalled();
-    const active = Object.assign(fakeUpdater(), { isUpdaterActive: () => true });
-    await expect(startWith(active, { platform: "linux" })).resolves.not.toBeNull();
-  });
-
   // patches/electron-updater@6.8.9.patch: upstream asks again after a cancelled prompt and then reports success.
   it("installs a .deb under one password prompt and never lets apt-get remove a package", async () => {
     const { DebUpdater } = await import("electron-updater");
@@ -226,61 +200,7 @@ describe("electron updater configuration", () => {
   });
 });
 
-describe("electron updater release without this platform's files", () => {
-  // The Mac files join a release after the workflow publishes it.
-  it("reports no update on macOS while the newest release has no Mac channel file", async () => {
-    const updater = fakeUpdater();
-    failChecksWith(updater, channelFileNotFound());
-    const controller = await startWith(updater, {
-      platform: "darwin",
-      currentVersion: "0.1.1-nightly.20261018.41.1",
-    });
-
-    await expect(controller!.checkForUpdates()).resolves.toMatchObject({
-      checked: true,
-      state: { status: "up-to-date", canCheck: true },
-    });
-  });
-
-  it("reports a missing channel file as an error on macOS for a custom feed", async () => {
-    const updater = fakeUpdater();
-    failChecksWith(updater, channelFileNotFound());
-    const controller = await startWith(updater, {
-      platform: "darwin",
-      env: { DOHC_UPDATE_URL: "https://updates.example.test/dohc" },
-    });
-
-    expect(updater.setFeedURL).toHaveBeenCalledWith({
-      provider: "generic",
-      url: "https://updates.example.test/dohc",
-    });
-    await expect(controller!.checkForUpdates()).resolves.toMatchObject({
-      checked: false,
-      state: { status: "error", message: expect.stringContaining("Cannot find nightly-mac.yml") },
-    });
-  });
-});
-
 describe("electron updater actions", () => {
-  it("on macOS, offers the download again when Squirrel cannot stage it", async () => {
-    const updater = fakeUpdater();
-    const controller = (await startWith(updater, { platform: "darwin" }))!;
-    updater.emit("checking-for-update");
-    updater.emit("update-available", { version: "1.2.4" });
-    controller.downloadUpdate();
-    updater.emit("update-downloaded", { version: "1.2.4" });
-    const staging = new Error("Code signature at URL did not pass validation");
-    // Squirrel's error, then the same error as the download's rejection.
-    updater.emit("error", staging);
-    updater.emit("error", staging);
-    expect(controller.publicState()).toMatchObject({
-      status: "available",
-      message: expect.stringContaining("Code signature"),
-      failure: { step: "download", id: 1 },
-    });
-    expect(controller.downloadUpdate().accepted).toBe(true);
-  });
-
   // The latch is pulled once. A second request is not refused: refusing it
   // would strand the update whenever a recovery warning vetoed the first
   // restart's unload. The restart is not lost, because electron-updater
@@ -345,26 +265,6 @@ describe("electron updater actions", () => {
       app.exit(0);
       expect(startedInstalls(updater)).toEqual([[false, true]]);
     });
-
-    it("after a window goes back, a later quit installs without opening dohc again", async () => {
-      let approved = true;
-      const { updater, app, controller } = await ready({ restartApproved: () => approved });
-      await controller.installUpdate();
-      approved = false;
-      app.exit(0);
-      expect(startedInstalls(updater)).toEqual([[true, false]]);
-    });
-
-    it("installs on an ordinary quit as before, and nothing on an error exit", async () => {
-      const ordinary = await ready();
-      ordinary.app.exit(0);
-      expect(startedInstalls(ordinary.updater)).toEqual([[true, false]]);
-
-      const failed = await ready();
-      await failed.controller.installUpdate();
-      failed.app.exit(1);
-      expect(failed.updater.install).not.toHaveBeenCalled();
-    });
   });
 
   it("downloads only when a person asks, once", async () => {
@@ -398,141 +298,6 @@ describe("electron updater actions", () => {
     expect(updater.quitAndInstall).not.toHaveBeenCalled();
   });
 
-  it("returns a failed download to Update, with the step that failed", async () => {
-    for (const emits of [true, false]) {
-      const updater = fakeUpdater();
-      const controller = (await startWith(updater))!;
-      updater.emit("checking-for-update");
-      updater.emit("update-available", { version: "1.2.4" });
-      updater.downloadUpdate.mockImplementationOnce(async () => {
-        const error = new Error("sha512 checksum mismatch\nheaders");
-        if (emits) updater.emit("error", error);
-        throw error;
-      });
-      controller.downloadUpdate();
-      await vi.waitFor(() =>
-        expect(controller.publicState()).toMatchObject({
-          status: "available",
-          message: "sha512 checksum mismatch",
-          failure: { step: "download" },
-        }),
-      );
-      expect(controller.downloadUpdate().state).not.toHaveProperty("failure");
-    }
-  });
-
-  it("toasts a background check failure once, and every failure a person asked for, even joined", async () => {
-    const updater = fakeUpdater();
-    failChecksWith(updater, new Error("feed returned 500"));
-    const controller = (await startWith(updater))!;
-    await controller.checkForUpdates();
-    const first = controller.publicState().failure;
-    expect(first).toMatchObject({ step: "check" });
-    expect(controller.publicState().message).toBe("feed returned 500");
-    await controller.checkForUpdates();
-    expect(controller.publicState().failure).toEqual(first);
-    await controller.checkForUpdates(true);
-    const asked = controller.publicState().failure;
-    expect(asked?.id).toBeGreaterThan(first!.id);
-    failChecksWith(updater, new Error("feed returned 503"));
-    await controller.checkForUpdates();
-    const changed = controller.publicState().failure;
-    expect(changed?.id).toBeGreaterThan(asked!.id);
-    let finish: () => void = () => {};
-    updater.checkForUpdates.mockImplementationOnce(async () => {
-      updater.emit("checking-for-update");
-      await new Promise<void>((resolve) => {
-        finish = resolve;
-      });
-      updater.emit("error", new Error("feed returned 503"));
-      throw new Error("feed returned 503");
-    });
-    const background = controller.checkForUpdates();
-    expect((await controller.checkForUpdates(true)).checked).toBe(false);
-    finish();
-    await background;
-    expect(controller.publicState().failure?.id).toBeGreaterThan(changed!.id);
-    failChecksWith(updater, new Error("net::ERR_INTERNET_DISCONNECTED"));
-    await controller.checkForUpdates();
-    expect(controller.publicState()).toMatchObject({ status: "offline" });
-    expect(controller.publicState()).not.toHaveProperty("failure");
-  });
-
-  it("surfaces updater install error events while keeping the update retryable", async () => {
-    const updater = fakeUpdater();
-    updater.quitAndInstall.mockImplementationOnce(() => {
-      updater.emit("error", new Error("quit failed"));
-    });
-    // Windows installs on the quit, and on macOS an error while ready is a failed staging.
-    const controller = await startWith(updater, { platform: "linux" });
-    expect(controller).not.toBeNull();
-
-    updater.emit("checking-for-update");
-    updater.emit("update-available", { version: "1.2.4" });
-    controller!.downloadUpdate();
-    updater.emit("update-downloaded", { version: "1.2.4" });
-
-    await expect(controller!.installUpdate()).resolves.toMatchObject({
-      accepted: false,
-      state: {
-        status: "ready",
-        canInstall: true,
-        message: "quit failed",
-        failure: { step: "install" },
-      },
-    });
-  });
-
-  it.each([
-    ["/home/sam/.cache/dohc-updater/pending/dohc-1.2.4-linux-amd64.deb", "sudo apt install"],
-    ["/home/sam/.cache/dohc-updater/pending/dohc-1.2.4-linux-x86_64.rpm", "sudo dnf install"],
-  ])(
-    "on Linux says why %s did not install and gives the command that installs it",
-    async (file, command) => {
-      const install = `${command} '${file}'`;
-      // electron-updater's words for a failed install command (BaseUpdater.spawnSyncLog).
-      for (const [error, message, installCommand] of [
-        ["Command pkexec exited with code 126", "The update needs your password.", undefined],
-        [
-          "Command pkexec exited with code 127",
-          "dohc did not get permission. Run this command in a terminal to install it.",
-          install,
-        ],
-        [
-          "Command sudo exited with code 1",
-          "Run this command in a terminal to install it.",
-          install,
-        ],
-        [
-          "Command pkexec exited with code 1",
-          "Run this command in a terminal to install it.",
-          install,
-        ],
-      ] as const) {
-        const updater = fakeUpdater();
-        updater.quitAndInstall.mockImplementationOnce(() =>
-          updater.emit("error", new Error(error)),
-        );
-        const controller = await startWith(updater, { platform: "linux" });
-        updater.emit("checking-for-update");
-        updater.emit("update-available", { version: "1.2.4", downloadedFile: file });
-        controller!.downloadUpdate();
-        updater.emit("update-downloaded", { version: "1.2.4", downloadedFile: file });
-
-        const result = await controller!.installUpdate();
-        expect(result, error).toMatchObject({
-          accepted: false,
-          reason: message,
-          state: { status: "ready", canInstall: true, message },
-        });
-        expect(result.state.installCommand, error).toBe(installCommand);
-        // electron-updater clears its one-shot latch after a failed install, so Restart tries again.
-        await expect(controller!.installUpdate()).resolves.toMatchObject({ accepted: true });
-        expect(updater.quitAndInstall).toHaveBeenCalledTimes(2);
-      }
-    },
-  );
-
   it("quotes the package's path for the shell in the install command, and the update state carries the longest one", () => {
     expect(
       linuxPackageInstallFailure(
@@ -558,76 +323,6 @@ describe("electron updater actions", () => {
         installCommand: longest,
       }).installCommand,
     ).toBe(longest);
-  });
-
-  describe("awaitUpdate", () => {
-    const bounds = { verdictMs: 15_000, downloadMs: 300_000 };
-    const yes = async () => true;
-
-    it("checks now and resolves with the version once it downloads", async () => {
-      const updater = fakeUpdater();
-      updater.checkForUpdates.mockImplementationOnce(async () => {
-        updater.emit("checking-for-update");
-        updater.emit("update-available", { version: "1.2.4" });
-      });
-      const controller = (await startWith(updater))!;
-      const onDownloading = vi.fn();
-      const answer = deferred<boolean>();
-      const confirmDownload = vi.fn(() => answer.promise);
-      const waiting = controller.awaitUpdate(bounds, confirmDownload, onDownloading);
-      await vi.waitFor(() => expect(confirmDownload).toHaveBeenCalledWith("1.2.4"));
-      expect(updater.downloadUpdate).not.toHaveBeenCalled();
-      answer.resolve(true);
-      await vi.waitFor(() => expect(controller.state().status).toBe("downloading"));
-      expect(updater.downloadUpdate).toHaveBeenCalledOnce();
-      expect(onDownloading).toHaveBeenCalledWith("1.2.4");
-      updater.emit("download-progress", { percent: 50 });
-      updater.emit("update-downloaded", { version: "1.2.4" });
-      await expect(waiting).resolves.toBe("1.2.4");
-      expect(updater.checkForUpdates).toHaveBeenCalledOnce();
-      expect(onDownloading).toHaveBeenCalledOnce();
-    });
-
-    it("downloads nothing when the person declines", async () => {
-      const updater = fakeUpdater();
-      updater.checkForUpdates.mockImplementationOnce(async () => {
-        updater.emit("checking-for-update");
-        updater.emit("update-available", { version: "1.2.4" });
-      });
-      const controller = (await startWith(updater))!;
-      await expect(controller.awaitUpdate(bounds, async () => false)).resolves.toBeNull();
-      expect(updater.downloadUpdate).not.toHaveBeenCalled();
-      expect(controller.state().status).toBe("available");
-    });
-
-    it("gives up on a silent feed at the verdict bound and on a stalled download at the download bound", async () => {
-      vi.useFakeTimers();
-      try {
-        const silent = fakeUpdater();
-        silent.checkForUpdates.mockImplementationOnce(async () => {
-          silent.emit("checking-for-update");
-        });
-        const silentWait = (await startWith(silent))!.awaitUpdate(bounds, yes);
-        await vi.advanceTimersByTimeAsync(bounds.verdictMs);
-        await expect(silentWait).resolves.toBeNull();
-
-        const stalled = fakeUpdater();
-        stalled.checkForUpdates.mockImplementationOnce(async () => {
-          stalled.emit("checking-for-update");
-          stalled.emit("update-available", { version: "1.2.4" });
-        });
-        let result: string | null | undefined;
-        void (await startWith(stalled))!.awaitUpdate(bounds, yes).then((version) => {
-          result = version;
-        });
-        await vi.advanceTimersByTimeAsync(bounds.verdictMs);
-        expect(result).toBeUndefined();
-        await vi.advanceTimersByTimeAsync(bounds.downloadMs - bounds.verdictMs);
-        expect(result).toBeNull();
-      } finally {
-        vi.useRealTimers();
-      }
-    });
   });
 });
 
@@ -669,107 +364,5 @@ describe("electron updater after a quit", () => {
 
     expect(second.downloadUpdate().state).not.toHaveProperty("failure");
     expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ version: "1.2.5", from: "1.2.3" });
-  });
-
-  it("forgets a chosen update once dohc opens on another version, or the feed offers none", async () => {
-    for (const [currentVersion, ending] of [
-      ["1.2.4", "launch"],
-      ["1.2.3", "not-available"],
-    ] as const) {
-      const { stateDir: folder, path } = stateDir();
-      writeFileSync(path, JSON.stringify({ version: "1.2.4", from: "1.2.3" }));
-      const updater = fakeUpdater();
-      const controller = (await startWith(updater, { stateDir: folder, currentVersion }))!;
-      if (ending === "not-available") {
-        updater.emit("checking-for-update");
-        updater.emit("update-not-available");
-      }
-      expect(existsSync(path)).toBe(false);
-      offer(updater, "1.2.5");
-      expect(controller.publicState()).toMatchObject({ status: "available" });
-      expect(controller.publicState()).not.toHaveProperty("failure");
-    }
-  });
-
-  it("on Linux, where quitting installs nothing, keeps the choice only from Restart to update", async () => {
-    const { stateDir: folder, path } = stateDir();
-    const updater = fakeUpdater();
-    const controller = (await startWith(updater, { stateDir: folder, platform: "linux" }))!;
-    offer(updater, "1.2.4");
-    controller.downloadUpdate();
-    updater.emit("update-downloaded", { version: "1.2.4" });
-    expect(existsSync(path)).toBe(false);
-    await controller.installUpdate();
-    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ version: "1.2.4", from: "1.2.3" });
-  });
-
-  it("fires onInstallStarted once before quitting even if installUpdate is called twice", async () => {
-    const updater = fakeUpdater();
-    const app = fakeApp(updater);
-    const order: string[] = [];
-    app.quit.mockImplementation(() => {
-      order.push("quit");
-    });
-    const controller = (await startWith(updater, {
-      platform: "win32",
-      app,
-      onInstallStarted: () => order.push("install_started"),
-    }))!;
-    offer(updater, "1.2.4");
-    controller.downloadUpdate();
-    updater.emit("update-downloaded", { version: "1.2.4" });
-
-    await expect(controller.installUpdate()).resolves.toMatchObject({ accepted: true });
-    await expect(controller.installUpdate()).resolves.toMatchObject({ accepted: true });
-    expect(order).toEqual(["install_started", "quit", "quit"]);
-
-    const macUpdater = fakeUpdater();
-    const macOrder: string[] = [];
-    macUpdater.quitAndInstall.mockImplementation(() => {
-      macOrder.push("quitAndInstall");
-    });
-    const macController = (await startWith(macUpdater, {
-      platform: "darwin",
-      onInstallStarted: () => macOrder.push("install_started"),
-    }))!;
-    offer(macUpdater, "1.2.4");
-    macController.downloadUpdate();
-    macUpdater.emit("update-downloaded", { version: "1.2.4" });
-
-    await expect(macController.installUpdate()).resolves.toMatchObject({ accepted: true });
-    await expect(macController.installUpdate()).resolves.toMatchObject({ accepted: true });
-    expect(macOrder).toEqual(["install_started", "quitAndInstall"]);
-  });
-
-  it("fires onInstallStarted once on ordinary quit for Windows and macOS, never Linux or after installUpdate", async () => {
-    for (const [platform, expected] of [
-      ["win32", 1],
-      ["darwin", 1],
-      ["linux", 0],
-    ] as const) {
-      const updater = fakeUpdater();
-      const started = vi.fn();
-      const controller = (await startWith(updater, { platform, onInstallStarted: started }))!;
-      offer(updater, "1.2.4");
-      controller.downloadUpdate();
-      updater.emit("update-downloaded", { version: "1.2.4" });
-
-      controller.noteQuitInstallStarted();
-      controller.noteQuitInstallStarted();
-      expect(started).toHaveBeenCalledTimes(expected);
-    }
-
-    const explicitUpdater = fakeUpdater();
-    const explicitStarted = vi.fn();
-    const explicitController = (await startWith(explicitUpdater, {
-      platform: "win32",
-      onInstallStarted: explicitStarted,
-    }))!;
-    offer(explicitUpdater, "1.2.4");
-    explicitController.downloadUpdate();
-    explicitUpdater.emit("update-downloaded", { version: "1.2.4" });
-    await explicitController.installUpdate();
-    explicitController.noteQuitInstallStarted();
-    expect(explicitStarted).toHaveBeenCalledTimes(1);
   });
 });

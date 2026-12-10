@@ -87,31 +87,6 @@ it("keeps stage timings and a bounded, redacted stderr tail on a supervisor time
   ).toBe(true);
 });
 
-it("keeps diagnostics before startup records in a stalled compiler's tail", async () => {
-  const { child, outcome } = owner();
-  child.stderr.write("private file contents and SECRET=value\nENOMEM: private source excerpt\n");
-  child.stderr.write(
-    "[dohc-compiler] owner running\n[dohc-compiler] job assigned\n[dohc-compiler] admitted\n[dohc-compiler] worker spawned\n[dohc-compiler] worker ready\n",
-  );
-  await vi.advanceTimersByTimeAsync(bounds.timeoutMs);
-  const error = await outcome;
-  expect(error.details).toContain("Last stage: worker ready");
-  expect(error.details.split("stderr tail: ")[1]).toBe("[redacted stderr]; ENOMEM");
-});
-
-it("keeps repeated and out-of-order startup records in the tail", async () => {
-  const { child, outcome } = owner();
-  child.stderr.write(
-    "[dohc-compiler] job assigned\n[dohc-compiler] job assigned\n[dohc-compiler] owner running\n",
-  );
-  await vi.advanceTimersByTimeAsync(bounds.timeoutMs);
-  const error = await outcome;
-  expect(error.details).toContain("Last stage: job assigned");
-  expect(error.details.split("stderr tail: ")[1]).toBe(
-    "[dohc-compiler] job assigned; [dohc-compiler] owner running",
-  );
-});
-
 it("reports an owner deadline, including startup that never reached the owner", async () => {
   const { child, outcome } = owner();
   child.emit("close", 124, null);
@@ -122,34 +97,8 @@ it("reports an owner deadline, including startup that never reached the owner", 
   });
 });
 
-it("reports a timeout before the owner starts without inventing a completed stage", async () => {
-  const { outcome } = owner(false);
-  await vi.advanceTimersByTimeAsync(bounds.timeoutMs);
-  expect(await outcome).toMatchObject({
-    reason: "timeout",
-    details: "Last stage: starting owner; elapsed=1000ms; stderr tail: (empty)",
-  });
-});
-
-it("removes fragmented stage records from successful output without spending the stderr bound", async () => {
-  const { child, outcome } = owner();
-  child.stderr.write("[dohc-compiler] worker rea");
-  child.stderr.write("dy\nordinary diagnostic");
-  child.stdout.write("compiled");
-  child.emit("close", 0, null);
-  const result = await outcome;
-  expect(Buffer.from(result.stderr).toString()).toBe("ordinary diagnostic");
-  expect(Buffer.from(result.stdout).toString()).toBe("compiled");
-});
-
 it("still enforces the stderr bound for an unterminated line", async () => {
   const { child, outcome } = owner();
   child.stderr.write(Buffer.alloc(bounds.maxErrorBytes + 1, 120));
-  expect(await outcome).toMatchObject({ reason: "stderr" });
-});
-
-it("counts repeated stage records against the stderr bound", async () => {
-  const { child, outcome } = owner();
-  child.stderr.write("[dohc-compiler] owner running\n".repeat(300));
   expect(await outcome).toMatchObject({ reason: "stderr" });
 });

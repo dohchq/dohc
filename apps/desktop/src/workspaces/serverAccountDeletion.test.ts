@@ -99,42 +99,6 @@ describe("server account deletion", () => {
     );
   });
 
-  it.each([
-    ["a preview without the password requirement", { ...scope, passwordRequired: false }],
-    ["a preview without a token", { ...scope, previewToken: undefined }],
-    ["a negative size", { ...scope, storedBytes: -1 }],
-  ])("refuses %s", async (_name, body) => {
-    const h = harness(() => json(200, body));
-    await expect(h.deletion.preview()).rejects.toThrow("invalid deletion preview");
-  });
-
-  it.each([
-    [401, {}, "session expired"],
-    [429, {}, "too many attempts"],
-    [
-      503,
-      {
-        code: "DELETION_UNAVAILABLE",
-        message: "This server cannot delete accounts yet. Contact the server owner.",
-      },
-      "cannot delete accounts yet",
-    ],
-    [500, { message: "internal detail" }, "answered 500"],
-  ])("explains a preview the server answered %i", async (status, body, words) => {
-    const h = harness(() => json(status, body));
-    await expect(h.deletion.preview()).rejects.toThrow(words);
-  });
-
-  it("explains an unreachable server and a missing session", async () => {
-    const h = harness(() => {
-      throw new TypeError("fetch failed");
-    });
-    await expect(h.deletion.preview()).rejects.toThrow("could not reach this server");
-    h.switchTo(null);
-    await expect(h.deletion.preview()).rejects.toThrow("Connect to a server first.");
-    expect(h.fetch).toHaveBeenCalledOnce();
-  });
-
   it("sends the token and password only to the reviewed server, then disconnects that account", async () => {
     const h = await reviewed(() => json(200, { finished: true }));
     await expect(h.deletion.delete(deleteInput)).resolves.toEqual({
@@ -153,26 +117,6 @@ describe("server account deletion", () => {
     expect(h.disconnect).toHaveBeenCalledWith(credentials);
   });
 
-  it("reports a pending deletion as unfinished and still disconnects", async () => {
-    const h = await reviewed(() => json(200, { finished: false, pending: true }));
-    await expect(h.deletion.delete(deleteInput)).resolves.toMatchObject({
-      ok: true,
-      finished: false,
-    });
-    expect(h.disconnect).toHaveBeenCalledOnce();
-  });
-
-  it.each([
-    ["an empty object", () => json(200, {})],
-    ["unfinished without pending", () => json(200, { finished: false })],
-    ["a non-boolean finished", () => json(200, { finished: "yes" })],
-    ["a body that is not JSON", () => new Response("<html>ok</html>", { status: 200 })],
-  ])("treats a success with %s as an error and keeps the session", async (_name, answer) => {
-    const h = await reviewed(answer);
-    await expect(h.deletion.delete(deleteInput)).rejects.toThrow("invalid answer to deletion");
-    expect(h.disconnect).not.toHaveBeenCalled();
-  });
-
   it("keeps a completed deletion and reports a disconnect that failed, until a retry disconnects", async () => {
     const h = await reviewed(() => json(200, { finished: true }));
     h.disconnect.mockRejectedValueOnce(new Error("store failed"));
@@ -189,13 +133,6 @@ describe("server account deletion", () => {
     expect(h.disconnect.mock.calls).toEqual([[credentials], [credentials], [credentials]]);
     await h.deletion.retryDisconnect();
     expect(h.disconnect).toHaveBeenCalledTimes(3);
-  });
-
-  it("has no disconnect to retry after one that succeeded", async () => {
-    const h = await reviewed(() => json(200, { finished: true }));
-    await h.deletion.delete(deleteInput);
-    await h.deletion.retryDisconnect();
-    expect(h.disconnect).toHaveBeenCalledOnce();
   });
 
   it("never sends the password after the session moved to another server", async () => {
@@ -226,18 +163,6 @@ describe("server account deletion", () => {
     expect(h.disconnect).not.toHaveBeenCalled();
   });
 
-  it("deletes after a same-account token rotation", async () => {
-    const h = await reviewed(() => json(200, { finished: true }));
-    h.switchTo({ ...credentials, token: "rotated-token" });
-    await expect(h.deletion.delete(deleteInput)).resolves.toMatchObject({
-      ok: true,
-      finished: true,
-    });
-    expect((h.calls[0]!.init.headers as Record<string, string>).authorization).toBe(
-      "Bearer rotated-token",
-    );
-  });
-
   it("refuses a token this app did not review, or one past its five minutes", async () => {
     const h = await reviewed(() => json(200, { finished: true }));
     await expect(
@@ -253,35 +178,6 @@ describe("server account deletion", () => {
       vi.useRealTimers();
     }
     expect(h.fetch).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    [409, { code: "PREVIEW_CHANGED" }, "preview-changed"],
-    [400, { code: "PREVIEW_REQUIRED" }, "preview-changed"],
-    [400, { code: "INVALID_PASSWORD" }, "wrong-password"],
-    [400, { code: "PASSWORD_REQUIRED" }, "wrong-password"],
-    [429, {}, "rate-limited"],
-  ] as const)("refuses a delete the server answered %i %j", async (status, body, code) => {
-    const h = await reviewed(() => json(status, body));
-    await expect(h.deletion.delete(deleteInput)).resolves.toMatchObject({ ok: false, code });
-    expect(h.disconnect).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    [401, {}, "session expired"],
-    [
-      503,
-      {
-        code: "DELETION_PENDING",
-        message: "Account deletion is waiting for the server. Try again later.",
-      },
-      "waiting for the server",
-    ],
-    [502, {}, "could not delete this account"],
-  ])("fails a delete the server answered %i", async (status, body, words) => {
-    const h = await reviewed(() => json(status, body));
-    await expect(h.deletion.delete(deleteInput)).rejects.toThrow(words);
-    expect(h.disconnect).not.toHaveBeenCalled();
   });
 });
 

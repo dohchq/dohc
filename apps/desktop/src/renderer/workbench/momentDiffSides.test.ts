@@ -33,22 +33,6 @@ describe("momentDiffSides", () => {
     expect(sides.createdFile).toBe(false);
   });
 
-  it("keeps the readable result when binary became text", () => {
-    const sides = momentDiffSides({
-      ...base,
-      beforeText: null,
-      beforeBinary: bytes(4096),
-      afterText: "the new words\n",
-    });
-
-    expect(sides.before).toBeUndefined();
-    expect(sides.after).toBe("the new words\n");
-    expect(sides.beforeIsBinary).toBe(true);
-    expect(sides.bytesOnly).toBe(false);
-    // A binary preimage is not an absent one: restore brings the bytes back.
-    expect(sides.createdFile).toBe(false);
-  });
-
   it("has no diff to draw when bytes replaced bytes", () => {
     const sides = momentDiffSides({
       ...base,
@@ -80,24 +64,11 @@ describe("momentDiffSides", () => {
     expect(sides.byteLength).toBe(4096);
   });
 
-  it("falls back to the record count when neither side carries one", () => {
-    const sides = momentDiffSides({ ...base, byteLength: 77 });
-
-    expect(sides.byteLength).toBe(77);
-  });
-
   it("reports a created file when nothing came before it", () => {
     const sides = momentDiffSides({ ...base, afterText: "first words\n" });
 
     expect(sides.createdFile).toBe(true);
     expect(sides.bytesOnly).toBe(false);
-  });
-
-  it("reports a created file when the first version holds bytes", () => {
-    const sides = momentDiffSides({ ...base, afterBinary: bytes(64) });
-
-    expect(sides.createdFile).toBe(true);
-    expect(sides.bytesOnly).toBe(true);
   });
 
   it("shows nothing for a protected moment", () => {

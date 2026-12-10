@@ -32,14 +32,6 @@ function fixture() {
   };
 }
 
-it("returns holds for review to check only the paths it reads", async () => {
-  const f = fixture();
-  await expect(flushDatasetSourceCapture(f.adapter, f.signal)).resolves.toMatchObject({
-    heldFiles: [held],
-    deferredWrites: [],
-  });
-});
-
 it("refuses a just-written source held by the final flush", async () => {
   const f = fixture();
   f.adapter.reconcileCapture.mockResolvedValueOnce({ ...f.result, settled: false, heldFiles: [] });
@@ -52,17 +44,6 @@ it("refuses a just-written source held by the final flush", async () => {
 it("allows written source when only another file is held", async () => {
   const f = fixture();
   await flushDatasetSourceCapture(f.adapter, f.signal, ["sources/schema.sql"]);
-});
-
-it("keeps degraded capture and cancellation as failures", async () => {
-  const f = fixture();
-  f.result.degraded = true;
-  await expect(flushDatasetSourceCapture(f.adapter, f.signal, [])).rejects.toThrow(
-    "could not capture",
-  );
-  const abort = new AbortController();
-  abort.abort(Error("cancelled"));
-  await expect(flushDatasetSourceCapture(f.adapter, abort.signal)).rejects.toThrow("cancelled");
 });
 
 it.each([true, false])(

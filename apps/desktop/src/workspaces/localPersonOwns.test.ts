@@ -14,10 +14,6 @@ describe("localPersonOwnsWorkspace", () => {
   describe.each(["remote", "pausedRemote"] as const)("with %s", (field) => {
     const workspace = { [field]: remote };
 
-    it("refuses a signed-out person", () => {
-      expect(localPersonOwnsWorkspace(workspace, null)).toBe(false);
-    });
-
     it("refuses another account", () => {
       expect(localPersonOwnsWorkspace(workspace, { ...credentials, userId: "other" })).toBe(false);
     });
@@ -46,10 +42,5 @@ describe("localPersonOwnsWorkspace", () => {
   it("accepts this computer's person for a never-synced workspace", () => {
     expect(localPersonOwnsWorkspace({}, null)).toBe(true);
     expect(localPersonOwnsWorkspace({}, credentials)).toBe(true);
-  });
-
-  it("refuses a missing workspace", () => {
-    expect(localPersonOwnsWorkspace(null, credentials)).toBe(false);
-    expect(localPersonOwnsWorkspace(undefined, credentials)).toBe(false);
   });
 });

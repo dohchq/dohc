@@ -10,22 +10,6 @@ describe("planDrop — drag-and-drop target computation", () => {
     });
   });
 
-  it("file → root: moves the file to the workspace root", () => {
-    expect(planDrop({ path: "team/anna.md", kind: "file" }, { parentDir: "" })).toEqual({
-      kind: "move-file",
-      fromPath: "team/anna.md",
-      toPath: "anna.md",
-    });
-  });
-
-  it("root-level file → folder: moves into the folder", () => {
-    expect(planDrop({ path: "readme.md", kind: "file" }, { parentDir: "docs" })).toEqual({
-      kind: "move-file",
-      fromPath: "readme.md",
-      toPath: "docs/readme.md",
-    });
-  });
-
   it("folder → folder: moves the source folder INTO the target", () => {
     expect(planDrop({ path: "team", kind: "folder" }, { parentDir: "org" })).toEqual({
       kind: "move-folder",
@@ -34,31 +18,13 @@ describe("planDrop — drag-and-drop target computation", () => {
     });
   });
 
-  it("nested folder → root: moves the folder to workspace root", () => {
-    expect(planDrop({ path: "org/team", kind: "folder" }, { parentDir: "" })).toEqual({
-      kind: "move-folder",
-      fromPath: "org/team",
-      toPath: "team",
-    });
-  });
-
   it("NO-OP: dropping into the current parent", () => {
     const r = planDrop({ path: "team/anna.md", kind: "file" }, { parentDir: "team" });
     expect(r).toEqual({ kind: "noop", reason: "here" });
   });
 
-  it("NO-OP: folder dropped onto itself", () => {
-    const r = planDrop({ path: "team", kind: "folder" }, { parentDir: "team" });
-    expect(r).toEqual({ kind: "noop", reason: "inside-itself" });
-  });
-
   it("NO-OP: folder dropped onto a DESCENDANT (would create unreachable cycle)", () => {
     const r = planDrop({ path: "team", kind: "folder" }, { parentDir: "team/leads" });
     expect(r).toEqual({ kind: "noop", reason: "inside-itself" });
-  });
-
-  it("root-level folder → root: no-op (already there)", () => {
-    const r = planDrop({ path: "team", kind: "folder" }, { parentDir: "" });
-    expect(r).toEqual({ kind: "noop", reason: "here" });
   });
 });

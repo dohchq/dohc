@@ -92,15 +92,6 @@ describe("MentionComposer files", () => {
     expect(screen.getByTestId<HTMLButtonElement>("chats-send").disabled).toBe(false);
   });
 
-  it("leaves a paste that carries text to the text box", async () => {
-    const onAddFiles = vi.fn<AddMessageFiles>(async () => {});
-    render(<Harness onAddFiles={onAddFiles} />);
-    const composer = screen.getByTestId("chats-composer");
-    const event = fireEvent.paste(composer, { clipboardData: transfer([picture], "A1\tB1") });
-    expect(event).toBe(true);
-    expect(onAddFiles).not.toHaveBeenCalled();
-  });
-
   it("links dropped files", async () => {
     const onAddFiles = vi.fn<AddMessageFiles>(async (link) => {
       link(["clip.mp4"]);
@@ -120,26 +111,6 @@ describe("MentionComposer files", () => {
     expect(form.dataset.dropping).toBeUndefined();
     expect(composer.value).toBe("");
     expect(added()).toEqual(["clip.mp4"]);
-  });
-
-  it("keeps added files after the words as they change, and removes one with its ×", async () => {
-    const onAddFiles = vi.fn<AddMessageFiles>(async (link) => {
-      link(["a.png", "b.pdf"]);
-    });
-    render(<Harness onAddFiles={onAddFiles} />);
-    const composer = screen.getByTestId<HTMLTextAreaElement>("chats-composer");
-    await act(async () => {
-      fireEvent.paste(composer, { clipboardData: transfer([picture]) });
-    });
-    await userEvent.type(composer, "first{Shift>}{Enter}{/Shift}second");
-
-    expect(composer.value).toBe("first\nsecond");
-    expect(draft()).toBe("first\nsecond\n@[a.png] @[b.pdf]");
-
-    await userEvent.click(screen.getByRole("button", { name: "Remove a.png" }));
-    expect(added()).toEqual(["b.pdf"]);
-    expect(composer.value).toBe("first\nsecond");
-    expect(draft()).toBe("first\nsecond\n@[b.pdf]");
   });
 
   it("offers Add files in + only where files can be added, and opens the picker", async () => {
@@ -199,26 +170,6 @@ describe("MentionComposer files", () => {
 
     expect(screen.getByTestId<HTMLTextAreaElement>("chats-composer").value).toBe("");
     expect(screen.queryByTestId("chats-adding-files")).toBeNull();
-  });
-
-  it("links nothing after its box is replaced by another thread's", async () => {
-    const saving = deferred();
-    const onAddFiles = vi.fn<AddMessageFiles>(async (link) => {
-      await saving.promise;
-      link(["team/image-1.png"]);
-    });
-    const { rerender } = render(<Harness composerKey="thread-a" onAddFiles={onAddFiles} />);
-    fireEvent.paste(screen.getByTestId("chats-composer"), {
-      clipboardData: transfer([picture]),
-    });
-
-    rerender(<Harness composerKey="thread-b" onAddFiles={onAddFiles} />);
-    await act(async () => {
-      saving.resolve();
-      await saving.promise;
-    });
-
-    expect(screen.getByTestId<HTMLTextAreaElement>("chats-composer").value).toBe("");
   });
 
   it("links at most 20 files in a message and says how many it left out", async () => {

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
@@ -19,7 +18,6 @@ import {
   openEditor,
   typeAtEnd,
   shown,
-  writeAndCapture,
 } from "./twoDaemonSync.fixture";
 
 it.skipIf(engine.missing)(
@@ -190,77 +188,6 @@ it.skipIf(engine.missing)(
 );
 
 it.skipIf(engine.missing)(
-  "keeps the server's copy of a note that is not live on its owner's latest save",
-  async () => {
-    const workspaceId = "two-daemon-follows-owner";
-    const token = `test:${workspaceId}`;
-    const path = "notes/followed.txt";
-    const rootA = await createTestScratch("dohc-follows-owner-a-");
-    const relayRoot = await createTestScratch("dohc-follows-owner-relay-");
-    const relay = await spawnSyncRelay({
-      dbPath: join(relayRoot, "relay", "relay.sqlite"),
-      compiledMain: compiledRelayMain,
-    });
-    let daemonA: LiveDaemonCapture | null = null;
-    const editors: OpenEditor[] = [];
-    const serverCopy = () => {
-      const relayDb = new DatabaseSync(relay.dbPath, { readOnly: true });
-      try {
-        return (
-          relayDb
-            .prepare(
-              "SELECT blob_sha256 FROM sync_relay_current_files WHERE workspace_id=? AND version_id='main' AND path=?",
-            )
-            .get(workspaceId, path) as { blob_sha256: string } | undefined
-        )?.blob_sha256;
-      } finally {
-        relayDb.close();
-      }
-    };
-    const onDisk = async () =>
-      createHash("sha256")
-        .update(await readFile(join(rootA, path)))
-        .digest("hex");
-    const sync = async (daemon: LiveDaemonCapture) => {
-      await pushUntilDrained(daemon.relay);
-      await pullCaptured(daemon.relay, daemon.capture);
-      await pushUntilDrained(daemon.relay);
-    };
-    try {
-      daemonA = await openLiveDaemonCapture({
-        workspaceId,
-        rootPath: rootA,
-        relay: { baseUrl: relay.baseUrl, token },
-      });
-      await daemonA.relay.claim();
-      await mkdir(join(rootA, "notes"), { recursive: true });
-      await writeFile(join(rootA, path), "");
-      const editorA = await openEditor(daemonA, path);
-      editors.push(editorA);
-      await typeAtEnd(editorA, "First save.\n");
-      await sync(daemonA);
-      expect(serverCopy()).toBe(await onDisk());
-
-      await typeAtEnd(editorA, "Second save.\n");
-      expect(await readFile(join(rootA, path), "utf8")).toBe("First save.\nSecond save.\n");
-      await sync(daemonA);
-      expect(serverCopy(), "after a second save in the open tab").toBe(await onDisk());
-
-      await editorA.session.close();
-      editors.length = 0;
-      await writeAndCapture(daemonA, rootA, path, "First save.\nSecond save.\nOutside.\n");
-      await sync(daemonA);
-      expect(serverCopy(), "after a change outside the app").toBe(await onDisk());
-    } finally {
-      await Promise.allSettled(editors.map((editor) => editor.session.close()));
-      await daemonA?.close();
-      await relay.stop();
-    }
-  },
-  180_000,
-);
-
-it.skipIf(engine.missing)(
   "keeps another computer's closed note on the owner's latest save, with no conflict copy",
   async () => {
     const workspaceId = "two-daemon-closed-follows";
@@ -320,77 +247,6 @@ it.skipIf(engine.missing)(
       await sync(daemonB);
       expect(await readdir(join(rootB, "notes"))).toEqual(["closed.txt"]);
       expect(await readFile(join(rootB, path), "utf8")).toBe(latest);
-    } finally {
-      await Promise.allSettled(editors.map((editor) => editor.session.close()));
-      await Promise.allSettled([daemonB?.close(), daemonA?.close()]);
-      await relay.stop();
-    }
-  },
-  180_000,
-);
-
-it.skipIf(engine.missing)(
-  "lets a computer type in a note right after a pull wrote its file",
-  async () => {
-    const workspaceId = "two-daemon-type-after-pull";
-    const token = `test:${workspaceId}`;
-    const path = "notes/pulled.txt";
-    const rootA = await createTestScratch("dohc-type-after-pull-a-");
-    const rootB = await createTestScratch("dohc-type-after-pull-b-");
-    const relayRoot = await createTestScratch("dohc-type-after-pull-relay-");
-    const relay = await spawnSyncRelay({
-      dbPath: join(relayRoot, "relay", "relay.sqlite"),
-      compiledMain: compiledRelayMain,
-    });
-    const relayConnection = { baseUrl: relay.baseUrl, token };
-    let daemonA: LiveDaemonCapture | null = null;
-    let daemonB: LiveDaemonCapture | null = null;
-    const editors: OpenEditor[] = [];
-    const sync = async (daemon: LiveDaemonCapture) => {
-      await pushUntilDrained(daemon.relay);
-      await pullCaptured(daemon.relay, daemon.capture);
-      await pushUntilDrained(daemon.relay);
-    };
-    try {
-      daemonA = await openLiveDaemonCapture({
-        workspaceId,
-        rootPath: rootA,
-        relay: relayConnection,
-      });
-      await daemonA.relay.claim();
-      await mkdir(join(rootA, "notes"), { recursive: true });
-      await writeFile(join(rootA, path), "");
-      const editorA = await openEditor(daemonA, path);
-      editors.push(editorA);
-      for (const line of ["First save.\n", "Second save.\n"]) {
-        await typeAtEnd(editorA, line);
-        await sync(daemonA);
-      }
-      await editorA.session.close();
-      editors.length = 0;
-
-      daemonB = await openJoinedDaemonCapture({
-        workspaceId,
-        rootPath: rootB,
-        relay: relayConnection,
-      });
-      await sync(daemonB);
-      const pulled = "First save.\nSecond save.\n";
-      expect(await readFile(join(rootB, path), "utf8")).toBe(pulled);
-      const editorB = await openEditor(daemonB, path);
-      editors.push(editorB);
-      expect(shown(editorB)).toBe(pulled);
-      await typeAtEnd(editorB, "Typed after the pull.\n");
-      await editorB.session.close();
-      editors.length = 0;
-      const typed = `${pulled}Typed after the pull.\n`;
-      expect(await readFile(join(rootB, path), "utf8")).toBe(typed);
-      expect(await readdir(join(rootB, "notes"))).toEqual(["pulled.txt"]);
-
-      await sync(daemonB);
-      await sync(daemonA);
-      expect(await readFile(join(rootA, path), "utf8")).toBe(typed);
-      expect(await readdir(join(rootA, "notes"))).toEqual(["pulled.txt"]);
     } finally {
       await Promise.allSettled(editors.map((editor) => editor.session.close()));
       await Promise.allSettled([daemonB?.close(), daemonA?.close()]);

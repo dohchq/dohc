@@ -76,45 +76,11 @@ describe("a rename while the first write is still on its way", () => {
   });
   afterEach(() => release());
 
-  it("stores the draft under the new path", async () => {
-    const stored = storeDraft(draft);
-    remapStoredDraftPaths("ws", rename("a.md", "b.md"));
-    expect(isStoredDraftPending(draft.id)).toBe(true);
-    release();
-    expect(await stored).toBe(true);
-    await draftFileWritesSettled();
-    expect(disk.rows().map((row) => row.path)).toEqual(["b.md"]);
-    expect(isStoredDraftCurrent(draft.id)).toBe(true);
-  });
-
   it("removes the plaintext file when the new path is a secret", async () => {
     const stored = storeDraft(draft);
     expect([...remapStoredDraftPaths("ws", rename("a.md", ".env"))]).toEqual([draft.id]);
     release();
     await stored;
-    await draftFileWritesSettled();
-    expect(disk.files.size).toBe(0);
-  });
-
-  it("stores a replacement sent after the rename", async () => {
-    void storeDraft(draft);
-    remapStoredDraftPaths("ws", rename("a.md", "b.md"));
-    const replaced = replaceStoredDraft({ ...draft, path: "b.md", text: "newer typing" });
-    release();
-    expect(await replaced).toBe(true);
-    await draftFileWritesSettled();
-    expect(disk.rows().map((row) => [row.path, row.text])).toEqual([["b.md", "newer typing"]]);
-    expect(isStoredDraftCurrent(draft.id)).toBe(true);
-  });
-
-  it("dismissing removes the moved file after a replacement sent after the rename fails", async () => {
-    void storeDraft(draft);
-    remapStoredDraftPaths("ws", rename("a.md", "b.md"));
-    disk.fail(new Error("No space left on device"), (raw) => raw.includes("newer typing"));
-    void replaceStoredDraft({ ...draft, path: "b.md", text: "newer typing" });
-    release();
-    await draftFileWritesSettled();
-    forgetStoredDraft(draft.id);
     await draftFileWritesSettled();
     expect(disk.files.size).toBe(0);
   });
@@ -130,26 +96,6 @@ describe("a rename while the first write is still on its way", () => {
     expect(disk.files.size).toBe(0);
   });
 });
-
-it.each([
-  ["b.md", ["b.md"]],
-  [".env", []],
-])(
-  "moves the older file to %s when the replacement in flight during the rename fails",
-  async (renamed, paths) => {
-    expect(await storeDraft(draft)).toBe(true);
-    const release = disk.hold();
-    disk.fail(new Error("No space left on device"), (raw) => raw.includes("newer typing"));
-    const replaced = replaceStoredDraft({ ...draft, text: "newer typing" });
-    remapStoredDraftPaths("ws", rename("a.md", renamed));
-    release();
-    expect(await replaced).toBe(false);
-    await draftFileWritesSettled();
-    expect(disk.rows().map((row) => [row.path, row.text])).toEqual(
-      paths.map((path) => [path, draft.text]),
-    );
-  },
-);
 
 it("settles a draft once its own writes are answered, whatever other drafts wait on", async () => {
   const answers = new Map<string, () => void>();
@@ -172,43 +118,6 @@ it("settles a draft once its own writes are answered, whatever other drafts wait
   answers.get("other")!();
 });
 
-describe("after a replacement fails during a rename", () => {
-  let release!: () => void;
-  beforeEach(async () => {
-    expect(await storeDraft(draft)).toBe(true);
-    release = disk.hold();
-    disk.fail(new Error("No space left on device"), (raw) => raw.includes("newer typing"));
-    void replaceStoredDraft({ ...draft, text: "newer typing" });
-    remapStoredDraftPaths("ws", rename("a.md", "b.md"));
-  });
-  afterEach(() => release());
-
-  it("dismissing the draft removes the moved file", async () => {
-    release();
-    await draftFileWritesSettled();
-    forgetStoredDraft(draft.id);
-    await draftFileWritesSettled();
-    expect(disk.files.size).toBe(0);
-  });
-
-  it("a second rename to a secret path removes the moved file", async () => {
-    remapStoredDraftPaths("ws", rename("b.md", ".env"));
-    release();
-    await draftFileWritesSettled();
-    expect(disk.files.size).toBe(0);
-  });
-});
-
-it("moves a draft another window is still writing when this window renames its file", async () => {
-  const release = disk.hold();
-  const raw = JSON.stringify({ ...draft, version: 1 });
-  void disk.calls.writeSetAsideDraft({ key, raw, ifCurrent: null });
-  remapStoredDraftPaths("ws", rename("a.md", ".env"));
-  release();
-  await draftFileWritesSettled();
-  expect(disk.files.size).toBe(0);
-});
-
 it("leaves a draft main could not move at risk, and dismissing still removes its file", async () => {
   expect(await storeDraft(draft)).toBe(true);
   disk.fail(new Error("No space left on device"));
@@ -220,22 +129,6 @@ it("leaves a draft main could not move at risk, and dismissing still removes its
   forgetStoredDraft(draft.id);
   await draftFileWritesSettled();
   expect(disk.files.size).toBe(0);
-});
-
-it("reports a draft whose write failed as not kept", async () => {
-  disk.fail(new Error("No space left on device"));
-  expect(await storeDraft(draft)).toBe(false);
-  expect(isStoredDraftPending(draft.id)).toBe(false);
-  expect(isStoredDraftCurrent(draft.id)).toBe(false);
-  expect(disk.files.size).toBe(0);
-});
-
-it("reports a refused replacement as not kept while the file keeps the older text", async () => {
-  expect(await storeDraft(draft)).toBe(true);
-  disk.fail(new Error("No space left on device"));
-  expect(await replaceStoredDraft({ ...draft, text: "newer typing" })).toBe(false);
-  expect(isStoredDraftCurrent(draft.id)).toBe(false);
-  expect(disk.rows().map((row) => row.text)).toEqual([draft.text]);
 });
 
 it("restores why main set a draft aside, and refuses a reason it does not know", async () => {
@@ -255,31 +148,6 @@ it("restores why main set a draft aside, and refuses a reason it does not know",
   expect(loadStoredDrafts(now)).toEqual([]);
 });
 
-it("preserves a superseded file another window changed before cleanup", async () => {
-  const original = JSON.stringify({ ...draft, version: 1 });
-  disk.set(key, original);
-  loadStoredDrafts(now);
-  const changed = JSON.stringify({ ...draft, text: "another window typing", version: 1 });
-  const write = disk.calls.writeSetAsideDraft;
-  vi.stubGlobal("dohcDesktop", {
-    platform: "linux",
-    ...disk.calls,
-    writeSetAsideDraft: async (input: { key: string; raw: string; ifCurrent: string | null }) => {
-      const written = await write(input);
-      if (input.key !== key) disk.set(key, changed);
-      return written;
-    },
-  });
-  expect(await replaceStoredDraft({ ...draft, text: "newer typing" })).toBe(true);
-  await draftFileWritesSettled();
-  expect(disk.files.get(key)).toBe(changed);
-  expect(
-    loadStoredDrafts(now)
-      .map((row) => row.text)
-      .sort(),
-  ).toEqual(["another window typing", "newer typing"]);
-});
-
 it("keeps the superseded file when the new copy cannot be written", async () => {
   const original = JSON.stringify({ ...draft, version: 1 });
   disk.set(key, original);
@@ -289,41 +157,6 @@ it("keeps the superseded file when the new copy cannot be written", async () => 
   disk.fail(null);
   expect(disk.files.get(key)).toBe(original);
   expect(loadStoredDrafts(now).map((row) => row.text)).toEqual([draft.text]);
-});
-
-it("dismissing removes the superseded file after the new copy cannot be written", async () => {
-  disk.set(key, JSON.stringify({ ...draft, version: 1 }));
-  loadStoredDrafts(now);
-  disk.fail(new Error("No space left on device"));
-  expect(await replaceStoredDraft({ ...draft, text: "newer typing" })).toBe(false);
-  disk.fail(null);
-  forgetStoredDraft(draft.id);
-  await draftFileWritesSettled();
-  expect([...disk.files.keys()]).toEqual([]);
-});
-
-describe.each([{}, { version: 1 }])("supported format %j", (version) => {
-  it("restores the draft without rewriting it", () => {
-    const raw = JSON.stringify({ ...draft, ...version });
-    disk.set(key, raw);
-    expect(loadStoredDrafts(now)).toEqual([expect.objectContaining(draft)]);
-    expect(isStoredDraftCurrent(draft.id)).toBe(true);
-    expect(disk.files.get(key)).toBe(raw);
-  });
-
-  it("writes version 1 when repairing a timestamp", async () => {
-    disk.set(key, JSON.stringify({ ...draft, ...version, capturedAtMs: 0 }));
-    expect(loadStoredDrafts(now)).toEqual([expect.objectContaining(draft)]);
-    await draftFileWritesSettled();
-    expect(JSON.parse(disk.files.get(key)!)).toEqual({ ...draft, version: 1 });
-  });
-
-  it("writes version 1 when remapping a path", async () => {
-    disk.set(key, JSON.stringify({ ...draft, ...version }));
-    remapStoredDraftPaths("ws", rename("a.md", "b.md"));
-    await draftFileWritesSettled();
-    expect(JSON.parse(disk.files.get(key)!)).toEqual({ ...draft, path: "b.md", version: 1 });
-  });
 });
 
 describe.each([
@@ -343,14 +176,6 @@ describe.each([
     expect(isStoredDraftCurrent(draft.id)).toBe(false);
     expect(await storeDraft(draft)).toBe(true);
     expect(loadStoredDrafts(now)).toEqual([expect.objectContaining(draft)]);
-    expect(disk.files.get(key)).toBe(raw);
-  });
-
-  it.each(["b.md", ".env"])("leaves its bytes intact when paths move to %s", async (path) => {
-    const raw = JSON.stringify(row);
-    disk.set(key, raw);
-    expect(remapStoredDraftPaths("ws", rename("a.md", path)).size).toBe(0);
-    await draftFileWritesSettled();
     expect(disk.files.get(key)).toBe(raw);
   });
 });

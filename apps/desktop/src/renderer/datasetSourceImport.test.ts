@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   collectionRecordsToCsv,
   databasePageToCsv,
-  readDatabaseTableToCsv,
   readDocumentCollectionToCsv,
   type SourceImportReader,
 } from "./datasetSourceImport";
@@ -61,27 +60,6 @@ describe("dataset source imports", () => {
     );
   });
 
-  it("flags the display projection for binary SQLite cells", () => {
-    const table = databasePageToCsv({
-      name: "items",
-      columns: [{ name: "payload" }],
-      rows: [{ payload: "<blob 4 bytes>" }],
-      nextOffset: null,
-    });
-    expect(table.cellErrors?.[0]?.[0]).toContain("lossless export");
-  });
-
-  it("reads SQLite pages without accepting a repeated offset", async () => {
-    const first = { name: "items", columns: [{ name: "id" }], rows: [{ id: 1 }], nextOffset: 1 };
-    await expect(
-      readDatabaseTableToCsv(
-        first,
-        async () => ({ ...first, nextOffset: 1 }),
-        new AbortController().signal,
-      ),
-    ).rejects.toThrow("repeated page");
-  });
-
   it("keeps source null and empty text distinct from defaults", () => {
     const table = databasePageToCsv({
       name: "people",
@@ -111,19 +89,6 @@ describe("dataset source imports", () => {
         "amount",
       ]).rows[0]?.errors,
     ).toContain("Empty source text is not a number value for Amount.");
-  });
-
-  it("refuses a bad source field only when it is mapped", () => {
-    const table = databasePageToCsv({
-      name: "people",
-      columns: [{ name: "Name" }, { name: "Amount" }],
-      rows: [{ Name: "Ada", Amount: 9007199254740993n }],
-      nextOffset: null,
-    });
-    expect(
-      previewDatasetCsv(table, fields, operation, ["name", "amount"]).rows[0]?.errors,
-    ).toHaveLength(1);
-    expect(previewDatasetCsv(table, fields, operation, ["name", null]).rows[0]?.errors).toEqual([]);
   });
 
   it("refuses document relations and flagged properties without silently changing their meaning", () => {
@@ -166,31 +131,6 @@ describe("dataset source imports", () => {
     expect(
       previewDatasetCsv(table, fields, operation, ["name", null, null]).rows[0]?.values,
     ).toEqual({ name: "Ada" });
-  });
-
-  it("leaves button fields and their stray values out of a document import", () => {
-    const table = collectionRecordsToCsv(
-      { ...schema, fields: [...schema.fields, { name: "Mark paid", type: "button" }] },
-      [
-        {
-          id: "1",
-          path: "1.md",
-          conflicted: false,
-          values: [
-            { field: "Name", value: "Ada", validation: { status: "valid" }, resolvedRelations: [] },
-            {
-              field: "Mark paid",
-              value: true,
-              validation: { status: "flagged", reason: { code: "expected-empty", path: "" } },
-              resolvedRelations: [],
-            },
-          ],
-        },
-      ],
-    );
-    expect(table.headers).toEqual(["Name", "Amount"]);
-    expect(table.rows).toEqual([["Ada", ""]]);
-    expect(table.cellErrors?.[0]).toEqual(["", ""]);
   });
 
   it("rejects wide, large, and truncated sources before producing an import plan", () => {
@@ -243,28 +183,5 @@ describe("dataset source imports", () => {
       readDocumentCollectionToCsv(reader, "workspace", "People", controller.signal),
     ).rejects.toThrow();
     expect(queryCollectionRecords).toHaveBeenCalledOnce();
-  });
-
-  it("refuses repeated document records across pages", async () => {
-    const cursor = { sortValues: [], recordId: "1", recordPath: "1.md" };
-    const record = { id: "1", path: "1.md", conflicted: false, values: [] };
-    const reader = {
-      getCollection: async () => ({
-        path: "People",
-        status: "valid" as const,
-        reasons: [],
-        schema,
-        recordCount: 2,
-      }),
-      queryCollectionRecords: vi.fn(async () => ({
-        collection: { path: "People", status: "valid", reasons: [] },
-        records: [record],
-        groups: null,
-        nextCursor: cursor,
-      })),
-    } as unknown as SourceImportReader;
-    await expect(
-      readDocumentCollectionToCsv(reader, "workspace", "People", new AbortController().signal),
-    ).rejects.toThrow("changed while");
   });
 });

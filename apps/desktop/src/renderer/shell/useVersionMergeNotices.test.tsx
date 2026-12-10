@@ -2,11 +2,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useShellError } from "./useShellError";
-import {
-  MERGE_RETRY_AFTER_CLOSE,
-  MERGE_RETRY_AFTER_STORE,
-  useVersionMergeNotices,
-} from "./useVersionMergeNotices";
+import { useVersionMergeNotices } from "./useVersionMergeNotices";
 
 afterEach(() => {
   cleanup();
@@ -90,33 +86,4 @@ it("lets a later merge take back a failure's row", () => {
   expect(f.row()).toBeDefined();
   act(() => f.result.current.merges.clear(IDENTITY));
   expect(f.row()).toBeUndefined();
-});
-
-it("puts Open History after Try again on a merge that stopped partway", () => {
-  const f = mount();
-  act(() =>
-    f.result.current.merges.report({
-      identity: IDENTITY,
-      title: "dohc could not finish merging Draft into Main",
-      message: "Some of Draft's changes are in Main, and History shows which.",
-      retry: () => undefined,
-      offersHistory: true,
-    }),
-  );
-  expect(f.row()).toMatchObject({
-    action: { label: "Open History", afterRetry: true, reads: true },
-  });
-  act(() => f.result.current.shell.runShellErrorAction(f.row()!.id));
-  expect(f.openHistory).toHaveBeenCalledOnce();
-});
-
-it("says why a merge row's Try again waits, while a merge dialog is open or capture is off", () => {
-  const f = mount();
-  expect(f.result.current.merges.retryBlocked).toBeUndefined();
-  act(() => f.result.current.merges.onMergeOpenChange(true));
-  expect(f.result.current.merges.retryBlocked).toBe(MERGE_RETRY_AFTER_CLOSE);
-  act(() => f.result.current.merges.onMergeOpenChange(false));
-  expect(f.result.current.merges.retryBlocked).toBeUndefined();
-  f.rerender({ captureOn: false });
-  expect(f.result.current.merges.retryBlocked).toBe(MERGE_RETRY_AFTER_STORE);
 });

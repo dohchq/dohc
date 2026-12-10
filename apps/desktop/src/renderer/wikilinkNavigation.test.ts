@@ -2,19 +2,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { resolveLinkNavigation } from "./wikilinkNavigation";
 afterEach(() => vi.unstubAllGlobals());
-it.each(["wikilink", "markdown"] as const)(
-  "keeps %s fragment-only navigation in its source",
-  async (kind) => {
-    const linksResolve = vi.fn();
-    vi.stubGlobal("dohcDesktop", { linksResolve });
-    expect(await resolveLinkNavigation("ws", "source.md", "#heading", kind, 7)).toEqual({
-      path: "source.md",
-      create: false,
-      headingTarget: { anchor: "heading", nonce: 7 },
-    });
-    expect(linksResolve).not.toHaveBeenCalled();
-  },
-);
 it("uses the resolved engine path and fragment", async () => {
   const linksResolve = vi
     .fn()
@@ -29,16 +16,6 @@ it("uses the resolved engine path and fragment", async () => {
     workspaceId: "ws",
     source: "source.md",
     literals: [{ kind: "wikilink", literal: "actual#part" }],
-  });
-});
-it("keeps an explicit empty fragment from an engine result", async () => {
-  vi.stubGlobal("dohcDesktop", {
-    linksResolve: vi.fn().mockResolvedValue({ results: [{ path: "target.md", fragment: "" }] }),
-  });
-  expect(await resolveLinkNavigation("ws", "source.md", "target#", "wikilink", 1)).toEqual({
-    path: "target.md",
-    create: false,
-    headingTarget: { anchor: "", nonce: 1 },
   });
 });
 

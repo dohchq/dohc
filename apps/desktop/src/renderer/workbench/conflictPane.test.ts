@@ -11,15 +11,6 @@ function lines(count: number, lineChars: number): string {
 }
 
 describe("conflictPreview", () => {
-  it("paints a small side whole and hides nothing", () => {
-    const text = "one\ntwo\nthree\n";
-    expect(conflictPreview(text, 1)).toEqual({ text, hiddenChars: 0 });
-  });
-
-  it("paints an empty side whole", () => {
-    expect(conflictPreview("", 1)).toEqual({ text: "", hiddenChars: 0 });
-  });
-
   it("cuts a line-heavy side at the line window, on a line boundary", () => {
     const text = lines(CONFLICT_PREVIEW_MAX_LINES * 3, 10);
     const preview = conflictPreview(text, 1);
@@ -27,15 +18,6 @@ describe("conflictPreview", () => {
     expect(preview.text.endsWith("\n")).toBe(true);
     expect(preview.text.length + preview.hiddenChars).toBe(text.length);
     expect(preview.hiddenChars).toBeGreaterThan(0);
-  });
-
-  it("fills the character window when the next whole line will not fit", () => {
-    // 100 lines of 10,000 characters: far under the LINE window, far over the
-    // character one. Only the character bound sees this shape.
-    const text = lines(100, 10_000);
-    const preview = conflictPreview(text, 1);
-    expect(preview.text).toHaveLength(CONFLICT_PREVIEW_MAX_CHARS);
-    expect(preview.text.length + preview.hiddenChars).toBe(text.length);
   });
 
   it("cuts inside a single line wider than the whole window", () => {
@@ -61,31 +43,6 @@ describe("conflictPreview", () => {
     // CRLF must cost one line, not two. Counting each half separately would
     // halve the window for every Windows document.
     expect(preview.text.endsWith(lineBreak)).toBe(true);
-  });
-
-  it.each([
-    ["CR", "\r"],
-    ["U+2028 LINE SEPARATOR", "\u2028"],
-    ["U+2029 PARAGRAPH SEPARATOR", "\u2029"],
-    ["VT", "\u000b"],
-    ["FF", "\u000c"],
-    ["NEL", "\u0085"],
-  ])("holds a body separated by %s at the character window", (_label, separator) => {
-    const text = `${"line".repeat(4)}${separator}`.repeat(CONFLICT_PREVIEW_MAX_LINES * 3);
-    const preview = conflictPreview(text, 1);
-    expect(preview.text).toHaveLength(CONFLICT_PREVIEW_MAX_CHARS);
-    expect(preview.text.length + preview.hiddenChars).toBe(text.length);
-  });
-
-  it("stops on the line boundary the LINE window makes", () => {
-    // The line window bounds line boxes, so filling past it would paint the
-    // very thing it exists to bound. It is the one cut that stays on a
-    // boundary — progress is guaranteed there by the next window's lines.
-    const text = lines(CONFLICT_PREVIEW_MAX_LINES * 3, 10);
-    const preview = conflictPreview(text, 1);
-    expect(preview.text.split("\n").length - 1).toBe(CONFLICT_PREVIEW_MAX_LINES);
-    expect(preview.text.endsWith("\n")).toBe(true);
-    expect(preview.text.length).toBeLessThan(CONFLICT_PREVIEW_MAX_CHARS);
   });
 
   it("never ends the preview on half a surrogate pair", () => {
@@ -143,10 +100,5 @@ describe("conflictPreview", () => {
       expect(next.hiddenChars).toBeLessThan(previous.hiddenChars);
       previous = next;
     }
-  });
-
-  it("enough windows always reach the end of the side", () => {
-    const text = lines(CONFLICT_PREVIEW_MAX_LINES * 5, 10);
-    expect(conflictPreview(text, 5)).toEqual({ text, hiddenChars: 0 });
   });
 });

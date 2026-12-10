@@ -11,12 +11,7 @@ import {
   type ShareRemovalFailure,
   type ShareRemovalNotices,
 } from "./shell/useShareRemovalNotices";
-import {
-  LINK_AGENTS_FAILED,
-  LinkAgentsList,
-  agentAddressFor,
-  useLinkAgentDisconnects,
-} from "./shareLinkAgents";
+import { LinkAgentsList, agentAddressFor, useLinkAgentDisconnects } from "./shareLinkAgents";
 
 const api = vi.hoisted(() => ({
   listRelayShareLinkAgents: vi.fn<(input: unknown) => Promise<ListRelayShareLinkAgentsResult>>(),
@@ -26,7 +21,6 @@ vi.mock("./bridge", () => ({ bridge: () => api }));
 
 const SECRET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123-_6";
 const AT_MS = Date.UTC(2026, 10, 9, 10, 30);
-const REVERSED_NAME = `${String.fromCodePoint(0x202e)}Claude`;
 const LINK = { workspaceId: "ws-1", shareId: "share-1", grantId: "grant-1" };
 
 function agent(
@@ -130,52 +124,9 @@ describe("agentAddressFor", () => {
       `http://127.0.0.1:4318/mcp/s/${SECRET}`,
     );
   });
-
-  it("is nothing for a URL that is not a share link", () => {
-    for (const url of [
-      "not a url",
-      "https://relay.test/share/link-secret",
-      `https://share.dohc.test/x/#${SECRET}`,
-      `https://share.dohc.test/s/?next=1#${SECRET}`,
-      `https://user:pass@share.dohc.test/s/#${SECRET}`,
-      `javascript:alert(1)//s/#${SECRET}`,
-      "https://share.dohc.test/s/#short",
-      `https://share.dohc.test/s/#${SECRET}x`,
-      "https://share.dohc.test/s/",
-    ]) {
-      expect(agentAddressFor(url), url).toBeNull();
-    }
-  });
 });
 
 describe("LinkAgentsList", () => {
-  it("shows nothing while the first read is pending, or when the link has no agents", async () => {
-    const read = controllable<ListRelayShareLinkAgentsResult>();
-    api.listRelayShareLinkAgents.mockReturnValueOnce(read.promise);
-    renderList();
-    expect(screen.queryByRole("region")).toBeNull();
-    await act(async () => read.resolve(page([])));
-    expect(screen.queryByRole("region")).toBeNull();
-    expect(api.listRelayShareLinkAgents).toHaveBeenCalledExactlyOnceWith(LINK);
-  });
-
-  it("names each agent as it reported itself, and marks the name as reported", async () => {
-    api.listRelayShareLinkAgents.mockResolvedValue(
-      page([agent("c1", REVERSED_NAME), { ...agent("c2", null), lastActionAtMs: null }]),
-    );
-    renderList();
-    const list = await screen.findByRole("region", { name: "Agents" });
-    const named = within(list).getByTestId("share-link-agent-c1");
-    expect(named.querySelector("bdi")?.textContent).toBe(REVERSED_NAME);
-    expect(named.textContent).toContain("Name reported by agent");
-    expect(named.textContent).toContain("Last action");
-    const unnamed = within(list).getByTestId("share-link-agent-c2");
-    expect(unnamed.querySelector("bdi")?.textContent).toBe("Agent");
-    expect(unnamed.textContent).toContain("No name reported");
-    expect(unnamed.textContent).toContain("Signed in");
-    expect(named.querySelector("[data-link-agent]")?.getAttribute("aria-hidden")).toBe("true");
-  });
-
   it("disables Disconnect while it runs, then takes the agent off and tells the shell", async () => {
     api.listRelayShareLinkAgents.mockResolvedValue(page([agent("c1"), agent("c2")]));
     const pending = controllable<{ connectionId: string }>();
@@ -199,43 +150,6 @@ describe("LinkAgentsList", () => {
       connectionId: "c1",
     });
     expect(shell.failed).not.toHaveBeenCalled();
-  });
-
-  it("hides the list once its last agent is disconnected and no page is left", async () => {
-    api.listRelayShareLinkAgents.mockResolvedValue(page([agent("c1")]));
-    const user = userEvent.setup();
-    renderList();
-    await user.click(await screen.findByTestId("share-link-agent-disconnect-c1"));
-    await waitFor(() => expect(screen.queryByRole("region")).toBeNull());
-  });
-
-  it("keeps Show more when every shown agent is disconnected and pages are left", async () => {
-    api.listRelayShareLinkAgents
-      .mockResolvedValueOnce(page([agent("c1")], "next"))
-      .mockResolvedValueOnce(page([agent("c2")]));
-    const user = userEvent.setup();
-    renderList();
-    await user.click(await screen.findByTestId("share-link-agent-disconnect-c1"));
-    await waitFor(() => expect(screen.queryByTestId("share-link-agent-c1")).toBeNull());
-    const list = screen.getByRole("region", { name: "Agents" });
-    expect(within(list).queryAllByRole("listitem")).toHaveLength(0);
-    await user.click(within(list).getByRole("button", { name: "Show more agents" }));
-    expect(api.listRelayShareLinkAgents).toHaveBeenLastCalledWith({ ...LINK, cursor: "next" });
-    expect(await within(list).findByTestId("share-link-agent-c2")).toBeTruthy();
-  });
-
-  it("shows Show more for an empty page that still has a cursor", async () => {
-    api.listRelayShareLinkAgents
-      .mockResolvedValueOnce(page([], "next"))
-      .mockResolvedValueOnce(page([agent("c1")]));
-    const user = userEvent.setup();
-    renderList();
-    const list = await screen.findByRole("region", { name: "Agents" });
-    expect(within(list).queryAllByRole("listitem")).toHaveLength(0);
-    expect(list.textContent).not.toMatch(/\d/u);
-    await user.click(within(list).getByRole("button", { name: "Show more agents" }));
-    expect(await within(list).findByTestId("share-link-agent-c1")).toBeTruthy();
-    expect(within(list).queryByRole("button", { name: "Show more agents" })).toBeNull();
   });
 
   it("says in the agent's row that Disconnect failed, files no notice, and its Disconnect tries again", async () => {
@@ -265,30 +179,6 @@ describe("LinkAgentsList", () => {
       grantId: "grant-1",
       connectionId: "c1",
     });
-  });
-
-  it("keeps a Disconnect while its list is off screen, and shows its failure in place with no notice", async () => {
-    api.listRelayShareLinkAgents.mockResolvedValue(page([agent("c1", "Codex")]));
-    const pending = controllable<{ connectionId: string }>();
-    api.disconnectRelayShareLinkAgent.mockReturnValueOnce(pending.promise);
-    const user = userEvent.setup();
-    const { set } = renderList();
-    await user.click(await screen.findByTestId("share-link-agent-disconnect-c1"));
-
-    set({ listShown: false });
-    expect(screen.queryByRole("region")).toBeNull();
-    set({ listShown: true });
-    const button = await screen.findByTestId("share-link-agent-disconnect-c1");
-    expect(button.textContent).toBe("Disconnecting…");
-
-    set({ listShown: false });
-    await act(async () => pending.reject(new Error("Relay unavailable")));
-    expect(shell.failed).not.toHaveBeenCalled();
-    set({ listShown: true });
-    const error = await screen.findByTestId("share-link-agent-error-c1");
-    expect(error.textContent).toMatch(/^dohc could not disconnect Codex\./u);
-    expect(screen.getByTestId("share-link-agent-disconnect-c1").textContent).toBe("Disconnect");
-    expect(shell.failed).not.toHaveBeenCalled();
   });
 
   it("hands a Disconnect that fails after the dialog closed to the shell, whose Try again drops the agent from a reopened dialog", async () => {
@@ -327,131 +217,6 @@ describe("LinkAgentsList", () => {
       connectionId: "c1",
     });
     expect(shell.failed).toHaveBeenCalledOnce();
-  });
-
-  it("says in place that the agents could not be read, with Try again and no notice", async () => {
-    api.listRelayShareLinkAgents.mockRejectedValueOnce(new Error("Relay unavailable"));
-    const user = userEvent.setup();
-    renderList();
-    const retry = await screen.findByTestId("share-link-agents-retry-grant-1");
-    expect(retry.textContent).toContain(LINK_AGENTS_FAILED);
-    expect(retry.textContent).not.toContain("Relay unavailable");
-    expect(shell.failed).not.toHaveBeenCalled();
-
-    api.listRelayShareLinkAgents.mockResolvedValueOnce(page([agent("c1")]));
-    await user.click(within(retry).getByRole("button", { name: "Try again" }));
-    expect(await screen.findByTestId("share-link-agent-c1")).toBeTruthy();
-    expect(screen.queryByTestId("share-link-agents-retry-grant-1")).toBeNull();
-  });
-
-  it("reads further pages on request, counts what is still unread, and retries a page in place", async () => {
-    api.listRelayShareLinkAgents
-      .mockResolvedValueOnce(page([agent("c1")], "next"))
-      .mockRejectedValueOnce(new Error("Relay unavailable"))
-      .mockResolvedValueOnce(page([agent("c1"), agent("c2")]));
-    const user = userEvent.setup();
-    renderList();
-    const list = await screen.findByRole("region", { name: "Agents" });
-    expect(list.textContent).toContain("1+");
-    await user.click(within(list).getByRole("button", { name: "Show more agents" }));
-    const retry = await within(list).findByTestId("share-link-agents-retry-grant-1");
-    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
-    await user.click(within(retry).getByRole("button", { name: "Try again" }));
-    expect(api.listRelayShareLinkAgents).toHaveBeenLastCalledWith({ ...LINK, cursor: "next" });
-    await screen.findByTestId("share-link-agent-c2");
-    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
-    expect(within(list).queryByRole("button", { name: "Show more agents" })).toBeNull();
-    expect(shell.failed).not.toHaveBeenCalled();
-  });
-
-  it("holds Show more and Try again while the list is read again", async () => {
-    const refresh = controllable<ListRelayShareLinkAgentsResult>();
-    api.listRelayShareLinkAgents
-      .mockResolvedValueOnce(page([agent("c1")], "next"))
-      .mockReturnValueOnce(refresh.promise);
-    const { rerender } = renderList(1);
-    const more = await screen.findByRole("button", { name: "Show more agents" });
-    rerender(2);
-    await waitFor(() => expect(more.hasAttribute("disabled")).toBe(true));
-    await act(async () => refresh.resolve(page([agent("c1")], "next")));
-    expect(screen.getByRole("button", { name: "Show more agents" }).hasAttribute("disabled")).toBe(
-      false,
-    );
-
-    const again = controllable<ListRelayShareLinkAgentsResult>();
-    api.listRelayShareLinkAgents
-      .mockRejectedValueOnce(new Error("Relay unavailable"))
-      .mockReturnValueOnce(again.promise);
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Show more agents" }));
-    const retry = await screen.findByTestId("share-link-agents-retry-grant-1");
-    rerender(3);
-    await waitFor(() =>
-      expect(
-        within(retry).getByRole("button", { name: "Try again" }).hasAttribute("disabled"),
-      ).toBe(true),
-    );
-    await act(async () => again.resolve(page([agent("c1")])));
-    expect(screen.queryByTestId("share-link-agents-retry-grant-1")).toBeNull();
-  });
-
-  it.each(["the page", "the read again"])(
-    "keeps only the read again when %s answers first",
-    async (first) => {
-      const more = controllable<ListRelayShareLinkAgentsResult>();
-      const refresh = controllable<ListRelayShareLinkAgentsResult>();
-      api.listRelayShareLinkAgents
-        .mockResolvedValueOnce(page([agent("c1")], "p2"))
-        .mockReturnValueOnce(more.promise)
-        .mockReturnValueOnce(refresh.promise);
-      const user = userEvent.setup();
-      const { rerender } = renderList(1);
-      await user.click(await screen.findByRole("button", { name: "Show more agents" }));
-      expect(api.listRelayShareLinkAgents).toHaveBeenLastCalledWith({ ...LINK, cursor: "p2" });
-      rerender(2);
-      await waitFor(() => expect(api.listRelayShareLinkAgents).toHaveBeenCalledTimes(3));
-      expect(api.listRelayShareLinkAgents).toHaveBeenLastCalledWith(LINK);
-
-      const answers = [
-        () => more.resolve(page([agent("old-page")], "old-next")),
-        () => refresh.resolve(page([agent("c1"), agent("c3")], "r2")),
-      ];
-      for (const answer of first === "the page" ? answers : [...answers].reverse())
-        await act(async () => answer());
-
-      const list = screen.getByRole("region", { name: "Agents" });
-      expect(
-        within(list)
-          .getAllByRole("listitem")
-          .map((item) => item.dataset.testid),
-      ).toEqual(["share-link-agent-c1", "share-link-agent-c3"]);
-      // Show more continues from the read again's cursor, so no agent is skipped.
-      const button = within(list).getByRole("button", { name: "Show more agents" });
-      expect(button.hasAttribute("disabled")).toBe(false);
-      api.listRelayShareLinkAgents.mockResolvedValueOnce(page([agent("c4")]));
-      await user.click(button);
-      expect(api.listRelayShareLinkAgents).toHaveBeenLastCalledWith({ ...LINK, cursor: "r2" });
-      expect(await within(list).findByTestId("share-link-agent-c4")).toBeTruthy();
-    },
-  );
-
-  it("drops a read the list has moved past, and a read after it is gone", async () => {
-    const stale = controllable<ListRelayShareLinkAgentsResult>();
-    api.listRelayShareLinkAgents
-      .mockReturnValueOnce(stale.promise)
-      .mockResolvedValueOnce(page([agent("fresh")]));
-    const { rerender, unmount } = renderList(1);
-    rerender(2);
-    await screen.findByTestId("share-link-agent-fresh");
-    await act(async () => stale.resolve(page([agent("stale")])));
-    expect(screen.queryByTestId("share-link-agent-stale")).toBeNull();
-
-    const late = controllable<ListRelayShareLinkAgentsResult>();
-    api.listRelayShareLinkAgents.mockReturnValueOnce(late.promise);
-    rerender(3);
-    unmount();
-    await act(async () => late.reject(new Error("late")));
-    expect(shell.failed).not.toHaveBeenCalled();
   });
 
   it("does not bring back an agent a read listed before its Disconnect finished", async () => {

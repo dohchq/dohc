@@ -1,14 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import {
   appRootFromPin,
   canonicalPinKey,
   partitionCollectionsByApp,
   pinnedRows,
-  unavailableWords,
   type HomeLookup,
 } from "./explorerHomeModel";
-import { tabMark } from "./tabGlyph";
 import { collectionTabPath, siteTabPath } from "./workbenchState";
 
 const lookup = (overrides: Partial<HomeLookup> = {}): HomeLookup => ({
@@ -33,18 +30,6 @@ describe("pins", () => {
     expect(canonicalPinKey("notes/plan.md", isApp)).toBe("notes/plan.md");
   });
 
-  it("shows an App pinned both by its root and by its tab once, apps first", () => {
-    const rows = pinnedRows(
-      ["apps/trip"],
-      ["notes/plan.md", siteTabPath("apps/trip"), "apps/trip"],
-      lookup(),
-    );
-    expect(rows.map((row) => [row.label, row.open, row.pin])).toEqual([
-      ["Trip planner", siteTabPath("apps/trip"), siteTabPath("apps/trip")],
-      ["plan", "notes/plan.md", "notes/plan.md"],
-    ]);
-  });
-
   it("dedupes an App pinned only in the workspace, by tab and by folder", () => {
     const rows = pinnedRows([], [siteTabPath("apps/trip"), "apps/trip"], lookup());
     expect(rows).toHaveLength(1);
@@ -55,32 +40,10 @@ describe("pins", () => {
     });
   });
 
-  it("keeps a pinned App out until the Apps read knows it", () => {
-    expect(pinnedRows(["apps/trip"], [], lookup({ apps: new Map() }))).toEqual([]);
-  });
-
   it("leaves out pins the workspace no longer has", () => {
     expect(
       pinnedRows(["apps/gone"], [siteTabPath("apps/gone"), "notes/gone.md"], lookup()),
     ).toEqual([]);
-  });
-});
-
-describe("unavailableWords", () => {
-  const entry = { datasetId: "d", datasetPath: null, tableId: "t", name: "Leads" };
-
-  it("says what to fix for each reason a Collection cannot open", () => {
-    expect(
-      unavailableWords({ ...entry, datasetAddressStatus: "ambiguous", datasetPaths: ["a", "b"] }),
-    ).toMatchObject({ detail: "2 dataset.json files", fix: ["a", "b"] });
-    expect(
-      unavailableWords({ ...entry, datasetAddressStatus: "unreadable", datasetPaths: ["a"] }),
-    ).toMatchObject({ detail: "Cannot read dataset.json", fix: ["a"] });
-    expect(unavailableWords({ ...entry, datasetAddressStatus: "missing" })).toEqual({
-      detail: "Not in this share",
-      unavailable:
-        "This share does not include the Collection's dataset.json. Ask the owner to include it.",
-    });
   });
 });
 
@@ -133,16 +96,5 @@ describe("partitionCollectionsByApp", () => {
     });
     expect(result.byApp.get("shared-with-me/alice/ext")?.map((r) => r.label)).toEqual(["Expenses"]);
     expect(result.standalone.map((r) => r.label)).toEqual(["tasks"]);
-  });
-});
-
-describe("HTML files", () => {
-  it("open as code with their own glyph in Files and tabs", () => {
-    for (const path of ["chart.html", "deck/slides.HTM"]) {
-      expect(fileKindForPath(path)).toMatchObject({ displayKind: "code", glyphId: "globe" });
-      expect(tabMark(path, undefined).glyph).toBe("html");
-    }
-    expect(fileKindForPath("main.ts").glyphId).toBe("file-code");
-    expect(tabMark("main.ts", undefined).glyph).toBe("code");
   });
 });

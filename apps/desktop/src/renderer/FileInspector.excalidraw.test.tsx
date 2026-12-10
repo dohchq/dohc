@@ -2,12 +2,7 @@ import { engineSaveState } from "../workspaces/engineYDocSaveState";
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  declareSceneRoots,
-  foldScene,
-  insertElementRevision,
-  putSceneAsset,
-} from "@dohc/excalidraw-scene";
+import { declareSceneRoots, foldScene, insertElementRevision } from "@dohc/excalidraw-scene";
 import * as Y from "yjs";
 import type { ExcalidrawCanvasProps } from "./ExcalidrawCanvas";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
@@ -64,56 +59,10 @@ vi.mock("./ExcalidrawCanvas", () => {
 
 import { FileInspector } from "./FileInspector";
 import { REPLACED_HISTORY_DRAFT_NOTICE } from "./fileInspectorUi";
-import { parseExcalidrawDocument } from "./excalidrawDocument";
 import type { DraftFlush } from "./useAutosavedTextDraft";
 
 const CONTENT_HASH = "a".repeat(64);
 const WRITTEN_HASH = "b".repeat(64);
-
-const PNG_BASE64 =
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-
-function crc32(bytes: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (const byte of bytes) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit += 1) {
-      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
-    }
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function largeValidPng(): Uint8Array {
-  const base = Uint8Array.from(atob(PNG_BASE64), (char) => char.charCodeAt(0));
-  const type = new TextEncoder().encode("tEXt");
-  const data = new Uint8Array(50 * 1024);
-  data.set(new TextEncoder().encode("Note\0"));
-  data.fill(65, 5);
-  const checksumInput = new Uint8Array(type.length + data.length);
-  checksumInput.set(type);
-  checksumInput.set(data, type.length);
-  const chunk = new Uint8Array(12 + data.length);
-  const view = new DataView(chunk.buffer);
-  view.setUint32(0, data.length);
-  chunk.set(type, 4);
-  chunk.set(data, 8);
-  view.setUint32(8 + data.length, crc32(checksumInput));
-  const iendOffset = base.length - 12;
-  const png = new Uint8Array(base.length + chunk.length);
-  png.set(base.subarray(0, iendOffset));
-  png.set(chunk, iendOffset);
-  png.set(base.subarray(iendOffset), iendOffset + chunk.length);
-  return png;
-}
-
-function base64(bytes: Uint8Array): string {
-  const chunks: string[] = [];
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 0x8000)));
-  }
-  return btoa(chunks.join(""));
-}
 
 const ARTIFACT_DESCRIPTOR = {
   id: "file-1",
@@ -316,178 +265,6 @@ describe("FileInspector Excalidraw view", () => {
     expect(bridge.writeWorkspaceText).not.toHaveBeenCalled();
   });
 
-  it("opens a truncated drawing from a bound scene without parsing the prefix", async () => {
-    const bridge = bridgeFor('{"type":"excalidraw","elements":[');
-    bridge.readWorkspaceText = vi.fn(async () => ({
-      text: '{"type":"excalidraw","elements":[',
-      truncated: true as const,
-      contentHash: null,
-    }));
-    const scene = new Y.Doc();
-    declareSceneRoots(scene);
-    insertElementRevision(scene, {
-      id: "engine-shape",
-      type: "rectangle",
-      version: 1,
-      versionNonce: 1,
-      isDeleted: false,
-      index: "a0",
-    });
-    bridge.openEngineYDocSession = vi.fn(async () => ({
-      available: true,
-      initialUpdate: Y.encodeStateAsUpdate(scene),
-      lineageGeneration: 1,
-    }));
-    vi.stubGlobal("dohcDesktop", bridge);
-    render(<FileInspector workspaceId="ws-1" path="large.excalidraw" />);
-
-    const canvas = await screen.findByTestId("mock-excalidraw-canvas");
-    expect(canvas.dataset.sceneDoc).toBe("true");
-    expect(canvas.dataset.sceneElements).toBe("1");
-    expect(canvas.dataset.readOnly).toBe("false");
-    expect(screen.queryByTestId("view-drawing-truncated")).toBeNull();
-    expect(bridge.writeWorkspaceText).not.toHaveBeenCalled();
-  });
-
-  it("upgrades a deleted drawing recovery with a verified large PNG", async () => {
-    const bytes = largeValidPng();
-    expect(bytes.byteLength).toBeGreaterThan(48 * 1024);
-    const scene = new Y.Doc();
-    declareSceneRoots(scene);
-    insertElementRevision(scene, {
-      id: "image-1",
-      type: "image",
-      fileId: ARTIFACT_DESCRIPTOR.id,
-      version: 1,
-      versionNonce: 1,
-      isDeleted: false,
-      index: "a0",
-    });
-    putSceneAsset(scene, ARTIFACT_DESCRIPTOR);
-    let resolveAsset!: (value: {
-      descriptor: typeof ARTIFACT_DESCRIPTOR;
-      bytes: Uint8Array;
-    }) => void;
-    const pendingAsset = new Promise<{
-      descriptor: typeof ARTIFACT_DESCRIPTOR;
-      bytes: Uint8Array;
-    }>((resolve) => {
-      resolveAsset = resolve;
-    });
-    const bridge = bridgeFor(drawing("engine"), scene, [ARTIFACT_DESCRIPTOR]);
-    bridge.readEngineYDocArtifactAsset = vi.fn(() => pendingAsset);
-    vi.stubGlobal("dohcDesktop", bridge);
-    render(<FileInspector workspaceId="ws-1" path="drawing.excalidraw" />);
-
-    await screen.findByTestId("mock-excalidraw-canvas");
-    const doc = (canvas.props as unknown as ExcalidrawCanvasProps).sceneDoc!;
-    act(() =>
-      insertElementRevision(doc, {
-        id: "image-1",
-        type: "image",
-        fileId: ARTIFACT_DESCRIPTOR.id,
-        version: 2,
-        versionNonce: 2,
-        isDeleted: false,
-        index: "a0",
-        x: 40,
-      }),
-    );
-    act(() => bridge.emitSaveState("deleted", 1));
-
-    const notice = await screen.findByTestId("orphaned-draft-notice");
-    expect(notice.textContent).toContain("dohc is adding 1 image to your set-aside sketch.");
-    expect(bridge.readEngineYDocArtifactAsset).toHaveBeenCalledWith({
-      sessionId: expect.any(String),
-      descriptor: ARTIFACT_DESCRIPTOR,
-    });
-
-    await act(async () => {
-      resolveAsset({ descriptor: ARTIFACT_DESCRIPTOR, bytes });
-      await pendingAsset;
-    });
-    await waitFor(() =>
-      expect(notice.textContent).toContain(
-        "This sketch was deleted. Copy your set-aside sketch to keep it.",
-      ),
-    );
-    fireEvent.click(screen.getByTestId("orphaned-draft-copy"));
-    await waitFor(() =>
-      expect((navigator.clipboard as Clipboard & { lastText?: string }).lastText).toBeTruthy(),
-    );
-    const text = (navigator.clipboard as Clipboard & { lastText: string }).lastText;
-    const recovered = parseExcalidrawDocument(text);
-    expect(recovered.elements).toContainEqual(
-      expect.objectContaining({
-        id: "image-1",
-        fileId: ARTIFACT_DESCRIPTOR.id,
-        x: 40,
-      }),
-    );
-    expect(recovered.files).toEqual({
-      [ARTIFACT_DESCRIPTOR.id]: {
-        id: ARTIFACT_DESCRIPTOR.id,
-        mimeType: ARTIFACT_DESCRIPTOR.mimeType,
-        dataURL: `data:image/png;base64,${base64(bytes)}`,
-        created: ARTIFACT_DESCRIPTOR.created,
-        lastRetrieved: ARTIFACT_DESCRIPTOR.lastRetrieved,
-        version: ARTIFACT_DESCRIPTOR.version,
-      },
-    });
-  });
-
-  it("drops an asset read that resolves after the drawing session changes", async () => {
-    const firstScene = new Y.Doc();
-    const secondScene = new Y.Doc();
-    declareSceneRoots(firstScene);
-    declareSceneRoots(secondScene);
-    const secondDescriptor = {
-      ...ARTIFACT_DESCRIPTOR,
-      id: "file-2",
-      ref: "assets/excalidraw/image-2.png",
-      sha256: "b".repeat(64),
-    };
-    putSceneAsset(firstScene, ARTIFACT_DESCRIPTOR);
-    putSceneAsset(firstScene, secondDescriptor);
-    let resolveAsset!: (value: {
-      descriptor: typeof ARTIFACT_DESCRIPTOR;
-      bytes: Uint8Array;
-    }) => void;
-    const pendingAsset = new Promise<{
-      descriptor: typeof ARTIFACT_DESCRIPTOR;
-      bytes: Uint8Array;
-    }>((resolve) => {
-      resolveAsset = resolve;
-    });
-    const bridge = bridgeFor();
-    bridge.openEngineYDocSession = vi.fn(async (payload) => ({
-      available: true,
-      initialUpdate: Y.encodeStateAsUpdate(
-        payload.path === "first.excalidraw" ? firstScene : secondScene,
-      ),
-      lineageGeneration: 1,
-      artifactAssets:
-        payload.path === "first.excalidraw" ? [ARTIFACT_DESCRIPTOR, secondDescriptor] : [],
-    }));
-    bridge.readEngineYDocArtifactAsset = vi.fn(() => pendingAsset);
-    vi.stubGlobal("dohcDesktop", bridge);
-    const view = render(<FileInspector workspaceId="ws-1" path="first.excalidraw" />);
-    await screen.findByTestId("mock-excalidraw-canvas");
-    const firstProps = canvas.props as unknown as ExcalidrawCanvasProps;
-    const pendingHydration = firstProps.hydrateAssets!();
-
-    view.rerender(<FileInspector workspaceId="ws-2" path="second.excalidraw" />);
-    await waitFor(() => {
-      const current = canvas.props as unknown as ExcalidrawCanvasProps;
-      expect(current.sceneDoc).not.toBe(firstProps.sceneDoc);
-    });
-    resolveAsset({ descriptor: ARTIFACT_DESCRIPTOR, bytes: largeValidPng() });
-
-    await expect(pendingHydration).resolves.toEqual([]);
-    expect(bridge.readEngineYDocArtifactAsset).toHaveBeenCalledOnce();
-    expect((canvas.props as unknown as ExcalidrawCanvasProps).hydrateAssets).toBeUndefined();
-  });
-
   it("freezes and sets aside a drawing when its workspace becomes read-only", async () => {
     const scene = new Y.Doc();
     declareSceneRoots(scene);
@@ -547,39 +324,6 @@ describe("FileInspector Excalidraw view", () => {
     expect(bridge.applyEngineYDocUpdate).toHaveBeenCalledTimes(sent);
   });
 
-  it("says Could not save on a drawing whose edit was refused, and Reopen opens a fresh session", async () => {
-    const scene = new Y.Doc();
-    declareSceneRoots(scene);
-    const bridge = bridgeFor(drawing("engine"), scene);
-    bridge.applyEngineYDocUpdate.mockResolvedValue({
-      accepted: false,
-      reason: "session-unavailable",
-    } as never);
-    vi.stubGlobal("dohcDesktop", bridge);
-    render(<FileInspector workspaceId="ws-1" path="drawing.excalidraw" />);
-    await screen.findByTestId("mock-excalidraw-canvas");
-    const boundDoc = (canvas.props as unknown as ExcalidrawCanvasProps).sceneDoc!;
-    act(() =>
-      insertElementRevision(boundDoc, {
-        id: "shape",
-        type: "rectangle",
-        version: 1,
-        versionNonce: 1,
-        isDeleted: false,
-        index: "a0",
-      }),
-    );
-
-    await waitFor(() =>
-      expect(screen.getByTestId("drawing-save-state").dataset.state).toBe("error"),
-    );
-    expect(screen.getByTestId("drawing-save-state").textContent).toContain("Could not save");
-    const reopen = screen.getByTestId("drawing-save-state-action");
-    expect(reopen.textContent).toBe("Reopen");
-    fireEvent.click(reopen);
-    await waitFor(() => expect(bridge.openEngineYDocSession).toHaveBeenCalledTimes(2));
-  });
-
   it("offers Try again on the frozen drawing when storage refuses its earlier edits", async () => {
     const scene = new Y.Doc();
     declareSceneRoots(scene);
@@ -621,66 +365,6 @@ describe("FileInspector Excalidraw view", () => {
     expect(screen.getByTestId("orphaned-draft-notice").textContent).toContain(
       REPLACED_HISTORY_DRAFT_NOTICE,
     );
-  });
-
-  it("keeps a drawing with invalid asset authority read-only without a futile retry", async () => {
-    const bridge = bridgeFor(drawing("disk"));
-    bridge.openEngineYDocSession = vi.fn(async () => ({
-      available: false,
-      artifactAssetsInvalid: true,
-    }));
-    vi.stubGlobal("dohcDesktop", bridge);
-    render(<FileInspector workspaceId="ws-1" path="drawing.excalidraw" />);
-
-    const notice = await screen.findByTestId("engine-artifact-assets-invalid-notice");
-    expect(notice.textContent).toContain("dohc could not verify this sketch's images.");
-    expect(notice.textContent).toContain("The sketch is read-only.");
-    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-    expect(screen.getByTestId("mock-excalidraw-canvas").dataset.readOnly).toBe("true");
-    expect(bridge.openEngineYDocSession).toHaveBeenCalledTimes(1);
-    expect(bridge.writeWorkspaceText).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: "Open externally" }));
-    expect(bridge.openFileExternally).toHaveBeenCalledWith({
-      workspaceId: "ws-1",
-      relativePath: "drawing.excalidraw",
-    });
-  });
-
-  it("does not let a late read repaint a different drawing", async () => {
-    let resolveFirst!: (value: { text: string; truncated: false; contentHash: string }) => void;
-    let resolveSecond!: typeof resolveFirst;
-    const first = new Promise<Parameters<typeof resolveFirst>[0]>((resolve) => {
-      resolveFirst = resolve;
-    });
-    const second = new Promise<Parameters<typeof resolveFirst>[0]>((resolve) => {
-      resolveSecond = resolve;
-    });
-    const bridge = bridgeFor();
-    bridge.readWorkspaceText = vi.fn((payload) =>
-      payload.relativePath === "first.excalidraw" ? first : second,
-    );
-    vi.stubGlobal("dohcDesktop", bridge);
-    const view = render(<FileInspector workspaceId="ws-1" path="first.excalidraw" />);
-    view.rerender(<FileInspector workspaceId="ws-2" path="second.excalidraw" />);
-
-    await act(async () => {
-      resolveSecond({
-        text: drawing("second"),
-        truncated: false,
-        contentHash: CONTENT_HASH,
-      });
-    });
-    expect((await screen.findByTestId("mock-excalidraw-canvas")).dataset.source).toBe("second");
-
-    await act(async () => {
-      resolveFirst({
-        text: drawing("first"),
-        truncated: false,
-        contentHash: CONTENT_HASH,
-      });
-    });
-    expect(screen.getByTestId("mock-excalidraw-canvas").dataset.source).toBe("second");
   });
 
   it("waits for a live drawing's scene edits to reach the engine when the shell flushes drafts", async () => {

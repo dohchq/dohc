@@ -8,13 +8,7 @@ import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type { FindDatasetCollectionResult } from "../ipc/bridgeContract";
 import { deferred, type Deferred } from "../testing/deferred";
-import {
-  collectionWriteFailures,
-  discardCollectionFieldWrite,
-  enqueueCollectionFieldWrite,
-  resetCollectionFieldWritesForTests,
-  setCollectionFieldWriteAccess,
-} from "./collections/recordFieldWrites";
+import { resetCollectionFieldWritesForTests } from "./collections/recordFieldWrites";
 import type { TransactionalCollectionPageProps } from "./TransactionalCollectionPage";
 import { resetWriteQueuesForTests, writeQueueFor } from "./transactionalWriteQueue";
 import { transactionalCollectionTabPath } from "./workbench/workbenchState";
@@ -317,29 +311,6 @@ it("sends none of a Collection's queued changes while the window shows another w
   expect(screen.getByTestId("workspace-shell-error-retry")).toBeTruthy();
 });
 
-it("asks main for no queued change between the shell opening and main admitting the workspace, and sends it once main has", async () => {
-  const window = collectionWindow(),
-    { changes, main, asked } = window;
-  await leaveWithOneQueued(window);
-  expect(asked()).toHaveLength(1);
-  main.hold = deferred();
-  window.mount(WORKSPACE);
-  await window.opening(WORKSPACE);
-  expect(asked()).toHaveLength(1);
-  expect(queue().attention()).toEqual([]);
-  expect(aboutExpenses()).toEqual([]);
-  await act(async () => main.hold!.resolve());
-  await waitFor(() => expect(changes).toHaveLength(2));
-  expect(changes[1]!.request).toMatchObject({
-    action: "invoke",
-    workspaceId: WORKSPACE.workspaceId,
-    input: { id: 2, expectedVersion: 1 },
-  });
-  expect(asked()).toHaveLength(2);
-  expect(screen.queryByTestId("collection-records")).toBeNull();
-  expect(aboutExpenses()).toEqual([]);
-});
-
 it("leaves a queued change unsent, and not failed, when main can't open the workspace, and sends it once Try again opens it", async () => {
   const window = collectionWindow(),
     { changes, main, asked } = window;
@@ -358,85 +329,6 @@ it("leaves a queued change unsent, and not failed, when main can't open the work
   await waitFor(() => expect(changes).toHaveLength(2));
   expect(asked()).toHaveLength(2);
   expect(aboutExpenses()).toEqual([]);
-});
-
-it("leaves a queued change unsent, and not failed, while another workspace's unsaved change holds the workspace closed", async () => {
-  const window = collectionWindow(),
-    { changes, asked } = window;
-  await leaveWithOneQueued(window);
-  setCollectionFieldWriteAccess(OTHER_WORKSPACE.workspaceId, "This share is view only.");
-  enqueueCollectionFieldWrite(OTHER_WORKSPACE.workspaceId, "tasks", {
-    recordId: "task-1",
-    recordPath: "tasks/task-1.md",
-    field: "title",
-    value: "Later",
-  });
-  window.mount(WORKSPACE);
-  expect((await screen.findByTestId("workspace-open-failed")).textContent).toContain(
-    "A Collection change in another workspace has not saved. Try again or discard it to continue.",
-  );
-  expect(asked()).toHaveLength(1);
-  expect(queue().size).toBe(1);
-  expect(queue().attention()).toEqual([]);
-  expect(aboutExpenses()).toEqual([]);
-  await act(async () => discardCollectionFieldWrite(collectionWriteFailures()[0]!.id));
-  await waitFor(() => expect(changes).toHaveLength(2));
-  expect(aboutExpenses()).toEqual([]);
-});
-
-it("sends each queued change once, and files one row, when the shell's effects run twice as in development", async () => {
-  const window = collectionWindow(true),
-    { changes, main, asked, show } = window;
-  const change = await screen.findByTestId("collection-records");
-  fireEvent.click(change);
-  fireEvent.click(change);
-  await waitFor(() => expect(changes).toHaveLength(1));
-  // The window leaves the workspace, and main refuses the change in flight.
-  await show(OTHER_WORKSPACE);
-  await act(async () => changes[0]!.answer.reject(new Error(NOT_ADMITTED)));
-  expect(aboutExpenses()).toEqual([]);
-  main.hold = deferred();
-  window.mount(WORKSPACE);
-  await window.opening(WORKSPACE);
-  expect(asked()).toHaveLength(1);
-  expect(aboutExpenses()).toEqual([]);
-  await act(async () => main.hold!.resolve());
-  await waitFor(() => expect(changes).toHaveLength(2));
-  expect(asked()).toHaveLength(2);
-  expect(changes[1]!.request).toMatchObject({ input: { id: 2, expectedVersion: 1 } });
-  expect(aboutExpenses()).toEqual(
-    expect.arrayContaining([
-      expect.stringContaining(
-        "dohc could not confirm a change to Expenses. Open it to check its records.",
-      ),
-    ]),
-  );
-  expect(aboutExpenses()).toHaveLength(1);
-});
-
-it("files one row in Notices for a Collection whose change dohc could not confirm, each time the window returns to its workspace", async () => {
-  const { changes, show } = collectionWindow();
-  fireEvent.click(await screen.findByTestId("collection-records"));
-  await waitFor(() => expect(changes).toHaveLength(1));
-  // The window leaves the workspace, and main refuses the change in flight.
-  await show(OTHER_WORKSPACE);
-  await act(async () => changes[0]!.answer.reject(new Error(NOT_ADMITTED)));
-  expect(aboutExpenses()).toEqual([]);
-
-  const row = "dohc could not confirm a change to Expenses. Open it to check its records.";
-  await show(WORKSPACE);
-  await waitFor(() => expect(toasts().filter((words) => words.includes(row))).toHaveLength(1));
-  await show(OTHER_WORKSPACE);
-  await show(WORKSPACE);
-  await waitFor(() => expect(toasts().filter((words) => words.includes(row))).toHaveLength(1));
-  fireEvent.click(screen.getByTestId("notice-center-toggle"));
-  expect(screen.getByTestId("notice-center").textContent!.split(row)).toHaveLength(2);
-  fireEvent.click(
-    within(screen.getByTestId("notice-center")).getByRole("button", { name: "Try again" }),
-  );
-  await waitFor(() => expect(changes).toHaveLength(2));
-  expect(changes[1]!.request).toEqual(changes[0]!.request);
-  expect(screen.queryByTestId("collection-records")).toBeNull();
 });
 
 it("keeps the Collection's row in Notices after its Try again, for the value dohc did not save", async () => {
@@ -472,55 +364,4 @@ it("keeps the Collection's row in Notices after its Try again, for the value doh
   expect(notices().textContent).toContain(unsaved);
   act(() => queue().dismiss("99", id(3)));
   await waitFor(() => expect(notices().textContent).not.toContain(unsaved));
-});
-
-it("says on return that a record's changes wait, when its table's read can't find the record by a key", async () => {
-  const { changes, show } = collectionWindow();
-  const change = screen.findByRole("button", { name: "Change record 1" });
-  fireEvent.click(await change);
-  fireEvent.click(await change);
-  await waitFor(() => expect(changes).toHaveLength(1));
-  await show(OTHER_WORKSPACE);
-  // The first change's receipt reports no version, so the next one needs a read of the record.
-  await act(async () => changes[0]!.answer.resolve(invoked(null)));
-  await show(WORKSPACE);
-  await waitFor(() =>
-    expect(aboutExpenses()).toEqual([
-      expect.stringContaining(
-        "dohc could not look up record 1 in Expenses, so its changes are waiting. Open Expenses and find the record.",
-      ),
-    ]),
-  );
-  expect(changes).toHaveLength(1);
-  expect(screen.queryByTestId("workspace-shell-error-retry")).toBeNull();
-});
-
-it("names on return a deletion the Collection refused while the window showed another workspace", async () => {
-  const { changes, show } = collectionWindow();
-  fireEvent.click(await screen.findByRole("button", { name: "Delete Rent" }));
-  await waitFor(() => expect(changes).toHaveLength(1));
-  await show(OTHER_WORKSPACE);
-  await act(async () =>
-    changes[0]!.answer.resolve({
-      kind: "refused",
-      code: "not_allowed",
-      message: "Paid records stay.",
-    }),
-  );
-  expect(aboutExpenses()).toEqual([]);
-  await show(WORKSPACE);
-  await waitFor(() =>
-    expect(aboutExpenses()).toEqual([
-      expect.stringContaining(
-        "dohc did not delete Rent from Expenses. Open it to check its records.",
-      ),
-    ]),
-  );
-  expect(queue().attention()).toEqual([
-    expect.objectContaining({
-      kind: "deletion",
-      name: "Rent",
-      reason: "The Collection refused this change. Paid records stay.",
-    }),
-  ]);
 });

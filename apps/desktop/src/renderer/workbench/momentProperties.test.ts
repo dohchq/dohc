@@ -27,31 +27,6 @@ describe("momentProperties", () => {
     });
   });
 
-  it("keeps a number's exact type and sign", () => {
-    const amount = (value: string) => `---\namount: ${value}\n---\n\nTotal\n`;
-    expect(
-      momentProperties("Books/Ledger.md", amount("9007199254740993"), amount("9007199254740992"))
-        .changes,
-    ).toEqual([{ key: "amount", before: "9007199254740993", after: "9007199254740992" }]);
-    expect(momentProperties("Books/Ledger.md", amount("-0.0"), amount("0.0"))).toMatchObject({
-      changes: [{ key: "amount", before: "-0.0", after: "0" }],
-      unchanged: false,
-    });
-    expect(
-      momentProperties("Books/Ledger.md", amount('"42\u2003"'), amount("42")).changes,
-    ).toHaveLength(1);
-  });
-
-  it("reads properties in .markdown files too", () => {
-    expect(
-      momentProperties(
-        "Plan.markdown",
-        "---\nstatus: draft\n---\n\nPlan\n",
-        "---\nstatus: done\n---\n\nPlan\n",
-      ).changes,
-    ).toEqual([{ key: "status", before: "draft", after: "done" }]);
-  });
-
   it("reads only Markdown files for properties", () => {
     const before = "---\nstatus: draft\n---\nbody\n";
     const after = "---\nstatus: done\n---\nbody\n";

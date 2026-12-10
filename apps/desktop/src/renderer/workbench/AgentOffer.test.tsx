@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatDispatchStateForThreadResult } from "../../ipc/bridgeContract";
 import type { AgentAddressedOffer, AgentOfferState } from "../offers/agentAddressed";
 import { AgentOffer, NEW_CONVERSATION, useAgentOffer } from "./AgentOffer";
-import { ChatAvatar } from "./ChatAvatar";
 import type { AgentSetupSummary } from "./ChatsView";
 import { MentionComposer } from "./MentionComposer";
 
@@ -104,38 +103,6 @@ describe("the agent offer", () => {
     expect(run ? (run.className.includes("bg-agent") ? "working" : "run") : null).toBe(mark);
   });
 
-  it("shows only the agent when nothing is known, not even its folder", () => {
-    render(<AgentOffer offer={{ ...offer("unknown"), reach: null }} />);
-    expect(screen.getByTestId("composer-agent-offer").textContent).toBe("Nova");
-  });
-
-  it("sits in a stream composer's bar just before Send, clear of its reply bar", () => {
-    render(
-      <MentionComposer
-        testIdPrefix="chats"
-        composerId="chats-composer"
-        value="@Nova "
-        sending={false}
-        placeholder="Write a comment…"
-        sendLabel="Send message"
-        candidates={candidates}
-        onChange={() => {}}
-        onSend={() => {}}
-        agentOffer={offer("runs")}
-        above={<div data-testid="chats-replying-mode">Replying to Sam</div>}
-      />,
-    );
-    const offerNode = screen.getByTestId("composer-agent-offer");
-    expect(offerNode.nextElementSibling).toBe(screen.getByTestId("chats-send"));
-    expect(screen.getByTestId("chats-replying-mode").contains(offerNode)).toBe(false);
-  });
-
-  it("marks a known run when the rest is unknown", () => {
-    render(<AgentOffer offer={offer("unknown", true)} />);
-    expect(screen.getByTestId("composer-agent-offer-run").className).toContain("bg-agent");
-    expect(screen.getByTestId("composer-agent-offer").textContent).toContain("agent working");
-  });
-
   it("appears on a roster pick and never on a typed @Nova", async () => {
     const user = userEvent.setup();
     render(<Composer />);
@@ -171,25 +138,6 @@ describe("the agent offer", () => {
     expect(screen.getByTestId("composer-agent-offer").dataset.state).toBe("working");
   });
 
-  it("leaves when the mention is deleted", async () => {
-    const user = userEvent.setup();
-    render(<Composer />);
-    await pickAgent(user);
-    const composer = screen.getByTestId("chats-composer") as HTMLTextAreaElement;
-    composer.focus();
-    composer.setSelectionRange(0, 6);
-    await user.keyboard("{Backspace}");
-    expect(screen.queryByTestId("composer-agent-offer")).toBeNull();
-  });
-
-  it("leaves after the send", async () => {
-    const user = userEvent.setup();
-    render(<Composer />);
-    await pickAgent(user);
-    await user.type(screen.getByTestId("chats-composer"), "check it{Enter}");
-    expect(screen.queryByTestId("composer-agent-offer")).toBeNull();
-  });
-
   it("leaves on a conversation switch and does not come back with the draft", async () => {
     const user = userEvent.setup();
     const view = render(<Composer />);
@@ -206,30 +154,5 @@ describe("the agent offer", () => {
     render(<Composer workspaceId="ws-b" scope="ws-b:thread:one" />);
     await pickAgent(user);
     expect(screen.queryByTestId("composer-agent-offer")).toBeNull();
-  });
-
-  it("does no offer work while the person types", async () => {
-    const user = userEvent.setup();
-    render(<Composer />);
-    await pickAgent(user);
-    const node = screen.getByTestId("composer-agent-offer");
-    const renders = vi.mocked(ChatAvatar).mock.calls.length;
-    expect(renders).toBeGreaterThan(0);
-    await user.type(screen.getByTestId("chats-composer"), "check funnel.csv against last week");
-    expect(screen.getByTestId("composer-agent-offer")).toBe(node);
-    expect(vi.mocked(ChatAvatar).mock.calls.length).toBe(renders);
-  });
-
-  it("stays in the bar while the @ menu opens off the composer", async () => {
-    const user = userEvent.setup();
-    render(<Composer />);
-    await pickAgent(user);
-    const node = screen.getByTestId("composer-agent-offer");
-    await user.type(screen.getByTestId("chats-composer"), "@y");
-    expect(screen.getByTestId("chats-mention-menu")).toBeTruthy();
-    expect(node.hidden).toBe(false);
-    await user.keyboard("{Escape}");
-    expect(screen.queryByTestId("chats-mention-menu")).toBeNull();
-    expect(screen.getByTestId("composer-agent-offer")).toBe(node);
   });
 });

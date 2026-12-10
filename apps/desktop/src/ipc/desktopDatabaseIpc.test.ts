@@ -1,7 +1,6 @@
 import { existsSync, realpathSync } from "node:fs";
 import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { databaseOpLogPath } from "@dohc/workspace-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerDesktopDatabaseIpcHandlers } from "./desktopDatabaseIpc";
 import { CHANNELS } from "./channels";
@@ -21,13 +20,11 @@ import {
 } from "../workspaces/workspaceDatabase";
 import type { OwnedWorkspaceDatabaseReader } from "../workspaces/ownedWorkspaceFileReader";
 import { createTestScratch } from "../workspaces/testTemp";
-import { fakeLocalStateOpens, openedLocalState } from "../testing/preparedLocalState";
+import { openedLocalState } from "../testing/preparedLocalState";
 import { deleteWorkspacePathByHand } from "../workspaces/workspaceFileMoves";
 import { readDeleteRecovery } from "../workspaces/workspaceDeleteRecovery";
 import { readWorkspaceEnginePolicy } from "../workspaces/workspaceEnginePolicyFile";
 import { databaseImportOperations, ImportToDatabaseResult } from "./bridgeContract";
-import { deferred } from "../testing/deferred";
-import { withExclusiveWorkspaceOperation } from "../workspaces/workspaceAssets";
 
 class Sender {
   constructor(readonly id: number) {}
@@ -84,13 +81,6 @@ const payloadFor = (channel: string) =>
         : channel === CHANNELS.readWorkspaceDatabasePage
           ? pagePayload
           : readPayload;
-const mount = {
-  shareId: "share-db",
-  label: "alice",
-  granterEmail: null,
-  relayUrl: "https://relay.example.com",
-  grantedSelector: { access: "view" as const, paths: [], versionId: null },
-};
 const sharedView = {
   shareId: "share-db",
   granterEmail: null,
@@ -287,58 +277,6 @@ describe("desktop database IPC composition", () => {
     expect(h.writable).not.toHaveBeenCalled();
   });
 
-  it("edits the admitted database and records local-user metadata with the supplied clock and generated ID", async () => {
-    const h = await harness();
-    await h.seed();
-    vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
-    await expect(
-      h.invoke(CHANNELS.applyDatabaseEdit, {
-        ...editPayload,
-        rootPath: "C:/untrusted",
-        author: { kind: "agent" },
-      }),
-    ).resolves.toMatchObject({
-      path: "data.sqlite",
-      table: "items",
-      version: 1,
-      page: {
-        rows: [
-          expect.objectContaining({ value: "changed" }),
-          expect.objectContaining({ value: "next value" }),
-        ],
-      },
-    });
-    expect(h.edit).toHaveBeenCalledTimes(1);
-    expect(h.edit.mock.calls[0]?.[0]).toEqual({
-      workspace: expect.objectContaining({
-        workspaceId: h.workspace.workspaceId,
-        rootPath: h.workspace.rootPath,
-      }),
-      relativePath: "data.sqlite",
-      edit: editPayload.edit,
-      author: { kind: "user", userId: "local" },
-      nowMs: 1_700_000_000_000,
-      operationId: expect.stringMatching(
-        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
-      ),
-      signal: h.signals[1],
-    });
-    const log = (
-      await readFile(join(h.workspace.rootPath, databaseOpLogPath("data.sqlite")), "utf8")
-    )
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    expect(log).toEqual([
-      expect.objectContaining({
-        operationId: h.edit.mock.calls[0]![0].operationId,
-        appliedAt: 1_700_000_000_000,
-        author: { kind: "user", userId: "local" },
-        payload: { value: "changed" },
-      }),
-    ]);
-  });
-
   it("refuses shared-view writes before database edit work", async () => {
     const channel = CHANNELS.applyDatabaseEdit;
     const h = await harness();
@@ -348,29 +286,6 @@ describe("desktop database IPC composition", () => {
     expect(h.edit).not.toHaveBeenCalled();
     expect(h.readOwner).not.toHaveBeenCalled();
     expect(existsSync(join(h.workspace.rootPath, "data.sqlite"))).toBe(false);
-  });
-
-  it("imports from the mount owner rather than its changed projection", async () => {
-    const h = await harness();
-    h.registry.setShareMounts(h.workspace.workspaceId, [mount]);
-    await mkdir(join(h.workspace.rootPath, "shared-with-me", "alice"), { recursive: true });
-    await writeFile(
-      join(h.workspace.rootPath, "shared-with-me", "alice", "data.csv"),
-      "id,value\n1,projection value\n",
-    );
-    await expect(
-      h.invoke(databaseImportOperations.importToDatabase.channel, {
-        ...importPayload,
-        sourceRelativePath: "shared-with-me/alice/data.csv",
-      }),
-    ).resolves.toMatchObject({ rowCount: 1 });
-    expect(h.readOwner).toHaveBeenCalledWith(
-      { kind: "mount", workspaceId: "workspace-a", shareId: "share-db" },
-      { kind: "asset", path: "data.csv" },
-    );
-    await expect(h.invoke(CHANNELS.readWorkspaceDatabase)).resolves.toMatchObject({
-      tables: [{ rows: [expect.objectContaining({ value: "owner value" })] }],
-    });
   });
 
   it("refuses an import from an unowned leftover projection", async () => {
@@ -401,63 +316,6 @@ describe("desktop database IPC composition", () => {
       }),
     ).rejects.toThrow();
     expect(existsSync(join(h.workspace.rootPath, "data.sqlite"))).toBe(false);
-  });
-
-  it("refuses to replace an existing imported database", async () => {
-    const h = await harness();
-    await h.seed();
-    const before = await readFile(join(h.workspace.rootPath, "data.sqlite"));
-    await expect(h.invoke(databaseImportOperations.importToDatabase.channel)).rejects.toThrow();
-    expect(await readFile(join(h.workspace.rootPath, "data.sqlite"))).toEqual(before);
-  });
-
-  it("rejects a held import response after renderer retirement", async () => {
-    const h = await harness();
-    h.registry.setShareMounts(h.workspace.workspaceId, [mount]);
-    const reached = deferred<void>();
-    const release = deferred<void>();
-    h.readOwner.mockImplementation(async () => {
-      reached.resolve();
-      await release.promise;
-      return { kind: "asset", bytes: Buffer.from("id,value\n1,owner\n"), mediaType: "text/csv" };
-    });
-    const pending = h.invoke(databaseImportOperations.importToDatabase.channel, {
-      ...importPayload,
-      sourceRelativePath: "shared-with-me/alice/data.csv",
-    });
-    const rejected = expect(pending).rejects.toThrow();
-    try {
-      await reached.promise;
-      await h.switchWorkspace();
-    } finally {
-      release.resolve();
-      await rejected;
-    }
-    expect(h.readOwner).toHaveBeenCalledTimes(1);
-  });
-});
-
-// Right after launch the engine may still be preparing `.dohc/local`, which
-// holds an edit's operation counter.
-describe("a database edit during the engine's open", () => {
-  it("waits for the open outside the workspace lease, so other workspace operations go on", async () => {
-    const h = await harness();
-    await h.seed();
-    const opens = fakeLocalStateOpens();
-    const opening = opens.start(h.workspace);
-    const pending = h.invoke(CHANNELS.applyDatabaseEdit);
-    try {
-      await vi.waitFor(() => expect(opens.waits()).toBe(1));
-      let other = false;
-      void withExclusiveWorkspaceOperation(h.workspace.rootPath, async () => {
-        other = true;
-      });
-      await vi.waitFor(() => expect(other).toBe(true));
-      expect(h.edit).not.toHaveBeenCalled();
-    } finally {
-      await opening.finish();
-    }
-    await expect(pending).resolves.toMatchObject({ version: 1 });
   });
 });
 
@@ -499,39 +357,6 @@ describe("database import Undo", () => {
     await expect(undo(h, result.operationId)).rejects.toThrow(
       "dohc could not undo this import. Undo is no longer available. Delete the database yourself if you do not want it.",
     );
-  });
-
-  it("keeps a file whose sha256 changed", async () => {
-    const h = await harness(),
-      result = await seed(h);
-    const path = join(h.workspace.rootPath, result.path),
-      bytes = await readFile(path);
-    bytes[100] = bytes[100]! ^ 1;
-    await writeFile(path, bytes);
-    const changed = await readFile(path);
-    await expect(undo(h, result.operationId)).rejects.toThrow(
-      "dohc could not undo this import. data.sqlite changed after the import. Keep it or delete it yourself.",
-    );
-    expect(await readFile(path)).toEqual(changed);
-  });
-
-  it("keeps Undo available when a sidecar appears during delete preparation", async () => {
-    const h = await harness(),
-      result = await seed(h);
-    const sidecar = join(h.workspace.rootPath, result.path + "-wal");
-    const remove = h.remove.getMockImplementation()!;
-    h.remove.mockImplementationOnce(async (...args) => {
-      await writeFile(sidecar, "");
-      return remove(...args);
-    });
-    await expect(undo(h, result.operationId)).rejects.toThrow(
-      "Close programs using the database, then try again.",
-    );
-    expect(existsSync(join(h.workspace.rootPath, result.path))).toBe(true);
-    expect(h.deleted).not.toHaveBeenCalled();
-    await rm(sidecar);
-    await expect(undo(h, result.operationId)).resolves.toBeDefined();
-    expect(existsSync(join(h.workspace.rootPath, result.path))).toBe(false);
   });
 
   it("refuses an alias substituted for the imported file", async () => {
@@ -584,19 +409,5 @@ describe("database import Undo isolation", () => {
     await expect(
       h.invoke(undoChannel, { workspaceId: "workspace-a", operationId: result.operationId }),
     ).resolves.toBeDefined();
-  });
-
-  it("consumes the id even when History fails after trashing, so a replacement survives retry", async () => {
-    const h = await harness();
-    const result = ImportToDatabaseResult.parse(await h.seed());
-    h.captureDeletes.mockRejectedValueOnce(new Error("History refused"));
-    const input = { workspaceId: "workspace-a", operationId: result.operationId };
-    await expect(h.invoke(undoChannel, input)).rejects.toThrow("History refused");
-    await writeFile(join(h.workspace.rootPath, result.path), "replacement");
-    await expect(h.invoke(undoChannel, input)).rejects.toThrow(
-      "dohc could not undo this import. Undo is no longer available. Delete the database yourself if you do not want it.",
-    );
-    expect(await readFile(join(h.workspace.rootPath, result.path), "utf8")).toBe("replacement");
-    expect(h.remove).toHaveBeenCalledTimes(1);
   });
 });

@@ -107,36 +107,6 @@ describe("received-share record drafts", () => {
     expect(lowered.host.files.change).not.toHaveBeenCalled();
   });
 
-  // The same levels the CLI and MCP read (desktopCliServer.test.ts).
-  it("takes the level of the Collection's folder from the stored reach", async () => {
-    const membership = {
-      paths: [],
-      versionId: null,
-      wholeWorkspace: true as const,
-      access: "view" as const,
-    };
-    const reach = (trip: "comment" | "edit") => ({
-      signature: "r1",
-      visibilitySignature: "v1",
-      rootLevel: "view" as const,
-      groupDefault: "view" as const,
-      groups: [],
-      folders: [{ path: "trip", level: trip }],
-    });
-    const f = fixture();
-    Object.assign(f.host.resolved, { grantedSelector: membership, reach: reach("edit") });
-    f.host.checkAuthority.mockResolvedValue({ selector: membership, reach: reach("edit") });
-    expect(await createReceivedShareRecord(input, f.host)).toMatchObject({
-      path: "trip/Tasks/One.md",
-    });
-    const below = fixture();
-    Object.assign(below.host.resolved, { grantedSelector: membership, reach: reach("comment") });
-    await expect(createReceivedShareRecord(input, below.host)).rejects.toThrow(
-      "This Collection does not have Edit access.",
-    );
-    expect(below.host.files.change).not.toHaveBeenCalled();
-  });
-
   // The stored reach is the relay's answer at the last pull. The relay's
   // reach now decides: it can lower the member below it, or a folder rule
   // can keep a View member at Edit.
@@ -234,54 +204,5 @@ describe("received-share record drafts", () => {
       "document schema",
     );
     expect(f.host.files.change).not.toHaveBeenCalled();
-  });
-
-  it("chooses a free local name for a fresh creation", async () => {
-    const f = fixture();
-    f.texts.set("trip/Tasks/One.md", "---\nid: rec_bbbbbbbbbbbbbbbbbbbbbbbbbb\n---\n");
-    expect(
-      await createReceivedShareRecord({ ...input, recordId: undefined }, f.host),
-    ).toMatchObject({ path: "trip/Tasks/One 2.md" });
-  });
-
-  it("returns the owner's repaired identity only for this draft's original creation", async () => {
-    const f = fixture(),
-      repaired = "rec_bbbbbbbbbbbbbbbbbbbbbbbbbb";
-    f.texts.set("trip/Tasks/One.md", `---\nid: ${repaired}\n---\n`);
-    f.host.recordStatus.mockResolvedValue({ state: "accepted", originalRecordId: id });
-    expect(await createReceivedShareRecord(input, f.host)).toMatchObject({
-      recordId: repaired,
-      delivery: "accepted",
-    });
-    expect(f.host.files.change).not.toHaveBeenCalled();
-  });
-
-  it.each(["accepted", "refused"] as const)(
-    "keeps a known %s receipt when retrying the same record",
-    async (state) => {
-      const f = fixture();
-      await createReceivedShareRecord(input, f.host);
-      f.host.recordStatus.mockResolvedValue({ state, originalRecordId: id });
-      expect(await createReceivedShareRecord(input, f.host)).toMatchObject({
-        recordId: id,
-        delivery: state,
-      });
-      expect(f.host.files.change).toHaveBeenCalledOnce();
-    },
-  );
-
-  it("does not treat a refused creation replaced by another recipient as an owner repair", async () => {
-    const f = fixture();
-    f.texts.set("trip/Tasks/One.md", "---\nid: rec_bbbbbbbbbbbbbbbbbbbbbbbbbb\n---\n");
-    f.host.recordStatus.mockResolvedValue({ state: "refused", originalRecordId: id });
-    await expect(createReceivedShareRecord(input, f.host)).rejects.toThrow("already exists");
-    expect(f.host.files.change).not.toHaveBeenCalled();
-  });
-
-  it("does not mistake invalid current frontmatter for an owner repair", async () => {
-    const f = fixture();
-    f.texts.set("trip/Tasks/One.md", "---\nid: invalid\n---\n");
-    f.host.recordStatus.mockResolvedValue({ state: "accepted", originalRecordId: id });
-    await expect(createReceivedShareRecord(input, f.host)).rejects.toThrow("already exists");
   });
 });

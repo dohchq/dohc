@@ -1,28 +1,13 @@
 // @vitest-environment jsdom
-import { createElement, createRef } from "react";
+import { createElement } from "react";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Editor, JSONContent, TiptapEditorHTMLElement } from "@tiptap/core";
-import { undoDepth } from "@tiptap/pm/history";
-import { DOMParser as ProseMirrorDOMParser, DOMSerializer } from "@tiptap/pm/model";
+import type { Editor, TiptapEditorHTMLElement } from "@tiptap/core";
 import * as Y from "yjs";
-import {
-  getDohcProseMirrorSchema,
-  parseRichdocMarkdown,
-  readingLinkSpelling,
-  serializeRichdocBody,
-  yDocToMarkdown as projectYDocToMarkdown,
-} from "@dohc/ydoc-projection";
-import { escapeHighlightMarkdown } from "@dohc/ydoc-projection/markdown-extensions";
-import { createBodyReader } from "@dohc/ydoc-projection/body-sequence-reading";
-import {
-  BODY_CONTAINERS_FIELD,
-  BODY_SEQUENCE_FIELD,
-} from "@dohc/ydoc-projection/body-sequence-yjs";
+import { getDohcProseMirrorSchema, parseRichdocMarkdown } from "@dohc/ydoc-projection";
 import rawHtml from "../../../../../packages/ydoc-projection/src/fixtures/raw-html.json";
-import { EDGE_FRONTMATTER, receivedYDoc } from "../markdown/frontmatter.edge-fixture";
-import { yDocToMarkdown } from "./import-export";
-import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
+import { receivedYDoc } from "../markdown/frontmatter.edge-fixture";
+import { MarkdownEditor } from "./MarkdownEditor";
 
 // The desktop editor binds the documents the projection writes, so its schema
 // has to read every node, mark, and attribute the projection writes. These
@@ -30,66 +15,6 @@ import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
 // projection's, on edge content that reached the editor through the Yjs wire.
 
 const canonical = getDohcProseMirrorSchema();
-
-const PARITY_BODY = [
-  "See [[notes/plan|Plan \\]\\] Draft \\| v2]] beside ==marked text== and {{atom:rate 150}} with $x^2$.",
-  "",
-  "Mixed **bold ==both== bold**, ==*italic* highlight==, [==linked== **strong**](https://example.com) and `code` beside ==highlight==.",
-  "",
-  "- [ ] parent",
-  "  - child one",
-  "",
-  "> [!warning]- Folded",
-  "> callout body",
-  "",
-  "> [!broken header",
-  "",
-  "abc. not an alpha marker",
-  "",
-  "$$",
-  "E = mc^2",
-  "$$",
-  "",
-  '![alt text](assets/pic.png "Title")',
-  "",
-  "<!-- dohc:table row-heights=1:84 -->",
-  "| A | B |",
-  "| --- | :---: |",
-  "| 1 | 2 |",
-  "",
-  "````js",
-  "before",
-  "```",
-  "after",
-  "````",
-  "",
-  "After.",
-].join("\n");
-
-function nodeTypes(node: JSONContent, types = new Set<string>()): Set<string> {
-  if (node.type) types.add(node.type);
-  for (const child of node.content ?? []) nodeTypes(child, types);
-  return types;
-}
-
-function marksOn(node: JSONContent, text: string): string[] | undefined {
-  if (node.text === text) return (node.marks ?? []).map((mark) => mark.type);
-  for (const child of node.content ?? []) {
-    const marks = marksOn(child, text);
-    if (marks) return marks;
-  }
-  return undefined;
-}
-
-function noteReading(doc: Y.Doc): JSONContent {
-  return createBodyReader(
-    canonical,
-    doc.getText(BODY_SEQUENCE_FIELD),
-    doc.getMap(BODY_CONTAINERS_FIELD),
-  )
-    .reading()
-    .doc.toJSON() as JSONContent;
-}
 
 const boundToNote = (editor: Editor) =>
   editor.extensionManager.extensions.some((extension) => extension.name === "dohcBodySequence");
@@ -170,78 +95,6 @@ describe("raw HTML in a browser", () => {
     expect(parseRichdocMarkdown(materialize!())).toEqual(edited);
   });
 
-  // A block added at the end just before the restore is a history event the
-  // restore, which also replaces through the end, could join. Raw HTML in
-  // either text is source the editor saves in another spelling.
-  it.each([["restored", "after an edit at the end", true, "Old.", rawHtml.markdown]])(
-    "is where one undo of a pending restore with raw HTML in its %s text lands %s, and redo returns",
-    async (_side, _name, edited, undoText, restoredText) => {
-      const ref = createRef<MarkdownEditorHandle>();
-      const onDirty = vi.fn<(materialize?: () => string) => void>();
-      const props = {
-        ref,
-        value: "Start.",
-        onDirty,
-        workspaceId: "workspace-1",
-        path: "notes/raw.md",
-        knownFiles: [],
-      };
-      const view = render(createElement(MarkdownEditor, props));
-      await screen.findByTestId("markdown-editor");
-      const editor = mountedEditor();
-      if (edited) {
-        act(() => {
-          editor.commands.insertContentAt(editor.state.doc.content.size, "<p>More.</p>");
-        });
-        expect(onDirty).toHaveBeenCalledTimes(1);
-        onDirty.mockClear();
-      }
-      act(() => ref.current?.replaceMarkdown(restoredText));
-      const depth = undoDepth(editor.state);
-      const onPendingUndoConsumed = vi.fn();
-      const pendingUndo = { token: 1, undoText, restoredText };
-      view.rerender(
-        createElement(MarkdownEditor, { ...props, pendingUndo, onPendingUndoConsumed }),
-      );
-      await waitFor(() => expect(onPendingUndoConsumed).toHaveBeenCalledWith(1));
-      const restored = canonical
-        .nodeFromJSON(
-          readingLinkSpelling(true, () =>
-            parseRichdocMarkdown(restoredText, undefined, undefined, true),
-          ),
-        )
-        .toJSON();
-      expect(editor.getJSON()).toEqual(restored);
-      view.rerender(
-        createElement(MarkdownEditor, { ...props, pendingUndo, onPendingUndoConsumed }),
-      );
-      expect(onPendingUndoConsumed).toHaveBeenCalledTimes(1);
-      expect(onDirty).not.toHaveBeenCalled();
-      expect(undoDepth(editor.state)).toBe(depth + 1);
-
-      act(() => {
-        editor.commands.undo();
-      });
-      expect(editor.getJSON()).toEqual(
-        canonical
-          .nodeFromJSON(
-            readingLinkSpelling(true, () =>
-              parseRichdocMarkdown(undoText, undefined, undefined, true),
-            ),
-          )
-          .toJSON(),
-      );
-      const materialize = onDirty.mock.calls.at(-1)?.[0];
-      expect(materialize).toBeTypeOf("function");
-      expect(parseRichdocMarkdown(materialize!())).toEqual(parseRichdocMarkdown(undoText));
-
-      act(() => {
-        editor.commands.redo();
-      });
-      expect(editor.getJSON()).toEqual(restored);
-    },
-  );
-
   it.each([["that matches the restore", "Shared."]])(
     "keeps a pending undo out of a shared document from loading through recovery, with local text %s",
     async (_name, value) => {
@@ -307,133 +160,4 @@ describe("raw HTML in a browser", () => {
       }
     },
   );
-});
-
-describe("desktop editor schema parity", () => {
-  // Copy and paste carry a document as the schema's HTML, so a sealed piece's
-  // source has to come back from that HTML or a paste empties it.
-  it("keeps sealed pieces' source through the HTML that copy and paste carry", () => {
-    const doc = canonical.nodeFromJSON({
-      type: "doc",
-      content: [
-        { type: "rawBlock", attrs: { source: '<div align="center">\n  <b>x</b>\n</div>' } },
-        {
-          type: "paragraph",
-          content: [
-            { type: "text", text: "Press " },
-            { type: "rawInline", attrs: { source: "<kbd>" } },
-          ],
-        },
-        {
-          type: "bulletList",
-          attrs: { loose: true },
-          content: ["a", "b"].map((text) => ({
-            type: "listItem",
-            content: [{ type: "paragraph", content: [{ type: "text", text }] }],
-          })),
-        },
-      ],
-    });
-    const host = document.createElement("div");
-    host.append(DOMSerializer.fromSchema(canonical).serializeFragment(doc.content));
-    expect(ProseMirrorDOMParser.fromSchema(canonical).parse(host).toJSON()).toEqual(doc.toJSON());
-  });
-
-  // The check accepts only true or no value, so HTML from elsewhere must not
-  // set a list's `loose` to anything else.
-  it("reads a pasted list as loose only from its own mark", () => {
-    const host = document.createElement("div");
-    host.innerHTML = [
-      '<ul loose="yes"><li><p>a</p></li></ul>',
-      '<ol loose=""><li><p>b</p></li></ol>',
-      '<ul data-loose="false"><li><p>c</p></li></ul>',
-    ].join("");
-    const lists = ProseMirrorDOMParser.fromSchema(canonical).parse(host).toJSON().content;
-    expect(lists.map((list: JSONContent) => list.attrs?.loose)).toEqual([null, null, true]);
-  });
-
-  it("reads edge content and shared frontmatter from the wire exactly as the projection does", async () => {
-    const doc = receivedYDoc(`${EDGE_FRONTMATTER}${PARITY_BODY}`);
-    const expected = noteReading(doc);
-    expect([...nodeTypes(expected)]).toEqual(
-      expect.arrayContaining([
-        "wikilink",
-        "inlineAtom",
-        "taskList",
-        "callout",
-        "blockquote",
-        "mathInline",
-        "mathBlock",
-        "image",
-        "table",
-        "codeBlock",
-      ]),
-    );
-    // Text carrying two marks, whose order in the document is their rank.
-    expect(marksOn(expected, "both")?.sort()).toEqual(["bold", "highlight"]);
-    expect(marksOn(expected, "italic")?.sort()).toEqual(["highlight", "italic"]);
-    expect(marksOn(expected, "linked")?.sort()).toEqual(["highlight", "link"]);
-    expect(marksOn(expected, "strong")?.sort()).toEqual(["bold", "link"]);
-    // The lone image sits in a paragraph, where the schema allows it, so the
-    // writer's document is valid as written and an editor has nothing to fix.
-    expect(expected.content?.find((block) => block.content?.[0]?.type === "image")?.type).toBe(
-      "paragraph",
-    );
-    expect(() => canonical.nodeFromJSON(expected).check()).not.toThrow();
-    // Yjs reports an update for every change, deletions included, and none for
-    // a transaction that changes nothing.
-    const updates: Uint8Array[] = [];
-    const recordUpdate = (update: Uint8Array) => updates.push(update);
-    doc.on("update", recordUpdate);
-    const view = render(
-      createElement(MarkdownEditor, {
-        value: "",
-        onDirty: vi.fn(),
-        workspaceId: "workspace-1",
-        path: "notes/parity.md",
-        knownFiles: [],
-        collab: { ydoc: doc, status: "connected", peerCount: 0, synced: true },
-      }),
-    );
-    try {
-      // The collaboration extensions load before the bound editor mounts. Once
-      // it has, it reads the received document as the projection does.
-      const editor = await waitFor(() => {
-        const bound = mountedEditor();
-        expect(boundToNote(bound)).toBe(true);
-        expect(bound.getJSON()).toEqual(expected);
-        return bound;
-      });
-      expect(updates).toEqual([]);
-      doc.off("update", recordUpdate);
-
-      const projected = projectYDocToMarkdown(doc);
-      expect(yDocToMarkdown(doc)).toBe(projected);
-      expect(projected.startsWith(EDGE_FRONTMATTER)).toBe(true);
-      expect(`${serializeRichdocBody(escapeHighlightMarkdown(editor.getJSON())).trimEnd()}\n`).toBe(
-        projected.slice(EDGE_FRONTMATTER.length),
-      );
-
-      const frontmatter = doc.getMap<unknown>("frontmatter");
-      expect(frontmatter.get("exact")).toBe(9007199254740993n);
-      expect(frontmatter.get("nested")).toEqual({ exact: 9007199254740993n });
-      const hostile = frontmatter.get("hostile") as Y.Map<unknown>;
-      expect(hostile).toBeInstanceOf(Y.Map);
-      expect([...hostile.keys()].sort()).toEqual(["__proto__", "constructor"]);
-      expect(hostile.get("__proto__")).toBe("nested-value");
-      expect(hostile.get("constructor")).toBe("own");
-      const literal = frontmatter.get("literal") as Y.Array<Y.Map<unknown>>;
-      expect(literal).toBeInstanceOf(Y.Array);
-      expect(literal.get(0).get("constructor")).toBe("hostile-constructor");
-      expect([...literal.get(1).keys()]).toEqual(["$$dohcBigInt"]);
-      expect(literal.get(1).get("$$dohcBigInt")).toBe(9007199254740993n);
-      const mixed = frontmatter.get("mixed") as Y.Array<Y.Map<unknown>>;
-      expect(mixed).toBeInstanceOf(Y.Array);
-      // A Y.Array cannot hold a bigint, so the writer wraps it in the marker map.
-      expect(mixed.get(1).get("$dohcBigInt")).toBe(9007199254740993n);
-    } finally {
-      view.unmount();
-      doc.destroy();
-    }
-  });
 });

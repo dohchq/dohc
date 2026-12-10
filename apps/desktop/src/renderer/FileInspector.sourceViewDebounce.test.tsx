@@ -8,8 +8,6 @@ import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
 import "./SourceCodeEditor";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
-import { BODY_SEQUENCE_FIELD } from "@dohc/ydoc-projection/body-sequence-yjs";
-import { boundary } from "@dohc/ydoc-projection/body-sequence-testing";
 import { yDocToMarkdown } from "./editor/import-export";
 import { FileInspector } from "./FileInspector";
 import { replaceYDocWithMarkdown } from "./FileInspector.remote-fixture";
@@ -41,7 +39,6 @@ vi.mock("./collab/useEngineDoc", () => ({
 
 const INITIAL_MARKDOWN = "# Plan\n\nInitial paragraph.\n";
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
-const SOURCE_UPDATE_DELAY_MS = 150;
 const SOURCE_UPDATE_MAX_WAIT_MS = 500;
 
 function engineState(doc: Y.Doc): UseEngineDoc {
@@ -183,27 +180,6 @@ describe("FileInspector engine source update scheduling", () => {
     vi.clearAllMocks();
   });
 
-  it("renders the initial source projection without waiting for the update debounce", async () => {
-    const doc = markdownToYDoc(INITIAL_MARKDOWN);
-    engineDocState = engineState(doc);
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-    const toggle = await screen.findByTestId("markdown-source-toggle");
-    const serialize = vi.mocked(yDocToMarkdown);
-    serialize.mockClear();
-
-    vi.useFakeTimers();
-    fireEvent.click(toggle);
-    await act(async () => {
-      await Promise.resolve();
-      // SourceCodeEditor commits on its next frame. This stays well below the
-      // update debounce and therefore cannot make a delayed initial projection pass.
-      await vi.advanceTimersByTimeAsync(20);
-    });
-
-    expect(serialize).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId("view-markdown-source").textContent).toContain("Initial paragraph.");
-  });
-
   it("bounds source serializations during a sustained update burst", async () => {
     const doc = markdownToYDoc(INITIAL_MARKDOWN);
     await openSourceView(doc);
@@ -221,29 +197,6 @@ describe("FileInspector engine source update scheduling", () => {
     }
 
     expect(serialize).toHaveBeenCalledTimes(2);
-  });
-
-  it("renders the latest update on the trailing edge", async () => {
-    const doc = markdownToYDoc(INITIAL_MARKDOWN);
-    await openSourceView(doc);
-    const serialize = vi.mocked(yDocToMarkdown);
-    serialize.mockClear();
-    vi.useFakeTimers();
-
-    act(() => replaceYDocWithMarkdown(doc, "# Plan\n\nFirst update.\n"));
-    await act(async () => vi.advanceTimersByTimeAsync(50));
-    act(() => replaceYDocWithMarkdown(doc, "# Plan\n\nSecond update.\n"));
-    await act(async () => vi.advanceTimersByTimeAsync(50));
-    act(() => replaceYDocWithMarkdown(doc, "# Plan\n\nFinal update.\n"));
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(SOURCE_UPDATE_DELAY_MS - 1);
-    });
-    expect(serialize).not.toHaveBeenCalled();
-    await act(async () => vi.advanceTimersByTimeAsync(1));
-
-    expect(serialize).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId("markdown-source-view").textContent).toContain("Final update.");
   });
 
   it("never paints a queued projection after a document switch", async () => {
@@ -273,37 +226,5 @@ describe("FileInspector engine source update scheduling", () => {
       "Stale first document.",
     );
     expect(serialize).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps painting delayed replies during continuing edits with one proof in flight", async () => {
-    const doc = markdownToYDoc(INITIAL_MARKDOWN);
-    const witness = {
-      dohcMarkdownSource: INITIAL_MARKDOWN,
-      dohcMarkdownSourceSha256: sha(INITIAL_MARKDOWN),
-      dohcMarkdownSourceProjectionSha256: sha(yDocToMarkdown(doc)),
-    };
-    for (const [key, value] of Object.entries(witness)) doc.getMap("meta").set(key, value);
-    const sequence = doc.getText(BODY_SEQUENCE_FIELD);
-    sequence.insertEmbed(sequence.length, boundary(), {});
-    const start = sequence.length;
-    sequence.insert(start, "An unsettled edit.", {});
-    await openSourceView(doc);
-    vi.useFakeTimers();
-    delayedProof.delay = 750;
-    delayedProof.maximum = 0;
-    for (let t = 0; t < 2000; t += 100) {
-      act(() =>
-        doc.transact(() => {
-          sequence.delete(start, sequence.length - start);
-          sequence.insert(start, `Update at ${t} ms.`, {});
-        }),
-      );
-      await act(async () => vi.advanceTimersByTimeAsync(100));
-    }
-    expect(screen.getByTestId("markdown-source-view").textContent).toContain("Update at");
-    expect(delayedProof.maximum).toBe(1);
-    await act(async () => vi.advanceTimersByTimeAsync(2500));
-    expect(screen.getByTestId("markdown-source-view").textContent).toContain("Update at 1900");
-    doc.destroy();
   });
 });

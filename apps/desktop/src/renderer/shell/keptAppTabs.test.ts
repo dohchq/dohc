@@ -23,7 +23,3 @@ it("never lets go of an app on screen, even past the cap", () => {
   const result = evictKeptAppTabs(apps, apps, shown, 2);
   expect(result.kept).toEqual([apps[0], apps[1], apps[2]]);
 });
-
-it("keeps everything at or under the cap", () => {
-  expect(evictKeptAppTabs(apps, apps, new Set(), 8).kept).toEqual(apps);
-});

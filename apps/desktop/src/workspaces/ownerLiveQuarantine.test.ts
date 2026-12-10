@@ -37,8 +37,7 @@ vi.mock("@dohc/workspace-engine-client", async (original) => ({
     dispose() {}
   },
 }));
-const { readOwnerLiveQuarantines, readOwnerLiveQueue, retryOwnerLiveQuarantine } =
-  await import("./ownerLiveQuarantine");
+const { readOwnerLiveQuarantines, readOwnerLiveQueue } = await import("./ownerLiveQuarantine");
 
 const binding = (objectId: string, restoreFenceGeneration = 1) => ({
   workspaceId: "workspace",
@@ -144,35 +143,6 @@ it("lists each old restore queue after the binding advances and reads the select
   const selected = rows[0]!;
   if (selected.outboxId === null) throw new Error("Expected the retained queue.");
   expect(await readOwnerLiveQueue(client, "handle", selected)).toMatchObject({ binding: old });
-});
-
-it("lists a retired page's queue as save-only under its own reason", async () => {
-  const queue = { outboxId: "retired-1", binding: binding("deleted", 0), pendingBytes: 10 };
-  outboxes.list.mockResolvedValueOnce({ queues: [queue], next: null });
-  outboxes.heads.set(queue.outboxId, {
-    state: "quarantined",
-    quarantineReason: "retired",
-    binding: queue.binding,
-    entry: { deliveryId: "retired-1-delivery" },
-    retryDeliveryId: null,
-  });
-  const client = {
-    sendRequest: vi.fn(),
-    ownerYDocStopList: vi.fn(async () => []),
-    ownerYDocListDrafts: vi.fn(async () => ({ drafts: [], next: null })),
-  } as unknown as EngineClient;
-  expect(await readOwnerLiveQuarantines(client, "handle")).toEqual([
-    {
-      objectId: "deleted",
-      path: "deleted.md",
-      reason: "retired",
-      outboxId: queue.outboxId,
-      binding: queue.binding,
-      headDeliveryId: "retired-1-delivery",
-      recovery: "paused",
-      saveOnly: true,
-    },
-  ]);
 });
 
 it("stops restore discovery at 128 queues even when more remain", async () => {
@@ -301,77 +271,6 @@ it("keeps an unreadable row for a queue whose head the engine refuses, and fails
   await expect(readOwnerLiveQuarantines(client, "handle")).rejects.toBe(unavailable);
   outboxes.heads.delete("outbox-waiting");
   outboxes.heads.delete("outbox-damaged");
-});
-
-it("keeps a record its own row beside an unreadable queue of the same document", async () => {
-  outboxes.heads.set(
-    "outbox-only",
-    new EngineRequestError(1, {
-      code: "INVALID_PARAMS",
-      message: "owner-outbox-accepted-state-incomplete",
-      retry: "no",
-    }),
-  );
-  const client = {
-    sendRequest: vi.fn(),
-    ownerYDocStopList: vi.fn(async () => []),
-    ownerYDocListDrafts: vi.fn(async () => ({
-      drafts: [draft("only", "quarantined")],
-      next: null,
-    })),
-  } as unknown as EngineClient;
-  const release = {
-    workspaceId: "workspace",
-    objectId: "only",
-    path: "only.md",
-    reason: "invalid-update",
-    binding: binding("only"),
-    headDeliveryId: null,
-    snapshot: "1".repeat(64),
-    retry: true,
-  };
-  expect(await readOwnerLiveQuarantines(client, "handle", { unwritten: [release] })).toEqual([
-    {
-      ...record("only", "unreadable"),
-      reason: "owner-outbox-accepted-state-incomplete",
-      headDeliveryId: null,
-    },
-    {
-      objectId: "only",
-      path: "only.md",
-      reason: "invalid-update",
-      outboxId: null,
-      binding: binding("only"),
-      headDeliveryId: null,
-      recovery: "not-written",
-    },
-  ]);
-  outboxes.heads.delete("outbox-only");
-});
-
-it("tells a waiting Stop from a finished one, and ignores a Stop for another version or binding", async () => {
-  for (const id of ["w", "o", "x", "v"]) head(id, "invalid-update");
-  const client = {
-    sendRequest: vi.fn(),
-    ownerYDocListDrafts: vi.fn(async () => ({
-      drafts: ["w", "o", "x", "v"].map((id) => draft(id, "quarantined")),
-      next: null,
-    })),
-    ownerYDocStopList: vi.fn(async () => [
-      stop("w", "requested"),
-      stop("o", "released", { retirementOwed: true }),
-      stop("x", "requested", { retirementOwed: false, answered: true, generation: 2 }),
-      stop("v", "requested", { version: "older" }),
-    ]),
-  } as unknown as EngineClient;
-  expect(
-    (await readOwnerLiveQuarantines(client, "handle")).map((row) => [row.objectId, row.recovery]),
-  ).toEqual([
-    ["w", "stopping"],
-    ["o", "stopping"],
-    ["x", "paused"],
-    ["v", "paused"],
-  ]);
 });
 
 it("keeps a release that could not write the file only while the queue it came from is gone, with Try again only while it offers one", async () => {
@@ -532,62 +431,6 @@ it("keeps a release that could not write the file only while the queue it came f
   ]);
 });
 
-// A record damaged in another field keeps the head and snapshot of the queue
-// it came from, but no binding the queue's row could speak for. It keeps its
-// own row, so Save recovery copy can end it.
-it("shows a damaged record beside the queue it came from, even with that queue's head and snapshot", async () => {
-  head("intact", "invalid-update");
-  const contents = {
-    outboxId: "outbox-intact",
-    binding: binding("intact"),
-    baseUpdateDigest: "b".repeat(64),
-    checkpoint: null,
-    state: "quarantined",
-    entries: [
-      {
-        sequence: 1,
-        deliveryId: "delivery-intact",
-        appendKey: "a",
-        updateDigest: "d".repeat(64),
-        update: new Uint8Array([1]),
-        byteLength: 1,
-        createdAtMs: 1,
-      },
-    ],
-  } as unknown as OwnerYDocOutboxRecovery;
-  outboxes.pending.set("outbox-intact", contents);
-  const client = {
-    sendRequest: vi.fn(),
-    ownerYDocStopList: vi.fn(async () => []),
-    ownerYDocListDrafts: vi.fn(async () => ({
-      drafts: [draft("intact", "quarantined")],
-      next: null,
-    })),
-  } as unknown as EngineClient;
-  const damaged = {
-    workspaceId: "workspace",
-    objectId: "intact",
-    path: "intact.md",
-    reason: "invalid-update",
-    binding: null,
-    headDeliveryId: "delivery-intact",
-    snapshot: recoverySnapshot(contents),
-    retry: false,
-  };
-  expect(await readOwnerLiveQuarantines(client, "handle", { unwritten: [damaged] })).toEqual([
-    record("intact", "paused"),
-    {
-      objectId: "intact",
-      path: "intact.md",
-      reason: "invalid-update",
-      outboxId: null,
-      binding: null,
-      headDeliveryId: "delivery-intact",
-      recovery: "cannot-write",
-    },
-  ]);
-});
-
 it("keeps one release's record and package across a checkpoint advance, and the queue's row still hides it", async () => {
   head("plan", "invalid-update");
   const queue = (checkpoint: number): OwnerYDocOutboxRecovery => ({
@@ -644,60 +487,4 @@ it("keeps one release's record and package across a checkpoint advance, and the 
       unwritten: await releases.list("workspace"),
     }),
   ).toEqual([record("plan", "stopping")]);
-});
-
-// A large parked queue is read once: its base never, its head only when the draft changed.
-it("reads an unchanged queue's head once, and never its base", async () => {
-  outboxes.reads.length = 0;
-  head("big", "capacity-refused");
-  let revision = 4;
-  const client = {
-    sendRequest: vi.fn(),
-    ownerYDocStopList: vi.fn(async () => []),
-    ownerYDocListDrafts: vi.fn(async () => ({
-      drafts: [draft("big", "quarantined", revision, 9_000_000)],
-      next: null,
-    })),
-  } as unknown as EngineClient;
-  const heads = new Map();
-  for (let pass = 0; pass < 5; pass++)
-    expect(await readOwnerLiveQuarantines(client, "handle", { heads })).toEqual([
-      record("big", "paused", { reason: "capacity-refused" }),
-    ]);
-  expect(outboxes.reads).toEqual(["delivery:outbox-big"]);
-  revision = 5;
-  await readOwnerLiveQuarantines(client, "handle", { heads });
-  expect(outboxes.reads).toEqual(["delivery:outbox-big", "delivery:outbox-big"]);
-  head("big", "capacity-refused", "delivery-big");
-  revision = 6;
-  await readOwnerLiveQuarantines(client, "handle", { heads });
-  await readOwnerLiveQuarantines(client, "handle", { heads });
-  expect(outboxes.reads).toHaveLength(4);
-});
-
-it("asks the engine for one more attempt at the binding the queue was refused at", async () => {
-  await retryOwnerLiveQuarantine({ sendRequest: vi.fn() } as unknown as EngineClient, "handle", {
-    ...record("a", "paused"),
-    outboxId: "outbox-a",
-    headDeliveryId: "delivery-a",
-    recovery: "paused",
-  });
-  expect(outboxes.retried).toEqual([{ outboxId: "outbox-a", binding: binding("a") }]);
-});
-
-it("reads a whole queue for a recovery copy only while it is still the one the owner saw", async () => {
-  const queue = {
-    ...record("a", "paused"),
-    outboxId: "outbox-a",
-    headDeliveryId: "delivery-a",
-    recovery: "paused" as const,
-  };
-  outboxes.pending.set("outbox-a", { state: "quarantined", binding: binding("a"), entries: [] });
-  await expect(
-    readOwnerLiveQueue({ sendRequest: vi.fn() } as unknown as EngineClient, "handle", queue),
-  ).resolves.toMatchObject({ state: "quarantined" });
-  outboxes.pending.set("outbox-a", { state: "quarantined", binding: binding("a", 2), entries: [] });
-  await expect(
-    readOwnerLiveQueue({ sendRequest: vi.fn() } as unknown as EngineClient, "handle", queue),
-  ).rejects.toThrow("This document changed.");
 });

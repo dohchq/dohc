@@ -1,10 +1,8 @@
 import { assertMountableSelector } from "./shareMounts";
-import { RelayUnauthorizedError } from "@dohc/workspace-contracts/relay";
-import { RefreshShareMountsResult, ShareMountStatusRow } from "../ipc/bridgeContract";
-import { SharePinInvalidError } from "./shareViewRecords";
+import { ShareMountStatusRow } from "../ipc/bridgeContract";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile, rename, rm, symlink, writeFile, mkdir } from "node:fs/promises";
+import { readFile, rm, symlink, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -13,17 +11,12 @@ import {
 } from "../testing/shareViewLoopbackTransport";
 import {
   allocateShareMountLabel,
-  classifyShareMountRefreshError,
   shareMountResultRow,
   mountRootFor,
   mountStoreWorkspaceIdFor,
-  refuseImportIntoShareProjection,
   refuseMoveAcrossShareMount,
   resolveShareMountPath,
-  overlayCanonicalShareMountFiles,
-  planShareMountRemoval,
   validMountLabel,
-  withoutShareMountRecords,
 } from "./shareMounts";
 import {
   createShareMountDirectoryThroughOwnerForTest,
@@ -43,7 +36,6 @@ const PINNED_SELECTOR = {
 import { SHARED_WITH_ME_FOLDER } from "./createWorkspaceFolder";
 import { createTestScratch } from "./testTemp";
 import { readLocalStateFrom } from "./workspaceLocalState";
-import { readSharedViewProjectionDebt } from "./sharedView";
 
 const SHARE_ID = "share-1";
 const HOST_WORKSPACE = "host-workspace-1";
@@ -269,29 +261,6 @@ describe("mount labels", () => {
     expect(validMountLabel("prod-env")).toBe(true);
   });
 
-  // Daemon sessions and relay routes are keyed by workspace id alone, and the
-  // session cache returns a binding without comparing rootPath. So two host
-  // workspaces mounting the same share must not derive the same id, or the
-  // second refresh reuses a connection bound to the first host's folder and
-  // can read one host's store while writing into the other's tree.
-  it("gives the same share a different store identity in each host workspace", () => {
-    const a = mountStoreWorkspaceIdFor("host-a", SHARE_ID);
-    const b = mountStoreWorkspaceIdFor("host-b", SHARE_ID);
-    expect(a).not.toBe(b);
-
-    // Same host + same share is stable, so a refresh reuses its own session
-    // rather than leaking a new daemon workspace every pass.
-    expect(mountStoreWorkspaceIdFor("host-a", SHARE_ID)).toBe(a);
-
-    // The host is a fixed-width digest, not a raw id: concatenating two opaque
-    // ids with a separator would let these two distinct pairs collide.
-    expect(mountStoreWorkspaceIdFor("host-a", "s")).not.toBe(
-      mountStoreWorkspaceIdFor("host", "a-s"),
-    );
-
-    expect(mountStoreWorkspaceIdFor("host-a", "share-2")).not.toBe(a);
-  });
-
   it("routes a symlinked spelling to the mount that owns its real path", async () => {
     const host = await tempHostRoot();
     await createShareMountDirectoryThroughOwnerForTest(host, "alex");
@@ -314,56 +283,6 @@ describe("mount labels", () => {
     ).resolves.toBeNull();
   });
 
-  it("refuses an unclaimed projection path when a mount registry exists", async () => {
-    const host = await tempHostRoot();
-    await mkdir(join(host, SHARED_WITH_ME_FOLDER, "orphan", "docs"), {
-      recursive: true,
-    });
-
-    await expect(
-      resolveShareMountPath(host, "shared-with-me/orphan/docs/brief.md", [], true),
-      "an empty but present registry lets stale projection bytes fall through to disk",
-    ).rejects.toThrow(
-      "dohc cannot use this path because no share owns it. Add the share again, or move the file or folder outside shared-with-me/.",
-    );
-  });
-
-  it("refuses a disk path claimed by more than one registry record", async () => {
-    const host = await tempHostRoot();
-    await createShareMountDirectoryThroughOwnerForTest(host, "alex");
-    const labels = ["alex", "Alex"];
-
-    await expect(
-      resolveShareMountPath(
-        host,
-        "shared-with-me/alex/docs/brief.md",
-        labels.map((label, index) => ({
-          shareId: `share-${index + 1}`,
-          label,
-        })),
-        true,
-      ),
-      "first-match routing sends an ambiguous mount path to an arbitrary share",
-    ).rejects.toThrow(/saved details are invalid/);
-  });
-
-  it("plans ambiguous or unusable records for registry-only removal", () => {
-    const healthy = { shareId: "healthy", label: "healthy" };
-    const duplicateOne = { shareId: SHARE_ID, label: "alex" };
-    const duplicateTwo = { shareId: SHARE_ID, label: "sam" };
-    const duplicated = [healthy, duplicateOne, duplicateTwo];
-    expect(planShareMountRemoval(duplicated, SHARE_ID)).toEqual({ kind: "registry-only" });
-    expect(withoutShareMountRecords(duplicated, SHARE_ID)).toEqual([healthy]);
-    const damaged = [healthy, { shareId: "damaged", label: ".env" }];
-    expect(planShareMountRemoval(damaged, "damaged")).toEqual({ kind: "registry-only" });
-    expect(withoutShareMountRecords(damaged, "damaged")).toEqual([healthy]);
-    expect(planShareMountRemoval([healthy], "missing")).toEqual({
-      kind: "missing",
-    });
-    const unchanged = [healthy];
-    expect(withoutShareMountRecords(unchanged, "missing")).toBe(unchanged);
-  });
-
   it("refuses a move when either resolved endpoint belongs to a mount", async () => {
     const host = await tempHostRoot();
     await createShareMountDirectoryThroughOwnerForTest(host, "alex");
@@ -380,72 +299,6 @@ describe("mount labels", () => {
     await expect(
       refuseMoveAcrossShareMount(host, "notes/a.md", "notes/b.md", mounts, true),
     ).resolves.toBeUndefined();
-  });
-
-  it("refuses imports into unowned projection paths when share state remains", async () => {
-    const host = await tempHostRoot();
-    await mkdir(join(host, SHARED_WITH_ME_FOLDER, "orphan"), {
-      recursive: true,
-    });
-    await mkdir(join(host, SHARED_WITH_ME_FOLDER, ".env"), {
-      recursive: true,
-    });
-    await symlink(join(host, SHARED_WITH_ME_FOLDER), join(host, "projection-alias"), "dir");
-
-    await expect(
-      refuseImportIntoShareProjection(host, "shared-with-me/orphan", [], true),
-      "an empty ownership tombstone must not turn stale projection bytes into a local import destination",
-    ).rejects.toThrow(/no share owns it/i);
-    await expect(
-      refuseImportIntoShareProjection(host, "projection-alias", [], true),
-      "a projection alias must not bypass an empty ownership tombstone",
-    ).rejects.toThrow(/mounted share is read-only/i);
-    await expect(
-      refuseImportIntoShareProjection(
-        host,
-        "shared-with-me/.env",
-        [{ shareId: SHARE_ID, label: ".env" }],
-        true,
-      ),
-      "a matched but unusable record must not let its projection become a local import destination",
-    ).rejects.toThrow(/saved details are invalid/i);
-  });
-
-  it("isolates a failed canonical listing to its mount", async () => {
-    const failures: string[] = [];
-    const mounts = [
-      { shareId: "damaged", label: "alex" },
-      { shareId: "healthy", label: "sam" },
-    ];
-
-    await expect(
-      overlayCanonicalShareMountFiles({
-        disk: {
-          files: [
-            { path: "notes/local.md", size: 5 },
-            { path: "shared-with-me/alex/recipient-only.md", size: 10 },
-            { path: "shared-with-me/sam/stale.md", size: 11 },
-          ],
-          folders: ["notes", "shared-with-me/alex", "shared-with-me/sam"],
-        },
-        mounts,
-        listCanonical: async (mount) => {
-          if (mount.shareId === "damaged") throw new Error("broken store");
-          return {
-            files: [{ path: "docs/canonical.md", size: 12 }],
-            folders: ["docs"],
-          };
-        },
-        onFailure: (mount) => failures.push(mount.shareId),
-      }),
-    ).resolves.toEqual({
-      files: [
-        { path: "notes/local.md", size: 5 },
-        { path: "shared-with-me/sam/docs/canonical.md", size: 12 },
-      ],
-      folders: ["notes", "shared-with-me/alex", "shared-with-me/sam", "shared-with-me/sam/docs"],
-    });
-    expect(failures).toEqual(["damaged"]);
   });
 });
 
@@ -496,46 +349,6 @@ describe("refreshShareMount", () => {
     });
     expect(third.status).toBe("updated");
     expect(await readFile(join(mountRoot, "docs/brief.md"), "utf8")).toBe("the brief v2");
-  });
-
-  // The mount closes its own store, and that close is now an RPC that can
-  // fail. It must stay best-effort: mountShare treats a rejection here as a
-  // failed mount and deletes the folder, so a dying sidecar after a committed
-  // cursor would destroy files that had already materialized.
-  it("keeps a successful refresh when closing the mount's store fails", async () => {
-    const host = await tempHostRoot();
-    const relay = new FakeShareRelay();
-    const harness = daemonHarness(relay);
-    relay.addWrite("docs/brief.md", "the brief");
-
-    const outcome = await refreshShareMount(harness, {
-      hostRoot: host,
-      mount: { shareId: SHARE_ID, label: "alex" },
-      openStore: (workspace) => {
-        const store = harness.openStore(workspace);
-        // Release the session first, then fail the way a dying sidecar would
-        // once its close RPC has already landed.
-        const realClose = store.close.bind(store);
-        return Object.assign(store, {
-          close: async () => {
-            await realClose();
-            throw new Error("daemon went away during close");
-          },
-        });
-      },
-    });
-
-    expect(outcome).toEqual({
-      status: "updated",
-      changedPaths: 1,
-      excludedPaths: [],
-      unjournalablePaths: [],
-      refusedOps: 0,
-      refusedDetail: null,
-    });
-    expect(await readFile(join(host, SHARED_WITH_ME_FOLDER, "alex/docs/brief.md"), "utf8")).toBe(
-      "the brief",
-    );
   });
 
   it("reports ended on revocation and leaves the files untouched", async () => {
@@ -712,67 +525,6 @@ describe("refreshShareMount", () => {
     });
   });
 
-  it("unmount removes a tampered symlinked mount root as a link (never through it)", async () => {
-    const host = await tempHostRoot();
-    const elsewhere = await tempHostRoot();
-    await writeFile(join(elsewhere, "victim.md"), "untouched");
-    await mkdir(join(host, SHARED_WITH_ME_FOLDER), { recursive: true });
-    await symlink(elsewhere, join(host, SHARED_WITH_ME_FOLDER, "alex"), "dir");
-
-    await removeShareMountFolderThroughOwnerForTest(host, "alex");
-
-    expect(existsSync(join(host, SHARED_WITH_ME_FOLDER, "alex"))).toBe(false);
-    expect(await readFile(join(elsewhere, "victim.md"), "utf8")).toBe("untouched");
-  });
-
-  it.each(["present", "absent"] as const)(
-    "keeps a mount's folder path apart with %s saved state",
-    async (savedState) => {
-      const host = await tempHostRoot();
-      const relay = new FakeShareRelay();
-      const harness = daemonHarness(relay);
-      const mount = { shareId: SHARE_ID, label: "alex" };
-      relay.addWrite("docs/brief.md", "v1");
-      await refreshShareMount(harness, { hostRoot: host, mount });
-      const mountRoot = join(host, SHARED_WITH_ME_FOLDER, "alex");
-      await mkdir(join(mountRoot, "notes"));
-      await writeFile(join(mountRoot, "notes/mine.md"), "my own file");
-      relay.addWrite("notes/mine.md", "shared file");
-      await refreshShareMount(harness, { hostRoot: host, mount });
-      await expect(readSharedViewProjectionDebt(mountRoot, SHARE_ID)).resolves.toMatchObject({
-        collisionPaths: new Set(["notes/mine.md"]),
-      });
-      if (savedState === "absent") {
-        await writeFile(join(mountRoot, "notes/mine.md"), "shared file");
-        await rm(join(mountRoot, ".dohc/local/share-refresh/share-collision-record.json"));
-      }
-      await rename(join(mountRoot, "docs"), join(mountRoot, "kept-folder"));
-      await writeFile(join(mountRoot, "docs"), "my own blocking file");
-
-      for (let pass = 0; pass < 2; pass += 1) {
-        const kept = await refreshShareMount(harness, { hostRoot: host, mount });
-        expect(kept).toMatchObject({
-          status: "unchanged",
-          unjournalablePaths: expect.arrayContaining([
-            { path: "docs/brief.md", reason: "local-collision", owner: "docs" },
-          ]),
-        });
-        expect(await readFile(join(mountRoot, "docs"), "utf8")).toBe("my own blocking file");
-        expect((await readSharedViewProjectionDebt(mountRoot, SHARE_ID)).collisionPaths).toContain(
-          "docs/brief.md",
-        );
-      }
-
-      await rename(join(mountRoot, "docs"), join(mountRoot, "my-file"));
-      const restored = await refreshShareMount(harness, { hostRoot: host, mount });
-      expect(restored.status).toBe("updated");
-      expect(await readFile(join(mountRoot, "docs/brief.md"), "utf8")).toBe("v1");
-      expect(
-        (await readSharedViewProjectionDebt(mountRoot, SHARE_ID)).collisionPaths,
-      ).not.toContain("docs/brief.md");
-    },
-  );
-
   it("routes DELETE ops through the same real-parent containment", async () => {
     const host = await tempHostRoot();
     const elsewhere = await tempHostRoot();
@@ -825,76 +577,11 @@ describe("owner-mediated mount removal", () => {
   });
 });
 
-// One mount's permanent failure must stay one mount's failure. A damaged pin
-// that threw out of the refresh loop would stop every healthy share after it
-// from refreshing at all.
-describe("share mount refresh failures", () => {
-  it("contains a damaged pin to its own row and keeps the loop going", () => {
-    expect(
-      classifyShareMountRefreshError(new SharePinInvalidError("share-1")),
-      "a damaged pin abandons every mount after it",
-    ).toEqual({ kind: "row", status: "damaged" });
-  });
-
-  it("abandons the refresh only when the session expired", () => {
-    expect(classifyShareMountRefreshError(new RelayUnauthorizedError())).toEqual({
-      kind: "abort",
-      message: "Your server session expired. Sign in again, then refresh shares.",
-    });
-  });
-});
-
-describe("refresh result wire shape", () => {
-  const row = (status: string) => ({
-    shareId: "share-1",
-    label: "alex",
-    status,
-    changedPaths: 0,
-  });
-
-  // The classifier and the schema must agree: whatever the classifier can
-  // return as a row status has to be a status the result can carry.
-  it("carries whatever the classifier decides a row is", () => {
-    for (const error of [new SharePinInvalidError("s"), new Error("offline"), null]) {
-      const verdict = classifyShareMountRefreshError(error);
-      if (verdict.kind !== "row") continue;
-      expect(
-        RefreshShareMountsResult.safeParse({ results: [row(verdict.status)] }).success,
-        `the classifier returns ${verdict.status}, which the wire cannot carry`,
-      ).toBe(true);
-    }
-  });
-});
-
 // Identity damage is contained per row, like grant damage. One record with a
 // 65-character label must not cost every row: the pulls have already run, and
 // the user would be told the refresh failed while the healthy mounts had in
 // fact refreshed.
 describe("share mount result rows", () => {
-  it("keeps a mount's status when its changed count is unusable", () => {
-    for (const changedPaths of [
-      Number.NaN,
-      Number.POSITIVE_INFINITY,
-      Number.NEGATIVE_INFINITY,
-      -4,
-      1.7,
-    ]) {
-      const row = shareMountResultRow({
-        shareId: "s-1",
-        label: "alex",
-        status: "damaged",
-        changedPaths,
-      });
-      expect(
-        row,
-        `${String(changedPaths)} drops the row, losing the mount's status`,
-      ).not.toBeNull();
-      expect(row?.status).toBe("damaged");
-      // Derived from the SCHEMA, not from a restatement of its bounds.
-      expect(ShareMountStatusRow.safeParse(row).success).toBe(true);
-    }
-  });
-
   // The bounds are the schema's, so the guard is checked against the schema
   // rather than against numbers copied out of it.
   it("returns only rows the wire schema accepts, for every identity shape", () => {

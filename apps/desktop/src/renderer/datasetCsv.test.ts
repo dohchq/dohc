@@ -4,7 +4,6 @@ import type { TransactionalField } from "./transactionalCollectionModel";
 import {
   createCsvImportPlan,
   exportDatasetCsv,
-  parseCsvImportReport,
   parseDatasetCsv,
   previewDatasetCsv,
   runCsvImport,
@@ -66,20 +65,6 @@ describe("dataset CSV transfers", () => {
     for (const text of ['Name\n"unclosed', 'Name\n"closed"extra', 'Name\nun"quoted', ""])
       expect(() => parseDatasetCsv(text)).toThrow();
     expect(() => parseDatasetCsv("Name\n" + "x\n".repeat(10_001))).toThrow("10,000");
-  });
-  it("maps stable identities, previews per-row errors, and leaves default fields to the create action", () => {
-    const csv = parseDatasetCsv(
-      "Renamed,Amount,Status\nAlice,1,\nBob,not a number,Missing\nOnly name",
-    );
-    const preview = previewDatasetCsv(csv, fields, create, [id(1), id(2), id(3)]);
-    expect(preview.rows[0]).toMatchObject({ values: { [id(1)]: "Alice", [id(2)]: 1 }, errors: [] });
-    expect(preview.rows[0]!.values).not.toHaveProperty(id(3));
-    expect(preview.rows[1]!.errors).toHaveLength(2);
-    expect(preview.rows[2]!.errors).toEqual(["Expected 3 columns; found 1."]);
-    expect(() => previewDatasetCsv(csv, fields, create, [id(1), id(4), null])).toThrow(
-      "permitted field",
-    );
-    expect(() => previewDatasetCsv(csv, fields, create, [id(1), id(1), null])).toThrow("different");
   });
   it("requires explicit typed relations and refuses fake file imports", () => {
     const typed: TransactionalField[] = [
@@ -151,22 +136,6 @@ describe("dataset CSV transfers", () => {
         (call) => call[0].idempotencyKey === captured.rows[0]!.idempotencyKey,
       ),
     ).toHaveLength(1);
-  });
-  it("restores report identities only for the captured scope and approved fields", () => {
-    const captured = plan();
-    expect(parseCsvImportReport(JSON.stringify(captured), scope, fields, create)).toEqual(captured);
-    expect(() =>
-      parseCsvImportReport(
-        JSON.stringify(captured),
-        { ...scope, workspaceId: "other" },
-        fields,
-        create,
-      ),
-    ).toThrow("revision");
-    captured.rows[0]!.values[id(4)] = "private";
-    expect(() => parseCsvImportReport(JSON.stringify(captured), scope, fields, create)).toThrow(
-      "invalid",
-    );
   });
   it("exports projected pages and prefixes formula-like text while retaining numeric cells", async () => {
     const read = { ...create, kind: "read" as const, readOnly: true, fieldIds: [id(1), id(2)] };

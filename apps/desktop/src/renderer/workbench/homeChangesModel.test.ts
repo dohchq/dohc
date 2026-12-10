@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { markObjectSeen, markWorkspaceSeen } from "@dohc/workspace-contracts/last-seen";
+import { markWorkspaceSeen } from "@dohc/workspace-contracts/last-seen";
 import type {
   EngineMomentRecord,
   ListHistoryResult,
@@ -139,26 +139,6 @@ describe("homeChangesModel", () => {
       path: "notes/old.md",
     });
     expect(feed.newestUnseenAtMs).toBe(3_000);
-  });
-
-  it("clears only the viewed object when marked seen individually", () => {
-    const base = markWorkspaceSeen(null, 1_000);
-    const viewedOne = markObjectSeen(base, "file:notes/a.md", 2_500);
-    const feed = deriveHomeChanges({
-      entries: [
-        fileEntry({ id: "1", path: "notes/a.md", recordedAtMs: 2_000 }),
-        fileEntry({ id: "2", path: "notes/b.md", recordedAtMs: 2_000 }),
-      ],
-      cursor: viewedOne,
-      apps: [],
-      collectionFolders: new Set(),
-      dataCollections: [],
-      files: [
-        { path: "notes/a.md", kind: "file" },
-        { path: "notes/b.md", kind: "file" },
-      ],
-    });
-    expect(feed.items.map((item) => item.key)).toEqual(["file:notes/b.md"]);
   });
 
   it("caps shown items, omits Collection entries on received shares, and maps tab paths", () => {

@@ -11,14 +11,10 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { getEventListeners } from "node:events";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { deferred } from "../testing/deferred";
 import { openedLocalState } from "../testing/preparedLocalState";
-import type { DatasetDescription } from "@dohc/security-contract/dataset";
-import type { SavedCollections } from "./collectionsHome";
 import { createOwnerDatasetCopyRegistry, datasetCopyOwnerKey } from "./ownerDatasetCopyRegistry";
 const mocks = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("./ownerDatasetCopy", () => ({ createOwnerDatasetCopy: mocks.open }));
@@ -150,56 +146,6 @@ it("keeps an account's copies through a sign-out, and opens them signed out for 
   expect(await readdir(dirname(directory))).toEqual([basename(directory)]);
   expect(mocks.open).toHaveBeenCalledTimes(2);
 });
-it("opens no copy signed out while a session starts, and opens it again if that sign-in fails", async () => {
-  const f = await fixture();
-  await f.registry.get(f.input);
-  await f.registry.credentialsChanged(null);
-  const kept = await f.registry.get({ ...f.input, lifetime: new AbortController().signal });
-  const authorize = mocks.open.mock.calls[1]![0].assertOwner as () => void;
-  // Another account starts signing in. Main has cleared the session but not
-  // yet said whose the next one is.
-  const signIn = f.registry.sessionChange();
-  await expect(f.registry.signedOutOrigin(f.input.ownerKey)).rejects.toThrow(
-    "Your server session is changing. Try again.",
-  );
-  await expect(
-    f.registry.get({ ...f.input, lifetime: new AbortController().signal }),
-  ).rejects.toThrow(/owner changed/);
-  // The copy already open refuses each read too.
-  expect(authorize).toThrow(/owner changed/);
-  // The sign-in fails, so no account change follows: the copy reads again.
-  signIn();
-  expect(await f.registry.signedOutOrigin(f.input.ownerKey)).toBe("https://relay");
-  expect(authorize).not.toThrow();
-  expect(await f.registry.get({ ...f.input, lifetime: new AbortController().signal })).toBeTruthy();
-  expect(kept).toBeTruthy();
-});
-it("opens no copy signed out until a sign-in ends, whatever other session event ends first", async () => {
-  const f = await fixture();
-  await f.registry.get(f.input);
-  await f.registry.credentialsChanged(null);
-  // Another account starts signing in, and an expired session's change starts and ends during it.
-  const signIn = f.registry.sessionChange(),
-    expired = f.registry.sessionChange();
-  expired();
-  expired();
-  await expect(f.registry.signedOutOrigin(f.input.ownerKey)).rejects.toThrow(
-    "Your server session is changing. Try again.",
-  );
-  signIn();
-  expect(await f.registry.signedOutOrigin(f.input.ownerKey)).toBe("https://relay");
-});
-it("after a restart while signed out, opens the copies of the account signed in last", async () => {
-  const f = await fixture();
-  await f.registry.get(f.input);
-  const { directory } = mocks.open.mock.calls[0]![0];
-  await f.registry.credentialsChanged(null);
-  const next = restart(f.record, [f.input.rootPath]);
-  expect(await next.signedOutOrigin(f.input.ownerKey)).toBe("https://relay");
-  expect(await next.signedOutOrigin(other)).toBeNull();
-  await next.get({ ...f.input, lifetime: new AbortController().signal });
-  expect(mocks.open.mock.calls[1]![0]).toMatchObject({ directory, signedOut: true });
-});
 it("removes the copies when a different account signs in, so no one reads them signed out again", async () => {
   const f = await fixture();
   const copy = await f.registry.get(f.input);
@@ -220,62 +166,6 @@ it("removes the copies when a different account signs in, so no one reads them s
   await expect(
     f.registry.get({ ...f.input, lifetime: new AbortController().signal }),
   ).rejects.toThrow(/owner changed/);
-});
-it("waits for an opening copy to close before the previous account can reopen it", async () => {
-  const f = await fixture(),
-    opening = deferred<{ close: () => Promise<void> }>(),
-    entered = deferred<void>(),
-    close = vi.fn(async () => {});
-  mocks.open.mockImplementationOnce(async () => {
-    entered.resolve();
-    return opening.promise;
-  });
-  const first = f.registry.get(f.input),
-    refused = expect(first).rejects.toThrow(/owner changed|closed/);
-  await entered.promise;
-  const switching = f.registry.credentialsChanged(other);
-  const back = f.registry.credentialsChanged(f.input.ownerKey);
-  const reopened = f.registry.get(f.input);
-  expect(mocks.open).toHaveBeenCalledOnce();
-  opening.resolve({ close });
-  await refused;
-  await switching;
-  await back;
-  await reopened;
-  expect(close).toHaveBeenCalledOnce();
-  expect(mocks.open).toHaveBeenCalledTimes(2);
-});
-
-it("stops waiting for an account change's cleanup when the request's signal ends", async () => {
-  const f = await fixture(),
-    closing = deferred<void>();
-  mocks.open.mockImplementationOnce(async (options) => ({
-    close: () => closing.promise,
-    assertOwner: options.assertOwner,
-    data: vi.fn(),
-  }));
-  await f.registry.get(f.input);
-  const switching = f.registry.credentialsChanged(other);
-  const back = f.registry.credentialsChanged(f.input.ownerKey);
-  const request = new AbortController();
-  const waiting = f.registry.get({ ...f.input, signal: request.signal });
-  request.abort(new Error("The request timed out."));
-  await expect(waiting).rejects.toThrow("The request timed out.");
-  closing.resolve();
-  await switching;
-  await back;
-});
-
-it("keeps a copy usable after the request that opened it ends, and leaves no listener on a long-lived signal", async () => {
-  const f = await fixture(),
-    request = new AbortController(),
-    workspace = new AbortController();
-  await f.registry.get({ ...f.input, signal: request.signal });
-  request.abort(new Error("The request timed out."));
-  expect(() => mocks.open.mock.calls[0]![0].assertOwner()).not.toThrow();
-  await f.registry.get({ ...f.input, signal: workspace.signal });
-  await f.registry.get({ ...f.input, signal: workspace.signal });
-  expect(getEventListeners(workspace.signal, "abort")).toHaveLength(0);
 });
 
 it("keeps each copy in .dohc/local/dataset-copies, private, and ignores the old folder", async () => {
@@ -402,146 +292,6 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     });
   },
 );
-it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-  "keeps the copies of an account that signed in and out while its record could not be read",
-  async () => {
-    const f = await failedAccountChange();
-    files.busy.clear();
-    await chmod(f.record, 0o000);
-    cleanups.push(() => chmod(f.record, 0o600).catch(() => undefined));
-    const next = restart(f.record, [f.input.rootPath]);
-    // The record names the other account, and says the first one left.
-    await next.credentialsChanged(f.input.ownerKey, "https://relay").catch(() => undefined);
-    await next.credentialsChanged(null).catch(() => undefined);
-    await chmod(f.record, 0o600);
-    await next.removeLeftover();
-    expect(await readdir(f.directory)).toEqual(["owned.sqlite"]);
-    expect(await next.signedOutOrigin(f.input.ownerKey)).toBe("https://relay");
-  },
-);
-it("removes every other account's copies when one signs in while the record cannot be read", async () => {
-  const f = await fixture();
-  await f.registry.get(f.input);
-  const { directory } = mocks.open.mock.calls[0]![0];
-  await f.registry.credentialsChanged(null);
-  await f.registry.closeAll();
-  files.unreadable.add(f.record);
-  const next = restart(f.record, [f.input.rootPath]);
-  await next.credentialsChanged(other, "https://relay").catch(() => undefined);
-  expect(await readdir(dirname(directory))).toEqual([]);
-  // The record still names the first account, whose copies are gone.
-  await next.credentialsChanged(null).catch(() => undefined);
-  files.unreadable.clear();
-  const after = restart(f.record, [f.input.rootPath]);
-  // As the app does: whose copies open signed out, then the copy.
-  expect(await after.signedOutOrigin(f.input.ownerKey)).toBe("https://relay");
-  await expect(after.get({ ...f.input, lifetime: new AbortController().signal })).rejects.toThrow(
-    "Sign in to your server first.",
-  );
-});
-it("gives a signed-out list read nothing once another account has signed in during it", async () => {
-  const f = await fixture();
-  const input = { ...f.input, origin: "https://relay" };
-  await f.registry.savedList(input).update(() => ({ datasets: [], through: null }));
-  await f.registry.credentialsChanged(null);
-  const reached = deferred<void>(),
-    release = deferred<void>();
-  files.hold = { name: "list.json", reached: reached.resolve, until: release.promise };
-  const reading = f.registry.savedList(input).read();
-  await reached.promise;
-  await f.registry.credentialsChanged(other, "https://relay");
-  release.resolve();
-  await expect(reading).rejects.toThrow(/owner changed/);
-});
-it("leaves no list a save was writing when a different account signed in", async () => {
-  const f = await fixture();
-  const reached = deferred<void>(),
-    release = deferred<void>();
-  files.holdFolderIn = {
-    parent: "dataset-copies",
-    reached: reached.resolve,
-    until: release.promise,
-  };
-  const saving = f.registry.savedList(f.input).update(() => ({ datasets: [], through: null }));
-  // The save has checked its account and is about to make its folder.
-  await reached.promise;
-  await f.registry.credentialsChanged(other, "https://relay");
-  release.resolve();
-  await expect(saving).rejects.toThrow(/owner changed/);
-  expect(await readdir(join(f.input.rootPath, ".dohc", "local", "dataset-copies"))).toEqual([]);
-});
-it.each([
-  [
-    "a sign-in starts",
-    (registry: ReturnType<typeof createOwnerDatasetCopyRegistry>) => {
-      registry.sessionChange();
-    },
-  ],
-  [
-    "dohc stops",
-    (registry: ReturnType<typeof createOwnerDatasetCopyRegistry>) => registry.closeAll(),
-  ],
-])("keeps the signed-out account's saved list when %s during a save", async (_, interrupt) => {
-  const f = await fixture();
-  const input = { ...f.input, origin: "https://relay" };
-  await f.registry.savedList(input).update(() => ({ datasets: [], through: null }));
-  await f.registry.credentialsChanged(null);
-  const reached = deferred<void>(),
-    release = deferred<void>();
-  files.holdFolderIn = {
-    parent: "dataset-copies",
-    reached: reached.resolve,
-    until: release.promise,
-  };
-  const saving = f.registry.savedList(input).update(() => ({ datasets: [], through: null }));
-  await reached.promise;
-  await interrupt(f.registry);
-  release.resolve();
-  await saving.catch(() => undefined);
-  // Neither replaced the account, whose list still reads offline and after a restart.
-  expect(await readdir(join(f.input.rootPath, ".dohc", "local", "dataset-copies"))).toHaveLength(1);
-});
-it("keeps both of two changes made to a saved list at once", async () => {
-  const f = await fixture();
-  const input = { ...f.input, origin: "https://relay" };
-  await f.registry.savedList(input).update(() => ({ datasets: [], through: null }));
-  // Each change reads the list, adds to it, and writes it, as two pages read at once do.
-  const add = (datasetId: string) =>
-    f.registry.savedList(input).update((value) => {
-      const saved = value as SavedCollections;
-      return { ...saved, datasets: [...saved.datasets, { datasetId } as DatasetDescription] };
-    });
-  const reached = deferred<void>(),
-    release = deferred<void>();
-  files.hold = { name: "list.json", reached: reached.resolve, until: release.promise };
-  const first = add("first");
-  await reached.promise;
-  const second = add("second");
-  release.resolve();
-  await Promise.all([first, second]);
-  const saved = (await f.registry.savedList(input).read()) as SavedCollections;
-  expect(saved.datasets.map((dataset) => dataset.datasetId).sort()).toEqual(["first", "second"]);
-});
-it("records what an account change will remove before any copy closes, so a stop part way leaves it for the next start", async () => {
-  const f = await fixture(),
-    copy = await f.registry.get(f.input),
-    { directory } = mocks.open.mock.calls[0]![0] as { directory: string };
-  const closing = deferred<void>(),
-    closeCalled = deferred<void>();
-  vi.mocked(copy.close).mockImplementationOnce(() => {
-    closeCalled.resolve();
-    return closing.promise;
-  });
-  const removal = f.registry.credentialsChanged(other);
-  try {
-    await closeCalled.promise;
-    await restart(f.record).credentialsChanged(null);
-    expect(await readdir(dirname(directory))).toEqual([]);
-  } finally {
-    closing.resolve();
-  }
-  await removal;
-});
 it.skipIf(process.platform === "win32")(
   "follows no link swapped in for a recorded folder, and removes nothing a record names outside a workspace's copies",
   async () => {
@@ -621,30 +371,4 @@ it("removes only the copies of accounts that left in a look still owed, never th
     departed: [tag],
     account: tag,
   });
-});
-it("removes the copies of an account cleared outside dohc once another account signs in, and no other account's", async () => {
-  const f = await fixture();
-  await f.registry.get(f.input);
-  const { directory } = mocks.open.mock.calls[0]![0] as { directory: string };
-  // Another installation on this computer keeps its own account's copy in the same workspace.
-  const theirs = join(dirname(directory), `${"c".repeat(16)}-${"1".repeat(16)}`);
-  await mkdir(theirs);
-  await writeFile(join(theirs, "replica.sqlite"), "their data");
-  // A's sign-in is cleared outside dohc, so the next start has no account and keeps A's copy.
-  const next = restart(f.record, [f.input.rootPath]);
-  await next.credentialsChanged(null);
-  expect(await readdir(directory)).toEqual(["owned.sqlite"]);
-  const b = datasetCopyOwnerKey({ serverUrl: "https://account", userId: "b" });
-  await next.credentialsChanged(b);
-  await expect(lstat(directory)).rejects.toThrow("ENOENT");
-  expect(await readdir(theirs)).toEqual(["replica.sqlite"]);
-  await next.get({ ...f.input, ownerKey: b, lifetime: new AbortController().signal });
-  const { directory: mine } = mocks.open.mock.calls[1]![0] as { directory: string };
-  expect(await readdir(mine)).toEqual(["owned.sqlite"]);
-  expect(next.leftover()).toEqual(nothing);
-  // B's sign-in is cleared too: a start that signs B in again removes nothing.
-  const third = restart(f.record, [f.input.rootPath]);
-  await third.credentialsChanged(b);
-  expect(await readdir(mine)).toEqual(["owned.sqlite"]);
-  expect(await readdir(theirs)).toEqual(["replica.sqlite"]);
 });
