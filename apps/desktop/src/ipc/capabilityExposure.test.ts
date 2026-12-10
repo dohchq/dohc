@@ -14,7 +14,7 @@ import { CAPABILITIES } from "@dohc/workspace-contracts/capabilities";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { CHANNELS } from "./channels";
-import { SetAppPinnedPayload } from "./bridgeContract";
+import { SetAppPinnedPayload, windowEvents } from "./bridgeContract";
 import type { OperationDefinition } from "./operationTable";
 import { OPERATION_TABLES } from "./operationTables";
 import mainIpc from "./ipcExposure.main.json";
@@ -72,9 +72,10 @@ function assertAdmission(
 
 describe("main inventories", () => {
   it("preserves every IPC wire name", () => {
-    expect([...Object.values(CHANNELS), ...rows.map((row) => row.channel)].sort()).toEqual(
-      [...mainIpc.names].sort(),
-    );
+    const eventChannels = Object.values(windowEvents).map((row) => row.channel);
+    expect(
+      [...Object.values(CHANNELS), ...eventChannels, ...rows.map((row) => row.channel)].sort(),
+    ).toEqual([...mainIpc.names].sort());
   });
   // Admission and the wire names hold the rest of these rows' facts.
   it("words each workspace-switch refusal", () => {

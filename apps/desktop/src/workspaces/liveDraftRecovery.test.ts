@@ -1175,37 +1175,26 @@ it("recovery text matches the witnessed settled artifact, including frontmatter 
 
 // The capture sets a deleted file's text aside, and removes the
 // draft once a save writes the file. Notices follows through one event.
-it("tells only the workspace's windows after a write and a removal, and nothing after a failure", async () => {
+it("reports a change after a write and a removal, and nothing after a failure", async () => {
   const directory = await mkdtemp(join(tmpdir(), "dohc-draft-events-"));
   directories.push(directory);
-  const sent: string[] = [];
-  const window = (name: string) => ({
-    webContents: {
-      name,
-      isDestroyed: () => false,
-      send: (channel: string, payload: unknown) => {
-        sent.push(`${name} ${channel} ${JSON.stringify(payload)}`);
-      },
-    },
-  });
-  const store = workspaceDraftStore(directory, "workspace", {
-    all: () => [window("this"), window("other")],
-    workspaceIdOf: (contents) => (contents.name === "this" ? "workspace" : "other-workspace"),
+  let changes = 0;
+  const store = workspaceDraftStore(directory, "workspace", () => {
+    changes += 1;
   });
   const doc = new Y.Doc();
   doc.getText("plainText").insert(0, "first");
   const draft = { path: "notes/a.md", objectId: "object", contentKind: "plaintext" as const, doc };
-  const event = 'this desktop:live-draft-recovery-changed {"workspaceId":"workspace"}';
 
   const first = await store.preserveUnsentState({ ...draft, reason: "deleted" });
-  expect(sent).toEqual([event]);
+  expect(changes).toBe(1);
   expect(
     (await listLiveDraftRecovery(directory, "workspace")).map((record) => record.reason),
   ).toEqual(["deleted"]);
   const second = await store.preserveUnsentState({ ...draft, reason: "deleted" });
   expect(second.split(":")[0]).toBe(first.split(":")[0]);
   await store.discardUnsentState(first);
-  expect(sent).toEqual([event, event]);
+  expect(changes).toBe(2);
   expect(
     (await listLiveDraftRecovery(directory, "workspace")).map((record) => record.text),
   ).toEqual(["first"]);
@@ -1215,10 +1204,10 @@ it("tells only the workspace's windows after a write and a removal, and nothing 
   await expect(store.preserveUnsentState({ ...draft, path: ".env" })).rejects.toThrow(
     "cannot enter draft recovery",
   );
-  expect(sent).toEqual([event, event]);
+  expect(changes).toBe(2);
 
   await store.discardUnsentState(second);
-  expect(sent).toEqual([event, event, event]);
+  expect(changes).toBe(3);
   expect(await listLiveDraftRecovery(directory, "workspace")).toEqual([]);
 });
 

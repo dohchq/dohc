@@ -1640,10 +1640,7 @@ describe("workspaceEngineCapture batch capture", () => {
       { code: "INVALID_PARAMS", message: "conflict-stale-target", retry: "no" },
       undefined,
     );
-    const store = workspaceDraftStore(draftDirectory, WORKSPACE_ID, {
-      all: () => [],
-      workspaceIdOf: () => undefined,
-    });
+    const store = workspaceDraftStore(draftDirectory, WORKSPACE_ID, () => {});
     const preserveUnsentState = vi.fn(store.preserveUnsentState);
     let refusals = 1;
     const retry = {

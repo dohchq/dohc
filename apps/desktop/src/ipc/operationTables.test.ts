@@ -53,6 +53,28 @@ it("refuses a declared channel that repeats a CHANNELS entry", async () => {
   );
 });
 
+it("refuses a declared channel that repeats a window event's channel", async () => {
+  vi.resetModules();
+  vi.doMock("@dohc/workspace-contracts/links-declarations", async (importOriginal) => {
+    const { LINKS_DECLARATIONS: declarations } = await importOriginal<{
+      LINKS_DECLARATIONS: typeof LINKS_DECLARATIONS;
+    }>();
+    const { linksEdges } = declarations;
+    return {
+      LINKS_DECLARATIONS: {
+        ...declarations,
+        linksEdges: {
+          ...linksEdges,
+          ipc: { ...linksEdges.ipc, channel: "desktop:notices-changed" },
+        },
+      },
+    };
+  });
+  await expect(import("./operationTables")).rejects.toThrow(
+    "desktop:notices-changed is declared twice.",
+  );
+});
+
 function renameLinksEdges(name: string) {
   vi.resetModules();
   vi.doMock("@dohc/workspace-contracts/links-declarations", async (importOriginal) => {

@@ -18,6 +18,7 @@ import {
   type PressCaller,
 } from "./automationButtonsIpc";
 import { JOINED_BY_ANOTHER_ACCOUNT } from "./joinedAccountWords";
+import { windowEvents } from "./bridgeContract";
 import { CHANNELS } from "./channels";
 import { createRemoteDatasetData } from "../workspaces/remoteDataset";
 
@@ -305,7 +306,7 @@ function fixture(
     inspectionAccount: async () => account,
     joinedByAnotherAccount: () => otherAccount,
     inspectionChanged: () =>
-      window.send(CHANNELS.collectionAutomationsChanged, { workspaceId: WORKSPACE_ID }),
+      window.send(windowEvents.collectionAutomationsChanged.channel, { workspaceId: WORKSPACE_ID }),
     serverCollection: async () =>
       serverRelay === null
         ? null
@@ -387,7 +388,7 @@ function fixture(
   const credentialsChanged = (next: string | null) => {
     account = next;
     refreshSharedButtonInspections(presses.clearInspections, [WORKSPACE_ID], (workspaceId) =>
-      window.send(CHANNELS.collectionAutomationsChanged, { workspaceId }),
+      window.send(windowEvents.collectionAutomationsChanged.channel, { workspaceId }),
     );
   };
   return {
@@ -456,7 +457,7 @@ describe("dataset operations from shared document buttons", () => {
     // The open table re-lists only on this event, as CollectionPage does.
     vi.spyOn(f.window, "send").mockImplementation((channel, payload) => {
       f.window.sent.push({ channel, payload });
-      if (channel === CHANNELS.collectionAutomationsChanged)
+      if (channel === windowEvents.collectionAutomationsChanged.channel)
         void Promise.resolve(f.call(CHANNELS.listAutomationButtons, {})).then((result) => {
           shown = result;
         });
@@ -467,7 +468,7 @@ describe("dataset operations from shared document buttons", () => {
     );
     expect(f.relayInspect).toHaveBeenCalledOnce();
     expect(f.window.sent[0]).toEqual({
-      channel: CHANNELS.collectionAutomationsChanged,
+      channel: windowEvents.collectionAutomationsChanged.channel,
       payload: { workspaceId: WORKSPACE_ID },
     });
   });
@@ -675,7 +676,10 @@ describe("dataset operations from shared document buttons", () => {
     );
     await vi.waitFor(() =>
       expect(f.window.sent).toEqual([
-        { channel: CHANNELS.collectionAutomationsChanged, payload: { workspaceId: WORKSPACE_ID } },
+        {
+          channel: windowEvents.collectionAutomationsChanged.channel,
+          payload: { workspaceId: WORKSPACE_ID },
+        },
       ]),
     );
     await expect(f.call(CHANNELS.listAutomationButtons, {})).resolves.toMatchObject({

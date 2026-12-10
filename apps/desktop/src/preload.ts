@@ -30,7 +30,7 @@ import { machineProfileFromArgv } from "./window/machineProfile";
 import { shareCopyOperations } from "./ipc/shareCopyOperations";
 import { accessOperations } from "./ipc/accessOperations";
 import { memberOperations } from "./ipc/memberOperations";
-import { directMessageOperations, DirectChangedEvent } from "./ipc/directMessageOperations";
+import { directMessageOperations } from "./ipc/directMessageOperations";
 import { settingsOperations } from "./ipc/settingsOperations";
 import { workspaceFileOperations } from "./ipc/workspaceFileOperations";
 import { workspaceSecretsOperations } from "./ipc/workspaceSecretsOperations";
@@ -61,7 +61,6 @@ import {
   visualPreviewOperations,
   AppViewEvent,
   workspaceSyncOperations,
-  CaptureHoldsEvent,
   workspaceFolderNameOperations,
   workshopIslandOperations,
   systemMotionOperations,
@@ -83,21 +82,12 @@ import {
   VersionRoundAnswerPayload,
   VersionRoundMessage,
   MenuCommand,
-  CrashReportChangedEvent,
-  CollectionCopiesLeftChangedEvent,
-  CollectionRulesChangedEvent,
-  CollectionCopyChangedEvent,
-  CollectionRecordsChangedEvent,
-  NoticesChangedEvent,
-  LiveDraftRecoveryChangedEvent,
   SetAsideDraftChange,
   SearchResultsEvent,
-  FolderAppAnswer,
   ShareHandoffStatus,
   UpdateStateEvent,
   WorkbenchMenuCommand,
   WorkspaceIdPayload,
-  SharedViewPullProgressEvent,
   WorkspaceActivated,
   WorkspacePathOpenFailedEvent,
   WindowFocusedEvent,
@@ -105,7 +95,6 @@ import {
   crashReportOperations,
   collectionCopiesLeftOperations,
   workspaceTrustOperations,
-  WorkspaceTrustChangedEvent,
   oldWindowOperations,
   workLinkOperations,
   OldWindowStateChangedEvent,
@@ -113,7 +102,6 @@ import {
   fileObservationOperations,
   reportingOperations,
   usageRecordOperations,
-  UsageRecordStoppedEvent,
   noticeOperations,
   liveDraftRecoveryOperations,
   setAsideDraftOperations,
@@ -124,16 +112,9 @@ import {
   agentRunStateOperations,
   chatDispatchPauseOperations,
   agentThreadOperations,
-  ChatDispatchPausedEvent,
-  AgentThreadLinesEvent,
   agentsListeningOperations,
-  AgentsListeningEvent,
   personalAgentsOperations,
-  PersonalAgentsEvent,
   sharedViewAccessOperations,
-  ScheduleHostChangedEvent,
-  ChatDispatchNoticesEvent,
-  AgentRunStateEvent,
   workspaceSearchOperations,
   folderAppOfferOperations,
   workspaceVersionOperations,
@@ -143,25 +124,32 @@ import {
   engineYDocSaveOperations,
   parseWorkspaceActivityEventForIpc,
   databaseImportOperations,
+  windowEvents,
 } from "./ipc/bridgeContract";
 import { CHANNELS } from "./ipc/channels";
 import { operationBridge } from "./ipc/operationTable";
+import { windowEventBridge } from "./ipc/windowEventTable";
 import type { z } from "zod";
+
+function subscribe(channel: string, onRaw: (raw: unknown) => void): () => void {
+  const handler = (_event: unknown, raw: unknown) => onRaw(raw);
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
+}
 
 // Main→renderer events are validated here before renderer code sees them: a
 // value that fails its schema is dropped, and only the parsed (stripped) value
 // crosses. An invoke result that fails throws, since the caller is waiting.
+// windowEvents rows get the same through windowEventBridge.
 function onEvent<Schema extends z.ZodType>(
   channel: string,
   schema: Schema,
   listener: (event: z.output<Schema>) => void,
 ): () => void {
-  const handler = (_event: unknown, raw: unknown) => {
+  return subscribe(channel, (raw) => {
     const parsed = schema.safeParse(raw);
     if (parsed.success) listener(parsed.data);
-  };
-  ipcRenderer.on(channel, handler);
-  return () => ipcRenderer.removeListener(channel, handler);
+  });
 }
 
 function invoke(channel: string, payload: unknown): Promise<unknown> {
@@ -196,6 +184,7 @@ ipcRenderer.on(CHANNELS.menuCommand, (_event, raw: unknown) => {
 // was draining on the same WebContents object.
 const rendererDocumentId = crypto.randomUUID();
 const bridge: DohcDesktopBridge = {
+  ...windowEventBridge(windowEvents, subscribe),
   ...operationBridge(workspaceFileOperations, invoke),
   ...operationBridge(explorerMenuOperations, invoke),
   ...operationBridge(settingsOperations, invoke),
@@ -225,8 +214,6 @@ const bridge: DohcDesktopBridge = {
   ...operationBridge(accessOperations, invoke),
   ...operationBridge(memberOperations, invoke),
   ...operationBridge(directMessageOperations, invoke),
-  onDirectChanged: (listener) =>
-    onEvent(CHANNELS.directChanged, DirectChangedEvent, () => listener()),
   platform: process.platform,
   devTools: devToolsGranted(process.argv),
   releaseChannel: releaseChannelFromArgv(process.argv),
@@ -376,70 +363,11 @@ const bridge: DohcDesktopBridge = {
     ipcRenderer.invoke(CHANNELS.findAutomationCollection, payload),
   onHistoryNamesChanged: (listener) =>
     onEvent(CHANNELS.historyNamesChanged, WorkspaceIdPayload, listener),
-  onSharedViewPullProgress: (listener) =>
-    onEvent(CHANNELS.sharedViewPullProgress, SharedViewPullProgressEvent, listener),
-  onCollectionAutomationsChanged: (listener) =>
-    onEvent(CHANNELS.collectionAutomationsChanged, WorkspaceIdPayload, listener),
-  onLocalAppsChanged: (listener) =>
-    onEvent(CHANNELS.localAppsChanged, WorkspaceIdPayload, listener),
-  onLastSeenChanged: (listener) => onEvent(CHANNELS.lastSeenChanged, WorkspaceIdPayload, listener),
-  onCollectionRulesChanged: (listener) =>
-    onEvent(CHANNELS.collectionRulesChanged, CollectionRulesChangedEvent, listener),
-  onCollectionCopyChanged: (listener) =>
-    onEvent(CHANNELS.collectionCopyChanged, CollectionCopyChangedEvent, listener),
-  onCollectionRecordsChanged: (listener) =>
-    onEvent(CHANNELS.collectionRecordsChanged, CollectionRecordsChangedEvent, listener),
-  onAutomationRunsChanged: (listener: (event: { workspaceId: string }) => void) => {
-    // Validate at the boundary like every main-sent event: the listener
-    // only ever sees a workspace id string; anything else is dropped.
-    const handler = (_event: unknown, payload: unknown) => {
-      if (
-        typeof payload === "object" &&
-        payload !== null &&
-        "workspaceId" in payload &&
-        typeof (payload as { workspaceId: unknown }).workspaceId === "string"
-      ) {
-        listener({
-          workspaceId: (payload as { workspaceId: string }).workspaceId,
-        });
-      }
-    };
-    ipcRenderer.on(CHANNELS.automationRunsChanged, handler);
-    return () => ipcRenderer.removeListener(CHANNELS.automationRunsChanged, handler);
-  },
   ...operationBridge(crashReportOperations, invoke),
   ...operationBridge(reportingOperations, invoke),
   ...operationBridge(usageRecordOperations, invoke),
-  onUsageRecordStopped: (listener) =>
-    onEvent(CHANNELS.usageRecordStopped, UsageRecordStoppedEvent, () => listener()),
-  onCrashReportChanged: (listener) =>
-    onEvent(CHANNELS.crashReportChanged, CrashReportChangedEvent, () => listener()),
   ...operationBridge(collectionCopiesLeftOperations, invoke),
-  onCollectionCopiesLeftChanged: (listener) =>
-    onEvent(CHANNELS.collectionCopiesLeftChanged, CollectionCopiesLeftChangedEvent, () =>
-      listener(),
-    ),
   ...operationBridge(workspaceTrustOperations, invoke),
-  onWorkspaceTrustChanged: (listener) =>
-    onEvent(CHANNELS.workspaceTrustChanged, WorkspaceTrustChangedEvent, listener),
-  onAutomationHoldsChanged: (listener: (event: { workspaceId: string }) => void) => {
-    // Validate at the boundary like every main-sent event: the listener
-    // only ever sees a workspace id string; anything else is dropped.
-    const handler = (_event: unknown, payload: unknown) => {
-      if (
-        typeof payload === "object" &&
-        payload !== null &&
-        "workspaceId" in payload &&
-        typeof (payload as { workspaceId: unknown }).workspaceId === "string"
-      ) {
-        listener({
-          workspaceId: (payload as { workspaceId: string }).workspaceId,
-        });
-      }
-    };
-    ipcRenderer.on(CHANNELS.automationHoldsChanged, handler);
-    return () => ipcRenderer.removeListener(CHANNELS.automationHoldsChanged, handler);
-  },
   onAutomationRunSettled: (listener) => {
     const handler = (_event: unknown, payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
@@ -546,7 +474,6 @@ const bridge: DohcDesktopBridge = {
   onUserSettingsChanged: (listener) =>
     onEvent(CHANNELS.userSettingsChanged, DesktopUserSettingsResult, listener),
   stepWindowZoom: (payload) => ipcRenderer.invoke(CHANNELS.stepWindowZoom, payload),
-  onCaptureHolds: (listener) => onEvent(CHANNELS.captureHolds, CaptureHoldsEvent, listener),
   onWorkspaceActivity: (listener: (event: WorkspaceActivityEvent) => void) => {
     // Degrades to the payload-free global ping on a malformed payload; an
     // activity notification is never dropped (see the parser's contract).
@@ -554,29 +481,6 @@ const bridge: DohcDesktopBridge = {
       listener(parseWorkspaceActivityEventForIpc(raw));
     ipcRenderer.on(CHANNELS.workspaceActivity, handler);
     return () => ipcRenderer.removeListener(CHANNELS.workspaceActivity, handler);
-  },
-  onCloudSessionChanged: (
-    listener: (event: {
-      sessionKey: string | null;
-      phase: "changing" | "ready";
-      settled: boolean;
-    }) => void,
-  ) => {
-    // Validate the payload at the boundary like every main-sent event: the
-    // listener only ever sees a string key or null, and one of the two
-    // phases — an unknown phase degrades to "changing", the phase that
-    // takes no action on its own.
-    const handler = (_event: unknown, payload: unknown) => {
-      const record =
-        payload !== null && typeof payload === "object"
-          ? (payload as { sessionKey?: unknown; phase?: unknown; settled?: unknown })
-          : {};
-      const sessionKey = typeof record.sessionKey === "string" ? record.sessionKey : null;
-      const phase = record.phase === "ready" ? ("ready" as const) : ("changing" as const);
-      listener({ sessionKey, phase, settled: record.settled === true });
-    };
-    ipcRenderer.on(CHANNELS.cloudSessionChanged, handler);
-    return () => ipcRenderer.removeListener(CHANNELS.cloudSessionChanged, handler);
   },
   onMenuCommand: (listener) => {
     menuCommandListeners.add(listener);
@@ -597,7 +501,6 @@ const bridge: DohcDesktopBridge = {
   ...operationBridge(workLinkOperations, invoke),
   onOldWindowStateChanged: (listener) =>
     onEvent(CHANNELS.oldWindowStateChanged, OldWindowStateChangedEvent, () => listener()),
-  onUpdateState: (listener) => onEvent(CHANNELS.updateState, UpdateStateEvent, listener),
   getUpdateState: () => invokeParsed(CHANNELS.getUpdateState, UpdateStateEvent),
   onExitRound: (listener) => onEvent(CHANNELS.exitRound, ExitRoundMessage, listener),
   answerExitRound: async (payload) => {
@@ -617,7 +520,6 @@ const bridge: DohcDesktopBridge = {
   // batches; the searchId round-trips so stale batches drop renderer-side.
   ...operationBridge(workspaceSearchOperations, invoke),
   ...operationBridge(folderAppOfferOperations, invoke),
-  onFolderAppChanged: (listener) => onEvent(CHANNELS.folderAppChanged, FolderAppAnswer, listener),
   onSearchResults: (listener) => onEvent(CHANNELS.searchResults, SearchResultsEvent, listener),
   ...operationBridge(noticeOperations, invoke),
   ...operationBridge(scheduleHostOperations, invoke),
@@ -625,18 +527,9 @@ const bridge: DohcDesktopBridge = {
   ...operationBridge(incomingWebhooksOperations, invoke),
   ...operationBridge(chatDispatchNoticeOperations, invoke),
   ...operationBridge(phoneAppOperations, invoke),
-  onNoticesChanged: (listener) =>
-    onEvent(CHANNELS.noticesChanged, NoticesChangedEvent, () => listener()),
-  onLiveDraftRecoveryChanged: (listener) =>
-    onEvent(CHANNELS.liveDraftRecoveryChanged, LiveDraftRecoveryChangedEvent, listener),
   onSetAsideDraftChanged: (listener) =>
     onEvent(CHANNELS.setAsideDraftChanged, SetAsideDraftChange, listener),
-  onScheduleHostChanged: (listener) =>
-    onEvent(CHANNELS.scheduleHostChanged, ScheduleHostChangedEvent, listener),
-  onChatDispatchNotices: (listener) =>
-    onEvent(CHANNELS.chatDispatchNotices, ChatDispatchNoticesEvent, listener),
   ...operationBridge(agentRunStateOperations, invoke),
-  onAgentRunState: (listener) => onEvent(CHANNELS.agentRunState, AgentRunStateEvent, listener),
   ...operationBridge(stoppedRunOperations, invoke),
   ...operationBridge(automationChangeOperations, invoke),
   ...operationBridge(protectedCopyOperations, invoke),
@@ -649,15 +542,8 @@ const bridge: DohcDesktopBridge = {
   ...operationBridge(inboxDesktopOperations, invoke),
   ...operationBridge(chatDispatchPauseOperations, invoke),
   ...operationBridge(agentThreadOperations, invoke),
-  onChatDispatchPaused: (listener) =>
-    onEvent(CHANNELS.chatDispatchPaused, ChatDispatchPausedEvent, listener),
-  onAgentThreadLines: (listener) =>
-    onEvent(CHANNELS.agentThreadLines, AgentThreadLinesEvent, listener),
   ...operationBridge(agentsListeningOperations, invoke),
-  onAgentsListening: (listener) =>
-    onEvent(CHANNELS.agentsListening, AgentsListeningEvent, listener),
   ...operationBridge(personalAgentsOperations, invoke),
-  onPersonalAgents: (listener) => onEvent(CHANNELS.personalAgents, PersonalAgentsEvent, listener),
   // Engine Y.Doc editor binding.
   // Updates cross as raw Uint8Array (structured clone); the sessionId
   // round-trips so the renderer applies forwarded deltas only for the bound
