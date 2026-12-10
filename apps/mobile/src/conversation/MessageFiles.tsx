@@ -3,11 +3,11 @@ import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { useRouter } from "expo-router";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
-import { FileText } from "../icons";
 import { useAccountStores } from "../account/AccountProvider";
 import { createPictureCache, type PictureCache } from "../server/binaryFiles";
 import type { Theme } from "../theme";
 import type { LinkedFile } from "./serverMessages";
+import { KindGlyph } from "../KindGlyph";
 import { RipplePressable } from "../RipplePressable";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 
@@ -105,7 +105,7 @@ function FileButton({ file, theme }: { file: LinkedFile; theme: Theme }) {
         pressFill(theme, pressed),
       ]}
     >
-      <FileText size={16} color={theme.muted} />
+      <KindGlyph path={file.path} size={16} color={theme.muted} />
       <Text numberOfLines={1} style={[styles.buttonText, { color: theme.ink }]}>
         {name}
         {file.heading ? <Text style={{ color: theme.muted }}>{` #${file.heading}`}</Text> : null}

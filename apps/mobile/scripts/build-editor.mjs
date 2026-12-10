@@ -44,7 +44,7 @@ for (const subset of ["latin", "latin-ext", "vietnamese"]) {
 
 const css = `
 ${faces.join("\n")}
-:root { color-scheme: light dark; --ink: #1c1b18; --muted: #55524a; --subtle: #746f63; --paper: #faf9f5; --panel: #f3f1ea; --selected: #dfdcd3; --pressed: rgba(28, 27, 24, 0.12); --accent: #2d342e; --rule: #e4e1d8; }
+:root { color-scheme: light dark; --ink: #1c1b18; --muted: #55524a; --subtle: #6c685d; --paper: #faf9f5; --panel: #f3f1ea; --selected: #dfdcd3; --pressed: rgba(28, 27, 24, 0.12); --accent: #2d342e; --rule: #e4e1d8; }
 @media (prefers-color-scheme: dark) { :root { --ink: #f6f4ee; --muted: #a9a599; --subtle: #969184; --paper: #131211; --panel: #181715; --selected: #2f2d28; --pressed: rgba(246, 244, 238, 0.12); --accent: #d7d0c0; --rule: #2a2925; } }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--paper); color: var(--ink); -webkit-text-size-adjust: 100%; }
 html { font-size: calc(17px * var(--text-scale, 1)); }

@@ -4,7 +4,7 @@ import { accountDisplayNameOf } from "@dohc/security-contract/share-discussion";
 import { useRouter } from "expo-router";
 import { Bell, BellOff, Bot, Globe, Inbox, Smartphone } from "../src/icons";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useSignIn } from "../src/account/AccountProvider";
 import { Mark } from "../src/account/SettingsButton";
@@ -23,7 +23,6 @@ import { OutboxError } from "../src/server/outbox";
 import { phoneWrites } from "../src/server/phoneWrites";
 import { workspaceGroups, type WorkspaceList } from "../src/server/workspaceList";
 import {
-  cardPressFill,
   SettingsGroup,
   SettingsIconWell,
   SettingsLinkRow,
@@ -36,7 +35,7 @@ import {
 import { launchTimings, type LaunchStep } from "../src/startup";
 import { useLineClamp } from "../src/textScale";
 import { useTheme } from "../src/theme";
-import { ripple, TOUCH } from "../src/touch";
+import { pressFill, ripple, TOUCH } from "../src/touch";
 import { EmptyLine, HoldRow } from "../src/workspace/ListStates";
 
 const ALERT_STATUS_LABEL: Record<AlertsSummaryKind, string> = {
@@ -112,7 +111,6 @@ function SettingsScreen() {
       leave();
   }, [captureQueue, leave, outbox, server]);
 
-  const pressedFill = cardPressFill(theme);
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
@@ -190,10 +188,7 @@ function SettingsScreen() {
           accessibilityRole="button"
           android_ripple={ripple(theme)}
           onPress={() => void signOut()}
-          style={({ pressed }) => [
-            styles.signOut,
-            pressed && Platform.OS === "ios" ? { backgroundColor: pressedFill } : null,
-          ]}
+          style={({ pressed }) => [styles.signOut, pressFill(theme, pressed)]}
         >
           <Text style={[styles.signOutLabel, { color: theme.danger }]}>{accountWords.signOut}</Text>
         </Pressable>

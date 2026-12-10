@@ -1,5 +1,6 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
-import { FileText, X } from "../icons";
+import { X } from "../icons";
+import { KindGlyph } from "../KindGlyph";
 import {
   ActivityIndicator,
   Image,
@@ -49,7 +50,7 @@ export function ComposerFiles({
             />
           ) : (
             <>
-              <FileText size={16} color={theme.muted} />
+              <KindGlyph path={file.name} size={16} color={theme.muted} />
               <Text numberOfLines={1} style={[styles.name, { color: theme.ink }]}>
                 {file.name}
               </Text>

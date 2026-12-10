@@ -941,7 +941,7 @@ const styles = StyleSheet.create({
   main: { flex: 1, gap: 2 },
   byline: { flexDirection: "row", alignItems: "baseline", gap: 8 },
   author: { fontSize: 15, fontWeight: "600" },
-  time: { fontSize: 12 },
+  time: { fontSize: 12, fontVariant: ["tabular-nums"] },
   body: { fontSize: 16, lineHeight: 22 },
   postTitle: { fontSize: 16, lineHeight: 22, fontWeight: "600" },
   post: { paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: StyleSheet.hairlineWidth },

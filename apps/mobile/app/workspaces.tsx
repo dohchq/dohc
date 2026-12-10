@@ -12,6 +12,7 @@ import { useTheme } from "../src/theme";
 import { signedInOnly } from "../src/sampleOnly";
 import { pressFill, ripple } from "../src/touch";
 import { useRowPress } from "../src/useRowPress";
+import { WorkspaceMark } from "../src/WorkspaceMark";
 
 // The workspace switcher, a small sheet from the workspace in the Chats and Home headers. It lists the workspaces that
 // show on this phone; Settings chooses which those are. Once the account has joined someone else's workspace, the
@@ -127,13 +128,7 @@ function WorkspaceRow({
       {...press.handlers}
       style={[styles.row, pressFill(theme, press.pressed)]}
     >
-      <View
-        style={[styles.mark, { backgroundColor: workspace.color }, disabled ? styles.dimmed : null]}
-      >
-        <Text style={styles.initial} allowFontScaling={false}>
-          {workspace.initial}
-        </Text>
-      </View>
+      <WorkspaceMark color={workspace.color} initial={workspace.initial} dimmed={disabled} />
       <View style={styles.text}>
         <Text
           style={[styles.name, { color: disabled ? theme.muted : theme.ink }]}
@@ -165,13 +160,9 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     overflow: "hidden",
   },
-  mark: { width: 32, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center" },
-  initial: { color: "#fff", fontSize: 15, fontWeight: "700" },
   text: { flex: 1, paddingVertical: 6 },
   name: { fontSize: 17 },
   reason: { fontSize: 13, lineHeight: 18 },
-  // The mark keeps its colour, faded, so the row still reads as that workspace.
-  dimmed: { opacity: 0.45 },
 });
 
 export default signedInOnly(WorkspacesSheet);

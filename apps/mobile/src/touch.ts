@@ -16,7 +16,7 @@ export function ripple(
 }
 
 export function pressFill(theme: Theme, pressed: boolean): ViewStyle | null {
-  return pressed && Platform.OS === "ios" ? { backgroundColor: theme.panel2 } : null;
+  return pressed && Platform.OS === "ios" ? { backgroundColor: theme.pressed } : null;
 }
 
 /** An icon or text control, or a surface whose own fill a grey would hide. An accent fill passes 0.85. */

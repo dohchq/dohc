@@ -9,7 +9,7 @@ import {
 import DateTimePicker from "@react-native-community/datetimepicker";
 import { Bell, BellOff } from "../src/icons";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useAccount, useAccountStores, useSignIn } from "../src/account/AccountProvider";
 import { workspaceName } from "../src/chats/workspaceName";
 import { choose } from "../src/confirm";
@@ -20,7 +20,6 @@ import { useAlertsNow } from "../src/push/useAlertsNow";
 import { signedInOnly } from "../src/sampleOnly";
 import { serverName } from "../src/server/origin";
 import {
-  cardPressFill,
   SettingsGroup,
   SettingsIconWell,
   SettingsLinkRow,
@@ -31,7 +30,7 @@ import {
   SettingsWorkspaceMark,
 } from "../src/settings/SettingsChrome";
 import { useTheme } from "../src/theme";
-import { ripple, TOUCH } from "../src/touch";
+import { pressFill, ripple, TOUCH } from "../src/touch";
 import { HoldRow } from "../src/workspace/ListStates";
 
 const DEFAULT_QUIET_START = 22 * 60;
@@ -93,7 +92,6 @@ function NotificationsContent({ alerts }: { alerts: Alerts }) {
         : [],
     [workspaces],
   );
-  const pressedFill = cardPressFill(theme);
 
   if (state.status === "loading") {
     return (
@@ -180,10 +178,7 @@ function NotificationsContent({ alerts }: { alerts: Alerts }) {
             disabled={state.busy}
             android_ripple={ripple(theme)}
             onPress={alerts.turnOff}
-            style={({ pressed }) => [
-              styles.turnOffRow,
-              pressed && Platform.OS === "ios" ? { backgroundColor: pressedFill } : null,
-            ]}
+            style={({ pressed }) => [styles.turnOffRow, pressFill(theme, pressed)]}
           >
             <Text
               style={[styles.turnOffLabel, { color: state.busy ? theme.subtle : theme.danger }]}

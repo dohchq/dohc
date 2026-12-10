@@ -18,7 +18,7 @@ const {
 const LIGHT = {
   bg: "#faf9f5",
   raised: "#f3f1ea",
-  panel2: "#e8e5dc",
+  panel2: "#ebe8e0",
   ink: "#1c1b18",
   muted: "#55524a",
   line: "#e4e1d8",
@@ -27,9 +27,9 @@ const LIGHT = {
 const DARK = {
   bg: "#131211",
   raised: "#201f1c",
-  panel2: "#262522",
+  panel2: "#201f1c",
   ink: "#f6f4ee",
-  muted: "#a9a599",
+  muted: "#aba79b",
   line: "#2a2925",
   accent: "#d7d0c0",
 };

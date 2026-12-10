@@ -1,6 +1,7 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { isSafeRasterImage, type DirectAttachment } from "@dohc/security-contract/direct-messages";
-import { ExternalLink, FileText, Share as ShareIcon, Trash2, X } from "../icons";
+import { ExternalLink, Share as ShareIcon, Trash2, X } from "../icons";
+import { KindGlyph } from "../KindGlyph";
 import { useEffect, useRef, useState } from "react";
 import {
   Image,
@@ -44,7 +45,7 @@ export function DirectStagedStrip({
           key={attachment.attachmentId}
           style={[styles.stagedChip, { backgroundColor: theme.panel2, borderColor: theme.line }]}
         >
-          <FileText size={14} color={theme.muted} />
+          <KindGlyph path={attachment.filename} size={14} color={theme.muted} />
           <Text numberOfLines={1} style={[styles.chipName, { color: theme.ink }]}>
             {attachment.filename}
           </Text>
@@ -247,7 +248,7 @@ export function DirectMessageAttachments({
                 pressFill(theme, pressed),
               ]}
             >
-              <FileText size={16} color={theme.muted} />
+              <KindGlyph path={attachment.filename} size={16} color={theme.muted} />
               <Text numberOfLines={1} style={[styles.fileName, { color: theme.ink }]}>
                 {attachment.filename}
               </Text>

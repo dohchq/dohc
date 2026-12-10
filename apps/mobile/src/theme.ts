@@ -2,7 +2,7 @@ import { useColorScheme } from "react-native";
 
 // The desktop's palette (apps/desktop/src/renderer/tokens.ts), same names, for the colours the phone uses.
 // Structure (tab bar, navigation, menus) stays the platform's own; these colour the content.
-// `subtle` is one step darker than the desktop's here: phone text that uses it (muted chats) must stay readable.
+// `subtle` is the desktop's too: quiet text in it reads at 4.5:1 or better on bg, panel and panel2 in both themes.
 const palette = {
   light: {
     bg: "#faf9f5",
@@ -11,7 +11,7 @@ const palette = {
     line: "#e4e1d8",
     ink: "#1c1b18",
     muted: "#55524a",
-    subtle: "#746f63",
+    subtle: "#6c685d",
     accent: "#2d342e",
     agent: "#666d2e",
     success: "#38684e",
@@ -33,6 +33,14 @@ const palette = {
     raisedLine: "#e4e1d8",
     // The desktop's quiet unread count: its line at 70%.
     quietCount: "rgba(228, 225, 216, 0.7)",
+    // A pressed row or pill on any surface, raised ones included.
+    pressed: "rgba(28, 27, 24, 0.10)",
+    // Under a sheet.
+    scrim: "rgba(28, 27, 24, 0.32)",
+    // Behind a search match in ink.
+    match: "rgba(50, 111, 206, 0.22)",
+    // A toast's top edge; light mode's shadow lifts it alone.
+    toastHighlight: "transparent",
     // The desktop's identity hues (tokens.ts identityHues), for an agent's or a person's chosen colour.
     hues: {
       rust: "#88412c",
@@ -70,6 +78,10 @@ const palette = {
     raised: "#201f1c",
     raisedLine: "#36332d",
     quietCount: "rgba(42, 41, 37, 0.7)",
+    pressed: "rgba(246, 244, 238, 0.10)",
+    scrim: "rgba(10, 9, 8, 0.56)",
+    match: "rgba(67, 130, 250, 0.28)",
+    toastHighlight: "rgba(246, 244, 238, 0.08)",
     hues: {
       rust: "#dc9378",
       amber: "#d9b05a",

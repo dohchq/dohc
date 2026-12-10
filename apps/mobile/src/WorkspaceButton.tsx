@@ -1,12 +1,13 @@
 import { useRouter } from "expo-router";
 import { SymbolView } from "expo-symbols";
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet } from "react-native";
 import { useWorkspaces } from "./chats/Workspaces";
 import { RipplePressable } from "./RipplePressable";
 import { sampleBuild } from "./sampleBuild";
 import { useTheme } from "./theme";
 import { symbolFallback } from "./symbolFallback";
 import { pressOpacity, ripple, TOUCH } from "./touch";
+import { WorkspaceMark } from "./WorkspaceMark";
 
 // The workspace switcher, in the header as in Slack and Notion. A signed-in build opens the switcher sheet; the
 // sample has none.
@@ -24,11 +25,7 @@ export function WorkspaceButton() {
       accessibilityRole="button"
       accessibilityLabel={`Workspace: ${workspace.name}. Switch workspace`}
     >
-      <View style={[styles.mark, { backgroundColor: workspace.color }]}>
-        <Text style={styles.initial} allowFontScaling={false}>
-          {workspace.initial}
-        </Text>
-      </View>
+      <WorkspaceMark color={workspace.color} initial={workspace.initial} size={28} />
       <SymbolView
         name="chevron.down"
         size={11}
@@ -49,6 +46,4 @@ const styles = StyleSheet.create({
     minHeight: TOUCH,
     borderRadius: 8,
   },
-  mark: { width: 28, height: 28, borderRadius: 8, alignItems: "center", justifyContent: "center" },
-  initial: { color: "#fff", fontSize: 14, fontWeight: "700" },
 });

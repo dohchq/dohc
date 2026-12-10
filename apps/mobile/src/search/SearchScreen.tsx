@@ -2,7 +2,7 @@ import type { ServerProblemKind } from "@dohc/interface-words/account";
 import { noticesWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { Stack, useRouter } from "expo-router";
-import { FileText, Search, X } from "../icons";
+import { Search, X } from "../icons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -19,6 +19,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { ProblemLine } from "../account/ProblemLine";
 import { pageTitle } from "../home/homeModel";
+import { KindGlyph } from "../KindGlyph";
 import { ActionPill } from "../notices/ActionPill";
 import { requestGenerations, shownProblem } from "../server/client";
 import {
@@ -29,8 +30,9 @@ import {
 } from "../server/search";
 import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
+import { splitMatchSegments } from "./searchHighlight";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
-import { EmptyLine, NoWorkspace } from "../workspace/ListStates";
+import { EmptyLine, NoWorkspace, useHeld } from "../workspace/ListStates";
 import { RowPressable } from "../useRowPress";
 
 export function SearchScreen() {
@@ -102,6 +104,19 @@ export function SearchScreen() {
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const ui = deriveSearchUiState({ workspaceId, query, loading, matched, problem });
+  const marked = (text: string) =>
+    splitMatchSegments(text, query).map((segment, index) =>
+      segment.match ? (
+        <Text
+          key={index}
+          style={[styles.match, { backgroundColor: theme.match, color: theme.ink }]}
+        >
+          {segment.text}
+        </Text>
+      ) : (
+        segment.text
+      ),
+    );
   const renderHits = (hits: readonly SearchHit[]) =>
     hits.map((hit) => {
       const folder = hit.path.includes("/") ? hit.path.slice(0, hit.path.lastIndexOf("/")) : "";
@@ -123,10 +138,12 @@ export function SearchScreen() {
           accessibilityRole="button"
           accessibilityLabel={title}
         >
-          <FileText size={18} color={theme.ink} strokeWidth={1.9} />
+          <View style={styles.glyph}>
+            <KindGlyph path={hit.path} size={18} color={theme.subtle} strokeWidth={1.9} />
+          </View>
           <View style={styles.hitText}>
             <Text style={[styles.title, { color: theme.ink }]} numberOfLines={1}>
-              {title}
+              {marked(title)}
             </Text>
             {folder ? (
               <Text style={[styles.meta, { color: theme.subtle }]} numberOfLines={1}>
@@ -135,7 +152,7 @@ export function SearchScreen() {
             ) : null}
             {hit.snippet ? (
               <Text style={[styles.snippet, { color: theme.muted }]} numberOfLines={2}>
-                {hit.snippet}
+                {marked(hit.snippet)}
               </Text>
             ) : null}
           </View>
@@ -194,11 +211,7 @@ export function SearchScreen() {
             keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
             contentContainerStyle={[styles.list, { paddingBottom: 48 + insets.bottom }]}
           >
-            {ui.kind === "loading" ? (
-              <View style={styles.stateRow}>
-                <ActivityIndicator size="small" />
-              </View>
-            ) : null}
+            {ui.kind === "loading" ? <Searching /> : null}
             {ui.kind === "error" ? (
               <View style={styles.inset}>
                 <ProblemLine text={workspaceWords.searchFailed} onRetry={() => runSearch(query)} />
@@ -228,6 +241,12 @@ export function SearchScreen() {
       ) : null}
     </KeyboardAvoidingView>
   );
+}
+
+// A quick answer never flashes a spinner.
+function Searching() {
+  const shown = useHeld();
+  return <View style={styles.stateRow}>{shown ? <ActivityIndicator size="small" /> : null}</View>;
 }
 
 const styles = StyleSheet.create({
@@ -264,8 +283,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 10,
   },
+  glyph: { marginTop: 2 },
   hitText: { flex: 1, gap: 2 },
   title: { fontSize: 17, lineHeight: 22 },
   meta: { fontSize: 13, lineHeight: 18 },
   snippet: { fontSize: 15, lineHeight: 20 },
+  match: { fontWeight: "600" },
 });

@@ -1,6 +1,7 @@
 import { Check, CircleCheck, Copy, X } from "../icons";
 import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
+import { Landed } from "../Landed";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 
@@ -57,7 +58,9 @@ export function TitleControls({
           style={pressedBox}
         >
           {copied ? (
-            <Check size={17} color={theme.subtle} strokeWidth={2.25} />
+            <Landed>
+              <Check size={17} color={theme.subtle} strokeWidth={2.25} />
+            </Landed>
           ) : (
             <Copy size={17} color={theme.subtle} strokeWidth={2} />
           )}

@@ -10,11 +10,8 @@ import {
   AppWindow,
   ChevronRight,
   Ellipsis,
-  File,
-  FileText,
   Folder,
   FolderOpen,
-  PenTool,
   Plus,
   Search,
   Table2,
@@ -42,6 +39,7 @@ import {
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { SettingsButton } from "../account/SettingsButton";
 import { HeaderButton } from "../AndroidHeader";
+import { kindIcon } from "../KindGlyph";
 import type { AppsState } from "../apps/appStore";
 import type { CollectionsState } from "../collections/collectionStore";
 import { NewDocumentCollectionSheet } from "../collections/DocumentCollectionScreens";
@@ -1034,16 +1032,7 @@ const Row = memo(function Row({
   });
   const listed = row.kind === "sketch" && !openable;
   const depth = row.kind === "folder" || row.kind === "page" ? row.depth : 0;
-  const Icon =
-    row.kind === "folder"
-      ? row.open
-        ? FolderOpen
-        : Folder
-      : row.kind === "page"
-        ? FileText
-        : row.kind === "sketch"
-          ? PenTool
-          : File;
+  const Icon = row.kind === "folder" ? (row.open ? FolderOpen : Folder) : kindIcon(row.path);
   const content = (
     <>
       <View style={styles.chevron}>
@@ -1053,7 +1042,7 @@ const Row = memo(function Row({
           </Rotating>
         ) : null}
       </View>
-      <Icon size={18} color={listed ? theme.subtle : theme.ink} strokeWidth={1.9} />
+      <Icon size={18} color={row.kind === "folder" ? theme.ink : theme.subtle} strokeWidth={1.9} />
       <Text style={[styles.name, { color: listed ? theme.muted : theme.ink }]} numberOfLines={1}>
         {row.name}
       </Text>
