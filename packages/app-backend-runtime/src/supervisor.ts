@@ -1282,10 +1282,17 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     input: DatasetAccess,
     through: DatasetCursor,
   ): Promise<Worker> {
-    if (lane.worker) await stopWorker(lane);
+    await stopWorker(lane);
     const owner = await owned();
-    if (workerCount >= maxWorkers)
-      throw tooMuchWork("dohc is busy with other Collections. Try again in a moment.");
+    // As openWorker does, make room by stopping another Collection's idle worker.
+    while (workerCount >= maxWorkers) {
+      const idle = [...lanes.values()].find(
+        (candidate) => candidate !== lane && !candidate.active && candidate.worker,
+      );
+      if (!idle) throw tooMuchWork("dohc is busy with other Collections. Try again in a moment.");
+      if (idle.idle) clearTimeout(idle.idle);
+      await stopWorker(idle);
+    }
     workerCount++;
     let directory: string | undefined, runtime: PersistentAppBackend | undefined;
     const authorize = () => standing(input);

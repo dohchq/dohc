@@ -200,17 +200,25 @@ const approve = async (
   return result;
 };
 
-async function restore(f: Awaited<ReturnType<typeof fixture>>, target = f.revision.revisionSha256) {
+async function restore(
+  f: Awaited<ReturnType<typeof fixture>>,
+  target = f.revision.revisionSha256,
+  agent: { depth: number } | null = null,
+) {
   const current = f.host.approvedArtifacts(id(1));
-  const result = await f.handler("owner", {
-    action: "prepareHistoryRestore",
-    workspaceId: "w",
-    datasetPath: f.datasetPath,
-    revision: current.revision.revision,
-    revisionSha256: current.revision.revisionSha256,
-    targetRevisionSha256: target,
-    changedRevisionSha256: current.revision.revisionSha256,
-  });
+  const result = await f.handler(
+    "owner",
+    {
+      action: "prepareHistoryRestore",
+      workspaceId: "w",
+      datasetPath: f.datasetPath,
+      revision: current.revision.revision,
+      revisionSha256: current.revision.revisionSha256,
+      targetRevisionSha256: target,
+      changedRevisionSha256: current.revision.revisionSha256,
+    },
+    agent,
+  );
   if (result.kind !== "migration-prepared") throw new Error("Expected a reversal review");
   return result;
 }
@@ -303,6 +311,10 @@ it("undoes the latest change with its records until a record is saved after it",
   expect((await f.host.query(call(numbers.revision, id(5)))).result).toMatchObject({
     rows: [{ values: { [id(4)]: 42 } }],
   });
+  // Only the Owner undoes a change; an agent gets the reversing change, which cannot convert values back.
+  await expect(restore(f, f.revision.revisionSha256, { depth: 0 })).rejects.toThrow(
+    "This change altered fields or constraints.",
+  );
   const review = await restore(f);
   expect(review.candidate.restore).toBeDefined();
   expect(review.revision.definition).toEqual(f.revision.definition);

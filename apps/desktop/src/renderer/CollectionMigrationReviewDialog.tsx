@@ -370,9 +370,10 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
       hasDangerConfirm: confirmedLoss || (previewTotals?.renamedColumnValues ?? 0) > 0,
     };
   }, [preparation, previewTotals, removedStructure]);
-  const ApproveButton = hasDangerConfirm ? DangerButton : PrimaryButton;
-  // Undoing the latest change restores the records saved just before it instead of running SQL.
+  // Undoing the latest change restores the records saved just before it instead of running
+  // SQL, so it loses nothing and its summary replaces the loss warning.
   const undo = !!preparation?.candidate.restore;
+  const ApproveButton = hasDangerConfirm && !undo ? DangerButton : PrimaryButton;
   const owner = (props.reviewer ?? "owner") === "owner";
   async function run(kind: "prepare" | "approve"): Promise<void> {
     if (!alive.current || locked.current) return;
@@ -705,7 +706,7 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                 </details>
               </>
             )}
-            {warningHeadline ? (
+            {warningHeadline && !undo ? (
               <div
                 data-testid="migration-destructive-warning"
                 className="flex items-start gap-2 rounded-lg border border-warning/50 bg-panel-2 p-3 text-[12px] text-ink"
@@ -809,7 +810,7 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                     : !noRecordChanges && candidateMatches
                       ? "Existing shared apps keep working and access stays unchanged. Review the record changes above before approving."
                       : "Existing shared apps keep working. Access stays unchanged."
-                : candidateMatches
+                : candidateMatches && !undo
                   ? "Review changed values before approval. Changed rules require renewed app and collaborator approval."
                   : "Changed rules require renewed app and collaborator approval."}
               {!warningHeadline && owner && !undo

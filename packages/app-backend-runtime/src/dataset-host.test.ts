@@ -153,7 +153,7 @@ it("rechecks a trusted automation's presser ceiling before commit and before an 
   await expect(f.host.invoke("helper", input)).rejects.toThrow("presser revoked");
 });
 type Context = "owner" | "helper" | "friend";
-async function fixture(overrides: Partial<DatasetHostOptions<Context>> = {}) {
+async function fixture(overrides: Partial<DatasetHostOptions<Context>> = {}, maxWorkers?: number) {
   const directory = await mkdtemp(join(tmpdir(), "dohc-dataset-host-"));
   const db = new DatabaseSync(join(directory, "host.sqlite"));
   db.exec(
@@ -174,6 +174,7 @@ async function fixture(overrides: Partial<DatasetHostOptions<Context>> = {}) {
   const supervisor = await createDatasetSupervisor({
     journal,
     directory: privateFolder(join(directory, "workers")),
+    maxWorkers,
   });
   cleanups.push(async () => {
     await supervisor.close();
@@ -1030,14 +1031,30 @@ it("exposes complete migration previews only to the current owner and commits th
 });
 
 it("undoes the latest migration for the Owner only, until a record is saved after it", async () => {
-  const f = await fixture({
-    resolveGovernor: (context) => ({
-      role: context === "owner" ? "owner" : "admin",
-      userId: context,
-      token: context,
-    }),
-  });
+  // One worker, so preparing the undo must stop another Collection's idle worker.
+  const f = await fixture(
+    {
+      resolveGovernor: (context) => ({
+        role: context === "owner" ? "owner" : "admin",
+        userId: context,
+        token: context,
+      }),
+    },
+    1,
+  );
   await f.activate();
+  const other = describeDatasetRevision({
+    definition: { ...definition, datasetId: id(20) },
+    revision: 1,
+    schemaSql,
+    operationSource,
+  });
+  await f.host.activate("owner", {
+    workspaceId: scope.workspaceId,
+    revision: other,
+    schemaSql,
+    operationSource,
+  });
   await f.invoke("owner", id(6), { value: "saved" });
   const source2 = operationSource.replace("ORDER BY id", "ORDER BY value");
   const revision2 = describeDatasetRevision({
@@ -1106,6 +1123,15 @@ it("undoes the latest migration for the Owner only, until a record is saved afte
       operationSource: source2,
     }),
   ).rejects.toThrow("Undoing a change restores the rules it replaced.");
+  await f.host.invoke("owner", {
+    workspaceId: scope.workspaceId,
+    datasetId: id(20),
+    revision: 1,
+    revisionSha256: other.revisionSha256,
+    operationId: id(7),
+    input: {},
+    idempotencyKey: "other",
+  });
   const candidate = await f.host.prepareMigration("owner", undo());
   expect(candidate.restore).toEqual({ revision: 1 });
   await f.host.approveMigration("owner", {

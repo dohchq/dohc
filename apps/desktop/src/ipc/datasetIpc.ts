@@ -1157,8 +1157,10 @@ export function createDatasetHandler<
             if (changed.revision.revisionSha256 !== input.changedRevisionSha256)
               throw new Error("The selected change differs from History. Refresh History.");
             // The latest change, with nothing saved since, comes undone with its
-            // records: rules and records return to the moment before it.
+            // records: rules and records return to the moment before it. Only
+            // the Owner undoes; agents get the reversing change below.
             if (
+              !agent &&
               changed.revision.revisionSha256 === approved.revision.revisionSha256 &&
               data.history
             ) {

@@ -200,8 +200,17 @@ describe("CollectionMigrationReviewDialog", () => {
     });
     expect(onClose).toHaveBeenCalledOnce();
   });
-  it("says an undo puts records back as they were and hides its SQL", async () => {
+  it("says an undo puts records back as they were and hides its SQL and loss warning", async () => {
     const undo = prep();
+    // Undoing a change that added a field removes it again, with nothing lost.
+    undo.previousRevision.definition.tables[0]!.fields.push({
+      fieldId: id(9),
+      name: "Notes",
+      sqlColumn: "notes",
+      type: "text",
+      required: false,
+      unique: false,
+    });
     undo.candidate = {
       ...undo.candidate,
       restore: { revision: 1 },
@@ -213,7 +222,12 @@ describe("CollectionMigrationReviewDialog", () => {
       "Records go back to how they were just before this change.",
     );
     expect(screen.queryByText("Show migration SQL")).toBeNull();
+    expect(screen.queryByTestId("migration-destructive-warning")).toBeNull();
+    expect(screen.queryByText(/Review changed values/)).toBeNull();
     fireEvent.click(screen.getByRole("checkbox", { name: /reviewed this change/i }));
+    expect(screen.getByRole("button", { name: "Undo change" }).className).not.toContain(
+      "bg-danger-fill",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Undo change" }));
     await waitFor(() => expect(onApprove).toHaveBeenCalledOnce());
   });
