@@ -6,7 +6,7 @@
 mod unix_socket;
 
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use dohc_engine_sync::{
@@ -59,6 +59,130 @@ const MAX_IDLE_CONNECTIONS_PER_HOST: usize = MAX_SHARE_BLOB_BATCH;
 /// overlap share the link, so a wide call of large blobs can miss a deadline
 /// that each blob alone would meet.
 const MAX_SHARE_BLOB_BATCH_BYTES: usize = 1024 * 1024;
+const REQUEST_GZIP_MIN_BYTES: usize = 1024;
+const MAX_GZIP_CAPABILITY_ENTRIES: usize = 64;
+
+type GzipCapabilityCache =
+    std::sync::Mutex<std::collections::VecDeque<(String, std::sync::Arc<AtomicBool>)>>;
+
+static RELAY_GZIP_CAPABILITY: std::sync::LazyLock<GzipCapabilityCache> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::VecDeque::new()));
+
+fn normalize_http_endpoint_key(base_url: &str) -> String {
+    let Ok(uri) = base_url.parse::<Uri>() else {
+        return base_url.to_owned();
+    };
+    let scheme = uri.scheme_str().unwrap_or_default().to_ascii_lowercase();
+    let authority = uri
+        .authority()
+        .map(|a| a.as_str().to_ascii_lowercase())
+        .unwrap_or_default();
+    let path = uri.path().trim_end_matches('/');
+    format!("{scheme}://{authority}{path}")
+}
+
+fn touch_relay_gzip_flag(endpoint_key: &str, value: Option<bool>) -> std::sync::Arc<AtomicBool> {
+    let mut entries = RELAY_GZIP_CAPABILITY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let flag = if let Some(pos) = entries.iter().position(|(key, _)| key == endpoint_key)
+        && let Some((_, flag)) = entries.remove(pos)
+    {
+        flag
+    } else {
+        if entries.len() >= MAX_GZIP_CAPABILITY_ENTRIES {
+            entries.pop_front();
+        }
+        std::sync::Arc::new(AtomicBool::new(value.unwrap_or(false)))
+    };
+    if let Some(value) = value {
+        flag.store(value, Ordering::Relaxed);
+    }
+    entries.push_back((endpoint_key.to_owned(), std::sync::Arc::clone(&flag)));
+    flag
+}
+
+fn record_relay_accepts_gzip(endpoint_key: &str, accepts_gzip: &AtomicBool, value: bool) {
+    accepts_gzip.store(value, Ordering::Relaxed);
+    touch_relay_gzip_flag(endpoint_key, Some(value));
+}
+
+/// Bounds decompressed response bytes after `ureq`'s `GzipDecoder`;
+/// `ureq`'s own `.limit()` caps compressed wire bytes before decompression.
+struct BoundedReader<R>(R, u64);
+
+impl<R: std::io::Read> std::io::Read for BoundedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.1 == 0 {
+            return Err(ureq::Error::BodyExceedsLimit(0).into_io());
+        }
+        let max = self.1.min(buf.len() as u64) as usize;
+        let n = self.0.read(&mut buf[..max])?;
+        self.1 -= n as u64;
+        if self.1 == 0 {
+            return Err(ureq::Error::BodyExceedsLimit(0).into_io());
+        }
+        Ok(n)
+    }
+}
+
+fn wire_read_limit(limit: u64) -> u64 {
+    limit.saturating_add(limit / 16).saturating_add(4096)
+}
+
+fn read_json_limited<T: DeserializeOwned>(body: &mut Body, limit: u64) -> Result<T, RelayError> {
+    let reader = BoundedReader(
+        body.with_config().limit(wire_read_limit(limit)).reader(),
+        limit,
+    );
+    serde_json::from_reader(reader).map_err(|_| RelayError::InvalidResponse)
+}
+
+fn gzip_if_smaller(bytes: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Write as _;
+    if bytes.len() < REQUEST_GZIP_MIN_BYTES {
+        return None;
+    }
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(5));
+    encoder.write_all(bytes).ok()?;
+    let compressed = encoder.finish().ok()?;
+    (compressed.len() < bytes.len()).then_some(compressed)
+}
+
+fn is_already_compressed_blob(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x89PNG")
+        || bytes.starts_with(b"\xFF\xD8\xFF")
+        || bytes.starts_with(b"GIF8")
+        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP".as_slice()))
+        || bytes.starts_with(b"\x1F\x8B")
+        || bytes.starts_with(b"\x28\xB5\x2F\xFD")
+        || bytes.starts_with(b"PK\x03\x04")
+        || bytes.starts_with(b"%PDF")
+        || bytes.starts_with(b"wOF")
+        || bytes.get(4..8) == Some(b"ftyp".as_slice())
+        || bytes.starts_with(b"OggS")
+        || bytes.starts_with(b"fLaC")
+}
+
+fn response_accepts_gzip(headers: &ureq::http::HeaderMap) -> bool {
+    headers
+        .get_all("accept-encoding")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|item| {
+            let mut parts = item.split(';');
+            parts
+                .next()
+                .is_some_and(|c| c.trim().eq_ignore_ascii_case("gzip"))
+                && !parts.any(|p| {
+                    p.split_once('=').is_some_and(|(k, v)| {
+                        k.trim().eq_ignore_ascii_case("q")
+                            && !v.trim().parse::<f32>().is_ok_and(|q| q > 0.0 && q <= 1.0)
+                    })
+                })
+        })
+}
 
 /// A blob body that overruns the read limit broke the ingest ceiling, so the
 /// caller gets the ceiling by name. The transport stops reading at its bound
@@ -148,11 +272,13 @@ enum BodyReadWorkerMessage {
 
 pub struct HttpRelayTransport {
     base_url: String,
+    endpoint_key: String,
     token: String,
     agent: Agent,
     /// Serves a hosted replica through the session host's scoped feed.
     hosted: bool,
     next_share_blobs_width: AtomicUsize,
+    relay_accepts_gzip_request: std::sync::Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for HttpRelayTransport {
@@ -178,19 +304,23 @@ impl HttpRelayTransport {
         }
         #[cfg(unix)]
         {
+            let endpoint_key = format!("unix:{}", socket_path.to_string_lossy());
+            let relay_accepts_gzip_request = touch_relay_gzip_flag(&endpoint_key, None);
             let config = Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(30)))
                 .http_status_as_error(false)
                 .https_only(false)
                 .max_redirects(0)
                 .proxy(None)
-                .middleware(name_relay_api_version)
+                .middleware(relay_middleware(&endpoint_key, &relay_accepts_gzip_request))
                 .build();
             Ok(Self {
                 base_url: "http://127.0.0.1".into(),
+                endpoint_key,
                 token,
                 hosted: false,
                 next_share_blobs_width: AtomicUsize::new(1),
+                relay_accepts_gzip_request,
                 agent: Agent::with_parts(
                     config,
                     unix_socket::UnixConnector(socket_path.into()),
@@ -247,7 +377,13 @@ impl HttpRelayTransport {
             .provider(ureq::tls::TlsProvider::Rustls)
             .root_certs(ureq::tls::RootCerts::new_with_certs(&[ca]))
             .build();
-        transport.agent = configured_agent(Duration::from_secs(30), false, Some(tls_config));
+        transport.agent = configured_agent(
+            Duration::from_secs(30),
+            false,
+            Some(tls_config),
+            &transport.endpoint_key,
+            &transport.relay_accepts_gzip_request,
+        );
         Ok(transport)
     }
 
@@ -273,12 +409,22 @@ impl HttpRelayTransport {
                 RelayError::HttpsRequired
             });
         }
+        let endpoint_key = normalize_http_endpoint_key(&base_url);
+        let relay_accepts_gzip_request = touch_relay_gzip_flag(&endpoint_key, None);
         Ok(Self {
             base_url,
             token,
-            agent: configured_agent(Duration::from_secs(30), allow_insecure_loopback, None),
+            agent: configured_agent(
+                Duration::from_secs(30),
+                allow_insecure_loopback,
+                None,
+                &endpoint_key,
+                &relay_accepts_gzip_request,
+            ),
+            endpoint_key,
             hosted: false,
             next_share_blobs_width: AtomicUsize::new(1),
+            relay_accepts_gzip_request,
         })
     }
 
@@ -538,6 +684,53 @@ impl HttpRelayTransport {
         self.url(&path)
     }
 
+    fn send_maybe_gzip(
+        &self,
+        build_request: impl Fn() -> ureq::RequestBuilder<ureq::typestate::WithBody>,
+        content_type: &str,
+        bytes: &[u8],
+        compress: bool,
+    ) -> Result<Response<Body>, ureq::Error> {
+        let auth = self.authorization();
+        if compress
+            && self.relay_accepts_gzip_request.load(Ordering::Relaxed)
+            && let Some(gzipped) = gzip_if_smaller(bytes)
+        {
+            let response = build_request()
+                .header("authorization", &auth)
+                .header("content-type", content_type)
+                .header("content-encoding", "gzip")
+                .send(gzipped.as_slice())?;
+            let status = response.status().as_u16();
+            let unsupported_encoding =
+                status == 415 || (status == 400 && !response_accepts_gzip(response.headers()));
+            if !unsupported_encoding {
+                return Ok(response);
+            }
+            record_relay_accepts_gzip(&self.endpoint_key, &self.relay_accepts_gzip_request, false);
+        }
+        build_request()
+            .header("authorization", &auth)
+            .header("content-type", content_type)
+            .send(bytes)
+    }
+
+    fn post_json<B: Serialize>(&self, url: &str, body: &B) -> Result<Response<Body>, ureq::Error> {
+        let raw = serde_json::to_vec(body).map_err(ureq::Error::Json)?;
+        self.send_maybe_gzip(|| self.agent.post(url), "application/json", &raw, true)
+    }
+
+    fn put_blob(&self, url: &str, bytes: &[u8], context: RequestContext) -> Result<(), RelayError> {
+        let response = self.send_maybe_gzip(
+            || self.agent.put(url),
+            "application/octet-stream",
+            bytes,
+            !is_already_compressed_blob(bytes),
+        );
+        let _: WireOk = self.json(response, context)?;
+        Ok(())
+    }
+
     fn json<T: DeserializeOwned>(
         &self,
         response: Result<Response<Body>, ureq::Error>,
@@ -673,11 +866,14 @@ fn read_response_body(
     overflow: RelayError,
     cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<Vec<u8>, RelayError> {
-    let mut reader = response
-        .into_body()
-        .into_with_config()
-        .limit(read_limit_bytes)
-        .reader();
+    let mut reader = BoundedReader(
+        response
+            .into_body()
+            .into_with_config()
+            .limit(wire_read_limit(read_limit_bytes))
+            .reader(),
+        read_limit_bytes,
+    );
     let Some(cancelled) = cancelled else {
         let mut bytes = Vec::new();
         let mut chunk = [0_u8; 64 * 1024];
@@ -756,18 +952,15 @@ fn decode_json_response<T: DeserializeOwned>(
     if !response.status().is_success() {
         return Err(map_http_error(&mut response, context));
     }
-    response
-        .body_mut()
-        .with_config()
-        .limit(MAX_JSON_RESPONSE_BYTES)
-        .read_json()
-        .map_err(|_| RelayError::InvalidResponse)
+    read_json_limited(response.body_mut(), MAX_JSON_RESPONSE_BYTES)
 }
 
 fn configured_agent(
     timeout: Duration,
     allow_insecure_loopback: bool,
     tls_config: Option<ureq::tls::TlsConfig>,
+    endpoint_key: &str,
+    relay_accepts_gzip_request: &std::sync::Arc<AtomicBool>,
 ) -> Agent {
     let builder = Agent::config_builder()
         .timeout_global(Some(timeout))
@@ -775,7 +968,7 @@ fn configured_agent(
         .https_only(!allow_insecure_loopback)
         .max_redirects(0)
         .max_idle_connections_per_host(MAX_IDLE_CONNECTIONS_PER_HOST)
-        .middleware(name_relay_api_version);
+        .middleware(relay_middleware(endpoint_key, relay_accepts_gzip_request));
     let builder = if let Some(tls_config) = tls_config {
         builder.tls_config(tls_config)
     } else {
@@ -784,15 +977,29 @@ fn configured_agent(
     builder.build().into()
 }
 
-fn name_relay_api_version(
-    mut request: ureq::http::Request<ureq::SendBody>,
-    next: ureq::middleware::MiddlewareNext,
-) -> Result<Response<Body>, ureq::Error> {
-    request.headers_mut().insert(
-        RELAY_API_VERSION_HEADER,
-        ureq::http::HeaderValue::from_static(RELAY_API_VERSION),
-    );
-    next.handle(request)
+fn relay_middleware(
+    endpoint_key: &str,
+    accepts_gzip: &std::sync::Arc<AtomicBool>,
+) -> impl ureq::middleware::Middleware {
+    let endpoint_key = endpoint_key.to_owned();
+    let accepts_gzip = std::sync::Arc::clone(accepts_gzip);
+    move |mut request: ureq::http::Request<ureq::SendBody>,
+          next: ureq::middleware::MiddlewareNext| {
+        request.headers_mut().insert(
+            RELAY_API_VERSION_HEADER,
+            ureq::http::HeaderValue::from_static(RELAY_API_VERSION),
+        );
+        let response = next.handle(request)?;
+        let status = response.status();
+        if status.as_u16() == 415 {
+            record_relay_accepts_gzip(&endpoint_key, &accepts_gzip, false);
+        } else if response_accepts_gzip(response.headers()) {
+            record_relay_accepts_gzip(&endpoint_key, &accepts_gzip, true);
+        } else if status.is_success() {
+            record_relay_accepts_gzip(&endpoint_key, &accepts_gzip, false);
+        }
+        Ok(response)
+    }
 }
 
 impl RelayTransport for HttpRelayTransport {
@@ -992,13 +1199,8 @@ impl RelayTransport for HttpRelayTransport {
             &req.stream_identity,
             &[],
         )?;
-        let wire: WireBlobHaveResponse = self.json(
-            self.agent
-                .post(&url)
-                .header("authorization", &self.authorization())
-                .send_json(body),
-            RequestContext::Workspace,
-        )?;
+        let wire: WireBlobHaveResponse =
+            self.json(self.post_json(&url, &body), RequestContext::Workspace)?;
         Ok(BlobHaveResponse {
             missing: wire.missing,
         })
@@ -1012,14 +1214,7 @@ impl RelayTransport for HttpRelayTransport {
             &req.stream_identity,
             &[],
         )?;
-        let _: WireOk = self.json(
-            self.agent
-                .put(&url)
-                .header("authorization", &self.authorization())
-                .send(req.bytes.as_slice()),
-            RequestContext::Blob,
-        )?;
-        Ok(())
+        self.put_blob(&url, &req.bytes, RequestContext::Blob)
     }
 
     fn upload_blobs(&self, mut requests: Vec<BlobUploadRequest>) -> Result<(), RelayError> {
@@ -1080,12 +1275,12 @@ impl RelayTransport for HttpRelayTransport {
             .and_then(|value| value.to_str().ok())
             .and_then(parse_etag)
             .ok_or(RelayError::InvalidResponse)?;
-        let _: Vec<u8> = response
-            .body_mut()
-            .with_config()
-            .limit(MAX_KEY_ENVELOPE_ACK_BYTES)
-            .read_to_vec()
-            .map_err(|_| RelayError::InvalidResponse)?;
+        let _ = read_response_body(
+            response,
+            MAX_KEY_ENVELOPE_ACK_BYTES,
+            RelayError::InvalidResponse,
+            None,
+        )?;
         Ok(KeyEnvelopeResponse { etag })
     }
 
@@ -1157,13 +1352,8 @@ impl RelayTransport for HttpRelayTransport {
             origin_id: &req.origin_id,
             ops: req.ops.iter().map(WireShareLogInput::from).collect(),
         };
-        let wire: WirePushResponse = self.json(
-            self.agent
-                .post(&url)
-                .header("authorization", &self.authorization())
-                .send_json(body),
-            RequestContext::Share,
-        )?;
+        let wire: WirePushResponse =
+            self.json(self.post_json(&url, &body), RequestContext::Share)?;
         Ok(PushResponse {
             registered_references: wire.registered_references,
             settlement_refusals: wire.settlement_refusals,
@@ -1285,14 +1475,7 @@ impl RelayTransport for HttpRelayTransport {
             &format!("/blobs/{}", encode_segment(&req.sha256)),
             &[],
         )?;
-        let _: WireOk = self.json(
-            self.agent
-                .put(&url)
-                .header("authorization", &self.authorization())
-                .send(req.bytes.as_slice()),
-            RequestContext::Share,
-        )?;
-        Ok(())
+        self.put_blob(&url, &req.bytes, RequestContext::Share)
     }
 
     fn share_proposal_submit(
@@ -1304,13 +1487,8 @@ impl RelayTransport for HttpRelayTransport {
             ops: &req.ops,
         };
         let url = self.share_url(&req.share_id, "/proposals", &[])?;
-        let wire: WireShareProposalSubmitResponse = self.json(
-            self.agent
-                .post(&url)
-                .header("authorization", &self.authorization())
-                .send_json(body),
-            RequestContext::Share,
-        )?;
+        let wire: WireShareProposalSubmitResponse =
+            self.json(self.post_json(&url, &body), RequestContext::Share)?;
         Ok(ShareProposalSubmitResponse {
             proposal_id: wire.proposal_id,
             ops: wire.ops,
@@ -1326,19 +1504,10 @@ impl RelayTransport for HttpRelayTransport {
             changes: &req.changes,
         };
         let url = self.share_url(&req.share_id, "/collection-writes", &[])?;
-        let mut response = self
-            .agent
-            .post(&url)
-            .header("authorization", &self.authorization())
-            .send_json(body)
-            .map_err(map_transport_error)?;
+        let mut response = self.post_json(&url, &body).map_err(map_transport_error)?;
         if response.status().is_success() {
-            let wire: WireShareCollectionWriteResponse = response
-                .body_mut()
-                .with_config()
-                .limit(MAX_JSON_RESPONSE_BYTES)
-                .read_json()
-                .map_err(|_| RelayError::InvalidResponse)?;
+            let wire: WireShareCollectionWriteResponse =
+                read_json_limited(response.body_mut(), MAX_JSON_RESPONSE_BYTES)?;
             return Ok(ShareCollectionWriteResponse::Written { paths: wire.paths });
         }
         collection_write_answer(&mut response)
@@ -1355,12 +1524,11 @@ fn collection_write_answer(
     if status == 401 {
         return Err(RelayError::Unauthorized);
     }
-    let body = response
-        .body_mut()
-        .with_config()
-        .limit(MAX_ERROR_RESPONSE_BYTES)
-        .read_json::<WireCollectionWriteError>()
-        .ok();
+    let body = read_json_limited::<WireCollectionWriteError>(
+        response.body_mut(),
+        MAX_ERROR_RESPONSE_BYTES,
+    )
+    .ok();
     match body {
         Some(WireCollectionWriteError {
             code: Some(code),
@@ -1405,13 +1573,8 @@ impl HttpRelayTransport {
             origin_id: &req.origin_id,
             ops: req.ops.iter().map(WireLogInput::from).collect(),
         };
-        let wire: WirePushResponse = self.json(
-            self.agent
-                .post(&url)
-                .header("authorization", &self.authorization())
-                .send_json(body),
-            RequestContext::Workspace,
-        )?;
+        let wire: WirePushResponse =
+            self.json(self.post_json(&url, &body), RequestContext::Workspace)?;
         Ok(PushResponse {
             registered_references: wire.registered_references,
             settlement_refusals: wire.settlement_refusals,
@@ -1562,11 +1725,7 @@ fn map_http_error(response: &mut Response<Body>, context: RequestContext) -> Rel
     if status == 401 {
         return RelayError::Unauthorized;
     }
-    let code = response
-        .body_mut()
-        .with_config()
-        .limit(MAX_ERROR_RESPONSE_BYTES)
-        .read_json::<ErrorBody>()
+    let code = read_json_limited::<ErrorBody>(response.body_mut(), MAX_ERROR_RESPONSE_BYTES)
         .ok()
         .and_then(|body| body.code);
     classify_http_error(status, code.as_deref(), context)
@@ -2514,6 +2673,31 @@ mod tests {
         );
     }
 
+    fn unverified_tls_transport(port: u16) -> HttpRelayTransport {
+        let tls_config = ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::Rustls)
+            .disable_verification(true)
+            .build();
+        let base_url = format!("https://localhost:{port}");
+        let endpoint_key = normalize_http_endpoint_key(&base_url);
+        let relay_accepts_gzip_request = touch_relay_gzip_flag(&endpoint_key, None);
+        HttpRelayTransport {
+            base_url,
+            token: "token".to_owned(),
+            agent: configured_agent(
+                Duration::from_secs(5),
+                false,
+                Some(tls_config),
+                &endpoint_key,
+                &relay_accepts_gzip_request,
+            ),
+            endpoint_key,
+            hosted: false,
+            next_share_blobs_width: AtomicUsize::new(1),
+            relay_accepts_gzip_request,
+        }
+    }
+
     #[test]
     fn https_base_redirect_to_http_is_refused() {
         let cert = base64::engine::general_purpose::STANDARD
@@ -2546,17 +2730,7 @@ mod tests {
                 .expect("TLS redirect");
             stream.flush().expect("TLS flush");
         });
-        let tls_config = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::Rustls)
-            .disable_verification(true)
-            .build();
-        let transport = HttpRelayTransport {
-            base_url: format!("https://localhost:{port}"),
-            token: "token".to_owned(),
-            agent: configured_agent(Duration::from_secs(5), false, Some(tls_config)),
-            hosted: false,
-            next_share_blobs_width: AtomicUsize::new(1),
-        };
+        let transport = unverified_tls_transport(port);
 
         let error = transport
             .probe(ProbeRequest {
@@ -2612,17 +2786,7 @@ mod tests {
             );
             let _ = stream.flush();
         });
-        let tls_config = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::Rustls)
-            .disable_verification(true)
-            .build();
-        let transport = HttpRelayTransport {
-            base_url: format!("https://localhost:{port}"),
-            token: "token".to_owned(),
-            agent: configured_agent(Duration::from_secs(5), false, Some(tls_config)),
-            hosted: false,
-            next_share_blobs_width: AtomicUsize::new(1),
-        };
+        let transport = unverified_tls_transport(port);
         let (outcome_tx, outcome_rx) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let request_cancelled = Arc::clone(&cancelled);
@@ -2713,17 +2877,7 @@ mod tests {
             let _ = stream.write_all(&body.as_bytes()[4..]);
             let _ = stream.flush();
         });
-        let tls_config = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::Rustls)
-            .disable_verification(true)
-            .build();
-        let transport = HttpRelayTransport {
-            base_url: format!("https://localhost:{port}"),
-            token: "token".to_owned(),
-            agent: configured_agent(Duration::from_secs(5), false, Some(tls_config)),
-            hosted: false,
-            next_share_blobs_width: AtomicUsize::new(1),
-        };
+        let transport = unverified_tls_transport(port);
         let (mid_body_tx, mid_body_rx) = mpsc::channel();
         let (outcome_tx, outcome_rx) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));

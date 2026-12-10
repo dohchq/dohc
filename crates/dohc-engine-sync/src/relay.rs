@@ -8341,14 +8341,51 @@ struct PlannedShareBlob {
     content_kind: &'static str,
 }
 
-struct FetchedShareBlob {
-    bytes: Result<Vec<u8>, RelayError>,
-    writes_still_to_read_it: usize,
+const SHARE_BLOB_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
+const SHARE_BLOB_CACHE_MAX_ENTRIES: usize = 128;
+
+fn local_share_blob_bytes(
+    store: &EngineStore,
+    sha256: &str,
+    content_kind: &str,
+) -> Result<Option<Vec<u8>>, RelayError> {
+    let kinds = if content_kind == "binary" {
+        [BlobKind::Ydoc, BlobKind::Text]
+    } else {
+        [BlobKind::Text, BlobKind::Ydoc]
+    };
+    for kind in kinds {
+        match local_blob_bytes(store, sha256, kind) {
+            Ok(Some(bytes)) => return Ok(Some(bytes)),
+            // A corrupt local cache row must not abort share replay when the
+            // relay still holds valid bytes for the same SHA-256.
+            Ok(None) | Err(RelayError::BlobInvalid) => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
+fn has_local_share_blob(store: &EngineStore, sha256: &str) -> Result<bool, RelayError> {
+    store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM blobs WHERE sha256=?1) \
+                 OR EXISTS(SELECT 1 FROM binary_blobs WHERE sha256=?1)",
+                [sha256],
+                |row| row.get(0),
+            )
+            .map_err(SyncError::corrupt)
+        })
+        .map_err(local)
 }
 
 struct ShareBlobBatches {
     planned: Vec<PlannedShareBlob>,
-    fetched: BTreeMap<String, FetchedShareBlob>,
+    prefetched: BTreeMap<String, Vec<u8>>,
+    cached: VecDeque<(String, Vec<u8>)>,
+    cached_bytes: usize,
+    fetched_errors: BTreeMap<String, RelayError>,
 }
 
 impl ShareBlobBatches {
@@ -8381,8 +8418,40 @@ impl ShareBlobBatches {
         }
         Self {
             planned,
-            fetched: BTreeMap::new(),
+            prefetched: BTreeMap::new(),
+            cached: VecDeque::new(),
+            cached_bytes: 0,
+            fetched_errors: BTreeMap::new(),
         }
+    }
+
+    fn cache_get(&mut self, sha256: &str) -> Option<Vec<u8>> {
+        let pos = self.cached.iter().position(|(key, _)| key == sha256)?;
+        let entry = self.cached.remove(pos)?;
+        let bytes = entry.1.clone();
+        self.cached.push_back(entry);
+        Some(bytes)
+    }
+
+    fn cache_insert(&mut self, sha256: &str, bytes: &[u8]) {
+        if bytes.len() > SHARE_BLOB_CACHE_MAX_BYTES {
+            return;
+        }
+        if let Some(pos) = self.cached.iter().position(|(key, _)| key == sha256)
+            && let Some((_, old)) = self.cached.remove(pos)
+        {
+            self.cached_bytes -= old.len();
+        }
+        while self.cached.len() >= SHARE_BLOB_CACHE_MAX_ENTRIES
+            || self.cached_bytes + bytes.len() > SHARE_BLOB_CACHE_MAX_BYTES
+        {
+            let Some((_, evicted)) = self.cached.pop_front() else {
+                break;
+            };
+            self.cached_bytes -= evicted.len();
+        }
+        self.cached_bytes += bytes.len();
+        self.cached.push_back((sha256.to_owned(), bytes.to_vec()));
     }
 
     fn bytes<T: RelayTransport>(
@@ -8391,74 +8460,76 @@ impl ShareBlobBatches {
         store: &EngineStore,
         share_id: &str,
         request_id: &str,
-        sha256: &str,
+        write: &ShareWrite<'_>,
         refused: &BTreeMap<(String, &'static str), RelayError>,
     ) -> Result<Vec<u8>, RelayError> {
-        if !self.fetched.contains_key(sha256) {
-            self.fetched.clear();
-            let mut wanted = vec![(sha256.to_owned(), 0_usize)];
-            if let Some(index) = self
-                .planned
+        if let Some(bytes) = self.prefetched.remove(write.sha256) {
+            self.cache_insert(write.sha256, &bytes);
+            return Ok(bytes);
+        }
+        if let Some(bytes) = self.cache_get(write.sha256) {
+            return Ok(bytes);
+        }
+        if let Some(error) = self.fetched_errors.remove(write.sha256) {
+            return Err(error);
+        }
+        if let Some(bytes) = local_share_blob_bytes(store, write.sha256, write.content_kind)? {
+            self.cache_insert(write.sha256, &bytes);
+            return Ok(bytes);
+        }
+        let mut wanted = vec![write.sha256.to_owned()];
+        if let Some(index) = self
+            .planned
+            .iter()
+            .position(|blob| blob.request_id == request_id)
+        {
+            let batch_start = index - index % MAX_SHARE_BLOB_BATCH;
+            for blob in self.planned[batch_start..]
                 .iter()
-                .position(|blob| blob.request_id == request_id)
+                .take(MAX_SHARE_BLOB_BATCH)
             {
-                let batch_start = index - index % MAX_SHARE_BLOB_BATCH;
-                for blob in self.planned[batch_start..]
-                    .iter()
-                    .take(MAX_SHARE_BLOB_BATCH)
+                if wanted.len() < MAX_SHARE_BLOB_BATCH
+                    && !wanted.contains(&blob.sha256)
+                    && !self.prefetched.contains_key(&blob.sha256)
+                    && !self.cached.iter().any(|(key, _)| key == &blob.sha256)
+                    && !self.fetched_errors.contains_key(&blob.sha256)
+                    && !refused.contains_key(&blob_refusal_key(&blob.sha256, blob.content_kind))
+                    && !share_write_applied(store, &blob.request_id)?
+                    && !has_local_share_blob(store, &blob.sha256)?
                 {
-                    if refused.contains_key(&blob_refusal_key(&blob.sha256, blob.content_kind))
-                        || share_write_applied(store, &blob.request_id)?
-                    {
-                        continue;
-                    }
-                    if let Some((_, writes)) =
-                        wanted.iter_mut().find(|(wanted, _)| *wanted == blob.sha256)
-                    {
-                        *writes += 1;
-                    } else if wanted.len() < MAX_SHARE_BLOB_BATCH {
-                        wanted.push((blob.sha256.clone(), 1));
-                    }
+                    wanted.push(blob.sha256.clone());
                 }
             }
-            let results = transport.share_blobs(
-                wanted
-                    .iter()
-                    .map(|(sha256, _)| ShareBlobRequest {
-                        share_id: share_id.to_owned(),
-                        sha256: sha256.clone(),
-                    })
-                    .collect(),
-            )?;
-            if results.is_empty() || results.len() > wanted.len() {
-                return Err(RelayError::InvalidResponse);
-            }
-            self.fetched = wanted
-                .into_iter()
-                .zip(results)
-                .map(|((sha256, writes_still_to_read_it), result)| {
-                    (
-                        sha256,
-                        FetchedShareBlob {
-                            bytes: result.map(|blob| blob.bytes),
-                            writes_still_to_read_it,
-                        },
-                    )
+        }
+        let results = transport.share_blobs(
+            wanted
+                .iter()
+                .map(|sha256| ShareBlobRequest {
+                    share_id: share_id.to_owned(),
+                    sha256: sha256.clone(),
                 })
-                .collect();
+                .collect(),
+        )?;
+        if results.is_empty() || results.len() > wanted.len() {
+            return Err(RelayError::InvalidResponse);
         }
-        let fetched = self
-            .fetched
-            .get_mut(sha256)
-            .ok_or(RelayError::InvalidResponse)?;
-        if fetched.writes_still_to_read_it > 1 {
-            fetched.writes_still_to_read_it -= 1;
-            return fetched.bytes.clone();
+        self.prefetched.clear();
+        self.fetched_errors.clear();
+        let mut pairs = wanted.into_iter().zip(results);
+        let (first_sha, first_result) = pairs.next().ok_or(RelayError::InvalidResponse)?;
+        for (blob_sha, result) in pairs {
+            match result {
+                Ok(blob) => {
+                    self.prefetched.insert(blob_sha, blob.bytes);
+                }
+                Err(error) => {
+                    self.fetched_errors.insert(blob_sha, error);
+                }
+            }
         }
-        self.fetched
-            .remove(sha256)
-            .ok_or(RelayError::InvalidResponse)?
-            .bytes
+        let bytes = first_result?.bytes;
+        self.cache_insert(&first_sha, &bytes);
+        Ok(bytes)
     }
 }
 
@@ -8797,7 +8868,7 @@ fn replay_share_write<T: RelayTransport>(
             store,
             share_id,
             &request_id,
-            sha256,
+            write,
             blob_refusals,
         )
         .map_err(|error| relabel_ceiling(error, constraint, limit_bytes))?;
