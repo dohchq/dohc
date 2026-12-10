@@ -1412,3 +1412,85 @@ it("maps LocalAppRateLimitError to 429 JSON, LocalAppConflictError to 409, and r
     timeoutSpy.mockRestore();
   }
 });
+
+it("pauses the bootstrap's change feed while the page is hidden and catches up once when shown", async () => {
+  const lifetime = new AbortController(),
+    session = new AbortController();
+  const bytes = Buffer.from("document.getElementById('root').textContent='Live app';");
+  const host = await createLocalAppLaunchHost({
+    backend: {
+      browserPublication: () => ({
+        authorityRevision: 1,
+        files: [
+          {
+            path: "bundle.js",
+            contentType: "text/javascript; charset=utf-8",
+            sha256: createHash("sha256").update(bytes).digest("hex"),
+            byteLength: bytes.length,
+            bytes,
+          },
+        ],
+      }),
+      assertBrowserPublication: () => {},
+      request: vi.fn(async () => ({})),
+      readBrowserFile: vi.fn(async () => ({})),
+      datasetRevisions: () => ({ expenses: 1 }),
+      subscribeDatasetChanges: () => () => {},
+    },
+    lifetime: lifetime.signal,
+  });
+  hosts.push(host);
+  const managed = await host.launchSession(publicationId, session.signal, { keepAlive: true });
+  const html = await (await fetch(new URL(managed.url).origin + "/bootstrap")).text();
+  const loop = /let since=\{\},backoff=500;.*?void watch\(\);/.exec(html)?.[0];
+  expect(loop).toBeDefined();
+
+  const page = Object.assign(new EventTarget(), { hidden: true });
+  const show = (hidden: boolean) => {
+    page.hidden = hidden;
+    page.dispatchEvent(new Event("visibilitychange"));
+  };
+  const replies: ((changed: { dataset: string; revision: number }[]) => void)[] = [];
+  const feed = vi.fn((_path: string, init: { body: string }) =>
+    new Promise<{ status: number; ok: boolean; json(): Promise<unknown> }>((resolve) =>
+      replies.push((changed) =>
+        resolve({ status: 200, ok: true, json: async () => ({ changed }) }),
+      ),
+    ).then((reply) => (void init, reply)),
+  );
+  const notifyDatasetChanged = vi.fn();
+  const pageLifetime = new AbortController();
+  new Function("document", "fetch", "lifetime", "broker", "proof", `let stopped=false;${loop}`)(
+    page,
+    feed,
+    pageLifetime,
+    { notifyDatasetChanged },
+    "proof",
+  );
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const since = (call: number) => JSON.parse(feed.mock.calls[call]![1].body).since;
+
+  // A page that opens hidden asks for nothing until it is shown.
+  await settle();
+  expect(feed).not.toHaveBeenCalled();
+  show(false);
+  await settle();
+  expect(feed).toHaveBeenCalledTimes(1);
+  expect(since(0)).toEqual({});
+
+  // Hidden while a request is held: that answer still lands, then the feed waits.
+  show(true);
+  replies[0]!([{ dataset: "expenses", revision: 2 }]);
+  await settle();
+  expect(notifyDatasetChanged).toHaveBeenCalledWith("expenses", 2);
+  show(true);
+  await settle();
+  expect(feed).toHaveBeenCalledTimes(1);
+
+  // Shown again, one request picks up everything after what the page already has.
+  show(false);
+  await settle();
+  expect(feed).toHaveBeenCalledTimes(2);
+  expect(since(1)).toEqual({ expenses: 2 });
+  pageLifetime.abort();
+});

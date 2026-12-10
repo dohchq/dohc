@@ -1063,19 +1063,17 @@ function useDatasetRead<T>(
   const target = useMemo(() => resolveTargetClient(client, datasetAlias), [client, datasetAlias]);
   const enabled = options?.enabled ?? true;
   const live = options?.live ?? true;
-  let serializedInput: string | null = null;
-  if (enabled) {
-    if (input === undefined) {
-      serializedInput = "{}";
-    } else {
-      try {
-        const encoded = JSON.stringify(input);
-        serializedInput = encoded === undefined ? null : encoded;
-      } catch {
-        serializedInput = null;
-      }
+  // The same input value is encoded once, not on every render.
+  const serializedInput = useMemo(() => {
+    if (!enabled) return null;
+    if (input === undefined) return "{}";
+    try {
+      const encoded = JSON.stringify(input);
+      return encoded === undefined ? null : encoded;
+    } catch {
+      return null;
     }
-  }
+  }, [enabled, input]);
   const invalidInput = enabled && serializedInput === null;
   const invalidRequest = enabled && (target === null || invalidInput);
   const scope = `${target ? clientIdOf(target) : "invalid"}:${datasetAlias ?? ""}:${operation}:${
@@ -1236,14 +1234,21 @@ function useDatasetRead<T>(
   }, [enabled, operation, read, scope, serializedInput, target, version]);
 
   const matched = state.scope === scope;
-  const invalidRequestError = invalidRequest ? new AppBackendError(400) : null;
-  return {
-    data: matched ? state.data : undefined,
-    revision: matched ? state.revision : null,
-    loading: matched ? state.loading : enabled && !invalidRequest,
-    error: matched ? state.error : invalidRequestError,
-    reload,
-  };
+  const invalidRequestError = useMemo(
+    () => (invalidRequest ? new AppBackendError(400) : null),
+    [invalidRequest],
+  );
+  // A render that changes nothing returns the same object, so a caller's memo or effect keyed on it stays put.
+  return useMemo(
+    () => ({
+      data: matched ? state.data : undefined,
+      revision: matched ? state.revision : null,
+      loading: matched ? state.loading : enabled && !invalidRequest,
+      error: matched ? state.error : invalidRequestError,
+      reload,
+    }),
+    [enabled, invalidRequest, invalidRequestError, matched, reload, state],
+  );
 }
 
 export interface DatasetMutationState<TInput, TResult> {

@@ -100,7 +100,12 @@ export interface AppBrokerHandle {
  */
 export function attachAppCollectionBroker(
   frame: HTMLIFrameElement,
-  send: (body: unknown, signal: AbortSignal, request: { activated: boolean }) => Promise<Response>,
+  send: (
+    body: unknown,
+    signal: AbortSignal,
+    // `bodyJson`, when present, is `JSON.stringify(body)`, already made for the size check.
+    request: { activated: boolean; bodyJson?: string },
+  ) => Promise<Response>,
   lifetime: AbortSignal,
   observe?: (event: AppBrokerObservation) => void,
   limits?: AppBrokerLimits,
@@ -139,6 +144,7 @@ export function attachAppCollectionBroker(
     nextCollectionOpenAt = 0;
   const channel = new MessageChannel(),
     controller = new AbortController(),
+    encoder = new TextEncoder(),
     ids = new Set<string>();
   const emit = (event: AppBrokerObservation) => {
     try {
@@ -338,7 +344,7 @@ export function attachAppCollectionBroker(
           code: "payload_too_large",
           message: `Clipboard text exceeded its limit of ${maxCopyBytes} bytes (over ${body.text.length} bytes).`,
         });
-      const textBytes = new TextEncoder().encode(body.text).byteLength;
+      const textBytes = encoder.encode(body.text).byteLength;
       if (textBytes > maxCopyBytes)
         return rejectLocal("payload_too_large", 413, {
           code: "payload_too_large",
@@ -636,7 +642,8 @@ export function attachAppCollectionBroker(
         : backend
           ? 128 * 1024
           : 16_384;
-    if (new TextEncoder().encode(encoded).byteLength > requestBytes)
+    // A UTF-16 code unit is at most 3 UTF-8 bytes, so most requests skip the encoding.
+    if (encoded.length * 3 > requestBytes && encoder.encode(encoded).byteLength > requestBytes)
       return rejectLocal("payload_too_large", 413);
     const validAlias =
       !Object.hasOwn(body, "dataset") || (validDatasetKey(body.dataset) && body.dataset !== "");
@@ -717,7 +724,11 @@ export function attachAppCollectionBroker(
       });
     };
     try {
-      const response = await send(body, controller.signal, { activated });
+      const response = await send(
+        body,
+        controller.signal,
+        upload ? { activated } : { activated, bodyJson: encoded },
+      );
       if (closed || controller.signal.aborted) {
         await response.body?.cancel().catch(() => {});
         return;
@@ -763,7 +774,7 @@ export function attachAppCollectionBroker(
                   parsed.code === "rate_limited" &&
                   typeof parsed.message === "string" &&
                   parsed.message.length > 0 &&
-                  new TextEncoder().encode(parsed.message).byteLength <= 512 &&
+                  encoder.encode(parsed.message).byteLength <= 512 &&
                   !/[\u0000-\u001f\u007f]/.test(parsed.message);
                 if (validMsg && errKeys === "code,message") {
                   trustedError = { code: "rate_limited", message: parsed.message as string };
@@ -850,31 +861,47 @@ export function attachAppCollectionBroker(
         }
         fileMeta = parsedMeta;
       }
-      const reader = response.body?.getReader();
-      if (!reader) {
-        reject(503);
-        return finish(503, false);
-      }
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      try {
-        while (true) {
-          const item = await reader.read();
-          if (closed) return;
-          if (item.done) break;
-          size += item.value.byteLength;
-          if (size > responseBytes) throw Error();
-          chunks.push(item.value);
+      // An uncompressed body with a declared length in bounds is read whole; any other body streams
+      // under the cap.
+      const declared = response.headers.get("content-length");
+      let bytes: Uint8Array<ArrayBuffer>;
+      if (
+        declared &&
+        /^\d{1,10}$/.test(declared) &&
+        Number(declared) <= responseBytes &&
+        !response.headers.has("content-encoding")
+      ) {
+        bytes = new Uint8Array(await response.arrayBuffer());
+        if (closed) return;
+        if (bytes.byteLength > responseBytes) throw Error();
+      } else {
+        const reader = response.body?.getReader();
+        if (!reader) {
+          reject(503);
+          return finish(503, false);
         }
-      } finally {
-        await reader.cancel().catch(() => {});
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        try {
+          while (true) {
+            const item = await reader.read();
+            if (closed) return;
+            if (item.done) break;
+            total += item.value.byteLength;
+            if (total > responseBytes) throw Error();
+            chunks.push(item.value);
+          }
+        } finally {
+          await reader.cancel().catch(() => {});
+        }
+        bytes = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          bytes.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
       }
-      const bytes = new Uint8Array(size);
-      let offset = 0;
-      for (const chunk of chunks) {
-        bytes.set(chunk, offset);
-        offset += chunk.byteLength;
-      }
+      const size = bytes.byteLength;
       if (binaryFile) {
         if (!fileMeta || size !== fileMeta.byteLength) {
           reject(503);
@@ -896,7 +923,7 @@ export function attachAppCollectionBroker(
           !/^[a-z][a-z0-9_]{0,63}$/.test(value.code) ||
           value.code.includes("\n") ||
           typeof value.message !== "string" ||
-          new TextEncoder().encode(value.message).byteLength > 1024
+          encoder.encode(value.message).byteLength > 1024
         ) {
           reject(503);
           return finish(503, false);

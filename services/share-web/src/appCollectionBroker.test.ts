@@ -212,7 +212,7 @@ it("reports the bootstrap window activation and refuses one the app sends", asyn
   });
   const seen: unknown[] = [];
   const f = harness(async (_body, _signal, request) => {
-    seen.push(request);
+    seen.push(request.activated);
     return Response.json({});
   });
   try {
@@ -233,8 +233,54 @@ it("reports the bootstrap window activation and refuses one the app sends", asyn
         })
       ).status,
     ).toBe(400);
-    expect(seen).toEqual([{ activated: false }, { activated: false }, { activated: true }]);
+    expect(seen).toEqual([false, false, true]);
   } finally {
+    f.close();
+  }
+});
+it("hands the host the JSON it measured and reads a reply of declared length whole", async () => {
+  const sent: [string, string | undefined][] = [];
+  const read = vi.spyOn(Response.prototype, "arrayBuffer");
+  const big = { text: "A".repeat(1024 * 1024) };
+  const f = harness(async (body, _signal, request: { activated: boolean; bodyJson?: string }) => {
+    const { id } = body as { id: string };
+    sent.push([JSON.stringify(id === "upload" ? undefined : body), request.bodyJson]);
+    const declared = (value: unknown, length = Buffer.byteLength(JSON.stringify(value))) =>
+      new Response(JSON.stringify(value), {
+        headers: { "content-type": "application/json", "content-length": String(length) },
+      });
+    if (id === "declared") return declared({ rows: ["é"] });
+    if (id === "understated") return declared(big, 2);
+    if (id === "overstated") return declared(big);
+    return Response.json({ rows: ["streamed"] });
+  });
+  try {
+    const list = (id: string) => f.request({ id, op: "collection.list", limit: 1 });
+    expect(await list("declared")).toEqual({ id: "declared", ok: true, value: { rows: ["é"] } });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(await list("streamed")).toEqual({
+      id: "streamed",
+      ok: true,
+      value: { rows: ["streamed"] },
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    // A reply past its cap is refused however its length is declared.
+    expect((await list("understated")).status).toBe(503);
+    expect((await list("overstated")).status).toBe(503);
+    expect(read).toHaveBeenCalledTimes(2);
+    // An upload's bytes are not in its JSON, so the host builds its own request.
+    await f.request({
+      id: "upload",
+      op: "backend.upload",
+      idempotencyKey: "upload-1",
+      name: "receipt.pdf",
+      contentType: "application/pdf",
+      bytes: new Uint8Array([37, 80, 68, 70]).buffer,
+    });
+    expect(sent).toHaveLength(5);
+    for (const [json, bodyJson] of sent) expect(bodyJson).toBe(json);
+  } finally {
+    read.mockRestore();
     f.close();
   }
 });

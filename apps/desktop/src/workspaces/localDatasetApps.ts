@@ -208,10 +208,11 @@ export function createLocalDatasetApps(options: {
     expected: number,
     signal: AbortSignal | undefined,
     activated: boolean,
-    work: (context: LocalDatasetAppContext) => Promise<T>,
+    work: (context: LocalDatasetAppContext, checked: ReturnType<typeof current>) => Promise<T>,
   ): Promise<T> {
     signal?.throwIfAborted();
-    current(id, expected);
+    // Read once here and handed to the work, which starts in this same turn.
+    const checked = current(id, expected);
     // While an agent run is active, an invocation is the run's and keeps its chain
     // depth, unless a person's click or key press in the app started it, as dohc's
     // bootstrap reports. The invocation keeps its attribution after the run ends.
@@ -220,7 +221,7 @@ export function createLocalDatasetApps(options: {
     const context = Object.freeze({ publicationId: id, authorityRevision: expected, agent });
     contexts.add(context);
     try {
-      const result = await work(context);
+      const result = await work(context, checked);
       signal?.throwIfAborted();
       current(id, expected);
       return result;
@@ -390,8 +391,7 @@ export function createLocalDatasetApps(options: {
           identity.authorityRevision,
           signal,
           activated,
-          async (context) => {
-            const { capabilities } = current(publicationId, identity.authorityRevision);
+          async (context, { capabilities }) => {
             const cap = selectDatasetCapability(capabilities, identity.dataset);
             const operation = cap.operations.find(
               (operation) => operation.name === identity.operation && !operation.readOnly,
@@ -429,8 +429,7 @@ export function createLocalDatasetApps(options: {
           input.authorityRevision,
           signal,
           activated,
-          async (context) => {
-            const { capabilities } = current(publicationId, input.authorityRevision);
+          async (context, { capabilities }) => {
             const cap = selectDatasetCapability(capabilities, input.dataset);
             if (!cap.operations.some((operation) => !operation.readOnly))
               throw new Error("This app cannot upload files.");
@@ -453,8 +452,7 @@ export function createLocalDatasetApps(options: {
         input.authorityRevision,
         signal,
         activated,
-        async (context) => {
-          const { capabilities } = current(publicationId, input.authorityRevision);
+        async (context, { capabilities }) => {
           const cap = selectDatasetCapability(capabilities, input.dataset);
           const operation = cap.operations.find(
             (operation) =>

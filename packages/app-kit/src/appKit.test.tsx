@@ -360,6 +360,32 @@ describe("dohc/app", () => {
     client.close();
   });
 
+  it("returns the same query state while nothing about the read changes", async () => {
+    const fake = makeFakePort();
+    const client = createAppClient({ port: fake.port });
+    const seen: unknown[] = [];
+    function Reader({ tick }: { tick: number }) {
+      seen.push(useDatasetQuery("list", { month: "2026-11" }));
+      return <span>{tick}</span>;
+    }
+    const view = (tick: number) => (
+      <AppProvider client={client}>
+        <Reader tick={tick} />
+      </AppProvider>
+    );
+    const { rerender } = render(view(0));
+    fake.reply({
+      id: fake.sent[0]!.id,
+      ok: true,
+      value: { result: [1], revision: 1, replayed: false },
+    });
+    await waitFor(() => expect((seen.at(-1) as { data?: unknown }).data).toEqual([1]));
+    const settled = seen.at(-1);
+    for (let tick = 1; tick <= 3; tick++) rerender(view(tick));
+    expect(seen.slice(-3).every((state) => state === settled)).toBe(true);
+    expect(fake.sent).toHaveLength(1);
+  });
+
   it("handles unserializable query inputs without throwing during render", async () => {
     const fake = makeFakePort();
     const client = createAppClient({ port: fake.port });

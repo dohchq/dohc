@@ -109,7 +109,9 @@ const COLOR_SCHEME_SCRIPT =
   'const scheme=schemes.includes(wanted)?wanted:schemes[0]??"light";' +
   'if(scheme!==sent){sent=scheme;parent.postMessage({kind:"dohc-color-scheme",scheme},"*");}};' +
   'dark.addEventListener("change",report);addEventListener("DOMContentLoaded",report);addEventListener("load",report);' +
-  "const watch=new MutationObserver(report);watch.observe(document.documentElement,{attributes:true});" +
+  // Changes that land within one frame are read once, in that frame.
+  "let queued;const watch=new MutationObserver(()=>{queued||=requestAnimationFrame(()=>{queued=0;report();});});" +
+  "watch.observe(document.documentElement,{attributes:true});" +
   'watch.observe(document.head,{childList:true,subtree:true,attributeFilter:["content"]});report();}';
 const FRAME_SCRIPT = LINK_SCRIPT + COLOR_SCHEME_SCRIPT;
 const FRAME_STYLE =
@@ -154,15 +156,24 @@ export function createAppDocument(
   const page = contents.has("page.json") ? parsePage(contents.get("page.json")!) : null;
   if (page && (unsafeInlineScript(script) || contents.has("bundle.css")))
     throw new Error("Invalid app page.");
-  // Script text is data in the loader, then becomes a text node. HTML never parses
+  const css = contents.get("bundle.css") ?? "";
+  // Text that HTML parses exactly as written goes in directly. Parsing turns a carriage return into a line feed and a
+  // NUL into U+FFFD, which breaks the script's hash, and a closing tag or comment can end an element early.
+  const direct =
+    !page && !/[\r\0]/.test(script) && !unsafeInlineScript(script) && !/<\/style/i.test(css);
+  // Otherwise script text is data in the loader, then becomes a text node. HTML never parses
   // its closing tags, comments, or line endings as document syntax.
   const inlineJson = (value: unknown) => JSON.stringify(value).replaceAll("<", "\\u003c");
   const loader =
-    `{const style=document.createElement("style");style.textContent=${inlineJson(contents.get("bundle.css") ?? "")};` +
+    `{const style=document.createElement("style");style.textContent=${inlineJson(css)};` +
     `document.head.append(style);const script=document.createElement("script");script.textContent=${inlineJson(script)};document.body.append(script);}`;
   // A page is parsed by the browser as written; bundle.js runs first in <head>, inline, before any page node.
   const texts = new Set(
-    page ? [FRAME_SCRIPT, script, ...page.scripts] : [FRAME_SCRIPT, loader, script],
+    page
+      ? [FRAME_SCRIPT, script, ...page.scripts]
+      : direct
+        ? [FRAME_SCRIPT, script]
+        : [FRAME_SCRIPT, loader, script],
   );
   const scriptSources = [...texts].map(
     (text) => `'sha256-${createHash("sha256").update(text).digest("base64")}'`,
@@ -182,7 +193,9 @@ export function createAppDocument(
   const html = page
     ? `<!doctype html><html${page.htmlAttributes.map(([name, value]) => ` ${name}="${attributeValue(value)}"`).join("")}><head>${policy}` +
       `<script>${script}</script>${page.head}</head>${page.body}</html>`
-    : `<!doctype html><html><head>${policy}</head><body><div id="root"></div><script>${loader}</script></body></html>`;
+    : direct
+      ? `<!doctype html><html><head>${policy}<style>${css}</style></head><body><div id="root"></div><script>${script}</script></body></html>`
+      : `<!doctype html><html><head>${policy}</head><body><div id="root"></div><script>${loader}</script></body></html>`;
   const byteLength = Buffer.byteLength(html);
   if (byteLength > limits.maxDocumentBytes) throw new Error("App document exceeds its byte limit.");
   return {
