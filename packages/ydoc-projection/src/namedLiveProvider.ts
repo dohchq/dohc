@@ -44,6 +44,8 @@ export interface NamedLiveProviderState {
   readonly binding: LiveObjectBinding | null;
   readonly hostEpoch: number | null;
   readonly pendingUpdates: number;
+  /** Edits the host has not taken: queued, or refused before the queue. `unsentText()` reads them. */
+  readonly unsent: boolean;
   readonly pendingBytes: number;
   /** Host application evidence reported by the authenticated route; this is not settlement. */
   readonly lastApplied: LiveUpdateHostApplicationAck | null;
@@ -186,6 +188,7 @@ export function createNamedLiveProvider(
     binding: binding && { ...binding, selectorPaths: [...binding.selectorPaths] },
     hostEpoch,
     pendingUpdates: pending.length,
+    unsent: pending.length > 0 || refused.length > 0,
     pendingBytes,
     lastApplied: lastApplied && { ...lastApplied },
     membership: membership && { ...membership, members: [...membership.members] },

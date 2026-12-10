@@ -146,11 +146,7 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
   }, [selection, collection, files?.subjectName]);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
-      const state = currentSelection.current?.session.state();
-      if (
-        tableDirty.current ||
-        (state && (state.pendingUpdates > 0 || state.status === "quarantined"))
-      ) {
+      if (tableDirty.current || currentSelection.current?.session.state().unsent) {
         event.preventDefault();
         event.returnValue = "";
       }
@@ -159,11 +155,7 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
     return () => window.removeEventListener("beforeunload", warn);
   }, []);
   const leave = (action: () => void) => {
-    const state = currentSelection.current?.session.state();
-    if (
-      tableDirty.current ||
-      (state && (state.pendingUpdates > 0 || state.status === "quarantined"))
-    )
+    if (tableDirty.current || currentSelection.current?.session.state().unsent)
       setLeaving(() => action);
     else action();
   };

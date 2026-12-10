@@ -12,13 +12,7 @@ import {
 
 export type LiveProvider = ReturnType<typeof createNamedLiveProvider>;
 
-function unsent(made: LiveProvider) {
-  const state = made.state();
-  const ended = state.status === "quarantined" || state.status === "closed";
-  return state.pendingUpdates > 0 || (ended && made.unsentText() !== null);
-}
-
-const successorOf = (made: LiveProvider) => (unsent(made) ? null : made.replacement());
+const successorOf = (made: LiveProvider) => (made.state().unsent ? null : made.replacement());
 
 export function createLiveAdapter(options: {
   /** Posts a message to the app. */
@@ -46,7 +40,7 @@ export function createLiveAdapter(options: {
       status: state.status,
       reason: state.reason,
       pendingUpdates: state.pendingUpdates,
-      unsent: unsent(made),
+      unsent: state.unsent,
     };
     const summary = JSON.stringify([
       facts.status,

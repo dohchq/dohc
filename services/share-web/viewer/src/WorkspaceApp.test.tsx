@@ -803,6 +803,7 @@ function liveSession() {
     binding: null,
     hostEpoch: null,
     pendingUpdates: 0,
+    unsent: false,
     pendingBytes: 0,
     lastApplied: null,
     membership: null,
@@ -839,12 +840,12 @@ function liveSession() {
         sequence.insertEmbed(sequence.length, paragraph);
         sequence.insert(sequence.length, text);
       });
-      state = { ...state, pendingUpdates: 1 };
+      state = { ...state, pendingUpdates: 1, unsent: true };
       notify();
     },
     // The connection drops or the session stops taking changes.
-    drop(status: NamedLiveBrowserState["status"]) {
-      state = { ...state, status };
+    drop(status: NamedLiveBrowserState["status"], reason = state.reason) {
+      state = { ...state, status, reason };
       notify();
     },
     edit(change: () => void) {
@@ -899,6 +900,44 @@ it("opens a page in the live editor at Edit, as the signed-in account", async ()
   // Saving on a healthy connection is not a draft to recover.
   expect(container.querySelector('[aria-label="Unsent edits"]')).toBeNull();
 });
+
+// A stop the person did not cause, such as a renamed note or a full file, leaves nothing of theirs to keep.
+it.each([
+  [null, "Editing stopped."],
+  [
+    "capacity-refused",
+    "This file is full, or your edit is too large for it. To keep editing, continue in a new file copied from this one.",
+  ],
+])(
+  "offers Try again and keeps nothing when a session stops (%s) with nothing typed",
+  async (reason, sentence) => {
+    server({ level: "edit" });
+    const session = liveSession(),
+      next = liveSession();
+    vi.mocked(openMemberPage).mockResolvedValue(ADMITTED);
+    vi.mocked(memberDocument)
+      .mockReturnValueOnce({ session: session as never, close: vi.fn() })
+      .mockReturnValue({ session: next as never, close: vi.fn() });
+    await render();
+    await settle(() => container.querySelector('[role="textbox"]') !== null);
+    await act(async () => session.drop("quarantined", reason));
+    const band = container.querySelector("header + .page-band")!;
+    expect(band.querySelector("[role=status]")?.textContent).toBe(sentence);
+    expect(recovery()).toBeNull();
+    const unload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(false);
+    await act(async () =>
+      [...band.querySelectorAll("button")]
+        .find((node) => node.textContent === "Try again")!
+        .click(),
+    );
+    await settle(() => next.reconnect.mock.calls.length === 1);
+    expect(vi.mocked(openMemberPage)).toHaveBeenCalledTimes(2);
+    expect(recovery()).toBeNull();
+    expect(container.querySelector("dialog")).toBeNull();
+  },
+);
 
 it("waits for the owner's dohc with the page readable, raises a toast after 15 seconds, and opens by itself once ready", async () => {
   server({ level: "edit" });

@@ -380,11 +380,13 @@ describe("the page's live connection", () => {
 function handProvider() {
   type State = Pick<ReturnType<LiveProvider["state"]>, "status" | "reason" | "pendingUpdates">;
   let state: State = { status: "connecting", reason: null, pendingUpdates: 0 };
-  let unsentText = false;
+  // Edits refused before the queue, as the provider keeps them.
+  let refused = false;
+  const current = () => ({ ...state, unsent: state.pendingUpdates > 0 || refused });
   const listeners = new Set<() => void>();
   const made = {
     doc: new Y.Doc(),
-    state: () => state,
+    state: current,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
@@ -396,7 +398,7 @@ function handProvider() {
     },
     close: () => undefined,
     replacement: () => null,
-    unsentText: () => (unsentText ? { text: "typed" } : null),
+    unsentText: () => (current().unsent ? { text: "typed" } : null),
   };
   const wake = () => {
     for (const listener of listeners) listener();
@@ -408,7 +410,7 @@ function handProvider() {
       wake();
     },
     holdUnsentText() {
-      unsentText = true;
+      refused = true;
       wake();
     },
   };

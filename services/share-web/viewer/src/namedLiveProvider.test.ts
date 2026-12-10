@@ -535,6 +535,31 @@ describe("named live browser provider", () => {
     expect(value.state()).toMatchObject({ status: "quarantined", reason: "invalid-frame" });
     expect(bodySequenceReading(value.doc)).toBe(before);
   });
+  it("says it holds unsent edits only while the host has not taken them", async () => {
+    const { value, host } = await live();
+    expect(value.state().unsent).toBe(false);
+    edit(value, " draft");
+    expect(value.state().unsent).toBe(true);
+    await host.ack(await host.submitted(), 1);
+    expect(value.state().unsent).toBe(false);
+    // A route the host fenced stops the page, but nothing typed is lost.
+    await host.send({ kind: "close", reason: "route-fenced" });
+    expect(value.state()).toMatchObject({ status: "quarantined", unsent: false });
+    value.close();
+    expect(value.state()).toMatchObject({ status: "closed", unsent: false });
+  });
+  it("counts an edit it refused before queueing as unsent, through close", () => {
+    const value = provider();
+    edit(value, "typed before the page opened");
+    expect(value.state()).toMatchObject({
+      status: "quarantined",
+      reason: "edit-while-unavailable",
+      pendingUpdates: 0,
+      unsent: true,
+    });
+    value.close();
+    expect(value.state()).toMatchObject({ status: "closed", unsent: true });
+  });
 });
 
 describe("a format-2 note in the browser provider", () => {

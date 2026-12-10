@@ -107,3 +107,41 @@ test("named invitation signs in, edits the current Y.Doc, and preserves a stoppe
     await host.close();
   }
 });
+
+test("a named page the host stops with nothing typed opens the current file again without asking", async ({
+  browser,
+}, testInfo) => {
+  const host = await openNamedRecipient(browser, "# Shared file\n\nEdit together.");
+  const { doc, page, editor } = host;
+  try {
+    await expect(editor).toHaveAttribute("contenteditable", "true");
+    await editor.click();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.insertText(" Saved edit.");
+    await expect.poll(() => yDocToMarkdown(doc)).toContain("Saved edit.");
+    await expect(page.getByRole("status")).toContainText("Changes saved");
+    // The host fences the route after it took every edit, so the page stops with nothing unsent.
+    host.refuseSession();
+    await expect(editor).toHaveAttribute("contenteditable", "false");
+    await expect(page.getByRole("status")).toHaveText("Editing stopped.");
+    await expect(page.getByLabel("Draft recovery")).toContainText(
+      "Nothing you typed is waiting to be saved.",
+    );
+    await page.screenshot({ path: testInfo.outputPath("named-stopped-clean.png"), fullPage: true });
+    const unloadWarns = await page.evaluate(() => {
+      const unload = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(unload);
+      return unload.defaultPrevented;
+    });
+    expect(unloadWarns).toBe(false);
+    await page.getByRole("button", { name: "Open current file", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "Discard this draft?" })).toHaveCount(0);
+    await expect(editor).toHaveAttribute("contenteditable", "true");
+    await expect(editor).toContainText("Saved edit.");
+    await expect(page.getByLabel("Draft recovery")).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath("named-reopened.png"), fullPage: true });
+    host.expectNoFailures();
+  } finally {
+    await host.close();
+  }
+});

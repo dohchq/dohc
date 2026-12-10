@@ -102,9 +102,7 @@ export function LinkDocumentEditor({
   }, [discriminator, path]);
   useEffect(() => {
     if (!available) {
-      const state = current.current?.state();
-      retainedDraft.current ||=
-        !!state && (state.pendingUpdates > 0 || state.status === "quarantined");
+      retainedDraft.current ||= !!current.current?.state().unsent;
       request.current?.abort();
       current.current?.close();
       setBusy(false);
@@ -113,11 +111,7 @@ export function LinkDocumentEditor({
   }, [available, receive]);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
-      const state = current.current?.state();
-      if (
-        retainedDraft.current ||
-        (state && (state.pendingUpdates || state.status === "quarantined"))
-      ) {
+      if (retainedDraft.current || current.current?.state().unsent) {
         event.preventDefault();
         event.returnValue = "";
       }
@@ -130,12 +124,7 @@ export function LinkDocumentEditor({
     onOpenChange?.(hasFile);
   }, [hasFile, onOpenChange]);
   const leave = (action: () => void) => {
-    const state = current.current?.state();
-    if (
-      retainedDraft.current ||
-      (state && (state.pendingUpdates || state.status === "quarantined"))
-    )
-      setLeaving(() => action);
+    if (retainedDraft.current || current.current?.state().unsent) setLeaving(() => action);
     else action();
   };
   const readable = error === "link_live_unavailable" || error === "link_live_stopped";
