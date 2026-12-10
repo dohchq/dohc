@@ -1,5 +1,5 @@
 import { liveConnectionLimitMessage } from "@dohc/live-session-contract/live-connection";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   mountLiveBodyEditor,
@@ -592,21 +592,13 @@ export default function NamedRecipientDocument(props: {
   session: NamedDocumentSession;
   path: string;
   bodyHidden: boolean;
-  onState(state: NamedLiveBrowserState): void;
   onReopen(): void;
 }) {
-  const { onState, onReopen, ...editor } = props;
+  const { onReopen, ...editor } = props;
   const [state, setState] = useState<NamedLiveBrowserState | null>(null);
-  const receive = useCallback(
-    (next: NamedLiveBrowserState) => {
-      setState(next);
-      onState(next);
-    },
-    [onState],
-  );
   return (
     <>
-      <NamedDocumentEditor {...editor} onState={receive} />
+      <NamedDocumentEditor {...editor} onState={setState} />
       {state && draftNeedsReview(state) && (
         <DraftReview session={editor.session} className="comments-panel named-draft-recovery">
           <button className="handoff-button secondary" onClick={onReopen}>

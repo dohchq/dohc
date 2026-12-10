@@ -1,10 +1,6 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import type {
-  createNamedLiveBrowserTransport,
-  NamedLiveBrowserState,
-  NamedLiveSelection,
-} from "@dohc/ydoc-projection/named-live-browser-transport";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { fetchShareWeb } from "./apiVersion";
+import { useLiveNote, type LiveNoteDoor } from "./liveNote";
 import {
   accountUser,
   namedFiles,
@@ -12,7 +8,6 @@ import {
   ShareAccessRemovedError,
   type NamedRecipientFiles,
 } from "./namedRecipient";
-import type { NamedDocumentSession } from "./NamedDocumentEditor";
 import { DiscardDraft } from "./DiscardDraft";
 import { DohcMark, Icon, fileIcon } from "./icons";
 import { NamedSignIn, signInErrorMessage } from "./NamedSignIn";
@@ -21,7 +16,8 @@ import { CollectionList, CollectionTable, type Collection } from "./NamedCollect
 const NamedDocumentEditor = lazy(() => import("./NamedDocumentEditor"));
 
 type Account = { id: string; name: string };
-type Selection = { session: NamedDocumentSession; path: string; objectId: string };
+// `opened` counts asks, so opening the same file again opens it afresh.
+type Target = { path: string; objectId: string; opened: number };
 const NARROW_MEDIA = "(max-width: 720px), (pointer: coarse) and (max-height: 500px)";
 
 function useNarrow(): boolean {
@@ -42,33 +38,46 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
     [files, setFiles] = useState<NamedRecipientFiles | null>(null);
   const [busy, setBusy] = useState(true),
     [error, setError] = useState<string | null>(null);
-  const [selection, setSelection] = useState<Selection | null>(null),
-    [opening, setOpening] = useState(false),
-    [synced, setSynced] = useState<Selection | null>(null);
+  const [target, setTarget] = useState<Target | null>(null);
   const [filesOpen, setFilesOpen] = useState(true);
-  const [leaving, setLeaving] = useState<(() => void) | null>(null);
   const [collection, setCollection] = useState<Collection | null>(null);
   const tableDirty = useRef(false);
-  const chosen = selection ?? collection;
-  const request = useRef<AbortController | null>(null),
-    transport = useRef<ReturnType<
-      typeof createNamedLiveBrowserTransport<NamedLiveSelection>
-    > | null>(null);
-  const openSeq = useRef(0);
-  const currentSelection = useRef<Selection | null>(null);
+  const request = useRef<AbortController | null>(null);
   const hadAccount = useRef(false);
   const filesToggleRef = useRef<HTMLButtonElement | null>(null);
   const focusFilesToggle = useRef(false);
-  const receiveState = useCallback((state: NamedLiveBrowserState) => {
-    if (state.status === "live") setSynced(currentSelection.current);
-  }, []);
+  const door: LiveNoteDoor | null =
+    files && account && target
+      ? {
+          async admit() {
+            const { createNamedLiveBrowserTransport } =
+              await import("@dohc/ydoc-projection/named-live-browser-transport");
+            // One transport for each ask: closing its session ends it.
+            const session = createNamedLiveBrowserTransport({
+              publicOrigin: location.origin,
+              limits: files.limits,
+              fetch: fetchShareWeb,
+              reopenOnLineage: true,
+              recordingContext: (s) => ({ kind: "account", accountId: s.accountId }),
+            }).select({
+              accountId: account.id,
+              workspaceId: files.workspaceId,
+              grantId: files.grantId,
+              objectId: target.objectId,
+            });
+            return { kind: "open", session };
+          },
+        }
+      : null;
+  const note = useLiveNote(
+    door,
+    target && `${grantId}\n${account?.id}\n${target.objectId}\n${target.opened}`,
+    { dirty: () => tableDirty.current },
+  );
+  const selection = note.session && target;
+  const chosen = selection ?? collection;
   const clearSelection = () => {
-    openSeq.current += 1;
-    setOpening(false);
-    transport.current?.close();
-    transport.current = null;
-    currentSelection.current = null;
-    setSelection(null);
+    setTarget(null);
     setCollection(null);
     setFilesOpen(true);
   };
@@ -120,13 +129,7 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
   };
   useEffect(() => {
     refresh();
-    return () => {
-      openSeq.current += 1;
-      request.current?.abort();
-      transport.current?.close();
-      transport.current = null;
-      currentSelection.current = null;
-    };
+    return () => request.current?.abort();
   }, [grantId]);
   useEffect(() => {
     if (collection) {
@@ -144,61 +147,14 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
       document.title = "Shared with dohc";
     }
   }, [selection, collection, files?.subjectName]);
-  useEffect(() => {
-    const warn = (event: BeforeUnloadEvent) => {
-      if (tableDirty.current || currentSelection.current?.session.state().unsent) {
-        event.preventDefault();
-        event.returnValue = "";
-      }
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, []);
-  const leave = (action: () => void) => {
-    if (tableDirty.current || currentSelection.current?.session.state().unsent)
-      setLeaving(() => action);
-    else action();
-  };
+  const { leave } = note;
   const open = (objectId: string, path: string) => {
     if (!files || !account) return;
     leave(() => {
-      const seq = ++openSeq.current;
-      void (async () => {
-        if (!transport.current) {
-          setOpening(true);
-          try {
-            const { createNamedLiveBrowserTransport } =
-              await import("@dohc/ydoc-projection/named-live-browser-transport");
-            if (openSeq.current !== seq) return;
-            transport.current = createNamedLiveBrowserTransport({
-              publicOrigin: location.origin,
-              limits: files.limits,
-              fetch: fetchShareWeb,
-              reopenOnLineage: true,
-              recordingContext: (s) => ({ kind: "account", accountId: s.accountId }),
-            });
-          } catch {
-            if (openSeq.current !== seq) return;
-            setOpening(false);
-            setError("dohc could not open this file. Check your connection and try again.");
-            return;
-          }
-        }
-        setOpening(false);
-        const session = transport.current.select({
-          accountId: account.id,
-          workspaceId: files.workspaceId,
-          grantId: files.grantId,
-          objectId,
-        });
-        const value = { session, path, objectId };
-        setCollection(null);
-        currentSelection.current = value;
-        setSelection(value);
-        if (narrow) focusFilesToggle.current = true;
-        setFilesOpen(false);
-        void session.reconnect();
-      })();
+      setTarget((value) => ({ path, objectId, opened: (value?.opened ?? 0) + 1 }));
+      setCollection(null);
+      if (narrow) focusFilesToggle.current = true;
+      setFilesOpen(false);
     });
   };
   const openCollection = (value: Collection) =>
@@ -344,20 +300,23 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
               </button>
             </div>
             {busy && <p role="status">Opening shared files…</p>}
-            {error && <p role="alert">{error}</p>}
+            {(error ?? note.phase === "refused") && (
+              <p role="alert">
+                {error ?? "dohc could not open this file. Check your connection and try again."}
+              </p>
+            )}
           </nav>
-          {selection ? (
+          {note.session && selection ? (
             <Suspense fallback={loadingEditor}>
               <NamedDocumentEditor
-                key={selection.session.id}
-                session={selection.session}
+                key={note.session.id}
+                session={note.session}
                 path={selection.path}
-                bodyHidden={synced !== selection}
-                onState={receiveState}
-                onReopen={() => open(selection.objectId, selection.path)}
+                bodyHidden={!note.shown}
+                onReopen={() => leave(note.open)}
               />
             </Suspense>
-          ) : opening ? (
+          ) : note.phase === "opening" ? (
             loadingEditor
           ) : collection && files ? (
             <CollectionTable
@@ -375,16 +334,7 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
           )}
         </main>
       )}
-      {leaving && (
-        <DiscardDraft
-          cancel={() => setLeaving(null)}
-          confirm={() => {
-            const action = leaving;
-            setLeaving(null);
-            action();
-          }}
-        />
-      )}
+      {note.leaving && <DiscardDraft cancel={note.leaving.cancel} confirm={note.leaving.confirm} />}
     </div>
   );
 }
