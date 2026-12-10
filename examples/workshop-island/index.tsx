@@ -605,7 +605,8 @@ function App() {
   const meetTock = useCallback(() => {
     if (ui.current.tockAwake) return say(TOCK_AWAKE[1]!, true);
     say(TOCK_MEET, true);
-    setTockCard("meet");
+    // A phone has no agent to wake: the keeper's line says Tock wakes on the computer.
+    if (!AWAY) setTockCard("meet");
   }, [say]);
   // A file from the island's folder, beside it. Where dohc can't open it, the keeper says where it is.
   const openOwn = (file: string) =>
@@ -1955,7 +1956,7 @@ function App() {
         ? ON_COMPUTER.crates(tide.crate)
         : workWaits(tide.crate, tide.do === "wait")
       : null;
-  const teach = parcel && plainWord(parcel.word);
+  const teach = !AWAY && parcel && plainWord(parcel.word);
   // A click on a card's button hands the keys back to the island, so Space can't press it again.
   const handBack = (event: React.MouseEvent) => event.detail > 0 && canvas.current?.focus();
 
@@ -1997,9 +1998,10 @@ function App() {
         <div className="island-card island-parcel" role="dialog" aria-label="An unknown word">
           <p>
             The island doesn't know "{parcel.word}". Yet.{" "}
-            {teach
-              ? "Tock, Wren's robot, can ask your agent to teach it."
-              : "Tock only passes on plain words, so copy a request for your agent instead."}
+            {!AWAY &&
+              (teach
+                ? "Tock, Wren's robot, can ask your agent to teach it."
+                : "Tock only passes on plain words, so copy a request for your agent instead.")}
           </p>
           {beat === 1 && <p>Or write torch. The island knows that one.</p>}
           <div className="island-card-actions">
@@ -2095,9 +2097,11 @@ function App() {
             file. The island is a folder you own, and so is everything else in dohc.
           </p>
           <div className="island-card-actions">
-            <button type="button" onClick={() => void askTock(BUILD_REQUEST)}>
-              Ask Tock to build you an app
-            </button>
+            {!AWAY && (
+              <button type="button" onClick={() => void askTock(BUILD_REQUEST)}>
+                Ask Tock to build you an app
+              </button>
+            )}
             <button
               type="button"
               className="quiet"
@@ -2232,12 +2236,13 @@ function topCover(canvas: HTMLCanvasElement, css: number): number {
 // What E would do now, for a finger's button: nothing in reach and nothing held leaves no button.
 function actionOf(g: Game): string | null {
   if (g.heldThing()) return g.boatInReach() ? "Board" : "Put down";
-  // In E's order: Wren's chart, a thing in reach, then the keeper's board.
+  // In E's order: Wren's chart, Tock, a thing in reach, then the keeper's board.
   const facing = (tile: Tile) => {
     const face = g.facingTile();
     return face.x === tile.x && face.y === tile.y;
   };
   if (facing(CHART_TILE)) return "Read";
+  if (facing(TOCK_TILE)) return "Meet Tock";
   const line = g.reachableLine();
   const thing = line === null ? undefined : g.thing(line);
   if (thing)
@@ -2353,7 +2358,7 @@ function GoalPanel(props: {
               {phoneWords(step.text)}
               {now && (step.open || step.answer) && (
                 <span className="island-card-actions">
-                  {step.open && (
+                  {step.open && !(AWAY && step.open.file) && (
                     <button type="button" onClick={() => props.onOpen(index, step.open!)}>
                       {AWAY && step.open.history ? "Open Things" : step.open.label}
                     </button>
@@ -2370,7 +2375,7 @@ function GoalPanel(props: {
           );
         })}
       </ol>
-      {ask && (
+      {ask && !AWAY && (
         <div className="island-card-actions island-goal-ask">
           <span>Or let your agent do it.</span>
           <button type="button" onClick={() => props.onAsk(ask)}>
@@ -2442,10 +2447,11 @@ function BottleCard(props: {
         <p className="island-bottle-count">{BOTTLES[read]!.law}</p>
         {tock && answer && (
           <p>
-            <b>Answer:</b> {tock.answer}
+            <b>Answer:</b> {phoneWords(tock.answer)}
           </p>
         )}
-        {tock && (
+        {/* A phone has no agent and no files: the answer is all there is. */}
+        {tock && !(AWAY && answer) && (
           <div className="island-card-actions">
             {answer ? (
               <>

@@ -846,8 +846,9 @@ and synced work.
 
 An app whose `app.publish.json` says `"agent": true` can post text it writes into its
 owner's chat with their first agent that is on. Approval follows the work summary's rules:
-only the window approves it, and Personal apps, member apps, sharing, the relay's owner
-publish and reactivate routes, and the phone refuse or skip it.
+only the window approves it, and Personal apps, member apps, sharing, and the relay's owner
+publish and reactivate routes refuse it. Sending to the phone sends it without the key, and
+the phone's app web view offers no agent, so the phone's copy can't message one.
 
 Main offers the call only to an app open in a Main editor tab, and admits it only on a
 pointer press or an Enter or Space key in the focused app within five seconds. Arrow keys

@@ -38,8 +38,14 @@ export const AWAY_LINES: Readonly<Record<string, string>> = {
     "On your computer, History sits beside Things. Here, look in Things for what turned to ash.",
   "Undo edit on the compass's line. Line 7, if you must know.":
     "Write the compass's line back as compass. Line 7, if you must know.",
-  "In Files, open the workshop-island folder, then world.json.":
-    "This part is on your computer: in Files there, open the workshop-island folder, then world.json.",
+  "Open world.json, in the island's folder.":
+    "This part is on your computer: open world.json there, in the island's folder.",
+  "Or Wren's robot, Tock, by the lighthouse, can ask your agent to do it.":
+    "Or on your computer, Wren's robot, Tock, by the lighthouse, can ask your agent to do it.",
+  "That's Tock. Wren built it. It's never once switched on.":
+    "That's Tock. Wren built it. It wakes on your computer, where your agent is.",
+  "In world.json, take heavy off bell and approve. A sunk bell rises to a hungry gull.":
+    "On your computer, in world.json, take heavy off bell and approve. A sunk bell rises to a hungry gull.",
   "Press Source changed · Review above the island, then Approve changes.":
     "Then Source changed · Review above the island there, and Approve changes.",
   "What words do is in world.json, in the island's folder. Change one, then approve.":
