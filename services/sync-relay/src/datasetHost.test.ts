@@ -2821,6 +2821,16 @@ it("takes a Member app only with every file and source byte it names, each match
   expect(() =>
     parseMemberAppUpload(memberAppUpload({ ...header, slug: "Tracker!" }, ordered), limits),
   ).toThrow(badRequest);
+  expect(() =>
+    parseMemberAppUpload(
+      memberAppUpload({ ...header, candidate: { ...candidate, agent: true } }, ordered),
+      limits,
+    ),
+  ).toThrow(
+    expect.objectContaining({
+      message: "Apps that message an agent run only on the owner's computer.",
+    }),
+  );
 });
 
 it("shows a Member app's reach and source for review, and its bundle only once allowed", async () => {

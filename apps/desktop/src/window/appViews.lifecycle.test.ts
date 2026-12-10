@@ -1,4 +1,7 @@
 import { EventEmitter } from "node:events";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("electron", async () => {
   const { EventEmitter } = await import("node:events");
@@ -13,7 +16,13 @@ import { appViewOperations, AppViewRequest } from "../ipc/bridgeContract";
 import { CHANNELS } from "../ipc/channels";
 import { registerOperations } from "../ipc/operationTable";
 import { LocalAppNeedsApprovalError, type AppLaunchActions } from "../workspaces/localAppLaunch";
-import { appViewPartition, installAppViewEmbedder, registerAppViews } from "./appViews";
+import {
+  appFileInside,
+  appFilePath,
+  appViewPartition,
+  installAppViewEmbedder,
+  registerAppViews,
+} from "./appViews";
 
 let nextId = 1000;
 const cleanups: Array<() => Promise<void>> = [];
@@ -35,7 +44,7 @@ function fakeDebugger() {
     sendCommand: vi.fn(async (_method: string, _params?: unknown, _sessionId?: string) => {}),
   });
 }
-function fixture() {
+function fixture(extra: Pick<Parameters<typeof registerAppViews>[0], "askAgent" | "appFile"> = {}) {
   const isolated = Object.assign(new EventEmitter(), {
     setPermissionRequestHandler: vi.fn(),
     setPermissionCheckHandler: vi.fn(),
@@ -54,10 +63,13 @@ function fixture() {
     window as unknown as Electron.BrowserWindow,
   );
   const lifetime = new AbortController();
-  // Like main's workspace lease, an operation ends when its call returns.
+  // Like main's workspace lease, an operation ends when its call returns, and then its workspace can't be read.
   let operationEnded = false;
   const operation = {
-    workspace: { workspaceId: "w" },
+    get workspace() {
+      if (operationEnded) throw Error("This operation ended. Try again.");
+      return { workspaceId: "w" };
+    },
     signal: lifetime.signal,
     assertCurrent: () => {
       if (operationEnded) throw Error("This operation ended. Try again.");
@@ -77,6 +89,7 @@ function fixture() {
       ({ publicationId: "approved", versionId: "main" }) as {
         publicationId: string;
         versionId: string;
+        agent?: boolean;
       } | null,
   );
   let handler!: (event: IpcMainInvokeEvent, payload: unknown) => Promise<unknown>;
@@ -97,7 +110,7 @@ function fixture() {
       return launch;
     },
   );
-  const manager = registerAppViews({ activePublication, launch });
+  const manager = registerAppViews({ activePublication, launch, ...extra });
   // Calls go through the row, as main registers it, in a window whose open workspace is "w".
   registerOperations<typeof appViewOperations, IpcMainInvokeEvent, typeof operation>(
     {
@@ -318,6 +331,177 @@ it("uses one current press to open a Collection from a focused app view", async 
   expect(late(target)).toBe(false);
   expect(f.owner.send).toHaveBeenCalledOnce();
 });
+it("offers a file open to a Main app in an editor tab, and asking the agent only with its approval", async () => {
+  const askAgent = vi.fn(async () => ({ kind: "ready" as const }));
+  const f = fixture({ askAgent, appFile: async () => true });
+  await f.open("side");
+  await f.open("tab", true);
+  f.activePublication.mockResolvedValueOnce({ publicationId: "approved", versionId: "feature" });
+  await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "feature",
+    colorScheme: "dark",
+    versionId: "feature",
+    inEditorTab: true,
+  });
+  f.activePublication.mockResolvedValueOnce({
+    publicationId: "approved",
+    versionId: "main",
+    agent: true,
+  });
+  await f.open("agent", true);
+  f.activePublication.mockResolvedValueOnce({
+    publicationId: "approved",
+    versionId: "feature",
+    agent: true,
+  });
+  await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "feature-agent",
+    colorScheme: "dark",
+    versionId: "feature",
+    inEditorTab: true,
+  });
+  expect(
+    f.launches.map(({ actions }) => [typeof actions.beginOpenFile, typeof actions.beginAskAgent]),
+  ).toEqual([
+    ["undefined", "undefined"],
+    ["function", "undefined"],
+    ["undefined", "undefined"],
+    ["function", "function"],
+    ["undefined", "undefined"],
+  ]);
+});
+
+it("asks the agent on one click, Enter or Space in a focused app, never on an arrow key", async () => {
+  const answers = [
+    { kind: "sent" as const, channelId: "dm-1" },
+    { kind: "setup" as const, agentId: "codex" },
+    { kind: "setup" as const },
+  ];
+  const askAgent = vi.fn(async () => answers.shift()!);
+  const f = fixture({ askAgent });
+  f.activePublication.mockResolvedValueOnce({
+    publicationId: "approved",
+    versionId: "main",
+    agent: true,
+  });
+  const opened = (await f.open("one", true)) as { url: string };
+  const guest = Object.assign(new EventEmitter(), {
+    id: nextId++,
+    hostWebContents: f.owner,
+    session: f.isolated,
+    getType: () => "webview",
+    isDestroyed: () => false,
+    isFocused: () => true,
+    close: vi.fn(),
+    setWindowOpenHandler: vi.fn(),
+    debugger: fakeDebugger(),
+  });
+  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
+  app.emit("web-contents-created", {}, guest);
+  const begin = f.launches[0]!.actions.beginAskAgent!;
+  const key = (key: string) => guest.emit("before-input-event", {}, { type: "keyDown", key });
+  expect(begin()).toBeUndefined();
+  for (const arrow of ["ArrowLeft", "ArrowUp", "a"]) {
+    key(arrow);
+    expect(begin()).toBeUndefined();
+  }
+  // An arrow key after Enter takes its place as the last press.
+  key("Enter");
+  key("ArrowRight");
+  expect(begin()).toBeUndefined();
+  key("Enter");
+  expect(await begin()!("Tock is stuck.")).toBe("sent");
+  expect(begin()).toBeUndefined();
+  key(" ");
+  expect(await begin()!(undefined)).toBe("setup");
+  guest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  expect(await begin()!(undefined)).toBe("setup");
+  expect(askAgent.mock.calls).toEqual([
+    [{ workspaceId: "w" }, { appRoot: "app", text: "Tock is stuck." }],
+    [{ workspaceId: "w" }, { appRoot: "app", text: undefined }],
+    [{ workspaceId: "w" }, { appRoot: "app", text: undefined }],
+  ]);
+  expect(f.owner.send.mock.calls).toEqual([
+    [CHANNELS.appViewEvent, { kind: "app-open-chat", viewId: "one", channelId: "dm-1" }],
+    [CHANNELS.appViewEvent, { kind: "app-agent-setup", viewId: "one", agentId: "codex" }],
+    [CHANNELS.appViewEvent, { kind: "app-agent-setup", viewId: "one" }],
+  ]);
+});
+
+it("refuses a file reached through a junction out of the app's folder", async () => {
+  const root = await mkdtemp(join(tmpdir(), "dohc-app-file-"));
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "island", "notes"), { recursive: true });
+  await mkdir(join(root, "private"));
+  await writeFile(join(root, "island", "notes", "day-1.md"), "# Day 1\n");
+  await writeFile(join(root, "private", "secret.md"), "# Not the app's\n");
+  await symlink(join(root, "private"), join(root, "island", "out"), "junction");
+  expect(await appFileInside(root, "island", "island/notes/day-1.md")).toBe(true);
+  expect(await appFileInside(root, "island", "island/out/secret.md")).toBe(false);
+  expect(await appFileInside(root, "island", "island/notes")).toBe(false);
+  expect(await appFileInside(root, "island", "island/missing.md")).toBe(false);
+});
+
+it("opens only a file inside the app's own folder", async () => {
+  expect(appFilePath("apps/island", "notes/day-1.md")).toBe("apps/island/notes/day-1.md");
+  for (const path of [
+    "",
+    "../secret.md",
+    "notes/../../secret.md",
+    "./notes.md",
+    "notes//day.md",
+    "/etc/passwd",
+    "C:/Windows/win.ini",
+    "notes\\day.md",
+    "notes/",
+    "a\0b",
+  ])
+    expect(appFilePath("apps/island", path)).toBeNull();
+  const appFile = vi.fn(async (_workspace: unknown, _appRoot: string, path: string) =>
+    path.endsWith(".md"),
+  );
+  const f = fixture({ appFile });
+  const opened = (await f.open("one", true)) as { url: string };
+  const guest = Object.assign(new EventEmitter(), {
+    id: nextId++,
+    hostWebContents: f.owner,
+    session: f.isolated,
+    getType: () => "webview",
+    isDestroyed: () => false,
+    isFocused: () => true,
+    close: vi.fn(),
+    setWindowOpenHandler: vi.fn(),
+    debugger: fakeDebugger(),
+  });
+  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
+  app.emit("web-contents-created", {}, guest);
+  const begin = f.launches[0]!.actions.beginOpenFile!;
+  const click = () => guest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  expect(begin()).toBeUndefined();
+  click();
+  expect(await begin()!("../outside.md")).toBe(false);
+  click();
+  // A symlink out of the folder is main's check, on the resolved path.
+  expect(await begin()!("link.png")).toBe(false);
+  click();
+  expect(await begin()!("notes/day-1.md")).toBe(true);
+  expect(appFile.mock.calls.map(([, appRoot, path]) => [appRoot, path])).toEqual([
+    ["app", "app/link.png"],
+    ["app", "app/notes/day-1.md"],
+  ]);
+  expect(f.owner.send).toHaveBeenCalledExactlyOnceWith(CHANNELS.appViewEvent, {
+    kind: "app-open-file",
+    viewId: "one",
+    path: "app/notes/day-1.md",
+  });
+});
+
 it("creates no launch or guest authorization without an active approval", async () => {
   const f = fixture();
   f.activePublication.mockResolvedValue(null);

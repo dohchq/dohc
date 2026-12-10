@@ -237,7 +237,7 @@ export function createChatWakeConsumer(deps: ChatWakeConsumerDeps): ChatWakeCons
       message.workspaceId !== wake.workspaceId ||
       message.author.kind !== "human" ||
       message.authorUserId !== account.userId ||
-      message.origin === "cli"
+      message.origin !== undefined
     )
       return "reject";
     const visibility = await workspace.threadVisibility(wake.threadId);

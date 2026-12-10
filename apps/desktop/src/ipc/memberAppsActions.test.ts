@@ -275,6 +275,15 @@ describe("createMemberAppsActions", () => {
       expect(await readdir(root)).toEqual([]);
     });
 
+    it("refuses an app that messages an agent, and writes nothing", async () => {
+      const root = await personalFolder();
+      const { actions } = shared([manifest({ agent: true }), file("trip/index.html", "x")]);
+      await expect(
+        actions.promote(ownedAt(root), { publicationId, folder: "apps/trip" }),
+      ).rejects.toThrow("sends messages to an agent");
+      expect(await readdir(root)).toEqual([]);
+    });
+
     it("refuses inputs outside the new folder, and writes nothing", async () => {
       const root = await personalFolder();
       const { actions } = shared([

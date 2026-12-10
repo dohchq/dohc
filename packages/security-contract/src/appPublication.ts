@@ -67,6 +67,8 @@ export interface AppPublicationCandidate {
   external?: AppExternalOperation[];
   /** The app may read its owner's daily work summary once the owner turns it on. */
   workSummary?: true;
+  /** The app may send its owner's agent a message it writes, on a press in the app. */
+  agent?: true;
 }
 
 export interface AppCapabilityDiff {
@@ -84,8 +86,8 @@ const exactCapabilityJson = (value: unknown) =>
   );
 
 export function diffAppCapabilities(
-  previous: Pick<AppPublicationCandidate, "capabilities" | "external" | "workSummary">,
-  next: Pick<AppPublicationCandidate, "capabilities" | "external" | "workSummary">,
+  previous: Pick<AppPublicationCandidate, "capabilities" | "external" | "workSummary" | "agent">,
+  next: Pick<AppPublicationCandidate, "capabilities" | "external" | "workSummary" | "agent">,
 ): AppCapabilityDiff {
   const previousDatasets = new Map(
     previous.capabilities.flatMap((capability) =>
@@ -115,7 +117,8 @@ export function diffAppCapabilities(
       exactCapabilityJson(previous.capabilities.filter((cap) => cap.kind !== "dataset")) ===
         exactCapabilityJson(next.capabilities.filter((cap) => cap.kind !== "dataset")) &&
       exactCapabilityJson(previous.external ?? []) === exactCapabilityJson(next.external ?? []) &&
-      previous.workSummary === next.workSummary,
+      previous.workSummary === next.workSummary &&
+      previous.agent === next.agent,
     addedDatasetIds,
     changedDatasetIds,
     addedOperationNames: Object.fromEntries(addedOperations),
@@ -195,10 +198,11 @@ export function parseAppPublicationCandidate(
       "files",
       "capabilities",
     ],
-    ["external", "workSummary"],
+    ["external", "workSummary", "agent"],
   );
   if (row.workSummary !== undefined && row.workSummary !== true)
     throw new Error("Invalid publication work summary.");
+  if (row.agent !== undefined && row.agent !== true) throw new Error("Invalid publication agent.");
   if (
     !Array.isArray(row.inputs) ||
     row.inputs.length < 1 ||
@@ -330,6 +334,7 @@ export function parseAppPublicationCandidate(
     capabilities,
     ...(row.external === undefined ? {} : { external: parseAppExternalOperations(row.external) }),
     ...(row.workSummary ? { workSummary: true as const } : {}),
+    ...(row.agent ? { agent: true as const } : {}),
   };
   if (bytes(JSON.stringify(candidate)) > limits.maxMetadataBytes)
     throw new Error("Publication metadata bound exceeded.");

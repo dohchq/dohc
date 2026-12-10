@@ -1695,6 +1695,29 @@ it("refuses to publish or reactivate an app that reads the daily work summary", 
   ).toMatchObject(refused);
 });
 
+it("refuses to publish or reactivate an app that messages its owner's agent", async () => {
+  const f = httpFixture();
+  await f.upload();
+  const { candidate } = ownRequest();
+  const refused = { error: "Apps that message an agent run only on the owner's computer." };
+  const body = {
+    audience: "owner",
+    candidate: { ...candidate, agent: true },
+    expectedCurrentPublicationId: null,
+  };
+  expect(await (await f.http("w/app-publications", body)).json()).toMatchObject(refused);
+  const shared = request();
+  const { publicationId } = f.storage.publishAppPublication({
+    ...shared,
+    candidate: { ...shared.candidate, agent: true },
+  });
+  const path = `w/app-publications/${publicationId}`;
+  expect((await f.http(`${path}/withdraw`, { expectedAuthorityRevision: 1 })).status).toBe(200);
+  expect(
+    await (await f.http(`${path}/reactivate`, { expectedAuthorityRevision: 2 })).json(),
+  ).toMatchObject(refused);
+});
+
 it("keeps an owner whose publishing is held from making an earlier version current again", () => {
   const f = fixture();
   const first = f.storage.publishAppPublication(ownRequest()).publicationId;

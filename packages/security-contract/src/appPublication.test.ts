@@ -194,6 +194,27 @@ describe("work summary", () => {
   });
 });
 
+describe("agent messages", () => {
+  it("accepts only true and binds it into the candidate", () => {
+    expect(parseAppPublicationCandidate({ ...candidate(), agent: true }, limits)).toEqual({
+      ...candidate(),
+      agent: true,
+    });
+    for (const value of [false, 1, "true", null])
+      expect(() =>
+        parseAppPublicationCandidate({ ...candidate(), agent: value }, limits),
+      ).toThrow();
+  });
+
+  it("counts adding or dropping it as changed reach", () => {
+    const plain = candidate();
+    const asking = { ...plain, agent: true as const };
+    expect(diffAppCapabilities(plain, asking).unchanged).toBe(false);
+    expect(diffAppCapabilities(asking, plain).unchanged).toBe(false);
+    expect(diffAppCapabilities(asking, { ...asking }).unchanged).toBe(true);
+  });
+});
+
 describe("bundle files", () => {
   const page = { ...identity("page.json"), contentType: "application/json; charset=utf-8" };
   const style = { ...identity("bundle.css"), contentType: "text/css; charset=utf-8" };

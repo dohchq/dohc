@@ -536,6 +536,82 @@ it("answers the work summary only to a Main tab that offers it, and opens access
   expect(opened).toHaveBeenCalledOnce();
 });
 
+it("asks the agent only from a dohc tab that offers it, after a click, one message per 10 s", async () => {
+  const plain = await fixture(true);
+  const opened = await plain.open();
+  expect(await (await fetch(plain.origin + "/bootstrap")).text()).not.toContain("/ask-agent");
+  const plainHeaders = { "x-dohc-app-proof": opened.proof, "x-dohc-app-activated": "1" };
+  expect((await plain.post("/ask-agent", { text: "hi" }, plainHeaders)).status).toBe(404);
+  let finish!: (value: "sent") => void;
+  const ask = vi.fn((text: string | undefined) =>
+    text === "slow"
+      ? new Promise<"sent">((resolve) => (finish = resolve))
+      : Promise.resolve(text === undefined ? ("ready" as const) : ("sent" as const)),
+  );
+  const f = await fixture(true, { beginAskAgent: () => ask });
+  const { proof } = await f.open();
+  const headers = { "x-dohc-app-proof": proof };
+  const activated = { ...headers, "x-dohc-app-activated": "1" };
+  const answer = async (body: unknown, sent: Record<string, string> = activated) =>
+    (await f.post("/ask-agent", body, sent)).json();
+  expect(await answer({ text: "hi" }, headers)).toBe("unavailable");
+  expect(ask).not.toHaveBeenCalled();
+  for (const body of [
+    { text: "" },
+    { text: "x".repeat(2001) },
+    { text: "bell\u0007" },
+    { text: 1 },
+    { more: 1 },
+  ])
+    expect((await f.post("/ask-agent", body, activated)).status).toBe(400);
+  expect(await answer({})).toBe("ready");
+  expect(await answer({ text: "Tock is stuck.\nHelp?" })).toBe("sent");
+  expect(await answer({ text: "again" })).toBe("busy");
+  // A check for an agent sends nothing, so it waits for neither.
+  expect(await answer({})).toBe("ready");
+  const start = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(start + 10_001);
+  const slow = answer({ text: "slow" });
+  await vi.waitFor(() => expect(ask).toHaveBeenLastCalledWith("slow"));
+  vi.spyOn(Date, "now").mockReturnValue(start + 30_000);
+  expect(await answer({ text: "while sending" })).toBe("busy");
+  finish("sent");
+  expect(await slow).toBe("sent");
+  expect(ask.mock.calls).toEqual([[undefined], ["Tock is stuck.\nHelp?"], [undefined], ["slow"]]);
+});
+
+it("waits 10 s only after a message is sent, not after setup or a failed send", async () => {
+  const ask = vi
+    .fn<(text: string | undefined) => Promise<"setup" | "sent">>()
+    .mockRejectedValueOnce(new Error("The chat closed."))
+    .mockResolvedValueOnce("setup")
+    .mockResolvedValue("sent");
+  const f = await fixture(true, { beginAskAgent: () => ask });
+  const { proof } = await f.open();
+  const activated = { "x-dohc-app-proof": proof, "x-dohc-app-activated": "1" };
+  const answer = async (text: string) => (await f.post("/ask-agent", { text }, activated)).json();
+  expect(await answer("Tock is stuck.")).toBe("unavailable");
+  expect(await answer("Tock is stuck.")).toBe("setup");
+  expect(await answer("Tock is stuck.")).toBe("sent");
+  expect(await answer("again")).toBe("busy");
+  expect(ask).toHaveBeenCalledTimes(3);
+});
+
+it("opens a file only from a dohc tab that offers it, after a click", async () => {
+  const open = vi.fn(async (path: string) => path === "notes.md");
+  const f = await fixture(true, { beginOpenFile: () => open });
+  const { proof } = await f.open();
+  const headers = { "x-dohc-app-proof": proof };
+  expect(await (await f.post("/open-file", { path: "notes.md" }, headers)).json()).toBe(false);
+  expect(open).not.toHaveBeenCalled();
+  const activated = { ...headers, "x-dohc-app-activated": "1" };
+  // A path that opens nothing doesn't keep the next press waiting.
+  expect(await (await f.post("/open-file", { path: "gone.md" }, activated)).json()).toBe(false);
+  expect(await (await f.post("/open-file", { path: "notes.md" }, activated)).json()).toBe(true);
+  expect(await (await f.post("/open-file", { path: "notes.md" }, activated)).json()).toBe(false);
+  expect(open.mock.calls).toEqual([["gone.md"], ["notes.md"]]);
+});
+
 it("passes the window a record an app asks to edit by its key, and refuses an ID no record has or a record with History", async () => {
   const show = vi.fn(() => true);
   const f = await fixture(true, { beginOpenCollection: () => show });

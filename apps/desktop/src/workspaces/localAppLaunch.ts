@@ -115,7 +115,17 @@ export type AppLaunchActions = {
   workSummary?: true;
   /** Opens the app's review card at its Work summary switch. */
   beginOpenAccess?(): (() => boolean) | undefined;
+  /** Uses the app's press to message the owner's agent, or with no text, to check for one. */
+  beginAskAgent?(): ((text: string | undefined) => Promise<AppAskAgentResult>) | undefined;
+  /** Uses the app's press to open a file from its own folder beside it. */
+  beginOpenFile?(): ((path: string) => Promise<boolean>) | undefined;
 };
+export type AppAskAgentResult = "ready" | "sent" | "setup" | "unavailable";
+export const isAgentMessageText = (value: unknown): value is string =>
+  typeof value === "string" &&
+  value.trim() !== "" &&
+  value.length <= 2000 &&
+  !/[^\P{Cc}\n]/u.test(value);
 export interface LocalAppLaunchHost {
   launch(publicationId: string, signal: AbortSignal): Promise<string>;
   /** keepAlive: dohc's own tab, which renews the session, gates the app frame's navigations in main, and credits a click in the frame. Main returns its URL only to the window that asked, and admits only a webview loading it; `/session` accepts only this origin. */
@@ -159,6 +169,7 @@ const MAX_SESSIONS = 16,
   FILE_REFILL_MS = 250,
   NOTICE_COOLDOWN_MS = 5_000,
   OPEN_COLLECTION_COOLDOWN_MS = 5_000,
+  ASK_AGENT_COOLDOWN_MS = 10_000,
   MAX_EVENTS_PENDING = 2,
   MAX_EVENTS_HOLD_MS = 25_000;
 const validEventAlias = (key: string) =>
@@ -365,6 +376,10 @@ export async function createLocalAppLaunchHost(options: {
         const beginOpenAccess = launchOptions?.keepAlive
           ? launchOptions.beginOpenAccess
           : undefined;
+        const beginAskAgent = launchOptions?.keepAlive ? launchOptions.beginAskAgent : undefined;
+        const beginOpenFile = launchOptions?.keepAlive ? launchOptions.beginOpenFile : undefined;
+        let asking = false,
+          nextAskAt = 0;
         let handoffDigest: string | null = digest(handoff),
           origin = "",
           pending = 0,
@@ -428,6 +443,12 @@ export async function createLocalAppLaunchHost(options: {
             : "",
           beginOpenAccess
             ? "openAccess:a=>fetch('/open-access',{method:'POST',headers:{'x-dohc-app-proof':proof,'x-dohc-app-activated':a.activated?'1':'0'},signal:lifetime.signal}).then(async r=>r.ok&&(await r.json())===true)"
+            : "",
+          beginAskAgent
+            ? "askAgent:(n,a)=>fetch('/ask-agent',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':a.activated?'1':'0'},body:JSON.stringify(n),signal:lifetime.signal}).then(r=>r.ok?r.json():'unavailable')"
+            : "",
+          beginOpenFile
+            ? "openFile:(n,a)=>fetch('/open-file',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':a.activated?'1':'0'},body:JSON.stringify(n),signal:lifetime.signal}).then(async r=>r.ok&&(await r.json())===true)"
             : "",
         ]
           .filter(Boolean)
@@ -504,6 +525,8 @@ export async function createLocalAppLaunchHost(options: {
                 "/open",
                 "/work-summary",
                 "/open-access",
+                "/ask-agent",
+                "/open-file",
                 "/close",
               ].includes(url.pathname)
             )
@@ -636,6 +659,49 @@ export async function createLocalAppLaunchHost(options: {
               if (now < nextOpenAt) return reply(response, 200, false);
               nextOpenAt = now + OPEN_COLLECTION_COOLDOWN_MS;
               return reply(response, 200, beginOpenAccess()?.() === true);
+            }
+            if (url.pathname === "/ask-agent") {
+              if (!beginAskAgent) return reply(response, 404);
+              const body = await readJson(request, 16_384, activeSignal);
+              if (!exact(body, [], ["text"]) || ("text" in body && !isAgentMessageText(body.text)))
+                return reply(response, 400);
+              if (request.headers["x-dohc-app-activated"] !== "1")
+                return reply(response, 200, "unavailable");
+              const text = body.text as string | undefined;
+              const now = Date.now();
+              // One message in flight and one per 10 s; a check for an agent sends nothing.
+              if (text !== undefined && (asking || now < nextAskAt))
+                return reply(response, 200, "busy");
+              const ask = beginAskAgent();
+              if (!ask) return reply(response, 200, "unavailable");
+              if (text !== undefined) asking = true;
+              try {
+                const result = await ask(text);
+                // Only a message sent starts the wait, so a press after setup isn't kept waiting.
+                if (result === "sent") nextAskAt = Date.now() + ASK_AGENT_COOLDOWN_MS;
+                current();
+                return reply(response, 200, result);
+              } catch {
+                return reply(response, 200, "unavailable");
+              } finally {
+                if (text !== undefined) asking = false;
+              }
+            }
+            if (url.pathname === "/open-file") {
+              if (!beginOpenFile) return reply(response, 404);
+              if (request.headers["x-dohc-app-activated"] !== "1")
+                return reply(response, 200, false);
+              if (Date.now() < nextOpenAt) return reply(response, 200, false);
+              let opened = false;
+              try {
+                const open = beginOpenFile();
+                const body = await readJson(request, 2048, activeSignal);
+                if (open && exact(body, ["path"]) && typeof body.path === "string")
+                  opened = await open(body.path);
+              } catch {}
+              // A path that opens nothing doesn't keep the next press waiting.
+              if (opened === true) nextOpenAt = Date.now() + OPEN_COLLECTION_COOLDOWN_MS;
+              return reply(response, 200, opened === true);
             }
             if (url.pathname === "/notice") {
               if (!onNotice) return reply(response, 404);

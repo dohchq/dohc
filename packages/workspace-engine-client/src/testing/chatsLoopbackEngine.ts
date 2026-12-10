@@ -1626,7 +1626,8 @@ export class ChatsLoopbackEngine implements EngineTransport {
 
   private normalizedOrigin(params: ChatsJsonObject): string {
     const origin = optionalString(params, "origin");
-    if (origin !== undefined && origin !== "cli") throw new Error("invalid-message-body");
+    if (origin !== undefined && origin !== "cli" && origin !== "app")
+      throw new Error("invalid-message-body");
     return origin ?? "";
   }
 
@@ -2104,7 +2105,8 @@ export class ChatsLoopbackEngine implements EngineTransport {
     const authorReported = messageReported(params);
     const work = messageWork(params);
     const origin = optionalString(params, "origin");
-    if (origin !== undefined && origin !== "cli") throw new Error("invalid-message-body");
+    if (origin !== undefined && origin !== "cli" && origin !== "app")
+      throw new Error("invalid-message-body");
     const body = normalizeMessageBody(requiredString(params, "body", "invalid-message-body"));
     const author: ChatActor = {
       kind: authorKind,
@@ -2143,7 +2145,7 @@ export class ChatsLoopbackEngine implements EngineTransport {
       throw new Error("message-not-found");
     }
     if (parentMessageId !== undefined) message.parentMessageId = parentMessageId;
-    if (origin === "cli") message.origin = "cli";
+    if (origin === "cli" || origin === "app") message.origin = origin;
     const attachmentValues = params.attachments;
     if (attachmentValues !== undefined) {
       if (!Array.isArray(attachmentValues)) throw new Error("invalid-parameters");
@@ -2736,7 +2738,7 @@ export class ChatsLoopbackEngine implements EngineTransport {
     return [...inChat, ...mentioned, ...replies].filter(
       (message) =>
         message.author.kind === "human" &&
-        message.origin !== "cli" &&
+        message.origin === undefined &&
         (message.authorUserId === undefined
           ? reader.unattributedCounts
           : reader.requesters.includes(message.authorUserId)),

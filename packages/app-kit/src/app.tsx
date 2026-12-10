@@ -149,10 +149,21 @@ export interface AppClient {
   workSummary?(options: { after: number }): Promise<WorkSummary>;
   /** Opens the app's review card at its Work summary switch. Needs a click in the app. */
   openAccess?(): Promise<boolean>;
+  /**
+   * Sends the owner's agent `text` in their chat with it, on a press in the app. Without text it
+   * sends nothing: "ready" when an agent can take a message, or "setup" after opening Agents in
+   * Settings. "busy" while a message is sending or within 10 s of the last one. Needs `"agent": true`
+   * in app.publish.json, a click, Enter, or Space in the app, and the app open in a tab.
+   */
+  askAgent?(input?: { text?: string }): Promise<AskAgentResult>;
+  /** Opens a file from the app's own folder beside the app. Needs a click in the app. */
+  openFile?(options: { path: string }): Promise<boolean>;
   dataset(alias: string): AppClient;
   subscribe?(listener: (event: DatasetChangeEvent) => void): () => void;
   close(): void;
 }
+
+export type AskAgentResult = "ready" | "sent" | "setup" | "busy" | "unavailable";
 
 export interface WorkArrival {
   readonly id: number;
@@ -779,6 +790,34 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
             immediate: true,
           },
         ).then(
+          (value) => value === true,
+          () => false,
+        );
+      },
+      askAgent(input?: { text?: string }): Promise<AskAgentResult> {
+        const text = input?.text;
+        return send(
+          text === undefined ? { op: "host.askAgent" } : { op: "host.askAgent", text },
+          invokeTimeoutMs,
+          (value) => typeof value === "string",
+          { immediate: true },
+        ).then(
+          (value) =>
+            ["ready", "sent", "setup", "busy"].includes(value as string)
+              ? (value as AskAgentResult)
+              : "unavailable",
+          (error: unknown) => {
+            if (isAppBackendError(error) && (error.status === 400 || error.status === 413))
+              throw error;
+            return "unavailable";
+          },
+        );
+      },
+      openFile({ path }: { path: string }): Promise<boolean> {
+        if (typeof path !== "string" || path === "") return Promise.resolve(false);
+        return send({ op: "host.openFile", path }, invokeTimeoutMs, (v) => typeof v === "boolean", {
+          immediate: true,
+        }).then(
           (value) => value === true,
           () => false,
         );

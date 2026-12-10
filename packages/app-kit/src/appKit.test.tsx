@@ -2108,6 +2108,46 @@ describe("dohc/ui and dohc/charts", () => {
     client.close();
   });
 
+  it("asks the owner's agent with or without text, and opens a file from the app's folder", async () => {
+    const fake = makeFakePort();
+    const client = createAppClient({ port: fake.port });
+    const check = client.askAgent!();
+    expect(fake.sent[0]).toEqual({ id: expect.any(String), op: "host.askAgent" });
+    fake.reply({ id: fake.sent[0]!.id, ok: true, value: "ready" });
+    await expect(check).resolves.toBe("ready");
+    const sent = client.askAgent!({ text: "Tock needs help." });
+    expect(fake.sent[1]).toEqual({
+      id: expect.any(String),
+      op: "host.askAgent",
+      text: "Tock needs help.",
+    });
+    fake.reply({ id: fake.sent[1]!.id, ok: true, value: "sent" });
+    await expect(sent).resolves.toBe("sent");
+    const odd = client.askAgent!({ text: "x" });
+    fake.reply({ id: fake.sent[2]!.id, ok: true, value: "maybe" });
+    await expect(odd).resolves.toBe("unavailable");
+    const long = client.askAgent!({ text: "x".repeat(2001) });
+    const message =
+      "An agent message exceeded its limit of 2000 characters (used 2001 characters).";
+    fake.reply({
+      id: fake.sent[3]!.id,
+      ok: false,
+      status: 413,
+      error: { code: "payload_too_large", message },
+    });
+    await expect(long).rejects.toMatchObject({ status: 413, message });
+    const opened = client.openFile!({ path: "notes/day-1.md" });
+    expect(fake.sent[4]).toEqual({
+      id: expect.any(String),
+      op: "host.openFile",
+      path: "notes/day-1.md",
+    });
+    fake.reply({ id: fake.sent[4]!.id, ok: true, value: true });
+    await expect(opened).resolves.toBe(true);
+    await expect(client.openFile!({ path: "" })).resolves.toBe(false);
+    client.close();
+  });
+
   it("sends the record an app asks to edit, and answers false when the broker refuses it", async () => {
     const fake = makeFakePort();
     const client = createAppClient({ port: fake.port });

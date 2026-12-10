@@ -59,7 +59,7 @@ export type ActorKey =
         | { readonly kind: "unknown" }
       ));
 
-export type ActorOrigin = "renderer" | "cli" | "automation" | "unknown";
+export type ActorOrigin = "renderer" | "cli" | "app" | "automation" | "unknown";
 
 /**
  * local: renderer admission, or an installation History human with renderer or unknown origin.
@@ -214,7 +214,7 @@ export function deriveRelayChatActor(
         key: ownerKey,
         displayName: input.displayName,
         origin,
-        assurance: origin === "cli" ? "owner-asserted" : "relay-verified",
+        assurance: origin === "cli" || origin === "app" ? "owner-asserted" : "relay-verified",
       };
     case "agent":
       if (!input.claimedName) return unknownActor(input.displayName, origin);

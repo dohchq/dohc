@@ -1789,7 +1789,7 @@ fn apply_message(
         || payload
             .origin
             .as_deref()
-            .is_some_and(|origin| origin != "cli")
+            .is_some_and(|origin| origin != "cli" && origin != "app")
         || !is_persisted_safe_integer(payload.created_at_ms)
     {
         return Err(SyncError::InvalidInput {

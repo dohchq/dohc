@@ -184,6 +184,8 @@ interface StoredInProgressStep {
 
 export const WORK_SUMMARY_WINDOW_ONLY =
   "This app reads your daily work summary. Approve it in the dohc window: open the app and choose Review.";
+export const AGENT_WINDOW_ONLY =
+  "This app can send your agent messages. Approve it in the dohc window: open the app and choose Review.";
 
 export type StagedAppProposal = StoredStageProposal;
 
@@ -286,6 +288,7 @@ function summarizeStage(proposal: StoredStageProposal): StagedAppSummary {
     collections,
     capabilities: proposal.app.displayCapabilities,
     ...(proposal.app.candidate.workSummary ? { workSummary: true } : {}),
+    ...(proposal.app.candidate.agent ? { agent: true } : {}),
     externalNetwork: true,
   });
 }
@@ -1136,6 +1139,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
         );
         if (proposal.app.candidate.workSummary && !input.fromWindow)
           throw new Error(WORK_SUMMARY_WINDOW_ONLY);
+        if (proposal.app.candidate.agent && !input.fromWindow) throw new Error(AGENT_WINDOW_ONLY);
         const refusal = await input.refuse?.(proposal);
         if (refusal !== undefined) throw new Error(refusal);
         activeStageApprovals.set(lockKey, { stageId, appRoot: proposal.appRoot });

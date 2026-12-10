@@ -2870,7 +2870,7 @@ export const ChatMessageRecord = z
     // personal agent the relay names on its post.
     authorAgentId: z.union([AgentId, z.string().regex(PERSONAL_AGENT_ID)]).optional(),
     parentMessageId: OPAQUE_ID.optional(),
-    origin: z.literal("cli").optional(),
+    origin: z.enum(["cli", "app"]).optional(),
     // Empty once the relay deleted the message.
     body: z.string(),
     createdAtMs: z.number(),
@@ -4620,6 +4620,13 @@ export const AppViewEvent = z.discriminatedUnion("kind", [
     })
     .strict(),
   z.strictObject({ viewId: AppViewId, kind: z.literal("app-open-access") }),
+  z.strictObject({
+    viewId: AppViewId,
+    kind: z.literal("app-agent-setup"),
+    agentId: z.string().min(1).optional(),
+  }),
+  z.strictObject({ viewId: AppViewId, kind: z.literal("app-open-chat"), channelId: z.string() }),
+  z.strictObject({ viewId: AppViewId, kind: z.literal("app-open-file"), path: z.string() }),
   z.strictObject({
     viewId: AppViewId,
     kind: z.literal("app-open-collection"),

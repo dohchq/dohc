@@ -387,6 +387,13 @@ describe("link messages", () => {
     attachments: [],
   };
 
+  it("decodes the CLI's and an app's message origin, and no other", () => {
+    const own = { ...linkMessage, author: { kind: "human", displayName: "Tock" } };
+    for (const origin of ["cli", "app"] as const)
+      expect(decodeChatMessage({ ...own, origin }).origin).toBe(origin);
+    expect(() => decodeChatMessage({ ...own, origin: "renderer" })).toThrow(ProtocolShapeError);
+  });
+
   it("decodes a link holder's message with its link and name", () => {
     expect(decodeChatMessage(linkMessage).author).toEqual(linkAuthor);
     const opening = decodeChatsResult(CHATS_METHOD.threadsListForChannel, {

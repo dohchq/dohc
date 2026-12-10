@@ -1006,7 +1006,7 @@ export function createPersonalAgentToolRoutes(input: {
       !read ||
       read.message.authorKind !== "human" ||
       read.message.authorUserId !== scope.connection.ownerUserId ||
-      read.payload.origin === "cli"
+      read.payload.origin !== undefined
     )
       return null;
     const { threadId } = read.message;

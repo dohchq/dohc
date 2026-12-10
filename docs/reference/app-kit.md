@@ -350,6 +350,26 @@ if (summary?.on) for (const arrival of summary.arrivals) show(arrival.kind, arri
 
 Only the owner approves such an app, in the dohc window. The CLI, MCP, and `dohc app stage` approval refuse it, and it can't be shared, sent to the phone, or used as a Personal app.
 
+## Messages to the owner's agent (`agent`)
+
+An app can ask its owner's agent for help when the owner presses one of its buttons. Add `"agent": true` to `app.publish.json`, then call from the click handler:
+
+```tsx
+const answer = await useApp().askAgent?.({ text: "The bridge puzzle is stuck. What should Tock try?" });
+```
+
+- With `text`, dohc posts it in the owner's chat with their first agent that is on, shown under the app's name, wakes only that agent, and opens the chat beside the app. The answer is `"sent"`. An @name in the text wakes no one else.
+- Without `text`, nothing is sent. The answer is `"ready"` when an agent is on.
+- With no agent on, dohc opens Agents in Settings, at the agent that is off or at Add agent, and answers `"setup"`.
+- `"busy"` means a message is sending, or one was sent from this tab in the last 10 seconds. `"unavailable"` means there was no click, Enter, or Space in the app just before, the app has no approval for `agent`, or it isn't open in a Main editor tab. An arrow key isn't a press.
+- `text` must not be empty, holds at most 2000 characters, and has no control characters other than line breaks. A refusal names the limit and the length used.
+
+Only the owner approves such an app, in the dohc window. The CLI, MCP, and `dohc app stage` approval refuse it, and it can't be shared, sent to the phone, or used as a Personal app.
+
+## Opening a file from the app's folder
+
+`useApp().openFile?.({ path: "notes/day-1.md" })` opens a file from the app's own folder beside the app, after a click or key press in the app. The path is relative to the app's folder. It returns false for a path outside it, including `..`, an absolute path, or a link that leads out, and outside a Main editor tab. It needs no entry in `app.publish.json`.
+
 ## Sandbox limits, clipboard, printing, and fullscreen
 
 Published and local apps run inside an opaque-origin `srcdoc` iframe (`window.origin === "null"`) without `allow-same-origin` or `allow-modals`. That isolation keeps app code separate from session credentials and stops modal spam, and it affects app code in these ways:

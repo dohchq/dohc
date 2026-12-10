@@ -443,6 +443,8 @@ describe("claiming a wake", () => {
       (w) => w.mac.local.messages.set("m1", { ...human, authorUserId: undefined }),
     ],
     ["a message from the CLI", (w) => w.mac.local.messages.set("m1", { ...human, origin: "cli" })],
+    // An app's message wakes its agent in the write that saves it, on this computer.
+    ["a message from an app", (w) => w.mac.local.messages.set("m1", { ...human, origin: "app" })],
     [
       "a message in another thread",
       (w) => w.mac.local.messages.set("m1", { ...human, threadId: "t2" }),

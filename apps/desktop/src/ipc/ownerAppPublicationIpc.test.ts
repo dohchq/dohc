@@ -638,6 +638,25 @@ describe("owner app publication", () => {
     await expect(h.cli("w", prepareInput)).rejects.toThrow("can't be shared");
   });
 
+  it("refuses to share an app that messages its owner's agent, from any caller", async () => {
+    const h = harness();
+    h.source.set(
+      "app/app.publish.json",
+      Buffer.from(
+        JSON.stringify({
+          entryPath: "index.js",
+          inputs: ["index.js"],
+          packageMap: {},
+          agent: true,
+        }),
+      ),
+    );
+    await expect(h.prepare()).rejects.toThrow(
+      "sends messages to your agent, so it can't be shared",
+    );
+    await expect(h.cli("w", prepareInput)).rejects.toThrow("can't be shared");
+  });
+
   it("revokes collection access with the current authority revision", async () => {
     const h = withCollection(harness());
     const result = await h.invoke({
