@@ -54,6 +54,7 @@ import type { LiveRecoveryFiles, LiveRecoveryPackage } from "./ownerLiveRecovery
 import type { DocumentProjection } from "./documentProjection";
 import { createDurableFile } from "./workspaceFiles";
 import type { OwnerLiveQuarantine } from "../ipc/bridgeContract";
+import type { OwnerLiveDocumentActionDependencies } from "../ipc/relaySharesIpc";
 import type { LiveObjectBinding } from "@dohc/workspace-engine-client";
 
 export interface ServerOwnerDelivery {
@@ -119,7 +120,7 @@ type ServerOwnerSession = NonNullable<Awaited<ReturnType<ServerOwnerDelivery["co
 /** How often each live note opens its connection even when the server's list says nothing changed. */
 export const OWNER_FULL_PASS_MS = 5 * 60_000;
 
-export type OwnerLiveDeliveryStatus = "preparing" | "active" | "retrying";
+type OwnerLiveDeliveryStatus = "preparing" | "active" | "retrying";
 type OwnerLiveDeliveryReason =
   | "document-unavailable"
   | "workspace-changed"
@@ -1458,8 +1459,88 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
     ownerDeliveryConfig?.documents.some(
       (document) => document.binding.workspaceId === workspaceId,
     ) === true;
+  function retryOwnerDelivery(workspaceId: string): void {
+    if (dependencies.serverOwnerDelivery?.workspaceIds().includes(workspaceId))
+      ownerDelivery?.retry?.(workspaceId);
+  }
+  /** A Stop's release, recorded until the file holds any refused edits it took. */
+  async function releaseStop(
+    workspace: RegistryEntry,
+    binding: LiveObjectBinding,
+    acceptedCursor: number,
+  ) {
+    // Signed out, the release still runs, and waits if the file is behind.
+    const lifetime = new AbortController();
+    try {
+      const session = await dependencies.serverOwnerDelivery?.connect(workspace, lifetime.signal);
+      return await ownerEngine.run(workspace, (outbox) =>
+        releaseOwnerLiveStop(
+          workspace.workspaceId,
+          outbox,
+          binding,
+          acceptedCursor,
+          session?.signal,
+          session ? (after, signal) => session.journal(binding, after, signal) : undefined,
+        ),
+      );
+    } finally {
+      lifetime.abort();
+    }
+  }
+  const clearStopFailure = (workspaceId: string, objectId: string) => {
+    if (ownerStopFailures.get(workspaceId)?.delete(objectId)) notifyRenderer({ workspaceId });
+  };
+  /** One step of a Stop, or a Resume ("clear"), from the window or an agent. */
+  const ownerLiveStop: OwnerLiveDocumentActionDependencies<RegistryEntry>["ownerLiveStop"] = async (
+    workspace,
+    action,
+    _path,
+    binding,
+    acceptedCursor,
+  ) => {
+    let result: OwnerLiveStop | undefined;
+    try {
+      result = await ownerEngine.run(workspace, async ({ client, handle }) => {
+        const request = { id: 0, workspace: handle, deadlineMs: 30_000 };
+        if (action === "request") {
+          if (!binding || "lineageClaimId" in binding)
+            throw new TypeError("A Stop request names its document.");
+          return client.ownerYDocStopRequest(request, binding);
+        }
+        if (action === "retired") await client.ownerYDocStopRetired(request, binding!);
+        if (action === "clear") {
+          if (!binding || "lineageClaimId" in binding)
+            throw new TypeError("A Resume names its document.");
+          // A release still owed to the file keeps its record and recovery package: resuming
+          // does not write the file, and the engine no longer holds that release, so only Save
+          // recovery copy remains. The engine names the Stop it cleared, even a finished one.
+          const cleared = (await client.ownerYDocStopClear(request, binding))?.binding;
+          if (cleared)
+            await dependencies.ownerLiveReleases.endRetry(
+              workspace.workspaceId,
+              cleared.objectId,
+              cleared,
+            );
+        }
+        return undefined;
+      });
+      if (action === "release" && binding && "lineageClaimId" in binding)
+        result = await releaseStop(workspace, binding, acceptedCursor!);
+    } finally {
+      // Each step of a Stop, failed or not, and a Resume change which refused
+      // queues remain and how: a requested Stop shows as waiting at once.
+      await refreshOwnerLiveQuarantines(workspace).catch((error) =>
+        console.error("[desktop] owner live quarantine read failed:", error),
+      );
+    }
+    if ((result?.state === "released" && !result.retirementOwed) || action === "retired")
+      clearStopFailure(workspace.workspaceId, result?.document.objectId ?? binding!.objectId);
+    else if (action === "clear") clearStopFailure(workspace.workspaceId, binding!.objectId);
+    retryOwnerDelivery(workspace.workspaceId);
+    return result;
+  };
 
-  return {
+  const delivery = {
     async prepare(env: NodeJS.ProcessEnv, ownerHostConfigured: boolean) {
       if (env.DOHC_DESKTOP_OWNER_DELIVERY_CONFIG) {
         if (!dependencies.ownerDeliveryCredentials || !workspaceAuthorities.withOperation)
@@ -1520,10 +1601,7 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
     ownerPassed(workspaceId: string, signal: AbortSignal): Promise<void> {
       return ownerDelivery?.passed?.(workspaceId, signal) ?? Promise.resolve();
     },
-    retryOwnerDelivery(workspaceId: string): void {
-      if (dependencies.serverOwnerDelivery?.workspaceIds().includes(workspaceId))
-        ownerDelivery?.retry?.(workspaceId);
-    },
+    retryOwnerDelivery,
     /** The owner's edit of a shared note reached its queue for the server: its room sends it now. */
     ownerEditLanded(workspaceId: string): void {
       const edits = ownerEditsOf(workspaceId);
@@ -1550,16 +1628,6 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
         opened.delete(oldest);
       }
       if (!hostedOwnerPaths.get(workspaceId)?.has(path)) ownerDelivery?.retry?.(workspaceId);
-    },
-    ownerLiveDeliveryStatus(workspaceId: string): OwnerLiveDeliveryStatus | undefined {
-      return dependencies.serverOwnerDelivery?.workspaceIds().includes(workspaceId)
-        ? serverOwnerUnavailable
-          ? "retrying"
-          : ownerDeliveryStatus.get(workspaceId)
-        : undefined;
-    },
-    ownerLiveStopFailures(workspaceId: string) {
-      return [...(ownerStopFailures.get(workspaceId)?.values() ?? [])];
     },
     ownerLivePauses(workspaceId: string): OwnerLivePause[] {
       return dependencies.serverOwnerDelivery?.workspaceIds().includes(workspaceId)
@@ -1634,7 +1702,6 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
           })),
       ];
     },
-    refreshOwnerLiveQuarantines,
     /** Grants the refused head one more attempt, if the owner saw this incident. */
     async retryOwnerLiveQuarantine(
       workspace: EngineWorkspace,
@@ -1703,56 +1770,6 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
     /** The records of Stops that took refused edits but could not write the file, read from their own file. */
     unwrittenOwnerLiveReleases(workspaceId: string) {
       return dependencies.ownerLiveReleases.list(workspaceId);
-    },
-    /** A Stop's release, recorded until the file holds any refused edits it took. */
-    async releaseOwnerLiveStop(
-      workspace: RegistryEntry,
-      binding: LiveObjectBinding,
-      acceptedCursor: number,
-    ) {
-      // Signed out, the release still runs, and waits if the file is behind.
-      const lifetime = new AbortController();
-      try {
-        const session = await dependencies.serverOwnerDelivery?.connect(workspace, lifetime.signal);
-        return await ownerEngine.run(workspace, (outbox) =>
-          releaseOwnerLiveStop(
-            workspace.workspaceId,
-            outbox,
-            binding,
-            acceptedCursor,
-            session?.signal,
-            session ? (after, signal) => session.journal(binding, after, signal) : undefined,
-          ),
-        );
-      } finally {
-        lifetime.abort();
-      }
-    },
-    /**
-     * Resume clears a document's Stop. A release still owed to the file keeps
-     * its record and recovery package: resuming does not write the file. The
-     * engine no longer holds that release, so only Save recovery copy remains,
-     * and the next Stop is an ordinary one. The engine names the Stop it
-     * cleared, including a finished one its list no longer shows.
-     */
-    clearOwnerLiveStop(
-      workspace: EngineWorkspace,
-      document: OwnerLiveStop["document"],
-    ): Promise<void> {
-      return ownerEngine.run(workspace, async ({ client, handle }) => {
-        const cleared = (
-          await client.ownerYDocStopClear(
-            { id: 0, workspace: handle, deadlineMs: 30_000 },
-            document,
-          )
-        )?.binding;
-        if (cleared)
-          await dependencies.ownerLiveReleases.endRetry(
-            workspace.workspaceId,
-            cleared.objectId,
-            cleared,
-          );
-      });
     },
     /**
      * Try again for a Stop whose release took refused edits but could not
@@ -2001,10 +2018,6 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
       await end();
       return { ...files, keptEdits: "ended" };
     },
-    clearOwnerLiveStopFailure(workspaceId: string, target: { objectId: string }) {
-      if (ownerStopFailures.get(workspaceId)?.delete(target.objectId))
-        notifyRenderer({ workspaceId });
-    },
     /** The engine refused an edit to `path` because its queue for the server takes no more. A refused queue has its own notice. */
     noteOwnerLiveEditsPaused(workspaceId: string, path: string): void {
       // A full queue is not one its room waits at, so the room sends before it counts as idle again.
@@ -2028,18 +2041,38 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
         dependencies.notifyOwnerDeliveryChanged?.(workspaceId);
       else setOwnerDeliveryStatus(workspaceId, "retrying", reason);
     },
-    ownerLivePausedPaths(workspaceId: string): string[] {
-      return [...(pausedOwnerDocuments.get(workspaceId) ?? [])];
+    ownerLiveStop,
+    /** This computer's Stops, as the engine holds them. */
+    async listOwnerLiveStops(workspace: EngineWorkspace): Promise<OwnerLiveStop[]> {
+      const stops = await ownerEngine.runIfReady(workspace, ({ client, handle }) =>
+        client.ownerYDocStopList({ id: 0, workspace: handle, deadlineMs: 30_000 }),
+      );
+      if (!stops) throw new Error("dohc could not read live editing. Restart dohc and try again.");
+      return stops;
     },
-    ownerLiveDeliveryReason(workspaceId: string): OwnerLiveDeliveryReason | undefined {
-      return dependencies.serverOwnerDelivery?.workspaceIds().includes(workspaceId)
-        ? serverOwnerUnavailable
-          ? "restart-required"
-          : ownerDeliveryReason.get(workspaceId)
-        : undefined;
-    },
-    hasOwnerLiveRefusals(workspaceId: string): boolean | undefined {
-      return dependencies.serverOwnerDelivery?.hasRefusals(workspaceId);
+  };
+  return {
+    ...delivery,
+    /** The owner live fields of the workspace's status. */
+    status(workspaceId: string) {
+      const served = dependencies.serverOwnerDelivery?.workspaceIds().includes(workspaceId);
+      return {
+        ownerLiveDelivery: served
+          ? serverOwnerUnavailable
+            ? "retrying"
+            : ownerDeliveryStatus.get(workspaceId)
+          : undefined,
+        ownerLiveDeliveryReason: served
+          ? serverOwnerUnavailable
+            ? "restart-required"
+            : ownerDeliveryReason.get(workspaceId)
+          : undefined,
+        ownerLivePausedPaths: [...(pausedOwnerDocuments.get(workspaceId) ?? [])],
+        ownerLiveStopFailures: [...(ownerStopFailures.get(workspaceId)?.values() ?? [])],
+        ownerLivePauses: delivery.ownerLivePauses(workspaceId),
+        ownerLiveQuarantines: delivery.ownerLiveQuarantines(workspaceId),
+        hasOwnerLiveRefusals: dependencies.serverOwnerDelivery?.hasRefusals(workspaceId),
+      };
     },
   };
 }
