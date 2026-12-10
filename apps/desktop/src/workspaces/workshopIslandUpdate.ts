@@ -58,18 +58,21 @@ const isObject = (value: unknown): value is World =>
 
 // A key the player left as it shipped follows the release, and one they changed, added or removed stays theirs.
 export function mergeWorld(base: World, mine: World, next: World): World {
-  const merged: World = {};
-  for (const key of new Set([...Object.keys(next), ...Object.keys(mine)])) {
-    const [was, is, will] = [base[key], mine[key], next[key]];
-    const value =
-      key === "words" && isObject(was) && isObject(is) && isObject(will)
-        ? mergeWorld(was, is, will)
-        : isDeepStrictEqual(is, was)
-          ? will
-          : is;
-    if (value !== undefined) merged[key] = value;
-  }
-  return merged;
+  // Object.fromEntries keeps a word named __proto__ as a word, where assigning it would set the prototype.
+  return Object.fromEntries(
+    [...new Set([...Object.keys(next), ...Object.keys(mine)])]
+      .map((key) => {
+        const [was, is, will] = [base[key], mine[key], next[key]];
+        const value =
+          key === "words" && isObject(was) && isObject(is) && isObject(will)
+            ? mergeWorld(was, is, will)
+            : isDeepStrictEqual(is, was)
+              ? will
+              : is;
+        return [key, value] as const;
+      })
+      .filter(([, value]) => value !== undefined),
+  );
 }
 
 const inline = (value: unknown): string =>
@@ -129,7 +132,8 @@ export function planIslandUpdate(input: {
     const mine = hashes.get(path);
     // A Markdown file is a live document, which a file write can't replace, so it stays as the player has it.
     if (path === WORLD || mine === hash || liveDocumentKindForPath(path) !== null) continue;
-    if (mine !== undefined && mine !== base.files[path]) changed.push(path);
+    // A shipped file the player deleted counts too, since the update brings it back.
+    if (mine !== base.files[path]) changed.push(path);
     writes.push({ path, bytes: shipped.get(path)!, before: installed.get(path) });
   }
   const finish = writes.length === 0;

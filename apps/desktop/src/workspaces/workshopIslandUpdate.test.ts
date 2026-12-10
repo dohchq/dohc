@@ -189,6 +189,13 @@ describe("world.json", () => {
     });
   });
 
+  it("keeps a word whose name is a JavaScript object key", () => {
+    const parse = (value: string) => JSON.parse(value) as Record<string, unknown>;
+    const mine = parse('{ "words": { "__proto__": { "odd": true } } }');
+    const merged = mergeWorld({ words: {} }, mine, { words: {} });
+    expect(formatWorld(merged)).toBe('{\n  "words": {\n    "__proto__": { "odd": true }\n  }\n}\n');
+  });
+
   it("writes the shipped world.json in its shipped layout", async () => {
     const shipped = text(await readFile(join(EXAMPLE_ROOT, "world.json"))).replaceAll("\r\n", "\n");
     expect(formatWorld(JSON.parse(shipped))).toBe(shipped);
@@ -259,6 +266,13 @@ describe("planning an update", () => {
     expect(result.writes[0]!.before).toEqual(bytes("mine"));
     expect(result.writes[1]!.before).toBeUndefined();
     expect(result.migration).toBe("ALTER;");
+  });
+
+  it("lists a shipped file the player deleted, since the update brings it back", () => {
+    const { "b.ts": _deleted, ...installed } = FILES_1;
+    const result = plan(installed)!;
+    expect(result.status.changed).toEqual(["b.ts"]);
+    expect(result.writes.map((write) => write.path)).toContain("b.ts");
   });
 
   it("offers Finish update when the files are written but the Collection is not yet approved", () => {
