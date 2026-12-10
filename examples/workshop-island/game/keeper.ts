@@ -179,7 +179,7 @@ export const BEATS: Readonly<Record<number, Beat>> = {
       {
         text: "Change the lens's Word so it comes up off the strait floor.",
         open: { label: "Open lens", record: LINES.lens },
-        done: (island) => !island.line(LINES.lens)?.where.startsWith("strait-floor"),
+        done: (island) => island.line(LINES.lens)?.where.startsWith("strait-floor") === false,
         answer: "plank floats up to the islet. Then make it a lens again.",
       },
       {
@@ -1204,13 +1204,13 @@ export interface Shown extends Caption {
 }
 
 // What the caption timer reads and writes: the lines waiting, whether an urgent one cut in, whether Next was pressed,
-// the beat now, and whether the player has moved on, so the story stops waiting for Next.
+// the beat now, and how many steps the player has moved on, so the story stops waiting for Next.
 export interface Captions {
   queue: Caption[];
   cut: boolean;
   next: boolean;
   beat: number;
-  release: boolean;
+  release: number;
 }
 
 // The keeper's queue after new lines. A beat's lines wait only while that beat is current. A reaction goes ahead of
@@ -1237,10 +1237,9 @@ export const readMs = (text: string) => Math.max(2600, text.length * 62);
 // behind the player: an urgent line, or a beat that's over, ends the one showing once it's been seen. A reaction
 // shows over a story line, which comes back after it.
 export function nextCaption(current: Shown | null, c: Captions, now: number): Shown | null {
-  if (c.release) {
+  for (; c.release > 0; c.release--) {
     // The player is ahead of the keeper: each line shows long enough to read, then goes. Lines of the beat's own
     // intro that were let go before and are still unsaid are behind the player now, and dropped.
-    c.release = false;
     const intro = BEATS[c.beat]?.intro ?? [];
     c.queue = c.queue.flatMap((line) =>
       line.wait

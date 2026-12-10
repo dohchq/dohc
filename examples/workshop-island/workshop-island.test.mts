@@ -77,6 +77,7 @@ import {
   type World,
 } from "./game/world.ts";
 import {
+  FLOATING,
   Play,
   afterBottles,
   gullsFish,
@@ -808,6 +809,9 @@ describe("Workshop Island keeper", () => {
     const b6 = new Play(play.things, withFlags(FLOATING)).settled();
     b6.move(LINES.visitor, "islet");
     expect(at(b6)).toEqual([6, 0]);
+    // A lens deleted from Things hasn't come up off the strait floor.
+    const lensless = b6.things.filter((thing) => thing.line !== LINES.lens);
+    expect(doneSteps(BEATS[6]!, new Play(lensless, withFlags(FLOATING)).island) & 1).toBe(0);
     b6.rewrite(LINES.lens, "plank");
     expect(at(b6)).toEqual([6, 1]);
     b6.rewrite(LINES.lens, "lens").move(LINES.lens, "pack").move(LINES.lens, "beacon");
@@ -825,7 +829,7 @@ describe("Workshop Island keeper", () => {
   });
 
   it("holds a story line until Next, and lets a reaction cut in and hand back", () => {
-    const c: Captions = { queue: [], cut: false, next: false, beat: 1, release: false };
+    const c: Captions = { queue: [], cut: false, next: false, beat: 1, release: 0 };
     const story = (text: string) => ({ text, beat: 1, wait: true });
     c.queue = [story("Ah, awake."), story("Here, what's written is true.")];
     let shown: Shown | null = nextCaption(null, c, 0);
@@ -853,7 +857,7 @@ describe("Workshop Island keeper", () => {
   });
 
   it("shows every line of a reaction before the story line comes back", () => {
-    const c: Captions = { queue: [], cut: false, next: false, beat: 1, release: false };
+    const c: Captions = { queue: [], cut: false, next: false, beat: 1, release: 0 };
     c.queue = [{ text: "Ah, awake.", beat: 1, wait: true }];
     let shown = nextCaption(null, c, 0);
     c.queue.push(...BOARD.slice(0, 3).map((text) => ({ text, beat: null })));
@@ -867,11 +871,11 @@ describe("Workshop Island keeper", () => {
   });
 
   it("stops waiting for Next once the player moves on, and still gives each line time to read", () => {
-    const c: Captions = { queue: [], cut: false, next: false, beat: 1, release: false };
+    const c: Captions = { queue: [], cut: false, next: false, beat: 1, release: 0 };
     const story = (text: string) => ({ text, beat: 1, wait: true });
     c.queue = [story("Ah, awake."), story("Here, what's written is true.")];
     let shown = nextCaption(null, c, 0);
-    c.release = true;
+    c.release = 1;
     shown = nextCaption(shown, c, 1000);
     expect(shown?.text).toBe("Ah, awake.");
     shown = nextCaption(shown, c, readMs("Ah, awake.") + 10);
@@ -880,12 +884,17 @@ describe("Workshop Island keeper", () => {
     // Moving on again drops the beat's own intro, let go before and still unsaid; the rest of the story stays.
     const [first, second] = BEATS[1]!.intro;
     c.queue = [{ text: first!, beat: 1, wait: false }, story(second!), story("Still to tell.")];
-    c.release = true;
+    c.release = 1;
     nextCaption(shown, c, readMs("Ah, awake.") + 20);
     expect(c.queue.map((line) => [line.text, line.wait])).toEqual([
       [second, false],
       ["Still to tell.", false],
     ]);
+    // Two steps on in one go, as when the torch is written before Things is opened, drops the whole intro at once.
+    c.queue = [story(first!), story(second!), story("Still to tell.")];
+    c.release = 2;
+    nextCaption(shown, c, readMs("Ah, awake.") + 30);
+    expect(c.queue.map((line) => [line.text, line.wait])).toEqual([["Still to tell.", false]]);
   });
 
   it("answers moves off the main route", () => {

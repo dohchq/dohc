@@ -322,7 +322,7 @@ function App() {
     cut: false,
     // Next was pressed for the story line showing.
     next: false,
-    release: false,
+    release: 0,
     // The last of this beat's steps whose button was pressed, and whether this load followed an approval.
     opened: -1,
     turned: false,
@@ -1095,7 +1095,7 @@ function App() {
           const made = ui.current.beat === 8;
           setEnding(made);
           // The keeper's last lines go on under the card at reading pace, not waiting for Next behind it.
-          if (made) ui.current.release = true;
+          if (made) ui.current.release = 1;
           if (!made) {
             setHeld(false);
             ui.current.endingAt = null;
@@ -1114,7 +1114,7 @@ function App() {
     }
     const step = stepOf(BEATS[current]!, settled, state.opened);
     // The player is ahead of the keeper: the story goes on at reading pace instead of waiting for Next.
-    if (state.step >= 0 && step > state.step) state.release = true;
+    if (state.step >= 0 && step > state.step) state.release += step - state.step;
     state.step = step;
     const done = doneSteps(BEATS[current]!, settled);
     setGuide((was) =>
@@ -1893,7 +1893,7 @@ function App() {
                 ui.current.endingAt = null;
                 // The morning's lines end with its card.
                 ui.current.queue = ui.current.queue.filter((line) => line.beat !== 8);
-                ui.current.release = true;
+                ui.current.release = 1;
                 const shelf = ui.current.bottles;
                 if (shelf?.read === 0 && !shelf.open) say(BOTTLE_ARRIVES);
               }}

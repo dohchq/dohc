@@ -144,7 +144,7 @@ export class Play {
 }
 
 // Beat 5's two ways across the strait: stones that float, or a raft. world.json's own example is the raft.
-const FLOATING = { stone: { heavy: true, floats: true, art: "stone" } };
+export const FLOATING = { stone: { heavy: true, floats: true, art: "stone" } };
 const RAFT = { raft: { floats: true, carries: true, art: "boat" } };
 
 // The main route, quickly, to morning on the islet, across floating stones or by raft.
