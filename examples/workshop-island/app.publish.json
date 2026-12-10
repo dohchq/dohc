@@ -2,6 +2,7 @@
   "version": 1,
   "entryPath": "index.tsx",
   "workSummary": true,
+  "agent": true,
   "dataset": {
     "kind": "dataset",
     "datasetPath": "workshop-island/dataset.json",

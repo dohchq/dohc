@@ -1079,6 +1079,31 @@ it("refuses changed stored source even after the generated verdict is cached", a
   await expect(f.invoke("friend", id(7))).rejects.toThrow("access");
 });
 
+it("remembers approved rules only once they match their revision, and checks access and archive state on every call", async () => {
+  const f = await fixture();
+  await f.activate();
+  const stored = String(
+    f.db.prepare("SELECT artifacts_json AS json FROM dohc_dataset_catalog").get()!.json,
+  );
+  const damaged = JSON.stringify({ ...JSON.parse(stored), operationSource: "damaged" });
+  const store = (json: string) =>
+    f.db.prepare("UPDATE dohc_dataset_catalog SET artifacts_json=?").run(json);
+  // Rules that do not match the revision come back as stored and are never remembered.
+  store(damaged);
+  expect(f.host.approvedArtifacts("owner", scope).operationSource).toBe("damaged");
+  store(stored);
+  const approved = f.host.approvedArtifacts("owner", scope);
+  expect(approved.operationSource).toBe(JSON.parse(stored).operationSource);
+  // A remembered copy is exactly what the revision approved.
+  store(damaged);
+  expect(f.host.approvedArtifacts("owner", scope)).toEqual(approved);
+  store(stored);
+  f.host.archiveDataset("owner", scope);
+  expect(f.host.approvedArtifacts("owner", scope).active).toBe(false);
+  f.db.exec("UPDATE permissions SET active=0 WHERE user='owner'");
+  expect(() => f.host.approvedArtifacts("owner", scope)).toThrow("revoked");
+});
+
 it("refuses executable source that differs from the verified generated artifact", async () => {
   const f = await linkReadFixture();
   f.host.setBinding("owner", { ...scope, appId: "form", binding: f.approved });

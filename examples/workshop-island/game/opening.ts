@@ -41,5 +41,6 @@ export function openingScene(world: World): Frame {
     opened: null,
     carryingCrate: false,
     waiting: 0,
+    tockAwake: false,
   };
 }

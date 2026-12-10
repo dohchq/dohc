@@ -231,6 +231,12 @@ body {
   font-weight: 600;
 }
 
+.island-goal-ask {
+  align-items: center;
+  margin-top: 10px;
+  color: var(--wi-card-muted);
+}
+
 .island-goal-about {
   padding-top: 8px;
   border-top: 1px solid var(--wi-card-line);

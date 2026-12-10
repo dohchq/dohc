@@ -227,20 +227,15 @@ impl EngineService {
         workspace: &WorkspaceHandle,
         binding: &LiveObjectBinding,
     ) {
-        let sessions = crate::lock(&self.sessions);
-        for (session_id, session) in sessions.iter() {
-            if &session.workspace == workspace
-                && session.key.workspace_id == binding.workspace_id
-                && session.key.version_id == binding.main_version_id
-                && session.key.object_id == binding.object_id
-                && session.path == binding.current_path
-                && session.lineage_claim_id.as_deref() == Some(binding.lineage_claim_id.as_str())
-            {
-                self.events.emit(
-                    "ydoc.remoteUpdate",
-                    json!({"sessionId":session_id,"resyncRequired":true}),
-                );
-            }
+        for session_id in self.sessions.scan(|session_id, session| {
+            session
+                .bound_to(workspace, binding)
+                .then(|| session_id.to_owned())
+        }) {
+            self.events.emit(
+                "ydoc.remoteUpdate",
+                json!({"sessionId":session_id,"resyncRequired":true}),
+            );
         }
     }
 
@@ -676,20 +671,20 @@ impl EngineService {
                 }
                 .map_err(map_runtime)?
                 .map_err(map_owner_outbox)?;
-                for session in crate::lock(&service.sessions).values_mut() {
-                    if session.workspace == guard.workspace
-                        && let Some(draft) = &mut session.owner_draft
-                        && draft.binding == binding
-                        && draft.relay_database_namespace == namespace
-                        && draft.revision == p.expected_revision
-                        && draft.accepted_cursor == p.previous_accepted_cursor
-                        && draft.native_head_sequence == p.expected_native_head_sequence
-                    {
-                        draft.revision = result.revision;
-                        draft.accepted_cursor = result.accepted_cursor;
-                        draft.native_head_sequence = result.native_head_sequence;
-                    }
-                }
+                service
+                    .sessions
+                    .update_owner_drafts(&guard.workspace, |draft| {
+                        if draft.binding == binding
+                            && draft.relay_database_namespace == namespace
+                            && draft.revision == p.expected_revision
+                            && draft.accepted_cursor == p.previous_accepted_cursor
+                            && draft.native_head_sequence == p.expected_native_head_sequence
+                        {
+                            draft.revision = result.revision;
+                            draft.accepted_cursor = result.accepted_cursor;
+                            draft.native_head_sequence = result.native_head_sequence;
+                        }
+                    });
                 service.notify_owner_sessions(&guard.workspace, &binding);
                 Ok::<_, WireError>(result)
             }
@@ -937,18 +932,7 @@ impl EngineService {
             .map_err(map_owner_outbox)?;
         // The workspace mutation serial prevents a pre-enrollment editor write
         // from being routed through ordinary publication after this commit.
-        for session in crate::lock(&self.sessions).values_mut() {
-            if session.workspace == guard.workspace
-                && session.key.workspace_id == draft.binding.workspace_id
-                && session.key.version_id == draft.binding.main_version_id
-                && session.key.object_id == draft.binding.object_id
-                && session.path == draft.binding.current_path
-                && session.lineage_claim_id.as_deref()
-                    == Some(draft.binding.lineage_claim_id.as_str())
-            {
-                session.owner_draft = Some(draft.clone());
-            }
-        }
+        self.sessions.set_owner_draft(&guard.workspace, &draft);
         self.notify_owner_sessions(&guard.workspace, &draft.binding);
         if !guard.is_current() {
             return Err(workspace_unavailable());

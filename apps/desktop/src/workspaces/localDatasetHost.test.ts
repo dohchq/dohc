@@ -669,6 +669,29 @@ it("rejects History heads when the workspace changes during a worker read", asyn
   }
 });
 
+it("reads a Collection while another connection holds the write lock, and checks the workspace first", async () => {
+  let current = true;
+  const { host, workspaceRoot } = await open({
+    assertCurrent() {
+      if (!current) throw new Error("Workspace changed");
+    },
+  });
+  await activate(host);
+  const writer = new DatabaseSync(
+    join(workspaceRoot, ".dohc", "local", "datasets", "state.sqlite"),
+  );
+  try {
+    writer.exec("BEGIN IMMEDIATE");
+    expect(host.approvedArtifacts(id(1)).operationSource).toBe(source);
+    current = false;
+    expect(() => host.approvedArtifacts(id(1))).toThrow("Workspace changed");
+  } finally {
+    current = true;
+    writer.exec("ROLLBACK");
+    writer.close();
+  }
+});
+
 describe("the computer that keeps a workspace's Collections", () => {
   const here = { installId: "install-here", label: "Studio" };
   const guarded = { here: () => here, required: () => true };

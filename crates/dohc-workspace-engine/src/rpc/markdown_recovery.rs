@@ -1,4 +1,4 @@
-use super::live_session::YdocSession;
+use super::live_session::{LiveSessions, YdocSession};
 use super::workspace::OpenWorkspace;
 use crate::{EngineEvents, lock};
 use dohc_engine_collab::LeaseRegistry;
@@ -24,7 +24,7 @@ impl MarkdownRecovery {
     pub(super) fn spawn(
         open: &Arc<OpenWorkspace>,
         handle: WorkspaceHandle,
-        sessions: Arc<Mutex<HashMap<String, YdocSession>>>,
+        sessions: LiveSessions,
         leases: LeaseRegistry,
         writes: crate::capture_sink::SelfWriteSuppression,
         events: EngineEvents,
@@ -66,7 +66,7 @@ impl Drop for MarkdownRecovery {
 async fn run(
     open: Weak<OpenWorkspace>,
     handle: WorkspaceHandle,
-    sessions: Arc<Mutex<HashMap<String, YdocSession>>>,
+    sessions: LiveSessions,
     leases: LeaseRegistry,
     writes: crate::capture_sink::SelfWriteSuppression,
     events: EngineEvents,
@@ -185,28 +185,24 @@ async fn run(
                 attempted.insert(owed.order, fingerprint);
                 continue;
             }
-            let active = lock(&sessions)
-                .iter()
-                .find(|(_, session)| {
-                    session.workspace == handle
-                        && session.key == owed.key
-                        && session.lineage_claim_id.as_deref().unwrap_or("")
-                            == owed.lineage_claim_id
+            let active = sessions
+                .scan(|id, session| {
+                    owes(session, &handle, &owed).then(|| {
+                        (
+                            id.to_owned(),
+                            session.path.clone(),
+                            session.content_kind,
+                            session.lineage_claim_id.clone(),
+                            session
+                                .last_settled_sha
+                                .clone()
+                                .or(session.open_head_sha.clone()),
+                            session.restore_generation,
+                            session.conversion_consent.clone(),
+                        )
+                    })
                 })
-                .map(|(id, session)| {
-                    (
-                        id.clone(),
-                        session.path.clone(),
-                        session.content_kind,
-                        session.lineage_claim_id.clone(),
-                        session
-                            .last_settled_sha
-                            .clone()
-                            .or(session.open_head_sha.clone()),
-                        session.restore_generation,
-                        session.conversion_consent.clone(),
-                    )
-                });
+                .pop();
             if attempted.get(&owed.order) == Some(&fingerprint) {
                 blocked.insert(document);
                 continue;
@@ -298,9 +294,7 @@ async fn run(
                     .await
                 {
                     Ok(dohc_engine_runtime::YdocSettleOutcome::Settled(settled)) => {
-                        if let Some(session) = lock(&sessions).get_mut(&id) {
-                            session.last_settled_sha = Some(settled.sha256.clone());
-                        }
+                        sessions.record_settled(&id, settled.sha256.clone());
                         open.actor
                             .complete_markdown_obligation(owed.clone(), now)
                             .await
@@ -387,44 +381,42 @@ async fn run(
 
 fn candidate_fingerprint(
     candidate: &dohc_engine_runtime::actor::MarkdownRecoveryCandidate,
-    sessions: &Mutex<HashMap<String, YdocSession>>,
+    sessions: &LiveSessions,
     handle: &WorkspaceHandle,
     epoch: u64,
 ) -> String {
     let owed = &candidate.obligation;
-    let consent = lock(sessions)
-        .values()
-        .find(|session| {
-            session.workspace == *handle
-                && session.key == owed.key
-                && session.lineage_claim_id.as_deref().unwrap_or("") == owed.lineage_claim_id
-        })
-        .and_then(|session| session.conversion_consent.as_ref())
-        .map(|grant| (Arc::as_ptr(grant) as usize, grant.is_consumed()));
+    let consent = sessions
+        .scan(|_, session| owes(session, handle, owed).then(|| session.conversion_consent.clone()))
+        .pop()
+        .flatten()
+        .map(|grant| (Arc::as_ptr(&grant) as usize, grant.is_consumed()));
     format!("{}:{epoch}:{consent:?}", candidate.fingerprint)
 }
 
+/// Whether a session edits the note an obligation is owed on.
+fn owes(session: &YdocSession, handle: &WorkspaceHandle, owed: &Obligation) -> bool {
+    session.workspace == *handle
+        && session.key == owed.key
+        && session.lineage_claim_id.as_deref().unwrap_or("") == owed.lineage_claim_id
+}
+
 fn notify_sessions(
-    sessions: &Mutex<HashMap<String, YdocSession>>,
+    sessions: &LiveSessions,
     handle: &WorkspaceHandle,
     owed: &Obligation,
     events: &EngineEvents,
     settlement_wanted: bool,
 ) {
-    for (id, session) in lock(sessions).iter() {
-        if session.workspace == *handle
-            && session.key == owed.key
-            && session.lineage_claim_id.as_deref().unwrap_or("") == owed.lineage_claim_id
-        {
-            events.emit(
-                "ydoc.remoteUpdate",
-                if settlement_wanted {
-                    serde_json::json!({"sessionId":id,"settlementWanted":true})
-                } else {
-                    serde_json::json!({"sessionId":id,"resyncRequired":true})
-                },
-            );
-        }
+    for id in sessions.scan(|id, session| owes(session, handle, owed).then(|| id.to_owned())) {
+        events.emit(
+            "ydoc.remoteUpdate",
+            if settlement_wanted {
+                serde_json::json!({"sessionId":id,"settlementWanted":true})
+            } else {
+                serde_json::json!({"sessionId":id,"resyncRequired":true})
+            },
+        );
     }
 }
 

@@ -351,6 +351,8 @@ function restoreSnapshot(instance: QuickJSInstance, bytes: Uint8Array): void {
   instance.raw.set(bytes);
   instance.raw.fill(0, bytes.length);
   instance.state.exhausted = false;
+}
+function reseed(instance: QuickJSInstance): void {
   if (instance.randomState) {
     randomFillSync(seedBuf);
     instance.randomState.setBigUint64(0, seedBuf[0] || 1n, true);
@@ -469,6 +471,9 @@ async function createQuickJSInstance(memoryBytes: number, cacheable: boolean) {
     sourceSnap: undefined as
       | { source: string; stackBytes: number; bytes: Uint8Array | undefined }
       | undefined,
+    // The snapshot restoreIdleQuickJS restored after the last reply. Only run() reads it, and clears it
+    // before any QuickJS entry, so a set marker means nothing has run in the instance since that restore.
+    cleanFor: undefined as Uint8Array | undefined,
   };
 }
 
@@ -484,6 +489,17 @@ function evictQuickJS(instance: QuickJSInstance): void {
   instance.state.tainted = true;
   if (cached === instance) cached = undefined;
 }
+/** Restores the idle instance after a reply, so the next operation starts without waiting for it. */
+export function restoreIdleQuickJS(): void {
+  const instance = cached,
+    snap = instance?.sourceSnap?.bytes ?? instance?.bootSnap;
+  if (!instance || !snap || instance.state.tainted || instance.cleanFor === snap) return;
+  restoreSnapshot(instance, snap);
+  instance.cleanFor = snap;
+}
+const knows = (instance: QuickJSInstance, request: GuestRequest) =>
+  instance.sourceSnap?.source === request.source &&
+  instance.sourceSnap.stackBytes === request.limits.stackBytes;
 
 // The trusted caller owns the transaction and clears authorization before host metadata writes.
 export async function evaluate(
@@ -511,11 +527,14 @@ export async function evaluate(
     }
     persistentRowidTables.set(db, tables);
   }
-  const authState = installAuthorizer(db, request, options);
-  const instance = await acquireQuickJS(
-    request.limits.memoryBytes,
-    Boolean(options.persistentConnection),
-  );
+  const authState = installAuthorizer(db, request, options),
+    persistent = Boolean(options.persistentConnection);
+  let instance = await acquireQuickJS(request.limits.memoryBytes, persistent);
+  // An instance that dropped its boot snapshot can only start from its source's snapshot.
+  if (persistent && !instance.bootSnap && !knows(instance, request)) {
+    evictQuickJS(instance);
+    instance = await acquireQuickJS(request.limits.memoryBytes, true);
+  }
   return run(instance, db, request, options, authState);
 }
 
@@ -529,13 +548,13 @@ function run(
   const { runtime, vm, limitError, room, memoryLimit, hooks, state } = instance,
     [initContext, runOperation, describe] = hooks,
     persistent = Boolean(options.persistentConnection),
-    knownSource =
-      persistent &&
-      instance.sourceSnap?.source === request.source &&
-      instance.sourceSnap.stackBytes === request.limits.stackBytes,
+    knownSource = persistent && knows(instance, request),
     sourceBytes = knownSource ? instance.sourceSnap!.bytes : undefined;
-  const snap = sourceBytes ?? instance.bootSnap;
-  if (snap) restoreSnapshot(instance, snap);
+  const snap = sourceBytes ?? instance.bootSnap,
+    clean = instance.cleanFor === snap;
+  instance.cleanFor = undefined;
+  if (snap && !clean) restoreSnapshot(instance, snap);
+  reseed(instance);
   runtime.setMaxStackSize(request.limits.stackBytes);
   const deadline = performance.now() + request.limits.evaluationMs;
   let interrupted = false;
@@ -779,6 +798,8 @@ function run(
             ? captureSnapshot(instance.raw, instance.bootSnap.length + MAX_SOURCE_SNAP_DELTA)
             : undefined,
         };
+        // Every later operation with this source starts from its snapshot; evaluate replaces the instance for any other.
+        if (instance.sourceSnap.bytes) instance.bootSnap = undefined;
       }
     }
     const parts = [request.callerJson, request.inputJson, request.requestId, request.secret].map(

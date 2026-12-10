@@ -1,4 +1,4 @@
-use super::super::live_session::YdocSession;
+use super::super::live_session::{LiveSessions, YdocSession};
 use super::*;
 use dohc_engine_collab::live_update_application::{ImportedOwnerActivation, ImportedOwnerSource};
 use dohc_engine_collab::markdown_write_safety::MarkdownConversionConsent;
@@ -53,7 +53,7 @@ fn binding() -> LiveObjectBinding {
 #[test]
 fn markdown_owner_consent_uses_only_the_forwarded_session_and_keeps_its_grant_until_commit() {
     let workspace = WorkspaceHandle("workspace-handle".into());
-    let sessions = Mutex::new(HashMap::from([
+    let sessions = LiveSessions::for_test(HashMap::from([
         ("owner".into(), session("owner")),
         ("local-mcp".into(), session("local-mcp")),
     ]));
@@ -61,7 +61,7 @@ fn markdown_owner_consent_uses_only_the_forwarded_session_and_keeps_its_grant_un
         forwarded_owner_consent(&sessions, Some(&workspace), &binding(), Some("owner")).unwrap();
     assert!(Arc::ptr_eq(
         &grant,
-        lock(&sessions)["owner"]
+        sessions.lock_for_test()["owner"]
             .conversion_consent
             .as_ref()
             .unwrap()
@@ -74,12 +74,12 @@ fn markdown_owner_consent_uses_only_the_forwarded_session_and_keeps_its_grant_un
     let grant =
         forwarded_owner_consent(&sessions, Some(&workspace), &binding(), Some("owner")).unwrap();
     assert!(!grant.is_consumed());
-    lock(&sessions).remove("owner");
+    sessions.lock_for_test().remove("owner");
     assert!(
         forwarded_owner_consent(&sessions, Some(&workspace), &binding(), Some("owner")).is_none()
     );
     assert!(
-        !lock(&sessions)["local-mcp"]
+        !sessions.lock_for_test()["local-mcp"]
             .conversion_consent
             .as_ref()
             .unwrap()
@@ -92,7 +92,7 @@ fn markdown_owner_consent_uses_only_the_forwarded_session_and_keeps_its_grant_un
 #[test]
 fn markdown_owner_consent_rejects_workspace_document_lineage_and_restore_mismatches() {
     let workspace = WorkspaceHandle("workspace-handle".into());
-    let sessions = Mutex::new(HashMap::from([("owner".into(), session("owner"))]));
+    let sessions = LiveSessions::for_test(HashMap::from([("owner".into(), session("owner"))]));
     let original = binding();
     assert!(
         forwarded_owner_consent(
@@ -428,7 +428,7 @@ async fn markdown_owner_consent_rpc_releases_the_adopted_hold_but_never_uses_a_c
             .await
             .unwrap_err();
         assert_eq!(error.message, "markdown-write-held");
-        let grant = lock(&service.sessions)[&session_id]
+        let grant = service.sessions.lock_for_test()[&session_id]
             .conversion_consent
             .clone()
             .unwrap();
@@ -476,7 +476,7 @@ async fn markdown_owner_consent_rpc_releases_the_adopted_hold_but_never_uses_a_c
                 .unwrap();
             assert_eq!(error.message, "markdown-write-held");
             assert!(
-                !lock(&service.sessions)[mcp_id]
+                !service.sessions.lock_for_test()[mcp_id]
                     .conversion_consent
                     .as_ref()
                     .unwrap()
@@ -773,7 +773,7 @@ async fn edit_anyway_opens_a_note_with_no_ydoc_state(edited_before: bool, rename
         ErrorCode::Internal,
         "the source comparison refuses, not a missing marker"
     );
-    assert!(lock(&service.sessions).is_empty());
+    assert!(service.sessions.lock_for_test().is_empty());
     let (opened, egress) = service
         .ydoc_open(
             &ctx,
@@ -812,7 +812,7 @@ async fn edit_anyway_opens_a_note_with_no_ydoc_state(edited_before: bool, rename
         .await
         .expect("the open's consent saves the edit");
     assert!(saved["content"].as_str().unwrap().contains("Edited anyway"));
-    let grant = lock(&service.sessions)[&session_id]
+    let grant = service.sessions.lock_for_test()[&session_id]
         .conversion_consent
         .clone()
         .unwrap();

@@ -23,22 +23,25 @@ use std::time::Instant;
 pub(crate) mod sync;
 
 fn forwarded_owner_consent(
-    sessions: &Mutex<HashMap<String, super::live_session::YdocSession>>,
+    sessions: &super::live_session::LiveSessions,
     workspace: Option<&WorkspaceHandle>,
     binding: &LiveObjectBinding,
     session_id: Option<&str>,
 ) -> Option<Arc<dohc_engine_collab::markdown_write_safety::MarkdownConversionConsent>> {
-    lock(sessions)
-        .get(session_id?)
-        .filter(|session| {
-            workspace == Some(&session.workspace)
+    let session_id = session_id?;
+    sessions
+        .scan(|id, session| {
+            (id == session_id
+                && workspace == Some(&session.workspace)
                 && session.key.workspace_id == binding.workspace_id
                 && session.key.version_id == binding.main_version_id
                 && session.key.object_id == binding.object_id
                 && session.lineage_claim_id.as_deref() == Some(binding.lineage_claim_id.as_str())
-                && session.restore_generation.unwrap_or(0) == binding.restore_fence_generation
+                && session.restore_generation.unwrap_or(0) == binding.restore_fence_generation)
+                .then(|| session.conversion_consent.clone())
+                .flatten()
         })
-        .and_then(|session| session.conversion_consent.clone())
+        .pop()
         .filter(|consent| !consent.is_consumed())
 }
 
@@ -710,22 +713,17 @@ impl EngineService {
                     conversion_consent,
                 )
                 .await;
-            if result.is_ok() {
+            if result.is_ok()
+                && let Some(workspace) = &workspace
+            {
                 let binding = &registration.binding;
-                for (id, session) in lock(&sessions).iter() {
-                    if workspace.as_ref() == Some(&session.workspace)
-                        && session.key.workspace_id == binding.workspace_id
-                        && session.key.version_id == binding.main_version_id
-                        && session.key.object_id == binding.object_id
-                        && session.path == binding.current_path
-                        && session.lineage_claim_id.as_deref()
-                            == Some(binding.lineage_claim_id.as_str())
-                    {
-                        events.emit(
-                            "ydoc.remoteUpdate",
-                            json!({"sessionId":id,"resyncRequired":true}),
-                        );
-                    }
+                for id in sessions
+                    .scan(|id, session| session.bound_to(workspace, binding).then(|| id.to_owned()))
+                {
+                    events.emit(
+                        "ydoc.remoteUpdate",
+                        json!({"sessionId":id,"resyncRequired":true}),
+                    );
                 }
             }
             result
@@ -1019,13 +1017,14 @@ impl EngineService {
         // Untagged state is ordinary and goes with any unload of its document.
         let ends = |tag: Option<&str>| tag.is_none_or(|tag| Some(tag) == activation_id.as_deref());
         let mut keys = Vec::new();
-        for session in lock(&self.sessions).values() {
-            if session.workspace == workspace && session.key.object_id == object_id {
-                if !ends(session.activation_id.as_deref()) {
-                    return Err(map_runtime(ApplicationError::Conflict.into()));
-                }
-                keys.push(session.key.clone());
+        for (key, tag) in self.sessions.scan(|_, session| {
+            (session.workspace == workspace && session.key.object_id == object_id)
+                .then(|| (session.key.clone(), session.activation_id.clone()))
+        }) {
+            if !ends(tag.as_deref()) {
+                return Err(map_runtime(ApplicationError::Conflict.into()));
             }
+            keys.push(key);
         }
         for registration in lock(&self.live_applications).registrations.values() {
             if Arc::ptr_eq(&registration.host, &host) && registration.object_id == object_id {
@@ -1049,7 +1048,7 @@ impl EngineService {
         // session still leased: the task finishes every step it starts, and
         // the request answers with what it did.
         let registry = Arc::clone(&self.live_applications);
-        let sessions = Arc::clone(&self.sessions);
+        let sessions = self.sessions.clone();
         let task_host = host.clone();
         let operation = tokio::spawn(async move {
             let _serial = serial;
@@ -1075,10 +1074,10 @@ impl EngineService {
                         }
                     });
                 }
-                lock(&sessions).retain(|_, session| {
-                    session.workspace != workspace
-                        || session.key.object_id != object_id
-                        || !ends(session.activation_id.as_deref())
+                sessions.end_where(|session| {
+                    session.workspace == workspace
+                        && session.key.object_id == object_id
+                        && ends(session.activation_id.as_deref())
                 });
             }
             Ok::<_, dohc_engine_runtime::RuntimeError>(pending)
@@ -1390,7 +1389,7 @@ impl EngineService {
             return Err(workspace_unavailable());
         }
         let registry = Arc::clone(&self.live_applications);
-        let sessions = Arc::clone(&self.sessions);
+        let sessions = self.sessions.clone();
         let operation = tokio::spawn(async move {
             let _serial = serial;
             let target = host
@@ -1414,10 +1413,10 @@ impl EngineService {
                         }
                     });
                 }
-                lock(&sessions).retain(|_, session| {
-                    session.workspace != workspace
-                        || session.key.object_id != key.object_id
-                        || !serves(session.activation_id.as_deref())
+                sessions.end_where(|session| {
+                    session.workspace == workspace
+                        && session.key.object_id == key.object_id
+                        && serves(session.activation_id.as_deref())
                 });
             }
             step(host, scope, key).await
@@ -1451,7 +1450,7 @@ impl EngineService {
             .map(|(handle, _)| handle.clone())
             .collect();
         let registry = Arc::clone(&self.live_applications);
-        let sessions = Arc::clone(&self.sessions);
+        let sessions = self.sessions.clone();
         let leases = self.leases.scoped(&open.root);
         let token = cancellation.token();
         let open = Arc::clone(open);
@@ -1481,9 +1480,8 @@ impl EngineService {
                         true
                     }
                 });
-                lock(&sessions).retain(|_, session| {
-                    !handles.contains(&session.workspace)
-                        || !unready.contains(&session.key.object_id)
+                sessions.end_where(|session| {
+                    handles.contains(&session.workspace) && unready.contains(&session.key.object_id)
                 });
             }
             Ok::<_, dohc_engine_runtime::RuntimeError>(outcome)
@@ -1929,7 +1927,10 @@ mod tests {
             lease,
         )
         .unwrap();
-        lock(&service.sessions).insert(format!("ydoc-unload-{object_id}"), session);
+        service
+            .sessions
+            .lock_for_test()
+            .insert(format!("ydoc-unload-{object_id}"), session);
     }
 
     /// A configured host with "document" and "sibling" registered, and an
@@ -2054,7 +2055,12 @@ mod tests {
                 .live_application_registration(&owner.handle(), Some(&workspace), document)
                 .is_ok()
         );
-        assert!(lock(&service.sessions).contains_key("ydoc-unload-document"));
+        assert!(
+            service
+                .sessions
+                .lock_for_test()
+                .contains_key("ydoc-unload-document")
+        );
         deferred(
             "DELETE FROM ydoc_deferred_updates WHERE object_id='document';",
             &mut store,
@@ -2208,7 +2214,9 @@ mod tests {
         let registered = service
             .live_application_registration(&owner.handle(), Some(workspace), registration)
             .is_ok();
-        let session = lock(&service.sessions)
+        let session = service
+            .sessions
+            .lock_for_test()
             .get("ydoc-unload-document")
             .map(|session| session.activation_id.clone());
         let open = service.open(Some(workspace)).unwrap();
@@ -2307,7 +2315,9 @@ mod tests {
             std::task::Poll::Ready(())
         })
         .await;
-        lock(&service.sessions)
+        service
+            .sessions
+            .lock_for_test()
             .get_mut("ydoc-unload-document")
             .unwrap()
             .activation_id = Some("successor".into());

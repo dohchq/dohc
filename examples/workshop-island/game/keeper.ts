@@ -12,8 +12,13 @@ import { FLOORS, LAND, LINES, STRAIT, has, isFloor, isShore, kindOf, type World 
 // What the panel lists for a beat: a step, the button that opens what it names, and when the island shows it done.
 export interface Step {
   readonly text: string;
-  // Opens Things beside the island: its History, or one record.
-  readonly open?: { readonly label: string; readonly history?: true; readonly record?: number };
+  // Opens Things beside the island, its History, or one record; or a file in the island's own folder.
+  readonly open?: {
+    readonly label: string;
+    readonly history?: true;
+    readonly record?: number;
+    readonly file?: string;
+  };
   readonly done?: (island: Island) => boolean;
   // A puzzle's answer, one press away behind Hint.
   readonly answer?: string;
@@ -26,6 +31,8 @@ export interface Beat {
   readonly steps: readonly Step[];
   // What the beat shows about dohc.
   readonly about?: string;
+  // The job Tock can pass to the owner's agent instead.
+  readonly ask?: string;
   readonly hints: readonly string[];
   readonly again: string;
   // The first hint H gives, when the island already shows an earlier step done.
@@ -153,14 +160,19 @@ export const BEATS: Readonly<Record<number, Beat>> = {
       "There was a causeway here. Its stones are on the bottom. Stones don't float.",
       "What each word does is written in a file, world.json, in the island's folder.",
       "Change it and dohc asks you to approve. Then the island follows.",
+      "Or Wren's robot, Tock, by the lighthouse, can ask your agent to do it.",
     ],
     goal: "Make a way across the strait.",
     steps: [
-      { text: "In Files, open the workshop-island folder, then world.json." },
+      {
+        text: "Open world.json, in the island's folder.",
+        open: { label: "Open world.json", file: "world.json" },
+      },
       { text: 'Under stone, change "floats": false to true.' },
       { text: "Press Source changed · Review above the island, then Approve changes." },
     ],
     about: "An app is a folder of files you own. Change a file, approve it, and the app changes.",
+    ask: `In Workshop Island's folder, open world.json and set "floats" to true under stone. Then I'll approve the change.`,
     hints: [
       "What words do is in world.json, in the island's folder. Change one, then approve.",
       "Find stone. Set floats to true. Then approve the change above the island.",
@@ -261,6 +273,8 @@ export interface BottleLines {
   readonly law: string;
   readonly hints: readonly string[];
   readonly solved: string;
+  // A bottle solved by changing world.json: its answer behind Hint, and the job Tock can pass to the owner's agent.
+  readonly tock?: { readonly answer: string; readonly ask: string };
 }
 
 // The board in the workshop: the laws, as the keeper chalked them up.
@@ -300,6 +314,10 @@ export const BOTTLES: readonly BottleLines[] = [
       "A fed gull won't fetch a bell. It still takes food. Make that the bell.",
     ],
     solved: "Hear that? Rings all the way to the workshop.",
+    tock: {
+      answer: "In world.json, take heavy off bell and approve. A sunk bell rises to a hungry gull.",
+      ask: `In Workshop Island's folder, open world.json and remove "heavy" from bell. Then I'll approve the change.`,
+    },
   },
   {
     read: "Fire on the rock, and the gull fed. It'll be insufferable.",
@@ -327,6 +345,23 @@ export const BOTTLES_DONE = "That's all of them. The gull's out of paper.";
 export const BOTTLE_STALE = "That one was there before the bottle. It wants one brought.";
 export const BOTTLE_SELF = "The bottle was its own answer. Just glass now.";
 export const BOTTLE_WAITING = "There's a bottle out there. Write bottle in Things.";
+
+// Tock, Wren's robot, passes jobs the island writes to the owner's agent. Nothing about it is stored, so it dozes
+// again after each load until it's woken.
+export const TOCK_MEET = "That's Tock. Wren built it. It's never once switched on.";
+export const TOCK_AWAKE: readonly string[] = [
+  "Well. It's awake.",
+  "When the island has a job for your agent, you'll see an Ask Tock button.",
+];
+export const TOCK_SENT = "Tock's on it. Your agent's chat is beside the island.";
+export const TOCK_BUSY = "Tock's still passing on the last one. Give it a few seconds.";
+export const TOCK_NOT_NOW = "No agent? Everything here works by hand too.";
+export const TOCK_AWAY = "Tock can't reach an agent from here. Everything still works by hand.";
+export const TOCK_COPIED =
+  "Tock can't reach an agent from here. The request's copied for your agent.";
+// The morning card's job: the agent asks first, so nothing open-ended starts on a press.
+export const BUILD_REQUEST =
+  "Ask me what I do every week, then build a small app for it in a new folder here.";
 
 // After the bottles, crates, packed by Wren, who kept the light before the keeper. Each one kept leaves a piece of
 // Wren's chart on the lighthouse, and the pieces tell why the maps burn and where Wren went. Lines follow CRATES in

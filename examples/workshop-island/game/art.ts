@@ -1191,6 +1191,39 @@ export function sailboat(light: Light): HTMLCanvasElement {
   return cached(`sailboat|${light}`, () => bakeRows(SAILBOAT, light));
 }
 
+// Tock, Wren's robot: a steel box with a visor. Asleep, its eyes and lights are dark; awake, they glow.
+const TOCK = [
+  "................",
+  "................",
+  ".......AA.......",
+  ".......dd.......",
+  "...dddddddddd...",
+  "..dssssssssssd..",
+  "..dsnnnnnnnnsd..",
+  "..dsnEEnnEEnsd..",
+  "..dsnnnnnnnnsd..",
+  "..dssssssssssd..",
+  "...dddddddddd...",
+  "....dSSSSSSd....",
+  "...dSssLLssSd...",
+  "...dSssssssSd...",
+  "....dd....dd....",
+  "................",
+];
+const TOCK_LIGHTS: Readonly<Record<"asleep" | "awake", Readonly<Record<string, string>>>> = {
+  asleep: { A: "d", E: "D", L: "D" },
+  awake: { A: "o", E: "Y", L: "o" },
+};
+export function tock(awake: boolean, light: Light): HTMLCanvasElement {
+  const lights = TOCK_LIGHTS[awake ? "awake" : "asleep"];
+  return cached(`tock|${awake}|${light}`, () =>
+    bakeRows(
+      TOCK.map((row) => row.replace(/[AEL]/g, (cell) => lights[cell]!)),
+      light,
+    ),
+  );
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The gull and the pennants.
 

@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
-import { evaluate } from "./guest.ts";
+import { evaluate, restoreIdleQuickJS } from "./guest.ts";
 import type { GuestRequest } from "./guest.ts";
 import { DEFAULT_LIMITS } from "./protocol.ts";
 
@@ -608,6 +608,12 @@ describe("guest memory", () => {
           },
         };
       `;
+      // An instance left by another source starts over once; every later call reuses this one.
+      await evaluate(
+        db,
+        request("", { source: poisonedSource, inputJson: '{"nested":{"value":0}}' }),
+        persistent,
+      );
       const instantiate = vi.spyOn(WebAssembly, "instantiate");
       try {
         for (let i = 0; i < 4; i++) {
@@ -698,6 +704,378 @@ describe("guest memory", () => {
       } finally {
         instantiate.mockRestore();
       }
+    });
+  });
+
+  it("matches one-shot, cold persistent, and warm persistent behavior across top-level allocations", async () => {
+    await withDatabase(async (db) => {
+      const persistent = { persistentConnection: true };
+      const largeInputJson = JSON.stringify(Array.from({ length: 8000 }, () => ({ x: 0 })));
+      const mem16 = { ...DEFAULT_LIMITS, memoryBytes: 16 << 20 };
+      const tightInputJson = JSON.stringify(Array.from({ length: 41000 }, () => ({ x: 0 })));
+
+      // Retained 18 MiB top-level buffer: all three modes hit the 24 MiB memory limit on the large input.
+      const retained18 = `
+        let available = true, held;
+        try { held = new ArrayBuffer(18 << 20); } catch { available = false; }
+        globalThis.operations = { run(_ctx, input) { return [available, input ? input.length : 0]; } };
+      `;
+      await expect(
+        evaluate(db, request("", { source: retained18, inputJson: largeInputJson })),
+      ).rejects.toThrow("App operation needed more than its 24 MiB memory limit, so it stopped.");
+      await expect(
+        evaluate(db, request("", { source: retained18, inputJson: largeInputJson }), persistent),
+      ).rejects.toThrow("App operation needed more than its 24 MiB memory limit, so it stopped.");
+      expect(
+        (await evaluate(db, request("", { source: retained18, inputJson: "null" }), persistent))
+          .resultJson,
+      ).toBe("[true,0]");
+      await expect(
+        evaluate(db, request("", { source: retained18, inputJson: largeInputJson }), persistent),
+      ).rejects.toThrow("App operation needed more than its 24 MiB memory limit, so it stopped.");
+
+      // Released 18 MiB top-level buffer: all three modes succeed identically.
+      const released18 = `
+        let available = true;
+        try { new ArrayBuffer(18 << 20); } catch { available = false; }
+        globalThis.operations = { run(_ctx, input) { return [available, input ? input.length : 0]; } };
+      `;
+      expect(
+        (await evaluate(db, request("", { source: released18, inputJson: largeInputJson })))
+          .resultJson,
+      ).toBe("[true,8000]");
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: released18, inputJson: largeInputJson }),
+            persistent,
+          )
+        ).resultJson,
+      ).toBe("[true,8000]");
+      expect(
+        (await evaluate(db, request("", { source: released18, inputJson: "null" }), persistent))
+          .resultJson,
+      ).toBe("[true,0]");
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: released18, inputJson: largeInputJson }),
+            persistent,
+          )
+        ).resultJson,
+      ).toBe("[true,8000]");
+
+      // Released 1,800 KiB top-level buffer on 16 MiB (cached in sourceSnap): cold and warm match one-shot identically.
+      const releasedMedium = `
+        let available = true;
+        try { new ArrayBuffer(1800 << 10); } catch { available = false; }
+        globalThis.operations = { run(_ctx, input) { return [available, input ? input.length : 0]; } };
+      `;
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: releasedMedium, inputJson: tightInputJson, limits: mem16 }),
+          )
+        ).resultJson,
+      ).toBe("[true,41000]");
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: releasedMedium, inputJson: tightInputJson, limits: mem16 }),
+            persistent,
+          )
+        ).resultJson,
+      ).toBe("[true,41000]");
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: releasedMedium, inputJson: "null", limits: mem16 }),
+            persistent,
+          )
+        ).resultJson,
+      ).toBe("[true,0]");
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: releasedMedium, inputJson: tightInputJson, limits: mem16 }),
+            persistent,
+          )
+        ).resultJson,
+      ).toBe("[true,41000]");
+
+      // Retained 1,800 KiB top-level buffer on 16 MiB: all three modes hit the memory limit on the tight input.
+      const retainedMedium = `
+        let available = true, held;
+        try { held = new ArrayBuffer(1800 << 10); } catch { available = false; }
+        globalThis.operations = { run(_ctx, input) { return [available, input ? input.length : 0]; } };
+      `;
+      await expect(
+        evaluate(
+          db,
+          request("", { source: retainedMedium, inputJson: tightInputJson, limits: mem16 }),
+        ),
+      ).rejects.toThrow("App operation needed more than its 16 MiB memory limit, so it stopped.");
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: retainedMedium, inputJson: "null", limits: mem16 }),
+            persistent,
+          )
+        ).resultJson,
+      ).toBe("[true,0]");
+      await expect(
+        evaluate(
+          db,
+          request("", { source: retainedMedium, inputJson: tightInputJson, limits: mem16 }),
+          persistent,
+        ),
+      ).rejects.toThrow("App operation needed more than its 16 MiB memory limit, so it stopped.");
+    });
+  });
+
+  it("evaluates deterministic source once on a cache miss and zero times on a cache hit", async () => {
+    await withDatabase(async (db) => {
+      const persistent = { persistentConnection: true };
+      const heavySource = `
+        let sum = 0;
+        for (let i = 0; i < 400000; i++) sum = (sum + i) | 0;
+        globalThis.operations = { run() { return sum; } };
+      `;
+      const nowSpy = vi.spyOn(performance, "now");
+      try {
+        nowSpy.mockClear();
+        const oneShot = (await evaluate(db, request("", { source: heavySource }))).resultJson;
+        const oneShotInterruptChecks = nowSpy.mock.calls.length;
+
+        nowSpy.mockClear();
+        const coldMiss = (await evaluate(db, request("", { source: heavySource }), persistent))
+          .resultJson;
+        const coldMissInterruptChecks = nowSpy.mock.calls.length;
+
+        nowSpy.mockClear();
+        const warmHit = (await evaluate(db, request("", { source: heavySource }), persistent))
+          .resultJson;
+        const warmHitInterruptChecks = nowSpy.mock.calls.length;
+
+        expect(coldMiss).toBe(oneShot);
+        expect(warmHit).toBe(oneShot);
+        // QuickJS invokes the interrupt handler at fixed opcode intervals; a single source eval matches one-shot.
+        expect(oneShotInterruptChecks).toBeGreaterThan(20);
+        expect(Math.abs(coldMissInterruptChecks - oneShotInterruptChecks)).toBeLessThanOrEqual(5);
+        expect(warmHitInterruptChecks).toBeLessThanOrEqual(5);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+  });
+
+  it("keeps native Math.random throughput within the default time limit in persistent and one-shot modes", async () => {
+    await withDatabase(async (db) => {
+      const benchSource = `
+        globalThis.operations = {
+          run() {
+            let count = 0;
+            for (let i = 0; i < 3000000; i++) if (Math.random() < 0.5) count++;
+            return count;
+          },
+        };
+      `;
+      const oneShot = Number((await evaluate(db, request("", { source: benchSource }))).resultJson);
+      expect(oneShot).toBeGreaterThan(1_400_000);
+      expect(oneShot).toBeLessThan(1_600_000);
+      const firstPersistent = Number(
+        (await evaluate(db, request("", { source: benchSource }), { persistentConnection: true }))
+          .resultJson,
+      );
+      const secondPersistent = Number(
+        (await evaluate(db, request("", { source: benchSource }), { persistentConnection: true }))
+          .resultJson,
+      );
+      expect(firstPersistent).toBeGreaterThan(1_400_000);
+      expect(firstPersistent).toBeLessThan(1_600_000);
+      expect(secondPersistent).toBeGreaterThan(1_400_000);
+      expect(secondPersistent).toBeLessThan(1_600_000);
+    });
+  });
+
+  it("keeps the boot snapshot for a source that reads randomness or the clock at its top level", async () => {
+    await withDatabase(async (db) => {
+      const persistent = { persistentConnection: true };
+      const other = "globalThis.operations = { run() { return globalThis.leaked ?? null; } };";
+      for (const top of ["const r = Math.random();", "const t = Date.now();"]) {
+        const source = `${top} globalThis.leaked = 'first'; globalThis.operations = { run() { return 1; } };`;
+        expect((await evaluate(db, request("", { source }), persistent)).resultJson).toBe("1");
+        const instantiate = vi.spyOn(WebAssembly, "instantiate");
+        try {
+          expect((await evaluate(db, request("", { source: other }), persistent)).resultJson).toBe(
+            "null",
+          );
+          expect(instantiate).not.toHaveBeenCalled();
+        } finally {
+          instantiate.mockRestore();
+        }
+      }
+    });
+  });
+
+  it("starts a new instance for another source or stack limit once a source's snapshot replaced the boot snapshot", async () => {
+    await withDatabase(async (db) => {
+      const persistent = { persistentConnection: true };
+      const first = `globalThis.leaked = 'first'; Object.prototype.polluted = 'first';
+        function dive(n) { return n <= 0 ? 1 : 1 + dive(n - 1); }
+        const depth = dive(600); globalThis.operations = { run() { return depth; } };`;
+      const second =
+        "globalThis.operations = { run() { return [globalThis.leaked ?? null, ({}).polluted ?? null]; } };";
+      const deep = (source: string) =>
+        request("", { source, limits: { ...DEFAULT_LIMITS, stackBytes: 512 * 1024 } });
+      expect((await evaluate(db, deep(first), persistent)).resultJson).toBe("601");
+      const instantiate = vi.spyOn(WebAssembly, "instantiate");
+      try {
+        expect((await evaluate(db, deep(first), persistent)).resultJson).toBe("601");
+        expect(instantiate).not.toHaveBeenCalled();
+        expect((await evaluate(db, request("", { source: second }), persistent)).resultJson).toBe(
+          "[null,null]",
+        );
+        expect(instantiate).toHaveBeenCalledTimes(1);
+        expect((await evaluate(db, deep(first), persistent)).resultJson).toBe("601");
+        expect(instantiate).toHaveBeenCalledTimes(2);
+        // The same source with a smaller stack runs its top level again, which no longer fits.
+        const shallow = request("", {
+          source: first,
+          limits: { ...DEFAULT_LIMITS, stackBytes: 16 * 1024 },
+        });
+        await expect(evaluate(db, shallow, persistent)).rejects.toThrow(
+          "App operation source failed.",
+        );
+        expect(instantiate).toHaveBeenCalledTimes(3);
+        // The failed source left the boot snapshot in place.
+        expect((await evaluate(db, request("", { source: second }), persistent)).resultJson).toBe(
+          "[null,null]",
+        );
+        expect(instantiate).toHaveBeenCalledTimes(3);
+      } finally {
+        instantiate.mockRestore();
+      }
+    });
+  });
+
+  // A worker restores its idle instance after each reply, so the next operation can skip that work.
+  describe.each([
+    { start: "its source's snapshot", top: "" },
+    { start: "the boot snapshot", top: "const seed = Math.random();" },
+  ])("after an idle restore to $start", ({ top }) => {
+    const persistent = { persistentConnection: true };
+    const leave =
+      "calls++; globalThis.leaked = ctx.secret; Object.prototype.polluted = ctx.secret;";
+    const source = `${top}
+      let calls = 0;
+      globalThis.operations = {
+        plant(ctx) { ${leave} ${plant} },
+        refuse(ctx) { ${leave} ${plant.replace("return copies.length;", "ctx.refuse('full', 'No room.');")} },
+        fill(ctx) { ${leave} ${plant.replace("return copies.length;", "const held = []; for (;;) held.push(new Uint8Array(1 << 20));")} },
+        spin(ctx) { ${leave} ${plant.replace("return copies.length;", "for (;;) {}")} },
+        trap(ctx) { ${leave} ${plant.replace("return copies.length;", "return Date.now();")} },
+        probe(ctx) {
+          calls++;
+          return {
+            calls,
+            leaked: globalThis.leaked ?? null,
+            polluted: ({}).polluted ?? null,
+            found: [${probes.map((p) => `${find}(${p})`).join(",")}].some(Boolean),
+            random: Math.random(),
+          };
+        },
+      };
+    `;
+    const operation = (name: string, extra: Partial<GuestRequest> = {}) =>
+      request("", { source, operation: name, secret: `secret-${name}`, ...extra });
+    const probe = async (db: DatabaseSync) => {
+      const out = await evaluate(
+        db,
+        operation("probe", { tables: ["dohc_receipts"], readOnly: true }),
+        persistent,
+      );
+      const parsed = JSON.parse(out.resultJson) as { random: number };
+      expect(parsed).toMatchObject({ calls: 1, leaked: null, polluted: null, found: false });
+      return parsed.random;
+    };
+    const plantRow = (db: DatabaseSync) =>
+      db.prepare("INSERT INTO items VALUES(1, ?)").run(marker.repeat(40));
+
+    it.each([
+      { name: "plant", outcome: { resultJson: "4000" } },
+      { name: "refuse", outcome: { refusal: { code: "full", message: "No room." } } },
+      { name: "fill", outcome: { message: expect.stringMatching(/24 MiB memory limit/) } },
+      { name: "spin", outcome: { message: expect.stringMatching(/time limit/) } },
+    ])("keeps what a $name operation left out of the next one", async ({ name, outcome }) => {
+      await withDatabase(async (db) => {
+        plantRow(db);
+        await probe(db);
+        restoreIdleQuickJS();
+        const instantiate = vi.spyOn(WebAssembly, "instantiate");
+        try {
+          const run = evaluate(
+            db,
+            operation(name, { limits: { ...DEFAULT_LIMITS, evaluationMs: 500 } }),
+            persistent,
+          );
+          if ("resultJson" in outcome) await expect(run).resolves.toMatchObject(outcome);
+          else await expect(run).rejects.toMatchObject(outcome);
+          restoreIdleQuickJS();
+          await probe(db);
+          // Without an idle restore in between, the next operation still starts clean.
+          await evaluate(db, operation("plant"), persistent);
+          await probe(db);
+          expect(instantiate).not.toHaveBeenCalled();
+        } finally {
+          instantiate.mockRestore();
+        }
+      });
+    });
+
+    it("drops an instance that trapped instead of restoring it", async () => {
+      await withDatabase(async (db) => {
+        plantRow(db);
+        await probe(db);
+        restoreIdleQuickJS();
+        const dateSpy = vi.spyOn(Date, "now").mockImplementationOnce(() => {
+          throw new WebAssembly.RuntimeError("simulated wasm trap");
+        });
+        try {
+          await expect(evaluate(db, operation("trap"), persistent)).rejects.toThrow(
+            "App operation failed.",
+          );
+        } finally {
+          dateSpy.mockRestore();
+        }
+        const instantiate = vi.spyOn(WebAssembly, "instantiate");
+        try {
+          restoreIdleQuickJS();
+          await probe(db);
+          expect(instantiate).toHaveBeenCalledTimes(1);
+        } finally {
+          instantiate.mockRestore();
+        }
+      });
+    });
+
+    it("gives every operation after an idle restore its own Math.random sequence", async () => {
+      await withDatabase(async (db) => {
+        plantRow(db);
+        const seen = new Set<number>();
+        for (let i = 0; i < 6; i++) {
+          restoreIdleQuickJS();
+          seen.add(await probe(db));
+        }
+        expect(seen.size).toBe(6);
+      });
     });
   });
 });

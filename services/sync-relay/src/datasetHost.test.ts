@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { type AppDatasetBinding, type DatasetDefinition } from "@dohc/security-contract/dataset";
@@ -261,6 +262,23 @@ async function fixture(
     },
   };
 }
+
+it("reads a Collection while another connection holds the relay's write lock", async () => {
+  const f = await fixture();
+  await f.activate();
+  const [main] = f.storage.db.prepare("PRAGMA database_list").all() as Array<{ file: string }>;
+  const writer = new DatabaseSync(main!.file);
+  try {
+    writer.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
+    expect(f.host.approvedArtifacts(owner, scope).revision.revisionSha256).toBe(
+      revision.revisionSha256,
+    );
+    expect(f.host.approval(owner, scope).revisionSha256).toBe(revision.revisionSha256);
+  } finally {
+    writer.exec("ROLLBACK");
+    writer.close();
+  }
+});
 
 it("permanently deletes at the owner authority and releases private storage without deleting source publications", async () => {
   const f = await fixture();

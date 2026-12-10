@@ -837,3 +837,61 @@ it.each([
   f.db.exec(sql);
   expect(() => f.journal.head(f.scope, f.authorize)).toThrow(/damaged/);
 });
+
+it("reads in the read transaction, refuses a read that writes, and reads a retry's receipt with the head", () => {
+  const f = fixture();
+  const committed = f.journal.commitOperation(f.prepare());
+  if (committed.kind !== "committed") throw Error();
+  const used: string[] = [];
+  const journal = createDatasetJournal({
+    db: f.db,
+    nowMs: () => 123,
+    transaction: (run) => (used.push("write"), f.transaction(run)),
+    readTransaction: (run) => {
+      used.push("read");
+      f.db.exec("BEGIN");
+      try {
+        const result = run();
+        f.db.exec("COMMIT");
+        return result;
+      } catch (error) {
+        f.db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+  });
+  // Opening the journal sets up its tables; every call after that only reads.
+  used.length = 0;
+  const retry = {
+    callerKey: "verified-owner",
+    idempotencyKey: "order-1",
+    payloadSha256: digest("order-1"),
+  };
+  expect(journal.head(f.scope, f.authorize).receipt).toBeUndefined();
+  expect(journal.head(f.scope, f.authorize, retry)).toMatchObject({
+    cursor: committed.event.cursor,
+    receipt: committed.receipt,
+  });
+  expect(journal.head(f.scope, f.authorize, { ...retry, idempotencyKey: "order-2" }).receipt).toBe(
+    null,
+  );
+  expect(() =>
+    journal.head(f.scope, f.authorize, { ...retry, payloadSha256: digest("other") }),
+  ).toThrow("This retry key was already used for different values.");
+  journal.receipt({ scope: f.scope, ...retry, authorize: f.authorize });
+  journal.events({ scope: f.scope, after: f.initial, authorize: f.authorize });
+  journal.checkpoint({ scope: f.scope, authorize: f.authorize });
+  expect(used).toEqual(Array(7).fill("read"));
+  // A read can reach the database through its authorize callback, but cannot change it.
+  expect(() =>
+    journal.head(f.scope, () => {
+      f.db.exec("INSERT INTO uploads VALUES('planted',0)");
+    }),
+  ).toThrow("A Collection read tried to write.");
+  expect(f.db.isTransaction).toBe(false);
+  expect(f.db.prepare("SELECT count(*) AS n FROM uploads WHERE id='planted'").get()!.n).toBe(0);
+  used.length = 0;
+  const next = journal.commitOperation(f.prepare(committed.event.cursor, "order-2"));
+  expect(next.kind).toBe("committed");
+  expect(used).toEqual(["write"]);
+});
