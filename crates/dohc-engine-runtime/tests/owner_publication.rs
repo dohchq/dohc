@@ -1932,13 +1932,14 @@ async fn the_settlement_after_an_empty_one_starts_at_the_handover_across_a_reloa
         f.doc
             .frontmatter_set_preserving_markdown_source("title", "new", &source)
             .unwrap();
-        let projection = f.doc.project(ContentKind::Richdoc).unwrap().content;
-        assert_eq!(f.doc.preserved_markdown_source(&projection), None);
+        let projection = f.doc.project(ContentKind::Richdoc).unwrap();
+        assert_eq!(f.doc.preserved_markdown_source(&projection.content), None);
         assert_eq!(
             f.doc
-                .settled_markdown_source(&projection, || Ok::<_, ()>(Some(snapshot.clone())))
-                .unwrap(),
-            Some(source)
+                .settled_markdown(projection, || Ok::<_, ()>(Some(snapshot.clone())), None)
+                .unwrap()
+                .content,
+            source
         );
         f.accepted_handover_update(7, f.doc.encode_full_state())
     } else {

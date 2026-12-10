@@ -19,9 +19,9 @@ impl<E, F: Fn(&Ydoc, &str) -> Result<Option<String>, E>> MarkdownReader<E> for F
 
 impl Ydoc {
     /// The Markdown file text this document settles to, from its canonical
-    /// `projection`. Every settle and every comparison with the version's file
-    /// uses it, so a settle, a later check that the version is settled, and a
-    /// link rewrite agree. Other content kinds pass through.
+    /// `projection`. A settle writes it, so a check against the file a settle
+    /// wrote, such as a link rewrite, uses it too, or a note the settle kept
+    /// reads as changed. Other content kinds pass through.
     ///
     /// `file` reads the version's current file text, at most once and only
     /// when the rule needs it. It returns `None` when there is no file.

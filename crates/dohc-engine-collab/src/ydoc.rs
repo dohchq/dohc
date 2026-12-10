@@ -978,9 +978,9 @@ impl Ydoc {
     /// Both keep a block's text as written, so the source's text must also
     /// read, block by block, as the projection's text does.
     ///
-    /// This strict rule is what a peer holding no file computes: the relay,
-    /// the live baseline and export compare with it. Anything compared with
-    /// the version's file uses [`Ydoc::settled_markdown`].
+    /// This strict rule is what a peer holding no file computes, such as the
+    /// relay, the live baseline and export. A settle writes
+    /// [`Ydoc::settled_markdown`], which can also keep a source this refuses.
     pub fn preserved_markdown_source(&self, canonical_projection: &str) -> Option<String> {
         let reference = self.markdown_source_reference()?;
         if reference.projection_sha256 != crate::hex_sha256(canonical_projection.as_bytes()) {
@@ -1001,7 +1001,7 @@ impl Ydoc {
     /// frontmatter-only engine edit rewrote a raw HTML body. A format-2 note
     /// holds a file it cannot hold as the nearest reading, so it keeps any
     /// source that still rebuilds it, whatever the snapshot holds.
-    pub fn settled_markdown_source<E>(
+    pub(crate) fn settled_markdown_source<E>(
         &self,
         canonical_projection: &str,
         snapshot_text: impl FnOnce() -> Result<Option<String>, E>,

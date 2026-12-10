@@ -5461,15 +5461,7 @@ fn fold_projected_complete_ydoc_lineage_in_tx(
         let refolded = if canonical.content == chosen_text {
             canonical
         } else {
-            let mut projection = canonical;
-            if marker.content_kind == ContentKind::Richdoc
-                && let Some(source) = doc.settled_markdown_source(&projection.content, || {
-                    last_settled_text_in_tx(tx, key)
-                })?
-            {
-                projection.content = source;
-            }
-            projection
+            doc.settled_markdown(canonical, || last_settled_text_in_tx(tx, key), None)?
         };
         if refolded.content != chosen_text {
             if pristine_empty && empty_seed_never_replicated_in_tx(tx, key)? {

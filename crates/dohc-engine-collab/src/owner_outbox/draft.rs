@@ -2076,7 +2076,9 @@ mod tests {
                 tx, &key, &update, None, None, 4
             ))
             .is_err());
-        assert!(crate::settle(&mut store, &key, "owner.md", &NoFaults, 4).is_err());
+        assert!(store
+            .read_with(|conn| crate::owner_outbox::require_ordinary_settlement(conn, &key))
+            .is_err());
         assert!(super::super::acknowledge(
             &mut store,
             "workspace",

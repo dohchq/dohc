@@ -92,6 +92,68 @@ fn inspect<T>(db: &Path, f: impl FnOnce(&mut EngineStore) -> T) -> T {
     f(&mut EngineStore::open(db, 30).expect("inspect"))
 }
 
+/// What a committed native settle leaves: the projection's bytes, a write job
+/// for them at the next generation, and that generation and digest on the
+/// document. Returns the job id.
+fn commit_settle(store: &mut EngineStore, key: &DocKey) -> String {
+    let persisted = dohc_engine_collab::load_persisted(store, key)
+        .unwrap()
+        .unwrap();
+    let text = persisted
+        .doc
+        .project(persisted.marker.content_kind)
+        .unwrap()
+        .content;
+    let sha = dohc_engine_storage::hex_sha256(text.as_bytes());
+    let committed = store
+        .write_with(&NoFaults, |tx| {
+            dohc_engine_storage::put_binary_blob_with_sha(tx, text.as_bytes(), &sha)?;
+            let (settle_seq, last_sha): (i64, Option<String>) = tx
+                .query_row(
+                    "SELECT settle_seq, last_settled_sha FROM ydoc_docs \
+                     WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
+                    rusqlite::params![key.workspace_id, key.version_id, key.object_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(StorageError::corrupt_public)?;
+            let generation = settle_seq + 1;
+            let job_id = format!("settle-{}-{generation}", key.object_id);
+            dohc_engine_storage::enqueue_job(
+                tx,
+                &dohc_engine_storage::MaterializationJobSpec {
+                    job_id: job_id.clone(),
+                    workspace_id: key.workspace_id.clone(),
+                    target_path: FILE.into(),
+                    content_sha256: sha.clone(),
+                    preimage: match last_sha {
+                        Some(last) => dohc_engine_storage::Preimage::Present(last),
+                        None => dohc_engine_storage::Preimage::Absent,
+                    },
+                    target_generation: generation,
+                    now_ms: 3,
+                },
+            )?;
+            tx.execute(
+                "UPDATE ydoc_docs SET settle_seq=?4, last_settled_sha=?5 \
+                 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
+                rusqlite::params![
+                    key.workspace_id,
+                    key.version_id,
+                    key.object_id,
+                    generation,
+                    sha
+                ],
+            )
+            .map_err(StorageError::persist_public)?;
+            Ok::<_, StorageError>(job_id)
+        })
+        .unwrap();
+    let dohc_engine_storage::TxnOutcome::Committed(job_id) = committed else {
+        panic!("settlement must commit");
+    };
+    job_id
+}
+
 /// A new file at a renamed file's old path derives the renamed file's capture
 /// id and is disambiguated. The renamed file keeps its typing, its path and
 /// its History.
@@ -611,11 +673,7 @@ async fn committed_live_settlement_generation_skips_redundant_recovery() {
             .unwrap();
             // Native live settlement uses a per-document generation. Its
             // committed History head has a separate workspace moment order.
-            let dohc_engine_storage::TxnOutcome::Committed(settled) =
-                dohc_engine_collab::settle(store, &state.key, FILE, &NoFaults, 3).unwrap()
-            else {
-                panic!("settlement must commit");
-            };
+            let settle_job = commit_settle(store, &state.key);
             let result = VersionedTextStore::new(store)
                 .write_text(
                     &WriteText {
@@ -642,12 +700,10 @@ async fn committed_live_settlement_generation_skips_redundant_recovery() {
                 .unwrap();
             std::fs::write(scratch.path().join(FILE), &typing).unwrap();
             if !pending {
-                store
-                    .mark_materialization_complete(&settled.job_id, 4)
-                    .unwrap();
+                store.mark_materialization_complete(&settle_job, 4).unwrap();
             }
             let generation = store
-                .load_materialization_job(&settled.job_id)
+                .load_materialization_job(&settle_job)
                 .unwrap()
                 .unwrap()
                 .target_generation;

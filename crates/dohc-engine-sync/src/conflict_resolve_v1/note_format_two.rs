@@ -264,10 +264,10 @@ fn conversion_id(
 }
 
 fn settled_source(doc: &dohc_engine_collab::Ydoc, file: &str) -> Option<String> {
-    let projection = doc.project(ContentKind::Richdoc).ok()?.content;
-    doc.settled_markdown_source(&projection, || Ok::<_, ()>(Some(file.to_owned())))
-        .ok()?
-        .or(Some(projection))
+    let projection = doc.project(ContentKind::Richdoc).ok()?;
+    doc.settled_markdown(projection, || Ok::<_, ()>(Some(file.to_owned())), None)
+        .ok()
+        .map(|settled| settled.content)
 }
 
 fn in_format_two(update: &[u8]) -> Option<dohc_engine_collab::Ydoc> {
