@@ -108,6 +108,11 @@ if (typeof window !== "undefined" && typeof globalThis.Worker === "undefined") {
     value: NoteCheckWorker,
   });
 }
+// What this window told about each workspace's conditions outlives a mount,
+// as it does across workspace switches, so every test starts with none told.
+const { forgetConditionsForTests } = await import("./src/notices/conditions");
+afterEach(() => forgetConditionsForTests());
+
 // Tests reuse made-up content hashes for different text, and some stub the
 // worker, so no verdict or check outlives its test. A shared test worker keeps
 // the stub above across files, so every file resets after each test.

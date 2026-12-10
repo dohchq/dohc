@@ -23,6 +23,7 @@ Write plain, literal copy for someone mid-task. Show state visually before addin
 
 - Whole workspace unusable: full-height state / top bar over the workbench.
 - Action or background failure while workspace still works: toast at bottom right + Notices row via the shell error reporter, with **Try again** for retryable causes and Copy beside reportable text. Clear on later success.
+- Standing condition of the workspace, such as a drive or folder warning: add its words to `apps/desktop/src/notices/conditions.ts` and declare it from the shell with `NoticeOwner.declare`, which owns the toast, the row, and its dismissal.
 - List load failure: one-line `RetryRow` with **Try again**.
 - Dialog action failure: show inside the dialog above the retry button (only file a toast/Notice if the dialog already closed).
 - Control input error: `FieldError` under the field with `aria-invalid`; validate on blur or submit, not every keystroke, and do not disable the submit button to signal validation failure.

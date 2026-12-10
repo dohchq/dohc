@@ -263,14 +263,23 @@ export function useNoticeOwner(workspaceId: string, sink: NoticeSink): NoticeOwn
   latest.current = { workspaceId, sink };
   return useMemo(() => {
     const here = () => latest.current.workspaceId === workspaceId;
-    return new NoticeOwner({
-      report: (...notice) => {
-        if (here()) latest.current.sink.report(...notice);
+    return new NoticeOwner(
+      {
+        report: (...notice) => {
+          if (here()) latest.current.sink.report(...notice);
+        },
+        clear: (identity) => {
+          if (here()) latest.current.sink.clear(identity);
+        },
+        file: (row, toast) => {
+          if (here()) latest.current.sink.file(row, toast);
+        },
+        clearKind: (kind) => {
+          if (here()) latest.current.sink.clearKind(kind);
+        },
       },
-      clear: (identity) => {
-        if (here()) latest.current.sink.clear(identity);
-      },
-    });
+      workspaceId,
+    );
   }, [workspaceId]);
 }
 
@@ -934,55 +943,6 @@ export function useShellError(
     },
     [],
   );
-  // A drive limit: one row that a remount files again without a toast.
-  const reportDriveLimit = useCallback(
-    (notice: { message: string; toast: boolean }) =>
-      push(
-        {
-          message: notice.message,
-          details: [["Detail", "no-atomic-placement"]],
-          retry: null,
-          kind: "drive-no-atomic-placement",
-        },
-        !notice.toast,
-      ),
-    [push],
-  );
-  // A workspace on a network share: one warning row. Nothing failed, so it
-  // offers no Try again.
-  const reportNetworkShare = useCallback(
-    (notice: { title: string; message: string; toast: boolean }) =>
-      push(
-        {
-          tone: "warning",
-          title: notice.title,
-          message: notice.message,
-          details: [["Detail", "network-share"]],
-          retry: null,
-          kind: "network-share",
-        },
-        !notice.toast,
-      ),
-    [push],
-  );
-  const reportCloudSyncFolder = useCallback(
-    (notice: { title: string; message: string; service: string | null; toast: boolean }) =>
-      push(
-        {
-          tone: "warning",
-          title: notice.title,
-          message: notice.message,
-          details: [
-            ["Detail", "cloud-sync-folder"],
-            ...(notice.service ? ([["Service", notice.service]] as const) : []),
-          ],
-          retry: null,
-          kind: "cloud-sync-folder",
-        },
-        !notice.toast,
-      ),
-    [push],
-  );
   const reportRecoveryUnavailable = useCallback(
     (unavailable: boolean, retry: () => void, openFolder: () => void) => {
       if (!unavailable) {
@@ -1129,29 +1089,6 @@ export function useShellError(
       });
     },
     [push],
-  );
-  const reportKeptFiles = useCallback(
-    (
-      notice: { paths: readonly (readonly [string, string])[]; toast: boolean },
-      openFolder: () => void,
-    ) => {
-      if (!notice.paths.length) {
-        clearKind("kept-files");
-        return;
-      }
-      push(
-        {
-          message:
-            "dohc kept recovery copies of files. Review the copies in .dohc/engine/displaced inside your workspace folder.",
-          details: notice.paths.map(([original, copy]) => [original || "Copy", copy] as const),
-          retry: null,
-          action: { label: "Show recovery folder", run: openFolder },
-          kind: "kept-files",
-        },
-        !notice.toast,
-      );
-    },
-    [clearKind, push],
   );
   // Old file copies on a drive that cannot tell dohc whether a program
   // still uses them: one warning per workspace, updated where it stands.
@@ -1787,6 +1724,8 @@ export function useShellError(
     report: (words, cause, retry, identity, quiet, onDismiss) =>
       reportShellError(words, cause, retry, undefined, identity, quiet, onDismiss),
     clear: clearIdentity,
+    file: (row, toast) => push({ ...row, retry: null }, !toast),
+    clearKind,
   });
 
   return {
@@ -1809,10 +1748,6 @@ export function useShellError(
     reportAppNotice,
     reportCollectionsWaiting,
     clearCollectionsWaiting,
-    reportDriveLimit,
-    reportNetworkShare,
-    reportCloudSyncFolder,
-    reportKeptFiles,
     reportImportSkips,
     showRetainedCopies,
     showSavedTabsNotice,
