@@ -687,7 +687,8 @@ export function DirectConversationScreen() {
           setActiveId(result.conversationId);
         }
         setHistory((cur) => {
-          const prev = cur.status === "ready" ? cur : null;
+          const prev =
+            cur.status === "ready" && cur.conversationId === result.conversationId ? cur : null;
           return {
             status: "ready",
             conversationId: result.conversationId,

@@ -23,7 +23,7 @@ import type { Author, Message, Segment } from "./types";
 export type ConversationItem =
   | { readonly type: "day"; readonly key: string; readonly label: string }
   /** The line above the first message the reader hadn't read when the conversation opened. */
-  | { readonly type: "unread"; readonly key: "unread"; readonly count: number }
+  | { readonly type: "unread"; readonly key: string; readonly count: number }
   | {
       readonly type: "message";
       readonly key: string;
@@ -438,6 +438,31 @@ export function directUnread(
   return oldestOther ? { firstId: oldestOther, count: seen } : null;
 }
 
+/** The latched unread boundary for one conversation key. */
+export interface UnreadLatch {
+  readonly key: string;
+  readonly unread: Unread | null;
+}
+
+/**
+ * Computes the next unread latch for `key`. Keeps the latched value while `key` stays; clears a prior key's latch when
+ * `key` changes before the new boundary settles; when `final` is false (a cached read that may miss newer messages),
+ * latches a found boundary without locking `null`.
+ */
+export function nextUnreadLatch(
+  kept: UnreadLatch | null,
+  key: string,
+  ready: boolean,
+  find: () => Unread | null,
+  final = true,
+): { readonly next: UnreadLatch | null; readonly unread: Unread | null } {
+  if (kept?.key === key) return { next: kept, unread: kept.unread };
+  if (!ready) return { next: null, unread: null };
+  const unread = find();
+  if (unread !== null || final) return { next: { key, unread }, unread };
+  return { next: null, unread: null };
+}
+
 /** Whether the New line has been on screen since `unread` was taken, or is still away above it. */
 export interface UnreadSeen {
   readonly unread: Unread | null;
@@ -446,8 +471,8 @@ export interface UnreadSeen {
 
 /**
  * Reconciles the unread pill against the currently viewable list keys. Once seen, the line stays seen; when the New
- * line sits below the viewport (as in a thread opened at its post), the upward pill stays hidden; an unchanged state
- * keeps its object so scrolling draws nothing.
+ * line sits below the viewport on open (as in a thread opened at its post), the upward pill stays hidden; flinging past
+ * the line from below marks it seen; an unchanged state keeps its object so scrolling draws nothing.
  */
 export function reconcileUnreadSeen(
   seen: UnreadSeen | null,
@@ -458,7 +483,8 @@ export function reconcileUnreadSeen(
 ): UnreadSeen | null {
   if (!unread || unreadIndex < 0) return seen;
   if (seen?.unread === unread && seen.state === "seen") return seen;
-  if (viewableKeys.has("unread") || viewableKeys.has(unread.firstId))
+  const unreadKey = items[unreadIndex]?.key;
+  if ((unreadKey !== undefined && viewableKeys.has(unreadKey)) || viewableKeys.has(unread.firstId))
     return { unread, state: "seen" };
   let minVisible = -1;
   for (let index = 0; index < items.length; index += 1) {
@@ -468,7 +494,8 @@ export function reconcileUnreadSeen(
     }
   }
   if (minVisible < 0) return seen;
-  if (minVisible < unreadIndex) return seen?.unread === unread ? null : seen;
+  if (minVisible < unreadIndex)
+    return seen?.unread === unread && seen.state === "away" ? { unread, state: "seen" } : seen;
   if (seen?.unread === unread && seen.state === "away") return seen;
   return { unread, state: "away" };
 }
@@ -503,7 +530,7 @@ export function conversationItems(
     }
     const previous = index > 0 ? messages[index - 1] : undefined;
     const first = unread != null && unread.count > 0 && entry.id === unread.firstId;
-    if (first) items.push({ type: "unread", key: "unread", count: unread.count });
+    if (first) items.push({ type: "unread", key: `unread:${unread.firstId}`, count: unread.count });
     // A follow-up after a thread link sits a little further away, so it doesn't read as part of it.
     items.push({
       type: "message",

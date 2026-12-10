@@ -10,6 +10,7 @@ import {
   feedItems,
   localAuthor,
   localMessage,
+  nextUnreadLatch,
   reconcileUnreadSeen,
   segmentWords,
   serverMessage,
@@ -545,23 +546,66 @@ describe("the New line", () => {
     const items = conversationItems(messages(), at, [], unread);
     const unreadIndex = items.findIndex((item) => item.type === "unread");
     expect(unreadIndex).toBe(2);
+    expect(items[unreadIndex]?.key).toBe("unread:m2");
 
     // Late-arriving unread with only the bottom row viewable marks away immediately.
     const away = reconcileUnreadSeen(null, unread, items, unreadIndex, new Set(["m3"]));
     expect(away).toEqual({ unread, state: "away" });
     // Unchanged scroll below the New line keeps referential identity.
     expect(reconcileUnreadSeen(away, unread, items, unreadIndex, new Set(["m3"]))).toBe(away);
-    // Viewing either the unread divider or its first unread message marks seen and stays sticky.
-    const seen = reconcileUnreadSeen(away, unread, items, unreadIndex, new Set(["unread", "m2"]));
+    // Flinging past the New line from below marks it seen so scrolling back down doesn't flicker the pill.
+    expect(reconcileUnreadSeen(away, unread, items, unreadIndex, new Set(["m1"]))).toEqual({
+      unread,
+      state: "seen",
+    });
+    // Viewing either this boundary's unread divider or its first unread message marks seen and stays sticky.
+    const seen = reconcileUnreadSeen(
+      away,
+      unread,
+      items,
+      unreadIndex,
+      new Set(["unread:m2", "m2"]),
+    );
     expect(seen).toEqual({ unread, state: "seen" });
     expect(reconcileUnreadSeen(seen, unread, items, unreadIndex, new Set(["m3"]))).toBe(seen);
     expect(reconcileUnreadSeen(null, unread, items, unreadIndex, new Set(["m2", "m3"]))).toEqual({
       unread,
       state: "seen",
     });
-    // Viewing above the New line (as in a thread opened at its post) keeps the upward pill hidden.
+    // Viewing above the New line on initial open (as in a thread opened at its post) keeps the upward pill hidden.
     expect(reconcileUnreadSeen(null, unread, items, unreadIndex, new Set(["m1"]))).toBeNull();
-    // Stale keys from another conversation leave state untouched.
-    expect(reconcileUnreadSeen(null, unread, items, unreadIndex, new Set(["other"]))).toBeNull();
+    // Stale keys from another conversation, including another unread boundary's divider key, leave state untouched.
+    expect(
+      reconcileUnreadSeen(null, unread, items, unreadIndex, new Set(["unread:old", "other"])),
+    ).toBeNull();
+  });
+
+  it("latches cached read-up streams immediately and clears a prior key when switching away", () => {
+    // Opened from cache with nothing unread (no fresh read pending -> final = true): latches null so a live arrival never adds New.
+    const settled = nextUnreadLatch(null, "ws:c1:chat", true, () => null, true);
+    expect(settled).toEqual({ next: { key: "ws:c1:chat", unread: null }, unread: null });
+    const afterArrival = nextUnreadLatch(
+      settled.next,
+      "ws:c1:chat",
+      true,
+      () => ({ firstId: "m4", count: 1 }),
+      true,
+    );
+    expect(afterArrival.unread).toBeNull();
+    expect(afterArrival.next).toBe(settled.next);
+
+    // Cached read with unreads pending (final = false): null stays unlatched until live read, and switching keys clears prior latch.
+    const found = nextUnreadLatch(
+      null,
+      "ws:a:chat",
+      true,
+      () => ({ firstId: "m2", count: 2 }),
+      false,
+    );
+    expect(found.unread).toEqual({ firstId: "m2", count: 2 });
+    const switchedToPending = nextUnreadLatch(found.next, "ws:b:chat", true, () => null, false);
+    expect(switchedToPending).toEqual({ next: null, unread: null });
+    const backToA = nextUnreadLatch(switchedToPending.next, "ws:a:chat", true, () => null, true);
+    expect(backToA.unread).toBeNull();
   });
 });

@@ -26,7 +26,7 @@ const PICTURE_HEIGHT = 192;
 const Pictures = createContext<PictureCache | null | undefined>(undefined);
 /**
  * Each file's current path by its object, subscribed once a linked file with an object ID mounts in the conversation.
- * Keeps the previous map while no object ID's path changed, so unrelated file list updates don't redraw chips.
+ * Rebuilds the map only when `views.files` changes (which `carry` preserves while the listing is unchanged).
  */
 const FilePaths = createContext<{
   readonly paths: ReadonlyMap<string, string> | null;

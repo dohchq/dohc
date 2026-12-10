@@ -1,15 +1,7 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import type { LegendListRef } from "@legendapp/list/react-native";
 import { ArrowDown, ArrowUp } from "../icons";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 import { useReducedMotion } from "react-native-reanimated";
@@ -17,11 +9,14 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { haptics } from "../haptics";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, slopTo, TOUCH } from "../touch";
+import { useLatest } from "../useLatest";
 import { dockOffset } from "./Composer";
 import {
+  nextUnreadLatch,
   reconcileUnreadSeen,
   type ConversationItem,
   type Unread,
+  type UnreadLatch,
   type UnreadSeen,
 } from "./serverMessages";
 
@@ -81,16 +76,9 @@ export function useUnreadOnce(
   find: () => Unread | null,
   final = true,
 ): Unread | null {
-  const [kept, setKept] = useState<{ readonly key: string; readonly unread: Unread | null } | null>(
-    null,
-  );
-  if (kept?.key === key) return kept.unread;
-  if (!ready) {
-    if (kept !== null) setKept(null);
-    return null;
-  }
-  const unread = find();
-  if (unread !== null || final) setKept({ key, unread });
+  const [kept, setKept] = useState<UnreadLatch | null>(null);
+  const { next, unread } = nextUnreadLatch(kept, key, ready, find, final);
+  if (next !== kept) setKept(next);
   return unread;
 }
 
@@ -111,10 +99,7 @@ export function useJumpToUnread(
   const tracksUnread = unread !== null && unreadIndex >= 0;
   const [unreadSeen, setUnreadSeen] = useState<UnreadSeen | null>(null);
   const viewableRef = useRef<ReadonlySet<string> | null>(null);
-  const latest = useRef({ items, unread, unreadIndex, tracksUnread });
-  useLayoutEffect(() => {
-    latest.current = { items, unread, unreadIndex, tracksUnread };
-  });
+  const latest = useLatest({ items, unread, unreadIndex, tracksUnread });
 
   useEffect(() => {
     if (!tracksUnread || !unread || !viewableRef.current) return;

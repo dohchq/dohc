@@ -1245,7 +1245,8 @@ function Stream({
     [shownLane, chooseLane],
   );
   // Take the unread boundary from a fresh read, or immediately from an up-to-date cache when it already holds unread
-  // items (so markShownLanes can't move readPosition past them before useFreshRead lands).
+  // items (so markShownLanes can't move readPosition past them before useFreshRead lands). Settle immediately when no
+  // live read is pending (same gate as useFreshRead), so later live arrivals never latch a New line.
   const unread = useUnreadOnce(
     `${data?.workspaceId ?? ""}:${groupId}:${shownLane ?? ""}`,
     !feed &&
@@ -1255,7 +1256,7 @@ function Stream({
       !state.loading &&
       chats != null,
     () => streamUnread(items ?? [], stream?.readPosition ?? null, group?.unreadCount ?? 0),
-    !state.fromCache,
+    !state.fromCache || (group?.unreadThreadIds.length ?? 0) === 0,
   );
   return (
     <Conversation
@@ -1378,6 +1379,7 @@ function Thread({
   const answers = useMemo(() => answersOf?.(() => byIdNow.current, noPosts), [answersOf, byIdNow]);
   // Snapshot the chat list's per-thread unread count once when the thread opens, without subscribing Thread to chat-list updates.
   // Require a non-stale read (or a cache already containing every message chats knows about) so stale tails never misplace New.
+  // When chats loads after a cached thread, useFreshRead above delivers the next render that reads it.
   const chatsSnapshot = data?.state(views.chats).value ?? null;
   const threadGroup = chatsSnapshot?.find((group) => threadId in group.unreadByThread) ?? null;
   const threadUnreadCount = threadGroup?.unreadByThread[threadId] ?? 0;
