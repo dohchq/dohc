@@ -535,11 +535,6 @@ const LEVEL_RANK = { view: 0, comment: 1, edit: 2 } as const;
 // ended membership takes it back, since the band then says what is left.
 const LOWERED_LEVEL_NOTICE = "member-level-lowered";
 
-// Mounted-share paths (shared-with-me/…) are read-only projections of
-// someone else's files. This check is a renderer UX affordance only — main
-// refuses every write to the reserved prefix regardless — but it uses the
-// same alias-normalizing predicate as main so a case-variant path arriving
-// from an agent/open flow ("Shared-With-Me/…") renders read-only too.
 // A share capture lists the files it kept out. Their paths are for the person
 // to use elsewhere, so they copy as a named list, not a report.
 function shareCaptureCopy(
