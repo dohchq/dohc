@@ -314,6 +314,7 @@ function fixture(
   const dependencies: Dependencies = {
     agentRunUndo: createAgentRunUndoActions(agentRunUndoDependencies),
     notices: vi.fn(async () => []),
+    anyAgentRun: vi.fn(() => false),
     heldChanges: { change: vi.fn(async () => null) },
     reads: {
       chatFileMentions: vi.fn(async () => null),

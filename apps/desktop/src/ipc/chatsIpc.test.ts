@@ -2841,6 +2841,7 @@ it("IPC, CLI and MCP share Links, cursors, omissions and conversation admission"
     dispatchedRunId: () => null,
     dispatchedRunSecret: () => null,
     agentWriteRunId: () => null,
+    anyAgentRun: () => false,
     agentRunWorkspace: () => undefined,
     connectedAgent: async () => null,
     stateDir: root,

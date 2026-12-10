@@ -300,6 +300,8 @@ describe("CLI socket server", () => {
   let dispatchedRunId: string | null;
   // The run the fixture workspace's agent writes name, when a test set one.
   let agentWriteRunId: string | null;
+  // Whether main reports an agent run active in any workspace.
+  let anyAgentRun: boolean;
   // This computer's agents: Nova and Codex, which dohc starts, and Terminal,
   // which you run.
   let agentSettings: Pick<DesktopUserSettings, "agents">;
@@ -532,6 +534,7 @@ describe("CLI socket server", () => {
     dispatchedRun = null;
     dispatchedRunId = null;
     agentWriteRunId = null;
+    anyAgentRun = false;
     const { launch: _launch, ...terminal } = testAgent({ name: "Terminal" });
     agentSettings = {
       agents: {
@@ -590,6 +593,7 @@ describe("CLI socket server", () => {
       dispatchedAgent: (workspaceId) => (workspaceId === WORKSPACE_ID ? dispatchedRun : null),
       dispatchedRunId: (workspaceId) => (workspaceId === WORKSPACE_ID ? dispatchedRunId : null),
       agentWriteRunId: (workspaceId) => (workspaceId === WORKSPACE_ID ? agentWriteRunId : null),
+      anyAgentRun: () => anyAgentRun,
       dispatchedRunSecret: (workspaceId) =>
         workspaceId === WORKSPACE_ID && dispatchedRun !== null ? RUN_SECRET : null,
       agentRunWorkspace: (runId) =>
@@ -2492,7 +2496,6 @@ describe("CLI socket server", () => {
       host = relayHost(3, "install-laptop");
       chosen = relayHost(4, AUTOMATION_SERVER_INSTALL_ID);
       agentSetup = {
-        anyAgentRun: vi.fn(() => false),
         readHost: vi.fn(async () => host),
         useServer: vi.fn(async () => chosen),
         listWebhooks: vi.fn(async () => ({
@@ -2665,8 +2668,7 @@ describe("CLI socket server", () => {
       const writes = [useServer, create, pause, rotate, remove];
       const reads = () => [send("automationHost"), send("webhookList")];
       const unreached = () => {
-        const { anyAgentRun: _checked, ...setup } = agentSetup;
-        for (const call of Object.values(setup)) expect(call).not.toHaveBeenCalled();
+        for (const call of Object.values(agentSetup)) expect(call).not.toHaveBeenCalled();
       };
 
       holdRun("active-run", "default");
@@ -2680,7 +2682,7 @@ describe("CLI socket server", () => {
       dispatchedRun = null;
       dispatchedRunId = null;
 
-      agentSetup.anyAgentRun.mockReturnValue(true);
+      anyAgentRun = true;
       for (const write of writes) expect(await write()).toMatchObject(refused(RUN_REFUSAL));
       for (const reply of await Promise.all(reads()))
         expect(reply).toMatchObject({ ok: false, error: `dohc: ${RUN_REFUSAL}` });
@@ -2691,7 +2693,7 @@ describe("CLI socket server", () => {
           collection: "waitlist",
         }),
       ).toMatchObject(refused(RUN_REFUSAL));
-      agentSetup.anyAgentRun.mockReturnValue(false);
+      anyAgentRun = false;
       unreached();
 
       context.readOnly = true;
@@ -3310,7 +3312,6 @@ describe("CLI socket server", () => {
     beforeEach(() => {
       callerRunSecret = undefined;
       updates = {
-        anyAgentRun: vi.fn(() => false),
         check: vi.fn(async () => ({ checked: true, state: ready })),
         download: vi.fn(async () => ({ accepted: true, state: ready })),
         install: vi.fn(async () => ({ accepted: true, state: ready })),
@@ -3383,13 +3384,13 @@ describe("CLI socket server", () => {
           result: { ok: false, reason: RUN },
         });
       callerRunSecret = undefined;
-      updates.anyAgentRun.mockReturnValue(true);
+      anyAgentRun = true;
       for (const verb of verbs)
         expect(await send(verb), verb).toMatchObject({
           ok: true,
           result: { ok: false, reason: RUN },
         });
-      updates.anyAgentRun.mockReturnValue(false);
+      anyAgentRun = false;
 
       registryWorkspace = { ...registryWorkspace, readOnly: true };
       for (const verb of verbs)

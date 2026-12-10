@@ -433,6 +433,8 @@ interface DesktopCliServerDependencies<State> {
   notifyNoticesChanged(): void;
   // The signed-in person's Notices rows that open in one workspace.
   notices(workspaceId: string): Promise<AgentNotice[]>;
+  /** Whether an agent run is active in any workspace (main.ts). */
+  anyAgentRun(): boolean;
   /** Settings' automation host and incoming webhooks, without a workspace lease (main.ts). */
   agentSetup?: CliServerOptions["agentSetup"];
   updates?: CliServerOptions["updates"];
@@ -1732,6 +1734,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       openWorkspace: openCliWorkspace,
       readWorkspaceStatus,
       notices: dependencies.notices,
+      anyAgentRun: dependencies.anyAgentRun,
       ...(dependencies.agentSetup ? { agentSetup: dependencies.agentSetup } : {}),
       ...(dependencies.updates ? { updates: dependencies.updates } : {}),
       ...(dependencies.direct ? { direct: dependencies.direct } : {}),
