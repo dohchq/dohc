@@ -1449,6 +1449,50 @@ it("refuses an upload that would put a caller's unsubmitted files over their byt
   expect((await refused.json()).error).toMatch(/Unsubmitted uploads.*268435456 bytes.*268435457/);
 });
 
+it("frees expired unsubmitted uploads before checking the workspace quota", async () => {
+  const f = await attachmentsFixture();
+  await f.bind(true);
+  expect((await f.named("upload", upload)).status).toBe(200);
+  const quota = f.storage.options.workspaceQuotaBytes;
+  f.storage.tx(() => {
+    const used = Number(
+      f.storage.db
+        .prepare("SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id='w'")
+        .get()!.usage_bytes,
+    );
+    // The expired upload holds everything left under the quota.
+    f.storage.db
+      .prepare("UPDATE sync_relay_dataset_files SET storage_bytes=storage_bytes+?")
+      .run(quota - used);
+    f.storage.db
+      .prepare(
+        "UPDATE sync_relay_dataset_usage SET storage_bytes=storage_bytes+? WHERE dataset_id=(SELECT dataset_id FROM sync_relay_dataset_files)",
+      )
+      .run(quota - used);
+    f.storage.db
+      .prepare("UPDATE sync_relay_workspace_usage SET usage_bytes=? WHERE workspace_id='w'")
+      .run(quota);
+  });
+  f.advance(86_400_001);
+  expect((await f.named("upload", { ...upload, idempotencyKey: "after-expiry" })).status).toBe(200);
+});
+
+it("enrolls a first-time link participant only once its upload is admitted", async () => {
+  const f = await attachmentsFixture(definition, { appBackendAdmissionLimits: { maxUploads: 1 } });
+  await f.bind(true);
+  const held = heldBody(png.subarray(0, 4));
+  const first = f.named("upload", { ...upload, bytes: held.bytes, byteLength: png.byteLength });
+  await held.reading;
+  const participants = () =>
+    f.storage.db.prepare("SELECT count(*) AS n FROM sync_relay_dataset_participants").get()!.n;
+  // Link callers learn only that the upload was refused.
+  expect((await f.app("upload", { ...upload, idempotencyKey: "refused" })).status).toBe(404);
+  expect(participants()).toBe(0);
+  held.controller().enqueue(png.subarray(4));
+  held.controller().close();
+  expect((await first).status).toBe(200);
+});
+
 const receiptForLinks = {
   ...definition,
   operations: definition.operations.map((operation) =>

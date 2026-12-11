@@ -83,11 +83,28 @@ export function createDatasetFiles(
     if (!row || row.attached_revision === null) throw notFound();
     return row;
   }
+  /** Deletes up to 128 expired unsubmitted uploads, adding their hashes to `removed`. */
+  function reclaim(scope: Scope, now: number, removed: string[]) {
+    const stale = storage.db
+      .prepare(
+        "SELECT file_id,metadata,storage_bytes FROM sync_relay_dataset_files WHERE workspace_id=? AND dataset_id=? AND attached_revision IS NULL AND expires_at_ms<=? LIMIT 128",
+      )
+      .all(scope.workspaceId, scope.datasetId, now);
+    for (const row of stale) {
+      storage.db
+        .prepare(
+          "DELETE FROM sync_relay_dataset_files WHERE workspace_id=? AND dataset_id=? AND file_id=?",
+        )
+        .run(scope.workspaceId, scope.datasetId, String(row.file_id));
+      account(scope.workspaceId, scope.datasetId, -Number(row.storage_bytes));
+      removed.push(parseAppBackendFile(JSON.parse(String(row.metadata))).sha256);
+    }
+  }
   /**
    * Refuses an upload of `byteLength` past the workspace quota or the
    * participant's pending files, unless `retryKey` already names one.
    */
-  function admitUpload(
+  function checkUpload(
     scope: Scope,
     authority: DatasetAuthority,
     byteLength: number,
@@ -123,7 +140,13 @@ export function createDatasetFiles(
       );
   }
   return {
-    admitUpload,
+    /** Frees expired uploads' space, then checks the upload as `checkUpload` does. */
+    admitUpload(scope: Scope, authority: DatasetAuthority, byteLength: number, retryKey: string) {
+      const removed: string[] = [];
+      storage.tx(() => reclaim(scope, nowMs(), removed));
+      blobs.unlinkUnreferenced(scope.workspaceId, removed);
+      checkUpload(scope, authority, byteLength, retryKey);
+    },
     async upload(
       scope: Scope,
       authority: DatasetAuthority,
@@ -150,20 +173,7 @@ export function createDatasetFiles(
           authorize();
           const now = nowMs(),
             appId = authority.appId ?? "";
-          const stale = storage.db
-            .prepare(
-              "SELECT file_id,metadata,storage_bytes FROM sync_relay_dataset_files WHERE workspace_id=? AND dataset_id=? AND attached_revision IS NULL AND expires_at_ms<=? LIMIT 128",
-            )
-            .all(scope.workspaceId, scope.datasetId, now);
-          for (const row of stale) {
-            storage.db
-              .prepare(
-                "DELETE FROM sync_relay_dataset_files WHERE workspace_id=? AND dataset_id=? AND file_id=?",
-              )
-              .run(scope.workspaceId, scope.datasetId, String(row.file_id));
-            account(scope.workspaceId, scope.datasetId, -Number(row.storage_bytes));
-            removed.push(parseAppBackendFile(JSON.parse(String(row.metadata))).sha256);
-          }
+          reclaim(scope, now, removed);
           const existing = storage.db
             .prepare(
               "SELECT metadata FROM sync_relay_dataset_files WHERE workspace_id=? AND dataset_id=? AND principal_key=? AND app_id=? AND retry_key=?",
@@ -186,7 +196,7 @@ export function createDatasetFiles(
             authorize();
             return { file, replayed: true };
           }
-          admitUpload(scope, authority, byteLength);
+          checkUpload(scope, authority, byteLength);
           const file: AppBackendFile = {
             fileId: randomBytes(24).toString("base64url"),
             name: input.name,

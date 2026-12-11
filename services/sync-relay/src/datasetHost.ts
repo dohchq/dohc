@@ -2091,7 +2091,6 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         }
         if (!permitted) throw notFound();
         const captured = permitted;
-        enroll(workspaceId, datasetId, captured.authority);
         const { dataset: _dataset, authorityRevision: _revision, ...meta } = input;
         files.admitUpload(scope, captured.authority, meta.byteLength, meta.idempotencyKey);
         const check = () => {
@@ -2117,8 +2116,11 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         };
         return {
           check,
-          write: (bytes: AsyncIterable<Uint8Array>) =>
-            files.upload(scope, captured.authority, meta, bytes, check),
+          // A link caller joins only once the route has admitted the upload.
+          write: (bytes: AsyncIterable<Uint8Array>) => {
+            enroll(workspaceId, datasetId, captured.authority);
+            return files.upload(scope, captured.authority, meta, bytes, check);
+          },
         };
       },
       ownerUpload(
