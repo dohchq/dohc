@@ -753,6 +753,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         const actions: AppLaunchActions = {
           onNotice: (notice) =>
             emit(entry, { kind: "app-notice", viewId: entry.viewId, ...notice }),
+          onCrash: (message) => emit(entry, { kind: "app-crashed", viewId: entry.viewId, message }),
           ...(active.versionId === "main" &&
             input.inEditorTab === true && {
               workSummary: true,

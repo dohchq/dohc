@@ -235,6 +235,7 @@ const APP_VERIFY_BROKER_OP = z.enum([
   "host.copy",
   "host.print",
   "host.notice",
+  "host.crashed",
   "host.openCollection",
   "host.workSummary",
   "host.openAccess",

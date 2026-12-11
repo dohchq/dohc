@@ -344,6 +344,8 @@ export function useAppView(options: {
           message: event.message,
           ...(event.detail ? { detail: event.detail } : {}),
         });
+      } else if (event.kind === "app-crashed") {
+        fail(APP_CRASHED, new Error(event.message));
       } else if (event.kind === "live-reloaded") {
         setLiveIssue(null);
       } else if (event.kind === "live-error") {
@@ -369,7 +371,7 @@ export function useAppView(options: {
         onShortcut(event);
       }
     });
-  }, [enabled, appRoot, viewId, failureId, sessionId, downloadId, onShortcut]);
+  }, [enabled, appRoot, viewId, failureId, sessionId, downloadId, onShortcut, fail]);
 
   useEffect(() => {
     if (!options.visible) return;

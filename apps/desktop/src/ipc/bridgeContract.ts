@@ -4637,6 +4637,12 @@ export const AppViewEvent = z.discriminatedUnion("kind", [
       detail: appNoticeLine(500).optional(),
     })
     .strict(),
+  // The app showed nothing after an uncaught error, which `message` names as the app threw it.
+  z.strictObject({
+    viewId: AppViewId,
+    kind: z.literal("app-crashed"),
+    message: appNoticeLine(500),
+  }),
   z.strictObject({ viewId: AppViewId, kind: z.literal("app-open-access") }),
   z.strictObject({ viewId: AppViewId, kind: z.literal("live-reloaded") }),
   z.strictObject({ viewId: AppViewId, kind: z.literal("live-needs-review") }),

@@ -47,6 +47,7 @@ type AppViewEvent =
   | { viewId: string; kind: "download-blocked"; filename: string }
   | { viewId: string; kind: "external-link"; url: string }
   | { viewId: string; kind: "app-notice"; message: string; detail?: string }
+  | { viewId: string; kind: "app-crashed"; message: string }
   | {
       viewId: string;
       kind: "app-open-collection";
@@ -326,6 +327,26 @@ describe("an owner app in its tab", () => {
       expect.objectContaining({ message: APP_CRASHED }),
     );
     expect(within(screen.getByTestId("app-view-retry")).getByText(APP_CRASHED)).toBeTruthy();
+  });
+
+  it("says the app stopped, with its error, when the app shows nothing after an uncaught error", async () => {
+    render(<Page />);
+    await openedView();
+    emit({ viewId: "another-view", kind: "app-crashed", message: "Error: elsewhere" });
+    expect(screen.getByTestId("app-view-webview")).toBeTruthy();
+    emit({ viewId: viewIdOf(), kind: "app-crashed", message: "TypeError: trips is undefined" });
+    expect(within(screen.getByTestId("app-view-retry")).getByText(APP_CRASHED)).toBeTruthy();
+    expect(screen.queryByTestId("app-view-webview")).toBeNull();
+    const notice = notices.report.mock.calls.at(-1)![0];
+    expect(notice).toMatchObject({ message: APP_CRASHED });
+    expect(String(notice.cause)).toContain("TypeError: trips is undefined");
+    await userEvent
+      .setup()
+      .click(
+        within(screen.getByTestId("app-view-retry")).getByRole("button", { name: "Try again" }),
+      );
+    await openedView();
+    expect(opens()).toBe(2);
   });
 
   it("closes the app when its approval ends, and says so after a relaunch finds it unapproved", async () => {

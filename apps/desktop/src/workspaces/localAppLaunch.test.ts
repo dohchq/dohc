@@ -292,6 +292,37 @@ it("opens a Collection only with a dohc tab action, its proof, and a recent acti
   expect(await (await f.post("/host", body, headers)).json()).toBe(true);
 });
 
+it("tells a dohc tab its app stopped, with the app's one-line error, at most once per 5 s", async () => {
+  const body = hostBody("crashed", { message: "TypeError: trips is undefined" });
+  const onCrash = vi.fn();
+  for (const f of [await fixture(false, { onCrash }), await fixture(true)]) {
+    const { proof } = await f.open();
+    expect(await (await fetch(f.origin + "/bootstrap")).text()).toContain(forwarded([]));
+    expect(await (await f.post("/host", body, { "x-dohc-app-proof": proof })).json()).toEqual({
+      recorded: false,
+    });
+  }
+  expect(onCrash).not.toHaveBeenCalled();
+  const f = await fixture(true, { onCrash });
+  const { proof } = await f.open();
+  const headers = { "x-dohc-app-proof": proof };
+  const bootstrap = await (await fetch(f.origin + "/bootstrap")).text();
+  expect(bootstrap).toContain(forwarded(["crashed"]));
+  expect(bootstrap).toContain("dohc-app-error");
+  expect((await f.post("/host", body)).status).toBe(404);
+  for (const bad of [{}, { message: "a\nb" }, { message: "x".repeat(501) }, { message: 1 }])
+    expect((await f.post("/host", hostBody("crashed", bad), headers)).status).toBe(400);
+  let now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  expect(await (await f.post("/host", body, headers)).json()).toEqual({ recorded: true });
+  expect(onCrash).toHaveBeenCalledExactlyOnceWith("TypeError: trips is undefined");
+  now += 4_999;
+  expect(await (await f.post("/host", body, headers)).json()).toEqual({ recorded: false });
+  now += 1;
+  expect(await (await f.post("/host", body, headers)).json()).toEqual({ recorded: true });
+  expect(onCrash).toHaveBeenCalledTimes(2);
+});
+
 it("counts the finished days before it returns arrivals", async () => {
   const started = Promise.withResolvers<void>();
   const count = Promise.withResolvers<void>();
