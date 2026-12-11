@@ -60,6 +60,7 @@ vi.mock("expo-file-system", () => {
         const uri = this.uri;
         return {
           async writeBytes(part: Uint8Array) {
+            beforeFileWrite?.(uri, part);
             writtenParts.push(part.byteLength);
             const had = files.get(uri) ?? new Uint8Array();
             const next = new Uint8Array(had.byteLength + part.byteLength);
@@ -583,5 +584,53 @@ describe("Bearer-header-only binary downloads and idempotent upload retries", ()
     expect(headerReads).toEqual([16]);
     loaded!.remove();
     expect(files.has(loaded!.uri)).toBe(false);
+  });
+
+  it("ends a Collection file download whose part cannot be written, and keeps none of it", async () => {
+    const server = testServer();
+    const part = new Uint8Array(100_000);
+    let pulled = 0,
+      cancelled = false,
+      request: AbortSignal | undefined;
+    const streaming: typeof server.fetch = async (url, init) => {
+      if (!url.endsWith("/collectionAttachmentRead")) return server.fetch(url, init);
+      request = init?.signal ?? undefined;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulled++;
+            controller.enqueue(part);
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { status: 200, headers: { "content-length": String(part.byteLength * 5) } },
+      );
+    };
+    const client = createServerClient({
+      origin: server.origin,
+      token: "tok",
+      fetch: streaming,
+      signal: new AbortController().signal,
+    });
+    let writes = 0;
+    beforeFileWrite = () => {
+      if (++writes === 2) throw new Error("disk full");
+    };
+    const input = {
+      datasetId: "ds-1",
+      tableId: "tb-1",
+      recordId: "r-1",
+      fieldId: "f-1",
+      fileId: "file-1234567890abcdef",
+    };
+    await expect(
+      downloadCollectionAttachment(client, "w1", input, "scan.pdf"),
+    ).rejects.toMatchObject({ problem: "offline" });
+    expect(request?.aborted).toBe(true);
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThan(5);
+    expect([...files.keys()].filter((uri) => uri.includes(BINARY_CACHE_DIR))).toEqual([]);
   });
 });
