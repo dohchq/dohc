@@ -14,7 +14,7 @@ describe("API wire version parsing", () => {
       "utf8",
     );
     const named = /^const RELAY_API_VERSION: &str = "(\d+)";\r?$/m.exec(rust)?.[1];
-    expect([RELAY_API_VERSION, named]).toEqual([4, "4"]);
+    expect([RELAY_API_VERSION, named]).toEqual([5, "5"]);
   });
   it("keeps the relay and share-web counters separate", () => {
     expect(RELAY_API_VERSION_HEADER).not.toBe(SHARE_WEB_API_VERSION_HEADER);

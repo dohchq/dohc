@@ -530,6 +530,40 @@ it("binds binary upload and authorized binary file operations to the same approv
   );
 });
 
+it("answers an upload whose Collection never finishes writing within 90 s of its last byte", async () => {
+  const f = await fixture(),
+    opened = await f.open();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  f.backend.request.mockImplementationOnce(
+    (_publication, _action, _body, signal) =>
+      new Promise((_, reject) =>
+        signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }),
+      ),
+  );
+  const answered = fetch(f.origin + "/backend", {
+    method: "POST",
+    headers: {
+      origin: f.origin,
+      "content-type": "application/octet-stream",
+      "x-dohc-app-proof": opened.proof,
+      "x-dohc-app-meta": encodeURIComponent(
+        JSON.stringify({
+          id: "stuck",
+          op: "backend.upload",
+          idempotencyKey: "stuck-1",
+          name: "receipt.pdf",
+          contentType: "application/pdf",
+          byteLength: 4,
+        }),
+      ),
+    },
+    body: Buffer.from("%PDF"),
+  });
+  await vi.waitFor(() => expect(f.backend.request).toHaveBeenCalled());
+  vi.advanceTimersByTime(90_000);
+  expect((await answered).status).toBe(503);
+});
+
 it.each(["narrow"] as const)("refuses a stale or transferred approval: %s", async (action) => {
   const f = await fixture(),
     opened = await f.open();

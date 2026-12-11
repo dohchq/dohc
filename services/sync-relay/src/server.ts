@@ -1662,6 +1662,11 @@ export function createSyncRelayHandler({
               ...(grant === null ? {} : { grantId: parseShareId(grant) }),
             },
             fromDesktop(request, actor.userId),
+            async () => {
+              const again = await callers.bearer(request, route.workspaceId);
+              if (again.workspaceId !== route.workspaceId || again.userId !== actor.userId)
+                throw notFound();
+            },
           );
         }
       : undefined;

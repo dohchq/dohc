@@ -11,7 +11,7 @@ import { parseRoute, type SyncRelayRoute } from "./relayRoute";
 // Version 3 changes no wire shape. From an engine, it promises that the engine
 // reads a link's short spelling, so the relay can require it before any writer
 // stores one. Version 4 carries an app's Collection files as bytes.
-export const RELAY_API_VERSIONS = Object.freeze({ min: 1, max: 4 });
+export const RELAY_API_VERSIONS = Object.freeze({ min: 1, max: 5 });
 
 export const ENGINE_API_MIN_SETTING = "DOHC_RELAY_ENGINE_API_MIN";
 

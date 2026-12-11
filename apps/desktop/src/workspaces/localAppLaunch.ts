@@ -549,19 +549,19 @@ export async function createLocalAppLaunchHost(options: {
             };
           request.once("aborted", requestAborted);
           response.once("close", responseClosed);
-          // A file can take longer than any fixed limit. Its request waits at most 15 s between chunks, and then
-          // only on the backend, whose server answers are limited the same way.
+          // A file can take longer than any fixed limit. Its request waits at most 15 s between chunks, and an
+          // upload's answer at most 90 s after its last byte.
           const streamed =
             request.url === "/file" ||
             (request.url === "/backend" &&
               request.headers["content-type"] === "application/octet-stream");
           const idle = new AbortController();
           let idleTimer: NodeJS.Timeout | undefined;
-          const renew = () => {
+          const renew = (ms = 15_000) => {
             clearTimeout(idleTimer);
             idleTimer = setTimeout(
               () => idle.abort(new DOMException("The app request timed out.", "TimeoutError")),
-              15_000,
+              ms,
             );
           };
           if (streamed) renew();
@@ -788,7 +788,7 @@ export async function createLocalAppLaunchHost(options: {
                 ...(Object.hasOwn(meta, "dataset") ? { dataset: meta.dataset } : {}),
               });
               const bytes = await readBinary(request, input.byteLength, activeSignal, renew);
-              clearTimeout(idleTimer);
+              renew(90_000);
               if (bytes.byteLength !== input.byteLength) return reply(response, 400);
               const uploaded = await options.backend.request(
                 publicationId,

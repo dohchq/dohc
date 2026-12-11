@@ -40,15 +40,16 @@ const ENGINE_PATHS = [
 ];
 
 describe("relay API version", () => {
-  it("serves versions 1 to 4, the version clients send, and a request that names none", () => {
-    expect(RELAY_API_VERSIONS).toEqual({ min: 1, max: 4 });
+  it("serves versions 1 to 5, the version clients send, and a request that names none", () => {
+    expect(RELAY_API_VERSIONS).toEqual({ min: 1, max: 5 });
     expect(RELAY_API_VERSION).toBeLessThanOrEqual(RELAY_API_VERSIONS.max);
     expect(relayApiVersionRefusal(headers(String(RELAY_API_VERSION)))).toBeNull();
     expect(relayApiVersionRefusal(headers("2"))).toBeNull();
     expect(relayApiVersionRefusal(headers())).toBeNull();
     expect(relayApiVersionRefusal(headers("3"))).toBeNull();
     expect(relayApiVersionRefusal(headers("4"))).toBeNull();
-    expect(relayApiVersionRefusal(headers("5"))?.code).toBe("api_version_too_new");
+    expect(relayApiVersionRefusal(headers("5"))).toBeNull();
+    expect(relayApiVersionRefusal(headers("6"))?.code).toBe("api_version_too_new");
   });
 
   it("refuses a value that is not one positive integer", () => {

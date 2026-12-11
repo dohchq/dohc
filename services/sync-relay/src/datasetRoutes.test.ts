@@ -1122,10 +1122,14 @@ it("restricts lifecycle management and archived discovery to owners and rejects 
 
 it("mediates named native file uploads and downloads through explicitly granted attachment actions", async () => {
   let signedOut = false;
+  let ownerSignedOut = false;
   const f = await httpFixture(undefined, true, limits, definition, {
     resolveActor(request, workspaceId) {
       const credential = request.headers.get("authorization");
-      if (credential === "Bearer owner" || (credential === "Bearer helper" && !signedOut))
+      if (
+        (credential === "Bearer owner" && !ownerSignedOut) ||
+        (credential === "Bearer helper" && !signedOut)
+      )
         return { workspaceId, userId: credential.slice(7) };
       throw new UnauthorizedError();
     },
@@ -1220,6 +1224,12 @@ it("mediates named native file uploads and downloads through explicitly granted 
   signedOut = true;
   await expect(reading.arrayBuffer()).rejects.toThrow();
   signedOut = false;
+  // So does the owner reading their own workspace's file.
+  const owned = await f.http(`${ownerPath}/file`, { ...pinned, fileId: file.fileId });
+  expect(owned.status).toBe(200);
+  ownerSignedOut = true;
+  await expect(owned.arrayBuffer()).rejects.toThrow();
+  ownerSignedOut = false;
   expect(
     (
       await f.http(

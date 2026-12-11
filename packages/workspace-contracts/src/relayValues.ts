@@ -43,8 +43,9 @@ export function relayUrlsMatch(left: string, right: string): boolean {
 // engine's routes with DOHC_RELAY_ENGINE_API_MIN. Version 4 sends an app's
 // Collection file upload as its bytes, with its metadata in `x-dohc-app-meta`,
 // and reads an app's file the same way, so a relay before it refuses the client.
+// Version 5 does the same for the owner's and share members' Collection files.
 export const RELAY_API_VERSION_HEADER = "x-dohc-api-version";
-export const RELAY_API_VERSION = 4;
+export const RELAY_API_VERSION = 5;
 
 // Desktops before format 1 was removed write new notes in format 2 only when an answer carries it.
 export const FORMAT_TWO_NOTES_HEADER = "x-dohc-format-two-notes";
