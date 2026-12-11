@@ -276,6 +276,7 @@ import {
 } from "./workspaces/personalApps";
 import { createSharedAppVerifier } from "./workspaces/sharedAppVerifier";
 import { appFileInside, LIVE_RELOAD_UNAVAILABLE, registerAppViews } from "./window/appViews";
+import { appNetworkTestSeam } from "./security/appNetworkGuard";
 import { prepareLocalAppPublication } from "./workspaces/ownerAppPublication";
 import type { LocalAppPrepared } from "./workspaces/localAppStore";
 import { diffAppCapabilities } from "@dohc/security-contract/app-publication";
@@ -12577,7 +12578,12 @@ function registerIpcHandlers(): void {
     const entry = findWorkspace(workspaceId);
     return !!entry && !entry.remote && !entry.pausedRemote && !shareViewIsPresent(entry.shareView);
   };
+  const appNetwork =
+    process.env.DOHC_DESKTOP_TEST === "1" && !app.isPackaged
+      ? appNetworkTestSeam(process.env.DOHC_TEST_APP_NETWORK)
+      : undefined;
   appViews = registerAppViews<DesktopRendererWorkspaceOperation["workspace"]>({
+    ...(appNetwork ? { network: appNetwork } : {}),
     activePublication: async (operation, appRoot, versionId) => {
       const listed = await localPublication(
         {

@@ -57,6 +57,7 @@ function fixture(
     setDevicePermissionHandler: vi.fn(),
     setDisplayMediaRequestHandler: vi.fn(),
     webRequest: { onBeforeRequest: vi.fn() },
+    setProxy: vi.fn(async (_config: Electron.ProxyConfig) => {}),
   });
   vi.mocked(session.fromPartition).mockReturnValue(isolated as unknown as Electron.Session);
   const owner = Object.assign(new EventEmitter(), {
@@ -429,6 +430,25 @@ it("refuses a launch URL issued to another owning window", async () => {
   const event = { preventDefault: vi.fn() };
   second.owner.emit("will-attach-webview", event, {}, { src: opened.url });
   expect(event.preventDefault).toHaveBeenCalledOnce();
+});
+
+it("sends every connection of the app's session through the network guard before the app opens", async () => {
+  const f = fixture();
+  expect(await f.open()).toMatchObject({ kind: "opened" });
+  expect(f.isolated.setProxy).toHaveBeenCalledExactlyOnceWith({
+    mode: "fixed_servers",
+    proxyRules: expect.stringMatching(/^socks5:\/\/127\.0\.0\.1:\d+$/u),
+    proxyBypassRules: "<-loopback>",
+  });
+});
+
+it("opens no app when its session can't take the network guard, and tries again on the next open", async () => {
+  const f = fixture();
+  f.isolated.setProxy.mockRejectedValueOnce(Error("no proxy"));
+  await expect(f.open()).rejects.toThrow("dohc could not open this app.");
+  expect(f.launches).toHaveLength(0);
+  expect(await f.open()).toMatchObject({ kind: "opened" });
+  expect(f.isolated.setProxy).toHaveBeenCalledTimes(2);
 });
 
 it("denies permission checks and display capture, and guards main-frame requests before guest load", async () => {

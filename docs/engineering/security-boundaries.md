@@ -260,6 +260,21 @@ Approval does not certify app behavior. Withdrawal stops later authorized dohc
 reads and writes; it cannot recall data or stop a loaded app's external traffic.
 Keep these limits visible during approval and launch.
 
+In dohc's own tab, an app reaches the internet and nothing on this computer or a
+local network. Its session sends every connection, its own launch server's too,
+through a SOCKS5 guard in main (`apps/desktop/src/security/appNetworkGuard.ts`).
+The guard resolves each name itself and refuses an answer that holds any address
+the outbound HTTPS checks below call non-public: loopback, private, link-local,
+carrier-grade NAT, unique local, and the rest. It refuses `localhost`, `.local`,
+and single-label names without asking DNS. It connects only to the addresses it
+checked, so a redirect or a name whose answer changes can't get past it. The one
+port on this computer it opens is the app's own launch server on `127.0.0.1`.
+See the [guard tests](../../apps/desktop/src/security/appNetworkGuard.test.ts).
+Previews and frontend verification reach only their own origin. App backends
+have no network. A shared app opened by link runs in the visitor's browser, and
+an app on a phone runs in its web view. Neither has this guard: what they reach on
+the visitor's local network is up to that browser or phone.
+
 The fixed compiler reads declared inputs and bundles approved dependencies.
 It does not run app-provided configuration, plugins, build hooks, or source.
 Remote scripts stay blocked. On Windows, the compiler's process limits and
