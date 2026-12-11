@@ -19,7 +19,7 @@ import {
   tableRowHeights,
 } from "@dohc/ydoc-projection/table-row-heights";
 import { assertSupportedListMarkdown } from "@dohc/ydoc-projection/list-markdown";
-import { activateReadOnlyLinkHref, type WorkspaceLinkTarget } from "../linkActivation";
+import { activateLinkHref, type WorkspaceLinkTarget } from "../linkActivation";
 import {
   BLOCKED_IMAGE_SRC,
   isWorkspaceRelativeSrc,
@@ -233,7 +233,7 @@ function ReadOnlyLink({ children, href }: { children?: ReactNode; href?: string 
   }
   const activate = (
     event: React.MouseEvent<HTMLAnchorElement> | React.KeyboardEvent<HTMLAnchorElement>,
-  ) => activateReadOnlyLinkHref(href, event, (target) => openWorkspaceLink.current?.(target));
+  ) => activateLinkHref(href, event, (target) => openWorkspaceLink.current?.(target));
   return (
     <a
       href={href}

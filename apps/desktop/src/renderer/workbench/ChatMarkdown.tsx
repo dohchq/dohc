@@ -18,7 +18,7 @@ import { toJsxRuntime, type Components, type ExtraProps } from "hast-util-to-jsx
 import { scanChatLinks, type MentionCandidate } from "@dohc/workspace-contracts/chat-mentions";
 import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import type { ChatAttachmentRecord } from "../../ipc/bridgeContract";
-import { activateReadOnlyLinkHref } from "../linkActivation";
+import { activateLinkHref } from "../linkActivation";
 import { highlightCodeTree, type HighlightHastNode } from "../editor/codeHighlight";
 import { normalizeLanguage } from "../editor/pmHelpers";
 import { stripMarkdown } from "../markdown/stripMarkdown";
@@ -148,7 +148,7 @@ function ChatLink(props: { href?: string; children?: ReactNode }) {
   const href = props.href?.trim();
   if (inLink || !href || !SAFE_HREF.test(href)) return <>{props.children}</>;
   const activate = (event: MouseEvent<HTMLAnchorElement> | KeyboardEvent<HTMLAnchorElement>) =>
-    activateReadOnlyLinkHref(href, event);
+    activateLinkHref(href, event);
   return (
     <a
       href={href}

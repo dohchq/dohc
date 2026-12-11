@@ -132,12 +132,12 @@ export type WorkspaceLinkTarget = {
   rawFragment?: string;
 };
 
-type ReadOnlyLinkTarget =
+type LinkTarget =
   | { kind: "blocked" }
   | { kind: "external"; href: string }
   | { kind: "workspace"; target: WorkspaceLinkTarget };
 
-function parseReadOnlyLinkHref(href: string): ReadOnlyLinkTarget {
+function parseLinkHref(href: string): LinkTarget {
   const trimmed = href.trim();
   if (!trimmed) return { kind: "blocked" };
   if (EXPLICIT_SCHEME_RE.test(trimmed) || trimmed.startsWith("//")) {
@@ -177,20 +177,29 @@ function parseReadOnlyLinkHref(href: string): ReadOnlyLinkTarget {
   };
 }
 
-type ReadOnlyLinkEvent = {
+type LinkEvent = {
   readonly detail: number;
   readonly repeat?: boolean;
   preventDefault(): void;
 };
 
-export function activateReadOnlyLinkHref(
+/** The workspace page a Markdown href names, or null for a web link or a
+ *  blocked one. A relative href is a page beside this one, as in Markdown. */
+export function workspaceLinkTarget(href: string): WorkspaceLinkTarget | null {
+  const target = parseLinkHref(href);
+  return target.kind === "workspace" ? target.target : null;
+}
+
+/** Opens a document link: a web link through openLink, a relative link as a
+ *  workspace page. */
+export function activateLinkHref(
   href: string,
-  event: ReadOnlyLinkEvent,
+  event: LinkEvent,
   openWorkspaceLink?: (target: WorkspaceLinkTarget) => void,
 ): boolean {
   event.preventDefault();
   if (event.detail > 1 || event.repeat) return true;
-  const target = parseReadOnlyLinkHref(href);
+  const target = parseLinkHref(href);
   if (target.kind === "external") void openLink(target.href);
   if (target.kind === "workspace") openWorkspaceLink?.(target.target);
   return true;

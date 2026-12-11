@@ -28,9 +28,10 @@ import { Plugin, PluginKey } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { Check, Copy, ExternalLink, Link as LinkIcon, Trash2 } from "lucide-react";
 import {
-  activateReadOnlyLinkHref,
+  activateLinkHref,
   normalizeLinkUrl,
   openLink,
+  workspaceLinkTarget,
   type WorkspaceLinkTarget,
 } from "../linkActivation";
 import {
@@ -249,7 +250,7 @@ export function makeLinkMenuPlugin({
     // through the audited bridge and relative paths through the workspace
     // resolver.
     const href = (anchor.getAttribute("href") ?? "").trim();
-    return activateReadOnlyLinkHref(href, event, openWorkspaceLink);
+    return activateLinkHref(href, event, openWorkspaceLink);
   }
 
   return new Plugin({
@@ -267,9 +268,7 @@ export function makeLinkMenuPlugin({
         const platform = window.dohcDesktop?.platform;
         if (isMacContextClick(event, platform)) return false;
         if (hasPrimaryModifier(event, platform)) {
-          event.preventDefault();
-          void openLink(anchor.getAttribute("href") ?? "");
-          return true;
+          return activateLinkHref(anchor.getAttribute("href") ?? "", event, openWorkspaceLink);
         }
 
         event.preventDefault();
@@ -320,10 +319,12 @@ export function LinkMenu({
   editor,
   state,
   onDismiss,
+  openWorkspaceLink,
 }: {
   editor: Editor | null;
   state: LinkMenuState;
   onDismiss: () => void;
+  openWorkspaceLink?: (target: WorkspaceLinkTarget) => void;
 }) {
   const [value, setValue] = useState("");
   const [invalid, setInvalid] = useState(false);
@@ -408,6 +409,18 @@ export function LinkMenu({
   }
 
   const normalizedPreview = normalizeLinkUrl(value);
+  // The link's own href is Markdown, so a relative one names a page. Text the
+  // person types here is a web address, as Apply reads it.
+  const pageTarget =
+    openWorkspaceLink && openState.hasLink && value === openState.url
+      ? workspaceLinkTarget(value)
+      : null;
+
+  function open() {
+    if (!pageTarget) return void openLink(value);
+    onDismiss();
+    openWorkspaceLink?.(pageTarget);
+  }
   const place =
     invalid && editor ? placeLinkMenu(editor.view, state.from, LINK_FORM_WITH_ERROR_HEIGHT) : state;
 
@@ -474,8 +487,8 @@ export function LinkMenu({
           className="dohc-link-menu__button"
           aria-label="Open link"
           title="Open"
-          disabled={!normalizedPreview}
-          onClick={() => void openLink(value)}
+          disabled={!normalizedPreview && !pageTarget}
+          onClick={open}
         >
           <ExternalLink size={13} aria-hidden />
         </button>

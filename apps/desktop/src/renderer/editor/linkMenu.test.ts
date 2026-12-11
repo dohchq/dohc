@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Editor } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import { bridge } from "../bridge";
@@ -7,6 +9,7 @@ import { normalizeLinkUrl } from "../linkActivation";
 import {
   applyLinkMenu,
   CLOSED_LINK_MENU_STATE,
+  LinkMenu,
   makeLinkMenuPlugin,
   type LinkMenuState,
 } from "./linkMenu";
@@ -23,6 +26,14 @@ function makeEditor(content: string): Editor {
 // Plugin props are typed with `this: Plugin` — call through `.call` so a
 // bare `plugin.props.handleX?.(...)` doesn't trip the `this` type check.
 type LinkPlugin = ReturnType<typeof makeLinkMenuPlugin>;
+
+function callHandleClick(
+  plugin: LinkPlugin,
+  view: Parameters<NonNullable<LinkPlugin["props"]["handleClick"]>>[0],
+  event: MouseEvent,
+): boolean | void | undefined {
+  return plugin.props.handleClick?.call(plugin, view, 1, event);
+}
 
 function callHandleDomClick(
   plugin: LinkPlugin,
@@ -161,6 +172,108 @@ describe("makeLinkMenuPlugin: click", () => {
     expect(openWorkspaceLink).not.toHaveBeenCalled();
     await flushExternalOpen();
     expect(openExternalUrl).not.toHaveBeenCalled();
+    editor.destroy();
+  });
+});
+
+// A page link is relative: it names a file beside the page, as Markdown does.
+const PAGE_LINKS = [
+  ["a bare name", "plan.md", { path: "./plan.md" }],
+  ["a name with an escaped space", "road%20map.md", { path: "./road map.md" }],
+  ["an angle-bracket name with a space", "road map.md", { path: "./road map.md" }],
+  ["a ./ path with a heading", "./plan.md#goals", { path: "./plan.md", rawFragment: "goals" }],
+  ["a ../ path with a heading", "../plan.md#goals", { path: "../plan.md", rawFragment: "goals" }],
+] as const;
+
+describe("page links in an editable page", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  function stubBridge() {
+    const openExternalUrl = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(bridge).mockReturnValue({ openExternalUrl } as any);
+    return openExternalUrl;
+  }
+
+  it.each(PAGE_LINKS)("Ctrl+click on %s opens the page in dohc", async (_label, href, target) => {
+    const openExternalUrl = stubBridge();
+    const openWorkspaceLink = vi.fn();
+    const editor = makeEditor("<p>page</p>");
+    const plugin = makeLinkMenuPlugin({
+      stateRef: { current: CLOSED_LINK_MENU_STATE },
+      setState: vi.fn(),
+      openWorkspaceLink,
+    });
+    const anchor = document.createElement("a");
+    anchor.setAttribute("href", href);
+    editor.view.dom.append(anchor);
+    const event = {
+      target: anchor,
+      button: 0,
+      detail: 1,
+      ctrlKey: true,
+      metaKey: false,
+      preventDefault: vi.fn(),
+    } as unknown as MouseEvent;
+
+    expect(callHandleClick(plugin, editor.view, event)).toBe(true);
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(openWorkspaceLink).toHaveBeenCalledWith(target);
+    await flushExternalOpen();
+    expect(openExternalUrl).not.toHaveBeenCalled();
+    editor.destroy();
+  });
+
+  function openMenu(url: string, openWorkspaceLink = vi.fn()) {
+    const editor = makeEditor("<p>the plan</p>");
+    const onDismiss = vi.fn();
+    const state: LinkMenuState = {
+      open: true,
+      from: 1,
+      to: 9,
+      url,
+      hasLink: true,
+      x: 0,
+      y: 0,
+      maxHeight: 200,
+      placement: "below",
+    };
+    render(createElement(LinkMenu, { editor, state, onDismiss, openWorkspaceLink }));
+    return { editor, onDismiss, openWorkspaceLink };
+  }
+
+  it.each(PAGE_LINKS)(
+    "the menu's Open on %s opens the page in dohc",
+    async (_label, href, target) => {
+      const openExternalUrl = stubBridge();
+      const { editor, onDismiss, openWorkspaceLink } = openMenu(href);
+
+      const open = screen.getByRole("button", { name: "Open link" });
+      expect(open).toHaveProperty("disabled", false);
+      fireEvent.click(open);
+
+      expect(openWorkspaceLink).toHaveBeenCalledWith(target);
+      expect(onDismiss).toHaveBeenCalled();
+      await flushExternalOpen();
+      expect(openExternalUrl).not.toHaveBeenCalled();
+      editor.destroy();
+    },
+  );
+
+  it("the menu's Open on a typed web address still leaves dohc", async () => {
+    const openExternalUrl = stubBridge();
+    const { editor, openWorkspaceLink } = openMenu("plan.md");
+
+    fireEvent.change(screen.getByPlaceholderText("Paste or type a URL"), {
+      target: { value: "example.com" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Open link" }));
+
+    await flushExternalOpen();
+    expect(openExternalUrl).toHaveBeenCalledWith({ url: "https://example.com/" });
+    expect(openWorkspaceLink).not.toHaveBeenCalled();
     editor.destroy();
   });
 });
