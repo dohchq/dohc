@@ -78,12 +78,15 @@ body {
   font-feature-settings: "cv11", "ss01";
 }
 
-button,
-input,
-select,
-textarea {
-  font: inherit;
-  color: inherit;
+/* In the base layer, under dohc/ui, so kit controls keep their own type and color. */
+@layer base {
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
 }
 
 :focus-visible {

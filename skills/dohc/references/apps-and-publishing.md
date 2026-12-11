@@ -8,7 +8,7 @@ Place `app.publish.json` inside the app folder. Modern manifests omit `inputs`, 
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "entryPath": "src/App.tsx",
   "dataset": {
     "kind": "dataset",
@@ -20,7 +20,7 @@ Place `app.publish.json` inside the app folder. Modern manifests omit `inputs`, 
 
 Rules:
 
-- Always include `"version": 2` and `"entryPath"` (relative to the app folder, no leading `/`). `version` is the app level: the oldest dohc the app runs on. 2 is the current level. When you write or change an app's code, set `version` to 2 if it is lower, because the code may use what older levels lack. Never lower it. When dohc says an app "needs a newer version of dohc", ask the person to update dohc. Do not edit the app.
+- Always include `"version": 3` and `"entryPath"` (relative to the app folder, no leading `/`). `version` is the app level: the oldest dohc the app runs on. 3 is the current level. When you write or change an app's code, set `version` to 3 if it is lower, because the code may use what older levels lack. Never lower it. When dohc says an app "needs a newer version of dohc", ask the person to update dohc. Do not edit the app.
 - `inputs` is optional. When omitted, dohc discovers the app folder's source files automatically. When provided, every path is relative to the app folder and must include `entryPath`.
 - `packageMap` is optional and defaults to `{}`.
 - `dataset.datasetPath` is relative to the workspace root and ends in `dataset.json`.
@@ -48,7 +48,9 @@ New apps from `dohc_create_app` start with plain React and `src/styles.css`, wit
 
 - **Default to app-owned CSS.** Design the layout, palette, typography, and density around the app's job and audience, especially for public share links, full-viewport tools, workbenches, and games.
 - **Opt into `dohc/ui` for quick internal utilities.** Use `dohc/ui` and `AppShell` when building a fast workspace dashboard, tracker, or list view that benefits from ready-made accessible controls.
-- **Mix selectively when useful.** You can import individual controls such as `Modal` or `DateField` from `dohc/ui` without using `AppShell`. The kit places its `:root` tokens and `html, body` defaults in `@layer dohc-kit`, so unlayered `:root` and `body` rules in your CSS override them regardless of import order. Override `--kit-*` tokens and `color-scheme` in `:root`, adding `@media (prefers-color-scheme: dark)` when your app supports both themes.
+- **Mix selectively when useful.** You can import individual controls such as `Modal` or `DateField` from `dohc/ui` without using `AppShell`. The kit places all its rules in `@layer dohc-kit`, so unlayered rules in your CSS and Tailwind utilities override them regardless of import order. Put element resets such as `button { font: inherit; color: inherit; }` in `@layer base` so they stay under kit controls. Override `--kit-*` tokens and `color-scheme` in `:root`, adding `@media (prefers-color-scheme: dark)` when your app supports both themes.
+
+- **Tailwind CSS is built in.** Start a stylesheet with `@import "tailwindcss";` to use Tailwind 4 utilities. Write class names whole (`bg-red-500`, not `` `bg-${color}-500` ``). Customize with `@theme`, `@utility`, and `@custom-variant`; `@plugin`, `@config`, and `@source` are refused. `dark:` follows `prefers-color-scheme`. Utilities restyle `dohc/ui` controls through `className`.
 
 ## Calling Collection operations (`dohc-app-channel`)
 

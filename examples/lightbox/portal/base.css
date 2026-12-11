@@ -25,9 +25,12 @@ body {
   text-rendering: optimizeLegibility;
 }
 
-button {
-  font: inherit;
-  color: inherit;
+/* In the base layer, under dohc/ui, so kit buttons keep their own type and color. */
+@layer base {
+  button {
+    font: inherit;
+    color: inherit;
+  }
 }
 
 :focus-visible {

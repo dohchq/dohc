@@ -4,7 +4,7 @@ For people and agents editing workspace files, these formats carry a version:
 
 | File | Version syntax | Purpose |
 | --- | --- | --- |
-| `app.publish.json` | `"version": 2` | App source inputs and data bindings. The version is the app level, below |
+| `app.publish.json` | `"version": 3` | App source inputs and data bindings. The version is the app level, below |
 | `collection.yaml` | `version: 1` | Collection fields and views |
 | `dohc.json` | `"version": 1` | App card metadata (`title`, `icon`, `summary`), preview, and build settings |
 | `.dohc/files.toml` | `version = 1` | File tracking and search rules |
@@ -23,7 +23,7 @@ A configured build output path alone is not an independent signal.
 
 In `app.publish.json`, `version` is the oldest app level the app needs, like a plugin's minimum host version.
 Each level adds what apps can use: app kit exports and behavior, compiler support, manifest keys, and Collection features.
-This build runs levels 1 and 2. New apps start at the newest level of the dohc that made them.
+This build runs levels 1, 2, and 3. Level 3 adds Tailwind CSS in app stylesheets and puts every `dohc/ui` rule in its layer. New apps start at the newest level of the dohc that made them.
 Whoever changes an app's code sets `version` to the current level of the dohc they test it with, and never lowers it.
 A missing version reads as 1, so apps written before levels existed open as they did.
 

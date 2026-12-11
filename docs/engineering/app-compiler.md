@@ -12,7 +12,7 @@ The worker refuses `package.json`, `tsconfig`, `node_modules` and computed impor
 The worker makes no temporary directory, because one would stay behind whenever the OS job ends the worker mid-build.
 No app code runs.
 
-Recipe `dohc-closed-app-v5` removes whitespace and comments and folds constant expressions, but keeps names as written, so a running app's stack trace stays readable.
+Recipe `dohc-closed-app-v6` removes whitespace and comments and folds constant expressions, but keeps names as written, so a running app's stack trace stays readable.
 Folding can join strings an app split apart. A page whose module scripts then hold `<!--` together with `<script` is refused, as before.
 Staging minifies `adapter.mjs` and `worker.mjs`. Their licenses ship as files under `licenses/`.
 
@@ -21,12 +21,30 @@ Staging minifies `adapter.mjs` and `worker.mjs`. Their licenses ship as files un
 `stage-app-compiler.mjs` pre-bundles React 19 (`react`, `react/jsx-runtime`, `react-dom`, `react-dom/client`) and `@dohc/app-kit` (`dohc/app`, `dohc/ui`, `dohc/charts`, `dohc/icons`, `dohc/money`, `dohc/csv`) into `resources/app-compiler/builtins/`, inside the compiler root that Seatbelt and Landlock already allow read-only.
 
 - `manifest.json` pins the SHA-256 of every staged file in `builtins/` and its React licenses, and `stage-app-compiler.mjs` embeds those expected hashes into `adapter.mjs` and `worker.mjs` at build time.
-- Both `adapter.mjs` and `worker.mjs` verify every loaded `builtins/*` file against those embedded hashes before compiling, and fold the combined kit digest into `compilerIdentity.version` (`0.28.1+kit-<sha256>`) under recipe `dohc-closed-app-v5`.
+- Both `adapter.mjs` and `worker.mjs` verify every loaded `builtins/*` file against those embedded hashes before compiling, and fold the combined kit digest into `compilerIdentity.version` (`0.28.1+kit-<sha256>`) under recipe `dohc-closed-app-v6`.
 - The worker is a new process for each build, so it reads and verifies the kit and hashes the esbuild binary every time. It does both while it checks the inputs, and builds only after both pass. `adapter.mjs` runs in Electron main and keeps its kit check and binary hash until a file's size or modification time changes. It refuses a build whose worker reports another binary hash.
 - `adapter.mjs` keeps the last 16 builds it verified, up to 32 MiB of output in all. Each is keyed by the runtime paths, the worker file's SHA-256, the process and request bounds, the entry, the package map, every captured input's path, SHA-256 and size, and the compiler identity (reusing the adapter's memoized kit, binary, and worker hashes instead of starting a second worker). The build is deterministic, so an unchanged request, such as approving the app just reviewed, reuses the verified build. Callers get their own copy of its bytes.
 - Built-in modules can import only other allowlisted built-in files (never workspace inputs or external URLs).
 - `react`, `react-dom`, `scheduler`, and `dohc` (and their subpaths) are reserved and cannot be mapped through `packageMap`.
 - `APP_PUBLISH_VERSION` in `packages/workspace-contracts/src/fileVersion.ts` is the newest [app level](../reference/workspace-file-versions.md#app-level) this build runs. Raise it by one, and the level named in `skills/dohc` and the docs, when apps gain something an older build lacks: a kit export or behavior, compiler support, a manifest key, or a Collection feature. `apps/desktop/src/workspaces/appLevel.test.ts` fails when the kit's exports change without a new level. Other additions rely on review.
+
+### Tailwind CSS
+
+`tailwindcss` 4.3.3 is pure JavaScript, so staging inlines it into `worker.mjs` and stages its four stylesheets as built-ins (`tailwind-index.css`, `tailwind-preflight.css`, `tailwind-theme.css`, `tailwind-utilities.css`).
+The kit digest also names the Tailwind version, so changing it changes `compilerIdentity`.
+The native Oxide scanner is not used.
+
+- A stylesheet, or a page's inline `<style>`, that holds a Tailwind at-rule goes through `closedAppTailwind.ts` before esbuild sees it. Other CSS is untouched.
+- `@import "tailwindcss"` and its subpaths load the staged stylesheets. A relative `@import` loads a captured `.css` input. A loaded file that uses `url()` must sit in the importing file's folder, because esbuild resolves its `url()` against that folder.
+- `loadModule` always throws, so `@plugin` and `@config` fail with a named error. `@source` is refused, because it can name files outside the inputs and `@source inline()` expands brace ranges.
+- Candidates come from a bounded scan of the captured script, `.html` and `.json` inputs, read once per build. The scan stops at 250,000 distinct words of at most 256 characters, with an error that names the limit. Tailwind holds about 1.2 KB per candidate. dohc's own renderer holds about 111,000.
+- Tailwind writes about 46 bytes of CSS per utility, and esbuild then parses it. A build stops once Tailwind has written 4 MiB of CSS across the app's stylesheets, with an error that names the limit and the amount. A large Tailwind site ships under 200 KB.
+- Stylesheets build one at a time, so two sheets don't hold candidate memory together.
+- `compiler-process.test.mjs` builds an app at both bounds inside the job's 1 GiB bound: 249,999 candidates, 42,000 of them utilities, in two stylesheets. With 250,000 utilities and no CSS bound, esbuild ran out of memory at the job bound.
+- The dependency lock includes every input the scan read and every stylesheet Tailwind loaded, so changing one invalidates the build.
+
+`FRAME_STYLE` in `packages/app-browser/src/document.ts` declares the layer order `properties, dohc-frame, theme, base, dohc-kit, components, utilities`.
+Tailwind's preflight (`base`) can't reset kit controls, and utilities override them.
 
 Hostile or broken source can still make parsing expensive.
 An unbounded 60 MB single-file app reached a 7.2 GB footprint on an Apple M2.

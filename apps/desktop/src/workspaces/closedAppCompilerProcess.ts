@@ -121,7 +121,7 @@ export async function compileClosedAppInProcess(
   ]);
   if (signal?.aborted) throw new CompilerProcessError("cancelled", "Compiler cancelled.");
   const compiler = {
-    recipe: "dohc-closed-app-v5" as const,
+    recipe: "dohc-closed-app-v6" as const,
     version: `${version}+kit-${builtins.digest}`,
     // The worker hashes the binary itself on every build; the check below compares the two.
     binarySha256,

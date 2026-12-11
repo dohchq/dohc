@@ -238,7 +238,7 @@ createRoot(document.getElementById("root")!).render(<AppShell><StatCard label="S
       };
       const kitBounds = { ...bounds, maxInputBytes: 128 * 1024, maxOutputBytes: 4 * 1024 * 1024 };
       const kitResult = await compile(kitRequest, kitBounds);
-      assert.equal(kitResult.compiler.recipe, "dohc-closed-app-v5");
+      assert.equal(kitResult.compiler.recipe, "dohc-closed-app-v6");
       assert.match(kitResult.compiler.version, /^0\.28\.1\+kit-[0-9a-f]{64}$/);
       assert.deepEqual(
         kitResult.files.map((item) => item.path),
@@ -252,6 +252,29 @@ createRoot(document.getElementById("root")!).render(<AppShell><StatCard label="S
       assert.match(
         await readFile(join(destination, "licenses/lucide.txt"), "utf8"),
         /Lucide Icons and Contributors/,
+      );
+      // The staged compiler carries Tailwind and its stylesheets, and ships its license.
+      const tailwind = await compile(
+        {
+          ...request,
+          entryPath: "main.js",
+          inputs: [
+            file(
+              "main.js",
+              Buffer.from('import "./style.css";document.body.className="p-4 text-sky-600";'),
+            ),
+            file("style.css", Buffer.from('@import "tailwindcss";')),
+          ],
+        },
+        kitBounds,
+      );
+      assert.match(
+        Buffer.from(tailwind.files[0].bytes).toString(),
+        /\.text-sky-600\{color:var\(--color-sky-600\)\}/,
+      );
+      assert.match(
+        await readFile(join(destination, "licenses/tailwindcss.txt"), "utf8"),
+        /Tailwind Labs/,
       );
       await assert.rejects(compile(request, bounds, AbortSignal.abort()), { reason: "cancelled" });
       const pageBounds = { ...bounds, maxOutputBytes: 16384 };

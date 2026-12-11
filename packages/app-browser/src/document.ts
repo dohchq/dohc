@@ -114,7 +114,10 @@ const COLOR_SCHEME_SCRIPT =
   "watch.observe(document.documentElement,{attributes:true});" +
   'watch.observe(document.head,{childList:true,subtree:true,attributeFilter:["content"]});report();}';
 const FRAME_SCRIPT = LINK_SCRIPT + COLOR_SCHEME_SCRIPT;
+// One layer order for every page, whatever an app imports first: Tailwind's `properties` fallbacks below everything,
+// the kit above Tailwind's preflight, and Tailwind's components and utilities above the kit.
 const FRAME_STYLE =
+  "@layer properties,dohc-frame,theme,base,dohc-kit,components,utilities;" +
   '@layer dohc-frame{html{font-family:var(--kit-font-sans,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif)}' +
   "*,::before,::after{box-sizing:border-box}}";
 

@@ -330,10 +330,62 @@ test(
     bytes.fill(0);
     request.entryPath = "changed.js";
     const result = await pending;
-    assert.equal(result.compiler.recipe, "dohc-closed-app-v5");
+    assert.equal(result.compiler.recipe, "dohc-closed-app-v6");
     assert.match(result.compiler.version, /^0\.28\.1\+kit-[0-9a-f]{64}$/);
     assert.equal(result.files[0].path, "bundle.js");
     assert.match(Buffer.from(result.files[0].bytes).toString(), /before/);
+  },
+);
+// Each candidate costs Tailwind about 1.2 KB, and each utility about 46 bytes of CSS that esbuild then parses.
+// The two bounds keep a hostile app inside the job's memory bound, and each refusal names its limit.
+test(
+  "Tailwind builds an app at its bounds inside the job and refuses one past either",
+  { ...owned, timeout: 200000 },
+  async () => {
+    const input = (path, text) => {
+      const bytes = Buffer.from(text);
+      return { path, bytes, sha256: createHash("sha256").update(bytes).digest("hex") };
+    };
+    // The first `utilities` words are distinct arbitrary-value utilities, which become rules in both stylesheets.
+    const request = (count, utilities) => ({
+      entryPath: "main.js",
+      inputs: [
+        input("main.js", 'import"./a.css";import"./b.css";'),
+        input("a.css", '@import "tailwindcss";'),
+        input("b.css", '@import "tailwindcss/utilities";'),
+        input(
+          "classes.js",
+          `/* ${Array.from({ length: count }, (_, index) => (index < utilities ? `p-[${index}px]` : `w${index}`)).join(" ")} */`,
+        ),
+      ],
+      bounds: { maxInputFiles: 8, maxInputBytes: 8 << 20, maxOutputBytes: 32 << 20 },
+    });
+    const appBounds = {
+      ...compileBounds,
+      timeoutMs: 60000,
+      maxInputBytes: 16 << 20,
+      maxOutputBytes: 48 << 20,
+      maxErrorBytes: 64 << 10,
+    };
+    const runtime = runtimeFor(compilerWorker());
+    // The entry's five words and the two comment markers bring the total to 249,999.
+    const result = await compileClosedAppInProcess(runtime, request(249_992, 42_000), appBounds);
+    const css = Buffer.from(
+      result.files.find((file) => file.path === "bundle.css").bytes,
+    ).toString();
+    assert.match(css, /\.p-\\\[41999px\\\]\{padding:41999px\}[^]*\.p-\\\[41999px\\\]\{/);
+    // The worker's reason is the first line of its diagnostics, which the person sees.
+    const refused = (pattern) => (error) => pattern.test(error.diagnostics?.split("\n")[0]);
+    await assert.rejects(
+      compileClosedAppInProcess(runtime, request(249_994, 0), appBounds),
+      refused(/more than 250,000 distinct class-like words/),
+    );
+    await assert.rejects(
+      compileClosedAppInProcess(runtime, request(249_992, 249_992), appBounds),
+      refused(
+        /^[ab]\.css: Tailwind wrote \d+\.\d MiB of CSS for this app, more than the 4 MiB dohc builds/,
+      ),
+    );
   },
 );
 // Two real compiles, each under its own 20 s deadline.
