@@ -135,6 +135,7 @@ import {
 export { CollectionsRefusalRow } from "./SidebarSections";
 import { workspaceDestinationError } from "@dohc/workspace-contracts/workspace-paths";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
+import { onEditHistory } from "../editHistory";
 
 // One Explorer disk operation, as the shell's onBeginChanges opens it.
 // `settle` is the deferred draft settlement runChanges awaits before it
@@ -1811,6 +1812,8 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     [onError, onNotice, runChanges, workspaceId],
   );
 
+  // The tree's changes main can still undo, oldest first.
+  const undoable = useRef<(() => void)[]>([]);
   // A finished rename, move or delete says so, with Undo while main can
   // reverse every change in it. Results that are not History operations,
   // such as a share view's, say nothing new.
@@ -1823,10 +1826,34 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       });
       if (recorded.length === 0) return;
       const notice = doneNotice(recorded);
-      onNotice(notice.message, notice.undoable ? () => undoChanges(recorded) : undefined);
+      if (!notice.undoable) {
+        onNotice(notice.message);
+        return;
+      }
+      // The notice's Undo and ⌘Z each undo the change once.
+      const undo = () => {
+        const at = undoable.current.indexOf(undo);
+        if (at === -1) return;
+        undoable.current.splice(at, 1);
+        undoChanges(recorded);
+      };
+      undoable.current.push(undo);
+      onNotice(notice.message, undo);
     },
     [onNotice, undoChanges],
   );
+
+  // ⌘Z and Edit > Undo in the tree undo its last rename, move, or delete
+  // still undoable, latest first, as Finder does.
+  useEffect(() => {
+    const tree = fileTreeRef.current;
+    if (!tree) return;
+    return onEditHistory(tree, (command) => {
+      const undo = command === "undo" ? undoable.current.at(-1) : undefined;
+      undo?.();
+      return undo !== undefined;
+    });
+  }, []);
 
   // In a version, a change that reaches files it does not track asks first,
   // since those files have one copy and the change happens in Main too.

@@ -4,6 +4,7 @@ import { buildMenuTemplate } from "./applicationMenu";
 
 function build(isDev = false, platform: NodeJS.Platform = "linux", canInstallUpdate = false) {
   const sendCommand = vi.fn();
+  const editHistory = vi.fn();
   const stepZoom = vi.fn();
   const openRecentWorkspace = vi.fn();
   const showAbout = vi.fn();
@@ -21,11 +22,20 @@ function build(isDev = false, platform: NodeJS.Platform = "linux", canInstallUpd
     recentWorkspaces,
     canInstallUpdate,
     sendCommand,
+    editHistory,
     stepZoom,
     openRecentWorkspace,
     showAbout,
   });
-  return { template, sendCommand, stepZoom, openRecentWorkspace, recentWorkspaces, showAbout };
+  return {
+    template,
+    sendCommand,
+    editHistory,
+    stepZoom,
+    openRecentWorkspace,
+    recentWorkspaces,
+    showAbout,
+  };
 }
 
 function items(template: MenuItemConstructorOptions[], label: string) {
@@ -65,6 +75,25 @@ describe("application menu template", () => {
       expect(item?.registerAccelerator, label).toBe(false);
     }
   });
+
+  it.each(["darwin", "win32"] as const)(
+    "%s: Edit's Undo and Redo go to edit history with their keys left to the renderer",
+    (platform) => {
+      const { template, editHistory } = build(false, platform);
+      const edit = items(template, "Edit");
+      expect(edit.some((item) => item.role === "undo" || item.role === "redo")).toBe(false);
+      for (const [label, accelerator, command] of [
+        ["Undo", "CommandOrControl+Z", "undo"],
+        ["Redo", "CommandOrControl+Shift+Z", "redo"],
+      ] as const) {
+        const item = edit.find((entry) => entry.label === label);
+        expect(item?.accelerator, label).toBe(accelerator);
+        expect(item?.registerAccelerator, label).toBe(false);
+        (item?.click as () => void)();
+        expect(editHistory).toHaveBeenLastCalledWith(command);
+      }
+    },
+  );
 
   it("devtools is present in dev and absent in packaged builds", () => {
     const roles = (isDev: boolean) => items(build(isDev).template, "View").map((i) => i.role);
@@ -114,6 +143,7 @@ describe("application menu template", () => {
       isDev: false,
       platform: "win32",
       sendCommand: vi.fn(),
+      editHistory: vi.fn(),
       stepZoom: vi.fn(),
       showAbout: vi.fn(),
       createOffers: { write: true, folder: false, collection: false },

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { EDIT_HISTORY_EVENTS } from "../ipc/channels";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import { deferred } from "../testing/deferred";
@@ -609,6 +610,38 @@ describe("a Data Collection's table", () => {
       expect(screen.queryByRole("button", { name: "Undo last edit" })).toBeNull(),
     );
   });
+  it.each([
+    ["Ctrl+Z", (target: HTMLElement) => !fireEvent.keyDown(target, { key: "z", ctrlKey: true })],
+    [
+      "Edit > Undo",
+      (target: HTMLElement) => {
+        const event = new Event(EDIT_HISTORY_EVENTS.undo, { bubbles: true, cancelable: true });
+        act(() => void target.dispatchEvent(event));
+        return event.defaultPrevented;
+      },
+    ],
+  ] as const)(
+    "reverses the last edit with %s among the records, while Undo last edit is offered",
+    async (_how, undo) => {
+      const { invoke } = setup();
+      await screen.findByText("Alice");
+      expect(undo(grid())).toBe(false);
+      type("Name", "Alicia");
+      await screen.findByRole("button", { name: "Undo last edit" });
+      expect(undo(cell("Name"))).toBe(true);
+      await waitFor(() => expect(sent(invoke, edit)).toHaveLength(2));
+      expect(sent(invoke, edit)[1]!.input).toEqual({
+        id: 1,
+        expectedVersion: 3,
+        values: { [name]: "Alice" },
+      });
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Undo last edit" })).toBeNull(),
+      );
+      expect(undo(grid())).toBe(false);
+      expect(sent(invoke, edit)).toHaveLength(2);
+    },
+  );
 });
 
 describe("a Data Collection's record panel and forms", () => {

@@ -158,6 +158,7 @@ import {
 } from "../renderer/workbench/workbenchState";
 import {
   DROP_IMPORT_LIMITS,
+  EDIT_HISTORY_COMMANDS,
   EXPLORER_MENU_COMMANDS,
   IMPORT_SKIP_REASONS,
   IMPORT_SKIPPED_PATH_MAX_CHARS,
@@ -7696,6 +7697,8 @@ export const StepWindowZoomPayload = z
   })
   .strict();
 export type StepWindowZoomPayload = z.infer<typeof StepWindowZoomPayload>;
+
+export const EditHistoryCommand = z.enum(EDIT_HISTORY_COMMANDS);
 
 // Application-menu commands. The menu sends these names and the shell routes
 // them through the same command registry the palette uses — menu items never

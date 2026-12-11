@@ -19,6 +19,8 @@ function sender(id: number) {
       destroyed = true;
     },
     reload: vi.fn(),
+    undo: vi.fn(),
+    redo: vi.fn(),
     once(_event: "destroyed", _listener: () => void) {
       return this;
     },
@@ -193,6 +195,7 @@ describe("registered window IPC", () => {
     expect(h.shell.openExternal).not.toHaveBeenCalled();
     expect(h.rememberChromeTheme).not.toHaveBeenCalled();
     expect(h.stepWindowZoom).not.toHaveBeenCalled();
+    expect(h.first.undo).not.toHaveBeenCalled();
     expect(h.quit).not.toHaveBeenCalled();
     expect(h.launchMarks.snapshot).not.toHaveBeenCalled();
   });
@@ -205,12 +208,26 @@ describe("registered window IPC", () => {
       [CHANNELS.setTitlebarTheme, { theme: "other" }],
       [CHANNELS.stepWindowZoom, { step: "twice" }],
       [CHANNELS.openExternalUrl, { url: 1 }],
+      [CHANNELS.nativeEditHistory, "sideways"],
     ] as const)
       await expect(h.invoke(channel, payload)).rejects.toThrow();
+    expect(h.first.undo).not.toHaveBeenCalled();
+    expect(h.first.redo).not.toHaveBeenCalled();
     expect(h.prepareForRendererReload).not.toHaveBeenCalled();
     expect(h.rememberChromeTheme).not.toHaveBeenCalled();
     expect(h.stepWindowZoom).not.toHaveBeenCalled();
     expect(h.shell.openExternal).not.toHaveBeenCalled();
+  });
+
+  it("runs Chromium's undo or redo in the page that asked", async () => {
+    const h = await harness();
+    h.registerAll();
+    await h.invoke(CHANNELS.nativeEditHistory, "undo");
+    await h.invoke(CHANNELS.nativeEditHistory, "redo", h.second);
+    expect(h.first.undo).toHaveBeenCalledOnce();
+    expect(h.first.redo).not.toHaveBeenCalled();
+    expect(h.second.redo).toHaveBeenCalledOnce();
+    expect(h.second.undo).not.toHaveBeenCalled();
   });
 
   it("reloads only the captured sender after its real session retirement drains", async () => {

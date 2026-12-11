@@ -167,7 +167,8 @@ import {
   useFileComments,
   type CommentAnchor,
 } from "../workbench/fileComments";
-import { CollaborationHistoryInput, sharedBodySequenceHistory } from "./sharedCollaborationHistory";
+import { sharedBodySequenceHistory } from "./sharedCollaborationHistory";
+import { HistoryInput } from "./historyInput";
 import { bodySequencePositions } from "./collabPositions";
 import {
   BODY_CONTAINERS_FIELD,
@@ -339,6 +340,7 @@ const LandingTaskItem = DohcTaskItem.extend({
 });
 const STATIC_EDITOR_EXTENSIONS = [
   RedoKeys,
+  HistoryInput,
   ListConversions,
   MarkdownBulletList,
   MarkdownListItem,
@@ -915,7 +917,6 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
                     identity: `unwritten-note-change:${pathRef.current}`,
                   }),
               }),
-              CollaborationHistoryInput,
               Extension.create({
                 name: "dohcCaretBeforeRemoteChanges",
                 addProseMirrorPlugins: () => [caretBeforeRemoteChanges(collabYDoc!)],

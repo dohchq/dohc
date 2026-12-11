@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { PreloadableFallback, preloadableLazy } from "./preloadableLazy";
+import { onEditHistory } from "./editHistory";
 import {
   AlertTriangle,
   Archive,
@@ -694,6 +695,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   editorRef.current = editor;
   const readingOpenKey = useRef<string | null>(null);
   const pageAnchorRef = useRef<HTMLDivElement | null>(null);
+  const undoByKey = useRef((): boolean => false);
+  const stopUndoKeys = useRef<(() => void) | null>(null);
+  const setPageAnchor = useCallback((node: HTMLDivElement | null) => {
+    pageAnchorRef.current = node;
+    stopUndoKeys.current?.();
+    stopUndoKeys.current = node
+      ? onEditHistory(node, (command) => command === "undo" && undoByKey.current())
+      : null;
+  }, []);
   const openRecordRead = useRef<AbortController | null>(null);
   const draftPanel = useRef<HTMLElement | null>(null);
   // What the person gave the new record in the panel, by field id. A field they have not touched shows a new
@@ -1674,6 +1684,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const formDisabled = draftLocked || resourceBusy;
   // Records that could not load take no changes until a read shows them; Search and Refresh still read again.
   const writeDisabled = disabled || failure !== null;
+  // ⌘Z and Edit > Undo among the records run Undo last edit while the toolbar offers it.
+  undoByKey.current = () => {
+    if (!undo || offline || writeDisabled || queue.size > 0) return false;
+    undoLast();
+    return true;
+  };
   // A new record that leaves the panel returns focus to its opener once that is enabled again, unless the person has moved on.
   const returningFocus = useRef(false);
   useLayoutEffect(() => {
@@ -3109,7 +3125,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       // The table starts at the tabs' line, as a document Collection's does. What stands above or in place of it keeps 12px under the tabs.
     >
       {changeMarksReader}
-      <div ref={pageAnchorRef} className="flex min-h-0 flex-1 flex-col gap-3">
+      <div ref={setPageAnchor} className="flex min-h-0 flex-1 flex-col gap-3">
         {props.rulesNotice ? (
           <div className="shrink-0 px-5 first:pt-3">{props.rulesNotice}</div>
         ) : null}

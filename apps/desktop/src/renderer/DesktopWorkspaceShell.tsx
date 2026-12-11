@@ -79,7 +79,12 @@ import {
   engineStoreRefusalSentence,
   saveOnlyLiveDocuments,
 } from "../ipc/bridgeContract";
-import { DROP_IMPORT_LIMITS, DROP_IMPORT_REFUSALS, isEditorMenuCommand } from "../ipc/channels";
+import {
+  DROP_IMPORT_LIMITS,
+  DROP_IMPORT_REFUSALS,
+  EDIT_HISTORY_EVENTS,
+  isEditorMenuCommand,
+} from "../ipc/channels";
 import {
   isHistoryCatchingUp,
   isLiveEditingRefusal,
@@ -8038,6 +8043,21 @@ function WorkspaceShell(props: {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [commandContext, runCommand, openSettings, reportShellError, undoForEditor]);
+
+  // Edit > Undo that no surface took undoes a History restore, as ⌘Z does.
+  useEffect(() => {
+    const onUndo = (event: Event) => {
+      if (event.defaultPrevented || workspaceStoppedRef.current || hasBlockingModal()) return;
+      const activeUndo = undoForEditor(wbRef.current.activeEditorGroup);
+      if (!activeUndo?.acceptsEvent(event)) return;
+      event.preventDefault();
+      void activeUndo
+        .run()
+        .catch((error) => reportShellError("dohc could not undo the last History restore.", error));
+    };
+    window.addEventListener(EDIT_HISTORY_EVENTS.undo, onUndo);
+    return () => window.removeEventListener(EDIT_HISTORY_EVENTS.undo, onUndo);
+  }, [reportShellError, undoForEditor]);
 
   useEffect(() => {
     return bridge().onMenuCommand((command) => {
