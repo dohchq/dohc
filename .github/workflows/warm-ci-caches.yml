@@ -112,11 +112,12 @@ jobs:
         with:
           tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
       - name: Warm Linux debug engine binary
-        if: matrix.key == 'js-daemon' && (steps.linux-engine-bin.outputs.cache-hit != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
+        if: matrix.key == 'js-daemon' && steps.linux-engine-bin.outputs.cache-hit != 'true'
         run: node scripts/verification/build.mjs --engine-only --no-install
-      - name: Warm js-daemon compiler owner
+      - name: Warm js-daemon target
         if: steps.rust-cache.outputs.cache-hit != 'true' && matrix.key == 'js-daemon'
         run: |
+          cargo build --locked -p dohc-workspace-engine --bin dohc-workspace-engine
           cargo build --locked --release --manifest-path crates/dohc-compiler-owner/Cargo.toml --target x86_64-unknown-linux-gnu --target-dir target
           cargo nextest run --locked --package dohc-compiler-owner --no-run
       - name: Warm engine-archive target

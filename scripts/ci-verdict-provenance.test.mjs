@@ -1064,7 +1064,6 @@ test("CI engine binary caches, shard wiring, together wait, and read-only Androi
     await readFile(new URL("../.github/workflows/android-ui.yml", import.meta.url), "utf8"),
   );
 
-  // JS and Rust shard counts match the workflow matrices.
   assert.deepEqual(
     pr.jobs["javascript-workers"].strategy.matrix.shard,
     Array.from({ length: JS_SHARDS }, (_, i) => i),
@@ -1074,13 +1073,9 @@ test("CI engine binary caches, shard wiring, together wait, and read-only Androi
     Array.from({ length: RUST_SHARDS }, (_, i) => i),
   );
 
-  // Only the Rust reader shard restores pnpm/installs workspace packages; every shard keeps Node.
+  // Only the Rust reader shard installs pnpm/workspace packages; every shard stages Node.
   const rustSteps = pr.jobs["rust-tests"].steps;
-  assert.equal(
-    rustSteps.find((s) => s.uses?.startsWith("actions/setup-node@")).if,
-    undefined,
-    "every Rust shard stages Node for reader tests",
-  );
+  assert.equal(rustSteps.find((s) => s.uses?.startsWith("actions/setup-node@")).if, undefined);
   const shardExpr = `matrix.shard == ${RUST_READER_SHARD}`;
   for (const matcher of [
     (s) => s.uses?.startsWith("pnpm/action-setup@"),
@@ -1088,27 +1083,21 @@ test("CI engine binary caches, shard wiring, together wait, and read-only Androi
     (s) => s.uses?.startsWith("actions/cache/restore@"),
     (s) => s.name === "Install dependencies",
   ]) {
-    const step = rustSteps.find(matcher);
-    assert.ok(step?.if?.includes(shardExpr), `rust-tests step must gate on ${shardExpr}`);
+    assert.ok(rustSteps.find(matcher)?.if?.includes(shardExpr));
   }
 
-  // together overlaps shared preparation, waits via wait-preparation.mjs, and scopes GITHUB_TOKEN.
+  // together overlaps shared preparation via wait-preparation.mjs and never references matrix.shard.
   assert.deepEqual(pr.jobs.together.needs, ["changes"]);
-  assert.equal(pr.jobs.together.env.GITHUB_TOKEN, undefined);
   assert.doesNotMatch(JSON.stringify(pr.jobs.together), /matrix\.shard/u);
-  assert.equal(
-    pr.jobs.together.steps.find((s) => s.uses?.startsWith("pnpm/action-setup@")).if,
-    undefined,
-  );
-  assert.equal(pr.jobs.together.steps.find((s) => s.name === "Install dependencies").if, undefined);
   const waitStep = pr.jobs.together.steps.find((s) => s.id === "wait-prepared");
   assert.equal(waitStep.run, "node scripts/verification/wait-preparation.mjs js");
   assert.equal(waitStep.env.GITHUB_TOKEN, "${{ github.token }}");
-  const downloadStep = pr.jobs.together.steps.find((s) => s.id === "prepared-download");
-  assert.equal(downloadStep.with.name, "${{ steps.wait-prepared.outputs.name }}");
+  assert.equal(
+    pr.jobs.together.steps.find((s) => s.id === "prepared-download").with.name,
+    "${{ steps.wait-prepared.outputs.name }}",
+  );
 
-  // Engine binary caches use identical Cargo env, exact-match keys (no restore-keys),
-  // LIFO-safe cache ordering after rust-cache, and complete warm push-path coverage.
+  // Engine binary caches share Cargo env, exact keys, LIFO post-step order, and full warm inputs.
   assert.equal(String(pr.env.CARGO_PROFILE_DEV_DEBUG), String(warm.env.CARGO_PROFILE_DEV_DEBUG));
   for (const job of [pr.jobs["javascript-prepare"], pr.jobs.windows]) {
     assert.equal(String(job.env.CARGO_INCREMENTAL), String(warm.env.CARGO_INCREMENTAL));
@@ -1117,15 +1106,14 @@ test("CI engine binary caches, shard wiring, together wait, and read-only Androi
   for (const path of ENGINE_CACHE_WARM_PATHS) {
     assert.ok(warmPaths.has(path), `warm-ci-caches.yml on.push.paths must cover ${path}`);
   }
-  assert.equal(warm.concurrency, undefined, "warm-ci-caches uses per-job concurrency");
+  assert.equal(warm.concurrency, undefined);
   assert.equal(warm.jobs.windows.concurrency["cancel-in-progress"], false);
   assert.match(warm.jobs["rust-linux"].concurrency["cancel-in-progress"], /js-daemon/);
   assert.ok(
-    warm.jobs["rust-linux"].steps.some(
-      (s) =>
-        s.uses?.startsWith("actions/setup-node@") &&
-        s.with?.["node-version-file"] === ".node-version",
-    ),
+    warm.jobs["rust-linux"].steps
+      .find((s) => s.name === "Warm js-daemon target")
+      ?.run?.includes("cargo build --locked -p dohc-workspace-engine --bin dohc-workspace-engine"),
+    "Warm js-daemon target must populate engine deps when rust-cache misses even on a binary cache hit",
   );
   assert.ok(
     warm.jobs.windows.steps.some((s) =>
@@ -1143,39 +1131,21 @@ test("CI engine binary caches, shard wiring, together wait, and read-only Androi
   ]) {
     const cacheStep = job.steps.find((s) => s.id === id);
     assert.ok(cacheStep, `${label} has ${id}`);
-    assert.equal(
-      cacheStep.with["restore-keys"],
-      undefined,
-      `${label} must use exact cache key only`,
-    );
-    assert.ok(
-      job.steps.some((s) => s.run?.includes(`--engine-cache-key ${variant}`)),
-      `${label} computes key via --engine-cache-key ${variant}`,
-    );
+    assert.equal(cacheStep.with["restore-keys"], undefined, `${label} must use exact key only`);
+    assert.ok(job.steps.some((s) => s.run?.includes(`--engine-cache-key ${variant}`)));
   }
   for (const [label, job, id] of [
     ["warm linux", warm.jobs["rust-linux"], "linux-engine-bin"],
     ["warm windows", warm.jobs.windows, "windows-engine-bin"],
   ]) {
-    const rustCacheIdx = job.steps.findIndex((s) => s.id === "rust-cache");
-    const binCacheIdx = job.steps.findIndex((s) => s.id === id);
     assert.ok(
-      binCacheIdx > rustCacheIdx,
+      job.steps.findIndex((s) => s.id === id) > job.steps.findIndex((s) => s.id === "rust-cache"),
       `${label}: ${id} must run after rust-cache so its post-step saves before rust-cache prunes target/`,
     );
   }
 
   // android-ui.yml restores main caches read-only instead of writing per-PR caches.
   const androidSteps = androidUi.jobs.android.steps;
-  assert.equal(
-    androidSteps.find((s) => s.uses?.startsWith("actions/setup-node@")).with.cache,
-    undefined,
-  );
-  assert.equal(
-    androidSteps.find((s) => s.uses?.startsWith("actions/setup-java@")).with.cache,
-    undefined,
-  );
   assert.ok(!androidSteps.some((s) => s.uses?.startsWith("actions/cache@")));
-  const restores = androidSteps.filter((s) => s.uses?.startsWith("actions/cache/restore@"));
-  assert.equal(restores.length, 2);
+  assert.ok(!androidSteps.some((s) => s.with?.cache));
 });

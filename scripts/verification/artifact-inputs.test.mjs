@@ -301,10 +301,55 @@ test("engine production fingerprint ignores JS/TS/doc edits and tracks Rust inpu
   }
 });
 
+function stripCfgTestItems(text) {
+  let out = "";
+  let pos = 0;
+  const attr = /^#\[cfg\(test\)\]/gmu;
+  for (let match = attr.exec(text); match; match = attr.exec(text)) {
+    if (match.index < pos) continue;
+    out += text.slice(pos, match.index);
+    let cursor = match.index + match[0].length;
+    while (cursor < text.length && /\s/.test(text[cursor])) cursor++;
+    while (text.startsWith("#[", cursor)) {
+      const end = text.indexOf("]", cursor);
+      if (end < 0) break;
+      cursor = end + 1;
+      while (cursor < text.length && /\s/.test(text[cursor])) cursor++;
+    }
+    const brace = text.indexOf("{", cursor);
+    const semi = text.indexOf(";", cursor);
+    if (semi >= 0 && (brace < 0 || semi < brace)) {
+      pos = semi + 1;
+    } else if (brace >= 0) {
+      let depth = 0;
+      let i = brace;
+      for (; i < text.length; i++) {
+        if (text[i] === "{") depth++;
+        else if (text[i] === "}") {
+          depth--;
+          if (depth === 0) {
+            i++;
+            break;
+          }
+        }
+      }
+      pos = i;
+    } else {
+      pos = text.length;
+    }
+    attr.lastIndex = pos;
+  }
+  return out + text.slice(pos);
+}
+
 test("production Rust sources stay inside crates and vendor with no build scripts", () => {
-  const buildScripts = execFileSync("git", ["ls-files", "crates/**/build.rs"], {
-    encoding: "utf8",
-  })
+  const buildScripts = execFileSync(
+    "git",
+    ["ls-files", "crates/**/build.rs", "vendor/**/build.rs"],
+    {
+      encoding: "utf8",
+    },
+  )
     .trim()
     .split(/\r?\n/)
     .filter(Boolean);
@@ -320,12 +365,13 @@ test("production Rust sources stay inside crates and vendor with no build script
   const external = [];
   for (const file of sources) {
     if (/(?:^|\/)(?:tests|__tests__)\/|(?:^|\/)tests\.rs$|_tests\.rs$/u.test(file)) continue;
-    const text = readFileSync(file, "utf8");
-    const testStart = text.search(/#\[cfg\(test\)\]/u);
-    const production = testStart >= 0 ? text.slice(0, testStart) : text;
+    const production = stripCfgTestItems(readFileSync(file, "utf8"));
     for (const match of production.matchAll(/include_(?:str|bytes)!\s*\(\s*"([^"]+)"/gu)) {
       const target = join(dirname(file), match[1]).replaceAll("\\", "/");
-      if (!target.startsWith("crates/") && !target.startsWith("vendor/")) {
+      if (
+        (!target.startsWith("crates/") && !target.startsWith("vendor/")) ||
+        /(?:^|\/)(?:tests|__tests__|testing|e2e)\//u.test(target)
+      ) {
         external.push(`${file} -> ${target}`);
       }
     }
