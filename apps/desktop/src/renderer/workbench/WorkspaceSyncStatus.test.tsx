@@ -11,7 +11,11 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
-function renderStatus(props: { syncStatus: SyncStatusResult | null; failedSaves?: number }) {
+function renderStatus(props: {
+  syncStatus: SyncStatusResult | null;
+  failedSaves?: number;
+  ended?: boolean;
+}) {
   return render(<WorkspaceSyncStatus failedSaves={0} {...props} />);
 }
 
@@ -88,6 +92,16 @@ describe("sync status surface", () => {
     renderStatus({
       syncStatus: { ...syncState("synced"), workspaceFolderMissing: true },
       failedSaves: 2,
+    });
+    expect(screen.getByTestId("sync-status").textContent).toBe("Folder missing");
+    expect(dotOf()).toBe("attention");
+    expect(worded()).toBe(true);
+  });
+
+  it("says the folder is missing over a share that ended", () => {
+    renderStatus({
+      syncStatus: { ...syncState("synced"), workspaceFolderMissing: true },
+      ended: true,
     });
     expect(screen.getByTestId("sync-status").textContent).toBe("Folder missing");
     expect(dotOf()).toBe("attention");

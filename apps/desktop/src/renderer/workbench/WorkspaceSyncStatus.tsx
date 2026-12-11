@@ -278,24 +278,27 @@ export function WorkspaceSyncStatus({
                   : undefined;
   const description =
     (shownLabel === label || folderMissing ? stateDescription : undefined) ?? shownLabel;
-  const dot: DotKind = ended
-    ? "off"
-    : folderMissing || saveFailed || syncStatus?.updateRequired || otherAccount
-      ? "attention"
-      : busy
-        ? "ring"
-        : notRunning
-          ? "attention"
-          : syncedAtMs
-            ? "synced"
-            : state
-              ? SYNC_DOT[state]
-              : phase === "stalled"
-                ? "stalled"
-                : "waiting";
+  const dot: DotKind = folderMissing
+    ? "attention"
+    : ended
+      ? "off"
+      : saveFailed || syncStatus?.updateRequired || otherAccount
+        ? "attention"
+        : busy
+          ? "ring"
+          : notRunning
+            ? "attention"
+            : syncedAtMs
+              ? "synced"
+              : state
+                ? SYNC_DOT[state]
+                : phase === "stalled"
+                  ? "stalled"
+                  : "waiting";
   // A state that needs the person, waits on the person to connect, or has
   // waited too long says so in words beside the mark.
-  const worded = !ended && (dot === "attention" || dot === "off" || dot === "stalled");
+  const worded =
+    folderMissing || (!ended && (dot === "attention" || dot === "off" || dot === "stalled"));
   const labelClass = worded ? "max-[1100px]:sr-only" : "sr-only";
   // Nothing here fixes an ended membership or another signed-in account.
   const action =

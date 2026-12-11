@@ -642,18 +642,27 @@ export function createWorkspaceActivity(
         return statusFor(workspace, state);
       }
       // The folder itself can go (deleted, moved to the Trash, or renamed
-      // outside dohc) without a watcher event, so a timer checks it.
-      const checkFolder = () =>
-        void stat(workspace.rootPath)
-          .then(
-            (stats) => stats.isDirectory(),
-            (error: NodeJS.ErrnoException) => error.code !== "ENOENT" && error.code !== "ENOTDIR",
-          )
-          .then((present) => {
-            if (state.entry !== entry || entry.folderMissing === !present) return;
-            entry.folderMissing = !present;
-            notify({ workspaceId: workspace.workspaceId });
-          });
+      // outside dohc) without a watcher event, so a timer checks it. The next
+      // check waits for this one, so a hung network folder piles none up.
+      const checkFolderLater = (): void => {
+        const timer = setTimeout(() => {
+          if (state.entry !== entry) return;
+          void stat(workspace.rootPath)
+            .then(
+              (stats) => stats.isDirectory(),
+              (error: NodeJS.ErrnoException) => error.code !== "ENOENT" && error.code !== "ENOTDIR",
+            )
+            .then((present) => {
+              if (state.entry !== entry) return;
+              if (entry.folderMissing !== !present) {
+                entry.folderMissing = !present;
+                notify({ workspaceId: workspace.workspaceId });
+              }
+              checkFolderLater();
+            });
+        }, options.folderCheckMs ?? 2_000);
+        timer.unref?.();
+      };
       entry.handle = options.observationFor(workspace, {
         facts(facts) {
           if (state.entry !== entry && state.entry !== null) return;
@@ -705,11 +714,7 @@ export function createWorkspaceActivity(
           notify({ workspaceId: workspace.workspaceId });
         },
       });
-      const folderTimer = setInterval(() => {
-        if (state.entry === entry) checkFolder();
-        else clearInterval(folderTimer);
-      }, options.folderCheckMs ?? 2_000);
-      folderTimer.unref?.();
+      checkFolderLater();
       // Startup reconciliation claims its capture-chain slot here, in the same
       // synchronous turn as the watcher start: a batch that settles inside the
       // ready race below would otherwise take the first slot, and
