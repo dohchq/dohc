@@ -891,27 +891,26 @@ function PublicationDialog(
     preparing.current = mine;
     setCandidateState("loading");
     try {
-      if (stageIsland) {
-        const staged = await api.publishOwnerApp({
-          action: "stage",
-          workspaceId: props.workspaceId,
-          appRoot: props.appRoot,
-        });
+      // An app whose Collection is new answers prepareLocal with a staged review, which creates the Collection.
+      const result = await api.publishOwnerApp(
+        stageIsland
+          ? { action: "stage", workspaceId: props.workspaceId, appRoot: props.appRoot }
+          : {
+              action: "prepareLocal",
+              workspaceId: props.workspaceId,
+              appRoot: props.appRoot,
+              versionId,
+            },
+      );
+      if (result.kind === "staged" && result.stage.appRoot === props.appRoot) {
         if (!alive.current || mine !== request.current) return;
-        if (staged.kind !== "staged") throw new Error("dohc could not prepare this app.");
         // One render shows the staged review, so this effect never stages twice.
         setLocalReview((value) =>
-          value.status === "ready" ? { ...value, staged: staged.stage } : value,
+          value.status === "ready" ? { ...value, staged: result.stage } : value,
         );
         setCandidateState("idle");
         return;
       }
-      const result = await api.publishOwnerApp({
-        action: "prepareLocal",
-        workspaceId: props.workspaceId,
-        appRoot: props.appRoot,
-        versionId,
-      });
       const fresh = alive.current && mine === request.current;
       if (
         !fresh ||

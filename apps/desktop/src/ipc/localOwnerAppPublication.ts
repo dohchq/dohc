@@ -61,6 +61,16 @@ export function localReview(
   return source.sourceRevision === approval.sourceRevision ? "approved" : "changed";
 }
 
+// A Collection the app binds that no one has created yet. Only a staged review creates it.
+function collectionNotSetUp(error: unknown): boolean {
+  return (
+    (error instanceof JournalError &&
+      error.code === "conflict" &&
+      error.message === "This Collection is not set up yet.") ||
+    isDatasetServerNotFound(error)
+  );
+}
+
 export function createLocalOwnerAppPublicationHandler<
   Workspace extends { workspaceId: string; rootPath?: string; attachmentId?: symbol },
   Operation extends {
@@ -304,13 +314,7 @@ export function createLocalOwnerAppPublicationHandler<
               if (!local.approvedArtifacts) return null;
               return local.approvedArtifacts(datasetId);
             } catch (error) {
-              if (
-                (error instanceof JournalError &&
-                  error.code === "conflict" &&
-                  error.message === "This Collection is not set up yet.") ||
-                isDatasetServerNotFound(error)
-              )
-                return null;
+              if (collectionNotSetUp(error)) return null;
               throw error;
             }
           },
@@ -584,16 +588,18 @@ export function createLocalOwnerAppPublicationHandler<
     preparing.add(callerKey);
     try {
       const datasets = new Map<string, { revision: DatasetRevision; schemaSql: string }>();
+      let newCollection = false;
       const loadApprovedDataset = async (datasetId: string) => {
         if (!deps.approvedArtifacts)
           throw new Error(
             "This app's Collection is unavailable. Open the Collection and try again.",
           );
-        const approved = await deps.approvedArtifacts(
-          operation.workspace,
-          datasetId,
-          operation.signal,
-        );
+        const approved = await deps
+          .approvedArtifacts(operation.workspace, datasetId, operation.signal)
+          .catch((error: unknown) => {
+            newCollection ||= collectionNotSetUp(error);
+            throw error;
+          });
         current();
         if (!approved.active) throw new Error("This Collection is unavailable on this device.");
         datasets.set(datasetId, approved);
@@ -665,35 +671,55 @@ export function createLocalOwnerAppPublicationHandler<
       };
       const capture = storedHistory ? null : await deps.flushCapture(operation.workspace);
       if (capture) current();
+      // An app whose Collection is new reviews and creates it as a staged review, as `stage` does. Staged reviews
+      // live on Main under the workspace's root, and never for Personal apps.
+      const stageable =
+        !storedHistory && versionId === "main" && !deps.appSource && !!operation.workspace.rootPath;
       const prepared = storedHistory
         ? await rebindHistory(storedHistory)
-        : await deps.withAdapter(operation.workspace, (adapter) =>
-            prepareLocalAppPublication(
-              { ...(input as Extract<typeof input, { action: "prepareLocal" }>), versionId },
-              {
-                adapter: appSource(adapter),
-                datasetAdapter: adapter,
-                signal: operation.signal,
-                assertCurrent: current,
-                compile: deps.compile,
-                deferredWrites: capture!.deferredWrites,
-                ...(deps.datasetCapability
-                  ? {
-                      resolveDatasetCapability: (reference, datasetId, alias) =>
-                        deps.datasetCapability!(
-                          operation.workspace,
-                          reference,
-                          datasetId,
-                          alias,
-                          operation.signal,
-                        ),
-                    }
-                  : {}),
-                resolveDatasetRevision: (binding) => loadApprovedDataset(binding.datasetId),
-              },
-            ),
-          );
+        : await deps
+            .withAdapter(operation.workspace, (adapter) =>
+              prepareLocalAppPublication(
+                { ...(input as Extract<typeof input, { action: "prepareLocal" }>), versionId },
+                {
+                  adapter: appSource(adapter),
+                  datasetAdapter: adapter,
+                  signal: operation.signal,
+                  assertCurrent: current,
+                  compile: deps.compile,
+                  deferredWrites: capture!.deferredWrites,
+                  ...(deps.datasetCapability
+                    ? {
+                        resolveDatasetCapability: (reference, datasetId, alias) =>
+                          deps.datasetCapability!(
+                            operation.workspace,
+                            reference,
+                            datasetId,
+                            alias,
+                            operation.signal,
+                          ),
+                      }
+                    : {}),
+                  resolveDatasetRevision: (binding) => loadApprovedDataset(binding.datasetId),
+                },
+              ),
+            )
+            .catch(async (error: unknown) => {
+              current();
+              if (!newCollection || !stageable) throw error;
+              return { staged: true as const };
+            });
       current();
+      if (prepared && "staged" in prepared) {
+        preparing.delete(callerKey);
+        return handle(
+          { action: "stage", workspaceId, appRoot },
+          callerKey,
+          operation,
+          attribution,
+          fromWindow,
+        );
+      }
       if (!prepared)
         throw new Error("dohc could not capture this app. Restart dohc and try again.");
       const candidate = prepared.candidate;

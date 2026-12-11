@@ -627,6 +627,59 @@ describe("owner app publication", () => {
       expect(api.openExternalUrl).not.toHaveBeenCalled();
     });
 
+    it("shows the staged review when the app's Collection is new, and approves it with the Collection", async () => {
+      const stage = {
+        stageId: "00000000-0000-4000-8000-000000000009",
+        appRoot: "trip",
+        reviewDigest: "d".repeat(64),
+        createdAtMs: 1,
+        sourceRevision: checkedSource.sourceRevision,
+        sourcePaths: checkedSource.sourcePaths,
+        likelySecrets: [],
+        collections: [
+          {
+            datasetId: "00000000-0000-4000-8000-00000000000a",
+            name: "Trips",
+            datasetPath: "trip/data/trips",
+            action: "create" as const,
+            targetRevision: 1,
+            targetRevisionSha256: "e".repeat(64),
+            applied: false,
+          },
+        ],
+        capabilities: [],
+        externalNetwork: true as const,
+      } satisfies StagedSummary;
+      const answers = local();
+      api.publishOwnerApp.mockImplementation(async (request) => {
+        if (request.action === "prepareLocal") return { kind: "staged", stage };
+        if (request.action === "approveStaged")
+          return { ...published, publicationId: localRow.publicationId, local: true };
+        return answers(request);
+      });
+      renderLocal();
+      await openLocal();
+      expect(await screen.findByText("Review 1 new Collection and approve this app.")).toBeTruthy();
+      expect(within(screen.getByTestId("staged-app-collections")).getByText("Trips")).toBeTruthy();
+      expect(screen.queryByText(/could not prepare this app/)).toBeNull();
+      const approve = screen.getByTestId("staged-app-approve") as HTMLButtonElement;
+      await waitFor(() => expect(approve.disabled).toBe(false));
+      // One preparation answered with the staged review, and nothing staged it again.
+      expect(actions("prepareLocal")).toHaveLength(1);
+      expect(actions("stage")).toEqual([]);
+      await userEvent.setup().click(approve);
+      await waitFor(() =>
+        expect(actions("approveStaged")).toEqual([
+          expect.objectContaining({
+            action: "approveStaged",
+            workspaceId: "ws-trip",
+            stageId: stage.stageId,
+            reviewDigest: stage.reviewDigest,
+          }),
+        ]),
+      );
+    });
+
     it("marks newly added fields when changed source widens createFields on an existing operation", async () => {
       const restrictedSubmit = {
         ...submitOperation,

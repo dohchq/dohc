@@ -12,6 +12,7 @@ import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createTestScratch } from "../workspaces/testTemp";
 import { createLocalStagedApps } from "../workspaces/localStagedApps";
+import { JournalError } from "@dohc/app-backend-runtime/journal";
 
 vi.mock("../workspaces/ownerAppPublication", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../workspaces/ownerAppPublication")>();
@@ -382,6 +383,49 @@ describe("local app publication review", () => {
         operation,
       ),
     ).toMatchObject({ review: "approved", staged: stage });
+  });
+  it("answers a first review of an app whose Collection is new with the staged review that creates it", async () => {
+    const h = harness();
+    const stage = {
+      stageId: "00000000-0000-4000-8000-000000000009",
+      appRoot: "app",
+      reviewDigest: hash,
+      createdAtMs: 1,
+      sourceRevision: hash,
+      sourcePaths: ["app/main.ts"],
+      likelySecrets: [],
+      collections: [],
+      capabilities: [],
+      externalNetwork: true as const,
+    };
+    vi.mocked(prepareLocalAppPublication).mockImplementation(async (_input, deps) => {
+      await deps.resolveDatasetRevision!({ datasetId: capability.datasetId } as never);
+      throw new Error("Expected the Collection lookup to fail.");
+    });
+    const notSetUp = new JournalError("conflict", "This Collection is not set up yet.");
+    const approvedArtifacts = vi.fn(async () => {
+      throw notSetUp;
+    });
+    const stageApp = vi.fn(async () => stage);
+    vi.mocked(createLocalStagedApps).mockReturnValue({ stage: stageApp } as never);
+    const handler = createLocalOwnerAppPublicationHandler({
+      datasetForWorkspace: h.datasetForWorkspace,
+      approvedArtifacts,
+      launchLocalDataset: h.launchLocalDataset,
+      flushCapture: h.flushCapture,
+      withAdapter: async (_workspace, work) => work(versionAdapter()),
+      compile: vi.fn(),
+    });
+    const prepareLocal = { action: "prepareLocal", workspaceId: "w", appRoot: "app" } as const;
+    const rooted = { ...h.operation, workspace: { workspaceId: "w", rootPath: "unused" } };
+    expect(await handler(prepareLocal, "caller", rooted, null, true)).toEqual({
+      kind: "staged",
+      stage,
+    });
+    expect(stageApp).toHaveBeenCalledOnce();
+    // Without a workspace folder to keep a staged review in, the error stands.
+    await expect(handler(prepareLocal, "caller", h.operation, null, true)).rejects.toBe(notSetUp);
+    expect(stageApp).toHaveBeenCalledOnce();
   });
   it("reads no staged review for a Personal app", async () => {
     const h = harness();
