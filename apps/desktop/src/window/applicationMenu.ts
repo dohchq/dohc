@@ -50,6 +50,9 @@ export function buildMenuTemplate(options: {
   // from the rule its handlers ask. File disables the rest, as Help disables
   // Restart to update, so no item answers a click with nothing.
   createOffers?: CreateOffers;
+  // False when the focused window shows no workspace (first run, Manage
+  // workspaces), which answers only the commands that need none.
+  workspaceOpen?: boolean;
   sendCommand: (window: BrowserWindow | undefined, command: MenuCommand) => void;
   // Edit > Undo and Redo, for whatever has focus.
   editHistory: (command: EditHistoryCommand) => void;
@@ -61,6 +64,11 @@ export function buildMenuTemplate(options: {
   showAbout: () => void;
 }): MenuItemConstructorOptions[] {
   const isMac = options.platform === "darwin";
+  // What a window without the workspace shell answers (appMenuCommands.ts).
+  // On macOS, Close tab closes that window.
+  const answeredWithoutWorkspace = (name: MenuCommand) =>
+    ["check-updates", "install-update", "toggle-theme", "open-workspace"].includes(name) ||
+    (isMac && name === "close-tab");
   // keys: false shows a command a second time without its accelerators,
   // which macOS would otherwise register a second time.
   const command = (
@@ -70,7 +78,7 @@ export function buildMenuTemplate(options: {
     const accelerators = keys ? shortcutAccelerators(name, options.platform) : [];
     return (accelerators.length ? accelerators : [undefined]).map((accelerator, index) => ({
       label: index > 0 ? label + " (alternate)" : label,
-      enabled,
+      enabled: enabled && (options.workspaceOpen !== false || answeredWithoutWorkspace(name)),
       ...(index > 0 ? { visible: false } : {}),
       ...(accelerator ? { accelerator } : {}),
       ...(accelerator && !["main", "native"].includes(SHORTCUTS[name as ShortcutId]?.owner)

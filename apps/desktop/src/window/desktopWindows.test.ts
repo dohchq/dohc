@@ -532,6 +532,37 @@ describe("desktop native menus", () => {
     expect(creates()).toEqual([true, false, false, true]);
   });
 
+  it("disables what needs a workspace while the focused window has none open", async () => {
+    const f = fixture();
+    const first = new Window();
+    f.windows.trackWorkspaceWindow(first.native);
+    f.setFocused(first);
+    f.windows.refreshApplicationMenuOffers();
+    expect(item(f, "File", "New page").enabled).toBe(false);
+    expect(item(f, "File", "Open workspace folder…").enabled).toBe(true);
+
+    await f.sessions.open(
+      first.webContents.native,
+      { workspaceId: "a", attachmentId: Symbol("a") },
+      "document",
+    );
+    f.windows.refreshApplicationMenuOffers();
+    expect(item(f, "File", "New page").enabled).toBe(true);
+  });
+
+  it("enables what needs a workspace once the last window without one closes", () => {
+    const f = fixture("darwin");
+    const only = new Window();
+    f.windows.trackWorkspaceWindow(only.native);
+    f.setFocused(only);
+    f.windows.refreshApplicationMenuOffers();
+    expect(item(f, "File", "New page").enabled).toBe(false);
+
+    f.setFocused(undefined);
+    only.emit("closed");
+    expect(item(f, "File", "New page").enabled).toBe(true);
+  });
+
   it("keeps isolated test workspaces out of native recents while refreshing its own menu", () => {
     const f = fixture();
     f.dependencies.process.argv.push("--dohc-isolated-test");
