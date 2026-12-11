@@ -83,6 +83,20 @@ export const isEmptyValue = (value: RecordValue | undefined) =>
   value === "" ||
   (Array.isArray(value) && value.length === 0);
 
+/** A relation's values: the records the server placed, which show as links, and any other value, shown as text. */
+export function splitRelation(
+  value: RecordValue | undefined,
+  paths: Readonly<Record<string, string>>,
+): { linked: string[]; unlinked: RecordValue[] } {
+  const linked: string[] = [];
+  const unlinked: RecordValue[] = [];
+  for (const item of Array.isArray(value) ? value : [value]) {
+    if (typeof item === "string" && Object.hasOwn(paths, item)) linked.push(item);
+    else if (!isEmptyValue(item)) unlinked.push(item!);
+  }
+  return { linked, unlinked };
+}
+
 function compareValues(a: RecordValue, b: RecordValue): number {
   if (typeof a === "number" && typeof b === "number") return a - b;
   if (typeof a === "boolean" && typeof b === "boolean") return Number(a) - Number(b);
@@ -163,7 +177,10 @@ export function filterChoices(
   }
   return [
     ...[...ids]
-      .map((id) => ({ label: relationLabels[id] ?? id, value: id }))
+      .map((id) => ({
+        label: Object.hasOwn(relationLabels, id) ? relationLabels[id]! : id,
+        value: id,
+      }))
       .sort((a, b) => a.label.localeCompare(b.label)),
     empty,
   ];

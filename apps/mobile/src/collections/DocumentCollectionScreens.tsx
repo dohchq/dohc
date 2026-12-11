@@ -58,6 +58,7 @@ import {
   phoneViews,
   shownType,
   sortRecords,
+  splitRelation,
   toJsonKeyLabels,
   viewKeyOf,
   viewReadsAll,
@@ -356,13 +357,15 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   useEffect(scrollToToday);
   const pickView = useCallback(
     (next: PhoneView) => {
+      // The view showing stays as it is: its list doesn't lay out again to scroll.
+      if (view && viewKeyOf(next) === viewKeyOf(view)) return;
       scrollsToToday.current = true;
       laidOut.current = false;
       viewKeyRef.current = viewKeyOf(next);
       setViewKey(viewKeyRef.current);
       if (viewReadsAll(next)) readRest();
     },
-    [readRest],
+    [view, readRest],
   );
   const filterable = useMemo(() => filterFields(collection?.fields ?? []), [collection]);
   const setShownFilter = (next: RecordFilter | null) => {
@@ -676,10 +679,14 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
             ? { initialNumToRender: shownRecords.length + sections.list.length * 2 }
             : {})}
           onContentSizeChange={() => {
+            // Days laid out mid-read are not all the days: today is scrolled to once the read's days are.
+            if (reading !== null) return;
             laidOut.current = true;
             scrollToToday();
           }}
-          onScrollToIndexFailed={() => undefined}
+          onScrollToIndexFailed={() => {
+            scrollsToToday.current = true;
+          }}
           {...listProps}
         />
       ) : (
@@ -772,14 +779,10 @@ const DocumentRecordRow = memo(function DocumentRecordRow(props: {
   for (const field of fields) {
     let value = record.values[field.name];
     if (field.relation) {
-      // A record the server placed shows as a link; any other value stays in the row's text.
-      const unlinked: RecordValue[] = [];
-      for (const id of Array.isArray(value) ? value : [value]) {
-        if (typeof id !== "string" || !Object.hasOwn(paths, id)) {
-          if (id !== undefined) unlinked.push(id);
-        } else if (links.length < ROW_LINKS && !links.some((link) => link.id === id))
+      const { linked, unlinked } = splitRelation(value, paths);
+      for (const id of linked)
+        if (links.length < ROW_LINKS && !links.some((link) => link.id === id))
           links.push({ id, label: labels[id] ?? id, path: paths[id]! });
-      }
       value = unlinked;
     }
     if (details.length === 2) continue;

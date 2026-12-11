@@ -13,6 +13,7 @@ import {
   filterRecords,
   phoneViews,
   sortRecords,
+  splitRelation,
   viewReadsAll,
 } from "./documentViews";
 
@@ -191,6 +192,32 @@ describe("filterRecords and filterChoices", () => {
       { label: "Zeta", value: "rec_p1" },
       { label: "Empty", value: null },
     ]);
+  });
+
+  it("names a value written by hand as itself, even one an object inherits", () => {
+    const written = [record("one", { Project: ["toString", "Acme"] })];
+    expect(filterChoices(project, written, {})).toEqual([
+      { label: "Acme", value: "Acme" },
+      { label: "toString", value: "toString" },
+      { label: "Empty", value: null },
+    ]);
+  });
+});
+
+describe("splitRelation", () => {
+  const paths = { rec_p1: "Projects/Apollo.md" };
+
+  it("links the records the server placed and keeps any other value as text", () => {
+    expect(splitRelation(["rec_p1", "Acme", "toString"], paths)).toEqual({
+      linked: ["rec_p1"],
+      unlinked: ["Acme", "toString"],
+    });
+    expect(splitRelation("rec_p1", paths)).toEqual({ linked: ["rec_p1"], unlinked: [] });
+  });
+
+  it("leaves out an empty value, so a cleared relation shows nothing", () => {
+    for (const value of [null, undefined, "", [null], [""], []])
+      expect(splitRelation(value, paths)).toEqual({ linked: [], unlinked: [] });
   });
 });
 
