@@ -112,25 +112,57 @@ export function resolveWorkspaceImageSrc(context: ImageSrcContext, src: string):
 // `getContext` may return null (serialization / non-desktop consumers that have
 // no workspace/document context): the src then renders as the raw stored path,
 // exactly as the default renderHTML would, so nothing breaks off the desktop.
+//
+// An image that fails to load, or that the resolver blocks, shows a placeholder
+// naming the path as the page writes it, instead of the browser's broken-image
+// icon, so the person can see which file to restore or which link to fix.
 export function makeImageNodeView(
   getContext: () => ImageSrcContext | null,
 ): (node: ProseMirrorNode) => NodeView {
   return (node) => {
+    const dom = document.createElement("span");
+    dom.className = "dohc-editor-image";
     const img = document.createElement("img");
-    img.className = "dohc-editor-image";
+    const missing = document.createElement("span");
+    missing.className = "dohc-editor-image-missing";
+    const reason = document.createElement("span");
+    const path = document.createElement("span");
+    path.className = "dohc-editor-image-path";
+    missing.append(reason, path);
+    dom.append(img);
+
+    const show = (why: string | null): void => {
+      if (why === null) {
+        missing.remove();
+        img.hidden = false;
+        return;
+      }
+      reason.textContent = why;
+      img.hidden = true;
+      dom.append(missing);
+    };
+    img.addEventListener("load", () => show(null));
+    img.addEventListener("error", () => show("dohc could not load this image"));
 
     const apply = (current: ProseMirrorNode): void => {
       const src = String(current.attrs.src ?? "");
       const context = getContext();
       const resolved = context ? resolveWorkspaceImageSrc(context, src) : src;
+      path.textContent = src;
       // A blocked (or empty) src means NO src attribute — not `src=""`, which
       // browsers resolve to the page's own URL and re-request. Nothing is
       // fetched; the node's attrs (the canonical markdown path) are untouched,
       // so the escaping link still round-trips losslessly into the .md.
       if (resolved.length === 0) {
         img.removeAttribute("src");
-      } else {
+        show(
+          src.trim().length === 0
+            ? "This image has no path"
+            : "This image is outside the workspace",
+        );
+      } else if (img.getAttribute("src") !== resolved) {
         img.setAttribute("src", resolved);
+        show(null);
       }
       img.setAttribute("alt", String(current.attrs.alt ?? ""));
       const title = current.attrs.title;
@@ -144,18 +176,18 @@ export function makeImageNodeView(
     apply(node);
 
     return {
-      dom: img,
+      dom,
       update(updated) {
         if (updated.type.name !== "image") return false;
         apply(updated);
         return true;
       },
-      // The <img> DOM is entirely author-managed: we set src/alt/title in
-      // `apply`, and the browser mutates it further while decoding. Without
-      // this, ProseMirror's DOM observer treats those mutations as user edits
-      // and tries to read them back into the atom — which resets the selection
-      // or throws (no editor-level error boundary → a white-screen "crash").
-      // The sibling math node view guards the same way.
+      // The DOM is entirely author-managed: we set src/alt/title and the
+      // placeholder in `apply`, and the browser mutates the <img> further while
+      // decoding. Without this, ProseMirror's DOM observer treats those
+      // mutations as user edits and tries to read them back into the atom —
+      // which resets the selection or throws (no editor-level error boundary →
+      // a white-screen "crash"). The sibling math node view guards the same way.
       ignoreMutation() {
         return true;
       },
