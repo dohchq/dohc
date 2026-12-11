@@ -246,11 +246,12 @@ export function createLocalDatasetApps(options: {
   }
   const api = {
     current,
-    collectionForTable(
+    async collectionForTable(
       publicationId: string,
       authorityRevision: number,
       input: AppOpenCollectionRequest,
-    ): string | null {
+      _signal: AbortSignal,
+    ): Promise<string | null> {
       if (options.preview) return null;
       const { capabilities } = current(publicationId, authorityRevision);
       const cap = selectDatasetCapability(capabilities, input.dataset);

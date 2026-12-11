@@ -2043,6 +2043,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
             serverApps().request(publicationId, action, body, signal),
           owner: (datasetId, route, body, signal) =>
             serverApps().owner(datasetId, route, body, signal),
+          describe: (datasetId, signal) => serverApps().describe(datasetId, signal),
         },
       });
       const serverApps = () => {

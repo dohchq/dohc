@@ -8094,21 +8094,14 @@ async function serverHomeFor(
 function serverCollectionsTransport(workspaceId: string): ServerCollectionsTransport | null {
   const entry = findWorkspace(workspaceId);
   if (!entry || !collectionsServer(entry)) return null;
-  const post = async (path: string, body: unknown, signal?: AbortSignal, bytes?: Uint8Array) => {
+  const send = async (path: string, signal: AbortSignal | undefined, init: RequestInit) => {
     const { credentials, credentialGeneration } = await remoteForWorkspace(entry, {
       allowPaused: true,
     });
     if (!credentials.relayUrl) throw new Error("Sign in to the server this workspace uses.");
     const host = new URL(credentials.relayUrl).host;
     const value = await relayShareJsonWithCredentials<unknown>(credentials, path, {
-      method: "POST",
-      headers: bytes
-        ? {
-            "content-type": "application/octet-stream",
-            "x-dohc-app-meta": encodeURIComponent(JSON.stringify(body)),
-          }
-        : { "content-type": "application/json" },
-      body: bytes ? (bytes as Uint8Array<ArrayBuffer>) : JSON.stringify(body),
+      ...init,
       redirect: "error",
       ...(signal ? { signal } : {}),
     }).catch((error: unknown) => {
@@ -8123,7 +8116,21 @@ function serverCollectionsTransport(workspaceId: string): ServerCollectionsTrans
       throw new Error("Your server session changed. Try again.");
     return value;
   };
-  return createServerCollectionsTransport(workspaceId, post);
+  return createServerCollectionsTransport(
+    workspaceId,
+    (path, body, signal, bytes) =>
+      send(path, signal, {
+        method: "POST",
+        headers: bytes
+          ? {
+              "content-type": "application/octet-stream",
+              "x-dohc-app-meta": encodeURIComponent(JSON.stringify(body)),
+            }
+          : { "content-type": "application/json" },
+        body: bytes ? (bytes as Uint8Array<ArrayBuffer>) : JSON.stringify(body),
+      }),
+    (path, signal) => send(path, signal, { method: "GET" }),
+  );
 }
 function ownerAppCopyFor(
   workspace: { workspaceId: string; rootPath: string },

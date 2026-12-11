@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
@@ -15,6 +15,7 @@ import { markDatasetServerNotFound } from "../ipc/errorWords";
 import { compileClosedApp } from "./closedAppCompiler";
 import { generateDatasetFormSources } from "./datasetFormGenerator";
 import { createLocalDatasetHost } from "./localDatasetHost";
+import { createLocalAppLaunchHost } from "./localAppLaunch";
 import { prepareLocalAppPublication } from "./ownerAppPublication";
 import { sendCollectionsUp } from "./collectionMove";
 import { createServerCollectionsTransport, type ServerOwnerDatasetCopy } from "./serverDatasetApps";
@@ -56,58 +57,71 @@ async function computerWithApp(latencyMs = 0) {
     late?: (trip: string) => Promise<void>;
   } = {};
   const deliveries: Array<Promise<unknown>> = [];
-  const server = createServerCollectionsTransport("w", async (path, body, signal, bytes) => {
-    const trip = path.replace(/^\/sync\/w\/[^/]+\/[^/]+\//, "");
-    trips.push(trip);
-    const lookup = gate.lookup?.(trip);
-    if (lookup) {
-      deliveries.push(lookup);
-      await lookup;
-    }
-    if (latencyMs) await new Promise((resolve) => setTimeout(resolve, latencyMs));
-    // As main's transport sends it: an upload's bytes as the body, after their metadata.
-    const send = (signal?: AbortSignal) =>
-      fetch(`${relay.origin}${path}`, {
-        method: "POST",
-        headers: {
-          authorization: "Bearer owner",
-          ...(bytes
-            ? {
-                "content-type": "application/octet-stream",
-                "x-dohc-app-meta": encodeURIComponent(JSON.stringify(body)),
-              }
-            : { "content-type": "application/json" }),
-        },
-        body: bytes ? new Uint8Array(bytes) : JSON.stringify(body),
+  const server = createServerCollectionsTransport(
+    "w",
+    async (path, body, signal, bytes) => {
+      const trip = path.replace(/^\/sync\/w\/[^/]+\/[^/]+\//, "");
+      trips.push(trip);
+      const lookup = gate.lookup?.(trip);
+      if (lookup) {
+        deliveries.push(lookup);
+        await lookup;
+      }
+      if (latencyMs) await new Promise((resolve) => setTimeout(resolve, latencyMs));
+      // As main's transport sends it: an upload's bytes as the body, after their metadata.
+      const send = (signal?: AbortSignal) =>
+        fetch(`${relay.origin}${path}`, {
+          method: "POST",
+          headers: {
+            authorization: "Bearer owner",
+            ...(bytes
+              ? {
+                  "content-type": "application/octet-stream",
+                  "x-dohc-app-meta": encodeURIComponent(JSON.stringify(body)),
+                }
+              : { "content-type": "application/json" }),
+          },
+          body: bytes ? new Uint8Array(bytes) : JSON.stringify(body),
+          ...(signal ? { signal } : {}),
+        });
+      const delivery = (async () => {
+        await gate.before?.(trip);
+        const late = gate.late;
+        if (!late) return send(signal);
+        await late(trip);
+        return send();
+      })();
+      deliveries.push(delivery.catch(() => undefined));
+      const response = await new Promise<Response>((resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        delivery.then(resolve, reject);
+      });
+      answered.push(trip);
+      // Read as main's transport reads the server's answer.
+      const value = (await readDatasetResponse(
+        response,
+        datasetResponseAction(path) ?? "describe",
+        new AbortController().signal,
+      )) as { code?: string } | null;
+      if (!response.ok)
+        throw markDatasetServerNotFound(
+          new Error(`${response.status} ${value?.code ?? ""}`),
+          response.status,
+          value,
+        );
+      return value;
+    },
+    async (path, signal) => {
+      trips.push(path.replace(/^\/sync\/w\/[^/]+\/[^/]+/, "describe"));
+      const response = await fetch(`${relay.origin}${path}`, {
+        headers: { authorization: "Bearer owner" },
         ...(signal ? { signal } : {}),
       });
-    const delivery = (async () => {
-      await gate.before?.(trip);
-      const late = gate.late;
-      if (!late) return send(signal);
-      await late(trip);
-      return send();
-    })();
-    deliveries.push(delivery.catch(() => undefined));
-    const response = await new Promise<Response>((resolve, reject) => {
-      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-      delivery.then(resolve, reject);
-    });
-    answered.push(trip);
-    // Read as main's transport reads the server's answer.
-    const value = (await readDatasetResponse(
-      response,
-      datasetResponseAction(path) ?? "describe",
-      new AbortController().signal,
-    )) as { code?: string } | null;
-    if (!response.ok)
-      throw markDatasetServerNotFound(
-        new Error(`${response.status} ${value?.code ?? ""}`),
-        response.status,
-        value,
-      );
-    return value;
-  });
+      const value = await readDatasetResponse(response, "describe", new AbortController().signal);
+      if (!response.ok) throw new Error(String(response.status));
+      return value;
+    },
+  );
   const open = async () => {
     const host = await createLocalDatasetHost({
       holder: unguardedCollections,
@@ -116,6 +130,7 @@ async function computerWithApp(latencyMs = 0) {
       workspaceRoot,
       compile: createDatasetFixtureCompiler(),
       collectionsServer: () => server,
+      datasetPath: async () => "data/dataset.json",
       external: {
         unavailable: () => null,
         call: () => Promise.reject(new Error("Sent from this computer.")),
@@ -222,6 +237,58 @@ it("approves an app on this computer over a Collection on the workspace's server
     }),
   ).rejects.toThrow(/^40[04]/);
   expect(await f.names()).toEqual(["Alex"]);
+}, 60_000);
+
+it("opens a table the app's operations use in the server's approved rules, and nothing once those rules differ from the app's", async () => {
+  const f = await computerWithApp();
+  const show = vi.fn(() => true);
+  const life = new AbortController();
+  const launcher = await createLocalAppLaunchHost({ backend: f.host.apps, lifetime: life.signal });
+  cleanups.push(() => launcher.close());
+  // As the app's bootstrap asks after a click: the answer is what the app sees.
+  const open = async (table: string) => {
+    const session = await launcher.launchSession(f.published.publicationId, life.signal, {
+      keepAlive: true,
+      beginOpenCollection: () => show,
+    });
+    try {
+      const url = new URL(session.url);
+      const post = (path: string, body: unknown, extra?: Record<string, string>) =>
+        fetch(url.origin + path, {
+          method: "POST",
+          headers: { origin: url.origin, "content-type": "application/json", ...extra },
+          body: JSON.stringify(body),
+        });
+      const { proof } = await (await post("/session", { handoff: url.hash.slice(1) })).json();
+      const response = await post(
+        "/host",
+        { op: "host.openCollection", table, history: false },
+        { "x-dohc-app-proof": proof, "x-dohc-app-activated": "1" },
+      );
+      expect(response.status).toBe(200);
+      return await response.json();
+    } finally {
+      await session.stop();
+    }
+  };
+  expect(await open(id(2))).toBe(true);
+  expect(show).toHaveBeenCalledExactlyOnceWith({
+    datasetPath: "data/dataset.json",
+    datasetId: id(1),
+    tableId: id(2),
+    history: false,
+  });
+  expect(f.trips).toContain("describe");
+  // A table no approved operation uses.
+  expect(await open(id(3))).toBe(false);
+  // The server approved other rules than the app was approved over.
+  const describe = f.server.describe;
+  f.server.describe = async (...args) => ({
+    ...(await describe(...args)),
+    revisionSha256: "0".repeat(64),
+  });
+  expect(await open(id(2))).toBe(false);
+  expect(show).toHaveBeenCalledTimes(1);
 }, 60_000);
 
 it("previews a non-Main version's app through the owner's reads, never approving it on the server", async () => {
@@ -375,13 +442,16 @@ it("replays, on the server, an app's change this computer made before the Collec
       );
     return value;
   };
-  const server = createServerCollectionsTransport("w", (path, body, signal) =>
-    send(path, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-      ...(signal ? { signal } : {}),
-    }),
+  const server = createServerCollectionsTransport(
+    "w",
+    (path, body, signal) =>
+      send(path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+        ...(signal ? { signal } : {}),
+      }),
+    (path, signal) => send(path, { method: "GET", ...(signal ? { signal } : {}) }),
   );
   let syncing = false;
   const host = await createLocalDatasetHost({
@@ -497,22 +567,28 @@ it("sends a synced workspace's outside call through its server, which adds the s
   const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-server-external-"));
   cleanups.push(() => rm(workspaceRoot, { recursive: true, force: true }));
   await openedLocalState({ workspaceId: "w", rootPath: workspaceRoot });
-  const server = createServerCollectionsTransport("w", async (path, body, signal) => {
-    const response = await fetch(`${relay.origin}${path}`, {
-      method: "POST",
-      headers: { authorization: "Bearer owner", "content-type": "application/json" },
-      body: JSON.stringify(body),
-      ...(signal ? { signal } : {}),
-    });
-    const value = (await readDatasetResponse(
-      response,
-      datasetResponseAction(path) ?? "describe",
-      new AbortController().signal,
-    )) as { code?: string } | null;
-    if (!response.ok)
-      throw markDatasetServerNotFound(new Error(String(response.status)), response.status, value);
-    return value;
-  });
+  const server = createServerCollectionsTransport(
+    "w",
+    async (path, body, signal) => {
+      const response = await fetch(`${relay.origin}${path}`, {
+        method: "POST",
+        headers: { authorization: "Bearer owner", "content-type": "application/json" },
+        body: JSON.stringify(body),
+        ...(signal ? { signal } : {}),
+      });
+      const value = (await readDatasetResponse(
+        response,
+        datasetResponseAction(path) ?? "describe",
+        new AbortController().signal,
+      )) as { code?: string } | null;
+      if (!response.ok)
+        throw markDatasetServerNotFound(new Error(String(response.status)), response.status, value);
+      return value;
+    },
+    async () => {
+      throw new Error("This test reads no Collection description.");
+    },
+  );
   let paused: string | null = null;
   const host = await createLocalDatasetHost({
     holder: unguardedCollections,
