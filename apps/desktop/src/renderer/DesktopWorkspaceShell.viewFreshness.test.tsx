@@ -57,36 +57,36 @@ async function settle(): Promise<void> {
 
 describe("what an open view reads again", () => {
   it("reads a live Page once per History entry for Links, and its file not at all", async () => {
-    let moment = 0;
+    // History starts empty (-1), so its first read moves nothing.
+    let newest = -1;
     const bridge = withLiveSessions(
       makeBridge(Promise.resolve(storedStateWithTabs(["b.md"], "b.md"))),
       async () => boundNote(),
     );
-    // Each settlement lands one History entry: the newest moment moves on.
     bridge.listEngineMoments = vi.fn(async () => ({
       moments: [],
       nextCursor: null,
-      latestMomentOrder: (moment += 1),
+      latestMomentOrder: newest,
       activeVersionId: "main",
       ...historyPageFields,
     }));
     renderShell(bridge);
     await waitFor(() => expect(bridge.openEngineYDocSession).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(bridge.listEngineMoments).toHaveBeenCalledWith(expect.objectContaining({ limit: 1 })),
+    );
     await waitFor(() => expect(bridge.linksIn).toHaveBeenCalled());
     await waitFor(() => expect(reads(bridge, "b.md")).toBeGreaterThan(0));
     await settle();
     const fileReads = reads(bridge, "b.md");
     const linkReads = bridge.linksIn.mock.calls.length;
 
-    for (let entry = 1; entry <= 10; entry += 1) {
-      const asked = vi.mocked(bridge.listEngineMoments).mock.calls.length;
+    // Each settlement lands one History entry, and each entry lands before the next.
+    for (let entry = 0; entry < 10; entry += 1) {
+      newest = entry;
       act(() => bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId }));
-      await waitFor(() =>
-        expect(vi.mocked(bridge.listEngineMoments).mock.calls.length).toBeGreaterThan(asked),
-      );
-      await settle();
+      await waitFor(() => expect(bridge.linksIn.mock.calls.length - linkReads).toBe(entry + 1));
     }
-    await waitFor(() => expect(bridge.linksIn.mock.calls.length - linkReads).toBe(10));
     await settle();
 
     // The Y.Doc is the text while the session is bound: no file read per entry.
