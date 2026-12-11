@@ -71,7 +71,9 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
   const [operationId, setOperationId] = useState(operations[0]?.operationId ?? "");
   const create = operations.find((operation) => operation.operationId === operationId);
   const allowed = table
-    ? datasetColumnFields(table).filter((field) => create?.fieldIds.includes(field.fieldId))
+    ? datasetColumnFields(table).filter(
+        (field) => field.type !== "vector" && create?.fieldIds.includes(field.fieldId),
+      )
     : [];
   const required = allowed.filter((field) => field.required && !Object.hasOwn(field, "default"));
   const [selected, setSelected] = useState<string[]>(() =>
@@ -374,6 +376,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
                         .filter(
                           (field) =>
                             next.fieldIds.includes(field.fieldId) &&
+                            field.type !== "vector" &&
                             (field.type !== "relation" ||
                               (field.required && !Object.hasOwn(field, "default"))),
                         )

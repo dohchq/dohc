@@ -58,6 +58,26 @@ function setup(overrides: Partial<CreateDatasetFormDialogProps> = {}) {
 const submit = () => fireEvent.click(screen.getByRole("button", { name: "Create form" }));
 afterEach(cleanup);
 describe("CreateDatasetFormDialog", () => {
+  it("leaves vector fields out of the form", async () => {
+    const withVector = dataset();
+    withVector.tables[0]!.fields.push({
+      fieldId: id(8),
+      name: "Embedding",
+      type: "vector",
+      dimensions: 3,
+      required: false,
+      unique: false,
+    });
+    withVector.operations[0]!.fieldIds.push(id(8));
+    const { onCreate } = setup({ dataset: withVector });
+    expect(screen.queryByLabelText("Embedding")).toBeNull();
+    fireEvent.change(screen.getByLabelText("App folder"), {
+      target: { value: "apps/fundraiser-form" },
+    });
+    submit();
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]![0].fieldIds).not.toContain(id(8));
+  });
   it("locks required approved fields and sends the source destination and presentation subset", async () => {
     const { onCreate } = setup();
     expect((screen.getByLabelText("Name") as HTMLInputElement).checked).toBe(true);

@@ -230,7 +230,13 @@ Every word must match. Case and accents don't matter, so `cafe` finds `Café`. `
 A query has at most 256 characters and 16 words; quotes, `*`, `OR`, and `NEAR` are ordinary words. A blank query returns no records.
 dohc builds the search index the first time an operation searches after the Collection opens, and brings in later changes at the next search. That work doesn't count against the operation's time or CPU.
 The index sits beside the open Collection and never enters its files, history, or backups. Languages written without spaces, such as Chinese and Japanese, match only whole runs of text.
-The Collection's search box doesn't use this index. Automations don't have `ctx.search`.
+`ctx.search.vector(table, column, vector, options)` finds the records whose vector field, by its SQL column name, points the most the same way as `vector`, and returns `[{ id, score }]`, where the score is the cosine similarity from -1 to 1.
+`vector` is an array of numbers as long as the field's `dimensions`, not all zero. Records without a vector are left out. `options.limit` returns 1 to 100 records, 20 by default.
+dohc has no embedding model. The app or agent computes vectors, with any model, and writes them through create and edit operations.
+A vector is stored as JSON text, about 20 bytes a number, so a 128 MiB Collection holds about 4,000 vectors of 1,536 numbers. One operation's input is at most 64 KB, which fits about 3,000 numbers.
+All the vectors an open Collection searches are kept in memory, up to 32 MiB; a search past that is refused with the limit and the size used.
+`ctx.search.hybrid(table, options)` takes `query`, `column`, and `vector`, plus `limit`, `columns`, and `prefix` as above. It ranks the 100 best records from each search and orders records by Reciprocal Rank Fusion: each search adds 1 / (60 + the record's rank) to its score.
+The Collection's search box doesn't use these indexes. Automations don't have `ctx.search`.
 `ctx.files.attach(fileId)` associates an admitted upload with the transaction.
 `ctx.refuse(code, message)` rolls back a business-rule failure.
 Returning `{ ok: false }` is an ordinary successful result and keeps preceding writes.

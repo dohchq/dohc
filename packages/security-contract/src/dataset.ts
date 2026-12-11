@@ -22,7 +22,8 @@ export type DatasetColumnFieldType =
   | "multi-select"
   | "url"
   | "relation"
-  | "attachment";
+  | "attachment"
+  | "vector";
 export type DatasetFieldType = DatasetColumnFieldType | "button";
 export type DatasetOperationKind = "read" | "create" | "edit" | "delete" | "action";
 export interface DatasetRelation {
@@ -44,6 +45,8 @@ export interface DatasetColumnField {
   default?: AppBackendJson;
   options?: string[];
   relation?: DatasetRelation;
+  /** A vector's length. Vectors are written by create and edit operations; no read operation lists one. */
+  dimensions?: number;
 }
 /**
  * A button on each record that runs an automation. It stores nothing, so it
@@ -201,6 +204,7 @@ const fieldTypes = new Set<DatasetColumnFieldType>([
   "url",
   "relation",
   "attachment",
+  "vector",
 ]);
 const operationKinds = new Set<DatasetOperationKind>([
   "read",
@@ -345,6 +349,7 @@ function validDefault(field: DatasetColumnField, value: AppBackendJson): boolean
       );
     // Attachment ownership and referenced records require host validation at write time.
     case "attachment":
+    case "vector":
       return false;
     case "relation":
       return field.relation?.many !== false && Array.isArray(value) && value.length === 0;
@@ -378,12 +383,12 @@ function columnField(
   const row = record(
     value,
     ["fieldId", "name", "sqlColumn", "type", "required", "unique"],
-    ["default", "options", "relation", "generated"],
+    ["default", "options", "relation", "generated", "dimensions"],
     path,
   );
   if (!fieldTypes.has(row.type as DatasetColumnFieldType))
     fail(
-      `${path}.type must be one of: text, number, checkbox, date, select, multi-select, url, relation, attachment, button.`,
+      `${path}.type must be one of: text, number, checkbox, date, select, multi-select, url, relation, attachment, vector, button.`,
     );
   const result: DatasetColumnField = {
     fieldId: uuid(row.fieldId, `${path}.fieldId`),
@@ -428,6 +433,21 @@ function columnField(
     };
   } else if (result.type !== "relation" && Object.hasOwn(row, "relation"))
     fail(`${path}.relation is only allowed on relation fields.`);
+  if (result.type === "vector") {
+    const dimensions = row.dimensions;
+    if (
+      !Number.isSafeInteger(dimensions) ||
+      (dimensions as number) < 1 ||
+      (dimensions as number) > 4096
+    )
+      fail(
+        `${path}.dimensions must be a whole number from 1 to 4096. It is ${JSON.stringify(dimensions)}.`,
+      );
+    if (result.required || result.unique || Object.hasOwn(row, "default"))
+      fail(`${path}: a vector field can't be required or unique, or have a default.`);
+    result.dimensions = dimensions as number;
+  } else if (Object.hasOwn(row, "dimensions"))
+    fail(`${path}.dimensions is only allowed on vector fields.`);
   if (
     result.unique &&
     (result.type === "attachment" || result.type === "multi-select" || result.relation?.many)
@@ -700,6 +720,13 @@ function definition(value: unknown): DatasetDefinition {
       fail(
         `${opPath}.fieldIds references a fieldId that is not a column field on table "${currentTable.name}" (button fields cannot be listed).`,
       );
+    const vector = tableColumns.find(
+      (entry) => entry.type === "vector" && currentOp.fieldIds.includes(entry.fieldId),
+    );
+    if (vector && currentOp.kind === "read")
+      fail(
+        `${opPath}.fieldIds must not include vector field "${vector.name}": only ctx.search reads vectors.`,
+      );
     if (currentOp.kind === "create") {
       const generatedField = tableColumns.find(
         (entry) => entry.generated && currentOp.fieldIds.includes(entry.fieldId),
@@ -842,7 +869,17 @@ function normalizeV2Definition(
       const col = record(
         fieldEntry,
         ["sqlColumn", "type"],
-        ["fieldId", "name", "required", "unique", "default", "options", "relation", "generated"],
+        [
+          "fieldId",
+          "name",
+          "required",
+          "unique",
+          "default",
+          "options",
+          "relation",
+          "generated",
+          "dimensions",
+        ],
       );
       if (!fieldTypes.has(col.type as DatasetColumnFieldType)) fail();
       const columnName = sqlName(col.sqlColumn);
@@ -859,6 +896,7 @@ function normalizeV2Definition(
       };
       if (Object.hasOwn(col, "generated")) normalized.generated = col.generated as "record-id";
       if (Object.hasOwn(col, "options")) normalized.options = col.options as string[];
+      if (Object.hasOwn(col, "dimensions")) normalized.dimensions = col.dimensions as number;
       if (Object.hasOwn(col, "default")) normalized.default = col.default as AppBackendJson;
       if (Object.hasOwn(col, "relation")) {
         pendingRelations.push({ tableIndex, fieldIndex, raw: col.relation });
@@ -1048,7 +1086,7 @@ export function parseDatasetDescription(value: unknown): DatasetDescription {
           const metadata = record(
             item,
             ["fieldId", "name", "type", "required", "unique"],
-            ["default", "options", "relation", "generated"],
+            ["default", "options", "relation", "generated", "dimensions"],
             fieldPath,
           );
           const { sqlColumn: _column, ...parsed } = columnField(

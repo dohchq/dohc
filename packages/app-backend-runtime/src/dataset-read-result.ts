@@ -60,6 +60,9 @@ export function validateDatasetReadResult(
         );
       case "attachment":
         return typeof value === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(value);
+      // No read operation lists a vector.
+      case "vector":
+        return false;
       case "relation": {
         const targetTable = definition.tables.find(
           (table) => table.tableId === field.relation!.tableId,

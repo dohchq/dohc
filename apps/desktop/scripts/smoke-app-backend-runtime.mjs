@@ -88,18 +88,18 @@ try {
           const standard=await bulk.prepare({...report,profile:undefined}).then(()=>null,error=>error.message);
           bulkResult={imported:prepared.result.length,reported:(await bulk.prepare(report)).result.length,standard};
         } finally {await bulk.close();}
-        // ctx.search builds its FTS5 index with the SQLite built into this Electron.
+        // ctx.search builds its FTS5 index with the SQLite built into this Electron, and keeps vectors beside it.
         const searchDirectory=join(app.getPath('userData'),'search');mkdirSync(searchDirectory);
-        const searchSchema='CREATE TABLE notes(id TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL);';
+        const searchSchema='CREATE TABLE notes(id TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL, emb ANY) STRICT;';
         const searcher=await openPersistentAppBackend({...config,directory:searchDirectory,tables:['notes'],schemaSql:searchSchema},options);
         let searchResult;
         try {
           const write={expected:cursor,caller:{kind:'owner'},operation:'write',input:{},requestId:'search-write',nowMs:4,
-            source:"globalThis.operations={write(ctx){ctx.db.execute(\\"INSERT INTO notes VALUES ('a','Café menu'),('b','Café café au lait'),('c','Tea')\\");return null;}}"};
+            source:"globalThis.operations={write(ctx){ctx.db.execute(\\"INSERT INTO notes VALUES ('a','Café menu','[0,1]'),('b','Café café au lait','[1,0]'),('c','Tea','[0.6,0.8]')\\");return null;}}"};
           const prepared=await searcher.prepare(write);
           const next=await searcher.finalize({proposalId:prepared.proposalId,previousDigest:cursor.digest,revision:1,digest:hash('search-event'),changesetSha256:prepared.changesetSha256});
           searchResult=(await searcher.prepare({...write,expected:next,readOnly:true,requestId:'search-read',
-            source:"globalThis.operations={write(ctx){return ctx.search.fts('notes','CAFE').map(hit=>hit.id);}}"})).result;
+            source:"globalThis.operations={write(ctx){const ids=hits=>hits.map(hit=>hit.id);return [ids(ctx.search.fts('notes','CAFE')),ids(ctx.search.hybrid('notes',{query:'CAFE',column:'emb',vector:[0,2]}))];}}"})).result;
         } finally {await searcher.close();}
         // The CPU budget watch runs on a worker thread and ends the utility process from there.
         const budgetDirectory=join(app.getPath('userData'),'budget');mkdirSync(budgetDirectory);
@@ -193,11 +193,14 @@ try {
   assert.equal(result.bulkResult.imported, 2500);
   assert.equal(result.bulkResult.reported, 10_000);
   assert.match(result.bulkResult.standard, /1000 rows.*1001 rows/);
-  assert.deepEqual(result.searchResult, ["b", "a"]);
+  assert.deepEqual(result.searchResult, [
+    ["b", "a"],
+    ["a", "b", "c"],
+  ]);
   assert.equal(result.budgetResult, "worker_budget");
   assert.deepEqual(result.formulaResult, [{ ok: true, value: "2026-09-28" }]);
   console.log(
-    `App backend directory smoke passed: Electron ${result.electron}, RunAsNode disabled, snapshot and persistent workers in resources, persistent checkpoint restored, FTS5 search ranked, over-budget worker ended, automation formulas evaluated.`,
+    `App backend directory smoke passed: Electron ${result.electron}, RunAsNode disabled, snapshot and persistent workers in resources, persistent checkpoint restored, FTS5 and hybrid search ranked, over-budget worker ended, automation formulas evaluated.`,
   );
 } finally {
   await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

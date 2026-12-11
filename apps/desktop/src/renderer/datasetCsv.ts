@@ -171,6 +171,8 @@ function convert(field: TransactionalField, raw: string): AppBackendJson | undef
     }
     case "attachment":
       throw Error(`Upload ${field.name} through the Collection. CSV cannot upload files.`);
+    case "vector":
+      throw Error(`Write ${field.name} through an app operation. CSV cannot import vectors.`);
     case "multi-select": {
       let value: unknown;
       try {

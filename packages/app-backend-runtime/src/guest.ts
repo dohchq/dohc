@@ -30,12 +30,8 @@ export interface GuestOptions {
   persistentConnection?: boolean;
   /** Full schema inventory for connection metadata; grants remain request.tables. */
   schemaTables?: readonly string[];
-  /** Serves ctx.search.fts. Only a persistent worker has an index; paused gets the wall time spent building it. */
-  search?: (
-    request: { table: string; query: string; options: unknown },
-    tables: readonly string[],
-    paused: (ms: number) => void,
-  ) => unknown[];
+  /** Serves ctx.search. Only a persistent worker has indexes; paused gets the wall time spent building them. */
+  search?: (args: unknown[], tables: readonly string[], paused: (ms: number) => void) => unknown[];
 }
 
 interface AuthorizationOptions extends GuestOptions {
@@ -285,7 +281,7 @@ const BOOTSTRAP = `(() => {
   const scalar = value => value === null || typeof value === 'string' || (typeof value === 'number' && finite(value));
   const bind = params => { if (!isArray(params)) return 'null'; const bound = []; for (let i = 0; i < params.length; i++) { const value = params[i]; bound[i] = value === undefined ? null : scalar(value) ? value : {}; } return stringify(bound); };
   const db = freeze({ query: (sql, params = []) => parse(q(sql, bind(params))), execute: (sql, params = []) => parse(e(sql, bind(params))) }), files = freeze({ attach: id => deepFreeze(parse(attach(id))) }), localDateFn = zone => localDate(zone);
-  const search = freeze({ fts: (table, query, options) => parse(s(stringify([table, query, options]))) });
+  const search = freeze({ fts: (table, query, options) => parse(s(stringify(['fts', table, query, options]))), vector: (table, column, vector, options) => parse(s(stringify(['vector', table, column, vector, options]))), hybrid: (table, options) => parse(s(stringify(['hybrid', table, options]))) });
   let currentCtx, currentInput;
   // Captured before any app code runs. A thrown value is read only as a string or through a genuine Error's own
   // data properties, so none of the app's getters, Proxy traps, or conversions run.
@@ -764,17 +760,12 @@ function run(
         });
       startStatement();
       if (vm.typeof(argsValue) !== "string") throw new Error("Invalid search arguments.");
-      // The bootstrap always sends [table, query, options].
-      const [table, query, searchOptions] = JSON.parse(
+      // The bootstrap always sends an array that starts with the search's kind.
+      const args = JSON.parse(
         boundedText(vm.getString(argsValue), request.limits.inputBytes, "Search arguments"),
       ) as unknown[];
-      if (typeof table !== "string" || typeof query !== "string")
-        throw new AppBackendRuntimeError({
-          code: "invalid_input",
-          message: "ctx.search.fts takes a table name and search text.",
-        });
       const hits = options.search(
-        { table, query, options: searchOptions },
+        args,
         request.tables,
         // Building the index is the host's work, so it does not count against the operation's time.
         (ms) => (deadline += ms),

@@ -866,6 +866,29 @@ describe("a Data Collection's record panel and forms", () => {
     expect(result.onNotice).not.toHaveBeenCalled();
   });
 
+  it("leaves a vector out of a new record's panel", async () => {
+    const description = dataset();
+    const file = description.tables[0]!.fields.find((field) => field.fieldId === amount)!;
+    file.type = "attachment";
+    file.required = true;
+    description.tables[0]!.fields.push({
+      fieldId: id(40),
+      name: "Embedding",
+      type: "vector",
+      dimensions: 3,
+      required: false,
+      unique: false,
+    });
+    description.operations
+      .find((operation) => operation.operationId === create)!
+      .fieldIds.push(id(40));
+    setup({ dataset: description, uploadFile: vi.fn() });
+    await screen.findByText("Alice");
+    fireEvent.click(screen.getAllByRole("button", { name: "New record" })[0]!);
+    expect(draftField("Amount")).toBeTruthy();
+    expect(within(draftPanel()).queryByRole("group", { name: "Embedding" })).toBeNull();
+  });
+
   it("aborts a pending upload for a new record before switching workspaces", async () => {
     const description = dataset();
     const file = description.tables[0]!.fields.find((field) => field.fieldId === amount)!;

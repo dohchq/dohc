@@ -131,6 +131,10 @@ export function generateDatasetSchemaChange(input: {
       if (!field) throw new Error("This field changed. Refresh the Collection.");
       if (field.type === "button")
         throw new Error(`${field.name} is a button. It has no type or value to change.`);
+      if (field.type === "vector")
+        throw new Error(
+          `${field.name} is a vector. Change it in the Collection's source, then choose Review source change.`,
+        );
       if (!generated) {
         const actions = original.operations
           .filter((operation) => operation.fieldIds.includes(field.fieldId))

@@ -344,3 +344,118 @@ describe("ctx.search.fts", () => {
     });
   }, 60_000);
 });
+
+describe("ctx.search.vector and ctx.search.hybrid", () => {
+  // The generated schema's vector column: STRICT ANY holding a JSON array.
+  const vectorSchema =
+    "CREATE TABLE docs(id TEXT NOT NULL PRIMARY KEY COLLATE NOCASE, body TEXT, emb ANY CHECK (emb IS NULL OR (typeof(emb)='text' AND json_valid(emb) AND json_type(emb)='array' AND json_array_length(emb)=3))) STRICT;" +
+    "CREATE TABLE plain(id INTEGER PRIMARY KEY, emb ANY);";
+  const vectorSource = `globalThis.operations={
+    write(ctx,input){ for (const [sql,params] of input.statements) ctx.db.execute(sql,params); return null; },
+    vector(ctx,input){ return ctx.search.vector(input.table,input.column,input.vector,input.options); },
+    hybrid(ctx,input){ return ctx.search.hybrid(input.table,input.options); },
+    fts(ctx,input){ return ctx.search.fts(input.table,input.query); },
+    caught(ctx,input){ try { return ctx.search.vector(input.table,input.column,input.vector); } catch (error) { return 'caught: '+error.message; } },
+  }`;
+  const doc = (id: string, body: string, emb: number[] | string | null) =>
+    [
+      "INSERT INTO docs VALUES(?,?,?)",
+      [id, body, emb === null || typeof emb === "string" ? emb : JSON.stringify(emb)],
+    ] as [string, unknown[]];
+  async function vectorSession(
+    open: (input?: Partial<PersistentOpenInput>) => Promise<PersistentAppBackend>,
+  ) {
+    const worker = await open({ schemaSql: vectorSchema, tables: ["docs", "plain"] });
+    const s = session(worker);
+    const run = async (operation: string, input: unknown) =>
+      (await s.prepare({ source: vectorSource, operation, readOnly: true, input: input as never }))
+        .result as { id: string | number; score: number }[] | string;
+    const write = (statements: [string, unknown[]][]) => s.write(statements);
+    return { s, worker, run, write };
+  }
+
+  it("ranks by cosine, skips values that aren't vectors, and keeps up with later commits", async () => {
+    await fixture(async (open) => {
+      const { run, write } = await vectorSession(open);
+      await write([
+        doc("a", "alpha", [1, 0, 0]),
+        doc("b", "bravo", [0.9, 0.1, 0]),
+        doc("c", "charlie", [0, 1, 0]),
+        doc("z", "zero", [0, 0, 0]),
+        doc("n", "none", null),
+        ["INSERT INTO plain VALUES(?,?)", [1, "not json"]],
+      ]);
+      expect(
+        ids((await run("vector", { table: "docs", column: "emb", vector: [2, 0, 0] })) as never),
+      ).toEqual(["a", "b", "c"]);
+      const [top] = (await run("vector", {
+        table: "docs",
+        column: "EMB",
+        vector: [1, 0, 0],
+        options: { limit: 1 },
+      })) as { score: number }[];
+      expect(top!.score).toBeCloseTo(1);
+      // A vector column is not text, so full-text search never reads its digits.
+      expect(await run("fts", { table: "docs", query: "0" })).toEqual([]);
+      // Commits after the build reach the slab at the next search: an update, a delete, an insert, and a key's case change.
+      await write([
+        ["UPDATE docs SET emb=? WHERE id=?", [JSON.stringify([0, 0, 1]), "a"]],
+        ["DELETE FROM docs WHERE id=?", ["b"]],
+        doc("d", "delta", [1, 0.2, 0]),
+      ]);
+      await write([["DELETE FROM docs WHERE id=?", ["c"]]]);
+      await write([doc("C", "charlie again", [0, 1, 0])]);
+      expect(
+        ids((await run("vector", { table: "docs", column: "emb", vector: [1, 0, 0] })) as never),
+      ).toEqual(["d", "C", "a"]);
+    });
+  });
+
+  it("fuses full-text and vector ranks, and refuses what it cannot serve", async () => {
+    await fixture(async (open) => {
+      const { s, run, write } = await vectorSession(open);
+      await write([
+        doc("a", "harbour lights", [0, 1, 0]),
+        doc("b", "harbour", [1, 0, 0]),
+        doc("c", "meadow", [0.95, 0.05, 0]),
+      ]);
+      // b is first in both lists, c only in the vector list, a only in the text list.
+      const fused = (await run("hybrid", {
+        table: "docs",
+        options: { query: "harbour", column: "emb", vector: [1, 0, 0], limit: 3 },
+      })) as { id: string; score: number }[];
+      expect(ids(fused)).toEqual(["b", "a", "c"]);
+      expect(fused[0]!.score).toBeCloseTo(2 / 61);
+      expect(await run("caught", { table: "docs", column: "emb", vector: [1, 0] })).toBe(
+        'caught: "emb" holds vectors of 3 numbers. This one has 2.',
+      );
+      expect(await run("caught", { table: "docs", column: "body", vector: [1, 0, 0] })).toBe(
+        `caught: "body" isn't a vector column ctx.search.vector can search in "docs".`,
+      );
+      expect(await run("caught", { table: "docs", column: "emb", vector: [0, 0, 0] })).toBe(
+        "caught: A search vector holds finite numbers, and not only zeros.",
+      );
+      expect(
+        await run("caught", { table: "docs", column: "emb", vector: Array(4097).fill(1) }),
+      ).toBe("caught: A search vector has at most 4096 numbers. This one has 4097.");
+      await expect(
+        run("hybrid", { table: "docs", options: { query: "harbour", vector: [1, 0, 0] } }),
+      ).rejects.toThrow("ctx.search.hybrid takes query, column, and vector.");
+      const ungranted = await s.prepare({
+        source: vectorSource,
+        operation: "caught",
+        readOnly: true,
+        tables: ["plain"],
+        input: { table: "docs", column: "emb", vector: [1, 0, 0] } as never,
+      });
+      expect(ungranted.result).toBe(
+        `caught: ctx.search can't search "docs": it isn't one of the tables this operation can use.`,
+      );
+      // A column with no vectors has nothing to rank.
+      expect(await run("vector", { table: "plain", column: "emb", vector: [1] })).toEqual([]);
+      await expect(run("fts", { table: "plain", query: "x" })).rejects.toThrow(
+        /has no text columns to search/,
+      );
+    });
+  });
+});

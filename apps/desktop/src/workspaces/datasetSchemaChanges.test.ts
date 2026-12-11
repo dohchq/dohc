@@ -585,3 +585,33 @@ it("changes a joined workspace's Collection rules on its server as an Admin, edi
     admin("admin", { action: "archive", workspaceId: "w", datasetPath: "people/dataset.json" }),
   ).rejects.toThrow("Open the original workspace to manage this Collection.");
 });
+
+it("changes a field after a field is added to a Collection with a vector", async () => {
+  const withVector = structuredClone(definition);
+  withVector.tables[0]!.fields.push({
+    fieldId: id(20),
+    name: "Embedding",
+    sqlColumn: "embedding",
+    type: "vector",
+    dimensions: 3,
+    required: false,
+    unique: false,
+  });
+  const f = await fixture(withVector);
+  const artifacts = f.host.approvedArtifacts(id(1));
+  const added = generateDatasetSchemaChange({
+    ...artifacts,
+    change: {
+      kind: "addField",
+      tableId: id(2),
+      field: { name: "Notes", type: "text", required: false, unique: false },
+    },
+  });
+  const changed = generateDatasetSchemaChange({
+    revision: { ...artifacts.revision, definition: added.definition },
+    schemaSql: added.schemaSql,
+    operationSource: added.operationSource,
+    change: { kind: "changeField", tableId: id(2), fieldId: id(4), type: "text", required: false },
+  });
+  expect(changed.summary).toContain("Name");
+});
