@@ -31,6 +31,7 @@ import {
 import { hasBlockingModal } from "./modalFocus";
 import { PendingState } from "./ui/PendingState";
 import { requestGuardedReload } from "./RecoveryCloseGuard";
+import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { newApp, planNewApp } from "@dohc/workspace-core/app-source";
 import { ArrowLeft, ChevronRight, Eye, RefreshCw, Send, X } from "lucide-react";
 import {
@@ -1200,6 +1201,7 @@ function WorkspaceShell(props: {
     callbacksForEditor,
     dirtyPaths,
     unsettledPaths,
+    failedPaths,
     onTabSettled,
     hasDrafts,
     flushStableDrafts,
@@ -6292,10 +6294,33 @@ function WorkspaceShell(props: {
   // flip while typing). Capture the requested tab objects and their owners
   // before the flush: a reopened tab or a tab moved later must stay.
   const closedTabs = useRef<ClosedTabs[]>([]);
+  const failedPathsRef = useRef(failedPaths);
+  failedPathsRef.current = failedPaths;
+  // A close the person asked for (Reopen closed tab remembers those) of a
+  // tab whose last save failed waits for their answer.
+  const [unsavedClose, setUnsavedClose] = useState<{
+    targets: ReadonlyArray<{ groupId: string; tab: WorkbenchTab }>;
+    paths: string[];
+  } | null>(null);
   const closeTabsAfterFlush = useCallback(
-    (targets: ReadonlyArray<{ groupId: string; tab: WorkbenchTab }>, remember = false) => {
+    (
+      targets: ReadonlyArray<{ groupId: string; tab: WorkbenchTab }>,
+      remember = false,
+      unsavedConfirmed = false,
+    ) => {
       const requested = new Map(targets.map(({ groupId, tab }) => [tab, groupId] as const));
       if (requested.size === 0) return;
+      if (remember && !unsavedConfirmed) {
+        const paths = [
+          ...new Set(
+            targets.map(({ tab }) => tab.path).filter((path) => failedPathsRef.current().has(path)),
+          ),
+        ];
+        if (paths.length > 0) {
+          setUnsavedClose({ targets, paths });
+          return;
+        }
+      }
       const writtenPaths = new Map<WorkbenchTab, string>();
 
       const closeRequestedTabs = (state: WorkbenchState): WorkbenchState => {
@@ -6341,7 +6366,9 @@ function WorkspaceShell(props: {
         void flushStableDrafts((groupId, tab) => requested.get(tab) === groupId)
           .then(commitClose)
           .catch((error) => {
-            reportShellError("dohc could not save the draft, so the tab stays open.", error);
+            // The person chose to close without saving; the failed save keeps its notice.
+            if (unsavedConfirmed) commitClose();
+            else reportShellError("dohc could not save the draft, so the tab stays open.", error);
           });
       };
       // A typed new page is written as it closes, and stays open if it
@@ -9684,6 +9711,7 @@ function WorkspaceShell(props: {
   const closeRecordHistory = recordHistory.close;
   useEffect(() => {
     if (!workspaceStopped) return;
+    setUnsavedClose(null);
     setNewFileOpen(false);
     setNewCollectionFolder(null);
     setRecoveryWorkspaceId(null);
@@ -12589,6 +12617,31 @@ function WorkspaceShell(props: {
                             onOpenPath={openFile}
                             onClose={() => setQuickOpenOpen(false)}
                           />
+                        ) : null}
+                        {unsavedClose ? (
+                          <ConfirmDialog
+                            icon={X}
+                            intent="danger"
+                            title={
+                              unsavedClose.paths.length === 1
+                                ? `Close ${fileDisplayName(unsavedClose.paths[0]!)} without saving?`
+                                : `Close ${unsavedClose.paths.length} files without saving?`
+                            }
+                            confirmLabel="Close without saving"
+                            testId="unsaved-close-confirm"
+                            cancelTestId="unsaved-close-cancel"
+                            confirmTestId="unsaved-close-confirm-button"
+                            onCancel={() => setUnsavedClose(null)}
+                            onConfirm={() => {
+                              setUnsavedClose(null);
+                              closeTabsAfterFlush(unsavedClose.targets, true, true);
+                            }}
+                          >
+                            <p className="m-0">
+                              What the tab shows is not saved in its file. After you close, its
+                              notice in Notices can still save it.
+                            </p>
+                          </ConfirmDialog>
                         ) : null}
                         {personalAppsOpen ? (
                           <PersonalAppsDialog

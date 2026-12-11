@@ -557,6 +557,47 @@ describe("engine Y.Doc IPC adapter", () => {
     expect(h.session.applyLocalUpdate).not.toHaveBeenCalled();
   });
 
+  it("says an open page with nothing unsaved was deleted outside dohc", async () => {
+    const sender = new FakeSender(7);
+    const h = harness();
+    await h.ipc.open(sender, openPayload);
+
+    const before = sender.sent.length;
+    // A deleted folder's own facts name each file in it.
+    h.ipc.noteDeletedOutside(AUTHORITY_ID, "notes");
+    expect(sender.sent).toHaveLength(before);
+    h.ipc.noteDeletedOutside(AUTHORITY_ID, openPayload.path);
+    expect(sender.sent.at(-1)?.payload).toEqual({
+      sessionId: openPayload.sessionId,
+      ...DOCUMENT,
+      typingUnresolved: false,
+      ...engineSaveState("deleted"),
+      seq: 0,
+    });
+  });
+
+  it("keeps the edits of a page deleted outside dohc so Save it again can put it back", async () => {
+    const sender = new FakeSender(7);
+    const h = harness();
+    await h.ipc.open(sender, openPayload);
+    const edit = (seq: number) =>
+      h.ipc.applyUpdate(sender, {
+        sessionId: openPayload.sessionId,
+        update: new Uint8Array([seq]),
+        lineageGeneration: 1,
+        requestId: "11111111-1111-4111-8111-111111111111",
+        seq,
+      });
+    expect(edit(1)).toEqual({ accepted: true });
+
+    h.ipc.noteDeletedOutside(AUTHORITY_ID, openPayload.path);
+    expect(sender.sent.at(-1)?.payload).toMatchObject({
+      ...engineSaveState("error"),
+      saveFailure: { reason: "deleted" },
+    });
+    expect(edit(2)).toEqual({ accepted: true });
+  });
+
   it("derives asset access from the exact sender, generation, and pinned descriptor", async () => {
     const pinned = asset("image");
     const sender = new FakeSender(7);
