@@ -10,6 +10,7 @@ import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import type { EngineDocInput } from "./collab/engineDocLease";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
 import { FileInspector } from "./FileInspector";
+import { NO_REFRESH_CAUSES } from "./refreshCauses";
 import { CHANGED_OUTSIDE_NOTICE } from "./MarkdownView";
 import { resetSharedLocalDocumentsForTests } from "./sharedLocalDocument";
 
@@ -247,7 +248,9 @@ describe("FileInspector when an open note changed outside dohc", () => {
     engine.closedWhenDisabled = true;
     engine.sharedLease = true;
     engine.state = engineState(seededFrom(versionA, "a".repeat(64)), null, "a".repeat(64));
-    const view = render(<FileInspector workspaceId="ws-1" path="a.md" refreshKey={0} />);
+    const view = render(
+      <FileInspector workspaceId="ws-1" path="a.md" refreshCauses={NO_REFRESH_CAUSES} />,
+    );
     fireEvent.click(await screen.findByTestId("lossy-note-edit-anyway"));
     fireEvent.click(screen.getByTestId("lossy-note-edit-anyway-confirm"));
     await waitFor(() =>
@@ -278,7 +281,7 @@ describe("FileInspector when an open note changed outside dohc", () => {
       <FileInspector
         workspaceId={changed === "workspace" ? "ws-2" : "ws-1"}
         path={changed === "path" ? "b.md" : "a.md"}
-        refreshKey={1}
+        refreshCauses={{ ...NO_REFRESH_CAUSES, mount: 1 }}
       />,
     );
     await waitFor(() =>

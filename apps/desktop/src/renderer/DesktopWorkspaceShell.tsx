@@ -316,6 +316,7 @@ import {
   useReopenKey,
   watchLiveSessions,
 } from "./documentVersionKey";
+import { contentRevision, type RefreshCauses } from "./refreshCauses";
 import { queueHoldsNote } from "./liveQueueState";
 import {
   LiveDocumentsDialog,
@@ -8905,6 +8906,23 @@ function WorkspaceShell(props: {
   const historyRefreshFloor = useRef(0);
   historyRefreshFloor.current = Math.max(historyRefreshFloor.current, latestMomentOrder + 1);
   const historyRefreshCounter = shareView ? 0 : historyRefreshFloor.current;
+  // One identity per set of counts, so an open file's memo bails until one moves.
+  const refreshCauses = useMemo(
+    (): RefreshCauses => ({
+      history: historyRefreshCounter,
+      version: versionEpoch,
+      mount: mountContentEpoch,
+      share: shareContentEpoch,
+      shareEditVerified: shareEditVerifiedEpoch,
+    }),
+    [
+      historyRefreshCounter,
+      versionEpoch,
+      mountContentEpoch,
+      shareContentEpoch,
+      shareEditVerifiedEpoch,
+    ],
+  );
   // The Versions page also re-reads on a protected file's change, which
   // doesn't move the moment order the counter follows.
   const newestHistoryFile = engineHistory?.entries.find((entry) => entry.kind === "file");
@@ -9283,8 +9301,8 @@ function WorkspaceShell(props: {
     cloudSession,
     reconnects,
     historyEnabled: captureDecidedFor === workspaceId && historyReadable(syncStatus),
-    historyRefreshCounter: historyRefreshCounter + shareContentEpoch,
-    versionEpoch,
+    historyRefreshCounter: refreshCauses.history + refreshCauses.share,
+    versionEpoch: refreshCauses.version,
     receivedShare: Boolean(shareView),
     homeVisible,
     focusedTabPath,
@@ -11162,22 +11180,8 @@ function WorkspaceShell(props: {
                                       workspaceId={workspaceId}
                                       path={path}
                                       fileOpenStartMark={fileOpenStartMark(editorGroup.id)}
-                                      // History growth, version switches, and share pulls all
-                                      // re-read the open file (every counter only ever increases).
-                                      // A bound live note holds history growth until it unbinds.
-                                      refreshKey={
-                                        historyRefreshCounter +
-                                        versionEpoch +
-                                        mountContentEpoch +
-                                        shareContentEpoch
-                                      }
-                                      historyKey={historyRefreshCounter}
-                                      // The engine editor re-binds to the new version's Y.Doc lineage
-                                      // only on an active-version change: versionEpoch alone, not
-                                      // history growth (which must not churn the live session).
+                                      refreshCauses={refreshCauses}
                                       versionId={activeVersionId}
-                                      engineVersionKey={versionEpoch}
-                                      sharePullKey={shareContentEpoch + shareEditVerifiedEpoch}
                                       onOpenPath={openPathWithHeading}
                                       drawingCollaboration={chatCollaboration}
                                       // A search or heading jump opens the file's tab, never a record's body.
@@ -12302,15 +12306,10 @@ function WorkspaceShell(props: {
                                 onChatsThreadRead={onChatsThreadRead}
                                 reportFailureMessage={reportFailureMessage}
                                 onAgentWaitsForTrust={trustForHeldAgent}
-                                historyRevision={historyRefreshCounter}
+                                historyRevision={refreshCauses.history}
                                 openMoment={openMomentDiffTab}
                                 openHistory={openHistoryView}
-                                linksRevision={
-                                  historyRefreshCounter +
-                                  versionEpoch +
-                                  mountContentEpoch +
-                                  shareContentEpoch
-                                }
+                                linksRevision={contentRevision(refreshCauses)}
                                 openPathAtLine={openPathAtLine}
                                 openChatMention={openChatMention}
                                 aboutNotices={aboutNotices}
