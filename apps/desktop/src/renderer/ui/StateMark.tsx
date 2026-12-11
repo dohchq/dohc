@@ -13,8 +13,8 @@ export type StatePresentation = {
   title?: string;
 };
 
-export const DELETED_WITHOUT_SET_ASIDE_EDIT_NOTICE =
-  "This file was deleted while you had it open. It is in the system trash, or this workspace's .dohc/local/trash.";
+// Deleted by dohc or outside it: dohc cannot say where the file went.
+export const DELETED_WITHOUT_SET_ASIDE_EDIT_NOTICE = "This file was deleted while you had it open.";
 
 // dohc cannot tell whether the original was moved or deleted, only that
 // another file now has its path.
