@@ -394,26 +394,23 @@ export function runnerProgram(command: string): string {
 
 export type ChatErrorNotice = Pick<ShellError, "action" | "title" | "identity" | "onDismiss">;
 
+const EMPTY_WORKSPACE_IDS: ReadonlySet<string> = new Set();
+
 function OtherWorkspaceChats(props: {
   workspaces: readonly WorkspaceSummary[];
   accountKey: string | null | undefined;
   agents: readonly Pick<import("../../settings/userSettings").Agent, "id" | "name" | "hue">[];
+  open: ReadonlySet<string>;
+  onToggle: (workspaceId: string) => void;
   onSwitchWorkspace?: (workspace: WorkspaceSummary, open?: NoticeTarget) => void;
 }) {
-  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
-  const toggle = (id: string) =>
-    setOpen((cur) => {
-      const next = new Set(cur);
-      if (!next.delete(id)) next.add(id);
-      return next;
-    });
   return (
     <section data-testid="chats-other-workspaces" aria-label={workspaceWords.otherWorkspaces}>
       <SectionLabel as="p" className="mt-4 flex h-6 items-center px-3">
         {workspaceWords.otherWorkspaces}
       </SectionLabel>
       {props.workspaces.map((other) => {
-        const expanded = open.has(other.workspaceId);
+        const expanded = props.open.has(other.workspaceId);
         const chats = getWorkspaceChats(other, props.accountKey);
         const Chevron = expanded ? ChevronDown : ChevronRight;
         return (
@@ -423,7 +420,7 @@ function OtherWorkspaceChats(props: {
               data-testid="chats-other-workspace-toggle"
               data-workspace-id={other.workspaceId}
               aria-expanded={expanded}
-              onClick={() => toggle(other.workspaceId)}
+              onClick={() => props.onToggle(other.workspaceId)}
               className="dohc-focus-row mx-1 flex h-8 w-[calc(100%-0.5rem)] cursor-pointer items-center gap-2 rounded-md px-2 text-left transition-colors hover:bg-hover"
             >
               <Chevron size={13} aria-hidden className="shrink-0 text-subtle" />
@@ -3175,6 +3172,24 @@ export function ChatsView(props: {
     [props.userSettings, settingsAgents, personalNames],
   );
   const [archiveOpen, setArchiveOpen] = useState(false);
+  // Kept in ChatsView so expanding an other-workspace section while the active
+  // workspace is loading or unavailable survives the transition to the full nav.
+  const [otherWorkspacesOpen, setOtherWorkspacesOpen] = useState<{
+    workspaceId: string;
+    ids: ReadonlySet<string>;
+  }>(() => ({ workspaceId, ids: EMPTY_WORKSPACE_IDS }));
+  const openOtherWorkspaces =
+    otherWorkspacesOpen.workspaceId === workspaceId ? otherWorkspacesOpen.ids : EMPTY_WORKSPACE_IDS;
+  const toggleOtherWorkspace = useCallback(
+    (id: string) => {
+      setOtherWorkspacesOpen((cur) => {
+        const next = cur.workspaceId === workspaceId ? new Set(cur.ids) : new Set<string>();
+        if (!next.delete(id)) next.add(id);
+        return { workspaceId, ids: next };
+      });
+    },
+    [workspaceId],
+  );
   const prevScopeKey = useRef(cacheScopeKey);
   useEffect(() => {
     if (props.workspaces) pruneWorkspaceChatsCache(props.workspaces);
@@ -3881,6 +3896,8 @@ export function ChatsView(props: {
         workspaces={otherWorkspaces}
         accountKey={props.accountKey}
         agents={settingsAgents}
+        open={openOtherWorkspaces}
+        onToggle={toggleOtherWorkspace}
         onSwitchWorkspace={props.onSwitchWorkspace}
       />
     ) : null;

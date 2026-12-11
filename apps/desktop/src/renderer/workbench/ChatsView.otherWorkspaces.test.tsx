@@ -122,7 +122,7 @@ describe("ChatsView other registered workspaces", () => {
         onError={vi.fn()}
       />,
     );
-    await screen.findByTestId("chats-other-workspaces");
+    await screen.findByText("group-ws-c");
     for (const btn of screen.getAllByTestId("chats-other-workspace-toggle")) {
       await user.click(btn);
     }
@@ -131,6 +131,68 @@ describe("ChatsView other registered workspaces", () => {
     expect(screen.getByTestId("chats-other-workspace-open").getAttribute("data-workspace-id")).toBe(
       "ws-a",
     );
+  });
+
+  it("keeps an expanded other-workspace section open when the active workspace finishes loading", async () => {
+    const user = userEvent.setup();
+    const wsB = workspace("ws-b", "Beta");
+    const wsC = workspace("ws-c", "Gamma");
+    const workspaces = [wsB, wsC];
+
+    let resolveC!: (value: { channels: ReturnType<typeof channel>[]; fileThreads: [] }) => void;
+    bridgeMock.listChatChannels.mockImplementation(({ workspaceId }: { workspaceId: string }) => {
+      if (workspaceId === "ws-c") {
+        return new Promise((resolve) => {
+          resolveC = resolve;
+        });
+      }
+      return Promise.resolve({
+        channels: [
+          channel({ id: `ch-${workspaceId}`, name: `group-${workspaceId}`, slug: workspaceId }),
+        ],
+        fileThreads: [],
+      });
+    });
+
+    const seed = render(
+      <ChatsView
+        workspaceId="ws-b"
+        workspace={wsB}
+        workspaces={workspaces}
+        accountKey={ACCOUNT_U1}
+        onSwitchWorkspace={vi.fn()}
+        onOpenFileChat={vi.fn()}
+        onError={vi.fn()}
+      />,
+    );
+    await screen.findByText("group-ws-b");
+    seed.unmount();
+
+    render(
+      <ChatsView
+        workspaceId="ws-c"
+        workspace={wsC}
+        workspaces={workspaces}
+        accountKey={ACCOUNT_U1}
+        onSwitchWorkspace={vi.fn()}
+        onOpenFileChat={vi.fn()}
+        onError={vi.fn()}
+      />,
+    );
+    await user.click(await screen.findByTestId("chats-other-workspace-toggle"));
+    expect(screen.getByText("group-ws-b")).toBeTruthy();
+
+    await act(async () => {
+      resolveC({
+        channels: [channel({ id: "ch-ws-c", name: "group-ws-c", slug: "ws-c" })],
+        fileThreads: [],
+      });
+    });
+    await screen.findByText("group-ws-c");
+    expect(screen.getByTestId("chats-other-workspace-toggle").getAttribute("aria-expanded")).toBe(
+      "true",
+    );
+    expect(screen.getByText("group-ws-b")).toBeTruthy();
   });
 
   it("B2: never records or shows a joined workspace belonging to a different user or relay under the current account", async () => {
