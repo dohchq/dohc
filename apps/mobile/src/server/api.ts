@@ -319,18 +319,10 @@ export async function changeAgent(
   agentId: string,
   change: AgentChange,
 ): Promise<AgentChanged> {
-  const path = `/sync/personal-agents/${segment(agentId)}/${change.kind}`;
-  switch (change.kind) {
-    case "name":
-      return client.send("PUT", path, readChanged, { name: change.name });
-    case "hue":
-      return client.send("PUT", path, readChanged, { hue: change.hue });
-    case "reach":
-      return client.send("PUT", path, readChanged, {
-        reach: change.reach.map(({ workspaceId, level }) => ({ workspaceId, level })),
-        revision: change.revision,
-      });
-    default:
-      return client.send("POST", path, readChanged);
-  }
+  const { kind, ...body } = change;
+  const path = `/sync/personal-agents/${segment(agentId)}/${kind}`;
+  // An edit puts its fields; a status change posts nothing.
+  return Object.keys(body).length > 0
+    ? client.send("PUT", path, readChanged, body)
+    : client.send("POST", path, readChanged);
 }

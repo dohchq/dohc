@@ -76,6 +76,12 @@ function AgentsScreen() {
       await apply(agent.agentId, { kind: change }).catch(agents.fail);
     });
 
+  // The editor sits beside the list, not in it, so it outlives a list that reads again behind it.
+  const roster = agents.load.status === "ready" ? agents.load.value : null;
+  const edited = roster?.agents.find(
+    (agent) => agent.agentId === editing && agent.status !== "removed",
+  );
+
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
@@ -83,68 +89,58 @@ function AgentsScreen() {
       contentContainerStyle={[settingsStyles.page, { paddingBottom: 48 + insets.bottom }]}
     >
       <SettingsLoaded load={agents.load} server={server} onRetry={agents.reload}>
-        {(roster) => {
-          const edited = roster.agents.find((agent) => agent.agentId === editing);
-          return (
-            <>
-              <SettingsGroup inset={64}>
-                {roster.agents.length === 0 ? (
-                  <EmptyLine text={accountWords.noAgents} />
-                ) : (
-                  roster.agents.map((agent) => {
-                    const status =
-                      accountWords.agentStatus[
-                        agent.status === "signed_out" ? "signedOut" : agent.status
-                      ];
-                    const action = AGENT_ACTIONS[agent.status];
-                    return (
-                      <SettingsRow
-                        key={agent.agentId}
-                        lead={
-                          <AgentMark
-                            hue={agent.hue === "olive" ? undefined : agent.hue}
-                            size={36}
-                          />
-                        }
-                        title={agent.name}
-                        detail={status}
-                        secondDetail={reachOf(agent, roster)}
-                        // A removed agent takes no change but Restore.
-                        {...(agent.status === "removed"
-                          ? {}
-                          : {
-                              onPress: () => setEditing(agent.agentId),
-                              pressLabel: accountWords.editAgentLabel(agent.name),
-                            })}
-                        trailing={
-                          <ActionPill
-                            label={action.label}
-                            destructive={action.destructive}
-                            busy={pending.has(agent.agentId)}
-                            accessibilityLabel={`${action.label}: ${agent.name}`}
-                            onPress={() => void changeStatus(agent, action.change)}
-                          />
-                        }
+        {(roster) => (
+          <SettingsGroup inset={64}>
+            {roster.agents.length === 0 ? (
+              <EmptyLine text={accountWords.noAgents} />
+            ) : (
+              roster.agents.map((agent) => {
+                const status =
+                  accountWords.agentStatus[
+                    agent.status === "signed_out" ? "signedOut" : agent.status
+                  ];
+                const action = AGENT_ACTIONS[agent.status];
+                return (
+                  <SettingsRow
+                    key={agent.agentId}
+                    lead={
+                      <AgentMark hue={agent.hue === "olive" ? undefined : agent.hue} size={36} />
+                    }
+                    title={agent.name}
+                    detail={status}
+                    secondDetail={reachOf(agent, roster)}
+                    // A removed agent takes no change but Restore.
+                    onPress={
+                      agent.status === "removed" ? undefined : () => setEditing(agent.agentId)
+                    }
+                    pressLabel={accountWords.editAgentLabel(agent.name)}
+                    trailing={
+                      <ActionPill
+                        label={action.label}
+                        destructive={action.destructive}
+                        busy={pending.has(agent.agentId)}
+                        accessibilityLabel={`${action.label}: ${agent.name}`}
+                        onPress={() => void changeStatus(agent, action.change)}
                       />
-                    );
-                  })
-                )}
-              </SettingsGroup>
-              {edited && edited.status !== "removed" ? (
-                <AgentEditor
-                  key={edited.agentId}
-                  agent={edited}
-                  roster={roster}
-                  server={server}
-                  apply={apply}
-                  reload={agents.reload}
-                  onClose={() => setEditing(null)}
-                />
-              ) : null}
-            </>
-          );
-        }}
+                    }
+                  />
+                );
+              })
+            )}
+          </SettingsGroup>
+        )}
       </SettingsLoaded>
+      {roster && edited ? (
+        <AgentEditor
+          key={edited.agentId}
+          agent={edited}
+          roster={roster}
+          server={server}
+          apply={apply}
+          reload={agents.reload}
+          onClose={() => setEditing(null)}
+        />
+      ) : null}
     </ScrollView>
   );
 }

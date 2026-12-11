@@ -22,7 +22,7 @@ import {
   withLevel,
   type Reach,
 } from "./agentChanges";
-import { SettingsGroup, SettingsLinkRow, SettingsRow, settingsStyles } from "./SettingsChrome";
+import { SettingsGroup, SettingsLinkRow, SettingsRow } from "./SettingsChrome";
 
 // Rename, recolor, and change what one personal agent reaches, in a sheet over the agents list, as the desktop's
 // agent page does. One Save sends each change in turn and applies each answer, so a failure leaves the rest unsent.
@@ -151,10 +151,7 @@ export function AgentEditor(props: {
             {failure}
           </Text>
         ) : null}
-        <View style={styles.section}>
-          <Text style={[settingsStyles.heading, { color: theme.muted }]} accessibilityRole="header">
-            {accountWords.agentName}
-          </Text>
+        <SettingsGroup title={accountWords.agentName}>
           <TextInput
             value={draft.name}
             onChangeText={(name) => {
@@ -165,16 +162,10 @@ export function AgentEditor(props: {
             autoCorrect={false}
             returnKeyType="done"
             accessibilityLabel={accountWords.agentName}
-            style={[
-              styles.input,
-              { color: theme.ink, backgroundColor: theme.panel, borderColor: theme.line },
-            ]}
+            style={[styles.input, { color: theme.ink }]}
           />
-        </View>
-        <View style={styles.section}>
-          <Text style={[settingsStyles.heading, { color: theme.muted }]} accessibilityRole="header">
-            {accountWords.agentColor}
-          </Text>
+        </SettingsGroup>
+        <SettingsGroup title={accountWords.agentColor}>
           <View
             accessibilityRole="radiogroup"
             accessibilityLabel={accountWords.agentColorLabel(agent.name)}
@@ -203,7 +194,7 @@ export function AgentEditor(props: {
               );
             })}
           </View>
-        </View>
+        </SettingsGroup>
         {reaches ? (
           <>
             {form.listedCount === 0 ? (
@@ -265,16 +256,8 @@ export function AgentEditor(props: {
 
 const styles = StyleSheet.create({
   body: { padding: 16, gap: 24 },
-  section: { gap: 8 },
-  input: {
-    fontSize: 17,
-    minHeight: 48,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  swatches: { flexDirection: "row", flexWrap: "wrap", gap: 4 },
+  input: { fontSize: 17, minHeight: TOUCH, paddingHorizontal: 16, paddingVertical: 11 },
+  swatches: { flexDirection: "row", flexWrap: "wrap", gap: 4, padding: 8 },
   swatchTarget: {
     width: TOUCH,
     height: TOUCH,
