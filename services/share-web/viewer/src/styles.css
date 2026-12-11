@@ -334,6 +334,14 @@ nav { padding: 24px 16px; border-right: 1px solid var(--viewer-line); background
 .app-landing-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .app-landing-head h1 { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: 18px; font-weight: 600; line-height: 1.3; }
 .app-landing-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.app-sign-in { display: flex; width: 100%; flex-direction: column; gap: 8px; }
+.app-sign-in label { color: var(--viewer-muted); font-size: 12px; font-weight: 500; }
+.app-sign-in input { height: 32px; border: 1px solid var(--viewer-line-strong); border-radius: 6px; padding: 0 10px; background: var(--viewer-field); color: var(--viewer-ink); font: inherit; font-size: 13px; }
+.app-sign-in input:focus-visible { outline: 2px solid var(--viewer-accent); outline-offset: 1px; }
+.app-sign-in input[aria-invalid="true"] { border-color: var(--viewer-danger); }
+.column > section[aria-label="Shared app"] .app-sign-in p.app-sign-in-error { display: flex; align-items: flex-start; gap: 4px; color: var(--viewer-danger); font-size: 12px; }
+.app-sign-in-error .icon { flex: none; margin-top: 3px; }
+.app-sign-in .app-landing-actions { margin-top: 4px; }
 
 .side-panel { position: relative; display: flex; width: 344px; min-height: 0; flex: none; flex-direction: column; border-left: 1px solid var(--viewer-line); background: var(--viewer-panel); }
 /* A closed panel keeps its size, out of sight, so a channel that loads meanwhile can still scroll to its newest message. */
@@ -421,7 +429,7 @@ nav { padding: 24px 16px; border-right: 1px solid var(--viewer-line); background
 @media (prefers-reduced-motion: reduce) { .pending-state { animation-duration: 0.001ms; } .pending-ring { animation: none; } }
 
 @media (pointer: coarse), (max-width: 720px) {
-  .comment-composer input, .comment-composer textarea, .collection-file-editor textarea, .named-sign-in input, .password-field input, .named-collection select, .named-cell-editor :is(input:not([type="checkbox"]), textarea) { font-size: 16px; }
+  .comment-composer input, .comment-composer textarea, .collection-file-editor textarea, .named-sign-in input, .password-field input, .named-collection select, .named-cell-editor :is(input:not([type="checkbox"]), textarea), .app-sign-in input { font-size: 16px; }
 }
 
 @media (max-width: 720px), (pointer: coarse) and (max-height: 500px) {
@@ -442,6 +450,7 @@ nav { padding: 24px 16px; border-right: 1px solid var(--viewer-line); background
   .column.app-landing-column { padding: 16px max(16px, env(safe-area-inset-right)) calc(32px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
   .app-landing-actions { flex-direction: column; }
   .app-landing-actions .handoff-button { width: 100%; }
+  .app-sign-in input { min-height: 44px; }
   .page-title, .link-page :is(.markdown, .ProseMirror) h1 { font-size: 28px; }
   .link-page .content { padding: 0; }
   .link-page > nav { position: fixed; inset: 0 auto 0 0; z-index: 35; width: 284px; border-bottom: 0; padding-left: max(12px, env(safe-area-inset-left)); padding-bottom: calc(12px + env(safe-area-inset-bottom)); box-shadow: var(--viewer-shadow); }

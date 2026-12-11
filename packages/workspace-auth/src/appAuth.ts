@@ -148,7 +148,12 @@ export function createAppAuth(options: {
   return {
     /** Emails a new code. The answer is the same whether or not the address signed in before. */
     async sendCode(
-      input: AppScope & { ownerUserId: string; email: string; clientAddress: string },
+      input: AppScope & {
+        ownerUserId: string;
+        ownerEmail?: string;
+        email: string;
+        clientAddress: string;
+      },
     ) {
       const scope = checkedScope(input);
       const email = checkedEmail(input.email);
@@ -165,7 +170,13 @@ export function createAppAuth(options: {
       if (refused) return refused;
       const code = randomInt(0, 1_000_000).toString().padStart(6, "0");
       await options.sendEmail(
-        appSignInCodeEmail({ to: email, code, siteOrigin, minutes: APP_SIGN_IN_CODE_MINUTES }),
+        appSignInCodeEmail({
+          to: email,
+          code,
+          siteOrigin,
+          minutes: APP_SIGN_IN_CODE_MINUTES,
+          ...(input.ownerEmail ? { sharedBy: input.ownerEmail } : {}),
+        }),
       );
       // Stored once the email is sent, so a failed send leaves the last code working.
       await pool.query(
@@ -243,6 +254,19 @@ export function createAppAuth(options: {
         [tokenHash(input.token), scope.workspaceId, scope.appScopeId],
       );
       return rows[0] ? { appUserId: rows[0].id, email: rows[0].email } : null;
+    },
+
+    /** Ends a session, only within the app it was issued for. */
+    async signOut(input: AppScope & { token: string }): Promise<void> {
+      if (typeof input.token !== "string" || input.token.length === 0 || input.token.length > 128)
+        return;
+      const scope = checkedScope(input);
+      await pool.query(
+        `delete from app_auth_sessions s using app_auth_users u
+         where s.token_hash = $1 and u.id = s.user_id
+           and u.workspace_id = $2 and u.app_scope_id = $3`,
+        [tokenHash(input.token), scope.workspaceId, scope.appScopeId],
+      );
     },
   };
 }

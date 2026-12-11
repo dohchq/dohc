@@ -241,6 +241,9 @@ const APP_VERIFY_BROKER_OP = z.enum([
   "host.openAccess",
   "host.askAgent",
   "host.openFile",
+  "host.appUser",
+  "host.signIn",
+  "host.signOut",
   "unknown",
 ]);
 const APP_VERIFY_OPERATION_NAME = z.string().regex(/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/);

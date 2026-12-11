@@ -254,11 +254,14 @@ export function appSignInCodeEmail(input: {
   code: string;
   siteOrigin: string;
   minutes: number;
+  /** The app owner's account email. Apps can't change it, so it names whose app this is. */
+  sharedBy?: string;
 }): EmailMessage {
   const subject = "Your dohc sign-in code";
-  const intro = `Enter this code in the dohc sign-in window on ${new URL(input.siteOrigin).host} to sign in to an app. It works for ${input.minutes} minutes.`;
+  const app = input.sharedBy ? `an app shared by ${input.sharedBy}` : "an app";
+  const intro = `Enter this code on the dohc sign-in page at ${new URL(input.siteOrigin).host} to sign in to ${app}. It works for ${input.minutes} minutes.`;
   const warning =
-    "Enter it only in the dohc sign-in window. An app never asks you for it. If you did not try to sign in, ignore this email.";
+    "Enter it only on that page. An app never asks you for it. If you did not try to sign in, ignore this email.";
   return {
     to: input.to,
     subject,

@@ -21,6 +21,7 @@ export const SHARE_WEB_REQUEST_LOG = createRequestLog("share-web", [
   "/api/apps/consent",
   "/api/apps/source",
   "/api/apps/phone-launch",
+  "/api/apps/sign-in",
   "/api/mcp",
   ...MCP_ROUTE_PATTERNS,
   "/api/apps",

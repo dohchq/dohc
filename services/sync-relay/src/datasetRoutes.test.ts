@@ -8,7 +8,12 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { Client, Pool } from "pg";
+import { createAppAuth } from "@dohc/workspace-auth/appAuth";
+import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
+import type { EmailMessage } from "@dohc/workspace-auth/smtp";
+import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { type DatasetDefinition } from "@dohc/security-contract/dataset";
@@ -271,12 +276,12 @@ async function httpFixture(
   appDefinition = definition,
   handlerOptions: Partial<Parameters<typeof createSyncRelayHandler>[0]> = {},
   runtime?: { launch: AppRuntimeLauncher },
+  artifacts = { schemaSql, operationSource },
 ) {
   const revision = describeDatasetRevision({
     definition: appDefinition,
     revision: 1,
-    schemaSql,
-    operationSource,
+    ...artifacts,
   });
   const f = fixture(),
     directory = await mkdtemp(join(tmpdir(), "relay-dataset-routes-"));
@@ -345,7 +350,7 @@ async function httpFixture(
   };
   const path = `w/datasets/${id(1)}`;
   const activate = () =>
-    http(`${path}/activate`, { revision, schemaSql, operationSource, capacityBytes: 1024 * 1024 });
+    http(`${path}/activate`, { revision, ...artifacts, capacityBytes: 1024 * 1024 });
   const invoke = (operationId = id(6), headers = {}) =>
     http(
       `${path}/invoke`,
@@ -2625,4 +2630,201 @@ it("does not commit local-app approval when the request aborts during desktop se
     .prepare("SELECT app_id FROM sync_relay_local_dataset_apps WHERE workspace_id='w'")
     .all();
   expect(rows).toEqual([]);
+});
+
+// App sign-in runs against the dev Postgres in a throwaway schema, as workspace-auth's tests do. Without a reachable
+// Postgres these tests skip, unless DOHC_REQUIRE_POSTGRES=1 makes that a failure.
+const POSTGRES_URL = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
+const pgAvailable = await (async () => {
+  const probe = new Client({ connectionString: POSTGRES_URL, connectionTimeoutMillis: 30_000 });
+  try {
+    await probe.connect();
+    await probe.end();
+    return true;
+  } catch (error) {
+    if (process.env.DOHC_REQUIRE_POSTGRES !== "1") return false;
+    throw new Error(`DOHC_REQUIRE_POSTGRES=1 but no Postgres is reachable at ${POSTGRES_URL}.`, {
+      cause: error,
+    });
+  }
+})();
+
+describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
+  const SHARE_WEB = "https://share.test",
+    EXCHANGE_KEY = "app-sign-in-relay-exchange-key-at-least-32";
+  const schema = `relay_app_sign_in_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const connect = () =>
+    new Pool({ connectionString: POSTGRES_URL, options: `-c search_path=${schema}` });
+  let pool: Pool;
+  beforeAll(async () => {
+    pool = connect();
+    await pool.query(`create schema "${schema}"`);
+    const migrations = new URL(
+      "../../../packages/workspace-postgres/src/db/migrations/",
+      import.meta.url,
+    );
+    for (const file of (await readdir(migrations)).filter((name) => name.endsWith(".sql")).sort())
+      await pool.query(await readFile(new URL(file, migrations), "utf8"));
+  });
+  afterAll(async () => {
+    await pool?.query(`drop schema if exists "${schema}" cascade`).catch(() => undefined);
+    await pool?.end().catch(() => undefined);
+  });
+
+  // Each visitor keeps their own requests: submit stamps them, and read returns only theirs.
+  const ruled = structuredClone(definition);
+  ruled.tables[0]!.fields[2] = {
+    fieldId: id(7),
+    name: "Placed by",
+    sqlColumn: "receipt",
+    type: "text",
+    required: false,
+    unique: false,
+  };
+  ruled.operations[0] = {
+    ...ruled.operations[0]!,
+    rowStamp: { fieldId: id(7), value: "caller.id" },
+  };
+  ruled.operations[1] = {
+    ...ruled.operations[1]!,
+    access: "link",
+    rowFilter: { fieldId: id(7), equals: "caller.id" },
+  };
+  const ruledArtifacts = {
+    schemaSql:
+      "CREATE TABLE requests(id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL,receipt TEXT,_record_version INTEGER NOT NULL DEFAULT 1);",
+    operationSource: generateDatasetOperations(ruled),
+  };
+
+  it("signs a visitor in through share-web, and gives row rules their sign-in alone", async () => {
+    const own = connect();
+    const sent: EmailMessage[] = [];
+    const appAuth = createAppAuth({
+      pool: own,
+      secret: "relay-app-sign-in-test-secret-0123456789",
+      siteOrigin: SHARE_WEB,
+      sendEmail: async (message) => void sent.push(message),
+    });
+    const f = await httpFixture(
+      undefined,
+      true,
+      limits,
+      ruled,
+      {
+        appAuth,
+        shareWebOrigin: SHARE_WEB,
+        relayExchangeKey: EXCHANGE_KEY,
+        sendShareInvitationEmail: async () => {},
+        lookupUserEmail: (userId) => (userId === "owner" ? "owner@example.test" : null),
+      },
+      undefined,
+      ruledArtifacts,
+    );
+    expect((await f.activate()).status).toBe(200);
+    const publicationId = f.publish();
+    expect((await f.http(`${f.path}/binding`, { publicationId, enabled: true })).status).toBe(200);
+    const shareWeb = {
+      ...f.publicHeaders,
+      origin: SHARE_WEB,
+      "x-dohc-relay-exchange-key": EXCHANGE_KEY,
+      "x-dohc-relay-client-ip": "203.0.113.7",
+    };
+    const withSession = (token: string) => ({ ...shareWeb, "x-dohc-app-user-session": token });
+    const step = (name: string, body: unknown, headers: Record<string, string> = shareWeb) =>
+      f.http(`link/app-publications/${publicationId}/sign-in/${name}`, body, headers);
+    const lastCode = () => /^\d{6}$/m.exec(sent.at(-1)!.text)![0];
+    async function signIn(email: string) {
+      expect(await (await step("code", { email })).json()).toEqual({ ok: true });
+      const verified = await step("verify", { email, code: lastCode() });
+      expect(verified.status).toBe(200);
+      return (await verified.json()) as { appUserId: string; email: string; sessionToken: string };
+    }
+    const call = (operation: string, input: unknown, headers: Record<string, string>) =>
+      f.http(
+        `link/app-publications/${publicationId}/backend/invoke`,
+        { authorityRevision: 1, operation, input, idempotencyKey: crypto.randomUUID() },
+        headers,
+      );
+    const order = (name: string, headers: Record<string, string>) =>
+      call("submit", { values: { [id(4)]: name } }, headers);
+    const names = async (headers: Record<string, string>) =>
+      (
+        (await (await call("read", {}, headers)).json()).result.rows as {
+          values: Record<string, string>;
+        }[]
+      ).map((row) => row.values[id(4)]);
+
+    const anonymous = await order("Anonymous", f.publicHeaders);
+    expect(anonymous.status).toBe(409);
+    expect(await anonymous.json()).toMatchObject({ code: "sign_in_required" });
+    const ada = await signIn("ada@example.test");
+    // The email names whose app this is, by an address the app can't choose.
+    expect(sent.at(-1)!.text).toContain("to sign in to an app shared by owner@example.test.");
+    const bob = await signIn("bob@example.test");
+    expect((await order("Ada's order", withSession(ada.sessionToken))).status).toBe(200);
+    expect((await order("Bob's order", withSession(bob.sessionToken))).status).toBe(200);
+    expect(await names(withSession(ada.sessionToken))).toEqual(["Ada's order"]);
+    expect(await names(withSession(bob.sessionToken))).toEqual(["Bob's order"]);
+    expect(await (await step("session", {}, withSession(ada.sessionToken))).json()).toEqual({
+      user: { appUserId: ada.appUserId, email: "ada@example.test" },
+    });
+
+    // Only share-web, with its exchange key and no cookie, may name a session or sign anyone in.
+    for (const headers of [
+      { ...f.publicHeaders, "x-dohc-app-user-session": ada.sessionToken },
+      { ...withSession(ada.sessionToken), "x-dohc-relay-exchange-key": "x".repeat(42) },
+      { ...withSession(ada.sessionToken), origin: "https://elsewhere.test" },
+      { ...withSession(ada.sessionToken), cookie: "dohc=1" },
+      withSession("not-a-session"),
+    ]) {
+      expect((await order("Forged", headers)).status).toBe(404);
+      expect((await step("session", {}, headers)).status).toBe(404);
+    }
+    expect((await step("code", { email: "eve@example.test" }, f.publicHeaders)).status).toBe(404);
+    expect(
+      (
+        await step(
+          "code",
+          { email: "eve@example.test" },
+          { ...shareWeb, "x-dohc-link-profile-secret": "short" },
+        )
+      ).status,
+    ).toBe(404);
+    expect((await step("session", {})).status).toBe(404);
+
+    // Wrong input and wrong codes are answered, for the sign-in form to show.
+    expect((await step("code", { email: "ada@example.test", name: "Ada" })).status).toBe(400);
+    const wrong = await step("verify", { email: "bob@example.test", code: "000000" });
+    expect(wrong.status).toBe(400);
+    expect(await wrong.json()).toMatchObject({ code: "APP_SIGN_IN_CODE_WRONG" });
+
+    // A session for another share's apps names nobody here.
+    const elsewhere = { workspaceId: "w", appScopeId: "other-share", clientAddress: "203.0.113.7" };
+    await appAuth.sendCode({ ...elsewhere, ownerUserId: "owner", email: "ada@example.test" });
+    const other = await appAuth.verifyCode({
+      ...elsewhere,
+      email: "ada@example.test",
+      code: lastCode(),
+    });
+    if (!other.ok) throw new Error(other.message);
+    expect(await (await step("session", {}, withSession(other.sessionToken))).json()).toEqual({
+      user: null,
+    });
+    expect((await order("Elsewhere", withSession(other.sessionToken))).status).toBe(409);
+
+    // Signing out ends that session on this link, and no one else's.
+    expect((await step("sign-out", {}, withSession(ada.sessionToken))).status).toBe(204);
+    expect(await (await step("session", {}, withSession(ada.sessionToken))).json()).toEqual({
+      user: null,
+    });
+    expect(await (await order("After", withSession(ada.sessionToken))).json()).toMatchObject({
+      code: "sign_in_required",
+    });
+    expect(await names(withSession(bob.sessionToken))).toEqual(["Bob's order"]);
+
+    // When the sign-in database fails, the visitor gets the relay's plain failure, never a signed-out answer.
+    await own.end();
+    expect((await order("Down", withSession(bob.sessionToken))).status).toBe(503);
+    expect((await step("session", {}, withSession(bob.sessionToken))).status).toBe(503);
+  });
 });

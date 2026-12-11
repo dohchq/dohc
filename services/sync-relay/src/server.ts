@@ -29,6 +29,7 @@ import type { PhoneAppLaunchScope } from "./storage/phoneApps";
 import { readOwnerAppResponses } from "./ownerAppResponseRoutes";
 import { createLinkAppPublicationRoutes } from "./linkAppPublicationRoutes";
 import { createLinkAppCollectionRoutes, type AppCollectionPolicy } from "./appCollectionRoutes";
+import { createAppSignIn } from "./appSignInRoutes";
 import { createNamedRecipientChat } from "./namedRecipientChat";
 import { createPushRoutes } from "./pushRoutes";
 import { createPushDeviceRoutes } from "./pushDeviceRoutes";
@@ -133,6 +134,7 @@ import {
 } from "./personalAgents";
 import type { CredentialFence } from "@dohc/workspace-auth/credentialFence";
 import type { SendEmail } from "@dohc/workspace-auth/smtp";
+import type { AppAuth } from "@dohc/workspace-auth/appAuth";
 import {
   accountDisplayName,
   createMentionAccountNameRefresher,
@@ -241,6 +243,8 @@ export interface CreateSyncRelayHandlerOptions {
   lookupUserEmail?: (userId: string) => Promise<string | null> | string | null;
   lookupUserEmails?: (userIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
   sendShareInvitationEmail?: SendEmail;
+  // Share-link visitors' sign-ins to apps. It emails codes only when sendShareInvitationEmail's mail server is set.
+  appAuth?: AppAuth;
   // Better Auth display name for discussion authorship; never used for authz.
   lookupUserDisplayName?: (userId: string) => Promise<string | null> | string | null;
   lookupUserDisplayNames?: LookupUserDisplayNames;
@@ -351,6 +355,7 @@ export function createSyncRelayHandler({
   lookupUserEmail,
   lookupUserEmails,
   sendShareInvitationEmail,
+  appAuth,
   lookupUserDisplayName: lookupAccountDisplayName,
   lookupUserDisplayNames,
   newShareId = () => randomUUID(),
@@ -625,6 +630,13 @@ export function createSyncRelayHandler({
   const fromShareWeb = (request: Request) =>
     !request.headers.has("cookie") &&
     !request.headers.has("authorization") &&
+    !!shareWebOrigin &&
+    !!relayExchangeKeyHash &&
+    request.headers.get("origin") === shareWebOrigin &&
+    hasValidRelayExchangeKey(request);
+  // The same, carrying a visitor's link capability: the only way an app sign-in reaches the relay.
+  const fromShareWebForLink = (request: Request) =>
+    !request.headers.has("cookie") &&
     !!shareWebOrigin &&
     !!relayExchangeKeyHash &&
     request.headers.get("origin") === shareWebOrigin &&
@@ -1523,6 +1535,20 @@ export function createSyncRelayHandler({
     streams: { admitLinkBlobBytes, respondWithLinkBytes },
     discussionActivity,
   });
+  const appSignIn = createAppSignIn({
+    storage,
+    appAuth,
+    emails: !!sendShareInvitationEmail,
+    limits: appPublicationLimits,
+    linkKey: linkKey!,
+    publicEditRelease,
+    nowMs,
+    fromShareWeb: fromShareWebForLink,
+    requireLinkRead,
+    capabilityLimiter: linkReadRateLimiter,
+    grantLimiter: linkGrantReadRateLimiter,
+    lookupUserEmail,
+  });
   const callers = createRelayCallers({
     storage,
     resolveActor,
@@ -1706,10 +1732,12 @@ export function createSyncRelayHandler({
               : requireLinkCapability(request);
           const secret = request.headers.get("x-dohc-link-profile-secret");
           if (!secret || !LINK_SECRET_PATTERN.test(secret)) throw notFound();
+          const appUserId = await appSignIn.appUserOf(request, capability);
           const auth = {
             kind: "link" as const,
             capabilityHash: capability.session.capabilityHash,
             profileTokenHash: hashLinkProfileSecret(secret, linkKey),
+            ...(appUserId ? { appUserId } : {}),
           };
           return await respondToDatasetApp(request, route, auth);
         }
@@ -1974,6 +2002,7 @@ export function createSyncRelayHandler({
     "app-backend": respondToAppBackend,
     "link-app-publication": respondToLinkAppPublication,
     "link-app-collection": respondToLinkAppCollection,
+    "link-app-sign-in": (request, route) => appSignIn.respond(request, route),
     "automation-presses": (request, route, actor) =>
       automationPresses.respondToHost(request, route, actor.userId),
     "held-documents": (request, route, actor) =>

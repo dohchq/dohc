@@ -158,12 +158,27 @@ export interface AppClient {
   askAgent?(input?: { text?: string }): Promise<AskAgentResult>;
   /** Opens a file from the app's own folder beside the app. Needs a click in the app. */
   openFile?(options: { path: string }): Promise<boolean>;
+  /**
+   * Who signed in to the apps on this share link: `{ user: null }` before anyone does. null where the
+   * host has no app sign-in, because the owner and members run as their own account.
+   */
+  appUser?(): Promise<{ user: AppUser | null } | null>;
+  /** Takes the visitor to the share page to sign in, then reopens the app. Needs a click in the app. */
+  signIn?(): Promise<boolean>;
+  /** Signs the visitor out on the share page, then reopens the app. Needs a click in the app. */
+  signOut?(): Promise<boolean>;
   dataset(alias: string): AppClient;
   subscribe?(listener: (event: DatasetChangeEvent) => void): () => void;
   close(): void;
 }
 
 export type AskAgentResult = "ready" | "sent" | "setup" | "busy" | "unavailable";
+
+/** A share-link visitor signed in to the link's apps. `appUserId` is `caller.id` in row rules. */
+export interface AppUser {
+  readonly appUserId: string;
+  readonly email: string;
+}
 
 export interface WorkArrival {
   readonly id: number;
@@ -626,6 +641,11 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
     waiting.length = 0;
     listeners.clear();
   };
+  const pressHost = (op: string): Promise<boolean> =>
+    send({ op }, invokeTimeoutMs, (value) => typeof value === "boolean", { immediate: true }).then(
+      (value) => value === true,
+      () => false,
+    );
   const viewFor = (datasetAlias?: string): AppClient => {
     const scope = datasetAlias === undefined ? {} : { dataset: datasetAlias };
     const view: AppClient = {
@@ -825,6 +845,19 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
           () => false,
         );
       },
+      appUser(): Promise<{ user: AppUser | null } | null> {
+        return send(
+          { op: "host.appUser" },
+          invokeTimeoutMs,
+          (value) => value === null || (isRecord(value) && "user" in value),
+          { immediate: true },
+        ).then(
+          (value) => value as { user: AppUser | null } | null,
+          () => null,
+        );
+      },
+      signIn: () => pressHost("host.signIn"),
+      signOut: () => pressHost("host.signOut"),
       dataset(alias: string): AppClient {
         const checked = assertDatasetAlias(alias);
         let scoped = scopedViews.get(checked);
@@ -922,6 +955,39 @@ export function useApp(): AppClient {
     throw new Error("Wrap your app in <AppProvider> before calling dohc/app hooks.");
   }
   return client;
+}
+
+export interface AppUserState {
+  /** undefined while loading. null when signed out, or where the host has no app sign-in. */
+  readonly user: AppUser | null | undefined;
+  /** True in a share link's app, where a visitor can sign in to the link's apps. */
+  readonly canSignIn: boolean;
+  signIn(): Promise<boolean>;
+  signOut(): Promise<boolean>;
+}
+
+/** The share-link visitor signed in to this app. Signing in or out reopens the app. */
+export function useAppUser(): AppUserState {
+  const client = useApp();
+  const [answer, setAnswer] = useState<{ user: AppUser | null } | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    void (client.appUser?.() ?? Promise.resolve(null)).then((value) => {
+      if (live) setAnswer(value);
+    });
+    return () => {
+      live = false;
+    };
+  }, [client]);
+  return useMemo(
+    () => ({
+      user: answer === undefined ? undefined : (answer?.user ?? null),
+      canSignIn: !!answer,
+      signIn: () => client.signIn?.() ?? Promise.resolve(false),
+      signOut: () => client.signOut?.() ?? Promise.resolve(false),
+    }),
+    [answer, client],
+  );
 }
 
 export interface DatasetQueryOptions {

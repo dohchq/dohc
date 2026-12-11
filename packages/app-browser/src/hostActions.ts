@@ -9,6 +9,12 @@ export type AppWorkSummary =
       arrivals: Array<{ id: number; kind: "page" | "app"; by: "person" | "agent"; first: boolean }>;
     };
 
+/** A share-link visitor signed in to the link's apps. */
+export interface AppUser {
+  appUserId: string;
+  email: string;
+}
+
 export interface AppOpenCollectionRequest {
   table: string;
   dataset?: string;
@@ -26,6 +32,10 @@ interface HostActions {
   openAccess: [Record<string, never>, boolean];
   askAgent: [{ text?: string }, AppAskAgent];
   openFile: [{ path: string }, boolean];
+  /** null: this host has no app sign-in. Owners and members run as their own account. */
+  appUser: [Record<string, never>, { user: AppUser | null } | null];
+  signIn: [Record<string, never>, boolean];
+  signOut: [Record<string, never>, boolean];
 }
 
 export type HostActionName = keyof HostActions;
@@ -197,6 +207,19 @@ export function hostActionGate(
       // A path that opens nothing doesn't keep the next press waiting.
       coolsAfter: bool,
     },
+    appUser: {
+      check: (_b, keys) => (keys === "" ? {} : undefined),
+      answer: (v) => {
+        if (!v || typeof v !== "object" || !("user" in v)) return null;
+        const user = v.user as Record<string, unknown> | null;
+        if (user === null) return { user: null };
+        return typeof user?.appUserId === "string" && typeof user.email === "string"
+          ? { user: { appUserId: user.appUserId, email: user.email } }
+          : null;
+      },
+    },
+    signIn: { ...opens, check: (_b, keys) => (keys === "" ? {} : undefined), coolsAtStart: true },
+    signOut: { ...opens, check: (_b, keys) => (keys === "" ? {} : undefined), coolsAtStart: true },
   };
   return {
     accept(body) {

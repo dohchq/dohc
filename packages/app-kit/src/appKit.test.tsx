@@ -9,6 +9,7 @@ import {
   createAppClient,
   isAppBackendError,
   mutationKey,
+  useAppUser,
   useDatasetMutation,
   useDatasetPages,
   useDatasetQuery,
@@ -1284,5 +1285,42 @@ describe("dohc/ui and dohc/charts", () => {
     await expect(opened).resolves.toBe(true);
     await expect(client.openFile!({ path: "" })).resolves.toBe(false);
     client.close();
+  });
+
+  it("shows a share-link visitor's sign-in, and that hosts without one can't sign anyone in", async () => {
+    function Who() {
+      const { user, canSignIn, signIn, signOut } = useAppUser();
+      if (user === undefined) return <p>Loading</p>;
+      return user ? (
+        <button onClick={() => void signOut()}>{user.email}</button>
+      ) : (
+        <button onClick={() => void signIn()}>{canSignIn ? "Sign in" : "No sign-in"}</button>
+      );
+    }
+    const visit = async (value: unknown) => {
+      const fake = makeFakePort();
+      const client = createAppClient({ port: fake.port });
+      render(
+        <AppProvider client={client}>
+          <Who />
+        </AppProvider>,
+      );
+      screen.getByText("Loading");
+      await waitFor(() =>
+        expect(fake.sent[0]).toEqual({ id: expect.any(String), op: "host.appUser" }),
+      );
+      fake.reply({ id: fake.sent[0]!.id, ok: true, value });
+      return fake;
+    };
+    const visitor = await visit({ user: null });
+    fireEvent.click(await screen.findByText("Sign in"));
+    expect(visitor.sent[1]).toEqual({ id: expect.any(String), op: "host.signIn" });
+    cleanup();
+    const signedIn = await visit({ user: { appUserId: "u1", email: "ada@example.test" } });
+    fireEvent.click(await screen.findByText("ada@example.test"));
+    expect(signedIn.sent[1]).toEqual({ id: expect.any(String), op: "host.signOut" });
+    cleanup();
+    await visit(null);
+    await screen.findByText("No sign-in");
   });
 });

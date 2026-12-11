@@ -1093,16 +1093,21 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         replaced: false,
         resolveAuthority(datasetId?: string): DatasetAuthority {
           if (linkWriteRefusal(published.enrollment)) throw notFound();
+          // A signed-in visitor is their own principal, so two people on one browser never share receipts.
+          const principal = auth.appUserId
+            ? `${auth.profileTokenHash}:${auth.appUserId}`
+            : auth.profileTokenHash;
           return {
             caller: {
               kind: "link",
               grantId: published.result.grantId,
-              principalId: `dataset_${hash(JSON.stringify([published.workspaceId, datasetId, published.result.grantId, auth.profileTokenHash]))}`,
+              principalId: `dataset_${hash(JSON.stringify([published.workspaceId, datasetId, published.result.grantId, principal]))}`,
+              ...(auth.appUserId ? { appUserId: auth.appUserId } : {}),
             },
             principalKey: datasetPrincipalKey(
               published.workspaceId,
               published.result.grantId,
-              auth.profileTokenHash,
+              principal,
             ),
             authorityToken: hash(
               JSON.stringify([

@@ -8,7 +8,7 @@ dohc's closed app compiler provides a pinned set of browser modules so apps can 
 | --- | --- |
 | `react`, `react/jsx-runtime` | React 19 hooks and JSX runtime |
 | `react-dom`, `react-dom/client` | ReactDOM (`createRoot`, `createPortal`) |
-| `dohc/app` | MessageChannel backend client, hooks, and host helpers (`AppProvider`, `useApp`, `useDatasetQuery`, `useDatasetPages`, `useDatasetMutation`, `createAppClient`, `mutationKey`, `appBudget`, `copyText`, `print`, `notice`, `AppBackendError`) |
+| `dohc/app` | MessageChannel backend client, hooks, and host helpers (`AppProvider`, `useApp`, `useDatasetQuery`, `useDatasetPages`, `useDatasetMutation`, `createAppClient`, `mutationKey`, `appBudget`, `copyText`, `print`, `notice`, `useAppUser`, `AppBackendError`) |
 | `dohc/ui` | Optional light and dark themed layout, data, and form components (`AppShell`, `PageHeader`, `Grid`, `Stack`, `Card`, `StatCard`, `Tabs`, `DataTable`, `Badge`, `ProgressBar`, `Callout`, `EmptyState`, `Skeleton`, `Button`, `Field`, `Input`, `Select`, `Textarea`, `DateField`, `Checkbox`, `Modal`, plus currency/number/percent/date formatters). `Button`, `Checkbox`, `Input`, `Select`, and `Textarea` accept `ref`. `Tone` supports `"neutral"`, `"info"`, `"success"`, `"warning"`, and `"danger"`. `Badge` supports `dot`, `Button` supports `loading` and `iconOnly`, `Field` supports `required` and wires `aria-invalid` on errors, `Checkbox` supports `description`, and `Modal` supports `description` and `size` (`"sm" \| "md" \| "lg"`). `DateField` takes and returns `YYYY-MM-DD`, with optional `min` and `max`: ArrowUp and ArrowDown step one day, and `onChange` gets `""` while the text is not a real date inside the bounds |
 | `dohc/charts` | Responsive SVG charts with light and dark tokens: interactive `LineChart`, `BarChart`, and `DonutChart` (single-tab-stop arrow-key navigation), plus non-interactive `Sparkline`. `LineChart` supports `curve="smooth"` (default `"linear"`) and `markerIndex`, which draws a rule at one label, such as a replay's current step |
 | `dohc/icons` | A curated set of [Lucide](https://lucide.dev) icons as React components (for example `Plus`, `Trash2`, `X`, `ZoomIn`, `PanelRight`, `Play`, `Receipt`, `CalendarDays`). Only the icons an app imports end up in its bundle |
@@ -393,6 +393,20 @@ Only the owner approves such an app, in the dohc window. The CLI, MCP, and `dohc
 ## Opening a file from the app's folder
 
 `useApp().openFile?.({ path: "notes/day-1.md" })` opens a file from the app's own folder beside the app, after a click or key press in the app. The path is relative to the app's folder. It returns false for a path outside it, including `..`, an absolute path, or a link that leads out, and outside a Main editor tab. It needs no entry in `app.publish.json`.
+
+## Who signed in on a share link (`useAppUser`)
+
+A share link's visitor can sign in to its apps with a 6-digit code sent to their email address.
+
+```tsx
+const { user, canSignIn, signIn, signOut } = useAppUser();
+```
+
+- `user` is `undefined` while loading, `null` when nobody signed in, and `{ appUserId, email }` after a sign-in. A row rule's `caller.id` holds that `appUserId`.
+- One sign-in covers the apps on that link. The person who shared it can see the email address.
+- `canSignIn` is true only on a share link. In the dohc window, on the phone, and on a link to a person by name, it is false and `user` is `null`.
+- `signIn()` and `signOut()` leave the app for the link's page, which takes the address and code, then opens the app again. Call them from a click or key press. They return false without one, or where nobody can sign in.
+- An action with a `caller.id` rule refuses a visitor who hasn't signed in. The app gets an `AppBackendError` whose `refusal.code` is `sign_in_required`.
 
 ## Sandbox limits, clipboard, printing, and fullscreen
 

@@ -95,6 +95,7 @@ const VIEWER_APP_ROUTES = [
   "/api/apps/consent",
   "/api/apps/source",
   "/api/apps/phone-launch",
+  "/api/apps/sign-in",
 ] as const;
 const MAX_DISCUSSION_ENVELOPE_BYTES = 16 * 1024;
 // The relay's own bound on a link post: an 8,000-byte body, escaped, and its fields.
@@ -1875,6 +1876,7 @@ export function createShareWebApplication({
         nowMs,
         resolveMaterial: resolveLinkBrowserMaterial,
         resolveNamedMaterial: resolveNamedAppMaterial,
+        ...(relayExchangeKey ? { exchangeKey: relayExchangeKey } : {}),
         ...(analytics
           ? {
               onLaunched: (callerKind) =>

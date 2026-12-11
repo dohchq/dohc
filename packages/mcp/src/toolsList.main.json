@@ -5007,6 +5007,9 @@
                             "host.openAccess",
                             "host.askAgent",
                             "host.openFile",
+                            "host.appUser",
+                            "host.signIn",
+                            "host.signOut",
                             "unknown"
                           ]
                         },
@@ -5114,6 +5117,9 @@
                                     "host.openAccess",
                                     "host.askAgent",
                                     "host.openFile",
+                                    "host.appUser",
+                                    "host.signIn",
+                                    "host.signOut",
                                     "unknown"
                                   ]
                                 },
@@ -9633,6 +9639,9 @@
                             "host.openAccess",
                             "host.askAgent",
                             "host.openFile",
+                            "host.appUser",
+                            "host.signIn",
+                            "host.signOut",
                             "unknown"
                           ]
                         },
@@ -9740,6 +9749,9 @@
                                     "host.openAccess",
                                     "host.askAgent",
                                     "host.openFile",
+                                    "host.appUser",
+                                    "host.signIn",
+                                    "host.signOut",
                                     "unknown"
                                   ]
                                 },
@@ -12984,6 +12996,9 @@
                             "host.openAccess",
                             "host.askAgent",
                             "host.openFile",
+                            "host.appUser",
+                            "host.signIn",
+                            "host.signOut",
                             "unknown"
                           ]
                         },
@@ -13091,6 +13106,9 @@
                                     "host.openAccess",
                                     "host.askAgent",
                                     "host.openFile",
+                                    "host.appUser",
+                                    "host.signIn",
+                                    "host.signOut",
                                     "unknown"
                                   ]
                                 },
@@ -16801,6 +16819,9 @@
                             "host.openAccess",
                             "host.askAgent",
                             "host.openFile",
+                            "host.appUser",
+                            "host.signIn",
+                            "host.signOut",
                             "unknown"
                           ]
                         },
@@ -16908,6 +16929,9 @@
                                     "host.openAccess",
                                     "host.askAgent",
                                     "host.openFile",
+                                    "host.appUser",
+                                    "host.signIn",
+                                    "host.signOut",
                                     "unknown"
                                   ]
                                 },

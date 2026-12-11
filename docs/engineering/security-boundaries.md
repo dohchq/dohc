@@ -610,10 +610,40 @@ who can see its field.
 
 Known limits: a unique field or a related record can show that another
 person's value exists, and a related record's id is visible. Every visitor of
-one share link has the same `caller.grantId`. App sign-ins are separate for
-each app.
+one share link has the same `caller.grantId`. One app sign-in covers the apps
+on one share link.
 See the [generated operation tests](../../apps/desktop/src/workspaces/datasetGenerator.test.ts)
 and the [contract tests](../../packages/security-contract/src/dataset.test.ts).
+
+## A link visitor signs in to its apps on dohc's own page
+
+A share-link visitor signs in to the link's apps with a code emailed to them.
+The sign-in belongs to the link's share, so it never reaches another share or
+workspace. Only the viewer page takes the address and code. An app's Sign in
+and Sign out send the whole tab there, so the app frame never sees either.
+
+Share-web takes a sign-in step only from the viewer origin, from a browser
+holding the link's cookie, and with the visitor's network address. It sends the
+step to the relay with the link's capability, profile secret, and share-web's
+exchange key. The relay refuses a step without that key and origin, with a
+cookie, or for an app the link can't open. It limits codes by the visitor's
+network, the email address, and the app's owner.
+
+The session lives in a `__Host-` cookie on the viewer origin, one for each
+link. It is HttpOnly and SameSite=Strict. A launch reads it once, asks the
+relay whose it is, and binds the answer to that launch alone. The session goes
+only with the app's backend calls. Files, the app's document, and outside
+services never carry it. The app learns only `{ appUserId, email }`.
+
+The relay resolves the session on every backend call, inside the link's share.
+A session from another share resolves to nobody. A malformed session, or one
+without share-web's key, is refused. A database failure answers 503, so it
+never acts as a sign-out.
+
+Known limits: an app already open in another tab shows its old sign-in until
+it opens again. Its backend calls act signed out at once.
+See the [relay sign-in tests](../../services/sync-relay/src/datasetRoutes.test.ts)
+and the [launch tests](../../services/share-web/src/appLaunch.test.ts).
 
 ## Share history needs Edit
 

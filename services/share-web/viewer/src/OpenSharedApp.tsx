@@ -1,5 +1,5 @@
 import { fetchShareWeb } from "./apiVersion";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Icon } from "./icons";
 
 export type AppLaunch =
@@ -58,6 +58,143 @@ export async function launchSharedApp(launch: AppLaunch, signal: AbortSignal): P
   form.remove();
 }
 
+/** A press of Sign in or Sign out inside a link's app brings the visitor here, marked `&sign-in` or `&sign-out`. */
+export type AppSignInIntent = "sign-in" | "sign-out";
+export function appSignInIntent(search: string): AppSignInIntent | null {
+  const params = new URLSearchParams(search);
+  return params.has("sign-in") ? "sign-in" : params.has("sign-out") ? "sign-out" : null;
+}
+function clearSignInIntent() {
+  const params = new URLSearchParams(location.search);
+  params.delete("sign-in");
+  params.delete("sign-out");
+  history.replaceState(history.state, "", `${location.pathname}?${params}`);
+}
+
+const SIGN_IN_UNREACHABLE = "dohc could not reach the server. Try again.";
+const SIGN_IN_REFUSED = "This link can't sign you in. Ask the person who shared it for a new link.";
+/** One sign-in step for the apps on a link. Resolves null when it worked, or the words for the form. */
+async function signInStep(
+  body: Record<string, string>,
+  signal: AbortSignal,
+): Promise<string | null> {
+  let response: Response;
+  try {
+    response = await fetchShareWeb("/api/apps/sign-in", {
+      method: "POST",
+      credentials: "same-origin",
+      signal,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return SIGN_IN_UNREACHABLE;
+  }
+  if (response.ok) return null;
+  // A wrong code, a limit, or a server that can't email codes comes with words for the visitor.
+  const value = (await response.json().catch(() => null)) as { message?: unknown } | null;
+  if ([400, 409, 429].includes(response.status) && typeof value?.message === "string")
+    return value.message;
+  return response.status === 404 ? SIGN_IN_REFUSED : SIGN_IN_UNREACHABLE;
+}
+
+/** The email and code form for the apps on a share link. Its errors stay under the field. */
+function AppSignIn(props: { session: string; publicationId: string; onOpen(): void }) {
+  const [email, setEmail] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const fieldId = useId();
+  const errorId = useId();
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const value = String(new FormData(form).get("value") ?? "").trim();
+    active.current?.abort();
+    const controller = new AbortController();
+    active.current = controller;
+    setBusy(true);
+    setError(null);
+    const step: Record<string, string> =
+      email === null ? { step: "code", email: value } : { step: "verify", email, code: value };
+    let refused: string | null;
+    try {
+      refused = await signInStep(
+        { discriminator: props.session, publicationId: props.publicationId, ...step },
+        controller.signal,
+      );
+    } catch {
+      return;
+    }
+    if (active.current !== controller) return;
+    setBusy(false);
+    if (refused) setError(refused);
+    else if (email === null) {
+      form.reset();
+      setEmail(value);
+    } else props.onOpen();
+  }
+  const asking = email === null;
+  return (
+    <form className="app-sign-in" onSubmit={(event) => void submit(event)}>
+      <p>
+        {asking
+          ? "Sign in to use this app. One sign-in covers the apps on this link, and the person who shared it can see your email address."
+          : `dohc sent a 6-digit code to ${email}.`}
+      </p>
+      <label htmlFor={fieldId}>{asking ? "Email" : "Code"}</label>
+      <input
+        key={asking ? "email" : "code"}
+        id={fieldId}
+        name="value"
+        required
+        autoFocus={!asking}
+        disabled={busy}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? errorId : undefined}
+        {...(asking
+          ? { type: "email", autoComplete: "email" }
+          : {
+              type: "text",
+              inputMode: "numeric" as const,
+              autoComplete: "one-time-code",
+              pattern: "\\d{6}",
+              maxLength: 6,
+            })}
+      />
+      {error ? (
+        <p id={errorId} className="app-sign-in-error" role="alert">
+          <Icon name="alert" size={12} />
+          <span>{error}</span>
+        </p>
+      ) : null}
+      <div className="app-landing-actions">
+        <button className="handoff-button primary" disabled={busy} aria-busy={busy || undefined}>
+          {asking ? (busy ? "Sending code…" : "Send code") : busy ? "Signing in…" : "Sign in"}
+        </button>
+        {!asking && (
+          <button
+            className="handoff-button secondary"
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setEmail(null);
+              setError(null);
+            }}
+          >
+            Use another email
+          </button>
+        )}
+        <button className="handoff-button secondary" type="button" onClick={props.onOpen}>
+          Open without signing in
+        </button>
+      </div>
+    </form>
+  );
+}
+
 /** A refused or failed Open app. The alert icon and the error tone mark it before a person reads the words. */
 export function LaunchFailure({ message, role }: { message: string; role: "alert" | "status" }) {
   return (
@@ -88,6 +225,7 @@ export function OpenSharedApp({
   leading = false,
   title,
   onBrowseFiles,
+  intent = null,
 }: {
   session: string;
   publicationId: string;
@@ -95,10 +233,17 @@ export function OpenSharedApp({
   leading?: boolean;
   title?: string;
   onBrowseFiles?: () => void;
+  /** Why the app sent the visitor back here, if it did. */
+  intent?: AppSignInIntent | null;
 }) {
-  const [state, setState] = useState<"idle" | "opening" | "failed">("idle");
+  const [state, setState] = useState<
+    "idle" | "opening" | "failed" | "signing-in" | "signing-out" | "sign-out-failed"
+  >(intent === "sign-in" ? "signing-in" : intent === "sign-out" ? "signing-out" : "idle");
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), [session, publicationId]);
+  useEffect(() => {
+    if (intent === "sign-out") void signOut();
+  }, []);
   async function open() {
     active.current?.abort();
     const controller = new AbortController();
@@ -110,6 +255,29 @@ export function OpenSharedApp({
       if (!controller.signal.aborted && active.current === controller) setState("failed");
     }
   }
+  // Signing in or out ends with the app open again, under the new sign-in.
+  function reopen() {
+    clearSignInIntent();
+    void open();
+  }
+  async function signOut() {
+    active.current?.abort();
+    const controller = new AbortController();
+    active.current = controller;
+    setState("signing-out");
+    try {
+      const refused = await signInStep(
+        { discriminator: session, publicationId, step: "sign-out" },
+        controller.signal,
+      );
+      if (active.current !== controller) return;
+      if (refused) setState("sign-out-failed");
+      else reopen();
+    } catch {
+      // Aborted: the page moved on.
+    }
+  }
+  const retrySignOut = state === "sign-out-failed";
   return (
     <section aria-label="Shared app" className={leading ? "app-landing" : undefined}>
       {leading && (
@@ -123,35 +291,48 @@ export function OpenSharedApp({
       {showNotice && (
         <p>This app can use external services. Its author decides where it sends data.</p>
       )}
-      <div className={leading ? "app-landing-actions" : undefined}>
-        <button
-          className="handoff-button primary"
-          type="button"
-          onClick={() => void open()}
-          disabled={state === "opening"}
-        >
-          {state === "opening" ? "Opening app" : "Open app"}
-        </button>
-        {leading && onBrowseFiles && (
+      {state === "signing-in" ? (
+        <AppSignIn session={session} publicationId={publicationId} onOpen={reopen} />
+      ) : (
+        <div className={leading ? "app-landing-actions" : undefined}>
           <button
-            className="handoff-button secondary"
+            className="handoff-button primary"
             type="button"
-            onClick={() => {
-              active.current?.abort();
-              active.current = null;
-              setState("idle");
-              onBrowseFiles();
-            }}
+            onClick={() => void (retrySignOut ? signOut() : open())}
+            disabled={state === "opening" || state === "signing-out"}
           >
-            Browse shared files
+            {state === "opening"
+              ? "Opening app"
+              : state === "signing-out"
+                ? "Signing out"
+                : retrySignOut
+                  ? "Try again"
+                  : "Open app"}
           </button>
-        )}
-      </div>
+          {leading && onBrowseFiles && (
+            <button
+              className="handoff-button secondary"
+              type="button"
+              onClick={() => {
+                active.current?.abort();
+                active.current = null;
+                setState("idle");
+                onBrowseFiles();
+              }}
+            >
+              Browse shared files
+            </button>
+          )}
+        </div>
+      )}
       {state === "failed" && (
         <LaunchFailure
           role="status"
           message="Could not open the app. Try again or ask the owner for a new link."
         />
+      )}
+      {retrySignOut && (
+        <LaunchFailure role="status" message="dohc could not sign you out. Try again." />
       )}
     </section>
   );

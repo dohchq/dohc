@@ -10,6 +10,7 @@ import type { DatasetRoute } from "./datasetRoutes";
 import type { DatasetReplicaRoute } from "./datasetReplicaRoutes";
 import type { LinkAppPublicationRoute } from "./linkAppPublicationRoutes";
 import type { LinkAppCollectionRoute } from "./appCollectionRoutes";
+import type { LinkAppSignInRoute } from "./appSignInRoutes";
 import type { OwnerAppPublicationRoute } from "./ownerAppPublicationRoutes";
 import type { MemberAppRoute } from "./memberAppRoutes";
 import type { OwnerAppResponseRoute } from "./ownerAppResponseRoutes";
@@ -61,6 +62,7 @@ export type SyncRelayRoute =
   | DatasetReplicaRoute
   | LinkAppPublicationRoute
   | LinkAppCollectionRoute
+  | LinkAppSignInRoute
   | OwnerAppPublicationRoute
   | MemberAppRoute
   | OwnerAppResponseRoute
@@ -148,6 +150,16 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
     ) {
       return { route: "app-backend", publicationId, action: parts[5] };
     }
+    if (
+      parts.length === 6 &&
+      parts[4] === "sign-in" &&
+      ["code", "verify", "session", "sign-out"].includes(parts[5]!)
+    )
+      return {
+        route: "link-app-sign-in",
+        publicationId,
+        step: parts[5] as LinkAppSignInRoute["step"],
+      };
     if (parts.length === 6 && parts[4] === "blobs" && /^[0-9a-f]{64}$/.test(parts[5]!)) {
       return { route: "link-app-publication", publicationId, sha256: parts[5] };
     }
