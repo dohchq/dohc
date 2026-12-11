@@ -324,7 +324,8 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       void load("refresh");
   }, [load]);
   const shownRecords = useMemo(
-    () => sortRecords(filterRecords(records, filter), sort ?? view?.sort ?? null),
+    // A saved view's sort orders the records under the one picked here, which sorts stably.
+    () => sortRecords(sortRecords(filterRecords(records, filter), view?.sort ?? null), sort),
     [records, filter, sort, view],
   );
   // A calendar names today by the day the records were read, so it moves on with the next read.
