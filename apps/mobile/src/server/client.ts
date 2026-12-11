@@ -106,6 +106,8 @@ async function readStreamBody(
     readonly totalMs: number;
     readonly maxBytes?: number;
     readonly keepAnswer?: boolean;
+    /** Takes each part as it arrives, so the answer is never held whole. */
+    readonly onChunk?: (chunk: Uint8Array) => Promise<void>;
   },
 ): Promise<{
   readonly bytes: Uint8Array;
@@ -132,19 +134,27 @@ async function readStreamBody(
     for (;;) {
       const next = await reader.read();
       if (next.done)
-        return { bytes: concatChunks(chunks, total), timedOut: false, oversized: false };
+        return {
+          bytes: options.onChunk ? new Uint8Array(0) : concatChunks(chunks, total),
+          timedOut: false,
+          oversized: false,
+        };
       if (next.value.byteLength > 0) {
         total += next.value.byteLength;
         if (options.maxBytes !== undefined && total > options.maxBytes) {
           void reader.cancel().catch(() => undefined);
           return { bytes: new Uint8Array(0), timedOut: false, oversized: true };
         }
-        chunks.push(next.value);
+        if (options.onChunk) await options.onChunk(next.value);
+        else chunks.push(next.value);
         resetStall();
       }
     }
   } catch (error) {
     if (timedOut) return { bytes: new Uint8Array(0), timedOut: true, oversized: false };
+    // A part that could not be taken, such as a full disk, ends the download too.
+    options.abortRequest();
+    void reader.cancel().catch(() => undefined);
     if (options.signal.aborted && !options.keepAnswer) throw new ServerError("cancelled");
     throw error;
   } finally {
@@ -339,6 +349,19 @@ const openNativeSocket: OpenSocket = (url, protocols, options) =>
     options: { headers: Record<string, string> },
   ) => LiveSocket)(url, [...protocols], { headers: { ...options.headers } });
 
+/** What sends a file from disk as a request's body, natively: expo-file-system's `File`. */
+export interface UploadSource {
+  upload(
+    url: string,
+    options: {
+      readonly httpMethod: "POST";
+      readonly headers: Record<string, string>;
+      readonly signal: AbortSignal;
+      readonly sessionType: "foreground";
+    },
+  ): Promise<{ readonly status: number; readonly body: string }>;
+}
+
 export interface ServerClient {
   readonly origin: string;
   /**
@@ -363,6 +386,14 @@ export interface ServerClient {
     read: (body: unknown) => T | null,
     options?: SendOptions & { readonly ifNoneMatch?: string | null },
   ): Promise<ConditionalResult<T>>;
+  /** Sends a file from disk as the body, never read into JS, with custom headers, and parses a JSON response. */
+  uploadFile<T>(
+    path: string,
+    read: (body: unknown) => T | null,
+    file: UploadSource,
+    headers: Readonly<Record<string, string>>,
+    options?: SendOptions,
+  ): Promise<T>;
   /** Sends raw binary bytes with custom headers and parses a JSON response. */
   upload<T>(
     path: string,
@@ -371,12 +402,18 @@ export interface ServerClient {
     headers: Readonly<Record<string, string>>,
     options?: SendOptions,
   ): Promise<T>;
-  /** Sends a request with the sign-in's Bearer token and returns raw response bytes, bounded by `maxBytes`. */
+  /**
+   * Sends a request with the sign-in's Bearer token and returns raw response bytes, bounded by `maxBytes`. With
+   * `onChunk`, each part goes there as it arrives and the answer is empty.
+   */
   bytes(
     method: Method,
     path: string,
     body?: unknown,
-    options?: SendOptions & { readonly maxBytes?: number },
+    options?: SendOptions & {
+      readonly maxBytes?: number;
+      readonly onChunk?: (chunk: Uint8Array) => Promise<void>;
+    },
   ): Promise<Uint8Array>;
   /** True when recent non-held requests observed high latency or network timeouts. */
   slowLink?(): boolean;
@@ -519,6 +556,42 @@ export function createServerClient(options: {
         (res) => (res as { value: ReturnType<typeof read> & {} }).value,
       ),
     getConditional: (path, read, request) => runJson("GET", path, read, undefined, request),
+    uploadFile(path, read, file, headers, request) {
+      return withScopedSignals([options.signal, request?.signal], async (signal) => {
+        const timer = new AbortController();
+        const timeout = setTimeout(() => timer.abort(), effectiveTimeout(request?.timeoutMs));
+        let answer: { readonly status: number; readonly body: string };
+        try {
+          answer = await file.upload(`${options.origin}${path}`, {
+            httpMethod: "POST",
+            headers: {
+              accept: "application/json",
+              ...headers,
+              authorization: `Bearer ${options.token}`,
+            },
+            signal: AbortSignal.any([signal, timer.signal]),
+            sessionType: "foreground",
+          });
+        } catch {
+          throw new ServerError(signal.aborted ? "cancelled" : "offline");
+        } finally {
+          clearTimeout(timeout);
+        }
+        if (signal.aborted) throw new ServerError("cancelled");
+        let body: unknown;
+        try {
+          body = JSON.parse(answer.body);
+        } catch {}
+        if (answer.status < 200 || answer.status > 299) {
+          const problem = statusProblem(answer.status);
+          if (problem === "signed-out") options.onSignedOut?.();
+          throw new ServerError(problem, answer.status, refusalCode(body));
+        }
+        const value = read(body);
+        if (value === null) throw new ServerError("invalid", answer.status);
+        return value;
+      });
+    },
     upload(path, read, bytes, headers, request) {
       return withScopedSignals([options.signal, request?.signal], async (signal) => {
         const started = Date.now();
@@ -639,6 +712,7 @@ export function createServerClient(options: {
               stallMs: Math.max(BODY_STALL_TIMEOUT_MS, request?.timeoutMs ?? 0),
               totalMs: Math.max(BODY_TOTAL_TIMEOUT_MS, request?.timeoutMs ?? 0),
               maxBytes: limit,
+              onChunk: request?.onChunk,
             }).catch((error) => {
               if (error instanceof ServerError) throw error;
               throw new ServerError(signal.aborted ? "cancelled" : "offline");
@@ -655,7 +729,9 @@ export function createServerClient(options: {
           if (signal.aborted) throw new ServerError("cancelled");
           if (limit !== undefined && raw.byteLength > limit)
             throw new ServerError("refused", 413, "payload_too_large");
-          return new Uint8Array(raw);
+          if (!request?.onChunk) return new Uint8Array(raw);
+          await request.onChunk(new Uint8Array(raw));
+          return new Uint8Array(0);
         } finally {
           done();
         }

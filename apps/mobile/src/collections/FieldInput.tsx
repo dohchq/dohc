@@ -3,6 +3,7 @@ import { noticesWords } from "@dohc/interface-words/notices";
 import type { DatasetColumnFieldType } from "@dohc/security-contract/dataset";
 import DateTimePicker, { DateTimePickerAndroid } from "@react-native-community/datetimepicker";
 import * as Crypto from "expo-crypto";
+import type { File } from "expo-file-system";
 import { haptics } from "../haptics";
 import { Check, ChevronRight, Paperclip } from "../icons";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
@@ -17,7 +18,7 @@ import {
   View,
 } from "react-native";
 import { ActionPill } from "../notices/ActionPill";
-import { MAX_ATTACHMENT_UPLOAD_BYTES, pickDocument } from "../server/binaryFiles";
+import { MAX_ATTACHMENT_UPLOAD_BYTES, pickAttachment } from "../server/binaryFiles";
 import { shownProblem } from "../server/client";
 import type { CollectionRelation, RecordId } from "../server/phoneCollections";
 import { useTheme } from "../theme";
@@ -39,7 +40,14 @@ type PendingAttachment = {
   readonly idempotencyKey: string;
   readonly name: string;
   readonly contentType: string;
-  readonly bytesBase64: string;
+  readonly byteLength: number;
+  /** The picker's copy, sent from disk and kept for Try again until the upload is done with it. */
+  readonly file: File;
+};
+const discard = (file: File | undefined) => {
+  try {
+    if (file?.exists) file.delete();
+  } catch {}
 };
 
 export function useAttachmentUpload(options: {
@@ -53,7 +61,13 @@ export function useAttachmentUpload(options: {
   const problemText = useProblemText();
   const [uploadingField, setUploadingField] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [retryable, setRetryable] = useState<PendingAttachment | null>(null);
+  const [retryable, setRetryableState] = useState<PendingAttachment | null>(null);
+  const retryRef = useRef<PendingAttachment | null>(null);
+  const setRetryable = useCallback((next: PendingAttachment | null) => {
+    if (retryRef.current !== next) discard(retryRef.current?.file);
+    retryRef.current = next;
+    setRetryableState(next);
+  }, []);
   const abortRef = useRef<AbortController | null>(null);
   const genRef = useRef(0);
   const pickingRef = useRef(false);
@@ -61,6 +75,7 @@ export function useAttachmentUpload(options: {
     () => () => {
       genRef.current += 1;
       abortRef.current?.abort();
+      discard(retryRef.current?.file);
     },
     [],
   );
@@ -85,7 +100,8 @@ export function useAttachmentUpload(options: {
             idempotencyKey: payload.idempotencyKey,
             name: payload.name,
             contentType: payload.contentType,
-            bytesBase64: payload.bytesBase64,
+            byteLength: payload.byteLength,
+            file: payload.file,
           },
           controller.signal,
         );
@@ -115,9 +131,10 @@ export function useAttachmentUpload(options: {
       } finally {
         if (abortRef.current === controller) abortRef.current = null;
         if (genRef.current === gen) setUploadingField(null);
+        if (retryRef.current !== payload) discard(payload.file);
       }
     },
-    [onUploaded, problemText, revision, revisionSha256, store, tableId],
+    [onUploaded, problemText, revision, revisionSha256, setRetryable, store, tableId],
   );
   const pick = useCallback(
     async (fieldId: string) => {
@@ -125,11 +142,14 @@ export function useAttachmentUpload(options: {
       pickingRef.current = true;
       const gen = genRef.current;
       try {
-        const picked = await pickDocument(MAX_ATTACHMENT_UPLOAD_BYTES);
-        if (genRef.current !== gen) return;
+        const picked = await pickAttachment(MAX_ATTACHMENT_UPLOAD_BYTES);
+        if (genRef.current !== gen) {
+          if (picked.ok) discard(picked.file);
+          return;
+        }
         if (!picked.ok) {
           if (picked.reason !== "canceled") {
-            setRetryable((cur) => (cur?.fieldId === fieldId ? null : cur));
+            if (retryRef.current?.fieldId === fieldId) setRetryable(null);
             const msg =
               picked.reason === "too-large"
                 ? collectionWords.attachmentTooLarge
@@ -147,7 +167,8 @@ export function useAttachmentUpload(options: {
             idempotencyKey: Crypto.randomUUID(),
             name: picked.name,
             contentType: picked.mimeType,
-            bytesBase64: picked.bytesBase64,
+            byteLength: picked.size,
+            file: picked.file,
           },
           gen,
         );
@@ -155,28 +176,31 @@ export function useAttachmentUpload(options: {
         pickingRef.current = false;
       }
     },
-    [send, uploadingField],
+    [send, setRetryable, uploadingField],
   );
   const retry = useCallback(() => {
     if (retryable && uploadingField === null && !pickingRef.current)
       void send(retryable, genRef.current);
   }, [retryable, send, uploadingField]);
-  const clearField = useCallback((fieldId: string) => {
-    setRetryable((cur) => (cur?.fieldId === fieldId ? null : cur));
-    setErrors((cur) => {
-      if (!Object.hasOwn(cur, fieldId)) return cur;
-      const next = { ...cur };
-      delete next[fieldId];
-      return next;
-    });
-  }, []);
+  const clearField = useCallback(
+    (fieldId: string) => {
+      if (retryRef.current?.fieldId === fieldId) setRetryable(null);
+      setErrors((cur) => {
+        if (!Object.hasOwn(cur, fieldId)) return cur;
+        const next = { ...cur };
+        delete next[fieldId];
+        return next;
+      });
+    },
+    [setRetryable],
+  );
   const reset = useCallback(() => {
     genRef.current += 1;
     abortRef.current?.abort();
     setUploadingField(null);
     setErrors({});
     setRetryable(null);
-  }, []);
+  }, [setRetryable]);
   return { uploadingField, errors, retryable, pick, retry, clearField, reset };
 }
 

@@ -97,23 +97,36 @@ export function FileViewerScreen() {
     setState({ status: "loading" });
     void (async () => {
       try {
-        const bytes = filePath
-          ? await downloadWorkspaceFile(signIn.client, workspaceId, filePath, controller.signal)
-          : await downloadCollectionAttachment(
-              signIn.client,
-              workspaceId,
-              attachment!,
-              controller.signal,
-            );
-        if (controller.signal.aborted || !signIn.isCurrent()) return;
-        const preview = classifyFilePreview(title, bytes);
-        const cached = await writeCachedBinary(title, bytes);
-        if (!cached || controller.signal.aborted || !signIn.isCurrent()) {
-          cached?.remove();
+        let loaded: Loaded | null;
+        if (filePath) {
+          const bytes = await downloadWorkspaceFile(
+            signIn.client,
+            workspaceId,
+            filePath,
+            controller.signal,
+          );
+          if (controller.signal.aborted || !signIn.isCurrent()) return;
+          const cached = await writeCachedBinary(title, bytes);
+          loaded = cached && {
+            ...cached,
+            size: bytes.byteLength,
+            preview: classifyFilePreview(title, bytes),
+          };
+        } else {
+          loaded = await downloadCollectionAttachment(
+            signIn.client,
+            workspaceId,
+            attachment!,
+            title,
+            controller.signal,
+          );
+        }
+        if (!loaded || controller.signal.aborted || !signIn.isCurrent()) {
+          loaded?.remove();
           return;
         }
-        cleanup = cached.remove;
-        setState({ status: "ready", loaded: { ...cached, size: bytes.byteLength, preview } });
+        cleanup = loaded.remove;
+        setState({ status: "ready", loaded });
       } catch (error) {
         if (controller.signal.aborted || !signIn.isCurrent()) return;
         if (error instanceof ServerError && error.problem === "not-found") {

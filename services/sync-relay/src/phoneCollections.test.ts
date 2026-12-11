@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -385,8 +386,37 @@ async function phone(keys = KEYS.slice(0, 2)) {
       PHONE_READS.collections.parse(body.result);
     return { status: response.status, body };
   }
+  /** A file as the phone sends it: its bytes as the body, what it is in `x-dohc-app-meta`. */
+  async function upload(
+    meta: Record<string, unknown>,
+    body: Uint8Array | ReadableStream<Uint8Array>,
+    as = "owner:phone-1:phone",
+  ) {
+    const operation = "collectionAttachmentUpload";
+    const response = await route(
+      new Request(`http://relay.test/sync/w/ops/${operation}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer session:${as}`,
+          "content-type": "application/octet-stream",
+          "x-dohc-app-meta": encodeURIComponent(JSON.stringify(meta)),
+        },
+        body,
+        duplex: "half",
+      } as RequestInit),
+      { route: "account-operation", workspaceId: "w", operation },
+    ).catch((error: unknown) => errorResponse(error));
+    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+  }
   return {
     storage: base.storage,
+    blobs: async () =>
+      (
+        await readdir(join(directory, "blobs"), { recursive: true, withFileTypes: true }).catch(
+          () => [],
+        )
+      ).filter((entry) => entry.isFile()).length,
+    upload,
     showOnPhone: (showOnPhone: boolean) =>
       storage.setShowOnPhone({ userId: "owner", workspaceId: "w", showOnPhone }),
     host,
@@ -891,98 +921,100 @@ it("resolves cross-dataset relation labels and enforces visibility and Member au
   ).toEqual(notFound);
 });
 
-it("uploads, attaches, and downloads Collection attachments for Owner and Member, enforces 20 MiB cap, rejects forged operationId, and revokes on row/access change", async () => {
-  const ATT_DS = id(90);
-  const ATT_TBL = id(91);
-  const ATT_ID = id(92);
-  const ATT_TITLE = id(93);
-  const ATT_FILE = id(94);
-  const ATT_CREATE = id(95);
-  const ATT_READ = id(96);
-  const ATT_EDIT = id(97);
-  const attDef: DatasetDefinition = {
-    formatVersion: 1,
-    datasetId: ATT_DS,
-    name: "Expenses",
-    schemaPath: "expenses/schema.sql",
-    operationsPath: "expenses/operations.js",
-    tables: [
-      {
-        tableId: ATT_TBL,
-        name: "Items",
-        sqlName: "items",
-        primaryKey: "id",
-        fields: [
-          {
-            fieldId: ATT_ID,
-            name: "ID",
-            sqlColumn: "id",
-            type: "text",
-            required: true,
-            unique: true,
-          },
-          {
-            fieldId: ATT_TITLE,
-            name: "Title",
-            sqlColumn: "title",
-            type: "text",
-            required: true,
-            unique: false,
-          },
-          {
-            fieldId: ATT_FILE,
-            name: "Receipt",
-            sqlColumn: "receipt",
-            type: "attachment",
-            required: false,
-            unique: false,
-          },
-        ],
-      },
-    ],
-    operations: [
-      {
-        operationId: ATT_CREATE,
-        name: "createItem",
-        label: "Create",
-        tableId: ATT_TBL,
-        kind: "create",
-        access: "owner",
-        readOnly: false,
-        fieldIds: [ATT_ID, ATT_TITLE, ATT_FILE],
-      },
-      {
-        operationId: ATT_READ,
-        name: "readItems",
-        label: "Read",
-        tableId: ATT_TBL,
-        kind: "read",
-        access: "link",
-        readOnly: true,
-        fieldIds: [ATT_ID, ATT_TITLE, ATT_FILE],
-      },
-      {
-        operationId: ATT_EDIT,
-        name: "editItem",
-        label: "Edit",
-        tableId: ATT_TBL,
-        kind: "edit",
-        access: "link",
-        readOnly: false,
-        fieldIds: [ATT_TITLE, ATT_FILE],
-        reversible: true,
-      },
-    ],
-  };
-  const attSql =
-    'CREATE TABLE items(id TEXT PRIMARY KEY NOT NULL,title TEXT NOT NULL,receipt TEXT,"_record_version" INTEGER NOT NULL DEFAULT 1) STRICT;';
-  const attSrc = generateDatasetOperations(attDef);
-  const attRev = describeDatasetRevision({
-    definition: attDef,
-    revision: 1,
-    schemaSql: attSql,
-    operationSource: attSrc,
-  });
+const ATT_DS = id(90);
+const ATT_TBL = id(91);
+const ATT_ID = id(92);
+const ATT_TITLE = id(93);
+const ATT_FILE = id(94);
+const ATT_CREATE = id(95);
+const ATT_READ = id(96);
+const ATT_EDIT = id(97);
+const attDef: DatasetDefinition = {
+  formatVersion: 1,
+  datasetId: ATT_DS,
+  name: "Expenses",
+  schemaPath: "expenses/schema.sql",
+  operationsPath: "expenses/operations.js",
+  tables: [
+    {
+      tableId: ATT_TBL,
+      name: "Items",
+      sqlName: "items",
+      primaryKey: "id",
+      fields: [
+        {
+          fieldId: ATT_ID,
+          name: "ID",
+          sqlColumn: "id",
+          type: "text",
+          required: true,
+          unique: true,
+        },
+        {
+          fieldId: ATT_TITLE,
+          name: "Title",
+          sqlColumn: "title",
+          type: "text",
+          required: true,
+          unique: false,
+        },
+        {
+          fieldId: ATT_FILE,
+          name: "Receipt",
+          sqlColumn: "receipt",
+          type: "attachment",
+          required: false,
+          unique: false,
+        },
+      ],
+    },
+  ],
+  operations: [
+    {
+      operationId: ATT_CREATE,
+      name: "createItem",
+      label: "Create",
+      tableId: ATT_TBL,
+      kind: "create",
+      access: "owner",
+      readOnly: false,
+      fieldIds: [ATT_ID, ATT_TITLE, ATT_FILE],
+    },
+    {
+      operationId: ATT_READ,
+      name: "readItems",
+      label: "Read",
+      tableId: ATT_TBL,
+      kind: "read",
+      access: "link",
+      readOnly: true,
+      fieldIds: [ATT_ID, ATT_TITLE, ATT_FILE],
+    },
+    {
+      operationId: ATT_EDIT,
+      name: "editItem",
+      label: "Edit",
+      tableId: ATT_TBL,
+      kind: "edit",
+      access: "link",
+      readOnly: false,
+      fieldIds: [ATT_TITLE, ATT_FILE],
+      reversible: true,
+    },
+  ],
+};
+const attSql =
+  'CREATE TABLE items(id TEXT PRIMARY KEY NOT NULL,title TEXT NOT NULL,receipt TEXT,"_record_version" INTEGER NOT NULL DEFAULT 1) STRICT;';
+const attSrc = generateDatasetOperations(attDef);
+const attRev = describeDatasetRevision({
+  definition: attDef,
+  revision: 1,
+  schemaSql: attSql,
+  operationSource: attSrc,
+});
+
+/** Expenses, whose Items each have a Receipt file, with one record `exp-1` and no receipt yet. */
+async function attachments() {
   const f = await phone([]);
   await f.host.activate(owner, {
     workspaceId: "w",
@@ -1004,6 +1036,35 @@ it("uploads, attaches, and downloads Collection attachments for Owner and Member
     input: { values: { [ATT_ID]: "exp-1", [ATT_TITLE]: "Flight", [ATT_FILE]: null } },
     idempotencyKey: "seed-exp-1",
   });
+  return f;
+}
+const attachmentMeta = (file: {
+  idempotencyKey: string;
+  name: string;
+  contentType: string;
+  byteLength: number;
+}) => ({
+  datasetId: ATT_DS,
+  tableId: ATT_TBL,
+  fieldId: ATT_FILE,
+  revision: 1,
+  revisionSha256: attRev.revisionSha256,
+  ...file,
+});
+/** A body that arrives in `parts`, running `before(n)` as part n is asked for. */
+function arriving(parts: Uint8Array[], before: (n: number) => void = () => undefined) {
+  let n = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (n === parts.length) return controller.close();
+      before(n);
+      controller.enqueue(parts[n++]!);
+    },
+  });
+}
+
+it("uploads, attaches, and downloads Collection attachments for Owner and Member, enforces 20 MiB cap, rejects forged operationId, and revokes on row/access change", async () => {
+  const f = await attachments();
 
   const desc = await f.op("collection", { datasetId: ATT_DS });
   expect(desc.status).toBe(200);
@@ -1016,43 +1077,33 @@ it("uploads, attaches, and downloads Collection attachments for Owner and Member
   ).toBe(true);
 
   const pdfBytes = new TextEncoder().encode("%PDF-1.7\nreceipt\n");
-  const uploadArgs = {
-    datasetId: ATT_DS,
-    tableId: ATT_TBL,
-    fieldId: ATT_FILE,
-    revision: 1,
-    revisionSha256: attRev.revisionSha256,
+  const uploadMeta = attachmentMeta({
     idempotencyKey: id(210),
     name: "flight.pdf",
     contentType: "application/pdf",
-    bytesBase64: Buffer.from(pdfBytes).toString("base64"),
-  };
-  const up1 = await f.op("collectionAttachmentUpload", uploadArgs);
+    byteLength: pdfBytes.byteLength,
+  });
+  const up1 = await f.upload(uploadMeta, pdfBytes);
   expect(up1.status).toBe(200);
   const file1 = up1.body.result as { file: { fileId: string; name: string }; replayed: boolean };
   expect(file1.replayed).toBe(false);
   expect(file1.file.name).toBe("flight.pdf");
 
-  const upReplay = await f.op("collectionAttachmentUpload", uploadArgs);
+  const upReplay = await f.upload(uploadMeta, pdfBytes);
   expect(upReplay.status).toBe(200);
   expect(upReplay.body.result).toMatchObject({
     file: { fileId: file1.file.fileId, name: "flight.pdf" },
     replayed: true,
   });
 
-  const upConflict = await f.op("collectionAttachmentUpload", {
-    ...uploadArgs,
-    bytesBase64: Buffer.from("%PDF-1.7\nother\n").toString("base64"),
-  });
+  const upConflict = await f.upload(uploadMeta, new TextEncoder().encode("%PDF-1.7\nreceipT\n"));
   expect(upConflict.status).toBe(409);
 
-  const over20 = await f.op("collectionAttachmentUpload", {
-    ...uploadArgs,
-    idempotencyKey: id(211),
-    contentType: "application/octet-stream",
-    name: "huge.bin",
-    bytesBase64: Buffer.alloc(20 * 1024 * 1024 + 1, 1).toString("base64"),
-  });
+  // Refused from what it declares, before a byte is read.
+  const over20 = await f.upload(
+    { ...uploadMeta, idempotencyKey: id(211), byteLength: 20 * 1024 * 1024 + 1 },
+    new Uint8Array(1),
+  );
   expect(over20.status).toBe(413);
 
   expect(
@@ -1128,19 +1179,14 @@ it("uploads, attaches, and downloads Collection attachments for Owner and Member
   const svgBytes = new TextEncoder().encode(
     '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>',
   );
-  const memberUp = await f.op(
-    "collectionAttachmentUpload",
-    {
-      datasetId: ATT_DS,
-      tableId: ATT_TBL,
-      fieldId: ATT_FILE,
-      revision: 1,
-      revisionSha256: attRev.revisionSha256,
+  const memberUp = await f.upload(
+    attachmentMeta({
       idempotencyKey: id(213),
       name: "diagram.svg",
       contentType: "image/svg+xml",
-      bytesBase64: Buffer.from(svgBytes).toString("base64"),
-    },
+      byteLength: svgBytes.byteLength,
+    }),
+    svgBytes,
     ana,
   );
   expect(memberUp.status).toBe(200);
@@ -1222,4 +1268,138 @@ it("uploads, attaches, and downloads Collection attachments for Owner and Member
       )
     ).status,
   ).toBe(404);
+});
+
+/** 2.5 MiB that isn't one repeated byte, so a misplaced chunk shows. */
+const scan = () =>
+  Uint8Array.from({ length: 2.5 * 1024 * 1024 }, (_, n) => (n * 31 + (n >> 12)) % 251);
+const attach = (
+  f: Awaited<ReturnType<typeof attachments>>,
+  fileId: string,
+  idempotencyKey = id(230),
+) =>
+  f.op("collectionEdit", {
+    datasetId: ATT_DS,
+    tableId: ATT_TBL,
+    recordId: "exp-1",
+    fieldId: ATT_FILE,
+    value: fileId,
+    expectedVersion: 1,
+    revision: 1,
+    revisionSha256: attRev.revisionSha256,
+    idempotencyKey,
+  });
+const readReceipt = (f: Awaited<ReturnType<typeof attachments>>, fileId: string) =>
+  f.opRaw("collectionAttachmentRead", {
+    datasetId: ATT_DS,
+    tableId: ATT_TBL,
+    recordId: "exp-1",
+    fieldId: ATT_FILE,
+    fileId,
+  });
+
+it("takes a phone's file as the body in parts, and gives it back as bytes named in x-dohc-app-file", async () => {
+  const f = await attachments();
+  const bytes = scan();
+  const cuts = [1024 * 1024 + 7, 1024 * 1024 + 700 * 1024];
+  const up = await f.upload(
+    attachmentMeta({
+      idempotencyKey: id(220),
+      name: "scan.bin",
+      contentType: "application/octet-stream",
+      byteLength: bytes.byteLength,
+    }),
+    arriving([
+      bytes.subarray(0, cuts[0]),
+      bytes.subarray(cuts[0], cuts[1]),
+      bytes.subarray(cuts[1]),
+    ]),
+  );
+  expect(up.status).toBe(200);
+  const { file, replayed } = up.body.result as {
+    file: { fileId: string; byteLength: number; sha256: string };
+    replayed: boolean;
+  };
+  expect(replayed).toBe(false);
+  expect(file).toMatchObject({
+    byteLength: bytes.byteLength,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  });
+  expect((await attach(f, file.fileId)).status).toBe(200);
+
+  const read = await readReceipt(f, file.fileId);
+  expect(read.status).toBe(200);
+  expect(read.headers.get("content-type")).toBe("application/octet-stream");
+  expect(read.headers.get("content-length")).toBe(String(bytes.byteLength));
+  expect(JSON.parse(decodeURIComponent(read.headers.get("x-dohc-app-file")!))).toMatchObject({
+    fileId: file.fileId,
+    name: "scan.bin",
+    byteLength: bytes.byteLength,
+    sha256: file.sha256,
+  });
+  expect(Buffer.from(await read.arrayBuffer()).equals(Buffer.from(bytes))).toBe(true);
+});
+
+it("refuses a phone's body that runs past or short of what it declared, and keeps no blob", async () => {
+  const f = await attachments();
+  const meta = attachmentMeta({
+    idempotencyKey: id(221),
+    name: "scan.bin",
+    contentType: "application/octet-stream",
+    byteLength: 1024 * 1024,
+  });
+  const long = await f.upload(meta, arriving([new Uint8Array(1024 * 1024), new Uint8Array(1)]));
+  expect(long.status).toBe(413);
+  expect(String(long.body.error)).toContain(String(1024 * 1024));
+  const short = await f.upload(meta, arriving([new Uint8Array(512 * 1024)]));
+  expect(short.status).toBe(400);
+  expect(await f.blobs()).toBe(0);
+});
+
+it("stops a phone's upload when its access or its sign-in ends mid-body, and keeps no blob", async () => {
+  const f = await attachments();
+  const parts = () => [0, 1, 2].map(() => new Uint8Array(512 * 1024));
+  const meta = (n: number) =>
+    attachmentMeta({
+      idempotencyKey: id(n),
+      name: "scan.bin",
+      contentType: "application/octet-stream",
+      byteLength: 3 * 512 * 1024,
+    });
+  const hidden = await f.upload(
+    meta(222),
+    arriving(parts(), (n) => n === 1 && f.showOnPhone(false)),
+  );
+  expect(hidden).toEqual(notFound);
+  f.showOnPhone(true);
+  const signedOut = await f.upload(
+    meta(223),
+    arriving(parts(), (n) => n === 1 && revoked.add("phone-1")),
+  );
+  expect(signedOut.status).toBe(401);
+  expect(await f.blobs()).toBe(0);
+});
+
+it("stops a phone's download once its sign-in ends", async () => {
+  const f = await attachments();
+  const bytes = scan();
+  const up = await f.upload(
+    attachmentMeta({
+      idempotencyKey: id(224),
+      name: "scan.bin",
+      contentType: "application/octet-stream",
+      byteLength: bytes.byteLength,
+    }),
+    bytes,
+  );
+  const fileId = (up.body.result as { file: { fileId: string } }).file.fileId;
+  expect((await attach(f, fileId)).status).toBe(200);
+  const read = await readReceipt(f, fileId);
+  expect(read.status).toBe(200);
+  const reader = read.body!.getReader();
+  const first = await reader.read();
+  expect(first.value!.byteLength).toBeGreaterThan(0);
+  expect(first.value!.byteLength).toBeLessThan(bytes.byteLength);
+  revoked.add("phone-1");
+  await expect(reader.read()).rejects.toThrow();
 });
