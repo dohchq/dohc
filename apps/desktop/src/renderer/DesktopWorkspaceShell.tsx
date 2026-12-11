@@ -9516,9 +9516,13 @@ function WorkspaceShell(props: {
           ? { onNewGroup: () => setCreatingSidebarGroup(workspaceId) }
           : {})}
         {...(!membershipView ? { onAddAgent: openAddAgent } : {})}
+        onError={reportChatsError}
+        onNotice={chatsNavigatorNotice}
       />
     ),
     [
+      reportChatsError,
+      chatsNavigatorNotice,
       explorerChatsEnabled,
       captureDecided,
       chatsAvailable,

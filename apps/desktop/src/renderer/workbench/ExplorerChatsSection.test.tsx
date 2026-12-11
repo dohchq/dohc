@@ -208,3 +208,52 @@ it("uses the watcher snapshot to add, rename, and clear a running mark", async (
 async function renderSection(props: ExplorerChatsSectionProps) {
   return await act(async () => render(<ExplorerChatsSection {...props} />));
 }
+
+it("gives a chat row Mark as read and Archive, as the Chats tab does", async () => {
+  directMessages();
+  const setChatArchived = vi.fn(async () => ({}));
+  const listChannelThreads = vi.fn(async ({ lane }: { lane: string }) => ({
+    threads: lane === "chat" ? [{ id: "thread-1", unreadCount: 2, messageCount: 5 }] : [],
+  }));
+  const markChatThreadRead = vi.fn(async () => ({}));
+  vi.stubGlobal("dohcDesktop", {
+    ...window.dohcDesktop,
+    setChatArchived,
+    listChannelThreads,
+    markChatThreadRead,
+  });
+  const onError = vi.fn();
+  const onNotice = vi.fn();
+  await renderSection(
+    input({
+      chats: [group("general", "general", 2), group("quiet", "quiet", 0)],
+      onError,
+      onNotice,
+    }),
+  );
+  const openMenu = (name: string) =>
+    fireEvent.contextMenu(screen.getByRole("button", { name: new RegExp(`^${name}`) }), {
+      clientX: 10,
+      clientY: 10,
+    });
+
+  openMenu("general");
+  expect(screen.getByRole("menuitem", { name: "Open in tab" })).toBeTruthy();
+  await act(async () => fireEvent.click(screen.getByTestId("chat-row-menu-mark-read")));
+  expect(markChatThreadRead).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: "workspace",
+    threadId: "thread-1",
+    upToSequence: 5,
+  });
+
+  openMenu("quiet");
+  expect(screen.queryByTestId("chat-row-menu-mark-read")).toBeNull();
+  await act(async () => fireEvent.click(screen.getByTestId("chat-row-menu-archive")));
+  expect(setChatArchived).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: "workspace",
+    channelId: "quiet",
+    state: "archived",
+  });
+  expect(onNotice).toHaveBeenCalledWith("Archived quiet", expect.any(Function));
+  expect(onError).not.toHaveBeenCalled();
+});
