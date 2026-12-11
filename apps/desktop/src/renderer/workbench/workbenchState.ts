@@ -1470,7 +1470,7 @@ export function togglePinned(state: WorkbenchState, path: string): WorkbenchStat
 // Rename/move/delete remap: every path-keyed slice re-projects through one
 // projection. Tab collisions are removed within each group.
 //
-// The projection speaks filesystem paths. Collection tabs encode their folder
+// The projection speaks filesystem paths. Collection and app tabs encode their folder
 // or dataset path behind tab://, so the tab projects the DECODED path and
 // re-encodes the result — projecting the tab path itself matches no rename,
 // and the tab or pin would keep naming the folder the move vacated.
@@ -1481,6 +1481,13 @@ function projectTab(path: string, project: (path: string) => string | null): str
     const next = project(tab.collectionPath);
     if (next === null) return null;
     return next === tab.collectionPath ? path : collectionTabPath(next);
+  }
+  // An app tab names its folder: deleting the folder closes the tab, and a move follows it.
+  if (tab.kind === "site") {
+    if (tab.siteRoot === null) return project(path);
+    const next = project(tab.siteRoot);
+    if (next === null) return null;
+    return next === tab.siteRoot ? path : siteTabPath(next);
   }
   if (tab.kind === "transactionalCollection") {
     const next = project(tab.datasetPath);
