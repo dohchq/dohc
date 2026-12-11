@@ -1,10 +1,8 @@
 import { useRequestSequence } from "./useRequestSequence";
-import {
-  collectionVersionError,
-  normalizeCollectionIcon,
-} from "@dohc/workspace-contracts/collection";
+import { collectionReadError, normalizeCollectionIcon } from "@dohc/workspace-contracts/collection";
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -61,6 +59,7 @@ import { SecondaryButton } from "./ui/controls";
 import { PendingState } from "./ui/PendingState";
 import { QueryBody } from "./ui/QueryBody";
 import { TextNotSavedError } from "./shell/copyDetails";
+import { ShellNoticeClear } from "./shell/useShellError";
 import {
   CollectionCustomizeDialog,
   documentCollectionFiles,
@@ -276,8 +275,14 @@ export interface CollectionPageProps extends RecordPanelHost {
   onOpenFile: (path: string) => void;
   onOpenScheduleSettings: () => void;
   // The shell's error hook and success notices: a toast, then a row in
-  // Notices. A success notice can carry an Undo.
-  onError: (fallback: string, error: unknown, retry?: (() => void) | null) => void;
+  // Notices. A success notice can carry an Undo. A row with an identity
+  // replaces the row of that identity.
+  onError: (
+    fallback: string,
+    error: unknown,
+    retry?: (() => void) | null,
+    identity?: string,
+  ) => void;
   onNotice: (message: string, undo?: () => void) => void;
   // A notice asked to open one automation here, at its runs or its switch.
   // The page reports when it has taken the ask.
@@ -348,28 +353,55 @@ export function CollectionPage({
   } | null>(null);
   const activitySeen = useRef(0);
   const [changeMarksRefresh, setChangeMarksRefresh] = useState(0);
+  // A failed read also goes to a toast and a Notices row, once for each message, and the row goes when a read works.
+  const clearNotice = useContext(ShellNoticeClear);
+  const loadNotice = useRef({
+    message: null as string | null,
+    report: onError,
+    clear: clearNotice,
+    retry: () => {},
+  });
+  loadNotice.current.report = onError;
+  loadNotice.current.clear = clearNotice;
   const refreshDetails = useCallback(async () => {
     const request = detailsRequest.next();
+    const identity = `collection-read:${collectionPath}`;
+    const failed = (message: string, fallback: string, error: unknown) => {
+      setLoadError(message);
+      if (loadNotice.current.message === message) return;
+      loadNotice.current.message = message;
+      // Notices drops the row its Try again runs from, so a retry that fails again reports again.
+      loadNotice.current.report(
+        fallback,
+        error,
+        () => {
+          loadNotice.current.message = null;
+          loadNotice.current.retry();
+        },
+        identity,
+      );
+    };
     try {
       const result = await bridge().getCollection({
         workspaceId,
         collectionPath,
       });
       if (!detailsRequest.isCurrent(request)) return;
-      const versionError = collectionVersionError(
-        result.reasons,
-        `${collectionPath}/collection.yaml`,
-      );
-      if (versionError) {
+      const readError = collectionReadError(result.reasons, `${collectionPath}/collection.yaml`);
+      if (readError) {
         setDetails(null);
-        setLoadError(versionError);
+        failed(readError, readError, new Error(readError));
         return;
       }
       setDetails({ schema: result.schema });
       setLoadError(null);
+      // A row an earlier mount of this tab filed goes too.
+      loadNotice.current.message = null;
+      loadNotice.current.clear?.(identity);
     } catch (error) {
       if (!detailsRequest.isCurrent(request)) return;
-      setLoadError(withErrorWords("dohc could not load this Collection.", error));
+      const fallback = "dohc could not load this Collection.";
+      failed(withErrorWords(fallback, error), fallback, error);
     }
   }, [workspaceId, collectionPath]);
   useEffect(() => {
@@ -1129,6 +1161,10 @@ export function CollectionPage({
     setSought(null);
     void refreshStore();
   }, [refreshStore]);
+  loadNotice.current.retry = () => {
+    void refreshDetails();
+    readAgain();
+  };
   const recordDrafts = [
     ...new Map(
       [...state.records, ...(state.groups?.flatMap((group) => group.records) ?? [])]

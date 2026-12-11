@@ -38,6 +38,7 @@ import {
 } from "./collections/useAutomationButtons";
 import { deferred } from "../testing/deferred";
 import { TextNotSavedError } from "./shell/copyDetails";
+import { ShellNoticeClear } from "./shell/useShellError";
 import {
   closeCollectionChangeShellsForTests,
   openCollectionChangeShell,
@@ -577,6 +578,65 @@ describe("CollectionPage", () => {
     fireEvent.click(screen.getByRole("option", { name: "gamma" }));
     fireEvent.pointerDown(document.body);
     expect(doc.getMap("frontmatter").get("tags")).toEqual(["alpha", "beta", "gamma"]);
+  });
+
+  it("says collection.yaml is broken when another program writes invalid YAML to it", async () => {
+    const bridge = makeBridge([record("rec-1", "Plan")]);
+    const onError = vi.fn<CollectionPageProps["onError"]>(),
+      clearNotice = vi.fn<(identity: string) => void>();
+    vi.stubGlobal("dohcDesktop", bridge);
+    renderBare(pageWithHost(undefined, undefined, { onError }), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <Session>
+          <ShellNoticeClear.Provider value={clearNotice}>{children}</ShellNoticeClear.Provider>
+        </Session>
+      ),
+    });
+    expect(await screen.findByText("Plan")).toBeDefined();
+    // A read that works takes back a row an earlier mount of this tab left, such as before the file was fixed elsewhere.
+    expect(clearNotice).toHaveBeenCalledWith("collection-read:tasks");
+    clearNotice.mockClear();
+
+    const valid = await bridge.getCollection();
+    bridge.getCollection.mockResolvedValue({
+      ...valid,
+      status: "degraded",
+      reasons: [{ code: "invalid-yaml", path: "" }],
+      schema: { name: null, description: null, fields: [], views: [] },
+    });
+    vi.useFakeTimers();
+    bridge.emitWorkspaceActivity({ workspaceId: "ws-1", paths: ["tasks/collection.yaml"] });
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    vi.useRealTimers();
+    expect(
+      await screen.findByText(
+        "tasks/collection.yaml is not valid YAML, so dohc cannot read this Collection's fields. Fix the file, then choose Try again.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByTestId("collection-record-count")).toBeNull();
+    // The failure also goes to a toast and a Notices row with Try again, once while the file stays broken.
+    const broken =
+      "tasks/collection.yaml is not valid YAML, so dohc cannot read this Collection's fields. Fix the file, then choose Try again.";
+    expect(onError).toHaveBeenCalledWith(
+      broken,
+      expect.any(Error),
+      expect.any(Function),
+      "collection-read:tasks",
+    );
+    vi.useFakeTimers();
+    bridge.emitWorkspaceActivity({ workspaceId: "ws-1", paths: ["tasks/collection.yaml"] });
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    vi.useRealTimers();
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    // The notice's Try again reads the file again. Notices drops that row, so a read that fails again reports again.
+    act(() => onError.mock.calls[0]![2]!());
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
+
+    bridge.getCollection.mockResolvedValue(valid);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Plan")).toBeDefined();
+    expect(clearNotice).toHaveBeenCalledWith("collection-read:tasks");
   });
 
   it("retries a failed record query", async () => {

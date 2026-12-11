@@ -1,5 +1,8 @@
 import { join } from "node:path";
-import { type SourceCreationProgress } from "../workspaces/datasetSourceCreation";
+import {
+  SourceCreationConflict,
+  type SourceCreationProgress,
+} from "../workspaces/datasetSourceCreation";
 import { invalidateDatasetAddresses } from "../workspaces/datasetAddress";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { expect, it, vi } from "vitest";
@@ -222,6 +225,22 @@ it("uses owner authority before disclosing standalone Collections", async () => 
     datasets: [],
     nextCursor: null,
   });
+});
+
+it("says a new Collection's name is taken when its folder holds other files", async () => {
+  const f = fixture();
+  f.createSources.mockRejectedValueOnce(
+    new SourceCreationConflict(
+      "data/schema.sql contains different source. Keep it and choose another folder.",
+    ),
+  );
+  await expect(
+    f.handler("window", {
+      action: "create",
+      workspaceId: "workspace",
+      definition: JSON.parse(f.sources.get("data/dataset.json")!),
+    }),
+  ).rejects.toThrow("A Collection or folder named data already exists. Choose another name.");
 });
 
 it("does not treat a descriptor's ID as a grant", async () => {

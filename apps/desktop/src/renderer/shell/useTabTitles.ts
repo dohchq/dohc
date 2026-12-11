@@ -61,6 +61,11 @@ export function useTabTitles(workspaceId: string) {
     (siteRoot: string, title: string) => setTabTitle(siteTabPath(siteRoot), title, true),
     [setTabTitle],
   );
+  // A Collection's page read its name, which the sidebar may not list, as when it is archived.
+  const resolveCollectionTitle = useCallback(
+    (tabPath: string, title: string) => setTabTitle(tabPath, title, true),
+    [setTabTitle],
+  );
   const tabLabels =
     knownTabTitles.workspaceId === workspaceId ? knownTabTitles.titles : EMPTY_TAB_LABELS;
 
@@ -69,5 +74,6 @@ export function useTabTitles(workspaceId: string) {
     rememberMomentDiffPath,
     resolveMomentDiffPath,
     resolveAppTitle,
+    resolveCollectionTitle,
   };
 }

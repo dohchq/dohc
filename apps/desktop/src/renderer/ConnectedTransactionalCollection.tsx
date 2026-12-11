@@ -93,6 +93,8 @@ export interface ConnectedTransactionalCollectionProps {
   /** Opens the setting where the owner chooses which computer runs schedules. */
   onOpenScheduleSettings(): void;
   onLifecycleChanged?(): void;
+  /** The table's name, once the page reads it. The tab shows it even when no list names the Collection, as when it is archived. */
+  onTitle?(title: string): void;
   /** A success notice; the ⚡ panel's can carry an Undo. */
   onNotice?(message: string, undo?: () => void): void;
   /**
@@ -140,6 +142,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     onSettled,
     onFormCreated,
     onLifecycleChanged,
+    onTitle,
     onNotice,
     onOpenFile,
     onOpenScheduleSettings,
@@ -162,6 +165,10 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   const workReferences = useContext(WorkReferences);
   const [dataset, setDataset] = useState<DatasetDescription | null>(null);
   const datasetId = dataset?.datasetId ?? "";
+  const title = dataset?.tables.find((table) => table.tableId === tableId)?.name;
+  useEffect(() => {
+    if (title !== undefined) onTitle?.(title);
+  }, [title, onTitle]);
   // A request that only waited for this Collection's move, which stopped,
   // files a quiet row, and the row names the Collection.
   const described = useRef(dataset);
@@ -766,8 +773,9 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   async function restore() {
     if (restoreLock.current || !owner || copy?.offline) return;
     restoreLock.current = true;
-    const sequence = request.current;
     setRestoring(true);
+    // The restore's own change starts a newer read before the restore answers, so only
+    // a closed page drops its answer.
     try {
       const result = await bridge().dataset({
         workspaceId,
@@ -775,20 +783,20 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
         expectedDatasetId: datasetId,
         action: "restore",
       });
-      if (sequence !== request.current) return;
+      if (!pageOpen.current) return;
       if (result.kind !== "lifecycle-updated" || result.archived)
         throw Error("dohc could not confirm the restore. Refresh the Collection.");
       setRestoring(false);
       onLifecycleChanged?.();
       await refresh();
     } catch (error) {
-      if (sequence === request.current)
+      if (pageOpen.current)
         onError("dohc could not restore this Collection.", error, () => {
           void restore();
         });
     } finally {
       restoreLock.current = false;
-      if (sequence === request.current) setRestoring(false);
+      setRestoring(false);
     }
   }
   if (dataset.archived)
