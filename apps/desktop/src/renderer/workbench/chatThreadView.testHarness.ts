@@ -207,7 +207,11 @@ export function inMemoryChat(workspaceId = "workspace-a") {
         const resolveFailures = [...open].map((messageId) => ({ messageId, failure: "Busy" }));
         const failed = resolveFailures.length > 0 ? { resolveFailures } : {};
         if (shape.failure !== undefined)
-          return { message: { id: message.id, threadId: input.threadId }, failure: shape.failure, ...failed };
+          return {
+            message: { id: message.id, threadId: input.threadId },
+            failure: shape.failure,
+            ...failed,
+          };
         return {
           message: { ...message },
           ...(shape.waitsForTrust ? { waitsForTrust: true as const } : {}),

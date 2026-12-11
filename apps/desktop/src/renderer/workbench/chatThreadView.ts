@@ -45,7 +45,10 @@ export type ChatThreadPort = Pick<
 
 // A reply sent at once, never through the pending sends, which may mark
 // questions answered.
-export type ChatThreadAnswer = Omit<SendChatMessagePayload, "workspaceId" | "messageId" | "sessionKey">;
+export type ChatThreadAnswer = Omit<
+  SendChatMessagePayload,
+  "workspaceId" | "messageId" | "sessionKey"
+>;
 
 // What an answer's notices say.
 export interface ChatThreadAnswerWords {

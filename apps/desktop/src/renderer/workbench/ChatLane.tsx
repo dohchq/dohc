@@ -270,7 +270,9 @@ export function ChatLane(props: {
         {
           threadId: target,
           body,
-          ...(root !== undefined && postThreadIds.includes(root) ? {} : { parentMessageId: rootId }),
+          ...(root !== undefined && postThreadIds.includes(root)
+            ? {}
+            : { parentMessageId: rootId }),
           ...(references.length > 0 ? { fileReferences: references } : {}),
           resolves: [{ messageId: answers }],
         },

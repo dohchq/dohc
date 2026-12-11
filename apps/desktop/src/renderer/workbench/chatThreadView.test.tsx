@@ -392,8 +392,13 @@ describe("useChatThreadView answer", () => {
     chat.ask("thread-1", "second");
     chat.nextSend({ stillOpen: ["first", "second"] });
     const { result } = answering();
-    await waitFor(() => expect(states(result.current.shown)).toEqual({ first: "open", second: "open" }));
-    const both = { ...reply, resolves: [{ messageId: "first", chosenOption: "Yes" }, { messageId: "second" }] };
+    await waitFor(() =>
+      expect(states(result.current.shown)).toEqual({ first: "open", second: "open" }),
+    );
+    const both = {
+      ...reply,
+      resolves: [{ messageId: "first", chosenOption: "Yes" }, { messageId: "second" }],
+    };
     await act(async () => {
       await result.current.answer(both, words);
     });
@@ -404,14 +409,31 @@ describe("useChatThreadView answer", () => {
     await act(async () => onError.mock.calls[0]![2]());
     await waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
     expect(chat.calls("resolveChatDecision")).toEqual([
-      { workspaceId: "workspace-a", threadId: "thread-1", messageId: "first", resolvedByMessageId: "sent-1", chosenOption: "Yes" },
-      { workspaceId: "workspace-a", threadId: "thread-1", messageId: "second", resolvedByMessageId: "sent-1" },
+      {
+        workspaceId: "workspace-a",
+        threadId: "thread-1",
+        messageId: "first",
+        resolvedByMessageId: "sent-1",
+        chosenOption: "Yes",
+      },
+      {
+        workspaceId: "workspace-a",
+        threadId: "thread-1",
+        messageId: "second",
+        resolvedByMessageId: "sent-1",
+      },
     ]);
     expect(onError.mock.calls[1]?.slice(0, 2)).toEqual([words.stillOpen, new Error("Offline")]);
-    await waitFor(() => expect(states(result.current.shown)).toEqual({ first: "open", second: "resolved" }));
-    expect(onResolved).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageId: "second" }));
+    await waitFor(() =>
+      expect(states(result.current.shown)).toEqual({ first: "open", second: "resolved" }),
+    );
+    expect(onResolved).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ messageId: "second" }),
+    );
     await act(async () => onError.mock.calls[1]![2]());
-    await waitFor(() => expect(states(result.current.shown)).toEqual({ first: "resolved", second: "resolved" }));
+    await waitFor(() =>
+      expect(states(result.current.shown)).toEqual({ first: "resolved", second: "resolved" }),
+    );
     expect(chat.calls("resolveChatDecision")).toHaveLength(3);
     expect(onError).toHaveBeenCalledTimes(2);
     expect(chat.calls("sendChatMessage")).toHaveLength(1);
