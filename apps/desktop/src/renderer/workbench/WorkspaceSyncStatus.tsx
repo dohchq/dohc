@@ -161,6 +161,9 @@ const ENDED_DESCRIPTION = "Not syncing. This copy stays on this computer.";
 const NOT_RUNNING_LABEL = "Sync not running";
 const NOT_RUNNING_DESCRIPTION =
   "Not syncing. Sync needs this workspace's History, which could not start. Restart dohc to try again.";
+// The workspace's cover says what happened and how to get the folder back.
+const FOLDER_MISSING_LABEL = "Folder missing";
+const FOLDER_MISSING_DESCRIPTION = "Not saving. dohc cannot find this workspace's folder.";
 const CHECKING_LABEL = "Checking sync status…";
 const UNAVAILABLE_LABEL = "Sync status unavailable";
 const UNAVAILABLE_DESCRIPTION = "Sync status unavailable. dohc shows it once this workspace opens.";
@@ -247,51 +250,59 @@ export function WorkspaceSyncStatus({
     : phase === "stalled"
       ? UNAVAILABLE_LABEL
       : CHECKING_LABEL;
-  const shownLabel =
-    saveFailed ??
-    (syncStatus?.updateRequired
-      ? UPDATE_REQUIRED_LABEL[syncStatus.updateRequired]
-      : state === "syncing" && syncStatus?.claimingIdentity
-        ? "Setting up sync…"
-        : label);
-  const stateDescription = ended
-    ? ENDED_DESCRIPTION
-    : otherAccount
-      ? OTHER_ACCOUNT_DESCRIPTION
-      : busy
-        ? SERVER_BUSY_DESCRIPTION
-        : notRunning
-          ? NOT_RUNNING_DESCRIPTION
-          : syncedAtMs
-            ? `Synced as of ${formatChatTime(syncedAtMs).label}.`
-            : state
-              ? SYNC_DESCRIPTION[state]
-              : phase === "stalled"
-                ? UNAVAILABLE_DESCRIPTION
-                : undefined;
-  const description = (shownLabel === label ? stateDescription : undefined) ?? shownLabel;
-  const dot: DotKind = ended
-    ? "off"
-    : saveFailed || syncStatus?.updateRequired || otherAccount
-      ? "attention"
-      : busy
-        ? "ring"
-        : notRunning
-          ? "attention"
-          : syncedAtMs
-            ? "synced"
-            : state
-              ? SYNC_DOT[state]
-              : phase === "stalled"
-                ? "stalled"
-                : "waiting";
+  const folderMissing = syncStatus?.workspaceFolderMissing === true;
+  const shownLabel = folderMissing
+    ? FOLDER_MISSING_LABEL
+    : (saveFailed ??
+      (syncStatus?.updateRequired
+        ? UPDATE_REQUIRED_LABEL[syncStatus.updateRequired]
+        : state === "syncing" && syncStatus?.claimingIdentity
+          ? "Setting up sync…"
+          : label));
+  const stateDescription = folderMissing
+    ? FOLDER_MISSING_DESCRIPTION
+    : ended
+      ? ENDED_DESCRIPTION
+      : otherAccount
+        ? OTHER_ACCOUNT_DESCRIPTION
+        : busy
+          ? SERVER_BUSY_DESCRIPTION
+          : notRunning
+            ? NOT_RUNNING_DESCRIPTION
+            : syncedAtMs
+              ? `Synced as of ${formatChatTime(syncedAtMs).label}.`
+              : state
+                ? SYNC_DESCRIPTION[state]
+                : phase === "stalled"
+                  ? UNAVAILABLE_DESCRIPTION
+                  : undefined;
+  const description =
+    (shownLabel === label || folderMissing ? stateDescription : undefined) ?? shownLabel;
+  const dot: DotKind = folderMissing
+    ? "attention"
+    : ended
+      ? "off"
+      : saveFailed || syncStatus?.updateRequired || otherAccount
+        ? "attention"
+        : busy
+          ? "ring"
+          : notRunning
+            ? "attention"
+            : syncedAtMs
+              ? "synced"
+              : state
+                ? SYNC_DOT[state]
+                : phase === "stalled"
+                  ? "stalled"
+                  : "waiting";
   // A state that needs the person, waits on the person to connect, or has
   // waited too long says so in words beside the mark.
-  const worded = !ended && (dot === "attention" || dot === "off" || dot === "stalled");
+  const worded =
+    folderMissing || (!ended && (dot === "attention" || dot === "off" || dot === "stalled"));
   const labelClass = worded ? "max-[1100px]:sr-only" : "sr-only";
   // Nothing here fixes an ended membership or another signed-in account.
   const action =
-    ended || otherAccount
+    ended || otherAccount || folderMissing
       ? undefined
       : saveFailed || notRunning
         ? onOpenNotices

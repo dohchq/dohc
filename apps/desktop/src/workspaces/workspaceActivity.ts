@@ -1,5 +1,6 @@
 import { isWorkspaceVisibilityPolicyPath } from "../ipc/bridgeContract";
 import { workspaceRootsMatch } from "./workspaceRootsMatch";
+import { stat } from "node:fs/promises";
 import { deriveSyncStatus, type WatcherEvent } from "@dohc/workspace-core";
 import { engineStoreRefusalOf, type EngineStoreRefusal } from "@dohc/workspace-engine-client";
 import type { AgentRunStateEvent, SyncStatusResult } from "../ipc/bridgeContract";
@@ -37,6 +38,8 @@ interface WatchedWorkspace {
   // not a capability, and the notice states which.
   historyRecordingUnavailable: boolean;
   fileObservationFailure: NonNullable<SyncStatusResult["fileObservationFailure"]> | null;
+  // True once a check finds no folder at the workspace root.
+  folderMissing: boolean;
   // True when this workspace is a shared view: no recorder by design.
   // Same rule as above — the cause travels with the decision so no consumer
   // has to guess it.
@@ -104,6 +107,8 @@ export interface WorkspaceActivityOptions {
     callbacks: WorkspaceObservationCallbacks,
   ) => WorkspaceObservationHandle;
   onObservationResync?: (workspace: ActivityWorkspace) => Promise<void>;
+  // How often an open workspace checks that its folder is still there. Tests shorten it.
+  folderCheckMs?: number;
   // Live facts main owns: why a synced workspace can't sync on this
   // computer's session (absent when it can, or when the workspace doesn't
   // sync), and the workspace's saved pause.
@@ -362,6 +367,7 @@ export function createWorkspaceActivity(
         ? { syncNotRunning: true as const }
         : {}),
       ...(w?.fileObservationFailure ? { fileObservationFailure: w.fileObservationFailure } : {}),
+      ...(w?.folderMissing ? { workspaceFolderMissing: true as const } : {}),
       historyShareView: w?.historyShareView ?? false,
       atomicPlacementUnavailable: w?.atomicPlacementUnavailable ?? false,
       ...(w?.onNetworkShare ? { onNetworkShare: true } : {}),
@@ -483,6 +489,7 @@ export function createWorkspaceActivity(
         capture: null,
         historyRecordingUnavailable: false,
         fileObservationFailure: null,
+        folderMissing: false,
         historyShareView: false,
         historyCaptureFailure: null,
         historyCaptureDetail: null,
@@ -634,6 +641,28 @@ export function createWorkspaceActivity(
       if (state.entry !== entry) {
         return statusFor(workspace, state);
       }
+      // The folder itself can go (deleted, moved to the Trash, or renamed
+      // outside dohc) without a watcher event, so a timer checks it. The next
+      // check waits for this one, so a hung network folder piles none up.
+      const checkFolderLater = (): void => {
+        const timer = setTimeout(() => {
+          if (state.entry !== entry) return;
+          void stat(workspace.rootPath)
+            .then(
+              (stats) => stats.isDirectory(),
+              (error: NodeJS.ErrnoException) => error.code !== "ENOENT" && error.code !== "ENOTDIR",
+            )
+            .then((present) => {
+              if (state.entry !== entry) return;
+              if (entry.folderMissing !== !present) {
+                entry.folderMissing = !present;
+                notify({ workspaceId: workspace.workspaceId });
+              }
+              checkFolderLater();
+            });
+        }, options.folderCheckMs ?? 2_000);
+        timer.unref?.();
+      };
       entry.handle = options.observationFor(workspace, {
         facts(facts) {
           if (state.entry !== entry && state.entry !== null) return;
@@ -685,6 +714,7 @@ export function createWorkspaceActivity(
           notify({ workspaceId: workspace.workspaceId });
         },
       });
+      checkFolderLater();
       // Startup reconciliation claims its capture-chain slot here, in the same
       // synchronous turn as the watcher start: a batch that settles inside the
       // ready race below would otherwise take the first slot, and
