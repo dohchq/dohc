@@ -15,7 +15,7 @@ import {
   type DirectPerson,
 } from "@dohc/security-contract/direct-messages";
 import { accountIsFenced } from "./accountDeletion";
-import type { StorageContext } from "./context";
+import { bindTo, type Bound, type StorageContext } from "./context";
 import { recordDirectPushDeliveries } from "./pushDeliveries";
 import type { SqliteDb } from "./types";
 import { workspaceRoleOf } from "./workspaceMembers";
@@ -29,6 +29,47 @@ import { workspaceRoleOf } from "./workspaceMembers";
 // a person from its member list.
 //
 // A block refuses the blocked person's sends to the blocker. Nothing is hidden.
+
+/**
+ * Direct messages, as `storage.directMessages`. Each change runs in a write
+ * transaction of its own. A change to a conversation bumps the revision of
+ * each person whose view of it changes; the routes wake their waits. Reads
+ * open no write transaction.
+ */
+export interface DirectMessages {
+  readonly resolvePick: Bound<typeof resolveDirectPick>;
+  readonly findConversation: Bound<typeof findDirectConversation>;
+  readonly person: Bound<typeof directPerson>;
+  readonly admitAttachmentUpload: Bound<typeof admitDirectAttachmentUpload>;
+  readonly stageAttachment: Bound<typeof stageDirectAttachment>;
+  readonly send: Bound<typeof sendDirectMessage>;
+  readonly listConversations: Bound<typeof listDirectConversations>;
+  readonly readMessages: Bound<typeof readDirectMessages>;
+  readonly readAttachment: Bound<typeof readDirectAttachment>;
+  readonly deleteAttachment: Bound<typeof deleteDirectAttachment>;
+  readonly markRead: Bound<typeof markDirectRead>;
+  readonly setBlock: Bound<typeof setDirectBlock>;
+  readonly revision: Bound<typeof directRevision>;
+}
+
+export function createDirectMessages(storage: StorageContext): DirectMessages {
+  const bind = bindTo(storage);
+  return {
+    resolvePick: bind(resolveDirectPick),
+    findConversation: bind(findDirectConversation),
+    person: bind(directPerson),
+    admitAttachmentUpload: bind(admitDirectAttachmentUpload),
+    stageAttachment: bind(stageDirectAttachment),
+    send: bind(sendDirectMessage),
+    listConversations: bind(listDirectConversations),
+    readMessages: bind(readDirectMessages),
+    readAttachment: bind(readDirectAttachment),
+    deleteAttachment: bind(deleteDirectAttachment),
+    markRead: bind(markDirectRead),
+    setBlock: bind(setDirectBlock),
+    revision: bind(directRevision),
+  };
+}
 
 const MARKER = "direct-messages-v1";
 const MARKER_V2 = "direct-messages-v2";
@@ -250,7 +291,7 @@ function bump(storage: StorageContext, userIds: readonly string[]): void {
   for (const userId of userIds) statement.run(userId);
 }
 
-export function directRevision(storage: StorageContext, userId: string): number {
+function directRevision(storage: StorageContext, userId: string): number {
   const row = storage.db.prepare(`SELECT revision FROM ${REVISIONS} WHERE user_id = ?`).get(userId);
   return row ? Number(row.revision) : 0;
 }
@@ -260,7 +301,7 @@ export function directRevision(storage: StorageContext, userId: string): number 
  * caller is in that workspace now and the pick is its owner or a current
  * member there other than the caller.
  */
-export function resolveDirectPick(
+function resolveDirectPick(
   storage: StorageContext,
   callerUserId: string,
   pick: DirectMemberPick,
@@ -288,7 +329,7 @@ export function resolveDirectPick(
 }
 
 /** The conversation the caller already has with this person, if any. */
-export function findDirectConversation(
+function findDirectConversation(
   storage: StorageContext,
   callerUserId: string,
   otherUserId: string,
@@ -300,11 +341,7 @@ export function findDirectConversation(
   return conversationId && isPerson(storage, conversationId, callerUserId) ? conversationId : null;
 }
 
-export function directPerson(
-  storage: StorageContext,
-  viewerUserId: string,
-  userId: string,
-): DirectPerson {
+function directPerson(storage: StorageContext, viewerUserId: string, userId: string): DirectPerson {
   return {
     personId: userId,
     name: nameOf(storage, userId),
@@ -316,7 +353,7 @@ export function directPerson(
  * Reserves one upload rate-limit slot before reading the request body. Kept
  * in its own event table so deleting staged uploads never refunds slots.
  */
-export function admitDirectAttachmentUpload(
+function admitDirectAttachmentUpload(
   storage: StorageContext,
   callerUserId: string,
   nowMs: number,
@@ -383,7 +420,7 @@ const limitHit = <R extends "staged_limit_reached" | "attachment_limit_reached">
 ) => ({ ok: false as const, reason, limit, used, unit });
 
 /** Stages one uploaded file for a future direct message, sweeping expired rows and verifying raster magic bytes. */
-export function stageDirectAttachment(
+function stageDirectAttachment(
   storage: StorageContext,
   input: {
     callerUserId: string;
@@ -476,7 +513,7 @@ export function stageDirectAttachment(
  * with the same author, body, and exact ordered `attachmentIds` answers its
  * first seq without re-checking staged state or double-charging quota.
  */
-export function sendDirectMessage(
+function sendDirectMessage(
   storage: StorageContext,
   input: {
     callerUserId: string;
@@ -720,7 +757,7 @@ function messageRow(
 }
 
 /** The viewer's conversations, newest message first. */
-export function listDirectConversations(
+function listDirectConversations(
   storage: StorageContext,
   viewerUserId: string,
 ): { revision: number; conversations: DirectConversation[] } {
@@ -756,7 +793,7 @@ export function listDirectConversations(
 }
 
 /** One page of messages, oldest first. `before` pages back through history; `after` reads what is new. */
-export function readDirectMessages(
+function readDirectMessages(
   storage: StorageContext,
   viewerUserId: string,
   conversationId: string,
@@ -805,7 +842,7 @@ export function readDirectMessages(
   });
 }
 
-export function readDirectAttachment(
+function readDirectAttachment(
   storage: StorageContext,
   viewerUserId: string,
   conversationId: string,
@@ -829,7 +866,7 @@ export function readDirectAttachment(
 }
 
 /** Deletes a bound attachment (reclaiming quota and bumping both participants) or a staged upload of the caller. */
-export function deleteDirectAttachment(
+function deleteDirectAttachment(
   storage: StorageContext,
   input: { callerUserId: string; attachmentId: string; conversationId?: string },
 ): { ok: true; wake: string[] } | { ok: false; reason: "not_found" } {
@@ -867,7 +904,7 @@ export function deleteDirectAttachment(
 }
 
 /** Moves the viewer's read mark forward, never back. False when the viewer is not in the conversation. */
-export function markDirectRead(
+function markDirectRead(
   storage: StorageContext,
   viewerUserId: string,
   conversationId: string,
@@ -886,7 +923,7 @@ export function markDirectRead(
 }
 
 /** Blocks or unblocks the other person in this conversation. False when the viewer is not in it. */
-export function setDirectBlock(
+function setDirectBlock(
   storage: StorageContext,
   input: { viewerUserId: string; conversationId: string; blocked: boolean; nowMs: number },
 ): boolean {

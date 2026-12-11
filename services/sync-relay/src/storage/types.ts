@@ -7,6 +7,7 @@ import type { ServiceActivationStore } from "./serviceActivation";
 import type { LiveCommittedDeliveryStore } from "./liveCommittedDelivery";
 import type { LiveJournalHistoryAuthority } from "./liveJournalHistory";
 import type { Workspaces } from "./workspaces";
+import type { DirectMessages } from "./directMessages";
 import type { WorkspaceMembers } from "./workspaceMembers";
 import type {
   AdmittedLiveUpdate,
@@ -1968,19 +1969,7 @@ export interface SyncRelayStorage {
   removeFolderMarkers: FolderRulesMethod<"removeFolderMarkers">;
   readFolderRules: FolderRulesMethod<"readFolderRules">;
   // Direct messages (storage/directMessages.ts).
-  resolveDirectPick: DirectMessagesMethod<"resolveDirectPick">;
-  findDirectConversation: DirectMessagesMethod<"findDirectConversation">;
-  directPerson: DirectMessagesMethod<"directPerson">;
-  admitDirectAttachmentUpload: DirectMessagesMethod<"admitDirectAttachmentUpload">;
-  stageDirectAttachment: DirectMessagesMethod<"stageDirectAttachment">;
-  sendDirectMessage: DirectMessagesMethod<"sendDirectMessage">;
-  listDirectConversations: DirectMessagesMethod<"listDirectConversations">;
-  readDirectMessages: DirectMessagesMethod<"readDirectMessages">;
-  readDirectAttachment: DirectMessagesMethod<"readDirectAttachment">;
-  deleteDirectAttachment: DirectMessagesMethod<"deleteDirectAttachment">;
-  markDirectRead: DirectMessagesMethod<"markDirectRead">;
-  setDirectBlock: DirectMessagesMethod<"setDirectBlock">;
-  directRevision: DirectMessagesMethod<"directRevision">;
+  readonly directMessages: DirectMessages;
   shareHasActiveGrants(shareId: string): boolean;
   getShareLabels(
     shareId: string,
@@ -2394,15 +2383,8 @@ type FolderRulesMethod<K extends keyof FolderRulesModule> = FolderRulesModule[K]
 ) => infer R
   ? (...args: A) => R
   : never;
-type DirectMessagesModule = typeof import("./directMessages");
 type MessageDeletesModule = typeof import("./messageDeletes");
 type MessageDeletesMethod<K extends keyof MessageDeletesModule> = MessageDeletesModule[K] extends (
-  storage: never,
-  ...args: infer A
-) => infer R
-  ? (...args: A) => R
-  : never;
-type DirectMessagesMethod<K extends keyof DirectMessagesModule> = DirectMessagesModule[K] extends (
   storage: never,
   ...args: infer A
 ) => infer R

@@ -9,7 +9,7 @@ import {
 } from "@dohc/security-contract/workspace-members";
 import { accountIsFenced } from "./accountDeletion";
 import { startPersonalAgentsInMembership } from "./personalAgents";
-import type { StorageContext } from "./context";
+import { bindTo, type Bound, type StorageContext } from "./context";
 import {
   insertShare,
   insertShareGrant,
@@ -45,8 +45,6 @@ import {
 // holds it at the access the entry's role gives (Edit for an admin, the
 // member level otherwise), so a grant and entry that disagree give no access.
 
-type Bound<F> = F extends (storage: never, ...args: infer A) => infer R ? (...args: A) => R : never;
-
 /**
  * A workspace's members, as `storage.members`. Each change runs in a write
  * transaction of its own and checks the actor's role inside it. A change that
@@ -77,16 +75,8 @@ export interface WorkspaceMembers {
   readonly setGroupRule: Bound<typeof setWorkspaceGroupRule>;
 }
 
-/**
- * Binds the members' operations to the registry. `storage` must be the
- * registry object itself: readiness notices and the account fence are keyed
- * on it.
- */
 export function createWorkspaceMembers(storage: StorageContext): WorkspaceMembers {
-  const bind =
-    <A extends unknown[], R>(operation: (storage: StorageContext, ...args: A) => R) =>
-    (...args: A): R =>
-      operation(storage, ...args);
+  const bind = bindTo(storage);
   return {
     roleOf: bind(workspaceRoleOf),
     grantRole: bind(workspaceMemberGrantRole),

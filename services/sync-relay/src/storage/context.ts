@@ -29,3 +29,18 @@ export interface StorageContext extends SyncRelayStorage, RelayStore {
   readTx<T>(run: () => T): T;
   ticketTransaction<T>(run: (now: number, policy: LiveTicketStoragePolicy) => T): T | null;
 }
+
+/** A domain operation as its module's interface shows it, with the registry argument bound. */
+export type Bound<F> = F extends (storage: never, ...args: infer A) => infer R
+  ? (...args: A) => R
+  : never;
+
+/**
+ * Binds a domain's operations to the registry. `storage` must be the registry
+ * object itself: readiness notices and the account fence are keyed on it.
+ */
+export function bindTo(storage: StorageContext) {
+  return <A extends unknown[], R>(operation: (storage: StorageContext, ...args: A) => R) =>
+    (...args: A): R =>
+      operation(storage, ...args);
+}

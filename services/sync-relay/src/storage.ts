@@ -452,6 +452,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   readonly newDiscussionId: () => string;
   readonly workspaces: workspacesStorage.Workspaces;
   readonly members: workspaceMembersStorage.WorkspaceMembers;
+  readonly directMessages: directMessagesStorage.DirectMessages;
   private readingLiveAuthority = false;
   private readonly liveHostObservers = new Set<RelayWriteObserver>();
   private liveHostProbe?: NodeJS.Timeout;
@@ -468,6 +469,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
       workspace: (workspaceId) => workspaceIsDeleted(this, workspaceId),
     });
     this.members = workspaceMembersStorage.createWorkspaceMembers(this);
+    this.directMessages = directMessagesStorage.createDirectMessages(this);
   }
 
   invalidate(): void {
@@ -1936,47 +1938,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   }
   readFolderRules(...args: Parameters<SyncRelayStorage["readFolderRules"]>) {
     return folderRulesStorage.readFolderRules(this, ...args);
-  }
-  resolveDirectPick(...args: Parameters<SyncRelayStorage["resolveDirectPick"]>) {
-    return directMessagesStorage.resolveDirectPick(this, ...args);
-  }
-  findDirectConversation(...args: Parameters<SyncRelayStorage["findDirectConversation"]>) {
-    return directMessagesStorage.findDirectConversation(this, ...args);
-  }
-  directPerson(...args: Parameters<SyncRelayStorage["directPerson"]>) {
-    return directMessagesStorage.directPerson(this, ...args);
-  }
-  admitDirectAttachmentUpload(
-    ...args: Parameters<SyncRelayStorage["admitDirectAttachmentUpload"]>
-  ) {
-    return directMessagesStorage.admitDirectAttachmentUpload(this, ...args);
-  }
-  stageDirectAttachment(...args: Parameters<SyncRelayStorage["stageDirectAttachment"]>) {
-    return directMessagesStorage.stageDirectAttachment(this, ...args);
-  }
-  sendDirectMessage(...args: Parameters<SyncRelayStorage["sendDirectMessage"]>) {
-    return directMessagesStorage.sendDirectMessage(this, ...args);
-  }
-  listDirectConversations(...args: Parameters<SyncRelayStorage["listDirectConversations"]>) {
-    return directMessagesStorage.listDirectConversations(this, ...args);
-  }
-  readDirectMessages(...args: Parameters<SyncRelayStorage["readDirectMessages"]>) {
-    return directMessagesStorage.readDirectMessages(this, ...args);
-  }
-  readDirectAttachment(...args: Parameters<SyncRelayStorage["readDirectAttachment"]>) {
-    return directMessagesStorage.readDirectAttachment(this, ...args);
-  }
-  deleteDirectAttachment(...args: Parameters<SyncRelayStorage["deleteDirectAttachment"]>) {
-    return directMessagesStorage.deleteDirectAttachment(this, ...args);
-  }
-  markDirectRead(...args: Parameters<SyncRelayStorage["markDirectRead"]>) {
-    return directMessagesStorage.markDirectRead(this, ...args);
-  }
-  setDirectBlock(...args: Parameters<SyncRelayStorage["setDirectBlock"]>) {
-    return directMessagesStorage.setDirectBlock(this, ...args);
-  }
-  directRevision(...args: Parameters<SyncRelayStorage["directRevision"]>) {
-    return directMessagesStorage.directRevision(this, ...args);
   }
 
   shareHasActiveGrants(shareId: string): boolean {
