@@ -7,6 +7,7 @@ import type {
   ChatMessageRecord,
   JoinedSharedChannelRow,
   ListChatChannelSharesResult,
+  SendChatMessageResult,
   WorkspaceActivityEvent,
 } from "../../ipc/bridgeContract";
 import type { ChatListPort } from "./chatList";
@@ -31,6 +32,14 @@ const IDLE: ChatDispatchStateForThreadResult = {
   paused: false,
 };
 
+// How the next send turns out: it asks an agent Restricted Mode holds, it
+// saved while a later step failed, or the named questions stayed open.
+interface NextSend {
+  waitsForTrust?: true;
+  failure?: string;
+  stillOpen?: readonly string[];
+}
+
 // A chat held in memory, in the bridge's place. Each answer is taken when it
 // is asked for; `hold` delays the answers of one method until released, and
 // `fail` rejects its next call.
@@ -42,6 +51,8 @@ export function inMemoryChat(workspaceId = "workspace-a") {
   const failing = new Map<Method, Error>();
   let dispatch = IDLE;
   let at = 0;
+  let sent = 0;
+  let next: NextSend = {};
   // The Chats list: the workspace's channels, the shared channels it joined,
   // and what the relay answers under which account.
   const channels: ChatChannelRecord[] = [];
@@ -70,6 +81,43 @@ export function inMemoryChat(workspaceId = "workspace-a") {
   };
   const owns = (input: { workspaceId: string }) => {
     if (input.workspaceId !== workspaceId) throw new Error(`No workspace ${input.workspaceId}.`);
+  };
+  const save = (threadId: string, id: string, body: string, parentMessageId?: string) => {
+    at += 1;
+    const saved = thread(threadId);
+    const message: ChatMessageRecord = {
+      presentation: { group: "fixture", hue: null, self: false },
+      id,
+      threadId,
+      ...(parentMessageId ? { parentMessageId } : {}),
+      authorKind: "human",
+      authorDisplayName: "You",
+      body,
+      createdAtMs: at,
+    };
+    saved.messages.push(message);
+    saved.revision += 1;
+    saved.record.messageCount += 1;
+    saved.record.unreadCount += 1;
+    saved.record.updatedAtMs = at;
+    return message;
+  };
+  // Marks a question in a thread answered, and returns it as it now stands.
+  const resolve = (threadId: string, messageId: string, by: string, chosenOption?: string) => {
+    at += 1;
+    const saved = thread(threadId);
+    const index = saved.decisions.findIndex((each) => each.messageId === messageId);
+    if (index < 0) throw new Error(`No question ${messageId}.`);
+    const decision: ChatDecisionRecord = {
+      ...saved.decisions[index]!,
+      state: "resolved",
+      resolvedByMessageId: by,
+      atMs: at,
+      ...(chosenOption !== undefined ? { chosenOption } : {}),
+    };
+    saved.decisions[index] = decision;
+    saved.revision += 1;
+    return { ...decision };
   };
   // One answer per named channel: the grant this workspace joined, or null.
   const joinedAnswers = (wireIds: Iterable<string>) =>
@@ -134,6 +182,56 @@ export function inMemoryChat(workspaceId = "workspace-a") {
           ReturnType<ChatThreadPort["retryStoppedRun"]>
         >;
       }),
+    sendChatMessage: (input) =>
+      answer("sendChatMessage", input, (): SendChatMessageResult => {
+        owns(input);
+        const shape = next;
+        next = {};
+        sent += 1;
+        const message = save(input.threadId, `sent-${sent}`, input.body, input.parentMessageId);
+        let decision: ChatDecisionRecord | undefined;
+        if (input.needsDecision || input.options) {
+          decision = {
+            threadId: input.threadId,
+            messageId: message.id,
+            state: "open",
+            atMs: message.createdAtMs,
+            ...(input.options ? { options: [...input.options] } : {}),
+          };
+          thread(input.threadId).decisions.push(decision);
+        }
+        const open = new Set(shape.stillOpen);
+        const resolved = (input.resolves ?? [])
+          .filter((each) => !open.has(each.messageId))
+          .map((each) => resolve(input.threadId, each.messageId, message.id, each.chosenOption));
+        const resolveFailures = [...open].map((messageId) => ({ messageId, failure: "Busy" }));
+        const failed = resolveFailures.length > 0 ? { resolveFailures } : {};
+        if (shape.failure !== undefined)
+          return {
+            message: { id: message.id, threadId: input.threadId },
+            failure: shape.failure,
+            ...failed,
+          };
+        return {
+          message: { ...message },
+          ...(shape.waitsForTrust ? { waitsForTrust: true as const } : {}),
+          ...(decision ? { decision: { ...decision } } : {}),
+          resolved,
+          ...failed,
+        };
+      }),
+    resolveChatDecision: (input) =>
+      answer("resolveChatDecision", input, () => {
+        owns(input);
+        return {
+          resolved: resolve(
+            input.threadId,
+            input.messageId,
+            input.resolvedByMessageId,
+            input.chosenOption,
+          ),
+        };
+      }),
     onWorkspaceActivity: (listener) => {
       listeners.add(listener);
       return () => void listeners.delete(listener);
@@ -191,23 +289,23 @@ export function inMemoryChat(workspaceId = "workspace-a") {
     },
     // A message saved in a thread, unread until marked.
     post(threadId: string, id: string, body = id): ChatMessageRecord {
+      return save(threadId, id, body);
+    },
+    // A message in a thread asks a question, or a poll with options.
+    ask(threadId: string, messageId: string, options?: readonly string[]) {
       at += 1;
       const saved = thread(threadId);
-      const message: ChatMessageRecord = {
-        presentation: { group: "fixture", hue: null, self: false },
-        id,
+      saved.decisions.push({
         threadId,
-        authorKind: "human",
-        authorDisplayName: "You",
-        body,
-        createdAtMs: at,
-      };
-      saved.messages.push(message);
+        messageId,
+        state: "open",
+        atMs: at,
+        ...(options ? { options: [...options] } : {}),
+      });
       saved.revision += 1;
-      saved.record.messageCount += 1;
-      saved.record.unreadCount += 1;
-      saved.record.updatedAtMs = at;
-      return message;
+    },
+    nextSend(shape: NextSend) {
+      next = shape;
     },
     // A file attached to a message.
     attach(threadId: string, messageId: string, attachmentId: string) {

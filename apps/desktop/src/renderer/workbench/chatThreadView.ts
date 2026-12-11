@@ -9,6 +9,8 @@ import {
   type ChatReactionRecord,
   type ChatRunRecord,
   type DohcDesktopBridge,
+  type SendChatMessagePayload,
+  type SendChatMessageResult,
 } from "../../ipc/bridgeContract";
 import { withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
@@ -36,8 +38,29 @@ export type ChatThreadPort = Pick<
   | "resumeThreadDispatch"
   | "setChatDispatchPaused"
   | "retryStoppedRun"
+  | "sendChatMessage"
+  | "resolveChatDecision"
   | "onWorkspaceActivity"
 >;
+
+// A reply sent at once, never through the pending sends, which may mark
+// questions answered.
+export type ChatThreadAnswer = Omit<
+  SendChatMessagePayload,
+  "workspaceId" | "messageId" | "sessionKey"
+>;
+
+// What an answer's notices say.
+export interface ChatThreadAnswerWords {
+  // The reply saved and a question stayed open. Try again marks it answered
+  // and never posts the reply again.
+  stillOpen: string;
+  // The reply saved and could not show yet. Try again reads again.
+  unshown: string;
+  // Nothing saved. Without it a failed send rejects, for a caller that
+  // offers its own Try again.
+  failed?: string;
+}
 
 // A conversation: a Group's chat lane, an agent DM with its earlier posts, or
 // one post.
@@ -89,6 +112,11 @@ export interface ChatThreadView {
   // Without a thread: agent replies on this computer.
   resume: (threadId?: string) => Promise<void>;
   retryRun: () => Promise<void>;
+  // Sends a reply once, even after the view closed, and never again. True
+  // when it saved. Only while the view still shows the conversation it was
+  // sent from, in the same visit, does it show the reply, open the trust
+  // dialog, say what failed and read again.
+  answer: (send: ChatThreadAnswer, words: ChatThreadAnswerWords) => Promise<boolean>;
   busy: { stopping: boolean; resuming: boolean; retrying: boolean };
   reactions: {
     reactions: ChatReactionRecord[];
@@ -147,10 +175,16 @@ function withSaved(base: ChatThreadShown | null, saved: readonly Saved[]): ChatT
   if (laneIds.length === 0 && started) laneIds = [started.threadId];
   const messages = [...(base?.messages ?? [])];
   const known = new Set(messages.map((message) => message.id));
+  const posts = new Set(base?.postThreadIds);
   for (const { message } of saved)
     if (message && !known.has(message.id)) {
       known.add(message.id);
-      messages.push(message);
+      // A reply in an earlier post hangs from its first message, as a read shows it.
+      const root =
+        message.parentMessageId || !posts.has(message.threadId)
+          ? undefined
+          : messages.find((each) => each.threadId === message.threadId && !each.parentMessageId);
+      messages.push(root ? { ...message, parentMessageId: root.id } : message);
     }
   const decided = new Map(
     saved.flatMap((entry) => entry.decisions.map((decision) => [decision.messageId, decision])),
@@ -195,6 +229,11 @@ export function useChatThreadView(input: {
   retryWords: string;
   onError: (message: string, cause?: unknown, retry?: () => void) => void;
   onThreadRead?: () => void;
+  // An answer asks an agent that Restricted Mode holds. The shell opens
+  // main's trust dialog for the workspace named.
+  onAgentWaitsForTrust?: (workspaceId: string) => void;
+  // A question this view showed open, now answered.
+  onResolved?: (decision: ChatDecisionRecord) => void;
 }): ChatThreadView {
   const { workspaceId, onError, scope } = input;
   const open = scope !== null;
@@ -207,8 +246,15 @@ export function useChatThreadView(input: {
   }`;
   const session = useWorkspaceSession();
   const reactions = useReactions();
-  const latest = useRef({ reactions, onError, onThreadRead: input.onThreadRead });
-  latest.current = { reactions, onError, onThreadRead: input.onThreadRead };
+  const callbacks = {
+    reactions,
+    onError,
+    onThreadRead: input.onThreadRead,
+    onAgentWaitsForTrust: input.onAgentWaitsForTrust,
+    onResolved: input.onResolved,
+  };
+  const latest = useRef(callbacks);
+  latest.current = callbacks;
   const focus = useRef(input.focusMessageId);
   focus.current = input.focusMessageId;
   // Stamps saved sends, and each content read with when it began.
@@ -549,6 +595,85 @@ export function useChatThreadView(input: {
     [covered, entries, restoredView, value],
   );
 
+  // What an answer finds when it lands, or when its notice's Try again runs.
+  const now = useRef({ session, key, show, refresh, decisions: shown?.decisions });
+  now.current = { session, key, show, refresh, decisions: shown?.decisions };
+  const answer = useCallback(
+    async (send: ChatThreadAnswer, words: ChatThreadAnswerWords) => {
+      if (!open) return false;
+      const from = { session, key };
+      const here = () =>
+        owner.current !== null &&
+        now.current.session === from.session &&
+        now.current.key === from.key;
+      let result: SendChatMessageResult;
+      try {
+        result = await bridge().sendChatMessage({ workspaceId, ...send });
+      } catch (error) {
+        if (words.failed === undefined) throw error;
+        if (here()) latest.current.onError(ipcErrorMessage(error, words.failed), error);
+        return false;
+      }
+      if (!here()) return true;
+      // Shows what saved, then tells the host each question it had shown open.
+      const settle = (saved: ChatThreadSaved, resolved: readonly ChatDecisionRecord[]) => {
+        const asked = new Set(
+          now.current.decisions?.flatMap((each) => (each.state === "open" ? [each.messageId] : [])),
+        );
+        now.current.show({ ...saved, decisions: [...(saved.decisions ?? []), ...resolved] });
+        for (const decision of resolved)
+          if (asked.has(decision.messageId)) latest.current.onResolved?.(decision);
+      };
+      if (!("failure" in result)) {
+        if (result.waitsForTrust) latest.current.onAgentWaitsForTrust?.(workspaceId);
+        settle(
+          { message: result.message, decisions: result.decision ? [result.decision] : [] },
+          result.resolved ?? [],
+        );
+      }
+      const chosen = new Map(send.resolves?.map((each) => [each.messageId, each.chosenOption]));
+      const stillOpen = (result.resolveFailures ?? []).map(({ messageId }) => {
+        const chosenOption = chosen.get(messageId);
+        return {
+          workspaceId,
+          threadId: send.threadId,
+          messageId,
+          resolvedByMessageId: result.message.id,
+          ...(chosenOption !== undefined ? { chosenOption } : {}),
+        };
+      });
+      // Try again marks each question still open answered with the reply.
+      const report = (cause: unknown, pending: typeof stillOpen) =>
+        latest.current.onError(words.stillOpen, cause, () => {
+          if (!here()) return;
+          void (async () => {
+            const resolved: ChatDecisionRecord[] = [];
+            const remaining: typeof stillOpen = [];
+            let lastError: unknown;
+            for (const entry of pending)
+              try {
+                resolved.push((await bridge().resolveChatDecision(entry)).resolved);
+              } catch (error) {
+                remaining.push(entry);
+                lastError = error;
+              }
+            if (!here()) return;
+            settle({}, resolved);
+            if (resolved.length > 0) void now.current.refresh();
+            if (remaining.length > 0) report(lastError, remaining);
+          })();
+        });
+      if (stillOpen.length > 0) report(result.resolveFailures![0]!.failure, stillOpen);
+      else if ("failure" in result)
+        latest.current.onError(words.unshown, result.failure, () => {
+          if (here()) void now.current.refresh();
+        });
+      void now.current.refresh();
+      return true;
+    },
+    [key, open, session, workspaceId],
+  );
+
   // Keep what this conversation shows, including the user's own sends, so its
   // tab can show it again at once. An empty one isn't kept: a lane's first send
   // starts the conversation, so it waits for a read that might find one started.
@@ -827,6 +952,7 @@ export function useChatThreadView(input: {
     stop,
     resume,
     retryRun,
+    answer,
     busy: { stopping, resuming, retrying },
     reactions: {
       // One thread keeps its list as it is, so rows only redraw on a change.

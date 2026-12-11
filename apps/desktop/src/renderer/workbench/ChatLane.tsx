@@ -12,8 +12,6 @@ import {
   extractChatFileReferences,
   type MentionCandidate,
 } from "@dohc/workspace-contracts/chat-mentions";
-import { bridge } from "../bridge";
-import { ipcErrorMessage } from "../ipcError";
 import {
   MessageGoneLine,
   type ChatMessageListHandle,
@@ -140,8 +138,9 @@ export function ChatLane(props: {
     retryWords: `dohc could not start ${props.agentName ?? "your agent"}'s run again.`,
     onError,
     onThreadRead: props.onThreadRead,
+    onAgentWaitsForTrust: props.onAgentWaitsForTrust,
   });
-  const { show, refresh, stop, resume, retryRun, readAgain } = view;
+  const { show, refresh, stop, resume, retryRun, readAgain, answer } = view;
   const { loading, failed, gone, dispatch, firstUnreadMessageId } = view;
   const { stopping, resuming, retrying } = view.busy;
   // The conversation's threads, oldest first. A new message goes in the first.
@@ -177,64 +176,6 @@ export function ChatLane(props: {
     dispatch: null,
     reach: props.workspacePath,
   });
-
-  // A message that saved while a later step failed. Try again reloads the
-  // conversation it saved in, while this lane still shows it.
-  const reportUnshown = useCallback(
-    (words: string, failure: string) => {
-      const current = token.current;
-      onError(words, failure, () => {
-        if (current === token.current) void refresh();
-      });
-    },
-    [onError, refresh],
-  );
-
-  // An answer whose reply saved while one or more questions stayed open.
-  // Try again marks every remaining question answered with that reply, while
-  // this lane still shows it, and never posts the reply again.
-  const reportStillOpen = useCallback(
-    (
-      words: string,
-      failure: unknown,
-      answers: readonly {
-        threadId: string;
-        messageId: string;
-        resolvedByMessageId: string;
-        chosenOption?: string;
-      }[],
-    ) => {
-      if (answers.length === 0) return;
-      const current = token.current;
-      const report = (cause: unknown, pending: typeof answers) =>
-        onError(words, cause, () => {
-          if (current !== token.current) return;
-          void (async () => {
-            const resolved: ChatDecisionRecord[] = [];
-            const remaining: (typeof answers)[number][] = [];
-            let lastError: unknown;
-            for (const entry of pending) {
-              try {
-                const { resolved: done } = await bridge().resolveChatDecision({
-                  workspaceId,
-                  ...entry,
-                });
-                resolved.push(done);
-              } catch (error) {
-                remaining.push(entry);
-                lastError = error;
-              }
-            }
-            if (current !== token.current) return;
-            show({ decisions: resolved });
-            if (resolved.length > 0) void refresh();
-            if (remaining.length > 0) report(lastError, remaining);
-          })();
-        });
-      report(failure, answers);
-    },
-    [onError, refresh, show, workspaceId],
-  );
 
   useEffect(() => {
     ownText.set("");
@@ -322,62 +263,27 @@ export function ChatLane(props: {
   const answerInReply = useCallback(
     async (rootId: string, body: string, answers: string) => {
       const root = messages.find((message) => message.id === rootId)?.threadId;
-      const post = root !== undefined && postThreadIds.includes(root) ? root : undefined;
       const target = root ?? threadId;
       if (!target || props.locked) return false;
-      const current = token.current;
-      try {
-        const references = extractChatFileReferences(body);
-        const result = await bridge().sendChatMessage({
-          workspaceId,
+      const references = extractChatFileReferences(body);
+      return answer(
+        {
           threadId: target,
           body,
-          ...(post ? {} : { parentMessageId: rootId }),
+          ...(root !== undefined && postThreadIds.includes(root)
+            ? {}
+            : { parentMessageId: rootId }),
           ...(references.length > 0 ? { fileReferences: references } : {}),
           resolves: [{ messageId: answers }],
-        });
-        if (current !== token.current) return false;
-        if (!("failure" in result)) {
-          if (result.waitsForTrust) props.onAgentWaitsForTrust?.(workspaceId);
-          const reply = post ? { ...result.message, parentMessageId: rootId } : result.message;
-          show({ message: reply, decisions: result.resolved ?? [] });
-        }
-        const resolveFailure = result.resolveFailures?.[0];
-        if (answers && resolveFailure) {
-          reportStillOpen(
-            "Sent your reply. dohc could not mark the question answered.",
-            resolveFailure.failure,
-            [
-              {
-                threadId: target,
-                messageId: answers,
-                resolvedByMessageId: result.message.id,
-              },
-            ],
-          );
-        } else if ("failure" in result)
-          reportUnshown("Sent your reply. dohc could not show it yet.", result.failure);
-        void refresh();
-        return true;
-      } catch (error) {
-        if (current === token.current)
-          onError(ipcErrorMessage(error, "dohc could not send that reply."), error);
-        return false;
-      }
+        },
+        {
+          stillOpen: "Sent your reply. dohc could not mark the question answered.",
+          unshown: "Sent your reply. dohc could not show it yet.",
+          failed: "dohc could not send that reply.",
+        },
+      );
     },
-    [
-      messages,
-      onError,
-      postThreadIds,
-      props.locked,
-      props.onAgentWaitsForTrust,
-      refresh,
-      reportStillOpen,
-      reportUnshown,
-      show,
-      threadId,
-      workspaceId,
-    ],
+    [answer, messages, postThreadIds, props.locked, threadId],
   );
   const sendReply = useCallback(
     (rootId: string, body: string, answers?: string) => {
@@ -424,64 +330,26 @@ export function ChatLane(props: {
       const current = token.current;
       setSending(true);
       try {
-        const result = await bridge().sendChatMessage({
-          workspaceId,
-          threadId: input.threadId,
-          body: input.body,
-          ...(input.parentMessageId ? { parentMessageId: input.parentMessageId } : {}),
-          ...(references.length > 0 ? { fileReferences: references } : {}),
-          resolves: [...input.resolves],
-        });
-        if (current !== token.current) return false;
-        input.onSaved?.();
-        if (!("failure" in result)) {
-          if (result.waitsForTrust) props.onAgentWaitsForTrust?.(workspaceId);
+        const saved = await answer(
+          {
+            threadId: input.threadId,
+            body: input.body,
+            ...(input.parentMessageId ? { parentMessageId: input.parentMessageId } : {}),
+            ...(references.length > 0 ? { fileReferences: references } : {}),
+            resolves: [...input.resolves],
+          },
+          input.words,
+        );
+        if (saved && current === token.current) {
+          input.onSaved?.();
           listRef.current?.scrollToEnd();
-          show({ message: result.message, decisions: result.resolved ?? [] });
         }
-        if (result.resolveFailures && result.resolveFailures.length > 0) {
-          const choiceById = new Map(
-            input.resolves.map((entry) => [entry.messageId, entry.chosenOption]),
-          );
-          reportStillOpen(
-            input.words.stillOpen,
-            result.resolveFailures[0]!.failure,
-            result.resolveFailures.map((failed) => {
-              const chosenOption = choiceById.get(failed.messageId);
-              return {
-                threadId: input.threadId,
-                messageId: failed.messageId,
-                resolvedByMessageId: result.message.id,
-                ...(chosenOption !== undefined ? { chosenOption } : {}),
-              };
-            }),
-          );
-        } else if ("failure" in result) {
-          reportUnshown(input.words.unshown, result.failure);
-        }
-        return true;
-      } catch (error) {
-        if (current === token.current) onError(ipcErrorMessage(error, input.words.failed), error);
-        return false;
+        return saved;
       } finally {
-        if (current === token.current) {
-          setSending(false);
-          void refresh();
-        }
+        if (current === token.current) setSending(false);
       }
     },
-    [
-      loading,
-      onError,
-      props.locked,
-      props.onAgentWaitsForTrust,
-      refresh,
-      reportStillOpen,
-      reportUnshown,
-      sending,
-      show,
-      workspaceId,
-    ],
+    [answer, loading, props.locked, sending],
   );
 
   const answerSinglePoll = useCallback(
@@ -548,34 +416,25 @@ export function ChatLane(props: {
         post,
         beside: true,
       });
-      const current = token.current;
-      const result = await bridge().sendChatMessage({
-        workspaceId,
-        threadId: target,
-        body: input.body,
-        ...(parentMessageId ? { parentMessageId } : {}),
-        ...(input.resolves ? { resolves: [{ messageId: asked.id }] } : {}),
-        ...(input.attach || !input.resolves
-          ? { fileReferences: [{ path: input.attach ?? path }] }
-          : {}),
-      });
-      if (current !== token.current) return;
-      // A reply that saved is not posted again, so this does not throw for it.
-      if (!("failure" in result)) {
-        if (result.waitsForTrust) props.onAgentWaitsForTrust?.(workspaceId);
-        show({ message: result.message, decisions: result.resolved ?? [] });
-      }
-      const resolveFailure = result.resolveFailures?.[0];
-      if (resolveFailure)
-        onError(
-          ipcErrorMessage(resolveFailure.failure, "dohc could not mark this message answered."),
-          resolveFailure.failure,
-        );
-      else if ("failure" in result)
-        reportUnshown("Sent your reply. dohc could not show it yet.", result.failure);
-      void refresh();
+      // Only a send that saved nothing throws, so the card's Try again never
+      // posts the reply twice.
+      await answer(
+        {
+          threadId: target,
+          body: input.body,
+          ...(parentMessageId ? { parentMessageId } : {}),
+          ...(input.resolves ? { resolves: [{ messageId: asked.id }] } : {}),
+          ...(input.attach || !input.resolves
+            ? { fileReferences: [{ path: input.attach ?? path }] }
+            : {}),
+        },
+        {
+          stillOpen: "dohc could not mark this message answered.",
+          unshown: "Sent your reply. dohc could not show it yet.",
+        },
+      );
     },
-    [onError, postThreadIds, props.onAgentWaitsForTrust, refresh, reportUnshown, show, workspaceId],
+    [answer, postThreadIds],
   );
 
   const liveRunId = dispatch?.liveRunId ?? null;
