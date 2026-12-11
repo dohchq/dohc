@@ -983,7 +983,7 @@ it.skipIf(engine.missing)(
 
     // Joined Member gets 404 on every sketch op.
     expect(
-      storage.inviteWorkspaceMember({
+      storage.members.invite({
         workspaceId: WORKSPACE,
         actorUserId: "owner",
         workspaceName: "Sketches",

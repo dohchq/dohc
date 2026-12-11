@@ -140,7 +140,7 @@ function inviteJoined(
   role: "member" | "admin" = "member",
 ) {
   expect(
-    storage.inviteWorkspaceMember({
+    storage.members.invite({
       workspaceId: "trip",
       actorUserId: "ana",
       workspaceName: "Trip",
@@ -154,7 +154,7 @@ function inviteJoined(
   ).toMatchObject({ ok: true });
   if (role === "admin") {
     expect(
-      storage.setWorkspaceMemberRole({
+      storage.members.setRole({
         workspaceId: "trip",
         actorUserId: "ana",
         memberId: `member-${userId}`,

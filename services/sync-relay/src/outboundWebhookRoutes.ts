@@ -134,7 +134,7 @@ function memberMayEdit(
       ? grant.principalUserId
       : null;
   if (userId === null) return true;
-  if (!grant.pendingMemberInvite && storage.workspaceRoleOf(workspaceId, userId)?.role !== "member")
+  if (!grant.pendingMemberInvite && storage.members.roleOf(workspaceId, userId)?.role !== "member")
     return true;
   const reach = storage.memberReach(workspaceId, userId, "member", grant.access);
   return sourcePaths.some((path) => reach.levelAt(path) === "edit");

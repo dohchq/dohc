@@ -77,7 +77,7 @@ async function setup(options: { nowMs?: () => number; limiter?: TokenBucketLimit
   await claimWorkspace(h, "ana", "trip");
   await claimWorkspace(h, "ben", "budget");
   expect(
-    storage.inviteWorkspaceMember({
+    storage.members.invite({
       workspaceId: "trip",
       actorUserId: "ana",
       workspaceName: "Lisbon",
@@ -258,7 +258,7 @@ describe("workspace last-seen cursor routes", () => {
 
     // Removing member ben deletes ben's row while keeping owner ana's row intact.
     expect(
-      storage.removeWorkspaceMember({
+      storage.members.remove({
         workspaceId: "trip",
         actorUserId: "ana",
         memberId: "member-ben",
@@ -271,7 +271,7 @@ describe("workspace last-seen cursor routes", () => {
 
     // A member who leaves also loses their stored cursor row.
     expect(
-      storage.inviteWorkspaceMember({
+      storage.members.invite({
         workspaceId: "trip",
         actorUserId: "ana",
         workspaceName: "Lisbon",
@@ -294,7 +294,7 @@ describe("workspace last-seen cursor routes", () => {
     ).toBe(200);
     expect(rowsFor("cat")).toEqual(["trip"]);
     expect(
-      storage.leaveWorkspace({ workspaceId: "trip", userId: "cat", nowMs: 4_000 }),
+      storage.members.leave({ workspaceId: "trip", userId: "cat", nowMs: 4_000 }),
     ).toMatchObject({ ok: true });
     expect(rowsFor("cat")).toEqual([]);
     expect(rowsFor("ana")).toEqual(["trip"]);

@@ -17,7 +17,7 @@ const MAX_EMAIL_CHARS = 320;
 export function createSignUpInviteRoute(options: {
   storage: Pick<
     SyncRelayStorage,
-    "hasPendingInvite" | "inviteLinkAdmitsSignUp" | "captureStanding" | "unavailable"
+    "hasPendingInvite" | "members" | "captureStanding" | "unavailable"
   >;
   key: string;
   inviteLinkKey: string | null;
@@ -43,7 +43,7 @@ export function createSignUpInviteRoute(options: {
     const linkAdmits = (token: string) =>
       options.inviteLinkKey !== null &&
       isWorkspaceInviteToken(token) &&
-      options.storage.inviteLinkAdmitsSignUp(
+      options.storage.members.inviteLinkAdmitsSignUp(
         hashWorkspaceInviteToken(token, options.inviteLinkKey),
       );
     return Response.json(

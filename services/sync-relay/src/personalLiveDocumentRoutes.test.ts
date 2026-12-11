@@ -79,7 +79,7 @@ it("refuses a document with no native history at once, and holds one with no sha
 /** member-1 joins the fixture's workspace at Edit. */
 function joinAtEdit(f: Awaited<ReturnType<typeof fixture>>): void {
   expect(
-    f.storage.inviteWorkspaceMember({
+    f.storage.members.invite({
       workspaceId: scope.workspaceId,
       actorUserId: "owner-1",
       workspaceName: "Plans",
@@ -92,7 +92,7 @@ function joinAtEdit(f: Awaited<ReturnType<typeof fixture>>): void {
     }),
   ).toMatchObject({ ok: true });
   expect(
-    f.storage.setWorkspaceMemberLevel({
+    f.storage.members.setLevel({
       workspaceId: scope.workspaceId,
       actorUserId: "owner-1",
       level: "edit",
@@ -124,7 +124,7 @@ it("keeps a page an agent opened after a member once the member is removed and t
   const f = await fixture();
   f.revoke();
   expect(
-    f.storage.inviteWorkspaceMember({
+    f.storage.members.invite({
       workspaceId: scope.workspaceId,
       actorUserId: "owner-1",
       workspaceName: "Plans",
@@ -137,7 +137,7 @@ it("keeps a page an agent opened after a member once the member is removed and t
     }),
   ).toMatchObject({ ok: true });
   expect(
-    f.storage.setWorkspaceMemberLevel({
+    f.storage.members.setLevel({
       workspaceId: scope.workspaceId,
       actorUserId: "owner-1",
       level: "edit",
@@ -162,7 +162,7 @@ it("keeps a page an agent opened after a member once the member is removed and t
   expect(await body(await held, 200)).toEqual(ready);
   expect(f.read()).toMatchObject({ shareId: null, ownerDemand: false, demandAtMs: 2_000 });
   expect(
-    f.storage.removeWorkspaceMember({
+    f.storage.members.remove({
       workspaceId: scope.workspaceId,
       actorUserId: "owner-1",
       memberId: "member-entry",

@@ -41,7 +41,7 @@ it("keeps a live ticket current for the owner's agent at Edit, never for a membe
     cleanup.push(close);
   });
   expect(
-    f.storage.inviteWorkspaceMember({
+    f.storage.members.invite({
       workspaceId: scope.workspaceId,
       actorUserId: "owner-1",
       workspaceName: "Plans",
@@ -54,7 +54,7 @@ it("keeps a live ticket current for the owner's agent at Edit, never for a membe
     }),
   ).toMatchObject({ ok: true });
   expect(
-    f.storage.setWorkspaceMemberLevel({
+    f.storage.members.setLevel({
       workspaceId: scope.workspaceId,
       actorUserId: "owner-1",
       level: "edit",

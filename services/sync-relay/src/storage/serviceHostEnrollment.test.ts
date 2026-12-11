@@ -878,7 +878,7 @@ it("starts a note once per start on every way in, and leaves one whose start fai
 const MEMBER = "member-1";
 function setMemberLevel(f: Fixture, level: "view" | "comment" | "edit") {
   expect(
-    f.storage.setWorkspaceMemberLevel({
+    f.storage.members.setLevel({
       workspaceId: scope.workspaceId,
       actorUserId: "owner-1",
       level,
@@ -890,7 +890,7 @@ function setMemberLevel(f: Fixture, level: "view" | "comment" | "edit") {
 }
 function addMember(f: Fixture, level: "view" | "comment" | "edit" = "edit") {
   expect(
-    f.storage.inviteWorkspaceMember({
+    f.storage.members.invite({
       workspaceId: scope.workspaceId,
       actorUserId: "owner-1",
       workspaceName: "Plans",
@@ -1025,7 +1025,7 @@ it.each(["removed", "dropped to Comment"] as const)(
     expect(checked.map((grant) => grant.grantId)).toEqual(["member-grant"]);
     if (change === "removed") {
       expect(
-        f.storage.removeWorkspaceMember({
+        f.storage.members.remove({
           workspaceId: scope.workspaceId,
           actorUserId: "owner-1",
           memberId: "member-entry",
@@ -1049,7 +1049,7 @@ it("retires a member-opened page once the owner ends the membership", async () =
   ).toBe(true);
   memberOpen(f);
   expect(
-    f.storage.endWorkspaceMembership({
+    f.storage.members.end({
       workspaceId: scope.workspaceId,
       actorUserId: "owner-1",
       nowMs: 40,

@@ -1139,7 +1139,7 @@ export function createSyncRelayHandler({
   } = createShareSummaries(
     storage,
     (shareId, reader) => {
-      const membership = storage.getWorkspaceMembershipByShare(shareId);
+      const membership = storage.members.membershipByShare(shareId);
       return membership
         ? { subjectName: membership.workspaceName }
         : storage.getShareLabels(shareId, reader);

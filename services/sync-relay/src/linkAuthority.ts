@@ -163,8 +163,7 @@ export function createLinkAuthorityResolver(input: {
     | "getShareGrant"
     | "personalCredentialOwner"
     | "authenticatePersonalAuthority"
-    | "workspaceMemberGrantIsCurrent"
-    | "workspaceRoleOf"
+    | "members"
     | "memberReach"
   > &
     WorkspaceOwnerCheck;
@@ -275,13 +274,13 @@ export function createLinkAuthorityResolver(input: {
     });
     if (!authorized.ok || !isWorkspaceSelector(authorized.effectiveSelector))
       throw invalidLinkCapability();
-    const role = storage.workspaceRoleOf(authorized.share.workspaceId, userId);
+    const role = storage.members.roleOf(authorized.share.workspaceId, userId);
     const files = fileSideOf(authorized.effectiveSelector);
     if (
       !role ||
       role.role === "owner" ||
       !files ||
-      !storage.workspaceMemberGrantIsCurrent(authorized.share.shareId, grantId) ||
+      !storage.members.grantIsCurrent(authorized.share.shareId, grantId) ||
       (expected &&
         (expected.shareId !== authorized.share.shareId ||
           expected.generation !== authorized.grant.generation))
@@ -314,7 +313,7 @@ export function createLinkAuthorityResolver(input: {
     workspaceId: string,
     expected?: Pick<LinkAuthority, "effectiveSelector">,
   ): LinkAuthority => {
-    if (storage.workspaceRoleOf(workspaceId, userId)?.role !== "owner")
+    if (storage.members.roleOf(workspaceId, userId)?.role !== "owner")
       throw invalidLinkCapability();
     const files = fileSideOf({
       kind: "workspace",

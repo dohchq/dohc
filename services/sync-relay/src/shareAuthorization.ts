@@ -21,6 +21,7 @@ import type {
   SyncRelayShareWithGrantRow,
   SyncRelayStorage,
 } from "./storage";
+import type { WorkspaceMembers } from "./storage/workspaceMembers";
 import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 import {
   readCurrentShareGrant,
@@ -56,7 +57,9 @@ type ShareAuthorizationStorage = Pick<
   "findChannelCreateKind" | "getShare" | "getShareGrant" | "listActiveShareGrantsForRecipient"
 > &
   WorkspaceOwnerCheck &
-  Partial<Pick<SyncRelayStorage, "workspaceMemberGrantRole" | "memberReach">>;
+  Partial<Pick<SyncRelayStorage, "memberReach">> & {
+    readonly members?: Pick<WorkspaceMembers, "grantRole">;
+  };
 
 export interface AuthorizedShareAction<Selector extends AnyShareSelector = AnyShareSelector> {
   ok: true;
@@ -269,7 +272,7 @@ function validateCurrentShareGrant(
   // an independent grant on an active member entry.
   const workspaceRole =
     "kind" in storedSelector && storedSelector.kind === "workspace"
-      ? (storage.workspaceMemberGrantRole?.(share.shareId, grant.grantId) ?? null)
+      ? (storage.members?.grantRole(share.shareId, grant.grantId) ?? null)
       : undefined;
   if (
     workspaceRole === null ||

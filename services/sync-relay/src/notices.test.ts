@@ -534,6 +534,25 @@ describe("notices after access ends", () => {
     expect(reads.some((read) => read.method === "workspaces.isOwnedBy")).toBe(true);
   });
 
+  it("digests the member check the access check makes on a workspace grant", async () => {
+    const { storage } = await relay();
+    expect(
+      storage.members.invite({
+        workspaceId: WORKSPACE,
+        actorUserId: "owner",
+        workspaceName: "Trip",
+        email: "ana@example.test",
+        recipientUserId: "ana",
+        newMemberId: () => "member-ana",
+        newGrantId: () => "grant-ana",
+        newShareId: () => "share-members",
+        nowMs: clock,
+      }),
+    ).toMatchObject({ ok: true });
+    const reads = noticeReachReads(storage as unknown as StorageContext, "ana");
+    expect(reads.some((read) => read.method === "members.grantRole")).toBe(true);
+  });
+
   it("moves a notice to another grant that admits it, or drops its target", async () => {
     const { h, storage, shareId } = await sharedTrip();
     const tasksShare = grant({ paths: ["trip/tasks"], recipientUserId: "ana" });

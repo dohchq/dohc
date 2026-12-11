@@ -625,7 +625,7 @@ it("saves a field's change, replays its retry, and undoes it with the prior valu
 it("reads a joined workspace's Collection through the Member's own grant, read-only below Edit", async () => {
   const f = await phone();
   expect(
-    (f.storage as SyncRelayStorage).inviteWorkspaceMember({
+    (f.storage as SyncRelayStorage).members.invite({
       workspaceId: "w",
       actorUserId: "owner",
       workspaceName: "Fundraiser",
@@ -681,7 +681,7 @@ it("reads a joined workspace's Collection through the Member's own grant, read-o
 it("opens a Collection's work links for its owner, and for a Member only once the workspace lets Members read it", async () => {
   const f = await phone();
   const storage = f.storage as SyncRelayStorage;
-  storage.inviteWorkspaceMember({
+  storage.members.invite({
     workspaceId: "w",
     actorUserId: "owner",
     workspaceName: "Fundraiser",
@@ -755,7 +755,7 @@ it("opens a Collection's work links for its owner, and for a Member only once th
 it("commits no Member's change once their phone stops reaching the workspace as it starts", async () => {
   const f = await phone();
   const storage = f.storage as SyncRelayStorage;
-  storage.inviteWorkspaceMember({
+  storage.members.invite({
     workspaceId: "w",
     actorUserId: "owner",
     workspaceName: "Fundraiser",
@@ -766,7 +766,7 @@ it("commits no Member's change once their phone stops reaching the workspace as 
     newShareId: () => "share-w",
     nowMs: 1,
   });
-  storage.setWorkspaceMemberLevel({
+  storage.members.setLevel({
     workspaceId: "w",
     actorUserId: "owner",
     level: "edit",
@@ -928,7 +928,7 @@ it("resolves cross-dataset relation labels and enforces visibility and Member au
 
   // Member Ana can read DATASET (Registrations) ONLY, NOT TARGET_DS (Accounts): zero target labels leak.
   const storage = f.storage as SyncRelayStorage;
-  storage.inviteWorkspaceMember({
+  storage.members.invite({
     workspaceId: "w",
     actorUserId: "owner",
     workspaceName: "Fundraiser",
@@ -1219,7 +1219,7 @@ it("uploads, attaches, and downloads Collection attachments for Owner and Member
   expect(forged.status).toBe(400);
 
   const storage = f.storage as SyncRelayStorage;
-  storage.inviteWorkspaceMember({
+  storage.members.invite({
     workspaceId: "w",
     actorUserId: "owner",
     workspaceName: "Work",
@@ -1230,7 +1230,7 @@ it("uploads, attaches, and downloads Collection attachments for Owner and Member
     newShareId: () => "share-w",
     nowMs: 100,
   });
-  storage.setWorkspaceMemberLevel({
+  storage.members.setLevel({
     workspaceId: "w",
     actorUserId: "owner",
     level: "edit",

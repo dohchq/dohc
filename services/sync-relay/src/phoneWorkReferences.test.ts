@@ -136,7 +136,7 @@ async function fixture() {
   ]);
   await register("notes", [{ reference: refs.elsewhere, target: file("other"), createdAtMs: 1 }]);
   expect(
-    storage.inviteWorkspaceMember({
+    storage.members.invite({
       workspaceId: ws,
       actorUserId: "ana",
       workspaceName: "Lisbon",

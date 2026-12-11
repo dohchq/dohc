@@ -9,8 +9,10 @@ it("admits a workspace Admin on their own member grant at the Owner's rate, and 
   const storage = {
     unavailable: new AbortController().signal,
     workspaces: { isOwnedBy: () => false },
-    workspaceRoleOf: (_workspaceId: string, userId: string) =>
-      roles[userId] ? { role: roles[userId], memberId: userId } : null,
+    members: {
+      roleOf: (_workspaceId: string, userId: string) =>
+        roles[userId] ? { role: roles[userId], memberId: userId } : null,
+    },
   } as unknown as SyncRelayStorage;
   const memberAdmin = vi.fn(
     (auth: { userId: string; grantId?: string; launch?: unknown }) =>

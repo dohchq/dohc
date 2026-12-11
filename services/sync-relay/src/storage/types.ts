@@ -7,6 +7,7 @@ import type { ServiceActivationStore } from "./serviceActivation";
 import type { LiveCommittedDeliveryStore } from "./liveCommittedDelivery";
 import type { LiveJournalHistoryAuthority } from "./liveJournalHistory";
 import type { Workspaces } from "./workspaces";
+import type { WorkspaceMembers } from "./workspaceMembers";
 import type {
   AdmittedLiveUpdate,
   AdmittedLiveUpdateMetadata,
@@ -1956,26 +1957,7 @@ export interface SyncRelayStorage {
   // same normalized address a claim uses.
   hasPendingInvite(email: string): boolean;
   // Workspace members (storage/workspaceMembers.ts).
-  workspaceMemberGrantIsCurrent: WorkspaceMembersMethod<"workspaceMemberGrantIsCurrent">;
-  workspaceMemberGrantRole: WorkspaceMembersMethod<"workspaceMemberGrantRole">;
-  workspaceRoleOf: WorkspaceMembersMethod<"workspaceRoleOf">;
-  listJoinedWorkspaces: WorkspaceMembersMethod<"listJoinedWorkspaces">;
-  workspaceLevelChangedBy: WorkspaceMembersMethod<"workspaceLevelChangedBy">;
-  readWorkspaceMembers: WorkspaceMembersMethod<"readWorkspaceMembers">;
-  getWorkspaceMembershipByShare: WorkspaceMembersMethod<"getWorkspaceMembershipByShare">;
-  inviteWorkspaceMember: WorkspaceMembersMethod<"inviteWorkspaceMember">;
-  setWorkspaceMemberLevel: WorkspaceMembersMethod<"setWorkspaceMemberLevel">;
-  setWorkspaceMemberRole: WorkspaceMembersMethod<"setWorkspaceMemberRole">;
-  removeWorkspaceMember: WorkspaceMembersMethod<"removeWorkspaceMember">;
-  letWorkspaceMemberBackIn: WorkspaceMembersMethod<"letWorkspaceMemberBackIn">;
-  leaveWorkspace: WorkspaceMembersMethod<"leaveWorkspace">;
-  endWorkspaceMembership: WorkspaceMembersMethod<"endWorkspaceMembership">;
-  changeWorkspaceInviteLink: WorkspaceMembersMethod<"changeWorkspaceInviteLink">;
-  inviteLinkAdmitsSignUp: WorkspaceMembersMethod<"inviteLinkAdmitsSignUp">;
-  previewWorkspaceJoin: WorkspaceMembersMethod<"previewWorkspaceJoin">;
-  joinWorkspace: WorkspaceMembersMethod<"joinWorkspace">;
-  createWorkspaceGroup: WorkspaceMembersMethod<"createWorkspaceGroup">;
-  setWorkspaceGroupRule: WorkspaceMembersMethod<"setWorkspaceGroupRule">;
+  readonly members: WorkspaceMembers;
   // Deleted messages (storage/messageDeletes.ts).
   deleteWorkspaceMessage: MessageDeletesMethod<"deleteWorkspaceMessage">;
   deletedMessageCount: MessageDeletesMethod<"deletedMessageCount">;
@@ -2405,7 +2387,6 @@ export interface LiveTicketStoragePolicy {
   readonly now: () => number;
 }
 
-type WorkspaceMembersModule = typeof import("./workspaceMembers");
 type FolderRulesModule = typeof import("./folderRules");
 type FolderRulesMethod<K extends keyof FolderRulesModule> = FolderRulesModule[K] extends (
   storage: never,
@@ -2427,7 +2408,3 @@ type DirectMessagesMethod<K extends keyof DirectMessagesModule> = DirectMessages
 ) => infer R
   ? (...args: A) => R
   : never;
-type WorkspaceMembersMethod<K extends keyof WorkspaceMembersModule> =
-  WorkspaceMembersModule[K] extends (storage: never, ...args: infer A) => infer R
-    ? (...args: A) => R
-    : never;

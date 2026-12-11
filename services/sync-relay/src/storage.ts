@@ -451,6 +451,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   }
   readonly newDiscussionId: () => string;
   readonly workspaces: workspacesStorage.Workspaces;
+  readonly members: workspaceMembersStorage.WorkspaceMembers;
   private readingLiveAuthority = false;
   private readonly liveHostObservers = new Set<RelayWriteObserver>();
   private liveHostProbe?: NodeJS.Timeout;
@@ -466,6 +467,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
       account: (userId) => accountIsFenced(this, userId),
       workspace: (workspaceId) => workspaceIsDeleted(this, workspaceId),
     });
+    this.members = workspaceMembersStorage.createWorkspaceMembers(this);
   }
 
   invalidate(): void {
@@ -1914,29 +1916,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   hasPendingInvite(email: string): boolean {
     return sharesStorage.hasPendingInvite(this, email);
   }
-  workspaceMemberGrantIsCurrent(
-    ...args: Parameters<SyncRelayStorage["workspaceMemberGrantIsCurrent"]>
-  ) {
-    return workspaceMembersStorage.workspaceMemberGrantIsCurrent(this, ...args);
-  }
-  workspaceMemberGrantRole(...args: Parameters<SyncRelayStorage["workspaceMemberGrantRole"]>) {
-    return workspaceMembersStorage.workspaceMemberGrantRole(this, ...args);
-  }
-  workspaceRoleOf(...args: Parameters<SyncRelayStorage["workspaceRoleOf"]>) {
-    return workspaceMembersStorage.workspaceRoleOf(this, ...args);
-  }
-  listJoinedWorkspaces(...args: Parameters<SyncRelayStorage["listJoinedWorkspaces"]>) {
-    return workspaceMembersStorage.listJoinedWorkspaces(this, ...args);
-  }
-  workspaceLevelChangedBy(...args: Parameters<SyncRelayStorage["workspaceLevelChangedBy"]>) {
-    return workspaceMembersStorage.workspaceLevelChangedBy(this, ...args);
-  }
-  createWorkspaceGroup(...args: Parameters<SyncRelayStorage["createWorkspaceGroup"]>) {
-    return workspaceMembersStorage.createWorkspaceGroup(this, ...args);
-  }
-  setWorkspaceGroupRule(...args: Parameters<SyncRelayStorage["setWorkspaceGroupRule"]>) {
-    return workspaceMembersStorage.setWorkspaceGroupRule(this, ...args);
-  }
   deleteWorkspaceMessage(...args: Parameters<SyncRelayStorage["deleteWorkspaceMessage"]>) {
     return messageDeletesStorage.deleteWorkspaceMessage(this, ...args);
   }
@@ -1998,47 +1977,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   }
   directRevision(...args: Parameters<SyncRelayStorage["directRevision"]>) {
     return directMessagesStorage.directRevision(this, ...args);
-  }
-  readWorkspaceMembers(...args: Parameters<SyncRelayStorage["readWorkspaceMembers"]>) {
-    return workspaceMembersStorage.readWorkspaceMembers(this, ...args);
-  }
-  getWorkspaceMembershipByShare(
-    ...args: Parameters<SyncRelayStorage["getWorkspaceMembershipByShare"]>
-  ) {
-    return workspaceMembersStorage.getWorkspaceMembershipByShare(this, ...args);
-  }
-  inviteWorkspaceMember(...args: Parameters<SyncRelayStorage["inviteWorkspaceMember"]>) {
-    return workspaceMembersStorage.inviteWorkspaceMember(this, ...args);
-  }
-  setWorkspaceMemberLevel(...args: Parameters<SyncRelayStorage["setWorkspaceMemberLevel"]>) {
-    return workspaceMembersStorage.setWorkspaceMemberLevel(this, ...args);
-  }
-  setWorkspaceMemberRole(...args: Parameters<SyncRelayStorage["setWorkspaceMemberRole"]>) {
-    return workspaceMembersStorage.setWorkspaceMemberRole(this, ...args);
-  }
-  removeWorkspaceMember(...args: Parameters<SyncRelayStorage["removeWorkspaceMember"]>) {
-    return workspaceMembersStorage.removeWorkspaceMember(this, ...args);
-  }
-  letWorkspaceMemberBackIn(...args: Parameters<SyncRelayStorage["letWorkspaceMemberBackIn"]>) {
-    return workspaceMembersStorage.letWorkspaceMemberBackIn(this, ...args);
-  }
-  leaveWorkspace(...args: Parameters<SyncRelayStorage["leaveWorkspace"]>) {
-    return workspaceMembersStorage.leaveWorkspace(this, ...args);
-  }
-  endWorkspaceMembership(...args: Parameters<SyncRelayStorage["endWorkspaceMembership"]>) {
-    return workspaceMembersStorage.endWorkspaceMembership(this, ...args);
-  }
-  changeWorkspaceInviteLink(...args: Parameters<SyncRelayStorage["changeWorkspaceInviteLink"]>) {
-    return workspaceMembersStorage.changeWorkspaceInviteLink(this, ...args);
-  }
-  inviteLinkAdmitsSignUp(...args: Parameters<SyncRelayStorage["inviteLinkAdmitsSignUp"]>) {
-    return workspaceMembersStorage.inviteLinkAdmitsSignUp(this, ...args);
-  }
-  previewWorkspaceJoin(...args: Parameters<SyncRelayStorage["previewWorkspaceJoin"]>) {
-    return workspaceMembersStorage.previewWorkspaceJoin(this, ...args);
-  }
-  joinWorkspace(...args: Parameters<SyncRelayStorage["joinWorkspace"]>) {
-    return workspaceMembersStorage.joinWorkspace(this, ...args);
   }
 
   shareHasActiveGrants(shareId: string): boolean {

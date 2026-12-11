@@ -911,7 +911,7 @@ export function createNamedRecipientChat(options: {
           share: { shareId: string; workspaceId: string };
         } => {
           if (owned) {
-            if (storage.workspaceRoleOf(owned, actor.userId)?.role !== "owner") throw notFound();
+            if (storage.members.roleOf(owned, actor.userId)?.role !== "owner") throw notFound();
             const reach = storage.memberReach(owned, actor.userId, "admin", "edit");
             return {
               share: { shareId, workspaceId: owned },
@@ -986,7 +986,7 @@ export function createNamedRecipientChat(options: {
           };
           if (!chat) {
             const groups = storage.listChannelCreates(share.workspaceId);
-            const role = storage.workspaceRoleOf(share.workspaceId, actor.userId)?.role;
+            const role = storage.members.roleOf(share.workspaceId, actor.userId)?.role;
             const fresh = recheck().effectiveSelector;
             if (!isWorkspaceSelector(fresh)) throw notFound();
             const files = workspaceFileReach(fresh);

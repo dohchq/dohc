@@ -195,7 +195,7 @@ describe("Show on phone for a workspace the account joined", () => {
   async function joined() {
     const fixture = await relay();
     expect(
-      fixture.storage.inviteWorkspaceMember({
+      fixture.storage.members.invite({
         workspaceId: "trip",
         actorUserId: "ana",
         workspaceName: "Lisbon",
@@ -231,7 +231,7 @@ describe("Show on phone for a workspace the account joined", () => {
       },
     ]);
     expect(
-      storage.setWorkspaceMemberRole({
+      storage.members.setRole({
         workspaceId: "trip",
         actorUserId: "ana",
         memberId: "member-ben",
@@ -242,7 +242,7 @@ describe("Show on phone for a workspace the account joined", () => {
       expect.objectContaining({ workspaceId: "trip", role: "admin" }),
     );
     expect(
-      storage.removeWorkspaceMember({
+      storage.members.remove({
         workspaceId: "trip",
         actorUserId: "ana",
         memberId: "member-ben",
@@ -285,7 +285,7 @@ describe("Show on phone for a workspace the account joined", () => {
   it("refuses a workspace the account left, as one it was never in", async () => {
     const { storage, h } = await joined();
     const missing = await denialBytes(await h(patch("notes", account("ben"))));
-    storage.removeWorkspaceMember({
+    storage.members.remove({
       workspaceId: "trip",
       actorUserId: "ana",
       memberId: "member-ben",

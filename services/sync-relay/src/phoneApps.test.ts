@@ -810,7 +810,7 @@ it("keeps a launch's reach through its backend work, so revoking while it waits 
 it("shows a Member the workspace's official apps, never the owner's link apps, and ends their launches when they leave", async () => {
   const r = await relay();
   expect(
-    r.storage.inviteWorkspaceMember({
+    r.storage.members.invite({
       workspaceId: "trip",
       actorUserId: "ana",
       workspaceName: "Lisbon",

@@ -1475,12 +1475,13 @@ export interface NoticeReachRead {
 // check reads.
 export function noticeReachReads(storage: StorageContext, userId: string): NoticeReachRead[] {
   const reads: NoticeReachRead[] = [];
-  // A domain module such as `workspaces` is an object on the storage; its reads count too.
+  // A domain module such as `workspaces` or `members` is an object on the storage; its reads count too.
   const record = <T extends object>(target: T, prefix = ""): T =>
     new Proxy(target, {
       get(inner, property, receiver) {
         const value: unknown = Reflect.get(inner, property, receiver);
-        if (property === "workspaces" && !prefix) return record(value as object, "workspaces.");
+        if ((property === "workspaces" || property === "members") && !prefix)
+          return record(value as object, `${property}.`);
         if (typeof value !== "function") return value;
         return (...args: unknown[]) => {
           const result: unknown = value.apply(inner, args);

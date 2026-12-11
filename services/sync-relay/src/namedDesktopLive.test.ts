@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES } from "@dohc/live-session-contract/live-frame";
+import { parseAccessRule } from "@dohc/security-contract/access-rules";
 import { createNamedDesktopLive } from "./namedDesktopLive";
 import { createNamedFrameChanges } from "./namedLiveFrameHost";
 import { fixture as ticketFixture, binding, scope } from "./liveTickets.test-helper";
@@ -35,7 +36,7 @@ async function fixture(
     streamIdentity: "stream",
   });
   expect(
-    f.storage.inviteWorkspaceMember({
+    f.storage.members.invite({
       workspaceId: scope.workspaceId,
       actorUserId: "owner-1",
       workspaceName: "Plans",
@@ -48,7 +49,7 @@ async function fixture(
     }),
   ).toMatchObject({ ok: true });
   expect(
-    f.storage.setWorkspaceMemberLevel({
+    f.storage.members.setLevel({
       workspaceId: scope.workspaceId,
       actorUserId: "owner-1",
       level: options.level ?? "edit",
@@ -196,6 +197,83 @@ it("enrolls a member's document once before waiting for its host, then admits on
     path: binding.currentPath,
   });
   expect(f.enroll).toHaveBeenCalledTimes(1);
+});
+
+// A change that narrows or ends the member's grant wakes the open, which
+// re-checks and refuses now rather than at its request timeout (5 s).
+it.each([
+  [
+    "the members' level drops to View",
+    (f: Awaited<ReturnType<typeof fixture>>) =>
+      f.storage.members.setLevel({
+        workspaceId: scope.workspaceId,
+        actorUserId: "owner-1",
+        level: "view",
+        workspaceName: undefined,
+        newShareId: () => "unused-share",
+        nowMs: 7,
+      }),
+  ],
+  [
+    "the owner removes the member",
+    (f: Awaited<ReturnType<typeof fixture>>) =>
+      f.storage.members.remove({
+        workspaceId: scope.workspaceId,
+        actorUserId: "owner-1",
+        memberId: "member-entry",
+        nowMs: 7,
+      }),
+  ],
+  [
+    "the member leaves",
+    (f: Awaited<ReturnType<typeof fixture>>) =>
+      f.storage.members.leave({ workspaceId: scope.workspaceId, userId: "member-1", nowMs: 7 }),
+  ],
+  [
+    "the owner ends membership",
+    (f: Awaited<ReturnType<typeof fixture>>) =>
+      f.storage.members.end({
+        workspaceId: scope.workspaceId,
+        actorUserId: "owner-1",
+        nowMs: 7,
+      }),
+  ],
+] as const)("refuses a member's waiting open at once when %s", async (_, change) => {
+  const f = await fixture();
+  let status: number | undefined;
+  void f.post("open").then((response) => (status = response.status));
+  await vi.waitFor(() => expect(f.tickets.mint).toHaveBeenCalledTimes(1));
+  expect(change(f)).toMatchObject({ ok: true });
+  await vi.waitFor(() => expect(status).toBe(404), { timeout: 1000 });
+  expect(f.tickets.mint).toHaveBeenCalledTimes(1);
+});
+
+// Admins pass folder rules, and at member level Edit both roles hold the same
+// grant, so the demotion changes no grant row yet still wakes the open.
+it("refuses an Admin's waiting open at once when they become a Member under a View folder rule", async () => {
+  const f = await fixture();
+  expect(
+    f.storage.changeFolderRule({
+      workspaceId: scope.workspaceId,
+      actorUserId: "owner-1",
+      change: { kind: "create", folder: "docs", rule: parseAccessRule("members: view\n")! },
+      nowMs: 7,
+    }),
+  ).toMatchObject({ ok: true });
+  const role = (next: "admin" | "member") =>
+    f.storage.members.setRole({
+      workspaceId: scope.workspaceId,
+      actorUserId: "owner-1",
+      memberId: "member-entry",
+      role: next,
+    });
+  expect(role("admin")).toEqual({ ok: true });
+  let status: number | undefined;
+  void f.post("open").then((response) => (status = response.status));
+  await vi.waitFor(() => expect(f.tickets.mint).toHaveBeenCalledTimes(1));
+  expect(role("member")).toEqual({ ok: true });
+  await vi.waitFor(() => expect(status).toBe(404), { timeout: 1000 });
+  expect(f.tickets.mint).toHaveBeenCalledTimes(1);
 });
 
 it.each(["comment", "view"] as const)(
