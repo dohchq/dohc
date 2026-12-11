@@ -184,8 +184,10 @@ it.each(["empty", "missing", "update"])(
 );
 
 // "busy" refuses every edit. "held" leaves each edit unanswered, as an engine
-// does while an earlier save of the note holds it.
-async function openBusyNote(engine: "busy" | "held" = "busy") {
+// does while an earlier save of the note holds it. "held apart" does the same
+// from a document of its own, as a session reconnected after the engine
+// restarted does: the note's copy gets an edit only once it is recorded.
+async function openBusyNote(engine: "busy" | "held" | "held apart" = "busy") {
   const rootPath = await createTestScratch("dohc-busy-typing-");
   const workspaceId = "busy-typing-test";
   const directory = join(rootPath, "recovery");
@@ -235,7 +237,7 @@ async function openBusyNote(engine: "busy" | "held" = "busy") {
           refused.push(id);
           if (engine === "busy") throw busy();
           // The engine's session applies an edit to its document before recording it.
-          Y.applyUpdate(doc, _update);
+          if (engine === "held") Y.applyUpdate(doc, _update);
           return await new Promise<undefined>((resolve) => held.set(id, () => resolve(undefined)));
         },
         evict: async () => undefined,
@@ -317,26 +319,29 @@ it("keeps typing a busy store refused in a typing checkpoint, retired once the e
   }
 });
 
-it("keeps typing the engine has not recorded in a typing checkpoint when quit begins", async () => {
-  const { workspaceId, capture, refused, recorded, retire, type, saved, close } =
-    await openBusyNote("held");
-  try {
-    type("QUIT");
-    await vi.waitFor(() => expect(refused).toHaveLength(1));
-    await flushTypingCheckpoints(workspaceId);
-    expect(await saved()).toEqual([]);
+it.each(["held", "held apart"] as const)(
+  "keeps typing the engine has not recorded in a typing checkpoint when quit begins (%s)",
+  async (engine) => {
+    const { workspaceId, capture, refused, recorded, retire, type, saved, close } =
+      await openBusyNote(engine);
+    try {
+      type("QUIT");
+      await vi.waitFor(() => expect(refused).toHaveLength(1));
+      await flushTypingCheckpoints(workspaceId);
+      expect(await saved()).toEqual([]);
 
-    capture.beginShutdown();
-    await flushTypingCheckpoints(workspaceId);
-    const [checkpoint] = await saved();
-    expect(checkpoint?.text).toBe("QUIT");
-    expect(checkpoint!.updates.map((update) => update.requestId)).toEqual(refused);
+      capture.beginShutdown();
+      await flushTypingCheckpoints(workspaceId);
+      const [checkpoint] = await saved();
+      expect(checkpoint?.text).toBe("QUIT");
+      expect(checkpoint!.updates.map((update) => update.requestId)).toEqual(refused);
 
-    // The engine records the edit before the process exits: nothing is left to import.
-    recorded(refused[0]!);
-    await vi.waitFor(async () => expect(await saved()).toEqual([]));
-    expect(retire).toHaveBeenCalledOnce();
-  } finally {
-    await close();
-  }
-});
+      // The engine records the edit before the process exits: nothing is left to import.
+      recorded(refused[0]!);
+      await vi.waitFor(async () => expect(await saved()).toEqual([]));
+      expect(retire).toHaveBeenCalledOnce();
+    } finally {
+      await close();
+    }
+  },
+);

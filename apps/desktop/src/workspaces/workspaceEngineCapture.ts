@@ -2828,6 +2828,8 @@ export function createWorkspaceEngineCapture(
       const snapshot = new Y.Doc();
       try {
         Y.applyUpdate(snapshot, Y.encodeStateAsUpdate(canonicalDoc));
+        // After a rebind the note's copy gets an edit only once it is recorded.
+        for (const pending of pendingRecords) Y.applyUpdate(snapshot, pending.update);
         for (const original of queuedOriginals) Y.applyUpdate(snapshot, original.update);
         const text =
           checkpointContentKind === "plaintext"
