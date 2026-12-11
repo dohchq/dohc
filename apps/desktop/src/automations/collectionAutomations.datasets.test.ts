@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, onTestFinished } from "vitest";
+import type { DatasetTable } from "@dohc/security-contract/dataset";
 import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
 
 import { type ReachRoster } from "@dohc/automation-executor/automation-reach";
@@ -8,9 +9,11 @@ import { createAutomationRunStore } from "@dohc/automation-executor/automation-r
 import { preparedAutomationStoreFolder } from "../testing/preparedLocalState";
 import { UNDONE_RUN_ERROR } from "@dohc/automation-executor/collection-automation-run";
 
+import { generateDatasetSources } from "../workspaces/datasetGenerator";
 import { datasetAutomationFixture } from "./collectionAutomationDatasetTestSupport";
 
 const {
+  id,
   OWNER,
   BUDGET,
   AUTOMATION,
@@ -20,6 +23,7 @@ const {
   LIST,
   STATUS_ONLY,
   REMOVE,
+  TABLE,
   definition,
   closePaid,
   AUTHORED_OPERATIONS,
@@ -248,5 +252,39 @@ describe("Collection automations on a dataset", () => {
     );
     expect((await f.record(invoice))?.values).toMatchObject({ [STATUS]: "Open", [NOTES]: "mine" });
     await f.executor.dispose();
+  });
+
+  it("names the Data Collection and table that list a dataset automation, so its Notice opens there", async () => {
+    // Payees comes first, so only the trigger's own table gives Invoices.
+    const payees: DatasetTable = {
+      tableId: id(30),
+      name: "Payees",
+      sqlName: "payees",
+      primaryKey: "id",
+      fields: [
+        {
+          fieldId: id(31),
+          name: "ID",
+          sqlColumn: "id",
+          type: "text",
+          required: true,
+          unique: true,
+        },
+      ],
+    };
+    const { files } = generateDatasetSources({
+      ...definition,
+      tables: [payees, ...definition.tables],
+    });
+    const f = await world({ sources: files });
+    await f.writeAutomations(
+      closePaid().replace("field-changed: Paid\n", "field-changed: Paid\n      table: Invoices\n"),
+    );
+    await f.executor.open();
+    onTestFinished(() => f.executor.dispose());
+    expect(await f.executor.whereIs(AUTOMATION)).toEqual({
+      collectionPath: "Budget",
+      dataset: { datasetPath: "Budget/dataset.json", tableId: TABLE },
+    });
   });
 });

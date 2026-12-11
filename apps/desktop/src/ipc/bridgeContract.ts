@@ -85,6 +85,7 @@ import type {
   AutomationSwitchResult,
 } from "@dohc/workspace-contracts/automation-controls";
 import type {
+  AutomationPlace,
   CollectionAutomationHolds,
   CollectionAutomationButton,
   CollectionAutomationRetry,
@@ -7056,15 +7057,15 @@ export type FindDatasetCollectionResult =
   | { status: "unavailable" };
 
 // Where an automation's Collection is now, found by its Collection id, so
-// Open automation follows a Collection that moved. A shared view holds no
-// executor.
+// Open automation follows a Collection that moved. A dataset's automation
+// opens on the table whose panel lists it. A shared view holds no executor.
 export const FindAutomationCollectionPayload = z.strictObject({
   workspaceId: WORKSPACE_ID,
   automationId: COLLECTION_AUTOMATION_ID,
 });
 export type FindAutomationCollectionPayload = z.infer<typeof FindAutomationCollectionPayload>;
 export type FindAutomationCollectionResult =
-  | { status: "found"; collectionPath: string }
+  | ({ status: "found" } & AutomationPlace)
   | { status: "missing" }
   | { status: "unavailable" };
 

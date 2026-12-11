@@ -602,7 +602,7 @@ export function registerCollectionAutomationsIpc<
       async (operation): Promise<FindAutomationCollectionResult> => {
         if (dependencies.sharedViewOf(input.workspaceId)) return { status: "unavailable" };
         const found = await operation.state.collectionAutomations.whereIs(input.automationId);
-        return found === null ? { status: "missing" } : { status: "found", collectionPath: found };
+        return found === null ? { status: "missing" } : { status: "found", ...found };
       },
     );
   });

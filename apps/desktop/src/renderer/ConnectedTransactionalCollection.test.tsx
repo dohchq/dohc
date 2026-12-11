@@ -95,6 +95,10 @@ const backend = vi.hoisted(() => ({
   onCloudSessionChanged: vi.fn(() => () => undefined),
   writeCollectionAutomations: vi.fn(),
   listRelayShares: vi.fn(),
+  // A notice's ask opens an automation's runs.
+  listCollectionAutomationRuns: vi.fn(async () => ({ status: "listed", runs: [], next: null })),
+  listServerAutomationRuns: vi.fn(async () => ({ runs: null, next: null })),
+  onWorkspaceActivity: vi.fn(() => () => undefined),
 }));
 vi.mock("./bridge", () => ({ bridge: () => backend }));
 const pageInvoke = vi.hoisted(() => ({
@@ -1245,6 +1249,82 @@ describe("a dataset table's ⚡ panel", () => {
     );
     fireEvent.click(within(panel).getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("No automations in this Collection yet.")).toBeTruthy();
+  });
+
+  it("opens on a notice's ask, once, and the asker clears it", async () => {
+    backend.dataset.mockResolvedValue({ kind: "description", dataset });
+    backend.findDatasetCollection.mockResolvedValue({
+      status: "found",
+      collectionPath: "Fundraiser",
+    });
+    backend.listCollectionAutomations.mockResolvedValue({ status: "missing" });
+    const onAutomationFocused = vi.fn();
+    render(
+      <ConnectedTransactionalCollection
+        workspaceId="workspace-a"
+        datasetPath="data/dataset.json"
+        tableId={id(2)}
+        onError={vi.fn()}
+        onFormCreated={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenScheduleSettings={vi.fn()}
+        automationFocus={{
+          automationId: `collection:${id(1)}#close-paid`,
+          run: null,
+          controls: false,
+          name: "Close paid",
+          seq: 1,
+        }}
+        onAutomationFocused={onAutomationFocused}
+      />,
+    );
+    // The panel opens on the automation's runs, past the note shown while dohc finds the folder.
+    expect(await screen.findByRole("button", { name: "Back to automations" })).toBeTruthy();
+    const panel = screen.getByTestId("collection-automations-panel");
+    expect(within(panel).getByText("Close paid")).toBeTruthy();
+    expect(onAutomationFocused).toHaveBeenCalledOnce();
+  });
+
+  it("leaves a notice's ask unseen while a new-record draft holds the panel, as History does", async () => {
+    backend.dataset.mockResolvedValue({ kind: "description", dataset });
+    backend.findDatasetCollection.mockResolvedValue({
+      status: "found",
+      collectionPath: "Fundraiser",
+    });
+    backend.listCollectionAutomations.mockResolvedValue({ status: "missing" });
+    const onAutomationFocused = vi.fn();
+    const page = (seq: number) => (
+      <ConnectedTransactionalCollection
+        workspaceId="workspace-a"
+        datasetPath="data/dataset.json"
+        tableId={id(2)}
+        onError={vi.fn()}
+        onFormCreated={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenScheduleSettings={vi.fn()}
+        automationFocus={
+          seq === 0
+            ? null
+            : {
+                automationId: `collection:${id(1)}#close-paid`,
+                run: null,
+                controls: false,
+                name: "Close paid",
+                seq,
+              }
+        }
+        onAutomationFocused={onAutomationFocused}
+      />
+    );
+    const view = render(page(0));
+    fireEvent.click(await screen.findByRole("button", { name: "Start draft record" }));
+    view.rerender(page(1));
+    await waitFor(() => expect(onAutomationFocused).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole("button", { name: "End draft record" }));
+    expect(screen.getByTestId("collection-automations-button").getAttribute("aria-pressed")).toBe(
+      "false",
+    );
+    expect(screen.queryByTestId("collection-automations-panel")).toBeNull();
   });
 });
 
