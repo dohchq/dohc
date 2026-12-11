@@ -11,6 +11,7 @@ import { createLocalDatasetHost, type LocalDatasetHost } from "../workspaces/loc
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createTestScratch } from "../workspaces/testTemp";
+import { createLocalStagedApps } from "../workspaces/localStagedApps";
 
 vi.mock("../workspaces/ownerAppPublication", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../workspaces/ownerAppPublication")>();
@@ -19,6 +20,10 @@ vi.mock("../workspaces/ownerAppPublication", async (importOriginal) => {
     prepareLocalAppPublication: vi.fn(),
     readLocalAppSource: vi.fn(),
   };
+});
+vi.mock("../workspaces/localStagedApps", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../workspaces/localStagedApps")>();
+  return { ...actual, createLocalStagedApps: vi.fn(actual.createLocalStagedApps) };
 });
 const hash = "a".repeat(64);
 const capability = {
@@ -349,6 +354,34 @@ describe("local app publication review", () => {
     });
     expect(h.flushCapture).not.toHaveBeenCalled();
     expect(readLocalAppSource).not.toHaveBeenCalled();
+  });
+  it("answers with the staged review that waits on Main", async () => {
+    const h = harness();
+    vi.mocked(readLocalAppSource).mockResolvedValue({
+      sourceRevision: hash,
+      sourcePaths: ["app/main.ts"],
+    });
+    const stage = {
+      stageId: "00000000-0000-4000-8000-000000000009",
+      appRoot: "app",
+      reviewDigest: hash,
+      createdAtMs: 1,
+      sourceRevision: hash,
+      sourcePaths: ["app/main.ts"],
+      likelySecrets: [],
+      collections: [],
+      capabilities: [],
+      externalNetwork: true as const,
+    };
+    vi.mocked(createLocalStagedApps).mockReturnValueOnce({ list: async () => [stage] } as never);
+    const operation = { ...h.operation, workspace: { workspaceId: "w", rootPath: "unused" } };
+    expect(
+      await h.handler(
+        { action: "checkLocal", workspaceId: "w", appRoot: "app" },
+        "caller",
+        operation,
+      ),
+    ).toMatchObject({ review: "approved", staged: stage });
   });
   it("reads no staged review for a Personal app", async () => {
     const h = harness();
