@@ -913,7 +913,7 @@ const LISTED_CAPABILITIES = {
   "app.local.list": capability("List an app's publications on this computer.", {
     mcp: publishAppTool,
   }),
-  "app.local.check": capability("Read an app's current source revision on this computer.", {
+  "app.local.check": capability("Show an app's approval here and if its source changed.", {
     mcp: publishAppTool,
   }),
   "app.local.prepare": capability("Prepare an app to open on this computer.", {

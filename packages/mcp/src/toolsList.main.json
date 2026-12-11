@@ -5361,6 +5361,9 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 200
+                  },
+                  "sourceIfApproved": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -9982,6 +9985,9 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 200
+                  },
+                  "sourceIfApproved": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -13328,6 +13334,9 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 200
+                  },
+                  "sourceIfApproved": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -17140,6 +17149,9 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 200
+                  },
+                  "sourceIfApproved": {
+                    "type": "boolean"
                   }
                 },
                 "required": [

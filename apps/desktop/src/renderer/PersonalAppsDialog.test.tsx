@@ -110,6 +110,38 @@ it("opens the folder, reviews an app's access and likely secrets, approves it, a
   expect(requests.map((request) => request.action)).not.toContain("cancel");
 });
 
+it("offers to remove an approval whose data is not active here, and does not offer to open it", async () => {
+  const publishOwnerApp = vi.fn(async (request: OwnerAppPublicationRequest) => {
+    if (request.action === "personalFolder")
+      return {
+        kind: "personalFolder",
+        path: "/state/personal-apps/w",
+        apps: [{ appRoot: "trip" }],
+      };
+    if (request.action === "listLocal")
+      return {
+        kind: "localListed",
+        publications: [
+          {
+            publicationId: hash("c"),
+            authorityRevision: 1,
+            appRoot: "trip",
+            sourceRevision: hash("d"),
+            approved: true,
+            active: false,
+            datasetCapability: capability,
+          },
+        ],
+      };
+    throw new Error(`Unexpected ${request.action}`);
+  });
+  vi.stubGlobal("dohcDesktop", { publishOwnerApp });
+  render(<PersonalAppsDialog workspaceId="w" onClose={vi.fn()} reportError={vi.fn()} />);
+  expect(await screen.findByRole("button", { name: "Remove approval" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
+});
+
 it("shows what a Personal app reaches before sharing it, and shares only what the person saw", async () => {
   let reach = [capability];
   const requests: OwnerAppPublicationRequest[] = [];

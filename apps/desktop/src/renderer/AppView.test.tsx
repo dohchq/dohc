@@ -12,6 +12,7 @@ import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import { deferred } from "../testing/deferred";
 import { APP_CRASHED, APP_OPEN_FAILED } from "./AppView";
 import { SitePreviewPage } from "./SitePreviewPage";
+import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
 configure({ asyncUtilTimeout: 10_000 });
 vi.setConfig({ testTimeout: 20_000 });
@@ -124,7 +125,15 @@ function emit(event: AppViewEvent) {
 async function publication(
   request: OwnerAppPublicationRequest,
 ): Promise<OwnerAppPublicationResult> {
-  if (request.action === "listLocal") return { kind: "localListed", publications: [] };
+  if (request.action === "checkLocal")
+    return {
+      kind: "localChecked",
+      appRoot: request.appRoot,
+      review: "unapproved",
+      approval: null,
+      ended: [],
+      source: { sourceRevision: prepared.sourceRevision, sourcePaths: prepared.sourcePaths },
+    };
   if (request.action === "list") return { kind: "listed", publications: [], nextCursor: null };
   if (request.action === "prepareLocal") return prepared;
   if (request.action === "approve") {
@@ -209,15 +218,17 @@ const toolbar = () => within(screen.getByTestId("site-preview-page").querySelect
 const notices = { report: vi.fn(), clear: vi.fn(), appNotice: vi.fn() };
 function Page(props: Partial<ComponentProps<typeof SitePreviewPage>>) {
   return (
-    <SitePreviewPage
-      workspaceId="ws-shop"
-      siteRoot="preorders"
-      notices={notices}
-      focused
-      onShowSource={() => undefined}
-      onShareSite={() => undefined}
-      {...props}
-    />
+    <WorkspaceSessionProvider workspaceId={props.workspaceId ?? "ws-shop"}>
+      <SitePreviewPage
+        workspaceId="ws-shop"
+        siteRoot="preorders"
+        notices={notices}
+        focused
+        onShowSource={() => undefined}
+        onShareSite={() => undefined}
+        {...props}
+      />
+    </WorkspaceSessionProvider>
   );
 }
 

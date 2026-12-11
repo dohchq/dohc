@@ -451,6 +451,7 @@ const APP_PUBLICATION_REQUEST_OPTIONS = [
     workspaceId: id,
     appRoot: z.string().min(1).max(1024),
     versionId: id.optional(),
+    sourceIfApproved: z.boolean().optional(),
   }),
   appPublicationAction({
     action: z.literal("prepareLocal"),
@@ -707,13 +708,28 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
       apps: z.array(z.object({ appRoot: z.string().min(1).max(1024) }).strict()).max(512),
     })
     .strict(),
-  // The source revision prepareLocal would capture now. It differs from an approval's sourceRevision once the app's source changed.
+  // An app's review state on this computer. review compares the approval with the source now: "unapproved" without an
+  // approval, "unchecked" when the source could not be read, "approved" when it matches, "changed" once it differs.
+  // approval is the row this device still approves; ended are this app's rows it no longer approves. source is what
+  // prepareLocal would capture now, absent when unread; sourceError says why reading it failed. staged is the staged
+  // review that waits, if any.
   z
     .object({
       kind: z.literal("localChecked"),
       appRoot: z.string().min(1).max(1024),
-      sourceRevision: hash,
-      sourcePaths: z.array(z.string().min(1).max(1024)).min(1).max(512),
+      review: z.enum(["unapproved", "unchecked", "approved", "changed"]),
+      approval: LocalPublication.nullable(),
+      ended: z.array(LocalPublication).max(64),
+      history: z.array(LocalPublicationHistory).max(16).optional(),
+      source: z
+        .object({
+          sourceRevision: hash,
+          sourcePaths: z.array(z.string().min(1).max(1024)).min(1).max(512),
+        })
+        .strict()
+        .optional(),
+      sourceError: z.string().min(1).max(1024).optional(),
+      staged: StagedAppSummary.optional(),
     })
     .strict(),
   z.object({

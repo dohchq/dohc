@@ -2559,9 +2559,12 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
   },
   listLocal: { summary: "List an app's publications on this computer.", notes: [versionNote] },
   checkLocal: {
-    summary: "Read an app's current source revision on this computer.",
+    summary: "Show an app's approval here and if its source changed.",
     notes: [
-      "Compare sourceRevision with the one listLocal returns. They differ once the app's source changed since its approval.",
+      "review is unapproved, approved, changed once the source differs from the approval, or unchecked when the source could not be read. sourceError says why.",
+      "approval is the approved row, and ended lists this app's rows no longer approved. staged is a staged review that waits on Main; approveStaged takes its stageId.",
+      "Reading the source first captures edits not yet saved to history. Set sourceIfApproved to true to skip it for an app with no approval here.",
+      "It fails when this computer's approvals or staged reviews can't be read.",
       versionNote,
     ],
   },

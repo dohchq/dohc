@@ -2037,11 +2037,28 @@ export async function createEverydayDesktop(
       case "checkLocal": {
         const manifest = await parseAppManifestForEval(root, req.appRoot);
         const sourceRevision = await readEvalAppSourceRevision(root, manifest);
+        const approval =
+          [...appPublications.values()]
+            .filter((p) => p.local && p.active && p.appRoot === manifest.appRoot)
+            .map((p) => ({
+              publicationId: p.publicationId,
+              authorityRevision: p.authorityRevision,
+              appRoot: p.appRoot,
+              sourceRevision: p.sourceRevision,
+              approved: true,
+              active: true,
+            }))[0] ?? null;
         return {
           kind: "localChecked",
           appRoot: manifest.appRoot,
-          sourceRevision,
-          sourcePaths: manifest.inputs,
+          review: !approval
+            ? "unapproved"
+            : approval.sourceRevision === sourceRevision
+              ? "approved"
+              : "changed",
+          approval,
+          ended: [],
+          source: { sourceRevision, sourcePaths: manifest.inputs },
         };
       }
       case "prepareLocal":

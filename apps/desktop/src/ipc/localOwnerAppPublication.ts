@@ -40,7 +40,7 @@ import { hasGeneratedDatasetSources } from "../workspaces/datasetFieldMigration"
 import type { MigrateDatasetInput } from "@dohc/app-backend-runtime/dataset-host";
 import { JournalError } from "@dohc/app-backend-runtime/journal";
 import type { DatasetMigrationCandidate } from "@dohc/cli/dataset";
-import { isDatasetServerNotFound } from "./errorWords";
+import { isDatasetServerNotFound, withErrorWords } from "./errorWords";
 import { MAIN_ONLY_SCHEMA_CHANGES } from "../workspaces/localPreviewStore";
 import { ISLAND_APP_ROOT } from "./bridgeContract";
 
@@ -48,6 +48,18 @@ type SourceAdapter = AppPublicationPreparationDependencies["adapter"];
 
 /** The CLI's caller key. Agents use this door, so it can't approve an app that spends a workspace secret. */
 export const localOwnerCliCaller = (workspaceId: string) => `local-owner-cli:${workspaceId}`;
+
+const SOURCE_UNREAD = "dohc could not read this app's source.";
+
+/** How this device's approval of an app compares with its source now. A null source was not read. */
+export function localReview(
+  approval: { sourceRevision: string } | null,
+  source: { sourceRevision: string } | null,
+): "unapproved" | "unchecked" | "approved" | "changed" {
+  if (!approval) return "unapproved";
+  if (!source) return "unchecked";
+  return source.sourceRevision === approval.sourceRevision ? "approved" : "changed";
+}
 
 export function createLocalOwnerAppPublicationHandler<
   Workspace extends { workspaceId: string; rootPath?: string; attachmentId?: symbol },
@@ -514,37 +526,54 @@ export function createLocalOwnerAppPublicationHandler<
       ? "main"
       : await resolveVersion((input as { versionId?: string }).versionId);
     current();
-    if (input.action === "listLocal") {
+    if (input.action === "listLocal" || input.action === "checkLocal") {
       const local = await deps.datasetForWorkspace(operation.workspace, operation.signal);
       current();
+      const publications = local.apps.list(appRoot, versionId);
       const history = deps.appSource ? [] : (local.apps.history?.(appRoot, versionId) ?? []);
-      return OwnerAppPublicationResult.parse({
-        kind: "localListed",
-        publications: local.apps.list(appRoot, versionId),
-        ...(history.length ? { history } : {}),
-      });
-    }
-    if (input.action === "checkLocal") {
-      const capture = await deps.flushCapture(operation.workspace);
-      current();
-      const source = await deps.withAdapter(operation.workspace, (adapter) =>
-        readLocalAppSource(
-          { ...input, versionId },
-          {
-            adapter: appSource(adapter),
-            signal: operation.signal,
-            assertCurrent: current,
-            deferredWrites: capture.deferredWrites,
-          },
-        ),
-      );
-      current();
-      if (!source)
-        throw new Error("dohc could not read this app's source. Restart dohc and try again.");
+      const histories = history.length ? { history } : {};
+      if (input.action === "listLocal")
+        return OwnerAppPublicationResult.parse({ kind: "localListed", publications, ...histories });
+      const approval = publications.find((row) => row.approved) ?? null;
+      // Staged reviews live under the workspace's root, on Main, and never for Personal apps.
+      const listed =
+        versionId === "main" && !deps.appSource && operation.workspace.rootPath
+          ? await handle({ action: "listStaged", workspaceId, appRoot }, callerKey, operation)
+          : null;
+      const staged = listed?.kind === "stagedListed" ? listed.stages[0] : undefined;
+      // A source that can't be read is part of the answer; an ended or stale operation still throws.
+      let source: { sourceRevision: string; sourcePaths: string[] } | null = null;
+      let sourceError: string | null = null;
+      if (approval || !input.sourceIfApproved) {
+        try {
+          const capture = await deps.flushCapture(operation.workspace);
+          current();
+          source = await deps.withAdapter(operation.workspace, (adapter) =>
+            readLocalAppSource(
+              { workspaceId, appRoot, versionId },
+              {
+                adapter: appSource(adapter),
+                signal: operation.signal,
+                assertCurrent: current,
+                deferredWrites: capture.deferredWrites,
+              },
+            ),
+          );
+          if (!source) sourceError = `${SOURCE_UNREAD} Restart dohc and try again.`;
+        } catch (error) {
+          sourceError = withErrorWords(SOURCE_UNREAD, error).slice(0, 1024);
+        }
+        current();
+      }
       return OwnerAppPublicationResult.parse({
         kind: "localChecked",
         appRoot,
-        ...source,
+        review: localReview(approval, source),
+        approval,
+        ended: publications.filter((row) => !row.approved),
+        ...histories,
+        ...(source ? { source } : sourceError ? { sourceError } : {}),
+        ...(staged ? { staged } : {}),
       });
     }
     if (preparing.has(callerKey))

@@ -187,6 +187,27 @@ describe("owner publication review contract", () => {
   it("preserves every approved collection field for CLI readers", () => {
     expect(OwnerAppPublicationResult.parse(prepared)).toEqual(prepared);
   });
+  it("answers an app's review state with the source or why it could not be read, and nothing else", () => {
+    const request = {
+      action: "checkLocal",
+      workspaceId: "w",
+      appRoot: "app",
+      sourceIfApproved: true,
+    };
+    expect(OwnerAppPublicationRequest.parse(request)).toEqual(request);
+    const unread = {
+      kind: "localChecked",
+      appRoot: "app",
+      review: "unapproved",
+      approval: null,
+      ended: [],
+      sourceError: "dohc could not read this app's source.",
+    };
+    expect(OwnerAppPublicationResult.parse(unread)).toEqual(unread);
+    expect(
+      OwnerAppPublicationResult.safeParse({ ...unread, sourceRevision: "a".repeat(64) }).success,
+    ).toBe(false);
+  });
   it("takes an optional version for local app reads and preparation", () => {
     for (const action of ["listLocal", "checkLocal", "prepareLocal"] as const) {
       const request = { action, workspaceId: "w", appRoot: "app" };

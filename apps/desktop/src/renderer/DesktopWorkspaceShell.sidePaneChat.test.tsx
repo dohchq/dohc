@@ -181,30 +181,21 @@ it("reports share-URL lookup failures with Try again without blocking another vi
     stopSitePreview: vi.fn(async () => undefined),
     getSitePreviewLogs: vi.fn(async () => ({ logs: [] })),
     publishOwnerApp: vi.fn(async (req: { action: string; appRoot?: string }) => {
-      if (req.action === "listLocal") {
-        return {
-          kind: "localListed",
-          publications: [
-            {
-              publicationId: `local-${req.appRoot}`,
-              appRoot: req.appRoot ?? "apps/trip",
-              approved: true,
-              sourceRevision: "rev-1",
-              approvedAtMs: 1,
-            },
-          ],
-          history: [],
-        };
-      }
       if (req.action === "checkLocal") {
         return {
           kind: "localChecked",
           appRoot: req.appRoot ?? "apps/trip",
-          sourceRevision: "rev-1",
+          review: "approved",
+          approval: {
+            publicationId: `local-${req.appRoot}`,
+            appRoot: req.appRoot ?? "apps/trip",
+            approved: true,
+            sourceRevision: "rev-1",
+            approvedAtMs: 1,
+          },
+          ended: [],
+          source: { sourceRevision: "rev-1", sourcePaths: [`${req.appRoot}/index.html`] },
         };
-      }
-      if (req.action === "listStaged") {
-        return { kind: "stagedListed", stages: [] };
       }
       if (req.action === "list") {
         if (req.appRoot === "apps/trip") {
