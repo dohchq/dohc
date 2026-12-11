@@ -828,6 +828,12 @@ export interface CollectionAutomationHolds {
   unprovenPaths: string[];
 }
 
+/** An automation's Collection folder and, for a dataset, the Data Collection tab that lists it. */
+export type AutomationPlace = {
+  collectionPath: string;
+  dataset: { datasetPath: string; tableId: string } | null;
+};
+
 export const UNREADABLE_REACH =
   "dohc cannot read which automation steps were allowed, so every automation waits. Reset holds in Notices to allow each step again.";
 /** A switched-on step a share stopped: the same facts as a hold. */
@@ -3032,10 +3038,27 @@ export class CollectionAutomations {
     );
   }
 
-  /** Where an automation's Collection is now, once the index has read it, or null when this computer has none. */
-  async whereIs(automationId: string): Promise<string | null> {
+  /**
+   * Where an automation's Collection is now, once the index has read it, or
+   * null when this computer has none. A dataset's automation also names the
+   * table whose panel lists it: its trigger's table, or else the first.
+   */
+  async whereIs(automationId: string): Promise<AutomationPlace | null> {
     await this.indexAutomation(automationId);
-    return this.locate(automationId)?.collectionPath ?? null;
+    const id = this.locate(automationId);
+    if (id === null) return null;
+    const tables = this.datasets.get(id.collectionPath)?.definition.tables;
+    if (tables === undefined) return { collectionPath: id.collectionPath, dataset: null };
+    const trigger = this.definitionFor(automationId)?.when;
+    const named = trigger && "table" in trigger ? trigger.table : null;
+    const table = tables.find((candidate) => candidate.name === named) ?? tables[0]!;
+    return {
+      collectionPath: id.collectionPath,
+      dataset: {
+        datasetPath: `${id.collectionPath}/${DATASET_FILE_NAME}`,
+        tableId: table.tableId,
+      },
+    };
   }
 
   /**

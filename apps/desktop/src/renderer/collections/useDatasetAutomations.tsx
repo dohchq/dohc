@@ -10,6 +10,7 @@ import {
   AutomationsNote,
   AutomationsPanel,
   useCollectionAutomations,
+  type AutomationFocus,
 } from "./AutomationsPanel";
 import { automationTableOf, builderFields, type AutomationTable } from "./automationDraft";
 import type { Automation } from "./automationSentence";
@@ -42,6 +43,10 @@ export function useDatasetAutomations(props: {
   suppressRightPanel?: boolean;
   /** A person opened the panel, or showed it again: the host gives the right of the page back. */
   onOpenRightPanel?: () => void;
+  /** An ask from a notice to open the panel on one automation. The page takes it once. */
+  focus?: AutomationFocus | null;
+  /** The page took `focus`; the asker clears it. */
+  onFocused?: () => void;
 }): {
   /**
    * What the page's Automations button and menu row show and do. `close` asks
@@ -106,6 +111,13 @@ export function useDatasetAutomations(props: {
     show();
   }, []);
   const started = useCallback(() => setStart(null), []);
+  const [panelFocus, setPanelFocus] = useState<AutomationFocus | null>(null);
+  useEffect(() => {
+    if (!props.focus) return;
+    setPanelFocus(props.focus);
+    show();
+    props.onFocused?.();
+  }, [props.focus?.seq]);
   const [closeAsk, setCloseAsk] = useState(0);
   const { reload } = automations;
   // Opening the panel reads the list again for its last-run marks. The open
@@ -124,8 +136,10 @@ export function useDatasetAutomations(props: {
   );
   // What runs once the panel has closed at the page's asking.
   const afterClose = useRef<(() => void) | null>(null);
+  // Closing forgets a notice's ask, so the next open shows the list.
   const close = useCallback(() => {
     setOpen(false);
+    setPanelFocus(null);
     setStart(null);
     const then = afterClose.current;
     afterClose.current = null;
@@ -159,7 +173,7 @@ export function useDatasetAutomations(props: {
       table={table}
       automations={automations}
       fields={fields}
-      focus={null}
+      focus={panelFocus}
       start={start}
       onStarted={started}
       closeAsk={closeAsk}

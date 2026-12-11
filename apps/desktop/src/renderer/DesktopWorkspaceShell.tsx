@@ -5039,8 +5039,13 @@ function WorkspaceShell(props: {
   // the ⚡ panel on its runs, at the run it names, or on its switch when it
   // was switched off. The page takes the ask once and clears it; the
   // counter keeps rising after a clear, so each ask is new to the panel.
+  // A dataset's automation opens in the Data Collection tab that lists it.
   const [automationFocus, setAutomationFocus] = useState<
-    (AutomationFocus & { collectionPath: string }) | null
+    | (AutomationFocus & {
+        collectionPath: string;
+        dataset?: { datasetPath: string; tableId: string } | null;
+      })
+    | null
   >(null);
   const automationFocusSeq = useRef(0);
   // Each Open rises: only the latest one, still wanted in this workspace,
@@ -5067,10 +5072,16 @@ function WorkspaceShell(props: {
       )
         return null;
       if (found.status !== "found") return AUTOMATION_NOT_HERE_NOTE;
-      openCollectionTab(found.collectionPath);
+      if (found.dataset === null) openCollectionTab(found.collectionPath);
+      else
+        openVirtualTab(
+          transactionalCollectionTabPath(found.dataset.datasetPath, found.dataset.tableId),
+          true,
+        );
       automationFocusSeq.current += 1;
       setAutomationFocus({
         collectionPath: found.collectionPath,
+        dataset: found.dataset,
         automationId,
         run,
         controls,
@@ -5079,7 +5090,7 @@ function WorkspaceShell(props: {
       });
       return null;
     },
-    [openCollectionTab, workspaceId],
+    [openCollectionTab, openVirtualTab, workspaceId],
   );
   // Through a share, main finds the automation in the automations.yaml there.
   // Where this window does not show that Collection, the file opens instead.
@@ -11778,6 +11789,15 @@ function WorkspaceShell(props: {
                                                               : null
                                                           }
                                                           onHistoryShown={clearCollectionHistory}
+                                                          automationFocus={
+                                                            automationFocus?.dataset?.datasetPath ===
+                                                              groupTab.datasetPath &&
+                                                            automationFocus.dataset.tableId ===
+                                                              groupTab.tableId
+                                                              ? automationFocus
+                                                              : null
+                                                          }
+                                                          onAutomationFocused={clearAutomationFocus}
                                                           initialOpenRecord={
                                                             tabPath === null
                                                               ? null

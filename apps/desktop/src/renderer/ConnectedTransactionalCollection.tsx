@@ -12,6 +12,7 @@ import { RecordButton } from "./collections/RecordButton";
 import { useAutomationButtons, useButtonStates } from "./collections/useAutomationButtons";
 import { buttonAutomation } from "./collections/automationDraft";
 import { useDatasetAutomations } from "./collections/useDatasetAutomations";
+import type { AutomationFocus } from "./collections/AutomationsPanel";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type {
   DatasetApproval,
@@ -94,6 +95,10 @@ export interface ConnectedTransactionalCollectionProps {
   historyRequest?: { focus: boolean; datasetId: string } | null;
   /** The page took the ask; the asker clears it. */
   onHistoryShown?(): void;
+  /** Asks the page to open its ⚡ panel on one automation, as a notice's Open does. */
+  automationFocus?: AutomationFocus | null;
+  /** The page took the ask; the asker clears it. */
+  onAutomationFocused?(): void;
   /** The record the Collection's tab shows open in its panel when the page starts, by the record's key. */
   initialOpenRecord?: string | null;
   /** The page opened a record in its panel, or closed the panel, for null. The host keeps it with the tab. */
@@ -133,6 +138,8 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     onOpenScheduleSettings,
     historyRequest,
     onHistoryShown,
+    automationFocus,
+    onAutomationFocused,
     initialOpenRecord,
     onOpenRecordChange,
     initialRecordPanelWidth,
@@ -618,6 +625,8 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     onOpenScheduleSettings,
     suppressRightPanel,
     onOpenRightPanel,
+    focus: automationFocus,
+    onFocused: onAutomationFocused,
     onOpenFields: governs
       ? () => {
           setHistory(null);
