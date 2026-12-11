@@ -9809,7 +9809,6 @@ function WorkspaceShell(props: {
     setConnectionsWorkspaceId(null);
     setQuickCaptureOpen(false);
     setConflictReviewOpen(false);
-    setAgentRunUndoTarget(null);
     closeRecordHistory();
     setReviewProposalId(null);
     setCreatingSidebarGroup(null);
@@ -10410,6 +10409,12 @@ function WorkspaceShell(props: {
     // controls, so they re-read instead of going stale.
     refreshKey: versionEpoch,
   });
+  // A stop closes the version dialogs too, so a hidden merge holds back no
+  // notice's Try again.
+  const closeVersionDialogs = workspaceVersions.closeDialogs;
+  useEffect(() => {
+    if (workspaceStopped) closeVersionDialogs();
+  }, [closeVersionDialogs, workspaceStopped]);
   // In a version other than Main, the files it does not track have one copy
   // for every version. The Explorer marks them and asks before changing one.
   // A listing change asks again, a moment later, so a burst of listings asks

@@ -106,7 +106,9 @@ describe("a window Forget left showing its workspace", () => {
     await waitFor(() => expect(workbenchInert()).toBe(false));
     await user.click(await screen.findByRole("button", { name: "Discard your typing" }));
     expect(screen.getByTestId("typing-discard-dialog")).toBeTruthy();
-    act(() => bridge.emitMenuCommand("workspace-apps"));
+    act(() => bridge.emitMenuCommand("command-palette"));
+    await user.type(await screen.findByRole("combobox", { name: "Command" }), "Workspace apps");
+    await user.click(await screen.findByRole("button", { name: /^Workspace apps…/ }));
     act(() => bridge.emitMenuCommand("quick-capture"));
     await screen.findByRole("dialog", { name: "Workspace apps" });
     await screen.findByTestId("quick-capture-dialog");
@@ -124,9 +126,12 @@ describe("a window Forget left showing its workspace", () => {
       shareView: { ...SHARE_VIEW.shareView!, membership: true },
     };
     const bridge = makeShareBridge();
+    const user = userEvent.setup();
     const show = renderShell(bridge, null, joined);
     await waitFor(() => expect(workbenchInert()).toBe(false));
-    act(() => bridge.emitMenuCommand("personal-apps"));
+    act(() => bridge.emitMenuCommand("command-palette"));
+    await user.type(await screen.findByRole("combobox", { name: "Command" }), "Personal apps");
+    await user.click(await screen.findByRole("button", { name: /^Personal apps…/ }));
     await screen.findByRole("dialog", { name: "Personal apps" });
 
     show({ openElsewhere: true });
