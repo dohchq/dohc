@@ -949,7 +949,9 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
     };
   }
   function describePermission(permission: Permission): DatasetDescription {
-    return describeApprovedDataset(permission.revision, permission.operations);
+    return describeApprovedDataset(permission.revision, permission.operations, {
+      owner: permission.authority.caller.kind === "owner",
+    });
   }
   // The head a press of this button claims at, while this host writes the dataset and its rules have the button.
   function pressableHead(

@@ -1445,6 +1445,87 @@ it("confines approved reads to their own table after a full-table operation", as
   });
 });
 
+it("gives row rules a share-link visitor's app sign-in, and refuses a visitor without one", async () => {
+  let appUserId: string | undefined;
+  const f = await fixture({
+    resolveAuthority: (context, request) =>
+      context === "owner"
+        ? { principalKey: "owner", caller: { kind: "owner", userId: "owner" } }
+        : {
+            principalKey: context,
+            ...(request.access.kind === "app" ? { appId: "form" } : {}),
+            caller: {
+              kind: "link",
+              principalId: "friend",
+              grantId: "public-link",
+              ...(appUserId ? { appUserId } : {}),
+            },
+          },
+  });
+  const ruled = structuredClone(definition);
+  ruled.name = crypto.randomUUID();
+  ruled.tables[0]!.fields[2] = {
+    fieldId: id(5),
+    name: "Placed by",
+    sqlColumn: "secret",
+    type: "text",
+    required: false,
+    unique: false,
+  };
+  ruled.operations[0]!.rowStamp = { fieldId: id(5), value: "caller.id" };
+  ruled.operations[1] = {
+    ...ruled.operations[1]!,
+    access: "link",
+    rowFilter: { fieldId: id(5), equals: "caller.id" },
+  };
+  const schema =
+    "CREATE TABLE items(id TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL,secret TEXT,_record_version INTEGER NOT NULL DEFAULT 1);";
+  const source = generateDatasetOperations(ruled);
+  const revision = describeDatasetRevision({
+    definition: ruled,
+    revision: 1,
+    schemaSql: schema,
+    operationSource: source,
+  });
+  await f.host.activate("owner", {
+    workspaceId: scope.workspaceId,
+    revision,
+    schemaSql: schema,
+    operationSource: source,
+  });
+  f.host.setBinding("owner", {
+    ...scope,
+    appId: "form",
+    binding: { ...f.binding([id(6), id(7)]), revisionSha256: revision.revisionSha256 },
+  });
+  const call = (context: Context, operationId: string, input: JsonValue = {}) =>
+    f.host.invoke(context, {
+      ...scope,
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      operationId,
+      input,
+      idempotencyKey: crypto.randomUUID(),
+      ...(context === "owner" ? {} : { access: { kind: "app" as const, appId: "form" } }),
+    });
+  const values = async (context: Context, operationId: string, fieldId: string) =>
+    (
+      (await call(context, operationId)).result as { rows: { values: Record<string, string> }[] }
+    ).rows
+      .map((row) => row.values[fieldId])
+      .sort();
+  await expect(call("friend", id(6), { values: { [id(4)]: "Anonymous" } })).rejects.toMatchObject({
+    refusal: { code: "sign_in_required" },
+  });
+  for (const name of ["ada", "bob"]) {
+    appUserId = name;
+    await call("friend", id(6), { values: { [id(4)]: `${name}'s order` } });
+  }
+  appUserId = "ada";
+  expect(await values("friend", id(7), id(4))).toEqual(["ada's order"]);
+  expect(await values("owner", id(9), id(5))).toEqual(["ada", "bob"]);
+});
+
 it("refuses changed stored source even after the generated verdict is cached", async () => {
   const f = await linkReadFixture();
   f.host.setBinding("owner", { ...scope, appId: "form", binding: f.approved });

@@ -161,4 +161,82 @@ describe("public relation choice source", () => {
       db.close();
     }
   });
+
+  it("gives a Collection with row rules a generated read that needs a required label", () => {
+    const ruled = structuredClone(definition);
+    const label = ruled.tables[0]!.fields[1]!;
+    if (label.type !== "button") label.required = true;
+    ruled.tables[1]!.fields.push({
+      fieldId: id(10),
+      name: "Placed by",
+      sqlColumn: "placed_by",
+      type: "text",
+      required: false,
+      unique: false,
+    });
+    ruled.operations.push({
+      operationId: id(11),
+      name: "orders.mine",
+      label: "My orders",
+      tableId: id(6),
+      kind: "read",
+      access: "link",
+      readOnly: true,
+      fieldIds: [id(7), id(8)],
+      rowFilter: { fieldId: id(10), equals: "caller.id" },
+    });
+    const sources = generateDatasetSources(ruled);
+    const input = {
+      revision: describeDatasetRevision({
+        definition: sources.definition,
+        revision: 1,
+        schemaSql: sources.files[ruled.schemaPath]!,
+        operationSource: sources.files[ruled.operationsPath]!,
+      }),
+      schemaSql: sources.files[ruled.schemaPath]!,
+      operationSource: sources.files[ruled.operationsPath]!,
+      tableId: id(6),
+      fieldId: id(8),
+    };
+    expect(() => generateDatasetRelationChoices({ ...input, labelFieldId: id(5) })).toThrow(
+      "public label must be a required field",
+    );
+    const next = generateDatasetRelationChoices({ ...input, labelFieldId: id(4) });
+    describeDatasetRevision({
+      definition: next.definition,
+      revision: 2,
+      schemaSql: next.schemaSql,
+      operationSource: next.operationSource,
+    });
+    const db = new DatabaseSync(":memory:");
+    db.exec(next.schemaSql);
+    try {
+      db.prepare("INSERT INTO products(id,label,private) VALUES(?,?,?)").run("a", "Alpha", "x");
+      const sandbox = {} as {
+        operations?: Record<string, (ctx: unknown, input: unknown) => unknown>;
+      };
+      runInNewContext(next.operationSource, sandbox);
+      const query = sandbox.operations![next.definition.operations.at(-1)!.name]!;
+      expect(
+        query(
+          {
+            caller: { kind: "link", principalId: "friend", grantId: "public-link" },
+            db: {
+              query: (sql: string, parameters: (string | number)[]) =>
+                db.prepare(sql).all(...parameters),
+            },
+            refuse: (code: string) => {
+              throw Error(code);
+            },
+          },
+          { limit: 50, search: "alp" },
+        ),
+      ).toMatchObject({
+        rows: [{ id: "a", values: { [id(3)]: "a", [id(4)]: "Alpha" } }],
+        nextCursor: null,
+      });
+    } finally {
+      db.close();
+    }
+  });
 });

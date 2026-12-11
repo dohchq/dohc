@@ -186,13 +186,13 @@ Add one to an action in `dataset.json`:
 ```
 
 - `rowStamp` on a create writes the caller into the field. `rowFilter` on a read, edit, or delete reaches only records whose field holds the caller.
-- `caller.id` is a member's account, or a share-link visitor's sign-in to the app. A visitor who hasn't signed in is refused with `sign_in_required`.
+- `caller.id` is a member's account, or a share-link visitor's sign-in to the app. Share links can't sign visitors in yet, so a visitor is refused with `sign_in_required`.
 - `caller.grantId` is the share the caller came through. Every visitor of one share link has the same one.
-- The field must be optional text and not the record ID. Only Owner actions may list it, so nobody else can claim or hand off a record.
+- The field must be optional text and not the record ID. Only Owner creates and edits may write it, so nobody else can claim or hand off a record.
 - The owner and automations reach every record. Records they create belong to no one.
 - Another person's record is refused as `not_found`, as if it didn't exist. A unique field or a related record can still show that a value is taken.
 - Row rules run only in dohc's generated actions. A Collection with its own operation source or a custom action can't have them.
-- Forms don't sign visitors in, so a form can't use an action with a `caller.id` rule.
+- Forms don't sign visitors in, so a form can't use an action with a `caller.id` rule. Public choices for a related-record field need a required label field.
 - Changing a rule changes who can reach records, so each app using the action needs approval again. The Fields dialog doesn't change a field a rule uses.
 
 ## Write custom rules

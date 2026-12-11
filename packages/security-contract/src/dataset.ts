@@ -1296,11 +1296,13 @@ export function parseDatasetDescription(value: unknown): DatasetDescription {
  * table an operation uses, the columns the operations list, and the table's
  * buttons. A button grants nothing: pressing one checks the operations its
  * automation's steps invoke. A relation to a column the caller cannot see
- * is left out.
+ * is left out. A row rule is described only beside its field, except to the
+ * owner, who sees every rule.
  */
 export function describeApprovedDataset(
   approved: DatasetRevision,
   operations: DatasetOperation[],
+  { owner = false }: { owner?: boolean } = {},
 ): DatasetDescription {
   const fields = new Set(operations.flatMap((operation) => operation.fieldIds));
   const tables = new Set(operations.map((operation) => operation.tableId));
@@ -1331,11 +1333,10 @@ export function describeApprovedDataset(
             }),
         };
       }),
-    // A row rule is described only with its field: it may be one the caller can't see.
     operations: operations.map(({ rowFilter, rowStamp, ...operation }) => ({
       ...operation,
-      ...(rowFilter && fields.has(rowFilter.fieldId) ? { rowFilter } : {}),
-      ...(rowStamp && fields.has(rowStamp.fieldId) ? { rowStamp } : {}),
+      ...(rowFilter && (owner || fields.has(rowFilter.fieldId)) ? { rowFilter } : {}),
+      ...(rowStamp && (owner || fields.has(rowStamp.fieldId)) ? { rowStamp } : {}),
     })),
   };
 }

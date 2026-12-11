@@ -1727,6 +1727,16 @@ describe("row rules", () => {
       [undefined, undefined],
     ]);
     expect(parseDatasetDescription(visitor)).toEqual(visitor);
+    // The owner sees every rule, so the Collection page can tell which creates need sign-in.
+    const ownerView = describeApprovedDataset(approved, parsed.operations.slice(0, 3), {
+      owner: true,
+    });
+    expect(
+      ownerView.operations.map((operation) => operation.rowFilter ?? operation.rowStamp),
+    ).toEqual(
+      parsed.operations.slice(0, 3).map((operation) => operation.rowFilter ?? operation.rowStamp),
+    );
+    expect(ownerView.operations[1]!.rowStamp).toEqual({ fieldId: owner, value: "caller.id" });
     const all = describeApprovedDataset(approved, parsed.operations);
     expect(all.operations[0]!.rowFilter).toEqual({ fieldId: owner, equals: "caller.id" });
     expect(all.operations[1]!.rowStamp).toEqual({ fieldId: owner, value: "caller.id" });
