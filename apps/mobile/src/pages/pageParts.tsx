@@ -7,7 +7,7 @@ import type { Theme } from "../theme";
 import { TOUCH } from "../touch";
 import { HoldScreen } from "../workspace/ListStates";
 
-// What the sample's page and the server's draw alike: the state mark, the loading cover, and a strip over the text.
+// The page screen's parts: the state mark, the loading cover, and a strip over the text. A sketch draws the last two.
 
 export type MarkKey = keyof typeof documentWords.mark | "opening";
 type MarkShape = "held" | "attention" | "working" | "calm";
@@ -107,15 +107,6 @@ export const pageStyles = StyleSheet.create({
     bottom: 0,
     left: 0,
   },
-  failure: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 12,
-    paddingHorizontal: 32,
-    paddingBottom: 80,
-  },
-  failureText: { fontSize: 15, lineHeight: 20, textAlign: "center" },
   headerTitle: {
     alignItems: Platform.OS === "android" ? "flex-start" : "center",
     maxWidth: 220,
