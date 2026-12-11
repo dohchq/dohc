@@ -398,6 +398,41 @@ describe("SettingsDialog", () => {
     await waitFor(() => expect(restricted.getAttribute("aria-checked")).toBe("true"));
   });
 
+  it("says Reset user clears the name, and Undo puts the settings back", async () => {
+    const named = {
+      ...DEFAULT_USER_SETTINGS,
+      profile: { preferredName: "Sam" },
+      appearance: { ...DEFAULT_USER_SETTINGS.appearance, themeMode: "dark" as const },
+    };
+    bridge.getUserSettings.mockImplementation(async () => ({ settings: named, source: "stored" }));
+    const onNotice = vi.fn<(message: string, undo?: () => void) => void>();
+    render(
+      <SettingsDialog
+        workspaceIsReady
+        workspaceId="ws-1"
+        workspacePath="/x"
+        initialSection="advanced"
+        onNotice={onNotice}
+        onClose={() => {}}
+      />,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Reset user" }));
+    const confirm = await screen.findByTestId("settings-confirm-reset-user");
+    expect(confirm.textContent).toContain("clears your name");
+    await userEvent.click(within(confirm).getByRole("button", { name: "Reset user" }));
+
+    await waitFor(() =>
+      expect(onNotice).toHaveBeenCalledWith("Reset user settings", expect.any(Function)),
+    );
+    onNotice.mock.calls[0]![1]!();
+    await waitFor(() =>
+      expect(bridge.setUserSettings).toHaveBeenCalledWith({
+        settings: named,
+        base: DEFAULT_USER_SETTINGS,
+      }),
+    );
+  });
+
   describe("a press outside Settings", () => {
     const backdrop = () => document.querySelector<HTMLElement>('[data-dohc-modal="true"]')!;
 
