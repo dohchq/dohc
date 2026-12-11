@@ -28,7 +28,14 @@ export const BUILTIN_FILES = [
   "react-dom.mjs",
   "react-jsx-runtime.mjs",
   "react.mjs",
+  "tailwind-index.css",
+  "tailwind-preflight.css",
+  "tailwind-theme.css",
+  "tailwind-utilities.css",
 ] as const;
+
+/** The Tailwind the compiler runs. Its JS is inlined into the worker, so its version is part of the kit's identity. */
+export const TAILWIND_VERSION = "4.3.3";
 
 export type BuiltinFileName = (typeof BUILTIN_FILES)[number];
 
@@ -93,7 +100,8 @@ function finalizeBuiltins(
   }
   const digest = sha256(
     JSON.stringify([
-      "dohc-app-builtins-v1",
+      "dohc-app-builtins-v2",
+      `tailwindcss@${TAILWIND_VERSION}`,
       BUILTIN_FILES.map((name) => [name, files.get(name)!.sha256]),
     ]),
   );
@@ -297,6 +305,15 @@ export async function buildClosedAppBuiltins(
     >,
   );
   const kitSrcDir = resolve(repoRoot, "packages/app-kit/src");
+  const tailwindDir = dirname(desktopRequire.resolve("tailwindcss/package.json"));
+  const { version: tailwindVersion } = desktopRequire("tailwindcss/package.json") as {
+    version: string;
+  };
+  if (tailwindVersion !== TAILWIND_VERSION)
+    throw new Error(
+      `The app compiler needs tailwindcss ${TAILWIND_VERSION}, not ${tailwindVersion}.`,
+    );
+  const tailwindCss = (name: string) => readFile(join(tailwindDir, `${name}.css`));
 
   const [
     reactBytes,
@@ -388,6 +405,10 @@ export async function buildClosedAppBuiltins(
     ["dohc-icons.mjs", dohcIconsBytes],
     ["dohc-money.mjs", dohcMoneyBytes],
     ["dohc-csv.mjs", dohcCsvBytes],
+    ["tailwind-index.css", await tailwindCss("index")],
+    ["tailwind-preflight.css", await tailwindCss("preflight")],
+    ["tailwind-theme.css", await tailwindCss("theme")],
+    ["tailwind-utilities.css", await tailwindCss("utilities")],
   ]);
 }
 

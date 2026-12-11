@@ -7,6 +7,12 @@ import { fileURLToPath } from "node:url";
 import { parse } from "acorn";
 import * as esbuild from "esbuild";
 import { APP_BUNDLE_CONTENT_TYPES } from "@dohc/app-browser/document";
+import {
+  MAX_TAILWIND_CSS_BYTES,
+  buildTailwind,
+  tailwindCandidates,
+  usesTailwind,
+} from "./closedAppTailwind.ts";
 import { unsafeInlineScript } from "@dohc/app-browser/document";
 import {
   appSourceNameAdvice,
@@ -51,7 +57,7 @@ export interface ClosedAppBuild {
   sourceDigest: string;
   dependencyLock: ClosedAppFileIdentity[];
   dependencyLockDigest: string;
-  compiler: { recipe: "dohc-closed-app-v5"; version: string; binarySha256: string };
+  compiler: { recipe: "dohc-closed-app-v6"; version: string; binarySha256: string };
   files: Array<ClosedAppFileIdentity & { bytes: Uint8Array; contentType: string }>;
   bundleDigest: string;
   buildDigest: string;
@@ -330,9 +336,49 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
   });
   const [binarySha256, builtins] = await checks;
   const compiler: ClosedAppBuild["compiler"] = {
-    recipe: "dohc-closed-app-v5",
+    recipe: "dohc-closed-app-v6",
     version: `${esbuild.version}+kit-${builtins.digest}`,
     binarySha256,
+  };
+  // Tailwind reads the app's script, page and JSON text for class names once, the first time a stylesheet needs it.
+  const tailwindRead = new Set<string>();
+  let candidates: string[] | undefined;
+  const tailwindSources = {
+    sheet: (name: string) => builtins.files.get(`tailwind-${name}.css` as BuiltinFileName)!.bytes,
+    input: (path: string) => inputs.get(path)?.bytes,
+    candidates: () =>
+      (candidates ??= tailwindCandidates(
+        (function* () {
+          for (const file of inputs.values()) {
+            const type = extension(file.path);
+            if (!scriptLoaders.has(type) && type !== ".html" && type !== ".json") continue;
+            tailwindRead.add(file.path);
+            // Not fatal: a file's bad bytes are its own build's error, not this stylesheet's.
+            yield [file.path, new TextDecoder().decode(file.bytes)] as const;
+          }
+        })(),
+      )),
+  };
+  // One stylesheet at a time: each Tailwind build holds memory for every candidate.
+  let tailwindQueue: Promise<unknown> = Promise.resolve();
+  let tailwindBytes = 0;
+  const tailwind = async (css: string, path: string, dir?: string) => {
+    const run = tailwindQueue.then(async () => {
+      const built = await buildTailwind(css, path, tailwindSources, tailwindRead, dir);
+      tailwindBytes += Buffer.byteLength(built);
+      if (tailwindBytes > MAX_TAILWIND_CSS_BYTES)
+        throw new Error(
+          `Tailwind wrote ${(tailwindBytes / 1024 / 1024).toFixed(1)} MiB of CSS for this app, more than the ${MAX_TAILWIND_CSS_BYTES / 1024 / 1024} MiB dohc builds. Use fewer distinct utilities, such as fewer arbitrary values like p-[13px].`,
+        );
+      return built;
+    });
+    tailwindQueue = run.catch(() => {});
+    try {
+      return { contents: await run, loader: "css" as const };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return { errors: [{ text: message.includes(path) ? message : `${path}: ${message}` }] };
+    }
   };
   // No temporary directory: one would stay behind whenever the OS job ends the worker mid-build.
   {
@@ -531,6 +577,11 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
                     file.path,
                     page ? file.path : undefined,
                   );
+                if (loader === "css") {
+                  // Not fatal: esbuild has always taken a stylesheet's bytes as they are.
+                  const css = new TextDecoder().decode(file.bytes);
+                  if (usesTailwind(css)) return tailwind(css, file.path);
+                }
                 return { contents: file.bytes, loader };
               });
               build.onLoad({ filter: /.*/, namespace: pageNamespace }, async (args) => {
@@ -538,6 +589,8 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
                 if (!inline) return { errors: [{ text: "App source is unavailable." }] };
                 if (inline.loader === "js")
                   await assertScript(inline.contents, "js", entry, `A module script in ${entry}`);
+                if (inline.loader === "css" && usesTailwind(inline.contents))
+                  return tailwind(inline.contents, entry, page!.base);
                 return inline;
               });
               build.onLoad({ filter: /.*/, namespace: BUILTIN_NAMESPACE }, (args) => {
@@ -585,6 +638,7 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
           throw new Error("App compiler retained an external import.");
       if (key.startsWith(namespace + ":")) locked.add(key.slice(namespace.length + 1));
     }
+    for (const path of tailwindRead) locked.add(path);
     const dependencyLock = [...locked].sort().map((path) => ({
       path,
       sha256: inputs.get(path)!.sha256,

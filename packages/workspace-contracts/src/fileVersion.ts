@@ -24,7 +24,7 @@ export function fileVersionReason(
  * Raise it by one when apps gain something an older build lacks: a kit export or behavior, a compiler
  * feature, a manifest key, or a Collection feature an app depends on.
  */
-export const APP_PUBLISH_VERSION = 2;
+export const APP_PUBLISH_VERSION = 3;
 
 /** Refuses an app that needs a newer dohc, by its folder, before dohc reads anything else of it. */
 export function appPublishVersionError(version: unknown, appRoot: string): string | null {

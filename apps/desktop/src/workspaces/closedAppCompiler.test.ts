@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { attachAppCollectionBroker } from "@dohc/app-browser/broker";
-import { createAppDocument } from "@dohc/app-browser/document";
+import { createAppDocument, type AppPage } from "@dohc/app-browser/document";
 import { compileClosedApp } from "./closedAppCompiler";
 
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
@@ -67,7 +67,7 @@ describe("closed app compiler", () => {
         },
       ],
     });
-    expect(result.compiler.recipe).toBe("dohc-closed-app-v5");
+    expect(result.compiler.recipe).toBe("dohc-closed-app-v6");
     expect(result.compiler.version).toMatch(/^0\.28\.1\+kit-[0-9a-f]{64}$/);
     expect(result.dependencyLock.map((input) => input.path)).toEqual([
       "main.tsx",
@@ -383,6 +383,203 @@ describe("closed app compiler", () => {
       ],
     ])("refuses %s and names the stylesheet", async (url, message) => {
       await expect(css(`.a { background: ${url} }`)).rejects.toThrow(message);
+    });
+  });
+
+  describe("Tailwind CSS", () => {
+    const tailwindBounds = { maxInputFiles: 8, maxInputBytes: 100_000, maxOutputBytes: 1_000_000 };
+    const app = (css: string, ...others: Array<ReturnType<typeof file>>) =>
+      compileClosedApp({
+        entryPath: "app/main.tsx",
+        bounds: tailwindBounds,
+        inputs: [
+          file(
+            "app/main.tsx",
+            `import "./style.css";\nglobalThis.view = <p className="p-4 text-red-500 hover:underline content-['*']">x</p>;`,
+          ),
+          file("app/style.css", css),
+          ...others,
+        ],
+      });
+    const css = (result: Awaited<ReturnType<typeof compileClosedApp>>) =>
+      new TextDecoder().decode(result.files.find((output) => output.path === "bundle.css")!.bytes);
+
+    it("builds only the utilities the app's files use, in Tailwind's layers, and locks what it read", async () => {
+      const result = await app(
+        `@import "tailwindcss";\n@import "./brand.css";\n.plain { color: blue }`,
+        file(
+          "app/brand.css",
+          "@theme { --color-brand: #123456; }\n@utility glow { box-shadow: 0 0 4px var(--color-brand); }",
+        ),
+        file("app/data.json", `{ "tone": "bg-brand" }`),
+      );
+      const output = css(result);
+      expect(output).toMatch(/@layer theme,base,components,utilities;/);
+      expect(output).toMatch(/@layer utilities\{.*\.p-4\{/s);
+      expect(output).toContain(".text-red-500{");
+      expect(output).toContain(".bg-brand{");
+      expect(output).toMatch(/\.content-\\\[\\'\\\*\\'\\\]\{/);
+      expect(output).toMatch(/\.hover\\:underline:hover\{/);
+      expect(output).not.toContain(".glow{");
+      expect(output).toContain(".plain{color:#00f}");
+      expect(result.dependencyLock.map((input) => input.path).sort()).toEqual([
+        "app/brand.css",
+        "app/data.json",
+        "app/main.tsx",
+        "app/style.css",
+      ]);
+    });
+
+    it("leaves a stylesheet without Tailwind as written", async () => {
+      const output = css(await app(".plain { color: blue }"));
+      expect(output).toBe(".plain{color:#00f}\n");
+    });
+
+    it("puts every kit rule in dohc-kit, so app CSS and utilities restyle kit controls", async () => {
+      const result = await compileClosedApp({
+        entryPath: "main.tsx",
+        bounds: { maxInputFiles: 8, maxInputBytes: 1_000_000, maxOutputBytes: 2_000_000 },
+        inputs: [
+          file("main.tsx", `import { Button } from "dohc/ui";\nglobalThis.kitButton = Button;`),
+        ],
+      });
+      const output = css(result);
+      const btnPrimary = output.search(/\.kit-btn-primary\s*\{/);
+      expect(btnPrimary).toBeGreaterThan(0);
+      const before = output.slice(0, btnPrimary);
+      expect((before.match(/\{/g) ?? []).length - (before.match(/\}/g) ?? []).length).toBe(1);
+      expect(
+        before.match(/@layer [\w-]+\s*\{/g)?.every((layer) => layer.includes("dohc-kit")),
+      ).toBe(true);
+    });
+
+    it.each([
+      [`@import "tailwindcss";\n@plugin "./plugin.js";`, "app/style.css uses @plugin or @config."],
+      [
+        `@import "tailwindcss";\n@config "./tailwind.config.js";`,
+        "app/style.css uses @plugin or @config.",
+      ],
+      [`@import "tailwindcss";\n@source inline("{0..9999}");`, "app/style.css uses @source."],
+      [`@import "tailwindcss";\n@import "./part.css";`, "app/part.css uses @source."],
+      [
+        `@import "tailwindcss";\n@import "https://cdn.test/x.css";`,
+        "app/style.css loads https://cdn.test/x.css from outside the app.",
+      ],
+      [
+        `@import "tailwindcss";\n@import url(//cdn.test/x.css);`,
+        "app/style.css loads //cdn.test/x.css from outside the app.",
+      ],
+      [
+        `@import "tailwindcss";\n@import "../../secret.css";`,
+        "app/style.css imports ../../secret.css, which is not a stylesheet in the app.",
+      ],
+      [
+        `@import "tailwindcss";\n@import "./main.tsx";`,
+        "app/style.css imports ./main.tsx, which is not a stylesheet in the app.",
+      ],
+      [
+        `@import "tailwindcss";\n@import "./css/icons.css";`,
+        "app/css/icons.css links to a file with url() and is imported from another folder. Move it into app/.",
+      ],
+      [
+        `@import "tailwindcss";\n@import url("./part.css");`,
+        `app/style.css imports ./part.css with url(), which Tailwind doesn't read. Write @import "./part.css"; instead.`,
+      ],
+    ])("refuses %#: %s", async (source, message) => {
+      await expect(
+        app(
+          source,
+          file("app/part.css", `@source "../../";`),
+          file("app/css/icons.css", ".i { background: url(./i.png) }"),
+        ),
+      ).rejects.toThrow(message);
+    });
+
+    it("builds a Tailwind import only outside comments, lets no string hide a rule, and keeps non-UTF-8 CSS", async () => {
+      expect(css(await app(`/* @import "tailwindcss"; */\n.plain { color: blue }`))).toBe(
+        ".plain{color:#00f}\n",
+      );
+      expect(
+        css(await app(`.a { content: "/*"; }\n@import "tailwindcss";\n.b { content: "*/"; }`)),
+      ).toContain(".p-4{");
+      expect(
+        css(await app(`@import "tailwindcss";\n.a { content: "@import 'https://x.test/y.css'"; }`)),
+      ).toContain(".p-4{");
+      await expect(
+        app(
+          `@import "tailwindcss";\n.a { content: "/*"; }\n@source inline("p-[{1..5}px]");\n.b { content: "*/"; }`,
+        ),
+      ).rejects.toThrow("app/style.css uses @source.");
+      await expect(
+        app(
+          `@import "tailwindcss/utilities";\n.a { content: "/*"; }\n@import "https://evil.test/x.css";\n.b { content: "*/"; }`,
+        ),
+      ).rejects.toThrow("app/style.css loads https://evil.test/x.css from outside the app.");
+      const latin1 = Uint8Array.from([...Buffer.from(".a{content:'"), 0xe9, ...Buffer.from("'}")]);
+      const result = await compileClosedApp({
+        entryPath: "app/main.ts",
+        bounds,
+        inputs: [
+          file("app/main.ts", "import './style.css'"),
+          { path: "app/style.css", bytes: latin1, sha256: hash(latin1) },
+        ],
+      });
+      expect(result.files.map((output) => output.path)).toContain("bundle.css");
+      const partial = await app(`@import "tailwindcss";\n@import "./latin1.css";`, {
+        path: "app/latin1.css",
+        bytes: latin1,
+        sha256: hash(latin1),
+      });
+      expect(css(partial)).toContain(".p-4{");
+    });
+
+    it("builds a page's inline style from the page's own class names", async () => {
+      const result = await compileClosedApp({
+        entryPath: "site/index.html",
+        bounds: tailwindBounds,
+        inputs: [
+          file(
+            "site/index.html",
+            `<!doctype html><style>@import "tailwindcss/theme";@import "tailwindcss/utilities";</style><p class="mt-2 font-bold">x</p>`,
+          ),
+        ],
+      });
+      const page = JSON.parse(
+        new TextDecoder().decode(result.files.find((output) => output.path === "page.json")!.bytes),
+      ) as AppPage;
+      const styles = page.head;
+      expect(styles).toContain(".mt-2{");
+      expect(styles).toContain(".font-bold{");
+      expect(styles).not.toContain("box-sizing:border-box;border:0 solid");
+
+      const png = (path: string) => {
+        const bytes = Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+          "base64",
+        );
+        return { path, bytes: Uint8Array.from(bytes), sha256: hash(bytes) };
+      };
+      const based = (style: string) =>
+        compileClosedApp({
+          entryPath: "site/index.html",
+          bounds: tailwindBounds,
+          inputs: [
+            file(
+              "site/index.html",
+              `<!doctype html><base href="parts/"><style>@import "tailwindcss/utilities";${style}</style><p class="mt-2">x</p>`,
+            ),
+            file("site/parts/brand.css", ".brand { background: url(./logo.png) }"),
+            png("site/parts/logo.png"),
+            file("site/parts/css/icons.css", ".i { background: url(./i.png) }"),
+          ],
+        });
+      expect(
+        (await based(`@import "./brand.css";`)).dependencyLock.map((input) => input.path),
+      ).toContain("site/parts/brand.css");
+      await expect(based(`@source "../";`)).rejects.toThrow("site/index.html uses @source.");
+      await expect(based(`@import "./css/icons.css";`)).rejects.toThrow(
+        "site/parts/css/icons.css links to a file with url() and is imported from another folder. Move it into site/parts/.",
+      );
     });
   });
 

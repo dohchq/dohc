@@ -29,7 +29,7 @@ const candidate = {
   dependencyLockDigest: sha("dep-d"),
   bundleDigest: sha("bun-d"),
   buildDigest: sha("bld-d"),
-  compilerIdentity: { recipe: "dohc-closed-app-v5", version: "0.28.1", binarySha256: sha("bin") },
+  compilerIdentity: { recipe: "dohc-closed-app-v6", version: "0.28.1", binarySha256: sha("bin") },
   inputs: [{ path: "apps/books/index.html", sha256: sha("e"), byteLength: 10 }],
   dependencies: ["apps/books/index.html"],
   files: [

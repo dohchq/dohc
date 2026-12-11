@@ -24,8 +24,27 @@ The prefixes `react`, `react-dom`, `scheduler`, and `dohc` are reserved. Do not 
 - Importing only `react`, `dohc/app`, `dohc/icons`, `dohc/money`, or `dohc/csv` adds no CSS.
 - Importing `dohc/ui` bundles the kit's light and dark styles into `bundle.css`. You can import individual controls such as `Modal`, `Button`, or `DateField` without using `AppShell`.
 - Importing only `dohc/charts` bundles the `--kit-*` tokens and chart rules without resetting page styles.
-- Every app page starts with a sans-serif font and `border-box` sizing in `@layer dohc-frame`. `dohc/ui` and `dohc/charts` place their `:root` tokens and `html, body` defaults in `@layer dohc-kit`. Unlayered `:root` and `body` rules in your app's CSS override both layers regardless of import order.
+- Every app page starts with a sans-serif font and `border-box` sizing in `@layer dohc-frame`. `dohc/ui` and `dohc/charts` place every rule, from `:root` tokens to `.kit-*` controls, in `@layer dohc-kit`. Unlayered rules in your app's CSS, and Tailwind utilities, override both layers regardless of import order. Put element resets such as `button { font: inherit; color: inherit; }` in `@layer base`, which sits under `dohc-kit`; unlayered, they override kit controls too.
 - To theme `dohc/ui` or `dohc/charts` controls to match your app, override `--kit-*` tokens in `:root` (for example `--kit-bg`, `--kit-panel`, `--kit-panel-2`, `--kit-line`, `--kit-ink`, `--kit-muted`, `--kit-accent`, `--kit-on-accent`, `--kit-radius`, and `--kit-font-sans`). Set `color-scheme` on `:root` and add matching overrides inside `@media (prefers-color-scheme: dark)` when your app supports both themes.
+
+## Tailwind CSS
+
+An app stylesheet that starts with `@import "tailwindcss";` gets Tailwind CSS 4.3.3, built into `bundle.css` when the app is compiled. No install or config file is needed.
+
+```css
+@import "tailwindcss";
+
+@theme {
+  --color-brand: oklch(0.62 0.19 255);
+}
+```
+
+- dohc reads class names from the app's `.ts`, `.tsx`, `.js`, `.jsx`, `.html`, and `.json` files. Write class names whole, such as `bg-brand` rather than `` `bg-${tone}` ``.
+- Customize with `@theme`, `@utility`, and `@custom-variant` in CSS. `@plugin`, `@config`, and `@source` are refused, because a published app can't run code or read files outside its folder.
+- `@import` of another `.css` file in the app works. A stylesheet that uses `url()` must sit in the same folder as the file importing it.
+- `dark:` follows the system's `prefers-color-scheme`.
+- Tailwind's preflight and utilities sit in layers around `dohc-kit`: preflight comes before the kit, so it doesn't reset kit controls, and utilities come after, so `className="rounded-none"` restyles a `dohc/ui` control.
+- An app's files can hold up to 250,000 distinct class-like words, and Tailwind can write up to 4 MiB of CSS for an app. Move generated text or large data out of the app's source files, or use fewer arbitrary values such as `p-[13px]`, if a build stops at either limit.
 
 ## Minimal example
 
@@ -132,7 +151,7 @@ const rows = useMemo(() => data?.flatMap((page) => page.rows) ?? [], [data]);
 
 ## Minimal `app.publish.json`
 
-`version` is the app level: the oldest dohc features the app needs. Set it to 2, the current level. An older dohc refuses the app and asks the person to update dohc instead of failing to build it. See [app level](workspace-file-versions.md#app-level).
+`version` is the app level: the oldest dohc features the app needs. Set it to 3, the current level. An older dohc refuses the app and asks the person to update dohc instead of failing to build it. See [app level](workspace-file-versions.md#app-level).
 
 `inputs` and `packageMap` are optional. When `inputs` is omitted, dohc includes the supported source files in the app folder and leaves out `app.publish.json`, `dataset.json`, co-located Collection schemas and operations, strict Collection subfolders, top-level `changes/` and `revisions/`, `collection.yaml`, `automations.yaml`, `package.json`, `dohc.json`, `tsconfig*.json`, `*.test.*`, `*.spec.*`, dotfiles, and `node_modules`. Relative script imports without extensions (for example `./Summary` or `./date.utils`) resolve unambiguously across `.tsx`, `.ts`, `.jsx`, `.js`, and `index.*`.
 
@@ -140,7 +159,7 @@ A Collection binding can name operations directly and omit `revision` and `revis
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "entryPath": "main.tsx",
   "dataset": {
     "kind": "dataset",
@@ -156,7 +175,7 @@ An app can bind between 1 and 16 Collections on the same host by replacing `data
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "entryPath": "main.tsx",
   "datasets": {
     "expenses": {
