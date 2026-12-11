@@ -51,7 +51,7 @@ const status: AccountStatus = {
         name: "Lisbon trip",
         canOpen: true,
         showOnPhone: true,
-        role: "owner",
+        role: demoMode === "read-only" ? "member" : "owner",
       },
     ],
     problem: null,

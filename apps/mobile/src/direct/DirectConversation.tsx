@@ -978,7 +978,7 @@ const DirectComposer = memo(function DirectComposer({
   staged: readonly DirectAttachment[];
   sending: boolean;
   uploading: boolean;
-  /** Sending is open apart from the field's text: writes on, nothing sending or uploading, not blocked. */
+  /** Sending is open apart from the field's text: nothing sending or uploading, not blocked. */
   ready: boolean;
   onRemoveStaged(attachmentId: string): void;
   onPickAttachments(): void;
