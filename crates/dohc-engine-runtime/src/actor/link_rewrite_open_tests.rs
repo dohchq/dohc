@@ -71,8 +71,18 @@ impl Fixture {
         doc
     }
     async fn type_document(&self, object: &str, text: &str) {
-        let doc = self.document(object).await;
-        let update = doc.richdoc_wikilinks_for_test(text).unwrap();
+        let update = self.document(object).await.richdoc_wikilinks_for_test(text);
+        self.append_local(object, update.unwrap()).await;
+    }
+    /// Type letters the editor keeps as plain text, as it does a `[[link]]`.
+    async fn type_letters(&self, object: &str, text: &str) {
+        let update = self
+            .document(object)
+            .await
+            .richdoc_plain_text_for_test(text);
+        self.append_local(object, update.unwrap()).await;
+    }
+    async fn append_local(&self, object: &str, update: Vec<u8>) {
         let key = DocKey::new(&self.ws, "main", object).unwrap();
         self.actor
             .run(move |store, cache| {
@@ -209,9 +219,9 @@ async fn rewrites_links_typed_into_an_open_page_before_they_are_saved() {
     let f = Fixture::new(0, 2).await;
     let (lease, _) = f.open_document("source-0000").await;
     let (other, _) = f.open_document("source-0001").await;
-    f.type_document("source-0000", "typed [[old]] and [it](old.md)")
+    f.type_letters("source-0000", "typed [[old]] and [it](old.md)")
         .await;
-    f.type_document("source-0001", "typed [[elsewhere]]").await;
+    f.type_letters("source-0001", "typed [[elsewhere]]").await;
     assert_eq!(f.text("source-0000.md").await, "no links");
     let result = f.pass("open-typed", Arc::new(NoFaults)).await.unwrap();
     assert_eq!(result["documents"], 1, "{result}");
@@ -314,6 +324,12 @@ async fn unmappable_open_inverse_is_not_restored_and_other_members_continue() {
         .unwrap();
     f.publish().await;
     let (lease, _) = f.open_document_with_elements("source-0000", false).await;
+    // An edit whose earlier part has not arrived leaves the page unmappable.
+    let doc = f.document("source-0000").await;
+    doc.apply(&doc.richdoc_plain_text_for_test("lost").unwrap())
+        .unwrap();
+    let later = doc.richdoc_plain_text_for_test("later").unwrap();
+    f.append_local("source-0000", later).await;
     let result = f.undo_open().await;
     let request = format!("{}-undo", f.ws);
     let reasons = f
@@ -340,9 +356,36 @@ async fn unmappable_open_inverse_is_not_restored_and_other_members_continue() {
     f.close().await;
     let result = result.unwrap();
     assert_eq!(result.not_restored, ["source-0000.md"]);
-    assert!(reasons.contains("wikilink element unavailable"));
+    assert!(
+        reasons.contains("document projection unavailable"),
+        "{reasons}"
+    );
     assert_eq!(restored, BODY);
     assert!(untouched.contains("[[new#part"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn open_inverse_restores_links_the_page_holds_as_letters() {
+    let f = Fixture::new(2, 2).await;
+    f.pass("letters-inverse", Arc::new(NoFaults)).await.unwrap();
+    f.publish().await;
+    let (lease, _) = f.open_document_with_elements("source-0000", false).await;
+    let result = f.undo_open().await.unwrap();
+    let projected = f
+        .document("source-0000")
+        .await
+        .project(ContentKind::Richdoc)
+        .unwrap()
+        .content;
+    let (open, other) = (
+        f.text("source-0000.md").await,
+        f.text("source-0001.md").await,
+    );
+    drop(lease);
+    f.close().await;
+    assert!(result.not_restored.is_empty());
+    assert_eq!((open.as_str(), other.as_str()), (BODY, BODY));
+    assert!(projected.contains("[[old#part"), "{projected}");
 }
 
 impl Fixture {

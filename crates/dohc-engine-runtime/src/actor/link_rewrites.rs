@@ -556,6 +556,9 @@ impl ActorHandle {
                         }
                     }
                     found
+                        .sources
+                        .sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+                    found
                 };
                 let written: HashSet<_> = members.iter().map(|m| m.object_id.as_str()).collect();
                 candidates.sources.retain(|(object, path)| {

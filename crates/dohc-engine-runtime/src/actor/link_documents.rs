@@ -64,6 +64,27 @@ pub(super) fn prepare_doc(
     {
         return Ok(None);
     }
+    let swapped: Vec<_> = changed
+        .iter()
+        .map(|(old, new)| (old.range.clone(), new.literal.clone()))
+        .collect();
+    // Only link targets change, however the note holds them.
+    let only_targets = crate::links::rewrite::replace(before, &swapped) == after;
+    let update = retarget(doc, before, after, &changed)
+        .or_else(|| only_targets.then(|| fold(doc, before, after)).flatten());
+    Ok(update.map(|update| Edit { marker, update }))
+}
+
+/// Point the note's link nodes at their new targets.
+fn retarget(
+    doc: &Ydoc,
+    before: &str,
+    after: &str,
+    changed: &[(
+        &crate::links::rewrite::Target,
+        &crate::links::rewrite::Target,
+    )],
+) -> Option<Vec<u8>> {
     let mut current = None;
     // Wikilink elements, then link marks, each by its ordinal in the note.
     let mut edits = [Vec::new(), Vec::new()];
@@ -81,7 +102,7 @@ pub(super) fn prepare_doc(
             doc.wikilink_spans()
         };
         let Ok((projection, spans)) = spans else {
-            return Ok(None);
+            return None;
         };
         if projection != before
             && !*current.get_or_insert_with(|| {
@@ -92,12 +113,10 @@ pub(super) fn prepare_doc(
                     .is_ok_and(|settled| settled.content == before)
             })
         {
-            return Ok(None);
+            return None;
         }
         let ranges: Vec<_> = spans.iter().map(|(r, _)| r.clone()).collect();
-        let Some(mapped) = crate::links::rewrite::map_ranges(&projection, before, &ranges) else {
-            return Ok(None);
-        };
+        let mapped = crate::links::rewrite::map_ranges(&projection, before, &ranges)?;
         for (old, new) in pairs {
             let matches: Vec<_> = mapped
                 .iter()
@@ -105,16 +124,40 @@ pub(super) fn prepare_doc(
                 .filter(|(range, _)| range.as_ref() == Some(&old.range))
                 .collect();
             let [(_, (_, ordinal))] = matches.as_slice() else {
-                return Ok(None);
+                return None;
             };
             edits[usize::from(markdown)].push((*ordinal, new.stored.clone()));
         }
     }
     let [wikilinks, hrefs] = &edits;
-    let Ok(update) = doc.stage_link_targets(after, wikilinks, hrefs) else {
-        return Ok(None);
+    doc.stage_link_targets(after, wikilinks, hrefs).ok()
+}
+
+/// Letters someone just typed, such as `[[old]]`, hold no link node to
+/// retarget, so fold the rewritten note in as an outside save folds.
+fn fold(doc: &Ydoc, before: &str, after: &str) -> Option<Vec<u8>> {
+    let copy = || {
+        let copy = Ydoc::wire();
+        copy.apply(&doc.encode_full_state()).ok().map(|()| copy)
     };
-    Ok(Some(Edit { marker, update }))
+    let shown = |doc: &Ydoc| {
+        let projection = doc.project(ContentKind::Richdoc).ok()?;
+        Some(
+            doc.preserved_markdown_source(&projection.content)
+                .unwrap_or(projection.content),
+        )
+    };
+    let staged = copy()?;
+    if staged.has_reader_source() || shown(&staged)? != before {
+        return None;
+    }
+    let update = staged
+        .fold_outside_save(ContentKind::Richdoc, after, Some(before))
+        .ok()?;
+    let check = copy()?;
+    check.apply(&update).ok()?;
+    (update.len() <= dohc_engine_collab::limits::MAX_YDOC_UPDATE_BYTES && shown(&check)? == after)
+        .then_some(update)
 }
 
 pub(super) fn append(

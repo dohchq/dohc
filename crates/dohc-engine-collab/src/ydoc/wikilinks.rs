@@ -134,6 +134,24 @@ impl Ydoc {
         self.richdoc_wikilinks_after_markdown_for_test("", markdown)
     }
 
+    /// Build one paragraph of plain letters, the way the editor holds a
+    /// `[[target]]` or `[label](target)` someone types.
+    pub fn richdoc_plain_text_for_test(&self, text: &str) -> Result<Vec<u8>, CollabError> {
+        assert!(!text.contains(['\n', '\r']));
+        self.stage_source_preserving_edit(&format!("{text}\n"), |staged| {
+            let body = staged.doc.get_or_insert_xml_fragment(ROOT_BODY);
+            let meta = staged.doc.get_or_insert_map(ROOT_META);
+            let mut txn = staged.doc.transact_mut();
+            meta.insert(&mut txn, "schemaVersion", Any::Number(1.0));
+            let len = body.len(&txn);
+            body.remove_range(&mut txn, 0, len);
+            let paragraph = body.insert(&mut txn, 0, XmlElementPrelim::empty("paragraph"));
+            let node = paragraph.insert(&mut txn, 0, XmlTextPrelim::new(""));
+            node.push(&mut txn, text);
+            Ok(())
+        })
+    }
+
     pub fn format_two_wikilinks_for_test(&self, markdown: &str) -> Result<Vec<u8>, CollabError> {
         self.stage_source_preserving_edit(markdown, |staged| {
             staged.rewrite_content_to_markdown(ContentKind::Richdoc, markdown)?;
