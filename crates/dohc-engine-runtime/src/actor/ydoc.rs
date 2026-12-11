@@ -3599,6 +3599,27 @@ pub(super) fn ydoc_settle_on_store(
     result
 }
 
+fn require_ordinary_settle(
+    conn: &rusqlite::Connection,
+    key: &DocKey,
+    restore_generation: Option<i64>,
+) -> Result<(), RuntimeError> {
+    dohc_engine_collab::owner_outbox::draft::require_ordinary_write(conn, key).map_err(|_| {
+        DomainError::InvalidInput {
+            reason: "owner-outbox-frozen",
+        }
+    })?;
+    dohc_engine_collab::live_update_application::require_restore_generation(
+        conn,
+        key,
+        restore_generation,
+    )
+    .map_err(|_| DomainError::InvalidInput {
+        reason: "live-restore-fenced",
+    })?;
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn ydoc_settle_attempt_on_store(
     store: &mut EngineStore,
@@ -4148,19 +4169,7 @@ fn ydoc_settle_attempt_on_store(
     let checkpoint_sha256 = hex_sha256(&doc.encode_full_state());
     let outcome = store.write_with(faults, |tx| -> Result<_, RuntimeError> {
         if live_audit.is_none() {
-            dohc_engine_collab::owner_outbox::draft::require_ordinary_write(tx, key).map_err(
-                |_| DomainError::InvalidInput {
-                    reason: "owner-outbox-frozen",
-                },
-            )?;
-            dohc_engine_collab::live_update_application::require_restore_generation(
-                tx,
-                key,
-                restore_generation,
-            )
-            .map_err(|_| DomainError::InvalidInput {
-                reason: "live-restore-fenced",
-            })?;
+            require_ordinary_settle(tx, key, restore_generation)?;
         }
         let current = select_snapshot_by_path_in_tx(tx, &key.workspace_id, &key.version_id, path)?;
         if current.binary_sha256.is_some() {
@@ -4749,6 +4758,10 @@ impl ActorHandle {
 #[cfg(test)]
 #[path = "markdown_hold_tests.rs"]
 mod markdown_hold_tests;
+
+#[cfg(test)]
+#[path = "ordinary_settle_tests.rs"]
+mod ordinary_settle_tests;
 
 pub(super) fn refresh_head_materialized_in(
     conn: &rusqlite::Connection,
