@@ -4117,9 +4117,21 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
     ),
   onWatcherBatch: (workspace, events) => {
     onWatcherBatch(workspace, events);
+    const attachmentId = workspace.attachmentId;
+    let capture: WorkspaceEngineCapture | null = null;
+    try {
+      capture = activity.engineCaptureFor(workspace.workspaceId, workspace.rootPath);
+    } catch {
+      // The workspace closed; it has no pages open.
+    }
     for (const event of events) {
-      if (event.operation !== "delete" || !workspace.attachmentId) continue;
-      const attachmentId = workspace.attachmentId;
+      // dohc marks the pages its own delete or move removes.
+      if (
+        event.operation !== "delete" ||
+        !attachmentId ||
+        capture?.removalInProgress(event.path) !== false
+      )
+        continue;
       // Only a file still gone when checked: an editor's replace-on-save is not a delete.
       void lstat(join(workspace.rootPath, event.path)).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT" || error.code === "ENOTDIR")

@@ -991,6 +991,9 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
           noteDeletedOutside() {
             // A shared view's host owns its files.
             if (owned.deleted || shared) return;
+            // With nothing unsaved, History holds the whole page. Unsaved
+            // edits keep the session, so Save it again can put the file back.
+            if (owned.isClean()) return owned.markDeleted();
             lastSaveState = "error";
             publish(() =>
               emit({ state: "error", seq: saveSeq.dirtySeq, saveFailure: { reason: "deleted" } }),

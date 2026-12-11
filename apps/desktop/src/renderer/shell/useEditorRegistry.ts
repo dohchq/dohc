@@ -30,6 +30,8 @@ export function useEditorRegistry(workspaceId: string, openTabs: readonly Workbe
   );
   const unsettledTabsRef = useRef(new WeakSet<WorkbenchTab>());
   const unsavedTabsRef = useRef(new WeakSet<WorkbenchTab>());
+  // Tabs whose last save failed, a subset of the unsaved ones.
+  const failedTabsRef = useRef(new WeakSet<WorkbenchTab>());
   const dirtyEpochsRef = useRef(new WeakMap<WorkbenchTab, number>());
   const settleListenersRef = useRef(new Set<() => void>());
   const [unsavedRevision, setUnsavedRevision] = useState(0);
@@ -80,6 +82,8 @@ export function useEditorRegistry(workspaceId: string, openTabs: readonly Workbe
             dirtyEpochsRef.current.set(tab, (dirtyEpochsRef.current.get(tab) ?? 0) + 1);
           }
           if (state.kind === "saving") return;
+          if (state.kind === "error") failedTabsRef.current.add(tab);
+          else failedTabsRef.current.delete(tab);
           const unsaved = state.kind === "error" || state.kind === "changed-on-disk";
           if (unsaved === unsavedTabsRef.current.has(tab)) return;
           if (unsaved) unsavedTabsRef.current.add(tab);
@@ -89,6 +93,7 @@ export function useEditorRegistry(workspaceId: string, openTabs: readonly Workbe
         registerDraftFlush: (flush) => {
           if (flush === null) {
             settle();
+            failedTabsRef.current.delete(tab);
             if (unsavedTabsRef.current.delete(tab)) setUnsavedRevision((revision) => revision + 1);
           }
           updateRegistration("flush", flush);
@@ -220,6 +225,10 @@ export function useEditorRegistry(workspaceId: string, openTabs: readonly Workbe
       new Set(openTabs.filter((tab) => unsettledTabsRef.current.has(tab)).map((tab) => tab.path)),
     [openTabs],
   );
+  const failedPaths = useCallback(
+    () => new Set(openTabs.filter((tab) => failedTabsRef.current.has(tab)).map((tab) => tab.path)),
+    [openTabs],
+  );
   const onTabSettled = useCallback((listener: () => void) => {
     settleListenersRef.current.add(listener);
     return () => {
@@ -231,6 +240,7 @@ export function useEditorRegistry(workspaceId: string, openTabs: readonly Workbe
     callbacksForEditor,
     dirtyPaths,
     unsettledPaths,
+    failedPaths,
     onTabSettled,
     hasDrafts,
     flushStableDrafts,

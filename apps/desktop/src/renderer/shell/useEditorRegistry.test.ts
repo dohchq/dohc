@@ -54,6 +54,20 @@ describe("editor registry", () => {
     expect(editor.registry().unsettledPaths().size).toBe(0);
   });
 
+  // A close asks first only for these: History holds a file changed outside dohc.
+  it("counts a tab as failed only while its last save failed", () => {
+    const editor = mountEditor();
+    editor.report({ kind: "error", ...problem });
+    expect(editor.registry().failedPaths()).toEqual(new Set(["a.md"]));
+    editor.report({ kind: "saving" });
+    expect(editor.registry().failedPaths()).toEqual(new Set(["a.md"]));
+    editor.report({ kind: "changed-on-disk", ...problem });
+    expect(editor.registry().failedPaths().size).toBe(0);
+    editor.report({ kind: "error", ...problem });
+    editor.unmount();
+    expect(editor.registry().failedPaths().size).toBe(0);
+  });
+
   it("flushes again when a new burst starts during the flush", async () => {
     const editor = mountEditor();
     editor.report({ kind: "saving" });

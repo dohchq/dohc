@@ -607,6 +607,8 @@ export interface WorkspaceEngineCapture {
   // Enqueues a settled watcher batch for engine capture. Synchronous and
   // non-throwing: the watcher's record chain never waits on the engine.
   observeFileEvents(events: readonly WatcherEvent[]): void;
+  // Whether a delete or move dohc started holds this path.
+  removalInProgress(path: string): boolean;
   resyncFileObservation(): Promise<void>;
   observationDrainFailed(): void;
   // Restarts daemon capture that stopped and publishes a healthy outcome
@@ -8623,6 +8625,10 @@ export function createWorkspaceEngineCapture(
 
     noteWriteDeferred(path) {
       if (!stopped && !shuttingDown) liveYDocSessions.get(path)?.takeOutsideWrite();
+    },
+
+    removalInProgress(path) {
+      return liveDocuments.removalOver(path) !== null;
     },
 
     observeFileEvents(events) {

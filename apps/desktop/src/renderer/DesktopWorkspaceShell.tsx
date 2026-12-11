@@ -1200,6 +1200,7 @@ function WorkspaceShell(props: {
     callbacksForEditor,
     dirtyPaths,
     unsettledPaths,
+    failedPaths,
     onTabSettled,
     hasDrafts,
     flushStableDrafts,
@@ -6426,8 +6427,8 @@ function WorkspaceShell(props: {
   // flip while typing). Capture the requested tab objects and their owners
   // before the flush: a reopened tab or a tab moved later must stay.
   const closedTabs = useRef<ClosedTabs[]>([]);
-  const dirtyPathsRef = useRef(dirtyPaths);
-  dirtyPathsRef.current = dirtyPaths;
+  const failedPathsRef = useRef(failedPaths);
+  failedPathsRef.current = failedPaths;
   // A close the person asked for (Reopen closed tab remembers those) of a
   // tab whose last save failed waits for their answer.
   const [unsavedClose, setUnsavedClose] = useState<{
@@ -6445,7 +6446,7 @@ function WorkspaceShell(props: {
       if (remember && !unsavedConfirmed) {
         const paths = [
           ...new Set(
-            targets.map(({ tab }) => tab.path).filter((path) => dirtyPathsRef.current.has(path)),
+            targets.map(({ tab }) => tab.path).filter((path) => failedPathsRef.current().has(path)),
           ),
         ];
         if (paths.length > 0) {
@@ -9887,6 +9888,7 @@ function WorkspaceShell(props: {
   const closeRecordHistory = recordHistory.close;
   useEffect(() => {
     if (!workspaceStopped) return;
+    setUnsavedClose(null);
     setNewFileOpen(false);
     setNewCollectionFolder(null);
     setRecoveryWorkspaceId(null);
