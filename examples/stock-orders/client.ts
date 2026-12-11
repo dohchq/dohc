@@ -54,14 +54,14 @@ export function connect() {
     },
     { once: true },
   );
-  const request = (body: object, transfer?: Transferable[]): Promise<any> =>
+  const request = (body: object, transfer?: Transferable[], timeoutMs = 90000): Promise<any> =>
     new Promise((resolve, reject) => {
       const id = crypto.randomUUID(),
         message = { id, ...body };
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(new Error("The response is unconfirmed. Try the same request again."));
-      }, 90000);
+      }, timeoutMs);
       pending.set(id, { message, transfer, resolve, reject, timer });
       if (port) {
         if (transfer?.length) port.postMessage(message, transfer);
@@ -85,6 +85,8 @@ export function connect() {
             idempotencyKey: key,
           },
           [bytes],
+          // Its bytes also get 128 KiB/s, the slowest rate dohc allows an upload.
+          90000 + Math.ceil(bytes.byteLength / 131.072),
         )
       ).file;
     },

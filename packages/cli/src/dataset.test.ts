@@ -453,6 +453,13 @@ describe("runDesktopDataset", () => {
     expect(refused.error?.issues[0]?.message).toBe(
       `Collection file exceeded its limit of 20971520 bytes. It used ${over} bytes.`,
     );
+    const tooLong = DatasetRequest.safeParse({
+      ...upload,
+      bytesBase64: "A".repeat(((over + 3) / 3) * 4),
+    });
+    expect(tooLong.error?.issues.map(({ message }) => message)).toEqual([
+      `Collection file exceeded its limit of 20971520 bytes. It used at least ${over + 3} bytes.`,
+    ]);
     for (const bytesBase64 of ["A", "AA==\n", "AB==", "AAB=", "-_==", "===="])
       expect(DatasetRequest.safeParse({ ...upload, bytesBase64 }).success).toBe(false);
     const bytes = new Uint8Array(over);

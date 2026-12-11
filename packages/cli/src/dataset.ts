@@ -79,27 +79,27 @@ export const DATASET_CLI_FILE_BYTES = 20 * 1024 * 1024;
 const cliFileLimit = (byteLength: number, partial = false) =>
   appBackendLimit("Collection file", DATASET_CLI_FILE_BYTES, byteLength, "bytes", partial);
 const BASE64_DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const fileBytes = z.string().superRefine((value, context) => {
-  if (value.length > Math.ceil(DATASET_CLI_FILE_BYTES / 3) * 4) {
-    context.addIssue({
-      code: "custom",
-      message: cliFileLimit(Math.floor((value.length * 3) / 4), true),
-    });
-    return;
-  }
-  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
-  const last = value ? BASE64_DIGITS.indexOf(value[value.length - padding - 1]!) : 0;
-  if (
-    value.length % 4 !== 0 ||
-    !/^[A-Za-z0-9+/]*={0,2}$/.test(value) ||
-    last < 0 ||
-    (padding === 2 && (last & 15) !== 0) ||
-    (padding === 1 && (last & 3) !== 0)
-  )
-    context.addIssue({ code: "custom", message: "Invalid Collection file base64." });
-  else if ((value.length / 4) * 3 - padding > DATASET_CLI_FILE_BYTES)
-    context.addIssue({ code: "custom", message: cliFileLimit((value.length / 4) * 3 - padding) });
-});
+// The max length also tells MCP clients the limit in the tool schema.
+const fileBytes = z
+  .string()
+  .max(Math.ceil(DATASET_CLI_FILE_BYTES / 3) * 4, {
+    abort: true,
+    error: (issue) => cliFileLimit(Math.floor(((issue.input as string).length * 3) / 4), true),
+  })
+  .superRefine((value, context) => {
+    const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+    const last = value ? BASE64_DIGITS.indexOf(value[value.length - padding - 1]!) : 0;
+    if (
+      value.length % 4 !== 0 ||
+      !/^[A-Za-z0-9+/]*={0,2}$/.test(value) ||
+      last < 0 ||
+      (padding === 2 && (last & 15) !== 0) ||
+      (padding === 1 && (last & 3) !== 0)
+    )
+      context.addIssue({ code: "custom", message: "Invalid Collection file base64." });
+    else if ((value.length / 4) * 3 - padding > DATASET_CLI_FILE_BYTES)
+      context.addIssue({ code: "custom", message: cliFileLimit((value.length / 4) * 3 - padding) });
+  });
 const inputJson = (profile?: "bulk") =>
   z.unknown().transform((value, context) => {
     try {
