@@ -459,6 +459,29 @@ async fn a_target_edit_refuses_the_whole_undo_without_changes() {
     f.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_rewrites_relative_markdown_links_and_undo_restores_them() {
+    let f = Fixture::new(1, 1).await;
+    let nested = "[up](../old.md#part \"Old\") [web](https://example.com/old.md)\n";
+    std::fs::create_dir_all(f.root.join("notes")).unwrap();
+    f.edit("nested", "notes/sub.md", nested).await;
+    let result = f.pass("markdown", Arc::new(NoFaults)).await.unwrap();
+    assert_eq!((&result["documents"], &result["links"]), (&json!(2), &json!(4)));
+    assert_eq!(
+        f.text("source-0000.md").await,
+        "[[new#part|label]] [[./new.md]] [old](new.md)\n"
+    );
+    assert_eq!(
+        f.text("notes/sub.md").await,
+        "[up](../new.md#part \"Old\") [web](https://example.com/old.md)\n"
+    );
+    f.publish().await;
+    f.undo().await.unwrap();
+    assert_eq!(f.text("source-0000.md").await, BODY);
+    assert_eq!(f.text("notes/sub.md").await, nested);
+    f.close().await;
+}
+
 struct CrashNth {
     point: FaultPoint,
     nth: usize,
@@ -547,7 +570,7 @@ async fn crashes_keep_the_write_and_request_progress_atomic_and_resume_once() {
         );
         let result = f.pass("crash-rewrite", Arc::new(NoFaults)).await.unwrap();
         assert_eq!(result["documents"], 3);
-        assert_eq!(result["links"], 6);
+        assert_eq!(result["links"], 9);
         assert_eq!(
             f.pass("crash-rewrite", Arc::new(NoFaults)).await.unwrap(),
             result

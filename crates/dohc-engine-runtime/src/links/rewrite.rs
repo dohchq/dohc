@@ -440,8 +440,108 @@ mod tests {
             &after,
         )
         .unwrap();
-        assert_eq!(count, 1);
-        assert_eq!(text, "[[old]] [[new#part|label]] [old](a/old.md)");
+        assert_eq!(count, 2);
+        assert_eq!(text, "[[old]] [[new#part|label]] [old](new.md)");
+    }
+
+    fn renamed(paths: &[&str], old: &str, new: &str) -> (Resolver, Resolver) {
+        let before = Resolver::new(paths.iter().map(|p| (*p).to_owned()));
+        let after = Resolver::new(
+            paths
+                .iter()
+                .map(|p| if *p == old { new } else { p })
+                .map(str::to_owned),
+        );
+        (before, after)
+    }
+
+    #[test]
+    fn forward_rewrites_relative_markdown_links_and_leaves_others() {
+        let paths = ["plan.md", "other.md", "home.md", "notes/sub.md"];
+        let (before, after) = renamed(&paths, "plan.md", "roadmap.md");
+        let home = "[the plan](plan.md) [[plan]] [goals](plan.md#goals \"The plan\") \
+            [root](/plan.md) [bare](plan) [web](https://example.com/plan.md) \
+            [mail](mailto:plan.md) [other](other.md) ![image](plan.md)";
+        assert_eq!(
+            forward(home, "home.md", "plan.md", "roadmap.md", &before, &after).unwrap(),
+            (
+                "[the plan](roadmap.md) [[roadmap]] [goals](roadmap.md#goals \"The plan\") \
+                 [root](/roadmap.md) [bare](roadmap) [web](https://example.com/plan.md) \
+                 [mail](mailto:plan.md) [other](other.md) ![image](plan.md)"
+                    .to_owned(),
+                5
+            )
+        );
+        let sub = "[up](../plan.md) [missing](./plan.md) [same](plan.md)";
+        assert_eq!(
+            forward(sub, "notes/sub.md", "plan.md", "roadmap.md", &before, &after).unwrap(),
+            (
+                "[up](../roadmap.md) [missing](./plan.md) [same](plan.md)".to_owned(),
+                1
+            )
+        );
+    }
+
+    #[test]
+    fn forward_keeps_each_markdown_destination_spelling() {
+        let paths = ["My Plan.md", "home.md", "notes/sub.md"];
+        let (before, after) = renamed(&paths, "My Plan.md", "docs/My Roadmap.md");
+        let home = "[a](My%20Plan.md) [b](<My Plan.md>) [c](./My%20Plan.md#part) [d](<My Plan.md> \"T\")";
+        assert_eq!(
+            forward(
+                home,
+                "home.md",
+                "My Plan.md",
+                "docs/My Roadmap.md",
+                &before,
+                &after
+            )
+            .unwrap(),
+            (
+                "[a](docs/My%20Roadmap.md) [b](<docs/My Roadmap.md>) \
+                 [c](./docs/My%20Roadmap.md#part) [d](<docs/My Roadmap.md> \"T\")"
+                    .to_owned(),
+                4
+            )
+        );
+        let sub = "[a](../My%20Plan.md)";
+        assert_eq!(
+            forward(
+                sub,
+                "notes/sub.md",
+                "My Plan.md",
+                "docs/My Roadmap.md",
+                &before,
+                &after
+            )
+            .unwrap(),
+            ("[a](../docs/My%20Roadmap.md)".to_owned(), 1)
+        );
+        // A bare destination gains percent escapes when the new name needs them.
+        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "My (Plan) #2.md");
+        assert_eq!(
+            forward(
+                "[a](plan.md)",
+                "home.md",
+                "plan.md",
+                "My (Plan) #2.md",
+                &before,
+                &after
+            )
+            .unwrap(),
+            ("[a](My%20%28Plan%29%20%232.md)".to_owned(), 1)
+        );
+    }
+
+    #[test]
+    fn inverse_restores_a_rewritten_markdown_link_only() {
+        let before = "[a](My%20Plan.md) tail";
+        let after = "[a](My%20Roadmap.md) tail";
+        let head = "typed [a](My%20Roadmap.md) tail [b](My%20Roadmap.md)";
+        assert_eq!(
+            inverse(before, after, head).unwrap(),
+            "typed [a](My%20Plan.md) tail [b](My%20Roadmap.md)"
+        );
     }
 
     #[test]
