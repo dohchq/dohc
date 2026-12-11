@@ -22,6 +22,7 @@ import {
   SHARE_DISCUSSION_NAME_CODE_POINT_LIMIT,
 } from "@dohc/security-contract/share-discussion";
 import { PERSONAL_AGENT_JOINED_NOTE as JOINED_NOTE } from "@dohc/security-contract/workspace-members";
+import { accountWords } from "@dohc/interface-words/account";
 import {
   PERSONAL_AGENT_REACH_LIMIT,
   type PersonalAgent,
@@ -49,29 +50,23 @@ import { HueControl } from "./SettingRow";
 
 type Reach = "none" | PersonalAgentLevel;
 
-export const NAME_TAKEN = "Another agent has this name.";
+export const NAME_TAKEN = accountWords.agentNameTaken;
 
-const REACH_OPTIONS = [
-  { value: "none", label: "None" },
-  { value: "view", label: "View" },
-  { value: "comment", label: "Comment" },
-  { value: "edit", label: "Edit" },
-] as const;
+const LEVELS = accountWords.agentReachLevels;
+const REACH_OPTIONS = (["none", "view", "comment", "edit"] as const).map((value) => ({
+  value,
+  label: LEVELS[value],
+}));
 
 const REACH_SHOWN = {
-  none: { icon: Minus, label: "None" },
-  view: { icon: Eye, label: "View" },
-  comment: { icon: MessageSquare, label: "Comment" },
-  edit: { icon: Pencil, label: "Edit" },
+  none: { icon: Minus, label: LEVELS.none },
+  view: { icon: Eye, label: LEVELS.view },
+  comment: { icon: MessageSquare, label: LEVELS.comment },
+  edit: { icon: Pencil, label: LEVELS.edit },
 } as const;
 
-const REACH_MEANINGS =
-  "View reads files and chats. Comment also posts in chats and Comments. " +
-  "Edit also changes Collections, and pages you have opened in dohc where the server hosts them, but no other files.";
-
-function outsideDohcWords(agentName: string): string {
-  return `${agentName} runs outside dohc. dohc limits what it reaches here, not what it does elsewhere.`;
-}
+const REACH_MEANINGS = accountWords.agentReachMeanings;
+const outsideDohcWords = accountWords.agentOutsideDohc;
 
 // A joined row offers no Edit. The roster gives no member's level, so it
 // offers Comment even to a member who holds only View.
@@ -163,8 +158,8 @@ export function personalNameProblem(
   const name = normalizeShareDiscussionDisplayName(value);
   if (!name.ok)
     return name.reason === "empty"
-      ? "Enter an agent name."
-      : `Use ${SHARE_DISCUSSION_NAME_CODE_POINT_LIMIT} characters or fewer.`;
+      ? accountWords.agentNameEmpty
+      : accountWords.agentNameTooLong(SHARE_DISCUSSION_NAME_CODE_POINT_LIMIT);
   return taken(name.value) ? NAME_TAKEN : null;
 }
 
@@ -242,7 +237,7 @@ export function PersonalReachSheet(props: {
     if (saving) return;
     if (draft.revision !== roster.revision && draft.choices.size > 0) {
       setDraft({ revision: roster.revision, choices: NO_CHOICES });
-      setFailure(`What ${agent.name} can reach changed. Check it and save again.`);
+      setFailure(accountWords.agentReachChanged(agent.name));
       return;
     }
     // The sheet saves what each row shows. A workspace whose membership ended
@@ -256,7 +251,7 @@ export function PersonalReachSheet(props: {
       ...agent.reach.filter((entry) => !shown.has(entry.workspaceId)),
     ];
     if (reach.length > PERSONAL_AGENT_REACH_LIMIT) {
-      setFailure(`Choose up to ${PERSONAL_AGENT_REACH_LIMIT} workspaces.`);
+      setFailure(accountWords.agentReachLimit(PERSONAL_AGENT_REACH_LIMIT));
       return;
     }
     setSaving(true);
@@ -294,7 +289,7 @@ export function PersonalReachSheet(props: {
         </h2>
         {listed.length === 0 ? (
           <p className="m-0 text-[13px] text-muted">
-            Sync a workspace to {props.account.host} to let {agent.name} reach it.
+            {accountWords.agentNoReachable(props.account.host, agent.name)}
           </p>
         ) : (
           <div className="flex flex-col gap-2">
@@ -312,7 +307,7 @@ export function PersonalReachSheet(props: {
                     <RoleMark role={workspace.role} />
                     <span className="ml-auto shrink-0">
                       <SegmentedControl
-                        label={`What ${agent.name} can do in ${name}`}
+                        label={accountWords.agentLevelIn(agent.name, name)}
                         testId={`personal-agent-reach-${workspace.workspaceId}`}
                         value={levelOf(workspace)}
                         options={workspace.role === "owner" ? REACH_OPTIONS : JOINED_REACH_OPTIONS}
@@ -530,7 +525,7 @@ export function PersonalAgentPage(props: {
         <PageRow icon={<Palette size={14} />} label="Color" wrap>
           <span className="ml-auto">
             <HueControl
-              label={`Color of ${agent.name}`}
+              label={accountWords.agentColorLabel(agent.name)}
               shape="agent"
               value={agent.hue}
               onChange={(hue) =>
@@ -560,7 +555,7 @@ export function PersonalAgentPage(props: {
           </div>
           {listed.length === 0 ? (
             <p className="m-0 mb-1.5 text-[12px] text-muted">
-              Sync a workspace to {account.host} to let {agent.name} reach it.
+              {accountWords.agentNoReachable(account.host, agent.name)}
             </p>
           ) : null}
           {listed.length + ended.length > 0 ? (
@@ -597,20 +592,20 @@ export function PersonalAgentPage(props: {
                         data-testid="personal-agent-reach-ended-note"
                         className="text-[12px] text-muted"
                       >
-                        Reaches nothing here. If you rejoin, choose its reach again.
+                        {accountWords.agentEndedReach}
                       </span>
                     </span>
                     <span className={VALUE}>
                       <span className="inline-flex shrink-0 items-center gap-1">
                         <UserX size={12} aria-hidden />
-                        Membership ended
+                        {accountWords.agentMembershipEnded}
                       </span>
                       <SecondaryButton
                         size="row"
                         className={FOCUS_RING}
                         data-testid="personal-agent-reach-remove"
                         data-workspace-id={workspace.workspaceId}
-                        aria-label={`Remove ${name} from what ${agent.name} can reach`}
+                        aria-label={accountWords.removeFromReach(name, agent.name)}
                         disabled={removing !== null}
                         onFocus={() => (focusedRemove.current = workspace.workspaceId)}
                         onKeyDown={() => (keyed.current = true)}

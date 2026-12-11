@@ -223,7 +223,7 @@ export function devicePage(state: DeviceState): string {
       data: { "user-code": state.userCode, "device-kind": state.deviceKind },
       main: `<h1>Connect this ${device} to dohc?</h1>
 <p class="code">${escapeHtml(state.userCode)}</p>
-<p>Connect the ${device} showing this code as <span class="meta">${escapeHtml(state.email)}</span>. ${phone ? "It can read the workspaces you show on your phone, write in their chats, and sign out your other devices and agents." : "It can read and change your workspaces."}</p>
+<p>Connect the ${device} showing this code as <span class="meta">${escapeHtml(state.email)}</span>. ${phone ? "It can read the workspaces you show on your phone, write in their chats, sign out your other devices, and manage your agents." : "It can read and change your workspaces."}</p>
 <p>Only approve this if you just started signing in on your ${device}.</p>
 <div class="actions" id="actions">
 <button type="button" id="deny" class="secondary">Deny</button>

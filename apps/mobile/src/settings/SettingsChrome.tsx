@@ -145,25 +145,51 @@ type RowProps = {
   detail?: string;
   secondDetail?: string;
   trailing?: ReactNode;
+  /** Opens the row's own page or sheet from its lead and words, apart from its trailing control. */
+  onPress?(): void;
 };
 
 export function SettingsRow(props: RowProps) {
   const theme = useTheme();
   const roomy = useAccessibilityTextSize();
+  const main = [styles.rowMain, roomy ? styles.stretch : styles.fill];
+  const words = (
+    <>
+      {props.lead}
+      <View style={styles.rowText}>
+        <Text style={[styles.title, { color: theme.ink }]}>{props.title}</Text>
+        {props.detail ? (
+          <Text style={[styles.detail, { color: theme.muted }]}>{props.detail}</Text>
+        ) : null}
+        {props.secondDetail ? (
+          <Text style={[styles.secondDetail, { color: theme.muted }]}>{props.secondDetail}</Text>
+        ) : null}
+      </View>
+    </>
+  );
   return (
     <View style={[styles.row, roomy && styles.roomyRow]}>
-      <View style={[styles.rowMain, roomy ? styles.stretch : styles.fill]}>
-        {props.lead}
-        <View style={styles.rowText}>
-          <Text style={[styles.title, { color: theme.ink }]}>{props.title}</Text>
-          {props.detail ? (
-            <Text style={[styles.detail, { color: theme.muted }]}>{props.detail}</Text>
-          ) : null}
-          {props.secondDetail ? (
-            <Text style={[styles.secondDetail, { color: theme.muted }]}>{props.secondDetail}</Text>
-          ) : null}
-        </View>
-      </View>
+      {props.onPress ? (
+        <Pressable
+          onPress={props.onPress}
+          accessibilityRole="button"
+          android_ripple={ripple(theme)}
+          style={({ pressed }) => [...main, styles.pressMain, pressFill(theme, pressed)]}
+        >
+          {words}
+          <View {...decorative}>
+            <SymbolView
+              name="chevron.right"
+              size={13}
+              weight="semibold"
+              tintColor={theme.subtle}
+              fallback={symbolFallback("chevron.right", 13, theme.subtle)}
+            />
+          </View>
+        </Pressable>
+      ) : (
+        <View style={main}>{words}</View>
+      )}
       {props.trailing}
     </View>
   );
@@ -278,6 +304,7 @@ const styles = StyleSheet.create({
   },
   roomyRow: { flexDirection: "column", alignItems: "flex-start" },
   rowMain: { flexDirection: "row", alignItems: "center", gap: 12 },
+  pressMain: { minHeight: TOUCH, borderRadius: 8, overflow: "hidden" },
   linkTextRow: {
     flex: 1,
     flexDirection: "row",

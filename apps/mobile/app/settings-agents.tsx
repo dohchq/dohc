@@ -1,4 +1,5 @@
 import { accountWords } from "@dohc/interface-words/account";
+import { useState } from "react";
 import { ScrollView } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSignIn } from "../src/account/AccountProvider";
@@ -9,9 +10,11 @@ import { signedInOnly } from "../src/sampleOnly";
 import {
   changeAgent,
   listAgents,
+  type AgentChange,
   type PersonalAgent,
   type PersonalRoster,
 } from "../src/server/api";
+import { AgentEditor } from "../src/settings/AgentEditor";
 import { serverName } from "../src/server/origin";
 import {
   SettingsGroup,
@@ -32,7 +35,9 @@ const AGENT_ACTIONS = {
 const reachOf = (agent: PersonalAgent, roster: PersonalRoster) =>
   accountWords.agentReach(
     agent.reach.map(
-      (workspaceId) => roster.workspaceNames.get(workspaceId) ?? accountWords.unnamedWorkspace,
+      ({ workspaceId }) =>
+        roster.workspaces.find((workspace) => workspace.workspaceId === workspaceId)?.name ??
+        accountWords.unnamedWorkspace,
     ),
   );
 
@@ -43,6 +48,17 @@ function AgentsScreen() {
   const server = serverName(signIn.origin);
   const agents = useServerList(signIn, listAgents);
   const { pending, act } = useRowPending(signIn);
+  const [editing, setEditing] = useState<string | null>(null);
+
+  // Applies the server's answer: the agent as it stored it, and the roster's revision after.
+  const apply = async (agentId: string, change: AgentChange) => {
+    const changed = await changeAgent(signIn.client, agentId, change);
+    agents.update((roster) => ({
+      ...roster,
+      revision: changed.revision,
+      agents: roster.agents.map((entry) => (entry.agentId === agentId ? changed.agent : entry)),
+    }));
+  };
 
   const changeStatus = (agent: PersonalAgent, change: "sign-out" | "remove" | "restore") =>
     act(agent.agentId, async () => {
@@ -57,17 +73,14 @@ function AgentsScreen() {
           !signIn.isCurrent())
       )
         return;
-      await changeAgent(signIn.client, agent.agentId, change).then(
-        (status) =>
-          agents.update((roster) => ({
-            ...roster,
-            agents: roster.agents.map((entry) =>
-              entry.agentId === agent.agentId ? { ...entry, status } : entry,
-            ),
-          })),
-        agents.fail,
-      );
+      await apply(agent.agentId, { kind: change }).catch(agents.fail);
     });
+
+  // The editor sits beside the list, not in it, so it outlives a list that reads again behind it.
+  const roster = agents.load.status === "ready" ? agents.load.value : null;
+  const edited = roster?.agents.find(
+    (agent) => agent.agentId === editing && agent.status !== "removed",
+  );
 
   return (
     <ScrollView
@@ -96,6 +109,10 @@ function AgentsScreen() {
                     title={agent.name}
                     detail={status}
                     secondDetail={reachOf(agent, roster)}
+                    // A removed agent takes no change but Restore.
+                    onPress={
+                      agent.status === "removed" ? undefined : () => setEditing(agent.agentId)
+                    }
                     trailing={
                       <ActionPill
                         label={action.label}
@@ -112,6 +129,17 @@ function AgentsScreen() {
           </SettingsGroup>
         )}
       </SettingsLoaded>
+      {roster && edited ? (
+        <AgentEditor
+          key={edited.agentId}
+          agent={edited}
+          roster={roster}
+          server={server}
+          apply={apply}
+          reload={agents.reload}
+          onClose={() => setEditing(null)}
+        />
+      ) : null}
     </ScrollView>
   );
 }
