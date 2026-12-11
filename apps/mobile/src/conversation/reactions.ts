@@ -9,24 +9,33 @@ import type { Message, Reaction, ReactionMark } from "./types";
 // and a repeated tap is never a toggle on the wire. A refused one, or one whose message is gone, changes nothing, so
 // the server's state shows again, and it stays listed with what can be done.
 
-/** The server's reactions to a message, one per emoji in the order first given, with the account's own marked. */
+/**
+ * The server's reactions to a message, one per emoji in the order first given, with the account's own marked and who
+ * reacted named once each.
+ */
 export function confirmedReactions(
   reactions: readonly ChatReaction[],
   accountId: string,
 ): Reaction[] {
-  const byEmoji = new Map<string, { count: number; mine: boolean }>();
+  const byEmoji = new Map<string, { count: number; mine: boolean; authors: Map<string, string> }>();
   for (const reaction of reactions) {
     const emoji = emojiKey(reaction.emoji);
-    const entry = byEmoji.get(emoji) ?? { count: 0, mine: false };
-    byEmoji.set(emoji, {
-      count: entry.count + 1,
-      mine: entry.mine || (reaction.authorKind === "human" && reaction.authorId === accountId),
-    });
+    let entry = byEmoji.get(emoji);
+    if (!entry) {
+      entry = { count: 0, mine: false, authors: new Map() };
+      byEmoji.set(emoji, entry);
+    }
+    entry.count += 1;
+    entry.mine ||= reaction.authorKind === "human" && reaction.authorId === accountId;
+    const name = reaction.authorName.trim();
+    const actor = `${reaction.authorKind}:${reaction.authorId}`;
+    if (name !== "" && !entry.authors.has(actor)) entry.authors.set(actor, name);
   }
-  return [...byEmoji].map(([emoji, { count, mine }]) => ({
+  return [...byEmoji].map(([emoji, { count, mine, authors }]) => ({
     emoji,
     count,
     ...(mine ? { mine } : {}),
+    ...(authors.size > 0 ? { authors: [...authors.values()] } : {}),
   }));
 }
 
@@ -110,7 +119,12 @@ export function withLocalReactions(
   const reactions: Reaction[] = [];
   const seen = new Set<string>();
   // A removal that isn't settled keeps its chip, at no reactions and pending, so it still shows it's on its way.
-  const shown = (emoji: string, others: number, local: { mine: boolean; pending: boolean }) => {
+  const shown = (
+    emoji: string,
+    others: number,
+    local: { mine: boolean; pending: boolean },
+    authors?: readonly string[],
+  ) => {
     const count = others + (local.mine ? 1 : 0);
     if (count > 0 || local.pending)
       reactions.push({
@@ -118,13 +132,14 @@ export function withLocalReactions(
         count,
         ...(local.mine ? { mine: true } : {}),
         ...(local.pending ? { pending: true } : {}),
+        ...(authors?.length ? { authors } : {}),
       });
   };
   for (const reaction of confirmed) {
     const emoji = emojiKey(reaction.emoji);
     seen.add(emoji);
     const local = latest.get(emoji);
-    if (local) shown(emoji, reaction.count - (reaction.mine ? 1 : 0), local);
+    if (local) shown(emoji, reaction.count - (reaction.mine ? 1 : 0), local, reaction.authors);
     else reactions.push(reaction);
   }
   for (const [emoji, local] of latest) if (!seen.has(emoji)) shown(emoji, 0, local);

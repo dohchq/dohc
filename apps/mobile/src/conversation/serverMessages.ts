@@ -6,7 +6,13 @@ import { accountDisplayNameOf } from "@dohc/security-contract/share-discussion";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { accountAuthorName } from "@dohc/workspace-contracts/names";
 import { postText } from "@dohc/workspace-contracts/post-text";
-import type { ChatMessage } from "../server/workspaceReads";
+import type {
+  ChatAttachment,
+  ChatMessage,
+  GroupStream,
+  StreamItem,
+  StreamPosition,
+} from "../server/workspaceReads";
 import { decisionOf, type Shown } from "./decisionAnswers";
 import type { PhoneMention } from "./mentionDraft";
 import type { LocalRow } from "./outboxMessages";
@@ -17,6 +23,8 @@ import type { Author, Message, Segment } from "./types";
 
 export type ConversationItem =
   | { readonly type: "day"; readonly key: string; readonly label: string }
+  /** The line above the first message the reader hadn't read when the conversation opened. */
+  | { readonly type: "unread"; readonly key: string; readonly count: number }
   | {
       readonly type: "message";
       readonly key: string;
@@ -140,6 +148,7 @@ function drawnMessage(
       authorUserId: entry.authorUserId,
     },
     body: [{ text: entry.body }],
+    ...(entry.attachments.length > 0 ? { attachments: entry.attachments } : {}),
     ...(replies
       ? { replies: { count: replies.count, last: timeOf(replies.lastMs), people: [] } }
       : {}),
@@ -176,10 +185,19 @@ export function localMessage(row: LocalRow, you: Author): Message {
 
 /**
  * `body` with each `@handle` that names one of `candidates` drawn as a mention, and each file link drawn as its file,
- * as the desktop's chat draws them.
+ * as the desktop's chat draws them. A file link the message attached keeps its file's object, so it still opens the
+ * file after a rename.
  */
-export function bodySegments(body: string, candidates: readonly PhoneMention[]): Segment[] {
+export function bodySegments(
+  body: string,
+  candidates: readonly PhoneMention[],
+  attachments: readonly ChatAttachment[] = [],
+): Segment[] {
   const { files } = scanChatLinks(body);
+  const objects = attachedObjects(
+    files.map((file) => file.path),
+    attachments,
+  );
   const marks = [
     ...chatMentions(body, candidates, files).map(({ start, end, candidate }) => ({
       start,
@@ -195,6 +213,7 @@ export function bodySegments(body: string, candidates: readonly PhoneMention[]):
       segment: {
         file: file.path,
         ...(file.headingAnchor ? { heading: file.headingAnchor } : {}),
+        ...(objects.has(file.path) ? { objectId: objects.get(file.path)! } : {}),
       },
     })),
   ].sort((a, b) => a.start - b.start);
@@ -209,19 +228,53 @@ export function bodySegments(body: string, candidates: readonly PhoneMention[]):
   return segments;
 }
 
+/**
+ * Each linked path's attached object, as the desktop resolves file mentions (chatFileMentions.ts): an attachment sent
+ * at that exact path first, then one at the path without its edge spaces. Each attachment names one path.
+ */
+function attachedObjects(
+  paths: readonly string[],
+  attachments: readonly ChatAttachment[],
+): ReadonlyMap<string, string> {
+  const objects = new Map<string, string>();
+  if (attachments.length === 0) return objects;
+  const unused = attachments.filter(
+    (attachment): attachment is { objectId: string; pathHint: string } =>
+      attachment.objectId !== null && attachment.pathHint !== null,
+  );
+  const unique = [...new Set(paths)];
+  const assign = (match: (path: string, hint: string) => boolean) => {
+    for (const path of unique) {
+      if (objects.has(path)) continue;
+      const index = unused.findIndex((attachment) => match(path, attachment.pathHint));
+      if (index < 0) continue;
+      objects.set(path, unused[index]!.objectId);
+      unused.splice(index, 1);
+    }
+  };
+  assign((path, hint) => hint === path);
+  assign((path, hint) => path.trim() !== path && hint === path.trim());
+  return objects;
+}
+
 /** The message with its mentions of `candidates` and its files drawn, or the same message when its text has none. */
 export function withLinks(message: Message, candidates: readonly PhoneMention[]): Message {
-  const body = linked(message.body, candidates);
-  const title = message.title && linked(message.title, candidates);
+  const attachments = message.attachments ?? [];
+  const body = linked(message.body, candidates, attachments);
+  const title = message.title && linked(message.title, candidates, attachments);
   return body === message.body && title === message.title
     ? message
     : { ...message, body, ...(title ? { title } : {}) };
 }
 
-function linked(segments: readonly Segment[], candidates: readonly PhoneMention[]) {
+function linked(
+  segments: readonly Segment[],
+  candidates: readonly PhoneMention[],
+  attachments: readonly ChatAttachment[],
+) {
   const [only] = segments;
   if (segments.length !== 1 || only === undefined || !("text" in only)) return segments;
-  const drawn = bodySegments(only.text, candidates);
+  const drawn = bodySegments(only.text, candidates, attachments);
   return drawn.some((segment) => !("text" in segment)) ? drawn : segments;
 }
 
@@ -238,11 +291,13 @@ const drawsAsPicture = (path: string) =>
 export interface LinkedFile {
   readonly path: string;
   readonly heading?: string;
+  /** The attached file's object, which finds its current path after a rename. */
+  readonly objectId?: string;
 }
 
 type Block =
   | { readonly kind: "words"; readonly segments: readonly Segment[] }
-  | { readonly kind: "picture"; readonly path: string }
+  | { readonly kind: "picture"; readonly path: string; readonly objectId?: string }
   | { readonly kind: "files"; readonly files: readonly LinkedFile[] };
 
 const isPicture = (segment: Segment) =>
@@ -303,10 +358,18 @@ export function bodyBlocks(segments: readonly Segment[]): Block[] {
     for (const segment of line) {
       if ("file" in segment && isPicture(segment)) {
         flush();
-        blocks.push({ kind: "picture", path: segment.file });
+        blocks.push({
+          kind: "picture",
+          path: segment.file,
+          ...(segment.objectId ? { objectId: segment.objectId } : {}),
+        });
       } else if (onlyFiles) {
         if ("file" in segment)
-          addFile({ path: segment.file, ...(segment.heading ? { heading: segment.heading } : {}) });
+          addFile({
+            path: segment.file,
+            ...(segment.heading ? { heading: segment.heading } : {}),
+            ...(segment.objectId ? { objectId: segment.objectId } : {}),
+          });
       } else words.push(segment);
     }
   }
@@ -319,11 +382,198 @@ const dayKey = (ms: number) => {
   return date.getFullYear() * 10_000 + date.getMonth() * 100 + date.getDate();
 };
 
-/** The server's messages under their days, then the messages only this phone has, each with its own byline. */
+export interface Unread {
+  readonly firstId: string;
+  readonly count: number;
+}
+
+const itemPosition = (item: StreamItem): StreamPosition =>
+  item.position ?? {
+    createdAtMs: item.message.createdAtMs,
+    lane: item.lane,
+    id: item.lane === "posts" ? item.message.threadId : item.message.id,
+  };
+
+function compareStreamPosition(left: StreamPosition, right: StreamPosition): number {
+  if (left.createdAtMs !== right.createdAtMs) return left.createdAtMs - right.createdAtMs;
+  if (left.lane !== right.lane) return left.lane === "posts" ? -1 : 1;
+  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+}
+
+/**
+ * The first unread item in a stream's loaded window, derived per thread so a newer read post cannot hide earlier
+ * unread chat messages, and comparing full stream positions (time, lane, id) when bounding a chat thread by `read`.
+ */
+export function streamUnread(
+  items: readonly StreamItem[],
+  read: GroupStream["readPosition"],
+  unreadByThread: Readonly<Record<string, number>>,
+  messagesByThread: Readonly<Record<string, number>> = {},
+): Unread | null {
+  if (items.length === 0) return null;
+  const chatByThread = new Map<string, number[]>();
+  const unreadIndices = new Set<number>();
+
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]!;
+    if (item.lane === "chat") {
+      const list = chatByThread.get(item.message.threadId);
+      if (list) list.push(index);
+      else chatByThread.set(item.message.threadId, [index]);
+      continue;
+    }
+    const unread = unreadByThread[item.message.threadId] ?? 0;
+    if (unread <= 0) continue;
+    const total = messagesByThread[item.message.threadId];
+    const openingUnread =
+      total !== undefined
+        ? unread >= total
+        : read === null || compareStreamPosition(itemPosition(item), read) > 0;
+    if (openingUnread) unreadIndices.add(index);
+  }
+
+  const readThreadId =
+    read !== null && read.lane === "chat"
+      ? (items.find(
+          (item) => item.lane === "chat" && compareStreamPosition(itemPosition(item), read) === 0,
+        )?.message.threadId ?? null)
+      : null;
+
+  for (const [threadId, indices] of chatByThread) {
+    const unread = unreadByThread[threadId] ?? 0;
+    if (unread <= 0) continue;
+    // Count back across every shown item only when the stream holds every message of the thread (no replies or
+    // truncation omitted); otherwise bound by `read` (the channel's newest read top-level item) so replies cannot
+    // pull the New line above already-read messages.
+    const total = messagesByThread[threadId];
+    const allMessagesShown = total !== undefined && indices.length >= total;
+    const readIsThisThread =
+      read !== null &&
+      read.lane === "chat" &&
+      (readThreadId === threadId || (readThreadId === null && chatByThread.size === 1));
+    const boundedByRead = read !== null && (readIsThisThread || !allMessagesShown);
+    const eligible = boundedByRead
+      ? indices.filter((index) => compareStreamPosition(itemPosition(items[index]!), read) > 0)
+      : indices;
+    const start = Math.max(0, eligible.length - unread);
+    for (let cursor = start; cursor < eligible.length; cursor += 1) {
+      unreadIndices.add(eligible[cursor]!);
+    }
+  }
+
+  if (unreadIndices.size === 0) return null;
+  let firstIndex = items.length;
+  for (const index of unreadIndices) {
+    if (index < firstIndex) firstIndex = index;
+  }
+  const first = items[firstIndex];
+  return first ? { firstId: first.message.id, count: unreadIndices.size } : null;
+}
+
+/** The first unread message in a thread's loaded window, clamped to what is loaded. */
+export function threadUnread(
+  messages: readonly { readonly id: string }[],
+  unreadCount: number,
+): Unread | null {
+  if (unreadCount <= 0 || messages.length === 0) return null;
+  const count = Math.min(unreadCount, messages.length);
+  const first = messages[messages.length - count];
+  return first ? { firstId: first.id, count } : null;
+}
+
+/**
+ * The first unread message from the other person in a DM's loaded window, skipping your own newer messages and clamping
+ * to what is loaded.
+ */
+export function directUnread(
+  messages: readonly { readonly messageId: string; readonly authorId: string }[],
+  selfUserId: string,
+  unreadCount: number,
+): Unread | null {
+  if (unreadCount <= 0) return null;
+  let seen = 0;
+  let oldestOther: string | null = null;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const candidate = messages[index]!;
+    if (candidate.authorId === selfUserId) continue;
+    oldestOther = candidate.messageId;
+    seen += 1;
+    if (seen === unreadCount) return { firstId: candidate.messageId, count: unreadCount };
+  }
+  return oldestOther ? { firstId: oldestOther, count: seen } : null;
+}
+
+/** The latched unread boundary for one conversation key. */
+export interface UnreadLatch {
+  readonly key: string;
+  readonly unread: Unread | null;
+}
+
+/**
+ * Computes the next unread latch for `key`. Keeps the latched value while `key` stays; clears a prior key's latch when
+ * `key` changes before the new boundary settles; when `final` is false (a cached read that may miss newer messages),
+ * latches a found boundary without locking `null`.
+ */
+export function nextUnreadLatch(
+  kept: UnreadLatch | null,
+  key: string,
+  ready: boolean,
+  find: () => Unread | null,
+  final = true,
+): { readonly next: UnreadLatch | null; readonly unread: Unread | null } {
+  if (kept?.key === key) return { next: kept, unread: kept.unread };
+  if (!ready) return { next: null, unread: null };
+  const unread = find();
+  if (unread !== null || final) return { next: { key, unread }, unread };
+  return { next: null, unread: null };
+}
+
+/** Whether the New line has been on screen since `unread` was taken, or is still away above it. */
+export interface UnreadSeen {
+  readonly unread: Unread | null;
+  readonly state: "away" | "seen";
+}
+
+/**
+ * Reconciles the unread pill against the currently viewable list keys. Once seen, the line stays seen; when the New
+ * line sits below the viewport on open (as in a thread opened at its post), the upward pill stays hidden; flinging past
+ * the line from below marks it seen; an unchanged state keeps its object so scrolling draws nothing.
+ */
+export function reconcileUnreadSeen(
+  seen: UnreadSeen | null,
+  unread: Unread | null,
+  items: readonly ConversationItem[],
+  unreadIndex: number,
+  viewableKeys: ReadonlySet<string>,
+): UnreadSeen | null {
+  if (!unread || unreadIndex < 0) return seen;
+  if (seen?.unread === unread && seen.state === "seen") return seen;
+  const unreadKey = items[unreadIndex]?.key;
+  if ((unreadKey !== undefined && viewableKeys.has(unreadKey)) || viewableKeys.has(unread.firstId))
+    return { unread, state: "seen" };
+  let minVisible = -1;
+  for (let index = 0; index < items.length; index += 1) {
+    if (viewableKeys.has(items[index]!.key)) {
+      minVisible = index;
+      break;
+    }
+  }
+  if (minVisible < 0) return seen;
+  if (minVisible < unreadIndex)
+    return seen?.unread === unread && seen.state === "away" ? { unread, state: "seen" } : seen;
+  if (seen?.unread === unread && seen.state === "away") return seen;
+  return { unread, state: "away" };
+}
+
+/**
+ * The server's messages under their days, then the messages only this phone has, each with its own byline. `unread`
+ * puts the New line above the first message the reader hadn't read, which starts its own run.
+ */
 export function conversationItems(
   messages: readonly Message[],
   nowMs: number,
   local: readonly Message[] = [],
+  unread?: Unread | null,
 ): ConversationItem[] {
   const today = dayKey(nowMs);
   const yesterday = dayKey(nowMs - 86_400_000);
@@ -344,12 +594,14 @@ export function conversationItems(
       items.push({ type: "day", key: `day:${key}`, label });
     }
     const previous = index > 0 ? messages[index - 1] : undefined;
+    const first = unread != null && unread.count > 0 && entry.id === unread.firstId;
+    if (first) items.push({ type: "unread", key: `unread:${unread.firstId}`, count: unread.count });
     // A follow-up after a thread link sits a little further away, so it doesn't read as part of it.
     items.push({
       type: "message",
       key: entry.id,
       message: entry,
-      continued: entry.run !== undefined && continuesRun(previous?.run, entry.run),
+      continued: !first && entry.run !== undefined && continuesRun(previous?.run, entry.run),
       afterExtras: previous?.replies !== undefined,
     });
   }

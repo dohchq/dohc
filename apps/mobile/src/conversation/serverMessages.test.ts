@@ -3,14 +3,19 @@ import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "../server/workspaceReads";
 import {
   asPost,
-  conversationItems,
-  feedItems,
-  localMessage,
   bodyBlocks,
   bodySegments,
+  conversationItems,
+  directUnread,
+  feedItems,
   localAuthor,
+  localMessage,
+  nextUnreadLatch,
+  reconcileUnreadSeen,
   segmentWords,
   serverMessage,
+  streamUnread,
+  threadUnread,
   timeOf,
   withLinks,
 } from "./serverMessages";
@@ -403,5 +408,314 @@ describe("a server message drawn again", () => {
 
     const plain = serverMessage(entry("a2", "agent", "Nova", 1), null, fills);
     expect(plain.author).toEqual({ id: "agent:Nova", name: "Nova", kind: "agent" });
+  });
+});
+
+describe("a file link the message attached", () => {
+  const attached = (body: string, attachments: ChatMessage["attachments"]) =>
+    withLinks(serverMessage({ ...entry("m", "human", "Ice", 0), body, attachments }, null, []), [])
+      .body;
+
+  it("keeps the attached file's object, exact path first, then without edge spaces", () => {
+    expect(
+      attached("@[a.pdf] @[ b.png ] @[c.md] @[a.pdf]", [
+        { objectId: "obj-b", pathHint: "b.png" },
+        { objectId: "obj-a", pathHint: "a.pdf" },
+        { objectId: null, pathHint: "c.md" },
+      ]),
+    ).toEqual([
+      { file: "a.pdf", objectId: "obj-a" },
+      { text: " " },
+      { file: " b.png ", objectId: "obj-b" },
+      { text: " " },
+      { file: "c.md" },
+      { text: " " },
+      { file: "a.pdf", objectId: "obj-a" },
+    ]);
+  });
+
+  it("gives an exact path its attachment before a trimmed one takes it", () => {
+    expect(attached("@[ a.pdf ] @[a.pdf]", [{ objectId: "obj-a", pathHint: "a.pdf" }])).toEqual([
+      { file: " a.pdf " },
+      { text: " " },
+      { file: "a.pdf", objectId: "obj-a" },
+    ]);
+  });
+
+  it("carries its object to the picture or file row it draws as", () => {
+    const body = attached("@[trip/a.png]\n@[plan.pdf#Day 1]", [
+      { objectId: "obj-a", pathHint: "trip/a.png" },
+      { objectId: "obj-p", pathHint: "plan.pdf" },
+    ]);
+    expect(bodyBlocks(body)).toEqual([
+      { kind: "picture", path: "trip/a.png", objectId: "obj-a" },
+      { kind: "files", files: [{ path: "plan.pdf", heading: "Day 1", objectId: "obj-p" }] },
+    ]);
+  });
+});
+
+describe("the New line", () => {
+  const messages = () =>
+    [
+      entry("m1", "human", "Maya", 0),
+      entry("m2", "human", "Maya", 1),
+      entry("m3", "human", "Maya", 2),
+    ].map((item) => serverMessage(item, null, ["#000000"]));
+  const shape = (items: ReturnType<typeof conversationItems>) =>
+    items.flatMap<readonly [string, number | boolean]>((item) =>
+      item.type === "unread"
+        ? [["unread", item.count]]
+        : item.type === "message"
+          ? [[item.key, item.continued]]
+          : [],
+    );
+
+  it("sits above the first unread message, which starts its own run", () => {
+    expect(shape(conversationItems(messages(), at, [], { firstId: "m2", count: 2 }))).toEqual([
+      ["m1", false],
+      ["unread", 2],
+      ["m2", false],
+      ["m3", true],
+    ]);
+  });
+
+  it("follows the day line when the first unread message starts a day", () => {
+    const items = conversationItems(messages(), at, [], { firstId: "m1", count: 3 });
+    expect(items.slice(0, 3).map((item) => item.type)).toEqual(["day", "unread", "message"]);
+  });
+
+  it("shows nowhere without unread messages or when the message isn't loaded", () => {
+    for (const unread of [null, { firstId: "m2", count: 0 }, { firstId: "gone", count: 1 }])
+      expect(
+        conversationItems(messages(), at, [], unread).some((item) => item.type === "unread"),
+      ).toBe(false);
+  });
+
+  it("finds the stream boundary per thread and with full stream positions", () => {
+    const chatItem = (id: string, minute: number, threadId = "thread-1", createdAtMs?: number) => {
+      const base = entry(id, "human", "Maya", minute);
+      const message = { ...base, threadId, ...(createdAtMs === undefined ? {} : { createdAtMs }) };
+      return {
+        lane: "chat" as const,
+        message,
+        position: { lane: "chat" as const, id: message.id, createdAtMs: message.createdAtMs },
+        replyCount: 0,
+        lastReplyAtMs: null,
+      };
+    };
+    const postItem = (messageId: string, threadId: string, createdAtMs: number, replyCount = 0) => {
+      const message = { ...entry(messageId, "human", "Maya", 0), threadId, createdAtMs };
+      return {
+        lane: "posts" as const,
+        message,
+        position: { lane: "posts" as const, id: threadId, createdAtMs },
+        replyCount,
+        lastReplyAtMs: null,
+      };
+    };
+
+    const stream = [chatItem("m1", 0), chatItem("m2", 1), chatItem("m3", 2)];
+    expect(streamUnread(stream, null, {})).toBeNull();
+    expect(streamUnread(stream, null, { "thread-1": 3 })).toEqual({ firstId: "m1", count: 3 });
+    expect(
+      streamUnread(stream, { lane: "chat", id: "m1", createdAtMs: at }, { "thread-1": 2 }),
+    ).toEqual({
+      firstId: "m2",
+      count: 2,
+    });
+    expect(
+      streamUnread(
+        stream,
+        { lane: "chat", id: "m3", createdAtMs: at + 120_000 },
+        { "thread-1": 1 },
+      ),
+    ).toBeNull();
+    expect(
+      streamUnread(
+        stream,
+        { lane: "chat", id: "older", createdAtMs: at - 60_000 },
+        { "thread-1": 5 },
+      ),
+    ).toEqual({
+      firstId: "m1",
+      count: 3,
+    });
+
+    // A newer read post does not hide earlier unread chat messages when every message of that chat thread is shown.
+    const mixed = [chatItem("m1", 0), chatItem("m2", 1), postItem("pm1", "post-1", at + 120_000)];
+    expect(
+      streamUnread(
+        mixed,
+        { lane: "posts", id: "post-1", createdAtMs: at + 120_000 },
+        { "thread-1": 1 },
+        { "thread-1": 2 },
+      ),
+    ).toEqual({
+      firstId: "m2",
+      count: 1,
+    });
+
+    // When a chat thread has hidden replies (messagesByThread > shown items) and readPosition is on a post,
+    // unread replies do not pull the New line above already-read top-level messages.
+    const chatWithReplies = [
+      chatItem("m1", 0),
+      chatItem("m2", 1),
+      chatItem("m3", 2),
+      chatItem("m4", 21),
+    ];
+    expect(
+      streamUnread(
+        chatWithReplies,
+        { lane: "posts", id: "post-1", createdAtMs: at + 10 * 60_000 },
+        { "thread-1": 2 },
+        { "thread-1": 5 },
+      ),
+    ).toEqual({
+      firstId: "m4",
+      count: 1,
+    });
+    expect(
+      streamUnread(
+        chatWithReplies.slice(0, 3),
+        { lane: "posts", id: "post-1", createdAtMs: at + 10 * 60_000 },
+        { "thread-1": 2 },
+        { "thread-1": 5 },
+      ),
+    ).toBeNull();
+
+    // Same-millisecond tie-breakers: posts sort before chat, and IDs break ties within a lane.
+    const sameMsPostAndChat = [postItem("pm1", "post-1", at), chatItem("m1", 0, "thread-1", at)];
+    expect(
+      streamUnread(
+        sameMsPostAndChat,
+        { lane: "posts", id: "post-1", createdAtMs: at },
+        { "thread-1": 1 },
+        { "thread-1": 1 },
+      ),
+    ).toEqual({ firstId: "m1", count: 1 });
+
+    const sameMsChats = [chatItem("m-a", 0, "thread-1", at), chatItem("m-b", 0, "thread-1", at)];
+    expect(
+      streamUnread(
+        sameMsChats,
+        { lane: "chat", id: "m-a", createdAtMs: at },
+        { "thread-1": 1 },
+        { "thread-1": 2 },
+      ),
+    ).toEqual({ firstId: "m-b", count: 1 });
+
+    const sameMsPosts = [postItem("pm9", "post-a", at), postItem("pm1", "post-b", at)];
+    expect(
+      streamUnread(sameMsPosts, { lane: "posts", id: "post-a", createdAtMs: at }, { "post-b": 1 }),
+    ).toEqual({ firstId: "pm1", count: 1 });
+
+    // A read post with unread replies inside its thread does not mark the post itself unread in the stream.
+    expect(
+      streamUnread(
+        [postItem("pm1", "post-1", at, 3)],
+        { lane: "posts", id: "post-1", createdAtMs: at },
+        { "post-1": 2 },
+        { "post-1": 4 },
+      ),
+    ).toBeNull();
+
+    // Unread replies inside a single chat thread do not pull the divider back above readPosition.
+    expect(
+      streamUnread(
+        [chatItem("m1", 0), chatItem("m2", 1)],
+        { lane: "chat", id: "m1", createdAtMs: at },
+        { "thread-1": 3 },
+        { "thread-1": 4 },
+      ),
+    ).toEqual({ firstId: "m2", count: 1 });
+  });
+
+  it("clamps thread unread counts to the loaded window", () => {
+    const thread = [{ id: "m1" }, { id: "m2" }, { id: "m3" }];
+    expect(threadUnread(thread, 0)).toBeNull();
+    expect(threadUnread(thread, 2)).toEqual({ firstId: "m2", count: 2 });
+    expect(threadUnread(thread, 10)).toEqual({ firstId: "m1", count: 3 });
+  });
+
+  it("skips your own newer messages in a DM and clamps to loaded messages from the other person", () => {
+    const dm = [
+      { messageId: "d1", authorId: "other" },
+      { messageId: "d2", authorId: "me" },
+      { messageId: "d3", authorId: "other" },
+      { messageId: "d4", authorId: "me" },
+    ];
+    expect(directUnread(dm, "me", 0)).toBeNull();
+    expect(directUnread(dm, "me", 1)).toEqual({ firstId: "d3", count: 1 });
+    expect(directUnread(dm, "me", 2)).toEqual({ firstId: "d1", count: 2 });
+    expect(directUnread(dm, "me", 9)).toEqual({ firstId: "d1", count: 2 });
+    expect(directUnread([{ messageId: "d1", authorId: "me" }], "me", 1)).toBeNull();
+  });
+
+  it("reconciles the unread pill for offscreen-above, already-visible, anchored-below, and sticky-seen states", () => {
+    const unread = { firstId: "m2", count: 2 };
+    const items = conversationItems(messages(), at, [], unread);
+    const unreadIndex = items.findIndex((item) => item.type === "unread");
+    expect(unreadIndex).toBe(2);
+    expect(items[unreadIndex]?.key).toBe("unread:m2");
+
+    // Late-arriving unread with only the bottom row viewable marks away immediately.
+    const away = reconcileUnreadSeen(null, unread, items, unreadIndex, new Set(["m3"]));
+    expect(away).toEqual({ unread, state: "away" });
+    // Unchanged scroll below the New line keeps referential identity.
+    expect(reconcileUnreadSeen(away, unread, items, unreadIndex, new Set(["m3"]))).toBe(away);
+    // Flinging past the New line from below marks it seen so scrolling back down doesn't flicker the pill.
+    expect(reconcileUnreadSeen(away, unread, items, unreadIndex, new Set(["m1"]))).toEqual({
+      unread,
+      state: "seen",
+    });
+    // Viewing either this boundary's unread divider or its first unread message marks seen and stays sticky.
+    const seen = reconcileUnreadSeen(
+      away,
+      unread,
+      items,
+      unreadIndex,
+      new Set(["unread:m2", "m2"]),
+    );
+    expect(seen).toEqual({ unread, state: "seen" });
+    expect(reconcileUnreadSeen(seen, unread, items, unreadIndex, new Set(["m3"]))).toBe(seen);
+    expect(reconcileUnreadSeen(null, unread, items, unreadIndex, new Set(["m2", "m3"]))).toEqual({
+      unread,
+      state: "seen",
+    });
+    // Viewing above the New line on initial open (as in a thread opened at its post) keeps the upward pill hidden.
+    expect(reconcileUnreadSeen(null, unread, items, unreadIndex, new Set(["m1"]))).toBeNull();
+    // Stale keys from another conversation, including another unread boundary's divider key, leave state untouched.
+    expect(
+      reconcileUnreadSeen(null, unread, items, unreadIndex, new Set(["unread:old", "other"])),
+    ).toBeNull();
+  });
+
+  it("latches cached read-up streams immediately and clears a prior key when switching away", () => {
+    // Opened from cache with nothing unread (no fresh read pending -> final = true): latches null so a live arrival never adds New.
+    const settled = nextUnreadLatch(null, "ws:c1:chat", true, () => null, true);
+    expect(settled).toEqual({ next: { key: "ws:c1:chat", unread: null }, unread: null });
+    const afterArrival = nextUnreadLatch(
+      settled.next,
+      "ws:c1:chat",
+      true,
+      () => ({ firstId: "m4", count: 1 }),
+      true,
+    );
+    expect(afterArrival.unread).toBeNull();
+    expect(afterArrival.next).toBe(settled.next);
+
+    // Cached read with unreads pending (final = false): null stays unlatched until live read, and switching keys clears prior latch.
+    const found = nextUnreadLatch(
+      null,
+      "ws:a:chat",
+      true,
+      () => ({ firstId: "m2", count: 2 }),
+      false,
+    );
+    expect(found.unread).toEqual({ firstId: "m2", count: 2 });
+    const switchedToPending = nextUnreadLatch(found.next, "ws:b:chat", true, () => null, false);
+    expect(switchedToPending).toEqual({ next: null, unread: null });
+    const backToA = nextUnreadLatch(switchedToPending.next, "ws:a:chat", true, () => null, true);
+    expect(backToA.unread).toBeNull();
   });
 });

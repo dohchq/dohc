@@ -1,5 +1,6 @@
 import type { RunMessage } from "@dohc/workspace-contracts/conversation";
 import type { ReportedAgent } from "../chats/agentCard";
+import type { ChatAttachment } from "../server/workspaceReads";
 import type { IdentityHue } from "../theme";
 
 // A conversation's messages as the phone draws them, from the server's reads, this phone's outbox, or the sample.
@@ -24,7 +25,12 @@ export interface Author {
 export type Segment =
   | { readonly text: string }
   | { readonly mention: string; readonly agent?: boolean }
-  | { readonly file: string; readonly heading?: string };
+  | {
+      readonly file: string;
+      readonly heading?: string;
+      /** The file the message attached by this path, which keeps naming it after a rename. */
+      readonly objectId?: string;
+    };
 
 /**
  * Where a message only this phone has stands, from its outbox record. `waiting`: never sent. `sending`: a request may
@@ -58,6 +64,8 @@ export interface Reaction {
   readonly mine?: boolean;
   /** This phone's reaction with this emoji isn't settled yet. */
   readonly pending?: boolean;
+  /** Who reacted, by display name, in the order the server gave them. */
+  readonly authors?: readonly string[];
 }
 
 /**
@@ -116,6 +124,8 @@ export interface Message {
   /** Only this phone has it, and it's a reply that waits for the post or send that makes this message. */
   readonly waitsFor?: string;
   readonly body: readonly Segment[];
+  /** The files the server says the message attached, which its file links resolve against. */
+  readonly attachments?: readonly ChatAttachment[];
   readonly reactions?: readonly Reaction[];
   readonly reactionMarks?: readonly ReactionMark[];
   /** By emoji, a reaction of this phone's that isn't settled: the record a tap cancels, or null while it waits. */

@@ -1,7 +1,7 @@
 import { SymbolView } from "expo-symbols";
 import { useRouter } from "expo-router";
 import { Check, Copy, MessageSquare, Reply, SmilePlus, X } from "../icons";
-import { memo, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
   Pressable,
@@ -22,12 +22,15 @@ import type { PhoneChatWake } from "@dohc/workspace-contracts/chat-wakes";
 import { AgentMark } from "../AgentMark";
 import { useAccountStores } from "../account/AccountProvider";
 import { rememberAgentCard } from "../chats/AgentCardSheet";
+import { choose } from "../confirm";
 import { copyText, useCopiedMark } from "../copy";
+import { haptics } from "../haptics";
 import { ActionPill } from "../notices/ActionPill";
 import { sampleBuild } from "../sampleBuild";
 import { markColor, useTheme, type Theme } from "../theme";
 import { DecisionCard } from "./DecisionCard";
 import { FileButtons, FileChip, FilePicture } from "./MessageFiles";
+import { ReactionDetailSheet } from "./ReactionDetailSheet";
 import { RevealAboveComposer } from "./revealAboveComposer";
 import { bodyBlocks, segmentWords, timeOf } from "./serverMessages";
 import { localOffers } from "./outboxMessages";
@@ -95,18 +98,46 @@ export const MessageRow = memo(function MessageRow({
   // An agent's mark and name open its card.
   const agent = !continued && message.author.kind === "agent";
   const [name, setName] = useState<Box | null>(null);
-  const copy =
-    message.local && localOffers(message.local, quiet).copy ? null : (
-      <CopyButton message={message} theme={theme} />
-    );
+  const { roster, named, showRoster, closeRoster } = useReactionRoster(message.reactions);
+  const [picking, setPicking] = useState(false);
+  const copies = !(message.local && localOffers(message.local, quiet).copy);
+  const copy = copies ? <CopyButton message={message} theme={theme} /> : null;
+  const replies =
+    onReply !== undefined &&
+    Boolean(message.replyable || (message.local === undefined && message.threadId));
+  const reacts =
+    react !== undefined &&
+    !actions?.blocked &&
+    message.local === undefined &&
+    Boolean(message.threadId);
+  // A long press on the gutter or byline offers what the row's own controls do, in one sheet.
+  const menu =
+    reacts || replies || copies || named.length > 0
+      ? () => {
+          haptics.tick();
+          const options = [
+            ...(reacts ? [{ label: chatWords.addReaction, run: () => setPicking(true) }] : []),
+            ...(named.length > 0
+              ? [{ label: chatWords.whoReacted, run: () => showRoster(named[0]!.emoji) }]
+              : []),
+            ...(replies ? [{ label: chatWords.reply, run: () => onReply?.(message) }] : []),
+            ...(copies
+              ? [{ label: chatWords.copyText, run: () => copyText(messageText(message)) }]
+              : []),
+          ];
+          void choose({ options }).then((index) => {
+            if (index !== null) options[index]?.run();
+          });
+        }
+      : undefined;
   return (
     <View style={[styles.row, { paddingTop }]}>
-      <View style={styles.gutter}>
+      <Pressable style={styles.gutter} onLongPress={menu} disabled={!menu} accessible={false}>
         {continued ? null : <Avatar author={message.author} size={36} />}
-      </View>
+      </Pressable>
       <View style={styles.main}>
         {continued ? null : (
-          <View style={styles.byline}>
+          <Pressable style={styles.byline} onLongPress={menu} disabled={!menu} accessible={false}>
             <Text
               style={[styles.author, { color: theme.ink }]}
               accessibilityElementsHidden={agent}
@@ -120,7 +151,7 @@ export const MessageRow = memo(function MessageRow({
             ) : (
               <Text style={[styles.time, { color: theme.subtle }]}>{message.at}</Text>
             )}
-          </View>
+          </Pressable>
         )}
         {message.title ? (
           <Words segments={message.title} theme={theme} style={styles.postTitle} />
@@ -152,21 +183,33 @@ export const MessageRow = memo(function MessageRow({
             react={react}
             blocked={actions?.blocked ?? false}
             {...(onReply ? { onReply } : {})}
+            onRoster={showRoster}
+            picking={picking}
+            onPickingChange={setPicking}
             trailing={copy}
             theme={theme}
           />
-        ) : message.reactions ||
-          copy ||
-          (onReply && (message.replyable || (message.local === undefined && message.threadId))) ? (
+        ) : message.reactions || copy || replies ? (
           <View style={styles.reactions}>
             {(message.reactions ?? []).map((reaction) => (
-              <ReactionChip key={reaction.emoji} reaction={reaction} theme={theme} />
+              <ReactionChip
+                key={reaction.emoji}
+                reaction={reaction}
+                {...(reaction.authors?.length
+                  ? {
+                      onPress: () => showRoster(reaction.emoji),
+                      onLongPress: () => showRoster(reaction.emoji),
+                    }
+                  : {})}
+                theme={theme}
+              />
             ))}
-            {onReply && (message.replyable || (message.local === undefined && message.threadId)) ? (
-              <ReplyButton onPress={() => onReply(message)} theme={theme} />
-            ) : null}
+            {replies ? <ReplyButton onPress={() => onReply?.(message)} theme={theme} /> : null}
             {copy}
           </View>
+        ) : null}
+        {roster !== null && named.length > 0 ? (
+          <ReactionDetailSheet reactions={named} emoji={roster} onClose={closeRoster} />
         ) : null}
         {message.reactionMarks?.length && actions ? (
           <ReactionFooter marks={message.reactionMarks} actions={actions} theme={theme} />
@@ -202,7 +245,14 @@ export const MessageRow = memo(function MessageRow({
           </Pressable>
         ) : null}
       </View>
-      {agent ? <AgentTarget author={message.author} top={paddingTop} name={name} /> : null}
+      {agent ? (
+        <AgentTarget
+          author={message.author}
+          top={paddingTop}
+          name={name}
+          {...(menu ? { onLongPress: menu } : {})}
+        />
+      ) : null}
     </View>
   );
 });
@@ -243,6 +293,7 @@ export const PostRow = memo(function PostRow({
   const theme = useTheme();
   const headingLines = useLineClamp(3);
   const excerptLines = useLineClamp(4);
+  const { roster, named, showRoster, closeRoster } = useReactionRoster(message.reactions);
   const open =
     message.local === undefined && message.threadId && onOpen ? () => onOpen(message) : undefined;
   const openReplies =
@@ -340,17 +391,31 @@ export const PostRow = memo(function PostRow({
             message={message}
             react={react}
             blocked={actions?.blocked ?? false}
+            onRoster={showRoster}
             trailing={replies}
             theme={theme}
           />
         ) : message.reactions?.length || replies || replyable ? (
           <View style={styles.reactions}>
             {(message.reactions ?? []).map((reaction) => (
-              <ReactionChip key={reaction.emoji} reaction={reaction} theme={theme} />
+              <ReactionChip
+                key={reaction.emoji}
+                reaction={reaction}
+                {...(reaction.authors?.length
+                  ? {
+                      onPress: () => showRoster(reaction.emoji),
+                      onLongPress: () => showRoster(reaction.emoji),
+                    }
+                  : {})}
+                theme={theme}
+              />
             ))}
             {replies}
             {replyable ? <ReplyButton onPress={() => onReply(message)} theme={theme} /> : null}
           </View>
+        ) : null}
+        {roster !== null && named.length > 0 ? (
+          <ReactionDetailSheet reactions={named} emoji={roster} onClose={closeRoster} />
         ) : null}
         {message.reactionMarks?.length && actions ? (
           <ReactionFooter marks={message.reactionMarks} actions={actions} theme={theme} />
@@ -361,6 +426,20 @@ export const PostRow = memo(function PostRow({
 });
 
 type Box = { x: number; y: number; width: number; height: number };
+
+function useReactionRoster(reactions: readonly Reaction[] | undefined) {
+  const [roster, setRoster] = useState<string | null>(null);
+  const named = reactions?.filter((reaction) => reaction.authors?.length) ?? [];
+  useEffect(() => {
+    if (roster !== null && named.length === 0) setRoster(null);
+  }, [roster, named.length]);
+  const showRoster = (emoji: string) => {
+    haptics.tick();
+    setRoster(emoji);
+  };
+  const closeRoster = () => setRoster(null);
+  return { roster, named, showRoster, closeRoster };
+}
 
 /** Where a message only this phone has stands, in the time's place. A saved one shows when the server saved it. */
 function LocalStateText({ mark, theme }: { mark: LocalMark; theme: Theme }) {
@@ -439,15 +518,27 @@ export function LocalFooter({
 /** The desktop's reaction choices (apps/desktop/src/renderer/workbench/chatMessages.tsx). */
 const REACTION_CHOICES = ["👍", "❤️", "🎉", "🙌", "😄", "👀", "✅", "🚀"] as const;
 
-/** One emoji's reactions. A button where it can change; dashed while this phone's reaction with it isn't settled. */
+/** A message's title and words as text, as Copy copies them. */
+const messageText = (message: Message) =>
+  [message.title, message.body]
+    .map((segments) => segments?.map(segmentWords).join("") ?? "")
+    .filter((part) => part.trim() !== "")
+    .join("\n");
+
+/**
+ * One emoji's reactions. A button where it can change; dashed while this phone's reaction with it isn't settled. A
+ * long press, or VoiceOver's action, shows who reacted.
+ */
 function ReactionChip({
   reaction,
   onPress,
+  onLongPress,
   disabled = false,
   theme,
 }: {
   reaction: Reaction;
   onPress?(): void;
+  onLongPress?(): void;
   disabled?: boolean;
   theme: Theme;
 }) {
@@ -470,7 +561,7 @@ function ReactionChip({
     </>
   );
   const label = chatWords.reaction(reaction.emoji, reaction.count, mine);
-  if (!onPress)
+  if (!onPress && !onLongPress)
     return (
       <View style={style} accessible accessibilityLabel={label}>
         {content}
@@ -481,8 +572,18 @@ function ReactionChip({
       radius={13}
       hitSlop={{ ...slopTo(26), left: 2, right: 2 }}
       android_ripple={ripple(theme)}
-      disabled={disabled}
-      onPress={onPress}
+      // A locked chip still shows who reacted.
+      disabled={disabled && !onLongPress}
+      onPress={disabled ? undefined : onPress}
+      onLongPress={onLongPress}
+      {...(onLongPress
+        ? {
+            accessibilityActions: [{ name: "longpress", label: chatWords.whoReacted }],
+            onAccessibilityAction: (event) => {
+              if (event.nativeEvent.actionName === "longpress") onLongPress();
+            },
+          }
+        : {})}
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ selected: mine, busy: pending, disabled }}
@@ -530,11 +631,7 @@ function CopyButton({ message, theme }: { message: Message; theme: Theme }) {
       hitSlop={{ ...slopTo(26), left: 4, right: 4 }}
       android_ripple={ripple(theme)}
       onPress={() => {
-        const text = [message.title, message.body]
-          .map((segments) => segments?.map(segmentWords).join("") ?? "")
-          .filter((part) => part.trim() !== "")
-          .join("\n");
-        copyText(text);
+        copyText(messageText(message));
         markCopied();
       }}
       accessibilityRole="button"
@@ -578,6 +675,9 @@ function MessageActions({
   react,
   blocked,
   onReply,
+  onRoster,
+  picking: controlledPicking,
+  onPickingChange,
   trailing,
   theme,
 }: {
@@ -585,11 +685,20 @@ function MessageActions({
   react: ReactActions;
   blocked: boolean;
   onReply?(message: Message): void;
+  /** Shows who reacted with an emoji. */
+  onRoster?(emoji: string): void;
+  picking?: boolean;
+  onPickingChange?(next: boolean): void;
   /** Drawn at the end of its row. */
   trailing?: ReactNode;
   theme: Theme;
 }) {
-  const [picking, setPicking] = useState(false);
+  const [ownPicking, setOwnPicking] = useState(false);
+  const picking = controlledPicking ?? ownPicking;
+  const setPicking = (next: boolean) => {
+    if (onPickingChange) onPickingChange(next);
+    else setOwnPicking(next);
+  };
   const opener = useRef<ViewInstance>(null);
   const reveal = useContext(RevealAboveComposer);
   const picker = useRef<ScrollViewInstance>(null);
@@ -611,6 +720,9 @@ function MessageActions({
             reaction={reaction}
             disabled={locked(reaction.emoji)}
             onPress={() => react.react(message, reaction.emoji)}
+            {...(onRoster && reaction.authors?.length
+              ? { onLongPress: () => onRoster(reaction.emoji) }
+              : {})}
             theme={theme}
           />
         ))}
@@ -620,7 +732,7 @@ function MessageActions({
           hitSlop={{ ...slopTo(26), left: 4, right: 4 }}
           android_ripple={ripple(theme)}
           disabled={blocked}
-          onPress={() => setPicking((open) => !open)}
+          onPress={() => setPicking(!picking)}
           accessibilityRole="button"
           accessibilityLabel={chatWords.addReaction}
           accessibilityState={{ disabled: blocked, expanded: picking }}
@@ -698,6 +810,25 @@ function MessageActions({
               <Text style={styles.choiceEmoji}>{emoji}</Text>
             </Pressable>
           ))}
+          {onRoster && message.reactions?.some((reaction) => reaction.authors?.length) ? (
+            <Pressable
+              onPress={() => {
+                const first = message.reactions?.find((reaction) => reaction.authors?.length);
+                close();
+                if (first) onRoster(first.emoji);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={chatWords.whoReacted}
+              android_ripple={ripple(theme, true)}
+              style={({ pressed }) => [styles.rosterTouch, pressOpacity(pressed)]}
+            >
+              <View style={[styles.rosterPill, { borderColor: theme.reactionLine }]}>
+                <Text style={[styles.rosterText, { color: theme.muted }]}>
+                  {chatWords.whoReacted}
+                </Text>
+              </View>
+            </Pressable>
+          ) : null}
         </ScrollView>
       ) : null}
       {problem ? (
@@ -772,11 +903,31 @@ function ReactionFooter({
 // An agent's mark and name are one tap target, as the desktop's badge is: a tap opens the agent's card. One button lies
 // over both, taking touches only on the mark and the name, so a tap on the message's words beside the mark doesn't open
 // it. VoiceOver hears it once, framed around both, as the name and "connected agent" or "agent".
-function AgentTarget({ author, top, name }: { author: Author; top: number; name: Box | null }) {
+function AgentTarget({
+  author,
+  top,
+  name,
+  onLongPress,
+}: {
+  author: Author;
+  top: number;
+  name: Box | null;
+  onLongPress?(): void;
+}) {
   return sampleBuild ? (
-    <SampleAgentTarget author={author} top={top} name={name} />
+    <SampleAgentTarget
+      author={author}
+      top={top}
+      name={name}
+      {...(onLongPress ? { onLongPress } : {})}
+    />
   ) : (
-    <ServerAgentTarget author={author} top={top} name={name} />
+    <ServerAgentTarget
+      author={author}
+      top={top}
+      name={name}
+      {...(onLongPress ? { onLongPress } : {})}
+    />
   );
 }
 
@@ -784,10 +935,12 @@ function SampleAgentTarget({
   author,
   top,
   name,
+  onLongPress,
 }: {
   author: Author;
   top: number;
   name: Box | null;
+  onLongPress?(): void;
 }) {
   const router = useRouter();
   return (
@@ -796,6 +949,7 @@ function SampleAgentTarget({
       top={top}
       name={name}
       onPress={() => router.push({ pathname: "/agent-card", params: { id: author.id } })}
+      {...(onLongPress ? { onLongPress } : {})}
     />
   );
 }
@@ -804,10 +958,12 @@ function ServerAgentTarget({
   author,
   top,
   name,
+  onLongPress,
 }: {
   author: Author;
   top: number;
   name: Box | null;
+  onLongPress?(): void;
 }) {
   const router = useRouter();
   const { data } = useAccountStores();
@@ -823,6 +979,7 @@ function ServerAgentTarget({
           params: { card: rememberAgentCard(author, data.instance) },
         });
       }}
+      {...(onLongPress ? { onLongPress } : {})}
     />
   );
 }
@@ -832,11 +989,13 @@ function AgentTargetButton({
   top,
   name,
   onPress,
+  onLongPress,
 }: {
   author: Author;
   top: number;
   name: Box | null;
   onPress(): void;
+  onLongPress?(): void;
 }) {
   // The byline starts after the 36 pt mark and the row's 10 pt gap.
   const nameLeft = name ? 46 + name.x : 36;
@@ -846,6 +1005,7 @@ function AgentTargetButton({
   return (
     <Pressable
       onPress={onPress}
+      onLongPress={onLongPress}
       pointerEvents="box-none"
       accessibilityRole="button"
       accessibilityLabel={`${author.name}, ${author.connected ? "connected agent" : "agent"}`}
@@ -880,7 +1040,7 @@ function Body({ segments, theme }: { segments: readonly Segment[]; theme: Theme 
     <>
       {blocks.map((block, index) =>
         block.kind === "picture" ? (
-          <FilePicture key={index} path={block.path} theme={theme} />
+          <FilePicture key={index} path={block.path} objectId={block.objectId} theme={theme} />
         ) : block.kind === "files" ? (
           <FileButtons key={index} files={block.files} theme={theme} />
         ) : (
@@ -927,7 +1087,11 @@ function Words({
         ) : "file" in segment ? (
           <FileChip
             key={index}
-            file={{ path: segment.file, heading: segment.heading }}
+            file={{
+              path: segment.file,
+              ...(segment.heading ? { heading: segment.heading } : {}),
+              ...(segment.objectId ? { objectId: segment.objectId } : {}),
+            }}
             theme={theme}
             {...(interactive === false ? { interactive } : {})}
           />
@@ -1018,6 +1182,19 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   choiceEmoji: { fontSize: 22 },
+  rosterTouch: {
+    minHeight: TOUCH,
+    marginLeft: 4,
+    justifyContent: "center",
+  },
+  rosterPill: {
+    minHeight: 32,
+    paddingHorizontal: 10,
+    borderRadius: 16,
+    borderWidth: 1,
+    justifyContent: "center",
+  },
+  rosterText: { fontSize: 13, fontWeight: "500" },
   replies: {
     flexDirection: "row",
     alignItems: "center",

@@ -1,10 +1,20 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { useRouter } from "expo-router";
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { useAccountStores } from "../account/AccountProvider";
 import { createPictureCache, type PictureCache } from "../server/binaryFiles";
+import { views } from "../server/workspaceData";
+import { useView } from "../workspace/useView";
 import type { Theme } from "../theme";
 import type { LinkedFile } from "./serverMessages";
 import { KindGlyph } from "../KindGlyph";
@@ -14,6 +24,14 @@ import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 const PICTURE_HEIGHT = 192;
 
 const Pictures = createContext<PictureCache | null | undefined>(undefined);
+/**
+ * Each file's current path by its object, subscribed once a linked file with an object ID mounts in the conversation.
+ * Rebuilds the map only when `views.files` changes (which `carry` preserves while the listing is unchanged).
+ */
+const FilePaths = createContext<{
+  readonly paths: ReadonlyMap<string, string> | null;
+  readonly need: () => void;
+} | null>(null);
 
 export function PicturesProvider({ children }: { children: ReactNode }) {
   const { signIn, data } = useAccountStores();
@@ -28,7 +46,32 @@ export function PicturesProvider({ children }: { children: ReactNode }) {
       setCache(null);
     };
   }, [client, data]);
-  return <Pictures.Provider value={cache}>{children}</Pictures.Provider>;
+  const instance = data?.instance ?? null;
+  const [neededFor, setNeededFor] = useState<number | null>(null);
+  const needed = instance !== null && neededFor === instance;
+  const need = useCallback(() => {
+    if (instance !== null) setNeededFor(instance);
+  }, [instance]);
+  const files = useView(needed ? views.files : null).state.value;
+  const paths = useMemo(
+    () => (files ? new Map(files.map((file) => [file.objectId, file.path])) : null),
+    [files],
+  );
+  const value = useMemo(() => ({ paths, need }), [paths, need]);
+  return (
+    <Pictures.Provider value={cache}>
+      <FilePaths.Provider value={value}>{children}</FilePaths.Provider>
+    </Pictures.Provider>
+  );
+}
+
+/** Where a linked file is now: its attached object's current path, after a rename too, or the path as linked. */
+function useResolvedPath(path: string, objectId: string | undefined): string {
+  const store = useContext(FilePaths);
+  useEffect(() => {
+    if (objectId) store?.need();
+  }, [objectId, store]);
+  return (objectId ? store?.paths?.get(objectId) : undefined) ?? path;
 }
 
 const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
@@ -56,8 +99,9 @@ export function FileChip({
   theme: Theme;
   interactive?: boolean;
 }) {
-  const open = useOpenFile(file.path);
-  const name = nameOf(file.path);
+  const path = useResolvedPath(file.path, file.objectId);
+  const open = useOpenFile(path);
+  const name = nameOf(path);
   return (
     <Text
       {...(interactive
@@ -89,8 +133,9 @@ export function FileButtons({ files, theme }: { files: readonly LinkedFile[]; th
 }
 
 function FileButton({ file, theme }: { file: LinkedFile; theme: Theme }) {
-  const open = useOpenFile(file.path);
-  const name = nameOf(file.path);
+  const path = useResolvedPath(file.path, file.objectId);
+  const open = useOpenFile(path);
+  const name = nameOf(path);
   return (
     <RipplePressable
       radius={8}
@@ -105,7 +150,7 @@ function FileButton({ file, theme }: { file: LinkedFile; theme: Theme }) {
         pressFill(theme, pressed),
       ]}
     >
-      <KindGlyph path={file.path} size={16} color={theme.muted} />
+      <KindGlyph path={path} size={16} color={theme.muted} />
       <Text numberOfLines={1} style={[styles.buttonText, { color: theme.ink }]}>
         {name}
         {file.heading ? <Text style={{ color: theme.muted }}>{` #${file.heading}`}</Text> : null}
@@ -119,7 +164,16 @@ type Picture =
   | { readonly status: "ready"; readonly uri: string; readonly aspect: number | null }
   | { readonly status: "failed" };
 
-export function FilePicture({ path, theme }: { path: string; theme: Theme }) {
+export function FilePicture({
+  path: linkedPath,
+  objectId,
+  theme,
+}: {
+  path: string;
+  objectId?: string | undefined;
+  theme: Theme;
+}) {
+  const path = useResolvedPath(linkedPath, objectId);
   const pictures = useContext(Pictures);
   const open = useOpenFile(path);
   const [picture, setPicture] = useState<Picture>({ status: "loading" });

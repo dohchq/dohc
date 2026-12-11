@@ -39,9 +39,11 @@ import { ProblemLine } from "../account/ProblemLine";
 import { HeaderButton } from "../AndroidHeader";
 import { choose } from "../confirm";
 import { dockOffset } from "../conversation/Composer";
+import { NewLine, useJumpToUnread, useUnreadOnce } from "../conversation/JumpToLatest";
 import { MessageRow } from "../conversation/MessageRow";
 import {
   conversationItems,
+  directUnread,
   personAuthor,
   timeOf,
   type ConversationItem,
@@ -94,6 +96,8 @@ type HistoryState =
   | { readonly status: "failed"; readonly cause?: string }
   | {
       readonly status: "ready";
+      readonly conversationId: string | null;
+      readonly fromCache: boolean;
       readonly messages: readonly DirectMessage[];
       readonly more: boolean;
       readonly olderLoading: boolean;
@@ -173,7 +177,14 @@ export function DirectConversationScreen() {
 
   const [history, setHistory] = useState<HistoryState>(() =>
     activeId === null
-      ? { status: "ready", messages: [], more: false, olderLoading: false }
+      ? {
+          status: "ready",
+          conversationId: null,
+          fromCache: false,
+          messages: [],
+          more: false,
+          olderLoading: false,
+        }
       : { status: "loading" },
   );
   const historyRef = useRef(history);
@@ -218,7 +229,14 @@ export function DirectConversationScreen() {
     loadedRevisionRef.current = null;
     pendingRefreshOlderRef.current = false;
     if (!direct || !activeId) {
-      setHistory({ status: "ready", messages: [], more: false, olderLoading: false });
+      setHistory({
+        status: "ready",
+        conversationId: null,
+        fromCache: false,
+        messages: [],
+        more: false,
+        olderLoading: false,
+      });
       return;
     }
     let cancelled = false;
@@ -228,7 +246,14 @@ export function DirectConversationScreen() {
       setHistory((cur) =>
         cur.status === "ready"
           ? cur
-          : { status: "ready", messages: cached.messages, more: cached.more, olderLoading: false },
+          : {
+              status: "ready",
+              conversationId: activeId,
+              fromCache: true,
+              messages: cached.messages,
+              more: cached.more,
+              olderLoading: false,
+            },
       );
     });
     return () => {
@@ -280,7 +305,7 @@ export function DirectConversationScreen() {
           if (olderFailureId) clearFailure(olderFailureId);
         }
         setHistory((cur) => {
-          const prev = cur.status === "ready" ? cur : null;
+          const prev = cur.status === "ready" && cur.conversationId === activeId ? cur : null;
           const messages = mergeDirectPage(prev?.messages ?? [], page, before === undefined);
           const joined =
             before === undefined &&
@@ -289,6 +314,8 @@ export function DirectConversationScreen() {
             messages[0]?.seq === prev.messages[0]?.seq;
           return {
             status: "ready",
+            conversationId: activeId,
+            fromCache: before === undefined ? false : (prev?.fromCache ?? false),
             messages,
             more: joined ? prev.more : page.more,
             olderLoading: before === undefined ? (prev?.olderLoading ?? false) : false,
@@ -389,23 +416,24 @@ export function DirectConversationScreen() {
     );
   }, []);
   useEffect(() => updateReadThrough(), [messages, visible, updateReadThrough]);
+  const freshForActive =
+    history.status === "ready" && !history.fromCache && history.conversationId === activeId;
   useEffect(() => {
-    if (direct && activeId && conversation && conversation.unread > 0 && readThrough > 0)
+    if (
+      direct &&
+      activeId &&
+      conversation &&
+      freshForActive &&
+      conversation.unread > 0 &&
+      readThrough > 0
+    )
       direct.markRead(activeId, readThrough);
-  }, [direct, activeId, conversation, readThrough]);
+  }, [direct, activeId, conversation, freshForActive, readThrough]);
 
-  const onViewableItemsChanged = useCallback(
-    ({ viewableItems }: OnViewableItemsChangedInfo<ConversationItem>) => {
-      const known = onScreenRef.current;
-      let added = false;
-      for (const { item } of viewableItems) {
-        if (item.type !== "message" || known.has(item.message.id)) continue;
-        known.add(item.message.id);
-        added = true;
-      }
-      if (added) updateReadThrough();
-    },
-    [updateReadThrough],
+  // Where the unread messages started when the conversation opened, kept as read marks land.
+  // Require a fresh read for the active DM so cached or prior-DM pages never misplace the New line.
+  const unread = useUnreadOnce(activeId ?? "", freshForActive && conversation !== null, () =>
+    directUnread(messages ?? [], signIn.userId, conversation?.unread ?? 0),
   );
 
   const messageById = useMemo(
@@ -426,9 +454,26 @@ export function DirectConversationScreen() {
               return made;
             }),
             Date.now(),
+            [],
+            unread,
           )
         : [],
-    [messages, drawn, signIn.userId],
+    [messages, drawn, signIn.userId, unread],
+  );
+  const { trackViewable, pill: jumpToUnread } = useJumpToUnread(items, unread, listRef);
+  const onViewableItemsChanged = useCallback(
+    ({ viewableItems }: OnViewableItemsChangedInfo<ConversationItem>) => {
+      const known = onScreenRef.current;
+      let added = false;
+      for (const { item } of viewableItems) {
+        if (item.type !== "message" || known.has(item.message.id)) continue;
+        known.add(item.message.id);
+        added = true;
+      }
+      if (added) updateReadThrough();
+      trackViewable(viewableItems);
+    },
+    [updateReadThrough, trackViewable],
   );
 
   const retryKey =
@@ -642,9 +687,12 @@ export function DirectConversationScreen() {
           setActiveId(result.conversationId);
         }
         setHistory((cur) => {
-          const prev = cur.status === "ready" ? cur : null;
+          const prev =
+            cur.status === "ready" && cur.conversationId === result.conversationId ? cur : null;
           return {
             status: "ready",
+            conversationId: result.conversationId,
+            fromCache: prev?.fromCache ?? false,
             messages: mergeDirectPage(prev?.messages ?? [], { messages: [mine] }, false),
             more: prev?.more ?? false,
             olderLoading: prev?.olderLoading ?? false,
@@ -773,6 +821,7 @@ export function DirectConversationScreen() {
           </View>
         );
       }
+      if (item.type === "unread") return <NewLine />;
       const raw = messageById.get(item.message.id);
       return (
         <MessageRow
@@ -853,25 +902,28 @@ export function DirectConversationScreen() {
           onRetry={retryAll}
         />
       ) : (
-        <List
-          ref={listRef}
-          data={items}
-          keyExtractor={keyOf}
-          getItemType={typeOf}
-          estimatedItemSize={64}
-          alignItemsAtEnd
-          initialScrollAtEnd
-          maintainScrollAtEnd
-          maintainVisibleContentPosition
-          onViewableItemsChanged={onViewableItemsChanged}
-          viewabilityConfig={ON_SCREEN}
-          keyboardDismissMode="interactive"
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={contentContainerStyle}
-          ListHeaderComponent={listHeader}
-          ListEmptyComponent={listEmpty}
-          renderItem={renderItem}
-        />
+        <View style={styles.screen}>
+          <List
+            ref={listRef}
+            data={items}
+            keyExtractor={keyOf}
+            getItemType={typeOf}
+            estimatedItemSize={64}
+            alignItemsAtEnd
+            initialScrollAtEnd
+            maintainScrollAtEnd
+            maintainVisibleContentPosition
+            onViewableItemsChanged={onViewableItemsChanged}
+            viewabilityConfig={ON_SCREEN}
+            keyboardDismissMode="interactive"
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={contentContainerStyle}
+            ListHeaderComponent={listHeader}
+            ListEmptyComponent={listEmpty}
+            renderItem={renderItem}
+          />
+          {jumpToUnread}
+        </View>
       )}
       {showFooter ? (
         <DirectComposer

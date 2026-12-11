@@ -272,9 +272,14 @@ const chatMessage = (message: MessageAnswer): ChatMessage => {
 
 const Lane = z.enum(["posts", "chat"]);
 
+const StreamPosition = z.object({ createdAtMs: z.number(), lane: Lane, id: z.string() });
+export type StreamPosition = Model<typeof StreamPosition>;
+
 const StreamItem = z.object({
   /** A post, which opens its thread, or a message in the chat's conversation. */
   lane: Lane,
+  /** Full stream ordering key (time, lane, thread or message id). Optional for cached entries from older builds. */
+  position: z.optional(StreamPosition),
   message: ChatMessage,
   /** The replies under a post, which open its thread. */
   replyCount: z.number(),
@@ -290,9 +295,6 @@ const missingChat = (result: unknown): MissingChat | null =>
   isFields(result) && result.ok === false && result.refusal === "missing"
     ? { kind: "missing" }
     : null;
-
-const StreamPosition = z.object({ createdAtMs: z.number(), lane: Lane, id: z.string() });
-type StreamPosition = Model<typeof StreamPosition>;
 
 const GroupStream = z.object({
   kind: z.literal("stream"),
@@ -331,6 +333,7 @@ export function readStream(
         groupKind: group.kind,
         items: items.map(({ position, message, post }) => ({
           lane: position.lane,
+          position,
           message: chatMessage(message),
           replyCount: post?.replyCount ?? 0,
           lastReplyAtMs: post?.lastReplyAtMs ?? null,

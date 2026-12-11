@@ -107,6 +107,12 @@ export const chatWords = {
   jumpToLatest: "Jump to latest",
   /** That button's own word on the desktop. */
   latest: "Latest",
+  /** The line above the first message the reader hadn't read when the conversation opened. */
+  newMessages: "New",
+  /** The pill over a chat while its New line sits above the screen. */
+  unreadPill: (count: number) => `${count} new`,
+  /** That pill's accessible name. */
+  jumpToUnread: (count: number) => `Jump to ${count} new ${count === 1 ? "message" : "messages"}`,
 
   // The phone's composer and the messages waiting on the phone.
   send: "Send",
@@ -217,6 +223,8 @@ export const chatWords = {
   /** Enqueue refused a reply because the outbox message it answers was refused or is gone. */
   replyParentGone: "dohc could not send this reply, because the message it replies to wasn't sent.",
   addReaction: "Add reaction",
+  /** Opens the list of who reacted to a message, and labels its VoiceOver action on a reaction chip. */
+  whoReacted: "Who reacted",
   /** A reaction's button: a tap on one that's yours removes it. */
   reaction: (emoji: string, count: number, mine: boolean) =>
     `${mine ? `Remove ${emoji} reaction` : emoji}, ${count} ${count === 1 ? "reaction" : "reactions"}`,

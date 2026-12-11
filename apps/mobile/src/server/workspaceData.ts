@@ -80,6 +80,8 @@ export interface ViewState<T> {
   /** How many reads have failed, so each failure is reported once. */
   readonly failures: number;
   readonly fromCache?: boolean;
+  /** The value may predate a newer change; a fresh read will replace it when observed. */
+  readonly stale?: boolean;
 }
 
 /** Whether the feed is failing: why, and how many times the store has shown that it is, so each is reported once. */
@@ -195,6 +197,7 @@ const sameMessage = (a: ChatMessage, b: ChatMessage) =>
 
 const sameItem = (a: StreamItem, b: StreamItem) =>
   a.lane === b.lane &&
+  samePosition(a.position ?? null, b.position ?? null) &&
   a.replyCount === b.replyCount &&
   a.lastReplyAtMs === b.lastReplyAtMs &&
   (a.message === b.message || sameMessage(a.message, b.message));
@@ -962,7 +965,12 @@ export function createWorkspaceData(options: {
       const value = received(cached.view, cached.value);
       if (target) {
         target.onDisk = false;
-        target.state = { ...target.state, value, fromCache: true };
+        target.state = {
+          ...target.state,
+          value,
+          fromCache: true,
+          ...(cached.stale ? { stale: true } : {}),
+        };
         target.stale = cached.stale;
         target.prefetched = cached.prefetched;
         shown(target);
@@ -975,6 +983,7 @@ export function createWorkspaceData(options: {
             problem: null,
             failures: 0,
             fromCache: true,
+            ...(cached.stale ? { stale: true } : {}),
           },
           listeners: new Set(),
           stale: cached.stale,
@@ -1041,6 +1050,7 @@ export function createWorkspaceData(options: {
           value,
           loading: false,
           fromCache: true,
+          ...(target.stale ? { stale: true } : {}),
         });
         shown(target);
         if (
@@ -1434,6 +1444,7 @@ export function createWorkspaceData(options: {
 
   function markStale(target: Entry) {
     target.stale = true;
+    if (!target.state.stale) target.state = { ...target.state, stale: true };
     if (cache.markStale) cache.markStale(scope, target.view.id);
     else {
       const cached = cache.get(scope, target.view.id);
@@ -1594,6 +1605,7 @@ export function createWorkspaceData(options: {
       if (target.listeners.size > 0) {
         if (drop) forget(target);
         target.stale = true;
+        if (!target.state.stale) set(target, { ...target.state, stale: true });
         if (live()) void read(target);
         return;
       }
@@ -1603,6 +1615,7 @@ export function createWorkspaceData(options: {
         return;
       }
       target.stale = true;
+      if (!target.state.stale) target.state = { ...target.state, stale: true };
     },
     feed: () => feedState,
     subscribeFeed(listener) {

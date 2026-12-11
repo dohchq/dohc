@@ -71,14 +71,37 @@ describe("the server's reactions", () => {
         "u-1",
       ),
     ).toEqual([
-      { emoji: "👍", count: 2, mine: true },
-      { emoji: "é", count: 2 },
+      { emoji: "👍", count: 2, mine: true, authors: ["u-2", "u-1"] },
+      { emoji: "é", count: 2, authors: ["u-3", "u-4"] },
     ]);
   });
 
   it("never take an agent's reaction with the account's ID as the account's", () => {
     expect(confirmedReactions([by("👀", "u-1", "agent")], "u-1")).toEqual([
-      { emoji: "👀", count: 1 },
+      { emoji: "👀", count: 1, authors: ["u-1"] },
+    ]);
+  });
+
+  it("name each distinct reactor once in order, keeping people who share a name and leaving out blank names", () => {
+    const named = (emoji: string, authorId: string, authorName: string): ChatReaction => ({
+      ...by(emoji, authorId),
+      authorName,
+    });
+    expect(
+      confirmedReactions(
+        [
+          named("👍", "u-2", "Maya"),
+          named("👍", "a-1", "Scout"),
+          named("👍", "u-2", "Maya"),
+          named("👍", "u-3", "Maya"),
+          named("👍", "u-4", "  "),
+          named("🎉", "u-5", ""),
+        ],
+        "u-1",
+      ),
+    ).toEqual([
+      { emoji: "👍", count: 5, authors: ["Maya", "Scout", "Maya"] },
+      { emoji: "🎉", count: 1 },
     ]);
   });
 });
@@ -104,6 +127,14 @@ describe("this phone's reactions over the server's", () => {
     ]);
     expect(shown.waiting).toEqual({ "🎉": null });
     expect(shown.marks).toEqual([]);
+  });
+
+  it("keep who reacted while this phone's own reaction changes the count", () => {
+    const named = [{ emoji: "👍", count: 2, mine: true, authors: ["Maya", "Ice"] }];
+    expect(
+      withLocalReactions(named, [reacted("👍", "removed", { stage: "sending" })], "m-1").reactions,
+    ).toEqual([{ emoji: "👍", count: 1, pending: true, authors: ["Maya", "Ice"] }]);
+    expect(withLocalReactions(named, [], "m-1").reactions).toEqual(named);
   });
 
   it("follow the order they were made, so a later reaction wins", () => {
