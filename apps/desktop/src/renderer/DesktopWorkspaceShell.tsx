@@ -1486,7 +1486,6 @@ function WorkspaceShell(props: {
   );
   const confirming = useRef<"idle" | "asking" | "again">("idle");
   const confirmFailedMoves = useCallback(async () => {
-    const id = workspaceId;
     // A listing that lands during the await can set the ref, so a call reads it.
     const askedAgain = () => confirming.current === "again";
     do {
@@ -1513,7 +1512,7 @@ function WorkspaceShell(props: {
       )
     );
     confirming.current = "idle";
-  }, [workspaceId, refreshFiles, clearFailedMove]);
+  }, [refreshFiles, clearFailedMove]);
   useEffect(() => {
     if (!fileListingCommit) return;
     if (confirming.current !== "idle") confirming.current = "again";
@@ -6716,7 +6715,6 @@ function WorkspaceShell(props: {
   const openPathBeside = useCallback(
     (tabPath: string, explicitSourceGroupId?: string) => {
       const current = wbRef.current;
-      const openWorkspaceId = workspaceId;
       const sourceGroupId = explicitSourceGroupId ?? current.activeEditorGroup;
       const sourceIndex = current.editorGroups.findIndex((group) => group.id === sourceGroupId);
       if (sourceIndex === -1) return;
@@ -6788,7 +6786,6 @@ function WorkspaceShell(props: {
       mutateWb,
       reportShellError,
       showTabLimitError,
-      workspaceId,
     ],
   );
   const collapseExplorerFolders = useCallback(() => {
@@ -8558,7 +8555,6 @@ function WorkspaceShell(props: {
   const openNoticeRowTarget = useCallback(
     (target: NoticeTarget, signal: AbortSignal): Promise<string | null> =>
       openNoticeTarget(target, signal).catch((error: unknown) => {
-        const owner = workspaceId;
         const retry = () => {
           void openNoticeRowTarget(target, new AbortController().signal).then((note) => {
             if (note !== null) reportShellError(note, new Error(note), null);
@@ -8567,7 +8563,7 @@ function WorkspaceShell(props: {
         if (!signal.aborted) reportShellError(targetLookupFailedNote(target), error, retry);
         return null;
       }),
-    [openNoticeTarget, reportShellError, workspaceId],
+    [openNoticeTarget, reportShellError],
   );
   // What a notice's Open asked of this workspace when it switched here, once
   // the saved layout applied, so the layout cannot replace it. A newer open
@@ -9706,7 +9702,7 @@ function WorkspaceShell(props: {
   const handledVersionCheckRef = useRef<string | null>(null);
   useEffect(() => {
     if (!pendingShareVersionCheck || resumeVersionQuery.pending) return;
-    const { token, owner, target } = pendingShareVersionCheck;
+    const { token, target } = pendingShareVersionCheck;
     const stillCurrent = pendingShareTokenRef.current === token && !workspaceStoppedRef.current;
     if (!stillCurrent) {
       setPendingShareVersionCheck(null);
@@ -9937,7 +9933,6 @@ function WorkspaceShell(props: {
         (notice) => notice.noticeId === id && isRefusalNoticeKind(notice.kind),
       );
       if (!sent || !refusal) return undefined;
-      const askedFor = workspaceId;
       const identity = `notice-read:${id}`;
       const attempt = (): Promise<boolean> =>
         sent.read([refusal]).then(
@@ -9958,7 +9953,7 @@ function WorkspaceShell(props: {
         );
       return attempt();
     },
-    [props.sentNotices, workspaceId, reportShellError, clearIdentity],
+    [props.sentNotices, reportShellError, clearIdentity],
   );
   useEffect(() => {
     showSyncRefusals(
@@ -10177,7 +10172,6 @@ function WorkspaceShell(props: {
         notice?.identity?.startsWith("stop-and-restore:") &&
         !notice.identity.startsWith("stop-and-restore:recovery:")
       ) {
-        const askedFor = workspaceId;
         void stopAndRestore
           .dismiss(notice.identity)
           .then((dismissed) => {
@@ -10221,7 +10215,6 @@ function WorkspaceShell(props: {
         (notice) => notice.noticeId === id && isRefusalNoticeKind(notice.kind),
       );
       if (refusal) {
-        const askedFor = workspaceId;
         void props.sentNotices!.dismiss([refusal]).catch((error) => {
           reportShellError("dohc could not dismiss this Notice.", error);
         });
@@ -10382,7 +10375,6 @@ function WorkspaceShell(props: {
     const identity = `app-share-url:${nextUncachedAppShareKey}`;
     if (activeAppShareUrlQuery.error !== null) {
       const failedKey = nextUncachedAppShareKey;
-      const failedWorkspaceId = workspaceId;
       setFailedAppShareKeys((current) => {
         if (current.has(failedKey)) return current;
         const next = new Set(current);
@@ -10420,7 +10412,6 @@ function WorkspaceShell(props: {
     clearIdentity,
     nextUncachedAppShareKey,
     reportShellFailure,
-    workspaceId,
   ]);
   // What an app opens on its press goes in the group to its right. True when the tab shows there.
   const openBesideApp = (groupId: string, appPath: string, path: string): boolean => {
