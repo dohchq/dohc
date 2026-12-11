@@ -19,6 +19,7 @@ import { errorResponse } from "./errors";
 import { createPhoneCollections, PHONE_COLLECTION_PAGE } from "./phoneCollections";
 import type { SyncRelayStorage } from "./storage";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
+import { prepareWorkReferenceRegistration } from "./storage/workReferences";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -675,6 +676,80 @@ it("reads a joined workspace's Collection through the Member's own grant, read-o
   });
   expect(await f.op("collections", {}, ana)).toEqual(notFound);
   expect((await f.op("collections", {})).status, "the owner's phone still shows it").toBe(200);
+});
+
+it("opens a Collection's work links for its owner, and for a Member only once the workspace lets Members read it", async () => {
+  const f = await phone();
+  const storage = f.storage as SyncRelayStorage;
+  storage.inviteWorkspaceMember({
+    workspaceId: "w",
+    actorUserId: "owner",
+    workspaceName: "Fundraiser",
+    email: "ana@example.test",
+    recipientUserId: "ana",
+    newMemberId: () => "member-ana",
+    newGrantId: () => "grant-ana",
+    newShareId: () => "share-w",
+    nowMs: 1,
+  });
+  const table = "C".repeat(43),
+    record = "R".repeat(43);
+  const references = [
+    {
+      reference: table,
+      target: { kind: "transactionalCollection", datasetId: DATASET, tableId: PEOPLE },
+      createdAtMs: 1,
+    },
+    {
+      reference: record,
+      target: { kind: "transactionalRecord", datasetId: DATASET, tableId: PEOPLE, recordId: "r01" },
+      createdAtMs: 1,
+    },
+  ] as const;
+  const datasetAccess = await prepareWorkReferenceRegistration(f.storage, {
+    workspaceId: "w",
+    userId: "owner",
+    references,
+  });
+  f.storage.appendLogBatch({
+    workspaceId: "w",
+    originId: "reference-probe",
+    ops: [],
+    workReferences: { userId: "owner", references, datasetAccess },
+  });
+  const links = async (as?: string) => {
+    const answer = await f.op("workReferences", { references: [table, record] }, as);
+    expect(answer.status).toBe(200);
+    return PHONE_READS.workReferences.parse(answer.body.result).references;
+  };
+  const people = { kind: "collection", datasetId: DATASET, tableId: PEOPLE };
+  expect(await links()).toEqual({ [table]: people, [record]: people });
+  const ana = "ana:ana-phone:phone";
+  expect(await links(ana)).toEqual({ [table]: null, [record]: null });
+  const offered = new Set(
+    definition.operations
+      .filter((operation) => operation.access !== "owner")
+      .map((operation) => operation.operationId),
+  );
+  const reads = f.host
+    .describe(owner, scope)
+    .operations.filter((operation) => operation.readOnly && offered.has(operation.operationId))
+    .map((operation) => operation.operationId);
+  f.host.setWorkspaceDefaults(owner, {
+    ...scope,
+    defaults: {
+      view: reads,
+      comment: reads,
+      edit: reads,
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+    },
+  });
+  expect(await links(ana)).toEqual({ [table]: people, [record]: people });
+  // A Collection whose file is gone opens for nobody.
+  pushFile(f.storage, "dataset", collectionFile, null);
+  expect(await links()).toEqual({ [table]: null, [record]: null });
+  expect(await links(ana)).toEqual({ [table]: null, [record]: null });
 });
 
 it("commits no Member's change once their phone stops reaching the workspace as it starts", async () => {

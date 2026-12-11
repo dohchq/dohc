@@ -613,6 +613,25 @@ describe("what a relaunch restores from cache.db", () => {
   });
 });
 
+describe("a thread's deleted message", () => {
+  it("reads as deleted once a later read says so", async () => {
+    const server = testServer();
+    const shown = thread("thread-1", "hello");
+    // Only the deletion changes, so a read that compared messages without it would keep the shown one.
+    const deleted = { ...shown, messages: [{ ...shown.messages[0]!, deletedAtMs: 2 }] };
+    server.on("POST", "/sync/ws-a/ops/chat", ops(shown, "0.5.2"), ops(deleted, "0.5.3"));
+    server.on("GET", feedPath("ws-a", "0.5.2"), held);
+    const { data } = open(server, "ws-a");
+    const view = views.thread("thread-1");
+    data.subscribe(view, () => {});
+    await vi.waitFor(() => expect(data.state(view).value).not.toBeNull());
+    expect(data.state(view).value).toMatchObject({ messages: [{ body: "hello" }] });
+
+    await data.refresh(view);
+    expect(data.state(view).value).toMatchObject({ messages: [{ deletedAtMs: 2 }] });
+  });
+});
+
 describe("a workspace's read marks", () => {
   it("sends none in a workspace the account joined", async () => {
     const server = testServer();

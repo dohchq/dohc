@@ -78,6 +78,7 @@ import {
   type ReplyTarget,
 } from "./conversationWrites";
 import { PicturesProvider } from "./MessageFiles";
+import { WorkLinksProvider } from "./WorkLinks";
 import { MessageRow, PostRow } from "./MessageRow";
 import { JumpToLatest, NewLine, useJumpToUnread, useUnreadOnce } from "./JumpToLatest";
 import { useChatFiles, type ChatFiles } from "./useChatFiles";
@@ -358,6 +359,7 @@ function useScreenWrites(target: string, threads: readonly string[] = []) {
   const [plain] = useState(() => new WeakMap<Message, Message>());
   const message = useCallback(
     (entry: ChatMessage, base: Message, shown: Shown) => {
+      if (base.deleted) return base;
       const records = reactionsByMessage?.get(entry.id);
       const answers = answersByQuestion?.get(entry.id);
       if (records || answers) {
@@ -421,7 +423,11 @@ const byIdOf = (messages: readonly ChatMessage[]): ReadonlyMap<string, ChatMessa
   new Map(messages.map((entry) => [entry.id, entry]));
 
 const questionsIn = (messages: readonly ChatMessage[]): ReadonlySet<string> =>
-  new Set(messages.filter((entry) => entry.needsDecision).map((entry) => entry.id));
+  new Set(
+    messages
+      .filter((entry) => entry.needsDecision && entry.deletedAtMs === undefined)
+      .map((entry) => entry.id),
+  );
 
 /** A reply chosen in a stream: to an outbox post or send whose thread isn't known yet. */
 interface StreamReply {
@@ -853,11 +859,12 @@ function WritableThread({
     return entry ? { name: entry.authorName, excerpt: entry.body } : UNSHOWN_MESSAGE;
   }, [chosen, thread]);
   // While Answer names a question, the text only ever answers it. Once a read shows the question answered, or no longer
-  // shows it, the context and text stay with Send off, until the person cancels Answer or chooses another message.
+  // shows it, the context and text stay with Send off, until the person cancels Answer or chooses another message. A
+  // deleted question is one the read no longer shows.
   const question = useMemo(() => {
     if (answering === null) return null;
     const messages = thread?.messages ?? [];
-    const entry = messages.find((each) => each.id === answering);
+    const entry = messages.find((each) => each.id === answering && each.deletedAtMs === undefined);
     const to: ReplyTo = entry
       ? { name: entry.authorName, excerpt: entry.body, answers: true }
       : UNSHOWN_QUESTION;
@@ -878,7 +885,10 @@ function WritableThread({
     !joined &&
     post === null &&
     (question !== null ||
-      (thread?.messages.some((each) => each.decisionState === "open") ?? false));
+      (thread?.messages.some(
+        (each) => each.decisionState === "open" && each.deletedAtMs === undefined,
+      ) ??
+        false));
   const problem = useMemo(
     () =>
       outboxProblemNow ??
@@ -1740,59 +1750,65 @@ const Conversation = memo(function Conversation({
         <ComposerBar.Provider value={bar}>
           <RevealAboveComposer.Provider value={reveal}>
             <PicturesProvider>
-              {waiting ? (
-                firstRead
-              ) : items.length === 0 ? (
-                <EmptyLine text={workspaceWords.noMessages} />
-              ) : (
-                <View style={styles.screen}>
-                  {composer === undefined ? (
-                    <LegendList
-                      key={feed ? "feed" : "chat"}
-                      ref={list}
-                      data={items}
-                      extraData={wakeData}
-                      keyExtractor={keyOf}
-                      getItemType={itemType}
-                      estimatedItemSize={64}
-                      {...ends}
-                      {...(onViewableItemsChanged
-                        ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
-                        : {})}
-                      contentContainerStyle={readOnlyContent}
-                      renderItem={renderItem}
-                    />
-                  ) : (
-                    // Where writes are on, the list rides the keyboard with the composer, and its end clears the composer.
-                    <KeyboardAwareLegendList
-                      key={feed ? "feed" : "chat"}
-                      ref={list}
-                      data={items}
-                      extraData={wakeData}
-                      keyExtractor={keyOf}
-                      getItemType={itemType}
-                      estimatedItemSize={64}
-                      {...ends}
-                      keyboardOffset={Math.max(0, dockOffset(insets.bottom).opened)}
-                      keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-                      onScrollBeginDrag={dismissOnDrag}
-                      keyboardShouldPersistTaps="handled"
-                      {...(onViewableItemsChanged
-                        ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
-                        : {})}
-                      contentContainerStyle={writableContent}
-                      renderItem={renderItem}
-                    />
-                  )}
-                  {jumpToUnread}
-                </View>
-              )}
-              {feed || items.length === 0 ? null : (
-                <JumpToLatest list={list} above={composer ? composerHeight : insets.bottom} />
-              )}
-              {composer
-                ? composer(setComposerHeight, title, wakes && !wakes.failed ? wakes.mentions : null)
-                : null}
+              <WorkLinksProvider>
+                {waiting ? (
+                  firstRead
+                ) : items.length === 0 ? (
+                  <EmptyLine text={workspaceWords.noMessages} />
+                ) : (
+                  <View style={styles.screen}>
+                    {composer === undefined ? (
+                      <LegendList
+                        key={feed ? "feed" : "chat"}
+                        ref={list}
+                        data={items}
+                        extraData={wakeData}
+                        keyExtractor={keyOf}
+                        getItemType={itemType}
+                        estimatedItemSize={64}
+                        {...ends}
+                        {...(onViewableItemsChanged
+                          ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
+                          : {})}
+                        contentContainerStyle={readOnlyContent}
+                        renderItem={renderItem}
+                      />
+                    ) : (
+                      // Where writes are on, the list rides the keyboard with the composer, and its end clears the composer.
+                      <KeyboardAwareLegendList
+                        key={feed ? "feed" : "chat"}
+                        ref={list}
+                        data={items}
+                        extraData={wakeData}
+                        keyExtractor={keyOf}
+                        getItemType={itemType}
+                        estimatedItemSize={64}
+                        {...ends}
+                        keyboardOffset={Math.max(0, dockOffset(insets.bottom).opened)}
+                        keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+                        onScrollBeginDrag={dismissOnDrag}
+                        keyboardShouldPersistTaps="handled"
+                        {...(onViewableItemsChanged
+                          ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
+                          : {})}
+                        contentContainerStyle={writableContent}
+                        renderItem={renderItem}
+                      />
+                    )}
+                    {jumpToUnread}
+                  </View>
+                )}
+                {feed || items.length === 0 ? null : (
+                  <JumpToLatest list={list} above={composer ? composerHeight : insets.bottom} />
+                )}
+                {composer
+                  ? composer(
+                      setComposerHeight,
+                      title,
+                      wakes && !wakes.failed ? wakes.mentions : null,
+                    )
+                  : null}
+              </WorkLinksProvider>
             </PicturesProvider>
           </RevealAboveComposer.Provider>
         </ComposerBar.Provider>

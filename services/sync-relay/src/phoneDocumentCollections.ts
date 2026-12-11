@@ -237,7 +237,11 @@ function overlayLiveFrontmatter(
   }
 }
 
-function hasDatasetAncestor(ctx: StorageContext, workspaceId: string, folder: string): boolean {
+export function hasDatasetAncestor(
+  ctx: StorageContext,
+  workspaceId: string,
+  folder: string,
+): boolean {
   const parts = folder.split("/");
   const stmt = ctx.db.prepare(
     "SELECT 1 FROM sync_relay_current_files WHERE workspace_id=? AND version_id='main' AND path=?",

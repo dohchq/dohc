@@ -1,5 +1,5 @@
 import { accountWords, type ServerProblemKind } from "@dohc/interface-words/account";
-import { chatWords } from "@dohc/interface-words/notices";
+import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import {
   DIRECT_ATTACHMENT_MAX_BYTES,
@@ -77,6 +77,7 @@ import {
   createMobileDirectStagingController,
   stageMobileDirectAttachment,
 } from "./directAttachmentActions";
+import { sendLanding } from "./sendLanding";
 import { serverName } from "../server/origin";
 import { phoneWrites } from "../server/phoneWrites";
 import { useTheme, workspaceMarkFills } from "../theme";
@@ -87,6 +88,11 @@ import { useFailureReport } from "../workspace/useView";
 
 const param = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 const ON_SCREEN: ViewabilityConfig = { viewAreaCoveragePercentThreshold: 1 };
+/** A send that no Try again can land: the person blocks you, storage is full, or the server refused it. */
+const sendRefused = (error: unknown) =>
+  (error instanceof ServerError &&
+    (error.code === "direct_blocked" || error.code === "direct_limit_reached")) ||
+  shownProblem(error) === "refused";
 const keyOf = (item: ConversationItem) => item.key;
 const typeOf = (item: ConversationItem) => item.type;
 type Drafts = ReturnType<typeof useAccountStores>["drafts"];
@@ -478,6 +484,7 @@ export function DirectConversationScreen() {
 
   const retryKey =
     activeId ?? (initialPick ? `pick:${initialPick.workspaceId}:${initialPick.memberId}` : null);
+  // The conversation on screen now, which a send or pick that resolves later checks before it paints.
   const retryKeyRef = useRef(retryKey);
   retryKeyRef.current = retryKey;
   useEffect(() => {
@@ -654,24 +661,15 @@ export function DirectConversationScreen() {
       const messageId = direct.messageIdFor(retryKey, body, attachmentIds);
       const sentDraftKey = draftKey;
       const finishSend = staging.beginSend(attachmentIds);
-      setSending(true);
-      setSendError(null);
-      try {
-        const result = await direct.sendMessage({
+      const send = () =>
+        direct.sendMessage({
           ...target,
           messageId,
           body,
           ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
         });
-        if (!signIn.isCurrent()) {
-          finishSend({ committed: true });
-          return;
-        }
+      const recordSent = (result: { conversationId: string; seq: number }): DirectMessage => {
         direct.sent(retryKey, messageId);
-        if (sentDraftKey && !mountedRef.current) drafts.take(sentDraftKey);
-        clear();
-        setStaged(finishSend({ committed: true }));
-        haptics.landed();
         const mine: DirectMessage = {
           seq: result.seq,
           messageId,
@@ -682,6 +680,55 @@ export function DirectConversationScreen() {
           ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
         };
         direct.recordSentMessage(result.conversationId, mine);
+        return mine;
+      };
+      // A send that fails once another conversation is on screen: its toast's Try again sends the same message, with
+      // its attachments, to the same person, as the composer that sent it would have.
+      const failedAway = (problem: ServerProblemKind | null, retryable: boolean) =>
+        showToast({
+          tone: "failure",
+          title: `dohc could not send your message to ${name}.`,
+          body: problem ? accountWords.problem(problem, server) : undefined,
+          ...(retryable
+            ? {
+                action: {
+                  label: noticesWords.tryAgain,
+                  onPress: () =>
+                    void send().then(
+                      (result) => {
+                        if (!signIn.isCurrent()) return;
+                        recordSent(result);
+                        if (sentDraftKey) drafts.take(sentDraftKey);
+                        haptics.landed();
+                      },
+                      (error: unknown) => {
+                        if (!signIn.isCurrent()) return;
+                        const refused = sendRefused(error);
+                        if (refused)
+                          for (const id of attachmentIds)
+                            void direct.deleteStagedAttachment(id).catch(() => undefined);
+                        failedAway(shownProblem(error), !refused);
+                      },
+                    ),
+                },
+              }
+            : {}),
+        });
+      setSending(true);
+      setSendError(null);
+      try {
+        const result = await send();
+        if (!signIn.isCurrent()) {
+          finishSend({ committed: true });
+          return;
+        }
+        const landing = sendLanding(retryKey, retryKeyRef.current, mountedRef.current);
+        if (sentDraftKey && landing.takeDraft) drafts.take(sentDraftKey);
+        if (landing.clear) clear();
+        setStaged(finishSend({ committed: true }));
+        haptics.landed();
+        const mine = recordSent(result);
+        if (!landing.paint) return;
         if (!activeId) {
           promotedIdRef.current = result.conversationId;
           setActiveId(result.conversationId);
@@ -706,13 +753,15 @@ export function DirectConversationScreen() {
         }
         const code = error instanceof ServerError ? error.code : null;
         const problem = shownProblem(error);
-        const definitiveFailure =
-          code === "direct_blocked" || code === "direct_limit_reached" || problem === "refused";
+        const definitiveFailure = sendRefused(error);
         finishSend({
           committed: false,
           definitiveFailure,
           deleteStaged: (id) => direct.deleteStagedAttachment(id),
         });
+        // Another conversation's composer is on screen: its error line and Try again would act on that one's text.
+        if (!sendLanding(retryKey, retryKeyRef.current, mountedRef.current).paint)
+          return failedAway(problem, !definitiveFailure);
         if (code === "direct_blocked")
           setSendError({ text: `You can't send messages to ${name}.`, retryable: false });
         else if (code === "direct_limit_reached")
@@ -743,6 +792,7 @@ export function DirectConversationScreen() {
       name,
       server,
       staging,
+      showToast,
     ],
   );
 

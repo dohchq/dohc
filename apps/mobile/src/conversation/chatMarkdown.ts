@@ -1,3 +1,4 @@
+import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import type { Segment } from "./types";
 
 // A chat message's Markdown as the phone draws it: the desktop chat's subset (chatMarkdownParse.ts), parsed in one pass
@@ -15,6 +16,7 @@ export type InlineRun =
   | { readonly kind: "code"; readonly text: string }
   | { readonly kind: "link"; readonly href: string; readonly label: string }
   | { readonly kind: "mention"; readonly mention: string; readonly agent?: boolean }
+  | { readonly kind: "work"; readonly work: string }
   | {
       readonly kind: "file";
       readonly file: string;
@@ -44,16 +46,20 @@ const ATOM = "\uFFFC";
 const atomRun = (atom: Atom): InlineRun =>
   "mention" in atom
     ? { kind: "mention", mention: atom.mention, ...(atom.agent ? { agent: true } : {}) }
-    : {
-        kind: "file",
-        file: atom.file,
-        ...(atom.heading ? { heading: atom.heading } : {}),
-        ...(atom.objectId ? { objectId: atom.objectId } : {}),
-      };
+    : "work" in atom
+      ? { kind: "work", work: atom.work }
+      : {
+          kind: "file",
+          file: atom.file,
+          ...(atom.heading ? { heading: atom.heading } : {}),
+          ...(atom.objectId ? { objectId: atom.objectId } : {}),
+        };
 const atomText = (atom: Atom) =>
   "mention" in atom
     ? `@${atom.mention}`
-    : `@[${atom.file}${atom.heading ? `#${atom.heading}` : ""}]`;
+    : "work" in atom
+      ? formatChatWorkReferenceToken(atom.work)
+      : `@[${atom.file}${atom.heading ? `#${atom.heading}` : ""}]`;
 
 class TooLarge extends Error {}
 

@@ -216,6 +216,16 @@ export const chatWords = {
   /** The chat a message was for is gone, or this account can't reach it. */
   missing: "This message wasn't sent, because dohc could not find its chat.",
 
+  /** What a deleted message shows in place of its body, under its author and time. */
+  messageDeleted: "Message deleted",
+  /** A work link in a message, while the server says what it names. */
+  workLink: "Link",
+  /** A work link to something this account can't open: missing, deleted, or not shared with them. */
+  workLinkUnavailable: "Unavailable",
+  workLinkThread: "Thread",
+  workLinkChat: "Chat",
+  workLinkCollection: "Collection",
+
   // Replies and reactions.
   /** A message's reply control, and a thread composer's placeholder. */
   reply: "Reply",

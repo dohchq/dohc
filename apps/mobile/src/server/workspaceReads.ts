@@ -221,6 +221,8 @@ const ChatMessage = z.object({
   chosenOption: z.nullable(z.string()),
   resolvedByMessageId: z.nullable(z.string()),
   reactions: z.array(ChatReaction),
+  /** When the server deleted it. Absent on a message an older build kept. */
+  deletedAtMs: z.optional(z.number()),
 });
 export type ChatMessage = Model<typeof ChatMessage>;
 
@@ -267,6 +269,7 @@ const chatMessage = (message: MessageAnswer): ChatMessage => {
       ...reaction,
       authorName: authorDisplayName,
     })),
+    ...(message.deletedAtMs === undefined ? {} : { deletedAtMs: message.deletedAtMs }),
   };
 };
 
@@ -657,4 +660,29 @@ function pick(a: string, b: string, choose: (x: number, y: number) => number): s
   if (floorA !== floorB) return choose(floorA, floorB) === floorA ? a : b;
   const reach = reachA === reachB ? reachA : "";
   return `${floorA}.${choose(logA, logB)}.${choose(journalA, journalB)}${reach}`;
+}
+
+/** Where a work reference opens, or null where this account can't open it. */
+export type WorkDestination = z.output<typeof PHONE_READS.workReferences>["references"][string];
+
+/**
+ * Where each work reference opens in the workspace, by reference. A reference the answer leaves out reads as null. The
+ * server answers it outside its copy of the workspace, so it carries no feed cursor.
+ */
+export async function readWorkReferences(
+  client: ServerClient,
+  workspaceId: string,
+  references: readonly string[],
+  signal: AbortSignal,
+): Promise<Readonly<Record<string, WorkDestination>>> {
+  return await client.send(
+    "POST",
+    `/sync/${segment(workspaceId)}/ops/workReferences`,
+    (body) => {
+      const answer = okAnswer(body);
+      return answer ? (parse(PHONE_READS.workReferences, answer.result)?.references ?? null) : null;
+    },
+    { references },
+    { signal },
+  );
 }

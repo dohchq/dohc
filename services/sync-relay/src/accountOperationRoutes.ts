@@ -69,6 +69,7 @@ import {
   SAVE_SKETCH_MAX_BODY_BYTES,
 } from "./phoneSketches";
 import { pathShown, type PhoneMember } from "./phoneMember";
+import { PHONE_WORK_REFERENCES, runPhoneWorkReferences } from "./phoneWorkReferences";
 import { memberShare } from "./storage/workspaceStanding";
 import { listRosterGrants, type RosterListing } from "@dohc/automation-executor/roster-listing";
 import { authorizeShareGrantAction } from "./shareAuthorization";
@@ -324,6 +325,7 @@ export function createAccountOperationRoute(options: {
     const docCollectionWrite = isPhoneDocumentCollectionWriteOperation(route.operation);
     const write = isPhoneWriteOperation(route.operation);
     const search = route.operation === "searchWorkspace";
+    const workReferences = route.operation === PHONE_WORK_REFERENCES;
     const memberWrite =
       route.operation === "post" || route.operation === "reply" || route.operation === "comment";
     if (
@@ -338,6 +340,7 @@ export function createAccountOperationRoute(options: {
       !write &&
       !docCollectionRead &&
       !docCollectionWrite &&
+      !workReferences &&
       options.copies() === undefined
     )
       throw copiesUnavailable();
@@ -348,6 +351,7 @@ export function createAccountOperationRoute(options: {
       collection ||
       page ||
       search ||
+      workReferences ||
       memberWrite ||
       isAccountOperation(route.operation);
     const owner = storage.workspaces.owner(route.workspaceId);
@@ -377,6 +381,7 @@ export function createAccountOperationRoute(options: {
         fileWrite ||
         write ||
         search ||
+        workReferences ||
         sketch ||
         mark ||
         retry ||
@@ -571,6 +576,18 @@ export function createAccountOperationRoute(options: {
         : badRequest("request body must be valid JSON");
     }
     await authorize();
+    // It checks the sign-in again once its Collection proofs are ready, and before it answers.
+    if (workReferences)
+      return jsonResponse({
+        ok: true,
+        result: await runPhoneWorkReferences(storage, {
+          workspaceId: route.workspaceId,
+          userId: caller.userId,
+          member,
+          args,
+          authorize,
+        }),
+      });
     // Synchronous on the relay's tables, so nothing changes between the check above and the answer. A read that shows
     // authors' names looks them up first, then checks the sign-in again.
     if (app) {
@@ -978,7 +995,9 @@ export function createAccountOperationRoute(options: {
   ): Promise<Response> {
     if (
       request.method === "POST" &&
-      (isAccountOperation(route.operation) || route.operation === "searchWorkspace")
+      (isAccountOperation(route.operation) ||
+        route.operation === "searchWorkspace" ||
+        route.operation === PHONE_WORK_REFERENCES)
     )
       return await withAccountReadDeadline(request.signal, (signal) =>
         respond(request, route, signal),

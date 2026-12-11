@@ -30,7 +30,9 @@ export type Segment =
       readonly heading?: string;
       /** The file the message attached by this path, which keeps naming it after a rename. */
       readonly objectId?: string;
-    };
+    }
+  /** A work reference, `@[work:REF]`, which the server resolves to what it names. */
+  | { readonly work: string };
 
 /**
  * Where a message only this phone has stands, from its outbox record. `waiting`: never sent. `sending`: a request may
@@ -137,6 +139,8 @@ export interface Message {
   };
   /** The question or poll it asks, with this phone's answer over the server's state. */
   readonly decision?: Decision;
+  /** The server deleted it: it keeps its author, time and replies, and shows nothing it held. */
+  readonly deleted?: true;
   /** Only this phone has it, in its outbox: its state shows where the time would. */
   readonly local?: LocalMark;
   /**

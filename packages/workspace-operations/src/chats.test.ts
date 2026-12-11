@@ -123,6 +123,7 @@ describe("chat", () => {
       threadId: thread.id,
       parentMessageId: "message-1",
       author: { kind: "agent", displayName: "Nova" },
+      deletedAtMs: 7,
     });
     store.addDecision(thread.id, {
       messageId: "message-1",
@@ -158,9 +159,11 @@ describe("chat", () => {
         parentMessageId: "message-1",
         authorKind: "agent",
         needsDecision: false,
+        deletedAtMs: 7,
       }),
     ]);
     expect(read.messages[1]).not.toHaveProperty("authorUserId");
+    expect(read.messages[0]).not.toHaveProperty("deletedAtMs");
   });
 });
 

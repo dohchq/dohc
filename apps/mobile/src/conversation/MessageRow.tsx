@@ -1,6 +1,6 @@
 import { SymbolView } from "expo-symbols";
 import { useRouter } from "expo-router";
-import { Check, Copy, MessageSquare, Reply, SmilePlus, X } from "../icons";
+import { Ban, Check, Copy, MessageSquare, Reply, SmilePlus, X } from "../icons";
 import { memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
@@ -99,14 +99,19 @@ export const MessageRow = memo(function MessageRow({
   // An agent's mark and name open its card.
   const agent = !continued && message.author.kind === "agent";
   const [name, setName] = useState<Box | null>(null);
-  const { roster, named, showRoster, closeRoster } = useReactionRoster(message.reactions);
+  // A deleted message keeps its author, time and replies; it offers nothing it held.
+  const deleted = message.deleted === true;
+  const reactions = deleted ? undefined : message.reactions;
+  const { roster, named, showRoster, closeRoster } = useReactionRoster(reactions);
   const [picking, setPicking] = useState(false);
-  const copies = !(message.local && localOffers(message.local, quiet).copy);
+  const copies = !deleted && !(message.local && localOffers(message.local, quiet).copy);
   const copy = copies ? <CopyButton message={message} theme={theme} /> : null;
   const replies =
+    !deleted &&
     onReply !== undefined &&
     Boolean(message.replyable || (message.local === undefined && message.threadId));
   const reacts =
+    !deleted &&
     react !== undefined &&
     !actions?.blocked &&
     message.local === undefined &&
@@ -157,8 +162,12 @@ export const MessageRow = memo(function MessageRow({
         {message.title ? (
           <Words segments={message.title} theme={theme} style={styles.postTitle} />
         ) : null}
-        {message.body.length > 0 ? <Body segments={message.body} theme={theme} /> : null}
-        {footer}
+        {deleted ? (
+          <DeletedLine theme={theme} />
+        ) : message.body.length > 0 ? (
+          <Body segments={message.body} theme={theme} />
+        ) : null}
+        {deleted ? null : footer}
         {message.local && actions ? (
           <LocalFooter mark={message.local} actions={actions} theme={theme} />
         ) : null}
@@ -169,7 +178,7 @@ export const MessageRow = memo(function MessageRow({
             {...(answers ? { answers } : {})}
           />
         ) : null}
-        {wakes && message.local === undefined ? (
+        {wakes && !deleted && message.local === undefined ? (
           <WakeState
             wakes={wakes}
             failed={wakesFailed}
@@ -178,7 +187,7 @@ export const MessageRow = memo(function MessageRow({
             {...(onRetryWake ? { onRetryWake } : {})}
           />
         ) : null}
-        {message.local === undefined && message.threadId && react ? (
+        {!deleted && message.local === undefined && message.threadId && react ? (
           <MessageActions
             message={message}
             react={react}
@@ -190,9 +199,9 @@ export const MessageRow = memo(function MessageRow({
             trailing={copy}
             theme={theme}
           />
-        ) : message.reactions || copy || replies ? (
+        ) : reactions || copy || replies ? (
           <View style={styles.reactions}>
-            {(message.reactions ?? []).map((reaction) => (
+            {(reactions ?? []).map((reaction) => (
               <ReactionChip
                 key={reaction.emoji}
                 reaction={reaction}
@@ -212,7 +221,7 @@ export const MessageRow = memo(function MessageRow({
         {roster !== null && named.length > 0 ? (
           <ReactionDetailSheet reactions={named} emoji={roster} onClose={closeRoster} />
         ) : null}
-        {message.reactionMarks?.length && actions ? (
+        {!deleted && message.reactionMarks?.length && actions ? (
           <ReactionFooter marks={message.reactionMarks} actions={actions} theme={theme} />
         ) : null}
         {message.replies ? (
@@ -294,7 +303,9 @@ export const PostRow = memo(function PostRow({
   const theme = useTheme();
   const headingLines = useLineClamp(3);
   const excerptLines = useLineClamp(4);
-  const { roster, named, showRoster, closeRoster } = useReactionRoster(message.reactions);
+  const deleted = message.deleted === true;
+  const reactions = deleted ? undefined : message.reactions;
+  const { roster, named, showRoster, closeRoster } = useReactionRoster(reactions);
   const open =
     message.local === undefined && message.threadId && onOpen ? () => onOpen(message) : undefined;
   const openReplies =
@@ -348,6 +359,7 @@ export const PostRow = memo(function PostRow({
               <Text style={[styles.time, { color: theme.subtle }]}>{message.at}</Text>
             )}
           </View>
+          {deleted ? <DeletedLine theme={theme} /> : null}
           {heading && message.title ? (
             <Words
               segments={message.title}
@@ -379,7 +391,7 @@ export const PostRow = memo(function PostRow({
             {...(answers ? { answers } : {})}
           />
         ) : null}
-        {wakes && message.local === undefined ? (
+        {wakes && !deleted && message.local === undefined ? (
           <WakeState
             wakes={wakes}
             failed={false}
@@ -387,7 +399,7 @@ export const PostRow = memo(function PostRow({
             {...(onRetryWake ? { onRetryWake } : {})}
           />
         ) : null}
-        {message.local === undefined && message.threadId && react ? (
+        {!deleted && message.local === undefined && message.threadId && react ? (
           <MessageActions
             message={message}
             react={react}
@@ -396,9 +408,9 @@ export const PostRow = memo(function PostRow({
             trailing={replies}
             theme={theme}
           />
-        ) : message.reactions?.length || replies || replyable ? (
+        ) : reactions?.length || replies || replyable ? (
           <View style={styles.reactions}>
-            {(message.reactions ?? []).map((reaction) => (
+            {(reactions ?? []).map((reaction) => (
               <ReactionChip
                 key={reaction.emoji}
                 reaction={reaction}
@@ -418,7 +430,7 @@ export const PostRow = memo(function PostRow({
         {roster !== null && named.length > 0 ? (
           <ReactionDetailSheet reactions={named} emoji={roster} onClose={closeRoster} />
         ) : null}
-        {message.reactionMarks?.length && actions ? (
+        {!deleted && message.reactionMarks?.length && actions ? (
           <ReactionFooter marks={message.reactionMarks} actions={actions} theme={theme} />
         ) : null}
       </View>
@@ -1076,6 +1088,16 @@ function Words({
   );
 }
 
+/** What a deleted message shows in place of its words, as the desktop's chat does. */
+function DeletedLine({ theme }: { theme: Theme }) {
+  return (
+    <View style={styles.deleted}>
+      <Ban size={14} color={theme.subtle} strokeWidth={2} />
+      <Text style={[styles.deletedText, { color: theme.muted }]}>{chatWords.messageDeleted}</Text>
+    </View>
+  );
+}
+
 export function Avatar({ author, size }: { author: Author; size: number }) {
   if (author.kind === "agent")
     return <AgentMark hue={author.agentHue} connected={author.connected} size={size} />;
@@ -1109,6 +1131,8 @@ const styles = StyleSheet.create({
   author: { fontSize: 15, fontWeight: "600" },
   time: { fontSize: 12, fontVariant: ["tabular-nums"] },
   body: { fontSize: 16, lineHeight: 22 },
+  deleted: { flexDirection: "row", alignItems: "center", gap: 6 },
+  deletedText: { fontSize: 15, lineHeight: 22 },
   postTitle: { fontSize: 16, lineHeight: 22, fontWeight: "600" },
   post: { paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: StyleSheet.hairlineWidth },
   postHead: { flexDirection: "row", gap: 10 },

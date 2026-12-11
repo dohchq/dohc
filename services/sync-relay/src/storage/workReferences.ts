@@ -524,39 +524,99 @@ export async function resolveWorkReference(
   return resolved;
 }
 
+/**
+ * A live reference the reader may read: its workspace, its target as the owner
+ * holds it, its current scope, and the grant that reads it, or null for the
+ * owner. Every refusal is the same null.
+ */
+function authorizedReference(
+  storage: StorageContext,
+  reference: string,
+  reader: WorkReferenceReader,
+  datasetAccess?: DatasetReferenceAccess,
+): {
+  workspaceId: string;
+  target: WorkTarget;
+  current: Scope;
+  createdAtMs: number;
+  grant: AuthorizedShareAction | null;
+} | null {
+  if (!validReference(reference)) return null;
+  const row = storage.db
+    .prepare("SELECT * FROM sync_relay_work_references WHERE reference=?")
+    .get(reference);
+  if (!row) return null;
+  const workspaceId = String(row.workspace_id),
+    target = decodeWorkTarget(JSON.parse(String(row.target_json))),
+    createdAtMs = Number(row.created_at_ms);
+  const current = scope(storage, workspaceId, target, datasetAccess);
+  // Tombstones retain the last scope internally; all public failures stay identical.
+  if (!current?.live) return null;
+  if (reader.kind === "user" && storage.workspaces.isOwnedBy(workspaceId, reader.userId))
+    return { workspaceId, target, current, createdAtMs, grant: null };
+  const grant = authorizations(storage, workspaceId, reader).find((grant) =>
+    readable(storage, workspaceId, target, current, grant),
+  );
+  return grant ? { workspaceId, target, current, createdAtMs, grant } : null;
+}
+
+/**
+ * The references in `workspaceId` a signed-in account may read, each with its
+ * target as the owner holds it and its current path, for this server's own
+ * phone reads, which narrow them further. A Member's reader names their
+ * membership grant, so no other share of theirs widens it. A reference in
+ * another workspace, or one the reader can't read, is left out.
+ */
+export async function resolveWorkReferencesInWorkspace(
+  storage: StorageContext,
+  input: {
+    workspaceId: string;
+    references: readonly string[];
+    reader: Extract<WorkReferenceReader, { kind: "user" }>;
+    /** Checks the caller's access again once the dataset proofs are ready. */
+    recheck(): Promise<void>;
+  },
+): Promise<Map<string, { target: WorkTarget; path: string | null }>> {
+  const references = input.references.filter(validReference);
+  const rows = references.length
+    ? storage.db
+        .prepare(
+          `SELECT target_json FROM sync_relay_work_references WHERE workspace_id=? AND reference IN (${references.map(() => "?").join(",")})`,
+        )
+        .all(input.workspaceId, ...references)
+    : [];
+  const datasetAccess = await prepareDatasetAccess(
+    storage,
+    input.workspaceId,
+    input.reader,
+    rows.map((row) => decodeWorkTarget(JSON.parse(String(row.target_json)))),
+  );
+  await input.recheck();
+  return storage.readLiveAuthority(() => {
+    const found = new Map<string, { target: WorkTarget; path: string | null }>();
+    for (const reference of references) {
+      const read = authorizedReference(storage, reference, input.reader, datasetAccess);
+      if (read && read.workspaceId === input.workspaceId)
+        found.set(reference, { target: read.target, path: read.current.path });
+    }
+    return found;
+  });
+}
+
 function resolveIn(
   storage: StorageContext,
   input: Parameters<typeof resolveWorkReference>[1],
   observed: Parameters<typeof indexReceivedWorkTargets>[1][number][] = [],
   datasetAccess?: DatasetReferenceAccess,
 ): WorkReferenceRead {
-  if (!validReference(input.reference)) return unavailable;
-  const row = storage.db
-    .prepare("SELECT * FROM sync_relay_work_references WHERE reference=?")
-    .get(input.reference);
-  if (!row) return unavailable;
-  const workspaceId = String(row.workspace_id),
-    target = decodeWorkTarget(JSON.parse(String(row.target_json)));
-  const current = scope(storage, workspaceId, target, datasetAccess);
-  // Tombstones retain the last scope internally; all public failures stay identical.
-  if (!current?.live) return unavailable;
-  if (
-    input.reader.kind === "user" &&
-    storage.workspaces.isOwnedBy(workspaceId, input.reader.userId)
-  ) {
-    return {
-      status: "found",
-      reference: input.reference,
-      target,
-      workspaceId,
-      createdAtMs: Number(row.created_at_ms),
-    };
+  const read = authorizedReference(storage, input.reference, input.reader, datasetAccess);
+  if (!read) return unavailable;
+  const { workspaceId, target, grant, createdAtMs } = read;
+  if (!grant) {
+    return { status: "found", reference: input.reference, target, workspaceId, createdAtMs };
   }
-  const grant = authorizations(storage, workspaceId, input.reader).find((grant) =>
-    readable(storage, workspaceId, target, current, grant),
-  );
   // A chat's engine id is the owner's; a link reader holds only its wire id.
-  if (!grant || (target.kind === "chat" && input.reader.kind === "link")) return unavailable;
+  if (target.kind === "chat" && input.reader.kind === "link") return unavailable;
   const recipient: ReceivedRecipient =
     input.reader.kind === "user" ? ["user", input.reader.userId] : ["link", input.reader.grantId];
   const identity = createReceivedIdentity(input.identityKey),
@@ -589,7 +649,7 @@ function resolveIn(
     reference: input.reference,
     sourceHandle,
     target: projected,
-    createdAtMs: Number(row.created_at_ms),
+    createdAtMs,
   };
 }
 

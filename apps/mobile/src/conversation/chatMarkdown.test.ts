@@ -282,6 +282,19 @@ describe("mentions and files", () => {
     ]);
   });
 
+  it("keep a work link whole, and read it as written inside code", () => {
+    const work = "A".repeat(43);
+    expect(parseChatMarkdown([{ text: "**see** " }, { work }])).toEqual([
+      {
+        kind: "paragraph",
+        runs: [{ kind: "bold", children: [text("see")] }, text(" "), { kind: "work", work }],
+      },
+    ]);
+    expect(parseChatMarkdown([{ text: "`" }, { work }, { text: "`" }])).toEqual([
+      { kind: "paragraph", runs: [{ kind: "code", text: `@[work:${work}]` }] },
+    ]);
+  });
+
   it("read as written inside code", () => {
     expect(parseChatMarkdown([{ text: "```\n" }, { mention: "Ice" }, { text: "\n```" }])).toEqual([
       { kind: "codeBlock", code: "@Ice" },

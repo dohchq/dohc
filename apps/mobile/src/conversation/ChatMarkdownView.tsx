@@ -16,6 +16,7 @@ import {
 } from "./chatMarkdown";
 import { FileChip } from "./MessageFiles";
 import type { Segment } from "./types";
+import { WorkChip } from "./WorkLinks";
 
 // A message's words with the desktop chat's Markdown. Text with no Markdown draws as one Text, as before.
 
@@ -55,6 +56,15 @@ export function segmentNode(
 ): ReactNode {
   if ("mention" in segment)
     return <Mention key={key} mention={segment.mention} agent={segment.agent} theme={theme} />;
+  if ("work" in segment)
+    return (
+      <WorkChip
+        key={key}
+        reference={segment.work}
+        theme={theme}
+        {...(interactive ? {} : { interactive })}
+      />
+    );
   if ("file" in segment)
     return (
       <FileChip
@@ -106,6 +116,8 @@ function runNodes(runs: readonly InlineRun[], theme: Theme): ReactNode[] {
         );
       case "mention":
         return <Mention key={key} mention={run.mention} agent={run.agent} theme={theme} />;
+      case "work":
+        return segmentNode({ work: run.work }, key, theme);
       case "file":
         return segmentNode(
           {

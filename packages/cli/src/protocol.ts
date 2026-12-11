@@ -2044,6 +2044,8 @@ const rawChatMessageSchema = z
     agentRequests: z.array(agentRequestSchema).optional(),
     authorReported: chatReportedAgentSchema.optional(),
     work: chatWorkReportSchema.optional(),
+    // Set once the relay deleted the message. Its body is then empty.
+    deletedAtMs: z.number().int().nonnegative().optional(),
   })
   .strict();
 const rawFailureSchema = z.object({ ok: z.literal(false), reason: z.string().min(1) }).strict();
