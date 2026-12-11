@@ -310,7 +310,7 @@ export const STAGED_FILE_SWEEP = 128;
  * table. The host builds it for each participant and calls it in its transaction.
  */
 export interface StagedDatasetFiles {
-  /** Deletes up to `limit` expired unsubmitted uploads from any participant, frees their space, and returns their hashes. */
+  /** Deletes up to `limit` expired unsubmitted uploads, this participant's first, frees their space, and returns their hashes. */
   removeExpired(now: number, limit: number): string[];
   /** The participant's upload under this retry key, attached or not. */
   find(retryKey: string): AppBackendFile | undefined;

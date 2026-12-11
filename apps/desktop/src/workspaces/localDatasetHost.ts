@@ -462,9 +462,9 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       removeExpired(now, limit) {
         const stale = db
           .prepare(
-            "SELECT file_id, metadata, storage_bytes FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND attached_revision IS NULL AND expires_at_ms<=? LIMIT ?",
+            "SELECT file_id, metadata, storage_bytes FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND attached_revision IS NULL AND expires_at_ms<=? ORDER BY json_extract(key,'$[2]')=? DESC LIMIT ?",
           )
-          .all(workspaceId, datasetId, now, limit);
+          .all(workspaceId, datasetId, now, principal, limit);
         return stale.map((row) => {
           db.prepare(
             "DELETE FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND file_id=? AND attached_revision IS NULL",

@@ -10,6 +10,7 @@ import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { verifyAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
 import { checkStagingRules } from "../../../../packages/app-backend-runtime/src/dataset-staging.test-helper";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
+import type { JournalDb } from "@dohc/app-backend-runtime/journal";
 import {
   createLocalDatasetHost,
   type LocalDatasetAgent,
@@ -121,12 +122,16 @@ async function fixture(
     firstTable,
     datasetPath,
     collectionsServer,
+    resources,
   }: {
     customRead?: boolean;
     schema?: string;
     external?: LocalAppExternal;
     firstTable?: DatasetDefinition["tables"][number];
-  } & Pick<Parameters<typeof createLocalDatasetHost>[0], "datasetPath" | "collectionsServer"> = {},
+  } & Pick<
+    Parameters<typeof createLocalDatasetHost>[0],
+    "datasetPath" | "collectionsServer" | "resources"
+  > = {},
 ) {
   const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-dataset-app-"));
   roots.push(workspaceRoot);
@@ -144,6 +149,7 @@ async function fixture(
     ...(external ? { external } : {}),
     ...(datasetPath ? { datasetPath } : {}),
     ...(collectionsServer ? { collectionsServer } : {}),
+    ...(resources ? { resources } : {}),
   });
   hosts.push(host);
   const generated = generateDatasetSources(
@@ -519,7 +525,13 @@ describe("local approved dataset apps", () => {
   });
 
   it("keeps the relay's staging rules for an app and the owner", async () => {
-    const f = await fixture();
+    let db: JournalDb | undefined;
+    const f = await fixture(undefined, undefined, {
+      resources(storage) {
+        db = storage.db;
+        return {};
+      },
+    });
     const { publicationId, authorityRevision } = f.published;
     const files = [Buffer.from("%PDF-"), Buffer.from("%PDF-1")];
     const meta = { name: "receipt.pdf", contentType: "application/pdf" };
@@ -545,6 +557,17 @@ describe("local approved dataset apps", () => {
                   bytes: files[file]!,
                 })) as Promise<{ replayed: boolean }>,
           expire: () => void now.mockReturnValue(Date.now() + 86_400_001),
+          crowd(count) {
+            db!
+              .prepare(
+                `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
+                INSERT INTO local_dataset_files SELECT workspace_id,dataset_id,'!'||i,json_array(workspace_id,dataset_id,'!other','c-'||i),metadata,0,0,NULL,1
+                FROM (SELECT * FROM local_dataset_files WHERE attached_revision IS NULL LIMIT 1),n`,
+              )
+              .run(count);
+            db!.prepare("UPDATE local_dataset_budget SET bytes=bytes+?").run(count);
+            db!.prepare("UPDATE local_dataset_usage SET bytes=bytes+?").run(count);
+          },
         },
         { pending: /Attach or wait for existing uploads/, retryKey: /retry key was already used/ },
       );

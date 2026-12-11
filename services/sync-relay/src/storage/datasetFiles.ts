@@ -96,9 +96,9 @@ export function createDatasetFiles(
       removeExpired(now, limit) {
         const stale = storage.db
           .prepare(
-            "SELECT file_id,metadata,storage_bytes FROM sync_relay_dataset_files WHERE workspace_id=? AND dataset_id=? AND attached_revision IS NULL AND expires_at_ms<=? LIMIT ?",
+            "SELECT file_id,metadata,storage_bytes FROM sync_relay_dataset_files WHERE workspace_id=? AND dataset_id=? AND attached_revision IS NULL AND expires_at_ms<=? ORDER BY (principal_key=? AND app_id=?) DESC LIMIT ?",
           )
-          .all(workspaceId, datasetId, now, limit);
+          .all(workspaceId, datasetId, now, principalKey, appId, limit);
         return stale.map((row) => {
           storage.db
             .prepare(

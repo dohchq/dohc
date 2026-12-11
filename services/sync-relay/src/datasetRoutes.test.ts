@@ -1593,6 +1593,20 @@ it("keeps the staging rules the desktop keeps", async () => {
         return result;
       },
       expire: () => f.advance(86_400_001),
+      crowd(count) {
+        f.storage.tx(() => {
+          f.storage.db
+            .prepare(
+              `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
+              INSERT INTO sync_relay_dataset_files SELECT workspace_id,dataset_id,'!'||i,'!other','','c-'||i,metadata,0,NULL,1
+              FROM (SELECT * FROM sync_relay_dataset_files WHERE attached_revision IS NULL LIMIT 1),n`,
+            )
+            .run(count);
+          f.storage.db
+            .prepare("UPDATE sync_relay_dataset_usage SET storage_bytes=storage_bytes+?")
+            .run(count);
+        });
+      },
     },
     { pending: /Submit pending uploads/, retryKey: /retry key was already used/ },
   );
