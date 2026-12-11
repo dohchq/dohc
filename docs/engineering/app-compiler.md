@@ -40,7 +40,7 @@ The native Oxide scanner is not used.
 - Candidates come from a bounded scan of the captured script, `.html` and `.json` inputs, read once per build. The scan stops at 250,000 distinct words of at most 256 characters, with an error that names the limit and the file where counting stopped. Tailwind holds about 1.2 KB per candidate. dohc's own renderer holds about 111,000.
 - Tailwind writes about 46 bytes of CSS per utility, and esbuild then parses it. A build stops once Tailwind has written 4 MiB of CSS across the app's stylesheets, with an error that names the limit and the amount. A large Tailwind site ships under 200 KB.
 - Stylesheets build one at a time, so two sheets don't hold candidate memory together.
-- `compiler-process.test.mjs` builds an app at both bounds inside the job's 1 GiB bound: 249,999 candidates, 42,000 of them utilities, in two stylesheets. With 250,000 utilities and no CSS bound, esbuild ran out of memory at the job bound.
+- `compiler-process.test.mjs` builds an app at both bounds inside the job's 1 GiB bound: 249,999 candidates, 42,000 of them utilities, in two stylesheets. With 250,000 utilities and no CSS bound, esbuild ran out of memory at the job bound. Near 250,000 utilities, Tailwind itself can reach the job bound before the 4 MiB check runs, so the job's memory error stops that build; the test checks the CSS refusal with 60,000 utilities, which stay under 640 MiB.
 - The dependency lock includes every input the scan read and every stylesheet Tailwind loaded, so changing one invalidates the build.
 
 `FRAME_STYLE` in `packages/app-browser/src/document.ts` declares the layer order `properties, dohc-frame, theme, base, dohc-kit, components, utilities`.
