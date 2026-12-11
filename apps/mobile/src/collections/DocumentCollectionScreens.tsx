@@ -687,6 +687,10 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           onScrollToIndexFailed={() => {
             scrollsToToday.current = true;
           }}
+          // Once someone scrolls, the calendar stays where they put it.
+          onScrollBeginDrag={() => {
+            scrollsToToday.current = false;
+          }}
           {...listProps}
         />
       ) : (
