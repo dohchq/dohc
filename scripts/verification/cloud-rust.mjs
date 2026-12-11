@@ -22,8 +22,13 @@ export const RUST_SHARDS = 5;
 // stays a constant rather than a reading of the runner.
 export const RUST_TEST_THREADS = 4;
 export const RUST_READER_SHARD = 1;
-// The reader tests run after the partition; across six CI runs they took 34 to 68 s wall, median 47 s.
-export const RUST_READER_SECONDS = 47;
+// The reader shard installs pnpm/node_modules (~25s extra setup) and runs the reader tests (~47s).
+// Any Rust test that spawns Node with workspace packages (tsx, sync-relay) is pinned here so the
+// other shards skip pnpm install entirely.
+export const RUST_READER_SECONDS = 72;
+export const RUST_NODE_WORKSPACE_PREFIXES = [
+  "dohc-workspace-engine::integration public_collection_recovery::",
+];
 export const RUST_POLICY_STEPS = [
   "tree provenance",
   "native target",
@@ -80,13 +85,24 @@ export function partitionRustTests(
   }));
   if (tasks.some((task) => !Number.isFinite(task.seconds) || task.seconds <= 0))
     throw new Error("Rust test estimates must be positive seconds.");
+  const readerShard = count > RUST_READER_SHARD ? RUST_READER_SHARD : 0;
   const partitions = Array.from({ length: count }, (_, index) => ({
-    seconds: (index === RUST_READER_SHARD ? readerSeconds : 0) * threads,
+    seconds: (index === readerShard ? readerSeconds : 0) * threads,
     tests: [],
   }));
-  for (const task of tasks.sort(
-    (a, b) => b.seconds - a.seconds || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
-  )) {
+  const pinned = [];
+  const shared = [];
+  for (const task of tasks) {
+    if (RUST_NODE_WORKSPACE_PREFIXES.some((prefix) => task.id.startsWith(prefix)))
+      pinned.push(task);
+    else shared.push(task);
+  }
+  const byOrder = (a, b) => b.seconds - a.seconds || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  for (const task of pinned.sort(byOrder)) {
+    partitions[readerShard].tests.push(task.id);
+    partitions[readerShard].seconds += task.seconds;
+  }
+  for (const task of shared.sort(byOrder)) {
     const least = partitions.reduce((a, b) => (b.seconds < a.seconds ? b : a));
     least.tests.push(task.id);
     least.seconds += task.seconds;

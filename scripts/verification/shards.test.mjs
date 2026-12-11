@@ -25,6 +25,7 @@ import {
 import { JS_SHARDS } from "./cloud.mjs";
 import {
   RUST_ARCHIVE_PROOFS,
+  RUST_NODE_WORKSPACE_PREFIXES,
   RUST_POLICY_STEPS,
   RUST_READER_SHARD,
   RUST_SHARDS,
@@ -427,6 +428,26 @@ test("Rust time partitions are deterministic and cover each test exactly once", 
   assert.throws(() => partitionRustTests(["crate same", "crate same"]), /Duplicate/u);
   for (const count of [0, -1, 1.5, NaN])
     assert.throws(() => partitionRustTests(inventory, count), /positive integer/u);
+});
+
+test("Rust partitioning pins workspace-Node tests to the reader shard and clamps single-shard runs", () => {
+  const pinned = `${RUST_NODE_WORKSPACE_PREFIXES[0]}paired_public_collection_backup_preserves_acceptance_and_refuses_stale_relay`;
+  const inventory = [pinned, "crate fast_a", "crate fast_b", "crate slow_c"];
+  const times = {
+    defaultSeconds: 1,
+    binaries: {},
+    tests: { [pinned]: 8, "crate slow_c": 10 },
+  };
+  for (const count of [1, 2, 5]) {
+    const partitions = partitionRustTests(inventory, count, times, 1000);
+    const expectedShard = count > RUST_READER_SHARD ? RUST_READER_SHARD : 0;
+    assert.ok(
+      partitions[expectedShard].includes(pinned),
+      `count=${count} must pin workspace-Node test to shard ${expectedShard}`,
+    );
+    assert.deepEqual(partitions.flat().sort(), inventory.toSorted());
+    assert.deepEqual(partitions, partitionRustTests(inventory.toReversed(), count, times, 1000));
+  }
 });
 
 test("Rust filters select exact tests in exact binaries and escape filterset syntax", () => {

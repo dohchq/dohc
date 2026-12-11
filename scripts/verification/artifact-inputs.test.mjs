@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { artifactSourceFingerprint } from "./build.mjs";
+import { artifactSourceFingerprint, engineBinaryCacheKey } from "./build.mjs";
 import { createPrepareFixture } from "./prepare-fixture.mjs";
 
 function fixture(t) {
@@ -253,4 +253,86 @@ test("runtime receipts reuse exact outputs and reject source, output and environ
   assert.equal(readFileSync(join(runtime, "dist/index.mjs"), "utf8"), "changed source");
   assert.doesNotMatch(run({ ESBUILD_BINARY_PATH: "changed-compiler" }), /reuse/);
   assert.equal(readFileSync(join(root, ".dohc-dev/runtime-calls"), "utf8"), "build\n".repeat(4));
+});
+
+test("engine production fingerprint ignores JS/TS/doc edits and tracks Rust inputs and build script", (t) => {
+  const { root, put } = fixture(t);
+  put("Cargo.toml", '[workspace]\nmembers = ["crates/demo"]\n');
+  put("Cargo.lock", "version = 4\n");
+  put("rust-toolchain.toml", '[toolchain]\nchannel = "1.96.1"\n');
+  put("crates/demo/Cargo.toml", '[package]\nname = "demo"\n');
+  put(
+    "crates/demo/src/lib.rs",
+    '/// Mirrors `packages/security-contract/src/index.mjs`.\npub fn ok() -> bool { true }\n#[cfg(test)]\nmod tests { const _: &str = include_str!("../../../package.json"); }\n',
+  );
+  put("apps/desktop/scripts/build-workspace-engine.mjs", "export const v = 1;\n");
+  const exec = childProcess.execFileSync;
+  childProcess.execFileSync = (command, ...args) =>
+    command === "rustc" ? Buffer.from("fixture compiler") : exec(command, ...args);
+  syncBuiltinESMExports();
+  try {
+    const before = artifactSourceFingerprint("engine", root);
+    const beforeLinuxKey = engineBinaryCacheKey("linux-debug", root);
+    const beforeWinKey = engineBinaryCacheKey("windows-release", root);
+    assert.equal(beforeLinuxKey, `linux-engine-bin-v1-${before}`);
+    assert.match(beforeWinKey, /^windows-2025-engine-bin-v1-[a-f0-9]{64}$/u);
+    assert.throws(() => engineBinaryCacheKey("other", root), /Unknown engine cache variant/u);
+    for (const [path, value] of [
+      ["package.json", '{"type":"module","name":"changed"}'],
+      ["pnpm-lock.yaml", "lockfileVersion: '9.0'\n"],
+      ["README.md", "updated docs\n"],
+      ["packages/security-contract/src/index.mjs", "export const permission = 'write';"],
+      ["scripts/check-ui-rules.mjs", "export const ok = true;\n"],
+    ]) {
+      put(path, value);
+      assert.equal(artifactSourceFingerprint("engine", root), before, `ignored ${path}`);
+      assert.equal(engineBinaryCacheKey("linux-debug", root), beforeLinuxKey, `ignored ${path}`);
+      assert.equal(engineBinaryCacheKey("windows-release", root), beforeWinKey, `ignored ${path}`);
+    }
+    put("apps/desktop/scripts/build-workspace-engine.mjs", "export const v = 2;\n");
+    assert.equal(artifactSourceFingerprint("engine", root), before);
+    assert.notEqual(engineBinaryCacheKey("windows-release", root), beforeWinKey);
+
+    put("crates/demo/src/lib.rs", "pub fn ok() -> bool { false }\n");
+    assert.notEqual(artifactSourceFingerprint("engine", root), before);
+  } finally {
+    childProcess.execFileSync = exec;
+    syncBuiltinESMExports();
+  }
+});
+
+test("production Rust sources stay inside crates and vendor with no build scripts", () => {
+  const buildScripts = execFileSync("git", ["ls-files", "crates/**/build.rs"], {
+    encoding: "utf8",
+  })
+    .trim()
+    .split(/\r?\n/)
+    .filter(Boolean);
+  assert.deepEqual(
+    buildScripts,
+    [],
+    "A Rust build.rs can read inputs outside crates/; register its inputs in build.mjs before adding one.",
+  );
+  const sources = execFileSync("git", ["ls-files", "crates/**/*.rs"], { encoding: "utf8" })
+    .trim()
+    .split(/\r?\n/)
+    .filter(Boolean);
+  const external = [];
+  for (const file of sources) {
+    if (/(?:^|\/)(?:tests|__tests__)\/|(?:^|\/)tests\.rs$|_tests\.rs$/u.test(file)) continue;
+    const text = readFileSync(file, "utf8");
+    const testStart = text.search(/#\[cfg\(test\)\]/u);
+    const production = testStart >= 0 ? text.slice(0, testStart) : text;
+    for (const match of production.matchAll(/include_(?:str|bytes)!\s*\(\s*"([^"]+)"/gu)) {
+      const target = join(dirname(file), match[1]).replaceAll("\\", "/");
+      if (!target.startsWith("crates/") && !target.startsWith("vendor/")) {
+        external.push(`${file} -> ${target}`);
+      }
+    }
+  }
+  assert.deepEqual(
+    external,
+    [],
+    "Production include_str!/include_bytes! outside crates/ or vendor/ must be registered in artifactSourceFingerprint('engine').",
+  );
 });

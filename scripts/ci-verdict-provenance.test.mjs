@@ -10,7 +10,8 @@ import { load } from "js-yaml";
 import { requireCiPassVerdict } from "../tools/rust-engine-program/require-ci-pass-verdict.mjs";
 import { JS_SHARDS } from "./verification/shards.mjs";
 import { CLOUD_JOB_GRAPH } from "./verification/cloud-aggregate.mjs";
-import { RUST_SHARDS } from "./verification/cloud-rust.mjs";
+import { ENGINE_CACHE_WARM_PATHS } from "./verification/build.mjs";
+import { RUST_READER_SHARD, RUST_SHARDS } from "./verification/cloud-rust.mjs";
 import {
   HEAD_REFLOG_RECOVERY,
   classifyTreeProvenance,
@@ -1052,4 +1053,123 @@ test("workflows reject self-hosted runner labels", async () => {
     if (/self-hosted/i.test(source)) unsafe.push(file);
   }
   assert.deepEqual(unsafe, [], "unrestricted runner labels");
+});
+
+test("CI engine binary caches, shard wiring, together wait, and read-only Android caches stay aligned", async () => {
+  const pr = load(workflow);
+  const warm = load(
+    await readFile(new URL("../.github/workflows/warm-ci-caches.yml", import.meta.url), "utf8"),
+  );
+  const androidUi = load(
+    await readFile(new URL("../.github/workflows/android-ui.yml", import.meta.url), "utf8"),
+  );
+
+  // JS and Rust shard counts match the workflow matrices.
+  assert.deepEqual(
+    pr.jobs["javascript-workers"].strategy.matrix.shard,
+    Array.from({ length: JS_SHARDS }, (_, i) => i),
+  );
+  assert.deepEqual(
+    pr.jobs["rust-tests"].strategy.matrix.shard,
+    Array.from({ length: RUST_SHARDS }, (_, i) => i),
+  );
+
+  // Only the Rust reader shard restores pnpm/installs workspace packages; every shard keeps Node.
+  const rustSteps = pr.jobs["rust-tests"].steps;
+  assert.equal(
+    rustSteps.find((s) => s.uses?.startsWith("actions/setup-node@")).if,
+    undefined,
+    "every Rust shard stages Node for reader tests",
+  );
+  const shardExpr = `matrix.shard == ${RUST_READER_SHARD}`;
+  for (const matcher of [
+    (s) => s.uses?.startsWith("pnpm/action-setup@"),
+    (s) => s.id === "pnpm-store",
+    (s) => s.uses?.startsWith("actions/cache/restore@"),
+    (s) => s.name === "Install dependencies",
+  ]) {
+    const step = rustSteps.find(matcher);
+    assert.ok(step?.if?.includes(shardExpr), `rust-tests step must gate on ${shardExpr}`);
+  }
+
+  // together overlaps shared preparation, waits via wait-preparation.mjs, and scopes GITHUB_TOKEN.
+  assert.deepEqual(pr.jobs.together.needs, ["changes"]);
+  assert.equal(pr.jobs.together.env.GITHUB_TOKEN, undefined);
+  const waitStep = pr.jobs.together.steps.find((s) => s.id === "wait-prepared");
+  assert.equal(waitStep.run, "node scripts/verification/wait-preparation.mjs js");
+  assert.equal(waitStep.env.GITHUB_TOKEN, "${{ github.token }}");
+  const downloadStep = pr.jobs.together.steps.find((s) => s.id === "prepared-download");
+  assert.equal(downloadStep.with.name, "${{ steps.wait-prepared.outputs.name }}");
+
+  // Engine binary caches use identical Cargo env, exact-match keys (no restore-keys),
+  // LIFO-safe cache ordering after rust-cache, and complete warm push-path coverage.
+  assert.equal(String(pr.env.CARGO_PROFILE_DEV_DEBUG), String(warm.env.CARGO_PROFILE_DEV_DEBUG));
+  for (const job of [pr.jobs["javascript-prepare"], pr.jobs.windows]) {
+    assert.equal(String(job.env.CARGO_INCREMENTAL), String(warm.env.CARGO_INCREMENTAL));
+  }
+  const warmPaths = new Set(warm.on.push.paths);
+  for (const path of ENGINE_CACHE_WARM_PATHS) {
+    assert.ok(warmPaths.has(path), `warm-ci-caches.yml on.push.paths must cover ${path}`);
+  }
+  assert.equal(warm.concurrency, undefined, "warm-ci-caches uses per-job concurrency");
+  assert.equal(warm.jobs.windows.concurrency["cancel-in-progress"], false);
+  assert.match(warm.jobs["rust-linux"].concurrency["cancel-in-progress"], /js-daemon/);
+  assert.ok(
+    warm.jobs["rust-linux"].steps.some(
+      (s) =>
+        s.uses?.startsWith("actions/setup-node@") &&
+        s.with?.["node-version-file"] === ".node-version",
+    ),
+  );
+  assert.ok(
+    warm.jobs.windows.steps.some((s) =>
+      s.run?.includes(
+        "node apps/desktop/scripts/build-workspace-engine.mjs --target x86_64-pc-windows-msvc",
+      ),
+    ),
+  );
+
+  for (const [label, job, id, variant] of [
+    ["pr linux", pr.jobs["javascript-prepare"], "linux-engine-bin", "linux-debug"],
+    ["warm linux", warm.jobs["rust-linux"], "linux-engine-bin", "linux-debug"],
+    ["pr windows", pr.jobs.windows, "windows-engine-bin", "windows-release"],
+    ["warm windows", warm.jobs.windows, "windows-engine-bin", "windows-release"],
+  ]) {
+    const cacheStep = job.steps.find((s) => s.id === id);
+    assert.ok(cacheStep, `${label} has ${id}`);
+    assert.equal(
+      cacheStep.with["restore-keys"],
+      undefined,
+      `${label} must use exact cache key only`,
+    );
+    assert.ok(
+      job.steps.some((s) => s.run?.includes(`--engine-cache-key ${variant}`)),
+      `${label} computes key via --engine-cache-key ${variant}`,
+    );
+  }
+  for (const [label, job, id] of [
+    ["warm linux", warm.jobs["rust-linux"], "linux-engine-bin"],
+    ["warm windows", warm.jobs.windows, "windows-engine-bin"],
+  ]) {
+    const rustCacheIdx = job.steps.findIndex((s) => s.id === "rust-cache");
+    const binCacheIdx = job.steps.findIndex((s) => s.id === id);
+    assert.ok(
+      binCacheIdx > rustCacheIdx,
+      `${label}: ${id} must run after rust-cache so its post-step saves before rust-cache prunes target/`,
+    );
+  }
+
+  // android-ui.yml restores main caches read-only instead of writing per-PR caches.
+  const androidSteps = androidUi.jobs.android.steps;
+  assert.equal(
+    androidSteps.find((s) => s.uses?.startsWith("actions/setup-node@")).with.cache,
+    undefined,
+  );
+  assert.equal(
+    androidSteps.find((s) => s.uses?.startsWith("actions/setup-java@")).with.cache,
+    undefined,
+  );
+  assert.ok(!androidSteps.some((s) => s.uses?.startsWith("actions/cache@")));
+  const restores = androidSteps.filter((s) => s.uses?.startsWith("actions/cache/restore@"));
+  assert.equal(restores.length, 2);
 });
