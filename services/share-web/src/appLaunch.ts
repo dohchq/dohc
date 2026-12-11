@@ -71,10 +71,11 @@ const MAX_BUNDLE = APP_PUBLICATION_MAX_BUNDLE_BYTES,
   MAX_DOCUMENT = APP_PUBLICATION_MAX_DOCUMENT_BYTES;
 /** An app session: long enough for a 100 MiB upload at the relay's slowest allowed rate, about 14 minutes. */
 export const APP_SESSION_MS = 30 * 60_000;
+/** How long a launch waits for its page to start the app session. */
+export const APP_HANDOFF_MS = 30_000;
 const MAX_LAUNCHES = 512,
   MAX_PENDING = 4,
-  MAX_BLOB_CACHE_BYTES = 32 * 1024 * 1024,
-  HANDOFF_MS = 30_000;
+  MAX_BLOB_CACHE_BYTES = 32 * 1024 * 1024;
 const headers = {
   "cache-control": "private, no-store",
   "referrer-policy": "no-referrer",
@@ -1006,7 +1007,7 @@ export function createAppLaunchHandler(options: {
             publicationId: current.publicationId,
             material,
             revision: current.authorityRevision,
-            expires: now() + HANDOFF_MS,
+            expires: now() + APP_HANDOFF_MS,
             handoffHash: hash(handoff),
             ...(link ? { link } : {}),
             ...(appUserSession ? { appUserSession } : {}),
@@ -1111,7 +1112,7 @@ export function createAppLaunchHandler(options: {
           }
           const seen = await watched;
           launch.staged = doc;
-          launch.stagedExpires = now() + HANDOFF_MS;
+          launch.stagedExpires = now() + APP_HANDOFF_MS;
           if (launches.get(host) !== launch) {
             launch.staged = undefined;
             stagedSlots.delete(launch);

@@ -564,7 +564,7 @@ describe("share-web sessions", () => {
     expect(renewed.headers.get("set-cookie")).toContain("Max-Age=607500");
   });
 
-  it("renews a session with less than an app session left, so an app opened from it keeps its access", async () => {
+  it("renews a session with less left than an app opened from it may run, launch included", async () => {
     let refreshCalls = 0;
     const handler = createShareWebHandler({
       relayUrl: "http://relay.test",
@@ -580,7 +580,7 @@ describe("share-web sessions", () => {
             ok: true,
             grantId: "grant-short",
             capabilityToken: refreshCalls ? CAP_ALPHA_2 : CAP_ALPHA_1,
-            capabilityExpiresAtMs: 1_000 + (refreshCalls ? 45 : 10) * 60_000,
+            capabilityExpiresAtMs: 1_000 + (refreshCalls ? 45 : 31) * 60_000,
           });
         }
         return Response.json({ ok: true, access: "view" });

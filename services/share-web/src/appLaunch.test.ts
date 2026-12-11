@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { createAppLaunchHandler } from "./appLaunch";
+import { APP_SESSION_MS, createAppLaunchHandler } from "./appLaunch";
 // Runs before a compressed document is handed back, as slow compression of a large document would allow.
 const zlibHook = vi.hoisted(() => ({
   beforeGzipDone: undefined as (() => Promise<void>) | undefined,
@@ -308,8 +308,10 @@ it("expires handoffs and sessions", async () => {
   f.advance(30000);
   expect((await f.redeem(handoff)).status).toBe(404);
   const app = await launch(f);
-  f.advance(600000);
-  expect((await app.read()).status).toBe(404);
+  f.advance(APP_SESSION_MS - 1);
+  expect((await app.read("/status")).status).toBe(204);
+  f.advance(1);
+  expect((await app.read("/status")).status).toBe(404);
 });
 
 it("routes backend requests through the isolated launch proof and current relay authority", async () => {

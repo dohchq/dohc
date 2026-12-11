@@ -8,7 +8,7 @@ import {
   APP_LAUNCH_PURGE_PATH,
   appLaunchPurgeKey,
 } from "@dohc/security-contract/account-deletion";
-import { APP_SESSION_MS, createAppLaunchHandler } from "./appLaunch";
+import { APP_HANDOFF_MS, APP_SESSION_MS, createAppLaunchHandler } from "./appLaunch";
 import { createNamedAppMaterialResolver, createPhoneAppMaterialResolver } from "./namedAppMaterial";
 import { createAppDiscovery } from "./appDiscovery";
 import type { AppLaunchConfig } from "./appLaunchConfig";
@@ -122,8 +122,9 @@ const MAX_BLOB_PROXIES_PER_GRANT = 24;
 const MAX_ACTIVITY_HOLDS_PER_SESSION = 8;
 const MAX_ACTIVITY_HOLDS_PER_GRANT = 24;
 const DEFAULT_RELAY_REQUEST_TIMEOUT_MS = 10_000;
-// An app opened from a session gets its capability, so it needs one that outlasts the app session.
-const LINK_REFRESH_WINDOW_MS = APP_SESSION_MS;
+// An app opened from a session gets its capability, so it needs one that outlasts the app
+// session, which starts after the handoff and the launch's relay calls, 15 s each at most.
+const LINK_REFRESH_WINDOW_MS = APP_SESSION_MS + APP_HANDOFF_MS + 30_000;
 export const LINK_SESSION_RENEWAL_GRACE_MS = 7 * 24 * 60 * 60 * 1_000;
 const PROFILE_COOKIE_MAX_AGE_SECONDS = 400 * 24 * 60 * 60;
 const RASTER_SIGNATURE_BYTES = 12;
