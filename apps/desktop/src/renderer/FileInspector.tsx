@@ -68,6 +68,7 @@ import {
   type SharedLocalDocument,
 } from "./sharedLocalDocument";
 import { documentVersionKey } from "./documentVersionKey";
+import { contentRevision, NO_REFRESH_CAUSES, type RefreshCauses } from "./refreshCauses";
 import { PageProvenanceStrip } from "./workbench/PageProvenanceStrip";
 import type { AboutNotices } from "./workbench/About";
 import { pathAllows, type PathAllows } from "./shell/pathAllows";
@@ -286,12 +287,12 @@ type FileInspectorProps = {
   onClosePath?: (path: string) => void;
   onOpenRecordHistory?: (record: RecordHistoryTarget) => void;
   fileOpenStartMark?: string;
-  refreshKey?: number;
-  // The part of `refreshKey` that only counts history growth. A bound live
-  // document skips the reread it asks for: the Y.Doc is the content, and its
-  // own settlement is what grew the history. The reread happens once the
-  // session unbinds.
-  historyKey?: number;
+  // Why the open file reads again. A content cause rereads it. A version
+  // change also moves the live editor to that version's Y.Doc lineage. History
+  // growth waits while a live session is bound: the Y.Doc is the content, and
+  // its own settlement is what grew the history. A share pull or verified edit
+  // access opens again a shared note whose session ended.
+  refreshCauses?: RefreshCauses;
   onOpenPath?: (path: string, headingTarget?: HeadingTarget) => void;
   // A pending search-result jump. Consumed (onScrollConsumed)
   // once a mounted view applied it, so plain re-opens never re-jump.
@@ -336,19 +337,12 @@ type FileInspectorProps = {
   onOpenLiveDocuments?: (path: string) => void;
   onOpenToEdit?: () => void;
   accessEnded?: boolean;
-  sharePullKey?: number;
   // Capture holds this file's outside edit, and Try again asks it to retry.
   captureHeld?: boolean;
   onRetryHeldCapture?: (path: string) => void;
-  // A monotonic token that changes when the active version of this
-  // workspace changes while the same file stays open (the shell's versionEpoch).
-  // Threaded to the engine editor so a version switch re-binds it to the new
-  // version's Y.Doc lineage. Distinct from refreshKey, which also bumps on
-  // ordinary history growth (which must not reopen the live engine session).
   // The active workspace version id (null on Main) so provenance Access reads
   // ask about the viewed version rather than defaulting to Main.
   versionId?: string | null;
-  engineVersionKey?: number;
   // Signed-in collaboration for owner workspaces. Read-only shared views do
   // not open an engine session and never bind drawing presence.
   drawingCollaboration?: ExcalidrawPresenceFactory | null;
@@ -406,7 +400,11 @@ function useRetainedLocalDocument(key: string): SharedLocalDocument {
 // engine-open, and markdown wiring for the open document. The shell keeps
 // every prop identity-stable, so an unrelated shell render bails here.
 export const FileInspector = memo(function FileInspector(props: FileInspectorProps) {
-  const key = documentVersionKey(props.workspaceId, props.path, props.engineVersionKey);
+  const causes = props.refreshCauses ?? NO_REFRESH_CAUSES;
+  const refreshKey = contentRevision(causes);
+  // Undefined without causes: documentVersionKey keys that apart from version 0.
+  const engineVersionKey = props.refreshCauses?.version;
+  const key = documentVersionKey(props.workspaceId, props.path, engineVersionKey);
   const currentDocument = useRef(key);
   currentDocument.current = key;
   const localBuffer = useRetainedLocalDocument(key);
@@ -458,9 +456,8 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   // Version switches, share pulls, read-only changes, and reloads after an
   // outside change still reread: they move the rest of the key.
   const [bound, setBound] = useState(false);
-  const historyKey = props.historyKey ?? 0;
-  const heldHistoryKey = useRef(historyKey);
-  if (!bound) heldHistoryKey.current = historyKey;
+  const heldHistory = useRef(causes.history);
+  if (!bound) heldHistory.current = causes.history;
   const {
     text,
     loadedPath,
@@ -477,7 +474,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
     props.workspaceId,
     props.path,
     isText,
-    (props.refreshKey ?? 0) - historyKey + heldHistoryKey.current + readOnlyRefreshCount,
+    contentRevision({ ...causes, history: heldHistory.current }) + readOnlyRefreshCount,
     localBuffer,
   );
   const awaitingReadOnlyRead =
@@ -629,13 +626,14 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
       !readOnly,
     kind: liveDocumentKind ?? undefined,
     allowLossySourceSha256: consented && editAnyway?.source ? editAnyway.source : undefined,
-    reopenKey: props.engineVersionKey,
+    reopenKey: engineVersionKey,
     retryKey: engineRetryNonce,
     accessEnded: props.accessEnded,
   });
-  const [seenSharePull, setSeenSharePull] = useState(props.sharePullKey);
-  if (props.sharePullKey !== seenSharePull && !engine.opening) {
-    setSeenSharePull(props.sharePullKey);
+  const sharePull = causes.share + causes.shareEditVerified;
+  const [seenSharePull, setSeenSharePull] = useState(sharePull);
+  if (sharePull !== seenSharePull && !engine.opening) {
+    setSeenSharePull(sharePull);
     if (engine.documentUnavailable || engine.readOnlyWhileEditing) retryEngineOpen();
   }
   useEffect(() => setBound(engine.available), [engine.available]);
@@ -767,10 +765,10 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   // The parent only ever arms this. The resyncing child clears it, so writes
   // cannot unblock ahead of the content they would write.
   const switchUnresyncedRef = useRef(false);
-  const seenVersionKey = useRef(props.engineVersionKey);
+  const seenVersionKey = useRef(engineVersionKey);
   const seenReadSeq = useRef(readSeq);
-  if (seenVersionKey.current !== props.engineVersionKey) {
-    seenVersionKey.current = props.engineVersionKey;
+  if (seenVersionKey.current !== engineVersionKey) {
+    seenVersionKey.current = engineVersionKey;
     seenReadSeq.current = readSeq;
     switchReadPending.current = true;
     switchUnresyncedRef.current = true;
@@ -851,7 +849,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   useEffect(() => {
     if (noDocument) onEditorReady?.(null);
   }, [noDocument, onEditorReady]);
-  const url = assetUrl(props.workspaceId, props.path, props.refreshKey ?? 0);
+  const url = assetUrl(props.workspaceId, props.path, refreshKey);
   const truncatedNotice = (
     <>
       {props.onOpenToEdit ? <EditCopyNotice onOpenToEdit={props.onOpenToEdit} /> : null}
@@ -1051,7 +1049,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             truncatedNotice={truncatedNotice}
             historyEnabled={props.historyEnabled ?? false}
             receivedShare={receivedShare}
-            changeMarksRefreshKey={props.refreshKey}
+            changeMarksRefreshKey={refreshKey}
             provenanceNotices={props.provenanceNotices}
             onOpenMomentDiff={props.onOpenMomentDiff}
             provenanceStrip={
@@ -1066,7 +1064,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
                   online={props.online ?? false}
                   signedIn={props.signedIn ?? false}
                   receivedShare={receivedShare}
-                  refreshKey={props.refreshKey}
+                  refreshKey={refreshKey}
                   sharing={props.sharing}
                   sharesRevision={props.sharesRevision}
                   isActiveDocument={props.isActiveDocument}
@@ -1098,7 +1096,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             liveEditingPaused={receivedShare ? undefined : props.liveEditingPaused}
             pendingShare={!receivedShare && props.pendingShare}
             onOpenLiveDocuments={props.onOpenLiveDocuments}
-            reopenKey={props.engineVersionKey}
+            reopenKey={engineVersionKey}
             switchReadPending={switchReadPending.current}
             switchUnresyncedRef={switchUnresyncedRef}
             registerSourceToggle={props.registerSourceToggle}
@@ -1171,7 +1169,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
           readOnly={readOnly}
           autoFocus={props.autoFocus}
           truncated={truncated}
-          reopenKey={props.engineVersionKey}
+          reopenKey={engineVersionKey}
           switchReadPending={switchReadPending.current}
           switchUnresyncedRef={switchUnresyncedRef}
           onSaveStateChange={props.onSaveStateChange}
@@ -1205,7 +1203,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             onOpenPath={props.onOpenPath}
             truncated={truncated}
             readOnly={readOnly}
-            reopenKey={props.engineVersionKey}
+            reopenKey={engineVersionKey}
             switchReadPending={switchReadPending.current}
             switchUnresyncedRef={switchUnresyncedRef}
             onSaveStateChange={props.onSaveStateChange}
@@ -1242,7 +1240,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             path={props.path}
             truncated={truncated}
             readOnly={readOnly}
-            reopenKey={props.engineVersionKey}
+            reopenKey={engineVersionKey}
             switchReadPending={switchReadPending.current}
             switchUnresyncedRef={switchUnresyncedRef}
             onSaveStateChange={props.onSaveStateChange}
@@ -1321,7 +1319,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
               workspaceId={props.workspaceId}
               path={props.path}
               fileOpenStartMark={props.fileOpenStartMark}
-              refreshKey={props.refreshKey}
+              refreshKey={refreshKey}
               onSharePath={onSharePath}
               readOnly={readOnly}
               onError={props.onButtonError}

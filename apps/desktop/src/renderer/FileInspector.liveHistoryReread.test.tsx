@@ -5,13 +5,16 @@ import type * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
+import type { EngineDocInput } from "./collab/engineDocLease";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
 import { FileInspector } from "./FileInspector";
+import { NO_REFRESH_CAUSES, type RefreshCauses } from "./refreshCauses";
 import { resetSharedLocalDocumentsForTests } from "./sharedLocalDocument";
 
 const engine = vi.hoisted(() => ({
   state: undefined as unknown as UseEngineDoc,
   listeners: new Set<() => void>(),
+  input: undefined as unknown as EngineDocInput,
 }));
 
 vi.mock("./collab/useEngineDoc", async () => {
@@ -20,7 +23,12 @@ vi.mock("./collab/useEngineDoc", async () => {
     engine.listeners.add(listener);
     return () => engine.listeners.delete(listener);
   };
-  return { useEngineDoc: () => useSyncExternalStore(subscribe, () => engine.state) };
+  return {
+    useEngineDoc: (input: EngineDocInput) => {
+      engine.input = input;
+      return useSyncExternalStore(subscribe, () => engine.state);
+    },
+  };
 });
 
 function setEngine(state: UseEngineDoc): void {
@@ -99,14 +107,12 @@ function makeBridge(): DohcDesktopBridge {
   } as unknown as DohcDesktopBridge;
 }
 
-// The shell's key: history growth plus version, mount, and share epochs.
-function inspector(history: number, other = 0) {
+function inspector(causes: Partial<RefreshCauses>) {
   return (
     <FileInspector
       workspaceId="ws-1"
       path="a.md"
-      refreshKey={history + other}
-      historyKey={history}
+      refreshCauses={{ ...NO_REFRESH_CAUSES, ...causes }}
     />
   );
 }
@@ -147,27 +153,63 @@ describe("FileInspector history growth on a live note", () => {
 
   it("does not reread the file per History entry while its session is bound", async () => {
     engine.state = engineState(markdownToYDoc("# Plan\n"));
-    const view = render(inspector(1));
+    const causes: RefreshCauses = { ...NO_REFRESH_CAUSES, history: 1 };
+    const view = render(inspector(causes));
     await waitFor(() =>
       expect(screen.getByTestId("markdown-save-state").getAttribute("data-state")).toBe("saved"),
     );
     await settle();
     const reads = vi.mocked(bridge.readWorkspaceText).mock.calls.length;
-    // Typing settles into History entries: ten of them.
-    for (let history = 2; history <= 11; history += 1) {
-      view.rerender(inspector(history));
+    const move = async (cause: keyof RefreshCauses) => {
+      Object.assign(causes, { [cause]: causes[cause] + 1 });
+      view.rerender(inspector(causes));
       await settle();
-    }
+    };
+    // Typing settles into History entries: ten of them.
+    for (let entry = 0; entry < 10; entry += 1) await move("history");
     expect(bridge.readWorkspaceText).toHaveBeenCalledTimes(reads);
 
-    // A version switch, share pull, or mount change still rereads.
-    view.rerender(inspector(11, 1));
-    await waitFor(() => expect(bridge.readWorkspaceText).toHaveBeenCalledTimes(reads + 1));
+    // Verified edit access changes no content.
+    await move("shareEditVerified");
+    expect(bridge.readWorkspaceText).toHaveBeenCalledTimes(reads);
+
+    // A mount pull, a share pull and a version switch each reread once.
+    let expected = reads;
+    for (const cause of ["mount", "share", "version"] as const) {
+      await move(cause);
+      expected += 1;
+      await waitFor(() => expect(bridge.readWorkspaceText).toHaveBeenCalledTimes(expected));
+    }
 
     // The session unbinds: the held history growth rereads once.
     setEngine(engineState(null));
-    await waitFor(() => expect(bridge.readWorkspaceText).toHaveBeenCalledTimes(reads + 2));
+    await waitFor(() => expect(bridge.readWorkspaceText).toHaveBeenCalledTimes(expected + 1));
     await settle();
-    expect(bridge.readWorkspaceText).toHaveBeenCalledTimes(reads + 2);
+    expect(bridge.readWorkspaceText).toHaveBeenCalledTimes(expected + 1);
+  });
+
+  it("keeps a bound note's session through a share pull, and opens a note whose session ended again", async () => {
+    engine.state = engineState(markdownToYDoc("# Plan\n"));
+    const view = render(inspector({ version: 1 }));
+    await waitFor(() =>
+      expect(screen.getByTestId("markdown-save-state").getAttribute("data-state")).toBe("saved"),
+    );
+    const opened = { reopenKey: engine.input.reopenKey, retryKey: engine.input.retryKey };
+
+    // A pull that changed files leaves the live session alone.
+    view.rerender(inspector({ version: 1, share: 1 }));
+    await settle();
+    expect({ reopenKey: engine.input.reopenKey, retryKey: engine.input.retryKey }).toEqual(opened);
+
+    // A note whose file was gone opens again when a pull brings it back.
+    setEngine({ ...engineState(null), documentUnavailable: true });
+    view.rerender(inspector({ version: 1, share: 2 }));
+    await waitFor(() => expect(engine.input.retryKey).toBe(opened.retryKey + 1));
+
+    // A note refused while editing opens again once edit access is verified.
+    setEngine({ ...engineState(null), readOnlyWhileEditing: true });
+    view.rerender(inspector({ version: 1, share: 2, shareEditVerified: 1 }));
+    await waitFor(() => expect(engine.input.retryKey).toBe(opened.retryKey + 2));
+    expect(engine.input.reopenKey).toBe(opened.reopenKey);
   });
 });

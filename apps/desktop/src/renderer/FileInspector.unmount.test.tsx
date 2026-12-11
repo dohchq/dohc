@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FileInspector } from "./FileInspector";
+import { NO_REFRESH_CAUSES } from "./refreshCauses";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import { resetOrphanedDrafts } from "./orphanedDrafts";
 import * as orphanedDraftsModule from "./orphanedDrafts";
@@ -457,7 +458,7 @@ describe("markdown editor unmount flush", () => {
       <FileInspector
         workspaceId="ws-1"
         path="notes/plain.txt"
-        refreshKey={1}
+        refreshCauses={{ ...NO_REFRESH_CAUSES, mount: 1 }}
         registerDraftFlush={registerFlush}
       />,
     );
@@ -479,7 +480,7 @@ describe("markdown editor unmount flush", () => {
       <FileInspector
         workspaceId="ws-1"
         path="notes/plain.txt"
-        refreshKey={2}
+        refreshCauses={{ ...NO_REFRESH_CAUSES, mount: 2 }}
         registerDraftFlush={registerFlush}
       />,
     );
@@ -680,8 +681,7 @@ describe("markdown editor unmount flush", () => {
       <FileInspector
         workspaceId="ws-1"
         path="notes/plain.txt"
-        engineVersionKey={1}
-        refreshKey={1}
+        refreshCauses={{ ...NO_REFRESH_CAUSES, version: 1 }}
       />,
     );
     const firstContent = await findTextEditorContent();
@@ -693,8 +693,7 @@ describe("markdown editor unmount flush", () => {
       <FileInspector
         workspaceId="ws-1"
         path="notes/plain.txt"
-        engineVersionKey={2}
-        refreshKey={2}
+        refreshCauses={{ ...NO_REFRESH_CAUSES, version: 2 }}
       />,
     );
     await waitFor(() => expect(reads).toBe(2));
@@ -720,8 +719,7 @@ describe("markdown editor unmount flush", () => {
       <FileInspector
         workspaceId="ws-1"
         path="notes/plain.txt"
-        engineVersionKey={2}
-        refreshKey={3}
+        refreshCauses={{ ...NO_REFRESH_CAUSES, version: 2, mount: 1 }}
       />,
     );
 
