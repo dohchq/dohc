@@ -22,6 +22,7 @@ import {
   type LocalDatasetHost,
   type LocalDatasetHostOptions,
 } from "./localDatasetHost";
+import { runCsvImport, type CsvImportPlan, type CsvInvoke } from "../renderer/datasetCsv";
 import { CollectionsRefusalError, recordNewCollectionsHolder } from "./collectionsHolder";
 import { writeDatasetRecoveryExport } from "./datasetRecoveryExport";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
@@ -422,6 +423,54 @@ describe("local dataset owner adapter", () => {
     expect(
       (await readdir(join(workspaceRoot, ".dohc", "local", "datasets", "workers"))).sort(),
     ).toEqual([".dohc-worker-lock.sqlite", ".dohc-worker-session.json"]);
+  });
+
+  it("resuming a CSV import from the report saved before it replays saved rows instead of duplicating them", async () => {
+    const { host, workspaceRoot } = await open(),
+      approved = await activate(host);
+    const names = ["Alice", "Bob", "Charlie"];
+    const report: CsvImportPlan = {
+      formatVersion: 1,
+      scope: {
+        workspaceId: "w",
+        datasetId: id(1),
+        revision: approved.revision.revision,
+        revisionSha256: approved.revision.revisionSha256,
+        operationId: id(6),
+      },
+      rows: names.map((name, n) => ({
+        row: n + 2,
+        values: { name },
+        errors: [],
+        idempotencyKey: `csv-row-${n}`,
+        outcome: "pending",
+      })),
+    };
+    const replays: boolean[] = [];
+    const through =
+      (target: LocalDatasetHost): CsvInvoke =>
+      async ({ workspaceId: _, input, ...request }) => {
+        // This fixture's action takes the row values directly; Collection actions read them from `values`.
+        const response = await target.invoke({
+          ...request,
+          input: (input as { values: { name: string } }).values,
+        });
+        replays.push(response.replayed);
+        return response;
+      };
+    const first = await runCsvImport(report, through(host), new AbortController().signal);
+    expect(first.rows.map((row) => row.outcome)).toEqual(["accepted", "accepted", "accepted"]);
+    await host.close();
+    const restarted = (await open({ workspaceRoot })).host;
+    // The report on disk still lists every row as pending, as it did before the import.
+    const resumed = await runCsvImport(report, through(restarted), new AbortController().signal);
+    expect(resumed.rows.map((row) => row.outcome)).toEqual(["accepted", "accepted", "accepted"]);
+    expect(replays).toEqual([false, false, false, true, true, true]);
+    const records = (await restarted.query(call(approved, id(5)))).result as Array<{
+      name: string;
+    }>;
+    expect(records.map((record) => record.name)).toEqual(names);
+    await restarted.close();
   });
 
   it("writes as an automation only through a context the host made, names it, and wakes the executor", async () => {
