@@ -782,6 +782,7 @@ describe("an account's change feed", () => {
       ["GET", "/sync/trip/datasets/00000000-0000-4000-8000-000000000001/export", bearer],
       ["POST", "/sync/trip/datasets/00000000-0000-4000-8000-000000000001/export", bearer],
       ["GET", "/sync/trip/datasets/00000000-0000-4000-8000-000000000001/%65xport", bearer],
+      ["POST", "/sync/trip/datasets/00000000-0000-4000-8000-000000000001/file", bearer],
       ["POST", `/sync/trip/app-publications/${sha}/backend/redeem`, bearer],
       ["GET", `/sync/trip/app-publications/${sha}/backend/redeem`, bearer],
       ["GET", `/sync/trip/app-publications/${sha}/backend/%72edeem`, bearer],

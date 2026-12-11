@@ -176,7 +176,7 @@ export function isCompressibleRelayRead(url: URL, request: Request, response?: R
   const sub = parts.slice(2).join("/");
   return (
     sub === "presence" ||
-    (parts[2] === "datasets" && parts.at(-1) !== "export") ||
+    (parts[2] === "datasets" && parts.at(-1) !== "export" && parts.at(-1) !== "file") ||
     (method === "GET"
       ? WS_GET_SUBPATH.test(sub)
       : parts.length === 4 && parts[2] === "ops" && COMPRESSIBLE_READ_OPS.has(parts[3]!))

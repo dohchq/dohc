@@ -9,6 +9,7 @@ import {
   APP_BACKEND_UPLOAD_BYTES,
   parseAppBackendFile,
   parseAppBackendJson,
+  parseAppBackendUploadRequest,
   type AppBackendJson,
 } from "@dohc/security-contract/app-backend";
 import {
@@ -1150,6 +1151,34 @@ export const DesktopDatasetResult = z.discriminatedUnion("kind", [
   ),
 ]);
 export type DesktopDatasetResult = z.infer<typeof DesktopDatasetResult>;
+/** Runs a CLI request through the desktop's handler, converting a file's base64 to bytes and back once. */
+export async function runDesktopDataset(
+  input: DatasetRequest,
+  run: (request: DesktopDatasetRequest) => Promise<DesktopDatasetResult>,
+): Promise<DatasetResult> {
+  let request: DesktopDatasetRequest = input as Exclude<DatasetRequest, { action: "upload" }>;
+  if (input.action === "upload") {
+    const { bytesBase64, ...rest } = input;
+    const checked = parseAppBackendUploadRequest({
+      authorityRevision: input.revision,
+      idempotencyKey: input.idempotencyKey,
+      name: input.name,
+      contentType: input.contentType,
+      bytesBase64,
+    });
+    request = { ...rest, bytes: Buffer.from(checked.bytesBase64, "base64") };
+  }
+  const result = await run(request);
+  return DatasetResult.parse(
+    result.kind === "file"
+      ? {
+          kind: "file",
+          file: result.file,
+          bytesBase64: Buffer.from(result.bytes).toString("base64"),
+        }
+      : result,
+  );
+}
 
 // Local metadata only. These ids never enter a request or its authorship.
 export const DATASET_CAPABILITIES = {

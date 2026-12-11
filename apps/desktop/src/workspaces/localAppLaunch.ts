@@ -658,6 +658,7 @@ export async function createLocalAppLaunchHost(options: {
               if (eventsPending >= MAX_EVENTS_PENDING) return reply(response, 429);
               eventsPending++;
               eventsAdmitted = true;
+              timeoutSignal.removeEventListener("abort", stalled);
               timeoutSignal = AbortSignal.timeout(MAX_EVENTS_HOLD_MS + 5_000);
               timeoutSignal.addEventListener("abort", stalled, { once: true });
               activeSignal = AbortSignal.any([requestSignal, abort.signal, timeoutSignal]);
@@ -1049,6 +1050,7 @@ export async function createLocalAppLaunchHost(options: {
             }
           } finally {
             clearTimeout(idleTimer);
+            timeoutSignal.removeEventListener("abort", stalled);
             request.removeListener("aborted", requestAborted);
             response.removeListener("close", responseClosed);
             if (admitted) pending--;

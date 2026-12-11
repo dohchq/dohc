@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { executeCli } from "./index";
 import { CLI_PROTOCOL_VERSION, cliRequestSchema, parseCliResult } from "./protocol";
-import { DatasetRequest, DatasetResult } from "./dataset";
+import {
+  DatasetRequest,
+  DatasetResult,
+  type DesktopDatasetRequest,
+  type DesktopDatasetResult,
+  runDesktopDataset,
+} from "./dataset";
+import { createHash } from "node:crypto";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const definition = {
@@ -384,4 +391,47 @@ it("accepts formatVersion 2 Collection definitions in dataset create and mints d
       },
     }),
   ).toThrow(/explicit schemaPath and operationsPath/);
+});
+
+describe("runDesktopDataset", () => {
+  const digest = "a".repeat(64);
+  const pinned = {
+    workspaceId: "w",
+    datasetPath: "equipment/dataset.json",
+    revision: 1,
+    revisionSha256: digest,
+  };
+  it("hands the desktop a CLI upload's bytes, and returns a file's bytes to the CLI as base64", async () => {
+    const bytes = Buffer.from("receipt");
+    const seen: DesktopDatasetRequest[] = [];
+    const upload = DatasetRequest.parse({
+      ...pinned,
+      action: "upload",
+      fieldId: "00000000-0000-4000-8000-000000000003",
+      idempotencyKey: "cli-upload",
+      name: "receipt.png",
+      contentType: "image/png",
+      bytesBase64: bytes.toString("base64"),
+    });
+    const file = {
+      fileId: "f".repeat(32),
+      name: "receipt.png",
+      contentType: "image/png",
+      byteLength: bytes.byteLength,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    };
+    await runDesktopDataset(upload, async (request) => {
+      seen.push(request);
+      return { kind: "uploaded", file, replayed: false } as DesktopDatasetResult;
+    });
+    expect(seen[0]).not.toHaveProperty("bytesBase64");
+    expect(Buffer.from((seen[0] as { bytes: Uint8Array }).bytes)).toEqual(bytes);
+    const read = DatasetRequest.parse({ ...pinned, action: "file", fileId: file.fileId });
+    expect(
+      await runDesktopDataset(read, async (request) => {
+        expect(request).toEqual(read);
+        return { kind: "file", file, bytes: new Uint8Array(bytes) };
+      }),
+    ).toEqual({ kind: "file", file, bytesBase64: bytes.toString("base64") });
+  });
 });

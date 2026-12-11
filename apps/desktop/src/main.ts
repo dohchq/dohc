@@ -259,8 +259,12 @@ import { localStateOpened, LocalStateUnavailableError } from "./workspaces/works
 import { createRemoteDatasetReplicaSource } from "./workspaces/remoteDatasetReplica";
 import { createDatasetHandler } from "./ipc/datasetIpc";
 import { datasetOperations } from "./ipc/datasetOperations";
-import { type DatasetPlace, type DatasetRequest, DatasetResult } from "@dohc/cli/dataset";
-import { parseAppBackendUploadRequest } from "@dohc/security-contract/app-backend";
+import {
+  type DatasetPlace,
+  type DatasetRequest,
+  type DatasetResult,
+  runDesktopDataset,
+} from "@dohc/cli/dataset";
 import { createHash } from "node:crypto";
 import {
   createDatasetSources,
@@ -12346,31 +12350,8 @@ function registerIpcHandlers(): void {
       );
     },
   });
-  // The CLI carries a file as base64, so its bytes convert once here.
-  datasetForCli = async (input, agent) => {
-    let request;
-    if (input.action === "upload") {
-      const { bytesBase64, ...rest } = input;
-      const checked = parseAppBackendUploadRequest({
-        authorityRevision: input.revision,
-        idempotencyKey: input.idempotencyKey,
-        name: input.name,
-        contentType: input.contentType,
-        bytesBase64,
-      });
-      request = { ...rest, bytes: Buffer.from(checked.bytesBase64, "base64") };
-    } else request = input;
-    const result = await cliDataset(input.workspaceId, request, agent);
-    return DatasetResult.parse(
-      result.kind === "file"
-        ? {
-            kind: "file",
-            file: result.file,
-            bytesBase64: Buffer.from(result.bytes).toString("base64"),
-          }
-        : result,
-    );
-  };
+  datasetForCli = (input, agent) =>
+    runDesktopDataset(input, (request) => cliDataset(input.workspaceId, request, agent));
   // Buttons read a Collection whose move hasn't finished from this computer, so reading them never resumes a stopped move.
   const buttonDatasetDependencies = {
     namedDataForWorkspace: datasetDependencies.namedDataForWorkspace,

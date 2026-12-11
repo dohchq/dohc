@@ -1121,7 +1121,15 @@ it("restricts lifecycle management and archived discovery to owners and rejects 
 });
 
 it("mediates named native file uploads and downloads through explicitly granted attachment actions", async () => {
-  const f = await httpFixture();
+  let signedOut = false;
+  const f = await httpFixture(undefined, true, limits, definition, {
+    resolveActor(request, workspaceId) {
+      const credential = request.headers.get("authorization");
+      if (credential === "Bearer owner" || (credential === "Bearer helper" && !signedOut))
+        return { workspaceId, userId: credential.slice(7) };
+      throw new UnauthorizedError();
+    },
+  });
   const nativeDefinition = structuredClone(definition);
   nativeDefinition.datasetId = id(20);
   nativeDefinition.operations[0]!.fieldIds.push(id(7));
@@ -1206,6 +1214,12 @@ it("mediates named native file uploads and downloads through explicitly granted 
   expect(answered.headers.get("x-dohc-dataset-access")).toMatch(/^[a-f0-9]{64}$/);
   expect(JSON.parse(decodeURIComponent(answered.headers.get("x-dohc-app-file")!))).toEqual(file);
   expect(Buffer.from(await answered.arrayBuffer())).toEqual(bytes);
+  // A member who signs out while a file streams gets no more of it.
+  const reading = await f.http(`${namedPath}/file`, read, headers);
+  expect(reading.status).toBe(200);
+  signedOut = true;
+  await expect(reading.arrayBuffer()).rejects.toThrow();
+  signedOut = false;
   expect(
     (
       await f.http(

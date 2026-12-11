@@ -365,6 +365,8 @@ export function createDatasetRoutes(
     route: DatasetRoute,
     auth: Extract<AppBackendAuth, { kind: "named" }>,
     fromDesktop: () => Promise<boolean> = async () => false,
+    /** Checks a share member is still signed in, before each chunk of a file they read. */
+    signedIn?: () => Promise<void>,
   ): Promise<Response> => {
     const localApp = async (raw: object, signal: AbortSignal) => {
       const candidate = record(raw, ["localApp"]).localApp;
@@ -725,6 +727,7 @@ export function createDatasetRoutes(
               register: () => () => undefined,
               release,
               terminatedMessage: "Collection file access changed during stream",
+              ...(signedIn ? { refresh: signedIn } : {}),
               guard: opened.permitted,
               signal: live,
             });
