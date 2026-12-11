@@ -422,7 +422,7 @@ export const APP_CHANNEL_REQUESTS: {
       bytes: new Uint8Array([37, 80, 68, 70]).buffer,
       idempotencyKey: "upload-1",
     },
-    does: "Uploads one file, at most 20 MiB, as a transferred `ArrayBuffer` for a later operation to attach.",
+    does: "Uploads one file, at most 100 MiB, as a transferred `ArrayBuffer` for a later operation to attach.",
     returns: "`{ file, replayed }`",
   },
   {

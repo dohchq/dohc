@@ -176,7 +176,18 @@ describe("dohc/app", () => {
     expect(downloaded.blob().type).toBe("application/pdf");
     expect(downloaded.blob().size).toBe(5);
 
-    const oversize = new Uint8Array(20 * 1024 * 1024 + 1);
+    const large = client.upload(
+      {
+        name: "scan.pdf",
+        contentType: "application/pdf",
+        bytes: new Uint8Array(20 * 1024 * 1024 + 1),
+      },
+      "large-key",
+    );
+    large.catch(() => {});
+    await waitFor(() => expect(fake.sent).toHaveLength(5));
+    expect(fake.sent[4]).toMatchObject({ op: "backend.upload", idempotencyKey: "large-key" });
+    const oversize = new Uint8Array(100 * 1024 * 1024 + 1);
     await expect(
       client.upload(
         { name: "huge.pdf", contentType: "application/pdf", bytes: oversize },
@@ -184,7 +195,7 @@ describe("dohc/app", () => {
       ),
     ).rejects.toMatchObject({
       status: 413,
-      message: expect.stringMatching(/20971520 bytes.*20971521 bytes/),
+      message: expect.stringMatching(/104857600 bytes.*104857601 bytes/),
     });
     client.close();
   });

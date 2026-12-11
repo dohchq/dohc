@@ -110,7 +110,7 @@ export const collectionWords = {
   replaceFile: "Replace file",
   openAttachment: "Open file",
   uploadingAttachment: "Uploading…",
-  attachmentTooLarge: "Attachments can be up to 20 MiB. Choose a smaller file.",
+  attachmentTooLarge: "Attachments can be up to 100 MiB. Choose a smaller file.",
   attachmentEmpty: "Empty files cannot be attached. Choose a file with content.",
   attachmentUploadFailed: "dohc could not upload this attachment.",
 } as const;

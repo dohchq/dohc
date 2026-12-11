@@ -257,7 +257,7 @@ async function readBinary(
       throw new AppBackendLimitError(
         appBackendLimit("Attachment upload", maxBytes, size, "bytes", true),
       );
-    parts.push(Buffer.from(part));
+    parts.push(part);
   }
   signal.throwIfAborted();
   return Buffer.concat(parts, size);
@@ -562,8 +562,8 @@ export async function createLocalAppLaunchHost(options: {
             };
           request.once("aborted", requestAborted);
           response.once("close", responseClosed);
-          // A file can take longer than any fixed limit. Its request waits at most 15 s between chunks, and an
-          // upload's answer at most 90 s after its last byte.
+          // A file can take longer than any fixed limit. Its request waits at most 15 s between chunks. An upload's
+          // answer waits as long as a server's Collection takes the file: a minute and the file at 128 KiB/s, and 15 s more.
           const streamed =
             request.url === "/file" ||
             (request.url === "/backend" &&
@@ -801,7 +801,7 @@ export async function createLocalAppLaunchHost(options: {
                 ...(Object.hasOwn(meta, "dataset") ? { dataset: meta.dataset } : {}),
               });
               const bytes = await readBinary(request, input.byteLength, activeSignal, renew);
-              renew(90_000);
+              renew(75_000 + Math.ceil(input.byteLength / 131.072));
               if (bytes.byteLength !== input.byteLength) return reply(response, 400);
               const uploaded = await options.backend.request(
                 publicationId,
@@ -986,7 +986,7 @@ export async function createLocalAppLaunchHost(options: {
                 "content-type": "application/octet-stream",
                 "x-dohc-app-file": encodeURIComponent(JSON.stringify(file)),
               });
-              response.end(Buffer.from(downloaded.bytes));
+              response.end(downloaded.bytes);
               return;
             } else return reply(response, 400);
             activeSignal.throwIfAborted();

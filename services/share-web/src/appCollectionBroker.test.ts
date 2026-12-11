@@ -770,3 +770,37 @@ it("runs a host action through the broker's source text, as a bootstrap page inj
     f.close();
   }
 });
+
+it("passes an upload over 20 MiB and refuses one over 100 MiB through the broker's source text", async () => {
+  const attach = new Function(`return ${appBrokerSource}`)() as typeof attachAppCollectionBroker;
+  const sent: number[] = [];
+  const f = harness(
+    async (body) => {
+      sent.push((body as { byteLength: number }).byteLength);
+      return Response.json({ file: null, replayed: false });
+    },
+    undefined,
+    undefined,
+    { attach },
+  );
+  const upload = (id: string, byteLength: number) =>
+    f.request({
+      id,
+      op: "backend.upload",
+      idempotencyKey: id,
+      name: "scan.pdf",
+      contentType: "application/pdf",
+      bytes: new ArrayBuffer(byteLength),
+    });
+  try {
+    expect(await upload("large", 20 * 1024 * 1024 + 1)).toMatchObject({ ok: true });
+    expect(await upload("over", 100 * 1024 * 1024 + 1)).toEqual({
+      id: "over",
+      ok: false,
+      status: 413,
+    });
+    expect(sent).toEqual([20 * 1024 * 1024 + 1]);
+  } finally {
+    f.close();
+  }
+});

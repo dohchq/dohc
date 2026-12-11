@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isAppBackendError, useApp, type AppClient } from "dohc/app";
 
-export const UPLOAD_LIMIT_BYTES = 20 * 1024 * 1024;
+export const UPLOAD_LIMIT_BYTES = 100 * 1024 * 1024;
 const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
 export const COLOR_LABELS = ["red", "yellow", "green", "blue", "purple"] as const;
 export type ColorLabel = "none" | (typeof COLOR_LABELS)[number];
@@ -451,7 +451,7 @@ export interface UploadedPhoto {
 export function checkPhoto(file: File): string | null {
   if (!IMAGE_TYPES.includes(file.type)) return `${file.name} is not a JPEG, PNG, or WebP image.`;
   if (file.size > UPLOAD_LIMIT_BYTES)
-    return `${file.name} is ${formatBytes(file.size)}. Photos can be at most ${formatBytes(UPLOAD_LIMIT_BYTES)} (20 MiB).`;
+    return `${file.name} is ${formatBytes(file.size)}. Photos can be at most ${formatBytes(UPLOAD_LIMIT_BYTES)} (100 MiB).`;
   return null;
 }
 

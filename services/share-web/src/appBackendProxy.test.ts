@@ -194,13 +194,18 @@ it("streams an upload's bytes to the relay as they arrive, with its metadata in 
     },
   );
   expect(await response.json()).toEqual({ file, replayed: false });
-  const relay = vi.fn(async () => Response.json({}));
+  const relay = vi.fn(async () => Response.json({ file, replayed: false }));
   const open = new AbortController().signal;
-  const over = { ...upload, byteLength: 20 * 1024 * 1024 + 1 };
+  const over = { ...upload, byteLength: 100 * 1024 * 1024 + 1 };
   const refused = await forward(over, relay, "application/json", open, false);
   expect(refused.status).toBe(413);
-  expect((await refused.json()).error).toMatch(/20971520 bytes/);
+  expect((await refused.json()).error).toBe(
+    "Attachment upload exceeded its limit of 104857600 bytes. It used 104857601 bytes.",
+  );
   expect(relay).not.toHaveBeenCalled();
+  const large = { ...upload, byteLength: 20 * 1024 * 1024 + 1 };
+  expect((await forward(large, relay, "application/json", open, false)).status).toBe(200);
+  expect(relay).toHaveBeenCalledOnce();
 });
 
 it("pipes a file read's bytes from the relay, and refuses bytes that are not the named file", async () => {

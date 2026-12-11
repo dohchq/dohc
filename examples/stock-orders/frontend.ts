@@ -75,8 +75,8 @@ form.addEventListener("submit", async (event) => {
       status.textContent = "Choose a nonempty receipt.";
       return;
     }
-    if (file && file.size > 20 * 1024 * 1024) {
-      status.textContent = `Receipt exceeded the ${20 * 1024 * 1024} bytes (20 MiB) limit. It used ${file.size} bytes.`;
+    if (file && file.size > 100 * 1024 * 1024) {
+      status.textContent = `Receipt exceeded the ${100 * 1024 * 1024} bytes (100 MiB) limit. It used ${file.size} bytes.`;
       return;
     }
     attempt = {

@@ -1,3 +1,4 @@
+import { APP_BACKEND_UPLOAD_BYTES } from "@dohc/security-contract/app-backend";
 import { hostActionGate, type HostActionHandlers, type HostActionName } from "./hostActions";
 
 export type AppBrokerOp =
@@ -71,24 +72,34 @@ export interface AppBrokerHandle {
  */
 export function attachAppCollectionBroker(
   frame: HTMLIFrameElement,
-  send: Parameters<typeof attachBroker>[2],
+  send: Parameters<typeof attachBroker>[3],
   lifetime: AbortSignal,
   observe?: (event: AppBrokerObservation) => void,
   limits?: AppBrokerLimits,
   hostActions?: AppBrokerHostActions,
 ): AppBrokerHandle {
-  return attachBroker(hostActionGate, frame, send, lifetime, observe, limits, hostActions);
+  return attachBroker(
+    hostActionGate,
+    APP_BACKEND_UPLOAD_BYTES,
+    frame,
+    send,
+    lifetime,
+    observe,
+    limits,
+    hostActions,
+  );
 }
 
 /**
  * `attachAppCollectionBroker` as source text for a bootstrap page, called the same way: `(${appBrokerSource})(frame, …)`.
- * It is built from the two functions themselves, so the gate's rules travel with the broker.
+ * It is built from the two functions themselves, so the gate's rules travel with the broker, and binds the file limit.
  */
-export const appBrokerSource = `(${attachBroker}).bind(null,${hostActionGate})`;
+export const appBrokerSource = `(${attachBroker}).bind(null,${hostActionGate},${APP_BACKEND_UPLOAD_BYTES})`;
 
 // Self-contained: `appBrokerSource` injects this function's text, so it reaches the gate only through `gateFor`.
 function attachBroker(
   gateFor: typeof hostActionGate,
+  maxFileBytes: number,
   frame: HTMLIFrameElement,
   send: (
     body: unknown,
@@ -307,7 +318,6 @@ function attachBroker(
         message:
           "Duplicate request id: at most 1 in-flight request per id (1 already active). Wait for it to finish or use a new id.",
       });
-    const maxFileBytes = 20 * 1024 * 1024;
     const upload = body.op === "backend.upload",
       hostCopy = body.op === "host.copy",
       hostPrint = body.op === "host.print",

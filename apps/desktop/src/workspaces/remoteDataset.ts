@@ -299,7 +299,7 @@ export function createRemoteDatasetData(input: {
                   "content-type": "application/octet-stream",
                   "x-dohc-app-meta": encodeURIComponent(JSON.stringify(body)),
                 },
-                body: new Uint8Array(bytes),
+                body: bytes as Uint8Array<ArrayBuffer>,
               }
             : {
                 headers: { "content-type": "application/json", ...headers },

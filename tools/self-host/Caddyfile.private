@@ -22,9 +22,9 @@
     # If you enable Caddy access logs (`log`), redact `request>uri` for
     # `/sync/hooks/*` (e.g. `format filter { fields { request>uri regexp ^/sync/hooks/[^/?#]+ /sync/hooks/[REDACTED] } }`)
     # so raw webhook tokens are never written to disk logs.
-    # The relay's largest per-route body cap. A Collection import streams a
-    # whole Collection and bounds itself.
-    @relayBounded not path_regexp ^/sync/[^/]+/datasets/[^/]+/imports/[^/]+$
+    # The relay's largest JSON body cap. A Collection import and a Collection
+    # file's upload stream their bodies and bound themselves.
+    @relayBounded not path_regexp ^/sync/(?:[^/]+/datasets/[^/]+/imports/[^/]+|(?:shares/)?[^/]+/datasets/[^/]+/upload|[^/]+/app-publications/[^/]+/backend/upload|[^/]+/ops/collectionAttachmentUpload)$
     request_body @relayBounded {
       max_size 28MiB
     }

@@ -290,7 +290,8 @@ function safeFileName(name: string, contentType: string): string {
   return "upload.bin";
 }
 
-const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+// Apps bundle this module alone, so it repeats the host's Collection file limit, which the broker enforces.
+const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 
 async function normalizeUpload(
   file: File | FileUploadInput,

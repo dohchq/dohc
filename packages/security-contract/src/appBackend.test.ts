@@ -8,7 +8,7 @@ import {
   parseAppBackendFile,
   parseAppBackendInvokeRequest,
   parseAppBackendJson,
-  parseAppBackendUploadRequest,
+  parseAppBackendUploadMeta,
   parseAppBackendRefusal,
   type AppBackendCaller,
 } from "./appBackend";
@@ -40,7 +40,7 @@ const upload = () => ({
   idempotencyKey: "upload:1",
   name: "receipt.pdf",
   contentType: "application/pdf",
-  bytesBase64: "JVBERg==",
+  byteLength: 4,
 });
 
 describe("verified app backend callers", () => {
@@ -81,12 +81,10 @@ describe("bounded app backend JSON and requests", () => {
     const serializedBytes = new TextEncoder().encode(JSON.stringify(input)).byteLength;
     expect(parseAppBackendJson(input, serializedBytes)).toEqual(input);
     expect(() => parseAppBackendJson(input, serializedBytes - 1)).toThrow();
-    expect(parseAppBackendUploadRequest({ ...upload(), name: "\ud800".repeat(85) }).name).toBe(
+    expect(parseAppBackendUploadMeta({ ...upload(), name: "\ud800".repeat(85) }).name).toBe(
       "\ud800".repeat(85),
     );
-    expect(() =>
-      parseAppBackendUploadRequest({ ...upload(), name: "\udc00".repeat(86) }),
-    ).toThrow();
+    expect(() => parseAppBackendUploadMeta({ ...upload(), name: "\udc00".repeat(86) })).toThrow();
     const request = invoke();
     const result = parseAppBackendInvokeRequest(request);
     expect(result).toEqual(request);
@@ -148,7 +146,7 @@ describe("bounded app backend JSON and requests", () => {
     "rejects authority revision %s",
     (authorityRevision) => {
       expect(() => parseAppBackendInvokeRequest({ ...invoke(), authorityRevision })).toThrow();
-      expect(() => parseAppBackendUploadRequest({ ...upload(), authorityRevision })).toThrow();
+      expect(() => parseAppBackendUploadMeta({ ...upload(), authorityRevision })).toThrow();
     },
   );
 
@@ -166,11 +164,9 @@ describe("bounded app backend JSON and requests", () => {
 
 describe("staged file wire contract", () => {
   it("accepts a nominal MIME type and bounded bytes without claiming to detect content", () => {
-    expect(parseAppBackendUploadRequest(upload())).toEqual(upload());
-    const bytesBase64 = Buffer.alloc(APP_BACKEND_UPLOAD_BYTES).toString("base64");
-    expect(parseAppBackendUploadRequest({ ...upload(), bytesBase64 }).bytesBase64).toBe(
-      bytesBase64,
-    );
+    expect(parseAppBackendUploadMeta(upload())).toEqual(upload());
+    const byteLength = APP_BACKEND_UPLOAD_BYTES;
+    expect(parseAppBackendUploadMeta({ ...upload(), byteLength }).byteLength).toBe(byteLength);
     const file = {
       fileId: "file_0123456789abcdef",
       name: "receipt.pdf",
@@ -183,19 +179,18 @@ describe("staged file wire contract", () => {
     expect(() => parseAppBackendFile({ ...file, fileId: "../receipt" })).toThrow();
   });
 
-  it.each(["", "a", "a===", "====", "AA==\n", "AAA\n", "-_==", "AB==", "AAB=", "AA=A"])(
-    "rejects invalid or noncanonical base64 %s",
-    (bytesBase64) => {
-      expect(() => parseAppBackendUploadRequest({ ...upload(), bytesBase64 })).toThrow();
+  it.each([0, -1, 1.5, "4", Number.MAX_SAFE_INTEGER + 1])(
+    "rejects a declared length of %s",
+    (byteLength) => {
+      expect(() => parseAppBackendUploadMeta({ ...upload(), byteLength })).toThrow();
     },
   );
 
-  it("rejects oversized bytes with limit, unit, and actual usage before decoding them", () => {
-    expect(APP_BACKEND_UPLOAD_BYTES).toBe(20 * 1024 * 1024);
-    const bytesBase64 = Buffer.alloc(APP_BACKEND_UPLOAD_BYTES + 1).toString("base64");
-    expect(() => parseAppBackendUploadRequest({ ...upload(), bytesBase64 })).toThrow(
-      /20971520 bytes.*bytes/,
-    );
+  it("refuses a declared length over 100 MiB with limit, unit, and actual usage", () => {
+    expect(APP_BACKEND_UPLOAD_BYTES).toBe(100 * 1024 * 1024);
+    expect(() =>
+      parseAppBackendUploadMeta({ ...upload(), byteLength: APP_BACKEND_UPLOAD_BYTES + 1 }),
+    ).toThrow("Attachment upload exceeded its limit of 104857600 bytes. It used 104857601 bytes.");
     expect(() =>
       parseAppBackendFile({
         fileId: "file_0123456789abcdef",
@@ -204,7 +199,7 @@ describe("staged file wire contract", () => {
         byteLength: APP_BACKEND_UPLOAD_BYTES + 1,
         sha256: "a".repeat(64),
       }),
-    ).toThrow(/20971520 bytes.*20971521 bytes/);
+    ).toThrow(/104857600 bytes.*104857601 bytes/);
   });
 
   it.each([
@@ -215,6 +210,6 @@ describe("staged file wire contract", () => {
     { path: "receipts/private" },
     { fileId: "caller-chosen-file" },
   ])("rejects file paths and extra upload authority: %j", (patch) => {
-    expect(() => parseAppBackendUploadRequest({ ...upload(), ...patch })).toThrow();
+    expect(() => parseAppBackendUploadMeta({ ...upload(), ...patch })).toThrow();
   });
 });

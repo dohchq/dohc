@@ -146,6 +146,50 @@ describe("the server client", () => {
     }
   });
 
+  it("gives a 100 MiB download a minute and its bytes at 128 KiB/s while they keep arriving", async () => {
+    vi.useFakeTimers();
+    try {
+      const byteLength = 100 * 1024 * 1024;
+      const slowClient = createServerClient({
+        origin: "https://dohc.example.com",
+        token: "tok",
+        fetch: async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                setInterval(() => controller.enqueue(new Uint8Array(1)), 10_000);
+              },
+            }),
+            { status: 200, headers: { "content-length": String(byteLength) } },
+          ),
+        signal: new AbortController().signal,
+      });
+      let settled = false;
+      const reading = problemOf(
+        slowClient.bytes(
+          "POST",
+          "/sync/ws-1/ops/collectionAttachmentRead",
+          {},
+          {
+            timeoutMs: 60_000,
+            maxBytes: byteLength,
+            onChunk: async () => {},
+          },
+        ),
+      ).finally(() => {
+        settled = true;
+      });
+      const deadline = 60_000 + Math.ceil(byteLength / 131.072);
+      await vi.advanceTimersByTimeAsync(deadline - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await reading).toBe("offline");
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
   it("aborts an upload whose JSON response body stalls after headers arrive", async () => {
     vi.useFakeTimers();
     try {
