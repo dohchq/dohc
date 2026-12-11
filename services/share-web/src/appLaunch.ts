@@ -579,8 +579,11 @@ export function createAppLaunchHandler(options: {
       let namedIssue = false;
       let watching: Launch | undefined;
       // A file read holds its slot until its bytes end.
-      let held = false;
+      let held = false,
+        ended = false;
       const done = () => {
+        if (ended) return;
+        ended = true;
         clearTimeout(timer);
         if (scope) requests.delete(scope);
         if (watching) watching.watching = false;

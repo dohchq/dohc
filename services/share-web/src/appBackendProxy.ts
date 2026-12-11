@@ -1,4 +1,4 @@
-import { readBoundedJson } from "@dohc/service-http";
+import { DRAIN_TIMEOUT_HEADER, readBoundedJson } from "@dohc/service-http";
 import { opaqueLinkRefusal, relayLinkRefusal, unavailableLinkRefusal } from "./linkRefusal";
 import {
   parseDatasetAttemptRequest,
@@ -263,6 +263,8 @@ export async function forwardAppBackend(input: {
           "content-type": "application/octet-stream",
           "content-length": String(file.byteLength),
           "x-dohc-app-file": encodeURIComponent(JSON.stringify(file)),
+          // A reader that stops taking bytes would otherwise hold its launch's request slot.
+          [DRAIN_TIMEOUT_HEADER]: "1",
         },
       });
     }

@@ -580,15 +580,19 @@ test("share-web app copyText and multi-page print work over HTTPS without weaken
       if (path.endsWith("/backend/file")) {
         const { fileId } = (await request.json()) as { fileId: string };
         await new Promise((resolve) => setTimeout(resolve, 20));
-        return Response.json({
-          file: {
-            fileId,
-            name: "photo.jpg",
-            contentType: "image/jpeg",
-            byteLength: photo.byteLength,
-            sha256: createHash("sha256").update(photo).digest("hex"),
+        const file = {
+          fileId,
+          name: "photo.jpg",
+          contentType: "image/jpeg",
+          byteLength: photo.byteLength,
+          sha256: createHash("sha256").update(photo).digest("hex"),
+        };
+        return new Response(photo, {
+          headers: {
+            "content-type": "application/octet-stream",
+            "content-length": String(photo.byteLength),
+            "x-dohc-app-file": encodeURIComponent(JSON.stringify(file)),
           },
-          bytesBase64: photo.toString("base64"),
         });
       }
       if (path.includes("/blobs/")) {

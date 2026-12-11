@@ -358,8 +358,8 @@ export function parseAppBackendUploadMeta(value: unknown): AppBackendBinaryUploa
     ["authorityRevision", "idempotencyKey", "name", "contentType", "byteLength"],
     ["dataset"],
   );
-  const byteLength = Number(row.byteLength);
-  if (typeof row.byteLength !== "number") throw new Error("Invalid attachment upload length.");
+  const byteLength = row.byteLength;
+  if (typeof byteLength !== "number") throw new Error("Invalid attachment upload length.");
   assertAppBackendUploadBytes(byteLength);
   return {
     authorityRevision: revision(row.authorityRevision),
