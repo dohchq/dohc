@@ -11,6 +11,7 @@ import {
   closeHiddenEngineDocs,
   disposeEngineDocLeasesForTests,
   keepEngineDocHistories,
+  stopKeepingEngineDocs,
   withClosedEngineDocSession,
 } from "./engineDocLease";
 import { useEngineDoc } from "./useEngineDoc";
@@ -372,6 +373,17 @@ it("closes the workspace's hidden pages before a History restore, and keeps show
   });
   expect(screen.getByTestId("available-shown").textContent).toBe("true");
   shown.unmount();
+});
+
+it("closes hidden pages as soon as the workspace turns on sync, and keeps none after", async () => {
+  keepEngineDocHistories(new Set([page("notes/a.md"), page("notes/b.md")]), new Set());
+  await editAndLeave("before", "notes/a.md");
+  expect(harness.api.closeEngineYDocSession).not.toHaveBeenCalled();
+
+  stopKeepingEngineDocs("ws-1");
+  await waitFor(() => expect(harness.api.closeEngineYDocSession).toHaveBeenCalledTimes(1));
+  await editAndLeave("after", "notes/b.md");
+  await waitFor(() => expect(harness.api.closeEngineYDocSession).toHaveBeenCalledTimes(2));
 });
 
 it("keeps a page whose edits were all undone, so Redo still works", async () => {

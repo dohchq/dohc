@@ -418,7 +418,15 @@ function trimKeptLeases(): void {
   for (const oldest of hidden.slice(KEPT_PAGE_HISTORIES)) oldest.disposeIfReleased();
 }
 
-/** Closes the pages no pane shows, before a restore or version change rewrites them. */
+// Workspaces that turned on sync since they opened. Their pages keep no history while hidden.
+const syncedWorkspaces = new Set<string>();
+/** The workspace turned on sync: its hidden pages close now, before the shell hears of it. */
+export function stopKeepingEngineDocs(workspaceId: string): void {
+  syncedWorkspaces.add(workspaceId);
+  for (const lease of [...keptLeases])
+    if (lease.workspaceId === workspaceId) lease.disposeIfReleased();
+}
+
 // Restores and version changes in flight. While one runs, no page a pane lets go of stays open, so
 // none can outlive the change with its old undo history.
 let lineageOperations = 0;
@@ -451,6 +459,7 @@ function keepsHistory(lease: EngineDocLease): boolean {
   const snapshot = lease.getSnapshot();
   return (
     lineageOperations === 0 &&
+    !syncedWorkspaces.has(lease.workspaceId) &&
     keepableDocumentKeys.has(lease.documentKey) &&
     snapshot.outcome?.kind === "bound" &&
     hasEditHistory(snapshot.outcome.doc) &&
@@ -1836,6 +1845,7 @@ export async function disposeEngineDocLeasesForTests(): Promise<void> {
   keepableDocumentKeys = new Set();
   shownDocumentKeys = new Set();
   lineageOperations = 0;
+  syncedWorkspaces.clear();
   // Test bridges can deliberately leave an open request unanswered forever.
   // Clear its close barrier with the registry; ordinary disposal still marks
   // the session disposed so a late answer closes instead of binding.

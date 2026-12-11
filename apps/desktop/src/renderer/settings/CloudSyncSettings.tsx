@@ -12,6 +12,7 @@ import { listAgents, type DesktopUserSettings } from "../../settings/userSetting
 import { canonicalCloudOrigin } from "../../workspaces/cloudConfiguration";
 import { buildSyncCode } from "../../workspaces/syncCode";
 import { bridge } from "../bridge";
+import { stopKeepingEngineDocs } from "../collab/engineDocLease";
 import {
   SYNC_NOT_CONNECTED,
   SYNC_SIGN_IN_EXPIRED,
@@ -187,6 +188,7 @@ export function CloudSyncSettings(props: {
         workspaceId: props.workspaceId,
         ...(purpose ? { passphrase } : {}),
       });
+      stopKeepingEngineDocs(props.workspaceId);
       if (here()) {
         setChanged({
           workspaceSynced: true,

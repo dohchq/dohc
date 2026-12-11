@@ -8,7 +8,12 @@ import { useOutsideChangeNotices } from "./shell/useOutsideChangeNotices";
 import { pathAllows, type ShareWindow } from "./shell/pathAllows";
 import { isRefusalNoticeKind } from "../notices/refusalNoticeKind";
 import { useFolderAppOffers } from "./offers/useFolderAppOffers";
-import { keepEngineDocHistories, withClosedEngineDocSession } from "./collab/engineDocLease";
+import {
+  keepEngineDocHistories,
+  stopKeepingEngineDocs,
+  withClosedEngineDocSession,
+} from "./collab/engineDocLease";
+import { forwardEditHistory } from "./editHistory";
 import { CreationPartialError, creationPartialNotice } from "@dohc/cli/creation";
 import { shareSenderLabel } from "@dohc/security-contract/share-labels";
 import { AgentSettingsProvider } from "./workbench/AgentBadge";
@@ -2043,6 +2048,7 @@ function WorkspaceShell(props: {
       .cloudEnableSync({ workspaceId })
       .then(
         () => {
+          stopKeepingEngineDocs(workspaceId);
           void refreshCloudStatus();
         },
         (cause: unknown) => {
@@ -7901,6 +7907,19 @@ function WorkspaceShell(props: {
         } else runCommand("show-search");
         return;
       }
+      // ⌘Z or ⇧⌘Z that no view took, with focus on a group's tabs or the
+      // group itself: the page the group shows.
+      if (!event.isComposing && !event.defaultPrevented && !hasBlockingModal()) {
+        const command = matchesShortcut(event, "editor-undo", platform)
+          ? "undo"
+          : matchesShortcut(event, "editor-redo", platform)
+            ? "redo"
+            : null;
+        if (command && forwardEditHistory(command, event.target)) {
+          event.preventDefault();
+          return;
+        }
+      }
       // Typing matches no chord, so a keystroke never pays for the page-wide
       // modal query, which grows with a long note's elements.
       const chord = matchShellShortcutChord(event, platform);
@@ -7945,10 +7964,20 @@ function WorkspaceShell(props: {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [commandContext, runCommand, openSettings, reportShellError, undoForEditor]);
 
-  // Edit > Undo that no surface took undoes a History restore, as ⌘Z does.
+  // Edit > Undo or Redo that no surface took, with focus on a group's tabs or
+  // the group itself, goes to the page the group shows. Else Undo undoes a
+  // History restore, as ⌘Z does.
   useEffect(() => {
+    const onRedo = (event: Event) => {
+      if (event.defaultPrevented || workspaceStoppedRef.current || hasBlockingModal()) return;
+      if (forwardEditHistory("redo", event.target)) event.preventDefault();
+    };
     const onUndo = (event: Event) => {
       if (event.defaultPrevented || workspaceStoppedRef.current || hasBlockingModal()) return;
+      if (forwardEditHistory("undo", event.target)) {
+        event.preventDefault();
+        return;
+      }
       const activeUndo = undoForEditor(wbRef.current.activeEditorGroup);
       if (!activeUndo?.acceptsEvent(event)) return;
       event.preventDefault();
@@ -7957,7 +7986,11 @@ function WorkspaceShell(props: {
         .catch((error) => reportShellError("dohc could not undo the last History restore.", error));
     };
     window.addEventListener(EDIT_HISTORY_EVENTS.undo, onUndo);
-    return () => window.removeEventListener(EDIT_HISTORY_EVENTS.undo, onUndo);
+    window.addEventListener(EDIT_HISTORY_EVENTS.redo, onRedo);
+    return () => {
+      window.removeEventListener(EDIT_HISTORY_EVENTS.undo, onUndo);
+      window.removeEventListener(EDIT_HISTORY_EVENTS.redo, onRedo);
+    };
   }, [reportShellError, undoForEditor]);
 
   useEffect(() => {
