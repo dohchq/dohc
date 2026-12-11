@@ -301,6 +301,33 @@ function draftFileKind(value: string, renameFrom: string): FileKindRecord {
   return fileKindForPath(withRenameDefault(renameFrom, name));
 }
 
+// Why a typed name cannot be the destination, in words the person can act
+// on, before the change reaches main. `from` is the renamed row, or null for
+// a new folder. Windows and macOS compare names without case, so a rename
+// that only changes case is not a clash there.
+function treeNameError(
+  destination: string,
+  from: { path: string; isFolder: boolean } | null,
+  listed: Iterable<string>,
+  platform: string,
+): string | null {
+  const dot = destination.split(/[/\\]/).find((name) => name === "." || name === "..");
+  if (dot) return `A name cannot be "${dot}". Choose another name.`;
+  const fromKind = from === null || from.isFolder ? null : liveDocumentKindForPath(from.path);
+  if (from !== null && fromKind !== null && liveDocumentKindForPath(destination) !== fromKind) {
+    const ending = from.path.slice(from.path.lastIndexOf("."));
+    return `${fromKind === "richdoc" ? "A page" : "A sketch"} keeps its ${ending} ending. Choose a name without another ending.`;
+  }
+  const fold = (path: string) => (platform === "linux" ? path : path.toLowerCase());
+  const target = fold(destination);
+  if (from !== null && fold(from.path) === target) return null;
+  if (![...listed].some((path) => fold(path) === target)) return null;
+  const folder = dirnameOf(destination);
+  const name =
+    from === null || from.isFolder ? basenameOf(destination) : fileDisplayName(destination);
+  return `"${name}" already exists${folder ? ` in ${folder}` : ""}. Choose another name.`;
+}
+
 const GLYPH_SIZE = 15;
 
 function glyphTone(marked: boolean): string {
@@ -3138,7 +3165,13 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           : typed;
       const error =
         workspaceDestinationError(editValue, platform) ??
-        workspaceDestinationError(destination, platform);
+        workspaceDestinationError(destination, platform) ??
+        treeNameError(
+          destination,
+          editing.mode === "rename" ? editing : null,
+          [...fileByPath.keys(), ...folderPathSet],
+          platform,
+        );
       if (error) {
         setEditError(error);
         return;

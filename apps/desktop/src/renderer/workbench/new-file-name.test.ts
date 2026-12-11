@@ -60,6 +60,12 @@ describe("withMarkdownDefault", () => {
     expect(withMarkdownDefault("archive.tar.gz")).toBe("archive.tar.gz");
   });
 
+  it("keeps a dotted tail with a space or no letter in the page's name", () => {
+    expect(withMarkdownDefault("Release v1.2 notes")).toBe("Release v1.2 notes.md");
+    expect(withMarkdownDefault("Meeting 3.5")).toBe("Meeting 3.5.md");
+    expect(withMarkdownDefault("data.parquet")).toBe("data.parquet");
+  });
+
   it("treats backslashes as separators like backend validation does", () => {
     expect(withMarkdownDefault("docs.v2\\plan")).toBe("docs.v2\\plan.md");
     expect(withMarkdownDefault(".notes\\plan")).toBe(".notes\\plan.md");
@@ -80,5 +86,15 @@ describe("withRenameDefault", () => {
     expect(withRenameDefault("hello.m", "hello.txt")).toBe("hello.txt");
     expect(withRenameDefault("archive.tar.gz", "backup.tar.gz")).toBe("backup.tar.gz");
     expect(withRenameDefault("report.csv", ".env")).toBe(".env");
+    expect(withRenameDefault("notes.md", "notes.TXT")).toBe("notes.TXT");
+    expect(withRenameDefault("data.parquet", "data 2.PARQUET")).toBe("data 2.PARQUET");
+  });
+
+  it("keeps a dotted tail dohc does not know as a file type in the name", () => {
+    expect(withRenameDefault("a.md", "Release v1.2 notes")).toBe("Release v1.2 notes.md");
+    expect(withRenameDefault("a.md", "Meeting 3.5")).toBe("Meeting 3.5.md");
+    expect(withRenameDefault("a.md", "report.v2.final")).toBe("report.v2.final.md");
+    expect(withRenameDefault("docs/a.md", "docs/v1.2")).toBe("docs/v1.2.md");
+    expect(withRenameDefault("report.csv", "summary.final")).toBe("summary.final.csv");
   });
 });
