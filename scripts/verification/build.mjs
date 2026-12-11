@@ -417,6 +417,8 @@ export function artifactSourceFingerprint(
               )
             : []);
         for (const candidate of referenced) {
+          // No build reads an e2e folder. Playwright configs and broad paths such as `apps/${slug}` still name one.
+          if (/(?:^|\/)e2e\//u.test(candidate)) continue;
           if (
             references.has(target) &&
             /(?:^|\/)scripts\//u.test(candidate) &&

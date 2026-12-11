@@ -68,6 +68,17 @@ test("a production string naming a folder reads a folder link it holds as the li
   assert.notEqual(artifactSourceFingerprint("desktop", root), before);
 });
 
+test("a new end-to-end spec leaves the desktop build current", (t) => {
+  const { root, put } = fixture(t);
+  put("apps/desktop/playwright.config.ts", 'export default { testDir: "./e2e" };');
+  put("apps/desktop/e2e/helpers/launch.ts", "export const launch = 1;");
+  put("apps/desktop/src/folder.mjs", "export const folder = (slug) => `apps/${slug}`;");
+  const before = artifactSourceFingerprint("desktop", root);
+  put("apps/desktop/e2e/new.spec.ts", "test('new', () => {});");
+  put("apps/desktop/e2e/helpers/extra.ts", "export const extra = 1;");
+  assert.equal(artifactSourceFingerprint("desktop", root), before);
+});
+
 test("prepared engines transfer across checkout paths and still reject changed inputs", (t) => {
   const root = mkdtempSync(join(tmpdir(), "dohc-prepared-transfer-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
