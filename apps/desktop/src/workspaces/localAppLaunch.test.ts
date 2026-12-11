@@ -580,7 +580,7 @@ it("binds binary upload and authorized binary file operations to the same approv
 });
 
 it.each([4, 20 * 1024 * 1024 + 1])(
-  "waits for a %s-byte upload's answer a minute and the file at 128 KiB/s, and 15 s more, after its last byte",
+  "waits for a %s-byte upload's answer a minute and the file at 128 KiB/s, and 30 s more, after its last byte",
   async (byteLength) => {
     const f = await fixture(),
       opened = await f.open();

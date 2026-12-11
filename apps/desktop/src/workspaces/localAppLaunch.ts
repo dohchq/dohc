@@ -563,7 +563,7 @@ export async function createLocalAppLaunchHost(options: {
           request.once("aborted", requestAborted);
           response.once("close", responseClosed);
           // A file can take longer than any fixed limit. Its request waits at most 15 s between chunks. An upload's
-          // answer waits as long as a server's Collection takes the file: a minute and the file at 128 KiB/s, and 15 s more.
+          // answer waits as long as a server's Collection takes the file: a minute and the file at 128 KiB/s, and 30 s more.
           const streamed =
             request.url === "/file" ||
             (request.url === "/backend" &&
