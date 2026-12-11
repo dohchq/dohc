@@ -113,7 +113,19 @@ const COLOR_SCHEME_SCRIPT =
   'let queued;const watch=new MutationObserver(()=>{if(typeof requestAnimationFrame==="function")queued||=requestAnimationFrame(()=>{queued=0;report();});else report();});' +
   "watch.observe(document.documentElement,{attributes:true});" +
   'watch.observe(document.head,{childList:true,subtree:true,attributeFilter:["content"]});report();}';
-const FRAME_SCRIPT = LINK_SCRIPT + COLOR_SCHEME_SCRIPT;
+// An uncaught error that leaves the app showing nothing, such as one its first render threw, tells the launch page
+// the error, once, so dohc can say the app stopped instead of showing a blank page. It checks after the error's task,
+// once a framework has taken down what failed. The launch page reads only that one line of text.
+const ERROR_SCRIPT =
+  "{let sent=false;const blank=()=>{const b=document.body;if(!b)return true;" +
+  'if(b.querySelector("img,svg,canvas,video,input,textarea,select,button,iframe,object,embed"))return false;' +
+  "const w=document.createTreeWalker(b,NodeFilter.SHOW_TEXT);for(let n;(n=w.nextNode());)" +
+  'if(n.data.trim()&&!n.parentElement?.closest("script,style,template,noscript"))return false;return true;};' +
+  'const report=reason=>{if(sent)return;let text;try{text=reason instanceof Error?reason.name+": "+reason.message:String(reason);}catch{text="";}' +
+  'text=text.replace(/[\\p{Cc}\\p{Zl}\\p{Zp}]+/gu," ").trim().slice(0,500).trim()||"The app\'s script failed.";' +
+  'setTimeout(()=>{if(sent||!blank())return;sent=true;parent.postMessage({kind:"dohc-app-error",message:text},"*");});};' +
+  'addEventListener("error",e=>report(e.error??e.message));addEventListener("unhandledrejection",e=>report(e.reason));}';
+const FRAME_SCRIPT = ERROR_SCRIPT + LINK_SCRIPT + COLOR_SCHEME_SCRIPT;
 // One layer order for every page, whatever an app imports first: Tailwind's `properties` fallbacks below everything,
 // the kit above Tailwind's preflight, and Tailwind's components and utilities above the kit.
 const FRAME_STYLE =

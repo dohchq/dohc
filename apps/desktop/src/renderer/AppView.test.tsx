@@ -10,7 +10,7 @@ import type {
 } from "../ipc/ownerAppPublicationContract";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import { deferred } from "../testing/deferred";
-import { APP_CRASHED, APP_OPEN_FAILED } from "./AppView";
+import { APP_CRASHED, APP_OPEN_FAILED, LIVE_BUILD_FAILED, LIVE_CRASHED } from "./AppView";
 import { SitePreviewPage } from "./SitePreviewPage";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
@@ -47,6 +47,7 @@ type AppViewEvent =
   | { viewId: string; kind: "download-blocked"; filename: string }
   | { viewId: string; kind: "external-link"; url: string }
   | { viewId: string; kind: "app-notice"; message: string; detail?: string }
+  | { viewId: string; kind: "app-crashed"; message: string }
   | {
       viewId: string;
       kind: "app-open-collection";
@@ -329,6 +330,30 @@ describe("an owner app in its tab", () => {
     expect(within(screen.getByTestId("app-view-retry")).getByText(APP_CRASHED)).toBeTruthy();
   });
 
+  it("says the app stopped, with its error, when the app shows nothing after an uncaught error", async () => {
+    render(<Page />);
+    await openedView();
+    emit({ viewId: "another-view", kind: "app-crashed", message: "Error: elsewhere" });
+    expect(screen.getByTestId("app-view-webview")).toBeTruthy();
+    emit({ viewId: viewIdOf(), kind: "app-crashed", message: "TypeError: trips is undefined" });
+    expect(within(screen.getByTestId("app-view-retry")).getByText(APP_CRASHED)).toBeTruthy();
+    expect(screen.queryByTestId("app-view-webview")).toBeNull();
+    const notice = notices.report.mock.calls.at(-1)![0];
+    // The app's own text is a plain detail: dohc never reads it as one of its own errors.
+    expect(notice).toMatchObject({
+      message: APP_CRASHED,
+      details: [["App error", "TypeError: trips is undefined"]],
+    });
+    expect(notice.cause).toBeUndefined();
+    await userEvent
+      .setup()
+      .click(
+        within(screen.getByTestId("app-view-retry")).getByRole("button", { name: "Try again" }),
+      );
+    await openedView();
+    expect(opens()).toBe(2);
+  });
+
   it("closes the app when its approval ends, and says so after a relaunch finds it unapproved", async () => {
     render(<Page />);
     await openedView();
@@ -510,9 +535,18 @@ describe("an owner app in its tab", () => {
     });
     await waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("true"));
     emit({ viewId, kind: "live-error", message: 'main.tsx:3:1: Expected ";"' } as never);
-    expect(screen.getByTestId("app-view-live-issue").textContent).toContain(
-      'main.tsx:3:1: Expected ";"',
+    expect(screen.getByTestId("app-view-live-issue").textContent).toBe(
+      `${LIVE_BUILD_FAILED}main.tsx:3:1: Expected ";"`,
     );
+    emit({ viewId, kind: "live-reloaded" } as never);
+    expect(screen.queryByTestId("app-view-live-issue")).toBeNull();
+    // A save that crashes the app keeps the tab, so the next save can bring it back.
+    emit({ viewId, kind: "app-crashed", message: "TypeError: trips is undefined" });
+    expect(screen.getByTestId("app-view-live-issue").textContent).toBe(
+      `${LIVE_CRASHED}TypeError: trips is undefined`,
+    );
+    expect(screen.getByTestId("app-view-webview")).toBeTruthy();
+    expect(notices.report).not.toHaveBeenCalled();
     emit({ viewId, kind: "live-reloaded" } as never);
     expect(screen.queryByTestId("app-view-live-issue")).toBeNull();
     emit({ viewId, kind: "live-needs-review" } as never);

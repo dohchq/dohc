@@ -22,6 +22,8 @@ export type AppViewNotices = {
     title?: string;
     message: string;
     cause?: unknown;
+    /** Plain facts shown and copied as they are, such as an app's own error text, which dohc never reads as an error. */
+    details?: ReadonlyArray<readonly [label: string, value: string]>;
     retry?: (() => void) | null;
     action?: { label: string; run: () => void; ends?: boolean };
   }): void;
@@ -37,7 +39,10 @@ export const APP_DOWNLOAD_BLOCKED =
   "Apps in dohc cannot save files. Download it from your browser.";
 const BROWSER_OPEN_FAILED = "dohc could not open this app in your browser.";
 const LIVE_RELOAD_FAILED = "dohc could not turn on live reload.";
-type LiveIssue = { kind: "error"; message: string } | { kind: "review" };
+export const LIVE_BUILD_FAILED =
+  "dohc could not build your change. The tab shows the last version that built.";
+export const LIVE_CRASHED = "Your change stopped the app as it started. Save a fix to reload it.";
+type LiveIssue = { kind: "error" | "crashed"; message: string } | { kind: "review" };
 // A load the app replaced before it finished, such as a second click.
 const LOAD_ABORTED = -3;
 
@@ -102,6 +107,8 @@ export function useAppView(options: {
   // Live reload is per tab and never remembered: each open starts with it off.
   const [liveReload, setLiveReload] = useState(false);
   const [liveIssue, setLiveIssue] = useState<LiveIssue | null>(null);
+  const liveReloadOn = useRef(liveReload);
+  liveReloadOn.current = liveReload;
   const theme = useColorScheme();
   const webview = useRef<Electron.WebviewTag | null>(null);
   const toolbarStart = useRef<HTMLButtonElement | null>(null);
@@ -128,13 +135,14 @@ export function useAppView(options: {
   }, []);
 
   const fail = useCallback(
-    (message: string, cause: unknown) => {
+    (message: string, cause: unknown, details?: ReadonlyArray<readonly [string, string]>) => {
       setState({ status: "failed", message });
       setLoading(false);
       latest.current.notices?.report({
         identity: failureId,
         message,
-        cause,
+        ...(cause === undefined ? {} : { cause }),
+        ...(details ? { details } : {}),
         retry: () => void launchRef.current(),
       });
     },
@@ -344,6 +352,10 @@ export function useAppView(options: {
           message: event.message,
           ...(event.detail ? { detail: event.detail } : {}),
         });
+      } else if (event.kind === "app-crashed") {
+        // Under live reload the next save relaunches the app, so the crash shows as that save's issue.
+        if (liveReloadOn.current) setLiveIssue({ kind: "crashed", message: event.message });
+        else fail(APP_CRASHED, undefined, [["App error", event.message]]);
       } else if (event.kind === "live-reloaded") {
         setLiveIssue(null);
       } else if (event.kind === "live-error") {
@@ -369,7 +381,7 @@ export function useAppView(options: {
         onShortcut(event);
       }
     });
-  }, [enabled, appRoot, viewId, failureId, sessionId, downloadId, onShortcut]);
+  }, [enabled, appRoot, viewId, failureId, sessionId, downloadId, onShortcut, fail]);
 
   useEffect(() => {
     if (!options.visible) return;
@@ -593,7 +605,7 @@ export function AppViewBody(props: { view: AppView; onReview: () => void }) {
             </>
           ) : (
             <div className="min-w-0 flex-1">
-              <p>dohc could not build your change. The tab shows the last version that built.</p>
+              <p>{view.liveIssue.kind === "crashed" ? LIVE_CRASHED : LIVE_BUILD_FAILED}</p>
               <pre className="mt-1 max-h-32 overflow-auto font-mono whitespace-pre-wrap text-subtle select-text">
                 {view.liveIssue.message}
               </pre>

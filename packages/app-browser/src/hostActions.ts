@@ -19,6 +19,8 @@ export interface AppOpenCollectionRequest {
 /** What each host action's handler receives (the app's request, checked) and what the app receives. */
 interface HostActions {
   notice: [{ message: string; detail?: string }, { recorded: boolean }];
+  /** The app's frame shows nothing after an uncaught error. `message` is that error, as the app threw it. */
+  crashed: [{ message: string }, { recorded: boolean }];
   openCollection: [AppOpenCollectionRequest, boolean];
   workSummary: [{ after: number }, AppWorkSummary];
   openAccess: [Record<string, never>, boolean];
@@ -91,6 +93,7 @@ export function hostActionGate(
   });
   const lanes = {
     notice: { busy: false, nextAt: 0, ms: 5000 },
+    crashed: { busy: false, nextAt: 0, ms: 5000 },
     open: { busy: false, nextAt: 0, ms: openCooldownMs },
     ask: { busy: false, nextAt: 0, ms: 10_000 },
   };
@@ -105,6 +108,14 @@ export function hostActionGate(
           : undefined,
       answer: (v) => ({ recorded: (v as { recorded?: unknown } | undefined)?.recorded === true }),
       lane: lanes.notice,
+      busy: { recorded: false },
+      coolsAfter: (v) => (v as { recorded: boolean }).recorded,
+    },
+    crashed: {
+      check: (b, keys) =>
+        keys === "message" && line(b.message, 500) ? { message: b.message } : undefined,
+      answer: (v) => ({ recorded: (v as { recorded?: unknown } | undefined)?.recorded === true }),
+      lane: lanes.crashed,
       busy: { recorded: false },
       coolsAfter: (v) => (v as { recorded: boolean }).recorded,
     },

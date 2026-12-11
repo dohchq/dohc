@@ -114,6 +114,8 @@ export interface AppCollectionTarget {
 }
 export type AppLaunchActions = {
   onNotice?(notice: AppNotice): void;
+  /** The app's frame showed nothing after an uncaught error, which `message` names. */
+  onCrash?(message: string): void;
   beginOpenCollection?(): ((target: AppCollectionTarget) => boolean) | undefined;
   /** Main's apps in the owner's own tab read the work summary their switch allows. */
   workSummary?: true;
@@ -453,12 +455,23 @@ export async function createLocalAppLaunchHost(options: {
         // page's broker does first.
         const host: HostActionHandlers = {};
         if (launchOptions?.keepAlive) {
-          const { onNotice, beginOpenCollection, beginOpenAccess, beginAskAgent, beginOpenFile } =
-            launchOptions;
+          const {
+            onNotice,
+            onCrash,
+            beginOpenCollection,
+            beginOpenAccess,
+            beginAskAgent,
+            beginOpenFile,
+          } = launchOptions;
           const { openCollection, workSummary } = options.backend;
           if (onNotice)
             host.notice = (notice) => {
               onNotice(notice);
+              return { recorded: true };
+            };
+          if (onCrash)
+            host.crashed = ({ message }) => {
+              onCrash(message);
               return { recorded: true };
             };
           if (beginOpenCollection && openCollection)
@@ -525,8 +538,8 @@ export async function createLocalAppLaunchHost(options: {
           const request=proof?fetch('/resume',{method:'POST',headers:{'x-dohc-app-proof':proof},signal:lifetime.signal}):fetch('/session',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({handoff}),signal:lifetime.signal});
           request.then(async r=>{if(!r.ok)throw Error();const value=await r.json();if(stopped)return;proof=value.proof;saveProof(proof);
             frame=document.createElement('iframe');frame.title='Local app';frame.sandbox='allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox';frame.style='display:block;border:0;width:100%;height:100vh';
-            const broker=(${appBrokerSource})(frame,(body,signal,request)=>{if(body.op==='backend.upload'){const{bytes,...meta}=body;return fetch('/backend',{method:'POST',headers:{'content-type':'application/octet-stream','x-dohc-app-proof':proof,'x-dohc-app-activated':request.activated?'1':'0','x-dohc-app-meta':encodeURIComponent(JSON.stringify(meta))},body:bytes,signal});}return fetch(body.op==='backend.file'?'/file':'/backend',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':request.activated?'1':'0'},body:request.bodyJson??JSON.stringify(body),signal});},lifetime.signal,${observe},${brokerLimits},${hostActions});
-            addEventListener('message',event=>{const scheme=event.data?.kind==='dohc-color-scheme'?event.data.scheme:null;if(event.source===frame.contentWindow&&(scheme==='light'||scheme==='dark'))frame.style.colorScheme=scheme;},{signal:lifetime.signal});
+            const host=${hostActions};const broker=(${appBrokerSource})(frame,(body,signal,request)=>{if(body.op==='backend.upload'){const{bytes,...meta}=body;return fetch('/backend',{method:'POST',headers:{'content-type':'application/octet-stream','x-dohc-app-proof':proof,'x-dohc-app-activated':request.activated?'1':'0','x-dohc-app-meta':encodeURIComponent(JSON.stringify(meta))},body:bytes,signal});}return fetch(body.op==='backend.file'?'/file':'/backend',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':request.activated?'1':'0'},body:request.bodyJson??JSON.stringify(body),signal});},lifetime.signal,${observe},${brokerLimits},host);
+            addEventListener('message',event=>{if(event.source!==frame.contentWindow)return;const scheme=event.data?.kind==='dohc-color-scheme'?event.data.scheme:null;if(scheme==='light'||scheme==='dark')frame.style.colorScheme=scheme;const message=event.data?.kind==='dohc-app-error'?event.data.message:null;if(typeof message==='string')host.crashed?.({message},{activated:false,signal:lifetime.signal}).catch(()=>{});},{signal:lifetime.signal});
             frame.srcdoc=value.html;document.body.append(frame);const enter=()=>{const at=document.activeElement;if(document.hasFocus()&&(at===document.body||at===frame))frame.contentWindow?.focus();};frame.addEventListener('load',enter,{signal:lifetime.signal});addEventListener('focus',enter,{signal:lifetime.signal});const status=document.getElementById('status');status.textContent='';status.style.margin='0';
             ${eventLoop}
             ${browserLifetime}

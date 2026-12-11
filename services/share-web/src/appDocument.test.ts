@@ -11,7 +11,11 @@ import {
 const { JSDOM } = createRequire(import.meta.url)("jsdom") as {
   JSDOM: new (
     html: string,
-    options?: { runScripts: "dangerously"; url?: string },
+    options?: {
+      runScripts: "dangerously";
+      url?: string;
+      beforeParse?: (window: Window & typeof globalThis) => void;
+    },
   ) => {
     window: Window & typeof globalThis & { value?: string; log?: string[] };
   };
@@ -112,6 +116,36 @@ describe("compiled app document", () => {
     dom.window.close();
   });
 
+  it("tells the launch page an uncaught error left the app showing nothing, once, as one line", async () => {
+    const run = async (script: string) => {
+      const dom = new JSDOM(createAppDocument([file("bundle.js", script)], limits).html, {
+        runScripts: "dangerously",
+        // jsdom has no matchMedia, which the frame's color scheme report reads.
+        beforeParse: (window) =>
+          Object.assign(window, {
+            matchMedia: () => ({ matches: false, addEventListener: () => undefined }),
+          }),
+      });
+      const posted: unknown[] = [];
+      dom.window.addEventListener("message", (event) => posted.push(event.data));
+      // The frame checks after the error's task; this turn comes after that check and its message.
+      await new Promise((done) => dom.window.setTimeout(done, 0));
+      await new Promise((done) => dom.window.setTimeout(done, 0));
+      dom.window.close();
+      return posted.filter((data) => (data as { kind?: string }).kind === "dohc-app-error");
+    };
+    expect(await run('throw new TypeError("trips is\\nundefined");')).toEqual([
+      { kind: "dohc-app-error", message: "TypeError: trips is undefined" },
+    ]);
+    expect(
+      await run('setTimeout(()=>{throw new Error("second");});throw new Error("first");'),
+    ).toEqual([{ kind: "dohc-app-error", message: "Error: first" }]);
+    // An app still showing something keeps running as it is.
+    expect(
+      await run('document.getElementById("root").textContent="Trips";throw new Error("later");'),
+    ).toEqual([]);
+  });
+
   it("refuses altered bytes, active asset names, duplicates, and missing scripts", () => {
     const altered = file("bundle.js", "console.log(1)");
     altered.bytes[0] = 0;
@@ -159,7 +193,7 @@ describe("compiled app document", () => {
     it("lets the browser parse the page after the policy and bundle.js, pinning every script by hash", () => {
       const output = build(page());
       expect(output.html).toMatch(
-        /^<!doctype html><html lang="fr" data-note="a &quot;quoted&quot; &amp; value"><head><meta charset="utf-8">.*<meta http-equiv="Content-Security-Policy" content="[^"]*"><style>@layer properties,dohc-frame,theme,base,dohc-kit,components,utilities;@layer dohc-frame\{[^<]*<\/style><script>addEventListener\("click"[^<]*<\/script><script>window\.registry = true;<\/script><title>Trip<\/title>/,
+        /^<!doctype html><html lang="fr" data-note="a &quot;quoted&quot; &amp; value"><head><meta charset="utf-8">.*<meta http-equiv="Content-Security-Policy" content="[^"]*"><style>@layer properties,dohc-frame,theme,base,dohc-kit,components,utilities;@layer dohc-frame\{[^<]*<\/style><script>\{let sent=false;[^<]*<\/script><script>window\.registry = true;<\/script><title>Trip<\/title>/,
       );
       const dom = new JSDOM(output.html, { runScripts: "dangerously" });
       expect(dom.window.document.documentElement.getAttribute("data-note")).toBe(
