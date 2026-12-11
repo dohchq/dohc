@@ -180,7 +180,12 @@ it.each([
     "false",
     "outside-write-waiting",
   ],
-  ["a path not in this version", { available: false, notInVersion: true }, "false", "not-in-version"],
+  [
+    "a path not in this version",
+    { available: false, notInVersion: true },
+    "false",
+    "not-in-version",
+  ],
   [
     "a live file main could not resolve",
     { available: false, documentUnavailable: true },
