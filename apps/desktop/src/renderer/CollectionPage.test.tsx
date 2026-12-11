@@ -38,6 +38,7 @@ import {
 } from "./collections/useAutomationButtons";
 import { deferred } from "../testing/deferred";
 import { TextNotSavedError } from "./shell/copyDetails";
+import { ShellNoticeClear } from "./shell/useShellError";
 import {
   closeCollectionChangeShellsForTests,
   openCollectionChangeShell,
@@ -579,7 +580,16 @@ describe("CollectionPage", () => {
 
   it("says collection.yaml is broken when another program writes invalid YAML to it", async () => {
     const bridge = makeBridge([record("rec-1", "Plan")]);
-    renderPage(bridge);
+    const onError = vi.fn<CollectionPageProps["onError"]>(),
+      clearNotice = vi.fn<(identity: string) => void>();
+    vi.stubGlobal("dohcDesktop", bridge);
+    renderBare(pageWithHost(undefined, undefined, { onError }), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <Session>
+          <ShellNoticeClear.Provider value={clearNotice}>{children}</ShellNoticeClear.Provider>
+        </Session>
+      ),
+    });
     expect(await screen.findByText("Plan")).toBeDefined();
 
     const valid = await bridge.getCollection();
@@ -599,10 +609,31 @@ describe("CollectionPage", () => {
       ),
     ).toBeDefined();
     expect(screen.queryByTestId("collection-record-count")).toBeNull();
+    // The failure also goes to a toast and a Notices row with Try again, once while the file stays broken.
+    const broken =
+      "tasks/collection.yaml is not valid YAML, so dohc cannot read this Collection's fields. Fix the file, then choose Try again.";
+    expect(onError).toHaveBeenCalledWith(
+      broken,
+      expect.any(Error),
+      expect.any(Function),
+      "collection-read:tasks",
+    );
+    vi.useFakeTimers();
+    bridge.emitWorkspaceActivity({ workspaceId: "ws-1", paths: ["tasks/collection.yaml"] });
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    vi.useRealTimers();
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    // The notice's Try again reads the file again.
+    const reads = bridge.getCollection.mock.calls.length;
+    act(() => onError.mock.calls[0]![2]!());
+    await waitFor(() => expect(bridge.getCollection.mock.calls.length).toBe(reads + 1));
+    expect(onError).toHaveBeenCalledTimes(1);
 
     bridge.getCollection.mockResolvedValue(valid);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Plan")).toBeDefined();
+    expect(clearNotice).toHaveBeenCalledWith("collection-read:tasks");
   });
 
   it("retries a failed record query", async () => {
