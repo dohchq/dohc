@@ -2,7 +2,11 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
-import { VersionedLiveAdapter, WorkspaceDaemonRequester } from "@dohc/workspace-engine-client";
+import {
+  type HistoryCursor,
+  VersionedLiveAdapter,
+  WorkspaceDaemonRequester,
+} from "@dohc/workspace-engine-client";
 import { createEngineClient } from "@dohc/workspace-engine-client/daemon";
 import { ENGINE_BINARY_ENV_VAR, requireEngineBinaryOrSkip } from "../testing/engineBinary";
 import { REAL_DAEMON_DEADLINE_MS } from "../testing/realDaemonWorkspaceSessions";
@@ -120,7 +124,16 @@ async function readBodies(
   return bodies;
 }
 
-async function readView(adapter: VersionedLiveAdapter): Promise<EngineView> {
+type HistoryPageView = {
+  moments: { momentId: string; path: string; operation: string }[];
+  nextCursor: HistoryCursor | null;
+  latestMomentOrder: number;
+};
+
+async function readView(
+  adapter: VersionedLiveAdapter,
+  previousRequester?: WorkspaceDaemonRequester,
+): Promise<EngineView> {
   const version = await adapter.getActiveVersion({ workspaceId });
   if (version === null)
     throw new Error("The engine opened the workspace without an active version.");
@@ -134,13 +147,26 @@ async function readView(adapter: VersionedLiveAdapter): Promise<EngineView> {
     }))
     .sort((a, b) => a.path.localeCompare(b.path));
   const moments = new Map<string, { path: string; operation: string }>();
-  let page = await adapter.readHistoryPage({ workspaceId, limit: 100 });
+  // The previous engine's history.page may omit fields today's schema requires. Read only what this check compares.
+  const readPage = async (cursor: HistoryCursor | null): Promise<HistoryPageView> =>
+    previousRequester
+      ? ((await previousRequester.request(
+          "history.page",
+          { workspaceId, limit: 100, ...(cursor === null ? {} : { cursor }) },
+          { workspace: adapter.workspace },
+        )) as unknown as HistoryPageView)
+      : adapter.readHistoryPage({
+          workspaceId,
+          limit: 100,
+          ...(cursor === null ? {} : { cursor }),
+        });
+  let page = await readPage(null);
   const latestMomentOrder = page.latestMomentOrder;
   for (;;) {
     for (const moment of page.moments)
       moments.set(moment.momentId, { path: moment.path, operation: moment.operation });
     if (page.nextCursor === null) break;
-    page = await adapter.readHistoryPage({ workspaceId, limit: 100, cursor: page.nextCursor });
+    page = await readPage(page.nextCursor);
   }
   return { files, moments, latestMomentOrder };
 }
@@ -169,7 +195,7 @@ async function settledView(
           flushed.settled !== true
         )
           return "capture has not settled";
-        view = await readView(adapter);
+        view = await readView(adapter, previousRequester);
         const listed = new Map(view.files.map((file) => [file.path, file]));
         for (const [path, bytes] of Object.entries(expected)) {
           const file = listed.get(path);
