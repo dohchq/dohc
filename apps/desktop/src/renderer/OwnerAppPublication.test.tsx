@@ -180,6 +180,9 @@ const api = {
   getUserSettings: vi.fn(async () => phoneSettings(true)),
   retryPhoneApp: vi.fn(async () => undefined),
   onLocalAppsChanged: vi.fn((_listener: (event: { workspaceId: string }) => void) => () => {}),
+  onWorkspaceActivity: vi.fn(
+    (_listener: (event: { workspaceId?: string; paths?: string[] }) => void) => () => {},
+  ),
   appPreview: vi.fn(async (_request: unknown): Promise<AppPreviewResult> => ({ kind: "opened" })),
   setAppWorkSummary: vi.fn(async (_request: unknown) => undefined),
 };
@@ -229,6 +232,7 @@ describe("owner app publication", () => {
     api.getSyncStatus.mockResolvedValue(syncedStatus);
     api.getUserSettings.mockResolvedValue(phoneSettings(true));
     api.onLocalAppsChanged.mockImplementation(() => () => {});
+    api.onWorkspaceActivity.mockImplementation(() => () => {});
     api.dataset.mockImplementation(datasetAnswer);
   });
 
@@ -812,6 +816,45 @@ describe("owner app publication", () => {
       checkFails = true;
       act(() => void window.dispatchEvent(new Event("focus")));
       await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("review"));
+    });
+
+    it("checks the approval again once a change in the app's folder settles, as an agent's edit makes", async () => {
+      let revision = checkedSource.sourceRevision;
+      const listeners = new Set<(event: { workspaceId?: string; paths?: string[] }) => void>();
+      api.onWorkspaceActivity.mockImplementation((listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      });
+      const answers = local([localRow]);
+      api.publishOwnerApp.mockImplementation(async (request) =>
+        request.action === "checkLocal"
+          ? checkedAnswer("trip", [localRow], { ...checkedSource, sourceRevision: revision })
+          : answers(request),
+      );
+      const activity = (event: { workspaceId?: string; paths?: string[] }) =>
+        act(() => listeners.forEach((listener) => listener(event)));
+      const trigger = () => screen.getByTestId("app-view-review");
+
+      renderLocal({ showStatus: true });
+      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("approved"));
+      expect(actions("checkLocal")).toHaveLength(1);
+
+      revision = "e".repeat(64);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        activity({ workspaceId: "ws-trip", paths: ["trip-notes/a.md", "other/App.tsx"] });
+        activity({ workspaceId: "ws-other", paths: ["trip/src/App.tsx"] });
+        activity({ workspaceId: "ws-trip", paths: ["trip/src/App.tsx"] });
+        await act(async () => void vi.advanceTimersByTime(500));
+        activity({ workspaceId: "ws-trip", paths: ["trip/src/App.tsx"] });
+        await act(async () => void vi.advanceTimersByTime(999));
+        expect(actions("checkLocal")).toHaveLength(1);
+        await act(async () => void vi.advanceTimersByTime(1));
+      } finally {
+        vi.useRealTimers();
+      }
+      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("changed"));
+      expect(actions("checkLocal")).toHaveLength(2);
     });
 
     describe("Publish box", () => {

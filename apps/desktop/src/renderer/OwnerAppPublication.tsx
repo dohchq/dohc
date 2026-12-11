@@ -21,7 +21,7 @@ import { sharingWords } from "@dohc/interface-words/sharing";
 import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
 import { secretPrefixLabel } from "@dohc/security-contract/secret-prefix";
 import type { RelayShareLinkRow, SyncStatusResult } from "../ipc/bridgeContract";
-import { ISLAND_APP_ROOT } from "../ipc/bridgeContract";
+import { activityAffectsFiles, ISLAND_APP_ROOT } from "../ipc/bridgeContract";
 import {
   OwnerAppPublicationResult,
   type OwnerAppPublicationRequest,
@@ -236,7 +236,9 @@ export function OwnerAppPublication(props: ControlProps) {
 
 type ReviewStatus = "approved" | "changed" | null;
 
-// checkLocal captures waiting edits before it reads an approved app's source, so this never runs on each file save.
+// checkLocal captures waiting edits before it reads an approved app's source, so a burst of saves in the app's folder,
+// as an agent's edit makes, runs one check once the folder settles.
+const REVIEW_STATUS_SETTLE_MS = 1000;
 function useReviewStatus(props: ControlProps): ReviewStatus {
   const { workspaceId, appRoot } = props;
   const versionId = props.version?.id ?? "main";
@@ -270,11 +272,21 @@ function useReviewStatus(props: ControlProps): ReviewStatus {
     const stop = bridge().onLocalAppsChanged((event) => {
       if (event.workspaceId === workspaceId) void retry();
     });
+    let settling: ReturnType<typeof setTimeout> | undefined;
+    const stopActivity = bridge().onWorkspaceActivity((event) => {
+      if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
+      if (!activityAffectsFiles(event)) return;
+      if (event.paths && !event.paths.some((path) => path.startsWith(`${appRoot}/`))) return;
+      clearTimeout(settling);
+      settling = setTimeout(() => void retry(), REVIEW_STATUS_SETTLE_MS);
+    });
     return () => {
       window.removeEventListener("focus", onFocus);
       stop();
+      stopActivity();
+      clearTimeout(settling);
     };
-  }, [enabled, retry, workspaceId]);
+  }, [enabled, retry, workspaceId, appRoot]);
   return props.showStatus ? (value ?? null) : null;
 }
 
