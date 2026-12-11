@@ -22,6 +22,6 @@
   "marks": []
  },
  "expected": {
-  "markdown": "a\n\nb\n\n- c\n- d\n\n- [ ] e\n"
+  "markdown": "a\n\nb\n\n- c\n- d\n- [ ] e\n"
  }
 }
