@@ -428,7 +428,15 @@ it.each([
 });
 
 it("converts text grouped in thousands, as a Number cell reads it", async () => {
-  const f = await fixture();
+  const f = await fixture({
+    ...definition,
+    tables: definition.tables.map((table) => ({
+      ...table,
+      fields: table.fields.map((field) =>
+        field.fieldId === id(4) ? { ...field, default: "1,000" } : field,
+      ),
+    })),
+  });
   for (const [index, value] of ["1,000", "12", "-2,500.5"].entries())
     await f.host.action(call(f.revision, id(6), { values: { [id(4)]: value } }, `r${index}`));
   const review = await f.prepare({
@@ -440,7 +448,7 @@ it("converts text grouped in thousands, as a Number cell reads it", async () => 
   });
   expect(
     review.revision.definition.tables[0]!.fields.find((field) => field.fieldId === id(4)),
-  ).toMatchObject({ type: "number" });
+  ).toMatchObject({ type: "number", default: 1000 });
 });
 
 it("captures remote schema changes without opening the fenced local store and binds approval to the caller", async () => {

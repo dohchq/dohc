@@ -5,7 +5,7 @@ const [, localeGroup = ",", localeDecimal = "."] =
 const LOCALE_MARKS = { group: localeGroup, decimal: localeDecimal };
 
 // A stored number keeps this many significant digits exactly, whatever their value.
-export const TYPED_NUMBER_EXACT_DIGITS = 15;
+const TYPED_NUMBER_EXACT_DIGITS = 15;
 
 // The significant digits and the power of ten of their last one, as "1234e-1" for "123.40".
 function decimalIdentity(plain: string): { digits: string; exponent: number } {
