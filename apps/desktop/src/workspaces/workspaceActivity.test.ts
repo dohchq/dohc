@@ -1,4 +1,4 @@
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -746,6 +746,23 @@ describe("workspaceActivity cloud sync nudge", () => {
     expect(captureBuilds).toBe(2);
     await activity.close("activity-test");
     expect(secondCaptureStop).toHaveBeenCalledOnce();
+  });
+
+  it("reports a workspace folder that disappeared without a watcher event, and clears it once the folder is back", async () => {
+    const activity = createWorkspaceActivity(vi.fn(), { folderCheckMs: 20 });
+    await activity.open(workspace());
+    expect(activity.getStatus("activity-test").workspaceFolderMissing).toBeUndefined();
+
+    await rm(root, { recursive: true, force: true });
+    await vi.waitFor(() =>
+      expect(activity.getStatus("activity-test").workspaceFolderMissing).toBe(true),
+    );
+
+    await mkdir(root);
+    await vi.waitFor(() =>
+      expect(activity.getStatus("activity-test").workspaceFolderMissing).toBeUndefined(),
+    );
+    await activity.stopAll();
   });
 
   it("publishes a store refusal, clears it on recovery, and notifies only on transitions", async () => {

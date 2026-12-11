@@ -84,6 +84,16 @@ describe("sync status surface", () => {
     expect(screen.getByTestId("sync-status").textContent).toBe("Sync failed");
   });
 
+  it("says the folder is missing instead of saved, even with failed saves", () => {
+    renderStatus({
+      syncStatus: { ...syncState("synced"), workspaceFolderMissing: true },
+      failedSaves: 2,
+    });
+    expect(screen.getByTestId("sync-status").textContent).toBe("Folder missing");
+    expect(dotOf()).toBe("attention");
+    expect(worded()).toBe(true);
+  });
+
   it("never shows the settled mark for a workspace that has not synced with a server", () => {
     const { rerender } = renderStatus({ syncStatus: syncState("synced") });
     const status = screen.getByTestId("sync-status");

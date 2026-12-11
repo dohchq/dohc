@@ -30,6 +30,7 @@ import {
 } from "../shortcuts/shortcutRegistry";
 import { hasBlockingModal } from "./modalFocus";
 import { PendingState } from "./ui/PendingState";
+import { requestGuardedReload } from "./RecoveryCloseGuard";
 import { newApp, planNewApp } from "@dohc/workspace-core/app-source";
 import { ArrowLeft, ChevronRight, Eye, RefreshCw, Send, X } from "lucide-react";
 import {
@@ -9397,8 +9398,10 @@ function WorkspaceShell(props: {
       ? syncStatus.engineStoreRefused
       : null;
   const oldWindow = props.oldWindow ?? null;
+  // Nothing can save while the workspace's folder is deleted, moved, or renamed.
+  const folderMissing = syncStatus?.workspaceFolderMissing === true;
   // The workspace also stops in a window Forget left showing it.
-  const workspaceStopped = storeUpdateRefusal !== null || oldWindow !== null;
+  const workspaceStopped = storeUpdateRefusal !== null || oldWindow !== null || folderMissing;
   const [chatRunRevision, bumpChatRunRevision] = useReducer((n: number) => n + 1, 0);
   const activeRunKey = agentRunState.active ? (agentRunState.run?.agentRunId ?? "active") : "idle";
   const prevRunKeyRef = useRef(activeRunKey);
@@ -12438,6 +12441,39 @@ function WorkspaceShell(props: {
                                   Close this window
                                 </PrimaryButton>
                               )}
+                            </div>
+                          </div>
+                        ) : folderMissing ? (
+                          <div
+                            data-testid="workspace-folder-missing"
+                            role="alert"
+                            className="absolute left-12 right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-3 bg-bg px-6 text-center"
+                          >
+                            <div className="max-w-md select-text cursor-text space-y-1.5">
+                              <p className="text-sm font-medium text-ink">
+                                dohc cannot find this workspace's folder
+                              </p>
+                              <p className="text-xs text-balance text-muted">
+                                It was deleted, moved, or renamed outside dohc. If it is in the{" "}
+                                {bridge().platform === "win32" ? "Recycle Bin" : "Trash"}, put it
+                                back, then choose Try again.
+                              </p>
+                              <p title={displayPath(props.workspace.rootPath)}>
+                                <PathLine
+                                  path={displayPath(props.workspace.rootPath)}
+                                  className="justify-center text-[12px] leading-4 text-muted"
+                                />
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <PrimaryButton autoFocus onClick={requestGuardedReload}>
+                                Try again
+                              </PrimaryButton>
+                              {props.onManageWorkspaces ? (
+                                <SecondaryButton onClick={manageWorkspaces}>
+                                  Open another workspace
+                                </SecondaryButton>
+                              ) : null}
                             </div>
                           </div>
                         ) : !workspaceIsReady && workspaceOpenFailure ? (
