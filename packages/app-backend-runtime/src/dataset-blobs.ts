@@ -1,9 +1,15 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, openSync, read, unlinkSync } from "node:fs";
 import { promisify } from "node:util";
 import { mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { appBackendFileSignatureMatches } from "@dohc/security-contract/app-backend";
+import {
+  APP_BACKEND_OPERATION_FILES,
+  AppBackendLimitError,
+  appBackendFileSignatureMatches,
+  appBackendLimit,
+  type AppBackendFile,
+} from "@dohc/security-contract/app-backend";
 
 const CHUNK = 1024 * 1024;
 const readAsync = promisify(read);
@@ -294,6 +300,85 @@ export function datasetBlobPath(root: string, workspaceId: string, sha256: strin
   if (!SHA.test(sha256)) throw new Error("Invalid Collection file.");
   const dir = createHash("sha256").update(workspaceId).digest("hex");
   return join(root, dir, sha256.slice(0, 2), sha256);
+}
+
+/** The most expired uploads one sweep deletes, so a sweep stays short inside a transaction. */
+export const STAGED_FILE_SWEEP = 128;
+
+/**
+ * One participant's unsubmitted uploads to one Collection, in the host's own
+ * table. The host builds it for each participant and calls it in its transaction.
+ */
+export interface StagedDatasetFiles {
+  /** Deletes up to `limit` expired unsubmitted uploads from any participant, frees their space, and returns their hashes. */
+  removeExpired(now: number, limit: number): string[];
+  /** The participant's upload under this retry key, attached or not. */
+  find(retryKey: string): AppBackendFile | undefined;
+  /** The participant's unsubmitted uploads that have not expired. */
+  pending(now: number): { count: number; bytes: number };
+  /** Inserts the participant's upload and charges its space. */
+  insert(file: AppBackendFile, retryKey: string, now: number, expiresAtMs: number): void;
+}
+export interface StagingLimits {
+  /** A host check that runs before the participant's caps, such as a workspace quota. */
+  quota?(byteLength: number): void;
+  /** The most bytes one participant's unsubmitted uploads may hold. */
+  pendingBytes?: number;
+  /** The host's own error for each refusal. */
+  refuse(reason: "retryKeyReused" | "tooManyPending"): Error;
+}
+
+/**
+ * The participant's upload under `retryKey`, if there is one. Otherwise refuses
+ * `byteLength` more bytes past the quota or the participant's unsubmitted uploads.
+ */
+export function admitStagedFile(
+  files: StagedDatasetFiles,
+  retryKey: string,
+  byteLength: number,
+  now: number,
+  limits: StagingLimits,
+): AppBackendFile | undefined {
+  const existing = files.find(retryKey);
+  if (existing) return existing;
+  limits.quota?.(byteLength);
+  const pending = files.pending(now);
+  if (pending.count >= APP_BACKEND_OPERATION_FILES) throw limits.refuse("tooManyPending");
+  const used = pending.bytes + byteLength;
+  if (limits.pendingBytes !== undefined && used > limits.pendingBytes)
+    throw new AppBackendLimitError(
+      appBackendLimit("Unsubmitted uploads", limits.pendingBytes, used, "bytes"),
+    );
+  return undefined;
+}
+
+/**
+ * Stages bytes already in the blob store as the participant's upload for a day,
+ * or replays the upload `retryKey` names. Call in the host's transaction, and
+ * unlink `removed` once it ends.
+ */
+export function stageDatasetFile(
+  files: StagedDatasetFiles,
+  upload: Omit<AppBackendFile, "fileId"> & { retryKey: string },
+  now: number,
+  limits: StagingLimits,
+): { file: AppBackendFile; replayed: boolean; removed: string[] } {
+  const removed = files.removeExpired(now, STAGED_FILE_SWEEP);
+  const { retryKey, name, contentType, byteLength, sha256 } = upload;
+  const existing = admitStagedFile(files, retryKey, byteLength, now, limits);
+  if (existing) {
+    if (
+      existing.sha256 !== sha256 ||
+      existing.name !== name ||
+      existing.contentType !== contentType
+    )
+      throw limits.refuse("retryKeyReused");
+    return { file: existing, replayed: true, removed };
+  }
+  const fileId = randomBytes(24).toString("base64url");
+  const file: AppBackendFile = { fileId, name, contentType, byteLength, sha256 };
+  files.insert(file, retryKey, now, now + 86_400_000);
+  return { file, replayed: false, removed };
 }
 
 async function list(dir: string): Promise<string[]> {
