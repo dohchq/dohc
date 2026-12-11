@@ -202,6 +202,36 @@ async fn ordinary_open_rewrite_and_inverse_preserve_typing_labels_and_new_links(
     f.close().await;
 }
 
+// A link typed into an open page just before the rename is in neither the
+// page's saved text nor the link index yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rewrites_links_typed_into_an_open_page_before_they_are_saved() {
+    let f = Fixture::new(0, 2).await;
+    let (lease, _) = f.open_document("source-0000").await;
+    let (other, _) = f.open_document("source-0001").await;
+    f.type_document("source-0000", "typed [[old]] and [it](old.md)")
+        .await;
+    f.type_document("source-0001", "typed [[elsewhere]]").await;
+    assert_eq!(f.text("source-0000.md").await, "no links");
+    let result = f.pass("open-typed", Arc::new(NoFaults)).await.unwrap();
+    assert_eq!(result["documents"], 1, "{result}");
+    assert_eq!(result["complete"], true, "{result}");
+    // An open page without a link to the renamed page is left unsaved.
+    assert_eq!(f.text("source-0001.md").await, "no links");
+    let projected = f
+        .document("source-0000")
+        .await
+        .project(ContentKind::Richdoc)
+        .unwrap()
+        .content;
+    assert!(
+        projected.contains("typed [[new]] and [it](new.md)"),
+        "{projected}"
+    );
+    drop((lease, other));
+    f.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_update_and_history_moment_commit_or_roll_back_together() {
     for crash in 0..3 {
