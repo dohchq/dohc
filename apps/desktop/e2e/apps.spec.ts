@@ -1,7 +1,10 @@
 import { desktopPins } from "../src/testPins";
 import { expect, test } from "@playwright/test";
 import { randomBytes, randomUUID } from "node:crypto";
+import { createSocket } from "node:dgram";
 import { mkdir, rename } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import {
@@ -401,6 +404,179 @@ test("@apps finds an app declared only by app.publish.json and publishes it agai
         await cleanupDesktopWorkspace(desktop, workspace);
       }
     }
+  }
+});
+
+async function listen(server: Server): Promise<number> {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return (server.address() as AddressInfo).port;
+}
+
+test("@apps keeps an approved app off this computer and local networks, and lets it reach the internet", async () => {
+  test.setTimeout(180_000);
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  // A service on this computer the app must never reach, as the macOS QA pass found it could.
+  const hits: string[] = [];
+  const local = createServer((request, response) => {
+    hits.push(`${request.method} ${request.url}`);
+    response.writeHead(200, { "access-control-allow-origin": "*" });
+    response.end("local secret");
+  });
+  local.on("upgrade", (request, socket) => {
+    hits.push(`UPGRADE ${request.url}`);
+    socket.destroy();
+  });
+  // Any connection at all, such as WebRTC's TURN over TCP, which sends no HTTP request.
+  let connections = 0;
+  local.on("connection", () => connections++);
+  // WebRTC's STUN goes over UDP, which no proxy sees.
+  const stun = createSocket("udp4");
+  const stunPackets: string[] = [];
+  stun.on("message", (_message, from) => stunPackets.push(`${from.address}:${from.port}`));
+  // A stand-in for a site on the internet: the guard checks its public address, and the test build routes it here.
+  const internet = createServer((request, response) => {
+    const to = new URL(request.url ?? "/", "http://public.test").searchParams.get("to");
+    if (to) {
+      response.writeHead(302, { location: to, "access-control-allow-origin": "*" });
+      response.end();
+      return;
+    }
+    response.writeHead(200, { "access-control-allow-origin": "*" });
+    response.end(`public ${request.method}`);
+  });
+  try {
+    const localPort = await listen(local);
+    const internetPort = await listen(internet);
+    const stunPort = await new Promise<number>((resolve) =>
+      stun.bind(0, "127.0.0.1", () => resolve(stun.address().port)),
+    );
+    await writeWorkspaceFiles(workspace, [
+      {
+        path: "probe/app.publish.json",
+        contents: JSON.stringify({ entryPath: "main.ts", inputs: ["main.ts"], packageMap: {} }),
+      },
+      { path: "probe/main.ts", contents: 'document.body.innerHTML = "<h1>Probe</h1>";\n' },
+    ]);
+    desktop = await launchDesktopApp({
+      workspace,
+      env: {
+        DOHC_TEST_APP_NETWORK: JSON.stringify({
+          hosts: {
+            "public.test": ["93.184.215.14"],
+            "loopback.test": ["127.0.0.1"],
+            "rebind.test": ["93.184.215.14", "127.0.0.1"],
+            "lan.test": ["192.168.1.20"],
+          },
+          routes: { "93.184.215.14:80": internetPort },
+        }),
+      },
+    });
+    const { page, app: electronApp } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    await openExplorerView(page);
+    await revealExplorerPath(page, "probe");
+    await explorerAppRow(page, "probe").click();
+    await page
+      .getByTestId("site-preview-page")
+      .getByRole("button", { name: "Review and open app", exact: true })
+      .click();
+    const publication = page.getByTestId("app-publication-dialog");
+    const approve = publication.getByTestId("app-publication-approve");
+    await expect(approve).toHaveText("Approve and open");
+    await expect(approve).toBeEnabled();
+    await approve.click();
+    await expect(publication).toBeHidden();
+    const view = page.getByTestId("app-view-webview").filter({ visible: true });
+    await expect(view).toBeVisible();
+    const guestId = await view.evaluate((element) =>
+      (element as HTMLElement & { getWebContentsId(): number }).getWebContentsId(),
+    );
+    const inApp = (script: string) =>
+      electronApp.evaluate(
+        async ({ webContents }, { id, script }) => {
+          const frame = webContents
+            .fromId(id)
+            ?.mainFrame.framesInSubtree.find((child) => child.url === "about:srcdoc");
+          return frame ? frame.executeJavaScript(script, true) : null;
+        },
+        { id: guestId, script },
+      );
+    // The app loads through its own launch server, which the guard lets through.
+    await expect
+      .poll(() => inApp("document.querySelector('h1')?.textContent ?? null"))
+      .toBe("Probe");
+
+    const here = `127.0.0.1:${localPort}`;
+    const probe = `(async () => {
+      const read = (url, init) => fetch(url, init).then((r) => r.text(), () => "refused");
+      const xhr = (url) => new Promise((done) => { const x = new XMLHttpRequest(); x.open("GET", url); x.onload = () => done(x.responseText); x.onerror = () => done("refused"); x.send(); });
+      const socket = (url) => new Promise((done) => { const w = new WebSocket(url); w.onopen = () => { w.close(); done("open"); }; w.onerror = () => done("refused"); });
+      const events = (url) => new Promise((done) => { const e = new EventSource(url); e.onopen = () => { e.close(); done("open"); }; e.onerror = () => { e.close(); done("refused"); }; });
+      const local = ${JSON.stringify(`http://${here}`)};
+      const webRtc = async () => {
+        const peer = new RTCPeerConnection({ iceServers: [
+          { urls: ${JSON.stringify(`stun:127.0.0.1:${stunPort}`)} },
+          { urls: ${JSON.stringify(`turn:127.0.0.1:${localPort}?transport=tcp`)}, username: "u", credential: "p" },
+        ] });
+        peer.createDataChannel("probe");
+        const gathered = new Promise((done) => {
+          peer.onicegatheringstatechange = () => peer.iceGatheringState === "complete" && done();
+          setTimeout(done, 5000);
+        });
+        await peer.setLocalDescription(await peer.createOffer());
+        await gathered;
+        peer.close();
+        return "offered";
+      };
+      return {
+        get: await read(local + "/get"),
+        post: await read(local + "/post", { method: "POST", body: "x" }),
+        otherLoopback: await read(${JSON.stringify(`http://127.0.0.2:${localPort}/other`)}),
+        localhost: await read(${JSON.stringify(`http://localhost:${localPort}/localhost`)}),
+        subLocalhost: await read(${JSON.stringify(`http://app.localhost:${localPort}/sub`)}),
+        ipv6: await read(${JSON.stringify(`http://[::1]:${localPort}/ipv6`)}),
+        mapped: await read(${JSON.stringify(`http://[::ffff:127.0.0.1]:${localPort}/mapped`)}),
+        decimal: await read("http://2130706433:${localPort}/decimal"),
+        zero: await read("http://0.0.0.0:${localPort}/zero"),
+        lan: await read("http://192.168.1.20/"),
+        privateTen: await read("http://10.0.0.1/"),
+        linkLocal: await read("http://169.254.169.254/latest/meta-data/"),
+        cgnat: await read("http://100.64.0.1/"),
+        mdns: await read("http://printer.local/"),
+        nameToLoopback: await read(${JSON.stringify(`http://loopback.test:${localPort}/name`)}),
+        nameToLan: await read("http://lan.test/"),
+        rebinding: await read(${JSON.stringify(`http://rebind.test:${localPort}/rebind`)}),
+        redirectToLoopback: await read("http://public.test/?to=" + encodeURIComponent(local + "/redirected")),
+        redirectToName: await read("http://public.test/?to=" + encodeURIComponent(${JSON.stringify(`http://loopback.test:${localPort}/redirected-name`)})),
+        xhr: await xhr(local + "/xhr"),
+        webSocket: await socket(${JSON.stringify(`ws://${here}/socket`)}),
+        eventSource: await events(local + "/events"),
+        webRtc: await webRtc(),
+        publicGet: await read("http://public.test/"),
+        publicPost: await read("http://public.test/", { method: "POST", body: "x" }),
+      };
+    })()`;
+    const results = (await inApp(probe)) as Record<string, string>;
+    const { publicGet, publicPost, webRtc, ...refused } = results;
+    expect(refused).toEqual(
+      Object.fromEntries(Object.keys(refused).map((key) => [key, "refused"])),
+    );
+    expect({ publicGet, publicPost }).toEqual({
+      publicGet: "public GET",
+      publicPost: "public POST",
+    });
+    expect(webRtc).toBe("offered");
+    expect({ hits, connections, stunPackets }).toEqual({
+      hits: [],
+      connections: 0,
+      stunPackets: [],
+    });
+  } finally {
+    stun.close();
+    local.close();
+    internet.close();
+    await cleanupDesktopWorkspace(desktop, workspace);
   }
 });
 

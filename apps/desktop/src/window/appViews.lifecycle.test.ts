@@ -57,6 +57,7 @@ function fixture(
     setDevicePermissionHandler: vi.fn(),
     setDisplayMediaRequestHandler: vi.fn(),
     webRequest: { onBeforeRequest: vi.fn() },
+    setProxy: vi.fn(async (_config: Electron.ProxyConfig) => {}),
   });
   vi.mocked(session.fromPartition).mockReturnValue(isolated as unknown as Electron.Session);
   const owner = Object.assign(new EventEmitter(), {
@@ -281,6 +282,7 @@ it("asks the agent on one click, Enter or Space in a focused app, never on an ar
     isFocused: () => true,
     close: vi.fn(),
     setWindowOpenHandler: vi.fn(),
+    setWebRTCIPHandlingPolicy: vi.fn(),
     debugger: fakeDebugger(),
   });
   f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
@@ -358,6 +360,7 @@ it("opens only a file inside the app's own folder", async () => {
     isFocused: () => true,
     close: vi.fn(),
     setWindowOpenHandler: vi.fn(),
+    setWebRTCIPHandlingPolicy: vi.fn(),
     debugger: fakeDebugger(),
   });
   f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
@@ -431,6 +434,27 @@ it("refuses a launch URL issued to another owning window", async () => {
   expect(event.preventDefault).toHaveBeenCalledOnce();
 });
 
+it("sends every connection of the app's session through the network guard before the app opens", async () => {
+  const f = fixture();
+  expect(await f.open()).toMatchObject({ kind: "opened" });
+  expect(f.isolated.setProxy).toHaveBeenCalledExactlyOnceWith({
+    mode: "fixed_servers",
+    proxyRules: expect.stringMatching(/^socks5:\/\/127\.0\.0\.1:\d+$/u),
+    proxyBypassRules: "<-loopback>",
+  });
+});
+
+it("opens no app when its session can't take the network guard, and tries again on the next open", async () => {
+  const f = fixture();
+  f.isolated.setProxy.mockRejectedValueOnce(Error("no proxy"));
+  await expect(f.open()).rejects.toThrow("dohc could not open this app.");
+  expect(f.launches).toHaveLength(0);
+  expect(await f.open()).toMatchObject({ kind: "opened" });
+  expect(f.isolated.setProxy).toHaveBeenCalledTimes(2);
+  // The session is set up once; only the guard starts again.
+  expect(f.isolated.webRequest.onBeforeRequest).toHaveBeenCalledOnce();
+});
+
 it("denies permission checks and display capture, and guards main-frame requests before guest load", async () => {
   const f = fixture();
   const opened = (await f.open()) as { url: string; partition: string };
@@ -444,9 +468,14 @@ it("denies permission checks and display capture, and guards main-frame requests
     isDestroyed: () => false,
     close: vi.fn(),
     setWindowOpenHandler: vi.fn(),
+    setWebRTCIPHandlingPolicy: vi.fn(),
     debugger: fakeDebugger(),
   });
   app.emit("web-contents-created", {}, guest);
+  // WebRTC's UDP would skip the network guard.
+  expect(guest.setWebRTCIPHandlingPolicy).toHaveBeenCalledExactlyOnceWith(
+    "disable_non_proxied_udp",
+  );
   const permission = vi.fn();
   f.isolated.setPermissionRequestHandler.mock.calls[0]![0](guest, "notifications", permission);
   expect(permission).toHaveBeenCalledExactlyOnceWith(false);
@@ -564,6 +593,7 @@ it("keeps a page whose session ended until its tab reloads, and removes one whos
       isDestroyed: () => false,
       close: vi.fn(),
       setWindowOpenHandler: vi.fn(),
+      setWebRTCIPHandlingPolicy: vi.fn(),
       debugger: fakeDebugger(),
     });
     app.emit("web-contents-created", {}, guest);
@@ -621,6 +651,7 @@ it("live reload moves the owner's Main tab to a new session for each clean build
       isDestroyed: () => false,
       close: vi.fn(),
       setWindowOpenHandler: vi.fn(),
+      setWebRTCIPHandlingPolicy: vi.fn(),
       loadURL: vi.fn(async () => {}),
       navigationHistory: { clear: vi.fn() },
       debugger: fakeDebugger(),
