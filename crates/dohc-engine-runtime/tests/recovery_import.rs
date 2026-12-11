@@ -559,7 +559,9 @@ async fn typing_recorded_after_the_engines_last_settle_replays_over_that_file() 
     // after main exits and records more of the typing, so the file holds an
     // earlier settle than the engine's document.
     for outside in [false, true] {
-        let (scratch, db, supervisor, actor, state, doc, _) = setup().await;
+        let (scratch, db, supervisor, actor, state, _, _) = setup().await;
+        let doc = Ydoc::wire();
+        doc.apply(&state.initial_update).unwrap();
         let mut input = checkpoint_at(&state, FILE, &doc, hex_sha256(b"base\n"));
         let q = doc.plaintext_insert(5, "Q");
         let u = doc.plaintext_insert(6, "U");
