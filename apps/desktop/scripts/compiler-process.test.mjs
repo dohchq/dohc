@@ -382,8 +382,11 @@ test(
         /more than 250,000 distinct class-like words.*dohc stopped counting in classes\.js\./,
       ),
     );
+    // 60,000 utilities write about 4.8 MiB in one stylesheet, and the build stays under 640 MiB on Windows. Near
+    // 250,000, Tailwind itself can reach the job's memory bound before the CSS check runs, which still stops the
+    // build, but with the job's error.
     await assert.rejects(
-      compileClosedAppInProcess(runtime, request(249_992, 249_992), appBounds),
+      compileClosedAppInProcess(runtime, request(60_000, 60_000), appBounds),
       refused(
         /^[ab]\.css: Tailwind wrote \d+\.\d MiB of CSS for this app, more than the 4 MiB dohc builds/,
       ),
