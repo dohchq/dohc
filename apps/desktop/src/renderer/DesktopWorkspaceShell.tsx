@@ -9785,6 +9785,10 @@ function WorkspaceShell(props: {
   const storeDetailsText = useMemo(() => errorDetails(storeDetailFields), [storeDetailFields]);
   // Dialogs float above the stop state and could still write to the
   // stopped workspace. A stop closes them; a running workspace is unchanged.
+  // Settings and Cloud sign-in belong to the account, the engine rebuild is the
+  // refused store's way out, and Stop and restore reports access it already
+  // ended, so those stay. Hooks' own dialogs hide while stopped, where they render.
+  const closeRecordHistory = recordHistory.close;
   useEffect(() => {
     if (!workspaceStopped) return;
     setNewFileOpen(false);
@@ -9800,7 +9804,16 @@ function WorkspaceShell(props: {
     setPausedAppReview(null);
     setOpenShare(null);
     setLiveDocumentsWorkspaceId(null);
-  }, [cancelPendingShare, workspaceStopped]);
+    setPersonalAppsOpen(false);
+    setWorkspaceAppsOpen(false);
+    setConnectionsWorkspaceId(null);
+    setQuickCaptureOpen(false);
+    setConflictReviewOpen(false);
+    setAgentRunUndoTarget(null);
+    closeRecordHistory();
+    setReviewProposalId(null);
+    setCreatingSidebarGroup(null);
+  }, [cancelPendingShare, closeRecordHistory, workspaceStopped]);
   const canResumeShare =
     !workspaceStopped &&
     !isShareView &&
@@ -12563,9 +12576,9 @@ function WorkspaceShell(props: {
                           </div>
                         ) : null}
 
-                        {typingRecoveryConfirmation}
-                        {protectedCopyConfirmation}
-                        {sentNoticeRetryDialog}
+                        {workspaceStopped ? null : typingRecoveryConfirmation}
+                        {workspaceStopped ? null : protectedCopyConfirmation}
+                        {workspaceStopped ? null : sentNoticeRetryDialog}
 
                         {engineRebuild ? (
                           <Overlay
@@ -12832,7 +12845,7 @@ function WorkspaceShell(props: {
                             }}
                           />
                         ) : null}
-                        {workspaceVersions.dialogs}
+                        {workspaceStopped ? null : workspaceVersions.dialogs}
                         {conflictReviewOpen ? (
                           <ConflictReviewDialog
                             workspaceId={workspaceId}
@@ -13214,7 +13227,7 @@ function WorkspaceShell(props: {
                           </Overlay>
                         ) : null}
                         <ExternalLinkConfirm workspaceId={workspaceId} />
-                        {retainedCopiesDialog}
+                        {workspaceStopped ? null : retainedCopiesDialog}
                       </div>
                     </ShellNoticeClear.Provider>
                   </WorkReferences.Provider>
