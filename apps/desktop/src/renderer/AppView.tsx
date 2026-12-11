@@ -355,7 +355,7 @@ export function useAppView(options: {
       } else if (event.kind === "app-crashed") {
         // Under live reload the next save relaunches the app, so the crash shows as that save's issue.
         if (liveReloadOn.current) setLiveIssue({ kind: "crashed", message: event.message });
-        else fail(APP_CRASHED, undefined, [["Error", event.message]]);
+        else fail(APP_CRASHED, undefined, [["App error", event.message]]);
       } else if (event.kind === "live-reloaded") {
         setLiveIssue(null);
       } else if (event.kind === "live-error") {

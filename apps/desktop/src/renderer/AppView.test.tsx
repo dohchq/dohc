@@ -341,7 +341,7 @@ describe("an owner app in its tab", () => {
     // The app's own text is a plain detail: dohc never reads it as one of its own errors.
     expect(notice).toMatchObject({
       message: APP_CRASHED,
-      details: [["Error", "TypeError: trips is undefined"]],
+      details: [["App error", "TypeError: trips is undefined"]],
     });
     expect(notice.cause).toBeUndefined();
     await userEvent
