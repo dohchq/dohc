@@ -33,7 +33,7 @@ export const WHATS_NEW: readonly WhatsNewRelease[] = [
       {
         icon: Undo2,
         title: "Undo an agent's run",
-        body: "History groups an agent's edits by run. Undo a whole run in one step, and see its changes marked in pages and Collection tables.",
+        body: "History groups an agent's edits by run. Undo a run's file edits in one step, and see its changes marked in pages and Collection tables. Collection records keep their own History.",
       },
       {
         icon: Paperclip,
