@@ -463,6 +463,8 @@
     "desktop:member-app-source",
     "desktop:member-app-promote",
     "desktop:drawing-read",
-    "desktop:apply-automation-change"
+    "desktop:apply-automation-change",
+    "desktop:edit-history",
+    "desktop:native-edit-history"
   ]
 }

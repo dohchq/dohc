@@ -32,6 +32,8 @@ class Contents extends EventEmitter {
   loading = false;
   setZoomLevel = vi.fn();
   send = vi.fn();
+  undo = vi.fn();
+  redo = vi.fn();
   isDestroyed() {
     return this.destroyed;
   }
@@ -123,6 +125,7 @@ function fixture(
   let ready = true;
   let canInstall = false;
   let focused: Window | undefined;
+  let focusedContents: Contents | undefined;
   const offers: Record<string, ReturnType<Dependencies["createOffersFor"]>> = {};
   let rows = [workspace("a"), workspace("b")];
   let retirement: () => Promise<void> = async () => undefined;
@@ -164,6 +167,7 @@ function fixture(
     workspaceSummaries: workspaceSummaries ?? vi.fn(() => rows),
     currentUpdateState: vi.fn(() => ({ canInstall })),
     focusedWindow: () => focused?.native ?? null,
+    focusedWebContents: () => focusedContents?.native ?? null,
     createOffersFor: (workspaceId) =>
       offers[workspaceId] ?? { write: true, folder: true, collection: true },
     stateDir: () => "state",
@@ -205,6 +209,9 @@ function fixture(
     },
     setFocused: (value: Window | undefined) => {
       focused = value;
+    },
+    setFocusedContents: (value: Contents | undefined) => {
+      focusedContents = value;
     },
     offers,
     setRetirement: (value: typeof retirement) => {
@@ -535,6 +542,36 @@ describe("desktop native menus", () => {
     expect(f.dependencies.app.addRecentDocument).not.toHaveBeenCalled();
     expect(f.dependencies.app.setUserTasks).not.toHaveBeenCalled();
     expect(submenu(item(f, "File", "Open recent"))).toHaveLength(1);
+  });
+
+  it("offers Edit's Undo and Redo to a dohc page, and leaves any other page to Chromium", () => {
+    const f = fixture("darwin");
+    const dohc = new Window();
+    f.windows.trackWorkspaceWindow(dohc.native);
+    f.windows.refreshApplicationMenu();
+    const undo = item(f, "Edit", "Undo");
+    const redo = item(f, "Edit", "Redo");
+
+    f.setFocusedContents(dohc.webContents);
+    click(undo);
+    click(redo);
+    expect(dohc.webContents.send.mock.calls).toEqual([
+      [CHANNELS.editHistory, "undo"],
+      [CHANNELS.editHistory, "redo"],
+    ]);
+    expect(dohc.webContents.undo).not.toHaveBeenCalled();
+
+    const app = new Contents();
+    f.setFocusedContents(app);
+    click(undo);
+    click(redo);
+    expect(app.undo).toHaveBeenCalledOnce();
+    expect(app.redo).toHaveBeenCalledOnce();
+    expect(app.send).not.toHaveBeenCalled();
+
+    f.setFocusedContents(undefined);
+    click(undo);
+    expect(f.dependencies.createMainWindow).not.toHaveBeenCalled();
   });
 
   it("opens one window for menu commands chosen with none open, and sends each once, in order, when it loads", async () => {

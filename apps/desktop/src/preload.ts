@@ -81,6 +81,7 @@ import {
   ExitRoundMessage,
   VersionRoundAnswerPayload,
   VersionRoundMessage,
+  EditHistoryCommand,
   MenuCommand,
   SetAsideDraftChange,
   SearchResultsEvent,
@@ -127,6 +128,7 @@ import {
   windowEvents,
 } from "./ipc/bridgeContract";
 import { CHANNELS } from "./ipc/channels";
+import { dispatchEditHistory } from "./editHistoryDispatch";
 import { operationBridge } from "./ipc/operationTable";
 import { windowEventBridge } from "./ipc/windowEventTable";
 import type { z } from "zod";
@@ -173,6 +175,16 @@ ipcRenderer.on(CHANNELS.menuCommand, (_event, raw: unknown) => {
   if (!parsed.success) return;
   if (menuCommandListeners.size === 0) heldMenuCommands.push(parsed.data);
   for (const listener of [...menuCommandListeners]) listener(parsed.data);
+});
+
+// Edit > Undo and Redo go to the focused surface that keeps a history, else
+// to Chromium's own undo for a text field. Handled here, not by a listener the
+// shell adds, so the menu works in windows that never mount the shell.
+ipcRenderer.on(CHANNELS.editHistory, (_event, raw: unknown) => {
+  const parsed = EditHistoryCommand.safeParse(raw);
+  if (!parsed.success) return;
+  if (dispatchEditHistory(parsed.data, document))
+    ipcRenderer.invoke(CHANNELS.nativeEditHistory, parsed.data).catch(() => {});
 });
 
 // The entire bridge surface. Narrow on purpose: the renderer gets named,

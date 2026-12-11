@@ -20,7 +20,14 @@ function menu(platform: NodeJS.Platform) {
   const sendCommand = vi.fn();
   const stepZoom = vi.fn();
   const items = flatten(
-    buildMenuTemplate({ isDev: false, platform, sendCommand, stepZoom, showAbout: vi.fn() }),
+    buildMenuTemplate({
+      isDev: false,
+      platform,
+      sendCommand,
+      editHistory: vi.fn(),
+      stepZoom,
+      showAbout: vi.fn(),
+    }),
   );
   return { items, sendCommand, stepZoom };
 }

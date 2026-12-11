@@ -135,6 +135,7 @@ import {
 export { CollectionsRefusalRow } from "./SidebarSections";
 import { workspaceDestinationError } from "@dohc/workspace-contracts/workspace-paths";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
+import { onEditHistory } from "../editHistory";
 
 // One Explorer disk operation, as the shell's onBeginChanges opens it.
 // `settle` is the deferred draft settlement runChanges awaits before it
@@ -266,7 +267,8 @@ export interface ExplorerProps {
   ) => void;
   // A finished rename, move or delete: a toast and a Notices row, with Undo
   // while main can still reverse it.
-  onNotice: (message: string, undo?: () => void) => void;
+  // It returns what dismisses that notice.
+  onNotice: (message: string, undo?: () => void) => (() => void) | void;
   // "New collection…" from the main-owned context menu: opens the shell's
   // new-collection dialog seeded with the folder that was right-clicked
   // ("" = root).
@@ -1838,6 +1840,9 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     [onError, onNotice, runChanges, workspaceId],
   );
 
+  // The tree's latest change, while main can still undo it. Older ones stay
+  // with their notices: main refuses an older rename of a file renamed since.
+  const undoable = useRef<(() => void) | null>(null);
   // A finished rename, move or delete says so, with Undo while main can
   // reverse every change in it. Results that are not History operations,
   // such as a share view's, say nothing new.
@@ -1850,10 +1855,36 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       });
       if (recorded.length === 0) return;
       const notice = doneNotice(recorded);
-      onNotice(notice.message, notice.undoable ? () => undoChanges(recorded) : undefined);
+      if (!notice.undoable) {
+        undoable.current = null;
+        onNotice(notice.message);
+        return;
+      }
+      // The notice's Undo and ⌘Z undo the change once, and either ends the notice.
+      let used = false;
+      const undo = () => {
+        if (used) return;
+        used = true;
+        if (undoable.current === undo) undoable.current = null;
+        dismiss?.();
+        undoChanges(recorded);
+      };
+      undoable.current = undo;
+      const dismiss = onNotice(notice.message, undo);
     },
     [onNotice, undoChanges],
   );
+
+  // ⌘Z and Edit > Undo in the tree undo its last rename, move, or delete.
+  useEffect(() => {
+    const tree = fileTreeRef.current;
+    if (!tree) return;
+    return onEditHistory(tree, (command) => {
+      const undo = command === "undo" ? undoable.current : null;
+      undo?.();
+      return undo !== null;
+    });
+  }, []);
 
   // In a version, a change that reaches files it does not track asks first,
   // since those files have one copy and the change happens in Main too.

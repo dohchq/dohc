@@ -23,7 +23,9 @@ import {
 import { bindEngineYDoc, type EngineYDocTransport } from "../collab/engineYDocProvider";
 import { desktopMarkdownExtensions } from "./extensions";
 import { ListConversions } from "./listEditing";
-import { CollaborationHistoryInput, sharedBodySequenceHistory } from "./sharedCollaborationHistory";
+import { sharedBodySequenceHistory } from "./sharedCollaborationHistory";
+import { HistoryInput } from "./historyInput";
+import { EDIT_HISTORY_EVENTS } from "../../ipc/channels";
 
 function noteHistory(doc: Y.Doc) {
   return BodySequence.configure({
@@ -33,18 +35,35 @@ function noteHistory(doc: Y.Doc) {
   });
 }
 
-it("answers the menu's Undo and Redo, which arrive as beforeinput, from the document's history", () => {
+// Edit > Undo and Redo arrive from the preload as EDIT_HISTORY_EVENTS; the
+// Windows text menu's as beforeinput. Chromium offers no redo of a change it
+// never made, so the page's history must answer both itself.
+it.each([
+  [
+    "Edit menu",
+    (command: "undo" | "redo") =>
+      new Event(EDIT_HISTORY_EVENTS[command], { bubbles: true, cancelable: true }),
+  ],
+  [
+    "text menu",
+    (command: "undo" | "redo") =>
+      new InputEvent("beforeinput", {
+        inputType: command === "undo" ? "historyUndo" : "historyRedo",
+        bubbles: true,
+        cancelable: true,
+      }),
+  ],
+] as const)("answers the %s's Undo and Redo from the document's history", (_menu, make) => {
   const doc = markdownToYDoc("");
   const editor = new Editor({
     element: document.createElement("div"),
     extensions: [
       StarterKit.configure({ undoRedo: false, trailingNode: false }),
       noteHistory(doc),
-      CollaborationHistoryInput,
+      HistoryInput,
     ],
   });
-  const input = (inputType: string) => {
-    const event = new InputEvent("beforeinput", { inputType, bubbles: true, cancelable: true });
+  const send = (event: Event) => {
     editor.view.dom.dispatchEvent(event);
     return event;
   };
@@ -52,15 +71,38 @@ it("answers the menu's Undo and Redo, which arrive as beforeinput, from the docu
     editor.commands.insertContent("Hello");
     expect(editor.getText()).toBe("Hello");
 
-    const undo = input("historyUndo");
-    expect(undo.defaultPrevented).toBe(true);
+    expect(send(make("undo")).defaultPrevented).toBe(true);
     expect(editor.getText()).toBe("");
     expect(yDocToMarkdown(doc)).not.toContain("Hello");
 
-    expect(input("historyRedo").defaultPrevented).toBe(true);
+    expect(send(make("redo")).defaultPrevented).toBe(true);
     expect(editor.getText()).toBe("Hello");
 
-    expect(input("insertText").defaultPrevented).toBe(false);
+    const typing = new InputEvent("beforeinput", { inputType: "insertText", cancelable: true });
+    expect(send(typing).defaultPrevented).toBe(false);
+  } finally {
+    editor.destroy();
+    doc.destroy();
+  }
+});
+
+it("takes Edit > Undo in a read-only page and changes nothing", () => {
+  const doc = markdownToYDoc("");
+  const editor = new Editor({
+    element: document.createElement("div"),
+    extensions: [
+      StarterKit.configure({ undoRedo: false, trailingNode: false }),
+      noteHistory(doc),
+      HistoryInput,
+    ],
+  });
+  try {
+    editor.commands.insertContent("Hello");
+    editor.setEditable(false);
+    const undo = new Event(EDIT_HISTORY_EVENTS.undo, { bubbles: true, cancelable: true });
+    editor.view.dom.dispatchEvent(undo);
+    expect(undo.defaultPrevented).toBe(true);
+    expect(editor.getText()).toBe("Hello");
   } finally {
     editor.destroy();
     doc.destroy();
@@ -112,7 +154,7 @@ async function desktop(baseline: Uint8Array) {
       TableKit.configure({ table: false }),
       DohcMarkdownTable,
       noteHistory(doc),
-      CollaborationHistoryInput,
+      HistoryInput,
     ],
   });
   return {

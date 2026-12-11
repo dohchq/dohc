@@ -3,6 +3,7 @@ import { SHORTCUTS, shortcutAccelerators, type ShortcutId } from "../shortcuts/s
 import { shortcutName } from "../shortcuts/shortcutNames";
 import { basename } from "node:path";
 import type { MenuCommand, WorkspaceSummary } from "../ipc/bridgeContract";
+import type { EditHistoryCommand } from "../ipc/channels";
 import {
   COMMAND_ROWS,
   isStaticCommandId,
@@ -50,6 +51,8 @@ export function buildMenuTemplate(options: {
   // Restart to update, so no item answers a click with nothing.
   createOffers?: CreateOffers;
   sendCommand: (window: BrowserWindow | undefined, command: MenuCommand) => void;
+  // Edit > Undo and Redo, for whatever has focus.
+  editHistory: (command: EditHistoryCommand) => void;
   // Zoom is main-owned so its accelerators keep working on windows that
   // never mount the workspace shell (first run, a broken registry).
   stepZoom: (step: ZoomStep) => void;
@@ -202,14 +205,21 @@ export function buildMenuTemplate(options: {
           : []),
       ],
     },
-    // The editor answers Undo and Redo. macOS adds the items of Electron's
-    // editMenu role, with Find before Substitutions as in TextEdit, and the
-    // system appends AutoFill, Dictation, and Emoji & Symbols.
+    // Undo and Redo reach the focused surface that keeps a history, as Finder
+    // undoes a rename, and Chromium's own undo otherwise. The renderer owns
+    // the keys: a surface takes ⌘Z itself, and on macOS one it leaves comes
+    // here. macOS adds the items of Electron's editMenu role, with Find before
+    // Substitutions as in TextEdit, and the system appends AutoFill,
+    // Dictation, and Emoji & Symbols.
     {
       label: "Edit",
       submenu: [
-        { role: "undo" },
-        { role: "redo" },
+        ...(["undo", "redo"] as const).map((history): MenuItemConstructorOptions => ({
+          label: shortcutName(`editor-${history}`),
+          accelerator: shortcutAccelerators(`editor-${history}`, options.platform)[0],
+          registerAccelerator: false,
+          click: () => options.editHistory(history),
+        })),
         { type: "separator" },
         { role: "cut" },
         { role: "copy" },

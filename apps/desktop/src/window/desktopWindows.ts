@@ -5,7 +5,7 @@ import type {
   MenuCommand,
   WorkspaceSummary,
 } from "../ipc/bridgeContract";
-import { CHANNELS } from "../ipc/channels";
+import { CHANNELS, type EditHistoryCommand } from "../ipc/channels";
 import { createWorkspaceWindowRegistry } from "../quitGuard";
 import { buildMenuTemplate, EVERY_CREATE_OFFER, type CreateOffers } from "./applicationMenu";
 import { resolvePersistedZoomApplication } from "./windowZoom";
@@ -34,6 +34,8 @@ interface DesktopWindowsDependencies {
   currentUpdateState(): { canInstall?: boolean };
   // The window with focus, if dohc has one.
   focusedWindow(): BrowserWindow | null;
+  // The page with focus: a window's own, or a view inside it such as an app's.
+  focusedWebContents(): WebContents | null;
   // What a workspace offers to create and import, from the rule its write
   // handlers ask (`workspaceCreateOffers`).
   createOffersFor(workspaceId: string): CreateOffers;
@@ -317,6 +319,18 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
     });
   }
 
+  // A window that renders dohc chrome offers Undo and Redo to its focused
+  // surface first. Any other page, such as an app's view, undoes as Chromium
+  // does, in its focused frame.
+  function editHistory(command: EditHistoryCommand): void {
+    const focused = dependencies.focusedWebContents();
+    if (!focused || focused.isDestroyed()) return;
+    if (liveZoomedWindows().some((window) => window.webContents === focused))
+      focused.send(CHANNELS.editHistory, command);
+    else if (command === "undo") focused.undo();
+    else focused.redo();
+  }
+
   // The offers of the workspace in the window a File click reaches. A window
   // with no workspace open keeps every item, as before it had one.
   function targetCreateOffers(): CreateOffers {
@@ -368,6 +382,7 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
           canInstallUpdate,
           createOffers,
           sendCommand: sendMenuCommand,
+          editHistory,
           stepZoom: (step) => {
             void dependencies.stepWindowZoom(step).catch((error) => {
               console.error("[desktop] window zoom:", error);

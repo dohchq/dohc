@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SourceCodeEditor } from "./SourceCodeEditor";
+import { EDIT_HISTORY_EVENTS } from "../ipc/channels";
 
 function stubCodeMirrorLayout() {
   vi.stubGlobal(
@@ -83,6 +84,26 @@ describe("SourceCodeEditor value synchronization", () => {
 
     expect(content.textContent).toBe(typed);
     expect(changes.at(-1)).toBe(typed);
+  });
+
+  it("answers Edit > Undo and Redo from its own history", async () => {
+    const user = userEvent.setup();
+    render(<EchoHarness externalValue="" />);
+    const content = (await screen.findByTestId("source-editor")).querySelector(
+      ".cm-content",
+    ) as HTMLElement;
+    await user.click(content);
+    await user.keyboard("Hello");
+    const send = (command: "undo" | "redo") => {
+      const event = new Event(EDIT_HISTORY_EVENTS[command], { bubbles: true, cancelable: true });
+      content.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+
+    expect(send("undo")).toBe(true);
+    await waitFor(() => expect(content.textContent).toBe(""));
+    expect(send("redo")).toBe(true);
+    await waitFor(() => expect(content.textContent).toBe("Hello"));
   });
 
   it("ignores a delayed stale controlled echo without dropping newer local text", async () => {

@@ -105,7 +105,8 @@ function PropertyChanges(props: { changes: PropertyChange[] }) {
 
 export type ActiveUndoHandler = {
   run: () => Promise<void>;
-  acceptsEvent: (event: KeyboardEvent) => boolean;
+  // ⌘Z, or Edit > Undo, with focus here.
+  acceptsEvent: (event: Event) => boolean;
 };
 
 // Who a change credits, and whether it is kept in History only. Account names

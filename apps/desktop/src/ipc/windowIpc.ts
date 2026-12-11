@@ -2,6 +2,7 @@ import type { BrowserWindow as ElectronWindow } from "electron";
 import {
   DesktopUserSettingsResult,
   DesktopMarksResult,
+  EditHistoryCommand,
   ExitRoundAnswerPayload,
   LaunchMarksResult,
   OpenExternalUrlPayload,
@@ -25,7 +26,13 @@ import type {
 import { palette } from "../renderer/tokens";
 
 export function createWindowIpc<
-  Sender extends { id: number; isDestroyed(): boolean; reload(): void },
+  Sender extends {
+    id: number;
+    isDestroyed(): boolean;
+    reload(): void;
+    undo(): void;
+    redo(): void;
+  },
   Event extends { sender: Sender },
   PaintEvent extends { senderFrame?: { url: string } | null },
 >(dependencies: {
@@ -133,6 +140,14 @@ export function createWindowIpc<
       assertTrustedSender(event);
       const input = StepWindowZoomPayload.parse(payload);
       return DesktopUserSettingsResult.parse(await stepWindowZoom(input.step));
+    });
+
+    // Edit > Undo or Redo that no surface in the page took: Chromium's own,
+    // in the frame that has focus, as the menu's undo role would run.
+    registerHandler(CHANNELS.nativeEditHistory, (event, payload) => {
+      assertTrustedSender(event);
+      if (EditHistoryCommand.parse(payload) === "undo") event.sender.undo();
+      else event.sender.redo();
     });
   }
 

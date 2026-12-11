@@ -15,6 +15,18 @@ export const EDITOR_MENU_COMMANDS = [
 ] as const satisfies readonly ShortcutId[];
 export type EditorMenuCommand = (typeof EDITOR_MENU_COMMANDS)[number];
 
+// Edit > Undo and Redo. Main hands each to the focused dohc window, whose
+// preload offers it, as this DOM event, to the element that has focus. A
+// surface that keeps its own history, such as a page or the Explorer, takes
+// it with preventDefault; otherwise main runs Chromium's own undo, which
+// serves text fields.
+export const EDIT_HISTORY_COMMANDS = ["undo", "redo"] as const;
+export type EditHistoryCommand = (typeof EDIT_HISTORY_COMMANDS)[number];
+export const EDIT_HISTORY_EVENTS = {
+  undo: "dohc-undo",
+  redo: "dohc-redo",
+} as const satisfies Record<EditHistoryCommand, string>;
+
 // Sent by main, not a menu item: Show or hide source pressed in a visual
 // frame, whose keys the window's page never hears.
 export const FRAME_KEY_COMMANDS = [
@@ -314,6 +326,8 @@ export const CHANNELS = {
   engineYDocLineageReplacement: "desktop:engine-ydoc-lineage-replacement",
   engineYDocSaveState: "desktop:engine-ydoc-save-state",
   menuCommand: "desktop:menu-command",
+  editHistory: "desktop:edit-history",
+  nativeEditHistory: "desktop:native-edit-history",
   workspaceActivated: "desktop:workspace-activated",
   workspacePathOpenFailed: "desktop:workspace-path-open-failed",
   oldWindowStateChanged: "desktop:old-window-state-changed",

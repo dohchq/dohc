@@ -1735,6 +1735,7 @@ const desktopWindows = createDesktopWindows({
   // Menu clicks arrive after startup, when the settings owner exists.
   stepWindowZoom: (step) => settingsIpc.stepWindowZoom(step),
   focusedWindow: () => BrowserWindow.getFocusedWindow(),
+  focusedWebContents: () => webContents.getFocusedWebContents(),
   // The same rule the Explorer menu and the write handlers ask.
   createOffersFor: (workspaceId) =>
     workspaceCreateOffers(sharedViewOf(workspaceId), memberRoleOf(workspaceId)),
