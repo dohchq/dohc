@@ -671,7 +671,8 @@ export interface WorkspaceEngineCapture {
   // file on disk decides:
   //
   //   empty file         -> creation. Bind it. `createFile` writes "" with
-  //                         `wx` and opens straight after.
+  //                         `wx` where History doesn't record the path or
+  //                         the engine is off, and opens straight after.
   //   nothing on disk    -> the path is not in this version. Refuse, and the
   //                         caller must not downgrade to the plain editor.
   //   file with content  -> an uncaptured artifact. The empty bind carries no
@@ -8833,7 +8834,7 @@ export function createWorkspaceEngineCapture(
         const versionId = writeOptions.versionId ?? (await activeVersionIdOf(engine));
         const metadata: ActorNeutralWriteMetadata = {
           origin: localFileOrApi(author),
-          summary: `Updated ${pathBasename(path)}`,
+          summary: `${writeOptions.createOnly ? "Created" : "Updated"} ${pathBasename(path)}`,
           correlationId:
             writeOptions.correlationId ?? `authored-write-${writeOptions.requestId ?? createId()}`,
         };

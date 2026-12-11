@@ -447,7 +447,15 @@ export async function createFile(
   rootPath: string,
   relativePath: string,
   initialText: string | Uint8Array,
-  options: { exclusive?: boolean } = {},
+  options: {
+    exclusive?: boolean;
+    /**
+     * Creates the file with a recorded author. `resolved` is where `path`
+     * leads after links. Resolves false when History can't record either, so
+     * the file is written plainly. Rejects with code EEXIST when the file exists.
+     */
+    createAuthored?: (target: string, path: string, resolved: string) => Promise<boolean>;
+  } = {},
 ): Promise<string> {
   const validated = validateUserMaterializePath(relativePath, { platform: process.platform });
   if (validated.ok || validated.reason === "unsupported-name")
@@ -459,7 +467,16 @@ export async function createFile(
   if (observedBytes > WORKSPACE_TEXT_EDITOR_MAX_BYTES) {
     throw new Error(workspaceTextLimitReason(observedBytes));
   }
-  const target = await newFileTarget(rootPath, relativePath, validated.normalized);
+  const { target, relative } = await newFileTarget(rootPath, relativePath, validated.normalized);
+  if (options.createAuthored) {
+    try {
+      if (await options.createAuthored(target, validated.normalized, relative))
+        return validated.normalized;
+    } catch (error) {
+      if (options.exclusive || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      return validated.normalized;
+    }
+  }
   const handle = await open(target, "wx").catch((error: unknown) => {
     if (options.exclusive || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     return null;
@@ -496,7 +513,7 @@ export async function createDurableFile(
     throw new Error(`Invalid file path (${validated.reason}): ${relativePath}`);
   }
   const created: { directory?: string } = {};
-  const target = await newFileTarget(rootPath, relativePath, validated.normalized, created);
+  const { target } = await newFileTarget(rootPath, relativePath, validated.normalized, created);
   const temporary = join(dirname(target), `.dohc-write-${process.pid}-${randomUUID()}.tmp`);
   const publish = operations.link ?? link;
   const linkWhole = (source: string, destination: string) =>
@@ -538,13 +555,13 @@ async function newFileTarget(
   relativePath: string,
   normalized: string,
   created?: { directory?: string },
-): Promise<string> {
+): Promise<{ target: string; relative: string }> {
   const absolute = join(rootPath, normalized);
   // Lexical validation can't see symlinks, and it read the path as SPELLED.
   // Both questions get asked of the real path before mkdir, so a symlinked
   // ancestor can neither have directories created through it nor name a
   // reserved area under an ordinary name.
-  const { resolvedAbsolute: target } = await assertResolvedWorkspacePath({
+  const { resolvedAbsolute: target, relative } = await assertResolvedWorkspacePath({
     rootPath,
     absolutePath: absolute,
     spelled: relativePath,
@@ -562,7 +579,7 @@ async function newFileTarget(
   if (!isInside(realRoot, await realpath(dirname(target)))) {
     throw new Error(`Invalid file path (escapes workspace): ${relativePath}`);
   }
-  return target;
+  return { target, relative };
 }
 
 // Import outcome: what landed (workspace-relative paths, destination prefix

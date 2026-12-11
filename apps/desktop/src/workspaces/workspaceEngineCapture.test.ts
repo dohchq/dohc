@@ -1332,6 +1332,25 @@ describe("workspaceEngineCapture agent attribution", () => {
     expect(await liveMomentAuthors(engine)).toContainEqual([author]);
     await engine.stop();
   });
+
+  it("summarizes an authored create as Created and a change as Updated", async () => {
+    const root = await createTestScratch("dohc-engine-capture-");
+    const engine = liveCapture(root, new VersionedLoopbackEngine());
+    const author = { kind: "agent", agentId: "test-agent", onBehalfOf: "local" } as const;
+    try {
+      await engine.writeAuthoredFile(join(root, "trip.md"), "Trip\n", author, { createOnly: true });
+      await engine.writeAuthoredFile(join(root, "trip.md"), "Trip to Kyoto\n", author);
+      const page = await engine.listMoments({ limit: 500 });
+      expect(
+        [...page.moments]
+          .reverse()
+          .filter((moment) => moment.path === "trip.md")
+          .map((moment) => moment.metadata.summary),
+      ).toEqual(["Created trip.md", "Updated trip.md"]);
+    } finally {
+      await engine.stop();
+    }
+  });
 });
 
 // A Y.Doc session's version binding and its registry entry are decided

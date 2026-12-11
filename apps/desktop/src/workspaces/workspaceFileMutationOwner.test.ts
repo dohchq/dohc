@@ -27,6 +27,8 @@ import {
 } from "./workspaceFileMutationOwner";
 import { deferred } from "../testing/deferred";
 import { readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
+import { EMPTY_EXCALIDRAW_DOCUMENT } from "@dohc/excalidraw-scene/agent";
+import { VersionedTextStoreError } from "@dohc/workspace-contracts/engine";
 import { waitForRecoveryPrune } from "./workspaceDeleteRecovery";
 import { openedLocalState } from "../testing/preparedLocalState";
 
@@ -43,7 +45,10 @@ interface TestWorkspace {
   shareMounts?: unknown;
 }
 
-type MutationCapture = Pick<WorkspaceEngineCapture, "changePathsAs" | "beginFileRename">;
+type MutationCapture = Pick<
+  WorkspaceEngineCapture,
+  "changePathsAs" | "beginFileRename" | "writeAuthoredFile"
+>;
 // What the fake path change does before its work, and the finisher it ends with.
 type TestCapture = {
   vacate(path: string): Promise<(removed: boolean) => void>;
@@ -307,6 +312,11 @@ async function harness(
       capture = {
         changePathsAs: next.changePathsAs ?? pathChanges,
         beginFileRename: next.beginFileRename ?? (async () => async () => undefined),
+        writeAuthoredFile:
+          next.writeAuthoredFile ??
+          (async () => {
+            throw new Error("unexpected authored write");
+          }),
       };
     },
   };
@@ -469,6 +479,74 @@ describe("WorkspaceFileMutationOwner", () => {
     expect(await readFile(join(test.rootPath, "notes/a.md"), "utf8")).toBe("second\n");
     await expect(access(join(test.rootPath, "empty/deep"))).resolves.toBeUndefined();
     expect(await readFile(join(test.rootPath, "assets/pixel.png"))).toEqual(Buffer.from([1, 2, 3]));
+  });
+
+  it("records a file made with dohc's own controls as the person's create", async () => {
+    const test = await harness();
+    const written: Array<{ path: string; content: string; author: unknown; createOnly?: boolean }> =
+      [];
+    test.setCapture({
+      vacate: async () => () => undefined,
+      writeAuthoredFile: vi.fn(async (absolutePath, content, author, options) => {
+        const path = absolutePath.slice(test.rootPath.length + 1).replaceAll("\\", "/");
+        if (written.some((write) => write.path === path))
+          throw new VersionedTextStoreError("target-path-exists", `File already exists: ${path}`);
+        written.push({ path, content: String(content), author, createOnly: options?.createOnly });
+        await writeFile(absolutePath, content);
+        return {
+          resolvedAbsolutePath: absolutePath,
+          materializeOutcome: "applied",
+          objectId: "object",
+          momentId: "moment",
+          deduped: false,
+        };
+      }) as MutationCapture["writeAuthoredFile"],
+    });
+    const create = (relativePath: string, initialText: string, exclusive = true) =>
+      test.owner.createFile(trustedEvent, {
+        workspaceId: test.workspace.workspaceId,
+        relativePath,
+        initialText,
+        exclusive,
+      });
+
+    await expect(create("apps/trips/app.tsx", "export {};\n")).resolves.toEqual({
+      path: "apps/trips/app.tsx",
+    });
+    await expect(create("Untitled.md", "")).resolves.toEqual({ path: "Untitled.md" });
+    await expect(create("Untitled.excalidraw", "")).resolves.toEqual({
+      path: "Untitled.excalidraw",
+    });
+    const person = { kind: "human", humanId: "account-alice" };
+    expect(written).toEqual([
+      { path: "apps/trips/app.tsx", content: "export {};\n", author: person, createOnly: true },
+      { path: "Untitled.md", content: "", author: person, createOnly: true },
+      {
+        path: "Untitled.excalidraw",
+        content: EMPTY_EXCALIDRAW_DOCUMENT,
+        author: person,
+        createOnly: true,
+      },
+    ]);
+
+    // A taken name still reads as taken, so the caller picks the next one.
+    await expect(create("Untitled.md", "")).rejects.toMatchObject({ code: "EEXIST" });
+    await expect(create("Untitled.md", "", false)).resolves.toEqual({ path: "Untitled.md" });
+    // History doesn't record a secret file, so it is written as before.
+    await expect(create(".env", "KEY=1\n")).resolves.toEqual({ path: ".env" });
+    expect(written).toHaveLength(3);
+    expect(await readFile(join(test.rootPath, ".env"), "utf8")).toBe("KEY=1\n");
+    // A name that resolves into a folder History doesn't record is written plainly too.
+    await mkdir(join(test.rootPath, ".dohc"), { recursive: true });
+    await writeFile(
+      join(test.rootPath, ".dohc", "files.toml"),
+      '[[rule]]\npath = "private/**"\ntracked = false\n',
+    );
+    await mkdir(join(test.rootPath, "private"));
+    await symlink(join(test.rootPath, "private"), join(test.rootPath, "notes"), "junction");
+    await expect(create("notes/plan.md", "")).resolves.toEqual({ path: "notes/plan.md" });
+    expect(written).toHaveLength(3);
+    expect(await readFile(join(test.rootPath, "private", "plan.md"), "utf8")).toBe("");
   });
 
   it("starts move and delete only after an earlier exclusive operation releases", async () => {
