@@ -738,6 +738,25 @@ describe("Undo last edit in a Document Collection", () => {
     await waitFor(() => expect(doc.getMap("frontmatter").has("done")).toBe(false));
   });
 
+  it("lets the next edit through when Undo finds the field it would take out already gone", async () => {
+    const doc = liveDoc();
+    const bare = task("rec-1", "Plan");
+    bare.values = bare.values.filter((held) => held.field !== "done");
+    const saves = saving(renderPage(makeBridge([bare])), doc);
+    await screen.findByRole("button", { name: "Open Plan" });
+
+    fireEvent.click(within(rowAt(0)).getByRole("checkbox"));
+    await waitFor(() => expect(doc.getMap("frontmatter").get("done")).toBe(true));
+    saves();
+    const undo = await screen.findByRole("button", { name: "Undo last edit" });
+    doc.getMap("frontmatter").delete("done");
+    fireEvent.click(undo);
+    open("Plan");
+    writeNotes("Buy wool");
+    await waitFor(() => expect(doc.getMap("frontmatter").get("notes")).toBe("Buy wool"));
+    expect(doc.getMap("frontmatter").has("done")).toBe(false);
+  });
+
   it("puts back the value of the edit just before, when two edits land back to back", async () => {
     const doc = liveDoc();
     const saves = saving(renderPage(makeBridge([task("rec-1", "Plan")])), doc);

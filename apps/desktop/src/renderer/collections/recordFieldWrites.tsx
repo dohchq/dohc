@@ -304,6 +304,13 @@ export function CollectionRecordFieldWrite({
     const before = Object.hasOwn(fields, change.field)
       ? (fields[change.field] as CollectionValue)
       : undefined;
+    if (removesField && before === undefined) {
+      // The field is already gone, so no save follows: the write is done here.
+      applied.current = true;
+      appliedDoc.current = doc;
+      onSettled();
+      return;
+    }
     try {
       if (removesField) patchFrontmatter(doc, new Map(), [change.field]);
       else setFrontmatterValue(doc, change.field, frontmatterWriteValue(change.value));
@@ -327,6 +334,7 @@ export function CollectionRecordFieldWrite({
     createOption,
     onFailed,
     onApplied,
+    onSettled,
   ]);
 
   useEffect(() => {
@@ -891,6 +899,8 @@ export function retryCollectionFieldWrite(id: number): void {
     failure.onIndexed,
     failure.onDiscarded,
     failure.onRetained,
+    failure.opensNewRecord,
+    failure.undo,
   );
 }
 
