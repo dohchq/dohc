@@ -414,6 +414,7 @@ import {
   type NoticeShare,
 } from "./shell/useSentNoticeProps";
 import { useKeptTyping } from "./shell/useKeptTyping";
+import { useShellDialogs } from "./shell/useShellDialogs";
 import {
   AUTOMATION_NOT_HERE_NOTE,
   CHAT_NOT_FOUND_NOTE,
@@ -1007,10 +1008,6 @@ function WorkspaceShell(props: {
     captureDecidedRef.current = decidedFor;
     setCaptureDecidedForState(decidedFor);
   }, []);
-  const [paletteOpen, setPaletteOpen] = useState(false);
-  const [newFileOpen, setNewFileOpen] = useState(false);
-  const [personalAppsOpen, setPersonalAppsOpen] = useState(false);
-  const [workspaceAppsOpen, setWorkspaceAppsOpen] = useState(false);
   // The folder a Member app was just promoted into: its app page opens Review app for Workspace members.
   const [promotedApp, setPromotedApp] = useState<string | null>(null);
   // Play or Add's island: its tab opens, waits while dohc approves it, then runs or opens Review app.
@@ -1022,45 +1019,33 @@ function WorkspaceShell(props: {
   } | null>(null);
   const [arrival, setArrival] = useState(props.arrival === true);
   const arrivalShown = useCallback(() => setArrival(false), []);
-  // The New collection dialog: null = closed, otherwise the folder to
-  // create inside ("" = workspace root).
-  const [newCollectionFolder, setNewCollectionFolder] = useState<string | null>(null);
-  const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
-  const [recoveryWorkspaceId, setRecoveryWorkspaceId] = useState<string | null>(null);
-  const [connectionsWorkspaceId, setConnectionsWorkspaceId] = useState<string | null>(null);
-  const [quickOpenOpen, setQuickOpenOpen] = useState(false);
-  const [cloudOpen, setCloudOpen] = useState(false);
-  // The address the connection dialog opens with: the one a failed attempt
-  // used, when a notice's Try again reopens it, or the one a dohc://connect
-  // link named. Cleared when that dialog closes.
-  const [cloudRetryServerUrl, setCloudRetryServerUrl] = useState("");
-  // The dialog signs in again to the session's server, for a sign-in the
-  // server stopped accepting. Cleared when the dialog closes.
-  const [cloudRenew, setCloudRenew] = useState(false);
+  // Set during render once the stop state is known, below.
+  const workspaceStoppedRef = useRef(false);
+  const {
+    shown: dialog,
+    set: setDialog,
+    stop: stopDialogs,
+    settingsScrim,
+  } = useShellDialogs(workspaceStoppedRef);
+  const cloudOpen = dialog.cloud !== undefined;
+  const cloudRenew = dialog.cloud?.renew ?? false;
+  const settingsSection = dialog.settings?.section ?? null;
+  const shareTarget = dialog.share ?? null;
+  const openShare = dialog.openShare ?? null;
   // Counts each Sign in again. Keyed on it, a renewal dialog already open
   // starts over, as a newly opened one would, though nothing else changed.
   const [cloudRenewal, setCloudRenewal] = useState(0);
-  const [settingsSection, setSettingsSection] = useState<SettingsSectionId | null>(null);
-  // The part a Customize… command opened Settings for, if one did.
-  const [settingsFocus, setSettingsFocus] = useState<CustomizePart | null>(null);
-  // The personal agent whose page Settings › Agents opens, if a notice named
-  // one, or its Add agent sheet.
-  const [settingsAgent, setSettingsAgent] = useState<AgentsOpen | null>(null);
-  // The owner's live-document list, holding the workspace it was opened for
-  // rather than a bare flag. The render below only matches the current
-  // workspace, so a switch cannot leave the previous workspace's list — or
-  // mount a new workspace's — for even one paint.
-  const [liveDocumentsWorkspaceId, setLiveDocumentsWorkspaceId] = useState<string | null>(null);
-  // The document a notice opened the list for, so the list shows that row.
-  const [liveDocumentsReveal, setLiveDocumentsReveal] = useState<string | null>(null);
+  const isShareView = props.workspace.shareView !== undefined;
   // The list's Stop until it answers, so the list shows it again after a reopen.
   const liveStopRunning = useRef<LiveDocumentStopRunning | null>(null);
   const [liveStopsFinished, setLiveStopsFinished] = useState(0);
-  const openLiveDocuments = useCallback((id: string, reveal: string | null = null) => {
-    setLiveDocumentsReveal(reveal);
-    setLiveDocumentsWorkspaceId(id);
-  }, []);
-  const [shareTarget, setShareTarget] = useState<RelayShareTarget | null>(null);
+  // A shared view has no live-document list.
+  const openLiveDocuments = useCallback(
+    (reveal: string | null = null) => {
+      if (!isShareView) setDialog("liveDocuments", { reveal });
+    },
+    [isShareView, setDialog],
+  );
   const [pendingShareResume, setPendingShareResume] = useState<{
     workspaceId: string;
     target: RelayShareTarget;
@@ -1084,7 +1069,7 @@ function WorkspaceShell(props: {
     pendingShareResumeRef.current = null;
     setPendingShareResume(null);
     setPendingShareVersionCheck(null);
-    setShareTarget(target);
+    setDialog("share", target);
   }, []);
   const settlePendingShareOnCloseRef = useRef<
     (statusPromise: Promise<CloudStatusResult | null>) => void
@@ -1105,13 +1090,16 @@ function WorkspaceShell(props: {
     () => new Set(),
   );
   const [appShareRetryNonce, setAppShareRetryNonce] = useState(0);
-  const [openShare, setOpenShare] = useState<NoticeShare | "blank" | null>(null);
+  const setOpenShare = useCallback(
+    (share: NoticeShare | "blank" | null) => setDialog("openShare", share),
+    [setDialog],
+  );
   const openSharePath =
     openShare && openShare !== "blank" ? (openShare.path ?? undefined) : undefined;
   const handoffStatus = props.handoffStatus ?? { status: "idle" as const };
   useEffect(() => {
     if (handoffStatus.status !== "idle") setOpenShare(null);
-  }, [handoffStatus.status]);
+  }, [handoffStatus.status, setOpenShare]);
   // Sharing's Open: a copy already on this computer opens where it is;
   // otherwise the Open surface asks for a folder.
   const openReceivedShare = useCallback(
@@ -1129,7 +1117,7 @@ function WorkspaceShell(props: {
         path: null,
       });
     },
-    [props.workspaces, props.onSwitchWorkspace],
+    [props.workspaces, props.onSwitchWorkspace, setOpenShare],
   );
   // Inline folder creates routed INTO the explorer (palette/menu).
   const [newFolderRequest, setNewFolderRequest] = useState<number | null>(null);
@@ -1159,21 +1147,12 @@ function WorkspaceShell(props: {
     });
   }, []);
 
-  // The Cloud and Live documents dialogs open above Settings. Settings asked
-  // for from anywhere else, such as the app menu, takes their place, so the
-  // dialog on top is always the one that holds the keyboard.
   const showSettings = useCallback(
-    (section: SettingsSectionId, focus: CustomizePart | null) => {
+    (section: SettingsSectionId, focus: CustomizePart | null, agent: AgentsOpen | null = null) => {
       if (section !== "cloud") cancelPendingShare();
-      setCloudOpen(false);
-      setCloudRetryServerUrl("");
-      setCloudRenew(false);
-      setLiveDocumentsWorkspaceId(null);
-      setSettingsFocus(focus);
-      setSettingsAgent(null);
-      setSettingsSection(section);
+      setDialog("settings", { section, focus, agent });
     },
-    [cancelPendingShare],
+    [cancelPendingShare, setDialog],
   );
   const openSettings = useCallback(
     (section: SettingsSectionId = DEFAULT_SETTINGS_SECTION) => showSettings(section, null),
@@ -1184,16 +1163,13 @@ function WorkspaceShell(props: {
     [showSettings],
   );
   const openAgentSettings = useCallback(
-    (agentId?: string) => {
-      openSettings("agents");
-      if (agentId) setSettingsAgent({ agentId });
-    },
-    [openSettings],
+    (agentId?: string) => showSettings("agents", null, agentId ? { agentId } : null),
+    [showSettings],
   );
-  const openAddAgent = useCallback(() => {
-    openSettings("agents");
-    setSettingsAgent({ add: true });
-  }, [openSettings]);
+  const openAddAgent = useCallback(
+    () => showSettings("agents", null, { add: true }),
+    [showSettings],
+  );
 
   const workspaceId = props.workspace.workspaceId;
   const focusRoot = useRef<HTMLDivElement>(null);
@@ -1201,7 +1177,6 @@ function WorkspaceShell(props: {
     document.querySelector<HTMLElement>('[data-focus-surface="workspace"]'),
   );
   useFocusSurface(focusRoot, () => null);
-  const workspaceStoppedRef = useRef(false);
   const openTabs = useMemo(() => allTabs(wb), [wb.editorGroups]);
   const {
     callbacksForEditor,
@@ -1578,8 +1553,7 @@ function WorkspaceShell(props: {
       }
       if (!livePage && !isLiveFolderRefusal(cause))
         return reportFailureMessage(message, cause, retry, identity);
-      const id = workspaceId,
-        reveal = livePage && "path" in livePage ? livePage.path : null;
+      const reveal = livePage && "path" in livePage ? livePage.path : null;
       reportShellFailure({
         cause,
         ...(retry ? { retry } : {}),
@@ -1599,13 +1573,13 @@ function WorkspaceShell(props: {
         action: {
           label: "Open Live documents",
           run: () => {
-            openLiveDocuments(id, reveal);
+            openLiveDocuments(reveal);
           },
         },
         target: { to: "live-documents", ...(reveal === null ? {} : { reveal }) },
       });
     },
-    [reportFailureMessage, reportShellFailure, openLiveDocuments, workspaceId],
+    [reportFailureMessage, reportShellFailure, openLiveDocuments],
   );
   // Chats' failures. An archive refused for live editing opens Live documents
   // at the page's row, and the page's archive takes the refusal back. Other
@@ -1631,7 +1605,7 @@ function WorkspaceShell(props: {
         action: {
           label: "Open Live documents",
           run: () => {
-            openLiveDocuments(id, refusedPage ?? null);
+            openLiveDocuments(refusedPage ?? null);
           },
         },
         target: {
@@ -1744,7 +1718,7 @@ function WorkspaceShell(props: {
                 action: {
                   label: "Open Live documents",
                   run: () => {
-                    if (current()) openLiveDocuments(id, listPath);
+                    if (current()) openLiveDocuments(listPath);
                   },
                 },
                 target: { to: "live-documents", reveal: listPath } as const,
@@ -1842,7 +1816,7 @@ function WorkspaceShell(props: {
     (message: string, error: unknown, retry: () => boolean, waiting?: LiveStopWaitingNotice) => {
       const again = () => {
         if (retry()) return;
-        openLiveDocuments(workspaceId);
+        openLiveDocuments();
       };
       if (waiting) {
         if (stoppingRowStands(workspaceId, waiting.objectId)) return;
@@ -1928,28 +1902,30 @@ function WorkspaceShell(props: {
   const settingsOpen = settingsSection !== null;
   const closeSettings = useCallback(() => {
     const statusPromise = settingsOpen ? refreshCloudStatus() : Promise.resolve(null);
-    setSettingsSection(null);
-    setSettingsFocus(null);
+    setDialog("settings", null);
     if (!cloudOpen) settlePendingShareOnCloseRef.current(statusPromise);
-  }, [cloudOpen, refreshCloudStatus, settingsOpen]);
+  }, [cloudOpen, refreshCloudStatus, setDialog, settingsOpen]);
   const closeCloud = useCallback(() => {
-    setCloudOpen(false);
-    setCloudRetryServerUrl("");
-    setCloudRenew(false);
+    setDialog("cloud", null);
     // A sign-in/out inside the dialog changes the relay session —
     // refresh so Chats presence lights up (or goes dormant) at once.
     const statusPromise = refreshCloudStatus();
     if (settingsSection !== "cloud") settlePendingShareOnCloseRef.current(statusPromise);
-  }, [refreshCloudStatus, settingsSection]);
+  }, [refreshCloudStatus, setDialog, settingsSection]);
+  // The Cloud dialog, left as it is when already open.
+  const showCloud = useCallback(
+    () => setDialog("cloud", (current) => current ?? { serverUrl: "", renew: false }),
+    [setDialog],
+  );
   // Connect server, wherever it is asked for. The account and the sync switch
   // are settings, so only a person known to be signed out gets the Cloud
   // dialog. A status still loading, or unreadable, opens Settings, which says
   // which it is.
   const cloudSignedOut = cloudStatus?.connected === false;
   const openCloud = useCallback(() => {
-    if (cloudSignedOut) setCloudOpen(true);
+    if (cloudSignedOut) showCloud();
     else openSettings("cloud");
-  }, [cloudSignedOut, openSettings]);
+  }, [cloudSignedOut, openSettings, showCloud]);
   // A failure from the Cloud dialog or the Sync and sharing page. The notice
   // outlives both, so its Try again reopens the dialog with the address that
   // failed, or whichever of the two now applies, once the source has closed.
@@ -1964,13 +1940,13 @@ function WorkspaceShell(props: {
         retry: () => {
           if (reviewingAccountDeletion()) return false;
           if (error.retry?.()) return;
-          if (error.serverUrl === null) return openCloud();
-          setCloudRetryServerUrl(error.serverUrl);
-          setCloudOpen(true);
+          const serverUrl = error.serverUrl;
+          if (serverUrl === null) return openCloud();
+          setDialog("cloud", (current) => ({ serverUrl, renew: current?.renew ?? false }));
         },
       });
     },
-    [reviewingAccountDeletion, openCloud, reportShellFailure],
+    [reviewingAccountDeletion, openCloud, reportShellFailure, setDialog],
   );
   const { connectServerUrl, onConnectServerShown } = props;
   const openingShare =
@@ -1979,10 +1955,15 @@ function WorkspaceShell(props: {
     if (!connectServerUrl || openingShare) return;
     onConnectServerShown?.();
     if (cloudOpen || reviewingAccountDeletion()) return;
-    setCloudRenew(false);
-    setCloudRetryServerUrl(connectServerUrl);
-    setCloudOpen(true);
-  }, [connectServerUrl, onConnectServerShown, cloudOpen, reviewingAccountDeletion, openingShare]);
+    setDialog("cloud", { serverUrl: connectServerUrl, renew: false });
+  }, [
+    connectServerUrl,
+    onConnectServerShown,
+    cloudOpen,
+    reviewingAccountDeletion,
+    openingShare,
+    setDialog,
+  ]);
   // After useShellError's, so this shell attaches with its notices started:
   // an answer to a delete sent from the previous workspace's shell reports here.
   useEffect(
@@ -2014,7 +1995,7 @@ function WorkspaceShell(props: {
         void refreshCloudStatus();
       },
       // Settings stays open under the dialog, so closing it returns there.
-      onConnect: () => setCloudOpen(true),
+      onConnect: showCloud,
       // An enable or a pause. The page holds the switch, signed in or out,
       // so a retry it can no longer run opens the page again.
       onError: (error) => {
@@ -2040,6 +2021,7 @@ function WorkspaceShell(props: {
     openSettings,
     refreshCloudStatus,
     reportShellFailure,
+    showCloud,
     workspaceId,
   ]);
   // Notices' Try again while dohc can't confirm the workspace's account: the
@@ -2078,7 +2060,6 @@ function WorkspaceShell(props: {
   );
   // What can explain an Access answer that covers nothing. About derives the
   // cause for each file from these facts (accessReasonFor).
-  const isShareView = props.workspace.shareView !== undefined;
   const cloudConnected = cloudStatus?.connected;
   const cloudWorkspaceSynced = cloudStatus?.workspaceSynced === true;
   const cloudWorkspaceSyncConnected = cloudStatus?.workspaceSyncConnected === true;
@@ -3223,19 +3204,17 @@ function WorkspaceShell(props: {
   const pendingShareWhileOpen = useMemo(() => new Set(pendingShareList), [pendingShareList]);
   // A refused note's chip opens Live documents at its row.
   const openLiveDocumentsAt = useCallback(
-    (path: string) => openLiveDocuments(workspaceId, path),
-    [workspaceId, openLiveDocuments],
+    (path: string) => openLiveDocuments(path),
+    [openLiveDocuments],
   );
   // Sign in again, from Notices or Settings: the Cloud dialog starts the same
   // sign-in as Connect server at the session's server, with no Disconnect.
   // The new session rebuilds the engine, so sync resumes with nothing else
   // asked for, and a saved pause stays.
   const signInAgain = useCallback(() => {
-    setCloudRetryServerUrl("");
-    setCloudRenew(true);
+    setDialog("cloud", { serverUrl: "", renew: true });
     setCloudRenewal((renewal) => renewal + 1);
-    setCloudOpen(true);
-  }, []);
+  }, [setDialog]);
   // A renewal's failure, whatever step failed. Once its dialog has closed,
   // Try again signs in again from the start: the expired session is still
   // saved, and a plain dialog would hand it to Settings and start nothing.
@@ -3370,7 +3349,7 @@ function WorkspaceShell(props: {
       ];
       const open = {
         label: "Open Live documents",
-        run: () => openLiveDocuments(workspaceId, row.path),
+        run: () => openLiveDocuments(row.path),
       };
       const target = { to: "live-documents", reveal: row.path } as const;
       // The engine refused to read the queue: Try again reads it again. Save needs what it could not read.
@@ -4045,10 +4024,6 @@ function WorkspaceShell(props: {
       reportShellError("dohc could not refresh History.", error),
     );
   }, [refreshHistory, reportShellError, workspaceIsReady]);
-  // Conflict review: opened from the notice center's conflict notice. Lists
-  // every open conflict (two machines editing apart, or a merge left with
-  // "Finish later") with the same side-by-side cards as the merge flow.
-  const [conflictReviewOpen, setConflictReviewOpen] = useState(false);
   const [noticeOpenRequest, setNoticeOpenRequest] = useState(0);
   const onVersionWorkspaceStateChanged = useCallback(
     (activeVersionId?: string, lineageChanged = true) => {
@@ -4686,7 +4661,7 @@ function WorkspaceShell(props: {
               return;
             }
             // Live documents may sit over Settings; both close so the copy shows.
-            setLiveDocumentsWorkspaceId(null);
+            setDialog("liveDocuments", null);
             cancelPendingShare();
             closeSettings();
             openFile(copy.path);
@@ -4699,7 +4674,7 @@ function WorkspaceShell(props: {
       liveCopies.current.set(key, copying);
       return copying;
     },
-    [cancelPendingShare, closeSettings, openFile, reportShellError],
+    [setDialog, cancelPendingShare, closeSettings, openFile, reportShellError],
   );
   const reportKeptCopyFailure = useCallback(
     (message: string, retry: () => void) => reportShellFailure({ message, retry }),
@@ -5494,11 +5469,11 @@ function WorkspaceShell(props: {
     void loadMoreDatasets().catch((error) => reportCollectionsRead(error));
   }, [loadMoreDatasets, reportCollectionsRead]);
   const onRestoreCollection = useCallback(() => {
-    setRecoveryWorkspaceId(workspaceId);
-  }, [workspaceId]);
+    setDialog("collectionRecovery", true);
+  }, [setDialog]);
   const onShowConnections = useCallback(() => {
-    setConnectionsWorkspaceId(workspaceId);
-  }, [workspaceId]);
+    setDialog("collectionConnections", true);
+  }, [setDialog]);
   const openGraphTab = useCallback(() => {
     openVirtualTab(GRAPH_TAB_PATH, false, openTabOnce);
   }, [openVirtualTab]);
@@ -5889,7 +5864,7 @@ function WorkspaceShell(props: {
       reportShellError("dohc could not refresh History.", error),
     );
   }, [refreshFiles, refreshHistory, reportShellError, workspaceId]);
-  const openConflictReview = useCallback(() => setConflictReviewOpen(true), []);
+  const openConflictReview = useCallback(() => setDialog("conflictReview", true), [setDialog]);
   const versionMerges = useVersionMergeNotices({
     workspaceId,
     captureOn: captureAvailable,
@@ -5900,9 +5875,9 @@ function WorkspaceShell(props: {
   });
   const { settle: settleVersionMerges } = versionMerges;
   const closeConflictReview = useCallback(() => {
-    setConflictReviewOpen(false);
+    setDialog("conflictReview", null);
     settleVersionMerges();
-  }, [settleVersionMerges]);
+  }, [setDialog, settleVersionMerges]);
   // Open History shows the timeline beside the recovery change.
   const openCaptureRecovery = useCallback(
     (momentId: string, path: string) => {
@@ -5975,7 +5950,6 @@ function WorkspaceShell(props: {
       if (captureRecoveries.restoreRefused(path, error)) return;
       // This computer owns the page live: Stop in Live documents, then Try again.
       if (isLivePageOwnedRefusal(error)) {
-        const id = workspaceId;
         reportShellFailure({
           title: livePageTitle(path, "restore"),
           message: livePageBody("restore"),
@@ -5985,7 +5959,7 @@ function WorkspaceShell(props: {
           action: {
             label: "Open Live documents",
             run: () => {
-              openLiveDocuments(id, path);
+              openLiveDocuments(path);
             },
           },
           target: { to: "live-documents", reveal: path },
@@ -6013,7 +5987,7 @@ function WorkspaceShell(props: {
         });
       } else reportShellError(fallback, error, retry, undefined, identity);
     },
-    [captureRecoveries, reportShellError, reportShellFailure, openLiveDocuments, workspaceId],
+    [captureRecoveries, reportShellError, reportShellFailure, openLiveDocuments],
   );
   // Try again on a failed restore opens the change's tab, and that page
   // restores again once a fresh read allows it, with its Undo restore after.
@@ -6330,10 +6304,7 @@ function WorkspaceShell(props: {
   failedPathsRef.current = failedPaths;
   // A close the person asked for (Reopen closed tab remembers those) of a
   // tab whose last save failed waits for their answer.
-  const [unsavedClose, setUnsavedClose] = useState<{
-    targets: ReadonlyArray<{ groupId: string; tab: WorkbenchTab }>;
-    paths: string[];
-  } | null>(null);
+  const unsavedClose = dialog.unsavedClose ?? null;
   const closeTabsAfterFlush = useCallback(
     (
       targets: ReadonlyArray<{ groupId: string; tab: WorkbenchTab }>,
@@ -6349,7 +6320,7 @@ function WorkspaceShell(props: {
           ),
         ];
         if (paths.length > 0) {
-          setUnsavedClose({ targets, paths });
+          setDialog("unsavedClose", { targets, paths });
           return;
         }
       }
@@ -6436,6 +6407,7 @@ function WorkspaceShell(props: {
       invalidateDeferredFileOpen,
       mutateWb,
       reportShellError,
+      setDialog,
       writeNewPage,
     ],
   );
@@ -7684,14 +7656,14 @@ function WorkspaceShell(props: {
   const commandHandlers = useMemo<CommandHandlers>(
     () => ({
       "new-file": () => openNewPage(""),
-      "new-file-at-path": () => setNewFileOpen(true),
-      "personal-apps": () => setPersonalAppsOpen(true),
-      "workspace-apps": () => setWorkspaceAppsOpen(true),
+      "new-file-at-path": () => setDialog("newFile", true),
+      "personal-apps": () => setDialog("personalApps", true),
+      "workspace-apps": () => setDialog("workspaceApps", true),
       "new-drawing": () => void createUntitledDrawing(),
       "new-folder": requestExplorerFolder,
-      "new-collection": () => setNewCollectionFolder(""),
-      "quick-capture": () => setQuickCaptureOpen(true),
-      "quick-open": () => setQuickOpenOpen(true),
+      "new-collection": () => setDialog("newCollection", ""),
+      "quick-capture": () => setDialog("quickCapture", true),
+      "quick-open": () => setDialog("quickOpen", true),
       "open-workspace": () => void openWorkspaceFolder(),
       "import-files": () => void importFiles("palette"),
       "export-workspace": () => void exportWorkspace(),
@@ -7984,13 +7956,13 @@ function WorkspaceShell(props: {
       // Editors see the key first. preventDefault keeps the macOS native
       // fallback from dispatching the same command a second time.
       event.preventDefault();
-      if (command === "command-palette") setPaletteOpen((open) => !open);
-      else if (command === "quick-open") setQuickOpenOpen((open) => !open);
+      if (command === "command-palette") setDialog("palette", (open) => (open ? null : true));
+      else if (command === "quick-open") setDialog("quickOpen", (open) => (open ? null : true));
       else if (isCommandAvailable(command, commandContext)) runCommand(command);
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [commandContext, runCommand, openSettings, reportShellError, undoForEditor]);
+  }, [setDialog, commandContext, runCommand, openSettings, reportShellError, undoForEditor]);
 
   // Edit > Undo or Redo that no surface took, with focus on a group's tabs or
   // the group itself, goes to the page the group shows. Else Undo undoes a
@@ -8040,10 +8012,10 @@ function WorkspaceShell(props: {
       // group may not be the active one; a modal over it takes the key.
       else if (command === "toggle-markdown-source") {
         if (!hasBlockingModal()) runCommand(command);
-      } else if (command === "command-palette") setPaletteOpen(true);
+      } else if (command === "command-palette") setDialog("palette", true);
       else if (isCommandAvailable(command, commandContext)) runCommand(command);
     });
-  }, [commandContext, runCommand]);
+  }, [setDialog, commandContext, runCommand]);
 
   // Received workspaces refresh on open and on demand; ended copies stay local.
   // The relay-derived generic chat fact selects the Comment banner's next
@@ -8499,7 +8471,10 @@ function WorkspaceShell(props: {
   // Changes recipients sent to this workspace. One notice per submission, and
   // the review dialog each notice opens.
   const [shareProposals, setShareProposals] = useState<readonly ShareProposalRow[]>([]);
-  const [reviewProposalId, setReviewProposalId] = useState<string | null>(null);
+  const setReviewProposalId = useCallback(
+    (proposalId: string | null) => setDialog("proposalReview", proposalId),
+    [setDialog],
+  );
   const shareProposalsToken = useRef(0);
   const reloadShareProposals = useCallback(async () => {
     const token = ++shareProposalsToken.current;
@@ -8607,10 +8582,10 @@ function WorkspaceShell(props: {
           openCaptureRecovery(target.moment, target.path);
           return null;
         case "live-documents":
-          openLiveDocuments(owner, target.reveal ?? null);
+          openLiveDocuments(target.reveal ?? null);
           return null;
         case "conflicts":
-          setConflictReviewOpen(true);
+          setDialog("conflictReview", true);
           return null;
         case "sync-settings":
           openSettings("cloud");
@@ -8622,14 +8597,15 @@ function WorkspaceShell(props: {
           privacySettingsAction.run();
           return null;
         case "agents-settings":
-          openSettings("agents");
-          if (target.agent !== undefined) setSettingsAgent({ agentId: target.agent });
+          openAgentSettings(target.agent);
           return null;
       }
     },
     [
+      setDialog,
       hasCommittedListing,
       refreshFiles,
+      openAgentSettings,
       openAutomation,
       openAutomationControls,
       openCaptureRecovery,
@@ -8711,32 +8687,26 @@ function WorkspaceShell(props: {
   const historyPaused = isHistoryPaused(syncStatus);
   const historyPausedRef = useRef(historyPaused);
   historyPausedRef.current = historyPaused;
-  const [agentRunUndoTarget, setAgentRunUndoTarget] = useState<{
-    workspaceId: string;
-    agentRunId: string;
-    kind: "agent-run" | "restore-batch";
-    agentName: string | null;
-  } | null>(null);
+  const agentRunUndoTarget = dialog.agentRunUndo ?? null;
   const canUndoAgentRun =
     !shareView && !historyPaused && !props.oldWindow && !syncStatus?.engineStoreRefused;
   const openAgentRunUndo = useCallback(
     (agentRunId: string, agentName: string | null) => {
       if (workspaceAdmission.superseded) return;
-      setAgentRunUndoTarget({ workspaceId, agentRunId, kind: "agent-run", agentName });
+      setDialog("agentRunUndo", { agentRunId, kind: "agent-run", agentName });
     },
-    [workspaceAdmission, workspaceId],
+    [setDialog, workspaceAdmission],
   );
   const openRestoreBatchUndo = useCallback(
     (correlationId: string) => {
       if (workspaceAdmission.superseded) return;
-      setAgentRunUndoTarget({
-        workspaceId,
+      setDialog("agentRunUndo", {
         agentRunId: correlationId,
         kind: "restore-batch",
         agentName: null,
       });
     },
-    [workspaceAdmission, workspaceId],
+    [setDialog, workspaceAdmission],
   );
   const [agentRunUndoSettles, setAgentRunUndoSettles] = useState(0);
   useEffect(() => {
@@ -8750,7 +8720,7 @@ function WorkspaceShell(props: {
     };
   }, [agentRunUndoTarget, onTabSettled]);
   const agentRunUndoReviewPaths = useMemo(() => {
-    if (!agentRunUndoTarget || agentRunUndoTarget.workspaceId !== workspaceId) return [];
+    if (!agentRunUndoTarget) return [];
     const dirtyFilePaths = [...unsettledPaths()].filter(
       (path) => !TAB_KINDS[parseTab(path)?.kind ?? "removed"].virtual,
     );
@@ -8958,7 +8928,7 @@ function WorkspaceShell(props: {
         ? () => setReviewProposalId(shareProposals[0].proposalId)
         : undefined,
       conflictCount: syncStatus?.state === "conflict" ? (syncStatus.conflictCount ?? 0) : 0,
-      onReviewConflicts: () => setConflictReviewOpen(true),
+      onReviewConflicts: () => setDialog("conflictReview", true),
       heldCount: workspaceHeldFiles.length,
       onReviewHeld: workspaceHeldFiles[0] ? () => openFile(workspaceHeldFiles[0].path) : undefined,
     };
@@ -9076,7 +9046,7 @@ function WorkspaceShell(props: {
           onRefresh={onExplorerRefresh}
           onError={explorerReports.onError}
           onNotice={explorerReports.onNotice}
-          onNewCollection={setNewCollectionFolder}
+          onNewCollection={(folder) => setDialog("newCollection", folder)}
         />
       </NotVersionedMarks.Provider>
     </PendingShareMarks.Provider>
@@ -9437,7 +9407,6 @@ function WorkspaceShell(props: {
     workspaceChatUnread,
     workspaceId,
   ]);
-  const [creatingSidebarGroup, setCreatingSidebarGroup] = useState<string | null>(null);
   const canCreateSidebarGroup = !membershipView || (!shareViewEnded && membershipRole === "admin");
   const loadSidebarNewGroupAccess = useCallback(async (): Promise<NewGroupAccess> => {
     try {
@@ -9464,14 +9433,14 @@ function WorkspaceShell(props: {
           ...(input.level ? { level: input.level } : {}),
         });
         if (input.level) onChatsGroupAccessChanged();
-        setCreatingSidebarGroup(null);
+        setDialog("newGroup", null);
         openChatsNavFromSidebar({ level: "channel", channel: result.channel });
         return null;
       } catch (cause) {
         return ipcErrorMessage(cause, "dohc could not create this Group.");
       }
     },
-    [onChatsGroupAccessChanged, openChatsNavFromSidebar, workspaceId],
+    [setDialog, onChatsGroupAccessChanged, openChatsNavFromSidebar, workspaceId],
   );
   const explorerChatsEnabled =
     openingSettled &&
@@ -9500,9 +9469,7 @@ function WorkspaceShell(props: {
         onOpenInTab={openChatsNavInTab}
         onOpenBeside={openChatsNavInSidePane}
         onOpenAllChats={openChatsTab}
-        {...(canCreateSidebarGroup
-          ? { onNewGroup: () => setCreatingSidebarGroup(workspaceId) }
-          : {})}
+        {...(canCreateSidebarGroup ? { onNewGroup: () => setDialog("newGroup", true) } : {})}
         {...(!membershipView ? { onAddAgent: openAddAgent } : {})}
         onError={reportChatsError}
         onNotice={chatsNavigatorNotice}
@@ -9511,6 +9478,7 @@ function WorkspaceShell(props: {
     [
       reportChatsError,
       chatsNavigatorNotice,
+      setDialog,
       explorerChatsEnabled,
       captureDecided,
       chatsAvailable,
@@ -9642,7 +9610,7 @@ function WorkspaceShell(props: {
     context: aboutAccessContext,
     notices: aboutNotices,
     conflictCount: syncStatus?.state === "conflict" ? (syncStatus.conflictCount ?? 0) : null,
-    onReviewConflicts: () => setConflictReviewOpen(true),
+    onReviewConflicts: () => setDialog("conflictReview", true),
     proposals: shareProposals,
     onReviewChanges: setReviewProposalId,
     mounts: shareMounts,
@@ -9764,35 +9732,22 @@ function WorkspaceShell(props: {
   const storeDetailsText = useMemo(() => errorDetails(storeDetailFields), [storeDetailFields]);
   // Dialogs float above the stop state and could still write to the
   // stopped workspace. A stop closes them; a running workspace is unchanged.
-  // Settings and Cloud sign-in belong to the account, the engine rebuild is the
-  // refused store's way out, and Stop and restore reports access it already
-  // ended, so those stay. Hooks' own dialogs hide while stopped, where they render.
+  // useShellDialogs keeps Settings and Cloud sign-in, which belong to the
+  // account. The engine rebuild is the refused store's way out, and Stop and
+  // restore reports access it already ended, so those stay too. A share
+  // handoff and Open a share stay, but can't add the share to the stopped
+  // workspace. Hooks' own dialogs hide while stopped, where they render.
   const closeRecordHistory = recordHistory.close;
   useEffect(() => {
     if (!workspaceStopped) return;
-    setUnsavedClose(null);
-    setNewFileOpen(false);
-    setNewCollectionFolder(null);
-    setRecoveryWorkspaceId(null);
-    setQuickOpenOpen(false);
-    setPaletteOpen(false);
-    setShareTarget(null);
+    stopDialogs();
     cancelPendingShare();
     openAppReviewRef.current = null;
     pausedAppReviewRef.current = null;
     setOpenAppReview(null);
     setPausedAppReview(null);
-    setOpenShare(null);
-    setLiveDocumentsWorkspaceId(null);
-    setPersonalAppsOpen(false);
-    setWorkspaceAppsOpen(false);
-    setConnectionsWorkspaceId(null);
-    setQuickCaptureOpen(false);
-    setConflictReviewOpen(false);
     closeRecordHistory();
-    setReviewProposalId(null);
-    setCreatingSidebarGroup(null);
-  }, [cancelPendingShare, closeRecordHistory, workspaceStopped]);
+  }, [cancelPendingShare, closeRecordHistory, stopDialogs, workspaceStopped]);
   const canResumeShare =
     !workspaceStopped &&
     !isShareView &&
@@ -9835,7 +9790,7 @@ function WorkspaceShell(props: {
       showWarningNotice("That version is no longer in this workspace.");
       return;
     }
-    setShareTarget(target);
+    setDialog("share", target);
   }, [pendingShareVersionCheck, reportShellError, resumeVersionQuery, showWarningNotice]);
   const resumePendingShare = useCallback(
     async (target: RelayShareTarget, owner: string, token: number) => {
@@ -9871,7 +9826,7 @@ function WorkspaceShell(props: {
           );
           return;
         }
-        setShareTarget(target);
+        setDialog("share", target);
         return;
       }
       handledVersionCheckRef.current = null;
@@ -9905,11 +9860,8 @@ function WorkspaceShell(props: {
     const target = pendingShareResume.target;
     pendingShareResumeRef.current = null;
     setPendingShareResume(null);
-    setCloudOpen(false);
-    setCloudRetryServerUrl("");
-    setCloudRenew(false);
-    setSettingsSection(null);
-    setSettingsFocus(null);
+    setDialog("cloud", null);
+    setDialog("settings", null);
     void resumePendingShare(target, workspaceId, token);
   }, [
     canResumeShare,
@@ -9953,7 +9905,7 @@ function WorkspaceShell(props: {
     failedSaves,
     conflictSummaries,
     steps: {
-      openConflicts: () => setConflictReviewOpen(true),
+      openConflicts: () => setDialog("conflictReview", true),
       refreshShareView: () => void refreshShareView(),
       // Rebuild runs from Notices, which hands focus back to its toggle first.
       rebuildEngineStore: () => {
@@ -9969,7 +9921,7 @@ function WorkspaceShell(props: {
       signInAgain,
       confirmSyncAccount,
       openSyncSettings,
-      ...(shareView ? {} : { openLiveDocuments: () => openLiveDocuments(workspaceId) }),
+      ...(shareView ? {} : { openLiveDocuments: () => openLiveDocuments() }),
     },
   });
   const collectionsWaitingNotice = useCollectionsWaitingNotice({
@@ -10721,12 +10673,17 @@ function WorkspaceShell(props: {
                               ? youCan(shareAccess)
                               : undefined
                           }
-                          setQuickOpenOpen={setQuickOpenOpen}
+                          // A stopped workspace opens neither dialog, so their controls hide.
+                          onQuickOpen={
+                            workspaceStopped ? undefined : () => setDialog("quickOpen", true)
+                          }
                           syncStatus={syncStatus}
                           failedSaves={failedSaves}
                           otherAccount={otherAccountApplies}
                           ended={shareViewEnded}
-                          onOpenConflicts={() => setConflictReviewOpen(true)}
+                          onOpenConflicts={
+                            workspaceStopped ? undefined : () => setDialog("conflictReview", true)
+                          }
                           onOpenSyncSettings={openSyncSettings}
                           onConnectServer={cloudSettings.onConnect}
                           onSignInAgain={signInAgain}
@@ -11495,7 +11452,7 @@ function WorkspaceShell(props: {
                                                       versionKey={versionEpoch}
                                                       onOpenCompare={openVersionCompareTab}
                                                       onReviewConflicts={() =>
-                                                        setConflictReviewOpen(true)
+                                                        setDialog("conflictReview", true)
                                                       }
                                                       notices={noticeOwner}
                                                     />
@@ -11951,7 +11908,7 @@ function WorkspaceShell(props: {
                                                         onQuickCapture={
                                                           shareView
                                                             ? undefined
-                                                            : () => setQuickCaptureOpen(true)
+                                                            : () => setDialog("quickCapture", true)
                                                         }
                                                         onDropToInbox={
                                                           shareView
@@ -12655,14 +12612,14 @@ function WorkspaceShell(props: {
                           </Overlay>
                         ) : null}
 
-                        {paletteOpen ? (
+                        {dialog.palette ? (
                           <CommandPalette
                             commands={commands}
                             recent={recentCommands}
-                            onClose={() => setPaletteOpen(false)}
+                            onClose={() => setDialog("palette", null)}
                           />
                         ) : null}
-                        {quickOpenOpen ? (
+                        {dialog.quickOpen ? (
                           <QuickOpenPalette
                             files={files}
                             recent={wb.recentFiles}
@@ -12674,7 +12631,7 @@ function WorkspaceShell(props: {
                               !workspaceStopped
                             }
                             onOpenPath={openFile}
-                            onClose={() => setQuickOpenOpen(false)}
+                            onClose={() => setDialog("quickOpen", null)}
                           />
                         ) : null}
                         {unsavedClose ? (
@@ -12690,9 +12647,9 @@ function WorkspaceShell(props: {
                             testId="unsaved-close-confirm"
                             cancelTestId="unsaved-close-cancel"
                             confirmTestId="unsaved-close-confirm-button"
-                            onCancel={() => setUnsavedClose(null)}
+                            onCancel={() => setDialog("unsavedClose", null)}
                             onConfirm={() => {
-                              setUnsavedClose(null);
+                              setDialog("unsavedClose", null);
                               closeTabsAfterFlush(unsavedClose.targets, true, true);
                             }}
                           >
@@ -12702,14 +12659,14 @@ function WorkspaceShell(props: {
                             </p>
                           </ConfirmDialog>
                         ) : null}
-                        {personalAppsOpen ? (
+                        {dialog.personalApps ? (
                           <PersonalAppsDialog
                             workspaceId={props.workspace.workspaceId}
-                            onClose={() => setPersonalAppsOpen(false)}
+                            onClose={() => setDialog("personalApps", null)}
                             reportError={reportShellError}
                           />
                         ) : null}
-                        {workspaceAppsOpen ? (
+                        {dialog.workspaceApps ? (
                           <WorkspaceAppsDialog
                             workspaceId={props.workspace.workspaceId}
                             canCopy={!!shareView?.membership}
@@ -12723,20 +12680,20 @@ function WorkspaceShell(props: {
                               folders.includes(path) || fileIndex.presentPaths.has(path)
                             }
                             onPromoted={(folder) => {
-                              setWorkspaceAppsOpen(false);
+                              setDialog("workspaceApps", null);
                               setPromotedApp(folder);
                               openAppTab(folder);
                             }}
-                            onClose={() => setWorkspaceAppsOpen(false)}
+                            onClose={() => setDialog("workspaceApps", null)}
                             reportError={reportShellError}
                           />
                         ) : null}
-                        {newFileOpen ? (
+                        {dialog.newFile ? (
                           <NewFileDialog
                             workspaceId={props.workspace.workspaceId}
-                            onClose={() => setNewFileOpen(false)}
+                            onClose={() => setDialog("newFile", null)}
                             onCreated={(path) => {
-                              setNewFileOpen(false);
+                              setDialog("newFile", null);
                               // Reveal the new file in the nested tree (expand its ancestors)
                               // and open it — a file created into a collapsed folder must
                               // never be invisible.
@@ -12753,24 +12710,24 @@ function WorkspaceShell(props: {
                             }}
                           />
                         ) : null}
-                        {connectionsWorkspaceId === workspaceId && workspaceIsReady ? (
+                        {dialog.collectionConnections && workspaceIsReady ? (
                           <CollectionConnectionsDialog
                             workspaceId={workspaceId}
                             datasets={datasets}
                             documentFolders={collectionFolders}
                             owner={!shareView}
                             more={!!nextDataset}
-                            onClose={() => setConnectionsWorkspaceId(null)}
+                            onClose={() => setDialog("collectionConnections", null)}
                           />
                         ) : null}
-                        {recoveryWorkspaceId === workspaceId &&
+                        {dialog.collectionRecovery &&
                         !shareView &&
                         props.workspace.mode !== "cloud-only" &&
                         workspaceIsReady ? (
                           <ConnectedCollectionRecoveryRestore
                             workspaceId={workspaceId}
                             onError={reportShellError}
-                            onClose={() => setRecoveryWorkspaceId(null)}
+                            onClose={() => setDialog("collectionRecovery", null)}
                             onRestored={(datasetPath, tableId) => {
                               openVirtualTab(transactionalCollectionTabPath(datasetPath, tableId));
                               showSuccessNotice("Restored the Collection. Sharing stays off.");
@@ -12783,28 +12740,28 @@ function WorkspaceShell(props: {
                             }}
                           />
                         ) : null}
-                        {quickCaptureOpen && !shareView ? (
+                        {dialog.quickCapture && !shareView ? (
                           <QuickCaptureDialog
                             workspaceId={props.workspace.workspaceId}
                             resolveDroppedFilePaths={resolveDroppedPaths}
-                            onClose={() => setQuickCaptureOpen(false)}
+                            onClose={() => setDialog("quickCapture", null)}
                             onCaptured={(outcome) => {
-                              setQuickCaptureOpen(false);
+                              setDialog("quickCapture", null);
                               handleInboxCaptureOutcome(outcome);
                             }}
                           />
                         ) : null}
-                        {newCollectionFolder !== null && (!shareView || shareViewWritable) ? (
+                        {dialog.newCollection !== undefined && (!shareView || shareViewWritable) ? (
                           <NewCollectionDialog
                             workspaceId={props.workspace.workspaceId}
                             documentsOnly={!!shareView && membershipRole !== "admin"}
-                            {...(newCollectionFolder !== ""
-                              ? { initialFolder: newCollectionFolder }
+                            {...(dialog.newCollection !== ""
+                              ? { initialFolder: dialog.newCollection }
                               : {})}
-                            onClose={() => setNewCollectionFolder(null)}
+                            onClose={() => setDialog("newCollection", null)}
                             onError={reportShellError}
                             onCreated={(ref) => {
-                              setNewCollectionFolder(null);
+                              setDialog("newCollection", null);
                               if (ref.kind === "transactional") {
                                 void refreshDatasets().catch((error) =>
                                   reportCollectionsRead(error),
@@ -12840,7 +12797,7 @@ function WorkspaceShell(props: {
                           />
                         ) : null}
                         {workspaceStopped ? null : workspaceVersions.dialogs}
-                        {conflictReviewOpen ? (
+                        {dialog.conflictReview ? (
                           <ConflictReviewDialog
                             workspaceId={workspaceId}
                             onError={reportShellError}
@@ -12849,11 +12806,9 @@ function WorkspaceShell(props: {
                             onClose={closeConflictReview}
                           />
                         ) : null}
-                        {agentRunUndoTarget &&
-                        agentRunUndoTarget.workspaceId === workspaceId &&
-                        canUndoAgentRun ? (
+                        {agentRunUndoTarget && canUndoAgentRun ? (
                           <AgentRunUndoDialog
-                            key={`${agentRunUndoTarget.workspaceId}:${agentRunUndoTarget.kind}:${agentRunUndoTarget.agentRunId}`}
+                            key={`${agentRunUndoTarget.kind}:${agentRunUndoTarget.agentRunId}`}
                             workspaceId={workspaceId}
                             agentRunId={agentRunUndoTarget.agentRunId}
                             kind={agentRunUndoTarget.kind}
@@ -12879,7 +12834,7 @@ function WorkspaceShell(props: {
                             onError={(fallback, error, retry, identity) =>
                               reportShellError(fallback, error, retry, undefined, identity)
                             }
-                            onClose={() => setAgentRunUndoTarget(null)}
+                            onClose={() => setDialog("agentRunUndo", null)}
                           />
                         ) : null}
                         {stopAndRestore.session ? (
@@ -12923,22 +12878,19 @@ function WorkspaceShell(props: {
                             onRunsChecked={recordHistory.runsChecked}
                           />
                         ) : null}
-                        {reviewProposalId ? (
+                        {dialog.proposalReview ? (
                           <ProposalReviewDialog
                             workspaceId={workspaceId}
-                            proposalId={reviewProposalId}
+                            proposalId={dialog.proposalReview}
                             onSettled={() => void reloadShareProposals().catch(() => undefined)}
                             onClose={() => setReviewProposalId(null)}
                           />
                         ) : null}
-                        {settingsSection ? (
+                        {dialog.settings ? (
                           <Overlay
                             onClose={closeSettings}
                             // A dialog opened from Settings dims the window once, not twice.
-                            scrim={
-                              !cloudOpen &&
-                              !(liveDocumentsWorkspaceId === workspaceId && !shareView)
-                            }
+                            scrim={settingsScrim}
                           >
                             <LazyDesktopSettings
                               onMessageMember={(memberId) => {
@@ -12966,14 +12918,16 @@ function WorkspaceShell(props: {
                               sessionRecorderOn={
                                 syncStatus ? !statusSaysNoRecorder(syncStatus) : undefined
                               }
-                              initialSection={settingsSection}
+                              initialSection={dialog.settings.section}
                               onSectionChange={(section) => {
                                 if (section !== "cloud") cancelPendingShare();
                               }}
-                              {...(settingsFocus
-                                ? { focus: CUSTOMIZE_TARGETS[settingsFocus] }
+                              {...(dialog.settings.focus
+                                ? { focus: CUSTOMIZE_TARGETS[dialog.settings.focus] }
                                 : {})}
-                              {...(settingsAgent ? { openAgent: settingsAgent } : {})}
+                              {...(dialog.settings.agent
+                                ? { openAgent: dialog.settings.agent }
+                                : {})}
                               onClose={closeSettings}
                               onOpenApp={(appRoot) => {
                                 closeSettings();
@@ -12992,18 +12946,18 @@ function WorkspaceShell(props: {
                                     },
                                   }
                                 : {})}
-                              {...(liveDocumentsAvailable
+                              {...(liveDocumentsAvailable && !workspaceStopped
                                 ? {
                                     // Settings stays open under the dialog, so closing it
-                                    // returns there.
-                                    onOpenLiveDocuments: () => openLiveDocuments(workspaceId),
+                                    // returns there. A stopped workspace doesn't open it.
+                                    onOpenLiveDocuments: () => openLiveDocuments(),
                                   }
                                 : {})}
                             />
                           </Overlay>
                         ) : null}
                         {/* After Settings, so a dialog opened from Settings paints above it. */}
-                        {cloudOpen ? (
+                        {dialog.cloud ? (
                           <Overlay
                             onClose={closeCloud}
                             panelProps={dialogPanel("Sync and sharing")}
@@ -13016,13 +12970,11 @@ function WorkspaceShell(props: {
                               renew={cloudRenew}
                               onClose={closeCloud}
                               onConnected={() => {
-                                setCloudOpen(false);
-                                setCloudRetryServerUrl("");
+                                setDialog("cloud", null);
                                 const statusPromise = refreshCloudStatus();
                                 // A renewed sign-in resumes sync by itself: nothing in Settings
                                 // is left to do.
                                 if (cloudRenew) {
-                                  setCloudRenew(false);
                                   if (settingsSection !== "cloud") {
                                     settlePendingShareOnCloseRef.current(statusPromise);
                                   }
@@ -13033,11 +12985,11 @@ function WorkspaceShell(props: {
                               onConnectionError={
                                 cloudRenew ? reportRenewalError : reportConnectionError
                               }
-                              initialServerUrl={cloudRetryServerUrl}
+                              initialServerUrl={dialog.cloud.serverUrl}
                             />
                           </Overlay>
                         ) : null}
-                        {liveDocumentsWorkspaceId === workspaceId && !shareView ? (
+                        {dialog.liveDocuments ? (
                           <LiveDocumentsDialog
                             workspaceId={workspaceId}
                             load={loadLiveDocuments}
@@ -13054,14 +13006,14 @@ function WorkspaceShell(props: {
                             readKeptEdits={readKeptEdits}
                             makeCopy={makeLiveCopy}
                             setAside={saveOnlyLiveDocuments(syncStatus?.ownerLiveQuarantines ?? [])}
-                            {...(liveDocumentsReveal === null
+                            {...(dialog.liveDocuments.reveal === null
                               ? {}
-                              : { reveal: liveDocumentsReveal })}
-                            onClose={() => setLiveDocumentsWorkspaceId(null)}
+                              : { reveal: dialog.liveDocuments.reveal })}
+                            onClose={() => setDialog("liveDocuments", null)}
                           />
                         ) : null}
                         {shareTarget ? (
-                          <Overlay onClose={() => setShareTarget(null)}>
+                          <Overlay onClose={() => setDialog("share", null)}>
                             <PreloadableFallback
                               fallback={
                                 // The share dialog's own card and X, so the dialog lands in its place.
@@ -13070,7 +13022,7 @@ function WorkspaceShell(props: {
                                   <IconButton
                                     aria-label="Close"
                                     title="Close"
-                                    onClick={() => setShareTarget(null)}
+                                    onClick={() => setDialog("share", null)}
                                     className="absolute right-5 top-5"
                                   >
                                     <X size={13} aria-hidden />
@@ -13081,7 +13033,7 @@ function WorkspaceShell(props: {
                               <LazyRelayShareDialog
                                 workspaceId={workspaceId}
                                 target={shareTarget}
-                                onClose={() => setShareTarget(null)}
+                                onClose={() => setDialog("share", null)}
                                 onStartSetup={() => {
                                   pendingShareTokenRef.current += 1;
                                   setPendingShareResume({ workspaceId, target: shareTarget });
@@ -13144,11 +13096,11 @@ function WorkspaceShell(props: {
                             onReopen={() => reopenAppReview(review)}
                           />
                         ))}
-                        {creatingSidebarGroup === workspaceId ? (
+                        {dialog.newGroup ? (
                           <NewGroupDialog
                             onCreate={createSidebarGroup}
                             access={loadSidebarNewGroupAccess}
-                            onClose={() => setCreatingSidebarGroup(null)}
+                            onClose={() => setDialog("newGroup", null)}
                           />
                         ) : null}
                         {handoffStatus.status !== "idle" ? (
@@ -13169,7 +13121,7 @@ function WorkspaceShell(props: {
                                     onRetryChats: retryHandoffInChats,
                                   })}
                               onConnectionError={reportConnectionError}
-                              {...(shareView
+                              {...(shareView || workspaceStopped
                                 ? {}
                                 : {
                                     mountInto: {
@@ -13204,7 +13156,7 @@ function WorkspaceShell(props: {
                               }}
                               onBack={() => setOpenShare(null)}
                               onConnectionError={reportConnectionError}
-                              {...(shareView
+                              {...(shareView || workspaceStopped
                                 ? {}
                                 : {
                                     mountInto: {

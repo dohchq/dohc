@@ -20,7 +20,8 @@ export function ShellTitlebar(props: {
   setOpenShare: (share: "blank") => void;
   // A joined workspace's level, for the workspace menu.
   level?: string;
-  setQuickOpenOpen: (open: boolean) => void;
+  // Go to…, absent while the workspace is stopped.
+  onQuickOpen?: () => void;
   syncStatus: SyncStatusResult | null;
   failedSaves: number;
   // A joined workspace whose account is not the one signed in.
@@ -41,7 +42,6 @@ export function ShellTitlebar(props: {
   const {
     manageWorkspaces,
     setOpenShare,
-    setQuickOpenOpen,
     syncStatus,
     failedSaves,
     showWorkbenchMenu,
@@ -57,7 +57,7 @@ export function ShellTitlebar(props: {
       onOpenShare={() => setOpenShare("blank")}
       level={props.level}
       onManageWorkspaces={props.onManageWorkspaces ? manageWorkspaces : undefined}
-      onQuickOpen={() => setQuickOpenOpen(true)}
+      onQuickOpen={props.onQuickOpen}
       version={props.version}
       workspaceStatus={
         <>
