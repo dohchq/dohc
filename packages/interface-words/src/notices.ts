@@ -177,6 +177,8 @@ export const chatWords = {
   unreadableMessage: "dohc could not read this message.",
   copyMessage: "Copy message",
   copyText: "Copy text",
+  /** Copies a fenced code block's source in chat. */
+  copyCode: "Copy code",
   discard: "Discard",
   discardTitle: "Discard this message?",
   /** Discard deletes the phone's copy only. The server may already have it. */
