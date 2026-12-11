@@ -492,7 +492,13 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
                               {dataset.tables
                                 .find((table) => table.tableId === field.relation?.tableId)
                                 ?.fields.filter((label) =>
-                                  ["text", "number", "select"].includes(label.type),
+                                  // Row rules give choices a generated read: it searches text and select, and needs a label.
+                                  dataset.operations.some(
+                                    (operation) => operation.rowFilter || operation.rowStamp,
+                                  )
+                                    ? (label.type === "text" || label.type === "select") &&
+                                      label.required
+                                    : ["text", "number", "select"].includes(label.type),
                                 )
                                 .map((label) => (
                                   <option key={label.fieldId} value={label.fieldId}>

@@ -192,7 +192,7 @@ Add one to an action in `dataset.json`:
 - The owner and automations reach every record. Records they create belong to no one.
 - Another person's record is refused as `not_found`, as if it didn't exist. A unique field or a related record can still show that a value is taken.
 - Row rules run only in dohc's generated actions. A Collection with its own operation source or a custom action can't have them.
-- Forms don't sign visitors in, so a form can't use an action with a `caller.id` rule. Public choices for a related-record field need a required label field.
+- Forms don't sign visitors in, so a form can't use an action with a `caller.id` rule. Public choices for a related-record field need a required text or select label.
 - Changing a rule changes who can reach records, so each app using the action needs approval again. The Fields dialog doesn't change a field a rule uses.
 
 ## Write custom rules

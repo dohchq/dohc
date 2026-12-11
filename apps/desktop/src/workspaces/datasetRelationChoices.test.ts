@@ -166,6 +166,14 @@ describe("public relation choice source", () => {
     const ruled = structuredClone(definition);
     const label = ruled.tables[0]!.fields[1]!;
     if (label.type !== "button") label.required = true;
+    ruled.tables[0]!.fields.push({
+      fieldId: id(12),
+      name: "Rank",
+      sqlColumn: "rank",
+      type: "number",
+      required: true,
+      unique: false,
+    });
     ruled.tables[1]!.fields.push({
       fieldId: id(10),
       name: "Placed by",
@@ -198,9 +206,11 @@ describe("public relation choice source", () => {
       tableId: id(6),
       fieldId: id(8),
     };
-    expect(() => generateDatasetRelationChoices({ ...input, labelFieldId: id(5) })).toThrow(
-      "public label must be a required field",
-    );
+    // An optional label can be empty, and the generated read can't search a number.
+    for (const labelFieldId of [id(5), id(12)])
+      expect(() => generateDatasetRelationChoices({ ...input, labelFieldId })).toThrow(
+        "public label must be a required text or select field",
+      );
     const next = generateDatasetRelationChoices({ ...input, labelFieldId: id(4) });
     describeDatasetRevision({
       definition: next.definition,
@@ -211,7 +221,12 @@ describe("public relation choice source", () => {
     const db = new DatabaseSync(":memory:");
     db.exec(next.schemaSql);
     try {
-      db.prepare("INSERT INTO products(id,label,private) VALUES(?,?,?)").run("a", "Alpha", "x");
+      db.prepare("INSERT INTO products(id,label,private,rank) VALUES(?,?,?,?)").run(
+        "a",
+        "Alpha",
+        "x",
+        1,
+      );
       const sandbox = {} as {
         operations?: Record<string, (ctx: unknown, input: unknown) => unknown>;
       };

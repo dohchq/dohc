@@ -51,11 +51,12 @@ export function generateDatasetRelationChoices(input: {
   );
   const parsed = parseDatasetDefinition(definition);
   const quote = (value: string) => `"${value}"`;
-  // Row rules need dohc's generated source, so their Collection gets a generated read, which returns empty labels as null.
+  // Row rules need dohc's generated source, so their Collection gets a generated read.
+  // It returns empty labels as null and searches only text and select fields.
   const ruled = parsed.operations.some((operation) => operation.rowFilter || operation.rowStamp);
-  if (ruled && !label.required)
+  if (ruled && (!label.required || label.type === "number"))
     throw Error(
-      "This Collection keeps each person's records separate, so its public label must be a required field.",
+      "This Collection keeps each person's records separate, so its public label must be a required text or select field.",
     );
   const operationSource = ruled
     ? generateDatasetOperations(parsed)

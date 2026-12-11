@@ -177,6 +177,42 @@ describe("CreateDatasetFormDialog", () => {
       { fieldId: id(5), operationId: id(8), labelFieldId: id(4) },
     ]);
   });
+  it("offers only required text or select public labels on a Collection with row rules", () => {
+    const description = dataset();
+    const table = description.tables[0]!;
+    table.fields[2] = {
+      ...datasetColumnFields(table)[2]!,
+      type: "relation",
+      relation: { datasetId: id(1), tableId: id(2), fieldId: id(3), many: false },
+    };
+    const labels = () => {
+      fireEvent.click(screen.getByLabelText("Note"));
+      return [...(screen.getByLabelText("Public label for Note") as HTMLSelectElement).options].map(
+        (option) => option.text,
+      );
+    };
+    table.fields.push(
+      { fieldId: id(10), name: "Placed by", type: "text", required: false, unique: false },
+      { fieldId: id(11), name: "Rank", type: "number", required: true, unique: false },
+    );
+    const onPrepareChoices = vi.fn<NonNullable<CreateDatasetFormDialogProps["onPrepareChoices"]>>();
+    const { unmount } = setup({ dataset: description, onPrepareChoices });
+    expect(labels()).toEqual(["Choose a label", "Record ID", "Name", "Placed by", "Rank"]);
+    unmount();
+    description.operations.push({
+      operationId: id(8),
+      name: "mine",
+      label: "My records",
+      tableId: id(2),
+      kind: "read",
+      access: "link",
+      readOnly: true,
+      fieldIds: [id(3), id(4)],
+      rowFilter: { fieldId: id(10), equals: "caller.id" },
+    });
+    setup({ dataset: description, onPrepareChoices });
+    expect(labels()).toEqual(["Choose a label", "Record ID", "Name"]);
+  });
   it("aborts stale work and drops its error after workspace changes", async () => {
     const pending = deferred<void>();
     const onCreate = vi.fn<CreateDatasetFormDialogProps["onCreate"]>(() => pending.promise);
