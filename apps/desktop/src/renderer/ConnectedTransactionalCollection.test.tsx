@@ -1278,8 +1278,9 @@ describe("a dataset table's ⚡ panel", () => {
         onAutomationFocused={onAutomationFocused}
       />,
     );
-    const panel = await screen.findByTestId("collection-automations-panel");
-    expect(await within(panel).findByRole("button", { name: "Back to automations" })).toBeTruthy();
+    // The panel opens on the automation's runs, past the note shown while dohc finds the folder.
+    expect(await screen.findByRole("button", { name: "Back to automations" })).toBeTruthy();
+    const panel = screen.getByTestId("collection-automations-panel");
     expect(within(panel).getByText("Close paid")).toBeTruthy();
     expect(onAutomationFocused).toHaveBeenCalledOnce();
   });
