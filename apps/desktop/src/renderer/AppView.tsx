@@ -39,7 +39,10 @@ export const APP_DOWNLOAD_BLOCKED =
   "Apps in dohc cannot save files. Download it from your browser.";
 const BROWSER_OPEN_FAILED = "dohc could not open this app in your browser.";
 const LIVE_RELOAD_FAILED = "dohc could not turn on live reload.";
-type LiveIssue = { kind: "error"; message: string } | { kind: "review" };
+export const LIVE_BUILD_FAILED =
+  "dohc could not build your change. The tab shows the last version that built.";
+export const LIVE_CRASHED = "Your change stopped the app as it started. Save a fix to reload it.";
+type LiveIssue = { kind: "error" | "crashed"; message: string } | { kind: "review" };
 // A load the app replaced before it finished, such as a second click.
 const LOAD_ABORTED = -3;
 
@@ -351,7 +354,7 @@ export function useAppView(options: {
         });
       } else if (event.kind === "app-crashed") {
         // Under live reload the next save relaunches the app, so the crash shows as that save's issue.
-        if (liveReloadOn.current) setLiveIssue({ kind: "error", message: event.message });
+        if (liveReloadOn.current) setLiveIssue({ kind: "crashed", message: event.message });
         else fail(APP_CRASHED, undefined, [["Error", event.message]]);
       } else if (event.kind === "live-reloaded") {
         setLiveIssue(null);
@@ -602,7 +605,7 @@ export function AppViewBody(props: { view: AppView; onReview: () => void }) {
             </>
           ) : (
             <div className="min-w-0 flex-1">
-              <p>dohc could not build your change. The tab shows the last version that built.</p>
+              <p>{view.liveIssue.kind === "crashed" ? LIVE_CRASHED : LIVE_BUILD_FAILED}</p>
               <pre className="mt-1 max-h-32 overflow-auto font-mono whitespace-pre-wrap text-subtle select-text">
                 {view.liveIssue.message}
               </pre>
