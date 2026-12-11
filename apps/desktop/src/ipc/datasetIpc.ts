@@ -226,11 +226,13 @@ export function createDatasetHandler<
   collectionRulesChanged?(workspaceId: string, datasetId: string): void;
   /** Names Collection History's people and agents for the desktop. The owner CLI keeps raw actors. */
   historyPeople?(caller: Caller, workspace: W): Omit<CollectionHistoryNames, "app">;
+  /** What a later request's caller must match, for Cancel and a prepared change: the caller itself by default. */
+  callerKey?(caller: Caller): unknown;
 }) {
   const migrations = new Map<
     string,
     {
-      caller: Caller;
+      caller: unknown;
       workspaceId: string;
       signal: AbortSignal;
       scope?: string;
@@ -242,7 +244,7 @@ export function createDatasetHandler<
   >();
   const invocations = new Map<
     string,
-    { caller: Caller; workspaceId: string; controller: AbortController }
+    { caller: unknown; workspaceId: string; controller: AbortController }
   >();
   let preparingMigrations = 0;
   /**
@@ -252,10 +254,11 @@ export function createDatasetHandler<
    */
   return async (caller: Caller, raw: unknown, agent: LocalDatasetAgent | null = null) => {
     const request = DesktopDatasetRequest.parse(raw);
+    const key = dependencies.callerKey ? dependencies.callerKey(caller) : caller;
     if (request.action === "cancelInvoke") {
       // A dialog can unmount after its window switches workspaces. Only signal a request this sender registered.
       const running = invocations.get(request.invocationId);
-      if (running && running.caller === caller && running.workspaceId === request.workspaceId) {
+      if (running && running.caller === key && running.workspaceId === request.workspaceId) {
         running.controller.abort(
           new Error(
             "dohc could not confirm whether this action finished. Try again with the same idempotencyKey.",
@@ -266,7 +269,7 @@ export function createDatasetHandler<
     }
     const invocationId = request.action === "invoke" ? request.invocationId : undefined;
     const invocation = invocationId
-      ? { caller, workspaceId: request.workspaceId, controller: new AbortController() }
+      ? { caller: key, workspaceId: request.workspaceId, controller: new AbortController() }
       : undefined;
     if (invocationId && invocation) {
       if (invocations.has(invocationId))
@@ -940,7 +943,7 @@ export function createDatasetHandler<
             const pending = migrations.get(input.preparationId);
             if (
               !pending ||
-              pending.caller !== caller ||
+              pending.caller !== key ||
               pending.workspaceId !== input.workspaceId ||
               pending.signal !== operation.signal ||
               pending.scope !== operation.scope ||
@@ -1039,7 +1042,7 @@ export function createDatasetHandler<
               const timer = setTimeout(expire, Math.max(0, prepared.expiresAtMs - Date.now()));
               timer.unref();
               migrations.set(prepared.preparationId, {
-                caller,
+                caller: key,
                 workspaceId: input.workspaceId,
                 signal: operation.signal,
                 scope: operation.scope,

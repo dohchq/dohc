@@ -210,7 +210,6 @@ import {
   localDatasetStoreId,
   readLocalAppApprovals,
   reconcileExistingLocalCollectionApps,
-  type LocalDatasetAgent,
   type LocalDatasetHost,
 } from "./workspaces/localDatasetHost";
 import { finalizeWorkSummary } from "./workspaces/workSummary";
@@ -260,12 +259,7 @@ import { createRemoteDatasetReplicaSource } from "./workspaces/remoteDatasetRepl
 import { createDatasetHandler } from "./ipc/datasetIpc";
 import { numberMarks } from "@dohc/workspace-contracts/typed-number";
 import { datasetOperations } from "./ipc/datasetOperations";
-import {
-  type DatasetPlace,
-  type DatasetRequest,
-  type DatasetResult,
-  runDesktopDataset,
-} from "@dohc/cli/dataset";
+import { type DatasetPlace, runDesktopDataset } from "@dohc/cli/dataset";
 import { createHash } from "node:crypto";
 import {
   createDatasetSources,
@@ -292,10 +286,6 @@ import {
   registerOwnerAppResponsesIpc,
   createOwnerAppResponsesHandler,
 } from "./ipc/ownerAppResponsesIpc";
-import type {
-  OwnerAppPublicationRequest,
-  OwnerAppPublicationResult,
-} from "@dohc/cli/app-publication";
 import {
   createInstalledAppCompiler,
   thisComputerAppCompilerRefusal,
@@ -3223,6 +3213,21 @@ function withPhysicalWorkspaceOperation<Result>(
   work: (operation: DesktopWorkspaceOperation) => Result | Promise<Result>,
 ): Promise<Result> {
   return workspaceAuthorities.withOperation(workspaceId, work);
+}
+
+// An agent's call into Collections, app publication or app responses: the
+// operation the socket admitted it to, and the key its pending work goes by.
+type AgentCaller = { readonly key: string; readonly operation: DesktopWorkspaceOperation };
+
+// An agent's call runs in its admitted operation, never in another workspace.
+async function inAdmittedOperation<Result>(
+  caller: AgentCaller,
+  workspaceId: string,
+  work: (operation: DesktopWorkspaceOperation) => Promise<Result>,
+): Promise<Result> {
+  if (caller.operation.workspace.workspaceId !== workspaceId)
+    throw new Error("This workspace changed while this ran. Try again.");
+  return work(caller.operation);
 }
 
 type DesktopRendererWorkspaceOperation = ExactRendererWorkspaceOperation<
@@ -7694,31 +7699,6 @@ async function stopAllSitePreviews(): Promise<void> {
   );
 }
 
-let describeDatasetForCli:
-  | ((workspaceId: string, datasetId: string) => ReturnType<typeof describeAutomationDataset>)
-  | undefined;
-let datasetForCli:
-  | ((input: DatasetRequest, agent: LocalDatasetAgent | null) => Promise<DatasetResult>)
-  | undefined;
-// A window's press path; the CLI's presses take it too.
-let pressNamedForCli:
-  | ReturnType<
-      typeof registerAutomationButtonsIpc<
-        WebContents,
-        IpcMainInvokeEvent,
-        DesktopWorkspaceOperation
-      >
-    >["pressNamed"]
-  | undefined;
-let inspectNamedForCli:
-  | ReturnType<
-      typeof registerAutomationButtonsIpc<
-        WebContents,
-        IpcMainInvokeEvent,
-        DesktopWorkspaceOperation
-      >
-    >["inspectNamed"]
-  | undefined;
 const activeDatasetHosts = new Set<Promise<LocalDatasetHost>>();
 const activeDatasetHostsByWorkspace = new Map<string, LocalDatasetHost>();
 // Each workspace attachment's local dataset host, opened on first use and
@@ -8517,31 +8497,6 @@ function resumeShareMoves(workspace: EngineWorkspace): Promise<void> | undefined
   if (entry?.remote && !shareViewIsPresent(entry.shareView))
     return workspaceShareMoves?.resume(workspace).catch(() => undefined);
 }
-let ownerAppPublicationForCli:
-  | ((
-      input: OwnerAppPublicationRequest,
-      agent: import("@dohc/security-contract/approval-provenance").ApprovalAgent | null,
-    ) => Promise<OwnerAppPublicationResult>)
-  | undefined;
-let ownerAppResponsesForCli:
-  | ((
-      input: import("@dohc/cli/app-responses").OwnerAppResponsesRequest,
-      author: MomentWriteAuthor | undefined,
-    ) => Promise<import("@dohc/cli/app-responses").OwnerAppResponsesResult>)
-  | undefined;
-let ownerLiveStopAgainForCli:
-  | ((
-      operation: DesktopWorkspaceOperation,
-      kept: { path: string } & import("./ipc/relaySharesIpc").OwnerLiveStopAgain,
-    ) => Promise<import("./ipc/bridgeContract").StopOwnerLiveDocumentResult>)
-  | undefined;
-let ownerLiveDocumentsForCli:
-  | NonNullable<
-      Parameters<
-        typeof createDesktopCliServer<DesktopWorkspaceOperation["state"]>
-      >[0]["ownerLiveDocuments"]
-    >
-  | undefined;
 const shareCopyReader = createShareCopyReader<RegistryEntry>({
   remoteForWorkspace,
   currentCredentialGeneration: () => credentialCacheGeneration,
@@ -8661,10 +8616,6 @@ const moveAcceptedEdits = createMoveAcceptedEditsGuard({
 // Settings › Agents shows an agent you run as listening while it holds a chat wait.
 const agentWaits = createAgentWaits((agentIds) => windowEmit.agentsListening({ agentIds }));
 
-const liveDocumentsForCli = () => {
-  if (!ownerLiveDocumentsForCli) throw new Error("Live editing is not ready. Try again.");
-  return ownerLiveDocumentsForCli;
-};
 // An admin's New group in a joined workspace, for the app and for agents.
 const createJoinedWorkspaceGroup = createJoinedWorkspaceGroupAction<CloudSessionCredentials>({
   credentials: async () => {
@@ -8756,7 +8707,23 @@ const declaredReads: DeclaredReadHandlers<DesktopWorkspaceOperation, WebContents
   memberAppInspect: (operation, input) => memberApps.inspect(operation, input),
   memberAppSource: (operation, input) => memberApps.source(operation, input),
 };
-const { startDesktopCliServer } = createDesktopCliServer({
+type CliOptions = Parameters<typeof createDesktopCliServer<DesktopWorkspaceOperation["state"]>>[0];
+type ButtonsIpc = ReturnType<
+  typeof registerAutomationButtonsIpc<WebContents, IpcMainInvokeEvent, DesktopWorkspaceOperation>
+>;
+// The agent door's actions. registerIpcHandlers builds them beside the
+// window's, and the CLI starts with them.
+type AgentDoors = Pick<ButtonsIpc, "pressNamed" | "inspectNamed"> &
+  Required<Pick<CliOptions, "dataset" | "ownerAppPublication" | "ownerAppResponses">> & {
+    describeDataset(
+      workspaceId: string,
+      datasetId: string,
+    ): ReturnType<typeof describeAutomationDataset>;
+    ownerLiveDocuments: NonNullable<CliOptions["ownerLiveDocuments"]>;
+    ownerLiveStopAgain: NonNullable<CliOptions["ownerLiveRecovery"]>["stopAgain"];
+  };
+const agentDoors = Promise.withResolvers<AgentDoors>();
+const cliOptions = (doors: AgentDoors): CliOptions => ({
   accountReadOwner: async (workspace, store, threadId) => {
     await warmCredentialCache();
     return await accountReadReplicationOwner({
@@ -8819,17 +8786,10 @@ const { startDesktopCliServer } = createDesktopCliServer({
       ownerLive.saveOwnerLiveRecoveryCopy(workspace, path, incident),
     retry: (workspace, objectId, incident) =>
       ownerLive.retryOwnerLiveQuarantine(workspace, objectId, incident),
-    stopAgain: (operation, kept) => {
-      if (!ownerLiveStopAgainForCli) throw new Error("Live editing is not ready. Try again.");
-      return ownerLiveStopAgainForCli(operation, kept);
-    },
+    stopAgain: doors.ownerLiveStopAgain,
   },
   // Live documents' list, Stop and Resume, as the dialog runs them.
-  ownerLiveDocuments: {
-    list: (operation, input) => liveDocumentsForCli().list(operation, input),
-    stop: (operation, input) => liveDocumentsForCli().stop(operation, input),
-    resume: (operation, input) => liveDocumentsForCli().resume(operation, input),
-  },
+  ownerLiveDocuments: doors.ownerLiveDocuments,
   access: (workspaceId) =>
     accessCliQueries(accessOwner, (work) => withPhysicalWorkspaceOperation(workspaceId, work)),
   recordSuccess: (invocation) => usageStore?.recordSuccess(invocation),
@@ -8844,18 +8804,9 @@ const { startDesktopCliServer } = createDesktopCliServer({
     telemetry.markActive();
   },
   serverAccount: serverAccountDeletion,
-  dataset: (input, agent) => {
-    if (!datasetForCli) throw new Error("Collections are not ready. Try again.");
-    return datasetForCli(input, agent);
-  },
-  ownerAppPublication: (input, agent) => {
-    if (!ownerAppPublicationForCli) throw new Error("App publication is not ready. Try again.");
-    return ownerAppPublicationForCli(input, agent);
-  },
-  ownerAppResponses: (input, author) => {
-    if (!ownerAppResponsesForCli) throw new Error("App responses are not ready. Try again.");
-    return ownerAppResponsesForCli(input, author);
-  },
+  dataset: doors.dataset,
+  ownerAppPublication: doors.ownerAppPublication,
+  ownerAppResponses: doors.ownerAppResponses,
   // The executor calls the Automations panel's IPC makes. A CLI request
   // opened the workspace, and each call waits for its automations to load.
   automations: (workspace) => {
@@ -8902,10 +8853,7 @@ const { startDesktopCliServer } = createDesktopCliServer({
   // as renderer presses, and the executor opens before it is asked.
   buttons: (workspace) => ({
     inspect: async (input, by) => {
-      if (!inspectNamedForCli || !describeDatasetForCli)
-        throw new Error("Buttons are not ready. Try again.");
-      const describe = describeDatasetForCli;
-      return inspectNamedForCli(input, {
+      return doors.inspectNamed(input, {
         by,
         withOperation: (work) =>
           withPhysicalWorkspaceOperation(workspace.workspaceId, async (operation) => {
@@ -8913,16 +8861,13 @@ const { startDesktopCliServer } = createDesktopCliServer({
               await operation.state.collectionAutomations.open();
             return work(operation);
           }),
-        describeDataset: (datasetId) => describe(workspace.workspaceId, datasetId),
+        describeDataset: (datasetId) => doors.describeDataset(workspace.workspaceId, datasetId),
         watch: () => undefined,
       });
     },
     press: async (input, by) => {
-      if (!pressNamedForCli || !describeDatasetForCli)
-        throw new Error("Buttons are not ready. Try again.");
-      const describe = describeDatasetForCli;
       let waiting: PressWaitReason | null = null;
-      const result = await pressNamedForCli(
+      const result = await doors.pressNamed(
         { ...input, workspaceId: workspace.workspaceId },
         {
           by,
@@ -8933,7 +8878,7 @@ const { startDesktopCliServer } = createDesktopCliServer({
                 await operation.state.collectionAutomations.open();
               return await work(operation);
             }),
-          describeDataset: (datasetId) => describe(workspace.workspaceId, datasetId),
+          describeDataset: (datasetId) => doors.describeDataset(workspace.workspaceId, datasetId),
           // No window hears how the run settles; the caller follows it in run history.
           watch: (_claimId, reason) => {
             waiting = reason;
@@ -10289,7 +10234,7 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
             window.hookWindowMessage(WM_TIMECHANGE, () => automationScheduler.wake());
           });
         }
-        registerIpcHandlers();
+        agentDoors.resolve(registerIpcHandlers());
         // Serve workspace file bytes for dohc-file://<workspaceId>/<relpath>.
         // Registered before the window so its first image can already load.
         const workspaceFiles = createWorkspaceFileProtocol({
@@ -10316,7 +10261,8 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
       },
     },
     services: {
-      startCli: startDesktopCliServer,
+      startCli: async () =>
+        createDesktopCliServer(cliOptions(await agentDoors.promise)).startDesktopCliServer(),
       reportCliFailure: (error) => console.error("[desktop] CLI server failed to start:", error),
       dispatch: {
         start: () =>
@@ -10923,7 +10869,7 @@ const workspaceChatLinks = createChatLinksReader({
   },
 });
 
-function registerIpcHandlers(): void {
+function registerIpcHandlers(): AgentDoors {
   registerWorkspaceFolderNameIpc(operationBoundary, workspaceRootApproval.usableRoot);
   registerSystemMotionIpc(operationBoundary, () => systemPreferences.getAnimationSettings());
   registerSystemPrivacySettingsIpc(operationBoundary, process.platform, (url) =>
@@ -11727,7 +11673,7 @@ function registerIpcHandlers(): void {
     DesktopWorkspaceOperation["workspace"],
     DesktopWorkspaceOperation
   >(ownerLiveDocumentDependencies);
-  ownerLiveStopAgainForCli = async (operation, kept) => {
+  const agentLiveStopAgain: AgentDoors["ownerLiveStopAgain"] = async (operation, kept) => {
     const result = await agentOwnerLiveDocuments.stop(
       { workspaceId: operation.workspace.workspaceId, path: kept.path, again: kept },
       operation,
@@ -11738,7 +11684,7 @@ function registerIpcHandlers(): void {
     });
     return result;
   };
-  ownerLiveDocumentsForCli = {
+  const agentLiveDocuments: AgentDoors["ownerLiveDocuments"] = {
     list: (operation, input) => agentOwnerLiveDocuments.list(input, operation),
     stop: (operation, input) =>
       stopNamedOwnerLiveDocument(
@@ -12341,13 +12287,13 @@ function registerIpcHandlers(): void {
     },
   });
   const cliDataset = createDatasetHandler<
-    string,
+    AgentCaller,
     DesktopRendererWorkspaceOperation["workspace"],
     WorkspaceAuthorityOperation<RegistryEntry, DesktopWorkspaceAuthorityState>
   >({
     ...datasetDependencies,
-    withWorkspaceOperation: (_caller, workspaceId, work) =>
-      workspaceAuthorities.withOperation(workspaceId, work),
+    withWorkspaceOperation: inAdmittedOperation,
+    callerKey: (caller) => caller.key,
     exportArchive: async (workspace, input, signal, authorize) => {
       if (!input.savePath) throw new Error("Choose an absolute recovery export path.");
       return exportDatasetArchive(
@@ -12360,8 +12306,10 @@ function registerIpcHandlers(): void {
       );
     },
   });
-  datasetForCli = (input, agent) =>
-    runDesktopDataset(input, (request) => cliDataset(input.workspaceId, request, agent));
+  const agentDataset: AgentDoors["dataset"] = (operation, input, agent) =>
+    runDesktopDataset(input, (request) =>
+      cliDataset({ key: operation.workspace.workspaceId, operation }, request, agent),
+    );
   // Buttons read a Collection whose move hasn't finished from this computer, so reading them never resumes a stopped move.
   const buttonDatasetDependencies = {
     namedDataForWorkspace: datasetDependencies.namedDataForWorkspace,
@@ -12370,7 +12318,7 @@ function registerIpcHandlers(): void {
       signal: AbortSignal,
     ) => datasetDependencies.dataForWorkspace(workspace, signal, movedTransfer),
   };
-  describeDatasetForCli = (workspaceId, datasetId) =>
+  const agentDescribeDataset: AgentDoors["describeDataset"] = (workspaceId, datasetId) =>
     withPhysicalWorkspaceOperation(workspaceId, (operation) =>
       describeAutomationDataset(operation, datasetId, buttonDatasetDependencies),
     );
@@ -12833,7 +12781,7 @@ function registerIpcHandlers(): void {
     resolveDatasetArtifacts,
   });
   const cliOwnerPublication = createOwnerAppPublicationHandler<
-    string,
+    AgentCaller,
     DesktopRendererWorkspaceOperation["workspace"],
     WorkspaceAuthorityOperation<RegistryEntry, DesktopWorkspaceAuthorityState>
   >({
@@ -12843,12 +12791,11 @@ function registerIpcHandlers(): void {
     sharedVerifyFrontend,
     resolveDatasetRevision,
     resolveDatasetArtifacts,
-    callerKey: localOwnerCliCaller,
-    withWorkspaceOperation: (_caller, workspaceId, work) =>
-      workspaceAuthorities.withOperation(workspaceId, work),
+    callerKey: (caller) => localOwnerCliCaller(caller.key),
+    withWorkspaceOperation: inAdmittedOperation,
   });
-  ownerAppPublicationForCli = (input, agent) =>
-    cliOwnerPublication(input.workspaceId, input, agent);
+  const agentAppPublication: AgentDoors["ownerAppPublication"] = (operation, input, agent) =>
+    cliOwnerPublication({ key: operation.workspace.workspaceId, operation }, input, agent);
   workspaceShareMoves = createWorkspaceShareMoves(
     (target, move) =>
       withPhysicalWorkspaceOperation(target.workspaceId, async (operation) => {
@@ -12859,7 +12806,7 @@ function registerIpcHandlers(): void {
         )
           throw new Error("The workspace for this shared app move changed.");
         const changed = await cliOwnerPublication.follow(
-          `share-move:${workspace.workspaceId}`,
+          { key: `share-move:${workspace.workspaceId}`, operation },
           workspace.workspaceId,
           move,
           {
@@ -12983,17 +12930,17 @@ function registerIpcHandlers(): void {
   >[0];
   registerOwnerAppResponsesIpc(ownerResponseDependencies);
   const cliOwnerResponses = createOwnerAppResponsesHandler<
-    string,
+    AgentCaller,
     DesktopRendererWorkspaceOperation["workspace"],
     WorkspaceAuthorityOperation<RegistryEntry, DesktopWorkspaceAuthorityState>
   >({
     ...ownerResponseDependencies,
-    withWorkspaceOperation: (_caller, workspaceId, work) =>
-      workspaceAuthorities.withOperation(workspaceId, work),
+    withWorkspaceOperation: inAdmittedOperation,
     // The socket names the agent a removal is, with its run and depth.
     undoAcceptedResponse,
   });
-  ownerAppResponsesForCli = (input, author) => cliOwnerResponses(input.workspaceId, input, author);
+  const agentAppResponses: AgentDoors["ownerAppResponses"] = (operation, input, author) =>
+    cliOwnerResponses({ key: operation.workspace.workspaceId, operation }, input, author);
   const { handlers: sharedChannelHandlers } = createSharedChannelsIpc<
     DesktopRendererWorkspaceOperation["workspace"],
     DesktopRendererWorkspaceOperation
@@ -13216,9 +13163,7 @@ function registerIpcHandlers(): void {
     },
     pressWindows,
   });
-  pressNamedForCli = buttonsIpc.pressNamed;
   clearButtonInspections = buttonsIpc.clearInspections;
-  inspectNamedForCli = buttonsIpc.inspectNamed;
 
   const setAsideDrafts = setAsideDraftFiles(join(stateDir(), "set-aside-drafts"), (change) => {
     for (const window of BrowserWindow.getAllWindows())
@@ -14384,6 +14329,16 @@ function registerIpcHandlers(): void {
   windowIpc.registerQuitAndMarks();
 
   desktopChatBookmarks.start();
+  return {
+    dataset: agentDataset,
+    describeDataset: agentDescribeDataset,
+    pressNamed: buttonsIpc.pressNamed,
+    inspectNamed: buttonsIpc.inspectNamed,
+    ownerAppPublication: agentAppPublication,
+    ownerAppResponses: agentAppResponses,
+    ownerLiveDocuments: agentLiveDocuments,
+    ownerLiveStopAgain: agentLiveStopAgain,
+  };
 }
 
 // These identities must be set before ready so Windows taskbar grouping and

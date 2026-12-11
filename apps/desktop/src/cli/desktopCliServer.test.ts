@@ -551,6 +551,69 @@ describe("desktop CLI workspace context", () => {
     expect(f.dependencies.stopWorkspaceSync).toHaveBeenCalledOnce();
   });
 
+  // Collections, app publication and app responses run in the operation the
+  // call was admitted to, not in one leased again by the workspace id.
+  it("runs Collections, app publication and app responses in the attachment the call was admitted to", async () => {
+    const f = fixture();
+    const signals: AbortSignal[] = [];
+    f.dependencies.dataset = vi.fn<NonNullable<Dependencies["dataset"]>>(async (operation) => {
+      signals.push(operation.signal);
+      return {} as never;
+    });
+    f.dependencies.ownerAppPublication = vi.fn<NonNullable<Dependencies["ownerAppPublication"]>>(
+      async (operation) => {
+        signals.push(operation.signal);
+        return {} as never;
+      },
+    );
+    f.dependencies.ownerAppResponses = vi.fn<NonNullable<Dependencies["ownerAppResponses"]>>(
+      async (operation) => {
+        signals.push(operation.signal);
+        return { action: "undo", items: [], nextCursor: null };
+      },
+    );
+    const context = await f.create().openCliWorkspace(f.workspace);
+    const publication = { action: "list" as const, workspaceId: "workspace", appRoot: "apps/one" };
+    const responses = {
+      action: "undo" as const,
+      workspaceId: "workspace",
+      grantId: "g",
+      limit: 100,
+      operationId: "op-1",
+    };
+    await context.dataset!({ action: "list", workspaceId: "workspace" }, null);
+    await context.appPublication!(publication);
+    // An agent's removal names the agent, its run and its depth.
+    await context.ownerAppResponses!(responses, {
+      actorOriginId: "codex",
+      attribution: { actorKind: "agent", onBehalfOf: "person", depth: 1, agentRunId: "run-1" },
+    });
+    expect(signals).toHaveLength(3);
+    for (const signal of signals) expect(signal).toBe(context.signal);
+    expect(f.dependencies.ownerAppResponses).toHaveBeenLastCalledWith(
+      expect.objectContaining({ signal: context.signal }),
+      responses,
+      { kind: "agent", agentId: "codex", onBehalfOf: "person", agentRunId: "run-1", depth: 1 },
+    );
+    // The person's own removal names no author.
+    await context.ownerAppResponses!(responses, null);
+    expect(f.dependencies.ownerAppResponses).toHaveBeenLastCalledWith(
+      expect.objectContaining({ signal: context.signal }),
+      responses,
+      undefined,
+    );
+    // Another workspace's request, and a retired attachment, reach none of them.
+    await expect(context.dataset!({ action: "list", workspaceId: "other" }, null)).rejects.toThrow(
+      "This workspace changed while this ran. Try again.",
+    );
+    await f.authorities.invalidate("workspace");
+    await expect(context.appPublication!(publication)).rejects.toThrow(
+      "This workspace changed while this ran. Try again.",
+    );
+    expect(f.dependencies.dataset).toHaveBeenCalledOnce();
+    expect(f.dependencies.ownerAppPublication).toHaveBeenCalledOnce();
+  });
+
   // A joined copy the engine closed for its access answers the CLI in words,
   // not with the engine's refusal code.
 

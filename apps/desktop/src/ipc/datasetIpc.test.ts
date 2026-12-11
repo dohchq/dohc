@@ -35,6 +35,7 @@ function fixture(
     | "withMainVersionLock"
     | "governanceForWorkspace"
     | "writeSharedSources"
+    | "callerKey"
   > = {},
 ) {
   const abort = new AbortController();
@@ -409,6 +410,47 @@ it("carries the agent main derived into an owner CLI invocation, and nothing of 
   for (const forged of [{ agent: { depth: 0 } }, { agentDepth: 9 }])
     await expect(f.handler("cli", { ...request, ...forged })).rejects.toThrow();
   expect(f.host.invoke).toHaveBeenCalledTimes(3);
+});
+
+it("lets Cancel stop an invocation only for a caller with the same key", async () => {
+  const invocationId = "00000000-0000-4000-8000-000000000099";
+  const invoke = {
+    action: "invoke",
+    workspaceId: "workspace",
+    datasetPath: "data/dataset.json",
+    operationId: datasetId,
+    revision: 1,
+    revisionSha256: "a".repeat(64),
+    input: {},
+    idempotencyKey: "cancel",
+    invocationId,
+  };
+  const cancel = { action: "cancelInvoke", workspaceId: "workspace", invocationId };
+  // Each agent call is a fresh caller; its key names the workspace it was admitted to.
+  for (const [extra, stopped] of [
+    [{}, false],
+    [{ callerKey: (caller: string) => caller.split(":")[0] }, true],
+  ] as const) {
+    const f = fixture(undefined, undefined, undefined, undefined, undefined, extra);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    f.host.invoke.mockImplementation(async ({ signal }) => {
+      started.resolve();
+      await Promise.race([
+        release.promise,
+        new Promise((_, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        ),
+      ]);
+      return { result: [], revision: 1, replayed: false };
+    });
+    const running = f.handler("workspace:first", invoke);
+    await started.promise;
+    await f.handler("workspace:second", cancel);
+    release.resolve();
+    if (stopped) await expect(running).rejects.toThrow("could not confirm");
+    else await expect(running).resolves.toMatchObject({ kind: "invoked" });
+  }
 });
 
 it("does not accept authority or raw SQL in an invocation", async () => {
