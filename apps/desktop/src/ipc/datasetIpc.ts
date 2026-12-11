@@ -1674,7 +1674,13 @@ export function createDatasetHandler<
             )!;
             await onMainLocked(() =>
               dependencies.createSources(operation.workspace, generated.files, operation.signal),
-            );
+            ).catch((error: unknown) => {
+              if (!(error instanceof SourceCreationConflict)) throw error;
+              throw new Error(
+                `A Collection or folder named ${datasetBaseFolder(generated.definition)} already exists. Choose another name.`,
+                { cause: error },
+              );
+            });
             current();
           } else {
             descriptorPath = input.descriptorPath;

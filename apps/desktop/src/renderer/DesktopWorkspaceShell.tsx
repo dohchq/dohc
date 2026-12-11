@@ -2178,6 +2178,7 @@ function WorkspaceShell(props: {
     rememberMomentDiffPath,
     resolveMomentDiffPath,
     resolveAppTitle,
+    resolveCollectionTitle,
   } = useTabTitles(workspaceId);
   const knownTabLabelsRef = useRef(knownTabLabels);
   knownTabLabelsRef.current = knownTabLabels;
@@ -11746,6 +11747,12 @@ function WorkspaceShell(props: {
                                                             )?.icon
                                                           }
                                                           onOpenFile={(path) => openFile(path)}
+                                                          onTitle={(title) =>
+                                                            resolveCollectionTitle(
+                                                              groupTab.path,
+                                                              title,
+                                                            )
+                                                          }
                                                           onOpenScheduleSettings={() =>
                                                             openSettings("advanced")
                                                           }

@@ -1,8 +1,5 @@
 import { useRequestSequence } from "./useRequestSequence";
-import {
-  collectionVersionError,
-  normalizeCollectionIcon,
-} from "@dohc/workspace-contracts/collection";
+import { collectionReadError, normalizeCollectionIcon } from "@dohc/workspace-contracts/collection";
 import {
   useCallback,
   useEffect,
@@ -356,13 +353,10 @@ export function CollectionPage({
         collectionPath,
       });
       if (!detailsRequest.isCurrent(request)) return;
-      const versionError = collectionVersionError(
-        result.reasons,
-        `${collectionPath}/collection.yaml`,
-      );
-      if (versionError) {
+      const readError = collectionReadError(result.reasons, `${collectionPath}/collection.yaml`);
+      if (readError) {
         setDetails(null);
-        setLoadError(versionError);
+        setLoadError(readError);
         return;
       }
       setDetails({ schema: result.schema });

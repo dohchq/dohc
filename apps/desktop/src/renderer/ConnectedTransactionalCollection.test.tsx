@@ -1039,6 +1039,67 @@ it("keeps archived offline Collections read-only until refresh reaches the host"
   );
 });
 
+it("names its tab after an archived Collection's table, which no list names", async () => {
+  backend.dataset.mockResolvedValue({
+    kind: "description",
+    dataset: { ...dataset, archived: true },
+  });
+  const onTitle = vi.fn();
+  render(
+    <ConnectedTransactionalCollection
+      role="owner"
+      workspaceId="workspace-a"
+      datasetPath="data/dataset.json"
+      tableId={id(2)}
+      onError={vi.fn()}
+      onTitle={onTitle}
+      onFormCreated={vi.fn()}
+      onOpenFile={vi.fn()}
+      onOpenScheduleSettings={vi.fn()}
+    />,
+  );
+  await screen.findByRole("button", { name: "Restore Collection" });
+  expect(onTitle).toHaveBeenLastCalledWith(
+    dataset.tables.find((table) => table.tableId === id(2))!.name,
+  );
+});
+
+it("ends Restoring… when the restore's own change reads the Collection again first", async () => {
+  const restored = deferred<{ kind: "lifecycle-updated"; archived: boolean }>();
+  backend.dataset.mockImplementation(async (input) => {
+    if (input.action === "restore") return restored.promise;
+    return { kind: "description", dataset: { ...dataset, archived: true } };
+  });
+  const rulesChanged: Array<(event: { workspaceId: string; datasetId: string }) => void> = [];
+  backend.onCollectionRulesChanged.mockImplementation((listener) => {
+    rulesChanged.push(listener);
+    return () => undefined;
+  });
+  render(
+    <ConnectedTransactionalCollection
+      role="owner"
+      workspaceId="workspace-a"
+      datasetPath="data/dataset.json"
+      tableId={id(2)}
+      onError={vi.fn()}
+      onFormCreated={vi.fn()}
+      onOpenFile={vi.fn()}
+      onOpenScheduleSettings={vi.fn()}
+    />,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Restore Collection" }));
+  await screen.findByRole("button", { name: "Restoring…" });
+  // The restore changes the Collection, and the page reads it before the restore answers.
+  // By then someone has archived it again, so the page offers Restore once more.
+  await act(async () => {
+    for (const listener of rulesChanged)
+      listener({ workspaceId: "workspace-a", datasetId: dataset.datasetId });
+  });
+  await act(async () => restored.resolve({ kind: "lifecycle-updated", archived: false }));
+  const restore = await screen.findByRole("button", { name: "Restore Collection" });
+  expect(restore.hasAttribute("disabled")).toBe(false);
+});
+
 it("cancels an unconfirmed response only after owner acknowledgement and reports confirmation", async () => {
   let cancelled = false;
   backend.dataset.mockImplementation(async (input) => {

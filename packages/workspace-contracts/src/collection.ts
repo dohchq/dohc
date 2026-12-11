@@ -140,6 +140,20 @@ export function collectionVersionError(
   return null;
 }
 
+/** Why a page cannot show the Collection that `file` describes, or null when it can. */
+export function collectionReadError(
+  reasons: readonly CollectionSchemaReason[],
+  file = COLLECTION_SCHEMA_FILENAME,
+): string | null {
+  const versionError = collectionVersionError(reasons, file);
+  if (versionError) return versionError;
+  if (reasons.some((reason) => reason.code === "invalid-yaml"))
+    return `${file} is not valid YAML, so dohc cannot read this Collection's fields. Fix the file, then choose Try again.`;
+  if (reasons.some((reason) => reason.code === "root-not-mapping"))
+    return `${file} does not list this Collection's fields as name: value lines. Fix the file, then choose Try again.`;
+  return null;
+}
+
 export interface CollectionSchemaParseResult {
   status: "valid" | "degraded";
   schema: CollectionSchema;
