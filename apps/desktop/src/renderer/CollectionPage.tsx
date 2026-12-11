@@ -109,7 +109,7 @@ import {
   type AutomationFocus,
 } from "./collections/AutomationsPanel";
 import { buttonAutomation } from "./collections/automationDraft";
-import type { Automation } from "./collections/automationSentence";
+import { useAutomationsPanelState } from "./collections/useAutomationsPanelState";
 import { RecordButton } from "./collections/RecordButton";
 import { CalendarNeedsDateField } from "./collections/CalendarNeedsDateField";
 import { useAutomationButtons, useButtonStates } from "./collections/useAutomationButtons";
@@ -511,10 +511,16 @@ export function CollectionPage({
   }, [store, detailsLoaded, activeViewKey]);
 
   // The ⚡ panel and the header's count read the Collection's automations.
-  // A notice's ask to open one automation is kept here, so it survives the
-  // panel mounting after it.
   const automations = useCollectionAutomations(workspaceId, collectionPath, onError);
-  const [automationsOpen, setAutomationsOpen] = useState(false);
+  const automationsState = useAutomationsPanelState({
+    reload: automations.reload,
+    asksToClose: true,
+    suppressRightPanel,
+    onOpenRightPanel,
+    // The ⚡ panel takes the open record's place once what the record's body holds is saved.
+    beforeShow: (show) => recordPanel.afterSettled(show),
+  });
+  const automationsOpen = automationsState.toggle.open;
   const [customizing, setCustomizing] = useState(false);
   const [movingInboxRecord, setMovingInboxRecord] = useState<{
     id: string;
@@ -524,16 +530,6 @@ export function CollectionPage({
   const [inboxArchiving, setInboxArchiving] = useState(false);
   const [inboxDragOver, setInboxDragOver] = useState(false);
   const isInboxCollection = collectionPath === INBOX_COLLECTION_PATH;
-  const [panelFocus, setPanelFocus] = useState<AutomationFocus | null>(null);
-  // A button nothing uses opens the builder with its trigger filled in.
-  const [panelStart, setPanelStart] = useState<{ automation: Automation; seq: number } | null>(
-    null,
-  );
-  const panelStarts = useRef(0);
-  // Rises each time the ⚡ panel is asked to close, so a draft with changes asks first.
-  const [closeAsk, setCloseAsk] = useState(0);
-  // What runs once the ⚡ panel has closed at the record panel's asking.
-  const afterAutomationsClose = useRef<(() => void) | null>(null);
   const [backTrail, setBackTrailState] = useState<CollectionRecordReturn[]>(() =>
     initialBackTrail ? [...initialBackTrail] : [],
   );
@@ -553,29 +549,17 @@ export function CollectionPage({
     onOpenRightPanel,
     settle: settleRecordBody,
     onClose: () => setBackTrail([], null),
-    otherPanel: {
-      open: automationsOpen,
-      // The ⚡ panel may hold a draft, so it is asked to close, and the record opens once it has.
-      close: (then) => {
-        afterAutomationsClose.current = then;
-        setCloseAsk((ask) => ask + 1);
-      },
-    },
+    // The ⚡ panel may hold a draft, so it is asked to close, and the record opens once it has.
+    otherPanel: automationsState.toggle,
   });
   const openRecordId = recordPanel.openKey;
   // What takes the open record's body off the page waits until what the body holds is saved.
   const afterBodySaved = recordPanel.afterSettled;
   const afterBodySavedRef = useRef(afterBodySaved);
   afterBodySavedRef.current = afterBodySaved;
-  const showAutomations = () =>
-    afterBodySaved(() => {
-      setAutomationsOpen(true);
-      recordPanel.showRightPanel();
-    });
   useEffect(() => {
     if (!automationFocus) return;
-    setPanelFocus(automationFocus);
-    showAutomations();
+    automationsState.focus(automationFocus);
     onAutomationFocused();
   }, [automationFocus?.seq]);
   const unread = state.collection === null;
@@ -598,20 +582,6 @@ export function CollectionPage({
   automationsOpenRef.current = automationsOpen;
   const automationsTouched = useRef(false);
   const reloadAutomations = automations.reload;
-  // Opening the panel reads the list again: runs and missing fields change
-  // without touching automations.yaml.
-  useEffect(() => {
-    if (automationsOpen) void reloadAutomations();
-  }, [automationsOpen]);
-  // Closing forgets a notice's ask, so the next open shows the list.
-  const closeAutomations = useCallback(() => {
-    setAutomationsOpen(false);
-    setPanelFocus(null);
-    setPanelStart(null);
-    const then = afterAutomationsClose.current;
-    afterAutomationsClose.current = null;
-    then?.();
-  }, []);
 
   // Invalidation: refresh when a settled batch touches this collection's
   // folder (or arrives without path detail), on the shell's trailing-edge
@@ -1564,14 +1534,7 @@ export function CollectionPage({
       collectionPath={collectionPath}
       automations={automations}
       fields={schema.fields}
-      focus={panelFocus}
-      start={panelStart}
-      onStarted={() => setPanelStart(null)}
-      closeAsk={closeAsk}
-      onClose={closeAutomations}
-      onStayed={() => {
-        afterAutomationsClose.current = null;
-      }}
+      {...automationsState.panel}
       onOpenFile={onOpenFile}
       onOpenScheduleSettings={onOpenScheduleSettings}
       onOpenFields={() => setFieldsOpen(true)}
@@ -1598,12 +1561,7 @@ export function CollectionPage({
         buttonStates={buttonStates}
         onChooseButtonAutomation={(field) => {
           setFieldsOpen(false);
-          panelStarts.current += 1;
-          setPanelStart({
-            automation: buttonAutomation(field, null, []),
-            seq: panelStarts.current,
-          });
-          showAutomations();
+          automationsState.start(buttonAutomation(field, null, []));
         }}
         onClose={() => setFieldsOpen(false)}
       />
@@ -1619,13 +1577,6 @@ export function CollectionPage({
     (dateFields.find((field) => field.name === activeView?.dateField) ?? dateFields[0])?.name;
 
   const newRecordOnDay = (day: string) => makeRecord(calendarReady || undefined, day);
-  // The ⚡ panel out of sight shows again, with what it holds.
-  const toggleAutomations = () =>
-    !automationsOpen
-      ? showAutomations()
-      : suppressRightPanel
-        ? recordPanel.showRightPanel()
-        : setCloseAsk((ask) => ask + 1);
   const loaded = new Set(
     [...state.records, ...(state.groups?.flatMap((group) => group.records) ?? [])].map(
       (record) => record.path,
@@ -2026,7 +1977,8 @@ export function CollectionPage({
       automations={{
         open: automationsOpen,
         count: automationCount(automations.file),
-        onToggle: toggleAutomations,
+        // The ⚡ panel out of sight shows again, with what it holds.
+        onToggle: automationsState.toggle.onToggle,
       }}
       newRecord={readOnly || unread ? undefined : { onClick: newRecord, disabled: writesPaused }}
       menuLabel="Collection actions"
@@ -2058,7 +2010,7 @@ export function CollectionPage({
               label: "Automations",
               icon: <Zap size={14} strokeWidth={1.9} aria-hidden />,
               count: automationCount(automations.file),
-              onSelect: toggleAutomations,
+              onSelect: automationsState.toggle.onToggle,
             },
             {
               id: "customize",
