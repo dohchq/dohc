@@ -3599,25 +3599,19 @@ pub(super) fn ydoc_settle_on_store(
     result
 }
 
+/// An ordinary settle writes only a note whose owner outbox is open and that no
+/// restore fence holds. It checks before it projects and again as it commits.
 fn require_ordinary_settle(
     conn: &rusqlite::Connection,
     key: &DocKey,
     restore_generation: Option<i64>,
-) -> Result<(), RuntimeError> {
-    dohc_engine_collab::owner_outbox::draft::require_ordinary_write(conn, key).map_err(|_| {
-        DomainError::InvalidInput {
-            reason: "owner-outbox-frozen",
-        }
-    })?;
+) -> Result<(), CollabError> {
+    dohc_engine_collab::owner_outbox::draft::require_ordinary_write(conn, key)?;
     dohc_engine_collab::live_update_application::require_restore_generation(
         conn,
         key,
         restore_generation,
     )
-    .map_err(|_| DomainError::InvalidInput {
-        reason: "live-restore-fenced",
-    })?;
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3656,14 +3650,7 @@ fn ydoc_settle_attempt_on_store(
         return Err(RuntimeError::Cancelled);
     }
     if live_audit.is_none() {
-        store.read_with(|conn| {
-            dohc_engine_collab::owner_outbox::draft::require_ordinary_write(conn, key)?;
-            dohc_engine_collab::live_update_application::require_restore_generation(
-                conn,
-                key,
-                restore_generation,
-            )
-        })?;
+        store.read_with(|conn| require_ordinary_settle(conn, key, restore_generation))?;
     }
     // Refuse to settle a lineage that has no durable state: projecting a
     // fresh doc would be the empty string, and the projected write below
