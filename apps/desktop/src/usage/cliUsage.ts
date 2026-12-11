@@ -125,6 +125,8 @@ const APP_PUBLICATION_WRITE_ACTIONS: Readonly<
   withdraw: true,
   revokeCollection: true,
   reviewReactivation: true,
+  users: false,
+  removeUser: true,
 };
 
 type DeclaredVerb = keyof typeof DECLARED_VERBS | keyof typeof DECLARED_WRITES;

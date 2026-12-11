@@ -129,6 +129,8 @@ export const APP_RESULTS: Record<AppAction, AppKind[]> = {
   withdraw: ["withdrawn", "withdrawalUnconfirmed"],
   revokeCollection: ["collectionRevoked", "withdrawalUnconfirmed"],
   reviewReactivation: ["prepared"],
+  users: ["appUsers"],
+  removeUser: ["appUserRemoved"],
 };
 
 // `dohc app` verbs that read link holders' responses, keyed by verb, with

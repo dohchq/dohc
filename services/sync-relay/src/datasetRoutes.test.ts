@@ -2828,6 +2828,103 @@ describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
     expect((await step("session", {}, withSession(bob.sessionToken))).status).toBe(503);
   });
 
+  it("lets only the link's owner list the people signed in to its apps, and remove one", async () => {
+    const own = connect();
+    const sent: EmailMessage[] = [];
+    const appAuth = createAppAuth({
+      pool: own,
+      secret: "relay-app-sign-in-test-secret-0123456789",
+      siteOrigin: SHARE_WEB,
+      sendEmail: async (message) => void sent.push(message),
+    });
+    const f = await httpFixture(
+      undefined,
+      true,
+      limits,
+      ruled,
+      {
+        appAuth,
+        shareWebOrigin: SHARE_WEB,
+        relayExchangeKey: EXCHANGE_KEY,
+        sendShareInvitationEmail: async () => {},
+      },
+      undefined,
+      ruledArtifacts,
+    );
+    expect((await f.activate()).status).toBe(200);
+    const publicationId = f.publish(undefined, true);
+    expect((await f.http(`${f.path}/binding`, { publicationId, enabled: true })).status).toBe(200);
+    const shareWeb = {
+      ...f.publicHeaders,
+      origin: SHARE_WEB,
+      "x-dohc-relay-exchange-key": EXCHANGE_KEY,
+      "x-dohc-relay-client-ip": "203.0.113.7",
+    };
+    const step = (name: string, body: unknown, headers: Record<string, string> = shareWeb) =>
+      f.http(`link/app-publications/${publicationId}/sign-in/${name}`, body, headers);
+    async function signIn(email: string) {
+      expect(await (await step("code", { email })).json()).toEqual({ ok: true });
+      const code = /^\d{6}$/m.exec(sent.at(-1)!.text)![0];
+      return (await (await step("verify", { email, code })).json()) as {
+        appUserId: string;
+        sessionToken: string;
+      };
+    }
+    const session = async (token: string) =>
+      (await (await step("session", {}, { ...shareWeb, "x-dohc-app-user-session": token })).json())
+        .user;
+    const people = (as = "owner", query = "") =>
+      f.http(`w/app-users/s${query}`, undefined, { authorization: `Bearer ${as}` });
+    const remove = (appUserId: string, as = "owner") =>
+      f.handler(
+        new Request(`https://relay/sync/w/app-users/s/${appUserId}`, {
+          method: "DELETE",
+          headers: { authorization: `Bearer ${as}` },
+        }),
+      );
+    const ada = await signIn("ada@example.test");
+    const bob = await signIn("bob@example.test");
+
+    const listed = await people();
+    expect(listed.headers.get("cache-control")).toBe("private, no-store");
+    const { users } = (await listed.json()) as { users: { appUserId: string; email: string }[] };
+    expect(users.map((user) => user.email).sort()).toEqual([
+      "ada@example.test",
+      "bob@example.test",
+    ]);
+    const page = await (await people("owner", "?limit=1")).json();
+    expect(page.users).toHaveLength(1);
+    expect(page.nextAppUserId).toBe(page.users[0].appUserId);
+
+    // A workspace member or a stranger learns nothing, and another share has its own people.
+    for (const as of ["helper", "stranger"]) {
+      expect((await people(as)).status).toBe(404);
+      expect((await remove(ada.appUserId, as)).status).toBe(404);
+    }
+    expect((await f.http("w/app-users/other-share")).status).toBe(404);
+    for (const query of [
+      "?limit=0",
+      "?limit=101",
+      "?limit=1&limit=2",
+      "?after=1",
+      "?afterAppUserId=x",
+    ])
+      expect((await people("owner", query)).status, query).toBe(400);
+    expect((await f.http("w/app-users/s", {})).status).toBe(405);
+    expect((await f.http(`w/app-users/s/${ada.appUserId}`)).status).toBe(405);
+    expect((await f.http("w/app-users/s/not-a-person")).status).toBe(404);
+
+    // Removing a person ends their session there, and no one else's.
+    expect(await (await remove(ada.appUserId)).json()).toEqual({ removed: true });
+    expect(await (await remove(ada.appUserId)).json()).toEqual({ removed: false });
+    expect(await session(ada.sessionToken)).toBeNull();
+    expect(await session(bob.sessionToken)).toMatchObject({ appUserId: bob.appUserId });
+    expect((await (await people()).json()).users).toEqual([
+      expect.objectContaining({ appUserId: bob.appUserId }),
+    ]);
+    await own.end();
+  });
+
   it("gives an app that doesn't sign visitors in no one's sign-in, and signs no one in through it", async () => {
     const own = connect();
     const sent: EmailMessage[] = [];
@@ -2874,11 +2971,10 @@ describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
       ["code", { email: "eve@example.test" }],
       ["session", {}],
     ] as const) {
-      const refused = await f.http(
-        `link/app-publications/${publicationId}/sign-in/${step}`,
-        body,
-        { ...shareWeb, "x-dohc-app-user-session": ada.sessionToken },
-      );
+      const refused = await f.http(`link/app-publications/${publicationId}/sign-in/${step}`, body, {
+        ...shareWeb,
+        "x-dohc-app-user-session": ada.sessionToken,
+      });
       expect(refused.status).toBe(409);
       expect(await refused.json()).toEqual({
         code: "app_sign_in_unavailable",

@@ -729,6 +729,33 @@ it.each(["", ".env", "app/.env", ".dohc/secret", "shared-with-me/app"])(
   },
 );
 
+it("lists and removes the people signed in to a link's apps through the server", async () => {
+  const h = harness();
+  const person = { appUserId: id(7), email: "ada@example.test", createdAtMs: 5 };
+  h.relay.mockImplementation(async (_credentials, path, init) =>
+    init?.method === "DELETE"
+      ? { removed: path.endsWith(`/${id(7)}`) }
+      : { users: [person], nextAppUserId: id(7) },
+  );
+  const people = { workspaceId: "w", shareId: "s" };
+  await expect(h.invoke({ action: "users", ...people, limit: 1 })).resolves.toEqual({
+    kind: "appUsers",
+    users: [person],
+    nextAppUserId: id(7),
+  });
+  expect(h.relay.mock.calls[0]![1]).toBe("/sync/w/app-users/s?limit=1");
+  await h.invoke({ action: "users", ...people, afterAppUserId: id(7) });
+  expect(h.relay.mock.calls[1]![1]).toBe(`/sync/w/app-users/s?limit=100&afterAppUserId=${id(7)}`);
+  await expect(h.invoke({ action: "removeUser", ...people, appUserId: id(7) })).resolves.toEqual({
+    kind: "appUserRemoved",
+    appUserId: id(7),
+  });
+  expect(h.relay.mock.calls[2]![1]).toBe(`/sync/w/app-users/s/${id(7)}`);
+  await expect(h.invoke({ action: "removeUser", ...people, appUserId: id(8) })).rejects.toThrow(
+    "No one with that appUserId signed in to this link's apps.",
+  );
+});
+
 it("requires the trusted original workspace for the link door", async () => {
   const input = { action: "createLink", workspaceId: "w", appRoot: "app", operationId: id(101) };
   const h = harness();

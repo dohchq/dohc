@@ -962,6 +962,13 @@ const LISTED_CAPABILITIES = {
   ),
   "app.responses.list": capability("List responses link holders sent through a share link."),
   "app.responses.undo": capability("Remove responses link holders sent through a share link."),
+  "app.users.list": capability("List the people who signed in to the apps on a share link.", {
+    mcp: publishAppTool,
+  }),
+  "app.users.remove": capability(
+    "Remove a person who signed in to the apps on a share link, and sign them out.",
+    { mcp: publishAppTool },
+  ),
   "workspace.list": capability("List registered workspaces.", {
     mcp: {
       owner: ["dohc_list_workspaces"],

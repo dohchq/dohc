@@ -187,7 +187,7 @@ Returns `{ ok, app, checks: { name, ok, message?, path? }[] }`. `ok` is true whe
 
 Verify, approve, launch, and publish a local app, a folder with app.publish.json, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: createLink with a stable operationId, so a retry returns the same link, then prepare and approve; these need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined, use dohc_publish_app for private Personal apps and dohc_list_member_apps for published workspace apps. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.
 
-- `request`: `{ action: "verifyFrontend", workspaceId?: string, appRoot?: string, publicationId?: SHA-256 hex, memberId?: string, versionId?: string, expectStartupBackend?: ({ op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string })[], steps?: ({ kind: "waitFor", selector: string, textIncludes?: string } | { kind: "fill", selector: string, value: string } | { kind: "click", selector: string, expectBackend?: { op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string } })[], timeoutMs?: integer, seed?: ({ kind: "invoke", dataset?: string, operation: string, input?: any JSON } | { kind: "record", fields: { [key: string]: any JSON } })[], exampleData?: boolean } | { action: "readiness", workspaceId?: string, publicationId: SHA-256 hex, memberId?: string } | { action: "createLink", workspaceId?: string, appRoot: string, paths?: string[], access?: "view" | "comment" | "edit", operationId: UUID, agentLabel?: string } | { action: "personalFolder", workspaceId?: string, open?: boolean } | { action: "listLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "checkLocal", workspaceId?: string, appRoot: string, versionId?: string, sourceIfApproved?: boolean } | { action: "prepareLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "stage", workspaceId?: string, appRoot: string, migrations?: { [key: string]: string }, agentLabel?: string } | { action: "listStaged", workspaceId?: string, appRoot?: string } | { action: "approveStaged", workspaceId?: string, stageId: UUID, reviewDigest: SHA-256 hex, agentLabel?: string } | { action: "discardStaged", workspaceId?: string, stageId: UUID } | { action: "updateIsland", workspaceId?: string, check?: boolean } | { action: "launchLocal", workspaceId?: string, publicationId: SHA-256 hex } | { action: "list", workspaceId?: string, appRoot: string, cursor?: SHA-256 hex } | { action: "prepare", workspaceId?: string, appRoot: string, audience?: "workspace", shareId?: string, grantId?: string } | { action: "approve", workspaceId?: string, approvalId: UUID, candidateDigest: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "cancel", workspaceId?: string, approvalId: UUID } | { action: "withdraw", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "revokeCollection", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "reviewReactivation", workspaceId?: string, publicationId: SHA-256 hex }`. Required.
+- `request`: `{ action: "verifyFrontend", workspaceId?: string, appRoot?: string, publicationId?: SHA-256 hex, memberId?: string, versionId?: string, expectStartupBackend?: ({ op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string })[], steps?: ({ kind: "waitFor", selector: string, textIncludes?: string } | { kind: "fill", selector: string, value: string } | { kind: "click", selector: string, expectBackend?: { op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string } })[], timeoutMs?: integer, seed?: ({ kind: "invoke", dataset?: string, operation: string, input?: any JSON } | { kind: "record", fields: { [key: string]: any JSON } })[], exampleData?: boolean } | { action: "readiness", workspaceId?: string, publicationId: SHA-256 hex, memberId?: string } | { action: "createLink", workspaceId?: string, appRoot: string, paths?: string[], access?: "view" | "comment" | "edit", operationId: UUID, agentLabel?: string } | { action: "personalFolder", workspaceId?: string, open?: boolean } | { action: "listLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "checkLocal", workspaceId?: string, appRoot: string, versionId?: string, sourceIfApproved?: boolean } | { action: "prepareLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "stage", workspaceId?: string, appRoot: string, migrations?: { [key: string]: string }, agentLabel?: string } | { action: "listStaged", workspaceId?: string, appRoot?: string } | { action: "approveStaged", workspaceId?: string, stageId: UUID, reviewDigest: SHA-256 hex, agentLabel?: string } | { action: "discardStaged", workspaceId?: string, stageId: UUID } | { action: "updateIsland", workspaceId?: string, check?: boolean } | { action: "launchLocal", workspaceId?: string, publicationId: SHA-256 hex } | { action: "list", workspaceId?: string, appRoot: string, cursor?: SHA-256 hex } | { action: "prepare", workspaceId?: string, appRoot: string, audience?: "workspace", shareId?: string, grantId?: string } | { action: "approve", workspaceId?: string, approvalId: UUID, candidateDigest: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "cancel", workspaceId?: string, approvalId: UUID } | { action: "withdraw", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "revokeCollection", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "reviewReactivation", workspaceId?: string, publicationId: SHA-256 hex } | { action: "users", workspaceId?: string, shareId: string, afterAppUserId?: UUID, limit?: integer } | { action: "removeUser", workspaceId?: string, shareId: string, appUserId: UUID }`. Required.
 
 Returns the requested action's result, listed under [`dohc app`](#dohc-app). Only `createLink` returns a bearer link `url` once, in `linkCreated`. `urlUnavailable` includes `grantId` so the owner can end it in dohc. Shared approval returns `published` with `appQuery` (`?app=<publicationId>`), never the link URL. An app for members returns no `appQuery`. Append `appQuery` before the fragment of any link URL, including one returned by `createLink`. Keep the link secret yourself.
 
@@ -3116,7 +3116,7 @@ Optional versionId names a version from Versions. It defaults to the active vers
 - `appRoot`: `string`. Required.
 - `versionId`: `string`
 
-Returns `{ kind: "localListed", publications: ({ publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, datasetCapability } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, datasetCapabilities } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, collectionCapability, pendingCreates } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true })[], history?: { publicationId, appRoot, sourceRevision, savedAtMs }[] }`.
+Returns `{ kind: "localListed", publications: ({ publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, datasetCapability } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, datasetCapabilities } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, collectionCapability, pendingCreates } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true })[], history?: { publicationId, appRoot, sourceRevision, savedAtMs }[] }`.
 
 #### `dohc app checkLocal`
 
@@ -3129,7 +3129,7 @@ review is unapproved, approved, changed once the source differs from the approva
 - `versionId`: `string`
 - `sourceIfApproved`: `boolean`
 
-Returns `{ kind: "localChecked", appRoot, review, approval: { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, datasetCapability } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, datasetCapabilities } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, collectionCapability, pendingCreates } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true } | null, ended: ({ publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, datasetCapability } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, datasetCapabilities } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, collectionCapability, pendingCreates } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true })[], history?: { publicationId, appRoot, sourceRevision, savedAtMs }[], source?: { sourceRevision, sourcePaths }, sourceError?, staged?: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, workSummary?: true, agent?: true, externalNetwork: true } }`.
+Returns `{ kind: "localChecked", appRoot, review, approval: { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, datasetCapability } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, datasetCapabilities } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, collectionCapability, pendingCreates } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true } | null, ended: ({ publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, datasetCapability } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, datasetCapabilities } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, collectionCapability, pendingCreates } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true })[], history?: { publicationId, appRoot, sourceRevision, savedAtMs }[], source?: { sourceRevision, sourcePaths }, sourceError?, staged?: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true } }`.
 
 #### `dohc app prepareLocal`
 
@@ -3141,7 +3141,7 @@ Review the source and any Collection access it asks for, then approve. The app f
 - `appRoot`: `string`. Required.
 - `versionId`: `string`
 
-Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access } | "workspace", sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, externalNetwork: true, local?: true }` or `{ kind: "staged", stage: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, workSummary?: true, agent?: true, externalNetwork: true } }`.
+Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access } | "workspace", sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true, local?: true }` or `{ kind: "staged", stage: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true } }`.
 
 #### `dohc app stage`
 
@@ -3154,7 +3154,7 @@ Reads app.publish.json and each bound Collection without writing workspace files
 - `migrations`: `{ [key: string]: string }`
 - `agentLabel`: `string`
 
-Returns `{ kind: "staged", stage: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, workSummary?: true, agent?: true, externalNetwork: true } }`.
+Returns `{ kind: "staged", stage: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true } }`.
 
 #### `dohc app listStaged`
 
@@ -3165,7 +3165,7 @@ Pass optional appRoot to filter to one app folder.
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`
 
-Returns `{ kind: "stagedListed", stages: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, workSummary?: true, agent?: true, externalNetwork: true }[] }`.
+Returns `{ kind: "stagedListed", stages: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true }[] }`.
 
 #### `dohc app approveStaged`
 
@@ -3200,7 +3200,7 @@ Pass check true to read the state only: none (no approved island), current, or a
 - `workspaceId`: `string`. Required.
 - `check`: `boolean`
 
-Returns `{ kind: "islandUpdate", state, finish?, notes?, changed?, refusal?, stage?: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, workSummary?: true, agent?: true, externalNetwork: true } }`.
+Returns `{ kind: "islandUpdate", state, finish?, notes?, changed?, refusal?, stage?: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true } }`.
 
 #### `dohc app launchLocal`
 
@@ -3237,7 +3237,7 @@ Set `shareId` to `shareId` from `createLink`. Set `grantId` to `grantId` from `c
 - `shareId`: `string`
 - `grantId`: `string`
 
-Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access } | "workspace", sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, externalNetwork: true, local?: true }`.
+Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access } | "workspace", sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true, local?: true }`.
 
 #### `dohc app approve`
 
@@ -3297,7 +3297,32 @@ Review the result, then approve.
 - `workspaceId`: `string`. Required.
 - `publicationId`: `SHA-256 hex`. Required.
 
-Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access } | "workspace", sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, externalNetwork: true, local?: true }`.
+Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access } | "workspace", sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true, local?: true }`.
+
+#### `dohc app users`
+
+List the people who signed in to the apps on a share link.
+
+Set `shareId` to `shareId` from `createLink`. Only an app whose app.publish.json says "signIn": true lets a link's visitors sign in. For the next page, pass nextAppUserId as afterAppUserId.
+
+- `workspaceId`: `string`. Required.
+- `shareId`: `string`. Required.
+- `afterAppUserId`: `UUID`
+- `limit`: `integer`
+
+Returns `{ kind: "appUsers", users: { appUserId, email, createdAtMs }[], nextAppUserId? }`.
+
+#### `dohc app removeUser`
+
+Remove a person who signed in to the apps on a share link, and sign them out.
+
+Set `appUserId` to `users[].appUserId` from `users`. Their records stay, but only you can reach them. If they sign in again with the same address, they start with no records.
+
+- `workspaceId`: `string`. Required.
+- `shareId`: `string`. Required.
+- `appUserId`: `UUID`. Required.
+
+Returns `{ kind: "appUserRemoved", appUserId }`.
 
 #### `dohc app responses`
 

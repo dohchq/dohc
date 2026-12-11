@@ -2673,6 +2673,21 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     summary: "Prepare a stopped publication to publish again.",
     notes: ["Review the result, then approve."],
   },
+  users: {
+    summary: "List the people who signed in to the apps on a share link.",
+    take: [{ field: "shareId", from: "createLink", path: "shareId" }],
+    notes: [
+      'Only an app whose app.publish.json says "signIn": true lets a link\'s visitors sign in.',
+      "For the next page, pass nextAppUserId as afterAppUserId.",
+    ],
+  },
+  removeUser: {
+    summary: "Remove a person who signed in to the apps on a share link, and sign them out.",
+    take: [{ field: "appUserId", from: "users", path: "users[].appUserId" }],
+    notes: [
+      "Their records stay, but only you can reach them. If they sign in again with the same address, they start with no records.",
+    ],
+  },
 };
 
 const APP_RESPONSE_VERBS: Record<

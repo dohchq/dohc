@@ -565,6 +565,19 @@ const APP_PUBLICATION_REQUEST_OPTIONS = [
     workspaceId: id,
     publicationId: hash,
   }),
+  appPublicationAction({
+    action: z.literal("users"),
+    workspaceId: id,
+    shareId: id,
+    afterAppUserId: z.string().uuid().optional(),
+    limit: z.number().int().min(1).max(100).default(100),
+  }),
+  appPublicationAction({
+    action: z.literal("removeUser"),
+    workspaceId: id,
+    shareId: id,
+    appUserId: z.string().uuid(),
+  }),
 ] as const;
 
 const APP_PUBLICATION_ACTIONS = APP_PUBLICATION_REQUEST_OPTIONS.map(
@@ -849,5 +862,23 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
     })
     .strict(),
   z.object({ kind: z.literal("stagedDiscarded"), stageId: z.string().uuid() }).strict(),
+  z
+    .object({
+      kind: z.literal("appUsers"),
+      users: z
+        .array(
+          z
+            .object({
+              appUserId: z.string().uuid(),
+              email: z.string().min(3).max(254),
+              createdAtMs: z.number().int().nonnegative(),
+            })
+            .strict(),
+        )
+        .max(100),
+      nextAppUserId: z.string().uuid().optional(),
+    })
+    .strict(),
+  z.object({ kind: z.literal("appUserRemoved"), appUserId: z.string().uuid() }).strict(),
 ]);
 export type OwnerAppPublicationResult = z.infer<typeof OwnerAppPublicationResult>;

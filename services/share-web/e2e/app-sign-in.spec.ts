@@ -305,6 +305,7 @@ async function fixture(pool: Pool) {
   });
   return {
     application,
+    relay,
     publicationId,
     secret,
     sent,
@@ -370,8 +371,8 @@ test("a link visitor signs in on the link's page, and row rules keep each visito
         "--no-proxy-server",
       ],
     });
-    const visit = async () => {
-      const page = await (await browser!.newContext()).newPage();
+    const visit = async (opened?: Page) => {
+      const page = opened ?? (await (await browser!.newContext()).newPage());
       await page.goto(`${viewerOrigin}/s/?app=${f.publicationId}#${f.secret}`);
       await page.getByRole("button", { name: "Open app" }).click();
       await expect(page).toHaveURL(/^https:\/\/[a-f0-9]{48}\.example\.net\/bootstrap$/);
@@ -437,6 +438,31 @@ test("a link visitor signs in on the link's page, and row rules keep each visito
     await expect(app(ada).locator("#note")).toHaveText("sign_in_required");
     await order(bob, "Juice");
     await expect(app(bob).locator("#items")).toHaveText("Coffee,Juice");
+
+    // The owner sees who signed in. Removing Bob signs him out, and signing in again starts him with no orders.
+    const asOwner = (path: string, method = "GET") =>
+      f.relay(
+        new Request(`https://relay.example.org/sync/w/app-users/s${path}`, {
+          method,
+          headers: { authorization: "Bearer owner" },
+        }),
+      );
+    const { users } = (await (await asOwner("")).json()) as {
+      users: { appUserId: string; email: string }[];
+    };
+    expect(users.map((user) => user.email).sort()).toEqual([
+      "ada@example.test",
+      "bob@example.test",
+    ]);
+    const bobId = users.find((user) => user.email === "bob@example.test")!.appUserId;
+    expect(await (await asOwner(`/${bobId}`, "DELETE")).json()).toEqual({ removed: true });
+    await order(bob, "Soup");
+    await expect(app(bob).locator("#note")).toHaveText("sign_in_required");
+    await visit(bob);
+    await expect(app(bob).locator("#who")).toHaveText("Signed out");
+    await signIn(bob, "bob@example.test");
+    await order(bob, "Soup");
+    await expect(app(bob).locator("#items")).toHaveText("Soup");
   } finally {
     await browser?.close();
     server.closeAllConnections();

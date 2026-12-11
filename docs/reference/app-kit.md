@@ -403,7 +403,7 @@ const { user, canSignIn, signIn, signOut } = useAppUser();
 ```
 
 - `user` is `undefined` while loading, `null` when nobody signed in, and `{ appUserId, email }` after a sign-in. A row rule's `caller.id` holds that `appUserId`.
-- One sign-in covers the apps on that link that allow it. The person who shared it can see the email address with `dohc app users`.
+- One sign-in covers the apps on that link that allow it. The person who shared it can see the email address with `dohc app users`, and remove a person with `dohc app removeUser`. A removed person's records stay, but if they sign in again they start with none.
 - `canSignIn` is true only on a share link, for an app with `"signIn": true`. On the phone and on a link to a person by name, it is false and `user` is `null`.
 - In the dohc window, an app with `"signIn": true` in a workspace that doesn't sync can be previewed as a visitor. Choose a visitor in the app's toolbar. `signIn()` there switches to Visitor A with no code. What a visitor saves in the preview is saved in your Collections.
 - `signIn()` and `signOut()` leave the app for the link's page, which takes the address and code, then opens the app again. Call them from a click or key press. They return false without one, or where nobody can sign in.

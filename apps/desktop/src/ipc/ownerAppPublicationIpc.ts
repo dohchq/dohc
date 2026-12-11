@@ -251,6 +251,39 @@ export function createOwnerAppPublicationHandler<
         currentGeneration: dependencies.currentCredentialGeneration,
       });
       session.assertCurrent();
+      if (input.action === "users" || input.action === "removeUser") {
+        const people = `/sync/${encodeURIComponent(input.workspaceId)}/app-users/${encodeURIComponent(input.shareId)}`;
+        if (input.action === "removeUser") {
+          const raw = await session.run(() =>
+            dependencies.relayJson(remote.credentials, `${people}/${input.appUserId}`, {
+              method: "DELETE",
+              signal: operation.signal,
+            }),
+          );
+          if ((raw as { removed?: unknown } | null)?.removed !== true)
+            throw new Error("No one with that appUserId signed in to this link's apps.");
+          return OwnerAppPublicationResult.parse({
+            kind: "appUserRemoved",
+            appUserId: input.appUserId,
+          });
+        }
+        const query = new URLSearchParams({ limit: String(input.limit) });
+        if (input.afterAppUserId) query.set("afterAppUserId", input.afterAppUserId);
+        const raw = await session.run(() =>
+          dependencies.relayJson(remote.credentials, `${people}?${query}`, {
+            signal: operation.signal,
+          }),
+        );
+        const parsed = OwnerAppPublicationResult.safeParse({
+          ...(raw as object),
+          kind: "appUsers",
+        });
+        if (!parsed.success)
+          throw new Error(
+            "dohc could not read who signed in to this link's apps. dohc or the server needs an update.",
+          );
+        return parsed.data;
+      }
       const remoteData = createRemoteDatasetData({
         workspaceId: input.workspaceId,
         ...remote,

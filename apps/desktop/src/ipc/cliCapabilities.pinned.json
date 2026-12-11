@@ -232,7 +232,9 @@
       "app.publication.cancel",
       "app.publication.withdraw",
       "app.collection.revoke",
-      "app.publication.reactivation.review"
+      "app.publication.reactivation.review",
+      "app.users.list",
+      "app.users.remove"
     ],
     "ownerAppResponses": [
       "app.responses.list",
@@ -534,6 +536,8 @@
     "app withdraw": "app.publication.withdraw",
     "app revokeCollection": "app.collection.revoke",
     "app reviewReactivation": "app.publication.reactivation.review",
+    "app users": "app.users.list",
+    "app removeUser": "app.users.remove",
     "app responses": "app.responses.list",
     "app undo-responses": "app.responses.undo",
     "history list": "history.list",

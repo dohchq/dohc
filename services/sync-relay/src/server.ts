@@ -2002,6 +2002,8 @@ export function createSyncRelayHandler({
     "link-app-publication": respondToLinkAppPublication,
     "link-app-collection": respondToLinkAppCollection,
     "link-app-sign-in": (request, route) => appSignIn.respond(request, route),
+    "owner-app-users": (request, route, actor) =>
+      appSignIn.respondToOwner(request, route, actor.userId),
     "automation-presses": (request, route, actor) =>
       automationPresses.respondToHost(request, route, actor.userId),
     "held-documents": (request, route, actor) =>
