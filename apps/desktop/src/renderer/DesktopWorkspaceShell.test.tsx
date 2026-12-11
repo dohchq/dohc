@@ -111,7 +111,6 @@ describe("collection folders", () => {
     <>
       <CollectionFieldWriteHost />
       <DesktopWorkspaceShell
-        key={OTHER_WORKSPACE.workspaceId}
         workspace={OTHER_WORKSPACE}
         workspaces={[WORKSPACE, OTHER_WORKSPACE]}
         {...shellBootstrapProps(bridge)}

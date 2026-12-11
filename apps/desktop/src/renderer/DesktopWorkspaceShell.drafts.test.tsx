@@ -242,7 +242,6 @@ describe("workspace admission over collection writes", () => {
       <>
         <CollectionFieldWriteHost />
         <DesktopWorkspaceShell
-          key={workspace.workspaceId}
           workspace={workspace}
           workspaces={[WORKSPACE, OTHER_WORKSPACE]}
           {...shellBootstrapProps(bridge)}

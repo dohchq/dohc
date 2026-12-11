@@ -68,7 +68,7 @@ function Owner(props: { workspaceId: string | null }) {
 }
 
 // The window's root: it holds failures whether or not an owner is mounted.
-// Each workspace gets its own owner, as DesktopRoot keys the shell.
+// Each workspace gets its own owner, as the shell keys itself.
 function Root(props: { owner: string | null | false }) {
   const holding = useHeldWorkspacePathOpenFailures();
   return (

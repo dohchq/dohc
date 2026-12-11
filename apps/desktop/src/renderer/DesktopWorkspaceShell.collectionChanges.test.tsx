@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import "./DesktopWorkspaceShell.testSupport";
-import { StrictMode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DatasetRequest, DatasetResult } from "@dohc/cli/dataset";
@@ -177,7 +176,7 @@ const NOT_ADMITTED =
  * `openWorkspace` for that workspace has resolved, and refuses them from then
  * until the next one does. The changes it takes wait for the test to answer.
  */
-function collectionWindow(strict = false) {
+function collectionWindow() {
   const main: { session: string | null; hold: Deferred | null; fail: Error | null } = {
     session: null,
     hold: null,
@@ -228,18 +227,14 @@ function collectionWindow(strict = false) {
     return answer.promise;
   });
   vi.stubGlobal("dohcDesktop", bridge);
-  const shell = (workspace: Workspace) => {
-    const element = (
-      <DesktopWorkspaceShell
-        key={workspace.workspaceId}
-        workspace={workspace}
-        workspaces={[WORKSPACE, OTHER_WORKSPACE]}
-        {...shellBootstrapProps(bridge)}
-        onSwitchWorkspace={() => {}}
-      />
-    );
-    return strict ? <StrictMode>{element}</StrictMode> : element;
-  };
+  const shell = (workspace: Workspace) => (
+    <DesktopWorkspaceShell
+      workspace={workspace}
+      workspaces={[WORKSPACE, OTHER_WORKSPACE]}
+      {...shellBootstrapProps(bridge)}
+      onSwitchWorkspace={() => {}}
+    />
+  );
   const view = render(shell(WORKSPACE));
   /** The window switches to this workspace. Its shell opens, and main has yet to answer. */
   const mount = (workspace: Workspace) => {

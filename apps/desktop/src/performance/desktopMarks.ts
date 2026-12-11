@@ -29,7 +29,6 @@ export interface SwitchPhaseDetails {
 
 interface SwitchTimelineToken {
   readonly ordinal: number;
-  readonly selectionGeneration: number;
 }
 
 export interface SwitchTimelineEntry {
@@ -40,7 +39,6 @@ export interface SwitchTimelineEntry {
 
 interface StoredSwitchTimeline {
   entry: SwitchTimelineEntry;
-  selectionGeneration: number;
   startMs: number;
   lastOffsetMs: number;
   performanceMarkNames: string[];
@@ -114,7 +112,7 @@ export function createMarkRecorder(
     record(name: string, durationMs: number): void {
       measures.set(name, durationMs);
     },
-    startSwitch(selectionGeneration: number): SwitchTimelineToken {
+    startSwitch(): SwitchTimelineToken {
       nextSwitchOrdinal += 1;
       const entry: SwitchTimelineEntry = {
         ordinal: nextSwitchOrdinal,
@@ -122,7 +120,6 @@ export function createMarkRecorder(
       };
       const timeline: StoredSwitchTimeline = {
         entry,
-        selectionGeneration,
         startMs: switchNow(),
         lastOffsetMs: 0,
         performanceMarkNames: [],
@@ -136,7 +133,7 @@ export function createMarkRecorder(
           clearPerformanceMark(name);
         }
       }
-      return { ordinal: entry.ordinal, selectionGeneration };
+      return { ordinal: entry.ordinal };
     },
     markSwitchPhase(
       token: SwitchTimelineToken,
@@ -146,7 +143,6 @@ export function createMarkRecorder(
       if (
         activeSwitch === null ||
         activeSwitch.entry.ordinal !== token.ordinal ||
-        activeSwitch.selectionGeneration !== token.selectionGeneration ||
         activeSwitch.entry.phases[phase] !== undefined
       ) {
         return false;
