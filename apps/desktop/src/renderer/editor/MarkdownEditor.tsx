@@ -1472,6 +1472,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
               editor={editor}
               state={linkMenuState}
               onDismiss={() => setLinkMenuState(CLOSED_LINK_MENU_STATE)}
+              openWorkspaceLink={(target) => onOpenWorkspaceLinkRef.current?.(target)}
             />
             <UrlPasteOffer
               offer={urlOffer}
